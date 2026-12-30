@@ -30,7 +30,7 @@ fn old_app_folders_on(os: Os, vars: &dyn Vars) -> OldAppFolders {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paddock_env::{MapVars, ProcessVars};
+    use paddock_env::MapVars;
     use std::path::PathBuf;
 
     #[test]
@@ -64,24 +64,5 @@ mod tests {
     #[test]
     fn a_folder_that_cannot_be_told_is_not_known() {
         assert!(old_app_folders(&MapVars::new()).tauri.is_err());
-    }
-
-    /// Goes with Tauri: the mock runtime, no window and no event loop.
-    #[test]
-    fn tauri_names_the_same_folders() {
-        use tauri::Manager as _;
-        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-        context.config_mut().identifier = conf["identifier"].as_str().unwrap().into();
-        let app = tauri::test::mock_builder().build(context).unwrap();
-        let path = app.path();
-        let tauris = TauriFolders {
-            data: path.app_data_dir().unwrap(),
-            config: path.app_config_dir().unwrap(),
-            local: path.app_local_data_dir().unwrap(),
-            cache: path.app_cache_dir().unwrap(),
-            log: path.app_log_dir().unwrap(),
-        };
-        assert_eq!(tauri_folders(IDENTIFIER, Os::current(), &ProcessVars), Ok(tauris));
     }
 }

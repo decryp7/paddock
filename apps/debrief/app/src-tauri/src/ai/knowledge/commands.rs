@@ -4,11 +4,11 @@
 
 use super::super::commands::{core, markdown_target};
 use super::super::error::{AiCmdError, AiErrorCode, AiResult};
+use crate::app::App;
 use crate::windows::CurrentWindow;
 use debrief_ai::knowledge::{KnowledgeChange, KnowledgeInfo, KnowledgeRecord, KnowledgeScope, MAX_FILES, MAX_FILE_BYTES, MAX_NAME_CHARS};
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, Runtime};
 
 type Ai<T> = AiResult<T>;
 
@@ -55,14 +55,12 @@ fn list(win: &CurrentWindow, core: &super::super::AiCore) -> KnowledgeList {
     }
 }
 
-#[tauri::command]
-pub async fn ai_knowledge_list<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> Ai<KnowledgeList> {
+pub async fn ai_knowledge_list(app: App, win: CurrentWindow) -> Ai<KnowledgeList> {
     let core = core(&app)?;
     Ok(list(&win, &core))
 }
 
-#[tauri::command]
-pub async fn ai_knowledge_get<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, scope: KnowledgeScope, id: String) -> Ai<KnowledgeText> {
+pub async fn ai_knowledge_get(app: App, win: CurrentWindow, scope: KnowledgeScope, id: String) -> Ai<KnowledgeText> {
     let core = core(&app)?;
     let set = match scope {
         KnowledgeScope::Project => win.ai.knowledge.snapshot(),
@@ -78,9 +76,8 @@ pub async fn ai_knowledge_get<R: Runtime>(app: AppHandle<R>, win: CurrentWindow,
 }
 
 /// Adds a file `name` with `text` (empty when not given) to `scope`.
-#[tauri::command]
-pub async fn ai_knowledge_create<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn ai_knowledge_create(
+    app: App,
     win: CurrentWindow,
     scope: KnowledgeScope,
     name: String,
@@ -101,13 +98,7 @@ pub async fn ai_knowledge_create<R: Runtime>(
 }
 
 /// Imports a Markdown or text file the user chose (open dialog) as a new knowledge file named after it.
-#[tauri::command]
-pub async fn ai_knowledge_import<R: Runtime>(
-    app: AppHandle<R>,
-    win: CurrentWindow,
-    scope: KnowledgeScope,
-    path: String,
-) -> Ai<KnowledgeInfo> {
+pub async fn ai_knowledge_import(app: App, win: CurrentWindow, scope: KnowledgeScope, path: String) -> Ai<KnowledgeInfo> {
     let core = core(&app)?;
     let granted = crate::paths::WindowGrants::of(&app, win.label()).read_file(&path, &["md", "markdown", "txt"])?;
     let w = win.arc().clone();
@@ -144,9 +135,8 @@ pub async fn ai_knowledge_import<R: Runtime>(
 }
 
 /// Renames, enables or disables, or replaces the text of a file (only the fields given).
-#[tauri::command]
-pub async fn ai_knowledge_update<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn ai_knowledge_update(
+    app: App,
     win: CurrentWindow,
     scope: KnowledgeScope,
     id: String,
@@ -164,8 +154,7 @@ pub async fn ai_knowledge_update<R: Runtime>(
     .await
 }
 
-#[tauri::command]
-pub async fn ai_knowledge_remove<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, scope: KnowledgeScope, id: String) -> Ai<bool> {
+pub async fn ai_knowledge_remove(app: App, win: CurrentWindow, scope: KnowledgeScope, id: String) -> Ai<bool> {
     let core = core(&app)?;
     let w = win.arc().clone();
     blocking(move || {
@@ -180,9 +169,8 @@ pub async fn ai_knowledge_remove<R: Runtime>(app: AppHandle<R>, win: CurrentWind
 }
 
 /// Writes a file's text to a Markdown file the user chose (save dialog); never replaces one without `overwrite`.
-#[tauri::command]
-pub async fn ai_knowledge_export<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn ai_knowledge_export(
+    app: App,
     win: CurrentWindow,
     scope: KnowledgeScope,
     id: String,
@@ -210,20 +198,14 @@ pub async fn ai_knowledge_export<R: Runtime>(
 }
 
 /// The window's project knowledge as saved in projects and sessions (`KnowledgeRecord` v1).
-#[tauri::command]
-pub async fn ai_knowledge_project_record<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> Ai<KnowledgeRecord> {
+pub async fn ai_knowledge_project_record(app: App, win: CurrentWindow) -> Ai<KnowledgeRecord> {
     core(&app)?;
     Ok(KnowledgeRecord::of(&win.ai.knowledge.snapshot()))
 }
 
 /// Replaces the window's project knowledge with a saved record (project or session; none clears it). Damaged or newer
 /// records give none and say why; damaged files in a record are skipped.
-#[tauri::command]
-pub async fn ai_knowledge_project_restore<R: Runtime>(
-    app: AppHandle<R>,
-    win: CurrentWindow,
-    record: Option<Value>,
-) -> Ai<KnowledgeRestore> {
+pub async fn ai_knowledge_project_restore(app: App, win: CurrentWindow, record: Option<Value>) -> Ai<KnowledgeRestore> {
     core(&app)?;
     let (set, warning) = KnowledgeRecord::read(record.as_ref());
     let files = set.infos(KnowledgeScope::Project);

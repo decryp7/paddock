@@ -108,8 +108,7 @@ text. See the [roadmap](docs/roadmap.md).
 
 ## Install
 
-There are no published installers yet: the release workflow builds them for `v*` tags and they are unsigned until
-the signing keys exist ([releasing](docs/releasing.md)). Per-OS notes: [macOS](docs/macos.md),
+There are no installers: the web window is gone and the GPUI version is not built yet (roadmap 1706). Notes for each system: [macOS](docs/macos.md),
 [Linux](docs/linux.md), [Windows](docs/windows.md). Until then, build from source (the server alone):
 
 ```sh

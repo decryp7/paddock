@@ -31,17 +31,3 @@ fn other_targets_get_no_run_paths() {
         assert!(build_rpath::link_args(os).is_empty(), "{os}");
     }
 }
-
-#[test]
-fn the_linux_path_names_the_apps_product_name() {
-    let conf = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/src-tauri/tauri.conf.json")).unwrap();
-    let conf: serde_json::Value = serde_json::from_str(&conf).unwrap();
-    assert_eq!(conf["productName"].as_str(), Some(build_rpath::PRODUCT_NAME));
-}
-
-#[test]
-fn the_resource_folder_is_lib() {
-    let conf = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/src-tauri/tauri.sidecars.conf.json")).unwrap();
-    let conf: serde_json::Value = serde_json::from_str(&conf).unwrap();
-    assert_eq!(conf["bundle"]["resources"]["binaries/lib/"].as_str(), Some("lib/"));
-}

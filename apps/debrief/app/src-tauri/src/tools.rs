@@ -10,24 +10,24 @@
 //! diagnostics collection) is a collection job (one at a time; a second one is
 //! stopped with a reason). Stopping either calls the tool back through the same host.
 
+use crate::app::App;
 use crate::background::{BackgroundTasks, TaskKind, TaskSpec};
 use crate::windows::CurrentWindow;
-use crate::{AppState, CmdResult, State};
+use crate::{AppState, CmdResult};
 use debrief_core::plugin::tools::{TaskSink, ToolCtx, ToolEntry, ToolError, ToolHost, ToolTask, MAX_ID_LEN};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, Runtime};
 
 /// Lists background work of tools in [`BackgroundTasks`]; its stop action
 /// calls [`ToolHost::stop`].
-pub(crate) struct ShellTasks<R: Runtime> {
-    app: AppHandle<R>,
+pub(crate) struct ShellTasks {
+    app: App,
     host: ToolHost,
     data_dir: Option<PathBuf>,
 }
 
-impl<R: Runtime> Clone for ShellTasks<R> {
+impl Clone for ShellTasks {
     fn clone(&self) -> Self {
         ShellTasks {
             app: self.app.clone(),
@@ -37,9 +37,9 @@ impl<R: Runtime> Clone for ShellTasks<R> {
     }
 }
 
-impl<R: Runtime> ShellTasks<R> {
+impl ShellTasks {
     /// The context a call of `host` gets.
-    pub(crate) fn context(app: &AppHandle<R>, host: &ToolHost) -> ToolCtx {
+    pub(crate) fn context(app: &App, host: &ToolHost) -> ToolCtx {
         let data_dir = crate::app_dirs::data(app).ok();
         let sink = ShellTasks {
             app: app.clone(),
@@ -49,8 +49,8 @@ impl<R: Runtime> ShellTasks<R> {
         ToolCtx::new(data_dir, Arc::new(sink))
     }
 
-    fn tasks(&self) -> Option<tauri::State<'_, BackgroundTasks>> {
-        self.app.try_state::<BackgroundTasks>()
+    fn tasks(&self) -> &BackgroundTasks {
+        self.app.state::<BackgroundTasks>()
     }
 }
 
@@ -58,7 +58,7 @@ impl<R: Runtime> ShellTasks<R> {
 #[derive(Default)]
 /// Each entry keeps the task's kind hint: one task per hint runs at a time (a second diagnostics collection is
 /// stopped), while tasks of different tools (a collection and a .NET capture) may run together.
-struct CollectionJobs(std::sync::Mutex<std::collections::HashMap<String, CollectionJob>>);
+pub struct CollectionJobs(std::sync::Mutex<std::collections::HashMap<String, CollectionJob>>);
 
 /// A collection job: its id, the sender that ends it, and the task's kind hint.
 type CollectionJob = (crate::jobs::JobId, std::sync::mpsc::Sender<()>, String);
@@ -74,7 +74,7 @@ fn is_service(hint: &str) -> bool {
     matches!(hint, "process-monitor" | "perfmon")
 }
 
-impl<R: Runtime> ShellTasks<R> {
+impl ShellTasks {
     fn stop_task(&self, tool: &str, id: &str) -> anyhow::Result<()> {
         let ctx = ToolCtx::new(self.data_dir.clone(), Arc::new(self.clone()));
         self.host.stop(tool, id, &ctx).map_err(anyhow::Error::from)
@@ -82,15 +82,8 @@ impl<R: Runtime> ShellTasks<R> {
 
     /// Lists a collection as a collection job, or stops it when another of the same kind runs.
     fn track_collection(&self, tool: &str, task: &ToolTask) {
-        let Some(jobs) = self.app.try_state::<crate::jobs::Jobs>() else {
-            return;
-        };
-        if self.app.try_state::<CollectionJobs>().is_none() {
-            self.app.manage(CollectionJobs::default());
-        }
-        let Some(registry) = self.app.try_state::<CollectionJobs>() else {
-            return;
-        };
+        let jobs = self.app.state::<crate::jobs::Jobs>();
+        let registry = self.app.state::<CollectionJobs>();
         if task.kind != CAPTURE_HINT && registry.lock().values().any(|(_, _, hint)| *hint == task.kind) {
             log::warn!(Tool = tool; "A second collection was stopped: one of each kind runs at a time");
             let (sink, tool, id) = (self.clone(), tool.to_string(), task.id.clone());
@@ -148,12 +141,12 @@ fn task_kind(hint: &str) -> TaskKind {
     }
 }
 
-impl<R: Runtime> TaskSink for ShellTasks<R> {
+impl TaskSink for ShellTasks {
     fn started(&self, tool: &str, task: &ToolTask) {
         if !is_service(&task.kind) {
             return self.track_collection(tool, task);
         }
-        let Some(tasks) = self.tasks() else { return };
+        let tasks = self.tasks();
         let stop: Option<crate::background::StopFn> = task.stoppable.then(|| {
             let (sink, tool, id) = (self.clone(), tool.to_string(), task.id.clone());
             let stop: crate::background::StopFn = Arc::new(move || {
@@ -174,34 +167,25 @@ impl<R: Runtime> TaskSink for ShellTasks<R> {
     }
 
     fn progress(&self, _tool: &str, task: &str, fraction: Option<f32>) {
-        let job = self
-            .app
-            .try_state::<CollectionJobs>()
-            .and_then(|r| r.lock().get(task).map(|(id, _, _)| *id));
-        match (job, self.app.try_state::<crate::jobs::Jobs>()) {
-            (Some(id), Some(jobs)) => jobs.report(
+        let job = self.app.state::<CollectionJobs>().lock().get(task).map(|(id, _, _)| *id);
+        match job {
+            Some(id) => self.app.state::<crate::jobs::Jobs>().report(
                 id,
                 crate::jobs::JobProgress {
                     fraction,
                     ..Default::default()
                 },
             ),
-            _ => {
-                if let Some(tasks) = self.tasks() {
-                    tasks.set_progress(task, fraction);
-                }
-            }
+            None => self.tasks().set_progress(task, fraction),
         }
     }
 
     fn finished(&self, _tool: &str, task: &str) {
-        if let Some((_, done, _)) = self.app.try_state::<CollectionJobs>().and_then(|r| r.lock().remove(task)) {
+        if let Some((_, done, _)) = self.app.state::<CollectionJobs>().lock().remove(task) {
             let _ = done.send(());
             return;
         }
-        if let Some(tasks) = self.tasks() {
-            tasks.remove(task);
-        }
+        self.tasks().remove(task);
     }
 }
 
@@ -230,14 +214,7 @@ fn missing(error: ToolError, safe_mode: bool) -> crate::CmdError {
 }
 
 /// Runs `tool`'s `op` for the calling window, off the UI thread.
-pub(crate) async fn invoke<R: Runtime>(
-    app: &AppHandle<R>,
-    window: &CurrentWindow,
-    safe_mode: bool,
-    tool: &str,
-    op: &str,
-    args: Value,
-) -> CmdResult<Value> {
+pub(crate) async fn invoke(app: &App, window: &CurrentWindow, safe_mode: bool, tool: &str, op: &str, args: Value) -> CmdResult<Value> {
     if tool.len() > MAX_ID_LEN || op.len() > MAX_ID_LEN {
         return Err("tool and operation names are at most 64 characters".into());
     }
@@ -298,11 +275,10 @@ fn log_failure(tool: &str, op: &str, e: &ToolError) {
 
 /// Runs one operation of a plugin tool: `{ tool, op, args }`. `args` is
 /// validated against the operation's schema (see `tools_list`).
-#[tauri::command]
-pub async fn tool_invoke<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn tool_invoke(
+    app: App,
     window: CurrentWindow,
-    state: State<'_, AppState>,
+    state: &AppState,
     tool: String,
     op: String,
     args: Option<Value>,
@@ -334,7 +310,6 @@ pub(crate) fn tool_outputs(result: &Value) -> Vec<PathBuf> {
 /// The tools of the calling window's plugins, with their availability
 /// (unsupported platform or inactive/quarantined plugin, with the reason).
 /// Empty in safe mode.
-#[tauri::command]
 pub async fn tools_list(window: CurrentWindow) -> Vec<ToolEntry> {
     window.tools().list()
 }
@@ -351,11 +326,10 @@ fn is_poll_op(window: &CurrentWindow, tool: &str, op: &str) -> bool {
 
 /// Runs a tool's read-only status operation (declared with `OpSpec::polling`): what a dialog polls while
 /// work runs. Quiet in the activity log; any other operation is refused (use `tool_invoke`).
-#[tauri::command]
-pub async fn tool_poll<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn tool_poll(
+    app: App,
     window: CurrentWindow,
-    state: State<'_, AppState>,
+    state: &AppState,
     tool: String,
     op: String,
     args: Option<Value>,
@@ -372,14 +346,11 @@ pub async fn tool_poll<R: Runtime>(
 
 /// The job of a running tool task (a capture, a collection), so the UI cancels it with `jobs_cancel`: Jobs
 /// are the one cancel authority. `None` when the task has no job (it ended, or runs as a background task).
-#[tauri::command]
-pub async fn tool_task_job<R: Runtime>(app: AppHandle<R>, task: String) -> CmdResult<Option<u64>> {
+pub async fn tool_task_job(app: App, task: String) -> CmdResult<Option<u64>> {
     if task.len() > MAX_ID_LEN {
         return Err(crate::CmdError::invalid("task ids are at most 64 characters").field("task"));
     }
-    Ok(app
-        .try_state::<CollectionJobs>()
-        .and_then(|r| r.lock().get(&task).map(|(id, _, _)| id.0)))
+    Ok(app.state::<CollectionJobs>().lock().get(&task).map(|(id, _, _)| id.0))
 }
 
 #[cfg(test)]
@@ -392,55 +363,17 @@ pub(crate) mod tests {
     use super::*;
     use crate::test_support::{test_app_with_commands, window};
     use serde_json::json;
-    use tauri::test::MockRuntime;
 
-    /// Invokes a command through the real IPC path; `Err` carries the rejection.
-    pub fn ipc(w: &tauri::WebviewWindow<MockRuntime>, cmd: &str, body: Value) -> Result<Value, Value> {
-        use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
-        use tauri::test::{get_ipc_response, INVOKE_KEY};
-        use tauri::webview::InvokeRequest;
-        let res = get_ipc_response(
-            w,
-            InvokeRequest {
-                cmd: cmd.into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                url: crate::test_support::ipc_url(),
-                body: InvokeBody::Json(body),
-                headers: Default::default(),
-                invoke_key: INVOKE_KEY.to_string(),
-            },
-        );
-        let reply = res.map(|body| match body {
-            InvokeResponseBody::Json(s) => serde_json::from_str::<Value>(&s).unwrap(),
-            InvokeResponseBody::Raw(_) => Value::Null,
-        });
-        crate::test_support::settle(w, cmd, reply)
+    /// Asks for a command by its name, as the old page did; `Err` carries the rejection.
+    pub fn ipc(w: &crate::test_window::TestWindow, cmd: &str, body: Value) -> Result<Value, Value> {
+        let reply = crate::ask::ask(&w.app, &w.label, cmd, body, None);
+        crate::test_support::settle(&w.app, cmd, reply)
     }
 
-    /// Like [`ipc`], with the UI's operation id in the IPC header.
-    pub fn ipc_op(w: &tauri::WebviewWindow<MockRuntime>, cmd: &str, body: Value, op: &str) -> Result<Value, Value> {
-        use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
-        use tauri::test::{get_ipc_response, INVOKE_KEY};
-        let mut headers = tauri::http::HeaderMap::new();
-        headers.insert(crate::activity::OP_HEADER, op.parse().unwrap());
-        let res = get_ipc_response(
-            w,
-            tauri::webview::InvokeRequest {
-                cmd: cmd.into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                url: crate::test_support::ipc_url(),
-                body: InvokeBody::Json(body),
-                headers,
-                invoke_key: INVOKE_KEY.to_string(),
-            },
-        );
-        let reply = res.map(|body| match body {
-            InvokeResponseBody::Json(s) => serde_json::from_str::<Value>(&s).unwrap(),
-            InvokeResponseBody::Raw(_) => Value::Null,
-        });
-        crate::test_support::settle(w, cmd, reply)
+    /// Like [`ipc`], with the id of the person's operation.
+    pub fn ipc_op(w: &crate::test_window::TestWindow, cmd: &str, body: Value, op: &str) -> Result<Value, Value> {
+        let reply = crate::ask::ask(&w.app, &w.label, cmd, body, Some(op));
+        crate::test_support::settle(&w.app, cmd, reply)
     }
 
     /// The domain events captured since `test_capture` (needs its guard held).
@@ -595,7 +528,7 @@ pub(crate) mod tests {
             kind: "collect".into(),
             stoppable: true,
         };
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let collections = || jobs.find_active(|j| j.kind == crate::jobs::JobKind::Collection);
         sink.started("diag", &task("collect-1"));
         crate::jobs::wait_until("the collection job", || collections().len() == 1);
@@ -635,7 +568,7 @@ pub(crate) mod tests {
     }
 
     /// `tool_invoke` for `tool`'s `op`.
-    fn call(w: &tauri::WebviewWindow<MockRuntime>, tool: &str, op: &str, args: Value) -> Result<Value, Value> {
+    fn call(w: &crate::test_window::TestWindow, tool: &str, op: &str, args: Value) -> Result<Value, Value> {
         ipc(w, "tool_invoke", json!({ "tool": tool, "op": op, "args": args }))
     }
 
@@ -828,7 +761,6 @@ pub(crate) mod tests {
         assert_eq!(e["code"], "invalid", "{e}");
         let e = ipc(&main, "tool_task_job", json!({ "task": "x".repeat(65) })).unwrap_err();
         assert_eq!(e["code"], "invalid", "{e}");
-        assert_eq!(crate::commands::kind_of("tool_poll"), crate::commands::Kind::Quiet);
     }
 
     #[test]

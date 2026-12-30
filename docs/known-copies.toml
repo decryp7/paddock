@@ -224,13 +224,6 @@ adr = "0012"
   delete_by = "debrief-v1.2.0"
   note = "The canonical launch.rs was ported from this file (openFilesIn, --new-instance, safe mode, RunEvent::Opened)."
 
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/lib.rs"]
-  symbols = ["text:tauri_plugin_single_instance::init(|"]
-  kind = "wiring"
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
 [[mechanism]]
 id = "window-manager"
 title = "Opening, listing, revealing and closing windows; what closing the last window does"
@@ -318,11 +311,6 @@ paths = ["crates/paddock-window/src/feel.rs"]
 status = "built"
 adr = "0012"
 
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/native_feel.rs"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
 [[mechanism]]
 id = "command-table"
 title = "The command table and its generated TypeScript"
@@ -330,11 +318,6 @@ canonical = "paddock-commands"
 paths = ["crates/paddock-commands/src/**"]
 status = "built"
 adr = "0012"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/commands.rs", "apps/debrief/app/src-tauri/src/generated_types.rs"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
 
 [[mechanism]]
 id = "dialog-windows"
@@ -1671,21 +1654,6 @@ status = "built"
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
   note = "app self-scan: hides 2 files (c199::EXCEPTIONS)."
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/commands.rs"]
-  symbols = ["item:production_part"]
-  kind = "copy"
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "app self-scan: `production_part` stops at the first inline test module (not seen by C199: a function, not a landmark text)."
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/tests/it/window_commands.rs"]
-  kind = "copy"
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "app self-scan (c199::EXCEPTIONS)."
 
   [[mechanism.copy]]
   paths = ["apps/pitwall/crates/pitwall-server/tests/it/privacy.rs"]

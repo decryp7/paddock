@@ -2,9 +2,10 @@
 //! and investigation playbooks. Commands are thin: the engine (`debrief_core::{known_issues, incident, playbook}`) computes,
 //! the model (when there is one) only suggests and narrates, and every suggestion is verified by the engine.
 
-pub(crate) mod incident;
-pub(crate) mod issues;
-pub(crate) mod playbooks;
+pub mod incident;
+pub mod issues;
+pub mod playbooks;
+use crate::app::App;
 #[cfg(test)]
 mod tests;
 
@@ -12,7 +13,7 @@ use crate::windows::WindowState;
 use debrief_ai::knowledge::KnowledgeFile;
 
 /// Name and text of the enabled knowledge files the window sees: its project files (and notes), then the global ones.
-pub(crate) fn knowledge_texts(app: &tauri::AppHandle<impl tauri::Runtime>, win: &WindowState) -> Vec<(String, String)> {
+pub(crate) fn knowledge_texts(app: &App, win: &WindowState) -> Vec<(String, String)> {
     let mut files: Vec<KnowledgeFile> = crate::ai::knowledge::for_window(win, &Default::default());
     if let Ok(core) = crate::ai::commands::core(app) {
         files.extend(core.knowledge().snapshot().files().iter().cloned());

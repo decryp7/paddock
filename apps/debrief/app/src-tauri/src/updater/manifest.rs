@@ -112,7 +112,7 @@ fn platform(key: &str, value: &Value) -> Result<Platform, String> {
     if url.len() > MAX_URL_LEN {
         return Err("\"url\" is too long".into());
     }
-    let parsed = tauri::Url::parse(url).map_err(|e| format!("\"url\" is not a URL: {e}"))?;
+    let parsed = url::Url::parse(url).map_err(|e| format!("\"url\" is not a URL: {e}"))?;
     if parsed.scheme() != "https" {
         return Err("\"url\" must use https".into());
     }
@@ -129,7 +129,7 @@ fn platform(key: &str, value: &Value) -> Result<Platform, String> {
     })
 }
 
-/// A Tauri updater signature is the base64 of a minisign signature file. The plugin verifies it; this
+/// An update's signature is the base64 of a minisign signature file. The client verifies it; this
 /// only rejects what cannot be one.
 fn check_signature(signature: &str) -> Result<(), String> {
     if signature.is_empty() {

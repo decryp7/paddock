@@ -12,21 +12,22 @@
 //! `browser_runtime_install`, `browser_runtime_remove`, `ai_research_draft`, `ai_research`, `browser_driving`.
 //! Events: `debrief://browser` (to the window). Wire contract: `app/src/app/browser/browser.types.ts`.
 
-mod approvals;
-pub(crate) mod commands;
-pub(crate) mod driving;
-mod hub;
-pub(crate) mod lifecycle;
+use crate::app::App;
+pub mod approvals;
+pub mod commands;
+pub mod driving;
+pub mod hub;
+pub mod lifecycle;
 #[cfg(test)]
 mod live;
-mod placement;
-pub(crate) mod profile;
-mod profile_sweep;
-pub(crate) mod renderer;
-pub(crate) mod research;
-pub(crate) mod runtime;
-pub(crate) mod sessions;
-mod settings_section;
+pub mod placement;
+pub mod profile;
+pub mod profile_sweep;
+pub mod renderer;
+pub mod research;
+pub mod runtime;
+pub mod sessions;
+pub mod settings_section;
 #[cfg(test)]
 mod tests;
 mod turn;
@@ -38,7 +39,6 @@ pub use turn::TurnBrowser;
 use debrief_ai::browser::{ActionEntry, ActionLog, ChatBrowserStatus, PageCapture};
 use serde::Serialize;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, Runtime};
 
 pub const BROWSER_EVENT: &str = "debrief://browser";
 /// Id of the browser's settings section.
@@ -108,44 +108,27 @@ pub enum BrowserEvent {
 
 /// Where `owner`'s browser opens: on the display that window is on ([`placement`]). Called from the launching thread,
 /// never the main thread.
-fn placement_of<R: Runtime>(app: &AppHandle<R>, owner: &str) -> Option<chromium_driver::WindowBounds> {
-    let w = app.get_window(owner)?;
-    let (p, s) = (w.outer_position().ok()?, w.outer_size().ok()?);
-    let owner_rect = placement::Rect {
-        x: f64::from(p.x),
-        y: f64::from(p.y),
-        width: f64::from(s.width),
-        height: f64::from(s.height),
-    };
-    let displays: Vec<placement::Display> = app
-        .available_monitors()
-        .unwrap_or_default()
-        .iter()
-        .map(crate::dialog_windows::monitor_rect)
-        .collect();
-    placement::place(&owner_rect, &displays)
+fn placement_of(app: &App, owner: &str) -> Option<chromium_driver::WindowBounds> {
+    let (window, displays) = app.desk().place(owner)?;
+    placement::place(&window, &displays)
 }
 
 /// The kept research profile changed (taken, released, cleared, the setting); to every window, no payload.
 pub const RESEARCH_PROFILE_EVENT: &str = "debrief://research-profile";
 
 /// Sends a browser event to the owner window.
-pub fn emit<R: Runtime>(app: &AppHandle<R>, owner: &str, event: BrowserEvent) {
+pub fn emit(app: &App, owner: &str, event: BrowserEvent) {
     crate::windows::emit_to_window(app, owner, BROWSER_EVENT, event);
 }
 
-/// The renderers as managed state.
-pub fn renderers<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<sessions::Renderers>> {
-    app.try_state::<Arc<sessions::Renderers>>().map(|s| s.inner().clone())
-}
-
-fn product<R: Runtime>(app: &AppHandle<R>) -> String {
-    app.config().product_name.clone().unwrap_or_else(|| "Debrief".into())
+/// The renderers as a service of the app.
+pub fn renderers(app: &App) -> Option<Arc<sessions::Renderers>> {
+    Some(app.state::<Arc<sessions::Renderers>>().clone())
 }
 
 /// A page of the window's renderer for the chat ports (the browser window is always a normal one on screen).
-pub(crate) fn page_for<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn page_for(
+    app: &App,
     owner: &str,
     may_drive: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     rules: Option<Arc<debrief_ai::browser::ChatBrowser>>,
@@ -156,7 +139,7 @@ pub(crate) fn page_for<R: Runtime>(
         owner: owner.to_string(),
         may_drive,
         rules,
-        product: product(app),
+        product: "Debrief".into(),
         notify: Arc::new(move |cue| {
             use chromium_driver::cue::Activity;
             let activity = match cue.activity {
@@ -179,13 +162,13 @@ pub(crate) fn page_for<R: Runtime>(
 }
 
 /// The window's running renderer, read only (nothing is started).
-pub(crate) fn reader_page<R: Runtime>(app: &AppHandle<R>, owner: &str) -> Option<renderer::ChromiumPage> {
+pub(crate) fn reader_page(app: &App, owner: &str) -> Option<renderer::ChromiumPage> {
     renderers(app)?.current(owner)?;
     page_for(app, owner, None, None)
 }
 
 /// A page that starts the renderer on screen when none runs (the user asked to open something).
-pub(crate) fn visible_page<R: Runtime>(app: &AppHandle<R>, owner: &str) -> Option<renderer::ChromiumPage> {
+pub(crate) fn visible_page(app: &App, owner: &str) -> Option<renderer::ChromiumPage> {
     page_for(app, owner, Some(Box::new(|| true)), None)
 }
 
@@ -216,22 +199,21 @@ impl ActionLog for ActivityLog {
 
 /// Manages the hub and the approvals and registers Settings ▸ Web browser. Call from `setup` after
 /// `settings::init`.
-pub fn init<R: Runtime>(app: &AppHandle<R>) {
-    let hub = Arc::new(BrowserHub::default());
-    manage_state(app, hub.clone());
+pub fn init(app: &App) {
+    let hub = app.state::<BrowserState>().0.clone();
     let renderers = renderers(app).unwrap_or_default();
     let a = app.clone();
     renderers.listen(Arc::new(move |owner, life| emit(&a, owner, BrowserEvent::Lifecycle(life))));
     // Every window (Settings shows the profile): it changed, read it again.
     let a = app.clone();
     renderers.listen_profile(Arc::new(move || {
-        let _ = tauri::Emitter::emit(&a, RESEARCH_PROFILE_EVENT, ());
+        let _ = a.emit(RESEARCH_PROFILE_EVENT, ());
     }));
     // Throwaway browser profiles live in Debrief's own local folder, never in the shared temp folder.
     match crate::app_dirs::webview_data(app) {
         Ok(local) => {
             let base = local.join("browser-profiles");
-            let main_instance = app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0);
+            let main_instance = app.state::<crate::instance::SingleInstance>().0;
             profile_sweep::start(base.clone(), main_instance);
             renderers.set_throwaway_base(Some(base));
         }
@@ -257,61 +239,52 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// Reports the browsers' life cycle to the `browser` service of service health (ADR 0055): now, and on every change.
-pub(crate) fn watch_health<R: Runtime>(app: &AppHandle<R>, renderers: &Arc<sessions::Renderers>) {
+pub(crate) fn watch_health(app: &App, renderers: &Arc<sessions::Renderers>) {
     let report = {
         let (app, renderers) = (app.clone(), Arc::downgrade(renderers));
         move || {
-            let (Some(h), Some(r)) = (app.try_state::<Arc<crate::health::hub::Health>>(), renderers.upgrade()) else {
+            let Some(r) = renderers.upgrade() else {
                 return;
             };
-            h.browser_lifecycle(lifecycle::service_of(&r.snapshot()));
+            app.state::<Arc<crate::health::hub::Health>>()
+                .browser_lifecycle(lifecycle::service_of(&r.snapshot()));
         }
     };
     report();
     renderers.listen(Arc::new(move |_, _| report()));
 }
 
-/// The managed state alone (the hub and the approvals), for [`init`] and tests.
-pub fn manage_state<R: Runtime>(app: &AppHandle<R>, hub: Arc<BrowserHub>) {
-    app.manage(BrowserState(hub));
-    app.manage(Arc::new(sessions::Renderers::default()));
-    app.manage(Arc::new(Approvals::default()));
-}
-
 /// A window is gone: its browser process ends and its holds are dropped.
-pub fn owner_destroyed<R: Runtime>(app: &AppHandle<R>, owner: &str) {
+pub fn owner_destroyed(app: &App, owner: &str) {
     if let Some(r) = renderers(app) {
         r.kill(owner);
     }
-    if let Some(hub) = app.try_state::<BrowserState>() {
-        hub.forget_owner(owner);
-    }
+    let hub = app.state::<BrowserState>();
+    hub.forget_owner(owner);
 }
 
 /// Debrief exits: every browser is closed (gracefully, then by force) and its profile removed, even one kept open for the user.
-pub fn shutdown<R: Runtime>(app: &AppHandle<R>) {
+pub fn shutdown(app: &App) {
     if let Some(r) = renderers(app) {
         r.close_all(sessions::QUIT_GRACE);
     }
 }
 
 /// The chat is deleted: its browser access, pages, links and waiting approvals end with it.
-pub fn forget_chat<R: Runtime>(app: &AppHandle<R>, owner: &str, chat: &str) {
+pub fn forget_chat(app: &App, owner: &str, chat: &str) {
     deny_waiting(app, owner, chat);
-    if let Some(hub) = app.try_state::<BrowserState>() {
-        hub.forget_chat(owner, chat);
-    }
+    let hub = app.state::<BrowserState>();
+    hub.forget_chat(owner, chat);
     driving::refresh(app, owner);
 }
 
 /// Denies every approval a chat waits for (its turn was cancelled).
-pub fn deny_waiting<R: Runtime>(app: &AppHandle<R>, owner: &str, chat: &str) {
-    if let Some(a) = app.try_state::<Arc<Approvals>>() {
-        a.deny_chat(owner, chat);
-    }
+pub fn deny_waiting(app: &App, owner: &str, chat: &str) {
+    let a = app.state::<Arc<Approvals>>();
+    a.deny_chat(owner, chat);
 }
 
-/// The hub as managed state.
+/// The hub as a service of the app.
 pub struct BrowserState(pub Arc<BrowserHub>);
 
 impl std::ops::Deref for BrowserState {

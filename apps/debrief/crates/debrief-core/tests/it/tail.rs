@@ -1256,8 +1256,7 @@ fn ticks_flush_partial_lines() {
     assert_eq!(ws.refresh_tail(&[p]).unwrap().appended, 0);
 }
 
-/// Optional smoke test with the real OS watcher is in the Tauri shell; this
-/// benchmark appends 100k lines to a 1M-line workspace and reports timings.
+/// This benchmark appends 100k lines to a 1M-line workspace and reports timings.
 /// Run with `cargo test --release -p debrief-core --test it tail:: -- --ignored --nocapture`.
 #[test]
 #[ignore]

@@ -1,6 +1,6 @@
 //! The jobs service: the [`JobQueue`] behind a lock, plus what the queue cannot hold: the work of queued
 //! jobs, the stop actions of running ones, progress probes, the threads that run jobs, and listeners.
-//! No Tauri here (the glue in `super` wires it to the app), and the clock is injected, so tests drive it
+//! No app here (the glue in `super` wires it to the app), and the clock is injected, so tests drive it
 //! with fakes.
 //!
 //! Every job runs on its own thread once the queue lets it start; a panic in its work fails only that
@@ -287,7 +287,7 @@ struct Shared {
     held: AtomicBool,
 }
 
-/// The service. Cheap to clone (one shared state); managed as Tauri state.
+/// The service. Cheap to clone (one shared state); one per app.
 #[derive(Clone)]
 pub struct Jobs(Arc<Shared>);
 

@@ -45,7 +45,6 @@ struct State {
 
 /// What [`FfmpegStore::install`] is doing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum InstallStage {
     Downloading,
@@ -56,7 +55,6 @@ pub enum InstallStage {
 
 /// Which runtime analyses videos.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum RuntimeMode {
     /// Nothing installed or chosen.
@@ -69,19 +67,16 @@ pub enum RuntimeMode {
 
 /// One installed release.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledRelease {
     pub tag: String,
     /// FFmpeg's version as its self-test reported it.
     pub version: Option<String>,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub bytes: u64,
 }
 
 /// What Settings ▸ Video shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeStatus {
     pub mode: RuntimeMode,
@@ -91,7 +86,6 @@ pub struct RuntimeStatus {
     /// The pinned release for this platform (none on macOS for now).
     pub pinned_tag: Option<String>,
     pub pinned_release: Option<String>,
-    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub pinned_bytes: Option<u64>,
     /// The pinned release is not the active one.
     pub update_available: bool,

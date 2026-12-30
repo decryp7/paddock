@@ -67,7 +67,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time", "sync", "rt", "macros"] }
 # The shared updater: a check only when the user asks (or the setting says so), the signature, product and version before anything is replaced.
-paddock-updater = { path = "../../../../crates/paddock-updater", features = ["install"] }
+paddock-updater = { path = "../../../../crates/paddock-updater" }
 # The per-machine hand-off's contract (which download `apply-update` accepts, its exit codes' sentences) and the installer lock
 # (ADR 0053 section 4), as `paddock_setup::wiring`; `paddock-updater` cannot depend on it, so the app wires it in.
 paddock-setup = { path = "../../../../crates/paddock-setup" }
@@ -108,3 +108,9 @@ jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bun
 # A held loopback port for "nothing answers there" (C39).
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 tokio = { workspace = true, features = ["time", "sync", "rt", "rt-multi-thread", "macros", "net", "io-util", "test-util"] }
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root. `tests/it/installer_files.rs` reads the launch agent in `macos/` by a name it asks the code for. The other places
+# (`current_exe` in `src/service_install.rs` and `src/start_at_login.rs`) ask where the app itself lies: no repository file.
+test-reads = ["apps/pitwall/app/src-tauri/macos/*"]

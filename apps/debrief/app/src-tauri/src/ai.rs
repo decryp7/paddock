@@ -8,19 +8,20 @@
 //! Events: `debrief://ai-status` (Pitwall or the model changed, all windows), `debrief://ai-chat` (chat stream, to the
 //! window of the chat).
 
-mod chats;
-pub(crate) mod commands;
-mod core;
-pub(crate) mod error;
-pub(crate) mod folder_setup;
-pub(crate) mod knowledge;
-pub(crate) mod parser_job;
-pub(crate) mod pitwall;
-pub(crate) mod requests;
-mod settings_section;
+use crate::app::App;
+pub mod chats;
+pub mod commands;
+pub mod core;
+pub mod error;
+pub mod folder_setup;
+pub mod knowledge;
+pub mod parser_job;
+pub mod pitwall;
+pub mod requests;
+pub mod settings_section;
 #[cfg(test)]
 mod tests;
-pub(crate) mod vision;
+pub mod vision;
 
 #[cfg(test)]
 pub use self::core::EngineStateDto;
@@ -30,11 +31,10 @@ pub use settings_section::AiSettingsSection;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Manager, Runtime};
 
 pub const STATUS_EVENT: &str = "debrief://ai-status";
 pub const CHAT_EVENT: &str = "debrief://ai-chat";
-/// The app-wide AI runtime, managed as Tauri state.
+/// The app-wide AI runtime, one per app.
 pub struct AiState(pub Arc<AiCore>);
 
 /// A window's AI state: its chats and the use cases it is running (to cancel them).
@@ -75,17 +75,20 @@ impl Drop for WindowAi {
     }
 }
 
-/// Creates the AI runtime and registers Settings → AI. Call from `setup` after `settings::init`.
-/// Never fails: problems leave the AI unavailable with a reason the UI shows.
-pub fn init<R: Runtime>(app: &AppHandle<R>, safe_mode: bool) {
-    let dir = crate::app_dirs::config(app).ok().map(|d| d.join("ai"));
+/// The AI runtime of the app that will run in `context`. Never fails: problems leave the AI unavailable with a reason
+/// the UI shows.
+pub(crate) fn core_of(context: &crate::app_context::AppContext) -> Arc<AiCore> {
     // Pitwall is looked for unless this is a safe-mode run (ADR 0059).
     let deps = AiDeps {
-        pitwall: (!safe_mode).then(pitwall::system),
+        pitwall: (!context.safe_mode).then(pitwall::system),
     };
-    let core = Arc::new(AiCore::new(dir, safe_mode, deps));
-    manage(app, core.clone());
-    // Looks at Pitwall in the background.
+    Arc::new(AiCore::new(context.config.as_ref().map(|d| d.join("ai")), context.safe_mode, deps))
+}
+
+/// Registers Settings → AI and looks at Pitwall in the background. Call after `settings::init`.
+pub fn init(app: &App) {
+    manage(app);
+    let core = app.state::<AiState>().0.clone();
     pitwall::start(app, core.clone());
     match core.status() {
         s if s.available => log::info!(State = format!("{:?}", s.state).as_str(); "AI assistant ready to use"),
@@ -93,13 +96,12 @@ pub fn init<R: Runtime>(app: &AppHandle<R>, safe_mode: bool) {
     }
 }
 
-/// Manages `core` and registers its settings section (separate from [`init`] so tests can pass fakes).
-pub fn manage<R: Runtime>(app: &AppHandle<R>, core: Arc<AiCore>) {
-    app.manage(AiState(core.clone()));
-    if let Some(jobs) = app.try_state::<crate::jobs::Jobs>() {
-        let handle = app.clone();
-        jobs.set_retry(crate::jobs::JobKind::Ai, move |job| requests::retry(&handle, job));
-    }
+/// Registers the settings section and the Retry of AI jobs.
+pub fn manage(app: &App) {
+    let core = app.state::<AiState>().0.clone();
+    let jobs = app.state::<crate::jobs::Jobs>();
+    let handle = app.clone();
+    jobs.set_retry(crate::jobs::JobKind::Ai, move |job| requests::retry(&handle, job));
     if let Err(e) = crate::settings::register(app, Arc::new(AiSettingsSection { core }), crate::settings::SectionGroup::Ai) {
         log::warn!("AI settings section not registered: {e:#}");
     }

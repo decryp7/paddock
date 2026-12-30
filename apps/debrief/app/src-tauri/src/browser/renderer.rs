@@ -2,7 +2,7 @@
 //! started on demand. Research and the chat's browser modes read and drive its page through the `debrief_ai::browser`
 //! ports, with the same scripts as before (evaluated over the protocol, replies checked by a one-shot gate).
 //!
-//! Nothing here depends on Tauri, so it is tested (and live-tested) without an app. Indicators that the AI drives the
+//! Nothing here depends on the app, so it is tested (and live-tested) without an app. Indicators that the AI drives the
 //! page are all outside the page: Chrome's automation banner, the frame colour, the status chip (with Stop) and the
 //! research log. Nothing is ever injected into a page.
 //!
@@ -334,11 +334,10 @@ mod tests {
         #[test]
         fn service_health_follows_the_browser_life_cycle() {
             use crate::health::{hub::Health, model::RepairAction, model::ServiceState};
-            use tauri::Manager;
             let app = crate::test_support::test_app(None);
             let r = rig(Mode::Obey, 1);
             crate::browser::watch_health(app.handle(), &r.renderers);
-            let health = app.state::<Arc<Health>>().inner().clone();
+            let health = app.state::<Arc<Health>>().clone();
             let browser = || health.snapshot().services.into_iter().find(|s| s.service == "browser").unwrap();
             assert_eq!(browser().state, ServiceState::Ok, "nothing started: fine");
             research_step(&r);
@@ -432,11 +431,10 @@ mod tests {
         #[test]
         fn a_research_nobody_touched_closes_its_browser_when_it_ends() {
             use crate::health::{hub::Health, model::ServiceState};
-            use tauri::Manager;
             let app = crate::test_support::test_app(None);
             let r = rig(Mode::Obey, 1);
             crate::browser::watch_health(app.handle(), &r.renderers);
-            let health = app.state::<Arc<Health>>().inner().clone();
+            let health = app.state::<Arc<Health>>().clone();
             let seen = records(&r);
             // One research: its reader and driver share a run's lease, as `research::run_research` does.
             let lease = Lease::run();

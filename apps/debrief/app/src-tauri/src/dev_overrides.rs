@@ -1,16 +1,10 @@
-//! Debug-build-only environment overrides for automated runs of the real app (the WebdriverIO smoke tests in
-//! `app/e2e-tauri`). Release builds never read these variables.
+//! Debug-build-only environment overrides for automated runs of the real app. Release builds never read these variables.
 //!
-//! - `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`: msedgedriver turns on WebView2's remote debugging through this
-//!   variable, but WebView2 ignores it for elevated host processes. It still honours arguments given through
-//!   the API, so debug builds pass the value to every webview they create, merged with wry's defaults.
-//! - `DEBRIEF_DATA_DIR`: an absolute folder that replaces Debrief's data, config, cache and log folders and the
-//!   webview's user data folder, so a test run never touches the user's profile (see [`crate::app_dirs`]). It
+//! - `DEBRIEF_DATA_DIR`: an absolute folder that replaces Debrief's data, config, cache and log folders, so a test run never touches the user's profile (see [`crate::app_dirs`]). It
 //!   also gives the run its own app identifier ([`instance_identifier`]), so the single-instance lock never hands
 //!   a test launch to another run or to an installed Debrief.
 //! - `DEBRIEF_OPEN_PATHS`: absolute paths (separated like `PATH`) to open at start-up, as if given on the command
-//!   line. msedgedriver turns every launch argument into a `--switch` (a path arrives as `--c:\…`), so a driven
-//!   app on Windows cannot receive paths on its command line.
+//!   line.
 //!
 //! The values are parsed once, at start-up ([`init`]); an invalid one stops the app with a message saying what
 //! to fix, instead of silently falling back to the user's profile.
@@ -20,36 +14,19 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
-use tauri::{Manager, Runtime, WebviewWindowBuilder};
-
-/// The variable msedgedriver sets for WebView2.
-pub const BROWSER_ARGS_VAR: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
 /// The variable that relocates all of Debrief's folders.
 pub const DATA_DIR_VAR: &str = "DEBRIEF_DATA_DIR";
 /// The variable listing paths to open at start-up.
 pub const OPEN_PATHS_VAR: &str = "DEBRIEF_OPEN_PATHS";
 
-/// The arguments wry passes when none are given; setting `additional_browser_args` replaces them, so they are
-/// always part of the merged value.
-pub const WRY_DEFAULT_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
-
-/// Longest accepted `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` value, in bytes.
-pub const MAX_BROWSER_ARGS_LEN: usize = 4096;
-/// Most `--flag[=value]` tokens accepted.
-pub const MAX_BROWSER_ARGS: usize = 64;
 /// Longest accepted `DEBRIEF_DATA_DIR` (and `DEBRIEF_OPEN_PATHS` entry), in bytes.
 pub const MAX_DATA_DIR_LEN: usize = 1024;
 /// Most `DEBRIEF_OPEN_PATHS` entries accepted.
 pub const MAX_OPEN_PATHS: usize = 16;
 
-const DISABLE_FEATURES: &str = "--disable-features";
-
 /// Why an override was rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverrideError {
-    BrowserArgsTooLong(usize),
-    TooManyBrowserArgs(usize),
-    BadBrowserArg(String),
     DataDirNotUnicode,
     DataDirTooLong(usize),
     DataDirNotAbsolute(PathBuf),
@@ -63,17 +40,6 @@ pub enum OverrideError {
 impl fmt::Display for OverrideError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BrowserArgsTooLong(n) => write!(
-                f,
-                "{BROWSER_ARGS_VAR} is {n} bytes long; at most {MAX_BROWSER_ARGS_LEN} are allowed"
-            ),
-            Self::TooManyBrowserArgs(n) => write!(f, "{BROWSER_ARGS_VAR} has {n} arguments; at most {MAX_BROWSER_ARGS} are allowed"),
-            Self::BadBrowserArg(a) => {
-                write!(
-                    f,
-                    "{BROWSER_ARGS_VAR} contains `{a}`; only `--flag` or `--flag=value` arguments (no quotes or spaces) are allowed"
-                )
-            }
             Self::DataDirNotUnicode => write!(f, "{DATA_DIR_VAR} is not valid Unicode"),
             Self::DataDirTooLong(n) => write!(f, "{DATA_DIR_VAR} is {n} bytes long; at most {MAX_DATA_DIR_LEN} are allowed"),
             Self::DataDirNotAbsolute(p) => write!(f, "{DATA_DIR_VAR} must be an absolute path, not `{}`", p.display()),
@@ -94,8 +60,6 @@ impl std::error::Error for OverrideError {}
 /// The overrides in effect for this process (empty in release builds).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Overrides {
-    /// The full `additional_browser_args` value (wry's defaults merged with the variable's flags).
-    pub browser_args: Option<String>,
     /// The root that replaces Debrief's folders.
     pub data_dir: Option<PathBuf>,
     /// Paths to open at start-up, after the command line's.
@@ -108,14 +72,6 @@ impl Overrides {
         if !enabled {
             return Ok(Self::default());
         }
-        let browser_args = match lookup(BROWSER_ARGS_VAR) {
-            // A non-Unicode value cannot be a valid flag list.
-            Some(v) => merge_browser_args(
-                &v.into_string()
-                    .map_err(|v| OverrideError::BadBrowserArg(v.to_string_lossy().into_owned()))?,
-            )?,
-            None => None,
-        };
         let data_dir = match lookup(DATA_DIR_VAR) {
             Some(v) => parse_data_dir(&v)?,
             None => None,
@@ -124,11 +80,7 @@ impl Overrides {
             Some(v) => parse_open_paths(&v)?,
             None => Vec::new(),
         };
-        Ok(Self {
-            browser_args,
-            data_dir,
-            open_paths,
-        })
+        Ok(Self { data_dir, open_paths })
     }
 
     /// The process environment's overrides: only debug builds read it.
@@ -149,7 +101,6 @@ pub fn init() -> Result<(), OverrideError> {
 /// The overrides in effect (none before [`init`], e.g. in unit tests).
 pub fn current() -> &'static Overrides {
     static NONE: Overrides = Overrides {
-        browser_args: None,
         data_dir: None,
         open_paths: Vec::new(),
     };
@@ -171,85 +122,6 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     bytes
         .iter()
         .fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
-}
-
-/// Applies the overrides to a window being built: every webview of the app must get the same browser arguments
-/// and user data folder (WebView2 rejects environments that disagree).
-pub fn apply<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'a, R, M>) -> WebviewWindowBuilder<'a, R, M> {
-    apply_overrides(builder, current())
-}
-
-fn apply_overrides<'a, R: Runtime, M: Manager<R>>(
-    mut builder: WebviewWindowBuilder<'a, R, M>,
-    o: &Overrides,
-) -> WebviewWindowBuilder<'a, R, M> {
-    if let Some(args) = &o.browser_args {
-        builder = builder.additional_browser_args(args);
-    }
-    if let Some(dir) = &o.data_dir {
-        builder = builder.data_directory(crate::app_dirs::webview_data_dir(dir));
-    }
-    builder
-}
-
-/// Merges the variable's flags with [`WRY_DEFAULT_ARGS`] into one `additional_browser_args` value. Blank input
-/// means no override (`None`: wry keeps its defaults). Every token must be `--flag` or `--flag=value`; a
-/// `--disable-features` list is combined with wry's rather than replacing it.
-pub fn merge_browser_args(extra: &str) -> Result<Option<String>, OverrideError> {
-    if extra.len() > MAX_BROWSER_ARGS_LEN {
-        return Err(OverrideError::BrowserArgsTooLong(extra.len()));
-    }
-    let tokens: Vec<&str> = extra.split_ascii_whitespace().collect();
-    if tokens.is_empty() {
-        return Ok(None);
-    }
-    if tokens.len() > MAX_BROWSER_ARGS {
-        return Err(OverrideError::TooManyBrowserArgs(tokens.len()));
-    }
-    let mut features: Vec<String> = feature_list(WRY_DEFAULT_ARGS);
-    let mut rest = Vec::new();
-    for token in tokens {
-        if !valid_flag(token) {
-            return Err(OverrideError::BadBrowserArg(token.to_string()));
-        }
-        if token.starts_with(&format!("{DISABLE_FEATURES}=")) {
-            for f in feature_list(token) {
-                if !features.contains(&f) {
-                    features.push(f);
-                }
-            }
-        } else {
-            rest.push(token);
-        }
-    }
-    let mut out = format!("{DISABLE_FEATURES}={}", features.join(","));
-    for token in rest {
-        out.push(' ');
-        out.push_str(token);
-    }
-    Ok(Some(out))
-}
-
-/// The comma-separated values of a `--disable-features=a,b` token.
-fn feature_list(token: &str) -> Vec<String> {
-    token
-        .split_once('=')
-        .map(|(_, v)| v.split(',').filter(|f| !f.is_empty()).map(str::to_string).collect())
-        .unwrap_or_default()
-}
-
-/// `--name` or `--name=value`: the name is ASCII alphanumerics, `-`, `_` or `.`; the value is printable ASCII
-/// other than quotes (whitespace already split the tokens).
-fn valid_flag(token: &str) -> bool {
-    let Some(body) = token.strip_prefix("--") else { return false };
-    let (name, value) = match body.split_once('=') {
-        Some((n, v)) => (n, Some(v)),
-        None => (body, None),
-    };
-    let name_ok = name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    let value_ok = value.is_none_or(|v| v.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '`')));
-    name_ok && value_ok
 }
 
 /// `DEBRIEF_DATA_DIR` as an absolute path without `..`; blank means no override.
@@ -310,69 +182,6 @@ mod tests {
     }
 
     #[test]
-    fn blank_args_keep_wrys_defaults() {
-        assert_eq!(merge_browser_args(""), Ok(None));
-        assert_eq!(merge_browser_args("  \t "), Ok(None));
-    }
-
-    #[test]
-    fn msedgedriver_args_are_appended_to_the_defaults() {
-        let merged = merge_browser_args("--remote-debugging-port=0 --enable-automation")
-            .unwrap()
-            .unwrap();
-        assert_eq!(merged, format!("{WRY_DEFAULT_ARGS} --remote-debugging-port=0 --enable-automation"));
-    }
-
-    #[test]
-    fn disable_features_lists_are_merged_not_replaced() {
-        let merged = merge_browser_args("--disable-features=Foo,msPdfOOUI --x").unwrap().unwrap();
-        assert_eq!(merged, "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Foo --x");
-    }
-
-    #[test]
-    fn values_may_hold_paths_and_urls() {
-        let merged = merge_browser_args(r"--user-data-dir=C:\Temp\scoped_dir1_2 --proxy-server=http://127.0.0.1:8080").unwrap();
-        assert!(merged
-            .unwrap()
-            .ends_with(r"--user-data-dir=C:\Temp\scoped_dir1_2 --proxy-server=http://127.0.0.1:8080"));
-    }
-
-    #[test]
-    fn anything_but_flags_is_rejected() {
-        for bad in [
-            "remote-debugging-port=0",
-            "-x",
-            "--",
-            "--=1",
-            "--a b",
-            "--a=\"q\"",
-            "--a='q'",
-            "--a=`q`",
-            "--a!b",
-            "--é",
-        ] {
-            let first = bad.split_ascii_whitespace().find(|t| !valid_flag(t)).unwrap_or(bad);
-            assert_eq!(
-                merge_browser_args(bad),
-                Err(OverrideError::BadBrowserArg(first.to_string())),
-                "{bad}"
-            );
-        }
-    }
-
-    #[test]
-    fn size_limits_are_enforced() {
-        let long = format!("--a={}", "x".repeat(MAX_BROWSER_ARGS_LEN));
-        assert_eq!(merge_browser_args(&long), Err(OverrideError::BrowserArgsTooLong(long.len())));
-        let many = vec!["--a"; MAX_BROWSER_ARGS + 1].join(" ");
-        assert_eq!(
-            merge_browser_args(&many),
-            Err(OverrideError::TooManyBrowserArgs(MAX_BROWSER_ARGS + 1))
-        );
-        assert!(merge_browser_args(&vec!["--a"; MAX_BROWSER_ARGS].join(" ")).is_ok());
-    }
-
-    #[test]
     fn data_dir_must_be_absolute_without_parents() {
         assert_eq!(parse_data_dir("".as_ref()), Ok(None));
         assert_eq!(
@@ -396,8 +205,6 @@ mod tests {
         let bad = OsString::from_vec(vec![b'/', 0xff]);
         assert_eq!(parse_data_dir(&bad), Err(OverrideError::DataDirNotUnicode));
         assert_eq!(parse_open_paths(&bad), Err(OverrideError::OpenPathsNotUnicode));
-        let o = Overrides::from_lookup(true, |k| (k == BROWSER_ARGS_VAR).then(|| bad.clone()));
-        assert!(matches!(o, Err(OverrideError::BadBrowserArg(_))));
     }
 
     #[test]
@@ -423,15 +230,7 @@ mod tests {
     #[test]
     fn enabled_lookup_parses_every_variable() {
         let dir = abs("debrief-e2e");
-        let o = Overrides::from_lookup(
-            true,
-            lookup(&[(BROWSER_ARGS_VAR, "--remote-debugging-port=0"), (DATA_DIR_VAR, &dir)]),
-        )
-        .unwrap();
-        assert_eq!(
-            o.browser_args.as_deref(),
-            Some(format!("{WRY_DEFAULT_ARGS} --remote-debugging-port=0").as_str())
-        );
+        let o = Overrides::from_lookup(true, lookup(&[(DATA_DIR_VAR, &dir)])).unwrap();
         assert_eq!(o.data_dir, Some(PathBuf::from(dir)));
         assert!(o.open_paths.is_empty());
         let logs = abs("logs");
@@ -440,7 +239,6 @@ mod tests {
         assert!(Overrides::from_lookup(true, lookup(&[(OPEN_PATHS_VAR, "rel")])).is_err());
         assert_eq!(Overrides::from_lookup(true, lookup(&[])), Ok(Overrides::default()));
         assert!(Overrides::from_lookup(true, lookup(&[(DATA_DIR_VAR, "rel")])).is_err());
-        assert!(Overrides::from_lookup(true, lookup(&[(BROWSER_ARGS_VAR, "bad")])).is_err());
     }
 
     #[test]
@@ -453,14 +251,7 @@ mod tests {
     #[test]
     fn from_env_follows_the_build_profile() {
         let enabled = cfg!(debug_assertions);
-        let o = Overrides::from_lookup(
-            enabled,
-            lookup(&[
-                (BROWSER_ARGS_VAR, "--remote-debugging-port=0"),
-                (DATA_DIR_VAR, "rel"),
-                (OPEN_PATHS_VAR, "rel"),
-            ]),
-        );
+        let o = Overrides::from_lookup(enabled, lookup(&[(DATA_DIR_VAR, "rel"), (OPEN_PATHS_VAR, "rel")]));
         if enabled {
             assert!(o.is_err())
         } else {
@@ -473,7 +264,6 @@ mod tests {
     fn release_builds_ignore_the_variables() {
         // No other test of this binary reads these variables in release builds.
         let mut env = paddock_testkit::env_lock();
-        env.set(BROWSER_ARGS_VAR, "not a flag");
         env.set(DATA_DIR_VAR, "relative");
         env.set(OPEN_PATHS_VAR, "relative");
         assert_eq!(Overrides::from_env(), Ok(Overrides::default()));
@@ -481,13 +271,6 @@ mod tests {
 
     #[test]
     fn errors_name_the_variable() {
-        for e in [
-            OverrideError::BrowserArgsTooLong(1),
-            OverrideError::TooManyBrowserArgs(1),
-            OverrideError::BadBrowserArg("x".into()),
-        ] {
-            assert!(e.to_string().contains(BROWSER_ARGS_VAR));
-        }
         for e in [
             OverrideError::DataDirNotUnicode,
             OverrideError::DataDirTooLong(1),
@@ -524,30 +307,5 @@ mod tests {
         assert_ne!(id_a, instance_identifier(base, Some(&b)), "parallel runs do not share the lock");
         let suffix = id_a.strip_prefix(&format!("{base}.")).unwrap();
         assert!(suffix.starts_with("run_") && suffix.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-    }
-
-    #[test]
-    fn apply_sets_args_and_data_folder_on_the_builder() {
-        let app = crate::test_support::test_app_with_commands(None);
-        let dir = crate::test_support::scratch_dir("dev-overrides");
-        let o = Overrides {
-            browser_args: Some(WRY_DEFAULT_ARGS.into()),
-            data_dir: Some(dir),
-            open_paths: vec![],
-        };
-        let w = apply_overrides(
-            tauri::WebviewWindowBuilder::new(&app, "w-overrides", tauri::WebviewUrl::default()),
-            &o,
-        )
-        .build()
-        .unwrap();
-        assert_eq!(w.label(), "w-overrides");
-        let none = apply(tauri::WebviewWindowBuilder::new(
-            &app,
-            "w-no-overrides",
-            tauri::WebviewUrl::default(),
-        ))
-        .build();
-        assert!(none.is_ok());
     }
 }
