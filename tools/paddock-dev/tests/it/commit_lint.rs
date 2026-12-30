@@ -4,6 +4,7 @@
 
 use crate::check::{has_node, node, repo_root};
 use paddock_dev::check::commit_lint::{self, Env, Judging, RELAND_RULE_COMMIT};
+use paddock_env::{There, there};
 use paddock_testkit::TestCommand;
 use paddock_testkit::git_fixture::{copy_tree, lf_only, template_with};
 use serde_json::{Value, json};
@@ -203,7 +204,8 @@ fn a_re_land_subject_of_the_shared_table_needs_its_line_and_no_other_does() {
 /// While the JavaScript program is there, both give the same words for the same message.
 #[test]
 fn both_programs_say_the_same_of_every_kind_of_message() {
-    if !repo_root().join("conformance/src/commit-lint.mjs").is_file() || !has_node() {
+    let program = repo_root().join("conformance/src/commit-lint.mjs");
+    if matches!(there(program.metadata()), There::No) || !has_node() {
         paddock_testkit::not_measured!("the JavaScript program or node is not here");
     }
     let long = format!("feat: {}", "x".repeat(100));
@@ -237,9 +239,16 @@ fn both_programs_say_the_same_of_every_kind_of_message() {
     let hows = [(false, false), (false, true), (true, false), (true, true)];
     let ours: Vec<Vec<Vec<String>>> = messages
         .iter()
-        .map(|m| hows.iter().map(|&(landed, reland)| commit_lint::lint(m, Judging { landed, reland })).collect())
+        .map(|m| {
+            hows.iter()
+                .map(|&(landed, reland)| commit_lint::lint(m, Judging { landed, reland }))
+                .collect()
+        })
         .collect();
-    assert!(ours.iter().flatten().any(|p| p.len() > 1) && ours.iter().flatten().any(Vec::is_empty), "both outcomes");
+    assert!(
+        ours.iter().flatten().any(|p| p.len() > 1) && ours.iter().flatten().any(Vec::is_empty),
+        "both outcomes"
+    );
     let driver = r#"
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
@@ -390,9 +399,7 @@ fn commit_lint_range_a_waiver_with_a_date_does_not_apply_and_an_unused_or_other_
     let (code, out) = range(unused.path(), "HEAD~1..HEAD");
     assert_eq!(code, 0, "the waived commit is outside the range");
     assert!(!out.contains("waives nothing") && !out.contains("W003"), "{out}");
-    let (other, _) = waiver_repo(Some(&|s: &str| {
-        w(&format!("commit {}", &s[..10])).replace("C23", "C15")
-    }));
+    let (other, _) = waiver_repo(Some(&|s: &str| w(&format!("commit {}", &s[..10])).replace("C23", "C15")));
     assert_eq!(range(other.path(), "HEAD").0, 1, "waivers of other checks are ignored");
     for bad in ["commit *", "commit 5*", "commit abc", "commit 0123456789abcdef"] {
         let (d, _) = waiver_repo(Some(&|_: &str| w(bad)));
