@@ -124,20 +124,30 @@ pub fn compose(client: SharedClient, data_dir: &Path, runtime: tokio::runtime::H
     })
 }
 
-/// Puts the chat in the app: the assistant's commands and events (each turn's sink logs one line per call), and the saved
-/// apps connected in the background.
+/// The sink every turn of the chat writes to: `inner`, with one log line per call.
+pub fn logged(inner: Arc<dyn EventSink>) -> Arc<dyn EventSink> {
+    Arc::new(ChatLog(inner))
+}
+
+/// Puts the chat in the app: the assistant's commands and events, and the connected apps ([`start`]).
 pub fn install<R: Runtime>(app: &AppHandle<R>, chat: ChatState) {
-    let wrap: paddock_assistant::tauri::SinkWrap = Arc::new(|inner: Arc<dyn EventSink>| Arc::new(ChatLog(inner)) as Arc<dyn EventSink>);
-    paddock_assistant::tauri::manage_with(app, chat.assistant.clone(), Some(wrap));
+    paddock_assistant::tauri::manage_with(app, chat.assistant.clone(), Some(Arc::new(logged)));
+    let emitter = app.clone();
+    start(&chat, move |views| {
+        let _ = tauri::Emitter::emit(&emitter, CONNECTED_APPS_EVENT, views);
+    });
+    app.manage(Arc::new(chat));
+}
+
+/// Starts the chat's work behind the windows: how a connected app is opened, who hears about a change of the connected apps, and the
+/// timer that connects the saved ones.
+pub fn start(chat: &ChatState, on_change: impl Fn(&[ConnectedApp]) + Send + Sync + 'static) {
     chat.apps.set_opener(|id| {
         let title = super::apps::KNOWN.iter().find(|(k, _)| *k == id).map_or(id, |(_, t)| *t);
         let outcome = paddock_siblings::Siblings::native("pitwall").and_then(|s| s.open(id, &paddock_siblings::Handoff::Open));
         super::apps::open_words(outcome, title)
     });
-    let emitter = app.clone();
-    chat.apps.on_change(move |views| {
-        let _ = tauri::Emitter::emit(&emitter, CONNECTED_APPS_EVENT, views);
-    });
+    chat.apps.on_change(on_change);
     let apps = chat.apps.clone();
     // The connected apps' timer: saved apps connected at start, then a lost connection retried on the back-off. Once a
     // second is plenty for a person (an app comes back within a few seconds of being opened); it holds no lock between ticks.
@@ -152,7 +162,6 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, chat: ChatState) {
     if let Err(e) = spawned {
         log::warn!(target: "pitwall_chat", "connected apps: no reconnect timer ({e}); next step: Refresh tools reconnects by hand");
     }
-    app.manage(Arc::new(chat));
 }
 
 fn unavailable() -> CommandError {
@@ -346,25 +355,10 @@ pub async fn chat_attach_rules<R: Runtime>(app: AppHandle<R>) -> Result<AttachRu
 /// must read pictures. It is kept in memory until its question is sent (ADR 0023 WP-4b, WP-5). A refusal says why and what to do.
 #[tauri::command]
 pub async fn chat_attach<R: Runtime>(app: AppHandle<R>, name: String, data: String) -> Result<Attached, CommandError> {
-    use base64::Engine;
     let chat = chat_of(&app)?;
     let images = chat.provider.images();
     tauri::async_runtime::spawn_blocking(move || {
-        // The text of a base64 file is a third longer than the file: refuse by length before decoding anything.
-        if data.len() > MAX_SOURCE_BYTES / 3 * 4 + 8 {
-            log::info!(target: "pitwall_chat", "attach: refused a file of about {} bytes (over the limit)", data.len() / 4 * 3);
-            return Err(CommandError::new(
-                ErrorCode::BadRequest,
-                format!(
-                    "\"{}\" is larger than {} MiB. Attach a smaller file.",
-                    super::attach::clean_name(&name),
-                    MAX_SOURCE_BYTES / (1024 * 1024)
-                ),
-            ));
-        }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data.as_bytes())
-            .map_err(|_| CommandError::new(ErrorCode::BadRequest, "The file could not be read. Attach it again."))?;
+        let bytes = decode(&name, &data)?;
         let taken = take(&name, &bytes, &images).map_err(|r| {
             log::info!(target: "pitwall_chat", "attach: refused a file of {} bytes: {}", bytes.len(), refusal_kind(&r.0));
             CommandError::new(ErrorCode::BadRequest, r.0)
@@ -415,6 +409,26 @@ pub async fn chat_attach<R: Runtime>(app: AppHandle<R>, name: String, data: Stri
     .map_err(|e| CommandError::new(ErrorCode::Internal, format!("the attachment stopped unexpectedly: {e}")))?
 }
 
+/// The bytes of the attached file `name`. The text of a base64 file is a third longer than the file, so a file over the limit is refused
+/// by its length, before anything is decoded.
+pub fn decode(name: &str, data: &str) -> Result<Vec<u8>, CommandError> {
+    use base64::Engine;
+    if data.len() > MAX_SOURCE_BYTES / 3 * 4 + 8 {
+        log::info!(target: "pitwall_chat", "attach: refused a file of about {} bytes (over the limit)", data.len() / 4 * 3);
+        return Err(CommandError::new(
+            ErrorCode::BadRequest,
+            format!(
+                "\"{}\" is larger than {} MiB. Attach a smaller file.",
+                super::attach::clean_name(name),
+                MAX_SOURCE_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .map_err(|_| CommandError::new(ErrorCode::BadRequest, "The file could not be read. Attach it again."))
+}
+
 /// The refusal's kind for the log line (never the file's name or content).
 fn refusal_kind(words: &str) -> &'static str {
     if words.contains("can't read images") || words.contains("Choose a model") {
@@ -451,6 +465,16 @@ mod window_tests {
     use super::*;
     use crate::server_client::fake::{FakeServer, Reply};
     use serde_json::json;
+
+    #[test]
+    fn an_attached_file_is_refused_by_its_length_before_it_is_decoded() {
+        assert_eq!(decode("a.txt", "aGk=").unwrap(), b"hi");
+        let e = decode("a.txt", "not base64").unwrap_err();
+        assert_eq!(e.message, "The file could not be read. Attach it again.");
+        // Not base64 either: the answer is about the size, so nothing was decoded.
+        let e = decode("big.png", &"!".repeat(MAX_SOURCE_BYTES / 3 * 4 + 9)).unwrap_err();
+        assert_eq!(e.message, "\"big.png\" is larger than 25 MiB. Attach a smaller file.");
+    }
 
     fn model(id: &str, per_slot: Option<u32>) -> Value {
         json!({"id": id, "repo": "acme/tiny", "file": "tiny-q4.gguf", "name": "Tiny", "quant": "Q4_K_M", "sizeBytes": 400_000_000u64,

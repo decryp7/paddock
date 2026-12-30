@@ -116,34 +116,49 @@ pub fn tray<R: Runtime>(app: &AppHandle<R>, backend: impl TrayBackend<R>) -> Tra
     .popover(true)
 }
 
+/// What a chosen item means.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Act {
+    /// Show the main window.
+    Show,
+    /// Quit: by the setting, or with this choice.
+    Quit(Option<QuitChoice>),
+    /// Ask the server this. A failure is only logged: the menu has no place for it.
+    Server(&'static str, serde_json::Value),
+}
+
+/// What `action` means while serving is `paused` or not (the same item pauses and resumes).
+pub fn act_of(action: TrayAction, paused: bool) -> Act {
+    match action {
+        TrayAction::Open => Act::Show,
+        TrayAction::Quit => Act::Quit(None),
+        TrayAction::QuitAndStop => Act::Quit(Some(QuitChoice::StopServing)),
+        TrayAction::ToggleServing => Act::Server("set_serving", serde_json::json!({ "paused": !paused })),
+        TrayAction::ReleaseMemory => Act::Server("release_memory", serde_json::Value::Null),
+    }
+}
+
 /// Runs one of Pitwall's tray items (Open is the shell's).
 fn act<R: Runtime>(app: &AppHandle<R>, action: TrayAction) {
-    match action {
-        TrayAction::Open => {
+    let paused = app
+        .try_state::<SharedModel>()
+        .is_some_and(|m| m.lock().unwrap_or_else(|p| p.into_inner()).paused());
+    match act_of(action, paused) {
+        Act::Show => {
             if let Err(e) = paddock_window::tauri::reveal(app, "main") {
                 eprintln!("Pitwall: the window could not be shown ({})", e.message);
             }
         }
-        TrayAction::Quit | TrayAction::QuitAndStop => {
+        Act::Quit(forced) => {
             let app = app.clone();
-            let forced = (action == TrayAction::QuitAndStop).then_some(QuitChoice::StopServing);
-            tauri::async_runtime::spawn(async move { quit::request(&app, forced).await });
+            tauri::async_runtime::spawn(async move { quit::request_in(&app, forced).await });
         }
-        TrayAction::ToggleServing | TrayAction::ReleaseMemory => {
+        Act::Server(method, args) => {
             let Some(client) = app.try_state::<SharedClient>().map(|c| c.inner().clone()) else {
                 return;
             };
-            let paused = app
-                .try_state::<SharedModel>()
-                .is_some_and(|m| m.lock().unwrap_or_else(|p| p.into_inner()).paused());
             tauri::async_runtime::spawn(async move {
-                let result = match action {
-                    TrayAction::ToggleServing => {
-                        commands::forward(client.as_ref(), "set_serving", serde_json::json!({ "paused": !paused })).await
-                    }
-                    _ => commands::forward(client.as_ref(), "release_memory", serde_json::Value::Null).await,
-                };
-                if let Err(e) = result {
+                if let Err(e) = commands::forward(client.as_ref(), method, args).await {
                     eprintln!("Pitwall: the tray action failed ({:?})", e.code);
                 }
             });
@@ -176,6 +191,21 @@ mod tests {
             for j in i + 1..all.len() {
                 assert_ne!(all[i], all[j], "{i} vs {j}");
             }
+        }
+    }
+
+    #[test]
+    fn each_item_means_one_thing_and_the_pause_item_turns_round() {
+        let serving = |paused: bool| Act::Server("set_serving", serde_json::json!({ "paused": paused }));
+        for paused in [false, true] {
+            assert_eq!(act_of(TrayAction::ToggleServing, paused), serving(!paused));
+            assert_eq!(act_of(TrayAction::Open, paused), Act::Show);
+            assert_eq!(act_of(TrayAction::Quit, paused), Act::Quit(None), "the setting decides");
+            assert_eq!(act_of(TrayAction::QuitAndStop, paused), Act::Quit(Some(QuitChoice::StopServing)));
+            assert_eq!(
+                act_of(TrayAction::ReleaseMemory, paused),
+                Act::Server("release_memory", serde_json::Value::Null)
+            );
         }
     }
 

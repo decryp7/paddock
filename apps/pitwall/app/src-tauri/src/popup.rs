@@ -5,7 +5,7 @@
 //! The layout lives here, not in the server's settings, because it is a preference of this app (the server may run without
 //! it) and the popup must draw its widgets while the server is down.
 
-use crate::commands::{self, SharedClient};
+use crate::commands;
 use paddock_widgets::{Edit, Stored, WidgetError};
 use pitwall_core::mgmt::{CommandError, Download, ErrorCode, LiveUpdate, Overview, PitwallEvent, UpdateCheckStatus};
 use pitwall_core::updates::UpdateNotice;
@@ -16,7 +16,7 @@ use pitwall_core::widgets::{
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
 
 /// The layout's file in the data folder.
 pub const FILE_NAME: &str = "popup-widgets.json";
@@ -71,7 +71,7 @@ pub struct PopupState {
 
 /// One line in the app's log (stderr, as `live.rs` and `tray.rs` write theirs), with its cause; never user content. Every call
 /// site goes through here so the move to `paddock-log` is one change.
-fn note(what: &str, cause: impl std::fmt::Display) {
+pub(crate) fn note(what: &str, cause: impl std::fmt::Display) {
     eprintln!("Pitwall: popup: {what}: {cause}");
 }
 
@@ -221,27 +221,8 @@ impl PopupState {
 /// The shared state the Tauri app manages.
 pub type SharedPopup = Arc<PopupState>;
 
-/// Tells every window what changed since the last time, if anything.
-pub fn publish<R: Runtime>(app: &AppHandle<R>) {
-    let Some(popup) = app.try_state::<SharedPopup>() else { return };
-    if let Some(push) = popup.changed(now_ms()) {
-        if let Err(e) = app.emit(EVENT, push) {
-            note("the popup update could not be sent to the windows", e);
-        }
-    }
-}
-
-/// Reads what the live feed does not carry (downloads, recent events, model update notices) and publishes. A failed read is
-/// logged with its cause and leaves its facts unread: the widgets say "not checked yet" rather than claim "nothing".
-pub async fn refresh_extras<R: Runtime>(app: AppHandle<R>, client: SharedClient) {
-    let Some(popup) = app.try_state::<SharedPopup>().map(|p| p.inner().clone()) else {
-        return;
-    };
-    read_extras(&popup, client.as_ref()).await;
-    publish(&app);
-}
-
-/// The reads of [`refresh_extras`], without the window.
+/// Reads what the live feed does not carry (downloads, recent events, model update notices). A failed read is logged with its cause
+/// and leaves its facts unread: the widgets say "not checked yet" rather than claim "nothing".
 pub async fn read_extras(popup: &PopupState, client: &dyn crate::server_client::ServerClient) {
     if let Some(list) = read::<Vec<Download>>(client, "downloads", serde_json::Value::Null).await {
         popup.with_facts(|f| f.set_downloads(&list, now_ms()));
@@ -299,7 +280,7 @@ pub fn seed(popup: &PopupState, overview: &Overview) {
 
 #[cfg(test)]
 #[path = "popup_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 // ---- commands -------------------------------------------------------------------------------------------------------
 
@@ -337,11 +318,5 @@ pub async fn edit_popover<R: Runtime>(
     state: tauri::State<'_, SharedPopup>,
     edit: Edit<PopoverWidget>,
 ) -> Out<PopoverView> {
-    let view = state.edit(edit)?;
-    if let Some(push) = state.changed(now_ms()) {
-        if let Err(e) = app.emit(EVENT, push) {
-            note("the layout change could not be sent to the windows", e);
-        }
-    }
-    Ok(view)
+    crate::feed::edit_popup(&state, &crate::AppScreen(app), edit)
 }

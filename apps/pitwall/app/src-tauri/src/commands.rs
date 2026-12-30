@@ -372,11 +372,11 @@ rpc!(
 #[derive(Default)]
 pub struct Streams {
     next: AtomicU64,
-    tasks: Mutex<HashMap<String, tauri::async_runtime::JoinHandle<()>>>,
+    tasks: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
 }
 
 impl Streams {
-    fn register(&self, task: impl FnOnce(String) -> tauri::async_runtime::JoinHandle<()>) -> String {
+    fn register(&self, task: impl FnOnce(String) -> tokio::task::JoinHandle<()>) -> String {
         let id = format!("chat-{}", self.next.fetch_add(1, Ordering::SeqCst) + 1);
         // The table stays locked from spawning to inserting: a task that ends at once blocks in `finish` until its
         // handle is in, so `finish` always removes it and no finished stream is left behind.
@@ -419,7 +419,7 @@ pub async fn start_chat(
     let mut stream = client.open_stream("/mgmt/v1/chat", Some(body), Duration::from_secs(30)).await?;
     let s2 = streams.clone();
     Ok(streams.register(move |id| {
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             loop {
                 match stream.next_frame().await {
                     Ok(Some(frame)) => {
@@ -463,7 +463,7 @@ pub async fn chat_cancel(streams: State<'_, Arc<Streams>>, id: String) -> Result
 /// never queued behind a chat on the main thread or a busy async worker.
 pub async fn cancel_chat(streams: Arc<Streams>, id: String) -> Result<(), CommandError> {
     id.validate("id")?;
-    tauri::async_runtime::spawn_blocking(move || streams.cancel(&id))
+    tokio::task::spawn_blocking(move || streams.cancel(&id))
         .await
         .map_err(|e| CommandError::new(ErrorCode::Internal, format!("cancelling the chat stopped unexpectedly: {e}")))
 }
@@ -673,10 +673,12 @@ mod tests {
 
     #[test]
     fn a_task_that_ends_before_it_is_registered_is_not_left_in_the_table() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).build().unwrap();
+        let _entered = runtime.enter();
         let streams = Arc::new(Streams::default());
         for _ in 0..500 {
             let s = streams.clone();
-            streams.register(move |id| tauri::async_runtime::spawn(async move { s.finish(&id) }));
+            streams.register(move |id| tokio::spawn(async move { s.finish(&id) }));
         }
         let limit = std::time::Instant::now() + Duration::from_secs(60);
         while streams.running() != 0 {
@@ -796,7 +798,8 @@ mod tests {
         assert_eq!(streams.running(), 0);
     }
 
-    #[tokio::test]
+    /// The app's runtime has several threads; on one thread nothing could answer beside the hog.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_chat_can_be_cancelled_while_its_stream_hogs_a_runtime_thread() {
         use std::sync::atomic::{AtomicBool, Ordering};
         struct Hog(Arc<AtomicBool>);

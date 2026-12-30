@@ -15,12 +15,14 @@
 //! `admin.key`), the response cache, the slot saves, partial downloads and the model files themselves. Keys that reach a log
 //! or a settings file anyway (`pw_…`, `pmk_…`) are replaced by the shared redactor's prefixed-token rule.
 
+use crate::commands::{forward, SharedClient};
 use paddock_diag::{Content, Context, Section, SectionFile, SectionOutput};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::runtime::Handle;
 
 /// The largest file a section reads.
 pub const MAX_FILE: u64 = 512 * 1024;
@@ -41,9 +43,9 @@ pub trait Ask: Send + Sync {
 }
 
 /// The sections of the installed app over its data folder; `app_logs` is the app's own log folder (the built-in Logs section
-/// reads it), so a moved data folder's logs are added when they are elsewhere.
-pub fn sections<R: tauri::Runtime>(app: &tauri::AppHandle<R>, data: PathBuf, app_logs: &Path) -> Vec<Arc<dyn Section>> {
-    let mut out = pitwall_sections(data, Arc::new(Live(app.clone())));
+/// reads it), so a moved data folder's logs are added when they are elsewhere. The server is asked through `client` on `runtime`.
+pub fn sections(client: SharedClient, runtime: Handle, data: PathBuf, app_logs: &Path) -> Vec<Arc<dyn Section>> {
+    let mut out = pitwall_sections(data, Arc::new(Live { client, runtime }));
     let home = std::env::var("PITWALL_HOME").ok();
     if let Some(dir) = moved_logs(home.as_deref(), app_logs) {
         out.push(Arc::new(MovedLogs { dir }));
@@ -348,39 +350,32 @@ fn listing(dir: &Path) -> Value {
     })
 }
 
-/// The app's own client and service state, looked up when a report is made.
-struct Live<R: tauri::Runtime>(tauri::AppHandle<R>);
-
-impl<R: tauri::Runtime> Live<R> {
-    fn client(&self) -> Result<crate::commands::SharedClient, String> {
-        use tauri::Manager;
-        self.0
-            .try_state::<crate::commands::SharedClient>()
-            .map(|s| s.inner().clone())
-            .ok_or_else(|| "the app's server client is not set up".to_string())
-    }
+/// The app's own client and service state, asked when a report is made.
+struct Live {
+    client: SharedClient,
+    runtime: Handle,
 }
 
-impl<R: tauri::Runtime> Ask for Live<R> {
+impl Ask for Live {
     fn overview(&self) -> Result<Value, String> {
         static BUSY: AtomicBool = AtomicBool::new(false);
-        let client = self.client()?;
+        let (client, runtime) = (self.client.clone(), self.runtime.clone());
         bounded(&BUSY, ASK_TIMEOUT, move || {
             // Bounded here too, so the thread itself ends at the bound (not only the report's wait for it).
-            tauri::async_runtime::block_on(tokio::time::timeout(
-                ASK_TIMEOUT,
-                crate::commands::forward(client.as_ref(), "overview", Value::Null),
-            ))
-            .map_err(|_| "the server did not answer in time".to_string())?
-            .map_err(|e| e.message)
+            let asked = async { tokio::time::timeout(ASK_TIMEOUT, forward(client.as_ref(), "overview", Value::Null)).await };
+            runtime
+                .block_on(asked)
+                .map_err(|_| "the server did not answer in time".to_string())?
+                .map_err(|e| e.message)
         })
     }
 
     fn service(&self) -> Result<Value, String> {
         static BUSY: AtomicBool = AtomicBool::new(false);
-        let client = self.client()?;
+        let (client, runtime) = (self.client.clone(), self.runtime.clone());
         bounded(&BUSY, ASK_TIMEOUT, move || {
-            let state = tauri::async_runtime::block_on(tokio::time::timeout(ASK_TIMEOUT, crate::app_commands::compose_state(&client)))
+            let state = runtime
+                .block_on(async { tokio::time::timeout(ASK_TIMEOUT, crate::app_commands::compose_state(&client)).await })
                 .map_err(|_| "the service state was not read in time".to_string())?;
             serde_json::to_value(state).map_err(|e| format!("the service state could not be written: {e}"))
         })
@@ -459,6 +454,23 @@ mod tests {
             "engineSetup": { "state": "idle" },
             "token": APP_KEY,
         })
+    }
+
+    /// A report is made on a thread without a runtime; the question runs on the app's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_reports_question_reaches_the_server_from_a_plain_thread() {
+        use crate::server_client::fake::{FakeServer, Reply};
+        let server = Arc::new(FakeServer::new());
+        server.reply("overview", Reply::Ok(json!({ "server": { "pid": 7 } })));
+        let live = Live {
+            client: server.clone(),
+            runtime: Handle::current(),
+        };
+        let ask = |live: Live| std::thread::spawn(move || (live.overview(), live)).join().unwrap();
+        let (said, live) = ask(live);
+        assert_eq!(said.unwrap()["server"]["pid"], 7);
+        server.reply("overview", Reply::Err(crate::server_client::unavailable()));
+        assert!(ask(live).0.unwrap_err().contains("not running"));
     }
 
     impl Ask for Scripted {

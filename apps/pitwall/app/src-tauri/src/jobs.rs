@@ -566,9 +566,7 @@ mod tests {
         }
         assert!(perf::record("zz-exit-test", std::time::Duration::from_millis(9_000_002)));
         assert!(!read("zz-exit-test"), "not saved yet");
-        crate::flush_on_exit(&tauri::RunEvent::Ready);
-        assert!(!read("zz-exit-test"), "only the exit saves");
-        crate::flush_on_exit(&tauri::RunEvent::Exit);
+        crate::flush_on_exit();
         assert!(read("zz-exit-test"), "quitting saved what was left");
     }
 

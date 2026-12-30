@@ -105,36 +105,70 @@ impl PendingAsk {
     }
 }
 
-/// Starts quitting: arms the shell's exit watchdog first (an engine that never stops would otherwise hang the quit in
-/// `apply`; the watchdog ends the process after `crate::EXIT_STALL_LIMIT`, and the engines belong to the service, which
-/// keeps running, so nothing is lost), applies the choice about serving, then quits through the window layer.
-async fn quit_now<R: Runtime>(app: &AppHandle<R>, client: &dyn ServerClient, choice: QuitChoice, remember_choice: bool) {
-    paddock_window::tauri::arm_exit_watchdog(app, 0);
+/// What a quit needs from the windows.
+pub trait QuitWindow: Send + Sync {
+    /// Ends the process when the quit hasn't finished after [`crate::EXIT_STALL_LIMIT`].
+    fn arm_watchdog(&self);
+    /// Shows the main window; the reason when it can't be shown.
+    fn show(&self) -> Result<(), String>;
+    /// Tells the open window to ask what happens to serving.
+    fn ask(&self);
+    /// Closes the windows and ends the app.
+    fn quit(&self);
+}
+
+/// Quits: arms the watchdog first (an engine that never stops would otherwise hang the quit in [`apply`]; the engines belong to the
+/// service, which keeps running, so nothing is lost), applies the choice about serving, then ends the app.
+pub async fn quit_now(window: &dyn QuitWindow, client: &dyn ServerClient, choice: QuitChoice, remember_choice: bool) {
+    window.arm_watchdog();
     for p in apply(client, choice, remember_choice).await {
         eprintln!("Pitwall: {p}");
     }
-    paddock_window::tauri::quit(app);
+    window.quit();
 }
 
 /// The user asked to quit with `forced` (the "Quit and stop serving" items) or by the setting (`None`).
-pub async fn request<R: Runtime>(app: &AppHandle<R>, forced: Option<QuitChoice>) {
-    let client: SharedClient = app.state::<SharedClient>().inner().clone();
+pub async fn request(window: &dyn QuitWindow, pending: &PendingAsk, client: &dyn ServerClient, forced: Option<QuitChoice>) {
     let plan = match forced {
         Some(c) => Plan::Quit(c),
-        None => read_plan(client.as_ref()).await,
+        None => read_plan(client).await,
     };
     match plan {
-        Plan::Quit(choice) => quit_now(app, client.as_ref(), choice, false).await,
+        Plan::Quit(choice) => quit_now(window, client, choice, false).await,
         Plan::Ask => {
             // The dialog lives in the window: open (or focus) it, and tell it, now and when it loads. A cancelled question
-            // never reaches the window layer, so nothing is left half-quitting.
-            if let Err(e) = paddock_window::tauri::reveal(app, "main") {
-                eprintln!("Pitwall: the window could not be shown to ask about quitting ({})", e.message);
+            // never arms the watchdog, so nothing is left half-quitting.
+            if let Err(e) = window.show() {
+                eprintln!("Pitwall: the window could not be shown to ask about quitting ({e})");
             }
-            app.state::<PendingAsk>().set();
-            let _ = app.emit(ASK_EVENT, ());
+            pending.set();
+            window.ask();
         }
     }
+}
+
+/// The windows of the Tauri app.
+struct AppWindow<R: Runtime>(AppHandle<R>);
+
+impl<R: Runtime> QuitWindow for AppWindow<R> {
+    fn arm_watchdog(&self) {
+        paddock_window::tauri::arm_exit_watchdog(&self.0, 0);
+    }
+    fn show(&self) -> Result<(), String> {
+        paddock_window::tauri::reveal(&self.0, "main").map(|_| ()).map_err(|e| e.message)
+    }
+    fn ask(&self) {
+        let _ = self.0.emit(ASK_EVENT, ());
+    }
+    fn quit(&self) {
+        paddock_window::tauri::quit(&self.0);
+    }
+}
+
+/// [`request`] over the Tauri app's state.
+pub async fn request_in<R: Runtime>(app: &AppHandle<R>, forced: Option<QuitChoice>) {
+    let client: SharedClient = app.state::<SharedClient>().inner().clone();
+    request(&AppWindow(app.clone()), &app.state::<PendingAsk>(), client.as_ref(), forced).await;
 }
 
 /// The menu command "Quit Pitwall and stop serving" (the UI's `pw.quit-stop`), which the shell hands to
@@ -158,7 +192,7 @@ impl MenuQuit {
 pub fn request_from_menu<R: Runtime>(app: &AppHandle<R>, forced: Option<QuitChoice>) {
     let task = {
         let app = app.clone();
-        tauri::async_runtime::spawn(async move { request(&app, forced).await })
+        tauri::async_runtime::spawn(async move { request_in(&app, forced).await })
     };
     if let Some(slot) = app.try_state::<MenuQuit>() {
         *slot.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(task);
@@ -178,7 +212,7 @@ pub async fn quit_app<R: Runtime>(
     } else {
         QuitChoice::KeepServing
     };
-    quit_now(&app, client.as_ref(), choice, remember_choice).await;
+    quit_now(&AppWindow(app), client.as_ref(), choice, remember_choice).await;
     Ok(())
 }
 
@@ -276,6 +310,83 @@ mod tests {
         f.reply("overview", Reply::Ok(json!({"server": {"serving": "paused"}})));
         resume_if_stopped(&f).await;
         assert_eq!(f.calls().len(), 1, "a pause the user chose stays");
+    }
+
+    /// Notes each step with the number of calls the server had got by then.
+    struct Steps<'a> {
+        server: &'a FakeServer,
+        shown: Result<(), String>,
+        seen: std::sync::Mutex<Vec<(&'static str, usize)>>,
+    }
+
+    impl<'a> Steps<'a> {
+        fn new(server: &'a FakeServer) -> Steps<'a> {
+            Steps {
+                server,
+                shown: Ok(()),
+                seen: Default::default(),
+            }
+        }
+        fn note(&self, step: &'static str) {
+            self.seen.lock().unwrap().push((step, self.server.calls().len()));
+        }
+        fn seen(&self) -> Vec<(&'static str, usize)> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl QuitWindow for Steps<'_> {
+        fn arm_watchdog(&self) {
+            self.note("watchdog");
+        }
+        fn show(&self) -> Result<(), String> {
+            self.note("show");
+            self.shown.clone()
+        }
+        fn ask(&self) {
+            self.note("ask");
+        }
+        fn quit(&self) {
+            self.note("quit");
+        }
+    }
+
+    /// The watchdog comes before the server is asked to stop: a stop that never ends must not keep the app open.
+    #[tokio::test]
+    async fn quitting_arms_the_watchdog_stops_serving_and_then_ends() {
+        let server = FakeServer::new();
+        server.reply("settings", Reply::Ok(json!({"general": {"onQuit": "stopServing"}})));
+        let (window, pending) = (Steps::new(&server), PendingAsk::default());
+        request(&window, &pending, &server, None).await;
+        assert_eq!(window.seen(), [("watchdog", 1), ("quit", 2)]);
+        assert_eq!(server.calls()[1].0, "stop_serving");
+        assert!(!pending.take());
+    }
+
+    #[tokio::test]
+    async fn ask_each_time_shows_the_window_and_does_not_quit() {
+        let server = FakeServer::new();
+        server.reply("settings", Reply::Ok(json!({"general": {"onQuit": "ask"}})));
+        let mut window = Steps::new(&server);
+        window.shown = Err("no display".into());
+        let pending = PendingAsk::default();
+        request(&window, &pending, &server, None).await;
+        assert_eq!(window.seen(), [("show", 1), ("ask", 1)], "no watchdog, no quit");
+        assert_eq!(server.calls().len(), 1, "serving goes on");
+        assert!(pending.take(), "the question waits for a window, also when none could be shown");
+    }
+
+    /// "Quit Pitwall and stop serving" does what it says, whatever the setting is; a server that is gone never stops it.
+    #[tokio::test]
+    async fn quit_and_stop_serving_reads_no_setting_and_quits_without_a_server_too() {
+        let server = FakeServer::new();
+        let down = CommandError::new(ErrorCode::ServerUnavailable, "not running");
+        server.reply("stop_serving", Reply::Err(down));
+        let (window, pending) = (Steps::new(&server), PendingAsk::default());
+        request(&window, &pending, &server, Some(QuitChoice::StopServing)).await;
+        let asked: Vec<String> = server.calls().into_iter().map(|(method, _)| method).collect();
+        assert_eq!(asked, ["stop_serving"]);
+        assert_eq!(window.seen(), [("watchdog", 0), ("quit", 1)], "the window did not come back");
     }
 
     #[test]

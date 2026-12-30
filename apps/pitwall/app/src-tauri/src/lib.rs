@@ -17,6 +17,7 @@ pub mod chat_switch;
 pub mod commands;
 pub mod credentials;
 pub mod dialogs;
+pub mod feed;
 pub mod jobs;
 pub mod live;
 pub mod old_app_folders;
@@ -37,7 +38,6 @@ use commands::SharedClient;
 use paddock_shell::{AppIdentity, Builder};
 use paddock_window::tauri::{FixedPrefs, WindowConfig, Windows};
 use paddock_window::{OnClose, OpenFilesIn};
-use pitwall_core::mgmt::{LiveUpdate, Overview};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tray_model::TrayModel;
@@ -301,7 +301,10 @@ fn updater<R: Runtime>(
         .build_info(option_env!("PADDOCK_BUILD_COMMIT"), option_env!("PADDOCK_BUILD_DATE"));
     match test_dir {
         None => install_with(
-            b.service_hooks(Arc::new(update_hooks::PitwallService::new(client))),
+            b.service_hooks(Arc::new(update_hooks::PitwallService::new(
+                client,
+                tauri::async_runtime::handle().inner().clone(),
+            ))),
             app,
             key.unwrap_or_default(),
         ),
@@ -395,95 +398,33 @@ pub fn app<R: Runtime>(
     shell.tray(move |app| tray::tray(app, tray_backend)).launch(launch).add_to(builder)
 }
 
-/// Where the live feed goes: the UI's event, the tray and the popup's widgets.
-struct AppSink<R: Runtime> {
-    app: AppHandle<R>,
-    model: SharedModel,
-    popup: popup::SharedPopup,
-    client: SharedClient,
-}
+/// The Tauri app's windows and tray, as the live feed draws them.
+struct AppScreen<R: Runtime>(AppHandle<R>);
 
-impl<R: Runtime> AppSink<R> {
-    /// Reads what the feed does not carry, in the background, then tells the windows.
-    fn read_extras(&self) {
-        let (app, client) = (self.app.clone(), self.client.clone());
-        tauri::async_runtime::spawn(popup::refresh_extras(app, client));
+impl<R: Runtime> feed::Screen for AppScreen<R> {
+    fn live(&self, raw: &serde_json::Value) {
+        let _ = self.0.emit(live::EVENT, raw);
     }
-}
-
-impl<R: Runtime> live::LiveSink for AppSink<R> {
-    fn seed(&mut self, overview: &Overview) {
-        self.model.lock().unwrap_or_else(|p| p.into_inner()).seed(overview);
-        paddock_window::tauri::refresh_tray(&self.app);
-        popup::seed(&self.popup, overview);
-        popup::publish(&self.app);
-        self.read_extras();
+    fn tray(&self) {
+        paddock_window::tauri::refresh_tray(&self.0);
     }
-
-    fn update(&mut self, raw: &serde_json::Value, parsed: Option<&LiveUpdate>) {
-        let _ = self.app.emit(live::EVENT, raw);
-        if let Some(u) = parsed {
-            self.model.lock().unwrap_or_else(|p| p.into_inner()).apply(u);
-            paddock_window::tauri::refresh_tray(&self.app);
-            self.popup.with_facts(|f| f.apply(u, popup::now_ms()));
-            popup::publish(&self.app);
-            if popup::touches_updates(u) {
-                let (popup, client, app) = (self.popup.clone(), self.client.clone(), self.app.clone());
-                tauri::async_runtime::spawn(async move {
-                    popup::refresh_updates(&popup, client.as_ref()).await;
-                    popup::publish(&app);
-                });
-            }
+    fn popup(&self, push: popup::PopoverPush) {
+        if let Err(e) = self.0.emit(popup::EVENT, push) {
+            popup::note("the popup update could not be sent to the windows", e);
         }
     }
-
-    fn disconnected(&mut self) {
-        self.model.lock().unwrap_or_else(|p| p.into_inner()).set_connected(false);
-        paddock_window::tauri::refresh_tray(&self.app);
-        self.popup.with_facts(|f| f.set_disconnected(popup::now_ms()));
-        popup::publish(&self.app);
-    }
 }
 
-/// Pitwall's own set-up, after its state is managed: the live feed (UI events and the tray, reconnecting on its own),
-/// resuming serving after a "stop serving" quit and, installed on macOS, repairing a service registration launchd refuses.
+/// Pitwall's own set-up, after its state is managed ([`feed::start`]).
 fn pitwall_setup<R: Runtime>(app: &AppHandle<R>, installed: bool) {
-    let client = app.state::<SharedClient>().inner().clone();
-    let sink = AppSink {
-        app: app.clone(),
+    let feed = feed::Feed {
         model: app.state::<SharedModel>().inner().clone(),
         popup: app.state::<popup::SharedPopup>().inner().clone(),
-        client: client.clone(),
+        client: app.state::<SharedClient>().inner().clone(),
+        screen: Arc::new(AppScreen(app.clone())),
+        runtime: tauri::async_runtime::handle().inner().clone(),
     };
-    tauri::async_runtime::spawn(async move {
-        let mut sink = sink;
-        live::run(client, &mut sink).await;
-    });
-    if !installed {
-        return;
-    }
-    // Opening Pitwall after it was quit with "stop serving" resumes serving.
-    let client = app.state::<SharedClient>().inner().clone();
-    tauri::async_runtime::spawn(async move { quit::resume_if_stopped(client.as_ref()).await });
-    // After an update launchd may refuse the registered service (a rebuilt app has a new code identity on macOS):
-    // register it again in the background, so the server comes back without the user's help.
-    #[cfg(target_os = "macos")]
-    {
-        let client = app.state::<SharedClient>().inner().clone();
-        std::thread::spawn(move || {
-            // Never cancelled: the thread ends with the app.
-            let cancel = std::sync::atomic::AtomicBool::new(false);
-            // The service may only fail later (it restarts itself onto a new binary when idle), so the shared manager's
-            // start check runs again at the schedule's pace; the waits are back-off, taken from the real clock here.
-            repair_schedule::run(&mut std::thread::sleep, &mut || match service_install::on_start(&client, &cancel) {
-                Ok(started) => started,
-                Err(e) => {
-                    eprintln!("Pitwall: checking the service registration failed: {}", e.message);
-                    None
-                }
-            });
-        });
-    }
+    feed::start(feed, installed);
 }
 
 /// The app's log, kept for Report a problem (its pending repeats are written before a report, and its Logging section sets
@@ -500,7 +441,8 @@ fn diagnostics_setup<R: Runtime>(app: &AppHandle<R>) -> Result<paddock_diag::tau
     let info = paddock_diag::AppInfo::new(APP_ID, APP_NAME, VERSION, option_env!("PADDOCK_BUILD_COMMIT").unwrap_or(""));
     let data = app_state::data_dir().ok_or("Pitwall's data folder cannot be found")?;
     let mut setup = paddock_diag::tauri::Setup::new(info, dirs).settings_file(paddock_shell::logging::SHELL_SETTINGS_FILE);
-    for section in report::sections(app, data, &app_logs) {
+    let client = app.state::<SharedClient>().inner().clone();
+    for section in report::sections(client, tauri::async_runtime::handle().inner().clone(), data, &app_logs) {
         setup = setup.section(section);
     }
     setup = setup.section(std::sync::Arc::new(paddock_diag::perf::PerformanceSection::new()));
@@ -559,15 +501,17 @@ pub fn run() {
             std::process::exit(1);
         }
     };
-    app.run(|_, event| flush_on_exit(&event));
+    app.run(|_, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            flush_on_exit();
+        }
+    });
 }
 
-/// Quitting saves the Performance section's ring once more (a record since the last save would be lost otherwise).
-pub(crate) fn flush_on_exit(event: &tauri::RunEvent) {
-    if matches!(event, tauri::RunEvent::Exit) {
-        if let Err(e) = paddock_diag::perf::flush() {
-            log::warn!("the performance ring could not be saved at exit: {:?}", e.kind());
-        }
+/// The last step of a quit: saves the Performance section's ring once more (a record since the last save would be lost otherwise).
+pub fn flush_on_exit() {
+    if let Err(e) = paddock_diag::perf::flush() {
+        log::warn!("the performance ring could not be saved at exit: {:?}", e.kind());
     }
 }
 
