@@ -7,7 +7,7 @@ the part of the app that is not its window (`app/src-tauri`: start, tray, notifi
 until the GPUI version there is no program to start, and `app/src` is deleted with the other web folders. It is part of the Paddock suite and is local only: no
 cloud, no telemetry. See README.md, `docs/adr/` and `docs/suite-lessons.md` (follow every lesson in it).
 
-<!-- paddock:block rules rev=c7f4fee2 -->
+<!-- paddock:block rules rev=49d5735d -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -524,7 +524,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     user has recorded it (`[[register_growth]]` in docs/gates.toml; the finding prints the line). **Undoing a landing** is no growth in the
     lists of C53, C131, C173, C186 and C202, when each commit undoes one commit of main exactly and the entry stood on main before (the finding says how to undo;
     `check::undone`). It needs the user all the same in every other list: in C155 (approvals), C195 (npm packages with known holes) and the lists of rights, because an undo never brings a right back by itself; in
-    the lists of the JavaScript checks (C30, C71, C104, C115, C135), of docs/gates.toml (C100) and of a test, because they can't tell an undo; and when a commit changed a file that has another name
+    the lists of the JavaScript checks (C30, C71, C104, C115), of docs/gates.toml (C100) and of a test, because they can't tell an undo; and when a commit changed a file that has another name
     since. CI can't know what stood on main, so the landing's own run of `conformance` judges that, and a push to main by hand runs it too. Goldens are normalised (uid,
     names, paths, sizes), and the e2e suites use the fixed clock.
 84. **Children inherit the environment** (ER-47). Paddock: production children inherit: `paddock_proc::clean_env` keeps its kept list and every restricting variable the caller has, as the caller has it. `TestCommand` is an allow-list on purpose (ADR 0100): it clears only through `paddock_env::clear_env_pinned_from` and keeps a restricting variable only in a restricting value (a developer's `PADDOCK_DEV_DOWNLOAD=1` is dropped), and sets `RUSTUP_AUTO_INSTALL=0` when the caller's value does not restrict. Clearing needs a named policy with a kept list and never strips a restricting value. The restricting variables are the one typed list `paddock_env::RESTRICTING` (`RUSTUP_AUTO_INSTALL=0`, `CARGO_NET_OFFLINE=true|1`, `PADDOCK_DEV_DOWNLOAD=0`, `PADDOCK_TOOLCHAIN_FAILED=1`), and the only function that clears a child's environment is `paddock_env::clear_env_from` and its pinned twin: Clippy forbids `Command::env_clear` elsewhere (ADR 0100, ER-47 section). Status: in progress.
