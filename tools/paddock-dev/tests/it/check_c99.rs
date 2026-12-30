@@ -863,6 +863,20 @@ fn c99_runner_a_failed_probe_an_unfetched_dependency_a_missing_lock_and_no_works
             .unwrap()
             .contains("not measured: Cargo.lock does not exist")
     );
+    // The shared crates too: without their lock they would be one graph less, and nobody would know.
+    let shared = fixture(&[("crates/Cargo.toml", "[package]\nname = \"c\"\n"), ("crates/src/lib.rs", "")]);
+    let inputs = Inputs {
+        probe: Box::new(|_: &Path, _: bool| probe_of(&vec![c("app", &[])])),
+        sources: sources(ctrl(|_| Vec::new()), no_bins),
+    };
+    let r = run_with(shared.path(), inputs, None);
+    assert!(
+        r.iter().any(|f| f["message"]
+            .as_str()
+            .unwrap()
+            .contains("not measured: crates/Cargo.lock does not exist")),
+        "{r:?}"
+    );
     let unnamed = tree_of(&[("Cargo.toml", "[package]\nname = \"a\"\n"), ("Cargo.lock", ""), ("src/lib.rs", "")]);
     let r = run_with(unnamed.path(), never(), None);
     assert!(
@@ -927,6 +941,28 @@ fn c99_no_graph_says_the_graph_was_not_measured() {
     assert_eq!(f.len(), 1, "{f:?}");
     assert_eq!(f[0]["severity"], "warn");
     assert!(f[0]["message"].as_str().unwrap().contains("--no-graph"));
+}
+
+/// What the command line says: `--no-graph` reaches the check, and a run without `--only` names what the contract leaves out.
+#[test]
+fn c99_on_the_command_line_leaves_out_what_it_is_told_and_says_so() {
+    let d = fixture(&[(
+        "conformance/paddock.ci.json",
+        r#"{"conformance": {"skip": {"C99": "its own step"}}}"#,
+    )]);
+    let run = |more: &[&str]| {
+        let mut argv = vec!["--root", d.path().to_str().unwrap(), "--app", "fixture"];
+        argv.extend(more);
+        let argv: Vec<String> = argv.into_iter().map(String::from).collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        paddock_dev::check::conformance::run(&argv, &mut out, &mut err, &|_| None, false);
+        (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    };
+    let (out, err) = run(&["--only", "C99", "--no-graph"]);
+    assert!(out.contains("graph layers were skipped (--no-graph)"), "{out}");
+    assert!(!err.contains("not run: C99"), "a check that the run names runs: {err}");
+    let (_, err) = run(&["--no-graph"]);
+    assert!(err.contains("not run: C99, ") && err.contains("(its own step)"), "{err}");
 }
 
 #[test]
@@ -1293,6 +1329,46 @@ fn graph_c99_with_a_real_cargo_a_keyring_feature_enabled_off_macos_is_only_in_th
         panic!("the macOS probe failed")
     };
     assert_eq!(runs.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), MACOS_TARGETS);
+}
+
+/// The tables of the graph layers are kept in both hosts while a release path still runs the JavaScript check, and no case that both
+/// hosts answer reads them: a crate reviewed in one alone would be found by the other.
+#[test]
+fn c99_graph_the_reviewed_crates_are_the_same_in_both_hosts() {
+    if !crate::ported::js_module_present("C99") {
+        return;
+    }
+    let js: Value = serde_json::from_str(&crate::check::node(
+        "import * as kg from './conformance/src/util/keychain-graph.mjs';
+         process.stdout.write(JSON.stringify([[...kg.MACOS_TARGETS], [...kg.ONE_DOOR], [...kg.MACOS_ONLY_BANNED], kg.BINDING_PARENTS, kg.REVIEWED_BINARIES, kg.REVIEWED_FIXTURES]));",
+        &[],
+    ))
+    .unwrap();
+    let of = |rows: &[(&str, &str)]| {
+        rows.iter()
+            .map(|(k, v)| ((*k).to_string(), json!(v)))
+            .collect::<serde_json::Map<_, _>>()
+    };
+    let parents: BTreeMap<&str, Value> = kg::BINDING_PARENTS
+        .iter()
+        .map(|(name, rows)| (*name, Value::Object(of(rows))))
+        .collect();
+    let fixtures: BTreeMap<&str, Value> = kg::REVIEWED_FIXTURES
+        .iter()
+        .map(|(name, series, files)| (*name, json!({"series": series, "files": files})))
+        .collect();
+    let here = json!([
+        kg::MACOS_TARGETS,
+        kg::ONE_DOOR,
+        kg::MACOS_ONLY_BANNED,
+        parents,
+        of(&kg::REVIEWED_BINARIES),
+        fixtures
+    ]);
+    assert_eq!(
+        here, js,
+        "change both: keychain_graph.rs of the developer tool and conformance/src/util/keychain-graph.mjs"
+    );
 }
 
 /// The manifest and source scans over this tree. The graph layers need the registries: CI's quick job runs them over the real tree (the

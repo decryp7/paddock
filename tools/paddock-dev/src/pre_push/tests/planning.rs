@@ -855,7 +855,7 @@ fn the_self_check_rows_run_with_the_trees_own_tool_when_one_is_named() {
         goldens: Ok(vec!["check-lists".into()]),
         ..facts()
     };
-    let unrelated = json!({"conformance": false, "apps": [], "packages": {}});
+    let unrelated = json!({"conformance": false, "apps": [], "packages": {}, "c99": true});
     let planned = plan_gates(&unrelated, &change(&["tools/paddock-dev/src/lib.rs"]), &f);
     let program = |id: &str| {
         run_gates(&planned)
@@ -867,6 +867,7 @@ fn the_self_check_rows_run_with_the_trees_own_tool_when_one_is_named() {
     };
     assert_eq!(program("gates-register"), "/tree/paddock-dev");
     assert_eq!(program("goldens"), "/tree/paddock-dev");
+    assert_eq!(program("keychain"), "/tree/paddock-dev", "its tables of reviewed crates");
     assert_eq!(program("registrations"), "/x/dev", "a row of shared state stays with this program");
     assert_eq!(program("conformance"), "/x/dev");
     // Control: with no tree tool named, every dev row is this program.
