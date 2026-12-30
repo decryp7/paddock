@@ -212,6 +212,7 @@ fn an_answer_that_is_not_whole_or_of_an_unknown_form_is_not_known() {
     let row = |r: &str| format!(r#"{{"ok":true,"gates":[{r}]}}"#);
     for (name, given) in [
         ("ended by a signal, with a whole answer", ran(None, Ok(PLAN_OK))),
+        ("ended by a signal, with a whole refusal", ran(None, Ok(GRAPH_KEY_PLAN))),
         ("more output than is kept", ran(Some(0), Err("it was cut"))),
         ("ok with a bad exit code", ran(Some(5), Ok(PLAN_OK))),
         ("an error with exit 0", ran(Some(0), Ok(GRAPH_KEY_PLAN))),
