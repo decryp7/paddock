@@ -107,13 +107,13 @@ reinstall from the releases page and replace the secrets. Because the key is sha
 Installing and running on Windows and Linux, and CUDA and Vulkan engine builds, have not been verified on real
 machines yet; say so in the release notes of any early build. See [roadmap.md](roadmap.md).
 
-<!-- paddock:block releasing rev=b41eea16 -->
+<!-- paddock:block releasing rev=e85faa9d -->
 ## Releasing from a tag
 
 Releases are made by CI from the tag `pitwall-vX.Y.Z`, never from a workstation (rule 9). A local build for you to try is
 fine; it is never published.
 
-1. Make sure `main` is green in CI and the version in `tauri.conf.json`, `Cargo.toml` and `package.json` agree. The release
+1. Make sure `main` is green in CI and the version in `Cargo.toml` is the new one. The release
    notes are generated from the commits since the previous `pitwall-v*` tag (git-cliff); there is no committed changelog
    file to update.
 2. Before tagging (rule 25): `cargo deny check advisories`, one CI build with bundles (the workflow's manual run), the
@@ -128,7 +128,7 @@ fine; it is never published.
    push to main, or a run whose plan job logged `plan mode: full=true`), and the commit must be on `main` or `release/*`. The tag workflow runs the gates
    again, builds the installers on all platforms, verifies the macOS bundle (`codesign --verify --deep --strict` on the .app
    and the DMG), publishes the release with its notes and `latest.json`.
-4. After the release: install the published build (not the CI artifact) and run the app's installed-app verify script.
+4. After the release: install the published build (not the CI artifact) and go through the hand list of the release.
 <!-- /paddock:block releasing -->
 
 <!-- paddock:block first-launch rev=e18d3f38 -->

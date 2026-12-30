@@ -330,11 +330,11 @@ package.json     the one npm workspace and package-lock.json (conformance)
 - Status is never colour alone. Components never throw on odd
   input (empty series, NaN, null): they render a defined state. Every state is designed (skeleton, empty, error with
   Retry).
-- Nothing remote: no web fonts, no CDN, no icon URLs. The CSP forbids `unsafe-eval` and inline style attributes: bind
-  styles with Angular style bindings only. Never bind untrusted text with `[innerHTML]`.
+- The app brings its own fonts, icons and pictures and never loads code from the internet. Text from outside is shown as text, never as
+  markup, and is never run.
 - No backward-compatibility shims before Paddock's v1.
 - Shared Rust crates have a pure core, and the window's side is an adapter outside it; typed errors, doc comments on public items,
-  no `unwrap` on I/O or user data, bounded resources. Coverage: the goal is 99% of the lines per library, and no library below 90% (decided by the user, 28 December 2026, ADR 0050); not built yet: today one figure holds all of `crates/` to 90%, and security code has a report-only target of 99% (llvm-cov and `./dev coverage-gate` run in the nightly, a release's gates and a tag only, never on a branch or a push to main: user 2026-11-26, ADR 0116 D4), components 100%.
+  no `unwrap` on I/O or user data, bounded resources. Coverage: the goal is 99% of the lines per library, and no library below 90% (decided by the user, 28 December 2026, ADR 0050); not built yet: today one figure holds all of `crates/` to 90%, and security code has a report-only target of 99% (llvm-cov and `./dev coverage-gate` run in the nightly, a release's gates and a tag only, never on a branch or a push to main: user 2026-11-26, ADR 0116 D4).
 - Anchor every ignore rule (`/crates/target/`, not `target/`); `node_modules` (no trailing slash, so it also matches a symlink) and `*.going/` (the rest of a stopped delete) are the unanchored rules; conformance C57 fails on any tracked symlink.
 
 ## Testing and quality gates
@@ -357,12 +357,6 @@ package.json     the one npm workspace and package-lock.json (conformance)
   In `tools/paddock-dev` a program is asked through `ToolCall` or `Limits::hang_guarded()`, a build with `.builds()` or `ci_tool::build_limits()`; a fixed
   time (`.timeout`, `Limits::new`) only where the time itself is the matter, with the reason beside it (`// clock: matter — ...`).
 - **A heavy step waits only while the machine is full (decisions 584 of 2026-12-17, 696 and 700 of 2026-12-18).** `./dev` has no queue, no slots and no limit on how many builds run. A run waits once, before its first compile or test step, while every processor is in use or less memory is free than the step needs; waiters start a few seconds apart, a landing's go first, and after 10 minutes the step starts with one thread and a warning ([crates/paddock-run/README.md](crates/paddock-run/README.md#the-short-wait)). Otherwise a step runs at normal priority with no job or thread number set (decisions 605 to 607, 613, 652: cargo, nextest, Vitest and Playwright use their own defaults, and a variable you set yourself reaches the command as it is). `./dev run --look` says whether a heavy step would start now: ask it before you start another agent. Run every heavy step through `./dev`: the wait, the log and the hang detector come from it. The queue of the trials is a separate thing.
-- **No browser tests, no ESLint, few Angular specs (decision 938, 2026-12-23).** The apps move to GPUI. Every Playwright
-  spec, the kit `@decryp7/paddock-e2e`, ESLint with its preset and most Angular unit specs are removed; do not add them
-  again. A spec stays only when a change in Rust or in shared data can break a frozen Angular app and nothing else would
-  notice, or when the page alone protects the user's data. What was removed, what stays and how to bring it back:
-  [docs/plans/web-tests-removed.md](docs/plans/web-tests-removed.md). Debrief's WebDriver smoke test
-  (`e2e-tauri`) went with its page (roadmap 1706). A fix release of an Angular app is not tested in a browser.
 - **A test that starts a compiler or `cargo build` is in the build class.** Its function name starts with `build_`, and a call to
   `paddock_testkit::build_cost::charge` stands before the code that looks for or starts the build (a test of another name fails under
   nextest with the new name). Each workspace's `.config/nextest.toml` gives the class its budget from a measured cold build
@@ -477,16 +471,13 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
 ## Where logic lives
 
 - **The Rust core is the single source of truth** for data and behaviour: parsing, rules, state machines, configuration,
-  analysis and exports. Results are computed in Rust and returned through ports and Tauri commands.
-- **Angular is the presentation layer**: layout, interaction state (selection, zoom, open panels, unsaved form edits),
-  rendering and formatting of what the engine returns. It must not re-implement domain rules. If the UI needs a
-  computation (a preview, a validation, a count), add an engine operation and a command for it instead of writing it in
-  TypeScript. Small purely visual transforms are fine.
-- **The mock backend** exists for browser development and UI tests only. It mimics the contract with plausible data; it
+  analysis and exports. Results are computed in Rust and returned through ports.
+- **The window is the presentation layer**: layout, interaction state (selection, zoom, open panels, unsaved form edits),
+  rendering and formatting of what the engine returns. It must not re-implement domain rules. If the window needs a
+  computation (a preview, a validation, a count), add an engine operation for it. Small purely visual transforms are fine.
+- **A stand-in for the engine** exists for tests of a window only. It mimics the contract with plausible data; it
   is never the reference for behaviour, and a feature is not "done" until it works against the real engine.
 - **Wire types stay apart from the logic** that produces them.
-- **Until the web part goes (roadmap 1706):** Angular components never call Tauri `invoke` directly; they go through the backend
-  injected by DI token (the real one, or the mock for browser development and tests), and state lives in SignalStores.
 - Validation that matters is done in Rust; the UI may validate early for convenience, but the engine re-validates.
 
 ## Working in parallel (agents)
@@ -504,9 +495,8 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
 
 ## Style
 
-- Comments only where intent isn't obvious. Rust uses `rustfmt.toml` (max_width 140). Never run `prettier --write` on TypeScript.
-- UI: standalone components, signals, OnPush, CSS custom properties for theme tokens (dark and light), real buttons
-  and labels, sentence-case copy, verb plus object on buttons.
+- Comments only where intent isn't obvious. Rust uses `rustfmt.toml` (max_width 140).
+- Windows: colours and sizes from the theme (dark and light), sentence-case texts, verb plus object on buttons.
 - No icon fonts and no icon URLs fetched at run time.
 - Status colours always come with words; keep colours readable (contrast).
 
@@ -520,9 +510,7 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
   reading whole files; it saves context and cost.
 - Record every benchmark you quote (rule 48): first as a results block in the app's `docs/performance.md` (shared code:
   `docs/benchmarks.md`), then link it from the ADR, plan, CHANGELOG, commit or PR that quotes the number.
-- Specs never wait a fixed number of event-loop turns and never leave a patch behind (rule 49): wait on the condition
-  (`vi.waitFor`), never let an optional chain perform a test's
-  action, and patch a prototype only with `vi.spyOn` (restored after each test).
+- A test waits on the condition, never a fixed number of rounds, and leaves nothing changed behind (rule 49).
 - Spend CI only on what a change needs (rule 50): one run per branch head, none while review fixes are pending or for a
   branch already merged elsewhere, none for docs-only changes; branches run the affected plan, full gates once on main.
 - A change that touches an app's release path builds that app's installers before it lands on main (rule 54); passing tests
