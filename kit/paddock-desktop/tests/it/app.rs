@@ -184,6 +184,31 @@ fn what_cannot_be_opened_is_told_once_for_all_files(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn what_macos_asks_a_running_program_to_open_is_opened_and_the_rest_is_told(cx: &mut TestAppContext) {
+    let home = paddock_testkit::tempdir();
+    let file = home.path().join("my notes.md");
+    std::fs::write(&file, "").unwrap();
+    let [there, gone] = [file, home.path().join("gone.md")].map(|p| url::Url::from_file_path(p).unwrap().to_string());
+    let (cx, _) = run_with(cx, begin(&[], home.path()).unwrap().unwrap(), |cx| {
+        start_messages(cx);
+        drop(windows::show("main", window_options(), cx, |_, cx| cx.new(|_| Framed)));
+        Ok(None)
+    });
+    let (heard, (tell, told)) = (Heard::default(), futures::channel::mpsc::unbounded());
+    let hear = heard.clone();
+    cx.spawn(async move |cx| app::open_urls(told, SPEC, move |open, _| hear.borrow_mut().push(open), &cx).await)
+        .detach();
+    tell.unbounded_send(vec![there, gone, "kit-test://show/7".into()]).unwrap();
+    cx.run_until_parked();
+    let main = page("main", &cx).unwrap();
+    main.resize(900.0, 700.0);
+    assert!(main.shows("“gone.md” can't be opened"));
+    let heard = heard.borrow();
+    assert_eq!(heard.len(), 1);
+    assert_eq!((heard[0].what.paths.len(), heard[0].what.links.len()), (1, 1));
+}
+
+#[gpui::test]
 fn a_main_window_that_vanished_opens_again_with_a_second_start(cx: &mut TestAppContext) {
     let home = paddock_testkit::tempdir();
     let (cx, _) = run(cx, begin(&[], home.path()).unwrap().unwrap());
