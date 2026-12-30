@@ -122,6 +122,16 @@ impl<F: LogFs, C: Clock> SetupLog<F, C> {
         }
     }
 
+    /// Opens the log in the updates folder of a package for Linux, once that folder is known to be safe.
+    #[cfg(unix)]
+    pub(crate) fn in_updates(_safe: &crate::linux::Updates, fs: F, clock: C) -> Self {
+        SetupLog {
+            fs,
+            clock,
+            dropped: 0,
+        }
+    }
+
     /// Lines that could not be written.
     pub fn dropped(&self) -> u32 {
         self.dropped

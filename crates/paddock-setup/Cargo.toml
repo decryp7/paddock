@@ -23,6 +23,8 @@ test-reads = ["crates/paddock-proc/src/installed.rs"]
 # Test-only seams of the Windows tests (user decision 313; docs/plans/setup-vm-tests-unelevated.md): the machine registry root (S1). OFF in every shipped build:
 # `self-test` prints `seams=present` with it, and a release must refuse that (the bundler of the GPUI apps brings the check back, roadmap 1597).
 test-seams = []
+# The app's side of an update (`wiring::installs`). Off for the program itself, which only checks and installs.
+app = ["paddock-updater/place"]
 
 [lib]
 doctest = false # doctests are off (crates/README.md, "Doctests")
@@ -40,15 +42,19 @@ paddock-service = { workspace = true }
 paddock-updater = { workspace = true }
 # What the program stopper reports (`stop.rs`); the stopping itself is Windows only.
 paddock-proc = { workspace = true }
+# The one reader of a file's names and size by its handle, the one file lock and the one question whether a file is there.
+paddock-env = { workspace = true }
 semver = "1"
 base64 = "0.22"
 thiserror = "2"
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
+# Opening the download without following a link, and the rights of new files (`src/linux/`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # The native glue (`src/native/`): registry, tokens, handles, security descriptors, the mutex and the process start.
 [target.'cfg(windows)'.dependencies]
-# The family's one reader of an open file's names and size by its handle (`handle_info`).
-paddock-env = { workspace = true }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -65,7 +71,5 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 # The throw-away update key of the tests, and `Signed::pretend`: what the check of a signature gives back, for the tests of what comes after it (rule 99).
 paddock-updater = { workspace = true, features = ["test-support"] }
-# The one constructor of a program's Command (the fake installer example).
-paddock-env = { workspace = true }
 tempfile = "3"
 paddock-testkit = { workspace = true }

@@ -1,10 +1,10 @@
-//! The file behind `setup.log` (native glue).
+//! The file behind `setup.log`.
 
 use crate::log::{Clock, LogFs};
 use std::io::Write;
 use std::path::PathBuf;
 
-/// `setup.log` in `$INSTDIR\updates\`.
+/// `setup.log`, in a folder that only an administrator may change.
 pub struct FileLog {
     path: PathBuf,
 }

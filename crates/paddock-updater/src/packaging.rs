@@ -58,6 +58,16 @@ impl Packaging {
         }
     }
 
+    /// The version in what [`Packaging::version`] writes, as the system tells it of an installed package. `None` when it can't be one of ours.
+    pub fn read_version(self, written: &str) -> Option<semver::Version> {
+        let of_system = matches!(self, Packaging::Deb | Packaging::Rpm);
+        if of_system && written.contains(['-', '+']) {
+            return None;
+        }
+        // conformance: dropped-error — the text is no version of ours, which is what `None` says
+        semver::Version::parse(&written.replace('~', "-")).ok()
+    }
+
     /// The kind that a note names. `None` when it is none of ours, for example one of a newer version.
     pub fn of_note(note: &str) -> Option<Packaging> {
         Packaging::ALL.into_iter().find(|kind| kind.note() == note)
@@ -77,6 +87,35 @@ pub fn note_of(program: &Path) -> Option<PathBuf> {
     })
 }
 
+/// The text of the file for `/usr/share/polkit-1/actions/`: with it the password question says what it is for. Without the file the system asks
+/// for the same password, and shows the program's path instead. `id` is the app's identifier, such as `net.example.sample`, which has to be
+/// the beginning of the file's name.
+pub fn policy(id: &str, name: &str, program: &str) -> String {
+    let [id, name, program] = [id, name, program].map(|text| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    });
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD polkit Policy Configuration 1.0//EN" "http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
+<policyconfig>
+  <action id="{id}.update">
+    <description>Install an update of {name}</description>
+    <message>{name} wants to install an update.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">{program}</annotate>
+  </action>
+</policyconfig>
+"#
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,6 +128,30 @@ mod tests {
         for strange in ["", "app", "App\n", "app\r\n", "app\napp\n", "msi\n"] {
             assert_eq!(Packaging::of_note(strange), None, "{strange:?}");
         }
+    }
+
+    #[test]
+    fn a_version_that_the_system_tells_is_read_back() {
+        for version in ["1.2.0", "1.3.0-rc.1"] {
+            let version: semver::Version = version.parse().unwrap();
+            for kind in Packaging::ALL {
+                assert_eq!(
+                    kind.read_version(&kind.version(&version)),
+                    Some(version.clone())
+                );
+            }
+        }
+        for strange in ["", "1:1.2.0", "1.2.0-1", "1.2.0+b1", "1.2", "1.2.0~"] {
+            assert_eq!(Packaging::Deb.read_version(strange), None, "{strange:?}");
+        }
+    }
+
+    #[test]
+    fn the_policy_names_the_program_and_asks_for_an_administrator() {
+        let text = policy("net.example.a", "A & B", "/usr/lib/A B/paddock-setup");
+        assert!(text.contains("<message>A &amp; B wants"), "{text}");
+        assert!(text.contains("exec.path\">/usr/lib/A B/paddock-setup</annotate>"));
+        assert_eq!(text.matches(">auth_admin<").count(), 3);
     }
 
     #[test]

@@ -248,7 +248,7 @@ pub(crate) fn end_as(way: Way, cx: &mut App, then: impl FnOnce(&mut App) + 'stat
                 Step::Works => work(cx).await,
                 Step::Installs => {
                     let did = install_beside(way, cx).await;
-                    starts_itself = cfg!(windows) && matches!(did, Some(ExitAction::Installed { relaunch: true }));
+                    starts_itself = way == Way::Update && matches!(did, Some(ExitAction::Installed { relaunch: false }));
                     stays_unless(did.is_some() || way != Way::Update)
                 }
                 Step::Runs | Step::Over => break,

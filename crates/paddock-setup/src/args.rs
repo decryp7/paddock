@@ -141,13 +141,13 @@ pub enum UsageError {
 }
 
 /// The options of one command: each is taken once by name; what is left at the end is an error.
-struct Options {
+pub(crate) struct Options {
     items: Vec<(String, Option<String>)>,
 }
 
 impl Options {
     /// Splits `--name value` pairs and bare `--flag`s. A token that does not start with `--` after a flag is its value.
-    fn collect(rest: &[String]) -> Result<Options, UsageError> {
+    pub(crate) fn collect(rest: &[String]) -> Result<Options, UsageError> {
         for a in rest {
             if a.len() > MAX_ARG {
                 return Err(UsageError::Invalid {
@@ -179,7 +179,7 @@ impl Options {
         Some(self.items.remove(at).1)
     }
 
-    fn required(&mut self, name: &'static str) -> Result<String, UsageError> {
+    pub(crate) fn required(&mut self, name: &'static str) -> Result<String, UsageError> {
         match self.take(name) {
             None => Err(UsageError::Missing(name)),
             Some(None) => Err(UsageError::NoValue(name.to_string())),
@@ -200,7 +200,39 @@ impl Options {
         matches!(self.take(name), Some(None))
     }
 
-    fn finish(self) -> Result<(), UsageError> {
+    /// What was announced of an update: its signature, version and size.
+    pub(crate) fn announced(&mut self) -> Result<(String, Version, Option<u64>), UsageError> {
+        let o = self;
+        let signature = o.required("--signature")?;
+        if signature.len() > MAX_SIGNATURE_TEXT
+            || !signature
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        {
+            return Err(UsageError::Invalid {
+                option: "--signature",
+                reason: "expected the base64 text of the signature (at most 1 KiB), not a path",
+            });
+        }
+        let version =
+            Version::parse(&o.required("--version")?).map_err(|_| UsageError::Invalid {
+                option: "--version",
+                reason: "not a semantic version",
+            })?;
+        let size = match o.optional("--size")? {
+            None => None,
+            Some(s) => Some(s.parse::<u64>().map_err(|_| UsageError::Invalid {
+                option: "--size",
+                reason: "not a number of bytes",
+            })?),
+        };
+        if !o.flag("--restart") {
+            return Err(UsageError::Missing("--restart"));
+        }
+        Ok((signature, version, size))
+    }
+
+    pub(crate) fn finish(self) -> Result<(), UsageError> {
         match self.items.into_iter().next() {
             None => Ok(()),
             Some((name, _)) => Err(UsageError::Unexpected(name)),
@@ -290,32 +322,7 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
                         _ => "not a plain local path",
                     },
                 })?;
-            let signature = o.required("--signature")?;
-            if signature.len() > MAX_SIGNATURE_TEXT
-                || !signature
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
-            {
-                return Err(UsageError::Invalid {
-                    option: "--signature",
-                    reason: "expected the base64 text of the signature (at most 1 KiB), not a path",
-                });
-            }
-            let version =
-                Version::parse(&o.required("--version")?).map_err(|_| UsageError::Invalid {
-                    option: "--version",
-                    reason: "not a semantic version",
-                })?;
-            let size = match o.optional("--size")? {
-                None => None,
-                Some(s) => Some(s.parse::<u64>().map_err(|_| UsageError::Invalid {
-                    option: "--size",
-                    reason: "not a number of bytes",
-                })?),
-            };
-            if !o.flag("--restart") {
-                return Err(UsageError::Missing("--restart"));
-            }
+            let (signature, version, size) = o.announced()?;
             Command::ApplyUpdate {
                 file,
                 signature,

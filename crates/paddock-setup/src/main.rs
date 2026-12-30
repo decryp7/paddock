@@ -22,8 +22,13 @@ fn run(args: &[String]) -> i32 {
     paddock_setup::native::main(args)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn run(args: &[String]) -> i32 {
+    paddock_setup::linux::main(args)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn run(_args: &[String]) -> i32 {
-    eprintln!("paddock-setup runs on Windows only");
+    eprintln!("paddock-setup runs on Windows and Linux only");
     paddock_setup::exit::Exit::Failed.code()
 }

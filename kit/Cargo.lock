@@ -5695,6 +5695,7 @@ dependencies = [
  "paddock-panels",
  "paddock-service",
  "paddock-settings",
+ "paddock-setup",
  "paddock-startup",
  "paddock-testkit",
  "paddock-updater",
@@ -5959,6 +5960,22 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "paddock-setup"
+version = "1.2.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "paddock-env",
+ "paddock-proc",
+ "paddock-service",
+ "paddock-updater",
+ "paddock-workspace-hack",
+ "semver",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
