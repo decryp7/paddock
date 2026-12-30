@@ -292,13 +292,14 @@ fn what_could_not_look_is_read_from_a_file_with_other_parts() {
     assert_eq!(ran(&other.to_string()), Ok(whole));
     // A job that was left out or still goes says nothing of its tests.
     let mut report = everything();
-    let names = |r: &Report| ran(&write(r)).unwrap().jobs.into_iter().map(|j| j.name).collect::<Vec<_>>();
-    for outcome in [Outcome::DidNotRun(Err("why".into())), Outcome::Open] {
+    let mut jobs = |outcome| {
         report.jobs[0].outcome = outcome;
-        assert!(!names(&report).contains(&report.jobs[0].name));
+        ran(&write(&report)).unwrap().jobs.len()
+    };
+    let with = jobs(Outcome::Failed);
+    for outcome in [Outcome::DidNotRun(Err("why".into())), Outcome::Open] {
+        assert_eq!(jobs(outcome.clone()), with - 1, "{outcome:?}");
     }
-    report.jobs[0].outcome = Outcome::Failed;
-    assert!(names(&report).contains(&report.jobs[0].name), "control");
     for (key, value) in [
         ("notMeasured", serde_json::json!({"notKnown": "why"})),
         ("jobs", Value::Null),
