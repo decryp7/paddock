@@ -519,18 +519,21 @@ async fn work(cx: &mut AsyncApp) -> Event {
 
 /// Installs the update while the windows go on. `None`: it isn't ready any more.
 async fn install_beside(way: Way, cx: &mut AsyncApp) -> Option<ExitAction> {
-    let (done, installed) = oneshot::channel::<()>();
     // An installer may end the program itself, and that is no crash.
     let done_mark = cx.update(|cx| {
         // The new version is wanted now, and not at some later start.
         if way != Way::Quit && !updates::prepare(cx) {
             return None;
         }
-        ending(cx).installing = Some(installed.shared());
         Some(Program::is_done(cx))
     })?;
     store(done_mark, cx).await;
-    let installs = cx.update(|cx| updates::installer(cx));
+    // Only now, and at once with its begin: the system's end waits for what is announced here, while this task stands still.
+    let (done, installed) = oneshot::channel::<()>();
+    let installs = cx.update(|cx| {
+        ending(cx).installing = Some(installed.shared());
+        updates::installer(cx)
+    });
     let did = cx.background_executor().spawn(async move {
         let _done = done;
         installs()
@@ -597,6 +600,7 @@ fn by_the_system(cx: &mut App) {
                 match ending(cx).installing.clone() {
                     // Its end is all that counts; the updater notes how it went.
                     Some(installing) => drop(cx.foreground_executor().block_on(installing)),
+                    None if !waits => log::warn!("the update that is ready isn't installed at this end: the system gives little time"),
                     None => {
                         store_now(Program::is_done(cx), cx);
                         // The updater notes how it went.
