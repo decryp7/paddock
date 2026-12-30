@@ -36,7 +36,7 @@ use crate::git_ask::Ancestry;
 use crate::job_outcome::JobOutcome;
 use crate::plan_since::workflow_file;
 use crate::run_scope::{ExpectedMap, lookup};
-use paddock_ci_config::jobs::{self, PROJECT_OUTPUTS};
+use paddock_ci_config::jobs;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -411,9 +411,13 @@ impl Touched {
             _ => return true,
         };
         projects.iter().any(|p| {
-            self.flags.contains(p.as_str())
-                || (p == jobs::APPS_PROJECT && !self.apps.is_empty())
-                || PROJECT_OUTPUTS.iter().any(|(_, id, key)| id == p && self.flags.contains(*key))
+            if p == jobs::APPS_PROJECT {
+                return !self.apps.is_empty();
+            }
+            // The plan asked here is main's, the run's jobs are the branch's: a project that this plan has no flag for (a workspace that the
+            // branch brings) is not known to be untouched, so it counts as reached.
+            let known = crate::plan_graph::PROJECT_KEYS.iter().find(|(_, id)| id == p);
+            known.is_none_or(|(key, _)| self.flags.contains(*key))
         })
     }
 }
