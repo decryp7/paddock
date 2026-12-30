@@ -226,7 +226,7 @@ pub trait NotificationAccess: Send + Sync {
 }
 
 /// [`NotificationAccess`] over the OS notifier's [`Toaster`](paddock_health::notify::os::Toaster): the permission, the
-/// request (the plugin's `request_permission`) and opening the system's notification settings (macOS, Windows and GNOME)
+/// request and opening the system's notification settings (macOS, Windows and GNOME)
 /// are the toaster's own, so an app wires nothing. The closures replace one of them (an app with a platform page of its own).
 pub struct ToasterAccess {
     toaster: Arc<dyn paddock_health::notify::os::Toaster>,

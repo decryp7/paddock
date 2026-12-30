@@ -13,7 +13,6 @@ const MAX_ID: usize = 32;
 
 /// What the About window shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AboutInfo {
     pub app_name: String,
@@ -36,7 +35,6 @@ pub struct AboutInfo {
 
 /// A legal document's id and title (its text is fetched on request).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct LegalDocInfo {
     pub id: String,
@@ -75,7 +73,7 @@ pub struct About {
 }
 
 impl About {
-    /// `version` is the app's package version (Tauri's `package_info().version`).
+    /// `version` is the app's package version.
     pub fn new(app_name: &str, version: &str, records: Arc<RecordStore>) -> About {
         About {
             info: AboutInfo {

@@ -8,7 +8,6 @@ use serde::Serialize;
 
 /// An update found by a check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     pub version: String,
@@ -18,13 +17,11 @@ pub struct UpdateInfo {
     /// RFC 3339.
     pub pub_date: Option<String>,
     /// Download size in bytes, when the release says.
-    #[cfg_attr(test, ts(type = "number | null"))]
     pub size: Option<u64>,
 }
 
 /// Where the updater is. On the wire: `{ kind: 'available', info: {...} }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum UpdatePhase {
     /// This build cannot verify updates (no public key or no release address): checking is off for good.
@@ -33,7 +30,6 @@ pub enum UpdatePhase {
     Idle,
     /// A check runs as job `job` (cancel it to stop).
     Checking {
-        #[cfg_attr(test, ts(type = "number | null"))]
         job: Option<u64>,
     },
     UpToDate,
@@ -43,7 +39,6 @@ pub enum UpdatePhase {
     /// The download (and then the signature check) runs as job `job`; its phases carry the progress.
     Downloading {
         info: UpdateInfo,
-        #[cfg_attr(test, ts(type = "number | null"))]
         job: Option<u64>,
     },
     /// Downloaded and its signature verified.
@@ -63,7 +58,6 @@ pub enum UpdatePhase {
     },
     /// `info` is kept when there is something to retry.
     Failed {
-        #[cfg_attr(test, ts(as = "crate::error::UpdateErrorDto"))]
         error: UpdateError,
         info: Option<UpdateInfo>,
     },

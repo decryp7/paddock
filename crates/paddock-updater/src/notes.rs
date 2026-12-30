@@ -18,7 +18,6 @@ const MAX_GROUPS: usize = 32;
 
 /// One release's notes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseNotes {
     pub version: String,
@@ -29,7 +28,6 @@ pub struct ReleaseNotes {
 
 /// One group of a release (Added, Changed, Fixed…). Items are plain text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct NotesGroup {
     pub title: String,
@@ -38,7 +36,6 @@ pub struct NotesGroup {
 
 /// What What's New shows: the running version and its notes (`None`: the changelog has none for it).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WhatsNew {
     pub version: String,
@@ -47,7 +44,6 @@ pub struct WhatsNew {
 
 /// What the start-up check decides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum WhatsNewDecision {
     /// The app was updated to a version with notes: open What's New once.

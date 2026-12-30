@@ -58,7 +58,6 @@ impl Channel {
 
 /// A channel on the wire (its address is not the UI's business; the host is in [`UpdateStatus::endpoint_host`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelInfo {
     pub id: String,
@@ -76,7 +75,6 @@ pub trait PreferenceStore: Send + Sync {
 
 /// The update preferences the user sets (kept by the [`PreferenceStore`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
     /// Check a minute after start and then daily (off by default; nothing is downloaded without asking).
@@ -87,14 +85,12 @@ pub struct Preferences {
 
 /// What the Updates UI shows, after every change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStatus {
     /// The running version (rule 6: the UI shows this, never a copy of its own).
     pub current_version: String,
     pub phase: UpdatePhase,
     /// Seconds since 1970 of the last finished check.
-    #[cfg_attr(test, ts(type = "number | null"))]
     pub last_checked: Option<u64>,
     pub auto_check: bool,
     pub channel: String,
@@ -124,7 +120,7 @@ pub struct Package<'a> {
     pub size: Option<u64>,
 }
 
-/// Installs a verified package. The adapter's is `tauri-plugin-updater` (it verifies the signature again); tests use a fake.
+/// Installs a verified package. The app gives its own ([`ElevatedHandoff`](crate::ElevatedHandoff) for a per-machine app); tests use a fake.
 pub trait Installer: Send + Sync {
     /// Installs `package`. `relaunch`: the installer starts the new version (Windows' installer does that itself and ends
     /// this process).

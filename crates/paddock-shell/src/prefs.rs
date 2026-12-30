@@ -19,7 +19,7 @@ pub(crate) fn preferences_of(values: &ValidValues) -> Preferences {
 
 /// The `pd.updates` section, applied to `updater` (held weakly: the settings outlive nobody, but must not keep the
 /// updater alive).
-pub(crate) fn section(updater: &Arc<Updater>) -> Option<Arc<dyn Configurable>> {
+pub fn section(updater: &Arc<Updater>) -> Option<Arc<dyn Configurable>> {
     let channels = updater.status().channels;
     let pairs: Vec<(&str, &str)> = channels
         .iter()

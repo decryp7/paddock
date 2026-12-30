@@ -2111,19 +2111,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "paddock-files"
-version = "0.1.0"
-dependencies = [
- "log",
- "paddock-commands",
- "paddock-env",
- "paddock-proc",
- "paddock-workspace-hack",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "paddock-health"
 version = "0.2.0"
 dependencies = [
@@ -2340,11 +2327,8 @@ dependencies = [
  "base64 0.22.1",
  "log",
  "minisign-verify",
- "paddock-commands",
- "paddock-dialogs",
  "paddock-download",
  "paddock-env",
- "paddock-files",
  "paddock-jobs",
  "paddock-limits",
  "paddock-workspace-hack",
@@ -2426,14 +2410,11 @@ dependencies = [
  "serde",
  "serde_core",
  "serde_json",
- "slab",
  "smallvec",
- "socket2",
  "subtle",
  "syn 2.0.119",
  "syn 3.0.9",
  "sysinfo",
- "tar",
  "thiserror 2.0.21",
  "time",
  "time-macros",
