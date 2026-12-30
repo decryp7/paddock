@@ -770,6 +770,22 @@ mod tests {
         assert!(!dir.try_exists().unwrap(), "it goes with the window");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_store_folder_stays_while_it_is_not_known_whether_the_new_store_is_in_it() {
+        let t = crate::test_support::TempDir::new("engine-replace-loop");
+        let engine = Engine::new(local::host(), t.0.join("stores"), "main", Profile::default_profile());
+        let dir = engine.store().unwrap().store_dir();
+        // A link to itself: its place can't be found out, and removing it would work.
+        let looped = t.0.join(format!("main-{}-0", std::process::id()));
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+        engine
+            .reopen(&dir, StoreKind::Scratch(OwnStore::made_here(&looped).unwrap()))
+            .unwrap();
+        engine.reopen(&dir, StoreKind::Project).unwrap();
+        assert!(looped.symlink_metadata().is_ok());
+    }
+
     /// A job that outlives its window asks for the store once more: a new one would stay open, with its folder.
     #[test]
     fn a_closed_window_opens_no_new_store() {
