@@ -173,6 +173,7 @@ mod tests {
             "",
             "guard",
             "self-test|--dir|/",
+            "--self-test|--dir|/",
             "apply-update|--file|a.deb|--signature|c2ln|--version|1.2.0|--restart",
             "apply-update|--file|/a.deb|--signature|/a.sig|--version|1|--restart",
             "apply-update|--file|/a.deb|--signature|c2ln|--version|1.2.0|--installed|1.0.0|--restart",
