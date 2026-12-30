@@ -702,20 +702,6 @@ adr = "0041"
   delete_by = "pitwall-v1.3.0"
   note = "A test-only async wait helper inside the commands module's tests."
 
-[[mechanism]]
-id = "ts-test-settle"
-title = "Settling a component fixture in a spec on a fake clock, not on real time"
-canonical = "@decryp7/paddock-ui/testing"
-paths = ["ui/projects/paddock-ui/testing/**"]
-status = "planned"
-adr = "0041"
-
-  [[mechanism.copy]]
-  paths = ["apps/dyno/app/src/testing/settle.ts"]
-  owner = "dyno"
-  delete_by = "dyno-v1.3.0"
-  note = "The fake-clock settle (settle, useSettleClock, untilResolved); it moves to @decryp7/paddock-ui/testing (ADR 0041 WP-3, and ADR 0082 §3 `settleUntil`/`untilState`) and the apps then call it. `untilResolved` is the `until` copy: audit 2026-11-22."
-
 # Per-machine Windows install (family ADR 0053)
 # =====================================================================================================================
 

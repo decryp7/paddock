@@ -1,7 +1,7 @@
 # Releasing Dyno (and signed updates)
 
 > Releases nothing until its GPUI version (roadmap 1706). The workflows, actions and scripts named below that built, checked (`check-bundle.sh`,
-> `check-per-machine-installer.mjs`, `macos-verify-bundle.sh`) and published the installers are gone; the bundler of the GPUI apps brings the checks back. This page
+> `check-per-machine-installer.mjs`, `macos-verify-bundle.sh`), signed the helper (`sidecar.mjs`, `sign-helper.mjs`) and published the installers are gone; the bundler of the GPUI apps brings the checks back. This page
 > tells how it was done.
 
 A `dyno-v*` tag on `main` runs `.gitea/workflows/dyno-release.yml` (repo root): first the gates (Dyno's legs of `ci.yml`, WebKit e2e included), then the shared `app-release.yml`, whose `bundle` jobs build the installers (Windows NSIS on the
@@ -172,6 +172,8 @@ to keep its bytes:
 The apps are not signed or notarized: updates are protected by the family update key, and paid certificates would be needed to remove the OS warnings (decision 2026-11-05). The release workflow appends a "First launch" section to every release's notes (and so to `latest.json`) explaining **Open Anyway** (macOS) and **More info > Run anyway** (Windows SmartScreen).
 
 ## The helper's signature (macOS) and how to test it locally
+
+The scripts went with the web page (30 December 2026); commit `968897dd93` still has them. The bundler will sign the helper (roadmap 1597).
 
 The macOS helper that the one password prompt copies into `/Library/PrivilegedHelperTools` is verified by the elevated install
 against a minisign signature made with the family update key (security review of the helper install; ADR 0027 amendment).

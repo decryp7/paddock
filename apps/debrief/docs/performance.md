@@ -59,7 +59,6 @@ the `perf script` importer;
 | CPU, memory and idle gates (D7): idle ≤ 0.5% of a core and ≤ 1 wake-up/s; catalogue ≤ 512 MB; import ≤ 6 s and ≤ 32 CPU-s per GB; post-import ≤ 20 CPU-s/GB; name rebuild ≤ 1 s at 50k groups | as listed | [research/2026-10-28-cpu-memory.md](research/2026-10-28-cpu-memory.md) §4 | nothing yet (`bench/budgets.toml` and `regress_1_2.rs` are planned, not written) |
 | Profile operations | 100–2000 ms each | [profiling.md](profiling.md#performance) | `debrief-profile` `perf.rs` |
 | Start-up marks (macOS) | `startup-budgets.json` at `d4a3f7b985` | Paddock rule 16, [ADR 0058](adr/0058-startup-contract-and-window-watchdog.md) | nothing since roadmap 1706 |
-| First-paint JS | main 1355 kB, About 480 kB, pop-out not budgeted yet (apps/debrief/paddock.conformance.json) | Paddock rule 35 | `paddock-conformance window-weight` |
 
 ## Results history: engine, store and memory (newest first)
 
@@ -766,8 +765,8 @@ consumers. How to measure: `npx ng build --stats-json`, then group `dist/app/bro
 `bootstrap` imports `app` and `app.config` dynamically. The real first-paint set is the static-import closure of the
 chunks for `src/main.ts`, `src/bootstrap.ts`, `src/app/app.ts` and `src/app/app.config.ts` (for a pop-out `popout-shell.ts`
 replaces `app.ts`; for a dialog window the dialog shell, its bootstrap and its content). `paddock-conformance window-weight`
-measures it from `dist/app/browser-stats.json` (`npx ng build --stats-json`, then `npm run check:window-weight`;
-which does both, reads the budgets from `windowWeight` in `apps/debrief/paddock.conformance.json`) and prints the heaviest chunks and packages. CI runs it after the frontend build.
+measures it from `dist/app/browser-stats.json` (`npx ng build --stats-json`, then `npm run check:window-weight`,
+which does both) and prints the heaviest chunks and packages. The page, its budgets and this program are gone since 30 December 2026 (roadmap 1706); the numbers below are history.
 
 | Measure | Before | After | Budget (measured + 10%) |
 |---|---|---|---|

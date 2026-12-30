@@ -1,5 +1,4 @@
-//! The wire types the UI sees: `AgentStatus` and `CommandError` of `app/src/app/core/api.types.ts`
-//! (camelCase JSON). Everything else the UI receives is `dyno_core`'s own JSON.
+//! The wire types the UI sees: `AgentStatus` and `CommandError` (camelCase JSON). Everything else the UI receives is `dyno_core`'s own JSON.
 
 use dyno_core::protocol::{AgentError, ErrorCode as AgentCode};
 use serde::Serialize;

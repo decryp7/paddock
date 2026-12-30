@@ -396,7 +396,7 @@ fn conformance_run(inv: &Invocation) -> Option<ConfRun> {
         .or_else(|| tokens.windows(2).position(|w| is_dev(w[0]) && w[1] == "conformance").map(|i| i + 1))?;
     let rest = &tokens[at + 1..];
     if rest.first().is_some_and(|t| !t.starts_with("--")) {
-        return None; // a subcommand: commit-lint, sync, run, list, window-weight
+        return None; // a subcommand: commit-lint, sync, run, list
     }
     let flag = |name: &str| {
         rest.iter()

@@ -5,7 +5,7 @@
 //!    one manifest (it used to be a copy in every app); [`Build`] writes it to `OUT_DIR`, links it into every binary of the
 //!    crate (`rustc-link-arg` covers tests) and tells tauri-build not to add its own.
 //! 2. **Empty placeholders for the sidecars.** tauri-build requires every `bundle.externalBin` file to exist, even for
-//!    `cargo check` and tests. Bundles build the real ones first (`paddock-sidecar`, in `@decryp7/paddock-conformance`);
+//!    `cargo check` and tests. Bundles build the real ones first (the bundler, roadmap 1597);
 //!    elsewhere an empty file stands in, which the app reports as missing when asked to start it. A real file is never
 //!    overwritten.
 //!    While any sidecar is still a placeholder, tauri-build is told there is no `externalBin` (`sidecars`): it would copy

@@ -730,9 +730,7 @@ fn renovate_covers_every_workspace_and_one_npm_workspace_has_one_lock() {
     assert!(extra.is_empty(), "{extra:?}");
     let root = json("package.json");
     let ws: Vec<&str> = root["workspaces"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-    for w in ["ui", "apps/*/app"] {
-        assert!(ws.contains(&w), "{w}");
-    }
+    assert!(ws.contains(&"ui"), "{ws:?}");
     let names: Vec<String> = ws
         .iter()
         .filter(|w| !w.contains('*'))

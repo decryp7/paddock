@@ -14,7 +14,7 @@ use std::time::Duration;
 /// The id of the "Quit and stop measuring" entry in the tray menu.
 pub const QUIT_STOP_ID: &str = "dyno.quit-stop";
 
-/// The command id of the same entry in the menu bar (the UI's contribution, `paddock-manifest.json`).
+/// The command id of the same entry in the menu bar (the UI's own contribution).
 pub const QUIT_STOP_COMMAND: &str = "dy.quit-stop";
 
 /// The menu entry that stops the agent too.

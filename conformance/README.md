@@ -193,16 +193,16 @@ a package none of whose licence options is permissive fails both modes. The allo
 `cargo install cargo-about --version 0.9.2 --locked --features cli`, `npm ci --omit=dev --ignore-scripts`.
 
 In the monorepo an app states its facts once, in the `notices` block of `apps/<app>/paddock.ci.json`
-(`{ "name", "manifests": [...], "npm": "app", "out": ["app/src-tauri/resources"] }`, paths relative to the app), and runs
-`scripts/notices.sh <app> [--check]` (`paddock-notices --config ...`). `npm` may be a workspace of the root lock: only its
-production closure is listed. An optional `components` list names markdown files (software that is neither a crate nor an npm package, such as a vendor installer the app carries) that are appended verbatim under "Bundled components". Without an `about.toml` of its own an app uses `templates/repo/about.toml`. CI (`app-gates`) runs
+(`{ "name", "manifests": [...], "out": ["app/src-tauri/resources"] }`, paths relative to the app), and runs
+`scripts/notices.sh <app> [--check]` (`paddock-notices --config ...`). An `npm` key names an npm workspace of the root lock, whose
+production packages are listed too; no app has one since the pages are gone. An optional `components` list names markdown files (software that is neither a crate nor an npm package, such as a vendor installer the app carries) that are appended verbatim under "Bundled components". Without an `about.toml` of its own an app uses `templates/repo/about.toml`. CI (`app-gates`) runs
 the `--check` on the Linux leg of every app with the block.
 
 ## Configuration
 
 `paddock.conformance.json` (optional): `app`, `appDir`, `tauriDir`, `workflowsDir`, `sidecars` (`[{ "name": "x-worker", "args": ["--self-test"] }]`),
 `nonGates` (job ids the release job need not wait for), `commitRange`, `appName` (display name for templates; default the id with a capital),
-`docBlocks` (`{ "AGENTS.md": ["rules", ...] }` replaces the default targets), `untimedCommands` (`{ "method": "why it is never timed out" }`, C35), `parserCrates` / `parserSkip` (C36), `ownTestBinaries` (`{ "crates/x/tests/y.rs": "why it needs its own binary" }`) and `perCrateSteps` (workspace folders whose members each need their own CI step) (C37), `windowWeight` (`{ stats, windows: { main: { maxKb, entries? } } }`), `baselineSkip` (template paths this app does not take; prefer a waiver).
+`docBlocks` (`{ "AGENTS.md": ["rules", ...] }` replaces the default targets), `untimedCommands` (`{ "method": "why it is never timed out" }`, C35), `parserCrates` / `parserSkip` (C36), `ownTestBinaries` (`{ "crates/x/tests/y.rs": "why it needs its own binary" }`) and `perCrateSteps` (workspace folders whose members each need their own CI step) (C37), `baselineSkip` (template paths this app does not take; prefer a waiver).
 
 `paddock.waivers.toml`:
 
@@ -230,31 +230,10 @@ work from a Paddock checkout. A workflow that uses the actions can drop the step
 `receive-artifacts.mjs` receives files of another job of the run in a job that holds a credential: named artifacts, named entries, paths the
 caller writes, a size limit, anything else refused. No download action there: an archive could replace the job's own scripts (ER-54).
 
-## Release scripts (`release/`)
+## Release scripts
 
 The scripts that built, signed, checked and published the installers of the web apps are gone (roadmap 1706). The bundler and the
-release job of the GPUI apps bring back what they checked (roadmap 1597). Two are left until the last `src-tauri` folder goes:
-`ci/before-build.mjs` runs the app's `beforeBuildCommand` before `tauri build`, without the update key (Pitwall's configuration calls
-it), and `release/updater-key-check.mjs --pubkey <key> --dir <folder>` checks every `.sig` against one public key (the test of Dyno's
-helper signature uses it).
-
-## Sidecars (`paddock-sidecar`, plan X34)
-
-One mechanism for the helper binaries an app bundles (`bundle.externalBin`), replacing the per-app `sidecar.mjs` scripts:
-
-```sh
-# beforeBuildCommand: build the sidecars and put them at src-tauri/binaries/<name>-<target triple>[.exe]
-paddock-sidecar build --root src-tauri --out src-tauri/binaries --sidecar pitcrew-service
-paddock-sidecar build --root . --out app/src-tauri/binaries --profile dist --sidecar dyno-agent --sidecar dyno-helper --sidecar dyno=dyno-cli
-# rule 23, in CI on the built bundle: every sidecar starts with --self-test and exits 0
-paddock-sidecar self-test --dir "$APP/Contents/MacOS" --sidecar pitcrew-service
-```
-
-`--sidecar name[=package[:bin]]` (repeat). Honours `TAURI_ENV_TARGET_TRIPLE`, `CARGO_TARGET_DIR` and `PADDOCK_CARGO_PROFILE`; `--dev`
-builds the debug profile, `universal-apple-darwin` builds both halves and joins them with `lipo`, an empty built file is an error. An
-app with extras (Debrief's libduckdb) imports `buildSidecars` from `@decryp7/paddock-conformance/sidecar` and adds them. The Rust
-side: `paddock_build::Build` (build.rs: the Windows manifest in every binary, empty placeholders, rerun triggers) and
-`paddock_proc::self_test::handle` (the sidecar's `--self-test`).
+release job of the GPUI apps bring back what they checked (roadmap 1597).
 
 ## Hardening workflows (plan X41)
 

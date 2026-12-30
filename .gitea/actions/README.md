@@ -42,7 +42,7 @@ Reusable workflow: `app-fuzz.yml` (cargo-fuzz in shards for a fuzz folder; `nigh
 the `licences`, `cache-restore` and `cache-save` actions behind them were deleted (ADR 0060: a check no reachable CI line runs is deleted or
 registered); `git log` has them.
 
-Scripts the actions run live in `conformance/ci/` and `conformance/release/` (tested with `node --test`); the actions only wire
+Scripts the actions run live in `conformance/ci/` (tested with `node --test`); the actions only wire
 inputs to them.
 
 ## Moving an app onto the kit (pattern, pilot: Pitcrew, WP-C1 of docs/research/2026-10-nx-vs-scripts.md)

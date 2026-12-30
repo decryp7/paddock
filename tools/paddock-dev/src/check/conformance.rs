@@ -1,8 +1,7 @@
 //! `./dev conformance`: the command line of `paddock-conformance` (`conformance/src/cli.mjs`) on the Rust host, option for option,
 //! with the same output and exit codes, so a CI step can switch hosts without changing a line of its annotations: 0 clean, 1
 //! findings, 2 usage, 6 a check did not look, 7 a check is broken (ADR 0089). It runs the checks registered in [`super::registry`];
-//! the rest still run in the JavaScript host (`node conformance/bin/paddock-conformance.mjs`), which keeps `window-weight`
-//! as well. The parity tests (`tests/it/check_engine.rs`) hold both hosts to the same findings.
+//! the rest still run in the JavaScript host (`node conformance/bin/paddock-conformance.mjs`). The parity tests (`tests/it/check_engine.rs`) hold both hosts to the same findings.
 
 use super::commit_lint;
 use super::config::Config;
@@ -27,15 +26,10 @@ const USAGE: &str = "usage: paddock-conformance --app <name> [--root <dir>] [--o
 const SYNC_USAGE: &str = "usage: ./dev conformance sync --blocks-only [--write] [--app <name>], from the top of the checkout. The files of another repository: `node conformance/bin/paddock-conformance.mjs sync`";
 
 /// The subcommands the JavaScript host has, in one place (`COMMANDS` in `cli.mjs`).
-pub const COMMANDS: [&str; 5] = ["list", "commands", "window-weight", "sync", "commit-lint"];
+pub const COMMANDS: [&str; 4] = ["list", "commands", "sync", "commit-lint"];
 
-/// The subcommands only the JavaScript host has so far.
-const JS_ONLY: [&str; 1] = ["window-weight"];
-
-const VALUE: [&str; 11] = [
-    "stats", "max", "app", "root", "only", "out", "summary", "paddock", "strict", "scope", "rules-md",
-];
-const FLAGS: [&str; 5] = ["json", "write", "blocks-only", "record", "no-graph"];
+const VALUE: [&str; 9] = ["app", "root", "only", "out", "summary", "paddock", "strict", "scope", "rules-md"];
+const FLAGS: [&str; 4] = ["json", "write", "blocks-only", "no-graph"];
 
 /// One line of what is said beside the answer.
 fn say(err: &mut dyn Write, line: impl std::fmt::Display) {
@@ -128,14 +122,6 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
     if cmd == "--help" || cmd == "-h" {
         say(err, USAGE);
         return 0;
-    }
-    if JS_ONLY.contains(&cmd.as_str()) {
-        return usage_error(
-            err,
-            &format!(
-                "`{cmd}` is not in the Rust host yet. Fix: run `node conformance/bin/paddock-conformance.mjs {cmd} ...` (the JavaScript host keeps it)."
-            ),
-        );
     }
     if cmd == "commit-lint" {
         let how = commit_lint::Env {

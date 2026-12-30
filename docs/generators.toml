@@ -137,7 +137,7 @@ id = "npm-lock"
 what = "package-lock.json agrees with every workspace's package.json (npm ci would refuse it otherwise)"
 check = ["npm", "ci", "--dry-run", "--ignore-scripts"]
 regenerate = "npm install --package-lock-only --ignore-scripts   # then commit package-lock.json"
-paths = ["package.json", "package-lock.json", "ui/package.json", "ui/projects/*/package.json", "conformance/package.json", "apps/*/app/package.json"]
+paths = ["package.json", "package-lock.json", "ui/package.json", "ui/projects/*/package.json", "conformance/package.json"]
 outputs = ["package-lock.json"]
 cost = "heavy"
 drift_marker = ["in sync", "Missing:", "Invalid:"]
@@ -199,12 +199,11 @@ needs = ["cargo-about"]
 
 [[generator]]
 id = "notices-dyno"
-what = "apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md (cargo-about for the Rust crates, the lockfile for npm production dependencies)"
+what = "apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md (cargo-about over the Rust crates)"
 check = ["sh", "-c", "command -v cargo-about >/dev/null 2>&1 && [ \"$(RUSTUP_AUTO_INSTALL=0 cargo about --version | awk '{print $2}')\" = 0.9.2 ] || { echo 'cargo-about 0.9.2 is not installed (this check never installs it)' >&2; exit 6; }; bash scripts/notices.sh dyno --check"]
 regenerate = "bash scripts/notices.sh dyno   # then commit the file"
 reads = ["script:scripts/notices.sh"]
-requires = ["node_modules/@angular/core/package.json"]   # a full root `npm ci`: the production packages are read from node_modules (a partial install is NOT MEASURED)
-paths = ["apps/dyno/Cargo.lock", "apps/dyno/paddock.ci.json", "apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "package-lock.json", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
+paths = ["apps/dyno/Cargo.lock", "apps/dyno/paddock.ci.json", "apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
 outputs = ["apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md"]
 cost = "heavy"
 needs = ["node-modules", "cargo-about"]

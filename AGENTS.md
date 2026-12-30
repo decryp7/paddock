@@ -27,7 +27,7 @@ tools/paddock-dev  the Rust developer and CI tool (ADR 0022: its own Cargo works
                  builds or fetches the binary its inputs name)
 scripts/         family scripts
 .gitea/          ci.yml (the plan job and the per-project jobs), nightly.yml, each app's <app>.yml, the shared actions
-package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/app)
+package.json     the one npm workspace and package-lock.json (ui, conformance)
 ```
 
 ## Working in the monorepo
@@ -172,7 +172,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   `tools/paddock-dev/src/plan*.rs` mark paddock-dev (the planner's tests are its own; the recorded answers in
   `tools/paddock-dev/tests/golden` are its reference), `.cargo/` and `lint/` the Rust builds (`lint/` also conformance), a `ci.yml` change only
   the jobs whose text changed (everything if the file cannot be split into jobs, uses YAML anchors, its header changed or
-  the `plan` job changed), a shared action or a script of `conformance/ci` or `conformance/release` only the jobs and
+  the `plan` job changed), a shared action or a script of `conformance/ci` only the jobs and
   workflows that use it, following scripts that import or name it (imports built at run time are not seen), reusable
   workflows to their callers, and ignoring mentions in comments and README prose; an action nobody uses marks everything. A changed script the model owns only as a script (`.sh`, `.mjs`, `.cjs`, `.js`, `.ts`) whose two revisions differ only in comments and blank lines reaches nothing, and `--explain` names it as `comment-only change: <path>` (`commentOnly`; user decision 257, 2026-12-04; `tools/paddock-dev/src/repo_model/comment_only.rs`: tree-sitter-bash for shell, oxc for JavaScript, a string, template or here-document is data, never a comment). A language without a reader (PowerShell, Python), text that does not parse, a script some other node reads as data and one an `adds` input names (a declared reader of its text, e.g. `conformance/src/util`) stay changed.
   `--files` means working tree against HEAD and takes uncommitted files only: a committed workflow, action or traced script cannot be read that way, so it is refused (`<path> is committed; plan it with a base`), never planned as everything; plan committed changes with a base (`./dev plan <base>`), as `./dev check --pre-push` does for a pushed commit or a clean tree. Users that run only

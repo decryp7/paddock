@@ -435,7 +435,7 @@ moved_to = "nothing: the hermetic wrapper (`paddock-conformance run --`) was use
 [[retired]]
 id = "C29"
 commit = "2ff2d766f"
-moved_to = "nothing: no app configured window budgets; Debrief's frontend job keeps its own `window-weight.mjs` budget step, and `paddock-conformance window-weight` stays as a tool"
+moved_to = "nothing: no app configured window budgets; Debrief's frontend job keeps its own `window-weight.mjs` budget step"
 
 [[retired]]
 id = "C118"

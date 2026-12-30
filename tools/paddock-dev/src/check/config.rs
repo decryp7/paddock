@@ -14,7 +14,6 @@ fn defaults() -> Map<String, Value> {
         "appName": null,
         "docBlocks": null,
         "baselineSkip": [],
-        "windowWeight": null,
         "screenshotDirs": ["docs/screenshots"],
         "i18n": null,
         "a11y": null,

@@ -167,11 +167,6 @@
    "hash": "6c10e5ec03463c29"
   },
   {
-   "file": "apps/dyno/app/src/app/features/settings/tool-card.spec.ts",
-   "line": 49,
-   "hash": "18b31dc20a466455"
-  },
-  {
    "file": "apps/dyno/crates/dyno-agent/src/firewall.rs",
    "line": 533,
    "hash": "d5bbc66b7f026a50"

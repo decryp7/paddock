@@ -8,7 +8,6 @@ export const DEFAULT_CONFIG = {
   appName: null,
   docBlocks: null,
   baselineSkip: [],
-  windowWeight: null,
   screenshotDirs: ['docs/screenshots'],
   i18n: null,
   a11y: null,

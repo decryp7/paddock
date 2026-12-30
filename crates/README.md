@@ -2048,7 +2048,7 @@ built yet (a real file is never overwritten) and, while any is such a placeholde
 builds left (`paddock_build::sidecars`, pure and tested without Tauri); and it reruns on `TAURI_UPDATER_PUBKEY`. The apps' `windows-app-manifest.xml` copies go.
 App extras (Debrief's commit id) stay in the app's build.rs before the call. `paddock_proc::self_test::handle(name, version, &checks)` is
 the first call in a sidecar's `main`: with `--self-test` it runs the checks, prints one line each and exits 0 or 1 (rule 23; C34 checks
-that every sidecar has it, and `paddock-sidecar self-test` starts them from the built bundle).
+that every sidecar has it; the bundler will start them from the built bundle, roadmap 1597).
 
 ## `paddock-testplan` (ADR 0005, plan X52)
 

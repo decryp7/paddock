@@ -56,6 +56,8 @@ Tart (a clone of the base image), Windows in the unactivated Windows test VM (no
 desktop watermark is expected). The Windows snapshot also holds a second standard account (for 24m) and the VM's
 administrator account (for 24l), each signed in once before the snapshot was taken. Linux is covered by the `.deb` and AppImage checks in rows 1 to 20 and is not part of this plan; its helper is checked on a Linux VM ([helper-verification.md](helper-verification.md)).
 
+> The builds below need the web version: the source of tag `dyno-v1.1.0`. This source builds no app until the GPUI version (roadmap 1706).
+
 **Keys.** Test keys only. Generate a throwaway pair on the host (`npx tauri signer generate -w <scratch>/dyno-test.key`, a
 throwaway password). The real family key (`PADDOCK_TAURI_*`) never leaves CI: it is not on the host, in a VM, or in a
 shared folder. Test bundles are never uploaded, tagged or published (ER-15); delete them with the VM clone.
