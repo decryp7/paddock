@@ -69,7 +69,7 @@ objc2 = "0.6"
 # ControlCenter's and Dyno's process start time from the kernel (tray_platform).
 libc = "0.2"
 # NSStatusItem.autosaveName of the menu-bar items (tray_identity).
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSView", "NSWindow", "NSResponder", "NSApplication", "NSGraphics", "NSFont", "NSFontDescriptor", "NSRunningApplication", "libc", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSWindow", "NSResponder", "NSApplication", "NSGraphics", "NSFont", "NSFontDescriptor", "NSRunningApplication", "libc", "objc2-core-foundation"] }
 # The CoreText adapter of the tray text port (tray_text.rs): the system font, drawn by the system into an alpha bitmap.
 objc2-core-foundation = "0.3.2"
 objc2-core-graphics = { version = "0.3.2", features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "CGWindow"] }
