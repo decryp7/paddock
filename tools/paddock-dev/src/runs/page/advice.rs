@@ -114,7 +114,7 @@ fn again(advice: &Advice) -> Html {
             line.push(words(if i == 0 { "" } else { ", " }));
             line.push(said(job));
         }
-        line.push(words(". Without the first time it took "));
+        line.push(words(". All but the longest took together: "));
         line.push(match &a.cost {
             Ok(cost) => words(length(*cost)),
             Err(why) => not_known(why),
@@ -191,7 +191,7 @@ mod tests {
             Logs looked at: 2 of 3.\n\
             Done more than once\n\
             The same step or result, from the same input.\n\
-            Install, in one, two 2 times. Without the first time it took 34 s.\n\
+            Install, in one, two 2 times. All but the longest took together: 34 s.\n\
             Records compared: 2 of 2.";
         assert_eq!(page(|_| ()), expected);
     }
