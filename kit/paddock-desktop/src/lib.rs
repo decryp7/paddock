@@ -7,6 +7,7 @@ pub mod about;
 pub mod app;
 pub mod dialogs;
 pub mod dock;
+mod drag;
 pub mod frame;
 pub mod instance;
 pub mod layout;
