@@ -10,7 +10,7 @@
 //! synchronous command that built a window would deadlock the same way.
 //!
 //! A plugin marks its hooks with [`plugin_hook_scope`]; every Paddock window builder (`paddock-window`'s windows and
-//! tray popover, `paddock-dialogs`' dialogs, `paddock-panels`' pop-outs and ghosts) asks [`in_plugin_hook`] first and
+//! tray popover, `paddock-dialogs`' dialogs) asks [`in_plugin_hook`] first and
 //! fails with [`INSIDE_PLUGIN_HOOK`] instead of deadlocking. The mark is per thread (a hook runs on one thread; a window
 //! built on another thread waits for the store to be free, which is not a deadlock).
 

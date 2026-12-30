@@ -6,7 +6,7 @@ use std::fmt;
 
 /// To the host window only: the panel layer's events, one stream. Payload: [`PanelsEvent`].
 pub const PANELS_EVENT: &str = "paddock://panels";
-/// UI state forwarded between the windows of a host (`ui_sync_publish`). Payload: the message as published.
+/// UI state forwarded between the windows of a host. Payload: the message as published.
 pub const UI_SYNC_EVENT: &str = "paddock://ui-sync";
 
 /// What happened to the pop-outs of a host; sent to the host window only.
