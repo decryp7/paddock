@@ -182,8 +182,9 @@ fn ending(cx: &mut App) -> &mut Ending {
 
 /// Work that must end before the program does. It runs with and without a window, after the last question that can keep the program open and
 /// before an update is installed or the program starts again. Ends that join run it once; after one that stayed it runs again. The program can
-/// still stay after the work, when something of the person's can't be stored: see [`LastWork::if_stays`]. A work of the same name takes the
-/// place of the one before.
+/// still stay after the work, when something of the person's can't be stored: see [`LastWork::if_stays`]. The windows work meanwhile: a typed
+/// setting is stored after the work too, but [`crate::windows::before_close`] and [`crate::settings::Part::finish`] aren't asked again. A work of
+/// the same name takes the place of the one before.
 pub fn before_end(name: impl Into<SharedString>, cx: &mut App, work: impl Fn(&mut App) -> LastWork + 'static) {
     let name = name.into();
     let all = &mut ending(cx).work;
@@ -396,6 +397,16 @@ fn installer(cx: &mut App) -> impl FnOnce() -> ExitAction + Send + use<> {
     updates::installer(cx)
 }
 
+/// How long a step may hold up the system's end. `left`: what is left of the time for all steps, where the system doesn't wait. Where it waits,
+/// each step has its own, so that long work takes nothing from what comes after it.
+fn may_take(step: Step, waits: bool, left: Duration, limits: impl Iterator<Item = Duration>) -> Duration {
+    match (step, waits) {
+        (_, false) => left,
+        (Step::Works, true) => limits.max().unwrap_or_default().max(LITTLE),
+        (_, true) => LITTLE,
+    }
+}
+
 /// The Dock's "Quit", and the end of the session. GPUI calls this once, and the program ends when it returns; nobody can be asked.
 fn by_the_system(cx: &mut App) {
     // macOS waits for a program that is ending, and breaks off the log-out when it takes too long.
@@ -404,7 +415,7 @@ fn by_the_system(cx: &mut App) {
     let until = Instant::now() + LITTLE;
     let mut step = go(Event::SystemEnds, way, cx);
     loop {
-        let little = until.saturating_duration_since(Instant::now());
+        let left = until.saturating_duration_since(Instant::now());
         let event = match step {
             Step::Asks => {
                 crate::windows::finish_now(cx);
@@ -416,18 +427,21 @@ fn by_the_system(cx: &mut App) {
                     layout::settled(cx).boxed_local(),
                     save::written(cx).boxed_local(),
                 ];
-                let ended = cx.foreground_executor().block_with_timeout(little, join_all(all)).is_ok();
+                let ended = cx
+                    .foreground_executor()
+                    .block_with_timeout(may_take(step, waits, left, [].into_iter()), join_all(all))
+                    .is_ok();
                 if ended { Event::Done } else { Event::NotAll }
             }
             Step::Works => {
                 let begun = begin(cx);
-                let limit = begun.iter().map(|b| b.limit).max().filter(|_| waits);
+                let limit = may_take(step, waits, left, begun.iter().map(|b| b.limit));
                 let ends: Vec<_> = begun.iter().map(|b| b.ends.clone()).collect();
-                let too_late = vec![Worked::TooLate; ends.len()];
-                let ended = cx
-                    .foreground_executor()
-                    .block_with_timeout(limit.unwrap_or_default().max(little), join_all(ends));
-                match worked(ended.unwrap_or(too_late), cx) {
+                let all = join_all(ends.clone());
+                // Each says for itself whether it ended.
+                let _ = cx.foreground_executor().block_with_timeout(limit, all);
+                let ends = ends.into_iter().map(|e| e.now_or_never().unwrap_or(Worked::TooLate));
+                match worked(ends.collect(), cx) {
                     // Nobody can stay now.
                     Event::Stays => Event::NotAll,
                     event => event,
@@ -533,6 +547,48 @@ mod tests {
             let all = [(true, true), (false, true), (true, false), (false, false)];
             assert_eq!(all.map(|(ended, waits)| install(way, ended, waits)), becomes, "{way:?}");
         }
+    }
+
+    #[test]
+    fn long_work_takes_no_time_from_what_comes_after_it() {
+        let [none, one, five] = [0, 1, 5].map(Duration::from_secs);
+        let table = [
+            // The step, whether the system waits, what is left, the limits of the work, and the time it gets.
+            (Stores, true, one, vec![], LITTLE),
+            (Works, true, one, vec![], LITTLE),
+            (Works, true, one, vec![one], LITTLE),
+            (Works, true, one, vec![one, five], five),
+            (StoresAfterWork, true, none, vec![], LITTLE),
+            (StoresAfterInstall, true, none, vec![], LITTLE),
+            (Stores, false, one, vec![], one),
+            (Works, false, one, vec![five], one),
+            (StoresAfterWork, false, none, vec![], none),
+        ];
+        for (step, waits, left, limits, gets) in table {
+            assert_eq!(may_take(step, waits, left, limits.into_iter()), gets, "{step:?}, waits: {waits}");
+        }
+    }
+
+    /// The log says of each work how it ended.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_late_work_leaves_the_others_their_end(cx: &mut gpui::TestAppContext) {
+        cx.executor().set_block_on_ticks(1000..=1000);
+        cx.update(|cx| {
+            for (name, late) in [("agent", false), ("service", true)] {
+                before_end(name, cx, move |cx| LastWork {
+                    limit: LITTLE,
+                    task: cx
+                        .background_executor()
+                        .spawn(async move { if late { std::future::pending().await } else { Ok(()) } }),
+                    must_end: false,
+                    if_stays: None,
+                });
+            }
+            by_the_system(cx);
+            let ended: Vec<_> = begin(cx).iter().map(|b| b.worked.clone()).collect();
+            assert_eq!(ended, [Some(Worked::Done), Some(Worked::TooLate)]);
+        });
     }
 
     /// The program stayed, because the installer failed. The next end installs, and doesn't wait for the one before.
