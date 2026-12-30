@@ -11,6 +11,7 @@ use crate::check::lex::blank_ranges;
 use crate::check::lex::rust::{comment_ranges, mask, without_test_items};
 use crate::host_tests::Derived;
 use paddock_repo_graph::model::extract::{BulkRead, build};
+use paddock_repo_graph::model::mounts::PathMods;
 use paddock_repo_graph::model::nodes::Model;
 use paddock_repo_graph::model::os::{OsExtractor, RustLex, Signal, WINDOWS_MARK, marks, non_member, select_os};
 use regex::Regex;
@@ -32,6 +33,10 @@ impl RustLex for RustcLex {
 
     fn production(&self, masked: &str) -> String {
         without_test_items(masked)
+    }
+
+    fn path_mods(&self, text: &str) -> Result<PathMods, String> {
+        crate::check::lex::path_mods::path_mods(text)
     }
 }
 
@@ -184,6 +189,10 @@ pub fn workspaces(files: &[String]) -> Vec<(String, String)> {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/own_tests.rs"]
+mod own_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use paddock_repo_graph::model::os::rust_sites;
@@ -215,5 +224,17 @@ mod tests {
                 assert_eq!(blanked.len(), text.len(), "{what} of {before:?}");
             }
         }
+    }
+
+    /// The tests of the tool's own modules; `tests/it/os_scoped.rs` asks the same for the integration tests.
+    #[test]
+    fn every_test_of_this_program_stands_in_the_file_that_the_graph_names_for_it() {
+        let (gone, all) = own_tests::out_of_place("src");
+        assert!(all > 1000, "the list of the tests holds only {all}");
+        assert!(
+            gone.is_empty(),
+            "{} of {all} tests have another name than the graph gives their file: {gone:#?}",
+            gone.len()
+        );
     }
 }

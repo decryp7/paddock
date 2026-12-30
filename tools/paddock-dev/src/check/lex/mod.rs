@@ -6,6 +6,7 @@
 //! The JavaScript hand lexers for shell and YAML were retired with their last JS user (pair P3); `tests/it/check_lex.rs` holds these
 //! to the language's answers. Only `mask-rust.mjs` is left in JavaScript, compared in `tests/it/check.rs`.
 
+pub mod path_mods;
 pub mod rust;
 pub mod shell;
 pub mod yaml;

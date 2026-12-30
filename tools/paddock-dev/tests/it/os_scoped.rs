@@ -6,9 +6,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::check::{RunOptions, registry, run_checks};
 use paddock_dev::host_tests::{LINUX, read};
-use paddock_dev::os_placement::{DiskBulk, derive, workspaces};
+use paddock_dev::os_placement::{DiskBulk, RustcLex, derive, workspaces};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+
+#[path = "../support/own_tests.rs"]
+mod own_tests;
 
 fn root() -> PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
@@ -275,6 +278,10 @@ fn tree_a_skip_over_a_module_with_os_code_goes_red_and_a_skip_over_pure_logic_do
     let d = scratch_of(&["crates"]);
     std::fs::write(d.path().join("crates/paddock-proc/src/zz_probe.rs"), "#[cfg(windows)]\nfn w() {}\n").unwrap();
     std::fs::write(d.path().join("crates/paddock-proc/src/zz_pure.rs"), "fn p() {}\n").unwrap();
+    // Windows code in a file whose module is not its file name.
+    let brings_in = "#[path = \"zz_odd.rs\"]\nmod cases;\n";
+    std::fs::write(d.path().join("crates/paddock-proc/src/zz_even.rs"), brings_in).unwrap();
+    std::fs::write(d.path().join("crates/paddock-proc/src/zz_odd.rs"), "#[cfg(windows)]\nfn w() {}\n").unwrap();
     let skip = |modules: &[&str]| {
         let m: Vec<Value> = modules.iter().map(|m| Value::from(*m)).collect();
         edit_contract(d.path(), "crates/paddock.ci.json", |v| {
@@ -286,14 +293,12 @@ fn tree_a_skip_over_a_module_with_os_code_goes_red_and_a_skip_over_pure_logic_do
     skip(&["zz_pure::"]);
     let (findings, _) = run(d.path());
     assert!(findings.is_empty(), "{findings:#?}");
-    skip(&["zz_probe::"]);
-    let (findings, _) = run(d.path());
-    assert!(
-        findings
-            .iter()
-            .any(|(f, m)| f.ends_with("zz_probe.rs") && m.contains("[skipped-os-code]")),
-        "{findings:#?}"
-    );
+    for (module, file) in [("zz_probe::", "zz_probe.rs"), ("zz_even::cases::", "zz_odd.rs")] {
+        skip(&[module]);
+        let (findings, _) = run(d.path());
+        let said = |(f, m): &(String, String)| f.ends_with(file) && m.contains("[skipped-os-code]") && m.contains(module);
+        assert!(findings.iter().any(said), "{module}: {findings:#?}");
+    }
 }
 
 #[test]
@@ -682,5 +687,17 @@ fn tree_an_inherited_os_removal_approval_is_stale_when_the_branch_removes_its_en
         stale,
         [true],
         "the approval of an entry the contract no longer has is stale at landing"
+    );
+}
+
+/// The integration tests; `os_placement` asks the same for those of the tool's own modules.
+#[test]
+fn every_test_of_this_program_stands_in_the_file_that_the_graph_names_for_it() {
+    let (gone, all) = own_tests::out_of_place("tests");
+    assert!(all > 500, "the list of the tests holds only {all}");
+    assert!(
+        gone.is_empty(),
+        "{} of {all} tests have another name than the graph gives their file: {gone:#?}",
+        gone.len()
     );
 }

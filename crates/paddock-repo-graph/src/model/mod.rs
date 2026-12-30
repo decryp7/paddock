@@ -15,6 +15,7 @@ pub mod glob;
 pub mod guard;
 pub mod hash;
 pub mod inputs;
+pub mod mounts;
 pub mod narrow;
 pub mod nodes;
 pub mod os;
