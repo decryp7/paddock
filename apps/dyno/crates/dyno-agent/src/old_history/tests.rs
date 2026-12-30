@@ -585,6 +585,14 @@ fn the_lists_of_addresses_come_along_without_a_key_and_the_plugins_are_counted()
     }
 }
 
+/// A file stands where the plugins' folder should be.
+#[test]
+fn plugins_that_cannot_be_counted_are_not_none() {
+    let t = Try::new();
+    std::fs::write(t.old().join("plugins"), "").unwrap();
+    assert_eq!(taken(t.take(&t.own())).plugins, None);
+}
+
 /// A file stands where the folder should be. Windows says "not found" for that.
 #[cfg(unix)]
 #[test]

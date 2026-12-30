@@ -52,6 +52,13 @@ pub fn copy(old: &Path, dirs: &Dirs) -> Result<Copied, NotTaken> {
         },
     )?;
     let named = |name: &str, became| TakenFile { name: name.into(), became };
+    let plugins = match plugins(&old.join("plugins")) {
+        Ok(count) => Some(count),
+        Err(why) => {
+            log::warn!(Why = why.to_string().as_str(); "Earlier Dyno: its plugins can't be counted");
+            None
+        }
+    };
     Ok(Copied {
         files: vec![
             named("settings.json", settings),
@@ -59,31 +66,28 @@ pub fn copy(old: &Path, dirs: &Dirs) -> Result<Copied, NotTaken> {
             named("intel-lists.json", lists),
         ],
         lists_without_key,
-        plugins: plugins(&old.join("plugins")),
+        plugins,
     })
 }
 
-/// How many plugins there are: a folder with a `plugin.toml` each. `None`: the folder can't be read.
-fn plugins(folder: &Path) -> Option<u32> {
+/// How many plugins there are: a folder with a `plugin.toml` each.
+fn plugins(folder: &Path) -> std::io::Result<u32> {
     let entries = match there(std::fs::read_dir(folder)) {
         There::Yes(entries) => entries,
-        There::No => return Some(0),
-        There::NotKnown(why) => {
-            log::warn!(Why = why.to_string().as_str(); "Earlier Dyno: its plugins can't be counted");
-            return None;
-        }
+        There::No => return Ok(0),
+        There::NotKnown(why) => return Err(why),
     };
     let mut count = 0;
     for entry in entries {
-        match there(std::fs::metadata(entry.ok()?.path().join("plugin.toml"))) {
+        match there(std::fs::metadata(entry?.path().join("plugin.toml"))) {
             There::Yes(_) => count += 1,
             There::No => {}
             // A file beside the plugins' folders.
             There::NotKnown(why) if why.kind() == std::io::ErrorKind::NotADirectory => {}
-            There::NotKnown(_) => return None,
+            There::NotKnown(why) => return Err(why),
         }
     }
-    Some(count)
+    Ok(count)
 }
 
 /// The settings without what starts, stops or wakes something by itself. The earlier Dyno may still do that, and two would meet.
