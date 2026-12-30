@@ -62,6 +62,7 @@ struct Rig {
 
 fn config(dir: &Path, version: &str) -> UpdaterConfig {
     let mut c = UpdaterConfig::new(
+        product(),
         version,
         Some(key()),
         vec![Channel::new("stable", "Stable", MANIFEST_URL)],
@@ -352,6 +353,7 @@ fn a_per_user_copy_is_untouched_by_all_of_this() {
     let records = Arc::new(RecordStore::new(Some(dir.path())));
     let u = Updater::new(
         UpdaterConfig::new(
+            product(),
             "1.0.0",
             Some(key()),
             vec![Channel::new("stable", "Stable", MANIFEST_URL)],

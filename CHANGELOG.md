@@ -4,6 +4,12 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### An update must be a package of its own app
+
+- `paddock-updater`: `UpdaterConfig::new` takes the app's `Product`, and `signature::verify_file` refuses a validly signed package whose signed file name belongs to another app. The apps of the family
+  share one update key, so release information that named another app's package by mistake would have replaced the app by that one. Until now only `paddock-setup` compared the product.
+- With `UpdatesBuilder` the product is the name given to `UpdatesBuilder::new`: it must be the `productName` of the app's packages.
+
 ### The shared crates are released without npm (roadmap 1706)
 
 - A `v*` tag publishes the crates and nothing else. `@decryp7/paddock-ui` stays in the npm registry at 0.3.0 and gets no newer version. `publish.yml` needs no Node.

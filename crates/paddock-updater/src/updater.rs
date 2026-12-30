@@ -7,7 +7,7 @@ use crate::error::{DEFAULT_MAX_DOWNLOAD_BYTES, UpdateError};
 use crate::install::{InstallInfo, InstallScope, InstallerLock};
 use crate::manifest::{self, MAX_MANIFEST_BYTES, Manifest, Platform, Target};
 use crate::record::{FailedInstall, Handoff, RecordStore};
-use crate::signature::{self, UpdateKey, VerifyError};
+use crate::signature::{self, Product, UpdateKey, VerifyError};
 use crate::state::{self, Event, UpdateInfo, UpdatePhase};
 use paddock_download::{Downloader, Get, Integrity, Request};
 use paddock_env::{There, there};
@@ -192,6 +192,8 @@ pub struct Ticket(u64);
 /// How the updater is set up.
 #[derive(Debug, Clone)]
 pub struct UpdaterConfig {
+    /// The app: a package that was signed for another one is refused.
+    pub product: Product,
     /// The running version (the app's package version).
     pub current_version: String,
     pub target: Target,
@@ -215,12 +217,14 @@ pub struct UpdaterConfig {
 
 impl UpdaterConfig {
     pub fn new(
+        product: Product,
         current_version: &str,
         key: Option<UpdateKey>,
         channels: Vec<Channel>,
         download_dir: impl Into<PathBuf>,
     ) -> Self {
         UpdaterConfig {
+            product,
             current_version: current_version.into(),
             target: Target::current(None),
             channels,
@@ -727,6 +731,7 @@ impl Updater {
             &key,
             &downloaded.path,
             &found.platform.signature,
+            &self.config.product,
             &found.manifest.version,
             Some(ctx),
         ) {
@@ -1021,10 +1026,15 @@ impl Updater {
             (_, Err(e)) => Err(UpdateError::SignatureInvalid {
                 detail: format!("the staged update's version cannot be read ({e})"),
             }),
-            (Some(key), Ok(announced)) => {
-                signature::verify_file(key, file, &platform.signature, &announced, None)
-                    .map_err(VerifyError::into_update_error)
-            }
+            (Some(key), Ok(announced)) => signature::verify_file(
+                key,
+                file,
+                &platform.signature,
+                &self.config.product,
+                &announced,
+                None,
+            )
+            .map_err(VerifyError::into_update_error),
         };
         match outcome {
             Ok(()) => {
@@ -1174,6 +1184,7 @@ mod tests {
         )
         .unwrap();
         let config = UpdaterConfig::new(
+            Product::new("Demo").unwrap(),
             "1.0.0",
             Some(key),
             vec![Channel::new(

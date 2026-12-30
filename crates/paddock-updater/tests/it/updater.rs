@@ -28,7 +28,7 @@ fn channels() -> Vec<Channel> {
 }
 
 fn config(dir: &Path, key: Option<UpdateKey>, version: &str) -> UpdaterConfig {
-    let mut c = UpdaterConfig::new(version, key, channels(), dir.join("downloads"));
+    let mut c = UpdaterConfig::new(product(), version, key, channels(), dir.join("downloads"));
     c.releases_page = Some("https://updates.test/releases".into());
     c
 }
@@ -197,7 +197,7 @@ fn a_build_without_a_key_says_updates_are_not_available_and_checks_nothing() {
     // No channel, or a running version that is not a semantic version, is the same.
     let dir = tempfile::tempdir().unwrap();
     let none = Updater::new(
-        UpdaterConfig::new("1.0.0", Some(key()), vec![], dir.path()),
+        UpdaterConfig::new(product(), "1.0.0", Some(key()), vec![], dir.path()),
         Installs::OnlyTells,
         downloader(&r.server),
         r.records.clone(),
@@ -448,6 +448,10 @@ fn a_bad_signature_is_refused_and_the_package_deleted() {
         "an older signed package under a newer number"
     );
     assert!(refused("no-version.sig").contains("does not name the version"));
+    assert!(
+        refused("other-product.sig").contains("which is not one of Demo 9.9.9"),
+        "another app's package, signed with the family's key"
+    );
     // The bytes changed on the way.
     let r = rig();
     r.publish("9.9.9", "update.bin.sig");
@@ -1147,7 +1151,7 @@ fn a_job_body_on_an_updater_without_updates_fails_quietly() {
     // No channel: nothing to ask.
     let dir = tempfile::tempdir().unwrap();
     let none = Updater::new(
-        UpdaterConfig::new("1.0.0", Some(key()), vec![], dir.path()),
+        UpdaterConfig::new(product(), "1.0.0", Some(key()), vec![], dir.path()),
         Installs::OnlyTells,
         downloader(&a.server),
         a.records.clone(),

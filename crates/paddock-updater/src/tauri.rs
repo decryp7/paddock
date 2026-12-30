@@ -74,6 +74,7 @@ pub struct UpdatesBuilder {
 }
 
 impl UpdatesBuilder {
+    /// `app_name` is the name in the texts and the [`Product`](crate::Product) that an update must be signed for: the `productName` of the app's packages.
     pub fn new(app_name: &str) -> UpdatesBuilder {
         UpdatesBuilder {
             app_name: app_name.into(),
@@ -239,6 +240,8 @@ pub enum InstallError {
     Legal(String),
     /// No downloader could be made.
     Downloader(String),
+    /// The app's name can't be the name of its packages.
+    Product(String),
     /// The builder says neither [`UpdatesBuilder::installer`] nor [`UpdatesBuilder::no_install`].
     InstallerUndeclared,
 }
@@ -248,6 +251,7 @@ impl std::fmt::Display for InstallError {
         match self {
             InstallError::Legal(e) => write!(f, "cannot register the legal document: {e}"),
             InstallError::Downloader(e) => write!(f, "cannot create the update downloader: {e}"),
+            InstallError::Product(e) => write!(f, "cannot set the updater up: {e}"),
             InstallError::InstallerUndeclared => f.write_str(
                 "the updater does not say how it installs: call UpdatesBuilder::installer(..) (PluginInstaller), or no_install() for a build that only notifies",
             ),
@@ -278,6 +282,7 @@ pub fn install<R: Runtime>(
     let Some(installs) = b.installs else {
         return Err(InstallError::InstallerUndeclared);
     };
+    let product = crate::Product::new(&b.app_name).map_err(InstallError::Product)?;
     let (endpoint, config_key) = plugin_config(app);
     let mut channels = b.channels;
     if channels.is_empty()
@@ -323,7 +328,7 @@ pub fn install<R: Runtime>(
     };
     let records = Arc::new(RecordStore::new(config_dir.as_deref()));
     let version = app.package_info().version.to_string();
-    let mut config = UpdaterConfig::new(&version, key, channels, cache_dir);
+    let mut config = UpdaterConfig::new(product, &version, key, channels, cache_dir);
     config.target = Target::current(b.installer_kind.as_deref());
     config.releases_page = b.releases_page.clone();
     if let Some(max) = b.max_download_bytes {

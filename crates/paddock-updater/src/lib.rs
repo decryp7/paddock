@@ -10,7 +10,8 @@
 //!   phases (rule 10, 11); nothing has a UI timeout (rule 12). Every change is an [`UpdateStatus`] on [`STATUS_EVENT`].
 //! - Downloads go through `paddock-download` (segmented, resumable, size-pinned when the release says, free disk space
 //!   checked first), then [`signature::verify_file`] checks the minisign signature against the key built into the app
-//!   and requires it to be made for the announced version. A refused signature deletes the file; nothing unsigned is
+//!   and requires it to be made for the announced version of this app ([`Product`]: the family's apps share the key).
+//!   A refused signature deletes the file; nothing unsigned is
 //!   installed. A build without a key is [`UpdatePhase::Unavailable`] ("Updates are not available in this build").
 //! - Installing happens when the app exits ([`Updater::install_at_exit`]) through an [`Installer`] (the adapter's is
 //!   `tauri-plugin-updater`, which verifies again), after [`ServiceHooks::before_install`]; at the first start of a new
@@ -67,7 +68,7 @@ pub use manifest::{Manifest, Platform, Target};
 pub use native::{ShellElevator, is_administrator};
 pub use notes::{NotesGroup, ReleaseNotes, WhatsNew, WhatsNewDecision};
 pub use record::{Handoff, Record, RecordStore};
-pub use signature::UpdateKey;
+pub use signature::{Product, UpdateKey};
 pub use state::{Event, UpdateInfo, UpdatePhase};
 pub use updater::{
     CHECK_PHASE, CancelOutcome, Channel, ChannelInfo, ExitAction, INSTALLER_WAIT_BOUND,

@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::{
-    Channel, InstallScope, Installer, InstallerLock, Installs, Package, Preferences, RecordStore,
-    ServiceHooks, Target, UpdateKey, UpdatePhase, UpdaterConfig,
+    Channel, InstallScope, Installer, InstallerLock, Installs, Package, Preferences, Product,
+    RecordStore, ServiceHooks, Target, UpdateKey, UpdatePhase, UpdaterConfig,
 };
 use paddock_download::{Config, Downloader, Get, Headers, Response, Transport, TransportError};
 use serde_json::json;
@@ -115,7 +115,13 @@ fn rig_in(
     let records = Arc::new(RecordStore::new(Some(dir.path())));
     let key = UpdateKey::resolve([Some(text("key.pub").as_str())]).unwrap();
     let channels = vec![Channel::new("stable", "Stable", MANIFEST)];
-    let mut config = UpdaterConfig::new("1.0.0", key, channels, dir.path().join("downloads"));
+    let mut config = UpdaterConfig::new(
+        Product::new("Demo").unwrap(),
+        "1.0.0",
+        key,
+        channels,
+        dir.path().join("downloads"),
+    );
     configure(&mut config);
     let downloader = Downloader::new(server.clone()).with_config(Config {
         disk_reserve: 0,
