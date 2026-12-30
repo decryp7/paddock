@@ -29,7 +29,6 @@ impl Checkpoints {
 }
 
 /// The reply to `window_ready`.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadyReply {
@@ -37,7 +36,6 @@ pub struct ReadyReply {
     pub recovered: Option<Recovery>,
     /// With `recovered`: the window's last UI state checkpoint for the reloaded page to apply. The engine kept the data;
     /// this is the rest (query, filters, selection).
-    #[cfg_attr(test, ts(type = "unknown"))]
     pub ui: Option<serde_json::Value>,
 }
 

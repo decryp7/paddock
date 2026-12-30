@@ -19,8 +19,6 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// The event every [`UpdateStatus`] is sent on, to every window (the updater is app-wide).
-pub const STATUS_EVENT: &str = "paddock://updates";
 /// The job phase of the signature check (bytes, total = the file's size).
 pub const SIGNATURE_PHASE: &str = "signature";
 /// The job phase of a check (items, total 1).

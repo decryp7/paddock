@@ -308,7 +308,6 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
 }
 
 /// What the panic that ended the last run left behind (no panic message: it may name data).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CrashInfo {
@@ -323,7 +322,6 @@ pub struct CrashInfo {
 }
 
 /// What the notice may offer.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Offers {
@@ -350,7 +348,6 @@ pub fn offers(
 }
 
 /// The previous run ended badly and the user has not decided yet.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UncleanShutdown {
@@ -363,7 +360,6 @@ pub struct UncleanShutdown {
 }
 
 /// How this run started: the answer to the UI's `recovery_status`.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartReport {
@@ -374,14 +370,12 @@ pub struct StartReport {
 }
 
 /// What a restore gives back.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestorePlan {
     /// The windows of the session, in label order (the app reopens the ones it knows).
     pub windows: Vec<String>,
     /// The asking window's own UI state, if the session had one.
-    #[cfg_attr(test, ts(type = "unknown"))]
     pub ui: Option<Value>,
 }
 

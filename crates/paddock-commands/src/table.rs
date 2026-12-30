@@ -19,7 +19,6 @@ pub const MAX_LIMIT: usize = 64 * MIB;
 pub const MAX_NAME_LEN: usize = 64;
 
 /// How a command is logged and what it does.
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CommandKind"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -162,7 +161,6 @@ impl Spec {
 }
 
 /// What the UI knows of a command: its kind, the window classes that may call it and its largest request in bytes.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CommandInfo {
     pub kind: Kind,

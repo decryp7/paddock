@@ -1,5 +1,5 @@
 //! The pure watchdog: every window's start-up deadline and, once it is ready, its liveness (ADR 0058, plan §11). The
-//! caller passes the time, so every decision is a unit test with a fake clock; the Tauri adapter's ticker only applies
+//! caller passes the time, so every decision is a unit test with a fake clock; the app's ticker only applies
 //! the [`Action`]s.
 
 use crate::Choice;
@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 /// Why the shell reloaded a window (told to the reloaded page once, with `window_ready`'s reply).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Recovery {

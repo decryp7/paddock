@@ -24,10 +24,9 @@ pub const MAX_LABEL: usize = 120;
 /// unsaved-work prompt), elsewhere where the app placed it.
 pub const QUIT_COMMAND: &str = "pd.app.quit";
 
-// ---- wire DTOs (generated into ui/projects/paddock-ui/shell/menu/generated/menu.ts) ----
+// ---- wire DTOs ----
 
 /// The menus of the focused window, as the UI sends them with `menu_set`.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NativeMenuModel {
@@ -35,7 +34,6 @@ pub struct NativeMenuModel {
 }
 
 /// A top-level menu. The ids `app`, `edit`, `window` and `help` get the standard macOS items and roles.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NativeTopMenu {
@@ -45,7 +43,6 @@ pub struct NativeTopMenu {
 }
 
 /// One entry of a menu.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum NativeMenuEntry {
@@ -250,58 +247,6 @@ fn entries(
         });
     }
     Ok(out)
-}
-
-// ---- the command's answer and error, and its event ----
-
-/// The command that sends the menus (`menu_set`).
-pub const MENU_SET_COMMAND: &str = "menu_set";
-/// The event carrying the id of the chosen native menu item to the target window.
-pub const MENU_EVENT: &str = "paddock://menu";
-
-/// What `menu_set` did with a model.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum MenuApplied {
-    /// The menu bar already showed it.
-    Unchanged,
-    /// Check marks or enabled states updated in place.
-    States,
-    /// The menu bar was built anew.
-    Rebuilt,
-    /// Not shown: the caller is not the focused window (its model is sent again when it gets the focus).
-    NotFocused,
-    /// Not shown: this platform has no native menu bar for the app (the UI draws its own).
-    InApp,
-}
-
-/// Why `menu_set` refused a model.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MenuSetError {
-    pub code: MenuSetErrorCode,
-    pub message: String,
-}
-
-/// The kind of a [`MenuSetError`]: `invalid`, the model broke a limit or a rule (the UI's bug); `native`, the menu bar
-/// could not be built or the menus are not set up.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum MenuSetErrorCode {
-    Invalid,
-    Native,
-}
-
-impl From<MenuError> for MenuSetError {
-    fn from(e: MenuError) -> Self {
-        MenuSetError {
-            code: MenuSetErrorCode::Invalid,
-            message: e.to_string(),
-        }
-    }
 }
 
 #[cfg(test)]

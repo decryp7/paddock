@@ -22,7 +22,6 @@ use crate::error::CommandError;
 use serde::{Deserialize, Serialize};
 
 /// One item's outcome in a bulk command's reply: its value, or the error of that item alone.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ItemResult<T> {

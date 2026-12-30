@@ -1,4 +1,4 @@
-//! Which dialog windows are open: the bookkeeping behind the Tauri adapter, as a pure value with its clock passed in,
+//! Which dialog windows are open: the bookkeeping behind the app's windows, as a pure value with its clock passed in,
 //! so the close-request, required-choice and unresponsive-page rules are tested without windows or sleeps.
 //!
 //! A dialog belongs to a host window (`main` or `w-<n>` of the shell's label scheme, `paddock_commands::labels`): its
@@ -25,7 +25,7 @@ pub const CLOSE_GRACE: Duration = Duration::from_millis(1500);
 /// its configured value to [`Dialogs::with_show_deadline`].
 pub const SHOW_DEADLINE: Duration = Duration::from_secs(1);
 
-/// Runs a job once after a delay. The Tauri adapter schedules the show deadline through it, so tests inject a manual
+/// Runs a job once after a delay. The app schedules the show deadline through it, so tests inject a manual
 /// one and never sleep (ER-12).
 pub trait Scheduler: std::fmt::Debug + Send + Sync {
     /// Runs `job` after `delay`, on any thread.
@@ -124,7 +124,7 @@ pub enum CloseDecision {
     Keep,
 }
 
-/// Which dialog windows exist, keyed by label, and the contracts that govern them. The Tauri adapter manages one.
+/// Which dialog windows exist, keyed by label, and the contracts that govern them. An app has one.
 #[derive(Debug)]
 pub struct Dialogs {
     map: Mutex<BTreeMap<String, OpenDialog>>,

@@ -44,7 +44,6 @@ pub struct SessionDoc {
 }
 
 /// What the start found out about the previous run's session (told to the UI).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {

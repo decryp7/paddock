@@ -4,15 +4,12 @@ use std::sync::{Mutex, PoisonError};
 
 /// A log record of this crate.
 pub struct Line {
-    pub level: log::Level,
-    /// The value of `Window`, or nothing.
-    pub window: String,
     pub message: String,
     pub thread: std::thread::ThreadId,
 }
 
 /// Every log record of this crate, of every test that runs in this process.
-pub static LOGGED: Mutex<Vec<Line>> = Mutex::new(Vec::new());
+static LOGGED: Mutex<Vec<Line>> = Mutex::new(Vec::new());
 
 struct Capture;
 
@@ -24,14 +21,7 @@ impl log::Log for Capture {
         if !record.target().starts_with("paddock_startup") {
             return;
         }
-        let window = record
-            .key_values()
-            .get("Window".into())
-            .map(|v| v.to_string())
-            .unwrap_or_default();
         let line = Line {
-            level: record.level(),
-            window,
             message: record.args().to_string(),
             thread: std::thread::current().id(),
         };
@@ -51,7 +41,7 @@ pub fn mine() -> Vec<String> {
     own.map(|line| line.message.clone()).collect()
 }
 
-/// Installs the capturing logger. Every test that reads `log_of` calls it (directly or through `app_with`): under nextest
+/// Installs the capturing logger. Every test that reads [`mine`] calls it: under nextest
 /// each test is its own process, so a test cannot rely on another one having installed it first.
 pub fn capture() {
     let _ = log::set_logger(&Capture);

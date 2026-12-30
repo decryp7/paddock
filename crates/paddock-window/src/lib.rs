@@ -12,14 +12,13 @@
 //! - [`places`]: the file that keeps them, what a window's place is now, and where a new window goes.
 //! - [`exit`]: bounded teardown steps and the exit watchdog: a stuck shutdown never hangs Quit.
 //! - [`feel`]: the webview settings of an app window (no page zoom, no browser keys in release builds).
-//! - [`tray`]: the tray menu model and what a click does; [`popover`]: the tray popover's geometry, labels, material
-//!   and boot script.
-//! - [`wire`]: the wire types and events.
+//! - [`tray`]: the tray menu model and what a click does; [`popover`]: the tray popover's geometry, labels and
+//!   material.
+//! - [`wire`]: a window as the app lists it, and why a window request failed.
 //!
 //! Labels are the shell's (`paddock_commands::labels`): `main` and `w-<n>` are top-level windows, `d-`/`p-` labels
 //! belong to a host window, and `tray`/`tray-<item>` are tray popovers (window class `Tray`, which calls only the
-//! commands that name `TRAY`). The adapter (`tauri` feature) applies the decisions to Tauri windows; the native tray
-//! icon needs the `tray` feature.
+//! commands that name `TRAY`). The app applies the decisions to its windows.
 //!
 //! ```text
 //! use paddock_window::close::{decide_close, CloseDecision, OnClose};
@@ -52,41 +51,4 @@ pub use close::{Background, CloseChoice, CloseDecision, OnClose, OpenChoice};
 pub use feel::WebviewFeel;
 pub use launch::{DeepLink, LaunchArgs, OpenFilesIn, OpenRequest};
 pub use places::{Places, Sizes};
-pub use wire::{
-    CLOSE_REQUESTED_EVENT, OPEN_ASK_EVENT, OPEN_EVENT, OpenAsk, WINDOWS_EVENT, WindowError,
-    WindowErrorCode, WindowInfo,
-};
-
-paddock_commands::command_table! {
-    /// The window layer's commands (`paddock_window::tauri::handler` serves them). An app without the shell plugin lists
-    /// the same entries in its own table, or chains [`COMMANDS`] with `tauri::handler` behind its own guard.
-    pub static COMMANDS;
-    /// Opens a new, empty top-level window (multi-window apps).
-    Mutation [MAIN | TRAY] => tauri::window_new,
-    /// Closes the calling window as its close button does (the close setting applies).
-    Mutation [MAIN] => tauri::window_close,
-    /// The top-level windows, `main` first.
-    Query [WINDOW | TRAY] => tauri::windows_list,
-    /// Shows, restores and focuses a top-level window (`main` is rebuilt when a tray app destroyed it).
-    Mutation [WINDOW | TRAY] => tauri::window_focus,
-    /// The calling window's title (one line, bounded).
-    Quiet [MAIN] limit 4 * paddock_commands::KIB => tauri::window_set_title,
-    /// The answer to `paddock://window-close-requested`.
-    Mutation [MAIN] => tauri::window_resolve_close,
-    /// The files and links waiting for the calling window (taken: a second call gets nothing).
-    Mutation [MAIN] => tauri::window_take_pending,
-    /// The answer to `paddock://window-open-ask`.
-    Mutation [MAIN] => tauri::window_resolve_open,
-    /// Quits the app: every window closes at once (the UI asks about unsaved work first).
-    Mutation [WINDOW | TRAY] => tauri::app_quit,
-    /// The tray popover's measured content height (logical px).
-    Quiet [TRAY] => tauri::tray_fit_height,
-    /// Closes the calling tray popover (Escape, a choice made in it).
-    Mutation [TRAY] => tauri::tray_close,
-}
-
-#[cfg(feature = "tauri")]
-pub mod tauri;
-
-#[cfg(test)]
-mod generated;
+pub use wire::{OpenAsk, WindowError, WindowErrorCode, WindowInfo};

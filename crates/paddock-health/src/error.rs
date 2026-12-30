@@ -6,7 +6,6 @@ use serde::Serialize;
 use std::fmt;
 
 /// What kind of failure.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HealthErrorCode {
@@ -19,7 +18,6 @@ pub enum HealthErrorCode {
 }
 
 /// A failed health or notification command.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthError {

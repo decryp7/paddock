@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// What kind of failure an error is (camelCase on the wire).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ErrorCode {
@@ -95,7 +94,6 @@ impl ErrorCode {
 }
 
 /// The error a command rejects with.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandError {
@@ -107,19 +105,15 @@ pub struct CommandError {
     pub retryable: bool,
     /// The next step for the user.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub hint: Option<String>,
     /// The argument a refusal is about.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub field: Option<String>,
     /// The service outage this is a symptom of (`health:store`): service health reports it once and no panel repeats it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub cause: Option<String>,
     /// The app's own distinction within the code (`noModel`, `unknownRunner`); the UI of that app matches on it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub kind: Option<String>,
 }
 

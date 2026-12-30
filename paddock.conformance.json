@@ -26,7 +26,6 @@
     "crates/paddock-diag/tests/perf.rs": "drives the process-wide performance recorder, once per process (its state is global)",
     "crates/paddock-log/tests/installed.rs": "installs the process-wide subscriber, log logger and panic hook, once per process",
     "crates/paddock-pitwall/tests/contract.rs": "needs the test-support feature (required-features)",
-    "crates/paddock-window/tests/native_menu.rs": "no test harness: macOS builds menus on the main thread only",
     "apps/debrief/crates/debrief-store-duck/tests/analysis_memory.rs": "Debrief: a release-build memory or speed measurement run on its own (`cargo test --release --test analysis_memory`, debrief.yml and debrief-bench.yml), never with the crate's other tests",
     "apps/debrief/crates/debrief-store-duck/tests/bench.rs": "Debrief: a release-build memory or speed measurement run on its own (`cargo test --release --test bench`, debrief.yml and debrief-bench.yml), never with the crate's other tests",
     "apps/debrief/crates/debrief-store-duck/tests/bench_name_reads.rs": "Debrief: an ignored, release-build measurement of the name rebuild's reads on a large store (`cargo test --release --test bench_name_reads -- --ignored`, docs/performance.md); it sets the shipped global allocator (mimalloc), which is process-wide, so it cannot share a binary with the crate's other tests",

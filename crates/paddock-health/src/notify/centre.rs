@@ -2,7 +2,6 @@
 //! message with a count, caps (read messages are trimmed first), read state and dismissal. No threads, no clock (`now`
 //! is passed in) and no I/O, so every rule is unit-tested.
 //!
-//! Wire contract: `ui/projects/paddock-ui/shell/generated/health.ts` (generated from these types).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -21,13 +20,11 @@ pub const MAX_KEY: usize = 200;
 pub const MAX_ACTION_ARGS: usize = 8;
 
 /// A message's id, unique in the running app.
-#[cfg_attr(test, derive(ts_rs::TS), ts(type = "number"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct NoticeId(pub u64);
 
 /// What raised the message (the view groups by it): an id the app defines (`job`, `update`, `liveAlert`); the shell's
 /// own is [`NoticeSource::HEALTH`].
-#[cfg_attr(test, derive(ts_rs::TS), ts(type = "string"))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct NoticeSource(pub String);
 
@@ -58,7 +55,6 @@ impl From<&str> for NoticeSource {
 }
 
 /// How bad it is.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NoticeSeverity {
@@ -72,7 +68,6 @@ pub enum NoticeSeverity {
 
 /// Where a message lives: with the window's project (saved with it), or with the app (update, crash recovery,
 /// service health).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NoticeScope {
@@ -135,7 +130,6 @@ impl NoticeAction {
 }
 
 /// What a message refers to.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoticeLink {
@@ -143,7 +137,6 @@ pub struct NoticeLink {
     pub window: Option<String>,
     /// The job it is about (`paddock-jobs`).
     #[serde(default)]
-    #[cfg_attr(test, ts(type = "number | null"))]
     pub job_id: Option<u64>,
     /// The file or folder it is about.
     #[serde(default)]
@@ -151,7 +144,6 @@ pub struct NoticeLink {
 }
 
 /// One message.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Notice {
@@ -164,20 +156,15 @@ pub struct Notice {
     #[serde(default)]
     pub code: Option<String>,
     /// Epoch ms of the latest occurrence.
-    #[cfg_attr(test, ts(type = "number"))]
     pub at: i64,
-    #[cfg_attr(test, ts(type = "number"))]
     pub first_at: i64,
     /// How many times it happened (a repeat of the cause merges).
     pub count: u32,
     pub read: bool,
-    #[cfg_attr(test, ts(type = "NoticeAction | null"))]
     pub primary: Option<NoticeAction>,
-    #[cfg_attr(test, ts(type = "NoticeAction | null"))]
     pub secondary: Option<NoticeAction>,
     /// A third button (e.g. "Skip this version" next to "Update" and "Later").
     #[serde(default)]
-    #[cfg_attr(test, ts(type = "NoticeAction | null"))]
     pub tertiary: Option<NoticeAction>,
     #[serde(default)]
     pub link: NoticeLink,

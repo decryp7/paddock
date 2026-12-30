@@ -14,8 +14,6 @@
 //!   clears; app messages saved in a versioned file, window messages in the window's project. [`notify::health`] turns
 //!   a health change into its one message.
 //! - [`notify::os`]: OS notifications over the centre: one policy, rate limits, quiet hours, buttons and clicks (plan X8).
-//! - `tauri` (feature `tauri`): the `paddock://service-health` and `paddock://notifications` events to
-//!   every window, the commands (`health_snapshot`, `health_repair`, `notifications_*`) and their table.
 //!
 //! ```text
 //! use paddock_health::{Cause, Health, RepairAction, ServiceSpec, ServiceState};
@@ -32,8 +30,6 @@
 //! health.finish_repair(&id); // `Health::repair` does both on a background thread.
 //! assert_eq!(health.state("llm"), Some(ServiceState::Ok));
 //! ```
-//!
-//! The core is pure Rust with no Tauri dependency; the adapter lives in `tauri` behind the `tauri` feature.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod error;
@@ -46,17 +42,13 @@ pub mod registry;
 pub use error::{HealthError, HealthErrorCode};
 pub use health::{Health, RepairRefused};
 pub use model::{
-    Cause, Change, RaiseCap, RepairAction, SERVICE_HEALTH_EVENT, ServiceHealth, ServiceState,
-    Snapshot, cause_key,
+    Cause, Change, RaiseCap, RepairAction, ServiceHealth, ServiceState, Snapshot, cause_key,
 };
 /// The family's clock port (`paddock_jobs::time`): the notification centre reads [`Clock::wall_ms`].
 #[cfg(any(test, feature = "test-support"))]
 pub use paddock_jobs::time::FakeClock;
 pub use paddock_jobs::time::{Clock, SystemClock};
 pub use registry::{Registry, Repair, ServiceSpec, Sink, SpecError};
-
-#[cfg(feature = "tauri")]
-pub mod tauri;
 
 #[cfg(test)]
 mod tests;

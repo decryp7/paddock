@@ -2,8 +2,7 @@
 //! window may call, built from the owners' static tables ([`crate::table`], [`Contracts::from_tables`]) and answering
 //! "may dialog X call command Y?" for the command guard of `paddock-commands` through [`Grant`].
 //!
-//! The kind table ([`Kind::policy`]) is the one "is fitted" table of ADR 0016 decision 7: the TypeScript side reads it
-//! from the generated `dialog-kinds.ts` ([`crate::ts::kinds_module`]) and never writes it again.
+//! The kind table ([`Kind::policy`]) is the one "is fitted" table of ADR 0016 decision 7.
 
 use crate::table::{DialogTable, Entry, Width};
 use paddock_commands::{DialogCallable, DialogGrant};
@@ -52,7 +51,6 @@ pub const CAP_FRACTION: f64 = 0.75;
 pub const MAX_SIDE: f64 = 4096.0;
 
 /// The four kinds of dialog: the kind decides modality limits, size, buttons and keys (ADR 0009 §1, ADR 0026 §1).
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "DialogKind"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -78,7 +76,7 @@ pub enum Remembers {
 }
 
 impl Remembers {
-    /// The name in generated TypeScript.
+    /// The name in a log line.
     pub const fn as_str(self) -> &'static str {
         match self {
             Remembers::Offset => "offset",
@@ -110,7 +108,7 @@ pub enum Shrink {
 }
 
 impl SizeMode {
-    /// The mode's name in generated TypeScript.
+    /// The mode's name in a log line.
     pub const fn as_str(self) -> &'static str {
         match self {
             SizeMode::Manual => "manual",
@@ -225,7 +223,6 @@ impl Kind {
 }
 
 /// Whether a dialog blocks the window that opened it.
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "DialogModality"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Modality {
@@ -246,7 +243,6 @@ impl Modality {
 }
 
 /// A window size in logical px.
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "DialogSize"))]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Size {
@@ -456,7 +452,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_a_dialog_remembers_has_a_name_in_the_generated_typescript() {
+    fn what_a_dialog_remembers_has_a_name() {
         assert_eq!(Remembers::Offset.as_str(), "offset");
         assert_eq!(Remembers::WidthAndOffset.as_str(), "widthAndOffset");
         assert_eq!(Remembers::SizeAndOffset.as_str(), "sizeAndOffset");

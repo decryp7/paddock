@@ -7,7 +7,7 @@
 //!
 //! - [`Updater`]: the app-wide updater. A check and a download are job bodies ([`Updater::run_check`],
 //!   [`Updater::run_download`]) that [`updates::Updates`] runs on a job pool, so a request returns at once and progress arrives as job
-//!   phases (rule 10, 11); nothing has a UI timeout (rule 12). Every change is an [`UpdateStatus`] on [`STATUS_EVENT`].
+//!   phases (rule 10, 11); nothing has a UI timeout (rule 12). Every change is an [`UpdateStatus`] handed to the app.
 //! - Downloads go through `paddock-download` (segmented, resumable, size-pinned when the release says, free disk space
 //!   checked first), then [`signature::verify_file`] checks the minisign signature against the key built into the app
 //!   and requires it to be made for the announced version of this app ([`Product`]: the family's apps share the key).
@@ -66,7 +66,6 @@ pub use state::{Event, UpdateInfo, UpdatePhase};
 pub use updater::{
     CHECK_PHASE, CancelOutcome, Channel, ChannelInfo, ExitAction, INSTALLER_WAIT_BOUND,
     INSTALLER_WAIT_SLICE, Installer, Installs, Package, PreferenceStore, Preferences,
-    SIGNATURE_PHASE, STATUS_EVENT, ServiceHooks, ServicesOutcome, Ticket, UpdateStatus, Updater,
-    UpdaterConfig,
+    SIGNATURE_PHASE, ServiceHooks, ServicesOutcome, Ticket, UpdateStatus, Updater, UpdaterConfig,
 };
 pub use updates::Updates;

@@ -41,7 +41,6 @@ pub struct SettingsFile {
 /// Why the file was not used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub enum LoadProblemKind {
     /// Not a settings file (kept aside as `.corrupt`).
     Damaged,
@@ -54,7 +53,6 @@ pub enum LoadProblemKind {
 /// What went wrong reading the file: the app tells the user once (a notification), and the Settings window shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LoadProblem {
     pub kind: LoadProblemKind,
     /// For the user: what happened and what was done about it.

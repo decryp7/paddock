@@ -19,7 +19,6 @@ pub const WINDOW_SOURCE: &str = "app";
 pub const MAX_KIND: usize = 64;
 
 /// Which list a window notice goes to.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WindowNoticeScope {
@@ -31,7 +30,6 @@ pub enum WindowNoticeScope {
 }
 
 /// What a window posts with `notifications_post`.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WindowNotice {
@@ -41,14 +39,11 @@ pub struct WindowNotice {
     pub title: String,
     /// More detail (at most [`MAX_BODY`] characters).
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub body: Option<String>,
     /// What kind of notice (`[a-z0-9.-]`, at most [`MAX_KIND`]); its source in the list. Not `health`.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub kind: Option<String>,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub scope: Option<WindowNoticeScope>,
 }
 

@@ -17,7 +17,6 @@ pub trait DialogGrant {
 }
 
 /// Why a call was refused (camelCase on the wire, the shape of an app's command error: `code`, `message`, `retryable`).
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "RefusalCode"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RefusalCode {
@@ -28,7 +27,6 @@ pub enum RefusalCode {
 }
 
 /// A refused call: what the UI receives as the command's error, and what is logged.
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CommandRefusal"))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Refusal {
@@ -42,7 +40,6 @@ pub struct Refusal {
     pub command: String,
     /// The dialog whose window called it, when the caller is a dialog the dialog layer knows.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub dialog: Option<String>,
 }
 
