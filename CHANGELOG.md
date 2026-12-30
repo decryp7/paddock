@@ -37,7 +37,9 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-panels` keeps panel ids, places, the record of open panels and the drag preview's state. What only a page needed is gone too: forwarding
   state between windows (`sync`), `popout_url` and the preview's page (`ghost::page`). The features `tauri` and `mock-runtime`, `COMMANDS` and
   `PanelErrorCode::InsidePluginHook` are gone.
-- `paddock-live` keeps the hub, the frames and the source runner. The feature `tauri` with `register` and `live_snapshot` is gone.
+- `paddock-live` keeps the hub, the frames and the source runner. The feature `tauri` with `register` and `live_snapshot` is gone, and so is
+  `Channel::event()`, the name of an event for a page.
+- `paddock-window` has no `WebviewFeel` any more: a GPUI window has no browser keys and no page zoom to switch off.
 - The GPUI kit opens and closes the windows; what the old edge took care of is in the plan of roadmap 1706, section 9.
 
 ### Thirteen more shared crates need no Tauri (roadmap 1706)
