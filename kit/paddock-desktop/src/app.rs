@@ -543,6 +543,15 @@ mod tests {
         let (facts, _) = config(None).unwrap().parts();
         assert!(facts.key.is_none() && facts.channels.is_empty());
         assert!(config(Some("garbage")).is_err());
+
+        // paddock-setup signals under the id from bundle.toml, not under the program's short name.
+        let mut asked = String::new();
+        let installs = |_: &mut _, id: &str| {
+            asked = id.into();
+            crate::updates::Installs::OnlyTells
+        };
+        crate::updates::config_by(&spec(Some(KEY)), "fetched".into(), installs).unwrap();
+        assert_eq!(asked, "net.example.test");
     }
 
     /// Over ssh, for example. The next start at the screen must still ask how to go on after a fault.

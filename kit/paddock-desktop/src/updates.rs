@@ -89,10 +89,15 @@ impl Config {
 /// # Errors
 /// The name can't be that of a package, or there is a key and it can't be read.
 pub fn config(spec: &Spec, fetched: PathBuf) -> Result<Config> {
+    config_by(spec, fetched, paddock_setup::wiring::installs)
+}
+
+/// [`config`], where `installs` gets the id under which the installer signals. A test looks at that id.
+pub(crate) fn config_by(spec: &Spec, fetched: PathBuf, installs: impl FnOnce(&mut UpdaterConfig, &str) -> Installs) -> Result<Config> {
     let product = Product::new(spec.name).map_err(std::io::Error::other)?;
     let key = UpdateKey::resolve([spec.updates.map(|from| from.key())]).map_err(std::io::Error::other)?;
     let mut config = UpdaterConfig::new(product, spec.version, key, channels(spec), fetched);
-    let installs = paddock_setup::wiring::installs(&mut config, spec.updates.map_or(spec.id, |from| from.identifier()));
+    let installs = installs(&mut config, spec.updates.map_or(spec.id, |from| from.identifier()));
     Ok(Config { config, installs })
 }
 
