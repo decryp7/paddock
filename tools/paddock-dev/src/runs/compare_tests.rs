@@ -69,7 +69,9 @@ fn a_time_is_shorter_or_longer_only_clearly_outside_of_all_the_earlier_ones() {
     let of = |here: i64, earlier: &[i64]| {
         let c = beside(&run(200, vec![job("a", 5, here, None)]), &took(earlier)).unwrap();
         let a = c.jobs[0].held.took;
-        assert_eq!(c.run.unwrap().took.here, (here + 5) * S, "the run has the wait too");
+        let whole = c.run.unwrap().took;
+        assert_eq!(whole.here, (here + 5) * S, "the run has the wait too");
+        assert_eq!(whole.of, a.of, "the run stands beside as many");
         (a.said(), a.longer() / S, a.of)
     };
     for (here, earlier, said) in [
@@ -181,6 +183,13 @@ fn a_run_of_other_jobs_has_no_length_to_compare_and_its_jobs_have() {
     let names: Vec<_> = c.jobs.iter().map(|p| p.job.as_str()).collect();
     assert_eq!(names, ["a"]);
     assert!(not(&c, "b").starts_with("only 2 earlier runs"));
+    assert!(why(c.run).starts_with("only 2 earlier runs"));
+
+    // One more job in an earlier run makes that one longer, and all of this run's jobs are in it.
+    let mut more = two(3, "b");
+    more.jobs.push(job("c", 5, 600, None));
+    let c = beside(&two(200, "b"), &[more, two(2, "b"), two(1, "b")]).unwrap();
+    assert_eq!(c.jobs.len(), 2);
     assert!(why(c.run).starts_with("only 2 earlier runs"));
 
     // A job that was left out, or that only calls others, makes no run a different one.
