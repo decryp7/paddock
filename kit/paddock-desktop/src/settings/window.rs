@@ -132,6 +132,7 @@ impl View {
             }
         }
         view.section = view.places().first().map(|s| s.section.id.clone()).unwrap_or_default();
+        view.turn(cx);
         let this = cx.weak_entity();
         windows::before_close(window, cx, move |window, cx| {
             // Without the view there is nothing to lose.
@@ -291,7 +292,16 @@ impl View {
             }
         }
         self.shown = new;
+        self.turn(cx);
         cx.notify();
+    }
+
+    /// Goes to the section that somebody asked for.
+    fn turn(&mut self, cx: &gpui::App) {
+        let asked = cx.try_global::<Started>().and_then(|s| s.turn_to.borrow_mut().take());
+        if let Some(section) = asked.filter(|id| self.places().iter().any(|s| s.section.id == *id)) {
+            self.section = section.into();
+        }
     }
 
     fn find(&self, (section, key): &Name) -> Option<(SettingField, Value)> {

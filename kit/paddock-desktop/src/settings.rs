@@ -34,6 +34,8 @@ struct Started {
     /// The last change that is on its way.
     last: RefCell<Shared<Task<()>>>,
     restart: Rc<dyn Fn(&mut App)>,
+    /// The section that the window shall turn to.
+    turn_to: RefCell<Option<&'static str>>,
 }
 
 impl Global for Started {}
@@ -77,6 +79,7 @@ pub fn start(settings: Arc<Settings>, restart: impl Fn(&mut App) + 'static, cx: 
         settings,
         last: RefCell::new(Task::ready(()).shared()),
         restart: Rc::new(restart),
+        turn_to: RefCell::default(),
     });
     follow_appearance(cx);
     cx.spawn(async move |cx| {
@@ -217,6 +220,15 @@ pub fn show(cx: &mut App) -> Showing {
         window.set_window_title(&t("settings-title"));
         cx.new(|cx| window::View::new(window, cx))
     })
+}
+
+/// Shows the window with the settings at this section.
+pub fn show_at(section: &'static str, cx: &mut App) -> Showing {
+    if cx.has_global::<Started>() {
+        // A window that is open looks again.
+        *cx.global_mut::<Started>().turn_to.borrow_mut() = Some(section);
+    }
+    show(cx)
 }
 
 /// The settings that were changed since the program started and need it to start again, by their names.

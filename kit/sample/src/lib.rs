@@ -61,13 +61,13 @@ pub fn start(
     settings::start(cx)?;
     login::start(NAME, entry, cx);
     removal::start(NAME, Vec::new(), cx);
-    about::start(cx)?;
     commands::start(cx)?;
     layout::start(cx);
     workbench::start(cx);
     tray::start(cx, icon);
     let toaster = toaster(cx);
     notices::start(toaster, cx);
+    about::start(cx)?;
     if let Some(first) = Program::get(cx).map(|p| p.open.clone()) {
         opened::remember(&first, cx);
     }

@@ -3,6 +3,7 @@
 //! [`open`] is for windows that may stand beside others of their kind, such as a dialog. [`show`] is for a window that there is once, such as
 //! the main window: it has a name, and showing it again brings it to the front.
 
+use crate::updates::Last;
 use futures::FutureExt;
 use futures::future::Shared;
 use gpui::text::t;
@@ -228,10 +229,19 @@ pub(crate) fn finish_now(cx: &mut App) {
 }
 
 /// Ends the program with `then`, once every window may close ([`before_close`]) every file that is being saved ([`crate::save`]) is
-/// there, and every change of a setting and of the layout is stored. When one window
+/// there, and every change of a setting and of the layout is stored. An update that waits for the end is installed then. When one window
 /// stays, or the person doesn't want to lose what can't be stored, nothing happens. While one end is under way, another joins it: it does
 /// nothing of its own.
 pub fn end(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    end_after(false, cx, then);
+}
+
+/// Ends the program as [`quit`] does, installs the update that was fetched, and starts the new version.
+pub(crate) fn quit_and_update(cx: &mut App) {
+    end_after(true, cx, |cx| cx.quit());
+}
+
+fn end_after(update: bool, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     let ending = &mut cx.default_global::<Windows>().ending;
     if ending.upgrade().is_some() {
         return log::info!("the program is ending already");
@@ -258,8 +268,13 @@ pub fn end(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
                 break;
             }
         }
+        let last = crate::updates::install(update, cx).await;
         drop(under_way);
-        cx.update(then);
+        cx.update(|cx| match last {
+            Last::Ends => then(cx),
+            Last::StartsAgain => cx.restart(),
+            Last::Stays => {}
+        });
     })
     .detach();
 }

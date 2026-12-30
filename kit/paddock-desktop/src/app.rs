@@ -124,6 +124,13 @@ impl Program {
         Self::get(cx).is_some_and(|p| p.life.mode() == Mode::Safe)
     }
 
+    /// The run has come to its end: what follows is no crash.
+    pub(crate) fn is_done(cx: &mut App) {
+        if let Some(program) = Self::get(cx) {
+            program.life.end();
+        }
+    }
+
     /// The folder for what the program remembers. None in safe mode, which begins as if nothing was remembered, and none in a test.
     pub(crate) fn config_folder(cx: &App) -> Option<&Path> {
         Self::get(cx).filter(|_| !Self::is_safe(cx)).map(|p| p.dirs.config())

@@ -20,6 +20,7 @@ mod screens;
 mod settings;
 mod sidebar;
 mod tray;
+mod updates;
 mod windows;
 
 use gpui::test_support::Page;

@@ -8,6 +8,7 @@ use gpui::{App, IntoElement, ParentElement, SharedString, Styled};
 use paddock_desktop::notices::{
     self, Action, NewNotice, NoticeAction, NoticeScope, NoticeSeverity, Program, SharedOsSettings, SystemClock, Toaster,
 };
+use paddock_desktop::updates;
 use std::sync::Arc;
 
 const REASON: &str = "The folder \"reports\" is on a disk that is not connected. The program tried it three times within a minute and got no answer. \
@@ -26,6 +27,7 @@ pub fn program() -> Program {
         actions: vec![
             Action::new("save", "Save again", |_, _| Err("The disk is still not connected.".into())),
             Action::new("close", "Discard changes", |_, _| Ok(())),
+            updates::action(),
         ],
         settings: SharedOsSettings::default(),
         list: Some(Box::new(show_past)),

@@ -1,0 +1,576 @@
+//! New versions of the program: looking for one, fetching it, and installing it as the last thing before the program ends.
+//!
+//! `paddock-updater` decides and checks the signature; here its state is a page of the settings, below the two choices "Check for updates
+//! automatically" and "Release channel".
+
+use crate::about;
+use crate::app::Program;
+use crate::menus::Command;
+use crate::notices;
+use crate::notices::{NewNotice, NoticeAction, NoticeScope, NoticeSeverity};
+use crate::settings::store::shell;
+use crate::settings::store::{SectionOwner, SettingsSection};
+use crate::settings::{self, Part};
+use crate::windows;
+use futures::StreamExt;
+use futures::channel::mpsc::{UnboundedSender, unbounded};
+use gpui::button::{Button, Kind};
+use gpui::component::scroll::ScrollableElement;
+use gpui::component::switch::Switch;
+use gpui::number::{Region, Thousand};
+use gpui::prelude::FluentBuilder;
+use gpui::text::{heard, t};
+use gpui::theme::Theme;
+use gpui::{
+    AnyElement, App, AppContext, AsyncApp, Context, Entity, Global, InteractiveElement, IntoElement, ParentElement, Render, Result,
+    SharedString, Styled, Task, Window, div, px, relative,
+};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use paddock_download::{Downloader, HttpConfig};
+use paddock_jobs::{EventSink, JobRegistry, JobSnapshot, JobState};
+use paddock_updater::{ExitAction, Preferences, UpdateError, UpdateInfo, UpdatePhase, UpdateStatus};
+use std::sync::Arc;
+
+#[cfg(feature = "test-support")]
+pub use paddock_updater::UpdateInfo as Info;
+#[cfg(feature = "test-support")]
+pub use paddock_updater::UpdatePhase as Phase;
+pub use paddock_updater::{Channel, Installer, Installs, Product, UpdateKey, Updater, UpdaterConfig, Updates};
+
+/// The section of the settings that [`start`] fills.
+pub const SECTION: &str = shell::UPDATES;
+/// The messages about an update have this cause: there is one at a time.
+const CAUSE: &str = "pd.update";
+const SHOW: &str = "pd.update.show";
+
+/// The section for the program's settings. Without a channel it has no choices, only the page.
+pub fn section(channels: &[Channel]) -> SettingsSection {
+    let channels: Vec<_> = channels.iter().map(|c| (c.id.as_str(), c.label.as_str())).collect();
+    shell::updates(&channels).unwrap_or_else(|| SettingsSection::new(SECTION, t("updates-title"), SectionOwner::Shell))
+}
+
+/// What happens on the updater's threads.
+enum News {
+    Status,
+    Job(Box<JobSnapshot>),
+}
+
+struct Heard(UnboundedSender<News>);
+
+impl EventSink for Heard {
+    fn emit(&self, job: &JobSnapshot) {
+        // A program that ends hears nothing more.
+        let _ = self.0.unbounded_send(News::Job(Box::new(job.clone())));
+    }
+}
+
+/// How it stands.
+struct Now {
+    status: UpdateStatus,
+    /// The newest check or download, as far as it is.
+    job: Option<JobSnapshot>,
+    /// Why the last thing that the person asked for could not begin.
+    refused: Option<UpdateError>,
+}
+
+impl Now {
+    /// The jobs run on threads of their own, so the end of the check can be heard after the beginning of the download.
+    fn hear(&mut self, job: JobSnapshot) {
+        let at = |job: &JobSnapshot| (job.id, job.seq);
+        if self.job.as_ref().is_none_or(|known| at(known) < at(&job)) {
+            self.job = Some(job);
+        }
+    }
+}
+
+struct Running {
+    updates: Arc<Updates>,
+    now: Entity<Now>,
+    /// Hears the updater's threads, and ends with the program.
+    _hears: Option<Task<()>>,
+}
+
+impl Global for Running {}
+
+/// Fetches over the system's proxy, with the limits that every program has.
+pub fn downloader() -> Result<Arc<Downloader>> {
+    Ok(Arc::new(Downloader::http(HttpConfig::default())?))
+}
+
+/// Begins to look for new versions, as the [`section`] says, which the settings must have. It takes the place of [`about::start`]: `about`
+/// holds the program's facts and the notes on its versions.
+pub fn start(
+    config: UpdaterConfig,
+    installs: Installs,
+    downloader: Arc<Downloader>,
+    records: Arc<about::RecordStore>,
+    about: about::About,
+    cx: &mut App,
+) -> Result<()> {
+    let (tell, mut told) = unbounded();
+    let jobs = Arc::new(JobRegistry::new(Arc::new(Heard(tell.clone()))));
+    let emit = Box::new(move |_: &UpdateStatus| {
+        // A program that ends hears nothing more.
+        let _ = tell.unbounded_send(News::Status);
+    });
+    let updater = Updater::new(config, installs, downloader, records, emit);
+    let about = about::complete(about)?.updates_available(updater.available());
+    let updates = Arc::new(Updates::new(updater, about, jobs));
+    about::share(updates.about.clone(), cx);
+    let now = cx.new(|_| Now {
+        status: updates.updater.status(),
+        job: None,
+        refused: None,
+    });
+    cx.set_global(Running {
+        updates: updates.clone(),
+        now,
+        _hears: None,
+    });
+    follow_settings(cx);
+    settings::observe(cx, follow_settings).detach();
+    settings::add_part(SECTION, t("updates-words"), cx, |_, cx| {
+        let now = cx.global::<Running>().now.clone();
+        cx.new(|cx| {
+            cx.observe(&now, |_, _, cx| cx.notify()).detach();
+            Page
+        })
+    });
+    // An install that failed when the program ended the last time.
+    say(cx);
+    let hears = cx.spawn(async move |cx| {
+        while let Some(news) = told.next().await {
+            cx.update(|cx| {
+                if let News::Job(job) = news {
+                    let now = cx.global::<Running>().now.clone();
+                    return now.update(cx, |now, cx| {
+                        now.hear(*job);
+                        cx.notify();
+                    });
+                }
+                look_again(cx);
+                // A choice that was refused while a download ran.
+                follow_settings(cx);
+                say(cx);
+            });
+        }
+    });
+    cx.global_mut::<Running>()._hears = Some(hears);
+    // It says in the log itself when it can't run.
+    drop(paddock_updater::updates::background(
+        updates,
+        paddock_updater::updates::AUTO_CHECK_POLL,
+    ));
+    Ok(())
+}
+
+fn look_again(cx: &mut App) {
+    let running = cx.global::<Running>();
+    let (status, now) = (running.updates.updater.status(), running.now.clone());
+    now.update(cx, |now, cx| {
+        now.status = status;
+        cx.notify();
+    });
+}
+
+/// Shows this state on the page, for a picture. The updater knows nothing of it.
+#[cfg(feature = "test-support")]
+pub fn pretend(phase: UpdatePhase, cx: &mut App) {
+    let now = cx.global::<Running>().now.clone();
+    now.update(cx, |now, cx| {
+        (now.status.phase, now.status.can_install) = (phase, true);
+        cx.notify();
+    });
+}
+
+/// Gives the updater the choices of the settings. While a download runs it refuses another channel, and is asked again afterwards.
+fn follow_settings(cx: &mut App) {
+    let Some(values) = settings::get(cx).and_then(|s| s.values(SECTION)) else {
+        return;
+    };
+    let updater = &cx.global::<Running>().updates.updater;
+    let now = updater.status();
+    let wanted = Preferences {
+        auto_check: values.bool("autoCheck").unwrap_or(false),
+        channel: values.text("channel").map_or_else(|| now.channel.clone(), Into::into),
+    };
+    let same = wanted.auto_check == now.auto_check && wanted.channel == now.channel;
+    if !same && let Err(e) = updater.apply_preferences(wanted) {
+        log::info!("the updater keeps its choices for now: {e}");
+    }
+}
+
+/// Tells the person of an update that was found, or that failed, unless the settings are open before them.
+fn say(cx: &mut App) {
+    let now = cx.global::<Running>().now.clone();
+    let phase = now.read(cx).status.phase.clone();
+    let show = NoticeAction::new(SHOW);
+    match phase {
+        UpdatePhase::Available { info } => {
+            let settings = windows::get("settings", cx);
+            if settings.is_none() || cx.active_window() != settings {
+                let title = t("updates-available").replace("{version}", &info.version);
+                notices::post(
+                    NewNotice::new(CAUSE, "updates", NoticeSeverity::Info, title, NoticeScope::App)
+                        .primary(show)
+                        .once(),
+                    cx,
+                );
+            }
+        }
+        UpdatePhase::Failed { error, info: Some(info) } if windows::get("settings", cx).is_none() => {
+            let title = t("updates-failed").replace("{version}", &info.version);
+            let notice = NewNotice::new(CAUSE, "updates", NoticeSeverity::Error, title, NoticeScope::App);
+            notices::post(notice.body(error.message()).primary(show).once(), cx);
+        }
+        UpdatePhase::Failed { .. } | UpdatePhase::Checking { .. } | UpdatePhase::Idle => {}
+        _ => notices::resolve(CAUSE, cx),
+    }
+}
+
+/// The button of the messages about updates, for [`notices::Program::actions`].
+pub fn action() -> notices::Action {
+    notices::Action::new(SHOW, t("updates-show"), |_, cx| {
+        drop(settings::show_at(SECTION, cx));
+        Ok(())
+    })
+}
+
+/// The menu's "Check for updates...": it shows the page and looks.
+pub fn command() -> Command {
+    Command::new("updates", t("updates-command"), |cx| {
+        drop(settings::show_at(SECTION, cx));
+        let Some(running) = cx.try_global::<Running>() else { return };
+        let phase = &running.now.read(cx).status.phase;
+        if matches!(phase, UpdatePhase::Idle | UpdatePhase::UpToDate) {
+            act(cx, Updates::start_check);
+        }
+    })
+}
+
+fn act(cx: &mut App, work: impl FnOnce(&Updates) -> Result<UpdateStatus, UpdateError>) {
+    let running = cx.global::<Running>();
+    let (done, now) = (work(&running.updates), running.now.clone());
+    now.update(cx, |now, _| now.refused = done.err());
+    look_again(cx);
+}
+
+/// What follows when the program may end.
+pub(crate) enum Last {
+    Ends,
+    StartsAgain,
+    /// The update that the person wanted to start again for isn't ready any more. The page says so.
+    Stays,
+}
+
+/// The last step before the program ends: installs the update that waits for that. `now`: the person asked for it.
+pub(crate) async fn install(now: bool, cx: &mut AsyncApp) -> Last {
+    let Some(updates) = cx.update(|cx| cx.try_global::<Running>().map(|r| r.updates.clone())) else {
+        return Last::Ends;
+    };
+    if now && let Err(e) = updates.updater.prepare_restart() {
+        log::error!("the update can't be installed: {e}");
+        cx.update(|cx| act(cx, |_| Err(e)));
+        return Last::Stays;
+    }
+    // An installer may end the program itself, and that is no crash.
+    cx.update(Program::is_done);
+    let done = cx.background_executor().spawn(async move { updates.at_exit() }).await;
+    match done {
+        // On Windows the installer starts the new version.
+        ExitAction::Installed { relaunch: true } if cfg!(windows) => Last::Ends,
+        ExitAction::Installed { relaunch: true } | ExitAction::Failed { relaunch: true } => Last::StartsAgain,
+        ExitAction::Nothing | ExitAction::Installed { .. } | ExitAction::Failed { .. } => Last::Ends,
+    }
+}
+
+/// What the person can do.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Do {
+    Check,
+    Download,
+    Cancel,
+    Restart,
+    /// Throws the fetched update away.
+    Discard,
+    Releases,
+}
+
+/// The buttons for a state. The first one is the main one where something new is there.
+fn offers(status: &UpdateStatus) -> Vec<Do> {
+    let mut all = match &status.phase {
+        UpdatePhase::Unavailable | UpdatePhase::Installing { .. } | UpdatePhase::InstallerRunning { .. } => vec![],
+        UpdatePhase::Idle | UpdatePhase::UpToDate => vec![Do::Check],
+        UpdatePhase::Checking { .. } | UpdatePhase::Downloading { .. } => vec![Do::Cancel],
+        UpdatePhase::Available { .. } if status.can_install => vec![Do::Download],
+        UpdatePhase::Available { .. } => vec![Do::Releases],
+        UpdatePhase::Ready { .. } => vec![Do::Restart, Do::Discard],
+        UpdatePhase::Failed { error, info: Some(_) } if status.can_install && error.retry_download() => vec![Do::Download, Do::Check],
+        UpdatePhase::Failed { .. } => vec![Do::Check],
+    };
+    if !all.contains(&Do::Releases) && matches!(status.phase, UpdatePhase::Unavailable | UpdatePhase::Failed { .. }) {
+        all.push(Do::Releases);
+    }
+    all.retain(|d| *d != Do::Releases || status.releases_page.is_some());
+    all
+}
+
+struct Page;
+
+impl Part for Page {}
+
+impl Page {
+    fn button(what: Do, main: bool, status: &UpdateStatus) -> Button {
+        let kind = if main { Kind::Main } else { Kind::Ordinary };
+        let (id, label) = match what {
+            Do::Check => ("updates-check", t("updates-check")),
+            Do::Download if matches!(status.phase, UpdatePhase::Failed { .. }) => ("updates-download", t("updates-again")),
+            Do::Download => ("updates-download", t("updates-download")),
+            Do::Cancel => ("updates-cancel", t("updates-cancel")),
+            Do::Restart => ("updates-restart", t("updates-restart")),
+            Do::Discard => ("updates-discard", t("updates-discard")),
+            Do::Releases => ("updates-releases", t("about-releases")),
+        };
+        let page = status.releases_page.clone();
+        Button::new(id, kind, label).on_click(move |_, _, cx| match what {
+            Do::Check => act(cx, Updates::start_check),
+            Do::Download => act(cx, Updates::start_download),
+            Do::Cancel | Do::Discard => act(cx, Updates::cancel),
+            Do::Restart => windows::quit_and_update(cx),
+            Do::Releases => {
+                if let Some(page) = &page {
+                    cx.open_url(page);
+                }
+            }
+        })
+    }
+
+    /// One sentence for the state.
+    fn says(status: &UpdateStatus) -> SharedString {
+        let with = |id: SharedString, version: &str| id.replace("{version}", version).into();
+        match &status.phase {
+            UpdatePhase::Unavailable => t("updates-none"),
+            UpdatePhase::Idle => t("updates-idle"),
+            UpdatePhase::Checking { .. } => t("updates-checking"),
+            UpdatePhase::UpToDate => t("updates-newest"),
+            UpdatePhase::Available { info } => with(t("updates-available"), &info.version),
+            UpdatePhase::Downloading { info, .. } => with(t("updates-downloading"), &info.version),
+            UpdatePhase::Ready { info, .. } => with(t("updates-ready"), &info.version),
+            UpdatePhase::Installing { info } => with(t("updates-installing"), &info.version),
+            UpdatePhase::InstallerRunning { version } => with(t("updates-elsewhere"), version),
+            UpdatePhase::Failed { info: Some(info), .. } => with(t("updates-failed"), &info.version),
+            UpdatePhase::Failed { info: None, .. } => t("updates-check-failed"),
+        }
+    }
+
+    /// How far the download is. Without a known size it is only counted.
+    fn progress(job: &JobSnapshot, cx: &App) -> Option<AnyElement> {
+        let JobState::Running { phase: Some(at) } = &job.state else {
+            return None;
+        };
+        let look = Theme::get(cx);
+        let size = |bytes| Region::get(cx).size(bytes, Thousand::Storage);
+        let far = match at.phase.total {
+            Some(total) => t("updates-far").replace("{done}", &size(at.done)).replace("{total}", &size(total)),
+            None => size(at.done),
+        };
+        let part = at.fraction().map(|part| {
+            let done = div().h_full().w(relative(part as f32)).rounded_full().bg(look.accent.text);
+            div().w_full().h(px(6.0)).rounded_full().bg(look.colors.surface_2).child(done)
+        });
+        let said = heard("updates-done", format!("{}: {far}", at.phase.label)).text_color(look.colors.text_muted);
+        Some(
+            div()
+                .debug_selector(|| "updates-progress".into())
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(look.space.s2)
+                .children(part)
+                .child(said)
+                .into_any_element(),
+        )
+    }
+
+    fn notes(info: &UpdateInfo, cx: &App) -> Option<AnyElement> {
+        if info.notes.is_empty() {
+            return None;
+        }
+        let look = Theme::get(cx);
+        let notes = div().id("updates-notes").max_h(px(200.0)).overflow_y_scrollbar();
+        let notes = notes.child(div().p(look.space.s3).child(info.notes.clone()));
+        let card = div()
+            .w_full()
+            .rounded(look.radius.card)
+            .border_1()
+            .border_color(look.colors.hairline);
+        Some(card.bg(look.colors.surface_1).child(notes).into_any_element())
+    }
+}
+
+/// A moment as the person's region writes it.
+fn moment(seconds: u64, cx: &App) -> Option<String> {
+    // conformance: dropped-error — a time beyond the year 9999 comes from a damaged file, and then none is shown
+    let at = Timestamp::from_second(i64::try_from(seconds).ok()?).ok()?;
+    Some(Region::get(cx).date_time(at.to_zoned(TimeZone::system()).datetime()))
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = *Theme::get(cx);
+        let now = cx.global::<Running>().now.read(cx);
+        let status = &now.status;
+        let quiet = |id, text: SharedString| heard(id, text).text_size(look.text.label.size).text_color(look.colors.text_muted);
+        let bad = |id, e: &UpdateError| heard(id, format!("{} {}", e.message(), e.next_step())).text_color(look.colors.danger);
+        let new = matches!(status.phase, UpdatePhase::Available { .. } | UpdatePhase::Ready { .. });
+        let buttons = offers(status)
+            .into_iter()
+            .enumerate()
+            .map(|(i, d)| Self::button(d, new && i == 0, status));
+        let buttons: Vec<_> = buttons.collect();
+        let info = match &status.phase {
+            UpdatePhase::Available { info } | UpdatePhase::Ready { info, .. } => Some(info),
+            _ => None,
+        };
+        let mut facts = vec![t("updates-this").replace("{version}", &status.current_version)];
+        if let Some(at) = status.last_checked.and_then(|at| moment(at, cx)) {
+            facts.push(t("updates-last").replace("{when}", &at));
+        }
+        if let Some(host) = &status.endpoint_host {
+            facts.push(t("updates-asks").replace("{host}", host));
+        }
+        let on_quit = match &status.phase {
+            UpdatePhase::Ready { install_on_quit, .. } if status.install.install_on_quit_available => Some(*install_on_quit),
+            _ => None,
+        };
+        let on_quit = on_quit.map(|on| {
+            let label = t("updates-on-quit");
+            let switch = Switch::new("updates-on-quit").checked(on).accessibility_label(label.clone());
+            let switch = switch.on_change(|on: &bool, _, cx| {
+                let on = *on;
+                act(cx, |u| u.updater.install_on_quit(on));
+            });
+            div().flex().items_center().gap(look.space.s3).child(switch).child(label)
+        });
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(look.space.s3)
+            .child(heard("updates-says", Self::says(status)))
+            .when_some(info, |d, info| d.children(Self::notes(info, cx)))
+            .map(|d| match (&status.phase, &now.job) {
+                (UpdatePhase::Failed { error, .. }, _) => {
+                    d.child(div().debug_selector(|| "updates-why".into()).child(bad("updates-error", error)))
+                }
+                (UpdatePhase::Downloading { .. }, Some(job)) => d.children(Self::progress(job, cx)),
+                _ => d,
+            })
+            .children(now.refused.as_ref().map(|e| bad("updates-refused", e)))
+            .children(on_quit)
+            .children(
+                status
+                    .install
+                    .administrator_notice
+                    .clone()
+                    .filter(|_| new)
+                    .map(|n| quiet("updates-administrator", n.into())),
+            )
+            .when(!buttons.is_empty(), |d| {
+                d.child(div().flex().flex_wrap().gap(look.space.s2).children(buttons))
+            })
+            .child(quiet("updates-facts", facts.join(" ").into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paddock_jobs::JobId;
+    use paddock_updater::{InstallInfo, InstallScope};
+
+    fn status(phase: UpdatePhase, can_install: bool, page: bool) -> UpdateStatus {
+        UpdateStatus {
+            current_version: "1.0.0".into(),
+            phase,
+            last_checked: None,
+            auto_check: false,
+            channel: "stable".into(),
+            channels: vec![],
+            endpoint_host: None,
+            releases_page: page.then(|| "https://releases.test/".into()),
+            can_install,
+            install: InstallInfo::of(InstallScope::PerUser, None),
+        }
+    }
+
+    /// The page showed no progress when a check ended a moment after the download had begun.
+    #[test]
+    fn a_job_that_ends_late_does_not_hide_the_next_one() {
+        let job = |id, seq, state| JobSnapshot {
+            id: JobId(id),
+            kind: paddock_jobs::JobKind::new("update"),
+            title: String::new(),
+            subject: None,
+            state,
+            seq,
+            elapsed_ms: 0,
+            eta_ms: None,
+            cancellable: true,
+            not_cancellable_reason: None,
+        };
+        let mut now = Now {
+            status: status(UpdatePhase::Idle, true, true),
+            job: None,
+            refused: None,
+        };
+        let runs = || JobState::Running { phase: None };
+        now.hear(job(1, 1, runs()));
+        now.hear(job(2, 1, runs()));
+        now.hear(job(1, 2, JobState::Done));
+        assert_eq!(now.job, Some(job(2, 1, runs())));
+        now.hear(job(2, 3, JobState::Done));
+        now.hear(job(2, 2, runs()));
+        assert_eq!(now.job, Some(job(2, 3, JobState::Done)));
+    }
+
+    #[test]
+    fn each_state_has_its_buttons() {
+        let info = UpdateInfo {
+            version: "2.0.0".into(),
+            current_version: "1.0.0".into(),
+            notes: String::new(),
+            pub_date: None,
+            size: None,
+        };
+        let offline = UpdateError::Unreachable { detail: String::new() };
+        let failed = |info| UpdatePhase::Failed {
+            error: offline.clone(),
+            info,
+        };
+        let ready = UpdatePhase::Ready {
+            info: info.clone(),
+            install_on_quit: false,
+        };
+        let available = UpdatePhase::Available { info: info.clone() };
+        for (phase, can_install, page, buttons) in [
+            (UpdatePhase::Unavailable, false, false, vec![]),
+            (UpdatePhase::Unavailable, false, true, vec![Do::Releases]),
+            (UpdatePhase::Idle, true, true, vec![Do::Check]),
+            (UpdatePhase::Checking { job: None }, true, true, vec![Do::Cancel]),
+            (available.clone(), true, true, vec![Do::Download]),
+            // A copy that can't install fetches nothing.
+            (available.clone(), false, true, vec![Do::Releases]),
+            (available, false, false, vec![]),
+            (ready, true, true, vec![Do::Restart, Do::Discard]),
+            (failed(None), true, true, vec![Do::Check, Do::Releases]),
+            (failed(Some(info.clone())), true, false, vec![Do::Download, Do::Check]),
+            (failed(Some(info.clone())), false, false, vec![Do::Check]),
+            (UpdatePhase::Installing { info }, true, true, vec![]),
+        ] {
+            assert_eq!(offers(&status(phase.clone(), can_install, page)), buttons, "{phase:?}");
+        }
+    }
+}

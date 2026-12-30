@@ -27,12 +27,21 @@ struct Facts(Arc<About>);
 impl Global for Facts {}
 
 /// Gives the program its facts, to which the licences of the kit's fonts are added. `show` and `show_news` have something to show from now on.
-pub fn start(mut about: About, cx: &mut App) -> gpui::Result<()> {
+pub fn start(about: About, cx: &mut App) -> gpui::Result<()> {
+    share(Arc::new(complete(about)?), cx);
+    Ok(())
+}
+
+/// With the licences of the kit's fonts.
+pub(crate) fn complete(mut about: About) -> gpui::Result<About> {
     for (id, title, text) in gpui::font::LICENCES {
         about = about.legal(id, title, text)?;
     }
-    cx.set_global(Facts(Arc::new(about)));
-    Ok(())
+    Ok(about)
+}
+
+pub(crate) fn share(about: Arc<About>, cx: &mut App) {
+    cx.set_global(Facts(about));
 }
 
 /// Shows what this program is. Before [`start`] nothing happens.

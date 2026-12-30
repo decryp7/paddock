@@ -4,7 +4,7 @@ use crate::NAME;
 use gpui::theme::{Density, Look, Scheme, Theme};
 use gpui::{App, Result};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
-use paddock_desktop::{about, settings, windows};
+use paddock_desktop::{about, settings, updates, windows};
 
 /// Sets the menus, and again whenever the look changes: they show how it stands.
 pub fn start(cx: &mut App) -> Result<()> {
@@ -61,6 +61,7 @@ fn set(cx: &mut App) -> Result<()> {
             [
                 Entry::from(about),
                 news.into(),
+                updates::command().into(),
                 Entry::Separator,
                 settings.into(),
                 Entry::Separator,

@@ -24,4 +24,5 @@ pub mod settings;
 pub mod sidebar;
 pub mod system;
 pub mod tray;
+pub mod updates;
 pub mod windows;

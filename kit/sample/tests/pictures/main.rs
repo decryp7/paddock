@@ -14,7 +14,7 @@ use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, FakeClock, FakeToaster, List, Program};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
-use paddock_desktop::{crash, login, removal, settings, windows};
+use paddock_desktop::{crash, login, removal, settings, updates, windows};
 use paddock_sample::{Charts, Main, Page, Tables, Workbench, workbench};
 use serde_json::json;
 use std::cell::OnceCell;
@@ -40,6 +40,7 @@ fn main() {
             ("the_popover_looks_as_stored", the_popover_looks_as_stored),
             ("the_window_with_pages_looks_as_stored", the_window_with_pages_looks_as_stored),
             ("the_settings_look_as_stored", the_settings_look_as_stored),
+            ("the_pages_of_the_settings_look_as_stored", the_pages_of_the_settings_look_as_stored),
             (
                 "the_question_after_a_crash_looks_as_stored",
                 the_question_after_a_crash_looks_as_stored,
@@ -277,6 +278,35 @@ fn the_settings_look_as_stored() -> Result<(), NotMeasured> {
         studio.click(window, 400.0, 290.0);
         studio.press(window, "secondary-a 5 enter");
         is_as_stored(&format!("settings{end}"), &studio.picture(window)?)?;
+        studio.update(|cx| windows::close("settings", cx));
+    }
+    Ok(())
+}
+
+/// The pages of the settings that are more than fields.
+fn the_pages_of_the_settings_look_as_stored() -> Result<(), NotMeasured> {
+    for (end, theme) in [("", "dark"), ("-light", "light")] {
+        let mut studio = Studio::new(Look::new(Accent::GRAPHITE), gpui::assets::Assets);
+        studio.update(paddock_sample::settings::start).unwrap();
+        let entry = login::Memory::default();
+        entry.now().made = login::State::Waits;
+        studio.update(|cx| login::start(paddock_sample::NAME, entry, cx));
+        studio.update(paddock_sample::about::start).unwrap();
+        studio.update(|cx| drop(settings::change("pd.appearance", json!({ "theme": theme }), cx)));
+        for (name, section) in [("login", login::SECTION), ("updates", updates::SECTION)] {
+            let info = updates::Info {
+                version: "1.4.0".into(),
+                current_version: paddock_sample::SPEC.version.into(),
+                notes: "- The list of messages opens at once.\n- A second Quit joins the first.".into(),
+                pub_date: None,
+                size: None,
+            };
+            studio.update(|cx| updates::pretend(updates::Phase::Available { info }, cx));
+            studio.update(|cx| drop(settings::show_at(section, cx)));
+            let window = studio.update(|cx| windows::get("settings", cx)).unwrap();
+            studio.picture(window)?;
+            is_as_stored(&format!("settings-{name}{end}"), &studio.picture(window)?)?;
+        }
         studio.update(|cx| windows::close("settings", cx));
     }
     Ok(())

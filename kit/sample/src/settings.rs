@@ -3,14 +3,17 @@
 use gpui::{App, Result};
 use paddock_desktop::settings::store::{EnumOption, FieldKind, SectionOwner, SettingField, SettingsSection};
 use paddock_desktop::settings::{self, appearance};
-use paddock_desktop::{login, removal};
+use paddock_desktop::{login, removal, updates};
 use std::sync::Arc;
 
 /// Registers the sections and follows them.
 pub fn start(cx: &mut App) -> Result<()> {
     let settings = settings::open(cx);
     let removal = removal::is_needed().then(|| removal::section(crate::NAME));
-    for section in [appearance(), measuring(), storage(), login::section()].into_iter().chain(removal) {
+    for section in [appearance(), measuring(), storage(), updates::section(&[]), login::section()]
+        .into_iter()
+        .chain(removal)
+    {
         settings.register(Arc::new(section))?;
     }
     settings::start(Arc::new(settings), App::restart, cx);
