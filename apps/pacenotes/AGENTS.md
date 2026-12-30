@@ -5,7 +5,7 @@ that to local AI over MCP. The stack follows the Paddock family: a Rust core, a 
 **No product code exists yet**; the design is `docs/proposal.md` (open questions pending) and the structure is in
 `docs/architecture-direction.md`. Read both and `docs/suite-lessons.md` before building.
 
-<!-- paddock:block rules rev=027351af -->
+<!-- paddock:block rules rev=5e61462e -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -120,18 +120,18 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
 26. **Process memory is measured as real memory per OS:** Linux PSS (`smaps_rollup`, skipping thread entries), macOS physical footprint (`ri_phys_footprint`), Windows private working set; never RSS. Caps, budgets and displays use this one measure from `paddock-proc`.
 
 ### Angular and SignalStore (approved 2026-10-23; reasons: [research](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/research/2026-10-angular-and-signalstore.md))
-27. Zoneless only. No `zone.js` in any app, no `provideZoneChangeDetection`. Every component declares `changeDetection: ChangeDetectionStrategy.OnPush` explicitly (v22 defaults to it, but explicit survives a lint or a future default change); `Eager` requires a comment.
+27. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (zoneless, `OnPush` written out).
 28. `effect()` is only for side effects on things outside the signal graph (DOM, IPC, storage, logging, charts). State derived from other state is `computed`, `linkedSignal` or `resource`. An effect that calls `.set()`/`patchState()` needs a one-line justification comment, and `untracked()` is allowed only around the side effect, not to hide a dependency.
-29. Reads of signals in an async function or effect happen before the first `await`.
+29. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (signals are read before the first `await`).
 30. Request state is a status union (`idle | loading | loaded | error`) from one shared `withRequestStatus` feature, never separate `loading`/`error` flags.
-31. A store is changed only through its own methods; `protectedState` stays on; no `patchState` outside the store file; store files are named `*.store.ts`.
-32. Provide a store at the narrowest scope (route/component/dialog window); `providedIn: 'root'` only for app-wide singletons. A store injects at most two other stores; more means a missing facade or feature.
-33. New code uses `inject()`, signal `input/model/output/viewChild`, `@if/@for/@switch` with `track`, standalone components, and `[class.x]` over `ngClass`.
+31. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (a store changes only through its own methods).
+32. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (where a store is provided).
+33. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (`inject()`, signal inputs and `@for`).
 34. Each OS window is its own Angular bootstrap with its own small provider set. The engine (Rust) is the single source of truth; windows share state by commands plus events and never by importing another window's store state. Dialog windows load only the providers they need.
 35. Heavy, rarely used panels are lazy (`@defer` or `loadComponent`); every release records the initial chunk size and the budget is tightened to measured size plus 10%.
-36. Prefer `resource`/`rxResource` for new read-only loading with cancellation; keep `withMethods` async for commands. Do not adopt `@Service`, `injectAsync` or the NgRx events plugin until documented stable.
-37. New forms use Signal Forms; existing reactive forms stay until touched.
-38. Tests: Vitest through the Angular unit-test builder, `await fixture.whenStable()`, store tests via `TestBed`; use CDK harnesses for Material/CDK widgets; each lifecycle effect gets a test that triggers the failure.
+36. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (`resource` for read-only loading).
+37. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (Signal Forms).
+38. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (Vitest through the Angular test builder).
 39. A shared store feature or component used by two apps lives in `paddock-ui`, not copied.
 
 ### Design (user, 2026-10-24)
@@ -193,11 +193,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     rules, packs and the logs' own metadata were measured as good or better for the same job.
 
 ### Components (user, 2026-10-28)
-47. **Material first.** Use Angular Material components wherever one fits (tables, menus, tooltips, tabs, selects,
-    toggles, chips, steppers, trees, progress, snack bars…), and Angular CDK for behaviour Material doesn't cover;
-    hand-roll only what neither provides, with the reason in the component's doc comment. Material is themed through the
-    `--pd-*` tokens (one shared theme), CSP-safe. *Why:* Material is widely used and tested; hand-rolled components cost
-    bugs it already solves.
+47. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (Angular Material first).
 
 ### Benchmarks (user, 2026-10-29)
 48. **Every quoted benchmark run is recorded.** Any benchmark or performance number quoted anywhere is first recorded in
@@ -391,7 +387,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     is then held by `landing-held`, because its tests are the counting run's: the run's declared scope names its `app <app> (...)`
     legs, and the landing verdict has checked that they ran. An app whose tests did not run in that run (no leg in the scope, the
     scope unreadable, no token) is not held with gates off; `./dev ci rule54` defaults to gates off only for apps the counting run
-    tested, and `--gates` forces them on. There are no WebKit legs since decision 938 of 2026-12-23; a release
+    tested, and `--gates` forces them on. A release
     workflow's manual dispatch (a rule 54 run) builds installers and leaves the testing to the landing's run (user decision 382, 2026-12-11).
     (a6) **The demos' installers are no longer built (23 December 2026: the move to GPUI).** It replaces decision 784 (e): the `bundle` job of
     `ci.yml`, its action and script, the demos' release workflows and the run's installer record are gone, and no landing asks for a demo's
@@ -820,16 +816,7 @@ A check for it (user decisions 358 and 363; not built yet) follows once the rema
 (rule 118, user decision 375); until then new code uses the port. *Why:* nightly 10023 ran a rule 54 test at
 21:08 UTC, inside the 20:30 to 22:30 quiet window the code under test refuses, and both tries failed ([lessons.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/lessons.md)). Status: in force.
 
-120. **An e2e test waits on a state the page exposes (an attribute, a count, an event's effect), never on a rendering update: no
-animation-frame count, no fixed number of ticks; the wait ends at a hang detector set from the leg's measured worst case, written next to it with its
-runs, workers and engine (ER-12); and every e2e leg, Chromium and WebKit, serves the production build, without hot reload** (user decisions 366, 2026-12-11, for WebKit, and 389,
-2026-12-12, for every leg; ER-12, ER-28, ER-44; C71 refuses the frame wait in a spec). The one place is `@decryp7/paddock-e2e`'s `ngServeArgs` (`servers.ts`): every
-run serves with `--configuration production --no-hmr --no-live-reload`, so no module is compiled on its first request (Dyno's tray test took 8.6 s on its first try
-in trial 10161 and 0.5 s on the retry; the compile is the likely cause, not proven). A failed try keeps its Playwright trace in the leg's results artifact (ci.yml uploads it when the leg fails); `./dev ci trace <run> <test>` fetches it. *Why:* on the Linux WebKit leg the dev server
-applied a theme switch 3.4 to 6.8 s after its click (75 runs, trials 10090, 10098, 10099), so the chart spec's 5 s wait failed on the nightly; the production
-build applies it in 0.19 to 0.74 s (25 runs, trial 10102). The page then renders for about 4 s on Linux (software rendering, not proven) during which
-Playwright's reads wait, so the spec's wait is a measured 30 s detector, not the 5 s default. The earlier instances of waiting on a rendering update are the
-dialog size e2e (2026-11-04, ADR 0043) and the Pitwall axe theme switch (2026-11-15, docs/lessons.md). Status: without a subject since decision 938 of 2026-12-23 (there are no browser tests, and `@decryp7/paddock-e2e` is gone).
+120. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (browser tests wait on a state of the page).
 
 131. **A scanner reads the production code of a Rust file through the shared test-item reader, never by cutting the text at a `#[cfg(test)]` or `mod tests` landmark** (build decision 785, 2026-12-19; ER-21, ER-22, ER-41, ER-33). A text scanner that treats everything after the first `#[cfg(test)]` as test code loses all production code below a `#[cfg(test)] mod tests;`, a `#[cfg(test)] use` or a test helper fn in the middle of the file (or, cut the other way, judges it as test code). It was seen again and again: C45 and the check of the names of the build variables (2026-10-30), C71 (27 non-sites), `45634372c` (2026-11-17, which wrote the reader), C172 (a blocking gate that missed 42 files), the temp-prefix scan of `conformance/test/ci-actions.test.mjs` (35 files), C123 (which over-reported), `ci_host/phase.rs` and the role-single-reader lint (28 files, 2026-12-19). The one reader is `paddock_dev::check::lex::rust::{without_test_items, production_lines, only_test_items}` and its twin `conformance/src/util/rust-test-items.mjs` (`withoutTestItems`, `productionLines`, `onlyTestItems`): brace-matched over masked text, `cfg(all(unix, test))` included, both run the one corpus `tools/paddock-dev/tests/fixtures/test-items-corpus.tsv`. C199 (a gate, landed at zero findings; `./dev conformance --only C199`) flags a line in a `.rs`, `.mjs`, `.cjs`, `.js` or `.ts` file that holds a cut (`split`, `split_once`, `find`, `indexOf`, `search`, `take_while`, `position`) and a landmark (`#[cfg(test)]`, `cfg(all(test`, `mod tests`, also as a regular expression). Its exceptions are `c199::EXCEPTIONS`, each with its reason: the app self-scans and three private blankers, which move in the follow-up branch (a crate or an app cannot call `paddock-dev`: the answer is a small shared crate). The list only shrinks: an entry whose file no longer cuts is itself a finding. The other private copies of the blanker (C54, C71, c120, the syn `is_test_attr` copies, paddock-repo-graph's guard.rs) are in [known-copies.toml](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/known-copies.toml) (`test-item-blanker`). Blind spots, by design (lexical): a cut over two lines, a landmark built from parts, a cut through a helper named for the landmark (`is_cfg_test`) and a function such as Debrief's `production_part`. Status: in force.
 
@@ -996,16 +983,13 @@ the time limits of about 100 program calls and answers a class that came back ag
   read the release lessons in `docs/suite-lessons.md`.
 - Record significant architecture decisions as ADRs in `docs/adr/`.
 
-<!-- paddock:block style rev=be7329eb -->
+<!-- paddock:block style rev=8b0b66e1 -->
 ## Style
 
 - Comments only where intent isn't obvious. Rust uses `rustfmt.toml` (max_width 140). Never run `prettier --write` on TypeScript.
 - UI: standalone components, signals, OnPush, CSS custom properties for theme tokens (dark and light), real buttons
   and labels, sentence-case copy, verb plus object on buttons.
-- UI building blocks: use **Angular CDK** for behaviour (menus, overlays, dialogs, listbox, scrolling)
-  instead of hand-rolling them, and **Angular Material first** (rule 47: use a Material component wherever one fits), themed through the
-  `--pd-*` tokens. Icons are inline SVG registered with `MatIconRegistry`; no icon fonts and no icon URLs fetched at run time (the
-  CSP forbids it).
+- No icon fonts and no icon URLs fetched at run time.
 - Status colours always come with words; keep colours readable (contrast).
 <!-- /paddock:block style -->
 

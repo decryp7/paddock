@@ -443,7 +443,7 @@ moved_to = "nothing: report-only by design and never run in CI; ADR 0031's start
 [[retired]]
 id = "C61"
 commit = "4c18ea5c1"
-moved_to = "nothing: report-only, 0 warnings, never run in CI; rule 47 (Material first) stays a review rule"
+moved_to = "nothing: report-only, 0 warnings, never run in CI; rule 47 (Material first) stayed a review rule until the decision of 30 December 2026 (roadmap 1959)"
 
 [[retired]]
 id = "C62"

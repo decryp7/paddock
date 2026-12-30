@@ -119,6 +119,8 @@ checks it now; the bundler and the release job of the GPUI apps bring back what 
 
 ## 6. Angular and SignalStore (rules 27-39)
 
+Of these rules only 28, 30, 34, 35 and 39 are left (decision of 30 December 2026, roadmap 1959).
+
 | ID | Symptom | Root cause | Rule | Enforcement |
 |---|---|---|---|---|
 | A01 | Fields assigned in `subscribe` stop updating the view; zone.js creeping back | Zoneless without signals | 27 | **S** `C09` no `zone.js`/`provideZoneChangeDetection`, OnPush explicit. All five apps are zoneless today; Debrief has 1 component without explicit OnPush. exists by convention, unchecked |
