@@ -1,12 +1,12 @@
 //! The package for Debian and Ubuntu. The system's `dpkg-deb` makes it and takes it apart again.
 
 use crate::check::{Fault, Finding, Purpose, purpose_fits, tree};
-use crate::elf;
-use crate::linux::{self, Linux, home, make_links, of, open_folders, take_links};
+use crate::elf::{self, Glibc, Needs};
+use crate::linux::{self, LIBC, Linux, home, make_links, of, open_folders, take_links};
 use crate::stage::{BundleError, Content, Item, Source, files, set_rights, unread, unwritten};
 use paddock_proc::{Limits, Outcome, command, run_bounded};
 use paddock_updater::packaging::{Packaging, policy};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The folder in which `dpkg-deb` looks for what the system has to know.
@@ -54,7 +54,12 @@ pub fn pack(folder: &Path, source: &Source, output: &Path) -> Result<PathBuf, Bu
     let linux = of(&source.manifest)?;
     linux::only_x86_64()?;
     let package = output.join(file_name(source));
-    let control = control(source, linux, installed_size(folder)?);
+    let control = control(
+        source,
+        linux,
+        installed_size(folder)?,
+        linux::glibc(&linux::needs(folder)?),
+    );
     // Fails when it is there: this folder was packed before.
     let about = folder.join(CONTROL);
     std::fs::create_dir(&about).map_err(unwritten(&about))?;
@@ -92,6 +97,10 @@ pub fn check(
         asked.arg(way).arg(package).arg(folder);
         dpkg_deb(asked, "open the package")?;
     }
+    // Unpacked they belong to whoever unpacks, so owner and rights can only be read in the package itself.
+    let mut asked = command("dpkg-deb");
+    asked.arg("--contents").arg(package).env("LC_ALL", "C");
+    let listed = dpkg_deb(asked, "list the package")?;
 
     let mut found = Vec::from_iter(purpose_fits(&source.manifest, purpose));
     let name = package.file_name().unwrap_or_default().to_string_lossy();
@@ -99,15 +108,42 @@ pub fn check(
         let what = format!("it has to be called {}", file_name(source));
         found.push(Finding::new(Fault::Changed, &name, what));
     }
+    found.extend(rights_faults(&listed));
     // The links first: they are no files, and what follows takes only files.
     found.extend(take_links(into, &links(source, linux))?);
-    found.extend(known_to_the_system(source, linux, &about, into)?);
+    let needs = linux::needs(into)?;
+    let glibc = linux::glibc(&needs);
+    found.extend(known_to_the_system(source, linux, &about, into, glibc)?);
     let items = items(source)?;
     found.extend(tree(into, &items)?);
     found.extend(linux::icon_faults(&items));
     found.extend(service_faults(&items));
-    programs(&mut found, source, linux, into)?;
+    programs(&mut found, source, linux, into, &needs)?;
     Ok(found)
+}
+
+/// What `dpkg-deb --contents` lists that somebody else than root owns or may change, or that runs with other rights than its caller's.
+fn rights_faults(listed: &str) -> Vec<Finding> {
+    let mut found = Vec::new();
+    for line in listed.lines() {
+        // `-rwxr-xr-x root/root    302456 2026-12-31 09:12 ./usr/lib/App/app`
+        let (about, place) = line
+            .split_once(" ./")
+            .unwrap_or((line, "a line of the package's list"));
+        let mut words = about.split_whitespace();
+        let (rights, owner) = (
+            words.next().unwrap_or_default(),
+            words.next().unwrap_or_default(),
+        );
+        let usual = ["drwxr-xr-x", "-rwxr-xr-x", "-rw-r--r--", "lrwxrwxrwx"].contains(&rights);
+        if !usual || owner != "root/root" {
+            let what = format!(
+                "it is {rights} {owner}, and has to belong to root/root, with the rights 0755 or 0644"
+            );
+            found.push(Finding::new(Fault::Changed, place, what));
+        }
+    }
+    found
 }
 
 /// Services that start a program which the package doesn't bring: one that moved, for example. The system says so only when it starts.
@@ -156,6 +192,7 @@ fn known_to_the_system(
     linux: &Linux,
     about: &Path,
     into: &Path,
+    glibc: Option<Glibc>,
 ) -> Result<Vec<Finding>, BundleError> {
     let there = files(about)?;
     let read = |name: &str| {
@@ -187,7 +224,7 @@ fn known_to_the_system(
             "the system would read a file that we didn't write",
         )
     }));
-    let wanted = control(source, linux, installed_size(into)?);
+    let wanted = control(source, linux, installed_size(into)?, glibc);
     if read("control")?.as_deref() != Some(wanted.as_bytes()) {
         let what = format!("it has to be\n{wanted}");
         found.push(Finding::new(Fault::Changed, "control", what));
@@ -201,14 +238,16 @@ fn programs(
     source: &Source,
     linux: &Linux,
     into: &Path,
+    needs: &BTreeMap<String, Needs>,
 ) -> Result<(), BundleError> {
     let depends: BTreeSet<&str> = linux
         .depends
         .iter()
         .flat_map(|entry| entry.split(" | "))
         .filter_map(|one| one.split(' ').next())
+        .chain(linux::glibc(needs).map(|_| LIBC))
         .collect();
-    linux::programs(found, source, into, |from_system| {
+    linux::programs(found, source, into, needs, |from_system| {
         let owners = elf::owners(from_system.iter().map(String::as_str))?;
         let wrong = |library: &String| match owners.get(library) {
             None => Some(format!(
@@ -227,7 +266,7 @@ fn programs(
 }
 
 /// What the system shows and compares (Debian Policy, 5.3).
-fn control(source: &Source, linux: &Linux, size: u64) -> String {
+fn control(source: &Source, linux: &Linux, size: u64, glibc: Option<Glibc>) -> String {
     let Source {
         manifest, version, ..
     } = source;
@@ -238,8 +277,13 @@ fn control(source: &Source, linux: &Linux, size: u64) -> String {
         manifest.publisher,
         linux.section,
     );
+    let libc = glibc.map(|version| format!("{LIBC} (>= {version})"));
+    let depends = libc
+        .into_iter()
+        .chain(linux.depends.iter().cloned())
+        .collect();
     for (field, list) in [
-        ("Depends", &linux.depends),
+        ("Depends", &depends),
         ("Recommends", &linux.recommends),
         ("Conflicts", &linux.conflicts),
     ] {
@@ -342,11 +386,13 @@ fn write(path: &Path, bytes: &[u8], program: bool) -> Result<(), BundleError> {
         .map_err(unwritten(path))
 }
 
-fn dpkg_deb(asked: std::process::Command, what: &str) -> Result<(), BundleError> {
+fn dpkg_deb(asked: std::process::Command, what: &str) -> Result<String, BundleError> {
     let refused = |why: String| BundleError::Refused(format!("dpkg-deb could not {what}: {why}"));
     let out = run_bounded(asked, Limits::hang_guarded()).map_err(|e| refused(e.to_string()))?;
     match out.outcome {
-        Outcome::Exited(status) if status.success() => Ok(()),
+        Outcome::Exited(status) if status.success() => {
+            out.stdout().text().map_err(|cut| refused(cut.into()))
+        }
         _ => Err(refused(out.stderr().last_words())),
     }
 }
@@ -361,7 +407,25 @@ mod tests {
         let linux = source.manifest.linux.as_ref().unwrap();
         let wanted = "Package: paddock-sample\nVersion: 1.2.0\nArchitecture: amd64\nMaintainer: example.net\nInstalled-Size: 7\nSection: devel\n\
              Priority: optional\nDepends: libc6 (>= 2.35), libgcc-s1\nRecommends: libvulkan1\nConflicts: old-sample\nDescription: Shows & tells\n";
-        assert_eq!(control(&source, linux, 7), wanted);
+        assert_eq!(control(&source, linux, 7, Some(linux.glibc)), wanted);
+    }
+
+    #[test]
+    fn a_file_that_others_own_or_may_change_is_named() {
+        // Printed by dpkg-deb 1.22.6.
+        let listed = "drwxr-xr-x root/root         0 2026-12-31 01:02 ./\n\
+                      drwxr-xr-x root/root         0 2026-12-31 01:02 ./usr/\n\
+                      -rwsrwxrwx ubuntu/ubuntu 302456 2026-12-31 01:02 ./usr/lib/App/app\n\
+                      -rw-r--r-- root/root        42 2026-12-31 01:02 ./usr/lib/App/a note.md\n\
+                      -rw-r--r-- 501/20           42 2026-12-31 01:02 ./usr/lib/App/b.md\n\
+                      lrwxrwxrwx root/root         0 2026-12-31 01:02 ./usr/bin/app -> ../lib/App/app\n";
+        let found: Vec<_> = rights_faults(listed).into_iter().map(|f| f.place).collect();
+        assert_eq!(found, ["usr/lib/App/app", "usr/lib/App/b.md"]);
+        assert_eq!(
+            rights_faults("something else").len(),
+            1,
+            "a line that we can't read is no good answer"
+        );
     }
 
     #[test]

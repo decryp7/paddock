@@ -66,6 +66,7 @@ fn the_packages_for_linux_bring_or_name_every_library() {
     let package = deb::pack(&place("deb"), &source, folder.path()).unwrap();
     let mut found = deb::check(&package, &source, Purpose::Release, &place("unpacked")).unwrap();
     stage::write(&appimage::items(&source).unwrap(), programs, &place("appimage")).unwrap();
+    appimage::prepare(&place("appimage"), &source).unwrap();
     found.extend(appimage::folder(&place("appimage"), &source).unwrap());
     let found: Vec<String> = found.iter().map(ToString::to_string).collect();
     assert!(found.is_empty(), "{}", found.join("\n"));

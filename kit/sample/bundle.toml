@@ -18,8 +18,8 @@ icon = "icons/icon.ico"
 package = "paddock-sample"
 section = "devel"
 icons = ["icons/32x32.png", "icons/128x128.png", "icons/256x256.png"]
-depends = ["libc6", "libgcc-s1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0"]
+# The one of Ubuntu 22.04. Debian 12 has a newer one.
+glibc = "2.35"
+depends = ["libgcc-s1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0"]
 # GPUI loads these itself, so no check can see them. Every desktop has them, and without them `dpkg -i` still installs the app.
 recommends = ["libvulkan1", "mesa-vulkan-drivers", "libwayland-client0"]
-# The third one is what the second needs.
-appimage_libraries = ["libxkbcommon.so.0", "libxkbcommon-x11.so.0", "libxcb-xkb.so.1"]

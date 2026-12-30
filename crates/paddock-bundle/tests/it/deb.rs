@@ -6,7 +6,7 @@ use paddock_bundle::check::{Fault, Finding, Purpose};
 use paddock_bundle::deb;
 use paddock_updater::packaging::Packaging;
 use std::collections::BTreeSet;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -102,22 +102,103 @@ fn each_fault_in_a_package_is_named() {
         "{found:?}"
     );
 
+    let renamed = app.root().join("another.deb");
+    std::fs::rename(app.deb("1.2.0"), &renamed).unwrap();
+    let found = faults(&renamed, &app);
+    assert!(
+        has(
+            &found,
+            Fault::Changed,
+            "it has to be called Try App_1.2.0_amd64.deb"
+        ),
+        "{found:?}"
+    );
+    let found = own_faults(&App::new().with("glibc = \"2.35\"", "glibc = \"2.17\""));
+    assert!(
+        has(
+            &found,
+            Fault::Linked,
+            "`glibc` in bundle.toml promises 2.17"
+        ),
+        "{found:?}"
+    );
+
     let found = own_faults(&App::new().put("prerm", "#!/bin/sh\nif then\n"));
     assert!(has(&found, Fault::Changed, "prerm"), "{found:?}");
     let found = own_faults(&App::new().put("icon.png", drawing(0..8)));
     assert!(has(&found, Fault::Icon, "32x32"), "{found:?}");
 }
 
+/// What the package says about itself.
+fn field(package: &Path, name: &str) -> String {
+    let out = Command::new("dpkg-deb")
+        .arg("--field")
+        .arg(package)
+        .arg(name)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .trim_end()
+        .to_string()
+}
+
+#[test]
+fn a_package_asks_for_the_c_library_that_its_programs_need() {
+    let depends = field(&App::new().deb("1.2.0"), "Depends");
+    let version = depends
+        .strip_prefix("libc6 (>= 2.")
+        .and_then(|rest| rest.strip_suffix("), libgcc-s1"));
+    assert!(
+        version.is_some_and(|minor| minor.parse::<u32>().is_ok()),
+        "{depends}"
+    );
+}
+
+#[test]
+fn every_file_belongs_to_root_and_only_root_may_change_it() {
+    let app = App::new();
+    let folder = app.staged_deb("1.2.0");
+    let root = std::fs::metadata("/proc/self").unwrap().uid() == 0;
+    if root {
+        // As if another user had built it.
+        std::os::unix::fs::chown(folder.join(HOME).join("try"), Some(1000), Some(1000)).unwrap();
+    }
+    let package = deb::pack(&folder, &app.source("1.2.0"), &app.root()).unwrap();
+    assert_eq!(faults(&package, &app), []);
+
+    // The same files, packed without us.
+    let agent = folder.join(HOME).join("try-agent");
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o4777)).unwrap();
+    std::fs::remove_file(&package).unwrap();
+    let made = Command::new("dpkg-deb")
+        .arg("--build")
+        .arg(&folder)
+        .arg(&package)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let found = faults(&package, &app);
+    assert!(
+        has(&found, Fault::Changed, "try-agent: it is -rwsrwxrwx "),
+        "{found:?}"
+    );
+    assert!(
+        has(&found, Fault::Changed, "TryApp/try: it is -rwxr-xr-x "),
+        "{found:?}"
+    );
+}
+
 #[test]
 fn a_library_that_no_dependency_brings_is_named_with_its_package() {
-    let app = App::new().with("depends = [\"libc6\", ", "depends = [");
+    let app = App::new().with("depends = [\"libgcc-s1\"]", "depends = []");
     let named = |place: &str, found: &[Finding]| {
-        let of_libc = |f: &Finding| {
-            f.what.contains("needs libc.so.6, ") && f.what.ends_with("has to name libc6")
+        let of_gcc = |f: &Finding| {
+            f.what.contains("needs libgcc_s.so.1, ") && f.what.ends_with("has to name libgcc-s1")
         };
         found
             .iter()
-            .any(|f| f.fault == Fault::Linked && f.place == format!("{HOME}/{place}") && of_libc(f))
+            .any(|f| f.fault == Fault::Linked && f.place == format!("{HOME}/{place}") && of_gcc(f))
     };
     let found = own_faults(&app);
     for program in ["try", "try-agent"] {

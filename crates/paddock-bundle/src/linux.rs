@@ -9,10 +9,10 @@
 //! icons = ["icons/32x32.png", "icons/256x256.png"]
 //! commands = ["paddock-sample-cli"]             # side programs that a person starts by name; the main program always is one
 //! mime_types = ["text/plain"]                   # known kinds of file, beside the app's own in `file_types`
-//! depends = ["libc6 (>= 2.35)"]
+//! glibc = "2.35"                                # the C library of the oldest systems that the app runs on
+//! depends = ["libxcb1"]                         # beside the C library, which the bundler names itself
 //! recommends = ["libvulkan1"]
 //! conflicts = ["paddock-old-sample"]
-//! appimage_libraries = ["libxkbcommon.so.0"]    # the AppImage brings them, because not every system has them
 //! postinst = "linux/postinst"                   # scripts of the app, each may be left out
 //! prerm = "linux/prerm"
 //! postrm = "linux/postrm"
@@ -23,7 +23,7 @@
 //! ```
 
 use crate::check::{Fault, Finding, start_all};
-use crate::elf;
+use crate::elf::{self, Glibc, Needs};
 use crate::icon::{Picture, problems};
 use crate::manifest::{Category, File, Manifest, inside, wrong};
 use crate::stage::{BundleError, Content, Item, Source, files, set_rights, unread, unwritten};
@@ -39,6 +39,8 @@ const SYSTEM_FOLDERS: [&str; 4] = [
     "usr/share/polkit-1/actions/",
     "usr/share/polkit-1/rules.d/",
 ];
+/// The Debian package of the C library.
+pub(crate) const LIBC: &str = "libc6";
 /// The most packages in one list.
 const MOST: usize = 64;
 
@@ -60,7 +62,9 @@ pub struct Linux {
     /// Kinds of file that the system knows and the app opens, such as `text/plain`.
     #[serde(default)]
     pub mime_types: Vec<String>,
-    /// Packages without which this one can't be installed.
+    /// The C library of the oldest systems that the app has to run on. No program may need a newer one.
+    pub glibc: Glibc,
+    /// Packages without which this one can't be installed. The one of the C library is added from what the programs need.
     #[serde(default)]
     pub depends: Vec<String>,
     /// Packages that are installed with it where they exist.
@@ -69,9 +73,6 @@ pub struct Linux {
     /// Packages that can't be there at the same time.
     #[serde(default)]
     pub conflicts: Vec<String>,
-    /// Libraries of the building system that the `AppImage` brings along, in `lib` beside the programs.
-    #[serde(default)]
-    pub appimage_libraries: Vec<String>,
     /// Services and rules.
     #[serde(default)]
     pub system_files: Vec<File>,
@@ -142,21 +143,6 @@ impl Linux {
                 return Err(wrong("linux.mime_types", kind, "write it like text/plain"));
             }
         }
-        let of_library = |b: u8| b.is_ascii_alphanumeric() || b".+-_".contains(&b);
-        let is_library = |name: &str| {
-            name.starts_with("lib") && name.contains(".so") && name.bytes().all(of_library)
-        };
-        if let Some(other) = self
-            .appimage_libraries
-            .iter()
-            .find(|name| !is_library(name))
-        {
-            return Err(wrong(
-                "linux.appimage_libraries",
-                other,
-                "write it like libxkbcommon.so.0",
-            ));
-        }
         for (field, list) in [
             ("depends", &self.depends),
             ("recommends", &self.recommends),
@@ -172,6 +158,17 @@ impl Linux {
                 let how = "write it like libc6 (>= 2.35), one package for each entry";
                 return Err(wrong(&format!("linux.{field}"), entry, how));
             }
+        }
+        if self
+            .depends
+            .iter()
+            .any(|entry| entry.split(' ').next() == Some(LIBC))
+        {
+            return Err(wrong(
+                "linux.depends",
+                LIBC,
+                "leave it out: its version is read from the programs",
+            ));
         }
         for file in &self.system_files {
             inside("linux.system_files", &file.from)?;
@@ -193,42 +190,6 @@ impl Linux {
             .chain(self.scripts().map(|(_, file)| file))
             .try_for_each(|path| inside("linux", path))
     }
-}
-
-/// Lets a program find the libraries that its AppImage brings along (`appimage_libraries`), in its `build.rs`:
-///
-/// ```text
-/// fn main() -> Result<(), Box<dyn std::error::Error>> {
-///     Ok(paddock_bundle::linux::build("bundle.toml")?)
-/// }
-/// ```
-///
-/// Where no `lib` lies beside the program, as in a `.deb`, it takes the system's own. For other systems this does nothing.
-///
-/// # Errors
-/// `bundle.toml` is wrong, or cargo didn't start this.
-pub fn build(bundle: &str) -> Result<(), BundleError> {
-    let os = std::env::var("CARGO_CFG_TARGET_OS").map_err(|e| {
-        BundleError::Refused(format!(
-            "CARGO_CFG_TARGET_OS: {e}. Only a build.rs can call this."
-        ))
-    })?;
-    let text = std::fs::read_to_string(bundle).map_err(unread(Path::new(bundle)))?;
-    println!("cargo:rerun-if-changed={bundle}");
-    if let Some(argument) = link_argument(&os, &Manifest::parse(&text)?) {
-        println!("cargo:rustc-link-arg-bins={argument}");
-    }
-    Ok(())
-}
-
-/// What the linker writes into the program: look in `lib` beside you. The older form of a run path, because it also counts for the
-/// libraries that those libraries need.
-fn link_argument(os: &str, manifest: &Manifest) -> Option<&'static str> {
-    let brings = manifest
-        .linux
-        .as_ref()
-        .is_some_and(|linux| !linux.appimage_libraries.is_empty());
-    (os == "linux" && brings).then_some("-Wl,--disable-new-dtags,-rpath,$ORIGIN/lib")
 }
 
 /// A package's name, as Debian's policy has it (5.6.1).
@@ -415,37 +376,61 @@ pub(crate) fn open_folders(folder: &Path) -> Result<(), BundleError> {
     Ok(())
 }
 
-/// What is wrong with the programs and libraries in the unpacked `folder`. `outside` gets the libraries that only the system can bring, and
-/// says which of them it may not count on, and why.
+/// What each program and library in `folder` asks for, by its place.
+pub(crate) fn needs(folder: &Path) -> Result<BTreeMap<String, Needs>, BundleError> {
+    let mut needs = BTreeMap::new();
+    // per-item: a package holds a handful of programs, and each answer stands for itself.
+    for (place, path) in files(folder)? {
+        // A library may be one of the `files` in bundle.toml, so each file is asked what it is.
+        if elf::is_one(&path)? {
+            needs.insert(place, elf::read(&path)?);
+        }
+    }
+    Ok(needs)
+}
+
+/// The C library that a system has to have for all of them.
+pub(crate) fn glibc(needs: &BTreeMap<String, Needs>) -> Option<Glibc> {
+    needs.values().filter_map(|one| one.glibc).max()
+}
+
+/// What makes a program or library fail on another computer than the one that built it.
+fn elsewhere(needs: &BTreeMap<String, Needs>, oldest: Glibc) -> Vec<Finding> {
+    let mut found = Vec::new();
+    for (place, one) in needs {
+        let mut wrong = elf::path_problems(one);
+        if let Some(newer) = one.glibc.filter(|version| *version > oldest) {
+            wrong.push(format!(
+                "it needs the C library {newer}, and `glibc` in bundle.toml promises {oldest}. Build it on an older system, or raise `glibc`"
+            ));
+        }
+        found.extend(
+            wrong
+                .into_iter()
+                .map(|what| Finding::new(Fault::Linked, place, what)),
+        );
+    }
+    found
+}
+
+/// What is wrong with the programs and libraries in the unpacked `folder`, which ask for `needs`. `outside` gets the libraries that only the
+/// system can bring, and says which of them it may not count on, and why.
 pub(crate) fn programs(
     found: &mut Vec<Finding>,
     source: &Source,
     folder: &Path,
+    needs: &BTreeMap<String, Needs>,
     outside: impl Fn(&BTreeSet<String>) -> Result<BTreeMap<String, String>, BundleError>,
 ) -> Result<(), BundleError> {
-    let home = home(of(&source.manifest)?);
-    let there = files(folder)?;
-    let mut needs = BTreeMap::new();
-    // per-item: a package holds a handful of programs, and each answer stands for itself.
-    for (place, path) in &there {
-        // A library may be one of the `files` in bundle.toml, so each file is asked what it is.
-        if elf::is_one(path)? {
-            let read = elf::read(path)?;
-            let wrong = elf::path_problems(&read);
-            found.extend(
-                wrong
-                    .into_iter()
-                    .map(|what| Finding::new(Fault::Linked, place, what)),
-            );
-            needs.insert(place.clone(), read);
-        }
-    }
+    let linux = of(&source.manifest)?;
+    let home = home(linux);
+    found.extend(elsewhere(needs, linux.glibc));
     let programs: Vec<String> = source
         .manifest
         .programs()
         .map(|name| format!("{home}/{name}"))
         .collect();
-    let from_system = elf::from_outside(&programs, &needs);
+    let from_system = elf::from_outside(&programs, needs);
     let refused = outside(
         &from_system
             .iter()
@@ -460,6 +445,7 @@ pub(crate) fn programs(
         );
     }
     // One that is missing is found by `tree`.
+    let there = files(folder)?;
     let programs = programs.into_iter();
     let programs: Vec<_> = programs
         .filter_map(|place| Some((there.get(&place)?.as_path(), place)))
@@ -567,7 +553,8 @@ package = "paddock-sample"
 section = "devel"
 icons = ["icon.png"]
 mime_types = ["text/plain"]
-depends = ["libc6 (>= 2.35)", "libgcc-s1"]
+glibc = "2.35"
+depends = ["libgcc-s1"]
 recommends = ["libvulkan1"]
 conflicts = ["old-sample"]
 "#;
@@ -639,11 +626,8 @@ conflicts = ["old-sample"]
                 "commands = [\"nobody\"]\nsection",
                 "linux.commands",
             ),
-            (
-                "section",
-                "appimage_libraries = [\"../libc.so.6\"]\nsection",
-                "linux.appimage_libraries",
-            ),
+            ("libgcc-s1", "libc6 (>= 2.35)", "leave it out"),
+            ("\"2.35\"", "\"2\"", "write it like 2.35"),
             ("section", "strange = 1\nsection", "strange"),
         ] {
             let said = changed(from, to).unwrap_err();
@@ -652,14 +636,28 @@ conflicts = ["old-sample"]
     }
 
     #[test]
-    fn only_a_program_for_linux_that_brings_libraries_looks_beside_itself() {
-        let with = source("appimage_libraries = [\"libxkbcommon.so.0\"]\n").manifest;
-        assert!(
-            link_argument("linux", &with)
-                .is_some_and(|argument| argument.ends_with(",-rpath,$ORIGIN/lib"))
-        );
-        assert_eq!(link_argument("macos", &with), None);
-        assert_eq!(link_argument("linux", &source("").manifest), None);
+    fn what_fails_on_another_computer_is_named_with_its_place() {
+        let version = |text: &str| Glibc::try_from(text.to_string()).unwrap();
+        let of = |run_path: &str, glibc: &str| Needs {
+            run_paths: vec![run_path.into()],
+            glibc: Some(version(glibc)),
+            ..Needs::default()
+        };
+        let needs = BTreeMap::from([
+            ("a".to_string(), of("$ORIGIN/lib", "2.35")),
+            ("b".to_string(), of("$ORIGIN", "2.38")),
+            ("c".to_string(), of("/home/builder/lib", "2.9")),
+        ]);
+        assert_eq!(glibc(&needs), Some(version("2.38")));
+        let found: Vec<String> = elsewhere(&needs, version("2.35"))
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].starts_with(
+            "b: it needs the C library 2.38, and `glibc` in bundle.toml promises 2.35."
+        ));
+        assert!(found[1].starts_with("c: it looks for its libraries in `/home/builder/lib`"));
     }
 
     #[test]

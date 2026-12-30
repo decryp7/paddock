@@ -4,7 +4,9 @@
 
 use crate::stage::{BundleError, unread};
 use paddock_proc::{Limits, Outcome, command, run_bounded};
+use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 use std::io::Read;
 use std::path::Path;
 
@@ -20,6 +22,57 @@ pub struct Needs {
     pub run_paths: Vec<String>,
     /// Whether these places also count for the libraries that it loads, and for theirs (`RPATH`, the older form).
     pub for_all: bool,
+    /// The newest version of the C library that it can't start without.
+    pub glibc: Option<Glibc>,
+}
+
+/// A version of the system's C library, such as 2.35. A program that needs a newer one than the system has doesn't start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Glibc(u32, u32);
+
+impl TryFrom<String> for Glibc {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Glibc, String> {
+        let wrong = |why: String| {
+            format!("`{text}` is no version of the C library, write it like 2.35 ({why})")
+        };
+        let number = |part: &str| part.parse::<u32>().map_err(|e| wrong(e.to_string()));
+        let (major, minor) = text.split_once('.').ok_or_else(|| wrong("no dot".into()))?;
+        Ok(Glibc(number(major)?, number(minor)?))
+    }
+}
+
+impl fmt::Display for Glibc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.0, self.1)
+    }
+}
+
+/// The version that a line of `readelf --version-info` asks for. `None` when it asks for none, or could do without it.
+fn glibc(line: &str) -> Result<Option<Glibc>, String> {
+    // `  0x0030:   Name: GLIBC_2.2.5  Flags: none  Version: 5`
+    let Some((_, rest)) = line.split_once("Name: GLIBC_") else {
+        return Ok(None);
+    };
+    let mut words = rest.split_whitespace();
+    let name = words.next().unwrap_or_default();
+    if words.any(|word| word == "WEAK") {
+        return Ok(None);
+    }
+    // Names that are no number stand for something that the C library learnt with a version.
+    let number = match name {
+        "ABI_DT_RELR" => "2.36",
+        other => other,
+    };
+    let two: Vec<&str> = number.split('.').take(2).collect();
+    let version = Glibc::try_from(two.join("."));
+    version.map(Some).map_err(|_| {
+        format!(
+            "it asks for GLIBC_{name}, and we don't know which version of the C library has that"
+        )
+    })
 }
 
 /// Whether the file at `path` is a program or a library for Linux.
@@ -40,12 +93,14 @@ pub fn is_one(path: &Path) -> Result<bool, BundleError> {
 /// It is no program for Linux, or it could not be read.
 pub fn read(path: &Path) -> Result<Needs, BundleError> {
     let mut asked = command("readelf");
-    asked.args(["--dynamic", "--wide"]).arg(path);
+    asked
+        .args(["--dynamic", "--version-info", "--wide"])
+        .arg(path);
     parse(&ask(asked, "readelf")?)
         .map_err(|why| BundleError::Refused(format!("{}: {why}", path.display())))
 }
 
-/// Reads what `readelf --dynamic --wide` printed.
+/// Reads what `readelf --dynamic --version-info --wide` printed.
 ///
 /// # Errors
 /// It holds nothing about a program.
@@ -55,6 +110,7 @@ pub fn parse(printed: &str) -> Result<Needs, String> {
     let (mut new, mut old) = (Vec::new(), Vec::new());
     for line in printed.lines() {
         section |= line.contains("Dynamic section at offset");
+        needs.glibc = needs.glibc.max(glibc(line)?);
         // ` 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]`
         let value = || {
             let (_, rest) = line.split_once('[')?;
@@ -161,24 +217,6 @@ pub fn from_outside(
         }
     }
     outside
-}
-
-/// What the library holds on this system, `None` when it isn't here.
-///
-/// # Errors
-/// The system could not be asked.
-pub fn on_this_system(library: &str) -> Result<Option<Vec<u8>>, BundleError> {
-    let mut asked = command("/sbin/ldconfig");
-    asked.arg("-p");
-    let places = places(&ask(asked, "ldconfig")?, &BTreeSet::from([library]));
-    for path in places.into_values().flatten() {
-        match std::fs::read(&path) {
-            Ok(bytes) => return Ok(Some(bytes)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(unread(Path::new(&path))(e)),
-        }
-    }
-    Ok(None)
 }
 
 /// The Debian package that each library belongs to on this machine. A library that isn't here is not in the answer.
@@ -317,7 +355,37 @@ Dynamic section at offset 0x2d90 contains 4 entries:
             libraries: libraries.iter().map(ToString::to_string).collect(),
             run_paths: run_path.split_terminator(':').map(str::to_string).collect(),
             for_all,
+            glibc: None,
         }
+    }
+
+    #[test]
+    fn the_newest_c_library_that_a_program_cannot_do_without_is_read() {
+        let newest = |lines: &str| {
+            parse(&format!("{PRINTED}{lines}"))
+                .map(|needs| needs.glibc.map(|version| version.to_string()))
+        };
+        let line = |name: &str, flags: &str| {
+            format!("  0x0010:   Name: {name}  Flags: {flags}  Version: 5\n")
+        };
+        let numbers =
+            line("GLIBC_2.2.5", "none") + &line("GLIBC_2.35", "none") + &line("GLIBC_2.9", "none");
+        assert_eq!(newest(&numbers), Ok(Some("2.35".into())));
+        assert_eq!(
+            newest(&(numbers + &line("GLIBC_2.39", "WEAK"))),
+            Ok(Some("2.35".into())),
+            "it can do without"
+        );
+        assert_eq!(newest(&line("GCC_4.2.0", "none")), Ok(None));
+        assert_eq!(
+            newest(&line("GLIBC_ABI_DT_RELR", "none")),
+            Ok(Some("2.36".into()))
+        );
+        assert!(
+            newest(&line("GLIBC_PRIVATE", "none"))
+                .unwrap_err()
+                .contains("GLIBC_PRIVATE")
+        );
     }
 
     #[test]

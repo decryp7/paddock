@@ -55,18 +55,136 @@ fn has(found: &[Finding], fault: Fault, part: &str) -> bool {
         .any(|f| f.fault == fault && f.to_string().contains(part))
 }
 
+/// The files, ready to be packed.
+fn ready(app: &App) -> PathBuf {
+    let folder = app.staged(&appimage::items(&app.source("1.2.0")).unwrap());
+    appimage::prepare(&folder, &app.source("1.2.0")).unwrap();
+    folder
+}
+
+fn folder_faults(folder: &Path, app: &App) -> Vec<Finding> {
+    appimage::folder(folder, &app.source("1.2.0")).unwrap()
+}
+
 #[test]
 fn the_files_are_right_before_they_are_packed_and_one_that_was_broken_is_found() {
     let finished = || {
         let app = App::new();
-        let folder = app.staged(&appimage::items(&app.source("1.2.0")).unwrap());
+        let folder = ready(&app);
         let home = folder.join(HOME);
         let place: Place = Box::new(move |name| home.join(name));
         ((app, folder), place)
     };
-    broken_in_every_way(finished, |(app, folder)| {
-        appimage::folder(folder, &app.source("1.2.0")).unwrap()
-    });
+    broken_in_every_way(finished, |(app, folder)| folder_faults(folder, app));
+}
+
+#[test]
+fn each_fault_in_the_files_is_named() {
+    let app = App::new();
+    let folder = ready(&app);
+    std::fs::remove_file(folder.join(".DirIcon")).unwrap();
+    let found = folder_faults(&folder, &app);
+    assert!(has(&found, Fault::Missing, ".DirIcon"), "{found:?}");
+
+    let folder = ready(&app);
+    let licences = format!("{HOME}/appimage-runtime.txt");
+    std::fs::remove_file(folder.join(&licences)).unwrap();
+    let found = folder_faults(&folder, &app);
+    assert!(has(&found, Fault::Missing, &licences), "{found:?}");
+
+    let folder = ready(&app);
+    std::fs::set_permissions(
+        folder.join("AppRun"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let refused = appimage::folder(&folder, &app.source("1.2.0"));
+    assert!(
+        refused.is_err(),
+        "the runtime could not start it: {refused:?}"
+    );
+
+    let newer = App::new().with("glibc = \"2.35\"", "glibc = \"2.17\"");
+    let found = folder_faults(&ready(&newer), &newer);
+    assert!(has(&found, Fault::Linked, "promises 2.17"), "{found:?}");
+    let empty = App::new().put("icon.png", crate::support::drawing(0..8));
+    let found = folder_faults(&ready(&empty), &empty);
+    assert!(has(&found, Fault::Icon, "32x32"), "{found:?}");
+}
+
+/// Gives the program at `path` the need for a library that no system has.
+fn without_a_library(path: &Path) {
+    let (from, to) = (b"libgcc_s.so.1", b"libgone_.so.1");
+    let mut program = std::fs::read(path).unwrap();
+    let mut changed = 0;
+    for at in 0..program.len() - from.len() {
+        if program[at..].starts_with(from) {
+            program[at..at + from.len()].copy_from_slice(to);
+            changed += 1;
+        }
+    }
+    assert!(changed > 0, "the program names no libgcc_s.so.1");
+    std::fs::write(path, program).unwrap();
+}
+
+#[test]
+fn a_library_that_a_system_lacks_is_named_by_the_check_and_at_the_start() {
+    let app = App::new();
+    without_a_library(&app.built("try"));
+    let folder = ready(&app);
+    let out = Command::new(folder.join("AppRun"))
+        .arg("--self-test")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
+    let wanted = "Try App can't start. This system lacks:\nlibgone_.so.1\n\
+                  Install it and start the app again. On Debian and Ubuntu: sudo apt install libgcc-s1\n";
+    assert_eq!(said, wanted);
+    let found = folder_faults(&folder, &app);
+    assert!(
+        has(
+            &found,
+            Fault::Linked,
+            "it needs libgone_.so.1, which not every desktop has"
+        ),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_file_that_is_no_appimage_of_ours_is_not_started() {
+    let app = App::new();
+    let image = app.root().join("Try App.AppImage");
+    let started = app.root().join("started");
+    let script = format!("#!/bin/sh\ntouch '{}'\n", started.display());
+    paddock_testkit::exe::write_program(&image, script).unwrap();
+    let source = image.with_file_name("fuse-3.15.0-source.tar.xz");
+    std::fs::write(&source, "something else").unwrap();
+
+    let found = faults(&image, &app);
+    assert_eq!(found.len(), 4, "{found:?}");
+    assert!(has(
+        &found,
+        Fault::Changed,
+        "it has to be called Try App_1.2.0_amd64.AppImage"
+    ));
+    assert!(has(
+        &found,
+        Fault::Missing,
+        "type2-runtime-20251108-source.tar.gz"
+    ));
+    assert!(has(
+        &found,
+        Fault::Changed,
+        "fuse-3.15.0-source.tar.xz: it is another file"
+    ));
+    assert!(has(
+        &found,
+        Fault::Changed,
+        "it doesn't begin with the runtime that we use"
+    ));
+    assert!(!started.exists(), "it was started");
 }
 
 #[test]
@@ -112,50 +230,6 @@ fn an_appimage_is_one_file_that_anybody_can_start_with_its_sources_beside_it() {
         image.parent().unwrap(),
     );
     assert!(again.unwrap_err().to_string().contains("is there already"));
-
-    let source = image.with_file_name("fuse-3.15.0-source.tar.xz");
-    std::fs::write(&source, "something else").unwrap();
-    assert!(has(&faults(&image, &app), Fault::Changed, "fuse-3.15.0"));
-    std::fs::remove_file(&source).unwrap();
-    assert!(has(&faults(&image, &app), Fault::Missing, "fuse-3.15.0"));
-}
-
-#[test]
-fn an_appimage_without_the_licences_of_its_runtime_is_not_finished() {
-    let tools = tools!();
-    let app = App::new();
-    let mut items = appimage::items(&app.source("1.2.0")).unwrap();
-    let licences = format!("{HOME}/appimage-runtime.txt");
-    let before = items.len();
-    items.retain(|item| item.to != licences);
-    assert_eq!(items.len(), before - 1);
-    let found = faults(&packed(&app, &app.staged(&items), &tools), &app);
-    assert!(has(&found, Fault::Missing, &licences), "{found:?}");
-}
-
-#[test]
-fn a_library_comes_along_when_bundle_toml_names_it_and_is_missed_when_it_does_not() {
-    let tools = tools!();
-    let named = App::new().with(
-        "section =",
-        "appimage_libraries = [\"libz.so.1\"]\nsection =",
-    );
-    let image = made(&named, &tools);
-    assert_eq!(faults(&image, &named), []);
-    let place = format!("{HOME}/lib/libz.so.1");
-    assert!(has(&faults(&image, &App::new()), Fault::Extra, &place));
-    let without = made(&App::new(), &tools);
-    assert!(has(&faults(&without, &named), Fault::Missing, &place));
-
-    let unknown = App::new().with(
-        "section =",
-        "appimage_libraries = [\"libnowhere.so.1\"]\nsection =",
-    );
-    let refused = appimage::items(&unknown.source("1.2.0")).unwrap_err();
-    assert!(
-        refused.to_string().contains("no libnowhere.so.1"),
-        "{refused}"
-    );
 }
 
 #[test]

@@ -142,7 +142,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-repo-graph` | the project graph: Cargo and npm projects and edges (Tauri `frontendDist`, tsconfig, angular.json, ESLint config references), file to project, the affected closure, lockfile differences and a `History` port; git and `cargo metadata` adapters behind features (ADR 0022 §6) | yes (`paddock-dev`; Pacenotes later); built |
 | `paddock-ci-config` | the CI job model: ci.yml's jobs, matrices, `needs` and the projects each job runs for, built once from the workflow text (`jobs::model`, `jobs::render`); the one CI YAML reader (`yaml`) and expression evaluator (`expr`); a pure core with no file or process I/O (ADR 0123) | yes (`paddock-dev`); built |
 | `paddock-slots` | numbered slots over OS file locks the kernel releases when the holder dies, a holder protocol and a typed API: no stale reclaim, so no reclaim race (ADR 0022, the CI kit's job isolation) | yes (`paddock-dev ci slot`); built |
-| `paddock-bundle` | packs an app from its `bundle.toml`: puts the app's folder together, compares a finished package with `bundle.toml` and starts its side programs from it (roadmap 1928) | yes (every GPUI app); macOS built |
+| `paddock-bundle` | packs an app from its `bundle.toml`: puts the app's folder together, compares a finished package with `bundle.toml` and starts its side programs from it (roadmap 1928) | yes (every GPUI app); macOS, Windows and Linux built, the AppImage not packed yet |
 | `paddock-codesign` | the seal of an app for macOS: seals from the inside out with Apple's `codesign`, reads what a seal says (roadmap 1928) | yes (every GPUI app); without an identity so far |
 | `paddock-approvals` | approvals of exceptions as one pure core: a typed record of each approval kind (the gate register's `approved` fields, `[[register_growth]]`, docs/os-removals.toml), one verdict per thing that needs approval (approved, missing, mismatch, stale) and one stage policy (branch push, trial, landing) | yes (`paddock-dev`: the gates register row, the growth checks, C155); built |
 | `paddock-run` | runs one command and says what became of it: run log, end record, hang detector, record of its programs, secrets masked in everything written; and the front of `cargo`, `npm`, `npx`, `node`, `playwright`, `ng`, by the name the program is called as. Knows nothing of the project around it; its smallest program is `run` | yes (`./dev run`, the push gate, `./dev ci step`); built |
@@ -2226,6 +2226,11 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
 - `check::app` looks at: files that are missing, changed or that nobody named; each picture of the icon; the seal and who made it; libraries and run paths that
   only the building machine has; the oldest system; and whether every program, the main one too, ends its `--self-test` well when it starts from the app.
 - `Hashes` go from one job to the next, so that a file changed on the way is found.
+- For Linux `deb` and `appimage` each have `items`, `pack` and `check`, both from `[linux]`. The C library that the .deb asks for is read from the
+  programs, and `glibc` in `bundle.toml` is the newest one that they may need. An AppImage brings no library of the building system; when the user's system
+  lacks one, the start names it.
+- `appimage::Tools` takes appimagetool, the runtime and the runtime's sources from a folder and refuses every other file by its SHA-256. Whoever gives an AppImage
+  to others gives the two source archives beside it too (LGPL-2.1).
 - The updater learns from a small file in the package how the app was packaged: `paddock_updater::packaging`.
 - `paddock-codesign` uses no identity, so it opens no keychain. The job that signs with one comes later and runs nothing else.
 - Until the command for it is there: `cargo run -p paddock-bundle --example app -- <bundle.toml> <version> <built programs> <new folder>`.

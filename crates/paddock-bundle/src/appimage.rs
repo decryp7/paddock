@@ -4,13 +4,13 @@
 //! tool, the runtime and the runtime's sources are pinned here by their hashes; nothing is taken from the net.
 
 use crate::check::{Fault, Finding, Purpose, failed_self_test, purpose_fits, tree};
-use crate::elf;
 use crate::linux::{self, Linux, desktop_file, home, make_links, of, open_folders, take_links};
-use crate::stage::{BundleError, Content, Item, Source, files, set_rights, unread, unwritten};
+use crate::stage::{BundleError, Content, Item, Source, set_rights, unread, unwritten};
 use paddock_proc::{Limits, Outcome, command, run_bounded, self_test};
 use paddock_updater::packaging::Packaging;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::io::Read;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// appimagetool 1.9.1.
@@ -23,6 +23,10 @@ const RUNTIME: Pinned = Pinned {
     name: "runtime-x86_64",
     sha256: "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
 };
+/// Its length: behind it the packed files begin.
+const RUNTIME_LENGTH: usize = 944_632;
+/// The one place in the runtime that appimagetool writes to, its section `.digest_md5`. It is all zeros in the runtime's own file.
+const DIGEST: Range<usize> = 932_096..932_112;
 /// The runtime's sources and those of libfuse, which is built into it. libfuse is under the LGPL-2.1: whoever gives the AppImage to others
 /// gives these files with it.
 const SOURCES: [Pinned; 2] = [
@@ -45,8 +49,9 @@ const START: &str = "AppRun";
 const UNPACKED: &str = "APPIMAGE_EXTRACT_AND_RUN";
 
 /// Libraries that every desktop Linux has and that belong to it: its C library, its graphics driver, its window system. Bringing our own
-/// would break the app on a system with newer ones. They are the ones of the AppImage project's `excludelist` that our apps can need.
-const OF_THE_SYSTEM: [&str; 25] = [
+/// would break the app on a system with newer ones. They are the ones of the AppImage project's `excludelist` that our apps can need, and
+/// the two of `libxkbcommon`, which the desktops themselves use. The first file that starts says which one a system lacks.
+const OF_THE_SYSTEM: [&str; 27] = [
     "ld-linux-x86-64.so.2",
     "libEGL.so.1",
     "libGL.so.1",
@@ -71,6 +76,8 @@ const OF_THE_SYSTEM: [&str; 25] = [
     "libstdc++.so.6",
     "libwayland-client.so.0",
     "libxcb.so.1",
+    "libxkbcommon-x11.so.0",
+    "libxkbcommon.so.0",
     "libz.so.1",
 ];
 
@@ -134,37 +141,47 @@ impl Tools {
 /// Every file in the AppImage, but not the links at its top.
 ///
 /// # Errors
-/// A file that `bundle.toml` names is missing or can't be used, or this system doesn't have one of the libraries.
+/// A file that `bundle.toml` names is missing or can't be used.
 pub fn items(source: &Source) -> Result<Vec<Item>, BundleError> {
     let linux = of(&source.manifest)?;
-    let mut items = without_libraries(source, linux)?;
-    for library in &linux.appimage_libraries {
-        let Some(bytes) = elf::on_this_system(library)? else {
-            let why = format!(
-                "This system has no {library}, which appimage_libraries in bundle.toml names. Install its package."
-            );
-            return Err(BundleError::Refused(why));
-        };
-        items.push(Item {
-            to: library_place(linux, library),
-            content: Content::Bytes(bytes),
-        });
-    }
-    Ok(items)
-}
-
-fn without_libraries(source: &Source, linux: &Linux) -> Result<Vec<Item>, BundleError> {
     let mut items = linux::items(source, Packaging::AppImage)?;
     items.push(Item {
         to: format!("{}/{LICENCES_NAME}", home(linux)),
         content: Content::Bytes(LICENCES.into()),
     });
+    items.push(Item {
+        to: START.into(),
+        content: Content::Bytes(start(source, linux).into()),
+    });
     Ok(items)
 }
 
-/// Where a library lies that the AppImage brings along. The programs find it with the run path `$ORIGIN/lib`.
-fn library_place(linux: &Linux, library: &str) -> String {
-    format!("{}/lib/{library}", home(linux))
+/// Starts the app. A program that lacks a library ends before its own first line, so this says it for the program.
+fn start(source: &Source, linux: &Linux) -> String {
+    let quoted = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+    let first = |entry: &String| entry.split(' ').next().unwrap_or_default().to_string();
+    let packages: Vec<String> = linux.depends.iter().map(first).collect();
+    format!(
+        r#"#!/bin/sh
+app="${{0%/*}}/{}/{}"
+missing=$(LD_TRACE_LOADED_OBJECTS=1 "$app" | sed -n 's/^[[:space:]]*\([^ ]*\) => not found.*/\1/p')
+if [ -n "$missing" ]; then
+    printf '%s\n' {} "$missing" {} >&2
+    exit 1
+fi
+exec "$app" "$@"
+"#,
+        home(linux),
+        source.manifest.program,
+        quoted(&format!(
+            "{} can't start. This system lacks:",
+            source.manifest.name
+        )),
+        quoted(&format!(
+            "Install it and start the app again. On Debian and Ubuntu: sudo apt install {}",
+            packages.join(" ")
+        )),
+    )
 }
 
 /// The file's name, such as `Paddock Sample_1.2.0_amd64.AppImage`.
@@ -172,9 +189,9 @@ pub fn file_name(source: &Source) -> String {
     Packaging::AppImage.file_name(&source.manifest.name, &source.version)
 }
 
-/// What the runtime and the tool look for at the top: the program to start, the entry and the icon. Each is a link: where it lies and where
-/// it leads.
-fn links(source: &Source, linux: &Linux, items: &[Item]) -> Vec<(String, String)> {
+/// What the runtime and the tool look for at the top, beside the file that starts: the entry and the icon. Each is a link: where it lies and
+/// where it leads.
+fn links(source: &Source, items: &[Item]) -> Vec<(String, String)> {
     let manifest = &source.manifest;
     let entry = desktop_file(manifest);
     let width = |item: &&Item| {
@@ -187,10 +204,6 @@ fn links(source: &Source, linux: &Linux, items: &[Item]) -> Vec<(String, String)
         .max_by_key(width);
     let icon = icon.map(|icon| icon.to.clone()).unwrap_or_default();
     vec![
-        (
-            START.into(),
-            format!("{}/{}", home(linux), manifest.program),
-        ),
         (format!("{}.desktop", manifest.id), entry),
         (format!("{}.png", manifest.id), icon.clone()),
         (".DirIcon".into(), icon),
@@ -209,7 +222,6 @@ pub fn pack(
     output: &Path,
 ) -> Result<PathBuf, BundleError> {
     linux::only_x86_64()?;
-    let linux = of(&source.manifest)?;
     let image = output.join(file_name(source));
     // `mksquashfs` adds to a file that is there.
     match image.symlink_metadata() {
@@ -223,11 +235,7 @@ pub fn pack(
             return Err(BundleError::Refused(why));
         }
     }
-    make_links(
-        folder,
-        &links(source, linux, &without_libraries(source, linux)?),
-    )?;
-    open_folders(folder)?;
+    prepare(folder, source)?;
     for from in &tools.sources {
         let to = output.join(from.file_name().unwrap_or_default());
         std::fs::copy(from, &to).map_err(unwritten(&to))?;
@@ -258,7 +266,6 @@ pub fn check(
     purpose: Purpose,
     into: &Path,
 ) -> Result<Vec<Finding>, BundleError> {
-    let linux = of(&source.manifest)?;
     let mut found = Vec::from_iter(purpose_fits(&source.manifest, purpose));
     let name = image.file_name().unwrap_or_default().to_string_lossy();
     if name != file_name(source) {
@@ -282,71 +289,95 @@ pub fn check(
         }
     }
 
+    let mut start = Vec::new();
+    std::fs::File::open(image)
+        .and_then(|file| file.take(RUNTIME_LENGTH as u64).read_to_end(&mut start))
+        .map_err(unread(image))?;
+    if !is_runtime(start, DIGEST, &RUNTIME) {
+        let what = format!(
+            "it doesn't begin with the runtime that we use ({}), so nothing of it was started. Pack it again with that one",
+            RUNTIME.name
+        );
+        found.push(Finding::new(Fault::Changed, &name, what));
+        return Ok(found);
+    }
+
     std::fs::create_dir(into).map_err(unwritten(into))?;
     let image = &std::path::absolute(image).map_err(unread(image))?;
     let mut asked = command(image);
     asked.arg("--appimage-extract").current_dir(into);
     run(asked, "the AppImage could not be unpacked")?;
     // The name is the runtime's.
-    let folder = &into.join("squashfs-root");
-
-    let links = links(source, linux, &without_libraries(source, linux)?);
-    found.extend(take_links(folder, &links)?);
-    found.extend(self::folder(folder, source)?);
+    found.extend(folder(&into.join("squashfs-root"), source)?);
     // Only now is it known that the program knows a self-test and opens no window.
     if found.is_empty() {
-        let mut asked = command(image);
-        asked.arg(self_test::FLAG).env(UNPACKED, "1");
-        let out = run_bounded(asked, Limits::hang_guarded())
-            .map_err(|e| BundleError::Refused(format!("The AppImage could not be started: {e}")))?;
-        found.extend(failed_self_test(&out).map(|what| Finding::new(Fault::Start, &name, what)));
+        found.extend(own_start(image, &name)?);
     }
     Ok(found)
 }
 
-/// Compares the app's files in `folder`, which are not packed yet or unpacked again, with what `bundle.toml` says, and starts its programs.
+/// Whether `start`, the first bytes of an AppImage, is the `runtime`. The packing tool may have written into `digest` and nowhere else.
+fn is_runtime(mut start: Vec<u8>, digest: Range<usize>, runtime: &Pinned) -> bool {
+    match start.get_mut(digest) {
+        Some(written) => written.fill(0),
+        None => return false,
+    }
+    runtime.is(&start)
+}
+
+/// Starts the finished `image` for its self-test.
+fn own_start(image: &Path, name: &str) -> Result<Option<Finding>, BundleError> {
+    let mut asked = command(image);
+    asked.arg(self_test::FLAG).env(UNPACKED, "1");
+    let out = run_bounded(asked, Limits::hang_guarded())
+        .map_err(|e| BundleError::Refused(format!("The AppImage could not be started: {e}")))?;
+    Ok(failed_self_test(&out).map(|what| Finding::new(Fault::Start, name, what)))
+}
+
+/// Makes `folder`, which holds the [`items`], ready to be packed.
+///
+/// # Errors
+/// Something could not be written.
+pub fn prepare(folder: &Path, source: &Source) -> Result<(), BundleError> {
+    make_links(folder, &links(source, &items(source)?))?;
+    let start = folder.join(START);
+    set_rights(&start, true).map_err(unwritten(&start))?;
+    open_folders(folder)
+}
+
+/// Compares the app's files in `folder`, which are ready to be packed or unpacked again, with what `bundle.toml` says, and starts its
+/// programs. The links at the top are gone afterwards.
 ///
 /// # Errors
 /// Something could not be looked at.
 pub fn folder(folder: &Path, source: &Source) -> Result<Vec<Finding>, BundleError> {
-    let linux = of(&source.manifest)?;
-    let items = without_libraries(source, linux)?;
-    let mut found = Vec::new();
-    // A library is a file of the system that packed it, and the one here may be newer.
-    let mut there = files(folder)?;
-    let mut libraries = Vec::new();
-    for library in &linux.appimage_libraries {
-        let place = library_place(linux, library);
-        match there.remove(&place) {
-            Some(path) if elf::is_one(&path)? => {}
-            Some(_) => found.push(Finding::new(Fault::Changed, &place, "it is no library")),
-            None => found.push(Finding::new(
-                Fault::Missing,
-                &place,
-                "the library is missing",
-            )),
-        }
-        libraries.push(place);
-    }
-    let whole = tree(folder, &items)?;
-    found.extend(
-        whole
-            .into_iter()
-            .filter(|f| f.fault != Fault::Extra || !libraries.contains(&f.place)),
-    );
+    let items = items(source)?;
+    let mut found = take_links(folder, &links(source, &items))?;
+    found.extend(tree(folder, &items)?);
     found.extend(linux::icon_faults(&items));
-    linux::programs(&mut found, source, folder, |from_system| {
-        let missing = from_system
-            .iter()
-            .filter(|library| !OF_THE_SYSTEM.contains(&library.as_str()));
-        let why = |library: &String| {
-            let what = format!(
-                "it needs {library}, which not every system has. Name it in `appimage_libraries` in bundle.toml, and call paddock_bundle::linux::build in the program's build.rs"
-            );
-            (library.clone(), what)
-        };
-        Ok(missing.map(why).collect::<BTreeMap<_, _>>())
-    })?;
+    linux::programs(
+        &mut found,
+        source,
+        folder,
+        &linux::needs(folder)?,
+        |from_system| {
+            let missing = from_system
+                .iter()
+                .filter(|library| !OF_THE_SYSTEM.contains(&library.as_str()));
+            let why = |library: &String| {
+                let what = format!(
+                    "it needs {library}, which not every desktop has. Put it into `files` in bundle.toml, with its licence, or do without it"
+                );
+                (library.clone(), what)
+            };
+            Ok(missing.map(why).collect())
+        },
+    )?;
+    // The runtime starts this one. The programs were started without it.
+    let start = folder.join(START);
+    if found.is_empty() {
+        found.extend(own_start(&start, START)?);
+    }
     Ok(found)
 }
 
@@ -405,21 +436,20 @@ mod tests {
     }
 
     #[test]
-    fn the_top_leads_to_the_program_the_entry_and_the_biggest_icon() {
+    fn the_top_leads_to_the_entry_and_the_biggest_icon() {
         let source = linux::tests::source("");
         let icon = |width: u32| Item {
             to: format!("usr/share/icons/hicolor/{width}x{width}/apps/a.png"),
             content: Content::Bytes(Vec::new()),
         };
         let items = [icon(32), icon(256), icon(128)];
-        let made = links(&source, of(&source.manifest).unwrap(), &items);
+        let made = links(&source, &items);
         let made: Vec<_> = made
             .iter()
             .map(|(place, to)| (place.as_str(), to.as_str()))
             .collect();
         let biggest = "usr/share/icons/hicolor/256x256/apps/a.png";
         let wanted = [
-            ("AppRun", "usr/lib/paddock-sample/paddock-sample"),
             (
                 "net.example.sample.desktop",
                 "usr/share/applications/net.example.sample.desktop",
@@ -428,5 +458,27 @@ mod tests {
             (".DirIcon", biggest),
         ];
         assert_eq!(made, wanted);
+    }
+
+    #[test]
+    fn a_runtime_is_known_whatever_the_packing_tool_wrote_into_its_one_place() {
+        // The sum of these eight bytes: `runtime` and a zero.
+        let runtime = Pinned {
+            name: "runtime",
+            sha256: "b9403cb677e7c54f02caf3491c8ab479125b692602e864054830f346e9cc8816",
+        };
+        assert!(is_runtime(b"runtime\0".to_vec(), 7..8, &runtime));
+        assert!(
+            is_runtime(b"runtime!".to_vec(), 7..8, &runtime),
+            "the tool's place"
+        );
+        assert!(
+            !is_runtime(b"Runtime!".to_vec(), 7..8, &runtime),
+            "another place"
+        );
+        assert!(
+            !is_runtime(b"runtime".to_vec(), 7..8, &runtime),
+            "cut short"
+        );
     }
 }
