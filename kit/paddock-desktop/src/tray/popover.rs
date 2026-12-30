@@ -201,6 +201,7 @@ impl Body {
         match blur_action(since, grace) {
             BlurAction::Close => close_popover(cx),
             BlurAction::Keep => {
+                // clock: matter — the moment after the opening, in which a lost focus counts for nothing, is over; the popover then closes or stays
                 let over = cx.background_executor().timer(grace.saturating_sub(since));
                 self.waits = Some(cx.spawn_in(window, async move |_, cx| {
                     over.await;

@@ -186,7 +186,7 @@ impl View {
         }
         let token = self.report.as_ref().map(|r| r.token.clone());
         let (diag, typed) = (self.reports.diag.clone(), self.typed.read(cx).value().to_string());
-        // Whoever types on is waited for.
+        // clock: matter — the pause in the typing is over, and the preview shows the new text
         let pause = cx.background_executor().timer(if anew { Duration::ZERO } else { PAUSE });
         let made = cx.background_spawn(async move {
             pause.await;

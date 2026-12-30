@@ -87,6 +87,7 @@ fn copy(fails: bool, cx: &mut App) {
 }
 
 async fn steps(job: &JobContext, fails: bool, cx: &AsyncApp) -> Result<(), JobError> {
+    // clock: matter — one step of the made-up work is over, and its progress moves on
     let wait = || cx.background_executor().timer(STEP);
     job.phase(Phase::discovering("find", "Finding files"));
     for _ in 0..10 {

@@ -114,6 +114,7 @@ fn forget(cx: &mut App) {
 /// decides; false: the program stays.
 pub(crate) async fn may_end(cx: &mut AsyncApp) -> bool {
     while let Some(file) = cx.update(next) {
+        // clock: matter — the quiet wait ends and the person is asked whether to quit; the file is still being saved
         while let Either::Right(_) = select(file.done.clone(), cx.background_executor().timer(PATIENCE)).await {
             let nobody = cx.update(|cx| cx.windows().is_empty());
             if nobody {
