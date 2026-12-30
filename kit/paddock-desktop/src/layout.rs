@@ -33,7 +33,8 @@ const LONGEST: Duration = Duration::from_secs(3);
 /// After this time a write that failed is tried again.
 const AGAIN: Duration = Duration::from_secs(30);
 
-/// So long the end waits for the disk before it asks the person: one that slept needs some seconds. The second is for the steps after they gave it up.
+/// So long the end waits for the disk before it asks the person: one that slept needs some seconds. The second is for the steps after they
+/// gave it up.
 const PATIENCE: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(1)];
 
 /// Reads a part as it is now. `None`: what it read is gone.
@@ -158,8 +159,8 @@ fn unsaved(cx: &App) -> Option<String> {
     unsaved.unwrap_or_else(PoisonError::into_inner).why.clone()
 }
 
-/// Stores every part and what changed in the settings before the program ends. When that fails or doesn't end, the person decides; false: the program stays. `given_up`: the person wants to
-/// end without, and isn't asked again.
+/// Stores every part and what changed in the settings before the program ends. When that fails or doesn't end, the person decides; false:
+/// the program stays. `given_up`: the person wants to end without, and isn't asked again.
 pub(crate) async fn may_end(given_up: &mut bool, cx: &mut AsyncApp) -> bool {
     loop {
         let all = cx.update(|cx| join(settings::settled(cx), settled(cx)));
