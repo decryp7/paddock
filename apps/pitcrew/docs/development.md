@@ -8,7 +8,6 @@ Machine setup shared by every Paddock app (tools, build cache, worktrees, test r
 crates/pitcrew-core      pure logic: rules, state machines, config, protocol (no I/O)
 crates/pitcrew-service   the background service: supervision, OS service integration, IPC server
 app/src-tauri            the app without its window: feed from the service, tray, repair at start, hand-off (the web window is gone, roadmap 1706)
-scripts/                 sidecar.mjs, macos-bootstrap.sh, macos-verify.sh (commit lint, latest.json, publish, bundle verify and check-index are the shared kit in conformance/)
 docs/adr/                architecture decisions (0001-0012)
 docs/diagrams/           draw.io sources (.drawio) and exported SVGs; see design.md
 .gitea/workflows/        CI

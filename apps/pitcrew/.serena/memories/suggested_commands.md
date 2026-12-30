@@ -11,5 +11,5 @@ cargo run -p pitcrew-service -- check-config
 (cd app && npm start)                           # UI against the mock backend
 (cd app && npx ng test --watch=false --coverage && npx ng lint && npx ng build)
 node --test conformance/test/*.test.mjs   # (repo root) the shared kit scripts: commit lint, latest.json, publish, check-index
-bash scripts/macos-bootstrap.sh && bash scripts/macos-verify.sh   # on a Mac (docs/macos.md)
+pitcrew-service status                          # asks the running service, without the app
 ```

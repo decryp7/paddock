@@ -33,7 +33,7 @@ app/coverage/
 .DS_Store
 ._*
 
-# The service beside the app, put there by scripts/sidecar.mjs
+# Left in older checkouts by builds of the web version; without this line they count as changed
 app/src-tauri/binaries/
 
 # Exported diagram PNGs (2x, for local review); the SVGs are the committed exports
