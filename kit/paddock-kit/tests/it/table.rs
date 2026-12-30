@@ -98,6 +98,8 @@ struct Numbers {
     count: u64,
     down: bool,
     asked: RefCell<Vec<u64>>,
+    /// The rows whose menu entry was clicked.
+    acted: Rc<RefCell<Vec<u64>>>,
 }
 
 impl Rows for Numbers {
@@ -129,10 +131,10 @@ impl Rows for Numbers {
     fn sort(&mut self, by: Sort, _: &mut App) {
         self.down = by.order == Order::Down;
     }
-    fn menu(&self, place: u64, menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>) -> PopupMenu {
-        menu.item(PopupMenuItem::element(move |_, _| {
-            div().debug_selector(move || format!("menu-of-{place}"))
-        }))
+    fn menu(&self, key: &u64, menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>) -> PopupMenu {
+        let (key, acted) = (*key, self.acted.clone());
+        let entry = PopupMenuItem::element(move |_, _| div().h(px(20.0)).debug_selector(move || format!("menu-of-{key}")));
+        menu.item(entry.on_click(move |_, _, _| acted.borrow_mut().push(key)))
     }
 }
 
@@ -180,6 +182,7 @@ fn show(cx: &mut TestAppContext, count: u64, with: impl FnOnce(Table<Numbers>) -
         count,
         down: false,
         asked: RefCell::default(),
+        acted: Rc::default(),
     };
     let window = open(&cx, |cx| with(Table::new(rows, columns(), cx)));
     let table = cx.update(|cx| window.entity(cx)).unwrap();
@@ -261,9 +264,28 @@ fn selected_rows_are_copied_as_they_show_and_not_too_many(cx: &mut TestAppContex
     assert_eq!(s.read(Table::range), Some(0..=MANY - 1));
     assert!(s.page.shows("table-said"), "it has to say that nothing was copied");
     assert_eq!(copied().as_deref(), Some("a  b c\ta  b c"));
+    // It goes with the next thing the person does.
+    let next: [fn(&Page); 3] = [
+        |p| {
+            p.scroll("table-rows", 0.0, -40.0);
+        },
+        |p| {
+            p.click("title-size");
+        },
+        |p| {
+            p.click("table-columns").press("down").press("enter");
+        },
+    ];
+    for (i, act) in next.iter().enumerate() {
+        act(&s.page);
+        assert!(!s.page.shows("table-said"), "act {i}");
+        s.page.press("secondary-c");
+        assert!(s.page.shows("table-said"), "after act {i}");
+    }
+    s.page.click("table-columns").press("down").press("enter").click("title-name");
     // The most that go.
     s.update(|t, cx| t.change(cx, |r| r.count = COPY_MOST));
-    s.page.click("row-0").press("secondary-a").press("secondary-c");
+    s.page.press("home").press("secondary-a").press("secondary-c");
     assert_eq!(copied().unwrap().lines().count() as u64, COPY_MOST);
     assert!(!s.page.shows("table-said"));
 }
@@ -312,6 +334,44 @@ fn a_menu_belongs_to_its_row_and_gives_the_keyboard_back(cx: &mut TestAppContext
     assert!(s.page.shows("menu-of-5"));
     s.page.press("escape").press("down");
     assert_eq!(s.selected(), Some(6));
+}
+
+/// A live list sorts again while its menu is open.
+#[gpui::test]
+fn a_menu_acts_on_the_row_it_was_opened_for(cx: &mut TestAppContext) {
+    let s = show(cx, 100, |t| t);
+    s.page.click("more-5");
+    s.update(|t, cx| t.change(cx, |r| r.down = true));
+    s.page.click("menu-of-5");
+    assert_eq!(s.read(|t| t.rows().acted.borrow().clone()), [5]);
+}
+
+#[gpui::test]
+fn the_button_of_a_row_keeps_the_selected_rows(cx: &mut TestAppContext) {
+    let s = show(cx, 100, Table::ranges);
+    s.page.click("row-3").click_with("row-6", Modifiers::shift()).click("more-4");
+    assert!(s.page.shows("menu-of-4"));
+    assert_eq!(s.read(Table::range), Some(3..=6));
+}
+
+#[gpui::test]
+fn a_row_chosen_before_the_first_drawing_stands_in_the_middle(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let window = open(&cx, |cx| {
+        let rows = Numbers {
+            count: 1000,
+            down: false,
+            asked: RefCell::default(),
+            acted: Rc::default(),
+        };
+        let mut table = Table::new(rows, columns(), cx).follow();
+        table.select(Some(500), cx);
+        table
+    });
+    let page = Page::new("table", window.into(), &cx);
+    let (row, table) = (page.bounds("row-500").unwrap(), page.bounds("table").unwrap());
+    let middle = (table.top() + px(28.0) + table.bottom()) / 2.0;
+    assert!((row.center().y - middle).abs() <= px(1.0), "{row:?} in {table:?}");
 }
 
 #[gpui::test]

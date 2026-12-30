@@ -226,7 +226,8 @@ impl Rows for Events {
         self.down = by.order == Order::Down;
     }
 
-    fn menu(&self, place: u64, menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    fn menu(&self, key: &u64, menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+        let Some(place) = self.place(key) else { return menu };
         let message = self.text(place, "message", cx);
         menu.item(PopupMenuItem::new("Copy message").on_click(move |_, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(message.to_string()));

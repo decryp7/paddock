@@ -82,8 +82,9 @@ pub trait Rows: Sized + 'static {
     }
     /// The person opens or folds a row.
     fn toggle(&mut self, _place: u64, _cx: &mut App) {}
-    /// Adds what can be done with a row. A menu without entries doesn't open.
-    fn menu(&self, _place: u64, menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>) -> PopupMenu {
+    /// Adds what can be done with a row. A menu without entries doesn't open. It stays open while the rows change, so an entry keeps the key
+    /// and never a place.
+    fn menu(&self, _key: &Self::Key, menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>) -> PopupMenu {
         menu
     }
 }
@@ -129,6 +130,8 @@ pub struct Table<R: Rows> {
     follows: bool,
     following: bool,
     scroll: Scroll,
+    /// The selected row goes to the middle as soon as the height of the view is known.
+    centres: bool,
     /// Where the selection began, and the row with the focus.
     selected: Option<(R::Key, R::Key)>,
     /// Shown below the rows until the next thing the person does.
@@ -164,6 +167,7 @@ impl<R: Rows> Table<R> {
             following: false,
             scroll: Scroll::new(1.0),
             selected: None,
+            centres: false,
             said: None,
             thumb: None,
             bounds: Rc::default(),
@@ -250,6 +254,7 @@ impl<R: Rows> Table<R> {
             self.settle();
             self.scroll.centre(place);
             self.moved(cx);
+            self.centres = self.scroll.view == 0.0;
         }
         self.selected = key.map(|k| (k.clone(), k));
         cx.notify();
@@ -284,6 +289,7 @@ impl<R: Rows> Table<R> {
     /// After the person moved the view.
     fn moved(&mut self, cx: &mut Context<Self>) {
         self.following = self.follows && self.scroll.at_end();
+        self.said = None;
         cx.notify();
     }
 
@@ -441,10 +447,11 @@ impl<R: Rows> Table<R> {
         if !R::MENU || self.rows.branch(place).is_some_and(|b| b.heading) {
             return;
         }
+        let Some(key) = self.rows.key(place) else { return };
         if !self.range().is_some_and(|r| r.contains(&place)) {
             self.choose(place, false, cx);
         }
-        let menu = PopupMenu::build(window, cx, |menu, window, cx| self.rows.menu(place, menu, window, cx));
+        let menu = PopupMenu::build(window, cx, |menu, window, cx| self.rows.menu(&key, menu, window, cx));
         self.open_menu(menu, at, window, cx);
     }
 
@@ -469,6 +476,7 @@ impl<R: Rows> Table<R> {
             hidden.insert(id);
         }
         self.hidden = Some(hidden);
+        self.said = None;
         cx.emit(Event::Columns);
         cx.notify();
     }
@@ -477,6 +485,7 @@ impl<R: Rows> Table<R> {
         let order = self.sort.filter(|s| s.column == column).map_or(first, |s| s.order.turned());
         let by = Sort { column, order };
         self.sort = Some(by);
+        self.said = None;
         self.change(cx, |_| {});
         self.rows.sort(by, cx);
         cx.emit(Event::Sorted(by));
@@ -502,6 +511,13 @@ impl<R: Rows> Table<R> {
         self.scroll.row = row;
         self.scroll.view = f64::from((f32::from(bounds.size.height) - HEAD).max(0.0));
         self.settle();
+        if self.centres && self.scroll.view > 0.0 {
+            self.centres = false;
+            if let Some(place) = self.selected().and_then(|key| self.rows.place(key)) {
+                self.scroll.centre(place);
+                self.following = self.follows && self.scroll.at_end();
+            }
+        }
         let shown = self.fitted();
         let body = match &self.state {
             State::Ready if self.scroll.count == 0 => self.in_the_middle(self.empty.clone(), None, cx),
@@ -682,6 +698,8 @@ impl<R: Rows> Table<R> {
         let more = (R::MENU && !heading).then(|| {
             more(("more", place as usize), &theme)
                 .debug_selector(move || format!("more-{place}"))
+                // The row would select itself alone. The menu selects it, when it isn't selected yet.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |table, e: &gpui::ClickEvent, window, cx| table.open_row_menu(place, e.position(), window, cx)))
         });
         div()
