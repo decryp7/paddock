@@ -52,27 +52,32 @@ pub fn setup(client: SharedClient, runtime: Handle, log: Option<paddock_log::Log
     let dirs = paddock_env::AppId::new(crate::APP_ID, crate::APP_NAME)
         .and_then(|id| paddock_env::AppDirs::for_app(&id))
         .map_err(|e| e.to_string())?;
-    let app_logs = dirs.logs().to_path_buf();
-    let commit = option_env!("PADDOCK_BUILD_COMMIT").unwrap_or("");
-    let info = paddock_diag::AppInfo::new(crate::APP_ID, crate::APP_NAME, crate::VERSION, commit);
     let data = crate::app_state::data_dir().ok_or("Pitwall's data folder cannot be found")?;
-    let mut setup = paddock_diag::Setup::new(info, dirs).settings_file(SHELL_SETTINGS_FILE);
-    for section in sections(client, runtime, data, &app_logs) {
-        setup = setup.section(section);
-    }
-    setup = setup.section(Arc::new(paddock_diag::perf::PerformanceSection::new()));
+    let moved = std::env::var("PITWALL_HOME").ok();
+    let setup = setup_in(dirs, data, moved.as_deref(), Arc::new(Live { client, runtime }));
     Ok(match log {
         Some(handle) => setup.log(handle),
         None => setup,
     })
 }
 
+/// [`setup`] over given folders and answers.
+fn setup_in(dirs: paddock_env::AppDirs, data: PathBuf, pitwall_home: Option<&str>, ask: Arc<dyn Ask>) -> paddock_diag::Setup {
+    let commit = option_env!("PADDOCK_BUILD_COMMIT").unwrap_or("");
+    let info = paddock_diag::AppInfo::new(crate::APP_ID, crate::APP_NAME, crate::VERSION, commit);
+    let own = sections(data, pitwall_home, dirs.logs(), ask);
+    let mut setup = paddock_diag::Setup::new(info, dirs).settings_file(SHELL_SETTINGS_FILE);
+    for section in own {
+        setup = setup.section(section);
+    }
+    setup.section(Arc::new(paddock_diag::perf::PerformanceSection::new()))
+}
+
 /// The sections of the installed app over its data folder; `app_logs` is the app's own log folder (the built-in Logs section
-/// reads it), so a moved data folder's logs are added when they are elsewhere. The server is asked through `client` on `runtime`.
-pub fn sections(client: SharedClient, runtime: Handle, data: PathBuf, app_logs: &Path) -> Vec<Arc<dyn Section>> {
-    let mut out = pitwall_sections(data, Arc::new(Live { client, runtime }));
-    let home = std::env::var("PITWALL_HOME").ok();
-    if let Some(dir) = moved_logs(home.as_deref(), app_logs) {
+/// reads it), so a moved data folder's logs are added when they are elsewhere.
+fn sections(data: PathBuf, pitwall_home: Option<&str>, app_logs: &Path, ask: Arc<dyn Ask>) -> Vec<Arc<dyn Section>> {
+    let mut out = pitwall_sections(data, ask);
+    if let Some(dir) = moved_logs(pitwall_home, app_logs) {
         out.push(Arc::new(MovedLogs { dir }));
     }
     out
@@ -571,6 +576,26 @@ mod tests {
         let info = AppInfo::new("pitwall", "Pitwall", "1.1.0", "abc1234");
         let now = jiff::Timestamp::from_second(1_762_596_000).unwrap();
         Collected::collect(&info, d, &sections, &Redactor::new(), now)
+    }
+
+    #[test]
+    fn the_apps_setup_holds_pitwalls_own_sections_and_the_moved_logs() {
+        let root = tempfile::tempdir().unwrap();
+        let d = planted(root.path());
+        let moved = root.path().join("moved");
+        write(&moved.join("logs/pitwall-server.2026-11-08.log"), "{}\n");
+        let setup = setup_in(d.clone(), d.data().to_path_buf(), moved.to_str(), Arc::new(Scripted));
+        let preview = paddock_diag::Diagnostics::new(setup, None).preview(None, "").preview;
+        let names: Vec<&str> = preview.files.iter().map(|f| f.name.as_str()).collect();
+        for want in [
+            "pitwall/settings.toml",
+            "pitwall/inventory.json",
+            "pitwall/server.json",
+            "pitwall/service.json",
+            "logs/moved/pitwall-server.2026-11-08.log",
+        ] {
+            assert!(names.contains(&want), "{want} missing from {names:?}");
+        }
     }
 
     #[test]

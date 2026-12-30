@@ -988,3 +988,116 @@ fn logs_carry_only_declared_argument_names_and_never_forge_lines() {
     let r = log_line::revoke_line("dyno", "disks\nINFO pitwall_chat: forged");
     assert!(!r.contains('\n'), "{r:?}");
 }
+
+/// The app's chat over `h`'s assistant: temporary folders, keys in memory, no family app.
+fn chat_of(h: &Host, secrets: Arc<paddock_secrets::MemorySecrets>) -> Arc<commands::ChatState> {
+    let client: crate::commands::SharedClient = Arc::new(crate::server_client::fake::FakeServer::new());
+    let runtime = tokio::runtime::Handle::current();
+    let names = ToolNames::default();
+    let policy = Arc::new(PitwallPolicy::new(Some(h.data.path()), names.clone(), || 7));
+    Arc::new(commands::ChatState {
+        assistant: h.assistant.clone(),
+        provider: Arc::new(crate::chat_provider::ServerChatProvider::new(client.clone(), runtime, "")),
+        apps: Arc::new(apps::ConnectedApps::new(secrets, |_| None, h.assistant.clone(), policy, names)),
+        chats: Arc::new(chats::ChatStores::new(h.data.path(), Arc::new(paddock_health::SystemClock))),
+        client,
+    })
+}
+
+fn no_secrets() -> Arc<paddock_secrets::MemorySecrets> {
+    Arc::new(paddock_secrets::MemorySecrets::new("Pitwall"))
+}
+
+/// ADR 0023 Decision 8: the line comes from the one way to send, so a window can't lose it.
+#[tokio::test]
+async fn a_tool_call_of_a_sent_question_leaves_its_log_line() {
+    crate::chat_provider::tests::keep_log_lines();
+    let dyno = fake_dyno();
+    let h = host(&dyno, vec![calls("dyno_top_processes"), answer("Your build is busy.")]);
+    let chat = chat_of(&h, no_secrets());
+    let (tx, rx) = channel();
+    // The window's own sink, without the log.
+    let window = Arc::new(Sink(Mutex::new(tx)));
+    let id = commands::chat_send(&chat, ask("What is slow?", None), window)
+        .await
+        .unwrap()
+        .conversation_id;
+    let seen = until(&rx, |e| matches!(e, AssistantEvent::ApprovalNeeded { .. }));
+    let Some(AssistantEvent::ApprovalNeeded { call_id, .. }) = seen.last() else {
+        unreachable!()
+    };
+    commands::chat_approve(&chat, &id, call_id, ApprovalChoice::AllowOnce).unwrap();
+    until(&rx, ended);
+    let lines = crate::chat_provider::tests::logged(&format!("tool call conversation={id} "));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("server=dyno tool=top_processes approval=once outcome=ok"),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_window_reads_stops_and_deletes_its_conversations_through_the_chat() {
+    let dyno = fake_dyno();
+    let h = host(&dyno, vec![answer("Hello.")]);
+    let chat = chat_of(&h, no_secrets());
+    let id = commands::chat_send(&chat, ask("Hi", None), h.sink.clone())
+        .await
+        .unwrap()
+        .conversation_id;
+    until(&h.rx, ended);
+    assert!(!commands::chat_stop(&chat, "no such chat"));
+    assert!(commands::chat_info(&chat).tools.iter().any(|t| t.name == "dyno_top_processes"));
+    assert_eq!(commands::chat_conversations(&chat).await.unwrap()[0].id, id);
+    assert_eq!(commands::chat_load(&chat, id.clone()).await.unwrap().messages.len(), 2);
+    let clip = |i: usize| paddock_assistant::Attachment::File {
+        sha256: format!("{i:064}"),
+        name: "a.txt".into(),
+    };
+    let max = paddock_assistant::MAX_ATTACHMENTS;
+    commands::chat_context(&chat, Some(id.clone()), (0..max).map(clip).collect())
+        .await
+        .unwrap();
+    let e = commands::chat_context(&chat, None, (0..=max).map(clip).collect())
+        .await
+        .unwrap_err();
+    assert!(e.message.contains(&format!("at most {max} attachments")), "{e:?}");
+    commands::chat_delete(&chat, id.clone()).await.unwrap();
+    let e = commands::chat_load(&chat, id).await.unwrap_err();
+    assert_eq!(e.code, pitwall_core::mgmt::ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn an_attached_text_file_is_kept_as_its_text() {
+    use base64::Engine as _;
+    let dyno = fake_dyno();
+    let h = host(&dyno, vec![]);
+    let chat = chat_of(&h, no_secrets());
+    let text = "first line\nsecond line\n";
+    let sent = base64::engine::general_purpose::STANDARD.encode(text);
+    let got = commands::chat_attach(&chat, "notes.txt".into(), sent).await.unwrap();
+    assert_eq!(got.bytes, text.len());
+    let kept = chat.chats.attachment_up_to(got.attachment.sha256(), 1024);
+    assert!(
+        matches!(&kept, attach::KeptFile::Bytes(b) if b == text.as_bytes()),
+        "the model would read something else"
+    );
+}
+
+/// The key is saved before the start, so the change comes from the start's own connecting. No app is there to connect to.
+#[tokio::test]
+async fn the_window_hears_of_a_saved_app_once_the_chat_has_started() {
+    let dyno = fake_dyno();
+    let h = host(&dyno, vec![]);
+    let secrets = no_secrets();
+    let key = paddock_secrets::Secret::new("pmk_not-a-real-key".to_string()).unwrap();
+    paddock_secrets::Secrets::set(&*secrets, &paddock_secrets::Name::new("mcp", "dyno").unwrap(), &key).unwrap();
+    let chat = chat_of(&h, secrets);
+    let (tx, rx) = channel();
+    let tx = Mutex::new(tx);
+    commands::start(&chat, move |views| {
+        let _ = tx.lock().unwrap().send(views[0].clone());
+    });
+    let told = rx.recv_timeout(Duration::from_secs(30)).expect("nobody told the window");
+    assert_eq!((told.id.as_str(), told.key_saved, told.connected), ("dyno", true, false));
+}
