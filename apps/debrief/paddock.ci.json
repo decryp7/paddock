@@ -11,7 +11,6 @@
       "crates/debrief-plugins/Cargo.toml",
       "crates/debrief-store-worker/Cargo.toml"
     ],
-    "npm": "app",
     "out": [
       "app/src-tauri/resources"
     ]

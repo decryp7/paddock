@@ -1,4 +1,4 @@
-//! Request and reply of search everything (camelCase on the wire, mirrored in `api.types.ts`), and the notes and
+//! Request and reply of search everything (camelCase on the wire), and the notes and
 //! knowledge the app hands in ([`Corpus`]). Kept apart from the search itself ([`super::run`]).
 
 use crate::batch::EventId;

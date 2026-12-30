@@ -179,7 +179,7 @@ pub struct Dialogs {
     contracts: std::sync::Arc<Contracts>,
 }
 
-/// Debrief's dialog contracts: the file generated from the registry (`dialog-registry.ts`), embedded and parsed once.
+/// Debrief's dialog contracts: `dialog-contracts.json`, embedded and parsed once.
 /// This is the one line of Debrief glue; the rest of the module takes its contracts as a parameter.
 pub fn debrief_contracts() -> std::sync::Arc<Contracts> {
     static CONTRACTS: std::sync::OnceLock<std::sync::Arc<Contracts>> = std::sync::OnceLock::new();

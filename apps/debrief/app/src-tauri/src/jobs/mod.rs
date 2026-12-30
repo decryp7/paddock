@@ -14,7 +14,7 @@
 //! stopped (live tail, the process monitor, PerfMon) stays a background task. Running jobs are mirrored
 //! into the background tasks, so the tray and the status bar list (and stop) them too.
 //!
-//! Event: `debrief://jobs` (the window's [`JobsSnapshot`]). Wire contract: `app/src/app/jobs/jobs.types.ts`.
+//! Event: `debrief://jobs` (the window's [`JobsSnapshot`]).
 
 pub mod key;
 use crate::app::App;

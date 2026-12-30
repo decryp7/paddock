@@ -46,7 +46,7 @@ pub struct RecentFile {
     pub opened_at: u64,
 }
 
-/// Both lists, newest first (camelCase on the wire; mirrored as `RecentLists` in api.types.ts).
+/// Both lists, newest first (camelCase on the wire).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentLists {

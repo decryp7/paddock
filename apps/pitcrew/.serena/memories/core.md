@@ -17,6 +17,5 @@ everything in a tray app.
 - `app/src-tauri` — the app without its window (a library; the web window is gone, roadmap 1706): `service_client.rs`, `events.rs` (one subscription → UI events, tray, native
   notifications), `commands.rs`, `tray.rs`, `credentials.rs` (OS credential store), `gitea.rs`, `service_install.rs`
   (UAC / SMAppService), `updater.rs`, `diagnostics.rs`.
-- `app/src` — Angular UI over the `BACKEND` token (Tauri backend or mock); state in SignalStores.
 
 Never: kill a running job, read/log/store `.runner` or tokens, trust the app from the service.

@@ -1,8 +1,8 @@
 # Debrief — engineering rules for coding agents and contributors
 
 Debrief is an IDE for analysing logs and diagnostic files: a Rust engine (`crates/debrief-core`),
-a Tauri 2 shell (`app/src-tauri`) and an Angular 22 UI (`app/src`). See README.md for
-the architecture and user-facing behaviour.
+and the app's services (`app/src-tauri`, a library). The web window is gone (roadmap 1706): until the GPUI version there is
+no app to start. See README.md for the architecture and user-facing behaviour.
 
 ## Paddock rules and the monorepo
 
@@ -16,11 +16,8 @@ when `./dev plan --ci --app debrief` says the change reaches Debrief.
 
 The app reads untrusted, possibly huge files and renders their content:
 
-- Never trust the webview. Validate every IPC argument in Rust; open only paths the user
+- Never trust the window. Validate every argument where it enters; open only paths the user
   chose (dialog, drag-and-drop, command line); canonicalize them.
-- Tauri capabilities stay least-privilege: only the plugins and permissions the UI uses,
-  no `fs`/`shell` wildcards, no remote content. Keep the CSP free of `unsafe-eval` and
-  remote origins. Never bind log text with `[innerHTML]`.
 - Parsers never panic on any input and enforce limits (`MAX_LINE_LEN`, user regexes via
   `user_regex::compile`, which caps pattern length and compiled size).
 - No `unwrap()`/`expect()` on user data or I/O outside tests. Library errors are typed; the
@@ -31,8 +28,7 @@ The app reads untrusted, possibly huge files and renders their content:
 
 ## Languages
 
-- All code that ships inside Debrief is Rust (engine, shell, plugins, workers, profiler agent) plus the
-  Angular UI. Don't add C#, C++, Python or other runtimes to the app itself.
+- All code that ships inside Debrief is Rust (engine, app, plugins, workers, profiler agent). Don't add C#, C++, Python or other runtimes to the app itself.
 - Plugins are Rust only and always run out of process (docs/adr/0017): a plugin depends on `debrief-plugin-api`
   alone (never on `debrief-core`), is served by `debrief_plugin_api::serve`, and talks to Debrief over the one IPC
   (`debrief-ipc`: length-prefixed postcard frames on a private local stream). There are no SDKs for other languages,
@@ -96,21 +92,16 @@ The app reads untrusted, possibly huge files and renders their content:
 
 ## Contracts
 
-- The UI ↔ backend wire contract is `app/src/app/core/api.types.ts` (camelCase JSON).
-  Any change there must be mirrored in the Rust DTOs, and vice versa, in the same change.
+- The types a window gets are the Rust DTOs (`crates/debrief-core/src/api.rs` and beside the services in `app/src-tauri`).
 - The profile schema is `crates/debrief-core/src/default_profile.toml`, which also serves as its
   documentation. Keep new keys optional (merged over defaults) and documented there.
 
 ## Testing and quality gates
 
 - Every change ships with tests. Every bug fix starts with a failing regression test.
-- Coverage targets: `debrief-core` ≥ 99% lines (`cargo llvm-cov -p debrief-core --summary-only`),
-  Angular ≥ 80% lines overall and near 100% for stores, services and pure utilities.
+- Coverage targets: `debrief-core` ≥ 99% lines (`cargo llvm-cov -p debrief-core --summary-only`).
 - End-to-end engine behaviour is tested against `/samples` (`crates/debrief-core/tests`).
   Regenerate samples with `cargo xtask gen-samples`; don't hand-edit them.
-- UI tests are layered: unit/component tests (Vitest + TestBed) for logic and components;
-  Playwright end-to-end flows against the browser build with the mock backend (Chromium and
-  WebKit); a few WebdriverIO + `tauri-driver` smoke tests of the real app (Windows/Linux only).
 - Coverage is necessary, not sufficient: assert behaviour, include edge cases and error
   paths. Planned next: proptest "never panics" properties and cargo-fuzz targets for every
   parser, and cargo-mutants to measure test strength.
@@ -123,14 +114,12 @@ The app reads untrusted, possibly huge files and renders their content:
   cargo clippy --workspace --all-targets -- -D warnings
   cargo nextest run --workspace && cargo test --workspace --doc
   cargo deny --workspace check
-  (cd ../.. && npm ci)   # once: the monorepo's one npm workspace
-  (cd app && npm audit --omit=dev --audit-level=high && npx ng build)
   ```
 
 ## Dependencies and releases
 
 - Prefer well-maintained, permissively licensed dependencies (`deny.toml` lists the allowed
-  licences). Commit `Cargo.lock` and the root `package-lock.json`; install with `npm ci` at the repo root.
+  licences). Commit `Cargo.lock`.
 - Renovate (the repo root's `renovate.json`) updates dependencies and pins CI actions to commit digests. Gitea Actions
   needs the v3 artifact actions.
 - Use Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `ci:`, `chore:`)

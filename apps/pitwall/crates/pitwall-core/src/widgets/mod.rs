@@ -13,9 +13,6 @@ pub mod facts;
 pub mod popover;
 pub mod values;
 
-#[cfg(test)]
-mod generated;
-
 pub use build::{popover_header, popover_values, state};
 pub use facts::{ErrorFact, Facts, UpdatesFact};
 pub use popover::{
@@ -33,7 +30,7 @@ use serde::{Deserialize, Serialize};
 pub type PopoverView = paddock_widgets::LayoutView<PitwallSurface, PopoverWidget, paddock_widgets::Span, PopoverKind>;
 
 /// Pitwall's surfaces, one catalogue each (the shared crate's `SurfaceId`). Only the tray popup so far.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PitwallSurface {
     /// The tray popup.

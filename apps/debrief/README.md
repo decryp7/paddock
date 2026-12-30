@@ -82,7 +82,8 @@ Download the installer for your platform from the [**Releases** page](https://de
 | macOS | `.dmg` |
 | Linux | `.deb` or `.rpm` |
 
-Prefer to build it yourself? [Build from source](#building-from-source).
+From this source there is no app to install until the GPUI version (roadmap 1706); the engine and the command lines build and run
+([Building from source](#building-from-source)).
 
 ### A two-minute tour
 
@@ -105,8 +106,6 @@ Prefer to build it yourself? [Build from source](#building-from-source).
    from the command palette (`Ctrl/⌘+K`), then select an error spike and run *Analyse this moment*.
 8. **Teach Debrief a format.** Click *Set up format…* next to a file shown in italics and mark a sample line.
 
-The built-in browser demo (`npm start`, below) loads similar data without installing anything.
-
 ## Documentation
 
 | Document | What it covers |
@@ -117,7 +116,7 @@ The built-in browser demo (`npm start`, below) loads similar data without instal
 | [docs/design.md](docs/design.md) | All design diagrams on one page |
 | [docs/cli.md](docs/cli.md) | The `debrief` command line: import, query, analyse and report headlessly |
 | [docs/playbooks.md](docs/playbooks.md) | The investigation playbook file format |
-| [docs/plugins.md](docs/plugins.md) | Extending Debrief: profiles, Rust plugins, UI plugins, process plugins |
+| [docs/plugins.md](docs/plugins.md) | Extending Debrief: profiles and Rust plugins |
 | [docs/plugin-sdk.md](docs/plugin-sdk.md) | Writing, testing, signing and installing a third-party plugin |
 | [docs/units.md](docs/units.md) | How quantities are typed in transit and formatted in one place |
 | [docs/profiling.md](docs/profiling.md) | The profiling engine and its views |
@@ -128,27 +127,22 @@ The built-in browser demo (`npm start`, below) loads similar data without instal
 | [docs/comparison.md](docs/comparison.md) | Debrief compared with other log tools |
 | [docs/roadmap.md](docs/roadmap.md) | Planned work, engineering follow-ups and open redesign items |
 | [docs/ux-audit/](docs/ux-audit/README.md) | The 2026-10-22 usability audit that led to perspectives and Home (a point-in-time record) |
-| [CHANGELOG.md](CHANGELOG.md) | What changed for users, per release (feeds *Help ▸ What's new*) |
+| [CHANGELOG.md](CHANGELOG.md) | What changed for users, per release |
 | [docs/adr/](docs/adr/0001-architecture.md) | Architecture decision records, starting at 0001 |
 | [samples/README.md](samples/README.md) | The sample logs, their formats and the views they show |
 
 ## Building from source
 
-Prerequisites: Rust (stable, with `rustfmt` and `clippy`), Node.js 24.15 or later with npm, and the
-[Tauri 2 platform dependencies](https://v2.tauri.app/start/prerequisites/). The store links the official prebuilt
-libduckdb: `npx tauri build` fetches and verifies it itself, and plain `cargo` builds need
-`node app/scripts/libduckdb.mjs` first ([docs/development.md](docs/development.md#prerequisites)).
+The web window is gone (30 December 2026, roadmap 1706): until the GPUI version there is no app to start and no installer to build. The engine,
+the plugins and the command lines build and run. You need Rust (stable, with `rustfmt` and `clippy`) and the official prebuilt libduckdb, which
+`./dev worktree ready --needs libduckdb` fetches and verifies ([docs/development.md](docs/development.md#prerequisites)):
 
 ```sh
-cd app
-npm ci
-npm start             # UI only, in a browser, against the built-in mock backend (http://localhost:4200)
-npx tauri dev         # the desktop app with the real engine
-npx tauri build       # installers for the current OS, in target/release/bundle/
+cargo nextest run -p debrief-core     # the engine's tests, over /samples
+cargo run -p debrief-cli --bin debrief -- --help
 ```
 
-Prerequisites per platform, Visual Studio Code, third-party notices, regenerating the screenshots,
-tests and CI are in [docs/development.md](docs/development.md).
+Prerequisites per platform, Visual Studio Code, third-party notices, tests and CI are in [docs/development.md](docs/development.md).
 
 ## Plugins and roadmap
 
@@ -156,8 +150,8 @@ tests and CI are in [docs/development.md](docs/development.md).
 opening Sighter run bundles next to the logs. Neither is part of version 1.
 
 
-Extend Debrief with profiles (TOML), Rust plugins (each runs in its own sandboxed process, with a memory cap, and as a
-signed `.debriefplugin` package when third-party) or Angular UI plugins:
+Extend Debrief with profiles (TOML) or Rust plugins (each runs in its own sandboxed process, with a memory cap, and as a
+signed `.debriefplugin` package when third-party):
 see [docs/plugins.md](docs/plugins.md), the [plugin SDK](docs/plugin-sdk.md) and
 [ADR 0017](docs/adr/0017-one-ipc-out-of-process-plugins.md). Planned work is in [docs/roadmap.md](docs/roadmap.md).
 
@@ -171,7 +165,6 @@ Use [Conventional Commits](https://www.conventionalcommits.org/); releases are `
 
 - Files are treated as untrusted: parsers never panic, enforce limits and are fuzzed. IPC arguments
   are validated in Rust, and only paths the user chose are opened.
-- Tauri capabilities are least-privilege and the CSP has no `unsafe-eval` and no remote origins.
 - No telemetry. Crash reporting, if ever added, will be opt-in.
 - Found a vulnerability? Please report it privately to the maintainers rather than in a public issue.
 

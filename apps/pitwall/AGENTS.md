@@ -991,8 +991,7 @@ Pitwall runs native engines on untrusted model files and answers requests from o
 ## Testing and quality gates
 
 - Every change ships with tests. Every bug fix starts with a failing regression test.
-- Coverage targets: `pitwall-core` ≥ 99% lines (`cargo llvm-cov -p pitwall-core --summary-only`), Angular ≥ 80% lines
-  overall and near 100% for stores, services and pure utilities.
+- Coverage targets: `pitwall-core` ≥ 99% lines (`cargo llvm-cov -p pitwall-core --summary-only`).
 - API compatibility: the contract tests in `pitwall_core::api` and `crates/pitwall-server/tests` pin the request and
   response shapes of the official OpenAI, Anthropic and Ollama SDKs; the fake llama-server covers engine behaviour.
   A real end-to-end test downloads the pinned CPU build and a tiny model when `PITWALL_LLAMA_E2E=1`.
@@ -1007,13 +1006,12 @@ Pitwall runs native engines on untrusted model files and answers requests from o
   cargo deny --workspace check
   node --test scripts/ci/*.test.mjs
   node --test conformance/test/*.test.mjs   # (repo root) the shared scripts: commit lint, latest.json, publish
-  (cd app && npm audit --omit=dev --audit-level=high && npx ng build && npx ng test --watch=false)
   ```
 
 ## Dependencies and releases
 
 - Prefer well-maintained, permissively licensed (MIT/Apache-2.0) dependencies (`deny.toml` lists the allowed
-  licences). Commit `Cargo.lock` and `package-lock.json`; install with `npm ci` in CI.
+  licences). Commit `Cargo.lock`.
 - Renovate updates dependencies and pins CI actions to commit digests. Gitea Actions needs the v3 artifact actions.
 - Updating the pinned llama.cpp release (`crates/pitwall-core/src/runtimes/llama-runtimes.json`) is a reviewed change
   that must pass the end-to-end test.

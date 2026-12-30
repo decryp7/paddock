@@ -1,4 +1,4 @@
-//! What the UI shows about the renderer (`RendererStatus` in `api.types.ts`, camelCase JSON).
+//! What the UI shows about the renderer (camelCase JSON).
 
 use crate::discover::{self, Browser};
 use crate::manifest::{platform_key, Manifest};

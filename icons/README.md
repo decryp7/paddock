@@ -40,7 +40,7 @@ concept) is kept for reference in `archive/2026-10-flat/`; the sections below on
 
 The user called this brand work a **placeholder**: Recce's real icon comes later, and Scrutineer was dropped on 2026-11-05. So each has one option, the masters and the 128 and
 60 frames only (no hand-tuned 16 to 64 frames, no trays, no `.ico` or `.icns`), drawn with the shared helpers in
-`tools/placeholder-art.mjs` and built by `node tools/placeholder-icons.mjs` into `alternative/recce-placeholder/` and
+`tools/placeholder-art.mjs` and built by `tools/placeholder-icons.mjs` into `alternative/recce-placeholder/` and
 `alternative/scrutineer-placeholder/`, plus `docs/images/src/icons/<id>-placeholder.svg` (the 60 frame the posters inline) and the
 sheet `alternative/placeholder-family-sheet.png` (the family row at 128 and 60, light and dark). Neither is in `APPS` or
 `iso-family.mjs`; the build and the tests are unchanged.
@@ -78,7 +78,7 @@ normal, 19.7 protan, 19.2 deutan, 19.2 tritan; against the shell demo 75.4 or mo
 
 The current mark's gable reads as a generic home icon, its bays as list icons, and the angled stripe turns into a blob at 16 to 32
 px. Three candidates are in `alternative/` as full sets (macOS and Windows masters with 1024 PNGs, hand-tuned 16/24/32/48 frames, tray
-sources), built by `node tools/paddock-variants.mjs` from `PADDOCK_VARIANTS` in `tools/design.mjs`; `icons/paddock` is unchanged
+sources), built by `tools/paddock-variants.mjs` from `PADDOCK_VARIANTS` in `tools/design.mjs`; `icons/paddock` is unchanged
 until one is chosen. Comparison sheet: `alternative/paddock-variants-sheet.png` (current, A, B, C at 1024, 128, 32 and 16 px on light
 and dark, beside Debrief and Pitwall). In all three the stripe has a hard stop per app in the stripe order, on whole pixels at 16, 24 and 32 px (each has its own 24 grid).
 
@@ -97,13 +97,13 @@ one bold glyph with at most one translucent secondary, cut-outs in the tile colo
   against Pitcrew and 8.5 tritan against Debrief; teal `#00A389` 7.5 deutan against Dyno). The only passing green, jade `#4AC59D` with
   dark ink, sat on the deutan floor with no margin, so graphite was picked.
 - **Symbol:** four options in `PADDOCK_SYMBOLS` (`tools/design.mjs`), compared in `alternative/paddock-symbols-sheet.png`
-  (`node tools/paddock-symbols.mjs`): A a slatted roll-up door in one bay, B a raised door over a car nose, C a raised door over a tyre,
+  (`tools/paddock-symbols.mjs`): A a slatted roll-up door in one bay, B a raised door over a car nose, C a raised door over a tyre,
   D two slatted bays. An independent review ranked A first: it is the only one crisp at 16 px and in the tray (the car and the tyre
   blur at 16, two bays read as a grid). The roof is flush with the pillars (an overhang read as a table or a Pi) and the shutter hangs
   from it with the open gap at the bottom (a gap at the top made the slats float like a list). Ink coverage 21 % at 16.
 - **Rim:** raised at small sizes so the tile's base holds on a dark Dock or taskbar: a full-pixel rim at 40 % at 16, 45 % at 24 to
   48, 20 % on the master.
-- **Set:** `node tools/paddock-family.mjs` writes `alternative/paddock-family-graphite-*` (macOS and Windows masters with 1024 PNGs,
+- **Set:** `tools/paddock-family.mjs` writes `alternative/paddock-family-graphite-*` (macOS and Windows masters with 1024 PNGs,
   hand-tuned 16/24/32/48) and `alternative/paddock-family-tray-*` (template SVG with 16/18 pt PNGs, light and dark SVG, PNG and .ico,
   glyph within x 2 to 14), and the sheet `alternative/paddock-family-sheet.png` (the family row at 128, 32 and 16 on light and dark,
   the row under simulated protanopia, deuteranopia and tritanopia, pixel-exact close-ups and the tray). `icons/paddock` is unchanged.
@@ -115,7 +115,7 @@ Where the Paddock mark is shown today: the repo README (`icons/paddock/paddock-m
 at 32 px), and the Gitea repo avatar. No Dock, taskbar or tray shows it: no shipped app uses it and the demo apps have their own icons.
 So a richer mark suits it.
 
-`node tools/paddock-iso-sheet.mjs` builds `alternative/paddock-iso-*` from `tools/paddock-iso.mjs` and the sheet
+`tools/paddock-iso-sheet.mjs` builds `alternative/paddock-iso-*` from `tools/paddock-iso.mjs` and the sheet
 `alternative/paddock-iso-sheet.png` (the isometric master at 512 and 256 beside the flat mark, Pitwall and Dyno; each version in the
 family row at 128 and hand-tuned 32/16 on light and dark, pixel-exact close-ups and the tray).
 
@@ -131,7 +131,7 @@ family row at 128 and hand-tuned 32/16 on light and dark, pixel-exact close-ups 
 
 ## Paddock pit building (2026-10-25, round 2 of the isometric study, awaiting the user's look)
 
-`pitBuilding()` in `tools/paddock-iso.mjs`, built by `node tools/paddock-pit-sheet.mjs` into `alternative/paddock-pit-*` and the sheet
+`pitBuilding()` in `tools/paddock-iso.mjs`, built by `tools/paddock-pit-sheet.mjs` into `alternative/paddock-pit-*` and the sheet
 `alternative/paddock-pit-sheet.png`: a motorsport pit building (ground floor with four lit bays and half-raised doors, a cantilevered
 canopy carrying a thin pinstripe in the seven app hues, an upper hospitality floor with dark glass, the roof slab, and in front the
 pit lane and the chequered pit wall), about 72 % of the tile width. A simplified frame (`paddock-pit-128`, also used at 112 and 60:
@@ -154,11 +154,15 @@ Every SVG came from code, and every PNG, `.ico` and `.icns` from the SVGs. In a 
 ```sh
 git clone --no-checkout <this repository> icons-try && git -C icons-try checkout d4a3f7b985
 cd icons-try && npm ci                # Node 24; the packages stand in package-lock.json
-cd icons
-node tools/build.mjs                  # SVG, PNG, tray, Tauri sets and .ico of all ten; ONLY=pacenotes builds one
-node tools/install.mjs                # copies the built sets into the apps and the docs; --check only compares
-node tools/preview.mjs && node tools/shoot.mjs   # preview.html and its pictures; the second needs a Chromium
 ```
+
+Then start these programs with `node` in the folder `icons` of the copy, in this order:
+
+| Program | What it does |
+|---|---|
+| `tools/build.mjs` | makes SVG, PNG, tray, Tauri sets and .ico of all ten; `ONLY=pacenotes` in front builds one |
+| `tools/install.mjs` | copies the built sets into the apps and the docs; `--check` only compares |
+| `tools/preview.mjs`, then `tools/shoot.mjs` | `preview.html` and its pictures; the second needs a Chromium |
 
 - **Packages:** `@resvg/resvg-js` 2.6.2 turns SVG into PNG, `@tauri-apps/cli` 2.12.3 (`tauri icon`) makes the `tauri/` sets, `playwright-core`
   1.64.1 takes the pictures.
@@ -202,7 +206,7 @@ Each app has a tile in its own saturated hue, one bold glyph, a faint diagonal "
 | Sighter | `#A686D6` | `#BFA2EE` → `#8B6DB5` | `#3C2D52` | `#2D1D43` (dark) | ink 5.1:1 on base |
 
 - **Ink rule:** the glyph is white wherever white reaches at least 3:1 on the tile. Spotter's amber and Sighter's lavender tiles are the light ones, so they take dark ink.
-- **Colour-vision check:** the hues were picked by a search in OKLCH that maximises the smallest pairwise OKLab distance under simulated protanopia, deuteranopia and tritanopia (Machado 2009, full severity). The smallest ΔE (OKLab ×100) is 17.7 for normal vision, 11.6 for protanopia, 13.6 for deuteranopia and 10.7 for tritanopia. Run `node tools/cvd.mjs '{"set":{...}}'` to check a new palette.
+- **Colour-vision check:** the hues were picked by a search in OKLCH that maximises the smallest pairwise OKLab distance under simulated protanopia, deuteranopia and tritanopia (Machado 2009, full severity). The smallest ΔE (OKLab ×100) is 17.7 for normal vision, 11.6 for protanopia, 13.6 for deuteranopia and 10.7 for tritanopia. A run of `tools/cvd.mjs '{"set":{...}}'` checked a new palette.
 - **Hue is never the only cue:** each glyph has its own silhouette.
 - **Status colours on the Windows tray:** busy `#2F8FFF` (ring), warning `#F5A524` (triangle), error `#E5484D` (cross), new `#E5484D` (dot), serving `#2FB36B` (dot), high load `#F2711C` (dot plus a pegged needle). Each status also has its own shape.
 

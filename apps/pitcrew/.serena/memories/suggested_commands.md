@@ -8,8 +8,6 @@ cargo test -p pitcrew-service                   # incl. tests/supervision.rs (fa
 cargo llvm-cov -p pitcrew-core --summary-only   # ≥ 99 % lines
 cargo run -p pitcrew-service -- run             # supervise in the foreground (data dir: %ProgramData%\Pitcrew or ~/Library/Application Support/Pitcrew)
 cargo run -p pitcrew-service -- check-config
-(cd app && npm start)                           # UI against the mock backend
-(cd app && npx ng test --watch=false --coverage && npx ng lint && npx ng build)
 node --test conformance/test/*.test.mjs   # (repo root) the shared kit scripts: commit lint, latest.json, publish
 pitcrew-service status                          # asks the running service, without the app
 ```

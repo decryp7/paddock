@@ -1,8 +1,6 @@
 //! "Set up analysis for this folder…": the survey (engine, no AI; a background analysis job with progress and
 //! Cancel) and composing the selected proposals into a validated profile. Applying the composed profile goes
 //! through the normal `save_profile` (validated again, archived, undoable in the UI).
-//!
-//! Wire contract: `app/src/app/ai/folder-setup/folder-setup.types.ts`.
 
 use crate::app::App;
 use crate::app::Channel;

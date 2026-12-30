@@ -1,4 +1,4 @@
-//! The commands of Settings ▸ Performance (wire contract: `app/src/app/settings/performance/performance.types.ts`).
+//! The commands of Settings ▸ Performance.
 //! Suggest settings and the presets only propose values (queries); applying them goes through `set_settings`, which
 //! validates them like any edit.
 

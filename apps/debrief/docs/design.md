@@ -7,6 +7,9 @@ in [diagrams/STYLE.md](diagrams/STYLE.md) (the suite spec lives in Paddock), the
 design in the [architecture decision records](adr/), and the prose overview in
 [architecture.md](architecture.md). Large subjects are split into several diagrams of at most 1600 × 1200 pixels, numbered "1 of n".
 
+> **The web window is gone (30 December 2026, roadmap 1706).** The diagrams show the web version, with its Angular pages in a Tauri shell. They are drawn anew with
+> the GPUI version; the engine, the store and the plugins are as drawn.
+
 Contents: [Overview](#overview) · [C4 model](#c4-model) · [Deployment](#deployment) ·
 [Use cases](#use-cases) · [Domain and plugin API](#domain-and-plugin-api) · [Flows](#flows) ·
 [States](#states)

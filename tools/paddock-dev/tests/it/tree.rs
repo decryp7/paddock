@@ -950,7 +950,6 @@ fn graph_debrief_pacenotes_and_sighter_keep_their_own_shape() {
         (json!(["debrief"]), json!(["rust"]), json!(false))
     );
     assert!(list(&core["packages"]["apps/debrief"]).contains(&"debrief-app"));
-    assert!(list(&run(&["apps/debrief/app/src/main.ts"])["kinds"]["debrief"]).contains(&"ui"));
     let proc = run(&["crates/paddock-proc/src/lib.rs"]);
     assert!(
         list(&proc["apps"]).contains(&"debrief"),
@@ -1085,7 +1084,7 @@ fn graph_scripts_mark_tools_and_ui_never_an_app_and_the_rust_inputs_only_the_rus
 }
 
 #[test]
-fn graph_pitcrew_has_a_host_leg_per_os_with_the_rust_gates_only_and_a_ui_only_change_adds_none() {
+fn graph_pitcrew_has_a_host_leg_per_os_with_the_rust_gates_only() {
     let rust = leg_rows(
         &run(&["apps/pitcrew/crates/pitcrew-core/src/lib.rs"]),
         MatrixOpts::default(),
@@ -1118,10 +1117,6 @@ fn graph_pitcrew_has_a_host_leg_per_os_with_the_rust_gates_only_and_a_ui_only_ch
         rust.iter()
             .all(|l| l["cargo"] == "apps/pitcrew" && l["process_patterns"].as_str().unwrap().contains("fake_runner"))
     );
-    let ui = leg_rows(&run(&["apps/pitcrew/app/src/main.ts"]), MatrixOpts::default(), "pitcrew");
-    assert_eq!(ui.len(), 1);
-    assert_eq!(ui[0]["angular_dir"], "apps/pitcrew/app");
-    assert!(ui[0]["ui_checks"].as_str().unwrap().contains("ng build"));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1137,12 +1132,12 @@ fn whole_tree_class_clauses() -> Vec<String> {
 
 #[test]
 fn graph_a_landing_run_adds_the_whole_tree_class_to_the_real_plan_of_a_docs_line_a_scss_file_and_an_app_file() {
-    // (a) one line in docs/, (b) one .scss in ui/, (c) one app's .ts (shapes like run 11113's change): none reaches paddock-dev itself.
+    // (a) one line in docs/, (b) one .scss in ui/, (c) one app's text (shapes like run 11113's change): none reaches paddock-dev itself.
     // docs/rules.md does: a test reads the numbers of its rules.
     for f in [
         "docs/ci-schedules.md",
         "ui/projects/paddock-ui/scss/_tokens.scss",
-        "apps/spotter/app/src/test-setup.ts",
+        "apps/spotter/docs/development.md",
     ] {
         let mut r = run(&[f]);
         assert!(

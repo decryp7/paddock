@@ -1,5 +1,8 @@
 # Pitwall on macOS
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
+> source. What this page says about the app and its installer is for the released web version (1.0.x); the server is as described.
+
 Pitwall on macOS is the app (menu-bar icon and window) plus the Pitwall server running as **your own launch agent**: it
 starts when you log in, needs no administrator rights and keeps serving when the window is closed. The Apple Silicon path is
 the one that has been run for real; see [Verified](#verified-and-not-verified).

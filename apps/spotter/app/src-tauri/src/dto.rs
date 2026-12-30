@@ -1,5 +1,4 @@
-//! The UI <-> app wire contract (camelCase JSON), mirroring `app/src/app/core/api.types.ts`. Change both in the same
-//! commit. The engine's types become DTOs here, apart from the commands that use them. Inputs are parsed into core
+//! The UI <-> app wire contract (camelCase JSON). The engine's types become DTOs here, apart from the commands that use them. Inputs are parsed into core
 //! types once, at this edge ([`WatchDraftDto::into_spec`], [`SettingsDto::into_settings`]).
 
 use serde::{Deserialize, Serialize};

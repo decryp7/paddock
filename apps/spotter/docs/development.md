@@ -17,10 +17,9 @@ docs/adr/                architecture decisions
 ## Prerequisites
 
 - Rust stable (1.88 or newer) with `clippy` and `rustfmt`.
-- Node (version in `app/.nvmrc`) and npm.
+- Node (the repository's `.nvmrc`), for the shared checks and the test browser's install script.
 - Windows MSVC build tools; macOS Xcode command line tools.
 - Optional: `cargo-deny`, `cargo-llvm-cov`, `lefthook` (`npx lefthook install`), Chromium for renderer tests.
-- The `@decryp7` npm scope comes from the Gitea registry set in `app/.npmrc`.
 
 ## Load rules (shared machines)
 
@@ -40,11 +39,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny --workspace check
 (cd ../.. && node --test conformance/test/*.test.mjs)   # the shared scripts: commit lint, latest.json, publish
-(cd app && npm audit --omit=dev --audit-level=high && npm run lint && npx ng build && npx ng test --watch=false)
-(cd app && PW_PORT=4370 npx playwright install --with-deps chromium webkit && PW_PORT=4370 npx playwright test --project=chromium --project=webkit --workers=1)
 ```
-
-`npx playwright install --with-deps` needs root on Linux; on macOS and Windows omit `--with-deps`.
 
 ## Real-browser tests
 
@@ -64,13 +59,9 @@ starts is asked to quit (`Browser.close`) and given a few seconds before any kil
 
 Spotter is a leg of the monorepo's `ci.yml` (`apps/spotter/paddock.ci.json`, the shared `app-gates` action): on Linux
 format, clippy, nextest (profile `ci`, under a virtual display with the pinned Chrome for Testing:
-`SPOTTER_TEST_BROWSER`, `SPOTTER_REQUIRE_TEST_BROWSER=1`), doc tests and `cargo deny`, then the frontend (audit, lint, build,
-unit tests with coverage, the Chromium e2e in two parallel legs and the WebKit e2e (on tags, the nightly and a `ci.yml` dispatch with `webkit`) in a leg of its own, whose Playwright report is uploaded on failure; the e2e legs run only when the change reaches the UI, so a Rust-only change runs none); on Windows and macOS the Rust
+`SPOTTER_TEST_BROWSER`, `SPOTTER_REQUIRE_TEST_BROWSER=1`), doc tests and `cargo deny`; on Windows and macOS the Rust
 gates (clippy not on Windows) with the same browser, for the code that differs there. Commit messages are checked by the push gate
 and by C23 in `ci.yml`'s conformance job. No installers are built until its GPUI version (roadmap 1706). See [releasing.md](releasing.md).
-
-The e2e needs `app/.nvmrc`, `app/package-lock.json`, an `npm run lint` script and a Playwright config that honours `PW_PORT` and
-defines `chromium` and `webkit` projects.
 
 ## CI image and compile cache
 

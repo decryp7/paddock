@@ -1,7 +1,6 @@
 //! Workspace commands: open/reload/clear/remove, queries, export, projects,
 //! import progress and live tail. Each acts on the calling window's store
-//! ([`CurrentWindow`], in the store worker); the names and payloads are documented in
-//! app/src/app/core/api.types.ts.
+//! ([`CurrentWindow`], in the store worker).
 
 use crate::activity::{domain_event, privacy, OpId};
 use crate::app::App;
@@ -1113,7 +1112,7 @@ mod tests {
 
         let req: debrief_core::spans::RunsRequest = serde_json::from_value(json!({"sort": "duration", "descending": true})).unwrap();
         let reply = serde_json::to_value(block(query_runs(main_window(&app), req)).unwrap()).unwrap();
-        // The wire shape the UI reads (api.types.ts RunsReply / RunInfo).
+        // The wire shape the UI reads.
         assert_eq!(reply["total"], 2);
         assert_eq!(reply["summaries"][0]["kind"], "run");
         assert_eq!(reply["summaries"][0]["closed"], 1);

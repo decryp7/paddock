@@ -280,9 +280,8 @@ Source: [uml-state-pairing.drawio](diagrams/uml-state-pairing.drawio)
 ## Screenshots
 
 Every screen and recently added feature has a light and a dark shot in [screenshots](screenshots/), 1440x900 logical at 2x
-(taller when the page scrolls; the tray is its real 360x520). They are captured from the browser build with the mock
-backend by `npm run screenshots` in `app/` (spec: `app/e2e/screenshots/capture.shot.ts`; `SHOT_ONLY=engines,tray` limits it).
-Re-capture after every layout change and commit them with the change.
+(taller when the page scrolls; the tray is its real 360x520). They show the web window, which is gone (30 December 2026, roadmap 1706); new ones
+come with the GPUI version.
 
 | Feature | Screenshot |
 | --- | --- |

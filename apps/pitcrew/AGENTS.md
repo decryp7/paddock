@@ -967,8 +967,7 @@ Pitcrew runs privileged (a Windows service as LocalSystem), downloads executable
 ## Testing and quality gates
 
 - Every change ships with tests. Every bug fix starts with a failing regression test.
-- Coverage targets: `pitcrew-core` ≥ 99% lines (`cargo llvm-cov -p pitcrew-core --summary-only`), Angular ≥ 80% lines
-  overall and near 100% for stores, services and pure utilities.
+- Coverage targets: `pitcrew-core` ≥ 99% lines (`cargo llvm-cov -p pitcrew-core --summary-only`).
 - Coverage is necessary, not sufficient: assert behaviour, include edge cases and error paths. Planned: proptest
   "never panics" properties for every parser (log lines, checksum files, config, frames), integration tests of the
   service with a fake runner binary.
@@ -980,13 +979,12 @@ Pitcrew runs privileged (a Windows service as LocalSystem), downloads executable
   cargo test --workspace
   cargo deny --workspace check
   node --test conformance/test/*.test.mjs   # (repo root) the shared scripts: commit lint, latest.json, publish
-  (cd app && npm audit --omit=dev --audit-level=high && npx ng build && npx ng test --watch=false)
   ```
 
 ## Dependencies and releases
 
 - Prefer well-maintained, permissively licensed (MIT/Apache-2.0) dependencies (`deny.toml` lists the allowed
-  licences). Commit `Cargo.lock` and `package-lock.json`; install with `npm ci` in CI.
+  licences). Commit `Cargo.lock`.
 - Renovate updates dependencies and pins CI actions to commit digests. Gitea Actions needs the v3 artifact actions.
 - Use Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `ci:`, `chore:`) so changelogs can be
   generated (`cliff.toml`); `./dev conformance commit-lint` checks them. Releases are `pitcrew-v*` tags following semver

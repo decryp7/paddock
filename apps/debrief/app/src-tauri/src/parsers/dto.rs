@@ -1,5 +1,4 @@
-//! The wire types of the parser library (ADR 0026; camelCase JSON, generated into
-//! `app/src/app/core/generated/parsers.ts` and re-exported by `api.types.ts`).
+//! The wire types of the parser library (ADR 0026; camelCase JSON).
 
 use debrief_core::parser::library::{Origin, Relation};
 use debrief_core::parser::ParserError;

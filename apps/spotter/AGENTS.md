@@ -902,7 +902,7 @@ the time limits of about 100 program calls and answers a class that came back ag
 
 ## Languages
 
-All shipped code is Rust plus the Angular UI. `unsafe` is denied workspace-wide. No Python/C#/C++ in the product.
+All shipped code is Rust. `unsafe` is denied workspace-wide. No Python/C#/C++ in the product.
 
 <!-- paddock:block where-logic-lives rev=97246f3b -->
 ## Where logic lives
@@ -943,7 +943,7 @@ The types that a window gets are in `app/src-tauri/src/dto.rs`. Config and state
 ## Testing and quality gates
 
 Every change ships with tests; every bug fix starts with a failing regression test. Targets: `spotter-core` >= 99%
-lines, Angular >= 80% overall and near 100% for stores/services/utilities. Before committing:
+lines. Before committing:
 
 ```sh
 cargo fmt --all --check
@@ -951,12 +951,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny --workspace check
 (cd ../.. && node --test conformance/test/*.test.mjs)   # the shared scripts: commit lint, latest.json, publish
-(cd app && npm audit --omit=dev --audit-level=high && npx ng build && npx ng test --watch=false)
 ```
 
 ## Dependencies and releases
 
-Permissive licences only (`deny.toml`). Commit `Cargo.lock` and `package-lock.json`. Conventional Commits (no AI
+Permissive licences only (`deny.toml`). Commit `Cargo.lock`. Conventional Commits (no AI
 attribution lines); releases are `spotter-v*` tags. Significant decisions are ADRs in `docs/adr/`.
 
 <!-- paddock:block style rev=be7329eb -->

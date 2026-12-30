@@ -1,7 +1,7 @@
 //! The Store pane' commands (ADR 0030): read-only reports about the window's store (overview, segments, fields,
 //! full-text index, memory), its maintenance as confirmed jobs, and the read-only SQL console. Everything is
 //! computed by the store (in the store worker); the shell adds what only it knows: the window's running jobs and
-//! its notes. The names and payloads are documented in app/src/app/core/api.types.ts.
+//! its notes.
 
 use crate::app::App;
 use crate::app::Channel;

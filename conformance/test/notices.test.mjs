@@ -390,6 +390,25 @@ test('cli --config: reads the app contract (name, manifests, npm folder, output)
   assert.match(out.join('\n'), /no "notices" block/);
 });
 
+test('cli --config: an app without a page names no npm folder and needs no npm install; one that has a page must name it', () => {
+  const root = makeApp({
+    'apps/x/about.json': JSON.stringify(aboutJson([['serde', '1.0.0', 'MIT']])),
+    'apps/x/paddock.ci.json': JSON.stringify({ notices: { name: 'Xapp', out: ['out'], rustJson: ['about.json'] } }),
+  });
+  const said = [];
+  const io = { log: (s) => said.push(s), err: (s) => said.push(s), exec: (cmd) => assert.fail(`nothing is installed: ${cmd}`) };
+  const args = ['--root', root, '--config', 'apps/x/paddock.ci.json', '--provision'];
+  assert.equal(main(args, io), 0, said.join('\n'));
+  const text = readFileSync(join(root, 'apps/x/out/THIRD_PARTY_NOTICES.md'), 'utf8');
+  assert.match(text, /- serde 1\.0\.0/);
+  assert.doesNotMatch(text, /npm/, 'no empty npm part');
+  assert.equal(main([...args, '--check'], io), 0);
+  mkdirSync(join(root, 'apps/x/app'), { recursive: true });
+  writeFileSync(join(root, 'apps/x/app/package.json'), '{}');
+  assert.equal(main([...args, '--check'], io), 2, 'a page whose packages nobody lists');
+  assert.match(said.join('\n'), /notices\.npm names no folder/);
+});
+
 test('cli: the shared about.toml is the default when the app has none', () => {
   const calls = [];
   const root = monorepo();

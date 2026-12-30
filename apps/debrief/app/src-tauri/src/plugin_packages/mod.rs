@@ -3,8 +3,6 @@
 //! trusted publisher keys). The package format, verification and the install folder are `debrief-plugin-package` and
 //! `debrief_plugin_host::installed`; this module is the edge: it checks the webview's arguments (paths only from
 //! grants), keeps the run's state and converts errors.
-//!
-//! Wire contract: `app/src/app/core/generated/plugins.ts` (re-exported by `api.types.ts`).
 
 use crate::app::App;
 pub mod commands;

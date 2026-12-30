@@ -5,7 +5,7 @@ use paddock_widgets::{PlacementState, SurfaceValues, WidgetState};
 use serde::{Deserialize, Serialize};
 
 /// Whether the server answers requests.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ServerState {
     /// Serving requests.
@@ -19,7 +19,7 @@ pub enum ServerState {
 }
 
 /// How the engines are doing, the most serious thing first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum EngineHealth {
     /// Every engine is usable and none crashed.
@@ -41,7 +41,7 @@ pub enum EngineHealth {
 }
 
 /// A meter's tone, decided by the engine from the share in use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MeterTone {
     /// Plenty left.
@@ -53,7 +53,7 @@ pub enum MeterTone {
 }
 
 /// The operating system's memory pressure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MemoryLevel {
     /// Fine.
@@ -65,14 +65,12 @@ pub enum MemoryLevel {
 }
 
 /// Video memory of the first GPU that reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VramReading {
     /// Bytes in use.
-    #[ts(type = "number")]
     pub used: u64,
     /// Bytes in all.
-    #[ts(type = "number")]
     pub total: u64,
     /// The share in use, 0 to 100.
     pub percent: u8,
@@ -83,7 +81,7 @@ pub struct VramReading {
 }
 
 /// A loaded model's state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ModelRowState {
     /// Loaded and idle.
@@ -99,7 +97,7 @@ pub enum ModelRowState {
 }
 
 /// One model in Loaded models.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelRow {
     /// The model id.
@@ -107,7 +105,6 @@ pub struct ModelRow {
     /// Its name.
     pub name: String,
     /// Memory it holds (RAM and video memory), in bytes.
-    #[ts(type = "number")]
     pub bytes: u64,
     /// What it is doing.
     pub state: ModelRowState,
@@ -118,7 +115,7 @@ pub struct ModelRow {
 }
 
 /// Where a download that is not running stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DownloadRowState {
     /// Paused; it resumes where it stopped.
@@ -128,7 +125,7 @@ pub enum DownloadRowState {
 }
 
 /// One download in Downloads that is not running (paused or failed).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadRow {
     /// The download id.
@@ -142,7 +139,7 @@ pub struct DownloadRow {
 }
 
 /// One error in Recent errors.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ErrorRow {
     /// A stable id (the event's).
@@ -150,12 +147,11 @@ pub struct ErrorRow {
     /// One sentence (never request content).
     pub message: String,
     /// When, in milliseconds since the epoch.
-    #[ts(type = "number")]
     pub at_ms: i64,
 }
 
 /// How the local AI is doing overall, for the popup's header pill (the engine decides; the UI words nothing else).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum PopoverStatus {
     /// Nothing known yet.
@@ -179,7 +175,7 @@ pub enum PopoverStatus {
 }
 
 /// What the footer's Pause and Resume item does now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ServingToggle {
     /// Serving: the item pauses it.
@@ -191,7 +187,7 @@ pub enum ServingToggle {
 }
 
 /// The popup's header and footer menu, as the engine decides them: the status pill and which menu items work now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PopoverHeader {
     /// How the local AI is doing overall.
@@ -203,7 +199,7 @@ pub struct PopoverHeader {
 }
 
 /// A page of the main window a widget can open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Page {
     /// The dashboard.
@@ -217,7 +213,7 @@ pub enum Page {
 }
 
 /// What one widget shows. Rows are capped; `more` counts the rest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum PopoverValue {
     /// The server.
@@ -241,10 +237,8 @@ pub enum PopoverValue {
     /// Memory.
     Memory {
         /// RAM in use, in bytes.
-        #[ts(type = "number")]
         used: u64,
         /// RAM in all, in bytes.
-        #[ts(type = "number")]
         total: u64,
         /// The share in use, 0 to 100.
         percent: u8,
@@ -264,7 +258,6 @@ pub enum PopoverValue {
         /// Models not listed.
         more: u32,
         /// Memory all of them hold, in bytes.
-        #[ts(type = "number")]
         bytes: u64,
     },
     /// Downloads that are not running (paused or failed); running ones are the working state.
@@ -291,7 +284,7 @@ pub enum PopoverValue {
 }
 
 /// What a widget can ask the app to do. A closed set: the app runs each through an existing command.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "type")]
 pub enum WidgetActionId {
     /// Show a page of the main window.

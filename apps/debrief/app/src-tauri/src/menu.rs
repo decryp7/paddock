@@ -24,7 +24,7 @@ const MAX_ID: usize = 128;
 const MAX_LABEL: usize = 120;
 const MAX_KEYBINDING: usize = 40;
 
-// ---- wire DTOs (mirrors app/src/app/shell/menu/native-menu.types.ts) ----
+// ---- wire DTOs ----
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

@@ -6,13 +6,7 @@
 - Format only touched files: `rustfmt --edition 2021 <files>` (don't run `cargo fmt --all` while others edit).
 - Store crate tests: set `DUCKDB_LIB_DIR`/`DUCKDB_INCLUDE_DIR` and PATH to the fetched libduckdb folder.
 - Samples: `cargo xtask gen-samples` (uses `python`, `python3` is a Store stub on this PC).
-- Notices after dependency changes: `bash scripts/notices/generate.sh`.
-
-## UI (in app/)
-- `npm ci`, `npm run i18n` (commit regenerated `src/locale/messages.xlf` / `messages.pseudo.json`), `npx ng build`.
-- Playwright: `npx playwright test --project=chromium <specs>`; parallel runs need `DEBRIEF_E2E_PORT`/`DEBRIEF_E2E_PROD_PORT`; set `CI=true` in a git worktree (else the Angular cache lands in the main checkout and crashes).
-- Real-app smoke: `npm run e2e:tauri:build` then `npm run e2e:tauri` (wdio; `DEBRIEF_E2E_APP` to use another binary; `DEBRIEF_E2E_KEEP_DATA=1` keeps Debrief's logs).
-- NEVER `npx prettier --write`: the code is not prettier-formatted (~140 cols); lint is the gate.
+- Notices after dependency changes: `scripts/notices.sh debrief` (repo root).
 
 ## Windows quirks
 - `!`-prefixed user commands run in Bash: wrap PowerShell cmdlets as `powershell.exe -NoProfile -Command "..."`.

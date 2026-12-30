@@ -922,16 +922,6 @@
    "hash": "7098e4c7d92ca660"
   },
   {
-   "file": "apps/pitcrew/app/src/app/core/tauri-backend.spec.ts",
-   "line": 172,
-   "hash": "aeba29067229eadc"
-  },
-  {
-   "file": "apps/pitcrew/app/src/app/core/tauri-backend.spec.ts",
-   "line": 231,
-   "hash": "aeba29067229eadc"
-  },
-  {
    "file": "apps/pitcrew/crates/notify-channels/src/tests.rs",
    "line": 395,
    "hash": "c69aa0a4d55d7a61"
@@ -977,56 +967,6 @@
    "hash": "6dd9cc9ffe53f850"
   },
   {
-   "file": "apps/pitwall/app/src/app/features/apps/apps-page.spec.ts",
-   "line": 16,
-   "hash": "6460a11b205cdcd7"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/engines/engine-pins.spec.ts",
-   "line": 14,
-   "hash": "4e187930ab65a393"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/engines/engines.spec.ts",
-   "line": 16,
-   "hash": "4e187930ab65a393"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/models/models-page.spec.ts",
-   "line": 21,
-   "hash": "4e187930ab65a393"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/models/presets-tab.spec.ts",
-   "line": 14,
-   "hash": "4e187930ab65a393"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/models/presets-tab.spec.ts",
-   "line": 45,
-   "hash": "4cd148b7e2b31d74"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/models/presets-tab.spec.ts",
-   "line": 250,
-   "hash": "4cd148b7e2b31d74"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/models/slots-panel.spec.ts",
-   "line": 17,
-   "hash": "4e187930ab65a393"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/updates/updates.store.spec.ts",
-   "line": 181,
-   "hash": "6460a11b205cdcd7"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/updates/updates.store.spec.ts",
-   "line": 186,
-   "hash": "6460a11b205cdcd7"
-  },
-  {
    "file": "apps/pitwall/crates/pitwall-loopback/src/lib.rs",
    "line": 427,
    "hash": "6dd9cc9ffe53f850"
@@ -1060,16 +1000,6 @@
    "file": "apps/spotter/app/src-tauri/src/notifier.rs",
    "line": 454,
    "hash": "d5ce0e933c64b2e6"
-  },
-  {
-   "file": "apps/spotter/app/src/app/features/editor/editor-page.spec.ts",
-   "line": 135,
-   "hash": "8a73f1d04ac07a3b"
-  },
-  {
-   "file": "apps/spotter/app/src/app/features/editor/editor.store.spec.ts",
-   "line": 286,
-   "hash": "14ae7f8dce54d588"
   },
   {
    "file": "apps/spotter/crates/spotter-engine/tests/coverage_gaps.rs",

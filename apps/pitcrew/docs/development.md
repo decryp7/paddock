@@ -58,7 +58,6 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny --workspace check
 node --test conformance/test/*.test.mjs   # (repo root) the shared scripts
-(cd app && npm audit --omit=dev --audit-level=high && npx ng lint && npx ng build && npx ng test --watch=false)
 ```
 
 Platform code must type-check on the other OS too (no SDK needed for these crates):
@@ -69,8 +68,7 @@ cargo clippy -p pitcrew-core -p pitcrew-service --all-targets --target x86_64-ap
 cargo clippy -p pitcrew-core -p pitcrew-service --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 ```
 
-Coverage of the core: `cargo llvm-cov -p pitcrew-core --summary-only` (target ≥ 99% lines). UI coverage:
-`npx ng test --watch=false --coverage`.
+Coverage of the core: `cargo llvm-cov -p pitcrew-core --summary-only` (target ≥ 99% lines).
 
 ## App icon
 
@@ -82,7 +80,7 @@ Pitcrew ships no mobile or Store packages, so the installed set keeps only the f
 ## CI/CD
 
 Pitcrew is a leg of the monorepo's `ci.yml` (`apps/pitcrew/paddock.ci.json`, the shared `app-gates` action): on Linux format,
-clippy, nextest, doc tests, `cargo deny`, then the frontend (npm audit, lint, build, unit tests with coverage); on Windows and
+clippy, nextest, doc tests and `cargo deny`; on Windows and
 macOS the Rust gates (clippy not on Windows) for the code that differs there. Commit messages are checked by the push gate
 and by C23 in `ci.yml`'s conformance job. No installers are built until its GPUI version (roadmap 1706). See [releasing.md](releasing.md).
 

@@ -270,7 +270,7 @@ fn missing_rights_and_folders_are_refused_up_front() {
         .invoke("start", json!({ "channels": ["System", "Security"] }), &ctx)
         .unwrap_err()
         .to_string();
-    // tool-errors.ts offers "Restart as administrator" for this text.
+    // The UI offers "Restart as administrator" for this text.
     assert!(e.contains("Access is denied") && e.contains("administrator"), "{e}");
     assert!(tasks.0.lock().unwrap().is_empty(), "nothing started");
     assert_eq!(t.status().unwrap()["running"], false);

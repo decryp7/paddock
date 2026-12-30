@@ -25,24 +25,6 @@ regexes = [
 ]
 
 [[allowlists]]
-description = "the word key or token in a name (a keybinding, storage key or key id), not a secret"
-condition = "AND"
-targetRules = ["generic-api-key"]
-paths = ['''^apps/debrief/app/src/app/diagnostics/diagnostics\.ids\.ts$''']
-regexes = [
-  '''^Mod\+Shift\+F12$''',
-]
-
-[[allowlists]]
-description = "the word key or token in a name (a keybinding, storage key or key id), not a secret"
-condition = "AND"
-targetRules = ["generic-api-key"]
-paths = ['''^apps/debrief/app/src/app/palette/palette-recent\.ts$''']
-regexes = [
-  '''^debrief\.palette\.recent\.v1$''',
-]
-
-[[allowlists]]
 description = "the fixed RFC 6455 sample Sec-WebSocket-Key in a fake handshake, not a secret"
 condition = "AND"
 targetRules = ["generic-api-key"]

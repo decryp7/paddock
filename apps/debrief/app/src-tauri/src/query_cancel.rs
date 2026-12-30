@@ -23,7 +23,7 @@ use std::time::Duration;
 /// How often progress is sent while a query runs.
 pub const PROGRESS_EVERY: Duration = Duration::from_millis(150);
 
-/// What a run's channel carries (`kind`-tagged on the wire; mirrored as `QueryStreamEvent` in api.types.ts).
+/// What a run's channel carries (`kind`-tagged on the wire).
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum QueryStreamEvent {
@@ -148,7 +148,7 @@ pub async fn run_controlled(
 }
 
 /// Like `run_query`, as a job the UI cancels with `jobs_cancel` (the id is the channel's first event),
-/// with progress on `onProgress`. See `api.types.ts` (`StreamedQueryOutcome`, `QueryStreamEvent`).
+/// with progress on `onProgress`.
 pub async fn run_query_stream(
     app: App,
     state: CurrentWindow,

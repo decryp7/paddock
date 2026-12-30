@@ -48,20 +48,6 @@ since = 2026-11-08
 approved = "coordinator"
 
 [[not_gated]]
-id = "apps/debrief/app:check:dialog-weight"
-reason = "defined, but no reachable CI line runs this npm script or its command in the package folder"
-owner = "ADR 0060 WP-7"
-since = 2026-11-08
-approved = "coordinator"
-
-[[not_gated]]
-id = "apps/debrief/app:check:window-weight"
-reason = "defined, but no reachable CI line runs this npm script or its command in the package folder"
-owner = "ADR 0060 WP-7"
-since = 2026-11-08
-approved = "coordinator"
-
-[[not_gated]]
 id = "action:conformance"
 reason = "no workflow reaches this action (its only callers are the unreachable reusable workflows or nobody)"
 owner = "ADR 0060 WP-7"

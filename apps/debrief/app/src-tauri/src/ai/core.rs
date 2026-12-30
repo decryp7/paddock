@@ -33,7 +33,7 @@ pub enum EngineStateDto {
     Ready,
 }
 
-/// Wire contract: `AiStatus` in `ai.types.ts`.
+/// Whether the AI use cases work, and why not (camelCase on the wire).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiStatus {

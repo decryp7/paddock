@@ -209,7 +209,7 @@ mod tests {
             }
         );
         let text = denied.to_string();
-        // The UI offers "Restart as administrator" for these words (tool-errors.ts).
+        // The UI offers "Restart as administrator" for these words.
         assert!(text.contains("Access is denied") && text.contains("administrator"), "{text}");
         assert!(!denied.is_transient());
         assert!(matches!(classify("X", 15007, ""), EventLogError::ChannelNotFound { .. }));

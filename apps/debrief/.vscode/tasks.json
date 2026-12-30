@@ -1,32 +1,8 @@
 {
   // Check Debrief from VS Code (Terminal ▸ Run Task…).
-  // Prerequisites: Rust (MSVC toolchain on Windows), Node.js ≥ 24.15. Run "Debrief: install UI dependencies" once after cloning.
+  // Prerequisites: Rust (MSVC toolchain on Windows).
   "version": "2.0.0",
   "tasks": [
-    {
-      "label": "Debrief: install UI dependencies",
-      "type": "shell",
-      "command": "npm ci",
-      "options": { "cwd": "${workspaceFolder}/app" },
-      "problemMatcher": []
-    },
-    {
-      "label": "Debrief: UI dev server",
-      "detail": "Angular dev server on http://localhost:4200 (used by the debug configurations)",
-      "type": "shell",
-      "command": "npm run start",
-      "options": { "cwd": "${workspaceFolder}/app" },
-      "isBackground": true,
-      "problemMatcher": {
-        "owner": "typescript",
-        "pattern": "$tsc",
-        "background": {
-          "activeOnStart": true,
-          "beginsPattern": { "regexp": "Changes detected|Building" },
-          "endsPattern": { "regexp": "bundle generation (complete|failed)|Local:\\s+http" }
-        }
-      }
-    },
     {
       "label": "Rust: check",
       "type": "cargo",
@@ -72,24 +48,10 @@
       "problemMatcher": []
     },
     {
-      "label": "UI: build",
-      "type": "shell",
-      "command": "npx ng build",
-      "options": { "cwd": "${workspaceFolder}/app" },
-      "problemMatcher": ["$tsc"]
-    },
-    {
-      "label": "UI: extract i18n",
-      "type": "shell",
-      "command": "npm run i18n",
-      "options": { "cwd": "${workspaceFolder}/app" },
-      "problemMatcher": []
-    },
-    {
       "label": "Debrief: all quality gates",
       "detail": "The gates from AGENTS.md, in order",
       "dependsOrder": "sequence",
-      "dependsOn": ["Rust: format check", "Rust: clippy", "Rust: test workspace", "Rust: cargo deny", "UI: lint", "UI: build", "UI: unit tests"],
+      "dependsOn": ["Rust: format check", "Rust: clippy", "Rust: test workspace", "Rust: cargo deny"],
       "problemMatcher": []
     }
   ]

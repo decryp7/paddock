@@ -1,5 +1,4 @@
-//! The wire types of third-party plugins (camelCase JSON, generated into `app/src/app/core/generated/plugins.ts`
-//! and re-exported by `api.types.ts`).
+//! The wire types of third-party plugins (camelCase JSON).
 
 use crate::{CmdError, ErrorCode};
 use debrief_plugin_api::manifest::{Permission, PermissionRequest};

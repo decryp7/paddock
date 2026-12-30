@@ -367,8 +367,8 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   spec, the kit `@decryp7/paddock-e2e`, ESLint with its preset and most Angular unit specs are removed; do not add them
   again. A spec stays only when a change in Rust or in shared data can break a frozen Angular app and nothing else would
   notice, or when the page alone protects the user's data. What was removed, what stays and how to bring it back:
-  [docs/plans/web-tests-removed.md](docs/plans/web-tests-removed.md). Debrief's WebDriver smoke test (`e2e-tauri`) runs
-  for a manual run only. A fix release of an Angular app is not tested in a browser.
+  [docs/plans/web-tests-removed.md](docs/plans/web-tests-removed.md). Debrief's WebDriver smoke test
+  (`e2e-tauri`) went with its page (roadmap 1706). A fix release of an Angular app is not tested in a browser.
 - **A test that starts a compiler or `cargo build` is in the build class.** Its function name starts with `build_`, and a call to
   `paddock_testkit::build_cost::charge` stands before the code that looks for or starts the build (a test of another name fails under
   nextest with the new name). Each workspace's `.config/nextest.toml` gives the class its budget from a measured cold build

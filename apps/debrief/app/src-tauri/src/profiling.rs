@@ -8,8 +8,6 @@
 //! Every command rejects with the one [`crate::CmdError`] (profiling's codes are part of it),
 //! so the UI reacts to the code (`notACapture`, `notFound`, `io`, ...)
 //! instead of matching message text.
-//!
-//! Wire contract: `app/src/app/core/api.types.ts` (section "Profiling").
 
 use crate::app::App;
 use crate::paths::WindowGrants;

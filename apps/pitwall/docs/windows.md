@@ -1,5 +1,8 @@
 # Pitwall on Windows
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
+> source. What this page says about the app and its installer is for the released web version (1.0.x); the server is as described.
+
 Pitwall on Windows is the app (tray icon and window) plus the Pitwall server running as a **Windows service named `Pitwall`**,
 so it keeps serving with the window closed. The service (LocalSystem) is a supervisor: it starts the server inside the logged-on user's session (chosen with `WTSEnumerateSessionsW`: active, then console, then lowest id) and restarts it when it exits or the session changes, so the data stays in your own `%APPDATA%\Pitwall`.
 

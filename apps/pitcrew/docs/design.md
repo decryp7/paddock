@@ -7,6 +7,8 @@ re-exported from the sources (draw.io desktop); until then they may lag behind t
 light or dark setting. The style rules are in [diagrams/STYLE.md](diagrams/STYLE.md), the reasoning behind the design in the [architecture decision
 records](adr/0001-architecture.md), and the prose overview in [architecture.md](architecture.md).
 
+> **The web window is gone (30 December 2026, roadmap 1706).** The diagrams show the web version; the service and the rules are as drawn.
+
 Contents: [Overview](#overview) · [C4 model](#c4-model) · [Deployment](#deployment) · [Use cases](#use-cases) ·
 [Domain model](#domain-model) · [Flows](#flows) · [States](#states)
 

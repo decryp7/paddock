@@ -1,7 +1,6 @@
 //! What the Store pane shows (UX audit C1, ADR 0014 amendment in ADR 0030): read-only reports about the store
 //! itself (its folder, segments, fields, full-text index and memory) and the maintenance it can run. Everything is
-//! computed by the store; the UI only formats it. camelCase on the wire; with the `ts` feature the types derive
-//! ts-rs and the app writes them to `app/src/app/core/generated/store.ts`.
+//! computed by the store; the UI only formats it. camelCase on the wire.
 
 use serde::{Deserialize, Serialize};
 

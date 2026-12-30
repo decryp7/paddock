@@ -1,8 +1,6 @@
 # Performance record (benchmarks, budgets, results, bundle sizes and start-up)
 
-Rule 35: every release records the initial chunk size, and the budgets in `app/angular.json` are measured size plus 10%.
-Measured with `cd app && npx ng build` (production) and a headless Chromium load of `dist/app/browser` with the mock
-backend (browser build; the desktop app loads no mocks).
+The web window is gone (30 December 2026, roadmap 1706), and with it the bundle sizes and their budgets (rule 35). Their results stay below as history.
 
 This file is Debrief's single record of benchmark runs. The family guide, [docs/benchmarks.md](../../../docs/benchmarks.md),
 says how to run a benchmark reproducibly and gives the template every new result uses. The sections below are: the
@@ -38,13 +36,6 @@ libduckdb set up (`eval "$(bash crates/debrief-store-duck/scripts/fetch-libduckd
 | [`debrief-profile/tests/it/perf.rs`](../crates/debrief-profile/tests/it/perf.rs) | The profile operations the UI calls most, on 1M samples over 50k functions | `cargo test --release -p debrief-profile --test it perf:: -- --nocapture` (debug: a fifth of the samples, budgets × 20) | Generated (seeded, skewed stacks) | Per operation, 100–2000 ms (see [profiling.md](profiling.md#performance)) | `debrief.yml` `rust-test` (debug) |
 | `debrief-store-duck/src/fts_bench.rs` (branch `debrief/search-perf`, not on main) | Tantivy index build rate, footprint, segments and size; search p50/p95 | `DEBRIEF_FTS_BENCH_DOCS=2000000 DEBRIEF_FTS_BENCH_DIR=<disk> cargo test --release -p debrief-store-duck --lib fts::bench -- --ignored --nocapture`; `DEBRIEF_FTS_BENCH_HEAP_MB`, `_THREADS`, `_KEEP=1`, `_RUNS` (default 30) | Seeded log-like templates (600 templates, Zipf distributed, 3% stack traces) | none | no |
 
-### Whole app and UI
-
-| Benchmark | Measures | Command | Budget asserted | CI |
-|---|---|---|---|---|
-| [`paddock-conformance window-weight`](../../../conformance/src/window-weight/cli.mjs) | The JS a window loads before first paint (rule 35) | `cd app && npx ng build --stats-json && node ../../../conformance/bin/paddock-conformance.mjs window-weight --app debrief --root ..` (or `npm run check:window-weight`) | main ≤ 1355 kB, About ≤ 480 kB; pop-out reported | `debrief.yml` job `frontend`, every run |
-| `app/angular.json` budgets | `ng build`'s initial chunks and component styles | `cd app && npx ng build` | initial warn 185 kB / error 192 kB; component style warn 16 / error 32 kB | `debrief.yml` `frontend` |
-
 ### Scripts that are gone
 
 `scripts/perf/` (`gen_large.py`, `perf-import.sh`, `perf-post.sh`, `procsample.py`, `perfsum.py`) and `scripts/ci/startup-bench.mjs` with
@@ -52,7 +43,7 @@ libduckdb set up (`eval "$(bash crates/debrief-store-duck/scripts/fetch-libduckd
 says at its top how to run it.
 
 Not benchmarks, though the names suggest it: `debrief-plugin-profiling/tests/it/properties_perf.rs` is a property test of
-the `perf script` importer; `e2e/scale-*.e2e.ts` check virtualisation (DOM row counts at 50M rows), not time;
+the `perf script` importer;
 `debrief-ai/tests/it/worker_memory.rs` checks that the AI worker's memory cap is enforced.
 
 ## Budgets

@@ -101,7 +101,7 @@ pub fn load(file: &Path) -> CmdResult<ProjectFile> {
 }
 
 /// The profiling captures a project's UI state reopens: `ui.profiling.captures`, the one place the UI state
-/// names files (see `profiling-persistence.ts`). Opening the project is the user's choice of them.
+/// names files. Opening the project is the user's choice of them.
 pub fn captures(ui: &Value) -> Vec<PathBuf> {
     ui.pointer("/profiling/captures")
         .and_then(Value::as_array)
