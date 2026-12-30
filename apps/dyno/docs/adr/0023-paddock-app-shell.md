@@ -1,6 +1,6 @@
 # 0023. Dyno on the Paddock app shell and the shared dialog API
 
-Status: accepted (2026-10-29), for Dyno 1.0 (Paddock ADR 0012, ADR 0026). This record covers the UI; the Rust side is in the same release.
+Status: accepted (2026-10-29), for Dyno 1.0 (Paddock ADR 0012, ADR 0026). This record covers the UI; the Rust side is in the same release. Its web window is gone, see the amendment of 2026-12-30 at the end.
 
 ## Context
 Dyno wrote its own frame: a sidebar and top bar, toasts, a CDK dialog service with its own frame component, a confirm
@@ -44,3 +44,18 @@ The frame, toast, dialog, palette and theme code (about 1,500 lines with their s
 What this record does not do, on purpose, and what follows: Material controls for the hand-rolled switch, selects, tabs and
 tooltips (Paddock rule 47), the shared `pd-table` for the report, process, alarm and network grids, moving the `.btn`/`.input`
 classes to the shared `.pd-btn`/`.pd-input`, and removing the token bridge.
+
+## Amendment: the web window is gone (2026-12-30, roadmap 1706)
+
+It follows from decision 934 of 2026-12-23 (the move to GPUI). The part "For the GPUI version" is proposed.
+
+The Paddock app shell (`@decryp7/paddock-ui/shell`, the plugin
+`paddock-shell`) was a frame for web pages. Dyno no longer uses it.
+
+- **Gone:** the pages as contributions, the dialog contracts (`dialogs.rs` with its generated TypeScript), the token bridge, the shell's
+  settings, notification and update pages, and the plugins for a single copy, notifications, opening, dialogs and updates.
+- **Stays, without a window:** alarms become notices through `Front::post` and `Front::notify`; the readings of the popup are in `popover/`; a
+  report of a problem, also without a window, is in `report.rs`; what the tray and a window may ask for is in `commands.rs` and `tray.rs`.
+- **For the GPUI version:** dialogs are still windows of their own. An alert rule is still saved with the agent's own request, never by
+  reading all settings and writing them back. All items open the one popup. The watchdog for a page that never appears isn't needed: it
+  watched a second process, and there is none.

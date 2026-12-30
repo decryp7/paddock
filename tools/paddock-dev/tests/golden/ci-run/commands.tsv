@@ -18,12 +18,8 @@ app	dyno	ubuntu-latest	apps/dyno	cargo fetch --locked --target x86_64-pc-windows
 app	dyno	ubuntu-latest	apps/dyno	cargo nextest run --locked --profile ci -p dyno-agent --test helper_wiring
 app	dyno	ubuntu-latest	apps/dyno	cargo nextest run --locked --profile ci -p dyno-platform --test no_ungated_doubles
 app	dyno	ubuntu-latest	apps/dyno	node --test docs/diagrams/src/*.test.mjs
-app	dyno	ubuntu-latest	apps/dyno	node --test scripts/check-capabilities.test.mjs
-app	dyno	ubuntu-latest	apps/dyno	node --test scripts/check-release-notes.test.mjs
 app	dyno	ubuntu-latest	apps/dyno	node --test scripts/check-shipped.test.mjs
 app	dyno	ubuntu-latest	apps/dyno	node --test scripts/check-wording.test.mjs
-app	dyno	ubuntu-latest	apps/dyno	node scripts/check-capabilities.mjs
-app	dyno	ubuntu-latest	apps/dyno	node scripts/check-release-notes.mjs
 app	dyno	ubuntu-latest	apps/dyno	node scripts/check-shipped.mjs
 app	dyno	ubuntu-latest	apps/dyno	node scripts/check-wording.mjs
 app	dyno	ubuntu-latest	apps/dyno/app	../../../dev audit npm

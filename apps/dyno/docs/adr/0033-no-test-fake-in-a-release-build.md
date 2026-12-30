@@ -4,6 +4,7 @@
   "the non-test host check runs on every Dyno branch run; its cost is measured and reported, and the user is asked again
   only if it is large". The independent review approved revision 2 with no P1 (re-review of `2f911c8d3`); revision 3
   folds in its P2s.
+- Amended 2026-12-30 (roadmap 1706): the web window is gone, see the end.
 - Trimmed 2026-11-11 (user, comparable-practice review): TRIM: keep WP-3 (facts), WP-4 (registry Run keys, Startup folders, StartupApproved), WP-8 (docs); deferred WP-5 (logon tasks), WP-5b (packaged apps), WP-6 (file locks), the signer reader; Health says "not read here" for them.
 - Date: 2026-11-08
 - Revision 2 (2026-11-08): answers the independent review of `350e351d9` (6 P1, 15 P2).
@@ -777,3 +778,17 @@ WP-3 is built on `feat/dyno-a33-3-windows-facts` (`windows/facts.rs`, `win_facts
 test VM before the Dyno tag: the interactive `MSFT_PhysicalDisk` re-measure (standard user and administrator, from an
 interactive token, not a network logon), the `PowerGetEffectiveOverlayScheme` return code, and a run of the `#[cfg(windows)]`
 tests of `windows/facts.rs` and of `windows::tests::the_windows_platform_wires_no_fake`. The coordinator schedules that run.
+
+## Amendment: the web window is gone (2026-12-30, roadmap 1706)
+
+It follows from decision 934 of 2026-12-23 (the move to GPUI).
+
+The rule stays: no test fake in a release build. What changed is where the list of the shipped crates
+comes from (section 3.1).
+
+- `SHIPPED` was derived from `bundle.externalBin` of `tauri.conf.json`. Now `scripts/check-shipped.mjs` derives it from `cargo metadata`: every
+  program of the workspace except those named there with a reason, plus `dyno-app`. The checks of their features and the positive control are
+  the same.
+- The probe scripts of WP-0 (`scripts/wp0/`) are deleted; they had done their work. Their results stay in this record, and the scripts are in
+  the history before roadmap 1706.
+- The build without test features no longer rebuilds Tauri and its plugins.

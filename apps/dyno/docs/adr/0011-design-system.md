@@ -1,6 +1,6 @@
 # 11. Design system: tokens for everything, system fonts, two themes, a colour-vision-checked palette
 
-- Status: accepted (2026-10-22)
+- Status: accepted (2026-10-22); its web window is gone, see the amendment of 2026-12-30 at the end
 - Related: ADR 0009 (native feel), AGENTS.md "Style", `app/src/styles.scss`, `app/src/app/shared/tokens.ts`,
   `tokens.spec.ts`, `color.ts`
 
@@ -43,3 +43,15 @@ displays), and every colour pair must be readable.
 
 - Adding a colour means adding a token in both themes and a line to `tokens.ts` so the spec covers it.
 - A palette change that makes two series confusable under any simulated deficiency fails the unit tests.
+
+## Amendment: the web window is gone (2026-12-30, roadmap 1706)
+
+It follows from decision 934 of 2026-12-23 (the move to GPUI). The part "For the GPUI version" is proposed.
+
+The styles, the tokens' TypeScript copy with its
+tests, ECharts and the Material theme are the web window's and go with it (the page folders in a later step of 1706).
+
+- **Still holds as the aim:** system fonts, two themes that follow the system, contrast measured instead of judged by eye, chart series that
+  stay apart under colour blindness, colour never alone, less motion when the system asks for it.
+- **For the GPUI version:** the values come from the family's GPUI kit, not from a copy in Dyno. Dyno's own colour stays the magenta-pink of
+  point 6.

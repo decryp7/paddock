@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -12,24 +12,29 @@ import {
   forbiddenIn,
   shipped,
   shippedPackages,
+  shippedPrograms,
   startedByAgent,
   testSupportEnabledIn,
   tree,
+  workspace,
 } from './check-shipped.mjs';
 
 const root = new URL('..', import.meta.url).pathname;
 
 const SHIPPED_NOW = ['dyno-app', 'dyno-agent', 'dyno-cli', 'dyno-bench', 'dyno-bench-gpu', 'dyno-helper'];
 
-test('the shipped set is derived from the bundle and includes the helper', () => {
+test('the shipped set is derived from the workspace and includes the helper', () => {
   assert.deepEqual(shipped(root).sort(), [...SHIPPED_NOW].sort());
 });
 
-test('the shipped set follows tauri.conf.json: a new bundled binary is shipped, an unknown one fails', () => {
-  const metadata = { packages: [{ name: 'a-pkg', targets: [{ name: 'a-bin', kind: ['bin'] }, { name: 'a_lib', kind: ['lib'] }] }] };
-  assert.deepEqual(shippedPackages(metadata, { bundle: { externalBin: ['binaries/a-bin'] } }), ['dyno-app', 'a-pkg']);
-  assert.throws(() => shippedPackages(metadata, { bundle: { externalBin: ['binaries/ghost'] } }), /ghost/);
-  assert.throws(() => shippedPackages(metadata, { bundle: { externalBin: ['binaries/a_lib'] } }), /a_lib/);
+test('a new program ships unless it is named with a reason, and a name that nothing builds fails', () => {
+  const app = { name: 'dyno-app', targets: [{ name: 'dyno_app_lib', kind: ['lib'] }] };
+  const metadata = { packages: [app, { name: 'a-pkg', targets: [{ name: 'a-bin', kind: ['bin'] }, { name: 'a_lib', kind: ['lib'] }] }] };
+  assert.deepEqual(shippedPackages(metadata, {}), ['dyno-app', 'a-pkg']);
+  assert.deepEqual(shippedPackages(metadata, { 'a-bin': 'only for tests' }), ['dyno-app']);
+  assert.throws(() => shippedPackages(metadata, { ghost: 'gone' }), /ghost/);
+  assert.throws(() => shippedPackages(metadata, { a_lib: 'a library' }), /a_lib/);
+  assert.throws(() => shippedPackages({ packages: metadata.packages.slice(1) }, {}), /dyno-app/);
 });
 
 test('no shipped binary other than the helper depends on the helper', () => {
@@ -63,12 +68,11 @@ test('the feature probe sees test-support when the dev edges are in, and reports
   assert.deepEqual(testSupportEnabledIn('other v1.0.0 test-support\ndyno-platform v1.1.0 (/x y/p) test-support\n'), ['dyno-platform']);
 });
 
-test('every executable the agent starts is bundled', () => {
-  const conf = JSON.parse(readFileSync(join(root, 'app/src-tauri/tauri.conf.json'), 'utf8'));
-  const bundled = conf.bundle.externalBin.map((p) => p.split('/').pop());
+test('every executable the agent starts ships', () => {
+  const programs = shippedPrograms(workspace(root));
   const started = startedByAgent(root);
   assert.ok(started.length > 0, 'the agent starts at least the benchmark runner');
-  for (const exe of started) assert.ok(bundled.includes(exe), `${exe} is started by dyno-agent but not in bundle.externalBin`);
+  for (const exe of started) assert.ok(programs.has(exe), `${exe} is started by dyno-agent but does not ship`);
 });
 
 test('no source of a shipped crate asks for administrator rights', () => {

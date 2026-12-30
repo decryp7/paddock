@@ -227,7 +227,7 @@ Spotter's `pin-chromium.mjs`. `install-test-browser.mjs --catalogue <toml>` inst
 Debrief's `install-test-browser.mjs`; `--pin` and `--rust-source` stay until the apps move to the catalogue).
 
 `plan.mjs` and `install-test-browser.mjs` are what the composite actions in `.gitea/actions/` run (see its README);
-`release-notes.mjs` writes the text of a release and is used by Dyno's check of its notes. They are plain Node, tested here, and
+`release-notes.mjs` writes the text of a release; no app uses it until the GPUI apps release. They are plain Node, tested here, and
 work from a Paddock checkout. A workflow that uses the actions can drop the steps they replace, and C15 accepts them.
 
 `receive-artifacts.mjs` receives files of another job of the run in a job that holds a credential: named artifacts, named entries, paths the
