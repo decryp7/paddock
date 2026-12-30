@@ -20,9 +20,6 @@ node_modules
 /tools/paddock-dev/.cargo/ci.toml
 .DS_Store
 
-# Icon set build deps
-/icons/node_modules/
-
 /eslint/node_modules
 
 # Coverage data (a test child that outlives its parent leaves one in its working folder).

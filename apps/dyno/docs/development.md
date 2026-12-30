@@ -69,8 +69,7 @@ with another `TZ`).
 
 The icon set is not drawn here. It comes from Paddock's `icons/dyno`, the family's isometric icon: `app/src-tauri/icons` (the app's icons and the
 pictures that the tray code embeds) and `docs/images/dyno-icon.svg` for the README. Never keep a local icon source: it would
-revert the family icon. To change the icon, change it in Paddock (`icons/tools/iso-family.mjs`), rebuild there and run `node icons/tools/install.mjs`
-in the Paddock checkout; `install.mjs --check` fails when a copy differs from the build.
+revert the family icon. No icon can be made or changed until the tools exist in Rust: Paddock's [icons/README.md](../../../icons/README.md) says how they were made and at which commit the programs stand.
 
 ## CI/CD
 

@@ -356,8 +356,8 @@ reaches = ["project:paddock-dev"]
 adds = true
 
 [[input]]
-# An app's icon sources (icons/<app>/) are installed into that app (icons/tools/install.mjs): the app named by the second path
-# segment; a folder that names no app (icons/archive, icons/tools) reaches none through this input.
+# An app's icon sources (icons/<app>/) are copied into that app: the app named by the second path segment; a folder that names no
+# app (icons/archive) reaches none through this input.
 name = "icon-sources"
 files = ["icons/*/**"]
 reaches = ["app:{1}"]
@@ -394,12 +394,6 @@ name = "installer-build-image"
 files = ["ci-image/**"]
 reaches = ["apps"]
 reach = "release"
-adds = true
-
-[[input]]
-name = "icon-tools"
-files = ["icons/tools/**", "icons/package.json"]
-reaches = ["apps"]
 adds = true
 
 [[input]]

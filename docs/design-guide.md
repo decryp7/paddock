@@ -155,7 +155,7 @@ page and 7.5:1 on dark surface 1. Against the control border it is only 1.4-1.5:
 the ring keeps its 2 px offset: the page colour always sits between the ring and the border.
 
 App icon tiles are their own palette (Spotter: amber tile, teal accent). The tile closest to each new accent that keeps
-the family's smallest OKLab distance (`icons/tools/cvd.mjs`: 17.7 normal, 11.6 protan, 13.6 deutan, 10.7 tritan) was
+the family's smallest OKLab distance (measured with `cvd.mjs`, see [icons/README.md](../icons/README.md): 17.7 normal, 11.6 protan, 13.6 deutan, 10.7 tritan) was
 chosen (2026-10-24): Sighter on a lavender tile #A686D6 with a dark glyph (#2D1D43, 5.1:1; white reaches only 3.0:1),
 Pacenotes on a bronze-olive tile #6D590F with a white glyph (6.8:1). A plum tile (#975EA2) would have dropped the
 family to 10.2 normal and 5.1 deuteranopia against Dyno, an olive tile (#657C1F) to 1.6 protanopia against Pitcrew.

@@ -137,7 +137,7 @@ id = "npm-lock"
 what = "package-lock.json agrees with every workspace's package.json (npm ci would refuse it otherwise)"
 check = ["npm", "ci", "--dry-run", "--ignore-scripts"]
 regenerate = "npm install --package-lock-only --ignore-scripts   # then commit package-lock.json"
-paths = ["package.json", "package-lock.json", "ui/package.json", "ui/projects/*/package.json", "icons/package.json", "conformance/package.json", "apps/*/app/package.json"]
+paths = ["package.json", "package-lock.json", "ui/package.json", "ui/projects/*/package.json", "conformance/package.json", "apps/*/app/package.json"]
 outputs = ["package-lock.json"]
 cost = "heavy"
 drift_marker = ["in sync", "Missing:", "Invalid:"]
@@ -380,16 +380,3 @@ paths = [
 outputs = []
 cost = "heavy"
 drift_marker = ["test result: FAILED"]
-
-# ---- icons and drawings --------------------------------------------------------------------------------------------------
-
-[[generator]]
-id = "icons"
-what = "the built family icons installed in the apps and the docs (icons/tools/install.mjs)"
-check = ["node", "icons/tools/install.mjs", "--check"]
-regenerate = "node icons/tools/install.mjs   # after `node icons/tools/build.mjs` when a design changed"
-paths = ["icons/**", "apps/*/app/src-tauri/icons/**", "apps/*/app/public/**", "docs/images/src/icons/*", "apps/*/docs/images/*-icon.svg"]
-outputs = ["apps/*/app/src-tauri/icons/**", "docs/images/src/icons/*", "apps/*/docs/images/*-icon.svg"]
-cost = "fast"
-requires = ["node_modules/.package-lock.json"]
-
