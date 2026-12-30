@@ -1,5 +1,8 @@
 //! The `dyno` program.
 fn main() {
+    if let Some(code) = paddock_proc::self_test::handle("dyno", env!("CARGO_PKG_VERSION"), &[]) {
+        std::process::exit(code);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The agent's own commands (`dyno agent --version`, `dyno agent service install`) with this console and the agent's exit code.
     if let Some(rest) = dyno_cli::agent_args(&args) {

@@ -11,5 +11,8 @@
 fn main() {
     // Redirected output (the app, CI, `Start-Process -RedirectStandardOutput`) works as is; a terminal's console is attached.
     paddock_proc::console::attach_parent_console();
+    if let Some(code) = paddock_proc::self_test::handle("dyno-agent", env!("CARGO_PKG_VERSION"), &[]) {
+        std::process::exit(code);
+    }
     std::process::exit(dyno_agent::cli::main(std::env::args().skip(1).collect()));
 }

@@ -101,6 +101,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = paddock_proc::self_test::handle("dyno-bench", env!("CARGO_PKG_VERSION"), &[]) {
+        std::process::exit(code);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--version") {
         println!("dyno-bench {}", env!("CARGO_PKG_VERSION"));

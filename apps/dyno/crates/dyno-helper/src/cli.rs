@@ -32,7 +32,7 @@ pub enum Command {
     Uninstall,
     /// Print the version.
     Version,
-    /// Check that this build can run (release gate: started from the extracted artifact).
+    /// Check that this build can run (`paddock-bundle` starts it from the finished package).
     SelfTest,
 }
 
@@ -75,16 +75,16 @@ fn report(done: &str, r: &paddock_service::privileged::Report) {
     }
 }
 
-/// The release gate's probe: nothing is installed, started or changed. It checks that the program can hash itself, that its
-/// paths, configuration, policy and log formats work, and says which API it speaks.
+/// What the helper adds to its self-test: nothing is installed, started or changed. It checks that the program can hash itself, and that
+/// its paths, configuration, policy and log formats work.
 ///
 /// # Errors
 /// What does not work, in words.
-pub fn self_test() -> Result<String, String> {
-    use dyno_core::helper_wire::{HelperUser, HELPER_API};
+pub fn self_test() -> Result<(), String> {
+    use dyno_core::helper_wire::HelperUser;
     use paddock_service::privileged::{ProtectedFiles, RealFiles};
     let exe = std::env::current_exe().map_err(|e| format!("own path: {e}"))?;
-    let hash = RealFiles.sha256(&exe).map_err(|e| format!("cannot read itself: {e}"))?;
+    RealFiles.sha256(&exe).map_err(|e| format!("cannot read itself: {e}"))?;
     let paths = crate::elevate::helper_paths();
     if paths.endpoint.is_empty() || paths.config.as_os_str().is_empty() {
         return Err("the helper's places are empty".into());
@@ -94,11 +94,7 @@ pub fn self_test() -> Result<String, String> {
         return Err("the configuration does not survive a round trip".into());
     }
     crate::policy::parse("others = \"total\"").map_err(|e| format!("policy: {e}"))?;
-    Ok(format!(
-        "dyno-helper {} ok: api {HELPER_API}, sha256 {}",
-        crate::VERSION,
-        hash.chars().take(12).collect::<String>()
-    ))
+    Ok(())
 }
 
 /// Runs the daemon under `paddock_service::service_main` (the OS log from the first line, the exit code that names a
@@ -173,7 +169,10 @@ pub fn run(command: Command) -> i32 {
             println!("dyno-helper {}", crate::VERSION);
             Ok(())
         }
-        Command::SelfTest => self_test().map(|line| println!("{line}")),
+        Command::SelfTest => {
+            let checks = [paddock_proc::self_test::Check::new("helper", self_test)];
+            return paddock_proc::self_test::run("dyno-helper", crate::VERSION, &checks, &mut std::io::stdout());
+        }
         Command::Serve => return serve(paddock_service::Hosting::Foreground),
         Command::Service => return serve(paddock_service::Hosting::ServiceManager),
         Command::Install { owner, switch } => crate::setup::install(owner, switch).map(|r| report("install", &r)),
@@ -257,8 +256,7 @@ mod tests {
 
     #[test]
     fn the_self_test_passes_without_touching_anything() {
-        let line = self_test().unwrap();
-        assert!(line.contains(&format!("ok: api {}", dyno_core::helper_wire::HELPER_API)), "{line}");
+        self_test().unwrap();
         assert_eq!(run(Command::SelfTest), 0);
         assert_eq!(run(Command::Version), 0);
     }

@@ -13,6 +13,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 fn main() -> ExitCode {
+    // It says nothing of the graphics adapter: `--list` does.
+    if let Some(code) = paddock_proc::self_test::handle("dyno-bench-gpu", env!("CARGO_PKG_VERSION"), &[]) {
+        std::process::exit(code);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--version") {
         println!("dyno-bench-gpu {}", env!("CARGO_PKG_VERSION"));

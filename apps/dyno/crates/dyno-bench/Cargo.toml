@@ -16,6 +16,8 @@ name = "dyno-bench"
 path = "src/main.rs"
 
 [dependencies]
+# The answer to `--self-test`, which the package's check asks of every program in it.
+paddock-proc = { path = "../../../../crates/paddock-proc" }
 # The one constructor of a program's Command (counted for budget tests).
 paddock-env = { path = "../../../../crates/paddock-env" }
 dyno-core.workspace = true
