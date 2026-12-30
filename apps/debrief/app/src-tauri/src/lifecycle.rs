@@ -596,6 +596,12 @@ struct SessionManifest {
     windows: Vec<String>,
 }
 
+/// The stores that `source` was pasted into, by its path (`<store>/pasted/x.log`): one, unless a folder further up has the same name.
+fn stores_pasted_into(source: &Path) -> impl Iterator<Item = &Path> {
+    let is_paste_dir = |folder: &&Path| folder.file_name() == Some(debrief_core::paste::PASTE_DIR.as_ref());
+    source.ancestors().filter(is_paste_dir).filter_map(Path::parent)
+}
+
 /// Window labels become folder names: only `[A-Za-z0-9_-]`, 1..=64 characters.
 fn valid_label(label: &str) -> bool {
     !label.is_empty() && label.len() <= 64 && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -796,19 +802,20 @@ impl SessionStore {
         Ok(found)
     }
 
-    /// The stores the saved sessions name ([`Lifecycle::session_stores`]).
+    /// The stores the saved sessions name ([`Lifecycle::session_stores`]), and those that hold text which they name as a source: when a
+    /// store could not be reopened, its session goes on in a new one and still reads the pasted text in the old one.
     fn stores(&self) -> Result<Vec<PathBuf>, SessionUnread> {
         let mut stores = Vec::new();
         for (file, session) in self.saved()? {
-            let Some(store) = session.store.map(PathBuf::from) else {
-                continue;
-            };
-            // Whoever compares it with a folder has to resolve it, and could not say whose it is.
-            if let Err(why) = crate::paths::resolved(&store) {
-                let why = format!("where its store is could not be found out: {}", reason(&why));
-                return Err(SessionUnread::new(&self.dir, &file, why));
+            let pasted_into = session.sources.iter().flat_map(|source| stores_pasted_into(Path::new(source)));
+            for store in session.store.iter().map(Path::new).chain(pasted_into) {
+                // Whoever compares it with a folder has to resolve it, and could not say whose it is.
+                if let Err(why) = crate::paths::resolved(store) {
+                    let why = format!("where its store is could not be found out: {}", reason(&why));
+                    return Err(SessionUnread::new(&self.dir, &file, why));
+                }
+                stores.push(store.to_path_buf());
             }
-            stores.push(store);
         }
         Ok(stores)
     }

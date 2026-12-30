@@ -246,6 +246,34 @@ fn a_start_removes_the_stores_no_saved_session_names() {
     assert!(!left.try_exists().unwrap(), "named by nobody");
 }
 
+/// When its store can't be reopened, a session goes on in a new one, and what the user pasted stays in the old one as its source.
+#[test]
+fn a_store_stays_while_a_saved_session_reads_text_that_was_pasted_into_it() {
+    let d = TempDir::new("storage-pasted");
+    let root = d.0.join("stores");
+    let [old, new, left] = ["w-5-4294967294-1", "w-5-4294967294-2", "w-6-4294967294-1"].map(|name| root.join(name));
+    let pasted = old.join(debrief_core::paste::PASTE_DIR).join("notes.log");
+    for file in [&pasted, &new.join("data.duckdb"), &left.join("data.duckdb")] {
+        write(file, 10);
+    }
+    let project = debrief_core::project::ProjectFile {
+        version: 1,
+        name: "saved".into(),
+        sources: vec![pasted.to_string_lossy().into_owned()],
+        profile: "name = 'x'".into(),
+        store: Some(new.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    crate::lifecycle::SessionStore::new(d.0.clone()).save("w-5", &project).unwrap();
+    let life = Lifecycle::begin(Some(d.0.clone()), false);
+    cleaned_at_start(None, &root, &life);
+    assert!(pasted.try_exists().unwrap(), "the session reads it");
+    assert!(new.try_exists().unwrap(), "the session's store");
+    assert!(!left.try_exists().unwrap(), "needed by nobody");
+    let by_hand = clear_stores(&root, life.session_stores(), &["w-5-4294967294-1".to_string()]);
+    assert!(by_hand.removed.is_empty() && pasted.try_exists().unwrap(), "{by_hand:?}");
+}
+
 /// The way out: the user's own clean-up names the session that is in the way, and without it the store goes.
 #[test]
 fn a_clean_up_keeps_the_stores_and_names_the_session_that_cannot_be_read() {

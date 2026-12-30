@@ -835,8 +835,6 @@ pub(crate) fn open_project_file_in_job<R: Runtime>(
             // A crash of the reopening is a failure to reopen, not of the job: the files are imported again.
             match tauri::async_runtime::block_on(crate::sync::blocking("reopening the session", reopen)) {
                 Ok(_) => true,
-                // The window was closed meanwhile: nobody waits for its files either.
-                Err(e) if e.code == crate::ErrorCode::Cancelled => return Err(e),
                 Err(e) => {
                     log::warn!("the session's store could not be reopened ({e}); importing its files again");
                     false
