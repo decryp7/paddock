@@ -73,7 +73,7 @@ approved = "coordinator"
 [[level]]
 id = "apps/debrief/scripts/ci/macos-smoke.test.mjs"
 level = "main"
-reason = "macOS only (PlistBuddy): it needs the Debrief bundle, and nothing builds one until the next release path (roadmap 1706)"
+reason = "macOS only (PlistBuddy); debrief.yml runs it on its macOS job, which a branch run does not start"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
 approved = "coordinator"

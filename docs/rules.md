@@ -499,8 +499,7 @@ every open origin branch), which replaces every citation and sets the rule field
     gets it emptied; a `beforeBundleCommand` is refused.
     (d) `conformance/ci/tauri-tools.mjs`: every tool Tauri would download for an NSIS or AppImage bundle is pinned, a tag
     reads no kept tool cache, and `check` fails a tag on any unpinned or changed file in `<build folder>/.tauri`.
-    (e) `conformance/release/updater-key-check.mjs` (every `.sig` verifies against the build's one public key) and, on a tag,
-    `check-per-machine-installer.mjs` (`paddock-setup.exe`'s `key_fingerprint` is that key).
+    (e) `conformance/release/updater-key-check.mjs` (every `.sig` verifies against the build's one public key).
     Not yet enforced: the build folder, `CARGO_HOME`, the compile cache, the kept clone of a host runner and cargo build
     scripts that still run with the key inside `tauri build`; they follow with release mode (ADR 0085 WP-1 to WP-3).
     *Why:* on 2026-11-10 synthetic experiments showed that a branch run can poison what a later tag run reads (an sccache

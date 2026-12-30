@@ -146,8 +146,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   `./dev health check` warns at 70% disk naming the biggest kept folders and deletes nothing, prunes the oldest build output at 85% and
   says what went (incremental caches first, never a folder in use, a job's own folder never whole), and only warns on load, memory, swap
   and the rest. **It never turns a code check red** (exit 0, `env_health::check::Outcome::exit_code`). It runs at the start of each CI job
-  with a kept build folder (the `build-folder` action; the fixed 20 GiB `prune-build-folder` cap that deleted the macOS paddock-dev
-  folder's incremental data on every run is gone), at the first heavy `./dev` step of a
+  with a kept build folder (the `build-folder` action; there is no fixed cap on that folder any more), at the first heavy `./dev` step of a
   process beside the disk self-clean (`env_health::on_heavy_step`) and as one line of `./dev land`'s summary. Thresholds are the machine's:
   `git config paddock.health.<key>`, then `~/.config/paddock/health.toml`, then defaults in code (`disk-warn-percent`,
   `disk-emergency-percent`, `load-warn`, `memory-low-mib`, `swap-used-percent`, `open-files-min`; `env_health/config.rs`), never a repository
@@ -226,7 +225,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   apps it leaves out print as `skipped:` with the phase as the reason; `landing-held` requires a
   rule 54 record only for those apps, so while the list is empty none is required (`Register::in_phase`, `release_in_phase`); `mutants.yml` runs once a night (cron `33 22 * * *`,
   after the nightly's start) instead of after each landing, still yielding to landings. A landing's full `ci.yml` run is already complete without WebKit
-  (below); the nightly keeps WebKit, runs the product apps' installers (`installers-*`, Debrief's own `debrief.yml`) and every OS, and a red still stops the line (for the foundation and the active apps; an inactive app's red is a weekly fix item, decisions 892 and 907 of 2026-12-22)
+  (below); the nightly runs every OS (no installers: nothing builds one until the GPUI versions, roadmap 1706), and a red still stops the line (for the foundation and the active apps; an inactive app's red is a weekly fix item, decisions 892 and 907 of 2026-12-22)
   (decision 410). **A product tag needs a full rule 54 on its exact commit:** `ci rule54 --apps <app>` (an explicit list is built whatever the phase says) and
   `conformance/ci/request-tag.mjs` refuses an app tag without a full green run of the app's release workflow on that commit. Today no app has a release workflow until its GPUI version (roadmap 1706), so no app can be tagged.
   That a push also runs an inactive app's security tests when a shared input they read changes is decided (user decision 447, which widens
