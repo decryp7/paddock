@@ -1,0 +1,22 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C99"
+ ],
+ "findings": [
+  {
+   "check": "C99",
+   "severity": "error",
+   "rule": 72,
+   "file": ".",
+   "line": 1,
+   "message": "not measured: --scope apps/goood matches no file, so nothing was checked",
+   "fix": "Name the app folder as it is in the repository (apps/<app>).",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

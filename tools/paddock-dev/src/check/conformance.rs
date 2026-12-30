@@ -174,6 +174,7 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
         return outcome::USAGE;
     }
     let config = match Config::load(&root, o.value("app")) {
+        Ok(c) if o.flag("no-graph") => c.without_graph(),
         Ok(c) => c,
         Err(m) => return usage_error(err, &m),
     };

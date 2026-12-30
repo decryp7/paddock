@@ -85,6 +85,7 @@ pub mod c53;
 pub mod c57;
 pub mod c58;
 pub mod c79;
+pub mod c99;
 // generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/check_registry.rs"));
 
@@ -984,12 +985,15 @@ pub fn run_checks_in_at(
     let checks_run: Vec<String> = selected.iter().map(|c| c.id().to_string()).collect();
     let scoped_set: Rc<Vec<String>> = scoped.clone();
     let narrowed = matches!(scope, Scope::Files(_));
-    // A waiver the run could not have used: a scoped run that did not scan any file the waiver covers.
+    // A waiver the run could not have used: a scoped run that did not scan any file the waiver covers, or one of C99 outside `--scope`,
+    // which only C99 reads.
+    let app_scope = opts.scope.clone();
     let skip_unused = move |w: &waivers::Waiver| {
-        narrowed
-            && !scoped_set
-                .iter()
-                .any(|f| waivers::path_matches(w.path.as_deref().unwrap_or_default(), f))
+        let path = w.path.as_deref().unwrap_or_default();
+        if w.check.as_deref() == Some("C99") && !util::scope::in_scope(app_scope.as_deref(), path) {
+            return true;
+        }
+        narrowed && !scoped_set.iter().any(|f| waivers::path_matches(path, f))
     };
     let (kept, mut waived) = waivers::apply(waivers::Applying {
         findings,
