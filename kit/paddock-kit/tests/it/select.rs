@@ -121,6 +121,39 @@ fn copy_takes_the_text_and_not_the_rows_beside_it(cx: &mut TestAppContext) {
     assert_eq!(of_the_rows.get(), 1);
 }
 
+/// From the line above down into the words, or from beside them: the most natural way.
+#[gpui::test]
+fn a_drag_that_begins_beside_the_words_takes_the_keyboard_too(cx: &mut TestAppContext) {
+    let (page, of_the_rows, cx) = shown(cx);
+    page.resize(600.0, 400.0);
+    page.click("rows").press("secondary-c");
+    assert_eq!(of_the_rows.get(), 1);
+    page.drag("plain", -240.0, 40.0).press("secondary-c");
+    let begin = copied(&cx).expect("the words are copied");
+    assert!(PATH.starts_with(&begin) || PATH.ends_with(&begin), "{begin}");
+    // Down into the last one.
+    page.click("rows").drag("plain", -240.0, 160.0).press("secondary-c");
+    let all = copied(&cx).expect("the words are copied");
+    assert!(all.contains(PATH) && all.contains(NEXT) && all.contains(TWICE), "{all}");
+    assert_eq!(of_the_rows.get(), 1, "the rows were not meant");
+}
+
+/// The menu belongs to the text under the pointer.
+#[gpui::test]
+fn the_menu_of_one_text_copies_no_other(cx: &mut TestAppContext) {
+    let (page, _, cx) = shown(cx);
+    page.drag(PATH, 400.0, 0.0);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("From elsewhere".into()));
+    page.click_other(NEXT);
+    page.click("Copy");
+    assert_eq!(copied(&cx).as_deref(), Some("From elsewhere"));
+    page.press("escape");
+    // Of both, when both are selected.
+    page.drag(PATH, 0.0, 40.0).click_other(NEXT);
+    page.click("Copy");
+    assert!(copied(&cx).unwrap().contains('\n'));
+}
+
 #[gpui::test]
 fn the_other_button_offers_copy(cx: &mut TestAppContext) {
     let (page, _, cx) = shown(cx);

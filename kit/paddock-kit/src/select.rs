@@ -5,9 +5,9 @@ use crate::menu::{self, Entry};
 use crate::text::t;
 use gpui::{
     App, ClipboardItem, ElementId, FocusHandle, Global, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    RenderOnce, SharedString, Styled, Window, WindowId, div,
+    RenderOnce, SharedString, Styled, Subscription, Window, WindowId, div,
 };
-use gpui_kit::base::{SelectableText, TextSelection};
+use gpui_kit::base::{SelectableText, TextSelection, TextSelectionEvent, TextSelectionHandle};
 use std::collections::HashMap;
 
 /// The text. A drag that goes on into the next one selects both. Copy is in the menu of the right button, on its keys and in the menu bar.
@@ -30,17 +30,42 @@ struct Kept {
     /// The text takes the keyboard from chosen rows beside it, so that Copy means the text.
     focus: FocusHandle,
     menu: menu::Open,
+    /// What is selected of this text.
+    part: TextSelectionHandle,
+    _changes: [Subscription; 2],
+}
+
+impl Kept {
+    fn new(text: SharedString, window: &mut Window, cx: &mut App) -> Self {
+        let (focus, part) = (cx.focus_handle(), TextSelectionHandle::new(text, cx));
+        let (takes, this, shown) = (focus.clone(), part.entity_id(), window.window_handle());
+        // Wherever the drag began. Of several texts the one that the pointer is in has the keyboard.
+        let selected = move |event: &TextSelectionEvent, cx: &mut App| {
+            let TextSelectionEvent::SelectionChanged(Some(now)) = event else {
+                return;
+            };
+            if now.cursor().entity_id() == Some(this) {
+                // A window that closes needs no keyboard.
+                let _ = shown.update(cx, |_, window, cx| takes.focus(window, cx));
+            }
+        };
+        Self {
+            focus,
+            menu: None,
+            _changes: [part.refresh_window_on_change(window, cx), part.subscribe(selected, cx)],
+            part,
+        }
+    }
 }
 
 impl RenderOnce for Selectable {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let place = place(window, cx);
         let id = ElementId::NamedChild(self.id.clone().into(), nth(self.id, window, cx).to_string().into());
-        let kept = window.use_keyed_state(id.clone(), cx, |_, cx| Kept {
-            focus: cx.focus_handle(),
-            menu: None,
-        });
-        let (focus, menu) = kept.read_with(cx, |kept, _| (kept.focus.clone(), menu::shown(&kept.menu)));
+        let text = self.text.clone();
+        let kept = window.use_keyed_state(id.clone(), cx, |window, cx| Kept::new(text, window, cx));
+        let (focus, part, menu) = kept.read_with(cx, |kept, _| (kept.focus.clone(), kept.part.clone(), menu::shown(&kept.menu)));
+        let here = part.clone();
         let words = self.text.clone();
         div()
             .debug_selector(move || words.to_string())
@@ -48,7 +73,8 @@ impl RenderOnce for Selectable {
             .cursor_text()
             .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
                 let text = TextSelection::selected_text(window, cx);
-                let nothing = text.is_empty();
+                // The menu belongs to this text, so it copies nothing that is selected only elsewhere.
+                let nothing = text.is_empty() || here.snapshot(cx).is_none();
                 let copy = move |_: &mut Window, cx: &mut App| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 kept.update(cx, |kept, cx| {
                     let entries = [Entry::new(t("select-copy"), copy).off(nothing)];
@@ -56,7 +82,7 @@ impl RenderOnce for Selectable {
                 });
                 cx.stop_propagation();
             })
-            .child(SelectableText::new(id, self.text).document_order(place))
+            .child(SelectableText::with_handle(id, part, self.text).document_order(place))
             .children(menu)
     }
 }
