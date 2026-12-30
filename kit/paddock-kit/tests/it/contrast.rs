@@ -17,7 +17,10 @@ fn on(color: Hsla, back: Hsla) -> [f64; 3] {
     [mix(c.r, b.r), mix(c.g, b.g), mix(c.b, b.b)]
 }
 
+/// An opaque colour. What one lets through depends on what lies behind it: use [`on`].
+#[track_caller]
 fn plain(color: Hsla) -> [f64; 3] {
+    assert!(color.a > 0.999, "{color:?} lets something through");
     on(color, color)
 }
 
@@ -112,7 +115,8 @@ fn text_can_be_read() {
         let c = t.colors;
         let is = |limit, front: Hsla, back: Hsla, what: &str| {
             // A tint lies on a card.
-            at_least(limit, contrast(plain(front), on(back, c.surface_1)), what, scheme);
+            let back = c.surface_1.blend(back);
+            at_least(limit, contrast(on(front, back), plain(back)), what, scheme);
         };
         for back in [c.bg, c.surface_1, c.surface_2, c.surface_3] {
             is(7.0, c.text, back, "text");
@@ -148,7 +152,7 @@ fn text_can_be_read() {
 fn marks_and_edges_are_seen() {
     for (scheme, t) in both() {
         let c = t.colors;
-        let is = |limit, front: Hsla, back: Hsla, what: &str| at_least(limit, contrast(plain(front), plain(back)), what, scheme);
+        let is = |limit, front: Hsla, back: Hsla, what: &str| at_least(limit, contrast(on(front, back), plain(back)), what, scheme);
         for back in [c.surface_1, c.surface_2] {
             is(3.0, c.border_control, back, "the edge of a field");
             for color in c.chart() {
@@ -161,8 +165,13 @@ fn marks_and_edges_are_seen() {
             is(3.0, c.meter_neutral, back, "a neutral meter");
         }
         for back in [c.surface_2, c.surface_3] {
-            let track = on(c.chart_grid, back);
-            at_least(3.0, contrast(plain(c.meter_neutral), track), "a neutral meter on its track", scheme);
+            let track = back.blend(c.chart_grid);
+            at_least(
+                3.0,
+                contrast(on(c.meter_neutral, track), plain(track)),
+                "a neutral meter on its track",
+                scheme,
+            );
         }
         is(1.2, c.skeleton_raised, c.surface_2, "a raised placeholder");
         is(1.05, c.skeleton_raised, c.skeleton_raised_shine, "the shine of a placeholder");
@@ -195,10 +204,15 @@ fn a_button_shows_what_it_is() {
             }
             let chosen = Face::of(Kind::Ordinary, State::Chosen, &t);
             at_least(4.5, on_fill(chosen, chosen.text), "the text of the chosen one", scheme);
-            at_least(3.0, contrast(plain(chosen.edge), plain(back)), "the ring of the chosen one", scheme);
             at_least(
                 3.0,
-                contrast(plain(chosen.edge), plain(ordinary.fill)),
+                contrast(on(chosen.edge, back), plain(back)),
+                "the ring of the chosen one",
+                scheme,
+            );
+            at_least(
+                3.0,
+                contrast(on(chosen.edge, back), plain(back.blend(ordinary.fill))),
                 "the ring against the others",
                 scheme,
             );

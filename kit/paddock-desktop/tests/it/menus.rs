@@ -89,6 +89,10 @@ fn a_command_that_is_off_or_changed_runs_no_longer(cx: &mut TestAppContext) {
     set(&cx, [command("open", &ran).keys("Mod+P")]).unwrap();
     main.press("secondary-o secondary-p");
     assert_eq!(taken(&ran), ["open"]);
+    // It stays, but its keys are gone.
+    set(&cx, [command("open", &ran)]).unwrap();
+    main.press("secondary-p");
+    assert_eq!(taken(&ran), [""; 0]);
 }
 
 #[gpui::test]

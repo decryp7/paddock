@@ -121,7 +121,7 @@ pub fn show<V: Render>(
         cx.update(|cx| opened(&key, serial, result.map(|o| o.window), cx))
     });
     let showing = task.shared();
-    // One of its own, so that the window opens and is noted whoever drops the others.
+    // One of its own, whoever drops the others: `close` drops the one in `Named`, and then nobody would close the window that still opens.
     let kept = showing.clone();
     cx.spawn(async move |_| {
         // A failure is in the log already (`opened`), and whoever asked for the window has it too.

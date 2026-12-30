@@ -124,6 +124,8 @@ fn a_window_that_waits_hears_no_key_and_gives_the_focus_back(cx: &mut TestAppCon
             .cx
             .update(|cx| main.window().update(cx, |_, w, _| w.activate_window()))
             .unwrap();
+        program.cx.run_until_parked();
+        assert_eq!(active(), Some(dialog));
         way(main);
         assert_eq!((program.clicks.get(), active()), (2, Some(dialog)));
     }
@@ -153,6 +155,27 @@ fn long_buttons_stay_in_the_dialog(cx: &mut TestAppContext) {
     }
     dialog.press("escape");
     assert_eq!(program.of(answer), None);
+}
+
+#[gpui::test]
+fn a_long_question_scrolls_and_its_buttons_stay_on_the_display(cx: &mut TestAppContext) {
+    let program = Program::new(cx);
+    let question = Question {
+        title: "Close the file?".into(),
+        message: "word ".repeat(4000).into(),
+        choices: vec![Choice::new("save", "Save file")],
+    };
+    let answer = program.cx.update(|cx| dialogs::ask(program.main.window(), question, cx));
+    program.cx.run_until_parked();
+    let dialog = program.dialog().unwrap();
+    let display = program.cx.read(|cx| cx.primary_display().unwrap().bounds().size);
+    let height = dialog.frame().size.height;
+    assert!(
+        height > px(400.0) && height <= display.height * 0.75 + px(1.0),
+        "{height:?} of {display:?}"
+    );
+    dialog.press("enter");
+    assert_eq!(program.of(answer), Some("save"));
 }
 
 #[gpui::test(iterations = 20)]
