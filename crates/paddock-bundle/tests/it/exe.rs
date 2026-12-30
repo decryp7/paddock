@@ -201,7 +201,8 @@ fn every_library_of_the_list_is_a_part_of_windows() {
         .into_iter()
         .filter(|(_, product)| !product.as_ref().is_ok_and(|p| p.contains("Windows")))
         .collect::<Vec<_>>();
-    // It is a part of Windows and names the project that it comes from.
+    // A part of Windows since version 1703 that names the project it comes from:
+    // <https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu->
     let icu = "International Components for Unicode";
     assert_eq!(others, [("icuuc", Ok(icu.to_owned()))]);
 }
