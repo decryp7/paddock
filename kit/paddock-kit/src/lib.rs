@@ -9,6 +9,7 @@ pub use gpui_kit::*;
 pub use crate as gpui;
 
 pub mod button;
+pub mod field;
 pub mod font;
 pub mod number;
 pub mod path;

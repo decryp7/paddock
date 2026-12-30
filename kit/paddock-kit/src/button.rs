@@ -126,6 +126,7 @@ pub struct Button {
     kind: Kind,
     chosen: Option<bool>,
     off: bool,
+    wide: bool,
     focus: Option<FocusHandle>,
     on_click: Option<OnClick>,
 }
@@ -139,6 +140,7 @@ impl Button {
             kind,
             chosen: None,
             off: false,
+            wide: false,
             focus: None,
             on_click: None,
         }
@@ -153,6 +155,12 @@ impl Button {
     /// Whether it can't be clicked now.
     pub fn off(mut self, off: bool) -> Self {
         self.off = off;
+        self
+    }
+
+    /// As wide as its place, with the text at the start, such as a place in a list of them.
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
         self
     }
 
@@ -206,6 +214,7 @@ impl RenderOnce for Button {
             .whitespace_nowrap()
             .hover(|s| s.bg(hover).text_color(hover_text))
             .active(|s| s.bg(pressed))
+            .when(self.wide, |b| b.w_full().justify_start())
             .when(self.off, |b| b.cursor_not_allowed())
             .when_some(self.chosen, |b, chosen| b.aria_toggled(accesskit::Toggled::from(chosen)))
             .track_focus(&focus)

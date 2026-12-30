@@ -1,10 +1,10 @@
 //! What the sample can do from its menus and with keys.
 
 use crate::NAME;
-use gpui::theme::{Density, Look, Scheme, Theme, apply};
+use gpui::theme::{Density, Look, Scheme, Theme};
 use gpui::{App, Result};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
-use paddock_desktop::windows;
+use paddock_desktop::{settings, windows};
 
 /// Sets the menus, and again whenever the look changes: they show how it stands.
 pub fn start(cx: &mut App) -> Result<()> {
@@ -35,9 +35,10 @@ fn set(cx: &mut App) -> Result<()> {
         density("view.compact", "Compact", Density::Compact),
     ];
     let quit = Command::quit(format!("Quit {NAME}"), |cx| cx.quit());
+    let settings = Command::new("settings", "Settings...", |cx| drop(settings::show(cx))).keys("Mod+,");
     let close = Command::new("window.close", "Close window", |cx| {
         if let Some(window) = cx.active_window() {
-            windows::close_window(window, cx);
+            windows::ask_to_close(window, cx);
         }
     });
     let view = [
@@ -46,7 +47,7 @@ fn set(cx: &mut App) -> Result<()> {
         Entry::Submenu("Density".into(), densities),
     ];
     let menus = vec![
-        Menu::new("app", "Sample", [Entry::from(quit)]),
+        Menu::new("app", "Sample", [Entry::from(settings), Entry::Separator, quit.into()]),
         Menu::new("file", "File", [Entry::from(close.keys("Mod+W"))]),
         Menu::new("view", "View", view),
     ];
@@ -54,5 +55,5 @@ fn set(cx: &mut App) -> Result<()> {
 }
 
 fn look(then: Look) -> impl Fn(&mut App) + 'static {
-    move |cx| apply(then, cx)
+    move |cx| settings::change_look(then, cx)
 }

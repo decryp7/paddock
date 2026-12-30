@@ -5489,9 +5489,11 @@ dependencies = [
  "paddock-dialogs",
  "paddock-kit",
  "paddock-menu",
+ "paddock-settings",
  "paddock-testkit",
  "paddock-window",
  "raw-window-handle",
+ "serde_json",
  "tray-icon",
  "windows-sys 0.61.2",
 ]
@@ -5600,6 +5602,19 @@ dependencies = [
  "paddock-desktop",
  "paddock-kit",
  "paddock-testkit",
+ "serde_json",
+]
+
+[[package]]
+name = "paddock-settings"
+version = "0.2.0"
+dependencies = [
+ "log",
+ "paddock-env",
+ "paddock-workspace-hack",
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

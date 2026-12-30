@@ -293,7 +293,7 @@ lengths! {
     /// The distances that follow the density.
     Distances {
         "row-height" row_height, "card-padding" card_padding, "card-gap" card_gap, "control-height" control_height,
-        "button-height" button_height,
+        "button-height" button_height, "field-height" field_height,
     }
 }
 

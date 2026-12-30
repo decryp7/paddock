@@ -4,7 +4,7 @@
 
 use crate::theme::Look;
 use gpui::{
-    AnyWindowHandle, App, AssetSource, Bounds, Entity, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    AnyWindowHandle, App, AssetSource, Bounds, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
     PlatformInput, Render, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use gpui_kit::test::TestWindowExt;
@@ -96,6 +96,20 @@ impl Studio {
                 .update_window(window, |_, w, cx| {
                     w.dispatch_event(event, cx);
                 })
+                .expect("the window is open");
+            self.cx.run_until_parked();
+        }
+    }
+
+    /// Presses keys in a window that was drawn, one after the other, as `Page::press` does.
+    #[expect(clippy::expect_used, reason = "a test ends at its first fault")]
+    pub fn press(&mut self, window: AnyWindowHandle, keys: &str) {
+        let secondary = if cfg!(target_os = "macos") { "cmd-" } else { "ctrl-" };
+        // GPUI wants keys that live as long as the program; a test has a few.
+        for key in keys.replace("secondary-", secondary).leak().split_whitespace() {
+            let key = Keystroke::parse(key).expect("a key");
+            self.cx
+                .update_window(window, |_, w, cx| w.dispatch_keystroke(key, cx))
                 .expect("the window is open");
             self.cx.run_until_parked();
         }

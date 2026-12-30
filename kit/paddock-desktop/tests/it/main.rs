@@ -7,5 +7,6 @@ mod dialogs;
 mod frame;
 mod menus;
 mod screens;
+mod settings;
 mod tray;
 mod windows;

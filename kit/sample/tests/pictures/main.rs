@@ -10,8 +10,9 @@ use gpui::{AppContext, Context, IntoElement, ParentElement, Render, Styled, Wind
 use paddock_desktop::dialogs::{Choice, Question, ask, blocking};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
-use paddock_desktop::windows;
+use paddock_desktop::{settings, windows};
 use paddock_sample::{Main, Page, Tables};
+use serde_json::json;
 use std::cell::OnceCell;
 use std::path::Path;
 use std::rc::Rc;
@@ -28,6 +29,7 @@ fn main() {
             ("the_menu_bar_in_a_window_looks_as_stored", the_menu_bar_in_a_window_looks_as_stored),
             ("the_tables_look_as_stored", the_tables_look_as_stored),
             ("the_popover_looks_as_stored", the_popover_looks_as_stored),
+            ("the_settings_look_as_stored", the_settings_look_as_stored),
             ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
         ],
     );
@@ -133,6 +135,27 @@ fn the_tables_look_as_stored() -> Result<(), NotMeasured> {
             events.update(cx, |t, cx| t.select(Some(25_000_005), cx));
         });
         is_as_stored(&format!("tables{end}"), &studio.picture(window)?)?;
+    }
+    Ok(())
+}
+
+/// With a value that is refused, one that needs a new start, and one that is back at its default.
+fn the_settings_look_as_stored() -> Result<(), NotMeasured> {
+    for (end, theme) in [("", "dark"), ("-light", "light")] {
+        let mut studio = Studio::new(Look::new(Accent::GRAPHITE), gpui::assets::Assets);
+        studio.update(paddock_sample::settings::start).unwrap();
+        studio.update(|cx| drop(settings::change("pd.appearance", json!({ "theme": theme }), cx)));
+        studio.update(|cx| drop(settings::change("measuring", json!({ "readers": 8, "disks": true }), cx)));
+        studio.update(|cx| drop(settings::show(cx)));
+        let window = studio.update(|cx| windows::get("settings", cx)).unwrap();
+        studio.picture(window)?;
+        // "Measuring", then "Warn above".
+        studio.click(window, 80.0, 164.0);
+        studio.picture(window)?;
+        studio.click(window, 400.0, 290.0);
+        studio.press(window, "secondary-a 5 enter");
+        is_as_stored(&format!("settings{end}"), &studio.picture(window)?)?;
+        studio.update(|cx| windows::close("settings", cx));
     }
     Ok(())
 }

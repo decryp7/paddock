@@ -42,24 +42,40 @@ fn named(name: &str, cx: &TestAppContext) -> Window {
 fn the_sample_changes_its_look(cx: &mut TestAppContext) {
     let main = started(cx);
     let look = || cx.read(|cx| (Theme::get(cx).look.scheme, Theme::get(cx).look.density));
-    assert_eq!(look(), (Scheme::Dark, Density::Standard));
-    main.click("light").click("compact");
-    assert_eq!(look(), (Scheme::Light, Density::Compact));
-    main.click("dark");
+    // The system is light in memory.
+    assert_eq!(look(), (Scheme::Light, Density::Standard));
+    main.click("dark").click("compact");
+    cx.run_until_parked();
     assert_eq!(look(), (Scheme::Dark, Density::Compact));
+    main.click("light");
+    cx.run_until_parked();
+    assert_eq!(look(), (Scheme::Light, Density::Compact));
 }
 
 #[gpui::test(iterations = 20)]
 fn the_keys_change_the_look_and_close_the_window(cx: &mut TestAppContext) {
     let main = started(cx);
-    let scheme = || cx.read(|cx| Theme::get(cx).look.scheme);
+    let scheme = || {
+        cx.run_until_parked();
+        cx.read(|cx| Theme::get(cx).look.scheme)
+    };
     cx.update(|cx| main.window().update(cx, |_, w, _| w.activate_window())).unwrap();
     main.press("secondary-shift-d");
-    assert_eq!(scheme(), Scheme::Light);
-    main.press("secondary-shift-d");
     assert_eq!(scheme(), Scheme::Dark);
+    main.press("secondary-shift-d");
+    assert_eq!(scheme(), Scheme::Light);
     main.press("secondary-w");
     assert_eq!(cx.windows().len(), 0);
+}
+
+#[gpui::test]
+fn the_settings_open_from_the_keyboard(cx: &mut TestAppContext) {
+    let main = started(cx);
+    cx.update(|cx| main.window().update(cx, |_, w, _| w.activate_window())).unwrap();
+    main.press("secondary-,");
+    let settings = named("settings", cx);
+    settings.click("storage");
+    assert!(settings.shows("storage.folder"));
 }
 
 #[gpui::test(iterations = 20)]

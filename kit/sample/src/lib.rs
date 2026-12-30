@@ -6,6 +6,7 @@ extern crate paddock_kit as gpui;
 mod card;
 mod commands;
 mod page;
+pub mod settings;
 mod shell;
 mod tables;
 pub mod tray;
@@ -26,6 +27,7 @@ pub const NAME: &str = "Paddock Sample";
 /// Shows the icon that `icon` gives, and the main window.
 pub fn start(cx: &mut App, icon: impl FnOnce(Events) -> Rc<dyn Icon>) -> Result<Showing> {
     gpui::init(gpui::theme::Look::new(gpui::theme::Accent::GRAPHITE), cx)?;
+    settings::start(cx)?;
     commands::start(cx)?;
     tray::start(cx, icon);
     Ok(show(cx))

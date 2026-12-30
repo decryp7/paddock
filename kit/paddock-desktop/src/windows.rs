@@ -6,9 +6,10 @@
 use futures::FutureExt;
 use futures::future::Shared;
 use gpui::text::t;
-use gpui::{AnyWindowHandle, App, Entity, Global, Render, SharedString, Task, Window, WindowOptions};
+use gpui::{AnyWindowHandle, App, Entity, Global, Render, SharedString, Task, Window, WindowId, WindowOptions};
 use std::any::TypeId;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// A window that was opened.
@@ -66,7 +67,11 @@ struct Named {
 struct Windows {
     next: u64,
     named: HashMap<SharedString, Named>,
+    /// What decides whether a window may close.
+    asks: HashMap<WindowId, MayClose>,
 }
+
+type MayClose = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
 impl Global for Windows {}
 
@@ -79,6 +84,7 @@ pub fn open<V: Render>(
 ) -> Task<Result<Opened<V>, OpenError>> {
     let opening = gpui::open_window(options, cx, move |window, cx| {
         without_animation(window);
+        crate::settings::follow_system(window);
         build(window, cx)
     });
     cx.spawn(async move |_| match opening.await {
@@ -160,6 +166,30 @@ pub fn close(name: &str, cx: &mut App) {
     }
 }
 
+/// Lets the window decide whether it may close, when the person closes it: with its button or through [`ask_to_close`]. With `false` it stays,
+/// and closes itself later with [`close_window`], for example after a question.
+pub fn before_close(window: &Window, cx: &mut App, may: impl Fn(&mut Window, &mut App) -> bool + 'static) {
+    let may: MayClose = Rc::new(may);
+    window.on_window_should_close(cx, {
+        let may = may.clone();
+        move |window, cx| may(window, cx)
+    });
+    cx.default_global::<Windows>().asks.insert(window.window_handle().window_id(), may);
+}
+
+/// Closes a window as its button does: it may refuse ([`before_close`]).
+pub fn ask_to_close(window: AnyWindowHandle, cx: &mut App) {
+    let may = cx.default_global::<Windows>().asks.get(&window.window_id()).cloned();
+    cx.defer(move |cx| {
+        // The only failure is that the window is closed already.
+        let _ = window.update(cx, |_, w, cx| {
+            if may.is_none_or(|may| may(w, cx)) {
+                w.remove_window();
+            }
+        });
+    });
+}
+
 /// Closes a window, without asking it. It may be called from the window itself: it closes after the present step.
 pub fn close_window(window: AnyWindowHandle, cx: &mut App) {
     cx.default_global::<Windows>().named.retain(|_, n| n.window != Some(window));
@@ -193,7 +223,9 @@ fn opened(name: &str, serial: u64, result: Result<AnyWindowHandle, OpenError>, c
 fn forget_gone(cx: &mut App) {
     let open = cx.windows();
     let gone = |n: &Named| n.window.is_some_and(|w| !open.contains(&w));
-    cx.default_global::<Windows>().named.retain(|_, n| !gone(n));
+    let windows = cx.default_global::<Windows>();
+    windows.named.retain(|_, n| !gone(n));
+    windows.asks.retain(|id, _| open.iter().any(|w| w.window_id() == *id));
 }
 
 fn bring(window: AnyWindowHandle, cx: &mut App) {

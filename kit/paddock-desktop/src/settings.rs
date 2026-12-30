@@ -1,0 +1,183 @@
+//! The program's settings, their window, and the look that follows them.
+//!
+//! What a setting is, what it takes and its file are `paddock-settings`' matter. The window is made from that. A change is stored off the
+//! windows' thread, one after the other in the order they were made.
+
+mod values;
+mod window;
+
+use crate::windows::{self, Showing};
+use futures::channel::mpsc::{UnboundedSender, unbounded};
+use futures::future::Shared;
+use futures::{FutureExt, StreamExt};
+use gpui::text::t;
+use gpui::theme::{Density, Look, Scheme, Theme, apply};
+use gpui::{App, AppContext, Global, SharedString, Size, Task, Window, WindowAppearance, WindowBounds, px, size};
+use paddock_settings::shell::APPEARANCE;
+use paddock_settings::{ChangeSink, SetResult, Settings, SettingsChanged, SettingsError, SettingsOverview, SettingsSection};
+use serde_json::{Value, json};
+use std::rc::Rc;
+use std::sync::Arc;
+
+pub use paddock_settings as store;
+
+const SIZE: Size<gpui::Pixels> = size(px(860.0), px(640.0));
+const LEAST: Size<gpui::Pixels> = size(px(560.0), px(400.0));
+
+struct Started {
+    settings: Arc<Settings>,
+    /// The values that this run of the program started with.
+    at_start: SettingsOverview,
+    /// The last change that is on its way.
+    last: Shared<Task<()>>,
+    restart: Rc<dyn Fn(&mut App)>,
+}
+
+impl Global for Started {}
+
+/// Hears a change on whichever thread made it.
+struct Heard(UnboundedSender<SettingsChanged>);
+
+impl ChangeSink for Heard {
+    fn changed(&self, change: &SettingsChanged) {
+        // A program that ends hears nothing more.
+        let _ = self.0.unbounded_send(change.clone());
+    }
+}
+
+/// The section "Appearance" of a program: light or dark, and how close things stand. The kit has one contrast and moves nothing, so it leaves
+/// the shell's other choices out.
+pub fn appearance() -> SettingsSection {
+    let mut section = store::shell::appearance();
+    section.fields.retain(|f| ["theme", "density"].contains(&f.key.as_str()));
+    section
+}
+
+/// Shows and follows these settings, whose sections are all registered. `restart` starts the program again, when the person asks for it
+/// because a setting needs it.
+pub fn start(settings: Arc<Settings>, restart: impl Fn(&mut App) + 'static, cx: &mut App) {
+    let (tell, mut changes) = unbounded();
+    settings.set_sink(Arc::new(Heard(tell)));
+    cx.set_global(Started {
+        at_start: settings.overview(),
+        settings,
+        last: Task::ready(()).shared(),
+        restart: Rc::new(restart),
+    });
+    follow_appearance(cx);
+    cx.spawn(async move |cx| {
+        while changes.next().await.is_some() {
+            cx.update(|cx| {
+                follow_appearance(cx);
+                // Whoever watches the settings looks again.
+                cx.global_mut::<Started>();
+            });
+        }
+    })
+    .detach();
+    // A change that was made just before the end is stored too.
+    cx.on_app_quit(|cx| cx.global::<Started>().last.clone()).detach();
+}
+
+/// The program's settings, once they are started.
+pub fn get(cx: &App) -> Option<&Arc<Settings>> {
+    cx.try_global::<Started>().map(|s| &s.settings)
+}
+
+/// Calls `f` after every change.
+pub fn observe(cx: &mut App, f: impl FnMut(&mut App) + 'static) -> gpui::Subscription {
+    cx.observe_global::<Started>(f)
+}
+
+/// Changes values of a section: `values` is an object, and `null` gives a setting its default. It also happens when the task is dropped.
+/// Before [`start`] there is no such section.
+pub fn change(section: &str, values: Value, cx: &mut App) -> Task<Result<SetResult, SettingsError>> {
+    let id = section.to_owned();
+    let Some(shared) = cx.try_global::<Started>() else {
+        let e = SettingsError::UnknownSection(id);
+        log::error!("{e}");
+        return Task::ready(Err(e));
+    };
+    let (settings, before) = (shared.settings.clone(), shared.last.clone());
+    let changed = cx
+        .background_spawn(async move {
+            before.await;
+            let result = settings.set(&id, &values);
+            if let Err(e) = &result {
+                log::error!("{e}");
+            }
+            result
+        })
+        .shared();
+    let last = changed.clone();
+    let last = cx.background_spawn(async move { drop(last.await) }).shared();
+    cx.global_mut::<Started>().last = last.clone();
+    cx.spawn(async move |_| changed.await)
+}
+
+/// Stores this look in the section "Appearance"; the windows follow it. The accent is the program's, and no setting.
+pub fn change_look(look: Look, cx: &mut App) {
+    // A failure is in the log.
+    drop(change(APPEARANCE, json!({ "theme": look.scheme, "density": look.density }), cx));
+}
+
+/// Shows the window with the settings.
+pub fn show(cx: &mut App) -> Showing {
+    let options = gpui::WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, SIZE, cx)),
+        window_min_size: Some(LEAST),
+        ..crate::frame::window_options()
+    };
+    windows::show("settings", options, cx, |window, cx| {
+        window.set_window_title(&t("settings-title"));
+        cx.new(|cx| window::View::new(window, cx))
+    })
+}
+
+/// The settings that were changed since the program started and need it to start again, by their names.
+fn waiting(now: &SettingsOverview, cx: &App) -> Vec<SharedString> {
+    let Some(shared) = cx.try_global::<Started>() else {
+        return Vec::new();
+    };
+    let sections = shared.at_start.sections.iter().zip(&now.sections);
+    sections
+        .flat_map(|(old, now)| {
+            let changed = now.section.fields.iter().filter(|f| f.restart_required);
+            let changed = changed.filter(|f| old.values.get(&f.key) != now.values.get(&f.key));
+            changed.map(|f| f.label.clone().into())
+        })
+        .collect()
+}
+
+/// Gives the windows the look of the settings. A program without the section "Appearance" keeps its own.
+fn follow_appearance(cx: &mut App) {
+    let Some(values) = get(cx).and_then(|s| s.values(APPEARANCE)) else {
+        return;
+    };
+    let system = match cx.window_appearance() {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => Scheme::Dark,
+        WindowAppearance::Light | WindowAppearance::VibrantLight => Scheme::Light,
+    };
+    let now = Theme::get(cx).look;
+    let look = Look {
+        scheme: match values.text("theme") {
+            Some("dark") => Scheme::Dark,
+            Some("light") => Scheme::Light,
+            _ => system,
+        },
+        density: match values.text("density") {
+            Some("comfortable") => Density::Comfortable,
+            Some("compact") => Density::Compact,
+            _ => Density::Standard,
+        },
+        ..now
+    };
+    if look != now {
+        apply(look, cx);
+    }
+}
+
+/// For every window: the system may turn light or dark at any time.
+pub(crate) fn follow_system(window: &Window) {
+    window.observe_window_appearance(|_, cx| follow_appearance(cx)).detach();
+}

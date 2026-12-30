@@ -10,7 +10,7 @@ use gpui::component::{Icon, IconName};
 use gpui::font::MONO;
 use gpui::number::{Region, Thousand};
 use gpui::path::path;
-use gpui::theme::{Density, Look, Scheme, TextSize, Theme, apply};
+use gpui::theme::{Density, Look, Scheme, TextSize, Theme};
 use gpui::{
     App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div,
     px,
@@ -70,7 +70,7 @@ impl Render for Page {
 fn choice(id: &'static str, label: &'static str, now: Look, then: Look) -> impl IntoElement {
     Button::new(id, Kind::Ordinary, label)
         .chosen(now == then)
-        .on_click(move |_, _, cx| apply(then, cx))
+        .on_click(move |_, _, cx| paddock_desktop::settings::change_look(then, cx))
 }
 
 fn header(cx: &App) -> impl IntoElement {

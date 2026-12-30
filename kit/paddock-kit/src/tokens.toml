@@ -145,6 +145,7 @@ card-padding = 20
 card-gap = 16
 control-height = 32
 button-height = 32
+field-height = 48
 
 [density.standard]
 row-height = 32
@@ -152,6 +153,7 @@ card-padding = 16
 card-gap = 16
 control-height = 28
 button-height = 32
+field-height = 44
 
 [density.compact]
 row-height = 24
@@ -159,6 +161,7 @@ card-padding = 12
 card-gap = 12
 control-height = 24
 button-height = 28
+field-height = 40
 
 # Milliseconds.
 [motion]

@@ -19,6 +19,7 @@ paddock-kit.workspace = true
 
 [dev-dependencies]
 paddock-testkit.workspace = true
+serde_json.workspace = true
 
 [[test]]
 name = "it"

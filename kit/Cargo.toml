@@ -17,6 +17,7 @@ paddock-kit = { path = "paddock-kit" }
 paddock-env = { path = "../crates/paddock-env" }
 paddock-testkit = { path = "../crates/paddock-testkit" }
 paddock-proc = { path = "../crates/paddock-proc" }
+paddock-settings = { path = "../crates/paddock-settings" }
 paddock-menu = { path = "../crates/paddock-menu" }
 paddock-dialogs = { path = "../crates/paddock-dialogs" }
 paddock-window = { path = "../crates/paddock-window" }
@@ -46,6 +47,7 @@ sys-locale = "0.3"
 ksni = { version = "=0.3.9", default-features = false, features = ["async-io", "blocking"] }
 muda = { version = "=0.22.2", default-features = false }
 tray-icon = { version = "=0.28.0", default-features = false }
+serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
