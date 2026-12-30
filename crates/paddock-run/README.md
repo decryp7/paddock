@@ -147,6 +147,10 @@ program can know what it means, so give a script its secrets in variables.
   as one without its exit code, not as a missing one.
 - Nothing ends a typed command: no hang detector, no time limit, no clean-up of what it leaves running.
 - Where nothing is recorded, the tool runs with nothing beside it.
+- **No record of a command that only asks:** `cargo metadata` with `--locked`, `--frozen` or `--no-deps`; `cargo tree` with `--locked` or `--frozen`; `cargo hakari verify`
+  and `cargo hakari generate --diff`; the version of cargo, nextest, cargo-xwin and node. Most records here were of them. The table is
+  `src/front/questions.rs`; what isn't in it is on record. The command rules hold for a question too, nobody counts them, and
+  `front::coverage` names them. A failed one leaves no record either: its message is on the caller's screen.
 - `git` has a front only when it is named (`run front install <dir> cargo git`): each call would cost about 7 ms
   ([measured](../../docs/benchmarks.md#what-the-front-adds-to-a-typed-command-2026-12-24-featrun-land)). Without one nothing sees a typed
   `git`, nor one that a script starts: `front::coverage` names every tool for which that is so.
