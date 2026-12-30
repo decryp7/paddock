@@ -503,6 +503,11 @@ commit = "this branch (fix/switches-turn-on, decision 932 of 2026-12-23)"
 moved_to = "nothing: rule 115 (a unit test reads only its own fixture) stays a review rule; its report-only phase found 350 sites, most of them a test that names a live file on purpose"
 
 [[retired]]
+id = "C167"
+commit = "f86f88fc89"
+moved_to = "nothing: it watched jobs that run `npm run test:scripts`, and no such script is left (roadmap 1706). A check without its merge base says not measured itself (conformance/src/util/baseline.mjs, check::baseline)"
+
+[[retired]]
 id = "C85"
 commit = "c8b512db61"
 moved_to = "nothing yet: it read the page files and the list of steps of vm-smoke. The first GPUI app decides what tells that a page, dialog or job has a test (roadmap 1597); apps/pitwall/features.toml stays as the list of features"
