@@ -7,7 +7,7 @@ use crate::support::{Place, broken_in_every_way, without_self_test};
 use paddock_bundle::check::Fault;
 #[cfg(windows)]
 use paddock_bundle::check::Finding;
-use paddock_bundle::installer::{Harness, make_with};
+use paddock_bundle::installer::{Harness, check, make_with};
 #[cfg(windows)]
 use paddock_bundle::windows::start;
 use paddock_bundle::windows::{build_lines, folder, items};
@@ -81,6 +81,52 @@ fn no_file_takes_a_name_of_the_installer() {
         assert!(
             said.contains(&format!("{to:?} can't be a file of the app")),
             "{said}"
+        );
+    }
+}
+
+#[test]
+fn a_finished_installer_says_what_it_is() {
+    let (app, folder) = staged(|_| {});
+    let include = |line: &&str| line.starts_with("!define PADDOCK_INCLUDE_VERSION");
+    let include = paddock_setup::INSTALLER_INCLUDE
+        .lines()
+        .find(include)
+        .unwrap();
+    let include = include.split('"').nth(1).unwrap();
+    let good = [
+        ("ProductName", "Try App"),
+        ("PaddockInclude", include),
+        ("ProductVersion", "1.2.3"),
+    ];
+    let found = |name: &str, texts: &[_]| {
+        let path = folder.with_file_name(name);
+        std::fs::write(&path, program(&[], &[], texts)).unwrap();
+        let found = check(&path, &app.source()).unwrap();
+        found.into_iter().map(|f| f.what).collect::<Vec<_>>()
+    };
+    let name = "Try App_1.2.3_x64-setup.exe";
+    assert!(found(name, &good).is_empty());
+    assert_eq!(
+        found("setup.exe", &good),
+        [format!("it has to be called {name}")]
+    );
+    for (at, text, says) in [
+        (0, None, "it doesn't say its ProductName"),
+        (0, Some("Other"), "its ProductName is Other, not Try App"),
+        (1, None, "it is an installer for a test"),
+        (1, Some("9"), "its PaddockInclude is 9, not"),
+        (2, Some("1.2.2"), "says it is version 1.2.2, not 1.2.3"),
+    ] {
+        let mut texts = good.to_vec();
+        match text {
+            Some(text) => texts[at].1 = text,
+            None => drop(texts.remove(at)),
+        }
+        let found = found(name, &texts);
+        assert!(
+            found.len() == 1 && found[0].contains(says),
+            "{says}: {found:?}"
         );
     }
 }
