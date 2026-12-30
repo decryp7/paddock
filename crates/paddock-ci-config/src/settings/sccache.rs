@@ -248,12 +248,26 @@ pub fn multilevel_settings(
     .collect()
 }
 
-/// The two settings that keep the server we start the only one: it never exits on its own (a build that finds none would start one
-/// with the build's environment, and for S3 without the keys, and that one would replace ours and fail), and with S3 there is no
-/// instance-metadata lookup (with no keys it hangs for about 75 s before it fails). Builds get these too, so a server a build starts
-/// anyway behaves the same way. Never a credential.
-pub fn survival_vars(s3: bool) -> Vec<(String, String)> {
-    let mut v = vec![("SCCACHE_IDLE_TIMEOUT".to_string(), "0".to_string())];
+/// When a server that nobody asks any more ends by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleEnd {
+    /// Never: the one server that all builds of a developer's machine share.
+    Never,
+    /// This many seconds after the last request: a CI job's own server, with more than its job can last.
+    AfterSecs(u64),
+}
+
+/// The two settings that keep the server we start the only one: it does not exit while a build may still ask it (a build that finds none
+/// would start one with the build's environment, and for S3 without the keys, and that one would replace ours and fail), and with S3
+/// there is no instance-metadata lookup (with no keys it hangs for about 75 s before it fails). Builds get these too, so a server a build
+/// starts anyway behaves the same way. Never a credential.
+pub fn survival_vars(s3: bool, end: IdleEnd) -> Vec<(String, String)> {
+    // sccache reads 0 as never.
+    let secs = match end {
+        IdleEnd::Never => 0,
+        IdleEnd::AfterSecs(secs) => secs,
+    };
+    let mut v = vec![("SCCACHE_IDLE_TIMEOUT".to_string(), secs.to_string())];
     if s3 {
         v.push(("AWS_EC2_METADATA_DISABLED".to_string(), "true".to_string()));
     }

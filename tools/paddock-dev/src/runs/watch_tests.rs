@@ -369,6 +369,8 @@ fn the_view_says_what_runs_since_when_and_what_it_said_last() {
         "  other programs, memory: browser 3.0 GiB",
         "typed commands on record, unless they are called by a path: cargo",
         "  not on record, also when a script starts them: git",
+        "  not on record, because they only ask: cargo metadata with --locked or --frozen or --no-deps, cargo tree with --locked or --frozen, cargo hakari verify, \
+         cargo hakari generate with --diff, cargo --version, cargo -V, cargo nextest --version, cargo xwin --version",
         "  missing since yesterday: 1 that should be on record; the last: the disk is full",
         "  not known here",
         "landing land-1",

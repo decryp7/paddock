@@ -1849,6 +1849,7 @@ Commands:
   test-features         C170 (rule 99): no released binary (each app's Tauri package and every `bundle.externalBin`, and paddock-setup) is built with a test feature (`testing`, `test-support`, ...): `cargo tree -e normal` per binary. Report-only until its first green run (ER-41); a probe that cannot see is "check broken" (exit 7)
   unresolved            The push row `unresolved-imports`: a new import the planner cannot resolve is red (the model is read; nothing is compiled or run)
   dropped-errors        C202 for the forms that need the types: Clippy finds `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result` in the shared crates, or with `--tool` in this tool, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 6, "not measured", when Clippy could not look
+  main-reads            The push row `main-reads`: warns when origin/main's own tool can't read what the branch brings. It stops no push
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -2011,6 +2012,17 @@ Options:
       --windows                  Read what Windows builds, from another system (needs `cargo xwin`)
       --root <ROOT>              The repository root (default: the folder containing .git, found from the current folder)
   -h, --help                     Print help
+
+=== check main-reads
+The push row `main-reads`: warns when origin/main's own tool can't read what the branch brings. It stops no push
+
+Usage: dev check main-reads [OPTIONS] --range <RANGE>
+
+Options:
+      --json           Write exactly one JSON object to standard output (errors included)
+      --range <RANGE>  The commit range of the push (`<base>..<commit>`); the commit is the one that is checked out
+      --root <ROOT>    The repository root (default: the folder containing .git)
+  -h, --help           Print help
 
 === next
 Says what stands still or may do so, and what its next step is: cleared work that nobody lands, a red nightly without a fix, a free building place, a stopped landing, a red run, a change after the review, and begun work.

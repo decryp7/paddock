@@ -10,6 +10,7 @@
 //!   their form.
 //! - [`look`] holds the names of the page's look, so that no block writes one by hand.
 
+use super::compare::Comparison;
 use super::model::Micros;
 use crate::ci_runs::role::Role;
 use crate::shown::{Known, Shown, count, number};
@@ -36,6 +37,10 @@ pub struct Report {
     pub here: Here,
     /// What it takes to do the run again.
     pub repeat: Known<Repeat>,
+    /// Its times beside those of earlier runs; an error is the reason why there is no fair comparison.
+    pub beside: Known<Comparison>,
+    /// What would have made it shorter, and what it did more than once.
+    pub advice: Known<super::advice::Advice>,
 }
 
 /// How a run ended. Tests that could not look don't make it red, and it is no clean pass with them either; nor is it one with a job of which
@@ -187,6 +192,18 @@ impl Report {
         }
         last.ok_or_else(|| "none of its jobs ran".into())
     }
+
+    /// When a machine could have taken the job: it was made, and what it needs had ended.
+    pub fn ready(&self, job: &Job) -> Known<Micros> {
+        let mut at = job.created.clone()?;
+        for need in job.needs.as_ref().map_err(Clone::clone)? {
+            let Some(need) = self.jobs.get(need.0) else { continue };
+            if let Some(ended) = need.ended.clone()? {
+                at = at.max(ended);
+            }
+        }
+        Ok(at)
+    }
 }
 
 /// A job, by its place in [`Report::jobs`].
@@ -314,6 +331,8 @@ pub struct Job {
     pub waits: Known<Vec<Wait>>,
     /// The last line of its log, which says how far it came when it was cut; `None` when it did not run.
     pub last_line: Known<Option<LastLine>>,
+    /// How many tests it ran and left out, by the sums of its test runs; `None` when no test run has one.
+    pub tests: Known<Option<Counted>>,
 }
 
 /// The last line of a log.
@@ -454,8 +473,10 @@ pub struct TimePart {
     pub kind: Kind,
     /// How long, all together.
     pub took: Micros,
-    /// The longest step in it.
+    /// The step that took most of it.
     pub longest_step: Option<Shown>,
+    /// How much of it that step took.
+    pub longest_took: Known<Option<Micros>>,
 }
 
 /// What a time went into.
@@ -953,6 +974,7 @@ mod tests {
             steps: Vec::new(),
             waits: Ok(Vec::new()),
             last_line: Ok(None),
+            tests: Ok(None),
         }
     }
 
@@ -988,6 +1010,8 @@ mod tests {
             }),
             here: Here::NotAsked,
             repeat: Err(no()),
+            beside: Err("not asked for".into()),
+            advice: Err("not asked for".into()),
         }
     }
 
@@ -1166,6 +1190,7 @@ mod tests {
             kind: Kind::Other,
             took,
             longest_step: None,
+            longest_took: Ok(None),
         };
         let time = |parts| Time { length: 10, parts };
         assert_eq!(time(vec![part(7), part(3)]).left_over(), 0);

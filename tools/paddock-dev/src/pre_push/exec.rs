@@ -206,6 +206,8 @@ pub struct Row {
     pub log: Option<String>,
     /// The `::warning::` lines of that output: a passed row shows nothing else of it (roadmap 1869).
     pub warnings: Vec<String>,
+    /// The row can only warn ([`crate::gate_rows::only_warns`]): it is no pass and stops no push.
+    pub only_warns: bool,
     /// Why the row was skipped: set for a skipped row and only for one (`Row::skipped` takes nothing but a [`SkipReason`]).
     pub skip: Option<SkipReason>,
 }
@@ -221,6 +223,8 @@ pub enum Kind {
     Skipped,
     /// It could not look.
     NotMeasured,
+    /// It found something or could not look, and it can only warn.
+    Warned,
     /// Not measured, and a person named this gate in the override.
     Accepted,
     /// The check itself cannot be trusted.
@@ -247,6 +251,7 @@ impl Row {
             reused: None,
             log: None,
             warnings: Vec::new(),
+            only_warns: false,
             skip: None,
         }
     }
@@ -322,6 +327,13 @@ impl Row {
 
     /// The row's kind.
     pub fn kind(&self) -> Kind {
+        let proven = matches!(
+            self.outcome,
+            Outcome::Clean(_) | Outcome::KnownCommit(_) | Outcome::NotApplicable(_)
+        );
+        if self.only_warns && !proven {
+            return Kind::Warned;
+        }
         match (&self.outcome, &self.excused_by) {
             (Outcome::NotMeasured(_), Some(_)) => Kind::Accepted,
             (Outcome::Clean(_) | Outcome::KnownCommit(_), _) => Kind::Passed,
@@ -925,12 +937,14 @@ pub fn run_all_detailed(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) ->
         .iter()
         .zip(results)
         .map(|(p, r)| {
-            let v = r.into_inner().unwrap_or_else(PoisonError::into_inner).unwrap_or_else(|| {
+            let mut v = r.into_inner().unwrap_or_else(PoisonError::into_inner).unwrap_or_else(|| {
                 Row::not_measured(
                     "the gate never ran",
                     "re-run `./dev check --pre-push`; if it happens again, report it",
                 )
             });
+            // Here, where every row passes: one that could not start only warns too.
+            v.only_warns = crate::gate_rows::only_warns(row_id(p));
             (row_id(p).to_string(), v)
         })
         .collect();

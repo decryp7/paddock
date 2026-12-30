@@ -1,5 +1,6 @@
 //! An invented run for the tests of the blocks.
 
+use super::super::advice::Advice;
 use super::super::report::{Asked, Here, Job, NotMeasured, Outcome, Report, Run, Share};
 use crate::ci_runs::role::Role;
 use crate::shown::Shown;
@@ -22,6 +23,7 @@ pub fn job(name: &'static str, outcome: Outcome) -> Job {
         steps: Vec::new(),
         waits: Ok(Vec::new()),
         last_line: Ok(None),
+        tests: Ok(None),
     }
 }
 
@@ -62,6 +64,13 @@ pub fn report(jobs: Vec<Job>) -> Report {
         }),
         here: Here::NotAsked,
         repeat: Err(no()),
+        beside: Err(no()),
+        advice: Ok(Advice {
+            faster: Some(Ok(Vec::new())),
+            logs: all,
+            again: Vec::new(),
+            records: all,
+        }),
     }
 }
 

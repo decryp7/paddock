@@ -4691,6 +4691,7 @@ name = "paddock-repo-graph"
 version = "0.1.0"
 dependencies = [
  "content_inspector",
+ "paddock-env",
  "paddock-proc",
  "paddock-testkit",
  "paddock-workspace-hack",

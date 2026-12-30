@@ -817,9 +817,12 @@ mod tests {
         let cargo = paddock_repo_graph::CargoCli::new(&root);
         let git = Git::new(&root);
         let head = git.commit_id("HEAD").unwrap().unwrap();
-        for ws in ["tools/paddock-dev", "crates"] {
+        let workspaces = ["tools/paddock-dev", "crates"];
+        let answers = cargo.metadata(&workspaces.map(|ws| format!("{ws}/Cargo.toml")));
+        assert_eq!(answers.len(), workspaces.len());
+        for (ws, json) in workspaces.iter().zip(answers) {
+            let json = json.unwrap();
             let list = MayRun::of(Os::Macos, &git, &head, ws).unwrap();
-            let json = cargo.metadata(&format!("{ws}/Cargo.toml")).unwrap();
             let targets = paddock_repo_graph::parse_targets(&json, &root.display().to_string()).unwrap();
             let built: BTreeSet<String> = targets.iter().filter_map(|t| t.binary_id()).collect();
             let named: BTreeSet<String> = list

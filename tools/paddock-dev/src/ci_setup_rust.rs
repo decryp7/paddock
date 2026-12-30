@@ -34,7 +34,7 @@ use crate::look::done_with;
 use crate::sccache_answer::{self, Answer};
 use crate::sccache_endpoint::{self, Endpoint};
 use clap::Args;
-use paddock_ci_config::settings::sccache::{S3Ci, S3Off, release_run};
+use paddock_ci_config::settings::sccache::{IdleEnd, S3Ci, S3Off, release_run, survival_vars};
 use paddock_ci_config::settings::{
     PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_BUILD_FOLDER_KEPT, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_SCCACHE_GB,
     PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT, PADDOCK_SCCACHE_REDIS_ENDPOINT,
@@ -132,8 +132,12 @@ pub fn server_conf_text() -> String {
 pub const STATE_VAR: &str = PADDOCK_SCCACHE_STATE.name;
 
 /// What an sccache child gets from the job's environment besides the base list (paddock_proc::KEPT_ENV): its own settings,
-/// cargo's and rustup's.
-const SCCACHE_PASS: [&str; 3] = ["SCCACHE_*", "CARGO_*", "RUSTUP_*"];
+/// cargo's and rustup's, and the runner's mark. By that one the runner ends at the end of a job what the job left (on the Mac it has no
+/// other way, ADR 0112). None of our own marks: the server has to outlive its step.
+const SCCACHE_PASS: [&str; 4] = ["SCCACHE_*", "CARGO_*", "RUSTUP_*", "RUNNER_TRACKING_ID"];
+
+/// The net under it, for a runner that dies with its job: without work for longer than any job lasts, a job's server ends by itself.
+const JOBS_SERVER: IdleEnd = IdleEnd::AfterSecs(crate::slots::DEFAULT_MAX_HOLD_SECS);
 
 /// `call` with [`SCCACHE_PASS`] from `env`, less cargo's credentials (`CARGO_REGISTRIES_<name>_TOKEN`), which the patterns would pass: the
 /// server lives until the job ends and downloads no crate.
@@ -388,7 +392,7 @@ pub fn s3_server_settings(s3: &S3Ci, dir: &str, size: &str) -> Vec<(String, Stri
 }
 
 /// The settings every later step of the job gets in `$GITHUB_ENV` when the S3 level is on: the local disk only, the two that keep
-/// a server a build starts itself alive and off the metadata lookup, and where the server writes its errors. No chain, no bucket, no
+/// a server a build starts itself alive as long as the job and off the metadata lookup, and where the server writes its errors. No chain, no bucket, no
 /// key: a server started by a later rustc (ours ended) then serves from the local disk instead of failing 10 s into the build for
 /// lack of keys (measured in review of 534918839: exit 2 in 2 of 2 runs).
 pub fn s3_build_settings(dir: &str, size: &str, error_log: &str) -> Vec<(String, String)> {
@@ -397,7 +401,7 @@ pub fn s3_build_settings(dir: &str, size: &str, error_log: &str) -> Vec<(String,
         ("SCCACHE_CACHE_SIZE".to_string(), size.to_string()),
         ("SCCACHE_ERROR_LOG".to_string(), error_log.to_string()),
     ];
-    v.extend(paddock_ci_config::settings::sccache::survival_vars(true));
+    v.extend(survival_vars(true, JOBS_SERVER));
     v
 }
 
@@ -1038,7 +1042,7 @@ impl Step<'_> {
             let c = pass_sccache(c, &job_env);
             // One shared way to start a server that may serve S3 (local_sccache.rs, also the agents' server).
             let s3 = !s3_keys.is_empty();
-            server_env(c, server_settings.as_deref().unwrap_or(&settings), s3, &s3_keys)
+            server_env(c, server_settings.as_deref().unwrap_or(&settings), s3, JOBS_SERVER, &s3_keys)
         };
         let version = self.run(&call("--version")).and_then(answer);
         if let Some(v) = self.or_say(version, "sccache's version is not known") {
@@ -1114,7 +1118,7 @@ impl Step<'_> {
         }
         // The start call has them too ([`server_env`]); with the store the settings hold them already ([`s3_build_settings`]).
         if server_settings.is_none() {
-            settings.extend(paddock_ci_config::settings::sccache::survival_vars(false));
+            settings.extend(survival_vars(false, JOBS_SERVER));
         }
         self.append("GITHUB_ENV", &env_lines(&listen, &settings, windows, incremental))
     }
@@ -1577,6 +1581,15 @@ fn write_try(dir: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// A job without work for its whole life keeps its server, and with it the numbers that its last step reads.
+    #[test]
+    fn a_jobs_server_ends_by_itself_and_not_before_its_job_can() {
+        let IdleEnd::AfterSecs(secs) = JOBS_SERVER else {
+            panic!("it never ends");
+        };
+        assert!(secs > crate::slots::RUNNER_JOB_TIMEOUT_SECS, "{secs}");
+    }
+
     /// Without the lockfiles every kept crate would look like one that nothing names, and those are removed.
     #[test]
     fn the_kept_crates_stay_when_the_lockfiles_cannot_be_read() {
@@ -1876,7 +1889,7 @@ mod tests {
         }
         for want in [
             "SCCACHE_DIR=/sccache",
-            "SCCACHE_IDLE_TIMEOUT=0",
+            "SCCACHE_IDLE_TIMEOUT=12600",
             "AWS_EC2_METADATA_DISABLED=true",
             "SCCACHE_ERROR_LOG=/tmp/sccache-error.log",
         ] {

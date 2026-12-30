@@ -1,5 +1,5 @@
 use super::super::known::{self, Evidence, Lookups};
-use super::super::train_split::Landing;
+use super::super::train_split::{Landing, RowSet};
 use super::super::{PrePushArgs, command_in, node_env_problem};
 use crate::git::git_text;
 use paddock_cli::Exit;
@@ -1135,6 +1135,74 @@ pub(super) fn rows_with(r: &Path, stdin: Option<&str>, with: impl Fn(&mut PrePus
     let mut ran = gates.ran.lock().unwrap().clone();
     ran.sort();
     (ran, rep)
+}
+
+/// A push of `stdin`, or a run by hand, with another tool than main's: the rows started, and the report. `main-reads` ends with 5 or 6.
+fn with_another_tool(r: &Path, stdin: Option<&str>, set: Option<RowSet>, warns: bool) -> (Vec<String>, paddock_cli::Report) {
+    let gates = super::Fake {
+        fail: if warns { vec!["main-reads".into()] } else { vec![] },
+        ..standin_dev()
+    };
+    let a = PrePushArgs {
+        root: Some(r.to_path_buf()),
+        refs_from_stdin: stdin.is_some(),
+        set,
+        no_reuse: true,
+        ..args()
+    };
+    let mut look = fake(None, Err("no run"));
+    look.landing = Landing::Landable;
+    look.mains_tool = Err("this one (a) is not main's (b)".into());
+    let off = crate::local_sccache::Lazy::off();
+    let rep = command_in(&a, r, stdin.unwrap_or_default(), &look, off, Some(&gates)).unwrap();
+    let ran = gates.ran.lock().unwrap().clone();
+    (ran, rep)
+}
+
+/// Roadmap 1910: when main's tool is another build, a branch's push and a run by hand ask it, and what it says stops nothing: the push ends
+/// with 0, the row is no pass, and its name stands on the last line. With main's own build, at a landing and in a push to main it isn't asked.
+#[test]
+fn graph_main_reads_warns_and_stops_no_push() {
+    let (_d, r, old, head) = repo_with_a_crate();
+    let zero = "0".repeat(40);
+    let push = format!("refs/heads/x {head} refs/heads/feat/x {zero}\n");
+    let shown = |rep: &paddock_cli::Report| {
+        let gates = rep.data["gates"].as_array().unwrap();
+        gates.iter().find(|g| g["id"] == "main-reads").unwrap().clone()
+    };
+    let asked = |ran: &[String]| ran.iter().filter(|id| *id == "main-reads").count();
+    for stdin in [Some(push.as_str()), None] {
+        let (ran, rep) = with_another_tool(&r, stdin, None, true);
+        assert_eq!(asked(&ran), 1, "{stdin:?}: {ran:?}");
+        assert_eq!(rep.exit, Exit::Ok, "{}", rep.text);
+        assert_eq!(shown(&rep)["verdict"], "warning", "{}", rep.text);
+        assert_eq!(rep.data["warned"], 1);
+        assert_eq!(rep.data["failed"], 0);
+        let last = rep.text.lines().last().unwrap();
+        assert_eq!(last, "WARNING (1, stops nothing, see above): main-reads");
+        assert!(rep.text.contains("Safe to push."), "{}", rep.text);
+        assert!(!rep.text.contains("ok            main-reads"), "never a pass: {}", rep.text);
+    }
+    // The control: it passes, and nothing is said.
+    let (ran, rep) = with_another_tool(&r, Some(&push), None, false);
+    assert_eq!((asked(&ran), rep.exit), (1, Exit::Ok), "{}", rep.text);
+    assert!(shown(&rep)["verdict"] == "passed" && !rep.text.contains("WARNING"), "{}", rep.text);
+
+    let to_main = format!("refs/heads/x {head} refs/heads/main {old}\n");
+    for (name, stdin, set) in [("land", None, Some(RowSet::Land)), ("main", Some(to_main.as_str()), None)] {
+        let (ran, rep) = with_another_tool(&r, stdin, set, true);
+        assert_eq!(asked(&ran), 0, "{name}");
+        assert!(shown(&rep)["verdict"] == "skipped", "{name}: {}", rep.text);
+        assert!(
+            rep.text.contains("at a landing main's own tool judges the branch"),
+            "{name}: {}",
+            rep.text
+        );
+    }
+    // The same build as main's: `rows_with` says so.
+    let (ran, rep) = rows_with(&r, Some(&push), |_| {});
+    assert_eq!(asked(&ran), 0);
+    assert!(rep.text.contains("the same build as main's tool"), "{}", rep.text);
 }
 
 /// How often a push of `stdin` made the tree ready.

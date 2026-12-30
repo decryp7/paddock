@@ -2,7 +2,9 @@
 //! Everything that the report of a run needs from the server, read once and here alone: the sections of the page ask for nothing.
 
 use super::before;
+use super::compare;
 use super::dev_waits::{held, may_be_told};
+use super::earlier_pages::EarlierPages;
 use super::facts::{self, Digest, Raw, digest, in_order, micros, ran};
 use super::log::{Asked, Sent, machines_at_red, red_of};
 use super::model::Micros;
@@ -81,13 +83,17 @@ pub(super) fn raw(c: &mut Client<'_>, place: Place<'_>, id: u64) -> Result<Raw, 
         planned: place.settings.workflow.clone(),
         near: Ok(Vec::new()),
         earlier: Ok(Vec::new()),
+        usual: Ok(Vec::new()),
         logs,
         scope,
         message,
         secrets: place.secrets,
         now: place.now,
     };
-    raw.earlier = before::read(c, &raw.run, &facts::could_not_look(&raw));
+    let mut pages = EarlierPages::of(&raw.run);
+    let earlier = before::read(c, &raw.run, &mut pages, &facts::could_not_look(&raw));
+    let usual = compare::read(c, &raw.run, &mut pages);
+    (raw.earlier, raw.usual) = (earlier, usual);
     // The list of every run's jobs costs a third of all requests, so it is read only when a job of another run may explain something.
     if facts::asks_for_others(&raw) {
         raw.near = match (created, last) {

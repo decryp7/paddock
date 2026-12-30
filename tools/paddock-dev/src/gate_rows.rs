@@ -60,6 +60,8 @@ pub struct RowKind {
     /// guards may be taken out) runs these rows and no other ([`runs_on_red_proof`]). Without this mark a new row is left out there; every
     /// other push runs it.
     pub reads_only: bool,
+    /// The row only warns: whatever it ends with but a pass is shown as a warning and stops no push ([`only_warns`]).
+    pub only_warns: bool,
 }
 
 const fn fixed(name: &'static str) -> RowKind {
@@ -74,6 +76,7 @@ const fn fixed(name: &'static str) -> RowKind {
         static_first: false,
         tree_tool: false,
         reads_only: false,
+        only_warns: false,
     }
 }
 
@@ -207,6 +210,12 @@ pub const ROWS: &[RowKind] = &[
         reads_only: true,
         ..fixed("unresolved-imports")
     },
+    // Roadmap 1910, rule 135: a warning, because a branch that carries a reader and its data is right to be pushed; the stop is `./dev land`'s.
+    // Not `reads_only`: it starts the branch's own tool when main's refuses, and a red proof is checked by main's tool anyway.
+    RowKind {
+        only_warns: true,
+        ..fixed("main-reads")
+    },
     fixed("pitwall-deny"),
     RowKind {
         reads: Reads::Tree,
@@ -299,6 +308,11 @@ pub fn runs_with_tree_tool(id: &str) -> bool {
 /// Whether a red proof (`measure/*`) runs the row `id` ([`RowKind::reads_only`]); an unknown row is left out.
 pub fn runs_on_red_proof(id: &str) -> bool {
     kind_of(id).is_some_and(|k| k.reads_only)
+}
+
+/// Whether the row `id` can only warn ([`RowKind::only_warns`]).
+pub fn only_warns(id: &str) -> bool {
+    kind_of(id).is_some_and(|k| k.only_warns)
 }
 
 /// The kind named `name` exactly (a first word of an id, or a whole fixed id).
