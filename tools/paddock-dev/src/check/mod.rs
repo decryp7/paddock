@@ -33,6 +33,7 @@ pub mod outcome;
 pub mod record;
 pub mod report;
 pub mod scan;
+pub mod sync;
 pub mod tree;
 pub mod undone;
 pub mod util;

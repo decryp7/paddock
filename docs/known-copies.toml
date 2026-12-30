@@ -1412,6 +1412,19 @@ status = "built"
   note = "C23 (conformance/src/checks/C23-process.mjs) and `paddock-conformance commit-lint` still read it. The Rust test both_programs_say_the_same_of_every_kind_of_message holds both to the same words. Goes with roadmap 1705."
 
 [[mechanism]]
+id = "doc-blocks"
+title = "The shared doc blocks in the apps' documents: what the text of a block is, how a copy stands against it and how it is written"
+canonical = "tools/paddock-dev"
+paths = ["tools/paddock-dev/src/check/sync/**"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["conformance/src/sync/blocks.mjs", "conformance/src/sync/fill.mjs", "conformance/src/sync/plan.mjs"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "C23 (conformance/src/checks/C23-process.mjs) reads it. The Rust test both_programs_find_and_make_the_same_for_every_app compares both over every app's documents. Goes with roadmap 1705."
+
+[[mechanism]]
 id = "contract-key-twice"
 title = "Reading a CI contract (paddock.ci.json) of this tree: a key that one object holds twice is refused with both lines"
 canonical = "tools/paddock-dev"
