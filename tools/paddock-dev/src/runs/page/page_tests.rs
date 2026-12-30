@@ -174,6 +174,7 @@ fn a_run_has_the_sign_of_a_warning_only_for_tests_that_are_news() {
         let test = |before: &Known<Before>| BlindTest {
             what: "a_test".into(),
             why: "no server".into(),
+            places: Places { looked: 0, blind: 1 },
             before: before.clone(),
         };
         r.not_measured.as_mut().unwrap().blind.push(Blind {
@@ -198,7 +199,20 @@ fn a_run_has_the_sign_of_a_warning_only_for_tests_that_are_news() {
         (
             true,
             format!(
-                "{head}1 test could not check what it is for. tests decided the end.\nIn run 6, 1 of these tests could, or it did not run there."
+                "{head}1 test could not check what it is for. tests decided the end.\nIn run 6, 1 of these tests could, or did not run there."
+            )
+        )
+    );
+    let there = Places { looked: 1, blind: 1 };
+    let less = Ok(Before::Better((6, there)));
+    let other = Ok(Before::OtherReason((6, "no colour".into())));
+    assert_eq!(
+        page_of(&[less.clone(), other, less]),
+        (
+            true,
+            format!(
+                "{head}3 tests {of}\nIn run 6, 2 of these tests could look in more places, or could not in fewer.\n\
+                 In run 6, 1 of these tests could not for another reason."
             )
         )
     );
@@ -207,7 +221,7 @@ fn a_run_has_the_sign_of_a_warning_only_for_tests_that_are_news() {
         (
             true,
             format!(
-                "{head}4 tests {of}\nIn run 6, 1 of these tests could, or it did not run there.\n\
+                "{head}4 tests {of}\nIn run 6, 1 of these tests could, or did not run there.\n\
                  Whether 3 of these tests could before is not known: no earlier run has a page yet"
             )
         )

@@ -14,8 +14,8 @@ use super::programs::JobPrograms;
 use super::repeat;
 use super::report::{
     Asked, Blind, BlindTest, BusyShare, CacheUse, Cause, Chain, Counted, Curve, Failure, Gap, Here, Holder, Job, JobAt, JobLoad, Kind,
-    LastLine, LeftOut, Link, Load, Machine, NotMeasured, OtherWork, Outcome, Program, Quiet, Repeat, Report, Run, RunOutcome, Share, Step,
-    Time, TimePart, Used, Wait, WaitedFor, Warned,
+    LastLine, LeftOut, Link, Load, Machine, NotMeasured, OtherWork, Outcome, Places, Program, Quiet, Repeat, Report, Run, RunOutcome,
+    Share, Step, Time, TimePart, Used, Wait, WaitedFor, Warned,
 };
 use super::schedule;
 use super::step_begin;
@@ -23,8 +23,9 @@ use super::warnings;
 use super::worklog::{self, Kinds, Span};
 use crate::ci_runs::client::{JobTimes, ListedJob, RunInfo, WholeJob};
 use crate::ci_runs::job_record::RECORD_STEP;
-use crate::ci_runs::step::looks::{Blinds, blinds, warns};
+use crate::ci_runs::step::looks::{self, Blinds, blinds, warns};
 use crate::job_outcome::JobOutcome;
+use crate::nextest_log;
 use crate::run_scope::Declared;
 use crate::shown::{Known, Shown, log_text, safe};
 use paddock_cli::outcome::Measured;
@@ -95,6 +96,8 @@ pub(super) struct Digest {
     pub warned: Vec<String>,
     /// Its tests that could not look.
     pub blinds: Blinds,
+    /// Its tests that ended well, each as often as it did: a test that could not look is among them.
+    pub passed: Vec<String>,
     /// How many tests its test runs ran and left out; `None` when no test run has a sum.
     pub tests: Option<Counted>,
 }
@@ -138,6 +141,7 @@ pub(super) fn digest(log: &str, job: &JobTimes, kinds: &Kinds) -> Digest {
             .filter(|l| blinds.tests.is_empty() || !warns(l))
             .collect(),
         blinds,
+        passed: nextest_log::passes(log),
         tests,
     }
 }
@@ -982,12 +986,36 @@ impl<'a> Facts<'a> {
         Ok(of.into_iter().filter_map(curve).collect())
     }
 
+    /// What the job `i` asks of its machine.
+    fn labels(&self, i: usize) -> Vec<Shown> {
+        self.raw.jobs[i].timed.labels.iter().map(|l| self.safe(l)).collect()
+    }
+
     /// The question whether this test of the job `i` could look before.
-    fn asked_of(&self, i: usize, test: &crate::ci_runs::step::looks::Blind) -> before::Asked {
+    fn asked_of(&self, i: usize, test: &looks::Blind) -> before::Asked {
+        let (job, labels) = (self.safe(&self.raw.jobs[i].times.name), self.labels(i));
+        let (mut ended, mut blind, mut unread) = (0, 0, false);
+        for k in (0..self.raw.jobs.len()).filter(|k| ran(&self.raw.jobs[*k])) {
+            match self.of_log(k) {
+                Ok(Some(d)) if before::one_system((&self.safe(&self.raw.jobs[k].times.name), &self.labels(k)), (&job, &labels)) => {
+                    ended += d.passed.iter().filter(|t| **t == test.test).count();
+                    blind += d.blinds.tests.iter().filter(|b| b.test == test.test).count();
+                }
+                Ok(_) => {}
+                // conformance: dropped-error — "Not measured" counts it, and the job itself has the reason
+                Err(_) => unread = true,
+            }
+        }
         before::Asked {
             test: self.safe(&test.test),
-            job: self.safe(&self.raw.jobs[i].times.name),
-            labels: self.raw.jobs[i].timed.labels.iter().map(|l| self.safe(l)).collect(),
+            job,
+            labels,
+            why: log_text(&self.raw.secrets, &test.why),
+            places: Places {
+                looked: ended.saturating_sub(blind),
+                blind,
+            },
+            unread,
         }
     }
 
@@ -1005,10 +1033,14 @@ impl<'a> Facts<'a> {
             // conformance: dropped-error — it is counted, and the job itself has the reason
             let Ok(Some(d)) = self.of_log(i) else { continue };
             out.logs.read += 1;
-            let test = |b: &crate::ci_runs::step::looks::Blind| BlindTest {
-                what: self.safe(&b.test),
-                why: log_text(&self.raw.secrets, &b.why),
-                before: self.known(before::of(&self.asked_of(i, b), &self.raw.earlier)),
+            let test = |b: &looks::Blind| {
+                let asked = self.asked_of(i, b);
+                BlindTest {
+                    before: self.known(before::of(&asked, &self.raw.earlier)),
+                    what: asked.test,
+                    why: asked.why,
+                    places: asked.places,
+                }
             };
             if d.blinds != Blinds::default() {
                 out.blind.push(Blind {
