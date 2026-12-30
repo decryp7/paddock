@@ -263,9 +263,10 @@ pub fn run_with(
     let mut child_env = job_env(env);
     if args.project == "conformance" && contract.get("conformance").is_some() {
         match contract::conformance_args(&contract) {
-            Ok(a) => {
+            Ok(Some(a)) => {
                 child_env.insert(PADDOCK_CONFORMANCE_ARGS.name.into(), a[1..].join(" "));
             }
+            Ok(None) => {}
             Err(e) => return fail(out, e, "fix the `conformance` object in conformance/paddock.ci.json"),
         }
         match contract::conformance_rust_args(&contract) {

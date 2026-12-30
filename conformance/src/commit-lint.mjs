@@ -30,7 +30,7 @@ export const ATTRIBUTION = [
 
 /**
  * Whether a subject says the commit re-lands work (any case): `revert: reapply ...` (with an optional scope and `!`), git's
- * `Reapply "..."`, or `Revert "Revert ..."`. The same rule as `is_reland_subject` in tools/paddock-dev/src/merge_check/reland.rs;
+ * `Reapply "..."`, or `Revert "Revert ..."`. The same rule as `is_reland_subject` in tools/paddock-dev/src/trailers.rs;
  * both read conformance/reland-cases.json in their tests (docs/known-copies.toml, mechanism reland-rule).
  */
 export function isRelandSubject(subject) {
@@ -38,7 +38,7 @@ export function isRelandSubject(subject) {
   return /^(?:reapply "|revert "revert |revert(?:\([^)]*\))?!?: reapply)/.test(s);
 }
 
-/** The commit names git's `This reverts commit <hex>` lines give (7 to 64 hex digits, any indent): `trailer_targets` of reverted_base.rs. */
+/** The commit names git's `This reverts commit <hex>` lines give (7 to 64 hex digits, any indent): `trailer_targets` of trailers.rs. */
 export function revertsTargets(message) {
   return [...message.matchAll(/^[^\S\n]*This reverts commit ([0-9A-Fa-f]{7,64})(?![0-9A-Fa-f])/gm)].map((m) => m[1]);
 }

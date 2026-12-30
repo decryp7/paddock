@@ -54,7 +54,8 @@ pub struct RowKind {
     pub static_first: bool,
     /// A self-check row (decision 766 a): it reads the tree's own registers (the gate register, the generators and their goldens), so
     /// when the caller names the tree's own tool (`--tree-tool`, `./dev land` on a merged tree) the row runs with that tool, which knows
-    /// every key the tree's registers use; every other row stays with the program that plans it. Read through [`runs_with_tree_tool`].
+    /// every key the tree's registers use. So does `keychain`: the reviewed crates of C99 are tables in the tree's own code
+    /// (`check::util::keychain_graph`), and a branch that adds one is judged by its table, not by main's. Every other row stays with the program that plans it. Read through [`runs_with_tree_tool`].
     pub tree_tool: bool,
     /// The row only reads the checked tree: it starts none of its programs, scripts, build scripts or tests. A red proof (`measure/*`, whose
     /// guards may be taken out) runs these rows and no other ([`runs_on_red_proof`]). Without this mark a new row is left out there; every
@@ -153,7 +154,10 @@ pub const ROWS: &[RowKind] = &[
         reads_only: true,
         ..fixed("secrets")
     },
-    fixed("keychain"),
+    RowKind {
+        tree_tool: true,
+        ..fixed("keychain")
+    },
     RowKind {
         static_first: true,
         main_push: true,
@@ -217,10 +221,6 @@ pub const ROWS: &[RowKind] = &[
         ..fixed("main-reads")
     },
     fixed("pitwall-deny"),
-    RowKind {
-        reads: Reads::Tree,
-        ..fixed("pitwall-scripts")
-    },
 ];
 
 /// The CI job and step that run the same tests as a slow row for the same reach: the one reason a row may leave the required local set
@@ -441,9 +441,7 @@ mod tests {
         for first in ["conformance", "gates-register", "member-audits"] {
             assert_eq!(reads_of(first), Reads::Base, "{first}");
         }
-        for first in ["conformance-tests", "pitwall-scripts"] {
-            assert_eq!(reads_of(first), Reads::Tree, "{first}");
-        }
+        assert_eq!(reads_of("conformance-tests"), Reads::Tree);
         for first in ["fmt", "tests", "commit-lint", "unknown"] {
             assert_eq!(reads_of(first), Reads::Nothing, "{first}");
         }

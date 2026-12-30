@@ -288,8 +288,55 @@ fn a_retired_check_leaves_no_entry_in_the_tooling_list_skip_or_strict() {
     );
 }
 
+/// An id in `conformance.skip` stays skipped when its check moves to this host: the entry stays with its reason, and the id is in neither
+/// list of what runs.
+#[test]
+fn a_skipped_check_that_only_this_host_has_stays_skipped() {
+    let js = std::collections::BTreeSet::from(["C07".to_string()]);
+    let text = r#"{"conformance": {"skip": {"C07": "a", "C99": "its own job", "C998": "gone"}, "rust": [], "strict": ["C99", "C39"]}}"#;
+    let out: serde_json::Value = serde_json::from_str(&lists::contract_text(text, &["C39", "C99"], &js).unwrap()).unwrap();
+    assert_eq!(
+        out["conformance"],
+        serde_json::json!({"skip": {"C07": "a", "C99": "its own job"}, "rust": ["C39"], "strict": ["C39"]})
+    );
+    // A `skip` in another form is refused: read as "nothing is skipped", it would put every skipped check into `rust`.
+    for odd in [r#"["C99"]"#, r#""C99""#, r#"{"C99": true}"#] {
+        let text = format!(r#"{{"conformance": {{"skip": {odd}}}}}"#);
+        let why = lists::contract_text(&text, &["C99"], &js).unwrap_err();
+        assert!(why.contains("conformance/paddock.ci.json: `conformance.skip`"), "{odd}: {why}");
+    }
+}
+
 /// Positive control (ER-33): a hand edit of a derived list is flagged by `--check` (`./dev gen check`), names the file and the command,
 /// and changes nothing; writing restores it.
+/// The day the JavaScript host goes, its folder goes with it. A folder that is missing while the contract still names its checks is a fault.
+#[test]
+fn without_the_javascript_checks_the_lists_are_written_only_when_the_contract_names_none() {
+    let d = copy_of_the_lists();
+    std::fs::remove_dir_all(d.path().join(lists::JS_CHECKS)).unwrap();
+    let said = lists::generate(d.path(), &check::registry()).unwrap_err();
+    assert!(
+        said.contains("conformance/src/checks is not there") && said.contains("still names checks of it"),
+        "{said}"
+    );
+    let contract = d.path().join(CONTRACT);
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&contract).unwrap()).unwrap();
+    json["conformance"]["only"] = serde_json::json!([]);
+    std::fs::write(&contract, json.to_string()).unwrap();
+    let out = lists::generate(d.path(), &check::registry()).unwrap();
+    let written: serde_json::Value = serde_json::from_str(&out[0].1).unwrap();
+    let rust: Vec<&str> = written["conformance"]["rust"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        rust.contains(&"C202") && !rust.contains(&"C99"),
+        "C99 stays with its own step: {rust:?}"
+    );
+}
+
 #[test]
 fn a_hand_edit_of_the_tooling_list_is_flagged() {
     let d = copy_of_the_lists();

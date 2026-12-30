@@ -39,7 +39,7 @@ Composite actions and reusable workflows of the Paddock apps (plan X10). An app'
 | `tauri-bundle` | `tauri build` with or without updater signing (hardened runtime on only with a real Apple identity), `npm ci` at `root`, installers in `dist/`, version check; for NSIS, no shipped .exe or .dll imports the VC++ runtime (ADR 0032) | Pitwall `scripts/ci/tauri-bundle.sh`, Pitcrew's bundle step |
 | `macos-verify` | `codesign --verify --deep --strict` on the .app and the DMG, sidecars with `--self-test` (rule 23) | `macos-verify-bundle.sh` copies |
 | `install-test-browser` | the pinned Chrome for Testing (SHA-256 checked), `<APP>_REQUIRE_TEST_BROWSER=1` | Debrief's `install-test-browser.mjs` |
-| `keychain` | conformance C99 (no macOS Keychain, ADR 0057): the one command of ci.yml's `c99` job and of every release path, `scope` = the app's folder on a release (ER-31) | new |
+| `keychain` | conformance C99 (no macOS Keychain, ADR 0057): ci.yml's job `quick` runs it with `./dev`, a release path with node (until roadmap 1706) and `scope` = the app's folder | new |
 | `conformance` | `paddock-conformance` with the Paddock checkout, summary in the job | new |
 | `publish-release` | release notes with the First launch block (and an app's `notes-extra`), `latest.json`, the Gitea release for `v*` or `<app>-v*` tags, `latest.json` also on the moving `<app>-latest` release | the release job's steps |
 | `host-cleanup` | this job's stray processes (patterns anchored on `{tmp}`, `{build}` or `{slot}`), temp folders and build outputs on a host runner, never another job's | Pitwall `macos-cleanup.sh` |
@@ -75,7 +75,7 @@ An app on the kit has no gates workflow of its own and no copy of a kit script. 
 3. **Delete the copies**, after checking each is the kit's (diff it; port any behaviour the copy has and the kit lacks into the kit as a
    parameter or a default, with a test in `conformance/test/`, never keep the copy): `scripts/release/*` (`conformance/release/`),
    `scripts/ci/macos-verify-bundle.sh` (`conformance/release/macos-verify-bundle.sh`), `scripts/commit-lint.mjs`
-   (`paddock-conformance commit-lint`, run by the push gate and by C23 in `ci.yml`'s conformance job), `scripts/export-diagrams.sh`
+   (`./dev conformance commit-lint`, run by the push gate and by C23 in `ci.yml`'s conformance job), `scripts/export-diagrams.sh`
    (`diagrams/scripts/export-diagrams.sh`, run from the app folder with an absolute source), `scripts/check-index.mjs`
    (`conformance/ci/check-index.mjs`, called from `tauri.conf.json`'s `beforeBuildCommand`), and the old workflow.
 4. **Keep what is the app's own**: `sidecar.mjs` (it uses the shared `cargoTargetDir`), bootstrap and verify scripts for the service

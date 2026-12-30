@@ -1,4 +1,4 @@
-//! The reasons a merge message can give for a deliberate drop (ADR 0089: a reason is data, never prose the check guesses at).
+//! What a commit message says to our tools: the reasons a merge message can give for a deliberate drop (ADR 0089: a reason is data, never prose the check guesses at).
 //!
 //! - `Tests-removed: <test name>: <reason>`
 //! - `Hunks-dropped: <path>: <reason>` (a folder with a trailing slash covers the files under it)
@@ -29,6 +29,33 @@ pub const RELAND: &str = "Paddock-Reland";
 
 /// `Paddock-Trial-Activate`: the apps a trial merge switches on in `docs/ci-active-apps.toml` (user decision 306).
 pub const TRIAL_ACTIVATE: &str = "Paddock-Trial-Activate";
+
+/// Whether a subject says the commit re-applies work (any case): `revert: reapply ...` (scope and `!` allowed), git's `Reapply "..."`, or the default
+/// subject of `git revert` of a revert, `Revert "Revert ..."` (what a refused author is told to run).
+pub fn is_reland_subject(subject: &str) -> bool {
+    let s = subject.trim().to_ascii_lowercase();
+    if s.starts_with("reapply \"") || s.starts_with("revert \"revert ") {
+        return true;
+    }
+    // `revert: reapply ...`, with an optional `(scope)` and `!` (what conformance/src/commit-lint.mjs accepts).
+    let Some(mut rest) = s.strip_prefix("revert") else { return false };
+    if let Some(scoped) = rest.strip_prefix('(') {
+        let Some((_, after)) = scoped.split_once(')') else { return false };
+        rest = after;
+    }
+    rest.strip_prefix('!').unwrap_or(rest).starts_with(": reapply")
+}
+
+/// The commit names a message reverts, from git's own line `This reverts commit <hex>` (7 to 64 hex digits, as written).
+pub fn trailer_targets(message: &str) -> Vec<String> {
+    const KEY: &str = "This reverts commit ";
+    message
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix(KEY))
+        .map(|rest| rest.chars().take_while(char::is_ascii_hexdigit).collect::<String>())
+        .filter(|h| (7..=64).contains(&h.len()))
+        .collect()
+}
 
 /// The apps the commit message's `Paddock-Trial-Activate` trailers name (comma separated), read as every other trailer is.
 pub fn trial_activated(message: &str) -> Vec<String> {
@@ -245,6 +272,68 @@ pub fn measurement_refusal(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reland_subject_is_reapply_in_either_form_and_nothing_else() {
+        for yes in [
+            "revert: reapply \"feat: x\"",
+            "Reapply \"feat: x\"",
+            "REAPPLY \"x\"",
+            "  revert: Reapply x",
+            "Revert \"Revert \"feat: x\"\"",
+        ] {
+            assert!(is_reland_subject(yes), "{yes}");
+        }
+        for no in [
+            "Revert \"feat: x\"",
+            "feat: reapply x",
+            "fix: reapplying",
+            "revert: x",
+            "reapply: x",
+        ] {
+            assert!(!is_reland_subject(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn the_trailer_is_read_not_the_subject_and_short_shas_and_indents_count() {
+        let full = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            trailer_targets(&format!("Revert \"x\"\n\nThis reverts commit {full}.\n")),
+            vec![full.to_string()]
+        );
+        assert_eq!(
+            trailer_targets("Revert \"x\"\n\n  This reverts commit abc1234, reversing\n"),
+            vec!["abc1234".to_string()]
+        );
+        assert!(trailer_targets("Revert \"x\"\n\nbecause").is_empty());
+        assert!(
+            trailer_targets("This reverts commit abc12").is_empty(),
+            "too short to name a commit"
+        );
+    }
+
+    /// The table `conformance/src/commit-lint.mjs` reads too (docs/known-copies.toml, mechanism `reland-rule`).
+    const CASES: &str = include_str!("../../../conformance/reland-cases.json");
+
+    #[test]
+    fn the_shared_case_table_gives_the_same_answers_as_the_javascript_rule() {
+        let table: serde_json::Value = serde_json::from_str(CASES).unwrap();
+        let subjects = table["subjects"].as_array().unwrap();
+        let trailers = table["trailers"].as_array().unwrap();
+        // The table is not empty and has both outcomes: a table read as nothing would pass every loop below.
+        assert!(subjects.len() > 10 && trailers.len() > 5);
+        assert!(subjects.iter().any(|c| c["reland"] == true) && subjects.iter().any(|c| c["reland"] == false));
+        for c in subjects {
+            let subject = c["subject"].as_str().unwrap();
+            assert_eq!(is_reland_subject(subject), c["reland"].as_bool().unwrap(), "{subject}");
+        }
+        for c in trailers {
+            let message = c["message"].as_str().unwrap();
+            let want: Vec<&str> = c["targets"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
+            assert_eq!(trailer_targets(message), want, "{message}");
+        }
+    }
 
     #[test]
     fn a_sync_ref_splits_into_member_and_sha_and_a_flat_one_does_not() {

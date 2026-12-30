@@ -855,7 +855,7 @@ fn the_self_check_rows_run_with_the_trees_own_tool_when_one_is_named() {
         goldens: Ok(vec!["check-lists".into()]),
         ..facts()
     };
-    let unrelated = json!({"conformance": false, "apps": [], "packages": {}});
+    let unrelated = json!({"conformance": false, "apps": [], "packages": {}, "c99": true});
     let planned = plan_gates(&unrelated, &change(&["tools/paddock-dev/src/lib.rs"]), &f);
     let program = |id: &str| {
         run_gates(&planned)
@@ -867,6 +867,7 @@ fn the_self_check_rows_run_with_the_trees_own_tool_when_one_is_named() {
     };
     assert_eq!(program("gates-register"), "/tree/paddock-dev");
     assert_eq!(program("goldens"), "/tree/paddock-dev");
+    assert_eq!(program("keychain"), "/tree/paddock-dev", "its tables of reviewed crates");
     assert_eq!(program("registrations"), "/x/dev", "a row of shared state stays with this program");
     assert_eq!(program("conformance"), "/x/dev");
     // Control: with no tree tool named, every dev row is this program.
@@ -900,8 +901,9 @@ fn a_push_plans_the_secret_search_and_c99() {
     let planned = plan_gates(&with_c99, &change(&["apps/dyno/app/src-tauri/Cargo.toml"]), &facts());
     assert_eq!(row(&planned, "secrets").args, ["check", "secrets", "--range", "abc..HEAD"]);
     let keychain = row(&planned, "keychain");
-    assert_eq!(keychain.program, "node");
-    assert_eq!(keychain.args.last().map(String::as_str), Some("C99"), "{:?}", keychain.args);
+    assert_eq!(keychain.program, facts().dev_exe.unwrap(), "no node");
+    assert_eq!(keychain.args, ["conformance", "--app", "paddock", "--root", ".", "--only", "C99"]);
+    assert_eq!(keychain.env, [("RUSTC_WRAPPER".to_string(), String::new())]);
     assert!(
         crate::gate_rows::is_static_first("secrets"),
         "a value found stops the push before any build"
@@ -920,12 +922,17 @@ fn a_push_plans_the_secret_search_and_c99() {
     };
     let planned = plan_gates(&plan(), &none, &facts());
     assert!(skipped(&planned, "secrets") && skipped(&planned, "keychain"), "{planned:?}");
-    // A check whose npm packages are missing has not looked.
+    // It needs no npm packages; without the program itself it has not looked.
     let missing = Facts {
         conformance_env: Some("no node_modules".into()),
         ..facts()
     };
-    let planned = plan_gates(&with_c99, &change(&[]), &missing);
+    row(&plan_gates(&with_c99, &change(&[]), &missing), "keychain");
+    let lost = Facts {
+        dev_exe: Err("gone".into()),
+        ..facts()
+    };
+    let planned = plan_gates(&with_c99, &change(&[]), &lost);
     assert!(
         planned
             .iter()

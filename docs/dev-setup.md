@@ -56,7 +56,8 @@ every push that sends or deletes something, and so the guard that refuses a push
 hook whose own list of pushed files is empty, which is the case for a sha pushed from a checkout at its upstream. `scripts/setup-dev.sh`
 reports a missing or different hook, and a person's `./dev check --pre-push` prints a `::warning::` for one.
 
-The command also puts a copy of the tool beside the hook (`<git common dir>/paddock/hooks/`). The hook asks it for main's tool when a red proof (`measure/*`)
+The command also puts a copy of the tool beside the hook (`<git common dir>/paddock/hooks/`). lefthook's `commit-msg` asks it about each commit message, so that
+a commit needs neither Node nor code that compiles; without it `./dev` of the worktree is asked ([tools/githooks](../tools/githooks/README.md)). The pre-push hook asks it for main's tool when a red proof (`measure/*`)
 is pushed, so run it from a checkout of `origin/main`, without `--local`. Nothing runs it by itself. Until it has run, the older hook starts the worktree's own
 tool. That tool refuses a red proof only when its branch already holds this change (roadmap 1810); an older branch is still checked by its own tool.
 

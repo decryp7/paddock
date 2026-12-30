@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C99"
+ ],
+ "findings": [
+  {
+   "check": "C99",
+   "severity": "warn",
+   "rule": 72,
+   "file": ".",
+   "line": 1,
+   "message": "not measured: the macOS dependency graph layers were skipped (--no-graph); only the manifest and source scans ran",
+   "fix": "Run without --no-graph where the cargo registry is reachable; CI never skips them."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 1
+}
