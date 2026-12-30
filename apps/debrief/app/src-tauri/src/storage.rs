@@ -242,17 +242,11 @@ fn process_alive(pid: u32) -> bool {
     pid == std::process::id() || paddock_proc::presence(pid).may_be_alive()
 }
 
-/// Store folders the windows have open.
-fn open_stores<R: Runtime>(app: &AppHandle<R>) -> Vec<PathBuf> {
-    app.try_state::<crate::windows::Windows>()
-        .map(|w| {
-            w.all()
-                .iter()
-                .filter_map(|win| win.engine.opened())
-                .map(|s| s.store_dir())
-                .collect()
-        })
-        .unwrap_or_default()
+/// Store folders the windows have open; `None` when there is nobody to ask, which is not "none".
+fn open_stores<R: Runtime>(app: &AppHandle<R>) -> Option<Vec<PathBuf>> {
+    let windows = app.try_state::<crate::windows::Windows>()?;
+    let open = windows.all();
+    Some(open.iter().filter_map(|win| win.engine.opened()).map(|s| s.store_dir()).collect())
 }
 
 /// Store folders autosaved sessions reopen.
@@ -274,7 +268,7 @@ pub async fn storage_stores<R: Runtime>(app: AppHandle<R>) -> CmdResult<stores::
     crate::sync::blocking("listing the stores", move || {
         let needs = stores::Needs {
             root: &root,
-            open: &open,
+            open: open.as_deref(),
             kept: kept.as_ref(),
             alive: &process_alive,
         };
@@ -300,7 +294,7 @@ pub async fn storage_stores_clear<R: Runtime>(app: AppHandle<R>, op: OpId, ids: 
     let result = crate::sync::blocking("removing the stores", move || {
         let needs = stores::Needs {
             root: &root,
-            open: &open,
+            open: open.as_deref(),
             kept: kept.as_ref(),
             alive: &process_alive,
         };
@@ -371,7 +365,8 @@ fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path, kept: &Nee
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let needs = stores::Needs {
         root,
-        open: &[],
+        // A store that a window opens meanwhile has the number of this process in its name, so it stays.
+        open: Some(&[]),
         kept: Ok(kept),
         alive: &process_alive,
     };

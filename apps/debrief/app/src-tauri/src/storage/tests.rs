@@ -283,7 +283,7 @@ fn a_clean_up_keeps_the_stores_and_names_the_session_that_cannot_be_read() {
     let clear = |kept: &Result<NeededStores, SessionUnread>| {
         let needs = stores::Needs {
             root: &root,
-            open: &[],
+            open: Some(&[]),
             kept: kept.as_ref(),
             alive: &process_alive,
         };
@@ -303,7 +303,7 @@ fn a_clean_up_keeps_the_stores_and_names_the_session_that_cannot_be_read() {
 fn clear_stores(root: &std::path::Path, kept: Result<NeededStores, SessionUnread>, ids: &[String]) -> stores::StoreClearResult {
     let needs = stores::Needs {
         root,
-        open: &[],
+        open: Some(&[]),
         kept: kept.as_ref(),
         alive: &process_alive,
     };
