@@ -1,5 +1,5 @@
-//! Makes an app for macOS by hand, to look at: puts it together, seals it without an identity and compares it. `./dev bundle` takes its
-//! place.
+//! Makes an app for macOS by hand, to look at: puts it together, seals it without an identity and compares it. The command `bundle` of
+//! the developer tool takes its place.
 //!
 //! ```text
 //! cargo run -p paddock-bundle --example app -- <bundle.toml> <version> <folder of the built programs> <new folder>

@@ -1,4 +1,5 @@
-//! Makes an installer for Windows by hand, to look at. With a part of the registry it is one for a test. `./dev bundle` takes its place.
+//! Makes an installer for Windows by hand, to look at. With a part of the registry it is one for a test. The command `bundle` of the
+//! developer tool takes its place.
 //!
 //! ```text
 //! cargo run -p paddock-bundle --example installer -- <bundle.toml> <version> <folder of the built programs> <makensis> <new folder> [<part of the registry>]

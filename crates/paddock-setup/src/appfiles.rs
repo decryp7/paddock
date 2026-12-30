@@ -5,6 +5,7 @@
 //! Only files that the list names go, and the folders that are empty then. Nothing outside the app's folder goes, and no link is followed.
 
 use crate::log::Sink;
+use paddock_env::{There, there};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::Path;
@@ -171,9 +172,18 @@ pub fn clean(folder: &Path, keep: Option<&AppFiles>, log: &mut dyn Sink) -> bool
     // A folder stands before what is in it, so backwards.
     for path in above.iter().rev() {
         let inside = folder.join(path);
-        let empty = std::fs::read_dir(&inside).is_ok_and(|mut inside| inside.next().is_none());
-        if let Some(Err(why)) = empty.then(|| std::fs::remove_dir(&inside)) {
-            say(format!("the empty folder {path} stays: {why}"));
+        match there(std::fs::read_dir(&inside).map(|mut inside| inside.next().is_none())) {
+            There::Yes(true) => {
+                if let Err(why) = std::fs::remove_dir(&inside) {
+                    say(format!("the empty folder {path} stays: {why}"));
+                }
+            }
+            There::Yes(false) | There::No => {}
+            There::NotKnown(why) => {
+                say(format!(
+                    "the folder {path} stays, whether it is empty is not known: {why}"
+                ));
+            }
         }
     }
     let written = if new.0.is_empty() {
@@ -356,6 +366,32 @@ mod tests {
         assert!(!clean(app.0.path(), Some(&files("app.exe\n")), &mut said));
         assert!(said.0[0].contains("is a link or no folder"), "{:?}", said.0);
         assert!(other.has("mine.txt") && app.has("data") && !app.has("link.txt"));
+    }
+
+    /// Whether a folder that can't be read is empty isn't known, so it stays, and the log says why.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_can_not_be_read_stays_and_the_log_says_why() {
+        use std::os::unix::fs::PermissionsExt;
+        let app = App::with(&["legal/old.txt"], "legal/old.txt\n");
+        let legal = app.0.path().join("legal");
+        std::fs::set_permissions(&legal, std::fs::Permissions::from_mode(0o300)).unwrap();
+        if std::fs::read_dir(&legal).is_ok() {
+            paddock_testkit::not_measured!(
+                "this user may read every folder",
+                "run the test as a user without special rights"
+            );
+        }
+        let mut said = Said::default();
+        clean(app.0.path(), None, &mut said);
+        assert!(app.has("legal"));
+        assert_eq!(said.0.len(), 2, "{:?}", said.0);
+        assert!(
+            said.0[1].starts_with("the folder legal stays, whether it is empty is not known: "),
+            "{:?}",
+            said.0
+        );
+        std::fs::set_permissions(&legal, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 
     #[test]
