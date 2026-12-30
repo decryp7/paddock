@@ -2076,6 +2076,7 @@ dependencies = [
  "paddock-env",
  "paddock-jobs",
  "paddock-limits",
+ "paddock-proc",
  "paddock-workspace-hack",
  "serde",
  "serde_json",
@@ -2262,6 +2263,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

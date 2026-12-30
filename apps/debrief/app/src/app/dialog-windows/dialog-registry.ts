@@ -11,9 +11,8 @@ import { DialogDef, defineDialog, type } from './dialog-def';
  * Every dialog of Debrief (ADR 0050, 0054): one `defineDialog` each, the whole contract in one place. The kind sets
  * modality, size, buttons and keys (see `kit/dialog-kind.ts`); `result` is what the opener's promise resolves to;
  * `backends` are the provider groups the dialog's window boots (`dialog-bootstrap.ts`); `commands` are the IPC commands
- * its component may call beyond the base set. `scripts/check-dialog-commands.mjs` checks the list against what the
- * component really reaches, in both directions, and `dialog-contracts.json` (generated, compared by a test) is what
- * Rust's guard reads. Adding a dialog = a component with a `dialogId` and one entry here.
+ * its component may call beyond the base set. `dialog-contracts.json` is the copy that Rust's guard reads; nothing
+ * compares the two since roadmap 1706, so no dialog is added here.
  */
 export const DIALOG_DEFS = [
   defineDialog({

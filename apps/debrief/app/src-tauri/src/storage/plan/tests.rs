@@ -43,7 +43,7 @@ fn folders(d: &Path, start: Option<SystemTime>) -> Folders {
         session_start: start,
         main_instance: true,
         previous_crash: false,
-        bundle_sources: Ok(Vec::new()),
+        bundle_sources: Ok(Vec::new().into()),
     }
 }
 
@@ -95,7 +95,7 @@ fn unresolved_folders_are_listed_but_not_clearable() {
         session_start: None,
         main_instance: true,
         previous_crash: false,
-        bundle_sources: Ok(Vec::new()),
+        bundle_sources: Ok(Vec::new().into()),
     };
     let cats = categories(&f);
     assert_eq!(cats.len(), 5);
@@ -243,7 +243,7 @@ fn a_bundle_that_a_saved_session_names_is_kept() {
     let linked = link_dir(&root.join("linked"), &link);
     sources.push(if linked { link } else { root.join("linked") }.join("manifest.json"));
     let mut f = folders(&d.0, Some(t.start));
-    f.bundle_sources = Ok(sources);
+    f.bundle_sources = Ok(sources.into());
     let r = clear_one(&f, CategoryId::BundleExtracts);
     assert_eq!((r.freed_bytes, r.skipped_count), (50, 2), "{r:?}");
     assert!(r.skipped.iter().all(|s| s.reason.contains("saved session")), "{r:?}");
@@ -263,7 +263,7 @@ fn a_bundle_whose_place_cannot_be_found_out_is_kept() {
     let mut f = folders(&d.0, Some(SystemTime::now() + Duration::from_secs(3600)));
     let r = clear_one(&f, CategoryId::BundleExtracts);
     assert!(r.skipped[0].reason.contains("could not look at it"), "{r:?}");
-    f.bundle_sources = Ok(vec![round.join("a.log")]);
+    f.bundle_sources = Ok(vec![round.join("a.log")].into());
     let why = clear_one(&f, CategoryId::BundleExtracts).error.unwrap();
     assert!(why.contains("a bundle that a saved session needs"), "{why}");
     assert!(round.symlink_metadata().is_ok());

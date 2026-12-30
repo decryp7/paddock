@@ -69,14 +69,6 @@ status = "built"
 adr = "0034"
 
   [[mechanism.copy]]
-  paths = ["apps/spotter/app/src-tauri/src/lib.rs", "apps/spotter/app/src-tauri/src/commands.rs"]
-  symbols = ["text:tauri_plugin_autostart"]
-  kind = "wiring"
-  owner = "spotter"
-  delete_by = "spotter-v1.1.0"
-  note = "MacosLauncher::LaunchAgent: translocated path and an unidentified Login Items row (Dyno F1/F3), no restore detection (B3)."
-
-  [[mechanism.copy]]
   paths = ["apps/pitwall/app/src-tauri/src/lib.rs", "apps/pitwall/app/src-tauri/src/start_at_login.rs"]
   symbols = ["text:tauri_plugin_autostart"]
   kind = "wiring"
@@ -253,14 +245,6 @@ adr = "0012"
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
 
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src-tauri/src/lib.rs"]
-  symbols = ["text:tauri_plugin_single_instance::init(|"]
-  kind = "wiring"
-  owner = "spotter"
-  delete_by = "spotter-v1.0.0"
-  note = "Spotter 1.0 uses paddock_window::tauri::second_instance."
-
 [[mechanism]]
 id = "window-manager"
 title = "Opening, listing, revealing and closing windows; what closing the last window does"
@@ -332,13 +316,6 @@ adr = "0012"
   delete_by = "pitcrew-v1.1.0"
   note = "Builds the tray by hand with TrayIconBuilder; Pitcrew 1.1 builds it through paddock-window and drops these items."
 
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src-tauri/src/tray.rs"]
-  symbols = ["item:build_menu", "item:create"]
-  owner = "spotter"
-  delete_by = "spotter-v1.0.0"
-  note = "Builds the tray by hand with TrayIconBuilder; Spotter 1.0 builds it through paddock-window and drops these items. Its menu model (MenuEntry, menu_model) is Spotter's own content."
-
 [[mechanism]]
 id = "tray-popover"
 title = "The popover window opened from the tray icon: position, height, toggle"
@@ -349,7 +326,7 @@ adr = "0012"
 
   [[mechanism.copy]]
   paths = ["apps/spotter/app/src-tauri/src/tray.rs"]
-  symbols = ["item:popup_position", "item:fitted_height", "item:fitted_top", "item:toggle_popup", "item:fit_popup"]
+  symbols = ["item:popup_position", "item:fitted_height", "item:fitted_top"]
   owner = "spotter"
   delete_by = "spotter-v1.0.0"
   note = "Spotter 1.0 drops these items for paddock-window's popover (itself ported from Dyno's popover)."
@@ -483,9 +460,10 @@ adr = "0012"
 
   [[mechanism.copy]]
   paths = ["apps/spotter/app/src-tauri/src/updater.rs"]
+  symbols = ["item:resolve_pubkey", "item:looks_like_public_key"]
   owner = "spotter"
   delete_by = "spotter-v1.0.0"
-  note = "Spotter 1.0 deletes it."
+  note = "The key of the build. Spotter's GPUI version takes the shared updater's UpdateKey."
 
   [[mechanism.copy]]
   paths = ["apps/pitcrew/app/src-tauri/src/updater.rs"]
@@ -981,13 +959,6 @@ adr = "0041"
   note = "The fake-clock settle (settle, useSettleClock, untilResolved); it moves to @decryp7/paddock-ui/testing (ADR 0041 WP-3, and ADR 0082 §3 `settleUntil`/`untilState`) and the apps then call it. `untilResolved` is the `until` copy: audit 2026-11-22."
 
   [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/testing/helpers.ts"]
-  symbols = ["item:settleUntil"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "Debrief's `settleUntil` (a fixture settled until a condition holds): the `until` copy that ADR 0082 §3 names as the shared `settleUntil`/`untilState` in @decryp7/paddock-ui/testing. Registered 2026-11-22 (ADR audit)."
-
-  [[mechanism.copy]]
   paths = ["apps/pitcrew/app/src/testing/test-helpers.ts"]
   symbols = ["item:settle"]
   owner = "pitcrew"
@@ -1008,12 +979,6 @@ adr = "0041"
   delete_by = "spotter-v1.2.0"
   note = "As Pitcrew's."
 
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/testing/helpers.ts"]
-  symbols = ["item:settle"]
-  owner = "debrief"
-  delete_by = "debrief-v1.3.0"
-  note = "As Pitcrew's."
 # Per-machine Windows install (family ADR 0053)
 # =====================================================================================================================
 
@@ -1158,7 +1123,7 @@ adr = "docs/adr/0022-rust-developer-and-ci-tool.md"
   symbols = ["text:boot-volume"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "boot-volume.sh stays for job-tmpdir.sh (sourced), paddock_testkit::boot_volume and Dyno's check-bundle.sh, and `ci boot-volume` is the same rule in Rust (job-tmpdir's rule in process delegates to it); tools/paddock-dev/tests/it/host_steps.rs holds the two equal. The answers of the other host steps are recorded in tools/paddock-dev/tests/golden/host-steps."
+  note = "boot-volume.sh stays for job-tmpdir.sh (sourced), paddock_testkit::boot_volume, and `ci boot-volume` is the same rule in Rust (job-tmpdir's rule in process delegates to it); tools/paddock-dev/tests/it/host_steps.rs holds the two equal. The answers of the other host steps are recorded in tools/paddock-dev/tests/golden/host-steps."
 
 # =====================================================================================================================
 # Environment overrides in a shipped build
@@ -1458,7 +1423,6 @@ adr = "0022"
     "conformance/src/util/mask-rust.mjs",
     "conformance/src/util/workflows.mjs",
     "conformance/src/util/windows-bash.mjs",
-    "conformance/src/util/version.mjs",
     "conformance/src/util/scope.mjs",
     "conformance/src/util/full-checkout.mjs",
     "conformance/src/util/keychain-graph.mjs",
@@ -1711,13 +1675,6 @@ status = "built"
   owner = "paddock"
   delete_by = "v0.5.0"
   note = "a private item-by-item blanker in a test (c199::EXCEPTIONS)."
-
-  [[mechanism.copy]]
-  paths = ["ui/projects/paddock-ui/shell/notify/src/cause-codes.spec.ts"]
-  kind = "copy"
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "a private item-by-item blanker in a UI spec, which cannot import conformance (c199::EXCEPTIONS)."
 
   [[mechanism.copy]]
   paths = ["apps/dyno/scripts/check-wording.mjs"]

@@ -5,7 +5,7 @@ inputs:
     description: The app id (pitcrew).
     required: true
   args:
-    description: Extra arguments, e.g. "--bundle target/dist/bundle --artifacts artifacts".
+    description: Extra arguments, e.g. "--only C13".
     default: ""
 runs:
   using: composite

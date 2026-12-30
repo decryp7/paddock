@@ -24,6 +24,15 @@ pub struct AppState {
     pub jobs: Arc<crate::jobs::Jobs>,
     /// Tells the background tasks to stop.
     pub stop: tokio::sync::watch::Sender<bool>,
+    /// Where background work runs.
+    pub runtime: tokio::runtime::Handle,
+}
+
+impl AppState {
+    /// Stops the background tasks (at exit). A failed send means that they have ended already.
+    pub fn stop(&self) {
+        let _ = self.stop.send(true);
+    }
 }
 
 /// The state as the commands receive it.

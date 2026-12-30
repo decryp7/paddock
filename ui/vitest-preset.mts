@@ -1,6 +1,5 @@
 // The one shared vitest limit for every Angular unit-test target (decision 392, ER-12). Each app's `vitest-base.config.mts`
-// (angular.json "runnerConfig") builds its config with `paddockVitest()`, so no target keeps vitest's 5 s default or a value of its own;
-// `ui/test/limits/vitest-limits.spec.ts` fails when a target stops using it.
+// (angular.json "runnerConfig") builds its config with `paddockVitest()`, so no target keeps vitest's 5 s default or a value of its own.
 //
 // A limit here is a hang detector, never a speed limit: it is set per test-cost class from measured times with a wide margin, and no
 // test asserts elapsed time. A class and its value change only with a new measurement written beside it and in docs/benchmarks.md

@@ -3,9 +3,6 @@
   "tests": [
     "node --test tools/test/*.test.mjs"
   ],
-  "scripts": [
-    "node --test scripts/new-app.test.mjs scripts/shell-demo/*.test.mjs"
-  ],
   "hooks": [
     "bash .claude/hooks/run-tests.sh"
   ],

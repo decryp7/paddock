@@ -108,6 +108,22 @@ pub fn why(e: &paddock_env::EnvError) -> &'static str {
     }
 }
 
+/// The data folder that `env` names, by the rule of [`Dirs::current`]; `None` when no home folder is known. It makes nothing:
+/// [`Dirs::resolve`] makes a private folder then.
+pub fn data_folder(env: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    env("DYNO_DATA_DIR").or_else(|| {
+        if cfg!(windows) {
+            env("LOCALAPPDATA").map(|d| d.join("Dyno"))
+        } else if cfg!(target_os = "macos") {
+            env("HOME").map(|h| h.join("Library").join("Application Support").join("Dyno"))
+        } else {
+            env("XDG_DATA_HOME")
+                .map(|d| d.join("dyno"))
+                .or_else(|| env("HOME").map(|h| h.join(".local").join("share").join("dyno")))
+        }
+    })
+}
+
 /// The agent's files.
 #[derive(Debug, Clone)]
 pub struct Dirs {
@@ -153,8 +169,7 @@ impl Dirs {
     /// # Errors
     /// See [`Dirs::try_current`].
     pub fn resolve(env: &dyn Fn(&str) -> Option<PathBuf>, temp: &Path) -> Result<Dirs, paddock_env::EnvError> {
-        let override_root = env("DYNO_DATA_DIR");
-        let cache_folder = if override_root.is_some() {
+        let cache_folder = if env("DYNO_DATA_DIR").is_some() {
             None
         } else if cfg!(windows) {
             env("LOCALAPPDATA").map(|d| d.join("Dyno").join("Cache"))
@@ -165,31 +180,17 @@ impl Dirs {
                 .map(|d| d.join("dyno"))
                 .or_else(|| env("HOME").map(|h| h.join(".cache").join("dyno")))
         };
-        let root = match override_root {
+        let root = match data_folder(env) {
             Some(r) => r,
             None => {
-                let found = if cfg!(windows) {
-                    env("LOCALAPPDATA").map(|d| d.join("Dyno"))
-                } else if cfg!(target_os = "macos") {
-                    env("HOME").map(|h| h.join("Library").join("Application Support").join("Dyno"))
-                } else {
-                    env("XDG_DATA_HOME")
-                        .map(|d| d.join("dyno"))
-                        .or_else(|| env("HOME").map(|h| h.join(".local").join("share").join("dyno")))
-                };
-                match found {
-                    Some(r) => r,
-                    None => {
-                        let r = paddock_env::private_fallback_dir(temp, "Dyno");
-                        match &r {
-                            Ok(_) => log::warn!("No home folder is known; using the private per-user fallback data folder"),
-                            Err(e) => {
-                                log::error!(Why = e.to_string().as_str(); "No home folder is known and the fallback data folder is not safe to use")
-                            }
-                        }
-                        r?
+                let r = paddock_env::private_fallback_dir(temp, "Dyno");
+                match &r {
+                    Ok(_) => log::warn!("No home folder is known; using the private per-user fallback data folder"),
+                    Err(e) => {
+                        log::error!(Why = e.to_string().as_str(); "No home folder is known and the fallback data folder is not safe to use")
                     }
                 }
+                r?
             }
         };
         Ok(Dirs {

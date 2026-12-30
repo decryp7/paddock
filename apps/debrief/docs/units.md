@@ -18,8 +18,8 @@ moment a person reads it.
    (about 3 s) and shows nothing until it has 2 s of data. Never call it from a template; feed it from an effect.
 5. **Text that must be composed in Rust** (AI summaries, exports, reports, log lines, errors that are only text)
    uses `debrief_plugin_api::units` (`bytes`, `exact_bytes`, `duration_ms`, `count`, `percent`), which follows the same
-   rules in the source locale. `crates/debrief-plugin-api/units-cases.json` is a table both implementations are tested
-   against (`units.rs` and `units.spec.ts`); add a case when you change a rule.
+   rules in the source locale. `crates/debrief-plugin-api/units-cases.json` is the table the Rust side is tested
+   against (`units.rs`); add a case when you change a rule.
 
 ## Enforcement
 

@@ -1,6 +1,7 @@
 # Releasing Dyno (and signed updates)
 
-> Releases nothing until its GPUI version (roadmap 1706). The workflows and actions named below that built and published the installers are gone; this page
+> Releases nothing until its GPUI version (roadmap 1706). The workflows, actions and scripts named below that built, checked (`check-bundle.sh`,
+> `check-per-machine-installer.mjs`, `macos-verify-bundle.sh`) and published the installers are gone; the bundler of the GPUI apps brings the checks back. This page
 > tells how it was done.
 
 A `dyno-v*` tag on `main` runs `.gitea/workflows/dyno-release.yml` (repo root): first the gates (Dyno's legs of `ci.yml`, WebKit e2e included), then the shared `app-release.yml`, whose `bundle` jobs build the installers (Windows NSIS on the

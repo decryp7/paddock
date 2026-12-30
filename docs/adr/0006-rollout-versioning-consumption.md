@@ -2,6 +2,8 @@
 
 - Status: Overtaken by ADR 0014, one repository for everything (user, 28 December 2026), except for the versions: one `v*` tag
   releases the shared packages, and only CI publishes them (`.gitea/workflows/publish.yml`); a crate has its own version, which rises only when the crate changes. Proposed 2026-10-23.
+  Amendment of 30 December 2026, proposed: the tag releases the crates only, no npm package:
+  [0012-the-crates-are-released-without-npm-2026-12-30](amendments/0012-the-crates-are-released-without-npm-2026-12-30.md).
 - Related: ADRs 0001 to 0005; `crates/README.md` (current rules: git tags, one repo tag)
 
 ## Decision

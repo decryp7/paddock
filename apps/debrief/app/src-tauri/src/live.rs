@@ -443,7 +443,12 @@ fn tail_options(state: &WindowState) -> TailOptions {
 pub(crate) fn apply_changes(state: &WindowState, paths: &[PathBuf]) -> TailReport {
     let _one_at_a_time = crate::sync::lock(&state.live.refreshing);
     let options = tail_options(state);
-    let done = state.engine.store().map_err(|e| e.message).and_then(|store| {
+    let store = state.engine.store();
+    if matches!(&store, Err(e) if e.code == crate::ErrorCode::Cancelled) {
+        log::info!("Live tail stopped: this window was closed");
+        return TailReport::default();
+    }
+    let done = store.map_err(|e| e.message).and_then(|store| {
         let appended = store.append_tail(paths).map_err(|e| e.to_string())?;
         // E.g. the new events could not be put in time order: the store marked it and the ordering job repairs it.
         crate::sync::lock(&state.live.notices).extend(appended.notices.iter().cloned());

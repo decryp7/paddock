@@ -377,7 +377,7 @@ Removed in 1.1.0 ([ADR 0020](adr/0020-extras-backup-checks-and-taming-proof.md) 
 
 - **Built.** ADR 0014: `dyno status`, `why-slow`, `top`, `alarms`, `snapshot` and `counters`, over the same protocol and discovery
   file; 1.1.0 adds `awake`, `idle`, `wake`, `wake-schedule` and `mcp` (the former `end`, `cap` and `undo` are dropped, ADR 0021). Refuses a wrong protocol version with a clear message;
-  output is stable JSON. The binary is a sidecar of every installer (`bundle.externalBin`, checked by `scripts/check-bundle.sh`).
+  output is stable JSON. The binary is a sidecar of every installer (`bundle.externalBin`).
 - **Touches.** `crates/dyno-cli`, `app/src-tauri/scripts/sidecar.mjs`, docs/cli.md.
 
 ## WP-28 Flight recorder

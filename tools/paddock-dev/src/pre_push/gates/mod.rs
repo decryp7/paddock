@@ -198,8 +198,6 @@ pub struct Facts {
     /// The nextest filterset of the packages each workspace's change reaches, as CI's member run narrows it
     /// ([`crate::plan_ci::package_filter`], the one copy); a workspace with none (or an empty one) runs every test.
     pub test_filters: std::collections::BTreeMap<String, String>,
-    /// The nextest configuration file an app's contract names (`nextestConfig`, repository-relative), by workspace.
-    pub nextest_config: std::collections::BTreeMap<String, String>,
     /// The packages each workspace's change reaches, where [`Facts::test_filters`] narrows to them (absent: every package).
     pub reached: std::collections::BTreeMap<String, BTreeSet<String>>,
     /// The ids of the generator entries of `docs/generators.toml` the change reaches ([`crate::generators::row_due_in`]), or why they

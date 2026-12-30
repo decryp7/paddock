@@ -14,7 +14,6 @@ use paddock_download::{Config, Get, Headers, Response, Transport, TransportError
 use serde_json::{Value, json};
 use std::io::Cursor;
 use std::path::Path;
-use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -366,45 +365,6 @@ fn check_download_and_install_on_quit_run_as_jobs_and_report_by_events() {
         ExitAction::Installed { relaunch: false }
     );
     assert_eq!(installer.0.lock().unwrap().as_slice(), [false]);
-}
-
-/// The reply of a command that starts a job is the state it started, even when the job finishes before the reply is built.
-#[test]
-fn start_check_and_start_download_reply_with_the_state_they_started_when_the_job_already_finished()
-{
-    let app = app(None);
-    let dir = tempfile::tempdir().unwrap();
-    let b = builder(dir.path())
-        .channel("stable", "Stable", MANIFEST)
-        .public_key(Some(&fixture("key.pub")))
-        .installer(Arc::new(FakeInstaller::default()))
-        .installer_kind("app")
-        .max_download_bytes(1 << 20);
-    let updates = install(app.handle(), b).unwrap();
-    let rx = Arc::new(Mutex::new(statuses(&app)));
-    let finish_before_reply = |kind: &'static str| {
-        let rx = rx.clone();
-        *updates.after_spawn.lock().unwrap() = Some(Arc::new(move || {
-            wait_for(&rx.lock().unwrap(), kind);
-        }));
-    };
-    finish_before_reply("available");
-    let checking = updates.start_check().unwrap();
-    assert!(
-        matches!(checking.phase, UpdatePhase::Checking { job: Some(_) }),
-        "the reply is the started state, listed as a job: {:?}",
-        checking.phase
-    );
-    finish_before_reply("ready");
-    let downloading = updates.start_download().unwrap();
-    assert!(
-        matches!(
-            downloading.phase,
-            UpdatePhase::Downloading { job: Some(_), .. }
-        ),
-        "the reply is the started state: {:?}",
-        downloading.phase
-    );
 }
 
 #[test]
@@ -847,115 +807,4 @@ fn app_without_files() -> App {
     install(app.handle(), builder(dir.path())).unwrap();
     std::mem::forget(dir);
     app
-}
-
-#[test]
-fn the_wait_log_fires_once_per_bound_and_never_spins() {
-    use crate::INSTALLER_WAIT_BOUND;
-    let slice = Duration::from_secs(5);
-    // Slices add up; at the bound the counter restarts and the log line is due once.
-    let (mut waited, mut logged) = (Duration::ZERO, 0);
-    for _ in 0..(INSTALLER_WAIT_BOUND.as_secs() / 5) {
-        let (w, log) = advance_wait(waited, slice);
-        waited = w;
-        logged += usize::from(log);
-    }
-    assert_eq!((logged, waited), (1, Duration::ZERO));
-    // A wait that returns at once still counts a tenth of a slice, so a broken lock cannot spin without the line.
-    assert_eq!(
-        advance_wait(Duration::ZERO, Duration::ZERO),
-        (Duration::from_millis(500), false)
-    );
-}
-
-/// A lock held by a running installer until `finish`: `wait` blocks on a condition variable for the slice the product gives it, as
-/// the real lock blocks on the installer's mutex, so the background loop is paced by the fake and not by a test sleep.
-struct SlowLock {
-    installing: Mutex<bool>,
-    ended: std::sync::Condvar,
-    waits: std::sync::atomic::AtomicUsize,
-}
-
-impl SlowLock {
-    fn held() -> Arc<Self> {
-        Arc::new(SlowLock {
-            installing: Mutex::new(true),
-            ended: std::sync::Condvar::new(),
-            waits: 0.into(),
-        })
-    }
-    fn finish(&self) {
-        *self.installing.lock().unwrap() = false;
-        self.ended.notify_all();
-    }
-}
-
-impl crate::InstallerLock for SlowLock {
-    fn installing(&self) -> bool {
-        *self.installing.lock().unwrap()
-    }
-    fn wait(&self, bound: Duration) -> bool {
-        self.waits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let held = self.installing.lock().unwrap();
-        // The product's slice is long; the fake gives it back after 5 ms at most so a test sees several slices.
-        let slice = bound.min(Duration::from_millis(5));
-        let (held, _) = self.ended.wait_timeout_while(held, slice, |h| *h).unwrap();
-        !*held
-    }
-}
-
-#[test]
-fn a_per_machine_start_keeps_waiting_off_the_thread_until_the_installer_is_gone() {
-    use std::sync::atomic::Ordering;
-    let dir = tempfile::tempdir().unwrap();
-    // A hand-off record of a newer version, as the old version finds it after the installer's abort.
-    std::fs::create_dir_all(dir.path().join("config")).unwrap();
-    std::fs::write(
-        dir.path().join("config").join("updates.json"),
-        r#"{"version":1,"handoff":{"version":"9.9.9"}}"#,
-    )
-    .unwrap();
-    let lock = SlowLock::held();
-    let a = app(Some(
-        json!({ "endpoints": [MANIFEST], "pubkey": fixture("key.pub") }),
-    ));
-    let updates = install(
-        a.handle(),
-        builder(dir.path())
-            .install_scope(
-                crate::InstallScope::PerMachine,
-                Some(PathBuf::from(r"C:\Program Files\Demo")),
-                Some(false),
-            )
-            .installer_lock(lock.clone()),
-    )
-    .unwrap();
-    let status = updates.updater.status();
-    assert_eq!(status.install.scope, crate::InstallScope::PerMachine);
-    assert!(status.install.administrator_notice.is_some());
-    assert!(matches!(status.phase, UpdatePhase::InstallerRunning { .. }));
-    let handle = background(updates.clone(), Duration::from_millis(5)).unwrap();
-    // More than one wait slice passes while the installer runs: the thread does not give up after one bound.
-    paddock_testkit::wait_until("three wait slices", || {
-        lock.waits.load(Ordering::SeqCst) >= 3
-    });
-    assert!(matches!(
-        updates.updater.status().phase,
-        UpdatePhase::InstallerRunning { .. }
-    ));
-    lock.finish();
-    paddock_testkit::wait_until("the stopped-installer failure", || {
-        matches!(updates.updater.status().phase, UpdatePhase::Failed { .. })
-    });
-    let UpdatePhase::Failed { error, .. } = updates.updater.status().phase else {
-        panic!("expected the stopped-installer failure")
-    };
-    assert!(
-        error
-            .message()
-            .contains("The installer stopped before it finished")
-    );
-    updates.stop();
-    handle.thread().unpark();
-    handle.join().unwrap();
 }

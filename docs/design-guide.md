@@ -6,7 +6,7 @@ redesign; Apple HIG pages are JS-rendered and returned no text, so Apple, GNOME,
 product-reference points come from established knowledge (marked "[k]" in Sources), not fresh fetches.
 
 
-> **paddock 0.1.0 changes to the proposal values** (measured by `ui/test/tokens`, see `ui/README.md`): the neutral-text, status,
+> **paddock 0.1.0 changes to the proposal values** (measured by `ui/test/tokens` until roadmap 1706): the neutral-text, status,
 > chart-palette and Pitwall-fill values below are the validated ones; the original proposals failed WCAG or colour-vision checks.
 > A `border-control` token was added because the proposed input border (border-strong) is far below 3:1.
 > `paddock-ui` is the source of truth; if this table and `ui/projects/paddock-ui/scss/_tokens.scss` disagree, the SCSS wins.
@@ -207,14 +207,49 @@ requirement above for deuteranopia/protanopia: delta-E >= 20
 under protanopia, deuteranopia and tritanopia for every **order-adjacent** pair and every **ring-adjacent** pair (a donut closes on
 itself: `ringOrder` picks the slot order), and slot 6 is >= 20 from every other slot under protanopia and deuteranopia (slots 1/4 and 2/5 stay weak in any 8-colour palette). A chart with **4 or
 more** coloured series must also be keyed without colour (direct labels, or hover isolation with the name in the tooltip), and
-series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and slot 6 under tritanopia is 11.7 (both blues; rare, and outside the slot 6 rule, which is protan/deutan). `ui/test/tokens/tokens.spec.ts` and `ring.spec.ts` enforce it.
+series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and slot 6 under tritanopia is 11.7 (both blues; rare, and outside the slot 6 rule, which is protan/deutan). `ui/test/tokens` enforced it until roadmap 1706; the GPUI kit's `contrast.rs` does so for the series of a chart, not yet for a ring.
+
+### Values that stood only in `_tokens.scss`
+Taken from `ui/projects/paddock-ui/scss/_tokens.scss` at 819e46a765 before the web part goes (roadmap 1706). One value stands for both schemes.
+The names are the tokens' without `--pd-`. The stacking order of the web page (`z-*`) isn't taken over.
+
+| Token | Dark | Light |
+|---|---|---|
+| shadow-1 | `0 1px 2px` black 0.4 | `0 1px 2px` rgb(15 20 30) 0.06 and `0 1px 1px` 0.04 |
+| shadow-2 (popover, menu) | `0 8px 24px` black 0.45 and a top inner line `0 1px 0` white 0.04 | `0 8px 24px` rgb(15 20 30) 0.14 and `0 1px 2px` 0.06 |
+| shadow-3 (dialog, lifted widget) | `0 16px 48px` black 0.55 and a top inner line `0 1px 0` white 0.04 | `0 16px 48px` rgb(15 20 30) 0.2 and `0 1px 2px` 0.06 |
+| scrim | black 0.55 | rgb(15 20 30) 0.32 |
+| surface-code (block and inline) | #22262C | #ECEFF3 |
+| hover / pressed | white 0.05 / 0.09 | rgb(15 20 30) 0.05 / 0.09 |
+| on-accent, on-danger | #FFFFFF | #FFFFFF |
+| danger-fill | #C42B2B | #C42B2B |
+| accent-fill-hover | the accent fill, 88 % mixed with black | the same |
+| accent-control / on-accent-control | the dark accent / #0E0F12 | the accent fill / #FFFFFF |
+| accent-tint / accent-ring | the accent at 14 % / 35 % | the same |
+| snap-guide (widget grid) | the accent at 70 % | the same |
+| row-action-rest (a row's "..." button) | text-subtle, 75 % mixed into surface-1 | the same |
+| skeleton / shine | #1B1E23 / #262A31 | #E8EBEF / #F6F7F9 |
+| chart-neutral-bar | #5E6775 | #868F9D |
+| chart-grid | white 0.08 | rgb(15 20 30) 0.1 |
+| diverging: negative / middle / positive | chart 1 / #22262C / chart 2 | chart 1 / #F0F2F5 / chart 2 |
+| sequential ramp, 6 steps | surface-2 mixed in OKLCH with 0, 20, 40, 60, 80 and 100 % of the accent | the same |
+
+**High contrast** (macOS Increase Contrast, Windows contrast themes), both schemes: hairline = border-strong, border-strong = border-control,
+surface-3 = surface-1, text-subtle = text-muted, scrim black 0.78, shadow-1 none, shadow-2 and shadow-3 a 1 px outline in border-control.
+
+| Density | Row | Card padding | Card gap | Control | Field | Button |
+|---|---|---|---|---|---|---|
+| Standard | 32 | 16 | 16 | 28 | 44 | 32 |
+| Comfortable | 36 | 20 | 16 | 32 | 48 | 32 |
+| Compact | 24 | 12 | 12 | 24 | 40 | 28 |
+
+More sizes in px: tree-indent 20, hit-min (smallest target) 24, focus-width 2, checkbox-box 18, chart-lane 14, widget-row 24, widget-grip-clear 16.
+Durations: micro 100 ms, normal 180 ms, large 260 ms. Reduced motion: every duration is the micro one, and nothing moves or scales.
 
 ## 5. Elevation and materials (per OS)
 
 - **Layers (4)**: window bg, surface-1 card (no shadow in dark; hairline), surface-3 popover/menu (shadow-2), dialog
-  (shadow-3 + scrim). Shadows dark: `0 1px 2px rgba(0,0,0,.4)`, `0 8px 24px rgba(0,0,0,.45)`; light: `0 1px 2px
-  rgba(15,20,30,.06), 0 1px 1px rgba(15,20,30,.04)` and `0 8px 24px rgba(15,20,30,.14)`; top inner highlight
-  `inset 0 1px 0 rgba(255,255,255,.04)` on dark surface-3.
+  (shadow-3 + scrim). The shadows are in the table at the end of section 4.
 - **macOS**: vibrancy/NSVisualEffect `sidebar` material behind the sidebar and `popover`/`menu` for tray popups,
   inset traffic lights, `.hudWindow` not used. Content area is opaque. Sidebar items 28 px, selection
   = rounded 6 px tint. Menu-bar extras: a popover 360 px wide max 520 tall, with arrow anchoring; template (monochrome)
@@ -233,7 +268,7 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
 ## 6. Borders and icons
 
 - 1 px hairline; dividers inside cards are hairline not full-contrast; table rows separated by hairline OR zebra, not
-  both. Inputs use the control border (3:1), 1 px; focus = accent border plus the family focus ring (a solid 2 px accent outline, 2 px offset, 3:1 or better on every surface: the same ring as every other control). Hover on an input or select moves the border to muted text; hover on a secondary button mixes 7% text colour into its fill, so it changes on every surface. Icons are never smaller than 14 px (a 1.5 px stroke at 12 px merges the "!" and "i" with their frames); the lint in `ui/test/tokens/icon-size.spec.ts` enforces it. Pitwall and the other app accents in dark use a lighter violet (`--pd-accent-control`) for switches and checks beside the deeper primary fill: two tones of one hue is accepted, not a second accent.
+  both. Inputs use the control border (3:1), 1 px; focus = accent border plus the family focus ring (a solid 2 px accent outline, 2 px offset, 3:1 or better on every surface: the same ring as every other control). Hover on an input or select moves the border to muted text; hover on a secondary button mixes 7% text colour into its fill, so it changes on every surface. Icons are never smaller than 14 px (a 1.5 px stroke at 12 px merges the "!" and "i" with their frames); nothing enforces it since roadmap 1706. Pitwall and the other app accents in dark use a lighter violet (`--pd-accent-control`) for switches and checks beside the deeper primary fill: two tones of one hue is accepted, not a second accent.
   A translucent halo (accent at 35% alpha) measured 1.7 to 2.0:1 and does not count as the focus indicator; use it only as decoration beside the solid ring.
   A selected segmented-control segment is an accent tint with a 1 px accent ring and a 600 label, in both schemes (a raised surface inverts in dark). The fill of an on toggle, checked box or radio is `--pd-accent-control` (3:1 on every surface; in dark it is the accent colour with dark ink, in light the accent fill with white ink).
 - Icons: Paddock's own SVG set, 16 px default (20 for nav, 14 inline with 12 px text), 1.5 px stroke on the screen at every size (`vector-effect: non-scaling-stroke`, the same through `<pd-glyph>` and `<mat-icon svgIcon>`), round caps and
@@ -406,8 +441,8 @@ one is declared elsewhere in the file); colour tokens stay in the `:root` block 
   surface (`--pd-focus-width`, 2 px). `e2e/material.spec.ts` tabs through every kind of control and asserts it. **Exception, form
   fields:** the floated label sits on the border, so a ring around the box would cross it; the field's own outline is the ring
   instead, in `--pd-focus-ring` at 3 px (the resting 1 px border is part of it, so 2 px of new pixels change).
-- **Measured:** `npm run test:tokens` checks the contrast of every bridged component in both schemes and all accents; the gallery
-  page "Material controls" and its e2e check the rendered sizes (28 px rows, 4 px panel padding, 12 px floated label, labelled
+- **Measured** until roadmap 1706: the contrast of every bridged component in both schemes and all accents; the gallery
+  page "Material controls" and its e2e checked the rendered sizes (28 px rows, 4 px panel padding, 12 px floated label, labelled
   fields 44 px with the label clear of the text and 8 px from text to outline).
 
 ## 9. Motion

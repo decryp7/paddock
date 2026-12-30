@@ -4,7 +4,7 @@
 #[path = "../../examples/sign_update/signing.rs"]
 mod signing;
 
-use paddock_updater::{UpdateKey, signature};
+use paddock_updater::{Product, UpdateKey, signature};
 use signing::{SigningKey, blake2b_512, comment, installer_name};
 
 fn hex(bytes: &[u8]) -> String {
@@ -43,6 +43,7 @@ fn verified(
         &update_key,
         &path,
         &sig,
+        &Product::new("PaddockSetupTest").unwrap(),
         &semver::Version::parse(announced).unwrap(),
         None,
     )
@@ -59,6 +60,13 @@ fn a_signature_of_a_multi_block_file_passes_verify_file_for_its_version_and_only
         verified(&key, &data, &file, "9.9.9", "9.9.8").is_err(),
         "another announced version is refused"
     );
+    let other = installer_name("OtherApp", "9.9.9");
+    assert!(
+        verified(&key, &data, &other, "9.9.9", "9.9.9")
+            .unwrap_err()
+            .starts_with("OtherProduct"),
+        "another app's installer is refused"
+    );
 }
 
 #[test]
@@ -73,16 +81,17 @@ fn another_key_and_other_bytes_are_refused() {
         &comment(&installer_name("P", "1.0.0"), "1.0.0"),
     );
     let v = semver::Version::parse("1.0.0").unwrap();
+    let p = Product::new("P").unwrap();
     let own = UpdateKey::parse(&key.public_text()).unwrap();
     assert!(
-        signature::verify_file(&own, &path, &sig, &v, None).is_err(),
+        signature::verify_file(&own, &path, &sig, &p, &v, None).is_err(),
         "the file is not the signed one"
     );
     std::fs::write(&path, b"the signed bytes").unwrap();
-    assert!(signature::verify_file(&own, &path, &sig, &v, None).is_ok());
+    assert!(signature::verify_file(&own, &path, &sig, &p, &v, None).is_ok());
     let wrong = UpdateKey::parse(&other.public_text()).unwrap();
     assert!(
-        signature::verify_file(&wrong, &path, &sig, &v, None).is_err(),
+        signature::verify_file(&wrong, &path, &sig, &p, &v, None).is_err(),
         "another key"
     );
 }

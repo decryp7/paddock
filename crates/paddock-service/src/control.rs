@@ -330,7 +330,7 @@ impl ServiceControl {
             .code("service.switchOn"));
         }
         self.run(Request::Repair).map(drop).map_err(|e| {
-            // Literal codes, so the cause-code scan (cause-codes.spec.ts) sees both.
+            // Literal codes, so a search for a code finds both.
             if matches!(e, ServiceError::Busy) {
                 Cause::new(e.to_string()).code("service.busy")
             } else {

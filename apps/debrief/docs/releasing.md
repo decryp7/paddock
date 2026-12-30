@@ -1,5 +1,8 @@
 # Releasing Debrief (and signed updates)
 
+> Releases nothing until its GPUI version (roadmap 1706). The `bundle` and `release` jobs of `debrief.yml` that built, checked and
+> published the installers are gone; the bundler of the GPUI apps brings the checks back. This page tells how it was done.
+
 A `v*` tag on `main` runs `.gitea/workflows/debrief.yml (repo root)`: the `bundle` jobs build the installers on Linux,
 Windows and macOS, and the `release` job publishes a Gitea release with the installers, release notes
 (`RELEASE_NOTES.md`, from git-cliff), SBOMs and `latest.json`, the release information Debrief's updater reads.

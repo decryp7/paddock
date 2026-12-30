@@ -1,6 +1,6 @@
 # 3. The desktop shell: tray app, popup and a thin command layer
 
-- Status: accepted (2026-10-23)
+- Status: accepted (2026-10-23); its window is gone, see the amendment of 2026-12-30 at the end
 
 ## Context
 Spotter runs for days in the tray and must feel like a native app, never blank, never heavy, never a second copy.
@@ -33,3 +33,15 @@ Spotter runs for days in the tray and must feel like a native app, never blank, 
 ## Consequences
 The engine can be exercised without the shell and the shell without a webview. Toast action buttons and click-through from a
 notification are not built yet (docs/roadmap.md). E-mail channels are delivered by the engine (ADR 0006).
+
+## Amendment: the web window is gone (2026-12-30, roadmap 1706)
+Decision 934 of 2026-12-23 moves the apps to GPUI, and roadmap 1706 removes the web part first. Until Spotter's GPUI version exists,
+`spotter-app` is a library that nothing starts.
+
+- **Still holds:** the engine owns all state; effects stand behind traits (`Notifier`, `OsToast`, `OpenLocation`, `SecretStore`); quit
+  is the only exit where there is a tray; the engine opens before the window; `SPOTTER_DATA_DIR`. The start is `lifecycle::start`, the
+  operations are `commands::work`, the tray's menu and clicks are `tray.rs`.
+- **Gone with Tauri:** the program itself, the windows and the popup, the commands and events of the page, its rights (capabilities and
+  CSP) and the plugins. Nothing shows a window, a notification or a tray icon today, and nothing makes sure that only one Spotter runs.
+- **For the GPUI version:** closing destroys the window; the tray, the Dock icon and a second launch bring it back; a second launch starts
+  no second engine; start at login stays in the tray.

@@ -27,8 +27,7 @@ fn tracked(pattern_end: &str, under: &[&str]) -> Vec<PathBuf> {
 fn every_nextest_ci_profile_writes_junit() {
     let mut files = tracked(".config/nextest.toml", &["apps", "tools"]);
     files.push(repo().join("crates/.config/nextest.toml"));
-    files.push(repo().join("crates/.config/nextest-demos.toml"));
-    assert!(files.len() >= 8, "{files:?}");
+    assert!(files.len() >= 7, "{files:?}");
     for f in files {
         let doc: toml::Value = toml::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
         let path = doc
@@ -49,9 +48,11 @@ fn every_nextest_ci_profile_writes_junit() {
 fn every_vitest_target_writes_its_json_report_under_the_folder_the_action_collects() {
     let mut files = tracked("app/angular.json", &["apps"]);
     files.push(repo().join("ui/angular.json"));
-    let mut targets = 0;
+    let (mut targets, mut named) = (0, 0);
     for f in files {
-        let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        let text = std::fs::read_to_string(&f).unwrap();
+        named += text.matches("\"@angular/build:unit-test\"").count();
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
         for (name, project) in doc["projects"].as_object().unwrap() {
             let test = &project["architect"]["test"];
             if test["builder"] != "@angular/build:unit-test" {
@@ -71,7 +72,8 @@ fn every_vitest_target_writes_its_json_report_under_the_folder_the_action_collec
             );
         }
     }
-    assert!(targets >= 7, "{targets} vitest targets found");
+    // The files' text is the second reading: a target that the walk above misses is still named there.
+    assert!(targets > 0 && targets == named, "{targets} vitest targets read, {named} named");
 }
 
 // The reach of the search that finds these reports (`ci_runs::results_find`): a Cargo workspace's `target` within `TARGET_DEPTH` folders of

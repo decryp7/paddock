@@ -2,6 +2,7 @@
 //! temporary folders, and events are awaited through a channel (bounded), never a sleep.
 
 use super::*;
+use crate::Access;
 use crate::files::fakes::{Choosing, Recording};
 use crate::open::Os;
 use crate::recent::{FILES, PROJECTS, Recents};
@@ -12,6 +13,7 @@ use ::tauri::test::{
 use ::tauri::webview::InvokeRequest;
 use ::tauri::{Listener, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc;
 
@@ -210,7 +212,6 @@ fn recent_lists_are_recorded_listed_regranted_and_announced() {
     // An app without the service ignores `opened`.
     let bare = mock_builder().build(mock_context(noop_assets())).unwrap();
     opened(bare.handle(), "projects", &granted, None);
-    assert!(grant_command_line(bare.handle(), "main", &[s(&file)]).is_empty());
 }
 
 #[test]
@@ -305,40 +306,18 @@ fn dropped_files_are_granted_to_the_window_and_announced_and_closing_forgets() {
     on_window_event(&w2.as_ref().window(), &WindowEvent::Destroyed);
     assert!(invoke(&w2, "read_it", json!({ "path": s(&log) })).is_err());
     // The command line grants like a drop.
-    let granted = grant_command_line(r.app.handle(), "p-w-2-1", &[s(&log), "not-a-path".into()]);
+    let granted = WindowGrants::of(r.files.clone(), "p-w-2-1")
+        .grant_command_line(&[s(&log), "not-a-path".into()]);
     assert_eq!(granted.len(), 1);
     assert!(invoke(&w2, "read_it", json!({ "path": s(&log) })).is_ok());
 }
 
 #[test]
-fn window_grants_cover_reads_writes_dirs_and_the_missing_service() {
+fn a_second_install_keeps_the_first_and_an_app_without_files_says_so() {
     let t = tempfile::tempdir().unwrap();
     let log = t.path().join("a.log");
     std::fs::write(&log, "x").unwrap();
     let r = rig(vec![]);
-    let g = WindowGrants::of(r.files.clone(), "d-main-3");
-    g.grant(t.path(), Access::Read, GrantSource::Dialog)
-        .unwrap();
-    assert!(g.read_file(&s(&log), &[]).is_ok());
-    assert!(g.read_dir(&s(t.path())).is_ok());
-    assert!(
-        g.read_dir(&s(&log))
-            .unwrap_err()
-            .message
-            .contains("not a folder")
-    );
-    assert!(
-        g.read_file(&s(t.path()), &[])
-            .unwrap_err()
-            .message
-            .contains("not a file")
-    );
-    let out = t.path().join("out.csv");
-    assert!(g.write(&s(&out), &[]).is_err());
-    assert!(g.read_or_write(&s(&out), &[]).is_err());
-    g.grant(&out, Access::Write, GrantSource::Dialog).unwrap();
-    assert!(g.write(&s(&out), &["csv"]).is_ok());
-    assert!(g.read_or_write(&s(&out), &[]).is_ok());
     assert!(files(r.app.handle()).is_some());
     assert!(
         install(r.app.handle(), Files::new(Recents::open(None, &[FILES]))).can_pick(),

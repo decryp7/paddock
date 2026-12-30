@@ -9,9 +9,8 @@ crates/spotter-core      pure logic: versions, filters, soak time, diffing, sche
 crates/spotter-sources   source adapters behind the ReleaseSource port (folders, HTTP, JSON, forges, feeds, pages)
 crates/spotter-engine    the engine: watches, scheduler, SQLite store, notifications
 crates/spotter-render    the supervised Chromium renderer behind the PageRenderer trait (ADR 0002)
-app/src-tauri            the Tauri 2 shell: commands, tray, window, updater
-app/src                  the Angular UI (standalone components, signals, SignalStores, BACKEND token)
-scripts/                 pin-chromium.mjs, install-test-browser.mjs, ci/check-icons.mjs (each with a .test.mjs); commit lint, latest.json, publish, bundle verify and check-index are the shared kit in conformance/
+app/src-tauri            the app without its window: start, tray, notifications, jobs (the web window is gone, roadmap 1706)
+scripts/                 pin-chromium.mjs, install-test-browser.mjs, ci/check-icons.mjs (each with a .test.mjs); the checks shared by all apps are ./dev and conformance/
 docs/adr/                architecture decisions
 .gitea/workflows/        CI
 ```
@@ -20,27 +19,17 @@ docs/adr/                architecture decisions
 
 - Rust stable (1.88 or newer) with `clippy` and `rustfmt`.
 - Node (version in `app/.nvmrc`) and npm.
-- Tauri 2 prerequisites: Windows MSVC build tools and WebView2; macOS Xcode command line tools; Linux
-  `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf`.
+- Windows MSVC build tools; macOS Xcode command line tools.
 - Optional: `cargo-deny`, `cargo-llvm-cov`, `lefthook` (`npx lefthook install`), Chromium for renderer tests.
 - The `@decryp7` npm scope comes from the Gitea registry set in `app/.npmrc`.
-
-## Develop
-
-```sh
-cd app && npm ci
-npm start              # http://localhost:4200 with the mock backend (no Tauri)
-npx tauri dev          # the desktop app with hot reload
-```
 
 ## Load rules (shared machines)
 
 Several agents and CI runners share the Macs. Be a good neighbour:
 
 - A private `CARGO_TARGET_DIR` (for example `~/.spotter-target`; CI uses `.spotter-ci`).
-- Playwright runs with `--workers=1` on port **4370** (`PW_PORT=4370`), never the default 4200/4310.
 - Run targeted tests while working; run the full suites once per batch of merges.
-- Never leave dev servers, Chromium or `tauri dev` processes running; check `sysctl -n vm.loadavg` before measuring
+- Never leave Chromium processes running; check `sysctl -n vm.loadavg` before measuring
   speed or memory and report the load next to the number.
 - Tests use temp directories and derived names, never the production data folder, keychain entry or ports.
 

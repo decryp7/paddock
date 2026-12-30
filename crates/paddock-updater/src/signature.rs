@@ -6,6 +6,8 @@
 //! - The signed version is required: the trusted comment (covered by the global signature) must carry `version:<v>` equal
 //!   to the version the release information announced. Without it a tampered `latest.json` could pair a newer version
 //!   number with an older, validly signed package (GHSA-j38x-g3m3-95fr; Tauri's `requireSignedVersion`).
+//! - The signed product is required too: the family's apps share one key, so the trusted comment's `file:<name>` must be a package of this
+//!   [`Product`]. Without it release information that names another app's validly signed package would replace this app by that one.
 //! - The check reads the file once, in [`CHUNK`]-byte pieces, reporting progress and looking at the job's cancel token
 //!   between pieces. (minisign hashes with BLAKE2b, which the downloader does not compute while writing; this read is the
 //!   one exception to "never re-read a just-downloaded file", and it is what the installer is then handed.)
@@ -58,13 +60,41 @@ impl UpdateKey {
     }
 }
 
-/// Checks `file` against `signature` (base64 of a minisign signature file) and requires it to be signed for `announced`.
+/// The name of an app as its packages carry it (`Dyno` in `Dyno_1.1.0_x64-setup.exe`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Product(String);
+
+impl Product {
+    /// # Errors
+    /// The name is empty or can't stand in a file name.
+    pub fn new(name: &str) -> Result<Product, String> {
+        if name.trim().is_empty()
+            || name.contains(['/', '\\'])
+            || name.chars().any(char::is_control)
+        {
+            return Err(format!(
+                "`{}` is not the name of an app's packages",
+                name.escape_debug().take(60).collect::<String>()
+            ));
+        }
+        Ok(Product(name.to_string()))
+    }
+
+    /// The name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Checks `file` against `signature` (base64 of a minisign signature file) and requires it to be signed for `announced` and to be a
+/// package of `product`.
 /// With `ctx`, the bytes read are added to its current phase and a cancel stops the check (`Err(Busy)` is never returned
 /// for a cancel: the caller looks at the token).
 pub fn verify_file(
     key: &UpdateKey,
     file: &Path,
     signature: &str,
+    product: &Product,
     announced: &semver::Version,
     ctx: Option<&JobContext>,
 ) -> Result<(), VerifyError> {
@@ -100,7 +130,9 @@ pub fn verify_file(
         .finalize()
         .map_err(|_| invalid("the file does not match its signature".into()))?;
     // Only now is the trusted comment trustworthy: the global signature checked above covers it.
-    check_signed_version(sig.trusted_comment(), announced).map_err(invalid)
+    check_signed_version(sig.trusted_comment(), announced).map_err(invalid)?;
+    check_signed_product(sig.trusted_comment(), product, announced)
+        .map_err(VerifyError::OtherProduct)
 }
 
 /// Checks `bytes` against `signature` (base64 of a minisign signature file) with the key, and returns the signed trusted
@@ -153,6 +185,8 @@ impl std::io::Write for Feed<'_, '_> {
 pub enum VerifyError {
     /// The signature is not valid for this file, key or version ([`UpdateError::SignatureInvalid`]).
     Invalid(UpdateError),
+    /// The signature is valid, and it is not one for a package of this app; says what it is for.
+    OtherProduct(String),
     /// The file could not be read.
     Io(String),
     /// The job was cancelled.
@@ -164,6 +198,7 @@ impl VerifyError {
     pub fn into_update_error(self) -> UpdateError {
         match self {
             VerifyError::Invalid(e) => e,
+            VerifyError::OtherProduct(detail) => UpdateError::SignatureInvalid { detail },
             VerifyError::Io(detail) => UpdateError::Storage { detail },
             VerifyError::Cancelled => UpdateError::Busy {
                 detail: "The signature check was cancelled.".into(),
@@ -201,6 +236,35 @@ pub fn check_signed_version(
             signed.chars().take(40).collect::<String>()
         )),
     }
+}
+
+/// The `file:` field of a Tauri trusted comment must name a package of `product` for `version`, in one of the forms our installers have:
+/// `Dyno.app.tar.gz` (macOS, without a version), `Dyno_1.1.0_x64-setup.exe`, `Dyno_1.1.0_amd64.deb` or `.AppImage`, and
+/// `Debrief-1.0.1-1.x86_64.rpm`. The character behind the version belongs to the form, so `Dyno` never takes a package of `Dyno_Pro`.
+pub fn check_signed_product(
+    trusted_comment: &str,
+    product: &Product,
+    version: &semver::Version,
+) -> Result<(), String> {
+    let file = trusted_comment
+        .split('\t')
+        .find_map(|field| field.strip_prefix("file:"))
+        .ok_or("the signature does not name the package it was made for")?;
+    let name = product.as_str();
+    let of_version = |separator: char| {
+        file.strip_prefix(&format!("{name}{separator}{version}{separator}"))
+            .is_some_and(|rest| !rest.is_empty())
+    };
+    let ours = file == format!("{name}.app.tar.gz")
+        || of_version('_')
+        || (of_version('-') && file.ends_with(".rpm"));
+    if ours && !file.contains(['/', '\\']) {
+        return Ok(());
+    }
+    Err(format!(
+        "the signature was made for the package {}, which is not one of {name} {version}",
+        file.chars().take(80).collect::<String>()
+    ))
 }
 
 fn decode_text(b64: &str, what: &str) -> Result<String, String> {

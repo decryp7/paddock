@@ -66,6 +66,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService"] }
 
 [dev-dependencies]
+# Tauri's mock runtime, only for `old_app_folders`: its test compares with the folders Tauri names. Goes with Tauri (roadmap 1706).
+tauri = { version = "2.12.4", features = ["test"] }
 # `cargo_layout::profile_dir`, the build folder in both of cargo's layouts (sidecar_placeholders).
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 

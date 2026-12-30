@@ -73,7 +73,7 @@ const SHA12 = /^[0-9a-f]{12}$/;
 /**
  * The build binding: the installed binary carries the commit CI built it from. `expected` is the first 12 hex digits of the CI run's head
  * commit, `found` whether the installed binary contains it (null: could not be read). Dyno 1.1.0 prints its version only, so the binary
- * is searched for the 12-digit string the build-env action embeds (`option_env!("PADDOCK_BUILD_COMMIT")`).
+ * is searched for the 12-digit string a release build embeds (`option_env!("PADDOCK_BUILD_COMMIT")`).
  */
 export function buildStep({ expected, found, where = 'the installed dyno-app' }) {
   const title = 'Build binding: the installed binary is the commit CI built';
