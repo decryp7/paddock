@@ -23,49 +23,89 @@ const DEMO_FILES: [&str; 5] = [
     REGISTER,
 ];
 
-/// Where a test reads `path`: the recorded demo file, or the repository's.
-pub(crate) fn source_path(path: &str) -> PathBuf {
-    if DEMO_FILES.contains(&path) {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rule54-demos").join(path)
-    } else {
-        repo_root().join(path)
-    }
+/// What rule 54 reads of a product: its contract's `workflow` (else `<app>-release.yml`), the input its release workflow takes, and the
+/// jobs and legs of its `releaseProof`. Recorded on 30 December 2026, before the web part went and the release workflows with it (roadmap
+/// 1706): the recorded runs these tests replay are theirs.
+const PRODUCTS: [(&str, Option<&str>, &str, &[&str], &[&str]); 5] = [
+    (
+        "debrief",
+        Some("debrief.yml"),
+        "bundles",
+        &["rust format + clippy", "rust tests", "frontend build, lint + unit tests"],
+        &[],
+    ),
+    ("dyno", None, "gates", &["gates"], &["app dyno ("]),
+    ("pitcrew", None, "gates", &["gates"], &["app pitcrew ("]),
+    ("pitwall", None, "gates", &["gates"], &["app pitwall ("]),
+    ("spotter", None, "gates", &["gates"], &["app spotter ("]),
+];
+
+/// The contract or the release workflow of a product, as far as rule 54 reads it; `None` for any other path.
+fn recorded_product(path: &str) -> Option<String> {
+    PRODUCTS.iter().find_map(|(app, workflow, input, jobs, legs)| {
+        if path == format!("apps/{app}/paddock.ci.json") {
+            let mut contract = json!({"releaseProof": {"gates": {"jobs": jobs, "legs": legs}, "bundles": {"legs": ["bundle ("]}}});
+            if let Some(workflow) = workflow {
+                contract["workflow"] = json!(workflow);
+            }
+            return Some(contract.to_string());
+        }
+        let own = workflow.map_or(format!("{app}-release.yml"), str::to_string);
+        (path == format!(".gitea/workflows/{own}"))
+            .then(|| format!("on:\n  workflow_dispatch:\n    inputs:\n      {input}:\n        type: boolean\njobs: {{}}\n"))
+    })
 }
 
-/// The repository's working tree with [`DEMO_FILES`] laid over it, as a [`Source`] (the command itself reads a commit, [`AtRev`]).
-pub(super) struct WithDemos;
+/// The repository's working tree with the recorded files of the demos and the products laid over it: the source of these tests (the command
+/// itself reads a commit, [`AtRev`]).
+pub(super) struct WithRecorded;
 
-impl Source for WithDemos {
+impl Source for WithRecorded {
     fn read(&self, path: &str) -> Result<Option<String>, String> {
         if DEMO_FILES.contains(&path) {
-            std::fs::read_to_string(source_path(path))
-                .map(Some)
-                .map_err(|e| format!("{path}: {e}"))
-        } else {
-            Checkout(repo_root()).read(path)
+            let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rule54-demos").join(path);
+            return std::fs::read_to_string(file).map(Some).map_err(|e| format!("{path}: {e}"));
+        }
+        match recorded_product(path) {
+            Some(text) => Ok(Some(text)),
+            None => Checkout(repo_root()).read(path),
         }
     }
 
+    /// The folders of the checkout and the recorded apps, whether their folders are still there or not.
     fn apps(&self) -> Result<Vec<String>, String> {
-        Checkout(repo_root()).apps()
+        let mut apps: BTreeSet<String> = Checkout(repo_root()).apps()?.into_iter().collect();
+        apps.extend(PRODUCTS.iter().map(|p| p.0.to_string()));
+        apps.extend(
+            DEMO_FILES
+                .iter()
+                .filter_map(|f| f.strip_prefix("apps/")?.split('/').next())
+                .map(str::to_string),
+        );
+        Ok(apps.into_iter().collect())
     }
 
     fn describe(&self) -> String {
-        "the checkout with the recorded demo files".into()
+        "the checkout with the recorded files of the demos and the products".into()
     }
 }
 
-pub(super) fn checkout() -> WithDemos {
-    WithDemos
+pub(super) fn checkout() -> WithRecorded {
+    WithRecorded
+}
+
+/// The text of `path` in [`checkout`].
+pub(super) fn source_text(path: &str) -> String {
+    checkout().read(path).unwrap().unwrap_or_else(|| panic!("{path} is not there"))
 }
 
 pub(super) fn register() -> Register {
     Register::read(&checkout()).expect("the repository's own register")
 }
 
-/// The real target of `app`: its workflow and declared proof, read from the repository's own contract.
+/// The recorded target of `app`: its workflow and declared proof.
 pub(super) fn real_target(app: &str) -> Target {
-    release_workflows(&checkout()).expect("the repository's release workflows")[app].clone()
+    release_workflows(&checkout()).expect("the recorded release workflows")[app].clone()
 }
 
 /// Reads a recorded shape (`tests/rule54/<shape>`) as the command would: returns the read and the URLs the reader asked for.
@@ -528,8 +568,8 @@ fn the_planner_names_the_apps_and_a_whole_tree_plan_names_every_release_app() {
 }
 
 #[test]
-fn the_release_workflows_come_from_each_apps_declared_contract_and_the_five_are_found() {
-    let release = release_workflows(&Checkout(repo_root())).unwrap();
+fn the_release_workflows_come_from_each_apps_declared_contract() {
+    let release = release_workflows(&checkout()).unwrap();
     for app in ["dyno", "pitcrew", "pitwall", "spotter"] {
         assert!(release[app].takes_gates, "{app} takes gates");
         assert_eq!(release[app].workflow, format!("{app}-release.yml"));
@@ -544,12 +584,22 @@ fn the_release_workflows_come_from_each_apps_declared_contract_and_the_five_are_
     );
     assert_eq!(
         release.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]
+        ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
     );
     assert!(!release.contains_key("app"), "app-release.yml is the shared workflow, not an app");
     assert!(
         !release.contains_key("pacenotes") && !release.contains_key("sighter"),
         "no contract names a release workflow for them"
+    );
+}
+
+/// `landing-held` stops when one contract can't be read, so the repository's own are read here as they are.
+#[test]
+fn the_repositorys_own_contracts_name_their_release_workflows() {
+    let release = release_workflows(&Checkout(repo_root())).unwrap();
+    assert_eq!(
+        release.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]
     );
 }
 
@@ -1345,18 +1395,18 @@ pub(super) fn repo_with(apps: &[&str], active: &[&str]) -> tempfile::TempDir {
     let mut files = vec![REGISTER.to_string()];
     for app in apps {
         let contract = format!("apps/{app}/paddock.ci.json");
-        let own: Value = serde_json::from_str(&std::fs::read_to_string(source_path(&contract)).unwrap()).unwrap();
+        let own: Value = serde_json::from_str(&source_text(&contract)).unwrap();
         let workflow = own["workflow"].as_str().map_or(format!("{app}-release.yml"), str::to_string);
         files.push(contract);
         // Pacenotes has none.
         let workflow = format!(".gitea/workflows/{workflow}");
-        if source_path(&workflow).try_exists().unwrap() {
+        if checkout().read(&workflow).unwrap().is_some() {
             files.push(workflow);
         }
     }
     for file in files {
         std::fs::create_dir_all(work.join(&file).parent().unwrap()).unwrap();
-        std::fs::copy(source_path(&file), work.join(&file)).unwrap();
+        std::fs::write(work.join(&file), source_text(&file)).unwrap();
     }
     let active: Vec<String> = active.iter().map(|a| a.to_string()).collect();
     std::fs::write(
@@ -1976,7 +2026,7 @@ fn the_repositorys_register_is_in_the_foundation_phase_and_asks_no_app() {
 #[test]
 fn the_phase_keys_are_all_or_nothing_and_a_bad_one_is_an_error_never_the_full_rule() {
     let bad = |extra: &str| {
-        let base = std::fs::read_to_string(source_path(REGISTER)).unwrap();
+        let base = source_text(REGISTER);
         let cut = base.find("phase = ").unwrap();
         Register::parse(&format!("{}{extra}", &base[..cut])).unwrap_err()
     };
@@ -1987,7 +2037,7 @@ fn the_phase_keys_are_all_or_nothing_and_a_bad_one_is_an_error_never_the_full_ru
     assert!(bad("phase = \"foundation\"\nphase_apps = [\"a\"]\nphase_decided = \"2026-12-16\"\n").contains("phase_decision"));
     assert!(bad("phase_apps = [\"a\"]\n").contains("without `phase`"));
     // No phase at all asks the full rule 54.
-    let base = std::fs::read_to_string(source_path(REGISTER)).unwrap();
+    let base = source_text(REGISTER);
     let cut = base.find("# The foundation phase").unwrap();
     let end = base.find("\n[[accepted]]\n").unwrap();
     let full = Register::parse(&format!("{}{}", &base[..cut], &base[end..])).unwrap();
