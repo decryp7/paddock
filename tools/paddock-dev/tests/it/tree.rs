@@ -2,6 +2,7 @@
 //! (the ones about the plan itself) moved here so they outlive the script (ADR 0022 R4). The synthetic `.gitea` trees and the
 //! pure parts (base choice, matrix legs, lock diff, command line) are unit tests of `plan`, `plan_gitea` and `plan_ci`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use paddock_ci_config::jobs::WORKSPACE_JOBS;
 use paddock_dev::plan::{RepoGraph, Request, reaches_conformance, read_graph};
 use paddock_dev::plan_ci::{LINUX, MatrixOpts, matrix, only_app};
 use paddock_dev::repo_model::{World, build_world, reach_in};
@@ -383,7 +384,8 @@ fn every_ci_yml_job_is_in_the_job_table_and_asks_rerun_jobs() {
         assert!(cond.contains(&gate), "job {key}: its if asks rerun_jobs ({gate})");
     }
     // The matrices read their legs from the plan step, which writes every OS itself when it plans no rerun of them.
-    for (job, output) in [("crate", "crate_legs"), ("paddock-dev", "paddock_dev_legs")] {
+    for w in WORKSPACE_JOBS {
+        let (job, output) = (w.job, w.legs);
         let text = &wf.jobs.iter().find(|(k, _)| k == job).unwrap().1;
         assert!(
             text.contains(&format!("include: ${{{{ fromJSON(needs.plan.outputs.{output}) }}}}")),
@@ -841,6 +843,27 @@ fn graph_a_pull_request_narrows_nextest_to_the_reached_crates() {
     assert_eq!(all[0]["filter"], "");
     let leg = &legs(&run(&["apps/pitwall/app/src-tauri/src/lib.rs"]), MatrixOpts::default())[0];
     assert_eq!(leg["cargo"], "apps/pitwall");
+}
+
+/// A change in a workspace with a job of its own turns on that job. The kit also runs when a shared crate that it uses changes, and nothing else
+/// runs for a change of the kit's own code.
+#[test]
+fn graph_each_workspace_with_a_job_is_reached_by_its_own_code() {
+    for (w, file) in WORKSPACE_JOBS.iter().zip([
+        "crates/paddock-jobs/src/lib.rs",
+        "kit/paddock-desktop/src/lib.rs",
+        "tools/paddock-dev/src/lib.rs",
+    ]) {
+        assert!(file.starts_with(w.dir), "precondition: {file} is in {}", w.dir);
+        assert_eq!(run(&[file])[w.key()], true, "{file}");
+    }
+    let own = run(&["kit/paddock-kit/src/lib.rs"]);
+    assert_eq!(
+        (&own["crates"], &own["paddockDev"], list(&own["apps"]).len()),
+        (&json!(false), &json!(false), 0)
+    );
+    assert_eq!(run(&["crates/paddock-jobs/src/lib.rs"])["kit"], true, "the kit uses paddock-jobs");
+    assert_eq!(run(&["docs/lessons.md"])["kit"], false, "control: the plan can say no");
 }
 
 /// A shared crate that no app uses keeps its own tests, in the `crates` project. `paddock-workbench` has had no user since the demos went.

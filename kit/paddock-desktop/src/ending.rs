@@ -578,6 +578,7 @@ fn wait(limit: Duration, ends: impl Future, cx: &App) -> bool {
     let over = cx.background_executor().timer(limit);
     let first = select(Box::pin(ends), over);
     let first = cx.foreground_executor().block_with_timeout(limit, first);
+    // conformance: dropped-error — the only failure is that the time was over, which is the answer false
     matches!(first, Ok(Either::Left(_)))
 }
 

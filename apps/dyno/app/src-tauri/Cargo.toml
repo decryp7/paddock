@@ -1,6 +1,6 @@
 [package]
 name = "dyno-app"
-description = "Dyno: measures and explains your PC (the app without its window, over the Dyno agent)"
+description = "Dyno: measures and explains your PC (the window, over the Dyno agent)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,12 @@ repository.workspace = true
 rust-version.workspace = true
 authors = ["decryp7"]
 publish = false
+autobins = false
+
+# `dyno_core::names::WINDOW`.
+[[bin]]
+name = "paddock-dyno"
+path = "src/main.rs"
 
 [lib]
 doctest = false # doctests are off (crates/README.md, "Doctests")
@@ -83,7 +89,8 @@ objc2-service-management = { version = "0.3", default-features = false, features
 
 [dev-dependencies]
 paddock-kit = { path = "../../../../kit/paddock-kit", features = ["test-support"] }
-paddock-desktop = { path = "../../../../kit/paddock-desktop", features = ["test-support"] }
+# With leak detection, the tests can count what stays in memory.
+paddock-desktop = { path = "../../../../kit/paddock-desktop", features = ["test-support", "leak-detection"] }
 paddock-service = { path = "../../../../crates/paddock-service", features = ["test-support"] }
 paddock-jobs = { path = "../../../../crates/paddock-jobs", features = ["test-support"] }
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }

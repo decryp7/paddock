@@ -970,12 +970,8 @@ pub(super) fn record_with(
 /// leg's scope (`hostTests`), read through the planner's own leg builder ([`crate::plan_ci::workspace_legs`]) so the plan and the legs
 /// cannot disagree. A member run's own filter is not here: its legs find no entry and run everything.
 fn leg_filters(root: &Path, w: &World, workspace: &str, class: &RunnerClass) -> Result<Vec<String>, String> {
-    let contract = if workspace == "crates" {
-        crate::plan_cmd::CRATES_CONTRACT
-    } else {
-        crate::plan_cmd::PADDOCK_DEV_CONTRACT
-    };
-    let host = crate::plan_cmd::read_host_tests(root, contract, &w.graph.derived(workspace).map_err(|e| e.to_string())?)?;
+    let contract = format!("{workspace}/{}", crate::ci_run::contract::FILE);
+    let host = crate::plan_cmd::read_host_tests(root, &contract, &w.graph.derived(workspace).map_err(|e| e.to_string())?)?;
     let mut out = vec![String::new()];
     for leg in crate::plan_ci::workspace_legs(&crate::plan_ci::os_legs(), host.as_ref(), "", None) {
         if super::plan::class_of_runner(leg["os"].as_str().unwrap_or("")) == class.0 {
@@ -1006,6 +1002,7 @@ pub(super) fn plan(a: &TestCacheArgs, root: &Path, store: &dyn Store, allowed: R
         w.whole()?;
         for class in ["Linux-X64", "macOS-ARM64", "Windows-X64"] {
             let class = RunnerClass(class.to_string());
+            // The kit is left out: its job records nothing yet, so there is no pass to find.
             for ws in ["crates", "tools/paddock-dev"] {
                 let cands = match candidates_in(root, w, ws, os_of(&class)) {
                     Ok(c) => c,

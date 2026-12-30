@@ -20,6 +20,9 @@
  "crate": [
   "crates"
  ],
+ "kit": [
+  "kit"
+ ],
  "test-cache-shadow": [
   "crates"
  ],

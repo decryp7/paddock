@@ -205,14 +205,14 @@ impl Body {
                 self.waits = Some(cx.spawn_in(window, async move |_, cx| {
                     over.await;
                     // The only failure is that the popover is closed.
-                    let _ = cx.update(|window, cx| {
+                    gpui::if_there(cx.update(|window, cx| {
                         let shell = foreground().is_some_and(|class| is_shell_class(&class));
                         match grace_end(window.is_window_active(), shell) {
                             GraceEnd::Stay => {}
                             GraceEnd::Refocus => window.activate_window(),
                             GraceEnd::Close => close_popover(cx),
                         }
-                    });
+                    }));
                 }));
             }
         }

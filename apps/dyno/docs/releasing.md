@@ -196,13 +196,13 @@ node apps/dyno/app/src-tauri/scripts/sidecar.mjs && (cd apps/dyno/app && npx tau
 The key must be the same for the signature and for the build that compiles `PADDOCK_UPDATE_PUBKEY` in, or the install says the
 helper does not match its signature. Unit tests use the fixtures in `crates/dyno-helper-service/tests/fixtures/` (a throwaway key).
 
-<!-- paddock:block releasing rev=b41eea16 -->
+<!-- paddock:block releasing rev=e85faa9d -->
 ## Releasing from a tag
 
 Releases are made by CI from the tag `dyno-vX.Y.Z`, never from a workstation (rule 9). A local build for you to try is
 fine; it is never published.
 
-1. Make sure `main` is green in CI and the version in `tauri.conf.json`, `Cargo.toml` and `package.json` agree. The release
+1. Make sure `main` is green in CI and the version in `Cargo.toml` is the new one. The release
    notes are generated from the commits since the previous `dyno-v*` tag (git-cliff); there is no committed changelog
    file to update.
 2. Before tagging (rule 25): `cargo deny check advisories`, one CI build with bundles (the workflow's manual run), the
@@ -217,7 +217,7 @@ fine; it is never published.
    push to main, or a run whose plan job logged `plan mode: full=true`), and the commit must be on `main` or `release/*`. The tag workflow runs the gates
    again, builds the installers on all platforms, verifies the macOS bundle (`codesign --verify --deep --strict` on the .app
    and the DMG), publishes the release with its notes and `latest.json`.
-4. After the release: install the published build (not the CI artifact) and run the app's installed-app verify script.
+4. After the release: install the published build (not the CI artifact) and go through the hand list of the release.
 <!-- /paddock:block releasing -->
 
 <!-- paddock:block first-launch rev=e18d3f38 -->

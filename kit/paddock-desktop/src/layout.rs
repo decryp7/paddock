@@ -231,7 +231,7 @@ fn look(cx: &mut App) -> Option<Duration> {
         cx.spawn(async move |cx| match asked.await {
             Ok(Some(_)) => cx.update(|cx| drop(settled(cx))),
             Ok(None) => {}
-            // The window waits for another dialog, or has closed.
+            // conformance: dropped-error — the window waits for another dialog, or has closed; it is asked again
             Err(_) => cx.update(|cx| tell(false, cx)),
         })
         .detach();

@@ -14,7 +14,7 @@
 //! every system. The text shows this check only that a reason stands beside such a method, never that one is missing, and not that a reason
 //! above a method of an `Option` excuses nothing: such a comment is reported by neither look.
 //!
-//! Read: every tracked `.rs` file below `crates/<crate>/src` and `tools/paddock-dev/src`, outside tests and test helpers ([`HELPERS`], and what a `cfg` leaves out
+//! Read: every tracked `.rs` file below `crates/<crate>/src`, `kit/<crate>/src` and `tools/paddock-dev/src`, outside tests and test helpers ([`HELPERS`], and what a `cfg` leaves out
 //! of every shipped build: it can't hold without `test` or a feature `test-support`), parsed with `syn`. A site is `.ok()` (also `Result::ok`
 //! handed on as a function, and `.ok()` in a macro's arguments), `let Ok(..) = .. else`, `if let Ok(..)`, `while let Ok(..)`, `Err(_)` in a
 //! pattern (also `Err(..)` and `Err(_name)`), and an `Ok(..)` in a `match` or in `matches!` when no `Err(..)` stands at the same place and no arm
@@ -1091,10 +1091,10 @@ fn of_the_tool(rel: &str) -> bool {
     rel.strip_prefix(TOOL).is_some_and(|below| below.starts_with("/src/"))
 }
 
-/// Whether the check reads the file: production code of a shared crate or of the tool, as far as the path says.
+/// Whether the check reads the file: production code of a shared crate, of the kit or of the tool, as far as the path says.
 fn read(rel: &str) -> bool {
     let mut parts = rel.split('/');
-    let shared = parts.next() == Some("crates") && parts.nth(1) == Some("src");
+    let shared = matches!(parts.next(), Some("crates" | "kit")) && parts.nth(1) == Some("src");
     rel.ends_with(".rs") && (shared || of_the_tool(rel)) && !is_test_file(rel) && !HELPERS.iter().any(|(h, _)| rel.starts_with(h))
 }
 
@@ -1108,7 +1108,7 @@ fn root(rel: &str) -> bool {
     below == "lib.rs" || below == "main.rs" || below.strip_prefix("bin/").is_some_and(own)
 }
 
-/// The crate a file belongs to: `crates/<crate>/..`, `tools/<crate>/..`.
+/// The crate a file belongs to: `crates/<crate>/..`, `kit/<crate>/..`, `tools/<crate>/..`.
 fn crate_of(rel: &str) -> &str {
     rel.split('/').nth(1).unwrap_or(rel)
 }

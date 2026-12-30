@@ -56,7 +56,7 @@ pub struct Teller(UnboundedSender<JobSnapshot>);
 impl EventSink for Teller {
     fn emit(&self, job: &JobSnapshot) {
         // Nobody listens only when the program ends.
-        let _ = self.0.unbounded_send(job.clone());
+        gpui::if_there(self.0.unbounded_send(job.clone()));
     }
 }
 
@@ -169,7 +169,7 @@ impl Jobs {
         self.asking = Some(cx.spawn(async move |jobs, cx| {
             let answer = answer.await;
             // The program ends, or somebody dropped the jobs.
-            let _ = jobs.update(cx, |jobs, cx| {
+            gpui::if_there(jobs.update(cx, |jobs, cx| {
                 jobs.answer = match answer {
                     Ok(all) => {
                         let there: HashSet<JobId> = all.iter().map(|job| job.id).collect();
@@ -187,7 +187,7 @@ impl Jobs {
                     Err(why) => Answer::Missing(why),
                 };
                 cx.notify();
-            });
+            }));
         }));
         cx.notify();
     }
@@ -318,12 +318,12 @@ impl Jobs {
         cx.spawn(async move |jobs, cx| {
             if let Err(why) = told.await {
                 // The program ends, or somebody dropped the jobs.
-                let _ = jobs.update(cx, |jobs, cx| {
+                gpui::if_there(jobs.update(cx, |jobs, cx| {
                     if let Some(known) = jobs.known.get_mut(&key) {
                         known.cancel = Cancel::Refused(why);
                         cx.notify();
                     }
-                });
+                }));
             }
         })
         .detach();

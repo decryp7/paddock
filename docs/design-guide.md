@@ -66,13 +66,12 @@ product-reference points come from established knowledge (marked "[k]" in Source
 - A truncation is a decision that says so: `text-overflow: ellipsis` and the full text in a tooltip, title or aria-label (the app's
   `dyFullText` sets `data-full-text`). Controls, tabs, links and numbers are never truncated: they wrap, or the layout gives them room.
 - Tab nav bars: a link is as wide as its label (`--pd-space-3` side padding, no 160 px minimum), so eight tabs fit a 900 px window; a
-  narrower page paginates. `mat-tab-group` (content tabs, a few of them) keeps Material's own sizing: it paginates by itself and no app
-  has a row of tabs that needs the rule.
+  narrower page paginates.
 - Sentence case everywhere. Units are a smaller sibling of the number (`17.1` 28 px + `GB` 13 px muted).
 
 ## 4. Colour
 
-All colour comes from CSS custom properties; components never use literals. Dark-first, light is a full peer (tested with
+All colour comes from the tokens; components never use literals. Dark-first, light is a full peer (tested with
 the same screenshot matrix). Hexes are starting values.
 
 ### Neutrals (cool grey, slight blue; 7 steps)
@@ -138,7 +137,7 @@ deficiency, so for Pacenotes (and every app) warning is never colour alone: alwa
 accent-coloured text is never placed directly beside a warning. Existing pairs with the same limit: Debrief and info
 5.4 (normal), Debrief and Pitwall 0.8 (deuteranopia), Pitcrew and danger 8.9 (normal), Spotter and success 2.6
 (tritanopia). Accents never meet in one window, and status always carries its icon and word (rule 8 below). The token
-tests in `paddock-ui` check both new accents: CIEDE2000 >= 15 from every status colour and >= 12 from every other
+test `an_accent_is_not_taken_for_a_state_or_another_accent` of the GPUI kit (on main when the kit is) checks both new accents: CIEDE2000 >= 15 from every status colour and >= 12 from every other
 accent (normal vision), with the usual contrast targets. `graphite` (2026-10-24) is not an app's: the demo apps
 (Paddock Shell Demo) use it so they never look like the app they demonstrate; the same tests hold for it. A neutral
 mid-grey fill reads as disabled, so its primary is the dark graphite with white text in light (7.3:1) and inverted in
@@ -254,13 +253,13 @@ Durations: micro 100 ms, normal 180 ms, large 260 ms. Reduced motion: every dura
   inset traffic lights, `.hudWindow` not used. Content area is opaque. Sidebar items 28 px, selection
   = rounded 6 px tint. Menu-bar extras: a popover 360 px wide max 520 tall, with arrow anchoring; template (monochrome)
   tray icon, never full colour; no more than 5 rows visible without scroll.
-- **Windows 11**: Mica for the window (Tauri `windowEffects: mica`), Acrylic only for transient surfaces (flyouts, tray
+- **Windows 11**: Mica for the window, Acrylic only for transient surfaces (flyouts, tray
   popup, context menus); smoke scrim under dialogs; 8 px window corner and 4 px controls are drawn by the OS/Fluent
   conventions: our controls 6 px sit well beside them. Tray flyout 360 wide, anchored above the taskbar, closes on
   light-dismiss; fall back to solid surface-3 when transparency is off (Windows 10).
 - **Linux (GNOME-first, also KDE)**: solid surfaces, no compositor effects assumed; follow libadwaita: header bar
   (we use our toolbar) with 12 px card radius is acceptable, but keep paddock 10. Honour dark/light preference and
-  accent from `prefers-color-scheme`/portal where available. Tray via StatusNotifier; provide a window fallback because
+  accent from the system's settings where available. Tray via StatusNotifier; provide a window fallback because
   GNOME hides tray icons by default.
 - All three: if the effect is unavailable, the solid fallback token is identical to the designed solid colour (no
   visual jump).
@@ -271,23 +270,23 @@ Durations: micro 100 ms, normal 180 ms, large 260 ms. Reduced motion: every dura
   both. Inputs use the control border (3:1), 1 px; focus = accent border plus the family focus ring (a solid 2 px accent outline, 2 px offset, 3:1 or better on every surface: the same ring as every other control). Hover on an input or select moves the border to muted text; hover on a secondary button mixes 7% text colour into its fill, so it changes on every surface. Icons are never smaller than 14 px (a 1.5 px stroke at 12 px merges the "!" and "i" with their frames); nothing enforces it since roadmap 1706. Pitwall and the other app accents in dark use a lighter violet (`--pd-accent-control`) for switches and checks beside the deeper primary fill: two tones of one hue is accepted, not a second accent.
   A translucent halo (accent at 35% alpha) measured 1.7 to 2.0:1 and does not count as the focus indicator; use it only as decoration beside the solid ring.
   A selected segmented-control segment is an accent tint with a 1 px accent ring and a 600 label, in both schemes (a raised surface inverts in dark). The fill of an on toggle, checked box or radio is `--pd-accent-control` (3:1 on every surface; in dark it is the accent colour with dark ink, in light the accent fill with white ink).
-- Icons: Paddock's own SVG set, 16 px default (20 for nav, 14 inline with 12 px text), 1.5 px stroke on the screen at every size (`vector-effect: non-scaling-stroke`, the same through `<pd-glyph>` and `<mat-icon svgIcon>`), round caps and
+- Icons: Paddock's own SVG set, 16 px default (20 for nav, 14 inline with 12 px text), 1.5 px stroke on the screen at every size (it doesn't scale with the icon), round caps and
   joins, 24 px design grid scaled, dots drawn as filled circles never as strokes, `currentColor` only, optical alignment to cap height. Same metaphor = same icon across
   apps (settings, logs, update, runner, model, process). Filled variant only for the active nav item. Every icon-only
   button has a tooltip (500 ms delay). App icon: rounded square 22% radius with a single-hue gradient
   (accent 400 to 600) and a white glyph; in tray, template mono.
 
-## 7. Charts (ECharts)
+## 7. Charts
 
-- Theme object generated from tokens (one function, shared in `paddock-ui`): font = system, 11 px axis labels
+- Theme object generated from tokens (one function, shared in the GPUI kit): font = system, 11 px axis labels
   tabular, axis text text-subtle, **no axis lines** except baseline, grid lines hairline dashed 2-4, only horizontal.
 - **Sparkline**: 24-32 px high, no axes, 1.5 px line, accent or series colour, end-point dot 4 px with value
   label, area optional at 10-14% alpha. Same y-scale across sparklines in one row when comparing, otherwise state
   "peak N" in the caption (Pitcrew does this well).
 - **Area gradient**: top 28% alpha to 0 at baseline, linear, one series only. Stacked areas use solid 85% fills with 1 px
   surface-colour separators; no gradients there.
-- Line width 1.5 (2 for the hero series), no symbols except on hover and for single points; `connectNulls: false`
-  (gaps are honest); `sampling: lttb`; animation 300 ms ease-out on first draw only, none on live updates.
+- Line width 1.5 (2 for the hero series), no symbols except on hover and for single points; a gap stays a gap
+  (gaps are honest); a line with more points than pixels is thinned so that its shape stays; animation 300 ms ease-out on first draw only, none on live updates.
 - **Thresholds and annotations**: dashed 1 px line with a right-aligned label ("limit 90%"); event markers on a
   dedicated 14 px lane under the plot, shape-coded (circle, triangle, diamond, square) + legend that is also a toggle;
   tooltips are crosshair-synced, show time first, then series with colour chip, tabular values, max 8 rows.
@@ -299,7 +298,7 @@ Durations: micro 100 ms, normal 180 ms, large 260 ms. Reduced motion: every dura
   7 days"). **Loading**: skeleton block at final height (no layout shift). **Error**: inline message + Retry.
 - **Sunburst** (`pd-sunburst`): hierarchies only; four rings; colour by branch with `ring.ts` (five largest children, the rest neutral); hidden space is
   hatched and not-yet-counted space is dashed, never colour alone; the consumer pairs it with a list or table that carries every value.
-- Pass tokens in; re-theme on scheme change without reloading data. Do not use `dataZoom` slider chrome by default:
+- Pass tokens in; re-theme on scheme change without reloading data. No slider under the chart by default:
   use brush on the plot and a "Reset zoom" chip.
 
 ## 8. Components
@@ -311,19 +310,19 @@ Durations: micro 100 ms, normal 180 ms, large 260 ms. Reduced motion: every dura
   right-aligned tabular with units in header, first column strong, hover surface-2, selected = accent 12% tint plus
   2 px left bar, truncation with tooltip (a path is cut at segment boundaries and keeps the trailing segments, `…/Debrief/plugins/viewer/plugin-1.bin`, because the shared head is the part rows have in common), row actions appear on hover/focus but remain keyboard reachable (the "..."
   button stays visible in `--pd-row-action-rest`, subtle text at 75% (65% measured 2.75:1 in light), 3:1 or better; 100% text colour on hover, focus and open). Sort affordance visible. Never clip the last column: use sticky action column.
-  - **Tree grid** (`pd-table` with `order="source"` and `tree`): for a list the app orders itself as a tree (processes under their parent, connections under their program). The app lists the visible rows in display order and owns the fold state; each row has `aria-level`, `aria-expanded` (null for a leaf) and its place among siblings, and the first cell is indented `--pd-tree-indent` per level. Right unfolds a folded row and on an unfolded one moves to its first child; Left folds an unfolded row, and on a leaf or a folded row goes to its parent. A tree has no filter field (the rows are the app's list). One row action cluster per row shares one tooltip, to the left of the cluster (`PdActionTip`).
+  - **Tree grid**: for a list the app orders itself as a tree (processes under their parent, connections under their program). The app lists the visible rows in display order and owns the fold state; each row has `aria-level`, `aria-expanded` (null for a leaf) and its place among siblings, and the first cell is indented `--pd-tree-indent` per level. Right unfolds a folded row and on an unfolded one moves to its first child; Left folds an unfolded row, and on a leaf or a folded row goes to its parent. A tree has no filter field (the rows are the app's list). One row action cluster per row shares one tooltip, to the left of the cluster (`PdActionTip`).
 - **Toolbars**: 44 px, ghost buttons by default (no border until hover), one primary (filled accent) at the far right,
   groups separated by a 1 px divider, segmented controls for 2-4 mutually exclusive options (time range).
 - **Buttons**: primary (accent fill), secondary (surface-2 + border-strong), ghost, danger (danger fill only in
   confirmation dialogs). Disabled: a primary drops its fill and keeps a faint `border-strong` outline with its label in subtle text at 75 % (3:1 or
   better on surface-1 and surface-2), so it never reads as an enabled secondary; other buttons fade to half opacity; the cursor is `not-allowed`. Height is `--pd-button-height`: 32 px in Standard and Comfortable, 28 px Compact (taller than an unlabelled field, `--pd-control-height` 28/32/24; `.pd-field-row` centres a row that mixes them). Max one primary per view region.
 - **Popovers/menus**: surface-3, radius 10, shadow-2, 4 px padding, items 28 px radius 6, shortcut right-aligned
-  muted, CDK menu for focus management, 120 ms fade+4 px translate.
+  muted, the keyboard moves through the rows and goes back where it was, 120 ms fade+4 px translate.
 - **Tray popups**: 360 px wide; header (icon, name, one status pill), the widget area (the user's layout of widgets, below),
-  and a footer with one primary "Open <App>" and one "⋯" icon button whose `mat-menu` holds "Customize widgets…",
+  and a footer with one primary "Open <App>" and one "⋯" icon button whose menu holds "Customize widgets…",
   "Settings…" and "Quit <App>". A needs-attention notice (the agent stopped, say) is drawn once above the widgets, which keep
   their last values marked stale; the content scrolls past 520 px. 12 px minimum text.
-- **Widget area and frame** (`@decryp7/paddock-ui/widgets`, ADR 0035): the area is a grid of the surface's columns (the popup:
+- **Widget area and frame** (ADR 0035): the area is a grid of the surface's columns (the popup:
   2 equal columns of 159 px, 8 px gap, the popover's 16 px inset); a widget spans 1 (half) or 2 (full). A frame has no border
   inside the bordered popover, one token step instead (`--pd-surface-2` on `--pd-surface-3`), radius 10, padding 8 / 12. In high
   contrast it is outlined in `--pd-border-strong`. The head is a 14 px icon, a 12/500 muted title and an optional right-aligned
@@ -341,7 +340,7 @@ Durations: micro 100 ms, normal 180 ms, large 260 ms. Reduced motion: every dura
     problem of the whole surface (that is the notice).
   A frame or row that opens a page is one real `button` with a chevron; widgets are sections labelled by their titles, in layout
   order.
-- **Widget grid** (`pd-widget-grid`, `@decryp7/paddock-ui/widgets`, ADR 0044): the movable, resizable dashboard. It draws the
+- **Widget grid** (ADR 0044): the movable, resizable dashboard. It draws the
   arrangement the engine returns for the container's width (12 columns from 840 px, 6 from 560, 1 below) with widgets placed by
   CSS grid lines in `--pd-widget-row` units, each widget a `pd-widget-frame` `card` (fills its cell, head and body clipped to it).
   Outside edit mode it is just the dashboard plus one outlined **Edit layout** button; below 840 px the button is disabled and
@@ -368,10 +367,10 @@ Durations: micro 100 ms, normal 180 ms, large 260 ms. Reduced motion: every dura
   - **States**: loading is a skeleton of tiles (`aria-busy`), error says what failed with **Retry**, empty says "Nothing on the
     dashboard yet" with **Add widget**; a refused gesture is always words, never colour alone. The grid shows what the engine
     returns; it holds no layout rules.
-- **Chooser** (`pd-widget-chooser`, in the app's Settings): two lists, "Shown in the popup" (n of max) and "Add a widget".
+- **Chooser** (in the app's Settings): two lists, "Shown in the popup" (n of max) and "Add a widget".
   Each shown row has a drag handle (a 24 × 32 button that is also the keyboard control: Alt or Option with Up, Down, Home and End
   moves the row, focus stays on it and the live region says "Disk space moved to position 1 of 4"), the kind's icon, title and
-  summary, its option (a `mat-select` for a volume), Half / Full `mat-button-toggle`s for a kind with two spans and a "⋯" `mat-menu`
+  summary, its option (a selection for a volume), a Half / Full choice for a kind with two spans and a "⋯" menu
   (Move up, down, to top, to bottom with their keys, then Remove). The drop placeholder is the full row (accent tint, dashed accent
   outline); the menu keeps clear of the button's focus ring. Add: "Add" (outlined), the app's "Add volume" for a kind that can be
   placed again, "Added" (check and muted text, not a button) at its count; at the limit the counter says "8 of 8", an info line says
@@ -390,13 +389,10 @@ Durations: micro 100 ms, normal 180 ms, large 260 ms. Reduced motion: every dura
 - **Toasts**: bottom-right, kept clear of the status bar and of the page footer (`--pd-page-footer-safe`, 56 px: a footer up to 56 px
   tall, such as a wizard's Next, is not covered), 360 max, auto-dismiss 5 s (errors persist until dismissed), at most 3 stacked, with Undo
   where the action is reversible; `role=status` (errors `role=alert`).
-  **One toast area**: the notification host and the undo toast (a Material snack bar in the web part) share it. Both are 360 px, bottom right,
+  **One toast area**: the notification host and the undo toast share it. Both are 360 px, bottom right,
   on the same baseline with the same look (surface-3, hairline, shadow); the undo toast is the lowest and the host lifts itself by its
-  height (`ToastArea`), so they stack and never overlap at any width. The snack bar is announced by its own polite live region
-  (`aria-live="polite"`, the equivalent of `role=status`) and never takes focus; a snack bar shows one at a time, so another one
-  replaces the undo toast (the edit stays undoable). Known Material limit: for about 150 ms after it opens, the snack bar's content
-  is `aria-hidden` while its buttons are focusable (it moves the content into the live region after that delay); axe's
-  `aria-hidden-focus` can flag that window, so tests wait for the live region before running axe.
+  height (`ToastArea`), so they stack and never overlap at any width. The undo toast never takes focus and shows one at a time, so another one
+  replaces it (the edit stays undoable).
 - **Badges**: 20 px high, 12/500, pill, tint bg + status colour text + 12 px icon + word. Counts in nav: neutral
   surface-3 pill; use status tint only if the count means a problem. Never more than 2 badges in one table cell.
 - **Skeletons**: 1.6 s shimmer on surface-2 (static in reduced motion), same geometry as content. On a surface-2 fill (a widget in
@@ -405,45 +401,24 @@ Durations: micro 100 ms, normal 180 ms, large 260 ms. Reduced motion: every dura
 - **Empty states**: 32 px muted icon, 15/600 title (what is missing), one muted sentence (why / what happens next), one
   button (the next step). **Error states**: icon in danger, what failed in plain words, likely cause, Retry + secondary
   ("Open logs"). Never raw exception text as the headline.
-- **Forms**: every field is a Material outline field (`mat-form-field appearance="outline"` with `floatLabel="always"`,
-  decision D1, 2026-10-28): the label 12/500 sits in the outline's notch and stays there, empty or not. A labelled field is
+- **Forms**: every field is an outline field
+  (decision D1, 2026-10-28): the label 12/500 sits in the outline's notch and stays there, empty or not. A labelled field is
   `--pd-field-height`, the control height plus 8 px above and below its text row (44 px at the standard density; 40 compact, 48 comfortable), so the
   label never touches the text and the text keeps 8 px from the outline; a textarea has the same padding and grows; a field
   without a label (a toolbar filter) is the control height. Do not mix a labelled field with a field without a label, or a
-  labelled field with a 32 px button, in one row unless the row centres its items: use `.pd-field-row` (controls.css; items share
-  one vertical centre), and keep fields with a hint or error line in a top-aligned column instead. Helper 12 muted
-  under the field, replaced by the error in danger with its icon; validate on blur. Selects are `mat-select`, times
-  `mat-timepicker`, a few exclusive choices `mat-button-toggle-group`. Toggles are for immediate effects, checkboxes for form
+  labelled field with a 32 px button, in one row unless the row centres its items: put them on
+  one vertical centre, and keep fields with a hint or error line in a top-aligned column instead. Helper 12 muted
+  under the field, replaced by the error in danger with its icon; validate on blur. A choice from a list is a drop-down list, a time has a time field,
+  a few exclusive choices stand side by side as one group. Toggles are for immediate effects, checkboxes for form
   submit; group settings by consequence, not by data model. (UI rule 11, "label above the input", is superseded: the label is in the notch.)
 
-### Material controls of the web part (rule 47, retired by the decision of 30 December 2026, roadmap 1959)
+### Controls and keyboard focus
 
-The family's control geometry and type are one named section of `scss/_material.scss` (`family-controls:begin` to `:end`), on `body`:
-never on `:root` and never copied into a component. A host app's Material theme sits on `html`/`:root` and loses to a descendant's
-custom property, and the cdk overlays inherit from `body`. Add a Material control's size, shape or type token there (a spec fails if
-one is declared elsewhere in the file); colour tokens stay in the `:root` block (ER-21). A family-section `--mat-*` token set on an app's `:root` or `html` is dead (the `body` block wins): an app tunes sizes through the `--pd-*` tokens (`--pd-button-height`, `--pd-control-height`), which the section reads.
-- **One theme.** `@decryp7/paddock-ui/css/material.css` is the whole Material look: Material 3 with density -3, every system and
-  component token resolved to `--pd-*`, so theme, accent, contrast and density follow our tokens. An app loads it and carries no
-  Material theme of its own. The accent comes from `data-accent` on `<html>`; a `data-accent` on a subtree does not reach Material
-  parts (their tokens resolve on `:root`).
-- **Behaviour defaults.** `providePaddockMaterial()` (`@decryp7/paddock-ui/material`): every `mat-form-field` is
-  `appearance="outline"` with `floatLabel="always"`, the slide toggle has no icon in its handle (`hideIcon`), button toggles show no check mark, and ripples are off. It MUST be provided in every bootstrap: the main window and each dialog window (a window without it shows the minus and check icons). Feedback is the
-  state layer (hover, pressed) and the keyboard ring, the same calm response as the rest of the family and nothing to switch
-  off for Reduce Motion.
-- **State layers.** The bridge itself sets Material's hover, focus and pressed state-layer opacities from `--pd-hover-alpha` (hover and
-  keyboard focus) and `--pd-pressed-alpha`, so it never depends on `mat.theme` defining them; without them the opacity is undefined,
-  computes to 1 and Material draws an opaque disc. Both are public tokens (0.05 and 0.09, in every theme) and `--pd-hover` and
-  `--pd-pressed` are built from them, so a Material control and a family control show the same fill.
-- **Buttons are `matButton`:** `filled` = primary (accent fill), `outlined` = secondary (surface-2 + border-strong), `text` =
-  ghost, and the class `pd-button-danger` on any of them = danger. `tonal` and `elevated` are bridged only so they never fall back
-  to Material's blue; the family does not use them (an app review rejects them).
-- **Keyboard focus** is Material's strong indicator in `--pd-focus-ring`: a 2 px solid ring 2 px outside the control, 3:1 on every
-  surface (`--pd-focus-width`, 2 px). `e2e/material.spec.ts` tabs through every kind of control and asserts it. **Exception, form
-  fields:** the floated label sits on the border, so a ring around the box would cross it; the field's own outline is the ring
-  instead, in `--pd-focus-ring` at 3 px (the resting 1 px border is part of it, so 2 px of new pixels change).
-- **Measured** until roadmap 1706: the contrast of every bridged component in both schemes and all accents; the gallery
-  page "Material controls" and its e2e checked the rendered sizes (28 px rows, 4 px panel padding, 12 px floated label, labelled
-  fields 44 px with the label clear of the text and 8 px from text to outline).
+Hover and press show the same fill on every control (`--pd-hover`, `--pd-pressed`); there are no ripples. A switch has no icon in its
+knob, a chosen button of a group no check mark. Buttons are only the kinds under "Buttons" above. Rows of a menu are 28 px, its padding 4 px.
+
+The keyboard's focus is a 2 px solid ring 2 px outside the control, 3:1 on every surface. **Exception, form fields:** the label sits on the border, so a ring around
+the box would cross it; the field's own outline is the ring instead, at 3 px (the resting 1 px border is part of it, so 2 px of new pixels change).
 
 ## 9. Motion
 

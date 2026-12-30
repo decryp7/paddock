@@ -36,6 +36,14 @@ test('the coverage step of the crates job runs in the nightly, a release and a t
   }
 });
 
+test("the kit's coverage runs where the crates' does, on Linux, and its plain Linux tests exactly when it does not", () => {
+  const wf = loadWorkflow('ci.yml');
+  const where = expr(stepBy(job(wf, 'crates'), COVERAGE).if);
+  const guard = "!cancelled() && env.PADDOCK_JOB_ABORTED != '1' && ";
+  assert.equal(expr(stepBy(job(wf, 'kit'), 'Coverage (each library >= 90 % lines)').if), `${guard}runner.os == 'Linux' && ${where}`);
+  assert.equal(expr(stepBy(job(wf, 'kit'), 'Tests').if), `${guard}(runner.os != 'Linux' || !${where})`);
+});
+
 test('the crates are built from their packages where the coverage runs, with the one command a v* tag uses', () => {
   const crates = job(loadWorkflow('ci.yml'), 'crates');
   const name = 'Build every crate from its package';

@@ -180,7 +180,7 @@ impl Catalogue for Tileset {
             at("processor", [0, 0, 12, 6], Tile::Processor),
             at("network", [0, 6, 12, 6], Tile::Network),
         ];
-        // An id that isn't one would be a fault of this file.
+        // conformance: dropped-error — an id that isn't one would be a fault of this file, and the board then has no such arrangement
         let id = PresetId::new("lines").ok();
         id.into_iter()
             .map(|id| Preset {

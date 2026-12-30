@@ -23,6 +23,7 @@ use crate::log_text::or_warn;
 use crate::plan::RepoGraph;
 use crate::plan_ci::LINUX;
 use crate::repo_model::World;
+use paddock_ci_config::jobs::PROJECT_OUTPUTS;
 use paddock_env::{There, there};
 use paddock_repo_graph::GraphError;
 use paddock_repo_graph::model::glob;
@@ -34,16 +35,13 @@ use std::path::Path;
 /// The outputs the plan job writes only under the graph planner: the narrowed projects and whether the run is partial.
 pub const OUTPUTS: [&str; 2] = ["selection", "partial"];
 
-/// The plan's project keys and the project ids they stand for.
-pub const PROJECT_KEYS: [(&str, &str); 7] = [
-    ("crates", "crates"),
-    ("conformance", "conformance"),
-    ("c99", "c99"),
-    ("tools", "tools"),
-    ("icons", "icons"),
-    ("ciImage", "ci-image"),
-    ("paddockDev", "paddock-dev"),
-];
+/// The projects without a job in ci.yml: their plan keys and ids.
+const WITHOUT_A_JOB: [(&str, &str); 2] = [("icons", "icons"), ("ciImage", "ci-image")];
+
+/// The plan's project keys and the project ids they stand for: those of ci.yml's outputs, and the two that no job tests.
+pub fn project_keys() -> impl Iterator<Item = (&'static str, &'static str)> {
+    PROJECT_OUTPUTS.iter().map(|(_, id, key)| (*key, *id)).chain(WITHOUT_A_JOB)
+}
 
 /// The contract fields of an app leg each phase fills (the leg key it blanks when the phase is not kept).
 const APP_PHASES: [(&str, &str); 4] = [
@@ -263,7 +261,7 @@ pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, li
     let runs = |id: &str| sel.get(id).is_some_and(|s| !s.skip());
     let mut out = Map::new();
     out.insert("all".into(), json!(reached.everything));
-    for (key, id) in PROJECT_KEYS {
+    for (key, id) in project_keys() {
         // The conformance job is in every plan, whatever changed (user decision 2026-11-12).
         out.insert(key.into(), json!(runs(id) || id == "conformance"));
     }
@@ -297,8 +295,8 @@ pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, li
         };
         kinds.insert(a.to_string(), if rust { json!(["rust"]) } else { json!([]) });
     }
-    for (_, id) in PROJECT_KEYS.iter().filter(|(_, id)| *id != "conformance") {
-        if let Some(s) = sel.get(*id).filter(|s| !s.skip() && !s.full) {
+    for (_, id) in project_keys().filter(|(_, id)| *id != "conformance") {
+        if let Some(s) = sel.get(id).filter(|s| !s.skip() && !s.full) {
             let contract = match there(crate::ci_run::contract::path_of(root, id).metadata()) {
                 // Not every project has one: such a one is narrowed by its tests alone.
                 There::No => Some(Value::Null),
@@ -388,7 +386,7 @@ pub fn whole(graph: &RepoGraph, reason: &str) -> Value {
     let mut out = Map::new();
     out.insert("all".into(), json!(true));
     let mut why = Map::new();
-    for (key, id) in PROJECT_KEYS {
+    for (key, id) in project_keys() {
         out.insert(key.into(), json!(true));
         let mut reasons = vec![reason.to_string()];
         if id == "conformance" {
@@ -478,7 +476,7 @@ pub fn narrow_app_legs(legs: Vec<Value>, plan: &Value, graph: &RepoGraph) -> Res
         .collect()
 }
 
-/// The `crate` or `paddock-dev` legs narrowed by the graph's selection of `id` (`crates`, `paddock-dev`): each leg's `test_filter` (the
+/// The legs of a workspace's job ([`paddock_ci_config::jobs::WORKSPACE_JOBS`]) narrowed by the graph's selection of `id`: each leg's `test_filter` (the
 /// member channel: no test found fails, review round 2 P2-2) also holds the graph's filterset, and the gates (clippy) still run (P2-1).
 /// A host leg runs only for affected targets in packages with OS-specific code (`crates`, its packages narrowed to them; paddock-dev's
 /// placement is by module, so its narrowed runs stay on Linux). A selection without Rust tests keeps the Linux leg for its gates and

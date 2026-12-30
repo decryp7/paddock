@@ -1,7 +1,7 @@
 //! What the shell does with what the agent tells it and with what the person chooses, each seen from outside: the windows are a
 //! [`FakeFront`], the tray writes down what it was asked to draw, the agent is a script or runs in this process.
 
-use crate::dto::{AgentState, AgentStatus, CommandError};
+use crate::dto::{AgentState, AgentStatus};
 use crate::front::fake::FakeFront;
 use crate::front::Push;
 use crate::health::Hub;
@@ -9,7 +9,7 @@ use crate::link::AgentLink;
 use crate::link::{LiveVotes, Sink};
 use crate::service_ops::ServiceOps;
 use crate::shell::*;
-use crate::testrig::{connected_to, note, noted, FakeLogin, Log, Scripted};
+use crate::testrig::{alert, connected_to, note, noted, FakeLogin, Log, Scripted};
 use crate::tray_model::{Frame, Glyph, ItemSpec};
 use dyno_core::alarms::{Alarm, AlarmChange, AlarmState, ChangeKind};
 use dyno_core::health::Severity;
@@ -198,9 +198,8 @@ fn countdown() -> PowerView {
 struct Votes(Mutex<Vec<(String, Option<LiveDetail>)>>);
 
 impl LiveVotes for Votes {
-    fn set_vote(&self, voter: &str, detail: Option<LiveDetail>) -> Result<(), CommandError> {
+    fn vote(self: Arc<Self>, voter: &str, detail: Option<LiveDetail>) {
         self.0.lock().unwrap().push((voter.to_string(), detail));
-        Ok(())
     }
 }
 
@@ -637,17 +636,6 @@ fn lost_alerts_are_read_again() {
     assert_eq!(agent.asked(), [Request::Alerts { limit: 100 }]);
 }
 
-fn alert(id: &str) -> dyno_core::alerts::Alert {
-    dyno_core::alerts::Alert {
-        id: id.into(),
-        at: Timestamp(1),
-        kind: dyno_core::alerts::AlertKind::LowDisk,
-        severity: Severity::Warning,
-        title: String::new(),
-        detail: String::new(),
-    }
-}
-
 /// An alarm, a job and a disk that came or went may change what the slow widgets show: they are asked for again.
 #[test]
 fn what_the_slow_widgets_show_is_asked_for_again_after_a_push() {
@@ -835,6 +823,7 @@ fn the_display_tick_changes_the_menu_and_the_next_request() {
 #[test]
 fn the_first_settings_run_the_first_registration_once() {
     let s = stage();
+    crate::testrig::at_login(&s.tmp.path().join("data"));
     s.saves(true).unwrap();
     let log = noted(&s.login.log);
     assert_eq!(log.iter().filter(|l| l.contains("install")).count(), 1, "{log:?}");

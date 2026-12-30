@@ -1,5 +1,5 @@
 //! The program that this crate's tests put into an app. It answers the self-test; under a name with `broken` in it, it fails it, and
-//! with `silent` it ends well without a word. As `paddock-setup` it answers for that one's `self-test`. With `PADDOCK_STUB_LOG` it stands in for `paddock-setup`, which an installer calls.
+//! with `silent` it ends well without a word; with `loose` it fails it only inside an AppImage. As `paddock-setup` it answers for that one's `self-test`. With `PADDOCK_STUB_LOG` it stands in for `paddock-setup`, which an installer calls.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_bundle::SETUP;
@@ -39,6 +39,10 @@ fn main() -> std::io::Result<()> {
     let engine = Check::new("engine", move || {
         if me.contains("broken") {
             return Err("the engine is broken".into());
+        }
+        // The AppImage's runtime sets it.
+        if me.contains("loose") && std::env::var_os("APPIMAGE").is_some() {
+            return Err("it only works outside an AppImage".into());
         }
         Ok(())
     });

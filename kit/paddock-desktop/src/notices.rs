@@ -148,7 +148,7 @@ pub fn start(program: Program, toaster: Arc<dyn Toaster>, cx: &mut App) {
     let (tell, mut told) = unbounded();
     os.toaster().subscribe(Arc::new(move |click| {
         // Nobody listens only when the program ends.
-        let _ = tell.unbounded_send(click);
+        gpui::if_there(tell.unbounded_send(click));
     }));
     let clicks = cx.spawn(async move |cx| {
         while let Some(click) = told.next().await {

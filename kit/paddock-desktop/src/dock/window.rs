@@ -77,7 +77,7 @@ pub(super) fn open(panel: &Entity<DockPanel>, bounds: Option<SavedBounds>, displ
             if let Err(e) = opening.await {
                 log::error!("a panel got no window of its own and goes back into the dock: {e}");
                 // Without the window of the dock there is nothing to go back to.
-                let _ = host.update(cx, |_, window, cx| super::go(&home, &id, Place::Docked, window, cx));
+                gpui::if_there(host.update(cx, |_, window, cx| super::go(&home, &id, Place::Docked, window, cx)));
             }
         })
         .detach();
@@ -122,7 +122,7 @@ fn note(dock: &WeakEntity<Dock>, panel: &Entity<DockPanel>, window: &Window, cx:
         display: screens::uuid(window, cx),
     };
     // Without a dock nothing remembers it.
-    let _ = dock.update(cx, |dock, cx| dock.moved(panel, place, cx));
+    gpui::if_there(dock.update(cx, |dock, cx| dock.moved(panel, place, cx)));
 }
 
 /// Docks the panel, unless it left the window before that closed, or the dock is gone.
@@ -135,7 +135,7 @@ fn closed(dock: &WeakEntity<Dock>, panel: &Entity<DockPanel>, window: AnyWindowH
         };
         let id = panel.read(cx).id.clone();
         // A dock without its window goes too.
-        let _ = host.update(cx, |_, window, cx| super::go(&dock, &id, Place::Docked, window, cx));
+        gpui::if_there(host.update(cx, |_, window, cx| super::go(&dock, &id, Place::Docked, window, cx)));
     });
 }
 

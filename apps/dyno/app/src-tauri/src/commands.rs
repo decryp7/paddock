@@ -8,7 +8,7 @@ use crate::link::{Agent, AgentLink};
 use crate::shell::Shell;
 use dyno_core::bench::export::ExportFormat;
 use dyno_core::extras::software::InventoryFormat;
-use dyno_core::protocol::{LiveDetail, Reply, Request};
+use dyno_core::protocol::{Reply, Request};
 use dyno_core::report::ReportFormat;
 use dyno_core::widgets::popover_values::{Navigate, WidgetActionId};
 use dyno_core::widgets::{DynoSurface, SurfaceEdit};
@@ -36,7 +36,7 @@ pub fn allowed(request: &Request) -> Result<(), CommandError> {
         Request::WidgetLayout { .. } | Request::EditWidgetLayout { .. } | Request::PopoverValues { .. } => {
             Err(CommandError::bad("Use the widget commands for layouts and the popup's values."))
         }
-        // The wish for live detail belongs to a window ([`Commands::watch`]).
+        // The wish for live detail belongs to a window ([`AgentLink::wish`]).
         Request::Subscribe { .. } => Err(CommandError::bad(
             "A window says which readings it shows; it does not subscribe itself.",
         )),
@@ -68,19 +68,6 @@ impl Commands {
             picked: PickedFolders::default(),
             previews: Previews::new().grid::<dyno_core::widgets::DashboardCatalogue>(),
         }
-    }
-
-    /// The window `label` shows readings in this `detail` from now on.
-    ///
-    /// # Errors
-    /// The agent did not take the wish.
-    pub fn watch(&self, label: &str, detail: LiveDetail) -> Result<(), CommandError> {
-        self.link.set_detail(label, detail)
-    }
-
-    /// The window `label` was closed: it wants no readings any more.
-    pub fn closed(&self, label: &str) {
-        self.link.drop_window(label);
     }
 
     /// Runs one request against the agent and waits for the answer. An address that the agent made ("Look up IP", "Search the web",
@@ -218,7 +205,7 @@ impl Commands {
     /// The system did not say.
     pub fn quit_keeps_measuring(login: &dyn crate::login::LoginSystem) -> Result<bool, CommandError> {
         login
-            .service(Default::default())
+            .service(crate::service_ops::OpCancel::only_to_look())
             .state()
             .map(crate::quit::keeps_measuring)
             .map_err(|why| CommandError::internal(format!("It is not known whether Dyno keeps measuring after Quit: {why}")))
@@ -408,7 +395,7 @@ mod tests {
     use crate::front::Push;
     use crate::link::machine::Phase;
     use crate::shell_tests::{stage, Stage};
-    use crate::testrig::{connected_to, noted, Rig, Scripted};
+    use crate::testrig::{noted, Scripted};
     use dyno_core::disk::scan::DiskTarget;
     use dyno_core::jobs::JobSpec;
     use dyno_core::settings::Settings;
@@ -437,14 +424,6 @@ mod tests {
             desk,
             stage,
         }
-    }
-
-    /// The commands over a running agent, wired as the app wires them.
-    fn running() -> (Commands, Rig, Stage) {
-        let stage = stage();
-        let rig = connected_to(stage.shell.clone());
-        let commands = Commands::new(rig.link.clone(), stage.shell.clone(), Arc::new(FakeDesk::default()));
-        (commands, rig, stage)
     }
 
     fn parsed(request: serde_json::Value) -> Request {
@@ -652,11 +631,11 @@ mod tests {
     /// Saved settings drive the tray and the login items, and a registration that is refused is the answer to the save.
     #[test]
     fn saved_settings_reach_the_shell() {
-        let off = Settings {
-            launch_at_login: false,
+        let on = Settings {
+            launch_at_login: true,
             ..Settings::default()
         };
-        let saved = off.clone();
+        let saved = on.clone();
         let d = desktop(FakeDesk::default(), move |_| Some(Reply::Settings(Box::new(saved.clone()))));
         d.stage
             .shell
@@ -666,7 +645,7 @@ mod tests {
         d.commands.ask(Request::Settings).unwrap();
         wait_until("the login item changes", || noted(&d.stage.login.log).len() > before);
         // After Quit has begun the switch can't change any more; the save says so.
-        let d = desktop(FakeDesk::default(), move |_| Some(Reply::Settings(Box::new(off.clone()))));
+        let d = desktop(FakeDesk::default(), move |_| Some(Reply::Settings(Box::new(on.clone()))));
         d.stage
             .shell
             .settings_changed(&Settings::default(), &crate::testrig::idle_link(d.stage.tmp.path()))
@@ -746,17 +725,6 @@ mod tests {
         commands.run_widget_action(&WidgetActionId::RestartAgent).unwrap();
         wait_until("an agent is started", || now().child.is_some());
         link.quit();
-    }
-
-    /// A window that shows readings raises what the agent sends, and the last one that closes lowers it again.
-    #[test]
-    fn a_window_asks_for_readings_until_it_is_closed() {
-        let (commands, rig, _stage) = running();
-        commands.watch("main", LiveDetail::Processes).unwrap();
-        assert_eq!(rig.link.wanted_detail(), LiveDetail::Processes);
-        commands.closed("main");
-        assert_eq!(rig.link.wanted_detail(), LiveDetail::Tray);
-        assert!(commands.ask(Request::Settings).is_ok(), "the requests go to the same agent");
     }
 
     #[test]

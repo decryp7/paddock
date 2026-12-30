@@ -38,6 +38,12 @@ fn text(name: &str) -> String {
     std::fs::read_to_string(fixture(name)).unwrap().trim().to_owned()
 }
 
+/// Between two looks at something that another thread does. The loops around it end only when it has happened.
+fn a_moment() {
+    // clock: data — how often to look; no verdict hangs on it
+    std::thread::park_timeout(Duration::from_millis(5));
+}
+
 #[derive(Default)]
 struct Shelf {
     /// What `latest.json` says; without it there is no release.
@@ -65,7 +71,7 @@ fn serve(shelf: Arc<Shelf>) -> SocketAddr {
                     shelf.release.lock().unwrap().clone().map(String::into_bytes)
                 } else {
                     while shelf.holds.load(Ordering::SeqCst) {
-                        std::thread::park_timeout(Duration::from_millis(5));
+                        a_moment();
                     }
                     Some(std::fs::read(fixture("update.bin")).unwrap())
                 };
@@ -155,7 +161,7 @@ struct App {
 /// Waits until this page shows it. The work is on threads of its own, and one window can be ahead of another.
 fn until(page: &Page, name: &str) {
     while !page.shows(name) {
-        std::thread::park_timeout(Duration::from_millis(5));
+        a_moment();
     }
 }
 
@@ -280,7 +286,7 @@ impl App {
             if !all.is_empty() {
                 return all;
             }
-            std::thread::park_timeout(Duration::from_millis(5));
+            a_moment();
         }
     }
 }
@@ -315,7 +321,7 @@ fn the_new_version_is_started_once(cx: &mut TestAppContext) {
             app.cx.run_until_parked();
             let ended = ended.clone();
             app.cx.clone().update(|cx| windows::end(cx, move |_| ended.set(true)));
-            std::thread::park_timeout(Duration::from_millis(5));
+            a_moment();
         }
         let restarts = again.try_recv().is_ok_and(|asked| asked.is_some());
         assert_eq!(restarts, !by_the_installer);
@@ -361,7 +367,7 @@ fn it_is_installed_at_the_next_quit_when_the_person_wants_that(cx: &mut TestAppC
         app.cx.update(|cx| windows::end(cx, move |_| ended.set(true)));
         while !app.restarted.get() {
             app.cx.run_until_parked();
-            std::thread::park_timeout(Duration::from_millis(5));
+            a_moment();
         }
         assert_eq!(app.installer.installed.lock().unwrap().len(), usize::from(wants));
         app.cx.quit();
@@ -451,7 +457,7 @@ fn trying_again_only_offers_a_newer_version_than_the_one_that_failed(cx: &mut Te
     while !app.page.shows("updates-download") {
         assert!(!app.page.shows("updates-why"), "it went on with the newer version by itself");
         assert_eq!(*app.installer.installed.lock().unwrap(), []);
-        std::thread::park_timeout(Duration::from_millis(5));
+        a_moment();
     }
     app.cx.run_until_parked();
     assert!(app.page.shows("Version 9.9.10 is available."));

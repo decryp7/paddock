@@ -4,6 +4,7 @@
 //! `plan_ci` and `plan_cmd`.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use paddock_ci_config::jobs::WORKSPACE_JOBS;
 use paddock_env::{There, there};
 use paddock_repo_graph::{CargoCli, FileSource, Graph, GraphError, History, cargo_graph, npm_graph};
 use regex::Regex;
@@ -37,10 +38,12 @@ pub(crate) fn project_of_dir(dir: &str) -> Option<String> {
     {
         return Some(format!("app:{app}"));
     }
-    let table: [(&str, &str); 7] = [
-        ("crates/", "crates"),
+    let below = |dir: &str| path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'));
+    if let Some(w) = WORKSPACE_JOBS.iter().find(|w| below(w.dir)) {
+        return Some(w.project.to_string());
+    }
+    let table: [(&str, &str); 5] = [
         ("conformance/", "conformance"),
-        ("tools/paddock-dev/", "paddock-dev"),
         ("tools/", "tools"),
         ("templates/", "tools"),
         ("icons/", "icons"),
@@ -406,10 +409,10 @@ pub fn whole_reach_without_workspace(plan: &Value) -> Vec<String> {
         return Vec::new();
     }
     let whole = |id: &str| plan["graph"].get(id).is_none();
-    let mut out: Vec<String> = ["crates", "paddockDev"]
+    let mut out: Vec<String> = WORKSPACE_JOBS
         .iter()
-        .filter(|k| plan[**k].as_bool().unwrap_or(false))
-        .map(|k| if *k == "crates" { "crates" } else { "paddock-dev" })
+        .filter(|w| plan[w.key()].as_bool().unwrap_or(false))
+        .map(|w| w.project)
         .filter(|id| whole(id))
         .map(str::to_string)
         .collect();

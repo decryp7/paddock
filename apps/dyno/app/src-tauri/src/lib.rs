@@ -5,12 +5,18 @@
 //! implements those two, [`front::Desk`] and [`tray::IconOps`], and asks through [`commands::Commands`].
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+// The kit gives GPUI under its own name; its macros write `gpui::`.
+extern crate paddock_kit as gpui;
+
 pub mod actions;
 pub mod agent_start;
+pub mod app;
 pub mod background;
 pub mod breadcrumb;
 pub mod commands;
 pub mod crash_reports;
+pub mod data;
+pub mod desk;
 pub mod dto;
 pub mod first_data;
 pub mod front;
@@ -22,6 +28,7 @@ pub mod login;
 pub mod mcp;
 pub mod mcp_readings;
 pub mod old_app_folders;
+pub mod pages;
 pub mod per_machine;
 pub mod popover;
 pub mod power_menu;
@@ -48,6 +55,7 @@ pub mod tray_shown;
 pub mod tray_start;
 #[cfg(target_os = "macos")]
 pub mod tray_text;
+pub mod window;
 pub mod wol_menu;
 
 /// The app's id: its folders and its log target.

@@ -196,6 +196,7 @@ mod tests {
     }
 
     fn after(start: Instant, millis: u64) -> Instant {
+        // clock: data — a moment that the test makes up; nothing waits for it
         start + Duration::from_millis(millis)
     }
 

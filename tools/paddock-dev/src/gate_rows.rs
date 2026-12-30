@@ -248,6 +248,12 @@ pub const CI_HOMES: &[CiHome] = &[
     },
     CiHome {
         kind: "tests",
+        workspace: "kit",
+        job: "kit",
+        step: "Tests",
+    },
+    CiHome {
+        kind: "tests",
         workspace: "tools/paddock-dev",
         job: "paddock-dev",
         step: "Tests",

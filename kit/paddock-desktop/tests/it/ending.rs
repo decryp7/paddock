@@ -45,6 +45,7 @@ fn program(cx: &TestAppContext, seen: &Seen, task: impl Fn(&mut App) -> Task<Res
             seen.note("work");
             let told = seen.clone();
             LastWork {
+                // clock: data — the limit runs on GPUI's clock, which only the test moves on
                 limit: LIMIT,
                 task: task(cx),
                 must_end,

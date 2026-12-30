@@ -422,6 +422,26 @@ fn a_caller_of_a_reusable_workflow_runs_its_app_only_when_the_callee_releases() 
     assert!(p.contains_key("conformance") && !p.contains_key("app:dyno"), "{p:?}");
 }
 
+/// A branch brings a workspace and its job: the adapter of main's tool, which has never heard of it, reads the workflow by the declaration.
+#[test]
+fn a_workflow_that_asks_for_a_declared_project_fails_the_adapter_only_without_the_declaration() {
+    let with = |projects: &[&str]| {
+        let mut a = adapter();
+        a.projects = projects.iter().map(|p| p.to_string()).collect();
+        a.decl.job_projects = BTreeMap::from([("plan".to_string(), ["crates".to_string()].into())]);
+        let workflow = "on: [push]\njobs:\n  plan:\n    steps: []\n  new:\n    needs: [plan]\n    if: ${{ needs.plan.outputs.new_place == 'true' }}\n    steps: []\n";
+        let m = MemoryRead::new().with(".gitea/workflows/ci.yml", workflow);
+        build(&m.paths(), &m, &[Box::new(a) as Box<dyn Extractor>]).errors
+    };
+    let errors = with(&["crates", "new-place"]);
+    assert!(errors.is_empty(), "{errors:?}");
+    let errors = with(&["crates"]);
+    assert!(
+        errors.len() == 1 && format!("{:?}", errors[0]).contains("the plan output `new_place`"),
+        "control: without the declaration: {errors:?}"
+    );
+}
+
 /// Which projects a job runs is read from the model of its workflow; one that does not model fails, or the job would reach none.
 #[test]
 fn a_workflow_whose_declared_jobs_do_not_model_fails_the_adapter() {

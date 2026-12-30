@@ -8,7 +8,7 @@ use crate::support::{MANIFEST, Try, drawing, ico};
 use paddock_bundle::Source;
 use paddock_bundle::check::Purpose;
 use paddock_bundle::installer::{Harness, check, make_with};
-use paddock_proc::{Limits, Outcome, command, run_bounded};
+use paddock_proc::{Limits, Outcome, Presence, ProcessId, StartTime, command, run_bounded};
 use paddock_testkit::wait::wait_until;
 use std::collections::BTreeSet;
 use std::os::windows::fs::OpenOptionsExt;
@@ -58,15 +58,58 @@ fn pc() -> Option<Pc> {
     let name = folder.file_name().unwrap();
     let mut pc = Pc {
         installer: PathBuf::new(),
-        key: format!("Software\\Paddock test {}", name.to_string_lossy()),
+        key: format!("{} {}", own_part(me()), name.to_string_lossy()),
         chosen: not_the_same(),
         app,
     };
     for folder in ["Program Files", "menu", "desktop", "temp"] {
         std::fs::create_dir_all(own.join(folder)).unwrap();
     }
+    remove_parts_of_stopped_runs();
     pc.installer = pc.packed("work");
     Some(pc)
+}
+
+/// How the parts of the registry that this test process makes begin. A run that was stopped can't remove its own, so the name says whose it is.
+fn own_part(id: ProcessId) -> String {
+    let started = id.started().as_micros();
+    format!("Software\\Paddock test {}-{started}", id.pid())
+}
+
+fn me() -> ProcessId {
+    ProcessId::of(std::process::id()).expect("when this process started")
+}
+
+/// The process that made the part `name`. None: we didn't make it.
+fn whose(name: &str) -> Option<ProcessId> {
+    let id = name.strip_prefix("Paddock test ")?.split(' ').next()?;
+    let (pid, started) = id.split_once('-')?;
+    let started = StartTime::from_micros(started.parse().ok()?);
+    Some(ProcessId::new(pid.parse().ok()?, started))
+}
+
+/// Removes what a stopped run left, and nothing of a process that runs or that nobody can look at.
+fn remove_parts_of_stopped_runs() {
+    let said = reg("query", "HKCU\\Software", &[]).expect("every user has this key");
+    for name in said.lines().filter_map(|line| line.rsplit('\\').next()) {
+        if whose(name).is_some_and(|id| id.presence() == Presence::Gone) {
+            // Another test may have been first.
+            reg("delete", &format!("HKCU\\Software\\{name}"), &["/f"]);
+        }
+    }
+}
+
+/// What Windows' `reg` prints; None when there is no such key or value.
+fn reg(what: &str, key: &str, args: &[&str]) -> Option<String> {
+    let mut asked = command("reg.exe");
+    asked.arg(what).arg(key).args(args).arg("/reg:64");
+    let out = run_bounded(asked, Limits::hang_guarded()).unwrap();
+    let Outcome::Exited(status) = out.outcome else {
+        panic!("reg {what} {key}: {:?}", out.outcome);
+    };
+    status
+        .success()
+        .then(|| String::from_utf8_lossy(out.stdout().bytes().unwrap()).into_owned())
 }
 
 /// An uninstaller asks whether it runs in the installed folder. Its copy doesn't.
@@ -276,22 +319,10 @@ impl Pc {
         Some(value.trim_end().to_string())
     }
 
-    /// What Windows' `reg` prints; None when there is no such key or value.
+    /// [`reg`] below the test's part of the registry.
     fn reg(&self, what: &str, key: &str, args: &[&str]) -> Option<String> {
-        let mut asked = command("reg.exe");
         let key = format!("HKCU\\{}\\{key}", self.key);
-        asked
-            .arg(what)
-            .arg(key.trim_end_matches('\\'))
-            .args(args)
-            .arg("/reg:64");
-        let out = run_bounded(asked, Limits::hang_guarded()).unwrap();
-        let Outcome::Exited(status) = out.outcome else {
-            panic!("reg {what} {key}: {:?}", out.outcome);
-        };
-        status
-            .success()
-            .then(|| String::from_utf8_lossy(out.stdout().bytes().unwrap()).into_owned())
+        reg(what, key.trim_end_matches('\\'), args)
     }
 }
 
@@ -315,6 +346,20 @@ fn ends(asked: Command) -> i32 {
         Outcome::Exited(status) => status.code().unwrap(),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn what_a_stopped_run_left_goes_and_what_a_running_one_has_stays() {
+    // The same pid with another start is a process that has ended.
+    let ended = ProcessId::new(me().pid(), StartTime::from_micros(1));
+    let [left, runs] = [ended, me()].map(|id| format!("HKCU\\{} two words", own_part(id)));
+    for key in [&left, &runs] {
+        reg("add", &format!("{key}\\below"), &["/f"]).unwrap();
+    }
+    remove_parts_of_stopped_runs();
+    let there = [&left, &runs].map(|key| reg("query", key, &[]).is_some());
+    reg("delete", &runs, &["/f"]);
+    assert_eq!(there, [false, true]);
 }
 
 /// P: somebody copies the uninstaller into a folder of theirs, puts programs of their own beside it and lets an administrator start it.

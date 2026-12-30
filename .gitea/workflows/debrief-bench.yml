@@ -44,7 +44,6 @@ jobs:
     name: run page
     needs: [plan, bench, store-bench, nightly-mark]
     if: always()
-    continue-on-error: true
     permissions:
       contents: read
       actions: read

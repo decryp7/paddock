@@ -34,7 +34,7 @@ pub(crate) async fn settle(program: Program, spec: &Spec, system: System, cx: &m
         return Ok(Some(program));
     };
     let answered = cx.update(|cx| ask(spec, safe_mode, system, cx))?;
-    // Without an answer the window went.
+    // conformance: dropped-error — no answer means that the window went
     Ok(match answered.await.ok() {
         None => None,
         Some(Answer::Usual) => Some(program.go_on_as_usual()),
@@ -82,7 +82,7 @@ pub(crate) fn close_after(showing: Option<Showing>, cx: &mut App) {
     cx.spawn(async move |cx| {
         if let Some(showing) = showing {
             // Whoever asked for the window hears when it fails.
-            let _ = showing.await;
+            drop(showing.await);
         }
         cx.update(|cx| windows::close(NAME, cx));
     })
@@ -101,7 +101,9 @@ impl Question {
         Button::new(id, kind, label).on_click(cx.listener(move |question, _, _, _| {
             if let Some(tell) = question.answer.take() {
                 // Nobody listens only when the program ends.
-                let _ = tell.send(answer);
+                if tell.send(answer).is_err() {
+                    log::debug!("nobody waits for the answer any more");
+                }
             }
         }))
     }

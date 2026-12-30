@@ -105,8 +105,7 @@ pub const APP_ITEM: paddock_service::login::AppItem<'static> = paddock_service::
 /// The marker's file name inside the user's own app data folder.
 pub const FIRST_RUN_MARKER: &str = "login-default-applied";
 
-/// Registers start at login once when the settings already ask for it before any agent has run: a fresh install doesn't, because it is
-/// off until the person turns it on
+/// Where the settings say "start at login" and nothing was registered yet, the first run registers it once, without Settings being opened
 /// ([`paddock_service::login::apply_first_run_with`] with Dyno's words and its agent service).
 pub fn apply_first_run(
     marker: &paddock_service::login::FirstRunMarker,
@@ -120,7 +119,7 @@ pub fn apply_first_run(
 }
 
 /// Whether the first run registers start at login, read from the settings file the app already has before any agent runs: a
-/// missing file is a fresh install (off); a file that says `true` is the person's choice.
+/// missing file is a fresh install, where it is off.
 pub fn first_run_wanted(settings_file: &std::path::Path) -> bool {
     let (settings, warning) = dyno_agent::files::load(settings_file, dyno_core::settings::parse);
     if let Some(w) = warning {
@@ -130,11 +129,11 @@ pub fn first_run_wanted(settings_file: &std::path::Path) -> bool {
     settings.unwrap_or_default().launch_at_login
 }
 
-/// One change: the job it registers, the work it does and its own cancel.
+/// One change: the job it registers, the work it does and the operation that Quit waits for.
 type Change = (
     Box<dyn FnOnce() -> paddock_jobs::JobContext + Send>,
     Box<dyn FnOnce(&crate::service_ops::OpCancel) -> Result<(), String> + Send>,
-    crate::service_ops::OpCancel,
+    crate::service_ops::Operation,
 );
 
 /// Applying the Start-at-login switch takes seconds (a registration can wait for the lock another registration holds, and each
@@ -160,7 +159,8 @@ impl SwitchWorker {
 }
 
 /// One change as a job: registered, run and ended `Done`, `Failed` with the message the work returned, or `Cancelled`.
-fn run_change((register, work, cancel): Change) {
+fn run_change((register, work, operation): Change) {
+    let cancel = operation.cancel();
     if cancel.is_cancelled() {
         log::info!(target: "dyno", "a Start at login change was cancelled before it began (Quit)");
         return;
@@ -195,10 +195,10 @@ impl SwitchWorker {
         register: impl FnOnce() -> paddock_jobs::JobContext + Send + 'static,
         work: impl FnOnce(&crate::service_ops::OpCancel) -> Result<(), String> + Send + 'static,
     ) -> Result<(), String> {
-        let Some(cancel) = ops.begin() else {
+        let Some(operation) = ops.begin() else {
             return Err("Dyno is quitting. Start at login is not changed.".into());
         };
-        let change: Change = (Box::new(register), Box::new(work), cancel);
+        let change: Change = (Box::new(register), Box::new(work), operation);
         {
             let mut queued = self.queued.lock().unwrap_or_else(|p| p.into_inner());
             if self.busy.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -211,7 +211,7 @@ impl SwitchWorker {
         let spawned = std::thread::Builder::new().name("dyno-login-switch".into()).spawn(move || {
             let mut next = Some(change);
             while let Some(change) = next.take() {
-                *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(change.2.clone());
+                *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(change.2.cancel());
                 // A change that panics (even while registering its job) ends that change only: the worker goes on with the next one
                 // and is never left busy.
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_change(change))).is_err() {
@@ -225,6 +225,9 @@ impl SwitchWorker {
             }
         });
         spawned.map(drop).map_err(|e| {
+            // One that came to wait meanwhile has nobody who would run it either, and Quit would wait for it.
+            let mut queued = self.queued.lock().unwrap_or_else(|p| p.into_inner());
+            drop(queued.take());
             self.busy.store(false, std::sync::atomic::Ordering::SeqCst);
             format!("Start at login could not be changed: {e}")
         })
@@ -371,11 +374,12 @@ pub fn run_first_run(system: &dyn LoginSystem, ops: &crate::service_ops::Service
         crate::logging::info("first run: start at login is not applied (there is no folder for its marker)");
         return;
     };
-    let Some(cancel) = ops.begin() else {
+    // Until the end of this function, so that Quit waits for all of it.
+    let Some(operation) = ops.begin() else {
         crate::logging::info("first run: the app is quitting, start at login is not applied");
         return;
     };
-    let mut service = system.first_run_service(cancel);
+    let mut service = system.first_run_service(operation.cancel());
     let mut autostart = system.autostart();
     let marker = paddock_service::login::FirstRunMarker::new(marker_file.clone());
     // A second call in this process names the same file.
@@ -821,7 +825,7 @@ pub fn platform_service(_cancel: crate::service_ops::OpCancel) -> Box<dyn AgentS
 /// # Errors
 /// The OS could not be asked, and why.
 pub fn service_state() -> Result<ServiceState, String> {
-    platform_service(crate::service_ops::OpCancel::default()).state()
+    platform_service(crate::service_ops::OpCancel::only_to_look()).state()
 }
 
 /// The probe the agent link asks before it starts an agent of its own (see [`ServiceState`]). A service that cannot be asked about is not
@@ -1079,27 +1083,27 @@ mod tests {
     #[test]
     fn quit_waits_for_the_start_repair_up_to_its_bound() {
         let ops = ServiceOps::default();
-        let done = ops.track_repair();
+        let repair = ops.begin().unwrap();
         // The repair ends when the test says so. Quit waits on its own thread: once it has taken the tracked operation over it must
         // still be waiting, because the repair is blocked until `finish`; a Quit that did not wait would already have answered.
         let (finish, finished_rx) = std::sync::mpsc::channel::<()>();
         let slow = std::thread::spawn(move || {
             finished_rx.recv().unwrap();
-            done.send(()).ok();
+            drop(repair);
         });
         std::thread::scope(|s| {
-            let joiner = s.spawn(|| ops.join_repair(paddock_testkit::HANG_GUARD));
-            paddock_testkit::wait_until("quit to begin waiting", || ops.tracked() == 0);
+            let joiner = s.spawn(|| ops.wait(paddock_testkit::HANG_GUARD));
+            paddock_testkit::wait_until("quit to begin waiting", || ops.known() == 0);
             assert!(!joiner.is_finished(), "quit is waiting for the repair that has not ended");
             finish.send(()).unwrap();
             assert!(joiner.join().unwrap(), "it ended within the bound");
         });
         slow.join().unwrap();
         // A repair that does not end within the bound is given up on, and nothing registered is nothing to wait for.
-        let _kept = ops.track_repair();
-        assert!(!ops.join_repair(std::time::Duration::from_millis(50)));
+        let _kept = ops.begin().unwrap();
+        assert!(!ops.wait(std::time::Duration::from_millis(50)));
         assert!(
-            ops.join_repair(std::time::Duration::from_millis(50)),
+            ops.wait(std::time::Duration::from_millis(50)),
             "taken once: nothing left to wait for"
         );
     }
@@ -1243,7 +1247,7 @@ mod tests {
             }
 
             fn service(&self) -> LinuxService {
-                self.service_with(OpCancel::default())
+                self.service_with(OpCancel::only_to_look())
             }
 
             fn service_with(&self, cancel: OpCancel) -> LinuxService {
@@ -1269,8 +1273,8 @@ mod tests {
         #[test]
         fn a_change_after_a_cancelled_one_succeeds() {
             let (rig, ops) = (Rig::new(), ServiceOps::default());
-            ops.begin().unwrap().cancel();
-            rig.service_with(ops.begin().unwrap()).install().unwrap();
+            ops.begin().unwrap().cancel().cancel();
+            rig.service_with(ops.begin().unwrap().cancel()).install().unwrap();
             assert!(rig.sys.file(&rig.unit).is_some());
         }
 
@@ -1308,7 +1312,7 @@ mod tests {
 
         #[test]
         fn a_manager_that_cannot_be_made_or_asked_is_not_known_and_never_no_service() {
-            let mut unmade = LinuxService::with(Box::new(|_| Err("no agent program".into())), OpCancel::default());
+            let mut unmade = LinuxService::with(Box::new(|_| Err("no agent program".into())), OpCancel::only_to_look());
             assert_eq!(unmade.state(), Err("no agent program".into()));
             let rig = Rig::new();
             let mut s = rig.service();
@@ -1811,7 +1815,7 @@ mod tests {
     #[test]
     fn a_cancel_after_the_agent_install_registers_no_app_item_but_a_removal_still_runs() {
         let calls = Calls::default();
-        let cancel = crate::service_ops::OpCancel::default();
+        let cancel = crate::service_ops::OpCancel::only_to_look();
         let mut service = CancelsAfterInstall {
             inner: FakeService {
                 calls: calls.0.clone(),
@@ -1863,7 +1867,7 @@ mod tests {
     #[test]
     fn a_change_cancelled_after_the_agent_install_ends_with_no_app_item_and_the_old_value() {
         let calls = Calls::default();
-        let cancel = crate::service_ops::OpCancel::default();
+        let cancel = crate::service_ops::OpCancel::only_to_look();
         let value = Mutex::new(Some(true));
         let mut service = CancelsAfterInstall {
             inner: FakeService {
@@ -1900,7 +1904,7 @@ mod tests {
             Ok(()),
             &mut service,
             &mut plain,
-            &crate::service_ops::OpCancel::default(),
+            &crate::service_ops::OpCancel::only_to_look(),
             &value,
             Some(false),
         )

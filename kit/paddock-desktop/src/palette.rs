@@ -59,7 +59,7 @@ fn show(pages: bool, cx: &mut App) {
         return log::info!("the active window has no command palette");
     };
     // A window that closed just now needs none.
-    let _ = window.update(cx, |_, window, cx| palette.update(cx, |p, cx| p.open(pages, window, cx)));
+    gpui::if_there(window.update(cx, |_, window, cx| palette.update(cx, |p, cx| p.open(pages, window, cx))));
 }
 
 /// What a row does.

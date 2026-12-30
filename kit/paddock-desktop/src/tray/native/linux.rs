@@ -201,7 +201,7 @@ struct Teller {
 impl Teller {
     fn tell(&self, event: Event) {
         // A program that ends hears nothing more.
-        let _ = self.events.unbounded_send(event);
+        gpui::if_there(self.events.unbounded_send(event));
     }
 
     fn gone(&self, why: impl std::fmt::Display) {
