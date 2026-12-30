@@ -50,10 +50,8 @@ The Rust checks (generated from each check's `impl Check`):
 |---|---|---|---|---|---|
 | C06 | Signing keys are stripped of whitespace before the bundler reads them | both | gate | all | ported |
 | C15 | No installed Chrome in tests; the pinned test browser is required in CI | both | gate | all | ported |
-| C16 | No test or mock hard-codes the current app version | both | gate | all | ported |
 | C24 | Documentation images are reviewed, and the review matches the current image | both | gate | all | ported |
 | C31 | ADR and rule numbers are unique | root | gate | all | ported |
-| C34 | Sidecars implement --self-test and CI starts them from the bundle | apps | gate | rust | ported |
 | C39 | Tests never free a port they probe | both | gate | all | ported |
 | C53 | Nothing is ended by a bare pid | both | gate | all | ported |
 | C57 | No tracked file is a symlink | root | gate | all | ported |
@@ -182,7 +180,7 @@ the `--check` on the Linux leg of every app with the block.
 
 ## Configuration
 
-`paddock.conformance.json` (optional): `app`, `appDir`, `tauriDir`, `workflowsDir`, `sidecars` (`[{ "name": "x-worker", "args": ["--self-test"] }]`),
+`paddock.conformance.json` (optional): `app`, `appDir`, `tauriDir`, `workflowsDir`,
 `nonGates` (job ids the release job need not wait for), `commitRange`, `appName` (display name for templates; default the id with a capital),
 `docBlocks` (`{ "AGENTS.md": ["rules", ...] }` replaces the default targets), `parserCrates` / `parserSkip` (C36), `ownTestBinaries` (`{ "crates/x/tests/y.rs": "why it needs its own binary" }`) and `perCrateSteps` (workspace folders whose members each need their own CI step) (C37), `windowWeight` (`{ stats, windows: { main: { maxKb, entries? } } }`), `baselineSkip` (template paths this app does not take; prefer a waiver).
 

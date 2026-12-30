@@ -1,4 +1,4 @@
-//! The release manifest comes from the network: no input makes the parser panic (conformance check C34).
+//! The release manifest comes from the network: no input makes the parser panic (conformance check C36).
 use paddock_testkit::{corpus, never_panics};
 
 const SEED: &str = r#"{"version":"1.2.3","notes":"n","pub_date":"2026-10-25T00:00:00Z","platforms":{"darwin-aarch64":{"signature":"s","url":"https://example.org/a.tar.gz"}}}"#;
