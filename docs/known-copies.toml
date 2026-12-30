@@ -214,7 +214,7 @@ adr = "0033"
 id = "launch-plan"
 title = "What a launch asks for, single instance, and where files and links from outside go (openFilesIn)"
 canonical = "paddock-window"
-paths = ["crates/paddock-window/src/launch.rs", "crates/paddock-window/src/tauri/instance.rs"]
+paths = ["crates/paddock-window/src/launch.rs"]
 status = "built"
 adr = "0012"
 
@@ -228,7 +228,7 @@ adr = "0012"
 id = "window-manager"
 title = "Opening, listing, revealing and closing windows; what closing the last window does"
 canonical = "paddock-window"
-paths = ["crates/paddock-window/src/tauri/manager.rs", "crates/paddock-window/src/close.rs"]
+paths = ["crates/paddock-window/src/places.rs", "crates/paddock-window/src/close.rs"]
 status = "built"
 adr = "0012"
 
@@ -242,7 +242,7 @@ adr = "0012"
 id = "run-lifecycle"
 title = "The run lifecycle: running marker, unclean-shutdown detection, restore offer, exit teardown"
 canonical = "paddock-startup"
-paths = ["crates/paddock-startup/src/lifecycle.rs", "crates/paddock-window/src/exit.rs", "crates/paddock-window/src/tauri/lifecycle.rs"]
+paths = ["crates/paddock-startup/src/lifecycle.rs", "crates/paddock-window/src/exit.rs"]
 status = "built"
 adr = "0012"
 
@@ -270,7 +270,7 @@ adr = "0012"
 id = "tray"
 title = "The tray or menu-bar icon: building it, its menu and its actions"
 canonical = "paddock-window"
-paths = ["crates/paddock-window/src/tray.rs", "crates/paddock-window/src/tauri/tray.rs"]
+paths = ["crates/paddock-window/src/tray.rs"]
 status = "built"
 adr = "0012"
 
@@ -292,7 +292,7 @@ adr = "0012"
 id = "tray-popover"
 title = "The popover window opened from the tray icon: position, height, toggle"
 canonical = "paddock-window"
-paths = ["crates/paddock-window/src/popover.rs", "crates/paddock-window/src/tauri/popover.rs"]
+paths = ["crates/paddock-window/src/popover.rs"]
 status = "built"
 adr = "0012"
 
@@ -326,7 +326,7 @@ canonical = "paddock-dialogs"
 paths = ["crates/paddock-dialogs/src/**"]
 status = "built"
 adr = "0026"
-# ADR 0043 (2026-11-03): the canonical sizing is now `paddock_dialogs::size` and `tauri/sizing.rs`. Debrief's copy is frozen: it takes no sizing
+# ADR 0043 (2026-11-03): the canonical sizing is now `paddock_dialogs::size`. Debrief's copy is frozen: it takes no sizing
 # change except a fix with the rule 55 trailer, and adopts the shared dialogs on this model in 1.2 (docs/plans/debrief-1-2-api-dialogs.md).
 
   [[mechanism.copy]]
@@ -865,7 +865,6 @@ adr = "0041"
     "crates/paddock-ipc/tests/it/clocked.rs",
     "crates/paddock-jobs/tests/it/parallel.rs",
     "crates/paddock-download/tests/it/http.rs",
-    "crates/paddock-window/src/tauri/tests.rs",
   ]
   owner = "paddock"
   delete_by = "v0.5.0"

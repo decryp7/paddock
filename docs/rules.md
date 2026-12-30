@@ -865,11 +865,11 @@ schema shows hits above 0 (would-be hits in shadow mode count) and a positive co
 test cache keys a written list of parts, and its switch counts clean shadow runs, not hits. Status: in force (user decision 873, 2026-12-22; decision 870 of 2026-12-22; ER-8, ER-33).
 
 137. **Work that an app does at its exit and that can block (disk, network, a lock, another process) runs as a registered, bounded teardown
-step** (`WindowsBuilder::teardown`, bounded by `WindowConfig::step_limit`; `paddock_window::exit::teardown_step` where there is no window layer), never called directly
-from a `RunEvent::Exit` handler. Removing the running marker is the last step, so that a stalled quit which the exit watchdog ends is not reported as a crash. Only
+step** (`paddock_window::exit::teardown_step`), never called directly
+from the program's exit handler. Removing the running marker is the last step, so that a stalled quit which the exit watchdog ends is not reported as a crash. Only
 installing a pending update stays outside: it runs after all steps, because a step limit could cut it off half done and on Windows the installer may end the process.
-Check: no check yet; one that flags a direct call is still to be built. Main does not meet it yet: `paddock-shell` removes the marker and flushes the notifications
-directly (the flush after the update), Debrief removes its marker after its steps with no limit, and Pitwall and Dyno write to disk in their own handlers. Status:
+Check: no check yet; one that flags a direct call is still to be built. Main does not meet it yet: the web windows
+went with their exit steps (roadmap 1706), and nothing runs an app's steps through this function yet. Status:
 in force (user decision 873, 2026-12-22; decision 870 of 2026-12-22).
 
 138. **In our tools and the crates below them a wait ends when the thing ends or when nothing moves any more; a fixed time that ends one says why it is

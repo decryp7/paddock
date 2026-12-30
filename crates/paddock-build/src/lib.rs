@@ -1,26 +1,15 @@
-//! The Tauri build step of the Paddock apps (plan X34), the three jobs every app's `build.rs` did on its own:
+//! The build step of the Paddock apps (plan X34), what every app's `build.rs` did on its own. No app uses it since Tauri went
+//! (roadmap 1706), and what handed the result to tauri-build went with it:
 //!
-//! 1. **The Windows application manifest in every binary.** Tauri embeds its manifest into the app binary only; test
-//!    binaries then fail to load on Windows (`STATUS_ENTRYPOINT_NOT_FOUND`, Common Controls v6 missing). [`MANIFEST`] is the
-//!    one manifest (it used to be a copy in every app); [`Build`] writes it to `OUT_DIR`, links it into every binary of the
-//!    crate (`rustc-link-arg` covers tests) and tells tauri-build not to add its own.
-//! 2. **Empty placeholders for the sidecars.** tauri-build requires every `bundle.externalBin` file to exist, even for
-//!    `cargo check` and tests. Bundles build the real ones first (`paddock-sidecar`, in `@decryp7/paddock-conformance`);
-//!    elsewhere an empty file stands in, which the app reports as missing when asked to start it. A real file is never
-//!    overwritten.
-//!    While any sidecar is still a placeholder, tauri-build is told there is no `externalBin` (`sidecars`): it would copy
-//!    the empty file over the real program cargo linked into `target/<profile>`. Empty copies from older builds are removed.
+//! 1. **The Windows application manifest in every binary.** Without it test binaries fail to load on Windows
+//!    (`STATUS_ENTRYPOINT_NOT_FOUND`, Common Controls v6 missing). [`MANIFEST`] is the one manifest; [`Build`] writes it to
+//!    `OUT_DIR` and links it into every binary of the crate (`rustc-link-arg` covers tests).
+//! 2. **Empty placeholders for the sidecars.** Where a sidecar isn't built yet an empty file stands in, which the app reports as
+//!    missing when asked to start it. A real file is never overwritten, and empty copies from older builds are removed
+//!    ([`mod@sidecars`]).
 //! 3. **Rerun triggers** (`TAURI_UPDATER_PUBKEY` by default: the updater key is compiled in).
 //!
-//! ```text
-//! // build.rs
-//! fn main() {
-//!     paddock_build::Build::new().sidecars(["pitcrew-service"]).run();
-//! }
-//! ```
-//!
-//! Everything but [`Build::run`] is a pure function of an injected environment and is tested on every OS; `run` (feature
-//! `tauri-build`) is the thin call into tauri-build.
+//! [`Build::plan`] is a pure function of an injected environment and [`Build::apply`] does what it says; both are tested on every OS.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_env::{There, there};
@@ -30,8 +19,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[cfg(feature = "tauri-build")]
-mod native;
 pub mod sidecars;
 
 /// The Windows application manifest: Common Controls v6.

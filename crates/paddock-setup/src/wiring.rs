@@ -2,8 +2,8 @@
 //! updater's hand-off to `$INSTDIR\paddock-setup.exe apply-update` needs to know of this crate. `paddock-updater` cannot depend
 //! on `paddock-setup` (this crate depends on the updater for the signature check), so the app wires these in: the
 //! [`SetupContract`] (which path `apply-update` accepts, the sentence of each exit code), the installer lock and the install
-//! folder. One implementation for every app (rule 55); the app adds only `paddock_updater::tauri`'s elevator and administrator
-//! check, which need the Tauri adapter this crate does not link.
+//! folder. One implementation for every app (rule 55); the app adds only `paddock_updater::ShellElevator` and `is_administrator`,
+//! which this crate does not link.
 
 use paddock_updater::{Elevator, Installer, SetupContract};
 use std::path::PathBuf;

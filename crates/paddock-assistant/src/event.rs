@@ -165,7 +165,7 @@ pub struct Envelope {
     pub event: AssistantEvent,
 }
 
-/// Where events go: the Tauri adapter sends them to every window; tests collect them.
+/// Where events go: the app sends them to every window; tests collect them.
 pub trait EventSink: Send + Sync {
     /// Delivers one event; must not block.
     fn emit(&self, envelope: &Envelope);

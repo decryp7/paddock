@@ -1,11 +1,10 @@
-//! The menu model the UI sends (`menu_set`), as wire DTOs, and its validated form.
+//! The menu model as wire DTOs, and its validated form.
 //!
-//! The UI owns the menus: one model built from the contributions (`@decryp7/paddock-ui/shell/menu`), also behind the
-//! in-app menu bar on Windows and Linux. [`parse`] turns the untrusted wire model into an [`AppMenu`] once, at the edge:
+//! One model is built from the app's commands; it is also behind the in-app menu bar on Windows and Linux. [`parse`] turns the untrusted wire model into an [`AppMenu`] once, at the edge:
 //! sizes, ids and labels are checked and key bindings become native accelerators.
 
 use crate::accelerator::accelerator;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::HashSet;
 use std::fmt;
 

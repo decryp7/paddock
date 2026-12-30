@@ -4,12 +4,11 @@
 use crate::guard::DialogGrant;
 use crate::labels::{Label, WindowClass, class_of, resolve};
 use crate::table::{MAX_LIMIT, MIN_LIMIT};
-use crate::testing::{self, FoundCommand, GeneratedError, Synced, WriteMode};
+use crate::testing::{self, GeneratedError, Synced, WriteMode};
 use crate::{
     CommandError, DEFAULT_LIMIT, ErrorCode, Kind, MIB, RefusalCode, Spec, Table, TableError,
-    Windows, check, ts,
+    Windows, check,
 };
-use std::path::{Path, PathBuf};
 
 crate::command_table! {
     /// A table like an app's.
@@ -454,7 +453,7 @@ fn windows_get_their_own_set_and_requests_are_bounded() {
     );
     assert!(
         run("no_such_command", "main", None, usize::MAX).is_ok(),
-        "Tauri answers unknown commands"
+        "whoever serves the commands answers for an unknown one"
     );
     let e = run("query_page", "main", None, DEFAULT_LIMIT + 1).unwrap_err();
     assert_eq!(e.code, RefusalCode::Limit);
@@ -591,107 +590,6 @@ fn dialog_contracts_name_only_commands_the_table_opens_to_dialogs() {
 }
 
 #[test]
-fn the_names_module_lists_every_command_sorted_with_its_kind_windows_and_limit() {
-    crate::command_table! {
-        static SMALL;
-        Mutation [MAIN | DIALOG] => b::open_paths,
-        Quiet [POPOUT] limit 2 * MIB => a::autosave,
-    }
-    let text = ts::names_module(&SMALL, "APP_COMMANDS", "AppCommand", "run `cargo test`").unwrap();
-    assert_eq!(
-        text,
-        "// Generated from the command table by paddock-commands. Do not edit: run `cargo test`.\n\
-         \n\
-         /** Every command of the table: its kind, the window classes that may call it and its largest request in bytes. */\n\
-         export const APP_COMMANDS = {\n  \
-           autosave: { kind: 'quiet', windows: ['popout'], limit: 2097152 },\n  \
-           open_paths: { kind: 'mutation', windows: ['main', 'dialog'], limit: 262144 },\n\
-         } as const;\n\
-         \n\
-         /** A command name of the table. */\n\
-         export type AppCommand = keyof typeof APP_COMMANDS;\n"
-    );
-    let empty = ts::names_module(&Table::EMPTY, "SHELL_COMMANDS", "ShellCommand", "x").unwrap();
-    assert!(
-        empty.contains("export const SHELL_COMMANDS = {} as const;\n"),
-        "{empty}"
-    );
-    for bad in ["", "1x", "a-b", "a b"] {
-        let e = ts::names_module(&SMALL, bad, "T", "x").unwrap_err();
-        assert_eq!(e, ts::InvalidIdentifier(bad.to_string()));
-        assert!(e.to_string().contains("not a TypeScript identifier"));
-        assert!(ts::names_module(&SMALL, "C", bad, "x").is_err());
-    }
-    assert!(ts::names_module(&SMALL, "$c_1", "_T", "x").is_ok());
-}
-
-/// Where the shell's generated TypeScript goes: the `shell` entry point of `@decryp7/paddock-ui`.
-fn generated_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/projects/paddock-ui/shell/generated")
-}
-
-const REGENERATE: &str = "PADDOCK_WRITE_TS=1 cargo test -p paddock-commands --lib generated";
-
-/// The generated file of this crate: the wire types (ts-rs). The shell's command names (`shell-commands.ts`) are the
-/// shell plugin's table and written by `paddock-shell`.
-fn generated_files() -> Vec<(&'static str, String)> {
-    use ts_rs::TS;
-    let header = format!(
-        "// Generated from the Rust wire types of paddock-commands (ts-rs). Do not edit: {REGENERATE}.\n\n"
-    );
-    let decls = [
-        crate::Kind::decl(),
-        crate::WindowClass::decl(),
-        crate::CommandInfo::decl(),
-        crate::RefusalCode::decl(),
-        crate::Refusal::decl(),
-    ];
-    let types = decls
-        .into_iter()
-        .map(|d| format!("export {d}\n"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    // The IPC kit's types (`@decryp7/paddock-ui/ipc`, plan X28): the error envelope and the runtime list of its codes.
-    let ipc_header = format!(
-        "// Generated from the Rust wire types of paddock-commands (ts-rs). Do not edit: {REGENERATE}.\n\n"
-    );
-    let ipc_types = [
-        ErrorCode::decl(),
-        CommandError::decl(),
-        crate::ItemResult::<()>::decl(),
-    ]
-    .into_iter()
-    .map(|d| format!("export {d}\n"))
-    .collect::<Vec<_>>()
-    .join("\n");
-    let codes = ErrorCode::ALL
-        .iter()
-        .map(|c| format!("'{}'", c.as_str()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let ipc = format!(
-        "{ipc_header}{ipc_types}\n/** Every error code, for validating what arrives over the wire. */\nexport const ERROR_CODES: readonly ErrorCode[] = [{codes}];\n"
-    );
-    vec![
-        ("commands.ts", format!("{header}{types}")),
-        ("../../ipc/generated/ipc.ts", ipc),
-    ]
-}
-
-#[test]
-fn generated_typescript_is_current() {
-    let mode = WriteMode::from_env();
-    let stale: Vec<String> = generated_files()
-        .into_iter()
-        .filter_map(|(name, text)| {
-            testing::sync_generated(&generated_dir().join(name), &text, mode).err()
-        })
-        .map(|e| e.to_string())
-        .collect();
-    assert!(stale.is_empty(), "{}", stale.join("\n"));
-}
-
-#[test]
 fn a_stale_generated_file_fails_and_write_mode_rewrites_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sub/names.ts");
@@ -737,141 +635,6 @@ fn the_write_mode_comes_from_the_environment() {
     assert_eq!(WriteMode::from_var(Some("0".into())), WriteMode::Check);
     assert_eq!(WriteMode::from_var(Some("1".into())), WriteMode::Write);
     assert_eq!(testing::WRITE_VAR, "PADDOCK_WRITE_TS");
-}
-
-/// A source tree with one sync command among async ones.
-fn planted() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("src/nested")).unwrap();
-    let async_ones = [
-        "#[tauri::command]",
-        "pub async fn open_paths() {}",
-        "",
-        "#[::tauri::command(rename_all = \"snake_case\")]",
-        "/// Docs between the attribute and the fn.",
-        "#[allow(clippy::too_many_arguments)]",
-        "pub(crate) async fn query_page<R: Runtime>(app: AppHandle<R>) {}",
-        "#[command]",
-        "async fn legal_text() {}",
-        "#[commander]",
-        "fn not_a_command() {}",
-        "#[tauri::command]",
-        "// no fn follows",
-    ]
-    .join("\n");
-    std::fs::write(dir.path().join("src/lib.rs"), async_ones).unwrap();
-    std::fs::write(
-        dir.path().join("src/nested/sync.rs"),
-        [
-            "",
-            "#[tauri::command]",
-            "pub fn save_session(state: State<'_, S>) {}",
-        ]
-        .join("\n"),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("src/nested/notes.txt"),
-        "#[tauri::command]\nfn ignored() {}",
-    )
-    .unwrap();
-    dir
-}
-
-#[test]
-fn a_sync_command_fails_the_async_check() {
-    let dir = planted();
-    let src = dir.path().join("src");
-    let found = testing::scan(&[&src]).unwrap();
-    let names: Vec<(&str, bool)> = found
-        .iter()
-        .map(|c| (c.name.as_str(), c.is_async))
-        .collect();
-    assert_eq!(
-        names,
-        [
-            ("open_paths", true),
-            ("query_page", true),
-            ("legal_text", true),
-            ("save_session", false)
-        ]
-    );
-    assert_eq!(found[1].line, 7);
-    crate::command_table! {
-        static PLANTED;
-        Mutation [WINDOW] => open_paths,
-        Query [WINDOW] => query_page,
-        Query [WINDOW] => legal_text,
-        Quiet [MAIN] => save_session,
-        Query [MAIN] => elsewhere,
-    }
-    let problems = testing::async_problems(&PLANTED, &found);
-    assert_eq!(problems.len(), 2, "{problems:?}");
-    assert!(
-        problems[0].ends_with("sync.rs:3: save_session is a sync command (make it async)"),
-        "{}",
-        problems[0]
-    );
-    assert_eq!(
-        problems[1],
-        "elsewhere (elsewhere) is in the table but no command of that name was found"
-    );
-    let caught = std::panic::catch_unwind(|| testing::assert_async(&PLANTED, &[&src])).unwrap_err();
-    let message = caught.downcast_ref::<String>().cloned().unwrap_or_default();
-    assert!(
-        message.contains("save_session is a sync command"),
-        "{message}"
-    );
-
-    // Made async (and the stray entry dropped), the same tree passes.
-    std::fs::write(
-        src.join("nested/sync.rs"),
-        "#[tauri::command]\npub async fn save_session() {}",
-    )
-    .unwrap();
-    // A block of its own: each leaf table emits a `dialog_callable` module, one per scope.
-    let fixed: &crate::Table = {
-        crate::command_table! {
-            static FIXED;
-            Mutation [WINDOW] => open_paths,
-            Quiet [MAIN] => save_session,
-        }
-        &FIXED
-    };
-    testing::assert_async(fixed, &[&src]);
-    assert!(
-        std::panic::catch_unwind(|| testing::assert_async(fixed, &[&dir.path().join("missing")]))
-            .is_err()
-    );
-}
-
-#[test]
-fn commands_are_found_with_their_line() {
-    let found = testing::commands_in(
-        Path::new("x.rs"),
-        "#[tauri::command]\nasync fn a() {}\n#[tauri::command]\nfn b<T>() {}",
-    );
-    assert_eq!(
-        found,
-        [
-            FoundCommand {
-                name: "a".into(),
-                is_async: true,
-                file: "x.rs".into(),
-                line: 2
-            },
-            FoundCommand {
-                name: "b".into(),
-                is_async: false,
-                file: "x.rs".into(),
-                line: 4
-            },
-        ]
-    );
-    assert!(
-        testing::commands_in(Path::new("x.rs"), "#[tauri::command]\nfn (").is_empty(),
-        "no name"
-    );
 }
 
 // Each leaf table emits its own `dialog_callable` module: one table per module.

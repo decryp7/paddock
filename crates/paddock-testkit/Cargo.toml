@@ -23,8 +23,7 @@ paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# `tests/it/process.rs`: a child that resolves its folders the way sccache does (Windows: `SHGetKnownFolderPath`); already in the
-# lockfile through tauri.
+# `tests/it/process.rs`: a child that resolves its folders the way sccache does (Windows: `SHGetKnownFolderPath`).
 [dev-dependencies]
 dirs = "7"
 

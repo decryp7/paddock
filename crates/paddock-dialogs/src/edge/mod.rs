@@ -2,7 +2,7 @@
 //! knows (the window's DPI, its visible frame, its monitor's work area) in **physical px**, turned into the
 //! logical [`Env`] that [`SizeState`](crate::size::SizeState) decides with. Every decision that can be made without a
 //! window is a pure function here (compiled and tested on every OS). The parts that call the OS went with the Tauri
-//! windows and are built again for GPUI (roadmap 1706, row R9).
+//! windows and are built again for GPUI (roadmap 1706).
 
 use crate::contract::Size;
 use crate::size::{Env, physical};

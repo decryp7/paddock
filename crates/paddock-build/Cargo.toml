@@ -1,7 +1,7 @@
 [package]
 name = "paddock-build"
 version = "0.1.0"
-description = "The Tauri build step of the Paddock apps (a build-dependency): the Windows application manifest embedded into every binary, empty placeholders for the sidecars Tauri's externalBin requires, rerun triggers, then tauri-build."
+description = "The build step of the Paddock apps (a build-dependency): the Windows application manifest embedded into every binary, empty placeholders for the sidecars that are not built yet, and rerun triggers."
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -10,12 +10,7 @@ publish = ["decryp7"]
 [lib]
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
-[features]
-# `Build::run` calls tauri-build; the pure core (directives, placeholders, the manifest) never depends on it.
-tauri-build = ["dep:tauri-build"]
-
 [dependencies]
-tauri-build = { version = "2.7", optional = true }
 serde_json = "1"
 # `cargo_layout`: the profile folder above `OUT_DIR` in both of cargo's build-folder layouts.
 paddock-env = { path = "../paddock-env", version = "0.1.0", registry = "decryp7" }

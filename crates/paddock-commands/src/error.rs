@@ -1,6 +1,6 @@
 //! The one error every command rejects with (plan X28): [`CommandError`] `{ code, message, retryable, hint?, field?,
-//! cause?, kind? }`, camelCase on the wire (read back too, for a Rust peer such as a service or helper that relays it) and mirrored as `CommandError` in `@decryp7/paddock-ui/ipc` (generated from
-//! this file by `ts-rs`, checked by [`crate::testing::sync_generated`]). The UI shows `message` (and `hint`, the next
+//! cause?, kind? }`, camelCase on the wire (read back too, for a Rust peer such as a service or helper that relays it).
+//! The UI shows `message` (and `hint`, the next
 //! step) and reacts to `code` and `retryable`, never to the text.
 //!
 //! The code list is short and general on purpose: a code means the same in every app. An app's own distinctions

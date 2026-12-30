@@ -1,8 +1,7 @@
 //! One result per item for bulk commands (PRINCIPLES, "Bulk APIs"; the bulk-API redesign's G4): a command that works on
 //! items takes all of them at once and answers with an [`ItemResult`] per item, in request order, so a caller with N items
 //! makes one call and one bad item does not fail the others. On the wire an item is `{ "ok": <value> }` or
-//! `{ "err": <CommandError> }`, mirrored as `ItemResult<T>` in `@decryp7/paddock-ui/ipc` (generated from this file by
-//! `ts-rs`, checked by [`crate::testing::sync_generated`]).
+//! `{ "err": <CommandError> }`.
 //!
 //! The two reply shapes say which errors belong to the whole batch:
 //!

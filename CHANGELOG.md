@@ -8,7 +8,6 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `paddock-updater`: `UpdaterConfig::new` takes the app's `Product`, and `signature::verify_file` refuses a validly signed package whose signed file name belongs to another app. The apps of the family
   share one update key, so release information that named another app's package by mistake would have replaced the app by that one. Until now only `paddock-setup` compared the product.
-- With `UpdatesBuilder` the product is the name given to `UpdatesBuilder::new`: it must be the `productName` of the app's packages.
 
 ### The shared crates are released without npm (roadmap 1706)
 
@@ -17,6 +16,13 @@ Conventional Commits; one semver tag for the whole repo.
   and `./dev packages publish` read it there; without the line both refuse and say where it belongs.
 - `./dev packages publish` has the flags `--publish`, `--offline` and `--versions`. `--pack` and `--skip-build` are gone, and the table has no column `kind`. The publisher no longer asks that `paddock-shell` carries the tag's version.
 - `conformance/ci/check-tag.mjs` is gone: only the tag request used it, and compares the versions itself now.
+
+### No shared crate needs Tauri any more (roadmap 1706)
+
+- The feature `tauri` is gone from every crate, and with it every command, permission file, plugin and generated TypeScript file. `paddock-shell`'s `Builder` is gone.
+- `paddock-commands` keeps the table, the guard's decisions and `testing::sync_generated`; `handler!()` and `testing::assert_async` are gone.
+- What decided something without Tauri stays: where windows and dialogs stand, what closing the last window does, the tray's menu, the menu model, health and notifications, settings, the start and its safe mode, updates.
+- `Updater::new` takes an `Installs`: an app that does not say how it installs updates does not compile. This replaces conformance check C59. C48 and C50 are gone too, because they read only apps on `paddock-shell`.
 
 ### The workbench, the panels and the live feed need no Tauri (roadmap 1706)
 

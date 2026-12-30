@@ -2,7 +2,7 @@
 
 A Cargo workspace for Rust code the apps share. Members: `paddock-jobs` (ADR 0008) and the app shell crates of ADR 0012
 (`paddock-commands`, `-dialogs`, `-download`, `-health`, `-menu`, `-settings`, `-startup`, `-updater`, `-window`, and
-`paddock-shell`, the Tauri plugin that wires them; plan [docs/plans/workbench.md](../docs/plans/workbench.md) S0-S17). Crates are extracted from the apps one
+`paddock-shell`; plan [docs/plans/workbench.md](../docs/plans/workbench.md) S0-S17). Crates are extracted from the apps one
 at a time (a crate moves here when a second app needs it).
 
 Rules for a crate here:
@@ -11,14 +11,12 @@ Rules for a crate here:
 - Library errors are typed, no `unwrap`/`expect` on user data or I/O, `cargo clippy -- -D warnings` clean,
   and tests for 99% of the lines of each library, never below 90% (ADR 0050). The gate per library is not built yet: today `./dev coverage-gate`
   holds all of `crates/` together to 90%, and reports a 99% target for the security code listed in `tools/paddock-dev/src/coverage_gate.rs`.
-- Native glue (code only a real desktop runs, that tests cannot reach by rule 7 or because Tauri does not let them build
-  the value: a real tray icon, window effects, `RunEvent::ExitRequested`) lives in one small file per crate named
-  `native.rs` under the adapter and is left out of the coverage job (`--ignore-filename-regex` in the `crates` job of
+- Native glue (code only a real desktop runs, that tests cannot reach by rule 7: a system's own dialog or
+  notification, a real sleep signal) lives in one small file per crate named `native.rs` and is left out of the coverage job (`--ignore-filename-regex` in the `crates` job of
   `.gitea/workflows/ci.yml`). Native glue is never logic: each function hands over to tested code or makes one platform
-  call, and it is reviewed by hand. Today: `paddock-window/src/tauri/native.rs`, `paddock-updater/src/tauri/native.rs`, `paddock-updater/src/native.rs`, `paddock-secrets/src/os/native.rs`, `paddock-service/src/native.rs`, `paddock-metrics/src/native.rs`, `paddock-build/src/native.rs`, `paddock-siblings/src/native.rs`, `paddock-setup/src/native/` (a folder of glue modules).
-- A pure core with no Tauri dependency, and a `tauri` feature for the adapter (`src/tauri.rs`, `pub mod tauri` behind
-  `#[cfg(feature = "tauri")]`). Tauri comes from `[workspace.dependencies]` without default features (the app enables
-  the runtime); CI builds every crate with `--all-features` on Linux, Windows and macOS.
+  call, and it is reviewed by hand. Today: `paddock-updater/src/native.rs`, `paddock-secrets/src/os/native.rs`, `paddock-service/src/native.rs`, `paddock-metrics/src/native.rs`, `paddock-siblings/src/native.rs`, `paddock-setup/src/native/` (a folder of glue modules).
+- No crate here depends on a window toolkit (Tauri went with roadmap 1706); the app draws the windows. CI builds every
+  crate with `--all-features` on Linux, Windows and macOS.
 - A crate that uses another one writes `paddock-jobs = { workspace = true }` (the workspace dependency carries path,
   version and registry, so the published crate points at the registry).
 - `publish = ["decryp7"]` in every crate. A new crate starts with `[package.metadata.paddock] scaffold = true`, which keeps
@@ -48,55 +46,16 @@ Apps consume the crates from the Gitea cargo registry (decision D3), never from 
 index = "sparse+https://dev.decryptology.net/api/packages/decryp7/cargo/"
 ```
 
-and in its `src-tauri/Cargo.toml` (pre-1.0: `0.N` accepts patches of that minor only), with `Cargo.lock` committed. An app
-on the shell needs only the plugin; it names a shell crate itself only for the types it uses in its own code:
+and in its `Cargo.toml` (pre-1.0: `0.N` accepts patches of that minor only), with `Cargo.lock` committed:
 
 ```toml
 [dependencies]
-paddock-shell = { version = "0.2", registry = "decryp7" }                       # the plugin (lockstep with @decryp7/paddock-ui)
-paddock-health = { version = "0.1", registry = "decryp7", features = ["tauri"] } # e.g. ServiceSpec, Cause for its supervisors
-paddock-jobs = { version = "0.1", registry = "decryp7", features = ["tauri"] }   # its own jobs
+paddock-health = { version = "0.1", registry = "decryp7" }
+paddock-jobs = { version = "0.1", registry = "decryp7" }
 ```
 
 The app's `deny.toml` allows the registry: `allow-registry = ["https://github.com/rust-lang/crates.io-index",
-"sparse+https://dev.decryptology.net/api/packages/decryp7/cargo/"]`. Renovate opens one PR per Paddock release (crates
-and npm package together); it lands only through the app's own gates. `paddock-shell` and `@decryp7/paddock-ui` are
-bumped together (the UI checks `shell_version` at start-up); every other crate keeps its own version.
-
-**The shell in an app** (ADR 0012 §3): one plugin line, the app's own table next to it, and one capability set per
-window class.
-
-```rust
-// src-tauri/src/main.rs
-let shell = paddock_shell::Builder::new(paddock_shell::AppIdentity::new("pitwall", "Pitwall", env!("CARGO_PKG_VERSION")))
-    .app_commands(&COMMANDS)                                       // the app's own command_table! (checked against the shell's)
-    .dialogs(&[&dialogs::DIALOGS])                                 // the app's dialog table (ADR 0026 §3); the shell's are built in
-    .health(vec![ServiceSpec::new("llm", "the model server").repair(restart_llm)])
-    .section(paddock_settings::section(models_section(), apply_models))
-    .updater(|app| {                                                // an updater says how it installs: .installer(..), or .no_install() for a notify-only build
-        let key = option_env!("TAURI_UPDATER_PUBKEY");
-        UpdatesBuilder::new("Pitwall").public_key(key).changelog(include_str!("../../CHANGELOG.md"))
-            .installer(Arc::new(PluginInstaller::new(app.clone(), key.unwrap_or_default())))
-    })
-    .windows(|_| Windows::builder(WindowConfig::new("Pitwall")).build())
-    .build();
-tauri::Builder::default()
-    .plugin(shell)
-    .invoke_handler(paddock_commands::tauri::Guard::new(&COMMANDS).dialog_grants(paddock_dialogs::tauri::grant_of).wrap(handler!()))
-```
-
-```json
-// src-tauri/capabilities/shell.json (one capability per window class; the guard narrows dialogs to their contracts)
-[
-  { "identifier": "shell-main", "windows": ["main", "w-*"], "permissions": ["paddock-shell:main"] },
-  { "identifier": "shell-popout", "windows": ["p-*"], "permissions": ["paddock-shell:popout"] },
-  { "identifier": "shell-dialog", "windows": ["d-*"], "permissions": ["paddock-shell:dialog"] },
-  { "identifier": "shell-tray", "windows": ["tray", "tray-*"], "permissions": ["paddock-shell:tray"] }
-]
-```
-
-and in a test of the app: `assert_eq!(shell().problems(Some(include_str!("../paddock-manifest.json"))), Vec::<String>::new())`
-(see `paddock-shell` below). The UI side is in [ui/README.md](../ui/README.md) ("Adopting the shell").
+"sparse+https://dev.decryptology.net/api/packages/decryp7/cargo/"]`. Renovate opens one PR per Paddock release; it lands only through the app's own gates. Every crate keeps its own version.
 
 Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/README.md):
 
@@ -106,10 +65,10 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `devkit-next` | says what stands still in a project and what its next step is. The judgement is pure: facts in (cleared work, a landing, a nightly, red runs, a free building place, who works on what), findings out. Each fact is a value, "not known" with a reason, or "this project has none"; a finding needs all its facts. Who works on an entry is judged by the age of its own signs (a command, a change, a CI run, a landing). It also has the brakes for whoever wakes somebody (`due`, `Record`). The caller brings the eyes (`Eyes`) and the commands (`Steps`) | the devkit (`./dev next`) |
 | `devkit-roadmap` | one place for decisions, work and todos: one entry type in two TOML files, fixed states, links, the limits of building and review, one cleared commit, one writer (lock, whole-file check, atomic replace, commit, push) the page with its warnings (limits, branches without an entry, end dates, entries that stand still, decision records without an entry) the search before a question and the board (one HTML file, no script); worktrees, branches, files, landings and cleared commits come in through the port `Sight`, and what nobody answers is "not measured". Names no repository, server or person; [FORMAT.md](devkit-roadmap/FORMAT.md) describes the files | `paddock-dev` (`./dev roadmap`, `worktree add`/`drop`, `land`); built |
 | `paddock-jobs` | long operations: job/phase/progress model, throttled reporter, cancel token, hash-while-writing, parallel walk/map/pipeline, job pool (ADR 0008); `time`: the family's clock port, fake clock, deadlines, restart back-off (plan X20) | yes (all five apps); built |
-| `paddock-commands`, `-health`, `-dialogs`, `-startup`, `-download`, `-settings`, `-updater`, `-window`, `-menu`, `-shell` | the app shell (ADR 0012) | yes; all built (plan S1-S17), `paddock-shell` is the plugin that wires them |
+| `paddock-commands`, `-health`, `-dialogs`, `-startup`, `-download`, `-settings`, `-updater`, `-window`, `-menu`, `-shell` | the app shell (ADR 0012) | yes; all built (plan S1-S17). What drew their windows went with Tauri (roadmap 1706) and is built again for GPUI |
 | `paddock-secrets` | credentials: `Secrets` port, `Secret` that never prints, keyring adapter, `MemorySecrets`, owner-only files (`FileSecrets`, `SecretFile`) and the file fallback, naming scheme (D6), one-time rename (plan X5) | yes (Debrief, Pitwall, Pitcrew, Spotter, Sighter PoC); built |
 | `paddock-pitwall` | Pitwall client: discovery, pairing, keychain keys, typed requests, optional-AI state (ADR 0004) | yes (Debrief, Pacenotes, Sighter; Spotter, Dyno later); built (plan section 15, with the loopback HTTP clients of X16) |
-| `paddock-assistant` | the assistant (plan W6): `LlmProvider` port, prompted tool protocol, `AssistantTool` with budgets and an approval step for writes, the bounded cancellable tool loop on an injected clock, versioned bounded conversations, the Pitwall adapter, Tauri commands and the `paddock://assistant` event | yes (Pacenotes, Sighter; Debrief's chat moves onto it); built |
+| `paddock-assistant` | the assistant (plan W6): `LlmProvider` port, prompted tool protocol, `AssistantTool` with budgets and an approval step for writes, the bounded cancellable tool loop on an injected clock, versioned bounded conversations, the Pitwall adapter | yes (Pacenotes, Sighter; Debrief's chat moves onto it); built |
 | `paddock-guard` | crash containment (ADR 0001, plan X51): `catch`, `Quarantine` (3 failures in 10 minutes, shared `Clock`, persisted through paddock-env), `Guard::call` (time budget, hang abandoned, typed refusal) | yes (Debrief, Pacenotes, Dyno plugin hosts); built |
 | `paddock-ipc` | the one IPC (ADR 0001 step 1, plan X13): frames, private endpoint, token + pid handshake, peer (calls, streams with credits, cancel, pushes), launcher and child loop, and the companion `link` (discovery file, reconnect back-off, replace another build); the write queue is bounded and a reply over the limit is `IpcError::ReplyTooLarge` (the other side's fault) | linked on `main` by Dyno only (by path); Debrief's `debrief-ipc` and Pitcrew's own IPC move to it in 1.2; built |
 | `paddock-plugin-package` | the `.paddockplugin` archive, the plugin manifest model (permissions, contributions, namespaces), Ed25519 signing, keys, trust levels and store, installed-binary verification (ADR 0001, plan X51) | yes (Debrief, Pacenotes, Dyno tier 3); built |
@@ -150,7 +109,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-net` | outbound HTTP policy: one `Egress` door with https only (plain http to this computer), reach limits (public / LAN / loopback) checked on every address and redirect hop and on the addresses the socket connects to, link-local/metadata never reachable, body and redirect caps, host allow-list, offline switch, per-host gap, conditional requests; `Wire`/`Lookup` ports, `Egress::check_host`/`check_host_with` (the door for connections that are not HTTP; `PublicAccess::Deny` leaves this computer and private networks only), a slim build (`default-features = false`: address classes, `Lookup`, `check_host`, no ureq or rustls), `UreqWire` on paddock-download's TLS and proxy set-up with connection reuse, fakes, `paddock_download::Transport` adapter (plan X16), `stall_guard` (a localhost proxy in front of a store that cuts a request nobody answers and refuses connections for a cooldown after it: CI's S3 compile cache; std only, no TLS; its tests break a server on purpose with `paddock_testkit::net::broken_server`) | yes (Pitwall, Spotter, Pitcrew, Debrief, channels); built |
 | `paddock-proc` | child processes: no console window, timeouts, output caps, kill-tree, supervised children with a memory cap, process memory (PSS), login `PATH` (plan X6) | yes (all apps); built |
 | `paddock-window` | native window feel, tray, single instance | yes |
-| `paddock-widgets` | widget layouts (ADR 0035): a closed catalogue per app and surface, placements with limits, versioned lenient reading (`Stored`), edits as pure commands with 20-step undo and redo, grid surfaces (ADR 0044: rectangles, gravity, swap and push, key gestures, derived narrow arrangements, previews), the ready/empty/error state envelope; generated TypeScript | yes (Dyno first; Pitwall, Spotter later); built |
+| `paddock-widgets` | widget layouts (ADR 0035): a closed catalogue per app and surface, placements with limits, versioned lenient reading (`Stored`), edits as pure commands with 20-step undo and redo, grid surfaces (ADR 0044: rectangles, gravity, swap and push, key gestures, derived narrow arrangements, previews), the ready/empty/error state envelope | yes (Dyno first; Pitwall, Spotter later); built |
 | `paddock-panels` | pop-out panel windows, drag ghost, UI-state forwarding (X50 W3) | yes |
 | `paddock-notify` | OS notifications | borderline (two to three) |
 | `paddock-chromium` | the one Chromium driver: discovery (tests only `CHROMIUM_TEST_PATH`), one command-line builder with the start page last, `Sandbox::decide`, supervised launch with a time limit on an injected clock and a memory cap, DevTools client, pages, readiness and challenge rules, AI cue, the pinned Chrome for Testing runtime, a fake browser for tests (plan X14) | yes (Debrief, Spotter; Sighter later); built |
@@ -222,71 +181,29 @@ The command table of an app or a shell plugin, and its guard (ADR 0012 §3, port
 
 ```rust
 paddock_commands::command_table! {
-    pub(crate) static COMMANDS, macro handler;       // the validated `Table`, and `handler!()` = `::tauri::generate_handler![...]`
+    pub(crate) static COMMANDS;                      // the validated `Table`
     Query [WINDOW] => workspace::summary,           // Kind: Query | Mutation | Quiet (how it is logged)
     Mutation [MAIN | DIALOG] limit 4 * MIB => workspace::open_paths,
     Quiet [MAIN] => session::save_session,          // classes: MAIN (`main`, `w-<n>`), POPOUT (`p-<host>-<n>`), DIALOG (`d-<host>-<n>`), WINDOW (all)
 }
-tauri::Builder::default().invoke_handler(
-    paddock_commands::tauri::Guard::new(&COMMANDS)
-        .dialog_grants(|app, label| dialogs_of(app).grant_of(label))  // impl DialogGrant: the per-dialog contract (ADR 0009)
-        .wrap(handler!()),
-)
 ```
 
 - The table is validated at compile time: a duplicate name, a command callable from no class, a name that is not
   `lower_snake_case` (1-64) or a limit outside 1 KiB-64 MiB does not compile (default limit 256 KiB).
-- The guard refuses, before the arguments are parsed: a class the entry does not name, a webview outside the label
+- The guard (`check`, a pure function) refuses: a class the entry does not name, a window outside the label
   scheme, a dialog without a grant or whose grant does not cover the command, a request over the limit. The refusal is
-  the command's error (`{ code: 'denied' | 'limit', message, retryable: false, command, dialog? }`) and is logged with
-  target `paddock_commands` (keys `Command`, `Window`, `Dialog`, `ErrorCode`): an error naming the dialog and the
-  command for a contract breach, else a warning. Plugin commands (`plugin:...`) and unknown commands pass.
+  `{ code: 'denied' | 'limit', message, retryable: false, command, dialog? }`. Plugin commands (`plugin:...`) and unknown
+  commands pass.
 - `Table::kind_of` classifies a command for the activity log; `Table::contract_problems(base, dialogs, host_only)`
   checks dialog contracts against the table; `labels` is the shell's window label scheme (`Label`, `class_of`,
   `resolve`).
 - Tray popovers (`tray`, `tray-<item>`) are their own class `TRAY` (plan S12): not part of `WINDOW`, so a popover calls
   only the commands that name it (`[WINDOW | TRAY]`), it hosts no dialogs, and the start-up watchdog does not watch it.
-- In the owning crate's tests: `paddock_commands::testing::assert_async(&COMMANDS, &[src])` fails on any sync
-  `#[tauri::command]` and on table entries it cannot find; `testing::sync_generated(path, text, WriteMode::from_env())`
-  fails on a stale generated file (`PADDOCK_WRITE_TS=1` rewrites it).
-
-**Generated TypeScript command names** (`paddock_commands::ts::names_module(&TABLE, "APP_COMMANDS", "AppCommand", how)`),
-one file per table, written by a test of the crate that owns the table and checked on every run, so a stale file fails
-CI:
-
-```ts
-// Generated from the command table by paddock-commands. Do not edit: <how to regenerate>.
-
-/** Every command of the table: its kind, the window classes that may call it and its largest request in bytes. */
-export const APP_COMMANDS = {
-  open_paths: { kind: 'mutation', windows: ['main', 'dialog'], limit: 4194304 },
-  summary: { kind: 'query', windows: ['main', 'popout', 'dialog'], limit: 262144 },
-} as const;
-
-/** A command name of the table. */
-export type AppCommand = keyof typeof APP_COMMANDS;
-```
-
-Entries are sorted by name; an empty table is `{} as const` (name type `never`).
+- In the owning crate's tests: `testing::sync_generated(path, text, WriteMode::from_env())` fails on a stale generated file
+  (`PADDOCK_WRITE_TS=1` rewrites it).
 
 **Composed tables** (plan S17): `command_table! { pub static SHELL = [A, B, C]; }` folds other tables into one, validated
-the same way at compile time (a command two parts declare does not compile); `tauri::Routes` sends each call to the
-handler of the part that lists it, so one `Guard` covers them all. That is how `paddock-shell` serves every shell crate's
-commands: each crate keeps its table and an unguarded `invoke_handler()`, and no crate's Tauri command macros (exported
-at its crate root by `#[tauri::command]`) are spliced into another crate's `generate_handler!`.
-
-The shell's files live in `ui/projects/paddock-ui/shell/generated/` and in the entry point that uses each:
-
-| File | Content | Written by |
-|---|---|---|
-| `commands.ts` | the wire types (ts-rs): `CommandKind`, `WindowClass`, `CommandInfo`, `RefusalCode`, `CommandRefusal` | `paddock-commands` (`PADDOCK_WRITE_TS=1 cargo test -p paddock-commands --lib generated`) |
-| `shell-commands.ts` | `SHELL_COMMANDS` and `ShellCommand`, every command of the shell plugin | `paddock-shell` (`PADDOCK_WRITE_TS=1 cargo test -p paddock-shell --lib generated`) |
-| `shell.ts` | `SHELL_PLUGIN`, `SHELL_VERSION` and the `shell_version` reply (`VersionReply`, `AppIdentity`) | `paddock-shell` (same test) |
-| `notify/generated/health.ts` | the events (`SERVICE_HEALTH_EVENT`, `NOTIFICATIONS_EVENT`, `NOTIFICATIONS_OPEN_EVENT`, `NOTIFICATIONS_ACTION_EVENT`), `healthCause`, and the wire types (ts-rs) of service health, notifications, window notices and `HealthError` | `paddock-health` (`PADDOCK_WRITE_TS=1 cargo test -p paddock-health --all-features --lib generated`) |
-| `notify/generated/health-commands.ts` | `HEALTH_COMMANDS` and `HealthCommand`, the health and notification commands | `paddock-health` (same test) |
-
-An app writes its own file the same way into its UI (for example `src/app/core/generated/app-commands.ts`); dialog
-contracts and the contributions core type command names as `AppCommand | ShellCommand`.
+the same way at compile time (a command two parts declare does not compile).
 
 ## `paddock-dialogs` (plan S5)
 
@@ -294,7 +211,7 @@ Dialogs as real OS windows (ADR 0009, rule 17), ported from Debrief's `dialog_co
 `dialog_windows.rs` (Debrief ADRs 0050, 0054) without Debrief's dialog ids:
 
 - **Contracts are Rust tables** (ADR 0026 §3). The owner of a dialog declares it with `paddock_dialogs::dialogs!` beside its
-  `command_table!` (a shell crate's `pd.*` dialogs in its `lib.rs`, an app's in `src-tauri/src/dialogs.rs`):
+  `command_table!`:
   `"pd.mcp.key" => Form(Modal) { width: Some(Narrow), commands: &[dialog_callable::mcp_issue_key] }`. A `Shape` is kind and
   modality in one (`Decision`, `Form(Modal | Modeless)`, `Viewer`, `Tool`: a modal viewer does not type-check), widths are
   `Narrow` 400, `Medium` 560, `Wide` 720 (defaulted by kind; a tool alone names `Px(n)`), a viewer or tool may name a
@@ -305,9 +222,7 @@ Dialogs as real OS windows (ADR 0009, rule 17), ported from Debrief's `dialog_co
   `Contracts::allows(dialog, command)` covers `BASE_COMMANDS` (`dialog_take_input`, `dialog_close`,
   `dialog_ready`, `dialog_measure`, `notifications_post`, `notifications_list`), the tables' `base` and the dialog's own list.
   `Kind::policy()` is the kind table of ADR 0026 §1 (default width and height, viewer floor 680x560 and grows only,
-  `fits`, what each kind remembers), generated into `shell/generated/dialog-kinds.ts`; `ts::contracts_module` writes
-  each owner's `dialog-contracts.ts` (`DIALOG_CONTRACTS`, `DialogId`, `DialogCommandOf`, `DIALOG_BASE`), checked by a
-  test of the owner.
+  `fits`, what each kind remembers).
 - `placement`: pure geometry in physical px. `monitor_of` picks the parent's monitor (most overlap, else nearest; never
   the primary display as such); `place` sizes and places on that monitor's work area (remembered offset from the parent
   only when the whole dialog stays there, else centred on the parent and moved inside; shrunk to fit; mixed DPI and
@@ -323,86 +238,37 @@ Dialogs as real OS windows (ADR 0009, rule 17), ported from Debrief's `dialog_co
   which becomes the OS minimum; decisions and forms shrink and grow, a viewer only grows, a tool keeps its size) and
   **`show_mechanism(os)`, the one place the way of keeping a window unseen is chosen** (`ReadyThenShow`: hidden,
   shown on `dialog_ready`, method d of the 1.1-0 spike, measured on macOS, Linux and Windows).
-- `tauri` feature: `open` (window by kind, created **hidden** at the placed size on the dialog shell's surface colour,
-  no title-bar buttons, owned or independent per OS, `WindowHooks` for the app's webview settings), the commands
-  `dialog_open`, `dialog_take_input`, `dialog_close`, `dialog_measure { epoch, seq, measure }` (the one way a window is sized: the size state of `size.rs` decides, on the main thread),
-  `dialog_ready { epoch, seq }` (shows and focuses the pending window once that measure is applied and its `Resized` arrived), `on_window_event` (close request, move/resize, scale-factor change
-  refits from the last measure, destroyed dialog or host), `page_unresponsive`, `close_all_of`, `set_visible`, `grant_of` for `Guard::dialog_grants`. Events
-  `paddock://dialog-result`, `paddock://dialog-closed` (to the opener), `paddock://dialog-close-requested` and `paddock://dialog-inputs` (to the
-  dialog; the opener's page sends the second with `emitTo` when it opens an open dialog again with new inputs). The lifecycle: a window is pending until `dialog_ready`, or until `Dialogs::show_deadline` (1 s;
-  `with_show_deadline`, `paddock-startup`'s `Config::dialog_show_deadline`) passes and it is shown at the placed size
-  (a late `dialog_ready` then fits it once); a modal's parent is disabled when the window is shown, never at creation (the registry records only the desired state, a parent is disabled iff a shown modal of it is open, and one queued main-thread task reads the latest of it and applies it; no window API runs under the registry lock);
-  opening a pending dialog again creates no window and does not focus (show) it early. The deadline runs through a
-  `Scheduler` (`ThreadScheduler`; tests inject their own and never sleep).
-
-```rust
-paddock_commands::command_table! {
-    static COMMANDS, macro handler;
-    Mutation [MAIN | DIALOG] limit 9 * MIB => paddock_dialogs::tauri::dialog_open,
-    Query [DIALOG] => paddock_dialogs::tauri::dialog_take_input,
-    Mutation [DIALOG] limit 2 * MIB => paddock_dialogs::tauri::dialog_close,
-    Quiet [DIALOG] => paddock_dialogs::tauri::dialog_ready,
-    Quiet [DIALOG] => paddock_dialogs::tauri::dialog_measure,
-    // ... the app's commands
-}
-tauri::Builder::default()
-    .manage(paddock_dialogs::Dialogs::from_tables(&[&app::DIALOGS])?)
-    .invoke_handler(Guard::new(&COMMANDS).dialog_grants(paddock_dialogs::tauri::grant_of).wrap(handler!()))
-    .on_window_event(|w, e| paddock_dialogs::tauri::on_window_event(w, e))
-```
-
-Wire types are generated into `ui/projects/paddock-ui/shell/generated/dialogs.ts` (`DialogKind`, `DialogRequest`, `DialogMeasureWire`, `DialogStart`, `DialogResult`, `DialogClosed`, `DialogError`, `DIALOG_EVENTS`,
-`DIALOG_BASE_COMMANDS`; `PADDOCK_WRITE_TS=1 cargo test -p paddock-dialogs --lib generated`).
+- `edge`: turns what a system says about a window (scale, visible frame, work area) into the logical `Env` that `size.rs`
+  decides with; the parts that ask the system went with Tauri (roadmap 1706). A window stays pending until its
+  content is ready or `Dialogs::show_deadline` (1 s; `with_show_deadline`, `paddock-startup`'s
+  `Config::dialog_show_deadline`) passes. The deadline runs through a `Scheduler` (`ThreadScheduler`; tests inject their
+  own and never sleep).
 
 ## `paddock-health` (plan S3)
 
 Service health and the cause-key notification centre (ADR 0010, ADR 0012 §3), ported from Debrief ADR 0055
 (`health/{model,registry}.rs`, the generic half of `health/hub.rs`, `notification_centre/`), without Debrief's
-services, sources or actions:
+services, sources or actions.
 
-```rust
-// The app registers its services; the repair is the shell's code and never goes through the broken service (rule 19).
-let health = paddock_health::tauri::init(app.handle(), paddock_health::tauri::Setup::new(vec![
-    ServiceSpec::new("llm", "the model server").repair(move || supervisor.restart().map_err(|e| Cause::new("...").detail(e))),
-]).notifications_file(data_dir.join("notifications.json")).os_notifications(|app, notice| show_os(app, notice)))?;
-// Supervisors report; the same report again announces nothing.
-health.down("llm", Cause::new("The model server stopped.").hint("Choose Restart.").code("llm.stopped"), Some(RepairAction::Restart));
-// Commands behind the shell's guard (S17 lists them in the shell plugin's table).
-.invoke_handler(Guard::new(&paddock_health::tauri::COMMANDS).wrap(paddock_health::tauri::invoke_handler()))
-```
-
-- One failure is one chip and one notification in every window: each real change is one `paddock://service-health`
-  event (a `ServiceHealthSnapshot`) and one message with the cause `health:<id>` (posted on the outage, updated in
-  place, resolved on the recovery), with a `paddock://notifications` event per window. New windows ask with
-  `health_snapshot` and `notifications_list`.
-- `notifications_post` (16 KiB): a window's own notice (`SHELL_PORTS.notify`) goes to the centre, so the engine stays the
-  source and every window lists it (rule 34). Untrusted input parsed once (`notify::window::WindowNotice`): the severity
+- One failure is one chip and one notification in every window: each real change is announced once to the `Sink` and is one
+  message with the cause `health:<id>` (posted on the outage, updated in place, resolved on the recovery).
+- `notify::window`: a window's own notice goes to the centre, so the engine stays the
+  source and every window lists it (rule 34). Untrusted input parsed once (`WindowNotice`): the severity
   is closed (no `critical`), the title one line of at most 160 characters, the body at most 1000, the kind an id of
   `[a-z0-9.-]` (never `health`), unknown fields refused; the cause is the engine's (`ui:<kind or severity>:<title>`), so
   a window never addresses another source's message and the same notice again counts up. App scope (default) reaches
-  every window, window scope the caller's window and its dialogs and pop-outs. Every dialog may call it (and
-  `notifications_list`): both are in `paddock_dialogs::BASE_COMMANDS`.
-- `health_repair` returns at once with the service `repairing`, runs the repair on a background thread (a panic is
-  contained) and ends `ok`, or `down` with the repair's cause; `openSettings` repairs are opened by the UI instead.
+  every window, window scope the caller's window and its dialogs and pop-outs.
+- `Health::repair` answers at once with the service `repairing`, runs the repair on a background thread (a panic is
+  contained) and ends `ok`, or `down` with the repair's cause; an `openSettings` repair is opened by the window instead.
 - Notifications: sources and action types are the app's strings (`NoticeSource`, `NoticeAction { type, ...args }`);
   the shell's own are `health`, `repairService` and `openSettings`. App messages are saved debounced and atomically in a
   `VersionedFile`: a damaged one gives the last good copy, or none, and is kept beside the new one; a newer or unreadable one
   is not written over (logged). A window's project messages are saved by the app with its
   project (`notifications_record` / `notifications_restore`). A dialog or pop-out sees its host window's list.
-- OS notifications (plan X8, `notify::os`; the Tauri side in `tauri::os`, the plugin adapter in `tauri::native` behind
-  feature `os-notify`): one policy for every app, merged from Debrief's `notify.rs` (level, "only when the user cannot see
+- OS notifications (plan X8, `notify::os`): one policy for every app, merged from Debrief's `notify.rs` (level, "only when the user cannot see
   it", rate limiter), Spotter's `toast.rs` (buttons, click-through, a validated payload) and `QuietHours`; Pitcrew's and
   Dyno's plain toasts had nothing to add (Dyno's sustain and cool-down decide whether an alarm *exists* and stay in
   `dyno-core`).
-
-  ```rust
-  let settings = SharedOsSettings::default();              // the user's level, quiet hours, limits (Settings: pd.notifications)
-  let notifier = OsNotifier::new(settings.clone(), Arc::new(PluginToaster::new(app.clone())))
-      .with_labels(ActionLabels::default().label("viewJob", "View job"));
-  paddock_shell::Builder::new(identity)
-      .os_notifications(settings)                          // the "Notifications" settings page over the same handle
-      .health_setup(move |_, s| s.os_notifier(Arc::new(notifier)).on_notice_action("viewJob", |app, notice, action| open_job(app, action)))
-  ```
 
   - Policy (`screen`, pure): the level (`off`, `alerts` = warning and above, `all`), then "the window the message belongs
     to is in front" (`user_sees` over focused and visible windows; an app-wide message is seen in any), then quiet hours
@@ -413,16 +279,12 @@ health.down("llm", Cause::new("The model server stopped.").hint("Choose Restart.
     instead of muting; a toast the OS refused is taken back (`Reservation`), so a failure costs no quota.
   - Buttons: a toast has up to three, one per labelled action of the message (`ActionLabels`; the shell's `repairService`
     and `openSettings` are built in). A click reports the message id and the slot; the action is read from the centre's
-    message again, never from the OS payload (`route`): the toast opens the message (and marks it read), Repair runs
-    `Health::repair` in the shell (rule 19), an app handler (`on_notice_action`) runs on the OS callback thread, anything
-    else goes to the window as `paddock://notifications-action` (`NoticeActionEvent`; the UI runs it like the centre's own
-    button). Where an OS reports no clicks the old fallback stays: the app gaining the focus within 2 minutes opens the
-    last toast's message; a reported click supersedes it.
+    message again, never from the OS payload (`route`): the toast opens the message, Repair runs `Health::repair` in the shell (rule
+    19), anything else is the app's.
   - Quiet-hours digest: causes held back by quiet hours are counted (distinct, at most 512); when quiet hours are over
-    `OsNotifier::pending_digest` says how many and `tauri::poll_digest` posts one quiet message ("N notifications held
+    `OsNotifier::pending_digest` says how many and `send_digest` posts one quiet message ("N notifications held
     during quiet hours", cause `os:quiet-digest`, merged across nights) and one toast, rate-limited like any other cause. A
-    user who is looking at the window gets the message in the centre only. `Setup::os_digest_every(d)` polls on a thread that
-    ends with the app (quiet hours end by the clock, not an event); a window gaining the focus polls too.
+    user who is looking at the window gets the message in the centre only.
   - Tests never post a notification: `FakeToaster` records toasts, plays clicks and permission answers (public, for the
     apps' wiring tests); `FixedOffset` stands for the user's zone, `FakeClock` for time.
 
@@ -431,31 +293,14 @@ health.down("llm", Cause::new("The model server stopped.").hint("Choose Restart.
 The start-up contract and the window watchdog (ADR 0012 §3, ported from Debrief ADR 0058), plus the liveness heartbeat
 after start-up. Every window reports `window_ready` once it painted its frame; a window that does not within 10 s is
 reloaded once, then the user is asked natively (Reload / Restart in Safe Mode / Keep Waiting). Once ready, each visible
-window answers a ping every 2 s (`paddock://ping` → `window_pong`); after 5 missed in a row it is marked unresponsive,
+window answers a ping every 2 s; after 5 missed in a row it is marked unresponsive,
 logged, the unresponsive hook lets its dialog be closed by the OS close, and the user is asked (Reload / Keep Waiting); an
 answer clears the mark. A gap of more than 3 s between ticks means the app process itself was paused: the clocks restart.
 A terminated web content process (macOS) is reloaded at most three times a minute; the reloaded page hears why with its
-last UI checkpoint.
-
-```rust
-let startup = paddock_startup::tauri::Startup::builder()
-    .safe_mode(|app, _label| restart_in_safe_mode(app).map_err(|e| e.to_string()))
-    .on_unresponsive(paddock_dialogs::tauri::page_unresponsive)    // a dialog whose page cannot answer may be closed
-    .native_dialogs()                                               // feature `dialog`; the app registers tauri-plugin-dialog
-    .build()?;                                                      // `Config` timings are checked
-paddock_startup::tauri::install(tauri::Builder::default(), startup) // manage + on_page_load + content-process terminate
-    .invoke_handler(Guard::new(&paddock_startup::COMMANDS).wrap(paddock_startup::tauri::handler()))
-```
+last UI checkpoint. What asked and reloaded the windows went with Tauri (roadmap 1706).
 
 - The pure core (`Watchdog`, `Checkpoints`, `ready_reply`, `clean_error`, `Prompt`, `Config`) takes the time from the
-  caller and is tested with a fake clock; the ticker thread (started by the first watched page load; never the main
-  thread) only applies the `Action`s, reloading and asking through `run_on_main_thread`.
-- `COMMANDS`: `window_ready`, `window_boot_error` (16 KiB, one bounded line, at most 10 per page load) and `window_pong`
-  for every window class; `ui_checkpoint` (16 MiB, an object) for main windows only. An app with its own table lists
-  `paddock_startup::tauri::window_ready` and the others there instead; `DIALOG_BASE` names the three every dialog
-  contract includes.
-- Generated TypeScript: `ui/projects/paddock-ui/shell/startup/generated/startup.ts` (wire types) and
-  `startup-commands.ts` (`PADDOCK_WRITE_TS=1 cargo test -p paddock-startup --lib generated`).
+  caller and is tested with a fake clock.
 
 ### Run lifecycle: unclean shutdown, safe mode, session restore (plan X3)
 
@@ -469,24 +314,22 @@ let life = paddock_startup::Lifecycle::begin(paddock_startup::Start {   // featu
     scope: paddock_startup::InstanceScope::of(single_instance), app_version: env!("CARGO_PKG_VERSION"),
 });
 if !mode.allows(paddock_startup::Feature::Plugins) { /* do not load them */ }
-let startup = Startup::builder().safe_mode(restart_in_safe_mode).lifecycle(life).build()?;
 ```
 
-- **Running marker** (`running.json`, a `VersionedFile`): `begin` writes it, `end` removes it on a clean exit (the shell
-  calls `paddock_startup::tauri::end_run` at `RunEvent::Exit`; an app without the plugin calls it itself). Left behind, it is a
+- **Running marker** (`running.json`, a `VersionedFile`): `begin` writes it, `end` removes it on a clean exit (the app calls it
+  last). Left behind, it is a
   crash when its process is gone; PID reuse is caught by the start time; a live predecessor is taken over; an unreadable or
   newer marker is a crash. `paddock-log`'s crash marker also makes the start a crash and says which thread and where.
 - **Instances.** Safe mode and `--new-instance` use `instances/<pid>/` (marker, sessions), so they never rotate the main
   instance's session or report its crash; dead ones are pruned; a crash in safe mode is told to the next normal start, which
   then does not offer safe mode again.
-- **Session.** `ui_checkpoint` also goes to `session/current.json` on the autosave thread (newest state per window; the
+- **Session.** `Lifecycle::checkpoint` writes to `session/current.json` on the autosave thread (newest state per window; the
   clean exit flushes). At start the previous run's file becomes `recovered.json` and the run starts empty; an empty run
   never wipes the recovered one. Torn, damaged or newer files start clean with a notice in the offer; at most 8 windows of
   2 MiB.
-- **The offer.** `recovery_status` (main window only) answers `{ safeMode, unclean: { crash, session, offers } | null }`;
-  `recovery_restore` returns the windows and the asking window's state; `recovery_start_fresh` forgets the session;
-  `recovery_safe_mode` runs the app's restart and settles the notice only when it worked. The UI side is
-  `RecoveryStore` / `PdRecoveryNotice` / `PdSafeModeBadge` in `@decryp7/paddock-ui/shell/startup` (the pages frame places them).
+- **The offer.** `Lifecycle::report_for` says for the main window how the last run ended, what of its session is there and
+  whether safe mode is offered; `restore` returns the windows and the asking window's state; `start_fresh` forgets the
+  session; `restart_in_safe_mode` runs the app's restart and settles the notice only when it worked.
 - Replaces: Debrief `app/src-tauri/src/lifecycle.rs` (marker, instances, `SessionStore`, `Lifecycle`) and
   `app/src/app/lifecycle/` (`lifecycle-banners.ts`, `lifecycle.service.ts` safe-mode and crash parts, `session.service.ts`
   checkpoint part). Debrief keeps the project-file format of its sessions: its `UiCheckpoint.capture()` returns the content.
@@ -523,59 +366,20 @@ The state of the workbench (ADR 0013 §3).
 
 Top-level windows, single instance and deep links, the bounded quit, native feel and the tray (ADR 0012 §3), ported
 from Debrief's `window_manager.rs`, `windows.rs`, `instance.rs`, `lifecycle.rs` (exit watchdog), `native_feel.rs` and
-`tray.rs`, Pitwall's `window.rs`/`tray.rs` and Dyno's `popover.rs`, with no app's names, settings or menu items:
+`tray.rs`, Pitwall's `window.rs`/`tray.rs` and Dyno's `popover.rs`, with no app's names, settings or menu items. What opened and closed the windows went with Tauri (roadmap 1706):
+what is here decides, the app carries it out.
 
-```rust
-let launch = paddock_window::launch::parse_args(std::env::args().skip(1), cwd.as_deref(), &["pitwall"]);
-if paddock_window::launch::wants_single_instance(&launch, safe_mode_env) {   // first plugin
-    builder = builder.plugin(tauri_plugin_single_instance::init(paddock_window::tauri::second_instance));
-}
-builder.setup(move |app| {
-        app.manage(Windows::builder(WindowConfig::new("Pitwall").schemes(&["pitwall"]))   // .multi_window(32) for Debrief
-            .prefs(settings.clone())                          // impl Prefs: close setting, open-files setting, "remember"
-            .bounds_file(data_dir.join("window-state.json"))
-            .teardown("server client", |app| disconnect(app)) // bounded exit steps, in order
-            .build());
-        app.manage(Windows::dialog_hooks(app.handle()));      // dialogs get the same feel and builder hook
-        app.manage(Popovers::new().popover(None, PopoverSpec::new("index.html#/tray", "Pitwall")));
-        create_tray(app.handle(), Tray::new(NativeTray::new(icons).menu_on_left_click(false), model).popover(true));
-        start(app.handle(), &launch)?;                        // main window, unless `--hidden` and a tray exists
-        Ok(())
-    })
-    .on_window_event(|w, e| { paddock_dialogs::tauri::on_window_event(w, e); paddock_window::tauri::on_window_event(w, e) })
-    .invoke_handler(Guard::new(&paddock_window::COMMANDS).wrap(paddock_window::tauri::handler()))
-    .build(context)?
-    .run(|app, event| paddock_window::tauri::on_run_event(app, &event));
-```
-
-- Pure core: `close` (last window: quit / keep running in the tray / ask; no tray means quit; only an explicit exit
+- `close` (last window: quit / keep running in the tray / ask; no tray means quit; only an explicit exit
   ends a tray app; `--hidden` builds no window when a tray can bring it back), `launch` (flags `--new-instance`,
   `--new-window`, `--safe-mode`, `--hidden`, `--`; paths capped at 256; deep links of the app's schemes parsed once,
   bounded, no credentials; the open plan: an empty window is reused, links go to the window in front and never ask,
   the `openFilesIn` setting decides the rest), `bounds` (versioned file, `main` and `window` keys; restored on the
   monitor the rectangle overlaps most or the nearest, scaled, shrunk and moved inside the work area; new windows
-  cascade on the parent's monitor; built on `paddock_dialogs::placement`), `exit` (`teardown_step` bounded per step,
+  cascade on the parent's monitor; built on `paddock_dialogs::placement`), `places` (the file that keeps them), `exit` (`teardown_step` bounded per step,
   `end_stalled_exit`, once-only `ExitState`), `feel`, `tray` (menu model with validation and the shell's ids `pd.show`,
   `pd.new-window`, `pd.window:<label>`, `pd.quit`), `popover` (anchoring at the tray icon, fitted height, material per
-  OS, the boot script with `data-popover-open` and Escape).
-- `tauri` feature: `Windows` state and builder, `create_main` (from `tauri.conf.json` with `"create": false`, else
-  `WindowConfig`), `open_new`, `reveal` (rebuilds a destroyed `main`), `list`, `target`, `quit`, `close_requested`,
-  `on_window_event` (close setting, focus of pop-outs and dialogs for their host, bounds, destroyed windows, the
-  popover's blur), `second_instance`, `opened` and `reopen` (macOS), `exit_requested`, `exit` (bounded teardown, once),
-  `arm_exit_watchdog` (8 s, then teardown and process exit), `on_run_event`; `Tray` over a `TrayBackend` (redrawn only
-  when the model changed), `Popovers` with `toggle_popover`, `fit_popover`, `close_popover`. `tray` feature:
-  `NativeTray` (Tauri's tray icon; template images on macOS; no icon in a session without a taskbar). `wry` feature:
-  WebView2's browser keys off in release builds.
-- `COMMANDS`: `window_new` [MAIN | TRAY], `window_close`, `window_set_title` (4 KiB), `window_resolve_close`,
-  `window_take_pending`, `window_resolve_open` [MAIN], `windows_list`, `window_focus`, `app_quit` [WINDOW | TRAY],
-  `tray_fit_height`, `tray_close` [TRAY]. Events: `paddock://windows`, `paddock://window-close-requested`,
-  `paddock://window-open-ask`, `paddock://window-open`.
-- Generated TypeScript: `ui/projects/paddock-ui/shell/generated/window.ts` (wire types, `WINDOW_EVENTS`) and
-  `window-commands.ts` (`PADDOCK_WRITE_TS=1 cargo test -p paddock-window --lib generated`).
-- Tests run on Tauri's mock runtime with a fake tray backend and hooks for Quit and the process exit: no window, tray
-  icon or single-instance lock reaches the desktop (rule 7). The untestable glue (the tray icon's create/update, window
-  effects, the run and close events Tauri does not let tests build) is `src/tauri/native.rs`, outside coverage. `tests/native_menu.rs` has no harness, so the native menu
-  is built on the main thread (macOS builds menus there only); the builder is made, never built.
+  OS).
+
 ## `paddock-widgets` (family ADR 0035)
 
 Widget layouts, shared: everything about a layout that is not what a widget shows. Pure: no I/O (the app
@@ -604,35 +408,16 @@ owns where settings live).
 ## `paddock-menu` (plan S13)
 
 One menu model for the native menu bar and the in-app menus (ADR 0012 §3, ported from Debrief's `menu.rs`, ADR 0008).
-The UI builds the model from its contributions and draws it itself on Windows and Linux; on macOS it sends it with
-`menu_set` once the app reported ready (later changes coalesced), and this crate shows it natively:
-
-```rust
-paddock_commands::command_table! {
-    static COMMANDS, macro handler;
-    Quiet [MAIN | POPOUT] limit 1 * MIB => paddock_menu::tauri::menu_set,
-    // ... the app's commands
-}
-tauri::Builder::default()
-    .setup(|app| Ok(paddock_menu::tauri::install(app.handle())))  // manages NativeMenu (product name), routes clicks
-    .invoke_handler(Guard::new(&COMMANDS).wrap(handler!()))
-    .on_window_event(|w, e| paddock_menu::tauri::on_window_event(w, e)) // the menu bar follows the focused window
-```
+An app builds the model from its commands and draws it itself on Windows and Linux; on macOS it hands it to the system.
 
 - `parse` refuses a model over the limits (16 menus, 1000 entries, depth 4, ids of 128 `[A-Za-z0-9._:/-]`, labels of
   120 characters without control characters, no duplicate item id; unknown fields) and turns bindings into accelerators
   (`accelerator("Mod+Shift+O")` is `CmdOrCtrl+Shift+O`; a binding a menu cannot show keeps working in the page).
 - `native_spec(model, app_name)` adds the standard macOS items; `outline` is its snapshot form (the crate's snapshot test
-  pins it). `diff` answers `Unchanged`, `States` (check marks and enabled states updated in place) or `Rebuild`;
-  `NativeMenu::builds` counts the builds (a start builds twice: the standard menus at `install`, then the UI's).
-- A click goes as `paddock://menu` (the item id) to the focused top-level window only (a dialog or pop-out stands for its
-  host); a model from a window that is not the target is answered `notFocused` and sent again on focus.
+  pins it). `diff` answers `Unchanged`, `States` (check marks and enabled states updated in place) or `Rebuild`.
+- `route`: a click goes to the focused top-level window only (a dialog or pop-out stands for its host).
 - `manifest::check(json)` over the app's `paddock-manifest.json`: every menu item routes to a command, every key converts
   to an accelerator, a command sits in one menu-bar menu. Run it in a test of the app.
-- The native menu bar is a port (`NativeBar`: `TauriBar`, a fake in tests); on macOS native menus are created on the main
-  thread only, so the Tauri menus are built in tests on Windows and Linux.
-- Generated TypeScript: `ui/projects/paddock-ui/shell/menu/generated/menu.ts`
-  (`PADDOCK_WRITE_TS=1 cargo test -p paddock-menu --lib generated`).
 
 ## `paddock-download` (plan S8)
 
@@ -686,11 +471,10 @@ Settings (rule 21: tunables are settings; ADR 0012 §3), ported from Debrief's `
 `config_store.rs` and the generic half of `settings.rs`, without Debrief's sections, plugins or groups:
 
 ```rust
-let settings = paddock_settings::tauri::manage(app.handle(), Settings::open(config_dir.join(paddock_settings::FILE_NAME)));
+let settings = Settings::open(config_dir.join(paddock_settings::FILE_NAME));
 settings.register(Arc::new(paddock_settings::shell::appearance()))?;                 // the shell's section `pd.appearance`
 settings.register(paddock_settings::section(models_section(), |v| apply_models(v)))?;  // `Configurable`: schema + apply
 let models: ModelsSettings = settings.decode("pw.models")?;                           // the app's own typed struct
-.invoke_handler(paddock_settings::tauri::route(paddock_settings::tauri::handler_with_grants(paddock_dialogs::tauri::grant_of), app_handler))
 ```
 
 - Schema: `SettingsSection` (id = the settings page's id, owner `shell` or `app`) of `SettingField`s with a `FieldKind`
@@ -708,47 +492,18 @@ let models: ModelsSettings = settings.decode("pw.models")?;                     
   panicking `apply` refuses the change and nothing is saved), saves, and announces one `SettingsChanged` to the
   `ChangeSink`; the same values again announce nothing; restart-only fields set `restart_pending`. `reset(id, key?)`.
   Locks recover from poisoning. Errors are typed (`SettingsError`, on the wire `{ code, message, retryable }`).
-- `tauri` feature: `manage` (the `paddock://settings` sink to every window; a start-up problem is posted once to
-  `paddock-health`'s centre as `settings:file` with an Open Settings action), `COMMANDS` (`settings_overview` for every
-  window; `settings_set` (1 MiB) and `settings_reset` for main windows and dialogs whose contract names them; the writes
-  run on the blocking pool), `handler`, `handler_with_grants`, `route`.
-- Generated TypeScript in `ui/projects/paddock-ui/shell/settings/generated/` (`PADDOCK_WRITE_TS=1 cargo test -p
-  paddock-settings --all-features --lib generated`): `settings.ts`, `settings-commands.ts`, `settings-fixtures.ts`.
-- Coverage: 99%+ lines; not covered are the `#[tauri::command]` wrapper lines and the blocking pool's join error (a panic
-  outside `apply`, which is contained already).
 
 ## `paddock-shell` (plan S17)
 
-The shell as one Tauri plugin (ADR 0012 §3, decision D2): `paddock_shell::Builder` (see "Consuming the crates" above).
+What the apps share around their windows and is not a part of one of them (ADR 0012 §3). The Tauri plugin that wired the shell's
+crates into an app went with Tauri (roadmap 1706).
 
-- `COMMANDS` folds every shell crate's table into one (`command_table!` composition) plus the plugin's own
-  `shell_version`; one `Guard` with the dialog grants (`paddock_dialogs::tauri::grant_of`) wraps `Routes` over each crate's
-  `invoke_handler()`. Commands are `plugin:paddock-shell|<command>`; the guard and dialog contracts see the plain names.
-- Set-up (in order): the app identity, the jobs registry, the downloader (when given), service health and the
-  notification centre (always; the app's services, `notifications.json` in the data folder unless `in_memory`), settings
-  (`settings.json` in the config folder by default) with the shell's `pd.appearance` section, the dialog contracts (an
-  empty file when none is given), the start-up watchdog (defaults unless `startup` is given), windows (when given; dialog
-  windows then get their feel), the native menu (`native_menu(false)` in tests: macOS builds menus on the main thread
-  only), updates with the `pd.updates` section, the app's sections, then the app's own `setup` closures. A part that fails
-  fails the start with a message naming it.
-- Hooks: page load (the start-up watchdog), every window's events (dialogs, windows, menu, health focus and forget), run
-  events (the window layer's bounded exit; at exit the pending update and the messages are written). macOS's web content
-  process termination is an app-builder hook: `.on_web_content_process_terminate(paddock_startup::tauri::web_content_terminated)`.
-- Update preferences live on the `pd.updates` settings section (`paddock_settings::shell::updates`): the settings are their
-  one writer and source; `updates_set_preferences` stores through `SettingsPreferences` and the section's apply puts
-  stored and changed values into effect (`Updater::apply_preferences`). `updates.json` keeps only the updater's own record.
-- Permissions: Tauri's build step makes `allow-<command>` for every command (`src/command_names.rs`, generated from the
-  table); `permissions/window-classes.toml` (generated) groups them into `main` (also `default`), `popout`, `dialog` and
-  `tray`, each exactly the commands the table opens to that class. The tests resolve them through Tauri's own ACL.
-- `Builder::problems(manifest)`: the app's table against the shell's (no shared names), the dialog contracts against both
-  tables, and with the app's `paddock-manifest.json` (`manifest::check`): menus and keys (`paddock_menu::manifest`), every
-  command a dialog declares served and open to dialogs, contracts and manifest dialogs the same set, UI health services
-  equal to the Rust services, every app settings section with a page and every generic-form page with a section.
-- `shell_version` answers `{ shell, app }`; the crate's version is `@decryp7/paddock-ui`'s (a test reads `package.json`), and the UI logs a plain error when the plugin differs
-  (`checkShellVersion`).
-- Tests on Tauri's mock runtime: every command reaches its handler from a window of a class it is open to, each permission
-  set opens exactly the table's classes, a dialog reaches only its contract, window notices reach every window, the update
-  preferences flow through the settings.
+- `logging`: installs the app's log first, and names the shell's own settings file (`shell_settings_path_for`).
+- `setup`: the first-run checklist (below).
+- `notifications`: the "Notifications" settings section over the notifier's settings.
+- `updates_section` and `SettingsPreferences`: update preferences live on the `pd.updates` settings section
+  (`paddock_settings::shell::updates`): the settings are their one writer and source. `updates.json` keeps only the updater's
+  own record.
 
 To add a crate: create `crates/<name>` (as one of the scaffolds), add it to `members` and `[workspace.dependencies]` in
 `Cargo.toml` (CI's workspace-wide steps pick it up; add it to the feature-off step of the `crate` job in
@@ -756,29 +511,10 @@ To add a crate: create `crates/<name>` (as one of the scaffolds), add it to `mem
 
 ## `paddock-updater` (plan S11)
 
-Updates, About and What's New. With the `tauri` feature (and `install` for the installer over `tauri-plugin-updater`):
-
-```rust
-.setup(|app| {
-    let key = option_env!("TAURI_UPDATER_PUBKEY"); // CI secret; else `plugins.updater.pubkey`
-    let updates = paddock_updater::tauri::UpdatesBuilder::new("Pitwall")
-        .public_key(key)                                   // no valid key: "Updates are not available in this build"
-        .releases_page("https://dev.decryptology.net/decryp7/pitwall/releases")
-        .changelog(include_str!("../../CHANGELOG.md"))     // What's New: the running version's notes only
-        .legal("notices", "Third-party notices", include_str!("../resources/THIRD_PARTY_NOTICES.md"))
-        .service_hooks(Arc::new(PitwallService))           // rule 24: before_install, on_version_change
-        .installer(Arc::new(paddock_updater::tauri::PluginInstaller::new(app.handle().clone(), key.unwrap_or_default())));
-    paddock_updater::tauri::install(app.handle(), updates)?;
-    Ok(())
-})
-.run(|app, e| if let tauri::RunEvent::Exit = e { paddock_updater::tauri::on_exit(app); })
-```
-
-The release address is `plugins.updater.endpoints[0]` (the `stable` channel) unless the builder names channels.
-
-**Without Tauri** (the GPUI apps): `Updater::new(config, Installs::With(installer) | Installs::OnlyTells, downloader, records, emit)`, then
-`Updates::new` around it. `Updates` starts and cancels the jobs (`start_check`, `start_download`, `cancel`); `updates::background` does the
-work at the start and the automatic checks on a thread of its own, and `Updates::at_exit` stops it and installs what is ready.
+Updates, About and What's New: `Updater::new(config, Installs::With(installer) | Installs::OnlyTells, downloader, records, emit)`,
+then `Updates::new` around it. `Updates` starts and cancels the jobs (`start_check`, `start_download`, `cancel`);
+`updates::background` does the work at the start and the automatic checks on a thread of its own, and `Updates::at_exit`
+stops it and installs what is ready. A build without a valid key says "Updates are not available in this build".
 
 **Per-machine Windows install (ADR 0053).** `Installer::install(&Package, relaunch)`; the app declares
 `UpdatesBuilder::install_scope(InstallScope::PerMachine, Some(install_dir), Some(is_administrator))`, sets the installer to
@@ -788,8 +524,7 @@ folder that fails the contract) and `installer_lock(..)`. `SetupContract` and `I
 link above it), `sentence` (`apply-update`'s own exit codes only; any other code is an unknown outcome). A per-machine copy
 refuses install on quit, records a hand-off before it installs, never relaunches itself, and at the next start waits for a
 running installer (phase `InstallerRunning`, `settle_handoff`) and then shows "The installer stopped before it finished". Checks
-and downloads are jobs on the app's `paddock-jobs` registry and use the app's `paddock-download` downloader; the UI is
-`@decryp7/paddock-ui/shell/about`.
+and downloads are jobs on the app's `paddock-jobs` registry and use the app's `paddock-download` downloader.
 
 ## `paddock-secrets` (plan X5)
 
@@ -1896,8 +1631,7 @@ in camelCase. `ErrorCode` is a short general list (`failed`, `invalid`, `notFoun
 distinctions (Pitcrew's `unknownRunner`, Debrief's `noModel`) go in `kind`. Constructors per code (`CommandError::invalid("...")`),
 builders (`.hint()`, `.field()`, `.cause("health:store")`, `.kind()`, `.retry(bool)`), and `From` for `io::Error` (not found, denied,
 io), `String`/`&str` (`failed`) and the guard's `Refusal` (`denied`, `limit`). `retryable` defaults by code (`busy`, `io`,
-`unavailable`, `timeout`). The TypeScript (`ui/projects/paddock-ui/ipc/generated/ipc.ts`, with the runtime `ERROR_CODES`) is generated
-by `PADDOCK_WRITE_TS=1 cargo test -p paddock-commands --lib generated` and checked on every run. Domain errors stay in their libraries
+`unavailable`, `timeout`). Domain errors stay in their libraries
 and convert once at the command edge.
 
 ## `paddock-testkit-start` (ADR 0071 section 1)
@@ -1921,13 +1655,10 @@ returns the hang instead of panicking; `Started` is implemented for `std::proces
 
 ## `paddock-shell` set-up checklist (plan X19)
 
-`Builder::first_run(|app| FirstRun::new().notifications(access).pitwall(port, Caps::chat(8192)).item(tour))` turns on the first-run
-checklist: the service and Start at login steps appear when the app has `Builder::service`, the notification and Pitwall steps when the
-app names them, then the app's own `SetupItem`s. State: `setup.json` in the app's config folder (`{skipped, finished}`, versioned by
-`paddock-env`). Commands: `setup_state` (blocking pool), `setup_act` / `setup_repair` (return at once; the step is marked working
-and the outcome arrives on `paddock://setup`), `setup_skip`, `setup_finish`. Ports for tests: `ServicePort`, `NotificationAccess`
-(`ToasterAccess` over the OS notifier), `PitwallPort` (`LinkPort` over `paddock_pitwall::Link`); the apps' own: `SetupItem`. The UI is
-`@decryp7/paddock-ui/shell/setup`.
+`setup::Checklist` runs the first-run steps: the shared ones (the background service, Start at login, notifications, the Pitwall
+link), then the app's own `SetupItem`s. State: `setup.json` in the app's config folder (`{skipped, finished}`, versioned by
+`paddock-env`). A step is started on a `Runner` and its outcome arrives through `Emit`. Ports for tests: `ServicePort`,
+`NotificationAccess` (`ToasterAccess` over the OS notifier), `PitwallPort` (`LinkPort` over `paddock_pitwall::Link`).
 
 ## `paddock-siblings` (plan X45)
 
@@ -1946,12 +1677,10 @@ every app can be opened). Replaces Pitcrew's `crates/pitcrew-core/src/debrief_li
 log-extract logic stays in Pitcrew; only the finding and starting moves).
 ## `paddock-build` and `paddock_proc::self_test` (plan X34)
 
-`paddock-build` is a build-dependency; the build.rs of an app is one line (`paddock_build::Build::new().sidecars(["x-service"]).run()`, feature
-`tauri-build`). It embeds the one Windows application manifest (Common Controls v6) into every binary of the crate, test binaries
-included, and tells tauri-build to add none of its own; it creates an empty `binaries/<name>-<target>[.exe]` for each sidecar that is not
-built yet (a real file is never overwritten) and, while any is such a placeholder, hides `bundle.externalBin` from tauri-build through
-`TAURI_CONFIG` (it would copy the empty file over the program cargo linked into `target/<profile>`) and deletes the empty copies older
-builds left (`paddock_build::sidecars`, pure and tested without Tauri); and it reruns on `TAURI_UPDATER_PUBKEY`. The apps' `windows-app-manifest.xml` copies go.
+`paddock-build` is a build-dependency; no app uses it since Tauri went (roadmap 1706). It embeds the one Windows application manifest
+(Common Controls v6) into every binary of the crate, test binaries included; it creates an empty `binaries/<name>-<target>[.exe]`
+for each sidecar that is not built yet (a real file is never overwritten) and deletes the empty copies older builds left
+(`paddock_build::sidecars`). `Build::apply` does it and says what it did.
 App extras (Debrief's commit id) stay in the app's build.rs before the call. `paddock_proc::self_test::handle(name, version, &checks)` is
 the first call in a sidecar's `main`: with `--self-test` it runs the checks, prints one line each and exits 0 or 1 (rule 23; C34 checks
 that every sidecar has it, and `paddock-sidecar self-test` starts them from the built bundle).

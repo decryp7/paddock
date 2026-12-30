@@ -4,9 +4,8 @@
 //! ADR 0012 §3; plan S13. Taken from Debrief's `menu.rs` (Debrief ADR 0008: one menu model, native on macOS) without
 //! Debrief's names, events or window manager.
 //!
-//! The UI owns the menus: `@decryp7/paddock-ui/shell/menu` builds one model from the app's contributions (commands, menu
-//! items, submenus, key bindings with the user's overrides), draws it as the in-app menu bar on Windows and Linux, and on
-//! macOS sends it with `menu_set` once the app is ready (later changes coalesced). This crate:
+//! The app builds one model from its commands (menu items, submenus, key bindings with the user's overrides), draws it as the
+//! in-app menu bar on Windows and Linux, and hands it to the system on macOS. This crate:
 //!
 //! - [`model`]: the wire DTOs ([`NativeMenuModel`]) and [`parse`], which validates them once (sizes, ids, labels) into an
 //!   [`AppMenu`] and turns key bindings into native accelerators ([`accelerator()`]).

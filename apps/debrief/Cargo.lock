@@ -4111,7 +4111,6 @@ dependencies = [
  "syn 3.0.9",
  "sysinfo",
  "thiserror 2.0.21",
- "toml_datetime",
  "toml_parser",
  "tracing",
  "tracing-core",

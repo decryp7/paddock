@@ -1,7 +1,7 @@
 //! The table's runtime checks, as a pure function of the command, the calling webview's label, the dialog grant and the
 //! request size: a pop-out gets a smaller set than its host window, a webview outside the label scheme none, a dialog
 //! only what its own contract declares (ADR 0009, Debrief ADR 0054), and an oversized request is refused before its
-//! arguments are parsed. The Tauri adapter ([`crate::tauri::Guard`]) runs it on every call.
+//! arguments are parsed.
 
 use crate::labels::{WindowClass, class_of};
 use crate::table::Table;
@@ -76,8 +76,8 @@ impl Refusal {
 
 /// Whether the webview `label` may call `command` with a request of `size` bytes; why not.
 ///
-/// - Plugin commands (`plugin:...`) pass: the capabilities govern them. Unknown commands pass: Tauri answers that the
-///   command does not exist.
+/// - Plugin commands (`plugin:...`) pass: the capabilities govern them. Unknown commands pass: whoever
+///   serves them answers that the command does not exist.
 /// - The label's class must be one the entry names; a webview outside the label scheme may call nothing.
 /// - A dialog window may call only what its `grant` allows; a dialog window without a grant (unknown to the dialog layer)
 ///   may call nothing.

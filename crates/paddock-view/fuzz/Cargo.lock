@@ -959,7 +959,6 @@ dependencies = [
  "syn 3.0.9",
  "sysinfo",
  "thiserror",
- "toml_datetime",
  "toml_parser",
  "tracing",
  "tracing-core",
@@ -1326,15 +1325,6 @@ checksum = "abc840c238154d58f9e86b2792261edfde565a17696e1cda1a449de27979801a"
 dependencies = [
  "displaydoc",
  "zerovec",
-]
-
-[[package]]
-name = "toml_datetime"
-version = "1.1.2+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b86d767906c6c42421dcba507eb9d203e779497710a47782a224bb871653053"
-dependencies = [
- "serde_core",
 ]
 
 [[package]]

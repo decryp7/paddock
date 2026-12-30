@@ -1,4 +1,4 @@
-//! Key bindings (the shell's syntax: `Mod+Shift+P`, `Alt+Left`, `F5`; see `parseKey` in `@decryp7/paddock-ui/shell`) as
+//! Key bindings (the shell's syntax: `Mod+Shift+P`, `Alt+Left`, `F5`) as
 //! native menu accelerators (`CmdOrCtrl+Shift+P`), in the key names that muda's menus accept.
 
 /// The longest binding converted; longer text is not a binding.
