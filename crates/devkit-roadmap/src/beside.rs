@@ -6,6 +6,9 @@ use crate::sight::{Seen, Text};
 use std::collections::BTreeSet;
 use std::fmt;
 
+/// The most bytes of a board when its caller names no other number: a phone still opens it at once.
+const MOST: usize = 8_000_000;
+
 /// What happens to every text before it goes into the page.
 #[derive(Clone, Copy)]
 pub enum Mask<'a> {
@@ -29,6 +32,8 @@ impl fmt::Debug for Mask<'_> {
 pub struct Beside<'a> {
     /// What happens to every text.
     pub mask: Mask<'a>,
+    /// The most bytes the page may have. A larger one leaves out its largest parts, says which, and links to them.
+    pub most: usize,
     /// What the store knows, as for [`crate::overview`]: changes that are not on the server, files that are not committed.
     pub head: &'a [String],
     /// What is wrong with the files; the entries are the last committed ones then.
@@ -57,6 +62,7 @@ impl<'a> Beside<'a> {
     ) -> Beside<'a> {
         Beside {
             mask,
+            most: MOST,
             head,
             broken,
             repositories: Err(why.into()),

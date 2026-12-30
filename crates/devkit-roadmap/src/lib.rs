@@ -26,6 +26,7 @@ mod ends;
 mod entry;
 mod find;
 mod format;
+mod links;
 mod page;
 mod roadmap;
 mod settings;

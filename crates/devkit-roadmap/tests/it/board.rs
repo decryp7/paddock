@@ -3,8 +3,8 @@
 
 use crate::common::{MONDAY, Place as Folder, at, decision, entry, map, now, with_branch};
 use devkit_roadmap::{
-    BOARD_MARK, Beside, Blind, Board, Entry, Filter, Kind, LongNote, LongNotes, Main, MainState,
-    Mask, Place, Repository, Roadmap, Run, Seen, Settings, State, board,
+    BOARD_MARK, Beside, Blind, Board, Entry, Filter, Kind, Links, LongNote, LongNotes, Main,
+    MainState, Mask, Place, Repository, Roadmap, Run, Seen, Settings, Shelf, State, Text, board,
 };
 use std::collections::BTreeMap;
 
@@ -20,7 +20,27 @@ fn known() -> Beside<'static> {
     }]);
     b.long_notes = Ok(BTreeMap::new());
     b.texts = Ok((Vec::new(), Vec::new()));
+    b.links = Links {
+        runs: Ok("https://ci.invalid/runs/".into()),
+        roadmap: shelf(&[]),
+        project: shelf(&[]),
+    };
     b
+}
+
+fn shelf(paths: &[&str]) -> Seen<Shelf> {
+    Ok(Shelf {
+        address: "https://git.invalid/at/98ecb7f4f8/".into(),
+        commit: "98ecb7f4f8".into(),
+        there: paths.iter().map(|p| p.to_string()).collect(),
+    })
+}
+
+fn text(file: &str, text: &str) -> Text {
+    Text {
+        file: file.into(),
+        text: text.into(),
+    }
 }
 
 fn green() -> Main {
@@ -50,7 +70,9 @@ fn page(m: &Roadmap, settings: &Settings, tag: Option<&str>) -> String {
         head: &head,
         ..known()
     };
-    made(m, settings, tag, &beside).on_this_machine().into()
+    made(m, settings, tag, &beside)
+        .only_for_this_machine()
+        .into()
 }
 
 /// The list with this id.
@@ -203,7 +225,11 @@ fn each_list_holds_its_entries_in_its_order() {
         .match_indices("<section id=")
         .map(|(at, _)| at)
         .collect();
-    assert_eq!(lists.len(), Place::ALL.len());
+    assert_eq!(
+        lists.len(),
+        Place::ALL.len() + 1,
+        "and the plans and records"
+    );
     let marked = |id: u32, want: &[&str]| assert_eq!(marks(card(&html, id)), want, "{id}");
     marked(1, &["next"]);
     marked(3, &["question", "next"]);
@@ -283,7 +309,7 @@ fn an_open_card_says_everything_that_is_written_down() {
     let mut beside = known();
     beside.long_notes = Ok(BTreeMap::from([(1, Ok("# Tides\n\n| a | b |".into()))]));
     let html = made(&m, &ann(), None, &beside);
-    let html = html.on_this_machine();
+    let html = html.only_for_this_machine();
     let full = card(html, 1);
     let line = |id: u32, state: &str| {
         format!("<span class=\"line\"><a href=\"#e{id}\">{id} entry {id}</a>, {state}</span>")
@@ -424,7 +450,7 @@ fn main_is_green_only_when_somebody_said_so() {
             ..known()
         };
         let made = made(&map(vec![]), &ann(), None, &beside);
-        let html = made.on_this_machine();
+        let html = made.only_for_this_machine();
         let line = html
             .split_once("<li>")
             .unwrap()
@@ -452,13 +478,17 @@ fn main_is_green_only_when_somebody_said_so() {
             "{line} {foot}"
         );
     }
-    let (line, _) = one(Ok(Main {
+    let (line, foot) = one(Ok(Main {
         at: None,
         run: None,
         says: String::new(),
         ..green()
     }));
     assert!(line.ends_with("green</span>when is not known"), "{line}");
+    assert!(
+        foot.contains("when main of site was tested (no time was given)"),
+        "{foot}"
+    );
     for (answer, says) in [
         (one(Err("401".into())), "401"),
         (first(Err("no server".into())), "no server"),
@@ -491,7 +521,7 @@ fn what_is_not_known_is_said_with_its_reason_and_counted() {
         None,
         &Beside::new(Mask::OnThisMachine, &head, None, WHY),
     );
-    let html = html.on_this_machine();
+    let html = html.only_for_this_machine();
     let foot = html.split_once("<footer>").unwrap().1;
     for what in [
         "whether main is green (nobody asked)",
@@ -513,7 +543,7 @@ fn what_is_not_known_is_said_with_its_reason_and_counted() {
     let mut beside = known();
     beside.long_notes = Ok(BTreeMap::from([(2, Err("it is not UTF-8 text".into()))]));
     let one = made(&m, &ann(), None, &beside);
-    let one = one.on_this_machine();
+    let one = one.only_for_this_machine();
     assert_eq!(
         field(card(one, 2), "Long note"),
         "<b>not known</b>, because: it is not UTF-8 text"
@@ -627,13 +657,142 @@ fn a_broken_file_of_finished_entries_is_said_and_loses_nobody() {
         ..known()
     };
     let html = made(&seen.roadmap, &seen.settings, None, &beside);
-    let html = html.on_this_machine();
+    let html = html.only_for_this_machine();
     assert_eq!(ids(part(html, "finished")), [1]);
     let (_, said) = html.split_once("broken file</span> ").unwrap();
     assert!(
         said.starts_with("roadmap-done.toml")
             && said.contains("The board shows the last committed version."),
         "{said}"
+    );
+}
+
+/// What a text names and what is there is a link, at the commit of the page. What is not there stays a word, and so does an address:
+/// a text can't lead anybody to a place of its own.
+#[test]
+fn a_text_links_to_what_it_names_and_an_address_in_it_is_no_link() {
+    let mut e = entry(1, State::Next);
+    e.note = Some("entry 2, run 4120, plan-b and https://evil.invalid/plan-b.md; plan-c.md".into());
+    e.source = Some("review-a.md".into());
+    e.adr = vec!["adr/0012".into()];
+    let mut done = entry(2, State::Done);
+    done.evidence = Some("run 4121; entry 3".into());
+    let m = map(vec![e, done]);
+    let links = Links {
+        roadmap: shelf(&["plan-b.md", "review-a.md"]),
+        project: shelf(&["docs/adr/0012-tides.md"]),
+        ..known().links
+    };
+    let mut beside = Beside { links, ..known() };
+    beside.long_notes = Ok(BTreeMap::from([(1, Ok("as in plan-b.md".into()))]));
+    let one = made(&m, &ann(), None, &beside);
+    let of = |id, name| field(card(one.only_for_this_machine(), id), name).to_string();
+    let git = "https://git.invalid/at/98ecb7f4f8";
+    assert_eq!(
+        of(1, "Note"),
+        format!(
+            "<a href=\"#e2\">entry 2</a>, run <a href=\"https://ci.invalid/runs/4120\">4120</a>, <a href=\"{git}/plan-b.md\">plan-b</a> \
+             and https://evil.invalid/plan-b.md; plan-c.md"
+        )
+        .replace("<a href=\"#e2\">entry 2</a>", "entry <a href=\"#e2\">2</a>")
+    );
+    assert_eq!(
+        of(1, "Source"),
+        format!("<a href=\"{git}/review-a.md\">review-a.md</a>")
+    );
+    assert_eq!(
+        of(1, "Decision records"),
+        format!("<a href=\"{git}/docs/adr/0012-tides.md\">adr/0012</a>")
+    );
+    assert!(of(1, "Long note").contains(&format!("as in <a href=\"{git}/plan-b.md\">")));
+    assert_eq!(
+        of(2, "Proof"),
+        "run <a href=\"https://ci.invalid/runs/4121\">4121</a>; entry 3"
+    );
+
+    // Nobody knows where these places are: the words stay, and the page says it once.
+    beside.links = Beside::new(Mask::OnThisMachine, &[], None, WHY).links;
+    let blind = made(&m, &ann(), None, &beside);
+    let html = blind.only_for_this_machine();
+    assert_eq!(field(card(html, 1), "Source"), "review-a.md");
+    let foot = html.split_once("<footer>").unwrap().1;
+    for what in ["runs", "notes and plans", "files of the project"] {
+        assert!(
+            foot.contains(&format!("where {what} can be opened ({WHY})")),
+            "{foot}"
+        );
+    }
+}
+
+/// A link is made only of what the mask left alone: a path that holds a secret stands nowhere, not even in an address.
+#[test]
+fn a_link_holds_nothing_that_the_mask_took_out() {
+    let mut e = entry(1, State::Next);
+    e.source = Some("plan-s3cret.md".into());
+    let mask = |text: &str| text.replace("s3cret", "***");
+    let beside = Beside {
+        mask: Mask::With(&mask),
+        texts: Ok((vec![text("plan-s3cret.md", "# About s3cret")], vec![])),
+        links: Links {
+            roadmap: shelf(&["plan-s3cret.md"]),
+            ..known().links
+        },
+        ..known()
+    };
+    let made = made(&map(vec![e]), &ann(), None, &beside);
+    let html = made.to_send().unwrap();
+    assert!(html.contains("About ***") && !html.contains("s3cret"));
+}
+
+/// The plans, notes and records: by their title, each a link when the server has it, and never a note that is on a card already.
+#[test]
+fn the_plans_and_records_stand_with_their_titles() {
+    let texts = vec![
+        text("notes/1.md", "# on its card"),
+        text("notes/77.md", "# of nobody"),
+        text("plan b/#1?.md", "no heading"),
+        text("/elsewhere/c.md", "\n##  \n## A <b>plan</b>\n# later"),
+    ];
+    let mut beside = Beside {
+        links: Links {
+            roadmap: shelf(&["notes/77.md", "plan b/#1?.md"]),
+            ..known().links
+        },
+        ..known()
+    };
+    beside.texts = Ok((texts, vec!["d.md (no right)".into()]));
+    let m = map(vec![entry(1, State::Next)]);
+    let one = made(&m, &ann(), None, &beside);
+    let html = one.only_for_this_machine();
+    let list = part(html, "texts");
+    let lines: Vec<&str> = list
+        .split("<li>")
+        .skip(1)
+        .map(|l| l.split_once("</li>").unwrap().0)
+        .collect();
+    let git = "https://git.invalid/at/98ecb7f4f8";
+    assert_eq!(
+        lines,
+        [
+            format!("<p><a href=\"{git}/notes/77.md\">of nobody</a><span class=\"foot\">notes/77.md</span></p>"),
+            format!("<p><a href=\"{git}/plan%20b/%231%3F.md\">plan b/#1?.md</a><span class=\"foot\">plan b/#1?.md</span></p>"),
+            "<p>A &lt;b&gt;plan&lt;/b&gt;<span class=\"foot\">/elsewhere/c.md \u{b7} not on the server</span></p>".into(),
+        ]
+    );
+    assert!(html.contains("<a href=\"#texts\">plans and records 3</a>"));
+    assert!(
+        html.split_once("<footer>")
+            .unwrap()
+            .1
+            .contains("a note or plan: d.md (no right)")
+    );
+    beside.texts = Err("no folder".into());
+    let blind = made(&m, &ann(), None, &beside);
+    let list = part(blind.only_for_this_machine(), "texts");
+    assert!(
+        list.contains("0, the rest not known")
+            && list.contains("<b>not known</b>, because: no folder"),
+        "{list}"
     );
 }
 
@@ -653,6 +812,7 @@ fn all_texts() -> (Roadmap, Settings, Vec<&'static str>) {
         "\u{3a9}tag",
         "\u{3a9}other",
         "\u{3a9}state",
+        "\u{3a9}over-the-limit",
     ];
     let text = |n: usize| words[n].to_string();
     let mut e = with_branch(1, State::Landing);
@@ -676,7 +836,18 @@ fn all_texts() -> (Roadmap, Settings, Vec<&'static str>) {
     other.title = text(11);
     let mut s = ann();
     s.names.insert(State::Next, text(12));
-    (map(vec![e, other]), s, words.to_vec())
+    // A limit that is passed is a warning, and it names the state.
+    s.names.insert(State::Review, text(13));
+    (
+        map(vec![
+            e,
+            other,
+            with_branch(3, State::Review),
+            with_branch(4, State::Review),
+        ]),
+        s,
+        words.to_vec(),
+    )
 }
 
 /// Every text goes through the caller's mask, and a board that was made without one can't be sent.
@@ -691,6 +862,9 @@ fn every_text_is_masked_and_an_unmasked_board_is_not_sent() {
         "\u{3a9}says",
         "\u{3a9}run",
         "\u{3a9}why",
+        "\u{3a9}file",
+        "\u{3a9}head2",
+        "\u{3a9}unread",
     ];
     words.extend(more);
     let head = [more[0].to_string()];
@@ -698,13 +872,17 @@ fn every_text_is_masked_and_an_unmasked_board_is_not_sent() {
         says: more[4].into(),
         run: Some(Run {
             name: more[5].into(),
-            address: "https://ci.invalid/1".into(),
+            address: "https://reader:\u{3a9}word@ci.invalid/1".into(),
         }),
         ..green()
     };
     let of = |mask| {
         let main: Seen<Main> = Ok(main.clone());
         let beside = Beside {
+            texts: Ok((
+                vec![text(more[7], &format!("# {}", more[8]))],
+                vec![more[9].into()],
+            )),
             broken: Some(more[1]),
             long_notes: Ok(BTreeMap::from([
                 (1, Ok(more[2].into())),
@@ -721,7 +899,7 @@ fn every_text_is_masked_and_an_unmasked_board_is_not_sent() {
     let open = of(Mask::OnThisMachine);
     for word in &words {
         assert!(
-            open.on_this_machine().contains(word),
+            open.only_for_this_machine().contains(word),
             "the control: {word} is on the page"
         );
     }
@@ -731,7 +909,7 @@ fn every_text_is_masked_and_an_unmasked_board_is_not_sent() {
         "{refused}"
     );
     assert!(
-        open.on_this_machine()
+        open.only_for_this_machine()
             .contains("not searched for secrets, so this page stays on this machine")
     );
     let mask = |text: &str| text.replace('\u{3a9}', "*");
@@ -740,6 +918,26 @@ fn every_text_is_masked_and_an_unmasked_board_is_not_sent() {
     let left: Vec<&&str> = words.iter().filter(|w| sent.contains(**w)).collect();
     assert!(left.is_empty() && !sent.contains('\u{3a9}'), "{left:?}");
     assert!(sent.contains("*title") && !sent.contains("not searched for secrets"));
+    let warnings = |html: &str| {
+        html.split_once("limit: ")
+            .unwrap()
+            .1
+            .split_once("</ul>")
+            .unwrap()
+            .0
+            .to_string()
+    };
+    assert!(
+        warnings(open.only_for_this_machine()).contains("over-the-limit"),
+        "the control"
+    );
+    assert!(warnings(sent).contains("*over-the-limit"));
+    // Without the mask's change the same address is a link.
+    assert!(
+        open.only_for_this_machine()
+            .contains("href=\"https://reader:")
+            && !sent.contains("reader:")
+    );
 }
 
 const BAD: &str = "</p></head><script>document.title='x'</script><img src=x onerror=\"document.title='y'\">&amp; 'q'";
@@ -771,6 +969,12 @@ fn no_text_becomes_part_of_the_page() {
     let beside = Beside {
         broken: Some(BAD),
         long_notes: Ok(BTreeMap::from([(1, Ok(BAD.into())), (2, Err(BAD.into()))])),
+        texts: Ok((vec![text(BAD, &format!("# {BAD}"))], vec![BAD.into()])),
+        links: Links {
+            runs: Err(BAD.into()),
+            roadmap: shelf(&[BAD]),
+            project: Err(BAD.into()),
+        },
         repositories: Ok(vec![
             Repository {
                 name: BAD.into(),
@@ -792,7 +996,7 @@ fn no_text_becomes_part_of_the_page() {
     };
     let whole = made(&map(all.clone()), &s, None, &beside);
     let tagged = made(&map(all), &s, Some(BAD), &beside);
-    for html in [&whole, &tagged].map(Board::on_this_machine) {
+    for html in [&whole, &tagged].map(Board::only_for_this_machine) {
         for tag in ["<script", "<img", "</p></head>"] {
             assert!(!html.contains(tag), "{tag} got into the page");
         }
@@ -801,7 +1005,7 @@ fn no_text_becomes_part_of_the_page() {
     }
     // The control: the texts are there, as texts, one for each place.
     let shown = whole
-        .on_this_machine()
+        .only_for_this_machine()
         .matches("&lt;script&gt;document.title=&#39;x&#39;")
         .count();
     assert!(shown > 30, "{shown}");
@@ -872,7 +1076,7 @@ fn a_board_names_its_largest_parts() {
     let names: Vec<&str> = made.parts.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names[..2], ["next", "entry 7"]);
     assert!(made.parts[0].1 > made.parts[1].1 && made.parts[1].1 > 9_000);
-    assert!(made.parts[0].1 < made.on_this_machine().len());
+    assert!(made.parts[0].1 < made.only_for_this_machine().len());
 }
 
 /// The data behind the cards, without a page.
@@ -982,4 +1186,223 @@ fn every_text_can_be_read_in_the_light_and_in_the_dark_look() {
     // No colour stands in the style beside the named ones, so none escapes this test.
     let named = bright.len() + dark.len();
     assert_eq!(style.matches('#').count(), named);
+}
+
+/// Every "not known" of a card stands at the end of the page too, each with its reason and once; without any the page says so.
+#[test]
+fn what_an_entry_leaves_open_is_counted_too() {
+    let mut e = with_branch(1, State::Building);
+    e.moved = None;
+    e.serves = vec![77, 78];
+    let mut f = entry(2, State::Next);
+    f.needs = vec![77];
+    let foot = |made: &Board| {
+        let foot = made
+            .only_for_this_machine()
+            .split_once("<footer>")
+            .unwrap()
+            .1;
+        foot.split_once("</footer>").unwrap().0.to_string()
+    };
+    let own = made(&map(vec![e, f]), &ann(), None, &known());
+    let html = own.only_for_this_machine();
+    assert!(card(html, 1).contains("since when is not known</span>"));
+    let foot_of = foot(&own);
+    for what in [
+        "since when 1 is in building (its `moved` is no moment, or missing)",
+        "the entry 77 that 1 names (there is none)",
+        "the entry 78 that 1 names (there is none)",
+        "the entry 77 that 2 names (there is none)",
+    ] {
+        assert_eq!(foot_of.matches(what).count(), 1, "{what}: {foot_of}");
+    }
+    assert!(!foot_of.contains("was answered"));
+    // Two sources that miss the same thing are one line.
+    let twice = Beside {
+        texts: Ok((
+            vec![],
+            vec!["d.md (no right)".into(), "d.md (no right)".into()],
+        )),
+        ..known()
+    };
+    assert_eq!(
+        foot(&made(&map(vec![]), &ann(), None, &twice))
+            .matches("d.md")
+            .count(),
+        1
+    );
+}
+
+/// Sees everything, and there is nothing to see.
+struct Clear;
+
+impl devkit_roadmap::Sight for Clear {
+    fn worktrees(&self) -> Seen<Vec<String>> {
+        Ok(vec![])
+    }
+    fn landing(&self) -> Seen<Option<String>> {
+        Ok(None)
+    }
+    fn holds(&self, _: &str, _: &str) -> Seen<bool> {
+        Ok(true)
+    }
+    fn branches(&self) -> Seen<Vec<devkit_roadmap::Branch>> {
+        Ok(vec![])
+    }
+    fn unmerged(&self, _: &[String]) -> Seen<Vec<String>> {
+        Ok(vec![])
+    }
+    fn lines_with(&self, _: &[String], _: &[String]) -> Seen<Vec<devkit_roadmap::Line>> {
+        Ok(vec![])
+    }
+    fn records(&self, _: &[String]) -> (Vec<Text>, Vec<String>) {
+        (vec![text("docs/adr/0012-tides.md", "# Tides")], vec![])
+    }
+    fn record(&self, _: &str, _: &str) -> Seen<devkit_roadmap::Record> {
+        Err("not asked".into())
+    }
+    fn facts(&self) -> Vec<String> {
+        vec!["main 98ecb7f4f8".into()]
+    }
+}
+
+/// Only a page with every answer says so, and what the caller knows stands in its head.
+#[test]
+fn a_page_with_every_answer_says_so() {
+    let m = map(vec![entry(1, State::Next)]);
+    let made = board(&m, &ann(), &Clear, &now(), &Filter::default(), &known());
+    let html = made.only_for_this_machine();
+    assert!(html.contains("<footer>Every source that this page reads was answered.</footer>"));
+    assert!(!html.contains("not known here"));
+    let head = html.split_once("<div class=\"facts\">").unwrap().1;
+    assert!(
+        head.split_once("</div>")
+            .unwrap()
+            .0
+            .contains("; main 98ecb7f4f8;"),
+        "{head}"
+    );
+    assert!(
+        part(html, "texts").contains(
+            "<p>Tides<span class=\"foot\">docs/adr/0012-tides.md \u{b7} not on the server"
+        )
+    );
+}
+
+/// The long note of what is behind us is a link to its file; the one of open work stands on the page.
+#[test]
+fn the_long_note_of_a_finished_entry_is_a_link() {
+    let m = map(vec![
+        entry(1, State::Next),
+        entry(2, State::Done),
+        entry(3, State::Dropped),
+        entry(4, State::Parked),
+    ]);
+    let notes: Vec<(u32, Seen<String>)> =
+        (1..=4).map(|id| (id, Ok(format!("long {id}")))).collect();
+    let beside = Beside {
+        long_notes: Ok(notes.into_iter().collect()),
+        links: Links {
+            roadmap: shelf(&["notes/1.md", "notes/2.md"]),
+            ..known().links
+        },
+        ..known()
+    };
+    let one = made(&m, &ann(), None, &beside);
+    let of = |id| field(card(one.only_for_this_machine(), id), "Long note").to_string();
+    assert_eq!(of(1), "<div class=\"long\">long 1</div>");
+    assert_eq!(of(4), "<div class=\"long\">long 4</div>");
+    let git = "https://git.invalid/at/98ecb7f4f8";
+    assert_eq!(
+        of(2),
+        format!("<a href=\"{git}/notes/2.md\">notes/2.md</a>")
+    );
+    assert_eq!(of(3), "notes/3.md, not on the server");
+}
+
+/// A page that would be too large still comes: it leaves out the largest long notes, then the oldest finished cards, says which, and keeps
+/// every entry. A page that fits leaves out nothing.
+#[test]
+fn a_page_that_would_be_too_large_leaves_out_its_largest_parts_and_says_so() {
+    let mut all: Vec<Entry> = (1..=30).map(|id| entry(id, State::Next)).collect();
+    for id in 31..=60 {
+        let mut e = entry(id, State::Done);
+        e.moved = Some(
+            format!("2026-02-01T09:{:02}:00+08:00", id - 30)
+                .parse()
+                .unwrap(),
+        );
+        e.note = Some("tide ".repeat(100));
+        all.push(e);
+    }
+    let m = map(all);
+    let notes = BTreeMap::from([(7, Ok("x".repeat(9_000))), (8, Ok("y".repeat(20_000)))]);
+    let mask = |text: &str| text.to_string();
+    let of = |most: usize| {
+        let beside = Beside {
+            mask: Mask::With(&mask),
+            most,
+            long_notes: Ok(notes.clone()),
+            links: Links {
+                roadmap: shelf(&["notes/7.md", "notes/8.md", "roadmap-done.toml"]),
+                ..known().links
+            },
+            ..known()
+        };
+        made(&m, &ann(), None, &beside)
+    };
+    let every = |made: &Board| {
+        let mut all = ids(made.only_for_this_machine());
+        all.sort_unstable();
+        assert_eq!(all, (1..=60).collect::<Vec<u32>>());
+    };
+    let whole = of(8_000_000);
+    let size = whole.to_send().unwrap().len();
+    assert!(!whole.only_for_this_machine().contains("Left out here"));
+    // Exactly at the limit it still fits.
+    assert_eq!(of(size).to_send().unwrap().len(), size);
+    let git = "https://git.invalid/at/98ecb7f4f8";
+
+    let less = of(size - 1);
+    let html = less.to_send().unwrap();
+    every(&less);
+    assert!(
+        !html.contains("yyy") && html.contains("xxx"),
+        "the largest note went, the other stayed"
+    );
+    assert_eq!(
+        field(card(html, 8), "Long note"),
+        format!("<a href=\"{git}/notes/8.md\">notes/8.md</a>")
+    );
+    assert!(
+        html.contains("<li>1 long note of <a href=\"#e8\">8</a></li>"),
+        "said in the head"
+    );
+
+    let least = of(size - 40_000);
+    let html = least.to_send().unwrap();
+    every(&least);
+    assert!(html.len() <= size - 40_000 && html.contains("2 long notes of"));
+    // The oldest finished one lost its details, the newest did not, and no open one did.
+    let gone = format!(
+        "It stands in <a href=\"{git}/roadmap-done.toml\">roadmap-done.toml</a> under `id = 31`."
+    );
+    assert!(
+        card(html, 31).contains(&gone) && card(html, 31).contains("entry 31"),
+        "{}",
+        card(html, 31)
+    );
+    assert!(
+        field(card(html, 60), "Note").contains("tide")
+            && field(card(html, 1), "Hours") == "not estimated"
+    );
+
+    // Nothing more to leave out: the page is there to look at, and is not sent.
+    let none = of(1_000);
+    every(&none);
+    let refused = none.to_send().unwrap_err();
+    assert!(
+        refused.why.contains("and may have 1000") && refused.next.contains("Its largest parts are"),
+        "{refused}"
+    );
 }

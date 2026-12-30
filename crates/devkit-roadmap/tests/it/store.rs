@@ -857,8 +857,12 @@ fn the_long_notes_are_read_together_and_a_bad_one_hides_no_other() {
         std::fs::write(folder.join(name), text).unwrap();
     }
     std::fs::create_dir(folder.join("9.md")).unwrap();
+    // Empty on the disk, and too large to read.
+    let large = std::fs::File::create(folder.join("13.md")).unwrap();
+    large.set_len((8 << 20) + 1).unwrap();
     let notes = store.long_notes().unwrap();
-    assert_eq!(notes.keys().copied().collect::<Vec<_>>(), [7, 9, 12]);
+    assert_eq!(notes.keys().copied().collect::<Vec<_>>(), [7, 9, 12, 13]);
+    assert_eq!(notes[&13], Err("it has over 8 MB".into()));
     assert_eq!(notes[&7], Ok("seven".into()));
     assert_eq!(notes[&12], Err("it is not UTF-8 text".into()));
     assert!(notes[&9].is_err(), "a folder is no text");

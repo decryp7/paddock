@@ -3,17 +3,20 @@
 //!
 //! What the board could not find out stands on it with the reason, where it is missing and once more at the end; the head counts it.
 
-use crate::beside::{Beside, Main, MainState, Mask, Repository};
+use crate::beside::{Beside, Main, MainState, Mask, Repository, Shelf};
 use crate::cards::{Card, Link, LongNote, Place};
 use crate::entry::{Entry, Kind, State};
+use crate::links::{Places, To, in_address, pieces};
 use crate::page::{Attribute, Frame, Html, folded, jump, list};
 use crate::roadmap::{Refusal, Roadmap, counts};
 use crate::settings::Settings;
-use crate::sight::Sight;
+use crate::sight::{Seen, Sight, Text};
+use crate::store::{DONE_FILE, NOTES_FOLDER, OPEN_FILE, note_of};
 use crate::time::{Now, length};
 use crate::view::{Filter, how_much, look, why_given_up};
+use crate::watch::Watch;
 use crate::ways::Stand;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The first line of every board, by which a file is known to be one.
 pub const BOARD_MARK: &str = "<!doctype html><!-- roadmap board -->";
@@ -29,6 +32,8 @@ const FRAME: Frame = Frame {
 const UNKNOWN: &str = "not-known";
 /// How many cards [`Board::parts`] names one by one.
 const LARGEST: usize = 10;
+/// How many numbers of cards one line names.
+const MOST_NAMED: usize = 20;
 
 impl Roadmap {
     /// What only the person of the settings can do or answer now, in the order of work.
@@ -54,13 +59,14 @@ impl Roadmap {
 pub struct Board {
     html: String,
     masked: bool,
+    most: usize,
     /// What takes the most room in it: its lists and its largest cards, each with its bytes, the largest first.
     pub parts: Vec<(String, usize)>,
 }
 
 impl Board {
-    /// The file, for the machine it was made on.
-    pub fn on_this_machine(&self) -> &str {
+    /// The file, to open it on the machine it was made on. It must not leave it: whoever sends a board asks [`Board::to_send`].
+    pub fn only_for_this_machine(&self) -> &str {
         &self.html
     }
 
@@ -68,28 +74,54 @@ impl Board {
     ///
     /// # Errors
     ///
-    /// It was made with [`Mask::OnThisMachine`]: a secret in a text would go out with it.
+    /// It was made with [`Mask::OnThisMachine`]: a secret in a text would go out with it. Or it is still over [`Beside::most`] with
+    /// everything left out that can be.
     pub fn to_send(&self) -> Result<&str, Refusal> {
-        if self.masked {
-            return Ok(&self.html);
+        if !self.masked {
+            return Err(Refusal::new(
+                "This board was made for this machine only, without a look for secrets",
+                "Make one with `Mask::With` and send that.",
+            ));
         }
-        Err(Refusal::new(
-            "This board was made for this machine only, without a look for secrets",
-            "Make one with `Mask::With` and send that.",
-        ))
+        if self.html.len() > self.most {
+            let parts = self.parts.iter().take(3);
+            let parts: Vec<String> = parts.map(|(n, size)| format!("{n} ({size})")).collect();
+            return Err(Refusal::new(
+                format!(
+                    "The board has {} bytes with everything left out that can be, and may have {}",
+                    self.html.len(),
+                    self.most
+                ),
+                format!("Its largest parts are {}. Shorten them.", parts.join(", ")),
+            ));
+        }
+        Ok(&self.html)
     }
 }
 
-/// The way of every text into the page. Nothing else in this file writes a text that isn't a word of the code.
+/// The way of every text and every address into the page. Nothing else in this file writes one that isn't a word of the code.
 struct Say<'a> {
     mask: Mask<'a>,
 }
 
 impl Say<'_> {
-    fn text(&self, text: &str) -> Html {
+    fn masked(&self, text: &str) -> String {
         match self.mask {
-            Mask::OnThisMachine => Html::text(text),
-            Mask::With(mask) => Html::text(&mask(text)),
+            Mask::OnThisMachine => text.into(),
+            Mask::With(mask) => mask(text),
+        }
+    }
+
+    fn text(&self, text: &str) -> Html {
+        Html::text(&self.masked(text))
+    }
+
+    /// `inner` as a link to `address`. Without one when the mask changes the address: it holds a secret, or it would lead elsewhere.
+    fn link(&self, address: &str, inner: Html) -> Html {
+        if self.masked(address) == address {
+            Html::link(address, inner)
+        } else {
+            inner
         }
     }
 
@@ -117,11 +149,26 @@ struct Page<'a> {
     map: &'a Roadmap,
     settings: &'a Settings,
     now: &'a Now,
+    filter: &'a Filter,
+    beside: &'a Beside<'a>,
+    seen: &'a Watch,
+    facts: &'a [String],
     say: Say<'a>,
     /// The entries that have a card here; `--tag` leaves some out.
-    shown: BTreeSet<u32>,
+    shown: &'a BTreeSet<u32>,
+    /// What the cards leave out because the page would be too large.
+    left: &'a BTreeMap<u32, Left>,
     /// What is not known, each with its reason.
     unknown: Vec<String>,
+}
+
+/// What a page leaves out of a card when it would be larger than it may be. The card itself stays: every entry stands on the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Left {
+    /// Its long note.
+    Note,
+    /// Everything but what the closed card shows.
+    Details,
 }
 
 /// The board of everything in `map`, with what the caller knows `beside` it.
@@ -134,67 +181,72 @@ pub fn board(
     beside: &Beside<'_>,
 ) -> Board {
     let seen = look(map, settings, sight, now);
+    let facts = sight.facts();
     let cards = map.cards(settings, filter, &beside.long_notes);
-    let mut page = Page {
-        map,
-        settings,
-        now,
-        say: Say { mask: beside.mask },
-        shown: cards.iter().map(|c| c.entry.id).collect(),
-        unknown: Vec::new(),
-    };
-    match &beside.long_notes {
-        Err(why) => page.unknown.push(format!("the long notes ({why})")),
-        Ok(notes) => {
-            let bad = notes
-                .iter()
-                .filter_map(|(id, n)| Some((id, n.as_ref().err()?)));
-            let bad = bad.map(|(id, why)| format!("the long note of {id} ({why})"));
-            page.unknown.extend(bad);
+    let shown: BTreeSet<u32> = cards.iter().map(|c| c.entry.id).collect();
+    let mut left: BTreeMap<u32, Left> = BTreeMap::new();
+    loop {
+        let page = Page {
+            map,
+            settings,
+            now,
+            filter,
+            beside,
+            seen: &seen,
+            facts: &facts,
+            say: Say { mask: beside.mask },
+            shown: &shown,
+            left: &left,
+            unknown: Vec::new(),
+        };
+        let (board, sizes) = page.draw(&cards);
+        let over = board.html.len().saturating_sub(beside.most);
+        let more = leave_out(over, &cards, &sizes, &left);
+        if more.is_empty() {
+            return board;
         }
+        left.extend(more);
     }
-    let mut parts: Vec<(String, usize)> = Vec::new();
-    let mut lists = Vec::new();
-    for place in Place::ALL {
-        let of: Vec<&Card<'_>> = cards.iter().filter(|c| c.place == place).collect();
-        let drawn: Vec<Html> = of.iter().map(|c| page.card(c)).collect();
-        for (card, html) in of.iter().zip(&drawn) {
-            parts.push((format!("entry {}", card.entry.id), html.len()));
+}
+
+/// The bytes that the long note and all the details of a card take.
+type Sizes = BTreeMap<u32, (usize, usize)>;
+
+/// What to leave out next so that the page loses `over` bytes: first the long notes, the largest first; then the details of what is
+/// finished or dropped, the oldest first; then the other details, the largest first. Nothing when it fits, or when nothing is left.
+fn leave_out(
+    over: usize,
+    cards: &[Card<'_>],
+    sizes: &Sizes,
+    left: &BTreeMap<u32, Left>,
+) -> BTreeMap<u32, Left> {
+    let of = |c: &&Card<'_>| sizes.get(&c.entry.id).copied().unwrap_or_default();
+    let is_left = |c: &&Card<'_>, what| left.get(&c.entry.id).is_some_and(|l| *l >= what);
+    let mut notes: Vec<&Card<'_>> = cards.iter().filter(|c| of(c).0 > 0).collect();
+    notes.retain(|c| !is_left(c, Left::Note));
+    notes.sort_by_key(|c| std::cmp::Reverse(of(c).0));
+    // The lists of what is behind us begin with the newest.
+    let old = cards.iter().rev().filter(|c| c.entry.state.finished());
+    let mut other: Vec<&Card<'_>> = cards.iter().filter(|c| !c.entry.state.finished()).collect();
+    other.sort_by_key(|c| std::cmp::Reverse(of(c).1));
+    let details = old.chain(other).filter(|c| !is_left(c, Left::Details));
+    let mut saved = 0;
+    let mut more = BTreeMap::new();
+    let notes = notes
+        .into_iter()
+        .map(|c| (c.entry.id, Left::Note, of(&c).0));
+    let details = details.map(|c| (c.entry.id, Left::Details, of(&c).1));
+    let (notes, details): (Vec<_>, Vec<_>) = (notes.collect(), details.collect());
+    // A long note is a part of the details: only one of both is counted in one round.
+    let steps = if notes.is_empty() { details } else { notes };
+    for (id, what, size) in steps {
+        if saved >= over {
+            break;
         }
-        lists.push(page.list_of(place, drawn));
+        saved += size;
+        more.insert(id, what);
     }
-    parts.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
-    parts.truncate(LARGEST);
-    parts.extend(lists.iter().map(|l| (l.name.clone(), l.html.len())));
-    parts.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
-
-    let now_lines = page.now_lines(beside);
-    page.unknown.extend(seen.unread.iter().cloned());
-    let mut said = BTreeSet::new();
-    page.unknown.retain(|what| said.insert(what.clone()));
-
-    let mut header = with("ul", "now", now_lines);
-    header.push(page.jumps(&lists));
-    if let Some(broken) = beside.broken {
-        header.push([
-            Html::fixed("<p><span class=\"mark bad\">broken file</span> "),
-            page.say.text(broken),
-            Html::fixed(" The board shows the last committed version.</p>\n"),
-        ]);
-    }
-    header.push(page.facts(sight, filter, beside));
-    if !seen.found.is_empty() {
-        let lines = seen.found.iter();
-        let lines = lines.map(|w| page.say.text(&format!("{}: {}", w.rule, w.text)));
-        header.push(folded(some(seen.found.len(), "warning"), list(lines)));
-    }
-    header.push(page.to_close(&cards));
-    let main: Html = lists.into_iter().map(|l| l.html).collect();
-    Board {
-        html: FRAME.page(&header, &main, &page.not_known_here()),
-        masked: matches!(beside.mask, Mask::With(_)),
-        parts,
-    }
+    more
 }
 
 /// `1 warning`, `2 warnings`.
@@ -239,6 +291,139 @@ impl Shape {
 }
 
 impl Page<'_> {
+    fn draw(mut self, cards: &[Card<'_>]) -> (Board, Sizes) {
+        self.gaps(cards);
+        let mut sizes = Sizes::new();
+        let mut parts: Vec<(String, usize)> = Vec::new();
+        let mut lists = Vec::new();
+        for place in Place::ALL {
+            let mut drawn = Vec::new();
+            for card in cards.iter().filter(|c| c.place == place) {
+                let (html, note, details) = self.card(card);
+                parts.push((format!("entry {}", card.entry.id), html.len()));
+                sizes.insert(card.entry.id, (note, details));
+                drawn.push(html);
+            }
+            lists.push(self.list_of(place, drawn));
+        }
+        lists.push(self.texts());
+        parts.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
+        parts.truncate(LARGEST);
+        parts.extend(lists.iter().map(|l| (l.name.clone(), l.html.len())));
+        parts.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
+
+        let now_lines = self.now_lines();
+        self.unknown.extend(self.seen.unread.iter().cloned());
+        let mut said = BTreeSet::new();
+        self.unknown.retain(|what| said.insert(what.clone()));
+
+        let mut header = with("ul", "now", now_lines);
+        header.push(self.jumps(&lists));
+        if let Some(broken) = self.beside.broken {
+            header.push([
+                Html::fixed("<p><span class=\"mark bad\">broken file</span> "),
+                self.say.text(broken),
+                Html::fixed(" The board shows the last committed version.</p>\n"),
+            ]);
+        }
+        header.push(self.facts());
+        header.push(self.left_out());
+        let found = &self.seen.found;
+        if !found.is_empty() {
+            let lines = found.iter();
+            let lines = lines.map(|w| self.say.text(&format!("{}: {}", w.rule, w.text)));
+            header.push(folded(some(found.len(), "warning"), list(lines)));
+        }
+        header.push(self.to_close(cards));
+        let main: Html = lists.into_iter().map(|l| l.html).collect();
+        let board = Board {
+            html: FRAME.page(&header, &main, &self.not_known_here()),
+            masked: matches!(self.beside.mask, Mask::With(_)),
+            most: self.beside.most,
+            parts,
+        };
+        (board, sizes)
+    }
+
+    /// What the entries and the sources leave open, for the end of the page.
+    fn gaps(&mut self, cards: &[Card<'_>]) {
+        let mut gaps = Vec::new();
+        match &self.beside.long_notes {
+            Err(why) => gaps.push(format!("the long notes ({why})")),
+            Ok(notes) => {
+                let bad = notes
+                    .iter()
+                    .filter_map(|(id, n)| Some((id, n.as_ref().err()?)));
+                gaps.extend(bad.map(|(id, why)| format!("the long note of {id} ({why})")));
+            }
+        }
+        for card in cards {
+            let e = card.entry;
+            for link in card.serves.iter().chain(&card.needs) {
+                if link.to.is_none() {
+                    let (id, of) = (link.id, e.id);
+                    gaps.push(format!("the entry {id} that {of} names (there is none)"));
+                }
+            }
+            if e.state.active() && self.age(e).is_none() {
+                let state = self.settings.name(e.state);
+                let why = "its `moved` is no moment, or missing";
+                gaps.push(format!("since when {} is in {state} ({why})", e.id));
+            }
+        }
+        let links = &self.beside.links;
+        for (what, why) in [
+            ("runs", links.runs.as_ref().err()),
+            ("notes and plans", links.roadmap.as_ref().err()),
+            ("files of the project", links.project.as_ref().err()),
+        ] {
+            let why = why.map(|why| format!("where {what} can be opened ({why})"));
+            gaps.extend(why);
+        }
+        self.unknown.extend(gaps);
+    }
+
+    /// For how long an entry is where it is.
+    fn age(&self, e: &Entry) -> Option<i64> {
+        e.moved.as_ref().and_then(|m| self.now.since(m))
+    }
+
+    /// What the page left out to stay as small as it may be, in one line.
+    fn left_out(&self) -> Html {
+        let of = |what| self.left.iter().filter(move |(_, l)| **l == what);
+        let mut lines = Vec::new();
+        for (what, name) in [(Left::Note, "long note"), (Left::Details, "card")] {
+            let ids: Vec<u32> = of(what).map(|(id, _)| *id).collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let mut line: Html = self.say.text(&format!("{} of ", some(ids.len(), name)));
+            for (n, id) in ids.iter().take(MOST_NAMED).enumerate() {
+                line.push(Html::fixed(if n == 0 { "" } else { ", " }));
+                line.push(self.to_entry(*id, &id.to_string()));
+            }
+            if let Some(more) = ids.len().checked_sub(MOST_NAMED).filter(|n| *n > 0) {
+                line.push(self.say.text(&format!(" and {more} more")));
+            }
+            lines.push(line);
+        }
+        if lines.is_empty() {
+            return Html::new();
+        }
+        let head = format!(
+            "Left out here, because this page may have {} KB",
+            self.beside.most / 1000
+        );
+        [
+            Html::fixed("<div class=\"facts\"><span class=\"mark bad\">not whole</span> "),
+            self.say.text(&head),
+            Html::fixed(", each with a link to its file:"),
+            list(lines),
+            Html::fixed("</div>\n"),
+        ]
+        .into()
+    }
+
     fn list_of(&self, place: Place, cards: Vec<Html>) -> List {
         let state = |s| self.settings.name(s).to_string();
         let (name, state) = match place {
@@ -328,9 +513,9 @@ impl Page<'_> {
     }
 
     /// What matters most: is main good, what is being done, what comes next.
-    fn now_lines(&mut self, beside: &Beside<'_>) -> Html {
+    fn now_lines(&mut self) -> Html {
         let mut lines: Vec<Html> = Vec::new();
-        match &beside.repositories {
+        match &self.beside.repositories {
             Err(why) => {
                 self.unknown.push(format!("whether main is green ({why})"));
                 lines.push([Html::fixed("Main is green: "), self.say.not_known(why)].into());
@@ -342,10 +527,14 @@ impl Page<'_> {
             }
             Ok(all) => {
                 for r in all {
-                    if let Err(why) = &r.main {
-                        let what = format!("whether main of {} is green ({why})", r.name);
-                        self.unknown.push(what);
-                    }
+                    let what = match &r.main {
+                        Err(why) => format!("whether main of {} is green ({why})", r.name),
+                        Ok(Main { at: None, .. }) => {
+                            format!("when main of {} was tested (no time was given)", r.name)
+                        }
+                        Ok(_) => String::new(),
+                    };
+                    self.unknown.extend((!what.is_empty()).then_some(what));
                     lines.push(self.repository(r));
                 }
             }
@@ -403,7 +592,7 @@ impl Page<'_> {
             behind.push(self.say.text(says));
         }
         if let Some(run) = run {
-            behind.push(Html::link(&run.address, self.say.text(&run.name)));
+            behind.push(self.say.link(&run.address, self.say.text(&run.name)));
         }
         behind.push(match at {
             Some(at) => self.say.text(&self.now.minute(*at)),
@@ -423,19 +612,19 @@ impl Page<'_> {
     }
 
     /// Of when and of what the page is.
-    fn facts(&self, sight: &dyn Sight, filter: &Filter, beside: &Beside<'_>) -> Html {
+    fn facts(&self) -> Html {
         let at = self.now.minute(self.now.secs);
         let mut facts = vec![format!(", as of {at} ({})", self.now.zone())];
-        let tag = filter.tag.iter();
+        let tag = self.filter.tag.iter();
         facts.extend(tag.map(|t| format!("only entries tagged {t}")));
-        facts.extend(sight.facts());
-        facts.extend(beside.head.iter().cloned());
+        facts.extend(self.facts.iter().cloned());
+        facts.extend(self.beside.head.iter().cloned());
         let mut line: Html = [
             Html::fixed("<h1>Roadmap board</h1>"),
             self.say.text(&facts.join("; ")),
         ]
         .into();
-        if matches!(beside.mask, Mask::OnThisMachine) {
+        if matches!(self.beside.mask, Mask::OnThisMachine) {
             line.push(Html::fixed(
                 "; not searched for secrets, so this page stays on this machine",
             ));
@@ -446,7 +635,7 @@ impl Page<'_> {
             let jump = jump(UNKNOWN, self.say.text(&what));
             line.push([Html::fixed("; "), jump]);
         }
-        [with("p", "facts", line), Html::fixed("\n")].into()
+        [with("div", "facts", line), Html::fixed("\n")].into()
     }
 
     /// The entries that only wait for somebody to close them, and those whose work was dropped.
@@ -474,6 +663,98 @@ impl Page<'_> {
         all
     }
 
+    /// A longer text: what it names and what is there becomes a link. The mask comes first, so a link never shows what it took out.
+    fn prose(&self, text: &str) -> Html {
+        let text = self.say.masked(text);
+        let places = Places {
+            links: &self.beside.links,
+            settings: self.settings,
+            entries: self.shown,
+        };
+        let pieces = pieces(&text, &places).into_iter();
+        pieces
+            .map(|(word, to)| {
+                let inner = Html::text(word);
+                match to {
+                    To::Nothing => inner,
+                    To::Entry(id) => jump(&card_id(id), inner),
+                    To::Run => match &self.beside.links.runs {
+                        Ok(runs) => self.say.link(&format!("{runs}{word}"), inner),
+                        // conformance: dropped-error — the reason stands once at the end of the page
+                        Err(_) => inner,
+                    },
+                    To::RoadmapFile(path) => self.to_file(&self.beside.links.roadmap, &path, inner),
+                    To::ProjectFile(path) => self.to_file(&self.beside.links.project, &path, inner),
+                }
+            })
+            .collect()
+    }
+
+    /// `inner` as a link to the file `path`, when the server has it.
+    fn to_file(&self, shelf: &Seen<Shelf>, path: &str, inner: Html) -> Html {
+        match shelf {
+            Ok(shelf) if shelf.there.contains(path) => {
+                // The mask looks at the path as it is read too: written as bytes, a secret in it looks different.
+                let to = format!("{}{}", shelf.address, in_address(path));
+                if self.say.masked(path) == path {
+                    self.say.link(&to, inner)
+                } else {
+                    inner
+                }
+            }
+            _ => inner,
+        }
+    }
+
+    /// The plans, notes and records beside the entries, each by its title. A long note of an entry is on its card.
+    fn texts(&mut self) -> List {
+        let (beside, records) = (&self.beside.texts, &self.seen.records.0);
+        let mut lines = Vec::new();
+        let mut count = None;
+        match beside {
+            Err(why) => {
+                self.unknown.push(format!("the notes and plans ({why})"));
+                let line = Html::element("p", &[], self.say.not_known(why));
+                lines.push(Html::element("li", &[], line));
+                count = Some(format!("{}, the rest not known", records.len()));
+            }
+            Ok((texts, unread)) => {
+                let unread = unread.iter().map(|why| format!("a note or plan: {why}"));
+                self.unknown.extend(unread);
+                let on_a_card = |t: &Text| {
+                    let inside = t.file.strip_prefix(NOTES_FOLDER);
+                    let id = inside.and_then(|n| note_of(n.strip_prefix('/')?));
+                    id.is_some_and(|id| self.shown.contains(&id))
+                };
+                let texts = texts.iter().filter(|t| !on_a_card(t));
+                lines.extend(texts.map(|t| self.beside_line(&self.beside.links.roadmap, t)));
+            }
+        }
+        lines.extend(
+            records
+                .iter()
+                .map(|t| self.beside_line(&self.beside.links.project, t)),
+        );
+        let count = count.unwrap_or_else(|| lines.len().to_string());
+        let shape = Shape {
+            id: "texts",
+            width: "whole",
+            open: false,
+        };
+        self.section(&shape, "plans and records".into(), count, false, lines)
+    }
+
+    fn beside_line(&self, shelf: &Seen<Shelf>, text: &Text) -> Html {
+        let title = self.to_file(shelf, &text.file, self.say.text(title_of(text)));
+        let mut foot = text.file.clone();
+        if shelf.as_ref().is_ok_and(|s| !s.there.contains(&text.file)) {
+            foot.push_str(" \u{b7} not on the server");
+        }
+        let line = [title, self.say.with("span", "foot", &foot)];
+        let line = Html::element("li", &[], Html::element("p", &[], line));
+        [line, Html::fixed("\n")].into()
+    }
+
     /// `text` as a jump to the card of `id`, when it has one here.
     fn to_entry(&self, id: u32, text: &str) -> Html {
         let text = self.say.text(text);
@@ -486,7 +767,7 @@ impl Page<'_> {
 
     fn not_known_here(&self) -> Html {
         if self.unknown.is_empty() {
-            return Html::fixed("Everything that this page asks was answered.");
+            return Html::fixed("Every source that this page reads was answered.");
         }
         let lines = list(self.unknown.iter().map(|what| self.say.text(what)));
         [
@@ -558,7 +839,8 @@ impl Page<'_> {
         all
     }
 
-    fn card(&self, card: &Card<'_>) -> Html {
+    /// The card, and how many bytes its long note and all its details take.
+    fn card(&self, card: &Card<'_>) -> (Html, usize, usize) {
         let e = card.entry;
         let mut foot = vec![e.id.to_string()];
         foot.extend(e.hours.map(|h| format!("{h} h")));
@@ -567,7 +849,7 @@ impl Page<'_> {
             Place::Decisions => foot.push(self.now.shown(&e.added)),
             Place::Finished => foot.extend(e.moved.as_ref().map(|m| self.now.shown(m))),
             _ if e.state.active() => {
-                foot.push(match e.moved.as_ref().and_then(|m| self.now.since(m)) {
+                foot.push(match self.age(e) {
                     Some(age) => format!("for {}", length(age)),
                     None => "since when is not known".into(),
                 });
@@ -579,20 +861,52 @@ impl Page<'_> {
             self.marks(card),
             self.say.with("span", "foot", &foot.join(" \u{b7} ")),
         ];
-        let inner = [Html::element("summary", &[], summary), self.details(card)];
-        [
+        let (details, note) = if self.left.get(&e.id) == Some(&Left::Details) {
+            (self.details_left(e), 0)
+        } else {
+            self.details(card)
+        };
+        let size = details.len();
+        let inner = [Html::element("summary", &[], summary), details];
+        let card = [
             Html::element(
                 "li",
                 &[(Attribute::Id, &card_id(e.id))],
                 Html::element("details", &[], inner),
             ),
             Html::fixed("\n"),
-        ]
-        .into()
+        ];
+        (card.into(), note, size)
     }
 
-    /// What a card shows when it is open. A field that is empty and that a reader may miss says so.
-    fn details(&self, card: &Card<'_>) -> Html {
+    /// The place of what the page left out of a card.
+    fn details_left(&self, e: &Entry) -> Html {
+        let file = if e.state.finished() {
+            DONE_FILE
+        } else {
+            OPEN_FILE
+        };
+        let line = [
+            Html::fixed("The page would be too large with it. It stands in "),
+            self.to_file(&self.beside.links.roadmap, file, self.say.text(file)),
+            self.say.text(&format!(" under `id = {}`.", e.id)),
+        ];
+        [Html::element("p", &[], line), Html::fixed("\n")].into()
+    }
+
+    /// A long note that is not on the page: where it is, and whether the server has it.
+    fn note_left(&self, id: u32) -> Html {
+        let file = format!("{NOTES_FOLDER}/{id}.md");
+        let shelf = &self.beside.links.roadmap;
+        let mut line = self.to_file(shelf, &file, self.say.text(&file));
+        if shelf.as_ref().is_ok_and(|s| !s.there.contains(&file)) {
+            line.push(Html::fixed(", not on the server"));
+        }
+        line
+    }
+
+    /// What a card shows when it is open, and how many bytes of it are its long note. A field that is empty and that a reader may miss says so.
+    fn details(&self, card: &Card<'_>) -> (Html, usize) {
         let e = card.entry;
         let mut all = Html::new();
         let mut field = |name: &'static str, value: Html| {
@@ -602,7 +916,7 @@ impl Page<'_> {
             ]);
         };
         let or = |text: &Option<String>, none: &'static str| match text {
-            Some(text) if !text.trim().is_empty() => self.say.text(text),
+            Some(text) if !text.trim().is_empty() => self.prose(text),
             _ => Html::fixed(none),
         };
         field("Note", or(&e.note, "none"));
@@ -629,12 +943,12 @@ impl Page<'_> {
             field("Branch", self.say.text(&e.branch.join(", ")));
         }
         if !e.adr.is_empty() {
-            field("Decision records", self.say.text(&e.adr.join(", ")));
+            field("Decision records", self.prose(&e.adr.join(", ")));
         }
         if let Some(c) = &e.cleared {
             let at = self.now.shown(&c.at);
             let says = format!("{} by {}, {at}", c.head, c.review);
-            field("Cleared", self.say.text(&says));
+            field("Cleared", self.prose(&says));
         }
         if e.done_when.is_some() {
             field("Done when", or(&e.done_when, ""));
@@ -656,14 +970,24 @@ impl Page<'_> {
         dates.extend(when("moved here", &e.moved));
         dates.extend(when("due", &e.due));
         field("Dates", self.say.text(&dates.join("; ")));
+        let mut note = 0;
         match card.long {
             LongNote::None => {}
+            // What is behind us is read rarely, and its notes would be most of the page.
+            LongNote::Text(_) if e.state.finished() || self.left.contains_key(&e.id) => {
+                field("Long note", self.note_left(e.id));
+            }
             LongNote::Text(text) => {
-                field("Long note", with("div", "long", self.say.text(text.trim())));
+                let text = with("div", "long", self.prose(text.trim()));
+                note = text.len();
+                field("Long note", text);
             }
             LongNote::NotKnown(why) => field("Long note", self.say.not_known(why)),
         }
-        [Html::element("dl", &[], all), Html::fixed("\n")].into()
+        (
+            [Html::element("dl", &[], all), Html::fixed("\n")].into(),
+            note,
+        )
     }
 
     fn links(&self, links: &[Link<'_>]) -> Html {
@@ -689,6 +1013,13 @@ impl Page<'_> {
         let line = [self.to_entry(e.id, &format!("{} {}", e.id, e.title)), state];
         with("span", "line", line)
     }
+}
+
+/// The first heading of a text, or its name when it has none.
+fn title_of(text: &Text) -> &str {
+    let mut heads = text.text.lines().filter_map(|l| l.strip_prefix('#'));
+    let head = heads.find_map(|l| Some(l.trim_start_matches('#').trim()).filter(|l| !l.is_empty()));
+    head.unwrap_or(&text.file)
 }
 
 fn card_id(id: u32) -> String {

@@ -107,7 +107,7 @@ fn page(args: &Args) -> Result<Report, CliError> {
                 )
             },
         );
-        write_page(&file, BOARD_MARK, &own::typed(html.on_this_machine()))?;
+        write_page(&file, BOARD_MARK, &own::typed(html.only_for_this_machine()))?;
         return Ok(Report::new(
             serde_json::json!({"board": file}),
             format!("the board is in {}", file.display()),

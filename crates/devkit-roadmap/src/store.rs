@@ -838,7 +838,7 @@ fn digits_of(name: &str) -> Option<&str> {
 }
 
 /// The entry whose long note the file `name` of the notes folder is.
-fn note_of(name: &str) -> Option<u32> {
+pub(crate) fn note_of(name: &str) -> Option<u32> {
     let id: u32 = digits_of(name)?.parse().ok()?;
     // `007.md` is no file that anything reads.
     (name == format!("{id}.md")).then_some(id)
