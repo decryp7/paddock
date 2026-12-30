@@ -132,15 +132,42 @@ fn a_library_that_a_system_lacks_is_named_by_the_check_and_at_the_start() {
     let app = App::new();
     without_a_library(&app.built("try"));
     let folder = ready(&app);
-    let out = Command::new(folder.join("AppRun"))
-        .arg("--self-test")
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    let said = String::from_utf8(out.stderr).unwrap();
     let wanted = "Try App can't start. This system lacks:\nlibgone_.so.1\n\
-                  Install it and start the app again. On Debian and Ubuntu: sudo apt install libgcc-s1\n";
-    assert_eq!(said, wanted);
+                  Install it and start the app again. On Debian and Ubuntu: sudo apt install libgcc-s1";
+    // Only stand-ins are in reach, so that no window opens. Each writes down its name and what it was given.
+    let tools = ["zenity", "kdialog", "xmessage", "notify-send"];
+    for first in 0..=tools.len() {
+        let there = app.new_folder();
+        std::fs::create_dir(&there).unwrap();
+        for tool in &tools[first..] {
+            let script = format!("#!/bin/sh\nprintf '%s\\n' {tool} \"$@\" >> \"$SHOWN\"\n");
+            paddock_testkit::exe::write_program(there.join(tool), script).unwrap();
+        }
+        let shown = there.join("shown");
+        let out = Command::new(folder.join("AppRun"))
+            .env("PATH", &there)
+            .env("SHOWN", &shown)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            format!("{wanted}\n")
+        );
+        match tools.get(first) {
+            Some(tool) => {
+                let shown = std::fs::read_to_string(&shown).unwrap();
+                assert!(shown.starts_with(&format!("{tool}\n")), "{shown}");
+                assert!(shown.ends_with(&format!("\n{wanted}\n")), "{shown}");
+                assert_eq!(
+                    shown.matches("can't start").count(),
+                    1,
+                    "one window is enough: {shown}"
+                );
+            }
+            None => assert!(!shown.exists()),
+        }
+    }
     let found = folder_faults(&folder, &app);
     assert!(
         has(
