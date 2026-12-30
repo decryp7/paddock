@@ -381,9 +381,10 @@ mod tests {
         assert!(matches!(compare("other", &drawn, false), Found::Unreadable(_)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_machine_is_known() {
-        if cfg!(windows) || !(cfg!(target_os = "macos") || Path::new("/var/lib/dpkg/status").exists()) {
+        if !(cfg!(target_os = "macos") || Path::new("/var/lib/dpkg/status").exists()) {
             paddock_testkit::not_measured!("no pictures are stored for this system", "run it on macOS or in the CI image");
         }
         let machine = machine().unwrap();

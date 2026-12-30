@@ -227,6 +227,7 @@ mod tests {
     use futures::{StreamExt, channel::mpsc::unbounded, executor::block_on};
 
     /// Without a desktop there is no panel. The program hears of it each time, because a later try may meet one.
+    #[cfg(unix)]
     #[test]
     fn an_icon_that_could_not_be_shown_is_tried_again() {
         let set = |name| std::env::var_os(name).is_some();
