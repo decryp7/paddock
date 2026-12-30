@@ -219,6 +219,8 @@ pub struct Remembered {
     pub made: State,
     /// How often the system's settings were opened.
     pub opened: usize,
+    /// How often it was asked for its state.
+    pub asked: usize,
 }
 
 #[cfg(feature = "test-support")]
@@ -229,6 +231,7 @@ impl Default for Memory {
             refused: None,
             made: State::On,
             opened: 0,
+            asked: 0,
         })))
     }
 }
@@ -244,7 +247,9 @@ impl Memory {
 #[cfg(feature = "test-support")]
 impl Item for Memory {
     fn state(&mut self) -> Result<State, String> {
-        self.now().state.clone()
+        let mut now = self.now();
+        now.asked += 1;
+        now.state.clone()
     }
 
     fn set(&mut self, on: bool) -> Result<(), String> {
@@ -258,5 +263,31 @@ impl Item for Memory {
 
     fn open_system_settings(&mut self) {
         self.now().opened += 1;
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use super::*;
+
+    /// The answer that is on its way may be older than the change.
+    #[gpui::test]
+    fn a_change_during_a_question_is_asked_for_again(cx: &mut gpui::TestAppContext) {
+        let entry = Memory::default();
+        let switch = cx.new(|_| LoginSwitch {
+            name: "Demo".into(),
+            item: Arc::new(Mutex::new(entry.clone())),
+            seen: None,
+            wrong: None,
+            busy: false,
+            again: false,
+        });
+        switch.update(cx, |switch, cx| {
+            switch.ask(None, cx);
+            switch.ask(None, cx);
+            switch.ask(None, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(entry.now().asked, 2);
     }
 }

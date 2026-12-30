@@ -199,26 +199,3 @@ fn the_folder_of_the_last_time_is_offered_again(cx: &mut TestAppContext) {
     app.cx.update(|cx| ask_where("week.md", cx).detach());
     assert_eq!(Some(app.choose(None)), std::env::home_dir());
 }
-
-/// The Dock's "Quit", or the end of the session: nobody can be asked then.
-#[gpui::test]
-fn a_file_that_is_being_written_is_there_when_the_system_ends_the_program(cx: &mut TestAppContext) {
-    let folder = paddock_testkit::tempdir();
-    let app = App::new(cx, None);
-    let place = folder.path().join("week.md");
-    let (begins, begun) = std::sync::mpsc::channel();
-    let make = move || {
-        begins.send(())?;
-        Ok(vec![b'x'; 1 << 20])
-    };
-    let _saved = app.cx.update(|cx| save(app.main.window(), "week.md", make, cx));
-    app.cx.run_until_parked();
-    let to = place.clone();
-    app.cx.simulate_new_path_selection(move |_| Some(to));
-    // As far as the content is made, and no further.
-    while begun.try_recv().is_err() {
-        assert!(app.cx.executor().tick(), "nobody makes the content");
-    }
-    app.cx.quit();
-    assert_eq!(std::fs::metadata(&place).map(|m| m.len()).ok(), Some(1 << 20));
-}

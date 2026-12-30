@@ -132,8 +132,14 @@ pub fn change(section: &str, values: Value, cx: &mut App) -> Task<Result<SetResu
     cx.spawn(async move |_| changed.await)
 }
 
-/// The end of the changes that were made until now.
-pub(crate) fn settled(cx: &App) -> Shared<Task<()>> {
+/// The end of the changes that were made until now. What stands in a field and isn't taken over yet is one of them; a wrong value isn't
+/// stored, as when the person leaves the field.
+pub(crate) fn settled(cx: &mut App) -> Shared<Task<()>> {
+    if let Some(window) = crate::windows::get("settings", cx)
+        && let Err(e) = window.update(cx, window::View::take_over)
+    {
+        log::debug!("the settings closed just now, and have stored what was typed: {e}");
+    }
     let last = cx.try_global::<Started>().map(|s| s.last.borrow().clone());
     last.unwrap_or_else(|| Task::ready(()).shared())
 }

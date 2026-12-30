@@ -5,12 +5,14 @@ use gpui::{AppContext, Task, TestAppContext, VisualTestContext};
 use paddock_desktop::settings::Part;
 use paddock_desktop::settings::store::{ApplyError, EnumOption, FieldKind, SectionOwner, SettingField, Settings, SettingsSection, section};
 use paddock_desktop::system::{self, Seen};
+use paddock_desktop::windows::LastWork;
 use paddock_desktop::{dialogs, settings, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 fn scan() -> SettingsSection {
     let hours = FieldKind::Duration {
@@ -660,4 +662,36 @@ fn a_part_can_keep_the_window_open(cx: &mut TestAppContext) {
     page.click_close();
     app.cx.run_until_parked();
     assert!(app.cx.read(|cx| windows::get("settings", cx)).is_none());
+}
+
+/// The person changes a setting in the seconds in which the program ends what it has started.
+#[gpui::test]
+fn a_value_typed_during_the_last_work_is_stored(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let page = app.scan();
+    let second = Duration::from_secs(1);
+    let ended = app.restarted.clone();
+    app.cx.update(|cx| {
+        windows::before_end("the agent", cx, move |cx| LastWork {
+            limit: second * 5,
+            task: {
+                let timer = cx.background_executor().timer(second);
+                cx.background_spawn(async move {
+                    timer.await;
+                    Ok(())
+                })
+            },
+            must_end: false,
+            if_stays: None,
+        });
+        windows::end(cx, move |_| ended.set(true));
+    });
+    app.cx.run_until_parked();
+    write(&page, "scan.every", "2");
+    write(&page, "scan.threads", "99");
+    assert!(!app.restarted.get());
+    app.cx.executor().advance_clock(second);
+    // A wrong value isn't stored, and nobody is asked about it any more.
+    assert_eq!((app.value("every"), app.value("threads")), (json!(7_200_000), json!(4)));
+    assert!(app.restarted.get());
 }

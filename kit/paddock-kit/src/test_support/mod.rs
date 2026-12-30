@@ -30,3 +30,17 @@ fn prepare(look: Look, cx: &mut App) {
     // The system's region would make a test differ from one machine to the next.
     cx.set_global(Region::british());
 }
+
+/// Work that comes to its end only when somebody waits for it: it takes many steps.
+pub async fn many_steps() {
+    let mut left = 500;
+    std::future::poll_fn(move |cx| {
+        if left == 0 {
+            return std::task::Poll::Ready(());
+        }
+        left -= 1;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+    .await;
+}

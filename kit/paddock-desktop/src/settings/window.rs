@@ -362,6 +362,14 @@ impl View {
         }))
     }
 
+    /// Stores what was typed, and asks nothing.
+    pub(super) fn take_over(view: gpui::AnyView, window: &mut Window, cx: &mut gpui::App) {
+        if let Ok(view) = view.downcast::<Self>() {
+            // The question about a refused value goes with the task; the changes are made.
+            drop(view.update(cx, |view, cx| view.finish(window, cx)));
+        }
+    }
+
     /// The same with the parts of the program's own. All of them store what they can, also when one keeps the window open.
     fn finish_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Task<bool>> {
         let own = self.finish(window, cx);

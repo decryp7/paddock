@@ -109,6 +109,8 @@ pub struct Program {
     pub life: Lifecycle,
     /// Its log. Only a program started with [`run`] has one.
     pub log: Option<LogHandle>,
+    /// The file that a restart starts, when it isn't the one that runs.
+    pub restarts: Option<PathBuf>,
     first: Option<First>,
 }
 
@@ -157,6 +159,7 @@ impl Program {
             open: Open::of(args),
             life,
             log: None,
+            restarts: login::starts_again(),
             first,
         }))
     }
@@ -213,7 +216,7 @@ impl Program {
         cx: &mut App,
     ) -> Result<Option<Showing>> {
         system::start(system, cx);
-        if let Some(file) = login::starts_again() {
+        if let Some(file) = self.restarts.clone() {
             cx.set_restart_path(file);
         }
         let first = self.first.take();

@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-const SPEC: Spec = Spec {
+pub(crate) const SPEC: Spec = Spec {
     id: "kit-test",
     name: "Kit test",
     version: "1.2.3",
@@ -30,7 +30,7 @@ const SPEC: Spec = Spec {
 };
 
 /// The system that the programs of these tests ask.
-const DARK: Seen = Seen {
+pub(crate) const DARK: Seen = Seen {
     scheme: Scheme::Dark,
     contrast: Contrast::More,
 };
@@ -60,7 +60,7 @@ fn asked(args: &[&str], folder: &Path) -> Asked {
 }
 
 /// What the start with these arguments comes to. The folders are below `home`.
-fn begin(args: &[&str], home: &Path) -> gpui::Result<Option<Program>> {
+pub(crate) fn begin(args: &[&str], home: &Path) -> gpui::Result<Option<Program>> {
     Program::begin(&SPEC, dirs(home).1, &asked(args, home), Duration::ZERO)
 }
 
@@ -426,6 +426,21 @@ fn a_running_program_starts_again_in_safe_mode_and_back(cx: &mut TestAppContext)
         given = args.into_iter().map(|a| a.into_string().unwrap()).collect();
         cx.quit();
     }
+}
+
+/// An `AppImage` runs from a folder that goes when it ends.
+#[gpui::test]
+fn a_restart_starts_the_file_that_the_program_came_from(cx: &mut TestAppContext) {
+    let home = paddock_testkit::tempdir();
+    let mut program = begin(&[], home.path()).unwrap().unwrap();
+    assert_eq!(program.restarts, None, "this test is no AppImage");
+    let image = home.path().join("Sample.AppImage");
+    program.restarts = Some(image.clone());
+    let (cx, _) = run(cx, program);
+    let mut again = cx.expect_restart();
+    cx.update(|cx| windows::end(cx, App::restart));
+    cx.run_until_parked();
+    assert_eq!(again.try_recv().unwrap().unwrap().0, Some(image));
 }
 
 /// What the file holds may be the reason for the trouble.

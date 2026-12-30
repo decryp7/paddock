@@ -149,11 +149,14 @@ fn unsaved(cx: &App) -> Option<String> {
     unsaved.unwrap_or_else(PoisonError::into_inner).why.clone()
 }
 
-/// Stores every part before the program ends. When that fails the person decides; false: the program stays.
-pub(crate) async fn may_end(cx: &mut AsyncApp) -> bool {
+/// Stores every part before the program ends. When that fails the person decides; false: the program stays. `given_up`: the person wants to
+/// end without, and isn't asked again.
+pub(crate) async fn may_end(given_up: &mut bool, cx: &mut AsyncApp) -> bool {
     loop {
         cx.update(settled).await;
-        let Some(why) = cx.update(|cx| unsaved(cx)) else { return true };
+        let Some(why) = cx.update(|cx| unsaved(cx)).filter(|_| !*given_up) else {
+            return true;
+        };
         let choices = vec![again(), Choice::new("quit", t("layout-quit")).destroys()];
         let answer = match cx.update(|cx| ask(t("layout-quit-title"), t("layout-lost"), &why, choices, cx)) {
             Some(asked) => asked.await,
@@ -162,7 +165,10 @@ pub(crate) async fn may_end(cx: &mut AsyncApp) -> bool {
         };
         match answer {
             Ok(Some("again")) => {}
-            Ok(Some(_)) => return true,
+            Ok(Some(_)) => {
+                *given_up = true;
+                return true;
+            }
             Ok(None) => return false,
             // The window went just now, and another one may be there.
             Err(NotAsked::NoParent) => {}
