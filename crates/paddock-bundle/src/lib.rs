@@ -29,6 +29,7 @@ pub mod macos;
 pub mod manifest;
 pub mod packages;
 pub mod programs;
+mod ran;
 pub mod stage;
 pub mod updates;
 pub mod windows;
