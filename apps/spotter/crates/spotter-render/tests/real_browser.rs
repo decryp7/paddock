@@ -133,8 +133,8 @@ async fn renders_a_scripted_page_and_leaves_nothing_behind() {
     assert!(addresses.iter().all(|a| a.starts_with("127.0.0.1:")), "{addresses:?}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn off_screen_headful_mode_and_redirects() {
+/// A page that sends its reader on is read where it ends.
+async fn follows_a_redirect(mode: Mode) {
     let _turn = serial();
     let Some(b) = browser() else {
         paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
@@ -144,6 +144,7 @@ async fn off_screen_headful_mode_and_redirects() {
     let marker = base.path().to_string_lossy().to_string();
     let r = ChromiumRenderer::new(base.path(), base.path())
         .with_browser(b)
+        .with_mode(mode)
         .with_start_limit(START_GUARD)
         .with_extra_args(test_browser_flags());
     let page = r
@@ -153,6 +154,19 @@ async fn off_screen_headful_mode_and_redirects() {
     assert_eq!(page.final_url, format!("http://127.0.0.1:{port}/final"));
     assert!(page.html.contains("arrived"));
     assert_no_leftovers(&marker);
+}
+
+/// Not on macOS: the runner there is a computer that somebody works on, and a real window is seen on it although it opens at -32000,-32000 (ER-14).
+#[cfg(not(target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn off_screen_headful_mode_and_redirects() {
+    follows_a_redirect(Mode::OffScreen).await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redirect_without_a_window() {
+    follows_a_redirect(Mode::Headless).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
