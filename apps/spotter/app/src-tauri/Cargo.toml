@@ -58,6 +58,8 @@ webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
 
 [dev-dependencies]
+# Tauri's mock runtime, only for `old_app_folders`: its test compares with the folders Tauri names. Goes with Tauri (roadmap 1706).
+tauri = { version = "2.12.4", features = ["test"] }
 tempfile.workspace = true
 
 [lints]

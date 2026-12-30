@@ -254,8 +254,9 @@ fn is_flag_word(f: &str) -> bool {
 }
 
 /// The arguments after `node` of the conformance command Paddock runs on itself, from `conformance/paddock.ci.json`'s
-/// `conformance` object: `conformance/bin/paddock-conformance.mjs --app <app> --root <root> --only <ids> [--strict <ids>]`.
-pub fn conformance_args(contract: &Value) -> Result<Vec<String>, String> {
+/// `conformance` object: `conformance/bin/paddock-conformance.mjs --app <app> --root <root> --only <ids> [--strict <ids>]`. `None` when
+/// `only` is empty and `rust` is not: every check runs in the Rust host, and nothing starts Node.
+pub fn conformance_args(contract: &Value) -> Result<Option<Vec<String>>, String> {
     let c = contract
         .get("conformance")
         .and_then(Value::as_object)
@@ -280,10 +281,10 @@ pub fn conformance_args(contract: &Value) -> Result<Vec<String>, String> {
             .collect()
     };
     let only = ids("only")?;
-    if only.is_empty() {
-        return Err("conformance/paddock.ci.json: `conformance.only` is empty (no check would run: ER-33)".into());
-    }
     let rust: Vec<String> = if c.contains_key("rust") { ids("rust")? } else { Vec::new() };
+    if only.is_empty() && rust.is_empty() {
+        return Err("conformance/paddock.ci.json: `conformance.only` and `conformance.rust` are empty (no check would run: ER-33)".into());
+    }
     let mut strict = ids("strict")?;
     if let Some(lost) = strict.iter().find(|s| !only.contains(s) && !rust.contains(s)) {
         return Err(format!(
@@ -292,12 +293,16 @@ pub fn conformance_args(contract: &Value) -> Result<Vec<String>, String> {
     }
     // A strict id that only the Rust host runs goes to the Rust host (`conformance_rust_args`), not to the JavaScript one.
     strict.retain(|s| only.contains(s));
+    let (app, root) = (text("app")?, text("root")?);
+    if only.is_empty() {
+        return Ok(None);
+    }
     let mut args = vec![
         "conformance/bin/paddock-conformance.mjs".to_string(),
         "--app".into(),
-        text("app")?.into(),
+        app.into(),
         "--root".into(),
-        text("root")?.into(),
+        root.into(),
         "--only".into(),
         only.join(","),
     ];
@@ -305,7 +310,7 @@ pub fn conformance_args(contract: &Value) -> Result<Vec<String>, String> {
         args.push("--strict".into());
         args.push(strict.join(","));
     }
-    Ok(args)
+    Ok(Some(args))
 }
 
 /// The arguments after `./dev conformance` of the checks the Rust host runs on Paddock itself (pair P3, ADR 0022 amendment
@@ -313,7 +318,7 @@ pub fn conformance_args(contract: &Value) -> Result<Vec<String>, String> {
 /// JavaScript module any more; one in `conformance.only` as well would run in both hosts, so that is an error, and an empty list is
 /// one too (no check would run: ER-33).
 pub fn conformance_rust_args(contract: &Value) -> Result<Vec<String>, String> {
-    let js = conformance_args(contract)?;
+    let js = conformance_args(contract)?.unwrap_or_default();
     let c = &contract["conformance"];
     let ids: Vec<String> = c
         .get("rust")
@@ -371,7 +376,7 @@ pub fn conformance_rust_args_at(root: &Path) -> Result<Vec<String>, String> {
 }
 
 /// [`conformance_args`] read from the repository at `root`.
-pub fn conformance_args_at(root: &Path) -> Result<Vec<String>, String> {
+pub fn conformance_args_at(root: &Path) -> Result<Option<Vec<String>>, String> {
     conformance_args(&load(root, "conformance")?)
 }
 
@@ -394,11 +399,11 @@ mod tests {
     fn the_conformance_arguments_are_built_from_the_fields() {
         let c = json!({"conformance": {"app": "paddock", "root": ".", "only": ["C06", "C14", "C36"], "strict": ["C36"]}});
         assert_eq!(
-            conformance_args(&c).unwrap().join(" "),
+            conformance_args(&c).unwrap().unwrap().join(" "),
             "conformance/bin/paddock-conformance.mjs --app paddock --root . --only C06,C14,C36 --strict C36"
         );
         let no_strict = json!({"conformance": {"app": "p", "root": ".", "only": ["C06"], "strict": []}});
-        assert!(!conformance_args(&no_strict).unwrap().contains(&"--strict".to_string()));
+        assert!(!conformance_args(&no_strict).unwrap().unwrap().contains(&"--strict".to_string()));
     }
 
     #[test]
@@ -426,7 +431,7 @@ mod tests {
     fn a_strict_id_goes_to_the_host_that_runs_it_and_one_in_neither_list_is_an_error() {
         let c = json!({"conformance": {"app": "p", "root": ".", "only": ["C06", "C36"], "strict": ["C36", "C39"], "rust": ["C39", "C53"]}});
         assert_eq!(
-            conformance_args(&c).unwrap().join(" "),
+            conformance_args(&c).unwrap().unwrap().join(" "),
             "conformance/bin/paddock-conformance.mjs --app p --root . --only C06,C36 --strict C36"
         );
         assert_eq!(
@@ -436,6 +441,21 @@ mod tests {
         let lost = json!({"conformance": {"app": "p", "root": ".", "only": ["C06"], "strict": ["C99"], "rust": ["C39"]}});
         assert!(conformance_args(&lost).unwrap_err().contains("C99, which is in neither"));
         assert!(conformance_rust_args(&lost).unwrap_err().contains("C99, which is in neither"));
+    }
+
+    /// The state after the last check has left the JavaScript host.
+    #[test]
+    fn without_a_check_for_the_javascript_host_only_the_rust_host_runs() {
+        let c = json!({"conformance": {"app": "p", "root": ".", "only": [], "strict": ["C39"], "rust": ["C39", "C53"]}});
+        assert_eq!(conformance_args(&c), Ok(None));
+        assert_eq!(
+            conformance_rust_args(&c).unwrap().join(" "),
+            "--app p --root . --only C39,C53 --strict C39"
+        );
+        let nothing = json!({"conformance": {"app": "p", "root": ".", "only": [], "strict": [], "rust": []}});
+        assert!(conformance_args(&nothing).unwrap_err().contains("ER-33"));
+        let no_app = json!({"conformance": {"root": ".", "only": [], "strict": [], "rust": ["C39"]}});
+        assert!(conformance_rust_args(&no_app).unwrap_err().contains("`conformance.app`"));
     }
 
     #[test]

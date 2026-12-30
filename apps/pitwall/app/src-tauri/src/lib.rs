@@ -19,6 +19,7 @@ pub mod credentials;
 pub mod dialogs;
 pub mod jobs;
 pub mod live;
+pub mod old_app_folders;
 pub mod popup;
 pub mod quit;
 pub mod repair_schedule;

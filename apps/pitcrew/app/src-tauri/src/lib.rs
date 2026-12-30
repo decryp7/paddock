@@ -13,6 +13,7 @@ pub mod events;
 pub mod gitea;
 pub mod handoff;
 pub mod native_feel;
+pub mod old_app_folders;
 pub mod ops;
 pub mod service_client;
 pub mod service_install;

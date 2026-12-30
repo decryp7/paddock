@@ -1,8 +1,9 @@
 // Extracted from gates.rs (user decision 417): one file per gate row, so a row changes in one place.
 use super::super::skip::{SkipReason, Untouched};
-use super::{Change, Planned, gate};
+use super::{Change, Facts, Gate, Planned, dev_run, gate, strs};
 
-pub(super) fn commit_lint(change: &Change) -> Vec<Planned> {
+/// The messages of the pushed commits by the rules that the hook `commit-msg` asks of each one ([`crate::check::commit_lint`]).
+pub(super) fn commit_lint(change: &Change, facts: &Facts) -> Vec<Planned> {
     if change.ranges.is_empty() {
         return vec![Planned::Skip {
             id: "commit-lint".into(),
@@ -18,14 +19,14 @@ pub(super) fn commit_lint(change: &Change) -> Vec<Planned> {
             } else {
                 format!("commit-lint {range}")
             };
-            Planned::Run(gate(
-                id,
-                "",
-                "node",
-                &["conformance/bin/paddock-conformance.mjs", "commit-lint", "--range", range],
-                0,
-                "reword the commit it names (a Conventional Commit subject of at most 100 characters; no trailers the rules forbid)".into(),
-            ))
+            let next = "reword the commit it names (a Conventional Commit subject of at most 100 characters; no trailers the rules forbid)";
+            dev_run(
+                facts,
+                Gate {
+                    args: strs(&["conformance", "commit-lint", "--range", range]),
+                    ..gate(id, "", "", &[], 0, next.into())
+                },
+            )
         })
         .collect()
 }

@@ -19,6 +19,7 @@
 //! `rule NEW-<slug>` citation with no `NEW-<slug>.` placeholder in docs/rules.md.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use crate::check::sync;
 use crate::input_hash::Exec;
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
@@ -288,29 +289,28 @@ pub fn apply(root: &Path, files: &BTreeMap<String, String>, plan: &Plan) -> Resu
 }
 
 /// Writes `plan` and what follows from it in the same files: the Rust files' format, and the rules that each app's documents hold as a copy.
-pub fn write(exec: &dyn Exec, root: &Path, files: &BTreeMap<String, String>, plan: &Plan) -> Result<(), String> {
+pub fn write(root: &Path, files: &BTreeMap<String, String>, plan: &Plan) -> Result<(), String> {
     apply(root, files, plan)?;
     format_rust(root, plan)?;
-    copy_blocks(exec, root, files)
+    copy_blocks(root, files)
 }
 
 /// Writes the shared blocks of each app again (docs/generators.toml, `app-doc-blocks`). Each has the mark of the text it was copied from, so
 /// a number in docs/rules.md leaves every copy outdated, also where the numbering put the same number into it.
-fn copy_blocks(exec: &dyn Exec, root: &Path, files: &BTreeMap<String, String>) -> Result<(), String> {
-    let apps: BTreeSet<&str> = files
+fn copy_blocks(root: &Path, files: &BTreeMap<String, String>) -> Result<(), String> {
+    let apps: BTreeSet<String> = files
         .iter()
         .filter(|(_, text)| text.lines().any(|l| l.starts_with("<!-- paddock:block ")))
         .filter_map(|(path, _)| path.strip_prefix("apps/")?.split('/').next())
+        .map(str::to_string)
         .collect();
-    for app in apps {
-        let folder = format!("apps/{app}");
-        // per-item: `sync` takes one app, and there are seven
-        let args = ["conformance/bin/paddock-conformance.mjs", "sync", "--app", app, "--root", &folder];
-        let args = [&args[..], &["--paddock", ".", "--blocks-only", "--write"]].concat();
-        exec.run("node", &args, root, None)
-            .map_err(|e| format!("the shared blocks of {folder} are not written again: {}", e.message))?;
+    if apps.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let apps: Vec<String> = apps.into_iter().collect();
+    sync::plan(root, &apps)
+        .and_then(|plan| sync::write(root, &plan))
+        .map_err(|e| format!("the shared blocks of the apps are not written again: {e}"))
 }
 
 /// Runs rustfmt over the changed Rust files of `plan`, in `root`.
@@ -362,7 +362,7 @@ pub fn number_tree(exec: &dyn Exec, root: &Path, dry_run: bool) -> Result<(Plan,
     };
     let plan = plan(&files, &taken)?;
     if !dry_run && !plan.numbered.is_empty() {
-        write(exec, root, &files, &plan)?;
+        write(root, &files, &plan)?;
     }
     Ok((plan, files))
 }
@@ -398,7 +398,7 @@ pub fn command(root: Option<PathBuf>, dry_run: bool, follow_up: bool) -> Result<
     if plan.numbered.is_empty() {
         // An earlier run may have stopped between the numbers and the copies.
         if !dry_run {
-            copy_blocks(&crate::input_hash::Real, &root, &files).map_err(&fail)?;
+            copy_blocks(&root, &files).map_err(&fail)?;
         }
         return Ok(Report::new(data, "rules number: no NEW- rule in docs/rules.md; nothing to number."));
     }

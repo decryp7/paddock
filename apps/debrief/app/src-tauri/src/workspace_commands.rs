@@ -23,7 +23,7 @@ use debrief_core::ports::{Analyzed, ImportReport, PageQuery, PageReply};
 use debrief_core::Profile;
 use serde_json::Value;
 use std::path::PathBuf;
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Manager as _, Runtime};
 
 /// The window's summary: the store's (when one is open) with the host's profile and plugins.
 pub(crate) async fn summary_of(state: &CurrentWindow) -> CmdResult<WorkspaceSummary> {
@@ -762,7 +762,7 @@ fn open_store_project_in_job<R: Runtime>(
     };
     apply_window_profile(state, profile)?;
     state.set_profile_doc(doc.clone());
-    state.engine.replace(store, StoreKind::Project);
+    state.engine.replace(store, StoreKind::Project)?;
     state.set_loaded(true);
     let captures = crate::services::project::captures(&ui);
     crate::paths::grant_read_all(app, state.label(), &captures, crate::paths::GrantSource::Output);
@@ -822,11 +822,11 @@ pub(crate) fn open_project_file_in_job<R: Runtime>(
     let reopened = match project.store.as_deref().map(PathBuf::from).filter(|d| d.is_dir()) {
         Some(dir) => {
             let win = state.arc().clone();
-            let kind = if dir.starts_with(win.engine.scratch_root()) {
-                StoreKind::Scratch
-            } else {
-                StoreKind::Project
-            };
+            let life = app.try_state::<crate::lifecycle::Lifecycle>();
+            let kind = Some(&dir)
+                .filter(|d| d.starts_with(win.engine.scratch_root()))
+                .and_then(|d| crate::lifecycle::own_reopened_store(life.as_deref(), d))
+                .map_or(StoreKind::Project, StoreKind::Scratch);
             let reopen = move || -> Result<_, CmdError> {
                 let store = win.engine.reopen(&dir, kind)?;
                 crate::engine::annotate::run(&win, store.as_ref(), &|_| {});
@@ -1425,8 +1425,12 @@ mod tests {
         (app, session, file, dir, total)
     }
 
-    /// Opens the session file in a new window `label`.
+    /// Opens the session file in the window `label`.
     fn reopen(app: &tauri::App<MockRuntime>, label: &str, file: PathBuf) -> OpenedProject {
+        try_reopen(app, label, file).unwrap()
+    }
+
+    fn try_reopen(app: &tauri::App<MockRuntime>, label: &str, file: PathBuf) -> CmdResult<OpenedProject> {
         let w = crate::windows::CurrentWindow::of(app.handle(), label).unwrap();
         open_project_file_in_job(
             app.handle(),
@@ -1437,7 +1441,6 @@ mod tests {
             file,
             String::new(),
         )
-        .unwrap()
     }
 
     // The two cases were one test of three imports in a row, stopped at 92.5 s on the loaded CI Mac (run 8061: the import 29.6 s,
@@ -1452,6 +1455,24 @@ mod tests {
         assert_eq!(opened.ui["zoom"], 1);
     }
 
+    /// The job that rebuilds the names can outlive the window's store: it opens no other one.
+    #[test]
+    fn a_names_job_opens_no_store_after_the_window_closed_its_own() {
+        let (app, ..) = a_saved_session();
+        let w = crate::windows::CurrentWindow::of(app.handle(), "main").unwrap();
+        w.engine.shutdown(true);
+        crate::names::schedule_rebuild(app.handle(), "main");
+        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        for id in jobs.find_active(|j| j.kind == crate::jobs::JobKind::Names) {
+            assert_eq!(
+                jobs.wait_end(id).state,
+                crate::jobs::JobState::Cancelled,
+                "the window closed: no failure"
+            );
+        }
+        assert!(w.engine.opened().is_none(), "the names job opened a new store");
+    }
+
     /// Its store gone, the session imports its files again.
     #[test]
     fn a_session_whose_store_is_gone_imports_its_files_again() {
@@ -1461,6 +1482,75 @@ mod tests {
         gone.save(&file).unwrap();
         let opened = reopen(&app, "w-3", file);
         assert_eq!(opened.summary.total, total);
+    }
+
+    /// Debrief in `scope` as the process `pid` reopens a session whose store this test made, in window `w-2`, after the window that
+    /// made it let go of it. The store's folder.
+    fn reopened_by(scope: crate::lifecycle::InstanceScope, pid: u32) -> (tauri::App<MockRuntime>, PathBuf, TempDir) {
+        let (app, session, file, dir, _) = a_saved_session();
+        app.state::<Windows>().get_or_create("main").unwrap().shutdown(true);
+        let life = crate::lifecycle::Lifecycle::begin_with(Some(dir.0.join("data")), true, scope, pid, &|_| crate::lifecycle::Look::Gone);
+        assert!(app.manage(life), "the only Lifecycle of this app");
+        reopen(&app, "w-2", file);
+        let store = PathBuf::from(session.store.unwrap());
+        let reopened = crate::windows::CurrentWindow::of(app.handle(), "w-2")
+            .unwrap()
+            .engine
+            .opened()
+            .unwrap()
+            .store_dir();
+        assert_eq!(reopened, store, "reopened, not imported again");
+        (app, store, dir)
+    }
+
+    /// "Restart in Safe Mode" hands the session of the main instance to a second process: the main one still names that store.
+    #[test]
+    fn a_separate_instance_keeps_the_store_it_reopened_when_the_window_closes() {
+        let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Separate, std::process::id());
+        app.state::<Windows>().remove("w-2").unwrap();
+        assert!(store.try_exists().unwrap(), "a session of the main instance names it");
+    }
+
+    /// The same when another project takes its place in the window.
+    #[test]
+    fn a_separate_instance_keeps_the_store_it_reopened_when_another_project_opens() {
+        let (app, store, dir) = reopened_by(crate::lifecycle::InstanceScope::Separate, std::process::id());
+        let w = crate::windows::CurrentWindow::of(app.handle(), "w-2").unwrap();
+        let other = dir.0.join("other.debriefz");
+        w.engine
+            .opened()
+            .unwrap()
+            .export_project(&ProjectManifest::default(), &other)
+            .unwrap();
+        crate::paths::allow_under(app.handle(), "w-2", &dir.0);
+        open(&app, "w-2", &other.to_string_lossy()).unwrap();
+        assert_ne!(w.engine.opened().unwrap().store_dir(), store, "the other project is open");
+        assert!(store.try_exists().unwrap(), "a session of the main instance names it");
+    }
+
+    /// Debrief quits while a session is still opening: its store is let go of, and nothing is imported in its place. The folder
+    /// stays, because the session names it.
+    #[test]
+    fn a_session_that_opens_while_debrief_quits_keeps_its_store() {
+        let (app, session, file, dir, _) = a_saved_session();
+        let windows = app.state::<Windows>();
+        windows.get_or_create("main").unwrap().shutdown(true);
+        let scope = crate::lifecycle::InstanceScope::Main;
+        let life = crate::lifecycle::Lifecycle::begin_with(Some(dir.0.join("data")), true, scope, 1, &|_| crate::lifecycle::Look::Gone);
+        assert!(app.manage(life), "the only Lifecycle of this app");
+        windows.get_or_create("w-2").unwrap().shutdown(true);
+        let ended = try_reopen(&app, "w-2", file).err().map(|e| e.code);
+        assert_eq!(ended, Some(crate::ErrorCode::Cancelled));
+        assert!(windows.get_or_create("w-2").unwrap().engine.opened().is_none());
+        assert!(PathBuf::from(session.store.unwrap()).try_exists().unwrap(), "the session names it");
+    }
+
+    /// In the main instance a reopened store goes with its window. (One that a window made itself: `engine::tests`.)
+    #[test]
+    fn the_main_instance_lets_a_reopened_store_go_with_its_window() {
+        let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Main, 4_294_967_294);
+        app.state::<Windows>().remove("w-2").unwrap();
+        assert!(!store.try_exists().unwrap());
     }
 
     #[test]

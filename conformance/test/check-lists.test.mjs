@@ -62,10 +62,10 @@ test('modules: a misnamed file in checks/ is refused with the expected shape, ne
   }
 });
 
-test('contract: only is every module less skip; a stale, unreasoned or strict-but-skipped entry is refused', () => {
+test('contract: only is every module less skip; an unreasoned or strict-but-skipped entry is refused, one of the Rust host kept', () => {
   const mods = modules(['C1-a.mjs', 'C2-b.mjs', 'C3-c.mjs']);
   assert.deepEqual(JSON.parse(contractText(contract({ C2: 'app-only' }), mods)).conformance.only, ['C1', 'C3']);
-  assert.throws(() => contractText(contract({ C9: 'gone' }), mods), /names C9, which has no module/);
+  assert.deepEqual(JSON.parse(contractText(contract({ C9: 'only the Rust host has it' }), mods)).conformance.skip, { C9: 'only the Rust host has it' });
   assert.throws(() => contractText(contract({ C2: ' ' }), mods), /skip\.C2` needs the reason/);
   assert.throws(() => contractText(contract({ C2: 'x' }, { strict: ['C2'] }), mods), /strict` names C2, which does not run/);
   assert.throws(() => contractText(JSON.stringify({ conformance: { only: [] } }), mods), /`conformance\.skip` must be an object/);
@@ -159,11 +159,12 @@ test('every row of the README notes table names a check that exists (no stale ro
   const text = read(README_PATH);
   const notes = text.slice(text.indexOf(README_END));
   // A check with no module here may be one the Rust host runs alone (`conformance.rust` of the contract, pair P3).
-  const rust = JSON.parse(read(CONTRACT_PATH)).conformance.rust;
+  // or skips (`conformance.skip`).
+  const { rust, skip } = JSON.parse(read(CONTRACT_PATH)).conformance;
   assert.ok(rust.length >= 8, 'the contract names the Rust-only checks: the probe sees them');
-  const ids = new Set([...checks.map((c) => c.id), ...rust]);
+  const ids = new Set([...checks.map((c) => c.id), ...rust, ...Object.keys(skip)]);
   const rows = [...notes.matchAll(/^\| (C\d+) \|/gm)].map((m) => m[1]);
   assert.ok(rows.length > 0, 'the notes table has rows: the probe sees them');
   const stale = rows.filter((id) => !ids.has(id));
-  assert.deepEqual(stale, [], `conformance/README.md notes rows for checks with no module and not in conformance.rust: ${stale.join(', ')}; remove them`);
+  assert.deepEqual(stale, [], `conformance/README.md notes rows for checks with no module and in neither conformance.rust nor conformance.skip: ${stale.join(', ')}; remove them`);
 });

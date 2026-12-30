@@ -129,7 +129,7 @@ pub const STORE_ERROR: i32 = -32050;
 pub struct OpenStore {
     pub dir: PathBuf,
     pub profile: Profile,
-    /// A new, empty store (an existing one there is replaced).
+    /// A new, empty store (one there that is not open is replaced).
     pub create: bool,
     /// Plugins the user turned off (their importers are not installed in the worker's registry).
     #[serde(default)]

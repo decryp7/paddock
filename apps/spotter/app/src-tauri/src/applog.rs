@@ -14,7 +14,8 @@ pub fn dir() -> Option<PathBuf> {
     dir_with(|k| std::env::var_os(k).map(PathBuf::from))
 }
 
-fn dir_with(env: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+/// [`dir`] from the variables that `env` gives.
+pub(crate) fn dir_with(env: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         env("HOME").map(|h| h.join("Library").join("Logs").join("Spotter"))
     } else if cfg!(windows) {

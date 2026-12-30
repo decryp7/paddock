@@ -122,14 +122,9 @@ fn two_new_rules_end_numbered_cited_and_formatted() {
 /// landing's push check refuses that, so the numbering writes them again.
 #[test]
 fn the_copies_of_the_rules_in_the_apps_are_in_order_after_a_numbering() {
-    if !crate::check::has_node() {
-        paddock_testkit::not_measured!("node is not installed", "install node, then run this test again");
-    }
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let d = repo();
-    for folder in ["conformance/bin", "conformance/src", "docs/blocks", "templates/repo"] {
-        copy_tree(&from.join(folder), &d.path().join(folder));
-    }
+    copy_tree(&from.join("docs/blocks"), &d.path().join("docs/blocks"));
     let head = "# An app\n\n<!-- paddock:block rules rev=00000000 -->\nold\n<!-- /paddock:block rules -->\n";
     put(d.path(), "apps/an-app/AGENTS.md", head);
     put(d.path(), RULES_FILE, &RULES.replacen("# Rules\n", "# Rules\n\n## All\n", 1));
@@ -140,23 +135,11 @@ fn the_copies_of_the_rules_in_the_apps_are_in_order_after_a_numbering() {
     git(d.path(), &["remote", "add", "origin", &origin.path().display().to_string()]);
     git(d.path(), &["push", "-q", "origin", "main"]);
     let in_order = || {
-        let sync = [
-            "conformance/bin/paddock-conformance.mjs",
-            "sync",
-            "--app",
-            "an-app",
-            "--root",
-            "apps/an-app",
-        ];
-        let out = TestCommand::new("node")
-            .current_dir(d.path())
-            .args(sync)
-            .args(["--paddock", ".", "--blocks-only"])
-            .output()
-            .unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = paddock_dev::check::sync::main(d.path(), None, false, &mut out, &mut err);
         (
-            out.status.code(),
-            format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+            Some(code),
+            format!("{}{}", String::from_utf8_lossy(&out), String::from_utf8_lossy(&err)),
         )
     };
     let (code, said) = in_order();

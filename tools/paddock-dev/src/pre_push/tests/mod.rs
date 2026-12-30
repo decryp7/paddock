@@ -39,15 +39,16 @@ fn plan() -> serde_json::Value {
 
 fn facts() -> Facts {
     Facts {
-        conformance: Some(Ok(["conformance/bin/paddock-conformance.mjs", "--app", "paddock", "--only", "C06"]
-            .map(String::from)
-            .to_vec())),
+        conformance: Some(Ok(Some(
+            ["conformance/bin/paddock-conformance.mjs", "--app", "paddock", "--only", "C06"]
+                .map(String::from)
+                .to_vec(),
+        ))),
         conformance_env: None,
         windows_clippy: BTreeSet::from(["apps/dyno".to_string(), "apps/pitwall".to_string()]),
         landing: false,
         is_mains_tool: false,
         builds: BuildsIn::Checkout,
-        pitwall_tests: Ok(vec!["scripts/ci/a.test.mjs".into()]),
         dev_exe: Ok("/x/dev".into()),
         tree_exe: None,
         target_dir: Some("/t/".into()),
@@ -138,7 +139,6 @@ fn a_crates_change_reaches_every_gate_of_ci_er_9() {
         "commit-lint",
         "fmt apps/dyno",
         "clippy-windows apps/dyno",
-        "pitwall-scripts",
         "pitwall-deny",
     ] {
         assert!(
@@ -189,10 +189,7 @@ fn a_crates_change_reaches_every_gate_of_ci_er_9() {
         (by("conformance").program.as_str(), by("conformance").args.join(" ")),
         ("/x/dev", "ci run conformance paddock".to_string())
     );
-    assert_eq!(
-        by("commit-lint").args.join(" "),
-        "conformance/bin/paddock-conformance.mjs commit-lint --range abc..HEAD"
-    );
+    assert_eq!(by("commit-lint").args.join(" "), "conformance commit-lint --range abc..HEAD");
 }
 
 /// The registry of the real tree (`docs/generators.toml`): the golden row's inputs are declared there once, so a test of the row reads
@@ -389,6 +386,14 @@ fn a_missing_conformance_install_is_environment_not_ready_never_a_failure_or_pas
         "{planned:?}"
     );
     assert!(!ids(&planned).contains(&"conformance-tests".to_string()), "it does not run");
+    // With every check in the Rust host the checks run without the install; the package's own tests still need it.
+    f.conformance = Some(Ok(None));
+    let planned = plan_gates(&plan(), &change(&["conformance/a.mjs"]), &f);
+    let run = ids(&planned);
+    assert!(
+        run.contains(&"conformance".to_string()) && !run.contains(&"conformance-tests".to_string()),
+        "{planned:?}"
+    );
 }
 
 mod base_choice;

@@ -4,7 +4,6 @@ use super::ci::Sources;
 pub use crate::check::base_register::register_read;
 use crate::check::base_register::register_to_compare;
 use crate::ci_files;
-use crate::git::Git;
 use paddock_env::{There, there};
 use std::fs;
 use std::path::Path;
@@ -120,27 +119,28 @@ impl Tree for GitTree {
 }
 
 /// `Some(::error:: line)` when `root` is a sparse checkout that lacks folders the gates read (local runs only: CI checks out sparse
-/// on purpose). One implementation, `conformance/src/util/full-checkout.mjs`, which also serves conformance and `dev plan`.
+/// on purpose). One implementation, [`crate::check::util::full_checkout`], which also serves conformance and `dev plan`.
 pub fn sparse_problem(root: &Path) -> Option<String> {
-    let script = "conformance/src/util/full-checkout.mjs";
-    if matches!(there(root.join(script).metadata()), There::No) {
-        return sparse_checkout_on(root).then(|| MISSING_CONFORMANCE.to_string());
-    }
-    match Real.run("node", &[script, "."], root, None) {
-        Ok(_) => None,
-        Err(e) => error_line(&e.message),
-    }
+    crate::check::util::full_checkout::problem(root, &|n| crate::process_env::var(n))
 }
 
-const MISSING_CONFORMANCE: &str = "::error::conformance/ is not in this checkout (a sparse checkout without it), and the gates run it. Fix: run `git sparse-checkout disable` for a full checkout; new worktrees from `./dev worktree add` are full checkouts.";
+const JS_HOST: &str = "conformance/bin/paddock-conformance.mjs";
 
-/// Whether git left folders out here. The folder that is missing is the finding, so without an answer it is told as well.
-fn sparse_checkout_on(root: &Path) -> bool {
-    crate::process_env::var("GITHUB_ACTIONS").as_deref() != Some("true")
-        && Git::new(root)
-            .setting(&[], "core.sparseCheckout")
-            // conformance: dropped-error — as above: it is told as well
-            .map_or(true, |v| v.as_deref() == Some("true"))
+const MISSING_CONFORMANCE: &str = "::error::conformance/ is not in this checkout, or not whole, and its contract gives the JavaScript host checks to run. Fix: run `git sparse-checkout disable` for a full checkout, or restore the folder; new worktrees from `./dev worktree add` are full checkouts.";
+
+/// Whether the JavaScript host is asked. It is gone for good only when the contract gives it nothing to run; a file that is merely
+/// missing is an error, never an empty answer. One that cannot be looked at is asked, and node says why.
+fn has_js_host(root: &Path) -> Result<bool, String> {
+    if !matches!(there(root.join(JS_HOST).metadata()), There::No) {
+        return Ok(true);
+    }
+    if matches!(there(crate::ci_run::contract::path_of(root, "conformance").metadata()), There::No) {
+        return Err(MISSING_CONFORMANCE.to_string());
+    }
+    match crate::ci_run::contract::conformance_args_at(root)? {
+        None => Ok(false),
+        Some(_) => Err(MISSING_CONFORMANCE.to_string()),
+    }
 }
 
 /// The `::error::` line inside a failed run's message (tool name and exit text around it dropped), if there is one.
@@ -148,26 +148,26 @@ pub fn error_line(message: &str) -> Option<String> {
     message.find("::error::").map(|i| message[i..].trim().to_string())
 }
 
-/// `paddock-conformance` output (`list --json`, `commands --json`) through node. A failure that printed an `::error::` line returns
-/// just that line; the node hint is added only when node could not be started or printed nothing useful.
-///
-/// `list` is the JavaScript host's list plus the checks only the Rust host has (pair P3, ADR 0022 amendment 2026-11-19: `./dev
-/// conformance list` holds them, their source is `tools/paddock-dev/src/check/c<n>.rs`): C100 counts them as checks like any other.
-pub fn conformance_json(root: &Path, sub: &str) -> Result<String, String> {
-    // One that cannot be looked at goes to node, which says why.
-    if matches!(there(root.join("conformance/bin/paddock-conformance.mjs").metadata()), There::No) {
-        return Err(MISSING_CONFORMANCE.to_string());
-    }
-    let js = Real
-        .run("node", &["conformance/bin/paddock-conformance.mjs", sub, "--json"], root, None)
-        .map_err(|e| error_line(&e.message).unwrap_or_else(|| format!("{} (node must be on PATH)", e.message)))?;
-    if sub != "list" {
-        return Ok(js);
-    }
+/// Every conformance check as JSON (`list --json`): the JavaScript host's list, while there is one, plus the checks only the Rust host has
+/// (pair P3, ADR 0022 amendment 2026-11-19: their source is `tools/paddock-dev/src/check/c<n>.rs`). C100 counts them as checks like any
+/// other. A failure that printed an `::error::` line returns just that line; the node hint is added only when node could not be started or
+/// printed nothing useful.
+pub fn conformance_list(root: &Path) -> Result<String, String> {
+    let js = if has_js_host(root)? {
+        Real.run("node", &[JS_HOST, "list", "--json"], root, None)
+            .map_err(|e| error_line(&e.message).unwrap_or_else(|| format!("{} (node must be on PATH)", e.message)))?
+    } else {
+        "[]".to_string()
+    };
     Ok(with_rust_checks(
         &js,
         &crate::check::conformance::list_checks(&crate::check::registry()),
     ))
+}
+
+/// The subcommands of `./dev conformance` as JSON, for the docs that name them.
+pub fn conformance_commands() -> String {
+    serde_json::json!(crate::check::conformance::COMMANDS).to_string()
 }
 
 /// `js` (the JavaScript host's `list --json`) with the entries of `rust` whose id it lacks, in id order. Text that is not a JSON
@@ -232,7 +232,11 @@ fn count_findings(root: &Path, id: &str) -> super::register::Count {
     // 0 clean, 1 findings: it looked. 2 is usage: an id the Rust host lacks goes to the JavaScript host, which says "unknown check" for
     // an id that is no check at all (a register or port entry).
     if code == 2 && err.contains("unknown check") {
-        return count_findings_js(root, id);
+        return match has_js_host(root) {
+            Ok(true) => count_findings_js(root, id),
+            Ok(false) => super::register::Count::NotACheck,
+            Err(why) => super::register::Count::NotMeasured(why),
+        };
     }
     parse_count(code, &out, &err)
 }
@@ -242,15 +246,7 @@ fn count_findings(root: &Path, id: &str) -> super::register::Count {
 fn count_findings_js(root: &Path, id: &str) -> super::register::Count {
     use super::register::Count;
     let mut cmd = paddock_proc::command("node");
-    cmd.args([
-        "conformance/bin/paddock-conformance.mjs",
-        "--app",
-        "paddock",
-        "--only",
-        id,
-        "--json",
-    ])
-    .current_dir(root);
+    cmd.args([JS_HOST, "--app", "paddock", "--only", id, "--json"]).current_dir(root);
     let out = match paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()) {
         Ok(o) => o,
         Err(e) => return Count::NotMeasured(first_line(&e.to_string())),
@@ -555,12 +551,33 @@ mod tests {
     #[test]
     fn a_checkout_without_conformance_is_told_to_disable_the_sparse_checkout_not_given_a_node_error() {
         let dir = tempfile::tempdir().unwrap();
-        let e = conformance_json(dir.path(), "list").unwrap_err();
+        let e = conformance_list(dir.path()).unwrap_err();
         assert!(
             e.contains("::error::") && e.contains("conformance/") && e.contains("git sparse-checkout disable"),
             "{e}"
         );
         assert!(!e.contains("node must be on PATH"), "{e}");
+    }
+
+    /// Without the JavaScript host the Rust host's checks are the list, but only when the contract gives the other one nothing to run.
+    #[test]
+    fn the_rust_host_answers_alone_only_when_the_contract_gives_the_other_one_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("conformance")).unwrap();
+        let contract = |only: &str| {
+            let text = format!(r#"{{"conformance": {{"app": "p", "root": ".", "only": [{only}], "strict": [], "rust": ["C39"]}}}}"#);
+            std::fs::write(dir.path().join("conformance/paddock.ci.json"), text).unwrap();
+        };
+        contract("");
+        let list = conformance_list(dir.path()).unwrap();
+        assert!(list.contains(r#""id":"C39""#) && !list.contains(".mjs"), "{list}");
+        assert_eq!(count_findings(dir.path(), "C9999"), super::super::register::Count::NotACheck);
+        contract(r#""C23""#);
+        assert!(conformance_list(dir.path()).unwrap_err().contains("not in this checkout"));
+        let count = count_findings(dir.path(), "C9999");
+        assert!(matches!(count, super::super::register::Count::NotMeasured(_)), "{count:?}");
+        contract("7");
+        assert!(conformance_list(dir.path()).unwrap_err().contains("invalid check id"));
     }
 
     #[test]

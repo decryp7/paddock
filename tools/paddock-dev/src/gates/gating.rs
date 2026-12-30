@@ -962,6 +962,12 @@ mod tests {
         let mut c39 = check(Kind::Conformance, "C39");
         c39.scope = Scope::Root;
         assert_eq!(ask(&w, &c39).gated, BTreeSet::from([Level::Branch]));
+        // As the action `keychain` writes it.
+        let quoted = ci.replace("run: ./dev conformance", "run: |\n          \"$PADDOCK/dev\" conformance");
+        assert_eq!(
+            ask(&world(&[(".gitea/workflows/ci.yml", &quoted)], &[], &[]), &c39).gated,
+            BTreeSet::from([Level::Branch])
+        );
         let mut c06 = check(Kind::Conformance, "C06");
         c06.scope = Scope::Root;
         assert!(ask(&w, &c06).gated.is_empty(), "an id the line does not name");
