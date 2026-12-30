@@ -43,6 +43,21 @@ impl Packaging {
         }
     }
 
+    /// How a package of this kind writes the version `version` of its app. For the systems of Linux a try version such as 1.3.0-rc.1 has a
+    /// `~`: it comes before 1.3.0 there, and with a `-` it would come after it.
+    pub fn version(self, version: &semver::Version) -> String {
+        match self {
+            Packaging::App | Packaging::AppImage | Packaging::Setup => version.to_string(),
+            Packaging::Deb | Packaging::Rpm => {
+                let number = format!("{}.{}.{}", version.major, version.minor, version.patch);
+                if version.pre.is_empty() {
+                    return number;
+                }
+                format!("{number}~{}", version.pre.as_str().replace('-', "."))
+            }
+        }
+    }
+
     /// The kind that a note names. `None` when it is none of ours, for example one of a newer version.
     pub fn of_note(note: &str) -> Option<Packaging> {
         Packaging::ALL.into_iter().find(|kind| kind.note() == note)

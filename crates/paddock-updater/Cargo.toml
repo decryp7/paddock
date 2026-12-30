@@ -13,13 +13,17 @@ doctest = false # doctests are off (crates/README.md, "Doctests")
 [features]
 # Test support (rule 99): the test-only hooks and fakes (`Updater::with_clock`). Enabled from `[dev-dependencies]` only,
 # never in a shipped build (`./dev check test-features`, C170).
-test-support = []
+# `signing` makes a throw-away key: Ed25519 from the family's crypto provider (already locked through rustls).
+test-support = ["dep:ring"]
 # The Tauri adapter (`paddock_updater::tauri`: managed state, commands, the `paddock://updates` event, the automatic check
 # and the exit hook); the core never depends on Tauri.
 tauri = ["dep:tauri", "paddock-commands/tauri", "paddock-jobs/tauri", "paddock-download/tauri", "paddock-download/http"]
 # The installer over `tauri-plugin-updater` (`paddock_updater::tauri::PluginInstaller`): the plugin verifies the signature
 # again and installs the platform's package. The app registers the plugin.
 install = ["tauri", "dep:tauri-plugin-updater"]
+
+# Installs an update in the place of the app, without another program (`place`). Off for a program that only checks signatures.
+place = ["dep:paddock-archive", "dep:paddock-codesign", "dep:paddock-proc", "dep:plist"]
 
 [dependencies]
 # The one constructor of a program's Command (no console window; counted for budget tests, paddock_env::starts).
@@ -35,14 +39,23 @@ paddock-jobs = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"
+paddock-proc = { workspace = true, optional = true }
 base64 = "0.22"
 minisign-verify = "0.3"
+thiserror = "2"
+ring = { version = "0.17", optional = true }
 tauri = { workspace = true, optional = true }
 log = { version = "0.4", features = ["kv", "std"] }
 # Without the `zip` feature (zip 4 has RUSTSEC-2026-0367/0368/0369; Tauri 2 updater packages are .exe/.msi, .app.tar.gz and
 # .AppImage, none zipped) and without `system-proxy` (the plugin downloads nothing here: `paddock-download` does).
 tauri-plugin-updater = { version = "2.14", optional = true, default-features = false, features = ["rustls-tls"] }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
+
+# The app folder of macOS (`place::macos`): taken apart, its seal asked, its `Info.plist` read.
+[target.'cfg(target_os = "macos")'.dependencies]
+paddock-archive = { workspace = true, optional = true }
+paddock-codesign = { workspace = true, optional = true }
+plist = { version = "1", optional = true }
 
 # The per-machine hand-off's native glue (`native`): ShellExecuteExW with the verb `runas`, and the
 # administrator check (ADR 0053 section 4.1).
@@ -57,7 +70,7 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 # The self dev-dependency that turns `test-support` on for this package's own integration tests (rule 99).
-paddock-updater = { path = ".", features = ["test-support"] }
+paddock-updater = { path = ".", features = ["place", "test-support"] }
 paddock-commands = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 # The never-panics test of the parser (`corpus`, `never_panics`).
@@ -66,6 +79,11 @@ paddock-testkit = { workspace = true }
 ts-rs = "11.1"
 # The adapter is tested on Tauri's mock runtime.
 tauri = { workspace = true, features = ["test"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The packages of the tests.
+flate2 = "1.1"
+tar = { version = "0.4", default-features = false }
 
 [package.metadata.paddock]
 # What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the

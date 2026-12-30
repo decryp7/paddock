@@ -400,13 +400,20 @@ fn apply_update(
             return refused(Refusal::NoKey);
         }
     };
+    let product = match paddock_updater::Product::new(product) {
+        Ok(product) => product,
+        Err(e) => {
+            log.line("apply-update", &format!("this build names no product: {e}"));
+            return refused(Refusal::WrongProduct);
+        }
+    };
     let started = SystemClock.unix_ms();
     let request = crate::apply::Request {
         file,
         signature,
         version,
         size,
-        product: product.to_string(),
+        product,
         run: crate::apply::RunId::new(std::process::id(), started),
     };
     let cell = std::cell::RefCell::new(log);

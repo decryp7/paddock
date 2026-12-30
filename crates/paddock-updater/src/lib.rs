@@ -51,8 +51,13 @@ pub mod manifest;
 mod native;
 pub mod notes;
 pub mod packaging;
+#[cfg(feature = "place")]
+pub mod place;
 pub mod record;
+pub mod rules;
 pub mod signature;
+#[cfg(feature = "test-support")]
+pub mod signing;
 pub mod state;
 pub mod updater;
 pub mod updates;

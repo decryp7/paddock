@@ -52,6 +52,9 @@ pub mod dev_override;
 mod dirs;
 mod duration;
 mod error;
+/// Two folders change places in one step (macOS).
+#[cfg(target_os = "macos")]
+pub mod exchange;
 pub mod file_identity;
 pub mod file_time;
 mod folder;

@@ -5,5 +5,8 @@ mod support;
 
 mod never_panics;
 mod per_machine;
+#[cfg(unix)]
+mod place;
 mod pure;
+mod rules;
 mod updater;

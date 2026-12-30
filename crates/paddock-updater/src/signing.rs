@@ -1,6 +1,5 @@
-//! Minisign signatures in the prehashed (`ED`) form, as `tauri signer sign` writes them and `paddock_updater::signature::verify_file`
-//! reads them, for the Windows tests of `apply-update` (`tests/vm/windows.rs`): a throw-away key signs the fake installer, so no private
-//! key is kept. Test support only; the program never signs. The tests of this module check every signature against `verify_file`.
+//! Minisign signatures in the prehashed (`ED`) form, as `tauri signer sign` writes them and [`crate::signature::verify_file`] reads them: a
+//! test makes a throw-away key and signs its package with it, so no private key is kept. Only for tests; the updater never signs.
 //!
 //! BLAKE2b-512 (RFC 7693) is written out here because the family's lockfiles hold no BLAKE2 crate (`minisign-verify` has a private copy);
 //! Ed25519 is `ring`'s, the family's crypto provider.

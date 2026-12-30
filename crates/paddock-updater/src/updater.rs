@@ -7,6 +7,7 @@ use crate::error::{DEFAULT_MAX_DOWNLOAD_BYTES, UpdateError};
 use crate::install::{InstallInfo, InstallScope, InstallerLock};
 use crate::manifest::{self, MAX_MANIFEST_BYTES, Manifest, Platform, Target};
 use crate::record::{FailedInstall, Handoff, RecordStore};
+use crate::rules::Installed;
 use crate::signature::{self, Product, UpdateKey, VerifyError};
 use crate::state::{self, Event, UpdateInfo, UpdatePhase};
 use paddock_download::{Downloader, Get, Integrity, Request};
@@ -609,7 +610,8 @@ impl Updater {
         let Some(current) = &self.current else {
             return Err(UpdateError::NotAvailable);
         };
-        if m.version <= *current {
+        // The same question that is asked before it is installed, so nothing is offered that would be refused then.
+        if !Installed::Whole(current.clone()).is_older_than(&m.version) {
             return Ok(None);
         }
         let platform = m
@@ -735,7 +737,7 @@ impl Updater {
             &found.manifest.version,
             Some(ctx),
         ) {
-            Ok(()) => {
+            Ok(_) => {
                 log::info!(Bytes = downloaded.bytes, Ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX); "update.download verified; ready to install");
                 self.apply_for(ticket, Event::Downloaded(Ok(())), |inner| {
                     inner.ready = Some(downloaded.path.clone())
@@ -1037,7 +1039,7 @@ impl Updater {
             .map_err(VerifyError::into_update_error),
         };
         match outcome {
-            Ok(()) => {
+            Ok(_) => {
                 log::info!(Ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX); "update.install staged file verified again");
                 Ok(())
             }
