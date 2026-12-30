@@ -287,7 +287,9 @@ fn failed_check(setup: impl FnOnce(&FakeServer)) -> UpdateError {
         "a failed check fails its job"
     );
     match r.phase() {
-        UpdatePhase::Failed { error, info: None } => error,
+        UpdatePhase::Failed {
+            error, info: None, ..
+        } => error,
         other => panic!("{other:?}"),
     }
 }
@@ -425,6 +427,7 @@ fn refused(sig: &str) -> String {
         UpdatePhase::Failed {
             error: UpdateError::SignatureInvalid { detail },
             info: Some(_),
+            ..
         } => {
             assert!(
                 matches!(r.updater.begin_download(), Err(UpdateError::Busy { .. })),
@@ -480,7 +483,8 @@ fn a_failed_download_can_be_tried_again() {
         r.phase(),
         UpdatePhase::Failed {
             error: UpdateError::Unreachable { .. },
-            info: Some(_)
+            info: Some(_),
+            ..
         }
     ));
     r.server.route(PACKAGE_URL, Route::Body(200, package()));
@@ -918,6 +922,12 @@ fn a_staged_file_altered_after_download_is_not_installed_and_is_fetched_again() 
     assert_eq!(installer.calls.lock().unwrap().len(), 1);
 }
 
+/// The next start in the same folder, with an installer that works.
+fn again(dir: tempfile::TempDir) -> Rig {
+    let works = Installs::With(Arc::new(FakeInstaller::default()));
+    rig_that(works, "1.0.0", Some(key()), dir, |u| u)
+}
+
 #[test]
 fn a_failed_install_is_recorded_and_shown_at_the_next_start() {
     let installer = Arc::new(FakeInstaller {
@@ -939,15 +949,34 @@ fn a_failed_install_is_recorded_and_shown_at_the_next_start() {
             ..
         }
     ));
-    let next = rig_with("1.0.0", Some(key()), r.dir, |u| u);
+    let next = again(r.dir);
     match next.phase() {
         UpdatePhase::Failed {
+            work: Work::Install { version },
             error: UpdateError::InstallFailed { detail },
             info: None,
-        } => assert_eq!(detail, "version 9.9.9: disk on fire"),
+        } => assert_eq!(
+            (&*version, &*detail),
+            ("9.9.9", "version 9.9.9: disk on fire")
+        ),
         other => panic!("{other:?}"),
     }
     assert!(next.records.load().failed_install.is_none(), "shown once");
+
+    // Trying again needs no new download: the package is there, and it is checked again.
+    next.publish("9.9.9", "update.bin.sig");
+    next.check().unwrap();
+    next.download().unwrap();
+    assert!(matches!(next.phase(), UpdatePhase::Ready { .. }));
+    assert_eq!(next.server.hits(PACKAGE_URL), 0);
+    // One that was changed meanwhile is fetched anew.
+    let next = again(next.dir);
+    std::fs::write(next.downloads().pop().unwrap(), "changed").unwrap();
+    next.publish("9.9.9", "update.bin.sig");
+    next.check().unwrap();
+    next.download().unwrap();
+    assert!(matches!(next.phase(), UpdatePhase::Ready { .. }));
+    assert_eq!(next.server.hits(PACKAGE_URL), 1);
 }
 
 #[test]

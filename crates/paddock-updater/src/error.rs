@@ -2,6 +2,7 @@
 //! network are classified once, here ([`UpdateError::from_download`], [`UpdateError::from_transport`]); everything after
 //! works with [`UpdateError`].
 
+use crate::next::{AGAIN_OR_BY_HAND, FREE_SPACE, Next, Step, again, only};
 use crate::packaging::Packaging;
 use crate::refusal::Refusal;
 use paddock_download::{DownloadError, TransportError, TransportErrorKind, human_bytes};
@@ -175,40 +176,55 @@ impl UpdateError {
         }
     }
 
-    pub fn next_step(&self) -> &'static str {
+    /// What helps, and what of it the window can do.
+    pub fn next(&self) -> Next {
+        const LATER: &[Step] = &[Step::Again, Step::Releases];
+        const LOOK: &[Step] = &[Step::Releases];
         match self {
-            UpdateError::NotAvailable => {
-                "This build was made without an update signing key, so it cannot verify updates. Download new versions from the releases page."
+            UpdateError::NotAvailable => Next::new(
+                LOOK,
+                "This build was made without an update signing key, so it cannot verify updates. Download new versions from the releases page.",
+            ),
+            UpdateError::Offline => {
+                again("Check your internet connection or proxy, then click {again}.")
             }
-            UpdateError::Offline => "Check your internet connection or proxy, then try again.",
-            UpdateError::Unreachable { .. } => {
-                "Try again later. If it keeps failing, download the new version from the releases page."
-            }
-            UpdateError::NoRelease => {
-                "There may be no published release yet. Try again later or look at the releases page."
-            }
-            UpdateError::NoPlatform { .. } => {
-                "Download the installer for your system from the releases page."
-            }
+            UpdateError::Unreachable { .. } => Next::new(
+                LATER,
+                "Click {again} later. If it keeps failing, download the new version from the releases page.",
+            ),
+            UpdateError::NoRelease => Next::new(
+                LATER,
+                "There may be no published release yet. Click {again} later, or look at the releases page.",
+            ),
+            UpdateError::NoPlatform { .. } => Next::new(
+                LOOK,
+                "Download the installer for your system from the releases page.",
+            ),
             UpdateError::InvalidManifest { .. } => {
-                "Try again later; if it persists, report it to the maintainers."
+                again("Click {again} later. If this happens again, report it to the maintainers.")
             }
-            UpdateError::SignatureInvalid { .. } => {
-                "The download was deleted. Do not install it by hand; check for updates again, and report this to the maintainers if it repeats."
+            UpdateError::SignatureInvalid { .. } => Next::new(
+                &[Step::Check],
+                "The download was deleted. Don't install it by hand. Click {check}, and report this to the maintainers if it happens again.",
+            ),
+            UpdateError::TooLarge { .. } => {
+                Next::new(LOOK, "Download the installer from the releases page.")
             }
-            UpdateError::TooLarge { .. } => "Download the installer from the releases page.",
-            UpdateError::DiskFull { .. } => "Free some disk space, then try again.",
+            UpdateError::DiskFull { .. } => FREE_SPACE,
             UpdateError::Storage { .. } => {
-                "Check that the app's data folder is writable, then try again."
+                again("Check that the app's data folder can be written, then click {again}.")
             }
-            UpdateError::InstallFailed { .. } => {
-                "Try again, or install the new version from the releases page."
-            }
+            UpdateError::InstallFailed { .. } => AGAIN_OR_BY_HAND,
             UpdateError::Refused { refusal, way, .. } => refusal.says(*way).next,
-            UpdateError::PerMachine => "Click Install when the update is ready.",
-            UpdateError::Busy { .. } => "Wait for the current step to finish.",
-            UpdateError::Invalid { .. } => "Choose one of the options offered.",
+            UpdateError::PerMachine => only("Install the update when it is ready."),
+            UpdateError::Busy { .. } => only("Wait for the current step to finish."),
+            UpdateError::Invalid { .. } => only("Choose one of the options offered."),
         }
+    }
+
+    /// [`next`](Self::next) as text, for a surface without labels of its own.
+    pub fn next_step(&self) -> String {
+        self.next().text(|step| step.label().into())
     }
 
     pub fn detail(&self) -> Option<String> {
@@ -238,7 +254,7 @@ impl UpdateError {
         UpdateErrorDto {
             kind: self.kind(),
             message: self.message(),
-            next_step: self.next_step().into(),
+            next_step: self.next_step(),
             detail: self.detail(),
         }
     }
@@ -329,7 +345,7 @@ mod per_machine_tests {
             declined.message(),
             "Not installed: Windows permission was declined."
         );
-        assert!(declined.next_step().contains("Install again"));
+        assert!(declined.next_step().contains("Try again"));
         let refused = refused(Refusal::NotStarted, "error 2");
         assert_eq!(refused.kind(), UpdateErrorKind::NotInstalled);
         assert_eq!(

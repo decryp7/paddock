@@ -850,7 +850,7 @@ work at the start and the automatic checks on a thread of its own, and `Updates:
 `ElevatedHandoff::new(install_dir, Arc::new(ShellElevator), contract)?` (an `Err` means no hand-off: nothing is elevated from a
 folder that fails the contract) and `installer_lock(..)`. `SetupContract` and `InstallerLock` are implemented by the app over
 `paddock-setup` (which depends on this crate): `check_install_dir` (the `check-dir` rule), `check_download` (a plain local path, no
-link above it), `sentence` (`apply-update`'s own exit codes only; any other code is an unknown outcome). A per-machine copy
+link above it). What a refused update says, and what helps, is `refusal::Refusal::says` for every kind of package. A per-machine copy
 refuses install on quit, records a hand-off before it installs, never relaunches itself, and at the next start waits for a
 running installer (phase `InstallerRunning`, `settle_handoff`) and then shows "The installer stopped before it finished". Checks
 and downloads are jobs on the app's `paddock-jobs` registry and use the app's `paddock-download` downloader; the UI is

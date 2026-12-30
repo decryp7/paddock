@@ -63,9 +63,24 @@ pub enum UpdatePhase {
     },
     /// `info` is kept when there is something to retry.
     Failed {
+        /// What failed. The web part doesn't read it.
+        #[serde(skip)]
+        #[cfg_attr(test, ts(skip))]
+        work: Work,
         #[cfg_attr(test, ts(as = "crate::error::UpdateErrorDto"))]
         error: UpdateError,
         info: Option<UpdateInfo>,
+    },
+}
+
+/// What a failure is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Work {
+    Check,
+    Download,
+    /// The install of this version.
+    Install {
+        version: String,
     },
 }
 
@@ -117,9 +132,13 @@ impl UpdatePhase {
             ) => {
                 return Err(busy("An update is already being downloaded or installed."));
             }
-            (P::InstallerRunning { .. }, Event::InstallerEnded(error)) => {
-                P::Failed { error, info: None }
-            }
+            (P::InstallerRunning { version }, Event::InstallerEnded(error)) => P::Failed {
+                work: Work::Install {
+                    version: version.clone(),
+                },
+                error,
+                info: None,
+            },
 
             (P::Checking { .. }, Event::Job(id)) => P::Checking { job: Some(id) },
             (P::Downloading { info, .. }, Event::Job(id)) => P::Downloading {
@@ -128,7 +147,11 @@ impl UpdatePhase {
             },
             (P::Checking { .. }, Event::Checked(Ok(Some(info)))) => P::Available { info },
             (P::Checking { .. }, Event::Checked(Ok(None))) => P::UpToDate,
-            (P::Checking { .. }, Event::Checked(Err(error))) => P::Failed { error, info: None },
+            (P::Checking { .. }, Event::Checked(Err(error))) => P::Failed {
+                work: Work::Check,
+                error,
+                info: None,
+            },
             (P::Checking { .. }, Event::CheckCancelled) => P::Idle,
 
             (P::Available { info }, Event::Download) => start_download(info),
@@ -136,6 +159,7 @@ impl UpdatePhase {
                 P::Failed {
                     error,
                     info: Some(info),
+                    ..
                 },
                 Event::Download,
             ) if error.retry_download() => start_download(info),
@@ -145,6 +169,7 @@ impl UpdatePhase {
                 install_on_quit: false,
             },
             (P::Downloading { info, .. }, Event::Downloaded(Err(error))) => P::Failed {
+                work: Work::Download,
                 error,
                 info: Some(info.clone()),
             },
@@ -158,6 +183,9 @@ impl UpdatePhase {
             },
             (P::Ready { info, .. }, Event::Install) => P::Installing { info: info.clone() },
             (P::Installing { info }, Event::InstallFailed(error)) => P::Failed {
+                work: Work::Install {
+                    version: info.version.clone(),
+                },
                 error,
                 info: Some(info.clone()),
             },

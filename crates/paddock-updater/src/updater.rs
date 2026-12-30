@@ -11,7 +11,7 @@ use crate::record::{FailedInstall, Handoff, RecordStore};
 use crate::refusal::Refusal;
 use crate::rules::is_newer;
 use crate::signature::{self, Product, UpdateKey, VerifyError};
-use crate::state::{self, Event, UpdateInfo, UpdatePhase};
+use crate::state::{self, Event, UpdateInfo, UpdatePhase, Work};
 use paddock_download::{Downloader, Get, Integrity, Request};
 use paddock_env::{There, there};
 use paddock_jobs::{CancelReason, CancelToken, JobContext, JobError, Phase};
@@ -351,6 +351,9 @@ impl Updater {
         let phase = match (available, failed, pending) {
             (false, _, _) => UpdatePhase::Unavailable,
             (true, Some(f), _) => UpdatePhase::Failed {
+                work: Work::Install {
+                    version: f.version.clone(),
+                },
                 error: f.error(),
                 info: None,
             },
@@ -724,47 +727,73 @@ impl Updater {
             self.apply_for(ticket, Event::Cancel, |_| {});
             JobError::Cancelled(reason)
         };
-        let mut req = Request::new(&found.platform.url, &dest, Integrity::Unpinned)
-            .map_err(|e| fail(UpdateError::from_download(&e)))?
-            .max_bytes(self.config.max_download_bytes);
-        if let Some(size) = found.platform.size {
-            req = req.size(size);
-        }
-        let downloaded = match self.downloader.download(ctx, &req) {
-            Ok(d) => d,
-            Err(paddock_download::DownloadError::Cancelled(reason)) => {
-                return Err(cancelled(reason));
-            }
-            Err(e) => return Err(fail(UpdateError::from_download(&e))),
+        let check = |bytes| {
+            ctx.phase(Phase::bytes(
+                SIGNATURE_PHASE,
+                "Checking the signature",
+                Some(bytes),
+            ));
+            signature::verify_file(
+                &key,
+                &dest,
+                &found.platform.signature,
+                &self.config.product,
+                &found.manifest.version,
+                Some(ctx),
+            )
         };
-        ctx.phase(Phase::bytes(
-            SIGNATURE_PHASE,
-            "Checking the signature",
-            Some(downloaded.bytes),
-        ));
-        match signature::verify_file(
-            &key,
-            &downloaded.path,
-            &found.platform.signature,
-            &self.config.product,
-            &found.manifest.version,
-            Some(ctx),
-        ) {
+        // An install that failed leaves the package there. It has to pass the same check as one that was just fetched.
+        let kept = match there(dest.metadata()) {
+            There::Yes(about) if about.is_file() => match check(about.len()) {
+                kept @ (Ok(_) | Err(VerifyError::Cancelled)) => Some((about.len(), kept)),
+                Err(why) => {
+                    log::info!(Why = why.into_update_error().to_string().as_str(); "update.download: the package that is there is not the right one, so it is fetched");
+                    remove(&dest);
+                    None
+                }
+            },
+            There::Yes(_) | There::No => None,
+            There::NotKnown(why) => {
+                log::warn!(
+                    "update.download: whether the package is there is not known, so it is fetched: {why}"
+                );
+                None
+            }
+        };
+        let (bytes, checked) = if let Some(kept) = kept {
+            kept
+        } else {
+            let mut req = Request::new(&found.platform.url, &dest, Integrity::Unpinned)
+                .map_err(|e| fail(UpdateError::from_download(&e)))?
+                .max_bytes(self.config.max_download_bytes);
+            if let Some(size) = found.platform.size {
+                req = req.size(size);
+            }
+            let downloaded = match self.downloader.download(ctx, &req) {
+                Ok(d) => d,
+                Err(paddock_download::DownloadError::Cancelled(reason)) => {
+                    return Err(cancelled(reason));
+                }
+                Err(e) => return Err(fail(UpdateError::from_download(&e))),
+            };
+            (downloaded.bytes, check(downloaded.bytes))
+        };
+        match checked {
             Ok(_) => {
-                log::info!(Bytes = downloaded.bytes, Ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX); "update.download verified; ready to install");
+                log::info!(Bytes = bytes, Ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX); "update.download verified; ready to install");
                 self.apply_for(ticket, Event::Downloaded(Ok(())), |inner| {
-                    inner.ready = Some(downloaded.path.clone())
+                    inner.ready = Some(dest.clone())
                 });
                 Ok(())
             }
             Err(VerifyError::Cancelled) => {
-                remove(&downloaded.path);
+                remove(&dest);
                 Err(cancelled(
                     ctx.cancel_token().reason().unwrap_or(CancelReason::User),
                 ))
             }
             Err(e) => {
-                remove(&downloaded.path);
+                remove(&dest);
                 Err(fail(e.into_update_error()))
             }
         }

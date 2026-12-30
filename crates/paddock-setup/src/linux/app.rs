@@ -66,16 +66,23 @@ fn hand_over(
         ElevationError::Unavailable(why) => refused(Refusal::NoPrompt, why),
         ElevationError::Invalid(why) => refused(Refusal::NotStarted, why),
         ElevationError::Failed {
-            code: Some(code),
-            reason,
+            code: Some(code), ..
         } => match Refusal::of_setup(code) {
             Some(refusal @ Refusal::DiskFull) => refused(refusal, needs(package)),
             Some(refusal) => refused(refusal, String::new()),
-            None => refused(Refusal::NotKnown, reason),
+            None => refused(
+                Refusal::NotKnown,
+                format!("the setup program ended with {code}"),
+            ),
         },
         // Perhaps it still installs, or has. When the new version is there at the next start, this is not shown.
-        ElevationError::Failed { code: None, reason } => refused(Refusal::NotKnown, reason),
-        ElevationError::StillRunning(why) => refused(Refusal::NotKnown, why),
+        ElevationError::Failed { code: None, .. } => {
+            refused(Refusal::NotKnown, "the setup program was ended".into())
+        }
+        ElevationError::StillRunning(_) => refused(
+            Refusal::NotKnown,
+            "the setup program gave no answer in time".into(),
+        ),
     })
 }
 
@@ -147,15 +154,24 @@ mod tests {
     fn cancel_at_the_password_question_changes_nothing_and_every_end_has_its_words() {
         assert_eq!(hand(Output::ok(""), Ok(())).0, Ok(()));
         for (code, words) in [
-            (126, "nothing was changed. Click Install again"),
+            (126, "nothing was changed. Click \"Try again\""),
             (127, "Ask an administrator"),
-            (4, "failed before it began"),
+            (4, "did not understand"),
+            (5, "There is no log of it"),
             (21, "Another update of this app is running. Wait"),
             (23, "no file of yours"),
-            (27, "Quit the app and start it again"),
+            (27, "start the app again"),
             (34, "/var/lib is on it"),
             (35, "Wait until the system's own updates are through"),
-            (101, "not known whether the update was installed"),
+            (36, "it can't be replaced. There is no log of it. Download"),
+            (
+                37,
+                "can't write to /var/lib. There is no log of it. Download",
+            ),
+            (
+                101,
+                "not known whether the update was installed (the setup program ended with 101)",
+            ),
         ] {
             let said = says(hand(failed(code, "root saw something"), Ok(())).0);
             assert!(said.contains(words), "{code}: {said}");
@@ -165,7 +181,7 @@ mod tests {
     /// The setup program is not asked for words: what it saw could be somebody's secret.
     #[test]
     fn what_the_setup_program_prints_is_not_shown() {
-        for code in (20..=35).chain([4, 5]) {
+        for code in (20..=37).chain([4, 5, 1, 101]) {
             let said = says(hand(failed(code, "root saw something"), Ok(())).0);
             assert!(!said.contains("root saw"), "{code}: {said}");
         }
@@ -179,7 +195,7 @@ mod tests {
         };
         let said = says(hand(ended, Ok(())).0);
         assert!(
-            said.contains("it is not known whether the update was installed"),
+            said.contains("not known whether the update was installed"),
             "{said}"
         );
     }

@@ -89,7 +89,13 @@ impl Updates {
         for folder in [&home, &updates] {
             match DirBuilder::new().mode(0o755).create(folder) {
                 Err(why) if why.kind() != ErrorKind::AlreadyExists => {
-                    return Err(io("the updates folder can't be made")(why));
+                    let full = Refusal::from(&why) == Refusal::DiskFull;
+                    let refusal = if full {
+                        Refusal::DiskFull
+                    } else {
+                        Refusal::NoFolder
+                    };
+                    return Err(stopped(refusal, "the updates folder can't be made")(why));
                 }
                 _ => {}
             }
@@ -167,7 +173,7 @@ pub fn apply(
 ) -> Result<(), Stopped> {
     let package = packages
         .owner(program)
-        .map_err(stopped(Refusal::InstallDir, "the installed package"))?;
+        .map_err(stopped(Refusal::NoPackage, "the installed package"))?;
     let updates = Updates::of(state, &package, of_root)?;
     let place = FileLog::new(updates.at("setup.log"));
     let mut log = SetupLog::in_updates(&updates, place, SystemClock);

@@ -709,6 +709,9 @@ fn the_happy_path_goes_through_every_phase() {
     assert_eq!(
         p.next(Event::InstallFailed(e.clone())).unwrap(),
         P::Failed {
+            work: Work::Install {
+                version: info().version
+            },
             error: e,
             info: Some(info())
         }
@@ -729,7 +732,11 @@ fn the_happy_path_goes_through_every_phase() {
         P::Checking { job: None }
             .next(Event::Checked(Err(UpdateError::Offline)))
             .unwrap(),
-        P::Failed { info: None, .. }
+        P::Failed {
+            work: Work::Check,
+            info: None,
+            ..
+        }
     ));
 }
 
@@ -745,6 +752,7 @@ fn steps_that_do_not_fit_are_refused_and_change_nothing() {
         install_on_quit: false,
     };
     let failed = |e: UpdateError| P::Failed {
+        work: Work::Download,
         error: e,
         info: Some(info()),
     };
@@ -792,7 +800,11 @@ fn steps_that_do_not_fit_are_refused_and_change_nothing() {
     );
     assert!(matches!(
         downloading.next(Event::Downloaded(Err(UpdateError::Offline))),
-        Ok(P::Failed { info: Some(_), .. })
+        Ok(P::Failed {
+            work: Work::Download,
+            info: Some(_),
+            ..
+        })
     ));
     for phase in [
         P::Idle,
@@ -850,6 +862,7 @@ fn the_wire_form_of_a_phase_is_tagged() {
     assert_eq!(json["installOnQuit"], true);
     assert_eq!(json["info"]["currentVersion"], "1.0.0");
     let failed = serde_json::to_value(UpdatePhase::Failed {
+        work: Work::Check,
         error: UpdateError::Offline,
         info: None,
     })

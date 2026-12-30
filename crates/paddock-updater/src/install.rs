@@ -403,7 +403,7 @@ mod tests {
             e.message(),
             "Not installed: Windows permission was declined."
         );
-        assert!(e.next_step().contains("Install"));
+        assert!(e.next_step().contains("Try again"));
     }
 
     #[test]

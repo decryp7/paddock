@@ -75,6 +75,8 @@ fn documented_codes_never_change() {
         (Exit::Refused(Refusal::LockUnknown), 33),
         (Exit::Refused(Refusal::DiskFull), 34),
         (Exit::Refused(Refusal::PackagesBusy), 35),
+        (Exit::Refused(Refusal::NoPackage), 36),
+        (Exit::Refused(Refusal::NoFolder), 37),
     ];
     for (exit, code) in table {
         assert_eq!(exit.code(), code, "{exit:?}");

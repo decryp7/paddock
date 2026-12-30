@@ -3,6 +3,7 @@
 //! `paddock-setup`, which runs with raised rights, hands over only the number of a refusal ([`Refusal::code`]). The words are made on the
 //! user's side, so that nothing it saw gets out with them.
 
+use crate::next::{AGAIN_OR_BY_HAND, ANEW, BY_HAND, FREE_SPACE, Next, Step, again, only, quit};
 use crate::packaging::Packaging::{self, App, AppImage, Deb, Rpm, Setup};
 use crate::rules::Misfit;
 use crate::signature::VerifyError;
@@ -42,6 +43,10 @@ pub enum Refusal {
     DiskFull,
     /// The system installs or removes something else.
     PackagesBusy,
+    /// The system knows no package that the app belongs to.
+    NoPackage,
+    /// The setup program can't write to its folder for updates.
+    NoFolder,
     /// The user may not change the folder that the app lies in.
     NotWritable,
     /// The disk has no step in which a new app and an old one change places.
@@ -71,20 +76,18 @@ pub enum Refusal {
 pub struct Says {
     /// What is wrong.
     pub what: &'static str,
-    /// Where more of it stands, when the setup program wrote it down.
+    /// Where more of it stands, or that it stands nowhere, when the setup program ran.
     pub log: Option<&'static str>,
     /// What helps.
-    pub next: &'static str,
+    pub next: Next,
 }
 
-const BY_HAND: &str = "Download the new version from the releases page, and install it by hand.";
-const AGAIN_OR_BY_HAND: &str = "Try again. If that doesn't help, download the new version from the releases page, and install it by hand.";
-const ANEW: &str = "Check for updates again, and download it anew. If this happens again, don't install it by hand, and report it to the maintainers.";
-const RESTART: &str = "Restart the computer, then try again.";
+/// The computer has to be started again first.
+const RESTART: Next = again("Restart the computer, then click {again}.");
 
 impl Refusal {
     /// Every refusal.
-    pub const ALL: [Refusal; 27] = [
+    pub const ALL: [Refusal; 29] = [
         Refusal::NoKey,
         Refusal::Busy,
         Refusal::InstallDir,
@@ -101,6 +104,8 @@ impl Refusal {
         Refusal::LockUnknown,
         Refusal::DiskFull,
         Refusal::PackagesBusy,
+        Refusal::NoPackage,
+        Refusal::NoFolder,
         Refusal::NotWritable,
         Refusal::CantExchange,
         Refusal::Replaced,
@@ -133,6 +138,8 @@ impl Refusal {
             Refusal::LockUnknown => 33,
             Refusal::DiskFull => 34,
             Refusal::PackagesBusy => 35,
+            Refusal::NoPackage => 36,
+            Refusal::NoFolder => 37,
             // Only the app itself finds these out.
             Refusal::NotWritable => 40,
             Refusal::CantExchange => 41,
@@ -167,7 +174,6 @@ impl Refusal {
     /// What the user reads when an update of this kind of package was refused. A new refusal has to get its words here: there is no arm for
     /// the rest.
     pub fn says(self, way: Packaging) -> Says {
-        let administrator = matches!(way, Deb | Rpm | Setup);
         let log = match way {
             Setup => Some("The reason is in setup.log in the install folder's updates folder."),
             Deb | Rpm => {
@@ -181,6 +187,12 @@ impl Refusal {
             next,
         };
         let logged = |what, next| Says { what, log, next };
+        // The setup program for Linux ended before it had a log.
+        let no_log = |what, next| Says {
+            what,
+            log: matches!(way, Deb | Rpm).then_some("There is no log of it."),
+            next,
+        };
         match self {
             Refusal::NoKey => says(
                 "This copy of the app has no key to check an update with.",
@@ -188,7 +200,7 @@ impl Refusal {
             ),
             Refusal::Busy => says(
                 "Another update of this app is running.",
-                "Wait until it has ended, then try again.",
+                again("Wait until it has ended, then click {again}."),
             ),
             Refusal::InstallDir => match way {
                 Setup => says(
@@ -196,7 +208,7 @@ impl Refusal {
                     BY_HAND,
                 ),
                 Deb | Rpm => logged(
-                    "The system doesn't say which package this app belongs to, or in which version it is installed.",
+                    "The system doesn't say in which version this app is installed.",
                     BY_HAND,
                 ),
                 App | AppImage => says("The installed app can't be looked at.", BY_HAND),
@@ -220,7 +232,7 @@ impl Refusal {
             ),
             Refusal::NotNewer => says(
                 "The installed version is as new as the update, or newer.",
-                "Quit the app and start it again, to use the installed version.",
+                quit("Click {quit}, then start the app again to use the installed version."),
             ),
             Refusal::StartFailed => logged("The installer could not be started.", AGAIN_OR_BY_HAND),
             Refusal::WrongProduct => says(
@@ -235,15 +247,20 @@ impl Refusal {
                 ),
                 Deb | Rpm => logged(
                     "The system's package program did not install the update.",
-                    "Read the reason there. If the disk is full, free some space and try again. Otherwise download the new version from the releases page, and install it by hand.",
+                    Next::new(
+                        &[Step::Again, Step::Releases],
+                        "Read the reason there. If the disk is full, free some space and click {again}. Otherwise download the new version from the releases page, and install it by hand.",
+                    ),
                 ),
             },
             Refusal::UpdatesFolder => match way {
                 Setup => logged(
                     "The updates folder in the install folder could not be made safe.",
-                    "Restart the computer, then try again. If that doesn't help, an administrator can delete that folder.",
+                    again(
+                        "Restart the computer, then click {again}. If that doesn't help, an administrator can delete that folder.",
+                    ),
                 ),
-                Deb | Rpm | App | AppImage => says(
+                Deb | Rpm | App | AppImage => no_log(
                     "The app's folder below /var/lib can be changed by others than the administrator.",
                     BY_HAND,
                 ),
@@ -252,23 +269,20 @@ impl Refusal {
                 "It is not known whether another update of this app is running.",
                 RESTART,
             ),
-            Refusal::DiskFull => says(
-                "There is not enough room on the disk.",
-                "Free some space, then try again.",
-            ),
+            Refusal::DiskFull => says("There is not enough room on the disk.", FREE_SPACE),
             Refusal::PackagesBusy => says(
                 "The system is installing or removing something else.",
-                "Wait until the system's own updates are through, then try again.",
+                again("Wait until the system's own updates are through, then click {again}."),
             ),
             Refusal::NotWritable => says(
                 "You may not change the folder that the app lies in.",
                 match way {
-                    App => {
-                        "Quit the app, move it to a folder that you may change, for example Applications in your home folder, and start it from there."
-                    }
-                    AppImage => {
-                        "Quit the app, move its file to a folder that you may change, for example your home folder, and start it from there."
-                    }
+                    App => quit(
+                        "Click {quit}, move the app to a folder that you may change, for example Applications in your home folder, and start it from there.",
+                    ),
+                    AppImage => quit(
+                        "Click {quit}, move the app's file to a folder that you may change, for example your home folder, and start it from there.",
+                    ),
                     Deb | Rpm | Setup => BY_HAND,
                 },
             ),
@@ -278,7 +292,7 @@ impl Refusal {
             ),
             Refusal::Replaced => says(
                 "The app was replaced while it was running, so it stays as it is now.",
-                "Quit the app and start it again.",
+                quit("Click {quit}, then start the app again."),
             ),
             Refusal::Broken => says("The downloaded update is damaged.", ANEW),
             Refusal::SetupUnsafe => says(
@@ -287,31 +301,46 @@ impl Refusal {
             ),
             Refusal::Declined if way == Setup => says(
                 "Windows permission was declined.",
-                "Click Install again and choose Yes in the Windows prompt. A standard user needs an administrator's name and password.",
+                again(
+                    "Click {again} and choose Yes in the Windows prompt. A standard user needs an administrator's name and password.",
+                ),
             ),
             Refusal::Declined => says(
                 "No password was given, so nothing was changed.",
-                "Click Install again, and give an administrator's password.",
+                again("Click {again}, and give an administrator's password."),
             ),
             Refusal::NotAllowed => says(
                 "You may not install programs on this computer.",
-                "Ask an administrator to install the update.",
+                only("Ask an administrator to install the update."),
             ),
             Refusal::NoPrompt => says("The system can't ask for a password here.", BY_HAND),
             Refusal::NotStarted => {
                 says("The setup program could not be started.", AGAIN_OR_BY_HAND)
             }
-            Refusal::SetupFailed => logged(
-                "The setup program failed before it began.",
-                AGAIN_OR_BY_HAND,
+            Refusal::SetupFailed => match way {
+                Deb | Rpm => no_log(
+                    "The setup program did not understand what this app asked for, so it did nothing.",
+                    BY_HAND,
+                ),
+                Setup | App | AppImage => logged(
+                    "The setup program failed before it began.",
+                    AGAIN_OR_BY_HAND,
+                ),
+            },
+            Refusal::NoPackage => no_log(
+                "The system knows no package that this app belongs to, so it can't be replaced.",
+                BY_HAND,
+            ),
+            Refusal::NoFolder => no_log(
+                "The update could not be prepared: the setup program can't write to /var/lib.",
+                BY_HAND,
             ),
             Refusal::NotKnown => says(
-                if administrator {
-                    "The system gave no answer in time, so it is not known whether the update was installed."
-                } else {
-                    "It is not known whether the update was installed."
-                },
-                "Start the app again in a few minutes. If it is still the old version, try again.",
+                "It is not known whether the update was installed.",
+                Next::new(
+                    &[Step::Quit, Step::Again],
+                    "Click {quit}, and start the app again in a few minutes. If it is still the old version, click {again}.",
+                ),
             ),
         }
     }

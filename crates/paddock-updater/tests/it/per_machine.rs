@@ -337,7 +337,7 @@ fn the_old_version_waits_while_the_installer_runs_then_shows_that_it_stopped() {
         [Duration::from_secs(7)],
         "a wait with the required bound"
     );
-    let UpdatePhase::Failed { error, info } = old.status().phase else {
+    let UpdatePhase::Failed { error, info, .. } = old.status().phase else {
         panic!("expected Failed")
     };
     assert!(info.is_none());

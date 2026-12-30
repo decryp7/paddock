@@ -101,8 +101,7 @@ pub fn main(args: &[String]) -> i32 {
     match with_what_is_built_in(&handed) {
         Ok(()) => Exit::Ok.code(),
         Err(stopped) => {
-            let says = stopped.refusal.says(Packaging::Deb);
-            eprintln!("{} {}", says.what, says.next);
+            eprintln!("{}", stopped.refusal.says(Packaging::Deb).what);
             Exit::Refused(stopped.refusal).code()
         }
     }
@@ -122,7 +121,7 @@ fn with_what_is_built_in(handed: &Handed) -> Result<(), Stopped> {
         key,
     };
     let program = std::env::current_exe().map_err(|why| Stopped {
-        refusal: Refusal::InstallDir,
+        refusal: Refusal::NoPackage,
         why: format!("where this program is could not be found out: {why}"),
     })?;
     let folder = |path: &Path| of_root(path, FileKind::Dir);
