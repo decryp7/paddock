@@ -11,8 +11,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 /// How long an open waits at most for the store before it to close. The wait ends when that store is closed; this is for a closing that
-/// hangs, as long as an outside program may be silent. It is a time, not a look at the process: the other stores keep that busy.
-pub(crate) const LONGEST_CLOSING: Duration = Duration::from_secs(5 * 60);
+/// hangs. It is a time, because the progress of the process says nothing about one closing: the other stores go on. Its end only refuses
+/// the open and deletes nothing. Shorter than the time that Debrief waits for the store worker's answer, so that the reason arrives.
+pub(crate) const LONGEST_CLOSING: Duration = Duration::from_secs(60);
 
 /// Folder (links resolved) -> its store. One that cannot be reached is being opened or closed.
 static OPEN: Mutex<Option<HashMap<PathBuf, Weak<Inner>>>> = Mutex::new(None);
@@ -84,6 +85,11 @@ mod tests {
             Folder::Free(claim) => Ok(claim),
             Folder::Open(_) => panic!("no store is open here"),
         }
+    }
+
+    #[test]
+    fn debrief_still_waits_when_a_closing_took_too_long() {
+        assert!(LONGEST_CLOSING < debrief_store_client::client::CALL_TIMEOUT);
     }
 
     /// The claim is held by hand, as by a store whose threads have not ended yet.

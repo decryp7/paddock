@@ -24,7 +24,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -176,6 +176,13 @@ impl Worker {
             .ok_or_else(|| StoreError::NotFound(format!("store {handle} is not open in this worker")))
     }
 
+    /// Takes the stores of `which` off the list. The caller drops them, which closes them: that can take a while, and with the list locked
+    /// every call for another store would wait for it.
+    #[must_use = "dropping them closes them"]
+    fn let_go(&self, which: impl Fn(u64, &Path) -> bool) -> Vec<(u64, (PathBuf, DuckStore))> {
+        lock(&self.stores).extract_if(|handle, (dir, _)| which(*handle, dir)).collect()
+    }
+
     fn open_store(&self, req: OpenStore) -> StoreResult<Handle> {
         if req.create {
             std::fs::create_dir_all(&req.dir)?;
@@ -183,7 +190,7 @@ impl Worker {
         let dir = std::fs::canonicalize(&req.dir).map_err(|e| StoreError::Io(format!("{}: {e}", req.dir.display())))?;
         // A folder is open once per worker: a second open gets the same store; a create replaces it.
         if req.create {
-            lock(&self.stores).retain(|_, (d, _)| *d != dir);
+            drop(self.let_go(|_, open| *open == dir));
         } else if let Some((h, _)) = lock(&self.stores).iter().find(|(_, (d, _))| *d == dir) {
             return Ok(Handle {
                 store: *h,
@@ -219,10 +226,10 @@ impl Worker {
             store.configure(self.options(req.limits))?;
         }
         let dir = std::fs::canonicalize(store.dir()).map_err(|e| StoreError::Io(format!("{}: {e}", store.dir().display())))?;
-        let mut stores = lock(&self.stores);
-        stores.retain(|_, (d, _)| *d != dir);
+        let replaced = self.let_go(|_, open| *open == dir);
         let h = self.next.fetch_add(1, Ordering::SeqCst) + 1;
-        stores.insert(h, (dir.clone(), store));
+        lock(&self.stores).insert(h, (dir.clone(), store));
+        drop(replaced);
         Ok(OpenedProject { store: h, dir, manifest })
     }
 
@@ -263,7 +270,7 @@ impl Worker {
                 reply(&())
             }
             StoreRequest::CloseStore { store } => {
-                lock(&self.stores).remove(&store);
+                drop(self.let_go(|handle, _| handle == store));
                 reply(&())
             }
             StoreRequest::Status => reply(&WorkerStatus {
