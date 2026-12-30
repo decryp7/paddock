@@ -56,7 +56,8 @@ impl Step {
                     .ok()
             }
             Self::Days(days) => {
-                let since = day.duration_since(jiff::civil::date(1970, 1, 1)).as_hours() / 24;
+                // A Monday: weeks begin there.
+                let since = day.duration_since(jiff::civil::date(1970, 1, 5)).as_hours() / 24;
                 Some(day.checked_sub(since.rem_euclid(days).days()).ok()?.to_datetime(Time::midnight()))
             }
             Self::Months(months) => {
@@ -453,6 +454,20 @@ mod tests {
                 "2027-01-01T00:00:00"
             ]
         );
+        // Every second day, counted from one fixed day: the words stay at their days while the time moves on.
+        for begin in ["2026-12-19T07:00:00", "2026-12-20T07:00:00"] {
+            let days = axis(begin, "2026-12-29T13:00:00", "Europe/Berlin");
+            let days = of(&days, 700.0, 90.0);
+            assert_eq!(
+                days,
+                ["21", "23", "25", "27", "29"].map(|d| format!("2026-12-{d}T00:00:00")),
+                "{begin}"
+            );
+        }
+        // Weeks begin on a Monday.
+        let weeks = axis("2026-12-02T07:00:00", "2026-12-30T07:00:00", "Europe/Berlin");
+        let mondays = ["07", "14", "21", "28"].map(|d| format!("2026-12-{d}T00:00:00"));
+        assert_eq!(of(&weeks, 420.0, 90.0), mondays);
         // A chart that has no width yet, and a time that no calendar holds.
         assert!(day.ticks(0.0, 90.0).0.len() < 2);
         assert!(Axis::new(i64::MAX - 1, i64::MAX).ticks(500.0, 90.0).0.is_empty());
