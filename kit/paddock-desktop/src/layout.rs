@@ -9,7 +9,6 @@ use futures::FutureExt;
 use futures::future::Shared;
 use gpui::{App, AppContext, Entity, Global, Render, Task, Window, WindowBounds, WindowOptions, px, size};
 use paddock_dialogs::placement::{Rect, TITLE_BAR};
-use paddock_startup::Mode;
 use paddock_window::bounds::{Restored, SavedBounds};
 use paddock_window::places::place_for;
 use paddock_workbench::layout::{FILE_NAME, LayoutStore};
@@ -44,9 +43,7 @@ impl Global for Layout {}
 
 /// Takes the file from the program's folders. A program in safe mode leaves the file alone: what is in it may be the reason for the trouble.
 pub fn start(cx: &mut App) {
-    let file = Program::get(cx)
-        .filter(|p| p.life.mode() != Mode::Safe)
-        .map(|p| p.dirs.config().join(FILE_NAME));
+    let file = Program::config_folder(cx).map(|folder| folder.join(FILE_NAME));
     start_with(file, cx);
 }
 

@@ -6,6 +6,7 @@
 mod values;
 mod window;
 
+use crate::app::Program;
 use crate::windows::{self, Showing};
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::future::Shared;
@@ -52,6 +53,15 @@ pub fn appearance() -> SettingsSection {
     let mut section = store::shell::appearance();
     section.fields.retain(|f| ["theme", "density"].contains(&f.key.as_str()));
     section
+}
+
+/// The settings in the program's folder. Those of a program in safe mode, and in a test, live in memory: what is in the file may be the reason
+/// for the trouble.
+pub fn open(cx: &App) -> Settings {
+    match Program::config_folder(cx) {
+        Some(folder) => Settings::open(folder.join("settings.json")),
+        None => Settings::in_memory(),
+    }
 }
 
 /// Shows and follows these settings, whose sections are all registered. `restart` starts the program again, when the person asks for it

@@ -1,17 +1,19 @@
 use gpui::test_support::{Page, start};
-use gpui::theme::{Accent, Look};
+use gpui::theme::{Accent, Density, Look, Theme};
 use gpui::{App, AppContext, Context, IntoElement, Render, TestAppContext, Window, div};
 use paddock_desktop::app::lifecycle::PreviousRun;
 use paddock_desktop::app::{self, Open, Program, Spec};
 use paddock_desktop::frame::window_options;
 use paddock_desktop::instance::{Asked, InstanceError};
 use paddock_desktop::layout::{self, Sizes};
+use paddock_desktop::settings;
 use paddock_desktop::tray::{self, Memory, QUIT_ID, TrayView, item};
 use paddock_desktop::windows::{self, Showing};
 use paddock_env::{AppDirs, AppId, MapVars, Os};
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 const SPEC: Spec = Spec {
@@ -123,7 +125,7 @@ fn a_second_start_at_login_changes_nothing(cx: &mut TestAppContext) {
 
 /// What the file holds may be the reason for the trouble.
 #[gpui::test]
-fn a_program_in_safe_mode_leaves_the_layout_alone(cx: &mut TestAppContext) {
+fn a_program_in_safe_mode_leaves_the_layout_and_the_settings_alone(cx: &mut TestAppContext) {
     for (args, keeps) in [(&[][..], true), (&["--safe-mode"][..], false)] {
         let home = paddock_testkit::tempdir();
         let program = begin(args, home.path()).unwrap().unwrap();
@@ -134,13 +136,28 @@ fn a_program_in_safe_mode_leaves_the_layout_alone(cx: &mut TestAppContext) {
         };
         let (cx, _) = run_with(cx, program, move |cx| {
             layout::start(cx);
+            let settings = settings::open(cx);
+            settings.register(Arc::new(settings::appearance()))?;
+            settings::start(Arc::new(settings), |_| {}, cx);
             Ok(Some(layout::show_window("main", sizes, cx, |_, cx| cx.new(|_| Content))))
         });
         let main = cx.read(|cx| windows::get("main", cx)).unwrap();
         Page::new("main", main, &cx).resize(700.0, 500.0);
-        cx.update(windows::quit);
+        cx.update(|cx| {
+            let now = Theme::get(cx).look;
+            settings::change_look(
+                Look {
+                    density: Density::Compact,
+                    ..now
+                },
+                cx,
+            );
+            windows::quit(cx);
+        });
         cx.run_until_parked();
-        assert_eq!(config.join("workbench-layout.json").exists(), keeps, "{args:?}");
+        for file in ["workbench-layout.json", "settings.json"] {
+            assert_eq!(config.join(file).exists(), keeps, "{args:?} {file}");
+        }
     }
 }
 
