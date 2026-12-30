@@ -78,6 +78,8 @@ struct Now {
     refused: Option<UpdateError>,
     /// The person tries the install of this version again: the check and the package are its first steps, and then it begins by itself.
     installs_again: Option<String>,
+    /// The cause of the last news, which a message may still show.
+    told: Option<String>,
 }
 
 impl Now {
@@ -129,6 +131,7 @@ pub fn start(
         job: None,
         refused: None,
         installs_again: None,
+        told: None,
     });
     cx.set_global(Running {
         updates: updates.clone(),
@@ -192,6 +195,13 @@ pub fn pretend(phase: UpdatePhase, cx: &mut App) {
     });
 }
 
+/// As [`pretend`], and tells the person of it.
+#[cfg(feature = "test-support")]
+pub fn pretend_news(phase: UpdatePhase, cx: &mut App) {
+    pretend(phase, cx);
+    say(cx);
+}
+
 /// Gives the updater the choices of the settings. While a download runs it refuses another channel, and is asked again afterwards.
 fn follow_settings(cx: &mut App) {
     let Some(values) = settings::get(cx).and_then(|s| s.values(SECTION)) else {
@@ -213,32 +223,36 @@ fn follow_settings(cx: &mut App) {
 fn say(cx: &mut App) {
     let now = cx.global::<Running>().now.clone();
     let status = now.read(cx).status.clone();
-    let show = NoticeAction::new(SHOW);
-    let settings = windows::get("settings", cx);
-    let seen = settings.is_some() && cx.active_window() == settings;
-    match &status.phase {
-        UpdatePhase::Available { info } => {
-            if !seen {
-                let title = t("updates-available").replace("{version}", &info.version);
-                notices::post(
-                    NewNotice::new(CAUSE, "updates", NoticeSeverity::Info, title, NoticeScope::App)
-                        .primary(show)
-                        .once(),
-                    cx,
-                );
-            }
-        }
+    // Each news has a cause of its own: a second message with the same one is not shown, and the system hears of a cause once in a while only.
+    let news = match &status.phase {
         // The person who looks for one sees it on the page, and the next automatic check comes by itself.
-        UpdatePhase::Failed { work: Work::Check, .. } => {}
-        UpdatePhase::Failed { .. } if seen => {}
-        UpdatePhase::Failed { error, .. } => {
-            let title = Page::says(&status);
-            let notice = NewNotice::new(CAUSE, "updates", NoticeSeverity::Error, title, NoticeScope::App);
-            notices::post(notice.body(error.message()).primary(show).once(), cx);
+        UpdatePhase::Failed { work: Work::Check, .. } | UpdatePhase::Checking { .. } | UpdatePhase::Idle => return,
+        UpdatePhase::Available { info } => Some((format!("found.{}", info.version), NoticeSeverity::Info, String::new())),
+        UpdatePhase::Failed { work, error, .. } => {
+            let what = match work {
+                Work::Download { version } => format!("download.{version}"),
+                Work::Install { version } => format!("install.{version}"),
+                Work::Check => "check".into(),
+            };
+            Some((format!("{what}.{:?}", error.kind()), NoticeSeverity::Error, error.message()))
         }
-        UpdatePhase::Checking { .. } | UpdatePhase::Idle => {}
-        _ => notices::resolve(CAUSE, cx),
+        _ => None,
+    };
+    let cause = news.as_ref().map(|(cause, ..)| format!("{CAUSE}.{cause}"));
+    // What was told before is over. This hears of the state as it is now, and can have missed what was between.
+    let told = now.update(cx, |now, _| std::mem::replace(&mut now.told, cause.clone()));
+    if let Some(told) = told.filter(|told| Some(told) != cause.as_ref()) {
+        notices::resolve(&told, cx);
     }
+    let (Some((_, severity, body)), Some(cause)) = (news, cause) else {
+        return;
+    };
+    let settings = windows::get("settings", cx);
+    if settings.is_some() && cx.active_window() == settings {
+        return;
+    }
+    let notice = NewNotice::new(cause, "updates", severity, Page::says(&status), NoticeScope::App).body(body);
+    notices::post(notice.primary(NoticeAction::new(SHOW)).once(), cx);
 }
 
 /// "Try again" after an install that failed: once the package is there again, it is installed as after "Restart to update".
@@ -640,6 +654,7 @@ mod tests {
             job: None,
             refused: None,
             installs_again: None,
+            told: None,
         };
         let runs = || JobState::Running { phase: None };
         now.hear(job(1, 1, runs()));

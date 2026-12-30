@@ -5,7 +5,7 @@ use crate::Page;
 use crate::app::{DARK, SPEC, begin};
 use gpui::test_support::start;
 use gpui::theme::{Accent, Look};
-use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, Window};
+use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, VisualTestContext, Window};
 use paddock_desktop::about::{About, RecordStore};
 use paddock_desktop::menus::{self, Entry, Menu};
 use paddock_desktop::notices::{self, FakeToaster, SharedOsSettings, SystemClock};
@@ -148,6 +148,8 @@ struct App {
     page: Page,
     restarted: Rc<Cell<bool>>,
     folder: Folder,
+    /// What the system would show.
+    toaster: Arc<FakeToaster>,
 }
 
 /// Waits until this page shows it. The work is on threads of its own, and one window can be ahead of another.
@@ -192,6 +194,8 @@ impl App {
             Installs::OnlyTells
         };
         let records = Arc::new(RecordStore::new(Some((*folder).as_ref())));
+        let toaster = Arc::<FakeToaster>::default();
+        let system = toaster.clone();
         let cx = start(cx, Look::new(Accent::GRAPHITE), move |cx| {
             let all = Settings::in_memory();
             all.register(Arc::new(section)).unwrap();
@@ -213,7 +217,7 @@ impl App {
                 file: None,
                 clock: Arc::new(SystemClock),
             };
-            notices::start(program, Arc::<FakeToaster>::default(), cx);
+            notices::start(program, system, cx);
             let about = About::new("Demo", "1.0.0", records.clone());
             updates::start(config, how, downloader, records, about, cx).unwrap();
             drop(windows::show("main", paddock_desktop::frame::window_options(), cx, |_, cx| {
@@ -232,6 +236,7 @@ impl App {
             page,
             restarted,
             folder,
+            toaster,
         }
     }
 
@@ -405,11 +410,11 @@ fn trying_again_only_offers_a_newer_version_than_the_one_that_failed(cx: &mut Te
     app.until("updates-download");
     app.cx.run_until_parked();
     assert!(app.page.shows("Version 9.9.10 is available."));
-    assert_eq!(app.installed(), []);
+    assert_eq!(*app.installer.installed.lock().unwrap(), []);
     // A click on what is offered installs nothing by itself either.
     app.page.click("updates-download");
     app.until("updates-why");
-    assert_eq!(app.installed(), []);
+    assert_eq!(*app.installer.installed.lock().unwrap(), []);
 }
 
 /// Does what each sentence says: the buttons that it names are there, and those after "start the app again" are there after a new start.
@@ -475,7 +480,7 @@ fn no_release_and_the_newest_version_are_said_apart(cx: &mut TestAppContext) {
     app.page.click("updates-check");
     app.until("updates-why");
     app.release("1.0.0", "update.bin.sig");
-    app.page.click("updates-check");
+    app.page.click("updates-again");
     app.until("This is the newest version.");
 }
 
@@ -692,7 +697,7 @@ fn the_menu_shows_the_page_while_the_person_searches(cx: &mut TestAppContext) {
     assert!(!app.page.shows("updates-check"));
     choose_check(&app);
     // It looks already, or has found nothing.
-    let page = ["updates-cancel", "updates-check"].map(|id| app.page.shows(id));
+    let page = ["updates-cancel", "updates-again"].map(|id| app.page.shows(id));
     assert!(page.contains(&true), "what the search found stands in its place");
 }
 
@@ -709,6 +714,67 @@ fn a_restart_starts_the_new_version(cx: &mut TestAppContext) {
     app.page.click("restart");
     app.cx.run_until_parked();
     assert_eq!(*app.installer.installed.lock().unwrap(), [("9.9.9".to_owned(), true)]);
+}
+
+/// The states change on another thread, so the window can hear of one and not of those between it and the last. The person hears of each: in
+/// the main window, and from the system while they work with another program.
+#[gpui::test]
+fn every_news_is_told_right_after_every_other(cx: &mut TestAppContext) {
+    use updates::{Error, Failed, Phase};
+    let info = |version: &str| updates::Info {
+        version: version.into(),
+        current_version: "1.0.0".into(),
+        notes: String::new(),
+        pub_date: None,
+        size: None,
+    };
+    let declined = Error::Refused {
+        refusal: Refusal::Declined,
+        way: Packaging::Deb,
+        detail: String::new(),
+    };
+    let foreign = Error::SignatureInvalid { detail: String::new() };
+    let download = |error| Phase::Failed {
+        work: Failed::Download { version: "2.0.0".into() },
+        error,
+        info: Some(info("2.0.0")),
+    };
+    let install = Phase::Failed {
+        work: Failed::Install { version: "2.0.0".into() },
+        error: declined,
+        info: None,
+    };
+    let all = [
+        (Phase::Available { info: info("2.0.0") }, "Version 2.0.0 is available.", ""),
+        (Phase::Available { info: info("3.0.0") }, "Version 3.0.0 is available.", ""),
+        (download(Error::Offline), "Version 2.0.0 could not be downloaded.", "network"),
+        (download(foreign), "Version 2.0.0 could not be downloaded.", "signature"),
+        (install, "Version 2.0.0 could not be installed.", "No password"),
+    ];
+    for (first, was, about) in &all {
+        for (second, is, why) in &all {
+            let app = App::new(cx, true);
+            let main = app.main();
+            VisualTestContext::from_window(main.window(), &app.cx).deactivate_window();
+            for phase in [first, second] {
+                app.cx.clone().update(|cx| updates::pretend_news(phase.clone(), cx));
+                app.cx.run_until_parked();
+            }
+            assert!(main.shows(is), "{is} after {was}");
+            assert!(is == was || !main.shows(was), "{was} is over: {is}");
+            // The system says only what went wrong, and the same news isn't told twice.
+            let mut wanted: Vec<_> = [(was, about), (is, why)].into_iter().filter(|(_, why)| !why.is_empty()).collect();
+            wanted.dedup();
+            let heard = app.toaster.shown();
+            assert_eq!(heard.len(), wanted.len(), "{is} after {was}: {heard:?}");
+            for (toast, (title, why)) in heard.iter().zip(wanted) {
+                assert!(
+                    toast.title.contains(title) && toast.body.contains(why),
+                    "{is} after {was}: {toast:?}"
+                );
+            }
+        }
+    }
 }
 
 #[gpui::test]
