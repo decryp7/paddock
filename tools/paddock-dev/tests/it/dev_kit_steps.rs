@@ -48,6 +48,7 @@ const NOT_KIT: &[&str] = &[
     "fix-items",
     "cache-audit",
     "role",
+    "board",
     "run-page",
     "schedule-skip",
     "scope",

@@ -32,7 +32,8 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
             None => None,
         };
         let fields = args.fields.into_fields(args.title);
-        Here::open()?.change(&format!("edit {}", args.id), |map, settings, now| {
+        // The board reads the state in the commit: work that was set aside is neither built nor reviewed (FORMAT.md).
+        Here::open()?.change(&devkit_roadmap::edit_says(args.id, state), |map, settings, now| {
             let mut said = Vec::new();
             if let Some(state) = state {
                 said.push(map.put(args.id, state, now)?);

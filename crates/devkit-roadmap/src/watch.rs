@@ -5,7 +5,7 @@ use crate::ends::{End, ends, search_words, start_of};
 use crate::entry::{Entry, State};
 use crate::roadmap::Roadmap;
 use crate::settings::Settings;
-use crate::sight::{Branch, Line, Sight};
+use crate::sight::{Branch, Line, Sight, Text};
 use crate::time::{DAY, Now, length, seconds};
 use crate::view::Warning;
 use crate::ways::{Stand, to_next};
@@ -27,6 +27,8 @@ pub(crate) struct Watch {
     pub unread: Vec<String>,
     /// How many more branches without an entry are from before `from`: not on the server, or with a commit lately.
     pub old_branches: usize,
+    /// The texts of the decision records, and why some could not be read.
+    pub records: (Vec<Text>, Vec<String>),
     /// The decision records whose text says that they are proposed.
     pub proposed: Vec<String>,
 }
@@ -374,7 +376,7 @@ fn records(w: &mut Watch, map: &Roadmap, settings: &Settings, sight: &dyn Sight)
         .flat_map(|e| &e.adr)
         .filter_map(|id| parts(id))
         .collect();
-    for text in texts {
+    for text in &texts {
         let Some((id, name, last)) = id_of(settings, &text.file) else {
             continue;
         };
@@ -389,6 +391,7 @@ fn records(w: &mut Watch, map: &Roadmap, settings: &Settings, sight: &dyn Sight)
             );
         }
     }
+    w.records = (texts, unread);
 }
 
 /// The name of an id and its last part: `site/amend/0012-b` is `site` and `0012-b`.

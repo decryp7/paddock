@@ -20,7 +20,9 @@ use paddock_cli::CliError;
 use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 
+mod ci_sight;
 mod machine;
+pub use ci_sight::CiSight;
 pub use machine::{Cleared, Machine, Merges};
 
 /// The git setting that names the folder.

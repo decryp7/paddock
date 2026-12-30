@@ -16,6 +16,7 @@
 
 pub mod artifact;
 pub mod artifact_upload;
+pub mod board;
 pub mod cache_audit;
 pub mod cancel;
 pub mod client;
@@ -30,6 +31,7 @@ pub mod infra;
 pub mod job_record;
 pub mod landing;
 pub mod logfind;
+pub mod main_state;
 pub mod nightly_hold;
 pub mod record;
 #[cfg(test)]
