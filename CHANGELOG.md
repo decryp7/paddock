@@ -25,9 +25,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### A file that is given as an address opens (roadmap 1928)
 
-- `paddock-window`: `launch::parse_file` is new. A file manager on Linux may start an app with `file:///home/x/my%20notes.md`. `parse_args` took that for a
-  relative path, found nothing there and opened nothing, without a word. It is the file's path now. An address of another computer, with more than a path or with
-  characters that an address can't have is refused, and the log says why. `launch::real` gives the paths that are there as they are; `existing` gives them as text.
+- `paddock-window`: `launch::parse_address` is new. A file manager on Linux may start an app with `file:///home/x/my%20notes.md`. `parse_args` took that for a
+  relative path, found nothing there and opened nothing, without a word. It is the file's path now.
+- What can't be opened is in `LaunchArgs::not_opened`, with the file's name and the reason: an address of another computer or of another kind (`smb://`), a damaged
+  one, or one more than the limit. `launch::real` says the same of each path that isn't there or can't be reached; `existing` gives the ones that are there, as text.
+  The apps with a web page drop such an address as before, and the log says why.
 
 ### A tray menu can hold entries with a tick (roadmap 1928)
 

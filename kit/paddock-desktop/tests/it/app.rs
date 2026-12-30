@@ -9,11 +9,13 @@ use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::instance::{Asked, InstanceError};
 use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::menus::{self, Entry, Menu};
+use paddock_desktop::notices::{self, SharedOsSettings, SystemClock};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Memory, QUIT_ID, TrayView, item};
 use paddock_desktop::windows::{self, Showing};
 use paddock_desktop::{safe_mode, settings};
 use paddock_env::{AppDirs, AppId, MapVars, Os};
+use paddock_health::notify::os::{FakeToaster, OsSettings};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -39,6 +41,14 @@ const LIGHT: Seen = Seen {
     scheme: Scheme::Light,
     contrast: Contrast::More,
 };
+
+struct Framed;
+
+impl Render for Framed {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Frame::new("Main").status("Ready", "")
+    }
+}
 
 struct Content;
 
@@ -136,6 +146,37 @@ fn a_file_given_as_an_address_is_opened_at_the_first_start_and_later(cx: &mut Te
     let heard = heard.borrow();
     assert_eq!(heard.len(), 1);
     same(&heard[0]);
+}
+
+/// Whoever clicked a file and sees nothing of it needs to know why, and what helps.
+#[gpui::test]
+fn what_cannot_be_opened_is_told_once_for_all_files(cx: &mut TestAppContext) {
+    let home = paddock_testkit::tempdir();
+    std::fs::write(home.path().join("notes.md"), "").unwrap();
+    let first = begin(&["smb://me:secret@nas/share/my%20film+1.mp4"], home.path()).unwrap().unwrap();
+    let (cx, heard) = run_with(cx, first, |cx| {
+        let program = notices::Program {
+            show: Box::new(|_| {}),
+            actions: Vec::new(),
+            settings: SharedOsSettings::new(OsSettings::default()),
+            list: None,
+            file: None,
+            clock: Arc::new(SystemClock),
+        };
+        notices::start(program, Arc::<FakeToaster>::default(), cx);
+        drop(windows::show("main", window_options(), cx, |_, cx| cx.new(|_| Framed)));
+        Ok(None)
+    });
+    let main = page("main", &cx).unwrap();
+    main.resize(900.0, 700.0);
+    assert!(main.shows("“my film+1.mp4” can't be opened"));
+    let later = ["notes.md", "gone.md", "file:///x/a?b", "a.md", "b.md", "c.md"];
+    assert!(begin(&later, home.path()).unwrap().is_none());
+    cx.run_until_parked();
+    assert_eq!(heard.borrow().last().unwrap().what.paths.len(), 1, "the one that is there opens");
+    assert!(main.shows("5 files can't be opened"));
+    // The one before is gone.
+    assert!(!main.shows("“my film+1.mp4” can't be opened"));
 }
 
 #[gpui::test]

@@ -84,35 +84,108 @@ pub fn parse_link(text: &str, schemes: &[&str]) -> Option<DeepLink> {
     })
 }
 
-/// The path in the address of a file (`file:///home/x/my%20notes.md`), as file managers on Linux and macOS write it. `None`: the text is no
-/// such address. An error says why the address is refused; nothing is guessed. Bytes that are no UTF-8 stay as they are.
-pub fn parse_file(text: &str) -> Option<Result<PathBuf, &'static str>> {
-    let start = text.as_bytes().get(..6)?;
-    start
-        .eq_ignore_ascii_case(b"file:/")
-        .then(|| file_path(text))
+/// Something that the app was asked to open and can't.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotOpened {
+    /// The last part of its path or address, for the person. A name or password in the address isn't in it.
+    pub name: String,
+    pub why: WhyNot,
 }
 
-fn file_path(text: &str) -> Result<PathBuf, &'static str> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyNot {
+    /// It is on another computer, or its address is of a kind that the app doesn't open.
+    Elsewhere,
+    /// Its address isn't one, for this reason.
+    Damaged(&'static str),
+    /// Nothing is there.
+    Missing,
+    /// Whether it is there can't be found out.
+    Unreachable,
+    /// More than [`MAX_PATHS`] files or [`MAX_LINKS`] links came at once.
+    TooMany,
+}
+
+impl NotOpened {
+    /// The log gets the reason, never the name.
+    fn new(name: String, why: WhyNot) -> Self {
+        log::warn!("Something that the app was opened with is left out: {why:?}");
+        Self { name, why }
+    }
+}
+
+/// The path in the address of a file (`file:///home/x/my%20notes.md`), as file managers on Linux and macOS write it. `None`: the text is no
+/// address. One that can't be opened says why; nothing is guessed. Bytes that are no UTF-8 stay as they are. Links of the app's own
+/// `schemes` are [`parse_link`]'s, which comes first: here they are damaged.
+pub fn parse_address(text: &str, schemes: &[&str]) -> Option<Result<PathBuf, NotOpened>> {
+    let (scheme, rest) = text.split_once(':')?;
+    let path = if scheme.eq_ignore_ascii_case("file") && rest.starts_with('/') {
+        file_path(text)
+    } else if is_scheme(scheme) && rest.starts_with("//") {
+        let own = schemes.contains(&scheme.to_ascii_lowercase().as_str());
+        Err(if own {
+            WhyNot::Damaged("it is no link of the app")
+        } else {
+            WhyNot::Elsewhere
+        })
+    } else {
+        return None;
+    };
+    Some(path.map_err(|why| NotOpened::new(name_in(rest), why)))
+}
+
+/// One letter is a drive of Windows.
+fn is_scheme(text: &str) -> bool {
+    text.len() > 1
+        && text.starts_with(|c: char| c.is_ascii_alphabetic())
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+}
+
+fn file_path(text: &str) -> Result<PathBuf, WhyNot> {
     // `Url` would drop the first and read the second as `/`. An address writes both as `%..`.
     if text.chars().any(|c| c.is_control() || c == '\\') {
-        return Err("it holds a character that an address can't have");
+        return Err(WhyNot::Damaged(
+            "it holds a character that an address can't have",
+        ));
     }
-    let url = url::Url::parse(text).map_err(|_| "it is damaged")?;
+    let url = url::Url::parse(text).map_err(|_| WhyNot::Damaged("it can't be read"))?;
     // `localhost` is gone by now.
     if url.host().is_some() {
-        return Err("the file is on another computer");
+        return Err(WhyNot::Elsewhere);
     }
     if url.query().is_some() || url.fragment().is_some() {
-        return Err("it has more than a path");
+        return Err(WhyNot::Damaged("it has more than a path"));
     }
     let path = url
         .to_file_path()
-        .map_err(|()| "it names no file of this computer")?;
+        .map_err(|()| WhyNot::Damaged("it names no file of this computer"))?;
     if path.as_os_str().as_encoded_bytes().contains(&0) {
-        return Err("its path holds a zero byte");
+        return Err(WhyNot::Damaged("its path holds a zero byte"));
     }
     Ok(path)
+}
+
+/// The last part of an address, from behind its scheme. It may be damaged.
+fn name_in(address: &str) -> String {
+    let place = address.split(['?', '#']).next().unwrap_or_default();
+    let (host, path) = match place.strip_prefix("//") {
+        Some(rest) => rest.split_once('/').unwrap_or((rest, "")),
+        None => ("", place),
+    };
+    let last = path.trim_end_matches('/').rsplit('/').next();
+    let Some(last) = last.filter(|l| !l.is_empty()) else {
+        // Without the name and password of whoever may open it.
+        return host.rsplit('@').next().unwrap_or_default().to_owned();
+    };
+    // `Url` decodes it. Windows takes no path without a drive.
+    url::Url::parse(&format!("file:///C:/{last}"))
+        .ok()
+        .and_then(|url| url.to_file_path().ok())
+        .as_deref()
+        .and_then(Path::file_name)
+        .map_or_else(|| last.to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
 /// What a command line asks for.
@@ -122,6 +195,8 @@ pub struct LaunchArgs {
     pub paths: Vec<PathBuf>,
     /// Links for the app's schemes.
     pub links: Vec<DeepLink>,
+    /// What can't be opened, as far as the words alone say it.
+    pub not_opened: Vec<NotOpened>,
     pub new_window: bool,
     pub new_instance: bool,
     pub safe_mode: bool,
@@ -133,25 +208,27 @@ impl LaunchArgs {
         if arg.is_empty() || arg.contains('\0') {
             return;
         }
-        let path = match parse_file(arg) {
-            Some(Ok(path)) => path,
-            Some(Err(why)) => {
-                log::warn!("The address of a file that the app was opened with is left out: {why}");
-                return;
+        if let Some(link) = parse_link(arg, schemes) {
+            if self.links.len() < MAX_LINKS {
+                self.links.push(link);
+            } else {
+                let name = name_in(link.url.split_once(':').unwrap_or_default().1);
+                self.not_opened.push(NotOpened::new(name, WhyNot::TooMany));
             }
-            None => resolve(arg, cwd),
-        };
-        match parse_link(arg, schemes) {
-            Some(link) if self.links.len() < MAX_LINKS => self.links.push(link),
-            Some(_) => {}
-            None if self.paths.len() < MAX_PATHS => self.paths.push(path),
-            None => {}
+            return;
+        }
+        match parse_address(arg, schemes).unwrap_or_else(|| Ok(resolve(arg, cwd))) {
+            Ok(path) if self.paths.len() < MAX_PATHS => self.paths.push(path),
+            Ok(path) => self
+                .not_opened
+                .push(NotOpened::new(name_of(&path), WhyNot::TooMany)),
+            Err(not) => self.not_opened.push(not),
         }
     }
 }
 
 /// Parses arguments (without the program name). Unknown flags are ignored; an argument that is a link for one of
-/// `schemes` is a link, every other one a path or the address of a file ([`parse_file`]).
+/// `schemes` is a link, every other one a path or an address ([`parse_address`]).
 pub fn parse_args<I: IntoIterator<Item = String>>(
     args: I,
     cwd: Option<&Path>,
@@ -188,29 +265,34 @@ pub fn wants_single_instance(args: &LaunchArgs, safe_mode_env: bool) -> bool {
     !args.new_instance && !args.safe_mode && !safe_mode_env
 }
 
-/// Existing paths only, canonicalized (the edge between the OS and the app).
+/// Each path as it really is, or why it can't be opened (the edge between the OS and the app).
 #[expect(
     clippy::disallowed_methods,
     reason = "an existing path resolved at the edge between the OS and the app; paddock-window has no paddock-env dependency to use winpath, WP-P2 moves it (ADR 0021 amendment 2026-11-11)"
 )]
-pub fn real(paths: &[PathBuf]) -> Vec<PathBuf> {
-    paths
-        .iter()
-        .filter_map(|p| match paddock_env::there(p.canonicalize()) {
-            paddock_env::There::Yes(real) => Some(real),
-            paddock_env::There::No => None,
+pub fn real(paths: &[PathBuf]) -> impl Iterator<Item = Result<PathBuf, NotOpened>> {
+    paths.iter().map(|path| {
+        let why = match paddock_env::there(path.canonicalize()) {
+            paddock_env::There::Yes(real) => return Ok(real),
+            paddock_env::There::No => WhyNot::Missing,
             paddock_env::There::NotKnown(why) => {
-                log::warn!("A file that the app was opened with is left out: {why}");
-                None
+                log::warn!("Whether a file is there can't be found out: {why}");
+                WhyNot::Unreachable
             }
-        })
-        .collect()
+        };
+        Err(NotOpened::new(name_of(path), why))
+    })
 }
 
-/// [`real`] as text, for the wire. A name that is no UTF-8 isn't kept whole.
+fn name_of(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
+/// The paths of [`real`] that are there, as text for the wire. A name that is no UTF-8 isn't kept whole.
 pub fn existing(paths: &[PathBuf]) -> Vec<String> {
     real(paths)
-        .iter()
+        .flatten()
         .map(|p| p.to_string_lossy().into_owned())
         .collect()
 }
@@ -409,8 +491,8 @@ mod tests {
         let a = parse_args(
             args(&[
                 "PITWALL://models/llama%20b?tab=files&x=1",
-                "https://example.com",
                 "C:\\logs\\a.log",
+                "a file://x",
             ]),
             None,
             SCHEMES,
@@ -418,8 +500,8 @@ mod tests {
         assert_eq!(
             a.paths,
             [
-                PathBuf::from("https://example.com"),
-                PathBuf::from("C:\\logs\\a.log")
+                PathBuf::from("C:\\logs\\a.log"),
+                PathBuf::from("a file://x"),
             ]
         );
         let link = &a.links[0];
@@ -438,6 +520,12 @@ mod tests {
         let many: Vec<String> = (0..40).map(|i| format!("pitwall://x/{i}")).collect();
         let b = parse_args(many, None, SCHEMES);
         assert_eq!((b.links.len(), b.paths.len()), (MAX_LINKS, 0));
+        assert_eq!(b.not_opened.len(), 40 - MAX_LINKS);
+        assert_eq!(b.not_opened[0], not("16", WhyNot::TooMany));
+        let many: Vec<String> = (0..=MAX_PATHS).map(|i| format!("{i}.md")).collect();
+        let c = parse_args(many, None, SCHEMES);
+        assert_eq!(c.paths.len(), MAX_PATHS);
+        assert_eq!(c.not_opened, [not("256.md", WhyNot::TooMany)]);
     }
 
     #[test]
@@ -450,7 +538,11 @@ mod tests {
             let here = address.replace("file:///", "file://localhost/");
             let one = address.replace("file:///", "FILE:/");
             for text in [&address, &here, &one] {
-                assert_eq!(parse_file(text), Some(Ok(path.clone())), "{text}");
+                assert_eq!(
+                    parse_address(text, SCHEMES),
+                    Some(Ok(path.clone())),
+                    "{text}"
+                );
                 let args = parse_args(args(&[text]), Some(Path::new("/work")), SCHEMES);
                 assert_eq!(args.paths, std::slice::from_ref(&path), "{text}");
             }
@@ -460,10 +552,11 @@ mod tests {
             "/x/file:/y",
             "file:notes.md",
             "file",
-            "pitwall://file:/x",
+            "C://x",
+            "a b://x",
             "\u{fc}\u{fc}\u{fc}",
         ] {
-            assert_eq!(parse_file(no), None, "{no}");
+            assert_eq!(parse_address(no, SCHEMES), None, "{no}");
         }
     }
 
@@ -471,41 +564,53 @@ mod tests {
     #[test]
     fn a_name_that_is_no_utf_8_keeps_its_bytes() {
         use std::os::unix::ffi::OsStrExt;
-        let path = parse_file("file:///x/caf%E9%5C.md").unwrap().unwrap();
+        let path = parse_address("file:///x/caf%E9%5C.md", SCHEMES)
+            .unwrap()
+            .unwrap();
         assert_eq!(path.as_os_str().as_bytes(), b"/x/caf\xE9\\.md");
+    }
+
+    fn not(name: &str, why: WhyNot) -> NotOpened {
+        let name = name.to_owned();
+        NotOpened { name, why }
     }
 
     #[test]
     fn an_address_that_names_no_file_here_is_refused_and_opens_nothing() {
+        use WhyNot::{Damaged, Elsewhere};
         let own = |rest: &str| {
             let path = std::env::temp_dir().join("a");
             format!("{}{rest}", url::Url::from_file_path(path).unwrap())
         };
-        for (bad, why) in [
+        let more = Damaged("it has more than a path");
+        let character = Damaged("it holds a character that an address can't have");
+        let link = Damaged("it is no link of the app");
+        for (bad, name, why) in [
+            ("file://server/x.md", "x.md", Elsewhere),
             (
-                "file://server/x.md".to_owned(),
-                "the file is on another computer",
+                "smb://me:secret@nas/share/my%20n@tes.md",
+                "my n@tes.md",
+                Elsewhere,
             ),
-            ("file://[x".to_owned(), "it is damaged"),
-            (own("?b"), "it has more than a path"),
-            (own("#b"), "it has more than a path"),
-            (own("%00"), "its path holds a zero byte"),
-            (
-                own("\nb"),
-                "it holds a character that an address can't have",
-            ),
-            (
-                own("\\b"),
-                "it holds a character that an address can't have",
-            ),
+            ("SFTP://nas/films/", "films", Elsewhere),
+            ("https://me:secret@example.com", "example.com", Elsewhere),
+            ("file://[x", "[x", Damaged("it can't be read")),
+            ("pitwall://me:secret@host/", "host", link),
+            (&own("?b"), "a", more),
+            (&own("#b"), "a", more),
+            (&own("%00"), "a\0", Damaged("its path holds a zero byte")),
+            (&own("\nb"), "ab", character),
         ] {
-            assert_eq!(parse_file(&bad), Some(Err(why)), "{bad}");
-            assert_eq!(
-                parse_args(args(&[&bad]), None, SCHEMES),
-                LaunchArgs::default(),
-                "{bad}"
-            );
+            let not = not(name, why);
+            assert_eq!(parse_address(bad, SCHEMES), Some(Err(not.clone())), "{bad}");
+            let only = LaunchArgs {
+                not_opened: vec![not],
+                ..LaunchArgs::default()
+            };
+            assert_eq!(parse_args(args(&[bad]), None, SCHEMES), only, "{bad}");
         }
+        let bad = parse_address(&own("\\b"), SCHEMES).unwrap().unwrap_err();
+        assert_eq!(bad.why, character);
     }
 
     #[test]
@@ -539,6 +644,17 @@ mod tests {
         let found = existing(&[here.join("src"), PathBuf::from("/does/not/exist")]);
         assert_eq!(found.len(), 1);
         assert!(Path::new(&found[0]).is_absolute());
+    }
+
+    #[test]
+    fn what_is_not_there_says_so_and_so_does_what_cannot_be_read() {
+        let folder = paddock_testkit::tempdir();
+        std::fs::write(folder.path().join("a.md"), "").unwrap();
+        let ask = |name: &str| real(&[folder.path().join(name)]).next().unwrap();
+        assert_eq!(ask("b.md"), Err(not("b.md", WhyNot::Missing)));
+        assert!(ask("a.md").is_ok());
+        // No system takes such a name, so none can say whether it is there.
+        assert_eq!(ask("c\0"), Err(not("c\0", WhyNot::Unreachable)));
     }
 
     #[test]

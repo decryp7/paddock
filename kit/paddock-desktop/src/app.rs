@@ -7,6 +7,7 @@ use crate::crash;
 use crate::frame::{Frame, window_options};
 use crate::instance::{Asked, Claim, First, claim};
 use crate::login;
+use crate::not_opened;
 use crate::system::{self, System};
 use crate::tray;
 use crate::windows::{self, Showing};
@@ -22,7 +23,7 @@ use gpui::{
 use paddock_env::{AppDirs, AppId};
 use paddock_log::{LogConfig, LogHandle, Logging};
 use paddock_startup::lifecycle::{InstanceScope, Lifecycle, Start};
-use paddock_window::launch::{DeepLink, LaunchArgs, parse_args, parse_file, parse_link, real, wants_single_instance};
+use paddock_window::launch::{DeepLink, LaunchArgs, NotOpened, parse_address, parse_args, parse_link, real, wants_single_instance};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -72,6 +73,8 @@ impl OpenRequest {
 pub struct Open {
     /// The files and links.
     pub what: OpenRequest,
+    /// What can't be opened. The kit tells the person by itself.
+    pub not_opened: Vec<NotOpened>,
     /// In a window of its own.
     pub new_window: bool,
     /// Without a window, only with the icon: the start at login.
@@ -80,38 +83,48 @@ pub struct Open {
 
 impl Open {
     fn of(args: LaunchArgs) -> Self {
-        Self {
-            what: OpenRequest {
-                paths: real(&args.paths),
-                links: args.links,
-            },
+        let mut open = Self {
+            not_opened: args.not_opened,
             new_window: args.new_window,
             hidden: args.hidden,
-        }
+            ..Self::default()
+        };
+        open.what.links = args.links;
+        open.look_for(&args.paths);
+        open
     }
 
     /// What macOS gives a running program: links of its own, and files as addresses.
     fn of_urls(urls: &[String], schemes: &[&str]) -> Self {
-        let file = |url: &String| match parse_file(url)? {
-            Ok(path) => Some(path),
-            Err(why) => {
-                log::warn!("the address of a file is left out: {why}");
-                None
+        let mut open = Self::default();
+        let mut paths = Vec::new();
+        for url in urls {
+            match parse_link(url, schemes) {
+                Some(link) => open.what.links.push(link),
+                None => match parse_address(url, schemes) {
+                    Some(Ok(path)) => paths.push(path),
+                    Some(Err(not)) => open.not_opened.push(not),
+                    None => log::warn!("the system told of something that is no address"),
+                },
             }
-        };
-        let paths: Vec<PathBuf> = urls.iter().filter_map(file).collect();
-        Self {
-            what: OpenRequest {
-                paths: real(&paths),
-                links: urls.iter().filter_map(|u| parse_link(u, schemes)).collect(),
-            },
-            ..Self::default()
+        }
+        open.look_for(&paths);
+        open
+    }
+
+    fn look_for(&mut self, paths: &[PathBuf]) {
+        for path in real(paths) {
+            match path {
+                Ok(path) => self.what.paths.push(path),
+                Err(not) => self.not_opened.push(not),
+            }
         }
     }
 
     fn add(&mut self, later: Self) {
         self.what.paths.extend(later.what.paths);
         self.what.links.extend(later.what.links);
+        self.not_opened.extend(later.not_opened);
     }
 
     /// A second start at login asks for nothing: the program runs.
@@ -263,6 +276,7 @@ impl Program {
             cx.set_restart_path(file);
         }
         let first = self.first.take();
+        let first_asked = self.open.not_opened.clone();
         cx.set_global(self);
         let (told, mut held) = first.map(|First { told, held }| (told, held)).unzip();
         cx.on_app_quit(move |cx| {
@@ -274,6 +288,7 @@ impl Program {
         .detach();
         let started = start(cx);
         if let Ok(showing) = &started {
+            not_opened::tell(&first_asked, cx);
             crash::close_after(showing.clone(), cx);
         }
         let failure = started.as_ref().err().map(|e| SharedString::from(format!("{e:#}")));
@@ -284,7 +299,10 @@ impl Program {
                     cx.update(|cx| match &failure {
                         Some(why) => failed(&spec, why.clone(), cx),
                         None if asked.is_nothing() => {}
-                        None => open(asked, cx),
+                        None => {
+                            not_opened::tell(&asked.not_opened, cx);
+                            open(asked, cx);
+                        }
                     });
                 }
             })
@@ -404,7 +422,10 @@ pub fn run(
                     .background_executor()
                     .spawn(async move { Open::of_urls(&urls, spec.schemes) })
                     .await;
-                cx.update(|cx| open(asked, cx));
+                cx.update(|cx| {
+                    not_opened::tell(&asked.not_opened, cx);
+                    open(asked, cx);
+                });
             }
         })
         .detach();
@@ -543,7 +564,7 @@ mod tests {
             "no link".into(),
         ];
         let open = Open::of_urls(&urls, &["sample"]);
-        assert_eq!(open.what.paths, real(&[file]));
+        assert_eq!(open.what.paths, real(&[file]).flatten().collect::<Vec<_>>());
         assert_eq!(open.what.paths.len(), 1);
         let links: Vec<_> = open.what.links.iter().map(|l| (l.host.as_str(), l.path.as_str())).collect();
         assert_eq!(links, [("open", "/llama")]);
