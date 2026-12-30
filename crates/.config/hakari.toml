@@ -13,7 +13,6 @@ platforms = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-wind
 
 [traversal-excludes]
 third-party = [
-    { name = "ts-rs" },
     # gitoxide (paddock-git's in-process reads, ADR 0108 G2): its own feature sets stay its own. Unified, its dependencies changed
     # the features of jiff, syn, zlib-rs and others for every crate (measured on perf/git-heavy-tests-2, 2026-11-18).
     { name = "gix" },

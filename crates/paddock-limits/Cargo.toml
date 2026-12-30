@@ -10,14 +10,9 @@ publish = ["decryp7"]
 [lib]
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
-[features]
-# The wire types' TypeScript declarations (ts-rs), for the generators of the apps and the test that checks them.
-ts = ["dep:ts-rs"]
-
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 log = "0.4"
-ts-rs = { version = "11.1", optional = true }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
 [dev-dependencies]

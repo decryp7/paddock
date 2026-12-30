@@ -162,7 +162,7 @@ match b.failed(clock.monotonic()) { Retry::After(d) => clock.wait(d, &token)?, R
 
 ## `paddock-limits` (ADR 0019, Debrief ADR 0065; plan 1.4 and B1)
 
-A leaf crate (serde; ts-rs behind the `ts` feature). API design: `docs/plans/debrief-1-2-api.md` section 4.6.
+A leaf crate (serde). API design: `docs/plans/debrief-1-2-api.md` section 4.6.
 
 - A limit stops work: `LimitExceeded { id, limit, reached, scope }`, message from `message(&Registry)`
   ("The plugin stopped: it reached 1,210 MiB; the limit (plugin.memory) is 1 GiB. Raise it in Settings -> ...").
@@ -173,7 +173,6 @@ A leaf crate (serde; ts-rs behind the `ts` feature). API design: `docs/plans/deb
   More than 32 cuts become 31 plus one `bounded.cuts` aggregate (`BUILTIN` registry row).
 - Each app or crate declares its rows (`LimitRow`) in one `Registry` and checks it in a test with `Registry::check()`.
 - Tests: `paddock_testkit::limit_case!` (stop and cut forms) and `assert_all_exercised`.
-- `--features ts` derives the TypeScript declarations (counts are `number`); the apps generate their own `limits.ts`.
 
 ## `paddock-commands` (plan S1)
 
@@ -712,7 +711,7 @@ cargo paddock-plugin verify dist/x.paddockplugin [--trust <public key text or fi
 
 Rule 20 as a pure library: the user types "grafic bilder" and finds `CompanyA.Graphic.Builder.exe`, or "memory pages" and finds
 `\\Memory\\Pages/sec`. The app's engine builds a `Catalogue` and exposes `search` as a command (the palette and the assistant
-call the command; the matching is never written in TypeScript).
+call the command; the window never matches by itself).
 
 ```rust
 use paddock_names::{Candidate, Catalogue, Entry, Style, group, vocabulary_from};
