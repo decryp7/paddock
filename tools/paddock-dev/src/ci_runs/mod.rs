@@ -30,6 +30,7 @@ pub mod infra;
 pub mod job_record;
 pub mod landing;
 pub mod logfind;
+pub mod main_state;
 pub mod nightly_hold;
 pub mod record;
 #[cfg(test)]

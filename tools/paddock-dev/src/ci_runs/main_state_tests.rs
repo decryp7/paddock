@@ -1,0 +1,343 @@
+use super::*;
+use crate::ci_runs::replay::dir_of;
+use crate::ci_runs::testutil::Fake;
+use serde_json::{Value, json};
+
+const API: &str = "https://gitea.invalid/api/v1/repos/example/tides";
+const AT: &str = "https://gitea.invalid/example/tides";
+
+/// A run as the server's list has it (the fields of its answer of 30 December 2026, with invented values).
+fn run(id: u64, file: &str, ended: &str) -> Value {
+    let going = ended.is_empty();
+    json!({
+        "id": id, "path": format!("{file}@refs/heads/main"), "event": "push", "head_branch": "main", "head_sha": "c0ffee",
+        "status": if going { "in_progress" } else { "completed" }, "conclusion": if going { Value::Null } else { ended.into() },
+        "created_at": "2026-03-02T09:00:00+08:00",
+        "completed_at": if going { "1970-01-01T08:00:00+08:00" } else { "2026-03-02T09:10:00+08:00" },
+        "run_attempt": 1, "display_title": "tides",
+    })
+}
+
+fn runs(all: &[Value]) -> Value {
+    json!({"total_count": all.len(), "workflow_runs": all})
+}
+
+fn workflows(files: &[&str]) -> Value {
+    let all: Vec<Value> = files
+        .iter()
+        .map(|f| json!({"id": f, "path": format!(".gitea/workflows/{f}"), "state": "active"}))
+        .collect();
+    json!({"total_count": all.len(), "workflows": all})
+}
+
+fn client(f: &mut Fake) -> Client<'_> {
+    Client::new(f, "https://gitea.invalid", "example/tides", "t")
+}
+
+/// A server with these runs of main and these workflows on it.
+fn server(all: &[Value], files: &[&str]) -> Fake {
+    let mut f = Fake::default();
+    f.json(&format!("{API}/actions/runs?branch=main&limit=50&page=1"), runs(all));
+    f.json(&format!("{API}/actions/workflows"), workflows(files));
+    f
+}
+
+fn by_workflows(f: &mut Fake, own: Option<u64>) -> Seen<Main> {
+    main_state(&mut client(f), AT, Judged::ByWorkflows { own })
+}
+
+/// 2 March 2026, 01:00 UTC, and ten minutes later.
+const BEGAN: i64 = 1_772_413_200;
+const ENDED: i64 = BEGAN + 600;
+
+#[test]
+fn main_is_as_good_as_the_newest_run_of_each_workflow_it_still_has() {
+    use MainState::{Green, Red, Running};
+    let (check, tide) = ("check.yml", "tide.yml");
+    for (all, own, state, of, says) in [
+        (
+            vec![run(9, check, "success"), run(8, check, "failure")],
+            None,
+            Green,
+            9,
+            "the newest run of check.yml; no run of tide.yml among the newest 2 runs of main",
+        ),
+        (
+            vec![run(9, check, "success"), run(8, tide, "failure"), run(7, tide, "success")],
+            None,
+            Red,
+            8,
+            "tide.yml",
+        ),
+        (
+            vec![run(9, check, ""), run(8, tide, "failure"), run(7, check, "success")],
+            None,
+            Red,
+            8,
+            "tide.yml",
+        ),
+        (
+            vec![run(9, check, ""), run(8, tide, "success"), run(7, check, "failure")],
+            None,
+            Running,
+            9,
+            "check.yml; the last one that ended, run 7, was red",
+        ),
+        (
+            vec![run(9, check, ""), run(8, tide, "success")],
+            None,
+            Running,
+            9,
+            "check.yml; none before it has ended",
+        ),
+        // Cancelled and skipped say nothing; the list need not be in order.
+        (
+            vec![
+                run(6, tide, "success"),
+                run(7, check, "failure"),
+                run(9, check, "cancelled"),
+                run(8, check, "skipped"),
+            ],
+            None,
+            Red,
+            7,
+            "check.yml",
+        ),
+        // A workflow that main has no more.
+        (
+            vec![run(9, "gone.yml", "failure"), run(8, check, "success"), run(7, tide, "success")],
+            None,
+            Green,
+            8,
+            "the newest run of check.yml and tide.yml",
+        ),
+        (
+            vec![run(9, check, ""), run(8, check, "success"), run(7, tide, "success")],
+            Some(9),
+            Green,
+            8,
+            "the newest run of check.yml and tide.yml; the run that made this page is not counted",
+        ),
+    ] {
+        let got = by_workflows(&mut server(&all, &[check, tide]), own).unwrap();
+        assert_eq!((got.state, got.says.as_str()), (state, says));
+        let want = Run {
+            name: format!("run {of}"),
+            address: format!("https://gitea.invalid/example/tides/actions/runs/{of}"),
+        };
+        assert_eq!(got.run, Some(want), "{says}");
+        assert_eq!(got.at, Some(if state == Running { BEGAN } else { ENDED }), "{says}");
+    }
+}
+
+/// None of these may look green: each says why nobody knows.
+#[test]
+fn what_the_server_does_not_say_is_not_known_with_the_reason() {
+    let green = || server(&[run(9, "check.yml", "success")], &["check.yml"]);
+    assert_eq!(by_workflows(&mut green(), None).unwrap().state, MainState::Green, "the control");
+    let listed = format!("{API}/actions/runs?branch=main&limit=50&page=1");
+    let files = format!("{API}/actions/workflows");
+    let refused = "curl exited with 22: The requested URL returned error: 401";
+    let gone = "curl exited with 22: The requested URL returned error: 404";
+    let other =
+        json!({"id": 5, "head_branch": "tide", "path": "check.yml@refs/heads/tide", "status": "completed", "conclusion": "success"});
+    let mut cases: Vec<(Fake, Option<u64>, &str)> = vec![
+        (
+            server(&[], &["check.yml"]),
+            None,
+            "no run of its 1 workflows among the newest 0 runs of main",
+        ),
+        (server(&[run(9, "check.yml", "success")], &[]), None, "no run of its 0 workflows"),
+        (
+            server(&[run(9, "check.yml", "success")], &["check.yml"]),
+            Some(9),
+            "no run of its 1 workflows",
+        ),
+        (
+            server(&[run(9, "check.yml", "odd")], &["check.yml"]),
+            None,
+            "run 9 ended with \"odd\"",
+        ),
+        (
+            server(&[run(9, "check.yml", ""), run(8, "check.yml", "odd")], &["check.yml"]),
+            None,
+            "run 8 ended with \"odd\"",
+        ),
+        (
+            server(&[other], &["check.yml"]),
+            None,
+            "the server gave run 5, which is none of them",
+        ),
+    ];
+    for (url, error, why) in [
+        (&listed, refused, "401"),
+        (&listed, gone, "no list of runs here"),
+        (&files, refused, "401"),
+        (&files, gone, "no list of workflows here"),
+    ] {
+        let mut f = green();
+        f.error(url, error);
+        cases.push((f, None, why));
+    }
+    for (url, body, why) in [
+        (&listed, json!({"total_count": 1}), "holds no list of runs"),
+        (&files, json!({"total_count": 1}), "cannot be read"),
+        (
+            &files,
+            json!({"total_count": 2, "workflows": workflows(&["check.yml"])["workflows"]}),
+            "names 1 of 2",
+        ),
+        (
+            &files,
+            json!({"workflows": workflows(&["check.yml"])["workflows"]}),
+            "names 1 of an unknown number",
+        ),
+    ] {
+        cases.push((green().with(url, body), None, why));
+    }
+    for (mut f, own, why) in cases {
+        let got = by_workflows(&mut f, own).unwrap_err();
+        assert!(got.contains(why), "{got}, wanted {why}");
+    }
+}
+
+/// The project: main's newest commit is `c0ffee`, and the reader of landings says `verdict` of it.
+fn project(f: &mut Fake, verdict: Verdict) -> Seen<Main> {
+    let mut asked = Vec::new();
+    let got = counting_run(&mut client(f), AT, "ci.yml", &mut |_, sha| {
+        asked.push(sha.to_string());
+        verdict.clone()
+    });
+    assert!(asked.is_empty() || asked == ["c0ffee"], "{asked:?}");
+    got
+}
+
+fn with_head(all: &[Value]) -> Fake {
+    let mut f = server(all, &[]);
+    f.json(&format!("{API}/branches/main"), json!({"commit": {"id": "c0ffee"}}));
+    f.json(&format!("{API}/actions/runs?head_sha=c0ffee&limit=50&page=1"), runs(all));
+    for r in all {
+        f.json(&format!("{API}/actions/runs/{}", r["id"]), r.clone());
+    }
+    f
+}
+
+#[test]
+fn the_project_is_judged_as_a_landing_reads_the_newest_commit() {
+    // A newer red run of another workflow says nothing.
+    let all = [
+        run(9, "mutants.yml", "failure"),
+        run(8, "ci.yml", "success"),
+        run(7, "ci.yml", "failure"),
+    ];
+    let what = "the counting run of its newest commit";
+    let item = crate::ci_runs::green::FixItem {
+        job: "j".into(),
+        job_id: 1,
+        test: "t".into(),
+        url: "u".into(),
+        measured: "m".into(),
+    };
+    let twice = "; 1 test passed only at the second try";
+    for (verdict, state, of, says) in [
+        (Verdict::Green { run: 8 }, MainState::Green, 8, what.to_string()),
+        (
+            Verdict::GreenWithFixItems { run: 8, items: vec![item] },
+            MainState::Green,
+            8,
+            format!("{what}{twice}"),
+        ),
+        (
+            Verdict::Red {
+                run: Some(7),
+                reason: "a test failed".into(),
+            },
+            MainState::Red,
+            7,
+            what.to_string(),
+        ),
+    ] {
+        let got = project(&mut with_head(&all), verdict).unwrap();
+        assert_eq!((got.state, got.says, got.at), (state, says, Some(ENDED)));
+        assert_eq!(got.run.unwrap().name, format!("run {of}"));
+    }
+}
+
+#[test]
+fn a_project_whose_run_goes_on_is_running_and_every_other_doubt_is_not_known() {
+    let doubt = || Verdict::NotMeasured("its log cannot be read".into());
+    let all = [run(9, "mutants.yml", ""), run(8, "ci.yml", ""), run(7, "ci.yml", "success")];
+    let got = project(&mut with_head(&all), doubt()).unwrap();
+    assert_eq!((got.state, got.at), (MainState::Running, Some(BEGAN)));
+    assert_eq!(got.run.unwrap().name, "run 8");
+    assert!(got.says.ends_with("; the last one that ended, run 7, was green"), "{}", got.says);
+
+    // Nothing of its workflow goes on: the doubt is the answer.
+    let still = project(&mut with_head(&[run(9, "mutants.yml", ""), run(7, "ci.yml", "success")]), doubt());
+    assert_eq!(still, Err("its log cannot be read".into()));
+    let partial = Verdict::Red {
+        run: None,
+        reason: "no full run".into(),
+    };
+    assert_eq!(project(&mut with_head(&all), partial), Err("no full run".into()));
+    assert!(project(&mut Fake::default(), doubt()).unwrap_err().contains("no branch main here"));
+    let mut lost = with_head(&all);
+    lost.remove_json(&format!("{API}/actions/runs/7"));
+    assert!(
+        project(&mut lost, Verdict::Green { run: 7 })
+            .unwrap_err()
+            .contains("no longer shows run 7")
+    );
+}
+
+/// The real reader on a recorded landing: the whole way from the branch to the line.
+#[test]
+fn a_recorded_run_of_the_newest_commit_is_read_as_a_landing_reads_it() {
+    let dir = dir_of("green-full-v3");
+    let recorded: Value = serde_json::from_slice(&std::fs::read(dir.join("run-9180.json")).unwrap()).unwrap();
+    let sha = recorded["head_sha"].as_str().unwrap();
+    let mut f = Fake::from_dir(&dir, "example/tides");
+    f.json(&format!("{API}/branches/main"), json!({"commit": {"id": sha}}));
+    f.json(
+        &format!("{API}/actions/runs?head_sha={sha}&limit=50&page=1"),
+        runs(&std::slice::from_ref(&recorded)),
+    );
+    let by = Judged::AsLandings {
+        workflow: "ci.yml",
+        root: &dir,
+    };
+    let got = main_state(&mut client(&mut f), AT, by).unwrap();
+    assert_eq!((got.state, got.run.unwrap().name.as_str()), (MainState::Green, "run 9180"));
+    // Without the logs of its jobs nobody can say that it tested everything.
+    let mut f = Fake::default();
+    f.json(&format!("{API}/branches/main"), json!({"commit": {"id": sha}}));
+    f.json(&format!("{API}/actions/runs?head_sha={sha}&limit=50&page=1"), runs(&[recorded]));
+    assert!(main_state(&mut client(&mut f), AT, by).is_err());
+}
+
+#[test]
+fn only_the_server_s_own_word_makes_a_run_private() {
+    let of = |body: Value| {
+        let mut f = Fake::default();
+        f.json(&format!("{API}/actions/runs/9"), body);
+        client(&mut f).run_is_private(9)
+    };
+    let named = |private: Value| json!({"id": 9, "repository": {"full_name": "example/tides", "private": private}});
+    assert_eq!(of(named(json!(true))), Ok(true));
+    assert_eq!(of(named(json!(false))), Ok(false));
+    for bad in [
+        named(Value::Null),
+        named(json!("true")),
+        json!({"id": 9}),
+        json!({"id": 9, "repository": {"private": true}}),
+        json!({"id": 9, "repository": {"full_name": "example/other", "private": true}}),
+    ] {
+        assert!(of(bad.clone()).is_err(), "{bad}");
+    }
+    assert!(
+        client(&mut Fake::default())
+            .run_is_private(9)
+            .unwrap_err()
+            .contains("shows no run 9")
+    );
+}
