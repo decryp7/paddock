@@ -1,13 +1,13 @@
 //! The button. `clippy.toml` refuses GPUI Kit's own, so that every page has the one of the design guide (section 8).
 
 use crate::theme::Theme;
+use crate::tip::tip;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, accesskit, div, px, transparent_black,
 };
 use gpui_kit::base::Button as Plain;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName};
 
 /// What a button is for.
@@ -302,6 +302,6 @@ impl RenderOnce for IconButton {
             })
             .child(Icon::new(self.icon).size(px(16.0)))
             .children(ring)
-            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+            .tooltip(tip(name))
     }
 }

@@ -1,7 +1,7 @@
 //! The page with the tables: a tree of folders, and 50 million rows of a log. Nothing of it is stored; a row is made from its number.
 
 use crate::card::{column, text};
-use gpui::component::menu::{PopupMenu, PopupMenuItem};
+use gpui::menu::Entry;
 use gpui::number::{Region, Thousand};
 use gpui::table::{Branch, Column, Order, Rows, Sort, Table, Width};
 use gpui::theme::Theme;
@@ -226,12 +226,12 @@ impl Rows for Events {
         self.down = by.order == Order::Down;
     }
 
-    fn menu(&self, key: &u64, menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
-        let Some(place) = self.place(key) else { return menu };
+    fn menu(&self, key: &u64, cx: &App) -> Vec<Entry> {
+        let Some(place) = self.place(key) else { return Vec::new() };
         let message = self.text(place, "message", cx);
-        menu.item(PopupMenuItem::new("Copy message").on_click(move |_, _, cx| {
+        vec![Entry::new("Copy message", move |_, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(message.to_string()));
-        }))
+        })]
     }
 }
 

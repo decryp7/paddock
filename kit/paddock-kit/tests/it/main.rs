@@ -10,7 +10,18 @@ mod chart;
 mod contrast;
 mod folder;
 mod glob;
+mod menu;
 mod page;
 mod parts;
 mod table;
 mod theme;
+
+use gpui::{AppContext, Context, Render, TestAppContext, WindowHandle, WindowOptions};
+
+/// Opens a window with this view.
+#[expect(clippy::disallowed_methods, reason = "a window in memory, below the crate that opens windows")]
+fn open<V: Render>(cx: &TestAppContext, view: impl FnOnce(&mut Context<V>) -> V + 'static) -> WindowHandle<V> {
+    cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(view)).detach());
+    cx.run_until_parked();
+    cx.windows()[0].downcast().unwrap()
+}

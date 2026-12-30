@@ -67,7 +67,13 @@ pub fn set_items(items: Vec<Item>, cx: &App) -> Result<()> {
     now_shown(cx)
 }
 
-fn check(items: &[Item]) -> Result<()> {
+/// Whether the system shows the item with this id. Windows may refuse an icon without a word, for example at login. One that isn't there is made
+/// again when it is taken out of the items and put back. macOS always says yes for an icon that was made: nobody can ask it.
+pub fn shows(id: &str, cx: &App) -> bool {
+    cx.global::<Tray>().icon.shows(id)
+}
+
+pub(super) fn check(items: &[Item]) -> Result<()> {
     anyhow::ensure!(items.len() <= MAX_ITEMS, "{} icons are more than {MAX_ITEMS}", items.len());
     let mut ids = HashSet::new();
     for item in items {

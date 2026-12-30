@@ -421,10 +421,7 @@ fn a_hidden_panel_shows_until_a_click_elsewhere_or_escape(cx: &mut TestAppContex
 #[gpui::test]
 fn the_person_moves_panels_with_the_menu_and_the_buttons(cx: &mut TestAppContext) {
     let bench = bench(cx);
-    let menu = bench.page.bounds("panel-sample.files").unwrap();
-    // The menu's button is at the right end of the tabs.
-    bench.page.click_at(gpui::point(menu.right() - px(18.0), menu.top() - px(14.0)));
-    bench.page.press("down down enter");
+    bench.page.click("menu-sample.files").press("down down enter");
     assert_eq!(bench.place("sample.files"), Place::Floating);
     bench.page.click("hide-sample.files");
     assert_eq!(bench.place("sample.files"), Place::Hidden);

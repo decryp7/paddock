@@ -8,18 +8,17 @@ pub use columns::{Column, Order, PAD, Width, fit};
 pub use scroll::{Scroll, THUMB};
 
 use crate::button::{Button, Kind, focus_ring};
+use crate::menu::{self, At, Entry};
 use crate::number::Region;
 use crate::text::t;
 use crate::theme::{Contrast, TextSize, Theme};
+use crate::tip::{named, tip};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    Pixels, Point, Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, anchored, canvas, deferred,
-    div, point, px, size,
+    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, size,
 };
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, input};
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -82,10 +81,10 @@ pub trait Rows: Sized + 'static {
     }
     /// The person opens or folds a row.
     fn toggle(&mut self, _place: u64, _cx: &mut App) {}
-    /// Adds what can be done with a row. A menu without entries doesn't open. It stays open while the rows change, so an entry keeps the key
-    /// and never a place.
-    fn menu(&self, _key: &Self::Key, menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>) -> PopupMenu {
-        menu
+    /// What can be done with a row. A menu without entries doesn't open. It stays open while the rows change, so an entry keeps the key and
+    /// never a place.
+    fn menu(&self, _key: &Self::Key, _cx: &App) -> Vec<Entry> {
+        Vec::new()
     }
 }
 
@@ -139,7 +138,7 @@ pub struct Table<R: Rows> {
     /// The pointer's distance from the top of the thumb while it is held.
     thumb: Option<f64>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
-    menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
+    menu: menu::Open,
     focus: FocusHandle,
 }
 
@@ -437,18 +436,10 @@ impl<R: Rows> Table<R> {
         }
     }
 
-    fn open_menu(&mut self, menu: Entity<PopupMenu>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if menu.read(cx).is_empty() {
-            return;
-        }
-        menu.focus_handle(cx).focus(window, cx);
-        let closed = cx.subscribe_in(&menu, window, |table, _, _: &DismissEvent, window, cx| {
-            table.menu = None;
-            table.focus.focus(window, cx);
-            cx.notify();
-        });
-        self.menu = Some((menu, at, closed));
-        cx.notify();
+    fn open_menu(&mut self, entries: Vec<Entry>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        // The keys of the table act again after the menu, wherever the keyboard was before.
+        self.focus.focus(window, cx);
+        menu::open(entries, At::Point(at), None, |table: &mut Self| &mut table.menu, self, window, cx);
         cx.stop_propagation();
     }
 
@@ -460,23 +451,17 @@ impl<R: Rows> Table<R> {
         if !self.range().is_some_and(|r| r.contains(&place)) {
             self.choose(place, false, cx);
         }
-        let menu = PopupMenu::build(window, cx, |menu, window, cx| self.rows.menu(&key, menu, window, cx));
-        self.open_menu(menu, at, window, cx);
+        self.open_menu(self.rows.menu(&key, cx), at, window, cx);
     }
 
     fn open_column_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let table = cx.weak_entity();
-        let menu = PopupMenu::build(window, cx, |menu, _, _| {
-            self.columns.iter().filter(|c| c.optional).fold(menu, |menu, c| {
-                let (table, id) = (table.clone(), c.id);
-                let item = PopupMenuItem::new(c.title.clone())
-                    .checked(self.wanted(c))
-                    // A table that is gone has no columns to choose.
-                    .on_click(move |_, _, cx| drop(table.update(cx, |t, cx| t.turn_column(id, cx))));
-                menu.item(item)
-            })
+        let entries = self.columns.iter().filter(|c| c.optional).map(|c| {
+            let (table, id) = (table.clone(), c.id);
+            // A table that is gone has no columns to choose.
+            Entry::new(c.title.clone(), move |_, cx| drop(table.update(cx, |t, cx| t.turn_column(id, cx)))).checked(self.wanted(c))
         });
-        self.open_menu(menu, at, window, cx);
+        self.open_menu(entries.collect(), at, window, cx);
     }
 
     fn turn_column(&mut self, id: &'static str, cx: &mut Context<Self>) {
@@ -580,13 +565,11 @@ impl<R: Rows> Table<R> {
                         .hover(|s| s.text_color(c.text))
                         .on_click(cx.listener(move |table, _, _, cx| table.sort_by(id, first, cx)))
                 })
-                .when_some(column.about.clone(), |d, about| {
-                    d.tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
-                })
+                .when_some(column.about.clone(), |d, about| d.tooltip(tip(about)))
         });
         let choose = self.columns.iter().any(|c| c.optional).then(|| {
             more("table-columns", theme)
-                .tooltip(|window, cx| Tooltip::new(t("table-columns")).build(window, cx))
+                .tooltip(tip(t("table-columns")))
                 .on_click(cx.listener(|table, e: &gpui::ClickEvent, window, cx| table.open_column_menu(e.position(), window, cx)))
         });
         text(theme.text.label)
@@ -917,12 +900,7 @@ fn words(id: impl Into<gpui::ElementId>, text: SharedString, weight: FontWeight,
         .min_w(px(0.0))
         .truncate()
         .child(text.clone())
-        .when(cut, |d| {
-            d.tooltip(move |window, cx| {
-                let whole = text.clone();
-                Tooltip::element(move |_, _| div().debug_selector(|| "whole-text".into()).child(whole.clone())).build(window, cx)
-            })
-        })
+        .when(cut, |d| d.tooltip(named("whole-text", text)))
         .into_any_element()
 }
 
@@ -930,13 +908,6 @@ impl<R: Rows> Render for Table<R> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *Theme::get(cx);
         let table = cx.entity();
-        let menu = self.menu.as_ref().map(|(menu, at, _)| {
-            let menu = anchored()
-                .position(*at)
-                .snap_to_window_with_margin(theme.space.s2)
-                .child(framed(menu.clone(), &theme));
-            deferred(menu).with_priority(1)
-        });
         text(theme.text.body)
             .id("table")
             .debug_selector(|| "table".into())
@@ -961,17 +932,6 @@ impl<R: Rows> Render for Table<R> {
                 )
                 .size_full(),
             )
-            .children(menu)
+            .children(menu::shown(&self.menu))
     }
-}
-
-/// GPUI Kit draws a faint edge around a menu. In more contrast this one stands around it.
-fn framed(menu: Entity<PopupMenu>, theme: &Theme) -> Div {
-    let more = theme.look.contrast == Contrast::More;
-    div()
-        .debug_selector(|| "menu-frame".into())
-        .when(more, |d| {
-            d.border_1().border_color(theme.colors.border_strong).rounded(theme.radius.control)
-        })
-        .child(menu)
 }

@@ -2,6 +2,8 @@
 //!
 //! A test never makes one: it would stand on the desktop of whoever runs it.
 
+#[cfg(windows)]
+mod by_number;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(any(target_os = "macos", windows))]
@@ -57,16 +59,35 @@ enum Look {
     Drawn(Item),
 }
 
+/// The longest text under the pointer that Windows shows, in its own units: 128 with the zero that ends it.
+const MAX_HINT: usize = 127;
+
+/// The text under the pointer, cut where Windows would lose its end.
+fn hint(text: &str) -> String {
+    if text.encode_utf16().count() <= MAX_HINT {
+        return text.into();
+    }
+    // One unit is for the sign that says that something is missing.
+    let mut used = 1;
+    let fits = |c: &char| {
+        used += c.len_utf16();
+        used <= MAX_HINT
+    };
+    let mut cut: String = text.chars().take_while(fits).collect();
+    cut.push('\u{2026}');
+    cut
+}
+
 /// The icons to show.
 fn faces(view: &TrayView, items: &[Item]) -> Vec<Face> {
     let own = Face {
         item: None,
-        tooltip: view.tooltip.clone(),
+        tooltip: hint(&view.tooltip),
         look: Look::Named(view.icon.clone()),
     };
     let drawn = items.iter().map(|i| Face {
         item: Some(i.id.clone()),
-        tooltip: i.tooltip.clone(),
+        tooltip: hint(&i.tooltip),
         look: Look::Drawn(i.clone()),
     });
     if items.is_empty() { vec![own] } else { drawn.collect() }
@@ -93,4 +114,36 @@ pub(super) fn foreground() -> Option<String> {
     };
     let length = usize::try_from(length).ok().filter(|n| *n > 0)?;
     Some(String::from_utf16_lossy(name.get(..length)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_text_under_the_pointer_is_cut_where_windows_loses_its_end() {
+        let long = |text: &str| hint(&text.repeat(300));
+        assert_eq!(hint("CPU 40 %"), "CPU 40 %");
+        assert_eq!(hint(&"x".repeat(127)), "x".repeat(127));
+        assert_eq!(long("x"), "x".repeat(126) + "\u{2026}");
+        // A sign that takes two units stays whole.
+        assert_eq!(long("\u{1f3ce}"), "\u{1f3ce}".repeat(63) + "\u{2026}");
+        assert_eq!(long("x\u{1f3ce}"), "x\u{1f3ce}".repeat(42) + "\u{2026}");
+    }
+
+    #[test]
+    fn every_icon_has_a_text_that_windows_takes() {
+        let long = "\u{1f3ce}".repeat(110);
+        let item = Item {
+            id: "cpu".into(),
+            tooltip: long.clone(),
+            pictures: vec![],
+            shape_only: true,
+        };
+        let view = TrayView::new(&long, vec![], "");
+        for faces in [faces(&view, &[]), faces(&view, &[item])] {
+            assert_eq!(faces.len(), 1);
+            assert_eq!(faces[0].tooltip.encode_utf16().count(), MAX_HINT);
+        }
+    }
 }

@@ -119,9 +119,14 @@ impl Program {
         cx.try_global()
     }
 
+    /// Whether this run is in safe mode. Then it may stand beside a normal one.
+    pub fn is_safe(cx: &App) -> bool {
+        Self::get(cx).is_some_and(|p| p.life.mode() == Mode::Safe)
+    }
+
     /// The folder for what the program remembers. None in safe mode, which begins as if nothing was remembered, and none in a test.
     pub(crate) fn config_folder(cx: &App) -> Option<&Path> {
-        Self::get(cx).filter(|p| p.life.mode() != Mode::Safe).map(|p| p.dirs.config())
+        Self::get(cx).filter(|_| !Self::is_safe(cx)).map(|p| p.dirs.config())
     }
 
     /// Begins a run with these folders. `None`: another one runs already and has taken over what this start was asked for.

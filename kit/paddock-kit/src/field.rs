@@ -1,15 +1,18 @@
 //! A field of a form: its label sits in the notch of its edge and stays there; below it stands what it is about, or what is wrong with it
 //! (design guide, "Forms"). The control inside is GPUI Kit's, without an edge of its own.
 
+use crate::menu::{self, At};
 use crate::theme::Theme;
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderOnce, SharedString, Styled, Window, div, px,
+    AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Window, accesskit, canvas, div, px,
 };
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
-use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
-use gpui_kit::component::select::{Select, SelectState};
-use gpui_kit::component::{Icon, IconName, IndexPath};
+use gpui_kit::component::{Icon, IconName};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// The fewest and the most lines that a field of several lines shows; more of them scroll.
 const LINES: (usize, usize) = (3, 12);
@@ -23,36 +26,115 @@ pub struct Entry {
     pub label: SharedString,
 }
 
-impl SearchableListItem for Entry {
-    type Value = String;
+/// The person chose the entry with this value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chosen(pub String);
 
-    fn title(&self) -> SharedString {
-        self.label.clone()
-    }
+/// The state of a list that opens and gives one of its entries. For a few: they all stand in one menu, and nothing searches them.
+pub struct Choice {
+    entries: Vec<Entry>,
+    now: Option<usize>,
+    focus: FocusHandle,
+    menu: menu::Open,
+    /// Where its field stands.
+    field: Rc<Cell<Bounds<Pixels>>>,
+}
 
-    fn display_title(&self) -> Option<AnyElement> {
-        let value = self.value.clone();
-        let title = div().debug_selector(move || format!("chosen-{value}")).child(self.label.clone());
-        Some(title.into_any_element())
-    }
+impl EventEmitter<Chosen> for Choice {}
 
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let value = self.value.clone();
-        div().debug_selector(move || format!("entry-{value}")).child(self.label.clone())
-    }
-
-    fn value(&self) -> &String {
-        &self.value
+impl Focusable for Choice {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
-/// The state of a list that opens and gives one of its entries. It emits `SelectEvent::Confirm` when the person chose.
-pub type Choice = SelectState<SearchableVec<Entry>>;
+impl Choice {
+    /// A choice of these entries; `now` is the value of the chosen one.
+    pub fn new(entries: Vec<Entry>, now: &str, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            entries,
+            now: None,
+            focus: cx.focus_handle().tab_stop(true),
+            menu: None,
+            field: Rc::default(),
+        };
+        this.set(now, cx);
+        this
+    }
 
-/// A [`Choice`] of these entries; `now` is the chosen one.
-pub fn choice(entries: Vec<Entry>, now: &str, window: &mut Window, cx: &mut Context<Choice>) -> Choice {
-    let at = entries.iter().position(|e| e.value == now);
-    SelectState::new(SearchableVec::new(entries), at.map(|row| IndexPath::default().row(row)), window, cx)
+    /// Shows the entry with this value as the chosen one, or none.
+    pub fn set(&mut self, value: &str, cx: &mut Context<Self>) {
+        self.now = self.entries.iter().position(|e| e.value == value);
+        cx.notify();
+    }
+
+    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        let this = cx.weak_entity();
+        let entries = self.entries.iter().enumerate().map(|(i, entry)| {
+            let (this, value) = (this.clone(), entry.value.clone());
+            let choose = move |_: &mut Window, cx: &mut App| {
+                // Without its field nobody waits for the answer.
+                let _ = this.update(cx, |choice, cx| {
+                    choice.set(&value, cx);
+                    cx.emit(Chosen(value.clone()));
+                });
+            };
+            menu::Entry::new(entry.label.clone(), choose)
+                .id(format!("entry-{}", entry.value))
+                .checked(self.now == Some(i))
+        });
+        let (entries, at): (Vec<_>, _) = (entries.collect(), At::Under(self.field.get()));
+        menu::open(entries, at, self.now, |choice: &mut Self| &mut choice.menu, self, window, cx);
+    }
+
+    /// A press in the field. Without the last line GPUI would give the keyboard to the field after that.
+    fn press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(window, cx);
+        window.prevent_default();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let held = event.keystroke.modifiers;
+        let opens = matches!(event.keystroke.key.as_str(), "enter" | "space" | "down" | "up");
+        if opens && !(held.control || held.platform || held.shift || held.function) {
+            self.open(window, cx);
+            cx.stop_propagation();
+        }
+    }
+}
+
+impl Render for Choice {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = self.now.map(|i| self.entries[i].clone());
+        let label = now.as_ref().map(|e| e.label.clone()).unwrap_or_default();
+        div()
+            .id("choice")
+            .role(accesskit::Role::ComboBox)
+            .aria_label(label.clone())
+            .aria_expanded(self.menu.is_some())
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_down(MouseButton::Left, cx.listener(|choice, _, window, cx| choice.press(window, cx)))
+            .flex()
+            .items_center()
+            .gap(Theme::get(cx).space.s2)
+            .child(
+                div()
+                    .when_some(now, |d, now| d.debug_selector(move || format!("chosen-{}", now.value)))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .child(label),
+            )
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size(px(16.0))
+                    .flex_none()
+                    .text_color(Theme::get(cx).colors.text_muted),
+            )
+            .children(menu::shown(&self.menu))
+    }
 }
 
 /// The state of [`Field::lines`].
@@ -72,6 +154,8 @@ pub struct Field {
     label: SharedString,
     focus: FocusHandle,
     control: AnyElement,
+    /// A press anywhere in the field opens it.
+    choice: Option<Entity<Choice>>,
     /// It is as high as its lines.
     grows: bool,
     end: Option<AnyElement>,
@@ -87,6 +171,7 @@ impl Field {
             label: label.into(),
             focus,
             control: control.into_any_element(),
+            choice: None,
             grows: false,
             end: None,
             about: None,
@@ -120,12 +205,10 @@ impl Field {
 
     /// One of a few entries.
     pub fn choice(id: impl Into<SharedString>, label: impl Into<SharedString>, state: &Entity<Choice>, cx: &App) -> Self {
-        Self::new(
-            id,
-            label,
-            state.focus_handle(cx),
-            Select::new(state).appearance(false).p_0().text_size(Theme::get(cx).text.body.size),
-        )
+        Self {
+            choice: Some(state.clone()),
+            ..Self::new(id, label, state.focus_handle(cx), state.clone())
+        }
     }
 
     /// What stands at its end, such as the unit of a number or a button.
@@ -195,11 +278,21 @@ impl RenderOnce for Field {
             .text_size(t.text.body.size)
             .line_height(t.text.body.line)
             // The frame looks like the field, so a click beside the text is one on the field. What takes the focus itself has done so by now.
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                if !window.default_prevented() {
-                    focus.focus(window, cx);
-                    window.prevent_default();
+            .on_mouse_down(MouseButton::Left, {
+                let choice = self.choice.clone();
+                move |_, window, cx| {
+                    if !window.default_prevented() {
+                        match &choice {
+                            Some(choice) => choice.update(cx, |choice, cx| choice.open(window, cx)),
+                            None => focus.focus(window, cx),
+                        }
+                        window.prevent_default();
+                    }
                 }
+            })
+            .when_some(self.choice, |d, choice| {
+                let field = choice.read(cx).field.clone();
+                d.child(canvas(move |bounds, _, _| field.set(bounds), |_, (), _, _| {}).absolute().inset_0())
             });
         let frame = if self.grows {
             frame.py(t.space.s3)

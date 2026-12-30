@@ -52,3 +52,12 @@ fn kit_button(_: gpui::component::button::Button) {}
 
 #[expect(clippy::disallowed_types, reason = "shows that the ban holds")]
 fn kit_notification(_: gpui::component::notification::Notification) {}
+
+#[expect(clippy::disallowed_types, reason = "shows that the ban holds")]
+fn kit_menu(_: gpui::component::menu::PopupMenu) {}
+
+#[expect(clippy::disallowed_types, reason = "shows that the ban holds")]
+fn kit_select(_: gpui::component::select::SelectState<Vec<gpui::SharedString>>) {}
+
+#[expect(clippy::disallowed_types, reason = "shows that the ban holds")]
+fn kit_tooltip(_: gpui::component::tooltip::Tooltip) {}

@@ -1,17 +1,19 @@
 //! A panel: one entity, wherever it is, so what is in it moves along.
 
 use super::{Changed, Dock, Place};
+use gpui::button::IconButton;
 use gpui::component::IconName;
 use gpui::component::dock::{BasePanel, Panel, PanelControl, PanelEvent, PanelInfo, PanelState, panel_handle, register_panel};
-use gpui::component::menu::{PopupMenu, PopupMenuItem};
+use gpui::menu::{self, At, Entry};
 use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::{
-    AnyView, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, WeakEntity, Window, div,
+    AnyView, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, SharedString, Styled, Subscription, WeakEntity, Window, canvas, div,
 };
 use paddock_panels::Panel as Id;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::rc::Rc;
 
 /// What stands in a panel.
@@ -154,6 +156,9 @@ pub(super) struct DockPanel {
     kind: Option<Kind>,
     body: Box<dyn Body>,
     pub(super) dock: WeakEntity<Dock>,
+    menu: menu::Open,
+    /// Where the button of its menu stands.
+    button: Rc<Cell<Bounds<Pixels>>>,
     _changes: Subscription,
 }
 
@@ -176,6 +181,8 @@ impl DockPanel {
             id: id.to_owned().into(),
             kind,
             body,
+            menu: None,
+            button: Rc::default(),
             dock: WeakEntity::new_invalid(),
         })
     }
@@ -210,6 +217,11 @@ impl BasePanel for DockPanel {
         NAME
     }
 
+    /// Its own menu has "Close".
+    fn closable(&self, _: &App) -> bool {
+        false
+    }
+
     fn dump(&self, cx: &App) -> PanelState {
         let mut state = PanelState::new(NAME);
         state.info = PanelInfo::Panel(self.save(cx));
@@ -223,21 +235,39 @@ impl Panel for DockPanel {
         div().debug_selector(move || format!("tab-{id}")).child(self.name(cx))
     }
 
-    fn dropdown_menu(&mut self, menu: PopupMenu, _: &mut Window, cx: &mut Context<Self>) -> PopupMenu {
-        let full = self.dock.upgrade().is_some_and(|d| d.read(cx).is_full());
-        [Place::PoppedOut, Place::Floating, Place::Hidden]
-            .into_iter()
-            .fold(menu, |menu, to| {
-                let (dock, id) = (self.dock.clone(), self.id.clone());
-                let item = PopupMenuItem::new(super::label(to))
-                    .disabled(to == Place::PoppedOut && full)
-                    .on_click(move |_, window, cx| super::go(&dock, &id, to, window, cx));
-                menu.item(item)
-            })
+    fn title_suffix(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (id, place) = (self.id.clone(), self.button.clone());
+        let button = IconButton::new(SharedString::from(format!("menu-{id}")), IconName::Ellipsis, t("dock-menu"));
+        let open = |panel: &mut Self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
+            let full = panel.dock.upgrade().is_some_and(|d| d.read(cx).is_full());
+            let to = |to: Place| {
+                let (dock, id) = (panel.dock.clone(), panel.id.clone());
+                Entry::new(super::label(to), move |window, cx| super::go(&dock, &id, to, window, cx)).off(to == Place::PoppedOut && full)
+            };
+            let entries = [
+                to(Place::PoppedOut),
+                to(Place::Floating),
+                to(Place::Hidden),
+                Entry::line(),
+                to(Place::Closed),
+            ];
+            let at = At::Under(panel.button.get());
+            menu::open(entries, at, None, |panel: &mut Self| &mut panel.menu, panel, window, cx);
+        };
+        let place = canvas(move |bounds, _, _| place.set(bounds), |_, (), _, _| {});
+        let button = button.chosen(self.menu.is_some()).on_click(cx.listener(open));
+        Some(
+            div()
+                .relative()
+                .child(place.absolute().inset_0())
+                .child(button)
+                .children(menu::shown(&self.menu)),
+        )
     }
 
+    /// In the toolbar: one in the menu would be GPUI Kit's own menu, beside ours.
     fn zoom_control(&self, _: &App) -> Option<PanelControl> {
-        Some(PanelControl::Menu)
+        Some(PanelControl::Toolbar)
     }
 
     fn inner_padding(&self, _: &App) -> bool {

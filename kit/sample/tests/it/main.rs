@@ -169,6 +169,23 @@ fn the_popover_brings_the_main_window_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_drawn_icons_change_each_second(cx: &mut TestAppContext) {
+    let (main, icon) = started_with(cx);
+    main.click("icons").click("icons-4");
+    cx.run_until_parked();
+    let texts = || icon.items.borrow().iter().map(|i| i.tooltip.clone()).collect::<Vec<_>>();
+    let before = texts();
+    assert_eq!(before.len(), 4);
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(texts().len(), 4);
+    assert!(texts().iter().zip(&before).all(|(now, then)| now != then));
+    main.click("icons-0");
+    cx.run_until_parked();
+    assert!(texts().is_empty());
+}
+
+#[gpui::test]
 fn a_derived_view_is_an_element(cx: &mut TestAppContext) {
     started(cx);
     let _: gpui::AnyElement = Derived.into_any_element();

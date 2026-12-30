@@ -56,6 +56,10 @@ impl App {
     }
 
     fn make(cx: &TestAppContext, icon: Rc<Memory>, content: Option<fn(&mut gpui::App) -> AnyView>) -> Self {
+        Self::with(cx, icon, vec![], content)
+    }
+
+    fn with(cx: &TestAppContext, icon: Rc<Memory>, items: Vec<tray::Item>, content: Option<fn(&mut gpui::App) -> AnyView>) -> Self {
         let (acted, ended) = (Rc::<RefCell<Vec<String>>>::default(), Rc::new(Cell::new(false)));
         let (told, end) = (acted.clone(), ended.clone());
         let make = icon.give();
@@ -69,7 +73,7 @@ impl App {
                     build: Box::new(move |_, cx| content(cx)),
                 }),
             };
-            tray::start(&view("Idle"), program, cx, make);
+            tray::start(&view("Idle"), items, program, cx, make);
             // The same on each system, and no test asks for the real desktop.
             tray::like("macos", || None, cx);
             show("main", cx);
@@ -295,6 +299,16 @@ fn items_take_the_place_of_the_programs_icon_until_there_is_none(cx: &mut TestAp
         assert!(app.icon.items.borrow().is_empty());
         assert_eq!(*app.icon.view.borrow(), Some(view("Busy")));
     });
+}
+
+#[gpui::test]
+fn the_first_items_are_there_from_the_start(cx: &mut TestAppContext) {
+    let app = App::with(cx, Rc::default(), vec![drawn("cpu")], None);
+    assert_eq!(*app.icon.items.borrow(), [drawn("cpu")]);
+    app.cx.read(|cx| assert!(tray::shows("cpu", cx) && !tray::shows("memory", cx)));
+    // Wrong ones leave the program with an icon all the same.
+    let app = App::with(cx, Rc::default(), vec![drawn("")], None);
+    assert!(app.icon.items.borrow().is_empty() && app.icon.view.borrow().is_some());
 }
 
 #[gpui::test]

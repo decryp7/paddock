@@ -1,17 +1,18 @@
-//! What stands around the content of a window: the title bar, and in a main window the activity bar and the status bar.
+//! What stands around the content of a window: the title bar, and in a main window the activity bar or the sidebar, and the status bar.
 //!
 //! The frame also lays the shield over a window that waits for a dialog, so no window can forget it.
 
-use crate::app::{Mode, Program};
+use crate::app::Program;
+use crate::sidebar::{self, Sidebar};
 use crate::{dialogs, menus, notices, windows};
 use gpui::base::ElementExt;
 use gpui::button::{focus_ring, own_focus};
-use gpui::component::tooltip::Tooltip;
 use gpui::component::{Icon, IconName, TitleBar};
 use gpui::prelude::FluentBuilder;
 use gpui::theme::Theme;
+use gpui::tip::tip;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+    AnyElement, App, ClickEvent, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, WindowOptions, base, div, px,
 };
 
@@ -22,6 +23,8 @@ pub fn window_options() -> WindowOptions {
 
 /// What stays free before the title. On macOS the window's buttons stand there.
 const BEFORE_TITLE: Pixels = if cfg!(target_os = "macos") { px(80.0) } else { px(12.0) };
+/// The room for the button of the sidebar, which stands there too.
+const SIDEBAR_BUTTON: Pixels = px(32.0);
 /// The width of the window's buttons at the end of the bar: three of GPUI Kit's on Windows. On Linux the desktop decides which ones there
 /// are, so the title may stand beside the middle there.
 const CONTROLS: Pixels = if cfg!(windows) { px(3.0 * 34.0) } else { px(0.0) };
@@ -84,7 +87,7 @@ impl Activity {
             })
             .child(Icon::new(self.icon).size(px(20.0)))
             .children(ring)
-            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+            .tooltip(tip(name))
             .on_click(self.on_click)
     }
 }
@@ -97,6 +100,7 @@ pub struct Frame {
     menu: bool,
     title_end: Vec<AnyElement>,
     activities: Vec<Activity>,
+    sidebar: Option<Entity<Sidebar>>,
     status: Option<(AnyElement, AnyElement)>,
     children: Vec<AnyElement>,
 }
@@ -110,6 +114,7 @@ impl Frame {
             menu: false,
             title_end: Vec::new(),
             activities: Vec::new(),
+            sidebar: None,
             status: None,
             children: Vec::new(),
         }
@@ -139,6 +144,12 @@ impl Frame {
         self
     }
 
+    /// The program's pages with their names, in the place of an activity bar.
+    pub fn sidebar(mut self, sidebar: &Entity<Sidebar>) -> Self {
+        self.sidebar = Some(sidebar.clone());
+        self
+    }
+
     /// The status bar: what it says at its start and at its end.
     pub fn status(mut self, start: impl IntoElement, end: impl IntoElement) -> Self {
         self.status = Some((start.into_any_element(), end.into_any_element()));
@@ -155,12 +166,18 @@ impl ParentElement for Frame {
 impl RenderOnce for Frame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let right = if self.controls { CONTROLS } else { px(0.0) };
-        let menu = self.menu.then(|| menu(right, window, cx)).flatten();
+        let sidebar = self.sidebar.map(|bar| sidebar::draw(&bar, window, cx));
+        let before = if sidebar.is_some() {
+            BEFORE_TITLE + SIDEBAR_BUTTON
+        } else {
+            BEFORE_TITLE
+        };
+        let menu = self.menu.then(|| menu(before, right, window, cx)).flatten();
         let shield = dialogs::shield(window, cx);
         // A dialog has room for its question only.
         let notices = notices::area(self.controls, self.status.is_some(), window, cx);
         let activities: Vec<_> = self.activities.into_iter().map(|a| a.render(window, cx)).collect();
-        let safe = self.controls && Program::get(cx).is_some_and(|p| p.life.mode() == Mode::Safe);
+        let safe = self.controls && Program::is_safe(cx);
         let title: SharedString = if safe {
             gpui::text::t("frame-safe-mode").replace("{title}", &self.title).into()
         } else {
@@ -172,9 +189,14 @@ impl RenderOnce for Frame {
         let c = &t.colors;
         // The room beside the title is shared out so that the title stands in the middle of the window. A long title first takes the free
         // room on its left, then loses its end. The menu bar is needed more than the title and keeps its width.
-        let least = menu.as_ref().map_or(BEFORE_TITLE, |(width, _)| *width);
+        let least = menu.as_ref().map_or(before, |(width, _)| *width);
         let start = div().flex_grow(1.0).flex_shrink(1.0).flex_basis(right).min_w(least).h_full();
         let start = start.children(menu.map(|(_, menu)| menu));
+        let (button, beside, over) = sidebar.map_or((None, None, None), |s| (Some(s.button), s.beside, s.over));
+        let button = button.map(|button| {
+            let place = div().absolute().left(BEFORE_TITLE).top_0().bottom_0();
+            place.flex().items_center().child(button)
+        });
         let end = div().flex_grow(1.0).flex_basis(px(0.0)).flex().justify_end().child(
             div()
                 .flex()
@@ -204,7 +226,9 @@ impl RenderOnce for Frame {
                     .flex_grow(1.0)
                     .flex()
                     .items_center()
+                    .relative()
                     .child(start)
+                    .children(button)
                     .child(title)
                     .child(end),
             );
@@ -246,20 +270,37 @@ impl RenderOnce for Frame {
             .text_color(c.text)
             .text_size(t.text.body.size)
             .child(title_bar)
-            .child(div().flex().flex_1().min_h(px(0.0)).children(activity_bar).child(content))
-            .children(status_bar)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .children(activity_bar)
+                            .children(beside)
+                            .child(content),
+                    )
+                    .children(status_bar)
+                    .children(over),
+            )
             .children(notices)
             .children(shield)
     }
 }
 
 /// The menu bar, and the width that it takes from the title bar: all of it, or what the window has beside its buttons. Then it scrolls.
-fn menu(right: Pixels, window: &mut Window, cx: &mut App) -> Option<(Pixels, AnyElement)> {
+fn menu(before: Pixels, right: Pixels, window: &mut Window, cx: &mut App) -> Option<(Pixels, AnyElement)> {
     let bar = menus::bar(window, cx)?;
     // What the menus need is known only once they are drawn.
     let needed = window.use_keyed_state("menu-width", cx, |_, _| px(0.0));
-    let (wanted, most) = (*needed.read(cx), (window.viewport_size().width - right).max(BEFORE_TITLE));
-    let place = div().flex_none().h_full().pl(BEFORE_TITLE).child(bar);
+    let (wanted, most) = (*needed.read(cx), (window.viewport_size().width - right).max(before));
+    let place = div().flex_none().h_full().pl(before).child(bar);
     if wanted > most {
         return Some((most, place.w(most).into_any_element()));
     }
@@ -317,7 +358,7 @@ mod tests {
             );
         }
         main.click("Help");
-        assert!(main.shows("One"));
+        assert!(main.shows("Help.one"));
         // Even when there is no room for all of it, it stays in the window.
         main.resize(300.0, 400.0);
         assert!(main.shows("File"));

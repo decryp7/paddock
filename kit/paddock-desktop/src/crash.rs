@@ -10,7 +10,7 @@ use crate::system::System;
 use crate::windows::{self, Showing};
 use futures::channel::oneshot;
 use gpui::button::{Button, Kind};
-use gpui::text::t;
+use gpui::text::{heard, t};
 use gpui::theme::Theme;
 use gpui::{
     App, AppContext, AsyncApp, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Result, SharedString,
@@ -118,7 +118,8 @@ impl Render for Question {
         } else {
             t("crash-message-safe")
         };
-        let text = |size: gpui::theme::TextSize| div().text_size(size.size).line_height(size.line);
+        let text = |id, size: gpui::theme::TextSize, text: SharedString| heard(id, text).text_size(size.size).line_height(size.line);
+        let title = t("crash-title").replace("{name}", self.name);
         Frame::new(self.name).child(
             div()
                 .size_full()
@@ -126,12 +127,8 @@ impl Render for Question {
                 .flex()
                 .flex_col()
                 .gap(theme.space.s2)
-                .child(
-                    text(theme.text.subtitle)
-                        .debug_selector(|| "crash-title".into())
-                        .child(t("crash-title").replace("{name}", self.name)),
-                )
-                .child(text(theme.text.body).text_color(theme.colors.text_muted).child(message))
+                .child(text("crash-title", theme.text.subtitle, title.into()).debug_selector(|| "crash-title".into()))
+                .child(text("crash-message", theme.text.body, message).text_color(theme.colors.text_muted))
                 .child(div().flex_grow(1.0))
                 .child(
                     div().flex().justify_end().gap(theme.space.s2).children(safe).child(

@@ -500,18 +500,6 @@ fn in_a_narrow_window_a_title_is_whole_or_can_be_shown(cx: &mut TestAppContext) 
     assert!(app.main().shows("notice-whole-3"));
 }
 
-/// The role of the part with this label, anywhere below `node`.
-fn role(node: &serde_json::Value, label: &str) -> Option<String> {
-    match node {
-        serde_json::Value::Object(fields) if fields.get("label").is_some_and(|l| l == label) => {
-            Some(fields.get("role")?.as_str()?.to_owned())
-        }
-        serde_json::Value::Object(fields) => fields.values().find_map(|v| role(v, label)),
-        serde_json::Value::Array(all) => all.iter().find_map(|v| role(v, label)),
-        _ => None,
-    }
-}
-
 #[gpui::test]
 fn who_does_not_see_a_message_hears_what_it_is(cx: &mut TestAppContext) {
     let app = App::new(cx);
@@ -519,12 +507,7 @@ fn who_does_not_see_a_message_hears_what_it_is(cx: &mut TestAppContext) {
     app.post(message("b", NoticeSeverity::Error, "Not saved").body("The disk is full."));
     let page = app.main();
     page.shows("notices");
-    let mut cx = VisualTestContext::from_window(page.window(), &app.cx);
-    cx.simulate_accessibility_activation();
-    page.shows("notices");
-    let tree = cx.update(|w, _| w.debug_a11y_tree_json()).unwrap();
-    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-    let role = |label: &str| role(&tree, label);
+    let role = crate::roles(&page, &app.cx);
     assert_eq!(role("Done: Copied"), Some("Status".into()));
     assert_eq!(role("Error: Not saved. The disk is full."), Some("Alert".into()));
 }

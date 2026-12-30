@@ -1,6 +1,7 @@
 //! The main window: its frame, its places and the dialogs that it asks with.
 
 use crate::card::{card, column, row, text};
+use crate::icons::Icons;
 use crate::opened::Opened;
 use crate::{Charts, NAME, Overview, Page, Tables, Workbench};
 use gpui::button::{Button, Kind};
@@ -13,6 +14,7 @@ use jiff::tz::TimeZone;
 use paddock_desktop::dialogs::{Choice, Question, ask, form};
 use paddock_desktop::frame::{Activity, Frame};
 use paddock_desktop::notices::List;
+use paddock_desktop::save::save;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -23,6 +25,7 @@ enum Place {
     Notices,
     Past,
     Charts,
+    Icons,
     Board,
 }
 
@@ -37,6 +40,7 @@ pub struct Main {
     tables: Entity<Tables>,
     workbench: Entity<Workbench>,
     charts: Entity<Charts>,
+    icons: Entity<Icons>,
     board: Entity<Overview>,
     /// The past messages, while the person looks at them.
     past: Option<Entity<List>>,
@@ -59,6 +63,7 @@ impl Main {
             tables: cx.new(Tables::new),
             workbench: cx.new(|cx| Workbench::new(window, cx)),
             charts: cx.new(Charts::new),
+            icons: cx.new(|_| Icons::default()),
             board: cx.new(|cx| Overview::new(TimeZone::system(), window, cx)),
             past: None,
             place: Place::Parts,
@@ -88,6 +93,7 @@ impl Main {
             Place::Notices => ("notices", IconName::Bell, "Messages"),
             Place::Past => ("past", IconName::BookOpen, "Past messages"),
             Place::Charts => ("charts", IconName::ChartPie, "Charts"),
+            Place::Icons => ("icons", IconName::PanelBottom, "Icons"),
             Place::Board => ("board", IconName::Frame, "Board"),
         };
         let go = cx.listener(move |main, _, _, cx| main.go(place, cx));
@@ -124,6 +130,17 @@ impl Main {
         });
     }
 
+    fn export(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let content = || Ok("A report of the sample. Everything in it is invented.\n".into());
+        let saved = save(window.window_handle(), "Report of the sample.txt", content, cx);
+        self.wait(cx, async move |_| {
+            Ok(match saved.await {
+                Some(place) => format!("Saved {}", place.display()).into(),
+                None => "Nothing was saved".into(),
+            })
+        });
+    }
+
     /// Shows in the status bar what a dialog came to.
     fn wait(
         &self,
@@ -146,6 +163,7 @@ impl Main {
         let hint = "Each question is a window of its own. This window waits for it, and others don't.";
         let buttons = row(t.space.s2)
             .child(Button::new("rename", Kind::Ordinary, "Rename file...").on_click(cx.listener(|m, _, w, cx| m.rename(w, cx))))
+            .child(Button::new("export-file", Kind::Ordinary, "Export report...").on_click(cx.listener(|m, _, w, cx| m.export(w, cx))))
             .child(Button::new("delete-file", Kind::Danger, "Delete file...").on_click(cx.listener(|m, _, w, cx| m.delete(w, cx))));
         column(t.density.card_gap)
             .p(t.space.s6)
@@ -167,6 +185,7 @@ impl Render for Main {
                 .children(self.past.clone())
                 .into_any_element(),
             Place::Charts => self.charts.clone().into_any_element(),
+            Place::Icons => self.icons.clone().into_any_element(),
             Place::Board => self.board.clone().into_any_element(),
         };
         // A test finds it by its words.
@@ -182,6 +201,7 @@ impl Render for Main {
                     Place::Notices,
                     Place::Past,
                     Place::Charts,
+                    Place::Icons,
                     Place::Board,
                 ]
                 .map(|p| self.place(p, cx)),

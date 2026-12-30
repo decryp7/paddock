@@ -49,7 +49,11 @@ struct Look {
 
 impl Native {
     /// Not shown yet.
-    pub fn new(pictures: Pictures, events: Events) -> Self {
+    pub fn new(pictures: Pictures, events: Events, _: &gpui::App) -> Self {
+        Self::of(pictures, events)
+    }
+
+    fn of(pictures: Pictures, events: Events) -> Self {
         Self {
             pictures,
             events,
@@ -157,6 +161,13 @@ impl Icon for Native {
 
     fn place(&self, _: Option<&str>) -> Option<Place> {
         None
+    }
+
+    fn shows(&self, item: &str) -> bool {
+        let shown = self.shown.borrow();
+        shown
+            .iter()
+            .any(|t| t.item.as_deref() == Some(item) && t.seen.load(Ordering::Relaxed))
     }
 
     fn remove(&self) {
@@ -344,7 +355,7 @@ mod tests {
         }
         let (events, mut heard) = unbounded();
         let picture = |_: &str| include_bytes!("../../../../sample/assets/tray.png").as_slice();
-        let icon = Native::new(Pictures { id: "test", picture }, events);
+        let icon = Native::of(Pictures { id: "test", picture }, events);
         for _ in 0..2 {
             icon.show(&TrayView::new("", vec![], ""), &[], false).unwrap();
             assert_eq!(block_on(heard.next()), Some(Event::Gone));
