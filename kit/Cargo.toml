@@ -16,7 +16,6 @@ paddock-kit = { path = "paddock-kit" }
 # The shared crates, without their `tauri` feature.
 paddock-env = { path = "../crates/paddock-env" }
 paddock-testkit = { path = "../crates/paddock-testkit" }
-paddock-proc = { path = "../crates/paddock-proc" }
 paddock-settings = { path = "../crates/paddock-settings" }
 paddock-menu = { path = "../crates/paddock-menu" }
 paddock-dialogs = { path = "../crates/paddock-dialogs" }

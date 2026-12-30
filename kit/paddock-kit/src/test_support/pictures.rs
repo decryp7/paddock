@@ -199,13 +199,15 @@ const DRAWN_ON: &str = "drawn-on.txt";
 const UNKNOWN: &str = "a machine that isn't known";
 
 /// What decides how a window is drawn here: the system, the graphics driver and the processor. `None` when one of them can't be read.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test asks the system two facts; with paddock-proc every program made with the kit would need its guardian"
+)]
 fn machine() -> Option<String> {
     if cfg!(target_os = "macos") {
         let asked = ["-n", "kern.osproductversion", "machdep.cpu.brand_string"];
-        let mut sysctl = paddock_proc::command("/usr/sbin/sysctl");
-        sysctl.args(asked);
-        let said = paddock_proc::run_bounded(sysctl, paddock_proc::Limits::hang_guarded()).ok()?;
-        let said = said.stdout().text().ok()?;
+        let said = std::process::Command::new("/usr/sbin/sysctl").args(asked).output().ok()?;
+        let said = String::from_utf8(said.stdout).ok()?;
         let (version, chip) = said.trim().split_once('\n')?;
         return Some(format!("macOS {version}, {chip}"));
     }
