@@ -82,8 +82,11 @@ pub struct Says {
     pub next: Next,
 }
 
-/// The computer has to be started again first.
-const RESTART: Next = again("Restart the computer, then click {again}.");
+/// The computer has to be started again first. A failed install is told at one start only, so after it there is nothing to try again.
+const RESTART: Next = Next::new(
+    &[Step::Check],
+    "Restart the computer, start the app again and click {check}.",
+);
 
 impl Refusal {
     /// Every refusal.
@@ -256,8 +259,9 @@ impl Refusal {
             Refusal::UpdatesFolder => match way {
                 Setup => logged(
                     "The updates folder in the install folder could not be made safe.",
-                    again(
-                        "Restart the computer, then click {again}. If that doesn't help, an administrator can delete that folder.",
+                    Next::new(
+                        &[Step::Check],
+                        "Restart the computer, start the app again and click {check}. If that doesn't help, an administrator can delete that folder.",
                     ),
                 ),
                 Deb | Rpm | App | AppImage => no_log(
@@ -338,8 +342,8 @@ impl Refusal {
             Refusal::NotKnown => says(
                 "It is not known whether the update was installed.",
                 Next::new(
-                    &[Step::Quit, Step::Again],
-                    "Click {quit}, and start the app again in a few minutes. If it is still the old version, click {again}.",
+                    &[Step::Quit, Step::Check],
+                    "Click {quit}, and start the app again in a few minutes. If it is still the old version, click {check}.",
                 ),
             ),
         }

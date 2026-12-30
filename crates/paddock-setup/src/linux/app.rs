@@ -75,13 +75,10 @@ fn hand_over(
                 format!("the setup program ended with {code}"),
             ),
         },
-        // Perhaps it still installs, or has. When the new version is there at the next start, this is not shown.
-        ElevationError::Failed { code: None, .. } => {
-            refused(Refusal::NotKnown, "the setup program was ended".into())
-        }
-        ElevationError::StillRunning(_) => refused(
+        // The time ran out, or the answer was lost. When the new version is there at the next start, this is not shown.
+        ElevationError::Failed { code: None, .. } | ElevationError::StillRunning(_) => refused(
             Refusal::NotKnown,
-            "the setup program gave no answer in time".into(),
+            "the setup program gave no answer, and it may still be installing".into(),
         ),
     })
 }
@@ -195,7 +192,7 @@ mod tests {
         };
         let said = says(hand(ended, Ok(())).0);
         assert!(
-            said.contains("not known whether the update was installed"),
+            said.contains("not known whether the update was installed (the setup program gave no answer, and it may still be installing)"),
             "{said}"
         );
     }

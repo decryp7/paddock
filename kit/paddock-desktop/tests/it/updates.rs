@@ -15,9 +15,11 @@ use paddock_desktop::windows::LastWork;
 use paddock_desktop::{about, app, dialogs, save, settings, system, windows};
 use paddock_download::{Config, Downloader, Get, HttpConfig, HttpTransport, ProxyMode, Response, Transport, TransportError};
 use paddock_updater::packaging::Packaging;
+use paddock_updater::record::FailedInstall;
 use paddock_updater::refusal::Refusal;
 use paddock_updater::{Package, UpdateError};
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -392,6 +394,63 @@ fn an_install_that_failed_is_told_once_and_is_tried_again_without_a_new_download
     app.cx.quit();
     let app = App::in_folder(cx, true, app.folder);
     assert!(!app.page.shows("updates-why"), "it is told once");
+}
+
+/// Nothing restarts the program for a version that nobody asked for.
+#[gpui::test]
+fn trying_again_only_offers_a_newer_version_than_the_one_that_failed(cx: &mut TestAppContext) {
+    let app = cancelled(cx);
+    app.release("9.9.10", "update.bin.sig");
+    app.page.click("updates-again");
+    app.until("updates-download");
+    app.cx.run_until_parked();
+    assert!(app.page.shows("Version 9.9.10 is available."));
+    assert_eq!(app.installed(), []);
+    // A click on what is offered installs nothing by itself either.
+    app.page.click("updates-download");
+    app.until("updates-why");
+    assert_eq!(app.installed(), []);
+}
+
+/// Does what each sentence says: the buttons that it names are there, and those after "start the app again" are there after a new start.
+#[gpui::test]
+fn every_refusal_names_buttons_that_are_there_when_the_person_gets_to_them(cx: &mut TestAppContext) {
+    let named = |text: &str| -> Vec<String> { text.split('"').skip(1).step_by(2).map(Into::into).collect() };
+    let mut seen = HashSet::new();
+    let mut started_again = 0;
+    for way in Packaging::ALL {
+        for refusal in Refusal::ALL {
+            let error = UpdateError::Refused {
+                refusal,
+                way,
+                detail: String::new(),
+            };
+            let next = error.next_step();
+            if !seen.insert(next.clone()) {
+                continue;
+            }
+            let folder = Rc::new(paddock_testkit::tempdir());
+            let records = RecordStore::new(Some((*folder).as_ref()));
+            let ((), kept) = records.update(|record| record.failed_install = Some(FailedInstall::of("9.9.9", &error)));
+            kept.unwrap();
+            let app = App::in_folder(cx, true, folder);
+            assert!(app.page.shows(&format!("{} {next}", error.message())), "{next}");
+            let (now, then) = next.split_once("start the app again").unwrap_or((&next, ""));
+            for button in named(now) {
+                assert!(app.page.shows(&button), "{button} at once: {next}");
+            }
+            app.cx.quit();
+            if !named(then).is_empty() {
+                let app = App::in_folder(cx, true, app.folder);
+                started_again += 1;
+                for button in named(then) {
+                    assert!(app.page.shows(&button), "{button} after the start: {next}");
+                }
+                app.cx.quit();
+            }
+        }
+    }
+    assert!(seen.len() > 10 && started_again > 2, "{seen:?}");
 }
 
 /// The main window has the message, because nobody has the settings open at a start.

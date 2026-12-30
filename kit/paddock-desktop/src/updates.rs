@@ -76,8 +76,8 @@ struct Now {
     job: Option<JobSnapshot>,
     /// Why the last thing that the person asked for could not begin.
     refused: Option<UpdateError>,
-    /// The person tries an install again: the check and the package are its first steps, and then it begins by itself.
-    installs_again: bool,
+    /// The person tries the install of this version again: the check and the package are its first steps, and then it begins by itself.
+    installs_again: Option<String>,
 }
 
 impl Now {
@@ -128,7 +128,7 @@ pub fn start(
         status: updates.updater.status(),
         job: None,
         refused: None,
-        installs_again: false,
+        installs_again: None,
     });
     cx.set_global(Running {
         updates: updates.clone(),
@@ -244,20 +244,27 @@ fn say(cx: &mut App) {
 /// "Try again" after an install that failed: once the package is there again, it is installed as after "Restart to update".
 fn go_on(cx: &mut App) {
     let now = cx.global::<Running>().now.clone();
-    if !now.read(cx).installs_again {
+    let Some(version) = now.read(cx).installs_again.clone() else {
         return;
-    }
-    match now.read(cx).status.phase {
+    };
+    match &now.read(cx).status.phase {
         UpdatePhase::Checking { .. } | UpdatePhase::Downloading { .. } => return,
-        UpdatePhase::Available { .. } => {
+        // A newer one is only offered: nobody asked for it, and its install restarts the program.
+        UpdatePhase::Available { info } if info.version == version => {
             act(cx, Updates::start_download);
-            return now.update(cx, |now, _| now.installs_again = now.refused.is_none());
+            return go_on_with(version, cx);
         }
-        _ => now.update(cx, |now, _| now.installs_again = false),
+        _ => now.update(cx, |now, _| now.installs_again = None),
     }
     if matches!(now.read(cx).status.phase, UpdatePhase::Ready { .. }) {
         ending::end_as(Way::Update, cx, App::restart);
     }
+}
+
+/// What could not begin must not make a later check install something.
+fn go_on_with(version: String, cx: &mut App) {
+    let now = cx.global::<Running>().now.clone();
+    now.update(cx, |now, _| now.installs_again = now.refused.is_none().then_some(version));
 }
 
 /// Does again what failed.
@@ -269,10 +276,9 @@ fn again(cx: &mut App) {
     match work {
         Work::Check => act(cx, Updates::start_check),
         Work::Download { .. } => act(cx, Updates::start_download),
-        Work::Install { .. } => {
+        Work::Install { version } => {
             act(cx, Updates::start_check);
-            // What could not begin must not make a later check install something.
-            now.update(cx, |now, _| now.installs_again = now.refused.is_none());
+            go_on_with(version, cx);
         }
     }
 }
@@ -408,8 +414,12 @@ fn offers(status: &UpdateStatus) -> Vec<Do> {
         UpdatePhase::Ready { .. } => vec![Do::Restart, Do::Discard],
         UpdatePhase::Failed { error, .. } => error.next().with(&can(status)).steps.iter().map(|step| (*step).into()).collect(),
     };
-    if matches!(status.phase, UpdatePhase::Failed { .. }) && !all.contains(&Do::Check) {
-        all.push(Do::Check);
+    if let UpdatePhase::Failed { work, .. } = &status.phase {
+        // Trying a check again is a check.
+        let looks = all.contains(&Do::Check) || (*work == Work::Check && all.contains(&Do::Again));
+        if !looks {
+            all.push(Do::Check);
+        }
     }
     all.retain(|d| *d != Do::Releases || status.releases_page.is_some());
     all
@@ -430,7 +440,7 @@ impl Page {
             Do::Again => again(cx),
             Do::Cancel | Do::Discard => {
                 let now = cx.global::<Running>().now.clone();
-                now.update(cx, |now, _| now.installs_again = false);
+                now.update(cx, |now, _| now.installs_again = None);
                 act(cx, Updates::cancel);
             }
             Do::Restart => ending::end_as(Way::Update, cx, App::restart),
@@ -629,7 +639,7 @@ mod tests {
             status: status(UpdatePhase::Idle, true, true),
             job: None,
             refused: None,
-            installs_again: false,
+            installs_again: None,
         };
         let runs = || JobState::Running { phase: None };
         now.hear(job(1, 1, runs()));
@@ -678,9 +688,9 @@ mod tests {
             (available.clone(), false, true, vec![Do::Releases]),
             (available, false, false, vec![]),
             (ready, true, true, vec![Do::Restart, Do::Discard]),
-            (failed(Work::Check, &offline), true, true, vec![Do::Again, Do::Releases, Do::Check]),
+            (failed(Work::Check, &offline), true, true, vec![Do::Again, Do::Releases]),
             // Even a copy that can't install can look again.
-            (failed(Work::Check, &offline), false, false, vec![Do::Again, Do::Check]),
+            (failed(Work::Check, &offline), false, false, vec![Do::Again]),
             (failed(download(), &offline), true, false, vec![Do::Again, Do::Check]),
             (failed(download(), &offline), false, true, vec![Do::Releases, Do::Check]),
             (
