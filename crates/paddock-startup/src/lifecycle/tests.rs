@@ -808,3 +808,56 @@ fn a_crash_marker_that_can_neither_be_read_nor_moved_is_named() {
     let said = crate::test_log::mine();
     assert!(said.iter().any(|l| l.contains(&name)), "{said:?}");
 }
+
+/// A run that crashed with the checkpoints of `main` and `w-2`, and the one started after it.
+fn after_a_crash(dir: &Path) -> Lifecycle {
+    let procs = Procs::default().with(100, 5000);
+    let first = begin(dir, &procs, 100);
+    first.checkpoint("main", json!({"query": "error"})).unwrap();
+    first.checkpoint("w-2", json!({"query": "other"})).unwrap();
+    first.flush();
+    std::mem::forget(first);
+    procs.gone(100);
+    begin(dir, procs.with_pid(200, 6000), 200)
+}
+
+#[test]
+fn only_the_main_window_is_offered_the_last_session() {
+    let t = tempfile::tempdir().unwrap();
+    let run = after_a_crash(t.path());
+    assert_eq!(run.report_for("w-2", true).unclean, None);
+    assert!(run.report_for("main", true).unclean.is_some());
+}
+
+#[test]
+fn a_restart_in_safe_mode_that_fails_keeps_the_notice_and_one_that_works_settles_it() {
+    let t = tempfile::tempdir().unwrap();
+    let run = after_a_crash(t.path());
+    let failed = run.restart_in_safe_mode("main", || Err("no relaunch here".into()));
+    assert_eq!(failed, Err("no relaunch here".to_string()));
+    assert_eq!(run.decision(), None);
+    assert!(
+        run.report(true).unclean.is_some(),
+        "the user can choose again"
+    );
+    assert_eq!(run.restart_in_safe_mode("main", || Ok(())), Ok(()));
+    assert_eq!(run.decision(), Some(Decision::SafeMode));
+    assert_eq!(run.report(true).unclean, None);
+}
+
+#[test]
+fn a_restart_finds_every_checkpoint_on_the_disk() {
+    let t = tempfile::tempdir().unwrap();
+    let procs = Procs::default().with(100, 5000);
+    let run = begin(t.path(), &procs, 100);
+    run.checkpoint("main", json!({"query": "error"})).unwrap();
+    let mut on_disk = None;
+    restart_app(Some(&run), "main", || {
+        on_disk = run.session().current().windows.get("main").cloned();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(on_disk, Some(json!({"query": "error"})));
+    let failed = restart_app(None, "main", || Err("it stays".into()));
+    assert_eq!(failed, Err("it stays".to_string()), "without a session too");
+}
