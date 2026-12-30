@@ -1118,9 +1118,12 @@ enum Work {
 struct Parts {
     /// Up to here every moment is in a part.
     at: Micros,
-    /// How long each took, and how much of that each step did, by its beginning and name: a step can compile more than once.
-    parts: BTreeMap<Work, (Micros, BTreeMap<(Micros, String), Micros>)>,
+    /// How long each took, and how much of that each step did: a step can compile more than once.
+    parts: BTreeMap<Work, (Micros, BySteps)>,
 }
+
+/// How long each step did something, by its beginning and name.
+type BySteps = BTreeMap<(Micros, String), Micros>;
 
 impl Parts {
     /// The time up to `to` went into `work`. What is before [`Parts::at`] has its part already.

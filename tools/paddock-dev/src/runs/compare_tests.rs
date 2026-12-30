@@ -187,7 +187,7 @@ fn earlier_runs_whose_tests_nobody_counted_are_no_runs_of_other_work() {
     let mut all = took(&[60; LEAST]);
     all[1].jobs[0].tests = Err("not in this report".into());
     let c = beside(&own, &all).unwrap();
-    let says = "how many tests were run is not known of every run: not in this report";
+    let says = "not enough earlier runs can be used: how many tests an earlier run ran is not known: not in this report";
     assert_eq!((not(&c, "a").as_str(), why(c.run).as_str()), (says, says));
     // Here they would not be enough with it either: one did other work.
     all[0].jobs[0].tests = Ok(Some(counted(5)));
@@ -334,7 +334,12 @@ fn the_wait_of_a_run_is_what_stands_in_its_time_and_a_run_started_again_has_no_l
     assert_eq!(why(beside(&again, &all).unwrap().run), says);
     let mut all = all;
     all[1].run.attempt = 2;
-    assert!(why(beside(&of(200, 1), &all).unwrap().run).starts_with("only 2 earlier runs"));
+    let c = beside(&of(200, 1), &all).unwrap();
+    assert_eq!(why(c.run), format!("not enough earlier runs can be used: {says}"));
+    // A time that the server did not give makes no run one of other work.
+    all[1].jobs[0].ended = Err("the server gives no end".into());
+    let c = beside(&of(200, 1), &all).unwrap();
+    assert_eq!(not(&c, "a"), "not enough earlier runs can be used: the server gives no end");
 }
 
 // ---- which runs are asked for ----
