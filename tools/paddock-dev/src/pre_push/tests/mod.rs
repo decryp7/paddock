@@ -55,7 +55,6 @@ fn facts() -> Facts {
         inactive: Ok(BTreeSet::new()),
         test_filters: Default::default(),
         flaky_reach: Err("not read in this test".into()),
-        nextest_config: Default::default(),
         reached: Default::default(),
         goldens: Ok(Vec::new()),
         repo_inputs: crate::repo_inputs::load(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").as_path()),

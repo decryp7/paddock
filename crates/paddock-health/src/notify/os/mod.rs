@@ -21,6 +21,7 @@ mod policy;
 mod presence;
 mod route;
 mod settings;
+mod system_page;
 mod testing;
 mod time;
 mod toast;
@@ -32,6 +33,7 @@ pub use route::{Click, Route, Target, route};
 pub use settings::{
     BURST, BURST_WINDOW_SECS, COOLDOWN_SECS, OsLevel, OsSettings, SharedOsSettings,
 };
+pub use system_page::open_system_settings;
 pub use testing::FakeToaster;
 pub use time::{ClockTime, FixedOffset, LocalTime, QuietHours, SystemLocalTime};
 pub use toast::{

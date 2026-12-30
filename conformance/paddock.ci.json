@@ -4,8 +4,6 @@
     "app": "paddock",
     "root": ".",
     "skip": {
-      "C07": "see docs/gates.toml [[not_gated]] C07",
-      "C08": "see docs/gates.toml [[not_gated]] C08",
       "C13": "see docs/gates.toml [[not_gated]] C13",
       "C50": "see docs/gates.toml [[not_gated]] C50",
       "C85": "see docs/gates.toml [[not_gated]] C85",
@@ -22,7 +20,6 @@
       "C45",
       "C48",
       "C54",
-      "C56",
       "C59",
       "C71",
       "C98",
@@ -98,6 +95,7 @@
     "cd conformance",
     "npm test",
     "cd ..",
+    "node --test scripts/*.test.mjs",
     "cargo nextest run --manifest-path tools/paddock-dev/Cargo.toml --profile ci --no-tests=fail -E 'test(/^contracts::/) | test(/^audit::tests::(every_shared_|the_rust_reader_and_the_script_agree|the_families_real_list)/)'"
   ],
   "paddock": [

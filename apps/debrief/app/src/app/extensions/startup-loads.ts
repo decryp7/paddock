@@ -10,7 +10,7 @@
  * (`takeStartupLoads`), so one load that never settles is charged to the test that started it, not to every later one.
  */
 const inFlight = new Set<Promise<unknown>>();
-/** Loads that began and have not settled, taken from the record or not: what the leak detector reads (`test-setup.ts`). */
+/** Loads that began and have not settled, taken from the record or not. */
 let unsettled = 0;
 
 /** Records a start-up load; returns the same promise. */

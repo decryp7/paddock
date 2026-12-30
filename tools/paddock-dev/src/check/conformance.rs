@@ -17,8 +17,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "usage: paddock-conformance --app <name> [--root <dir>] [--only C04,C06] [--json] [--out file] [--summary file]
-                           [--strict C30,C36] [--no-graph] [--scope apps/<app>] [--bundle <dir>] [--artifacts <dir>] [--paddock <dir>] [--version vX.Y.Z] [--rules-md <file>]
-                           [--preflight vX.Y.Z]
+                           [--strict C30,C36] [--no-graph] [--scope apps/<app>] [--paddock <dir>] [--rules-md <file>]
        paddock-conformance list [--json]       # --json: id, scope, mode, needs, file of every check (ADR 0060)
        paddock-conformance commands --json      # the subcommands, for docs that name them (ADR 0060)
        paddock-conformance commit-lint --subject <text> | --file <path> | [--first-parent] --range <rev-range>
@@ -33,24 +32,8 @@ pub const COMMANDS: [&str; 5] = ["list", "commands", "window-weight", "sync", "c
 /// The subcommands only the JavaScript host has so far.
 const JS_ONLY: [&str; 1] = ["window-weight"];
 
-const VALUE: [&str; 17] = [
-    "stats",
-    "max",
-    "app",
-    "root",
-    "only",
-    "out",
-    "summary",
-    "bundle",
-    "artifacts",
-    "paddock",
-    "version",
-    "preflight",
-    "api",
-    "repo",
-    "strict",
-    "scope",
-    "rules-md",
+const VALUE: [&str; 11] = [
+    "stats", "max", "app", "root", "only", "out", "summary", "paddock", "strict", "scope", "rules-md",
 ];
 const FLAGS: [&str; 5] = ["json", "write", "blocks-only", "record", "no-graph"];
 

@@ -4,19 +4,19 @@
 //! - [`WindowGrants`]: a command argument resolved from the **calling window** (a dialog or pop-out resolves to its host),
 //!   never from the webview, for the app's own commands: `grants.read_file(&raw, &["log"])?`.
 //! - [`COMMANDS`](crate::COMMANDS): the pickers, the recent lists, reveal, open, the app folders and web addresses.
-//! - [`on_window_event`]: files dropped on a window are granted to it and announced ([`DROPPED_EVENT`]); [`grant_command_line`]
-//!   does the same for the command line and a second launch.
+//! - [`on_window_event`]: files dropped on a window are granted to it and announced ([`DROPPED_EVENT`]);
+//!   [`WindowGrants::grant_command_line`] grants the files of the command line and a second launch.
 //! - Dialogs run on the blocking pool, never on the IPC or main thread (rule 10).
 
+pub use crate::window::{WindowGrants, key};
 use crate::{
-    Access, AppFolder, DROPPED_EVENT, Files, GrantSource, GrantedPath, PickRequest, RECENT_EVENT,
+    AppFolder, DROPPED_EVENT, Files, GrantSource, GrantedPath, PickRequest, RECENT_EVENT,
     RecentLists,
 };
 use ::tauri::ipc::{CommandArg, CommandItem, Invoke, InvokeError};
 use ::tauri::{AppHandle, Emitter, Manager, Runtime, State, Window, WindowEvent};
 use paddock_commands::CommandError;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 #[cfg(feature = "dialog")]
@@ -66,87 +66,6 @@ pub fn files<R: Runtime, M: Manager<R>>(manager: &M) -> Option<Arc<Files>> {
     manager.try_state::<Arc<Files>>().map(|f| f.inner().clone())
 }
 
-/// The grant key of a window: a dialog or pop-out uses its host's.
-pub fn key(label: &str) -> &str {
-    paddock_commands::labels::resolve(label)
-}
-
-/// The calling window's grants, as a command argument.
-pub struct WindowGrants {
-    files: Arc<Files>,
-    window: String,
-}
-
-impl WindowGrants {
-    /// The grants of the window labelled `label`.
-    pub fn of(files: Arc<Files>, label: &str) -> WindowGrants {
-        WindowGrants {
-            files,
-            window: key(label).to_string(),
-        }
-    }
-
-    /// An existing file or folder the user chose, to read.
-    pub fn read(&self, raw: &str, extensions: &[&str]) -> Result<GrantedPath, CommandError> {
-        self.files
-            .grants()
-            .check(&self.window, raw, Access::Read, extensions)
-    }
-
-    /// An existing file the user chose, to read.
-    pub fn read_file(&self, raw: &str, extensions: &[&str]) -> Result<GrantedPath, CommandError> {
-        let g = self.read(raw, extensions)?;
-        if !crate::path::metadata(g.path())?.is_file() {
-            return Err(CommandError::invalid(format!(
-                "{} is not a file",
-                g.path().display()
-            )));
-        }
-        Ok(g)
-    }
-
-    /// An existing folder the user chose, to read.
-    pub fn read_dir(&self, raw: &str) -> Result<GrantedPath, CommandError> {
-        let g = self.read(raw, &[])?;
-        if !crate::path::metadata(g.path())?.is_dir() {
-            return Err(CommandError::invalid(format!(
-                "{} is not a folder",
-                g.path().display()
-            )));
-        }
-        Ok(g)
-    }
-
-    /// A file the user chose to write (it may not exist yet).
-    pub fn write(&self, raw: &str, extensions: &[&str]) -> Result<GrantedPath, CommandError> {
-        self.files
-            .grants()
-            .check(&self.window, raw, Access::Write, extensions)
-    }
-
-    /// A file the user chose to read, or to write.
-    pub fn read_or_write(
-        &self,
-        raw: &str,
-        extensions: &[&str],
-    ) -> Result<GrantedPath, CommandError> {
-        self.read(raw, extensions)
-            .or_else(|e| self.write(raw, extensions).map_err(|_| e))
-    }
-
-    /// Grants a path to this window (the project file it opened or saved, a file the app produced).
-    pub fn grant(
-        &self,
-        path: &std::path::Path,
-        access: Access,
-        source: GrantSource,
-    ) -> Result<GrantedPath, CommandError> {
-        self.files
-            .grants()
-            .grant(&self.window, path, access, source)
-    }
-}
-
 impl<'de, R: Runtime> CommandArg<'de, R> for WindowGrants {
     fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
         let webview = command.message.webview();
@@ -180,19 +99,6 @@ fn announce<R: Runtime>(app: &AppHandle<R>, files: &Files) {
         reason = "it fails only while the app closes: no window is left to tell"
     )]
     let _ = app.emit(RECENT_EVENT, files.recents().list());
-}
-
-/// Grants command-line arguments (paths that resolve) to the window `label` for reading and announces them like a drop.
-pub fn grant_command_line<R: Runtime>(
-    app: &AppHandle<R>,
-    label: &str,
-    args: &[String],
-) -> Vec<GrantedPath> {
-    let Some(files) = files(app) else {
-        return Vec::new();
-    };
-    let paths: Vec<PathBuf> = args.iter().map(PathBuf::from).collect();
-    files.grant_read(key(label), &paths, GrantSource::CommandLine)
 }
 
 /// The window event hook: files dropped on a window are granted to it and announced as [`DROPPED_EVENT`]; a closed window

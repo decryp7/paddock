@@ -3,6 +3,8 @@
 - Status: **Accepted (user 2026-11-26)**: 81, 81a, 82, D1 = B (8 days approved), D2 = (a), D3 = (a). Redesign (ER-21: the class was
   seen twice in train pq). Revision 3: the independent review's 4 P1s (cleared in round 2) and its 8 + 5 P2s are taken. Revision 3's
   P2s grow the total to 9.0 days, 12.5 % over the approved 8 and inside its 6.5 to 10.5 range (§Work packages).
+  Amendment of 30 December 2026, proposed (section 6): `./dev packages publish` handles crates only, no npm package:
+  [0012-the-crates-are-released-without-npm-2026-12-30](amendments/0012-the-crates-are-released-without-npm-2026-12-30.md).
 - Date: 2026-11-26
 - Number: 0123, assigned when train 2026-11-26-r landed (user decision 16).
 - Related: ADR [0060](0060-every-check-runs-somewhere.md) (the CI model: `gates/ci.rs`, `gates/yaml.rs`, `gates/expr.rs`), ADR

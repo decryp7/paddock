@@ -116,7 +116,7 @@ test('every run step of an action names its shell; every script it runs exists; 
 });
 
 test('the scripts the actions run are executable programs of this package', () => {
-  for (const f of ['plan.mjs', 'release-notes.mjs', 'install-test-browser.mjs', 'tauri-bundle.sh']) assert.ok(existsSync(join(PADDOCK, 'conformance/ci', f)), f);
+  for (const f of ['plan.mjs', 'release-notes.mjs', 'install-test-browser.mjs']) assert.ok(existsSync(join(PADDOCK, 'conformance/ci', f)), f);
 });
 
 const workflows = workflowFiles().filter((f) => f.startsWith('app-'));
@@ -739,9 +739,9 @@ test('install-test-browser fails when the installer printed no CHROMIUM_TEST_PAT
 test('every Node script decides it is the main module with isMain, which resolves links', () => {
   const listed = spawnSync('git', ['ls-files', '*.mjs', '*.js'], { cwd: PADDOCK, encoding: 'utf8' });
   assert.equal(listed.status, 0, listed.stderr);
-  // Paddock's own scripts, the demos' and Debrief's (its host jobs run from a linked checkout); another app's (apps/<app>/)
+  // Paddock's own scripts and Debrief's (its host jobs run from a linked checkout); another app's (apps/<app>/)
   // follow the rule when they move onto the shared scripts.
-  const files = listed.stdout.split('\n').filter((f) => f && !f.includes('node_modules/') && !/^apps\/(?!shell-demo\/|workbench-demo\/|debrief\/)/.test(f));
+  const files = listed.stdout.split('\n').filter((f) => f && !f.includes('node_modules/') && !/^apps\/(?!debrief\/)/.test(f));
   assert.ok(files.length > 50, `${files.length} scripts`);
   const naive = /import\.meta\.url\s*===|===\s*import\.meta\.url|fileURLToPath\(import\.meta\.url\)\s*===|===\s*fileURLToPath\(import\.meta\.url\)(?!\))|pathToFileURL\(process\.argv\[1\]/;
   const bad = files.filter((f) => naive.test(read(join(PADDOCK, f))) && !f.endsWith('ci-actions.test.mjs'));
@@ -871,7 +871,10 @@ test('a kit app lists the OS legs its old workflow had, keeps its build folder o
       assert.equal(existsSync(join(PADDOCK, 'apps', app, copy)), false, `${app}: ${copy} is the kit's (rule 42/43)`);
     }
     assert.equal(existsSync(join(WORKFLOWS, `${app}-release.yml`)), false, `${app}: releases nothing until its GPUI version (roadmap 1706)`);
-    const conf = JSON.parse(read(join(PADDOCK, 'apps', app, 'app', 'src-tauri', 'tauri.conf.json')));
+    // An app whose Tauri part is gone has no configuration, and with it no address, until its GPUI version (roadmap 1706).
+    const file = join(PADDOCK, 'apps', app, 'app', 'src-tauri', 'tauri.conf.json');
+    if (!existsSync(file)) continue;
+    const conf = JSON.parse(read(file));
     // An app on the shared shell reads its feed from the `UPDATE_FEED` constant of its Rust updater (paddock-updater), not from the plugin config.
     const feeds = conf.plugins?.updater?.endpoints ?? [/pub const UPDATE_FEED: &str = "([^"]+)";/.exec(read(join(PADDOCK, 'apps', app, 'app', 'src-tauri', 'src', 'lib.rs')))?.[1]];
     assert.deepEqual(feeds, [`https://dev.decryptology.net/decryp7/paddock/releases/download/${app}-latest/latest.json`], `${app}: the updater reads only Paddock's ${app}-latest`);
@@ -1640,9 +1643,9 @@ test('the CI scripts and macOS run blocks parse under macOS\' bash 3.2: neither 
 // `./dev ci build-jobs` only logs the load; its cases are tools/paddock-dev/tests/it/build_jobs.rs (the shell twin is gone, 670).
 
 test('no nextest profile sets test-threads: nextest uses its own default (every core) in every environment', () => {
-  // Every nextest config of the repository, found through git (the demos included), never from a hand list.
+  // Every nextest config of the repository, found through git, never from a hand list.
   const configs = spawnSync('git', ['ls-files', '--', '*/.config/nextest*.toml', '.config/nextest*.toml'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
-  assert.ok(configs.length >= 8 && configs.some((f) => f.startsWith('tools/paddock-dev/')) && configs.some((f) => f.endsWith('nextest-demos.toml')), configs.join(', '));
+  assert.ok(configs.length >= 7 && configs.some((f) => f.startsWith('tools/paddock-dev/')), configs.join(', '));
   for (const f of configs) {
     const code = read(join(PADDOCK, f)).split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
     assert.doesNotMatch(code, /^\s*test-threads\s*=/m, `${f}: test-threads is a machine number; a test group names the resource it protects instead`);
@@ -2133,7 +2136,7 @@ test('the job order check sees a ./dev call before the restore, a restore with n
   const localEnv = { PADDOCK_DEV_DOWNLOAD: "${{ startsWith(github.ref, 'refs/tags/') && '0' || 'local' }}" };
   const isolation = (n) => (n === 'job-isolation' ? { runs: { steps: [{ run: 'bash "${{ github.action_path }}/../../../dev" ci isolation "$MODE"' }] } } : { runs: { steps: [] } });
   assert.match(toolCacheProblem({ env: localEnv, steps: [{ uses: './.gitea/actions/job-isolation' }, tc] }, {}, isolation), /before the tool cache/, 'job-isolation before the restore');
-  assert.match(toolCacheProblem({ env: localEnv, steps: [{ run: 'bash dev ci build-env' }, tc] }, {}, load), /before the tool cache/, 'dev ci build-env before the restore');
+  assert.match(toolCacheProblem({ env: localEnv, steps: [{ run: 'bash dev ci host-tools' }, tc] }, {}, load), /before the tool cache/, 'dev ci host-tools before the restore');
   assert.match(toolCacheProblem({ env: localEnv, steps: [{ run: 'bash dev ci build-jobs' }, tc] }, {}, load), /before the tool cache/, 'bash dev before the restore');
   assert.match(toolCacheProblem({ env: localEnv, steps: [{ ...tc, if: 'false' }, dev] }, {}, load), /no tool cache in the job/, 'a restore with if: false restores nothing');
   assert.match(toolCacheProblem({ env: localEnv, steps: [dev] }, {}, load), /no tool cache in the job/, 'a local job without any restore');

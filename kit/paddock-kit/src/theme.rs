@@ -3,7 +3,7 @@
 
 use crate::font::{MONO, SANS};
 use gpui::{App, Global, Hsla, Pixels, Rgba, px};
-use gpui_kit::component::theme::{Theme as KitTheme, ThemeMode};
+use gpui_kit::component::theme::{Theme as KitTheme, ThemeColor, ThemeMode};
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::LazyLock;
@@ -433,6 +433,16 @@ impl Theme {
         }
     }
 
+    /// The track of a switch that is off. One that is on has the accent.
+    pub fn switch_off(&self) -> Hsla {
+        self.colors.border_control
+    }
+
+    /// The knob of a switch, on or off.
+    pub fn switch_knob(&self) -> Hsla {
+        self.colors.surface_1
+    }
+
     /// The row of a menu under the pointer.
     fn menu_hover(&self) -> Hsla {
         match self.look.contrast {
@@ -459,29 +469,64 @@ pub fn apply(look: Look, cx: &mut App) {
         k.radius = t.radius.control;
         k.radius_lg = t.radius.card;
         k.shadow = false;
-        let (p, a, c) = (&t.colors, &t.accent, &mut k.colors);
-        (c.background, c.foreground, c.border, c.ring) = (p.surface_1, p.text, p.hairline, a.text);
-        (c.muted, c.muted_foreground, c.input, c.caret) = (p.surface_2, p.text_muted, p.border_control, p.text);
-        (c.primary, c.primary_hover, c.primary_active, c.primary_foreground) = (a.fill, a.fill_hover, a.fill_hover, a.on_fill);
-        (c.button_primary, c.button_primary_hover) = (a.fill, a.fill_hover);
-        (c.button_primary_active, c.button_primary_foreground) = (a.fill_hover, a.on_fill);
-        (c.button, c.button_hover, c.button_active, c.button_foreground) = (p.surface_2, p.surface_3, p.surface_3, p.text);
-        (c.secondary, c.secondary_hover) = (p.surface_2, p.surface_3);
-        (c.secondary_active, c.secondary_foreground) = (p.surface_3, p.text);
-        (c.button_secondary, c.button_secondary_hover) = (p.surface_2, p.surface_3);
-        (c.button_secondary_active, c.button_secondary_foreground) = (p.surface_3, p.text);
-        (c.popover, c.popover_foreground, c.accent, c.accent_foreground) = (t.menu_fill(), p.text, t.menu_hover(), p.text);
-        (c.title_bar, c.title_bar_border, c.status_bar, c.status_bar_border) = (p.surface_1, p.hairline, p.surface_1, p.hairline);
-        (c.tab_bar, c.tab, c.tab_active) = (p.surface_1, p.surface_1, p.surface_2);
-        (c.tab_foreground, c.tab_active_foreground) = (p.text_muted, p.text);
-        (c.danger, c.danger_foreground, c.link) = (p.danger_fill, p.on_danger, a.text);
-        (c.button_danger, c.button_danger_foreground) = (p.danger_tint, p.danger);
-        (c.button_danger_hover, c.button_danger_active) = (p.danger_tint.opacity(1.4), p.danger_tint.opacity(1.4));
-        (c.drag_border, c.drop_target, c.overlay) = (a.text.opacity(0.7), a.text.opacity(0.18), p.scrim);
-        (c.scrollbar_thumb, c.scrollbar_thumb_hover) = (p.text_subtle.opacity(0.45), p.text_subtle);
-        c.selection = a.text.opacity(0.3);
+        paint(&t, &mut k.colors);
     });
     cx.refresh_windows();
+}
+
+/// Gives every colour of GPUI Kit a value of ours. One that is left out shows a colour that belongs to no look of ours.
+fn paint(t: &Theme, c: &mut ThemeColor) {
+    let (p, a) = (&t.colors, &t.accent);
+    (c.background, c.foreground, c.border, c.ring) = (p.surface_1, p.text, p.hairline, a.text);
+    (c.muted, c.muted_foreground, c.input, c.caret) = (p.surface_2, p.text_muted, p.border_control, p.text);
+    (c.primary, c.primary_hover, c.primary_active, c.primary_foreground) = (a.fill, a.fill_hover, a.fill_hover, a.on_fill);
+    (c.button_primary, c.button_primary_hover) = (a.fill, a.fill_hover);
+    (c.button_primary_active, c.button_primary_foreground) = (a.fill_hover, a.on_fill);
+    (c.button, c.button_hover, c.button_active, c.button_foreground) = (p.surface_2, p.surface_3, p.surface_3, p.text);
+    (c.secondary, c.secondary_hover) = (p.surface_2, p.surface_3);
+    (c.secondary_active, c.secondary_foreground) = (p.surface_3, p.text);
+    (c.button_secondary, c.button_secondary_hover) = (p.surface_2, p.surface_3);
+    (c.button_secondary_active, c.button_secondary_foreground) = (p.surface_3, p.text);
+    (c.popover, c.popover_foreground, c.accent, c.accent_foreground) = (t.menu_fill(), p.text, t.menu_hover(), p.text);
+    (c.title_bar, c.title_bar_border, c.status_bar, c.status_bar_border) = (p.surface_1, p.hairline, p.surface_1, p.hairline);
+    (c.tab_bar, c.tab, c.tab_active) = (p.surface_1, p.surface_1, p.surface_2);
+    (c.tab_foreground, c.tab_active_foreground) = (p.text_muted, p.text);
+    (c.danger, c.danger_foreground, c.link) = (p.danger_fill, p.on_danger, a.text);
+    (c.button_danger, c.button_danger_foreground) = (p.danger_tint, p.danger);
+    (c.button_danger_hover, c.button_danger_active) = (p.danger_tint.opacity(1.4), p.danger_tint.opacity(1.4));
+    (c.drag_border, c.drop_target, c.overlay) = (a.text.opacity(0.7), a.text.opacity(0.18), p.scrim);
+    (c.scrollbar_thumb, c.scrollbar_thumb_hover) = (p.text_subtle.opacity(0.45), p.text_subtle);
+    (c.scrollbar, c.selection) = (gpui::transparent_black(), a.text.opacity(0.3));
+    (c.switch, c.switch_thumb) = (t.switch_off(), t.switch_knob());
+    (c.slider_bar, c.slider_thumb, c.progress_bar, c.skeleton) = (a.fill, t.switch_knob(), a.fill, p.skeleton);
+    (c.danger_hover, c.danger_active, c.link_hover, c.link_active) = (p.danger_fill, p.danger_fill, a.text, a.text);
+    (c.info, c.info_hover, c.info_active, c.info_foreground) = (p.info, p.info, p.info, p.surface_1);
+    (c.success, c.success_hover, c.success_active, c.success_foreground) = (p.success, p.success, p.success, p.surface_1);
+    (c.warning, c.warning_hover, c.warning_active, c.warning_foreground) = (p.warning, p.warning, p.warning, p.surface_1);
+    (c.button_info, c.button_info_foreground) = (p.info_tint, p.info);
+    (c.button_info_hover, c.button_info_active) = (p.info_tint.opacity(1.4), p.info_tint.opacity(1.4));
+    (c.button_success, c.button_success_foreground) = (p.success_tint, p.success);
+    (c.button_success_hover, c.button_success_active) = (p.success_tint.opacity(1.4), p.success_tint.opacity(1.4));
+    (c.button_warning, c.button_warning_foreground) = (p.warning_tint, p.warning);
+    (c.button_warning_hover, c.button_warning_active) = (p.warning_tint.opacity(1.4), p.warning_tint.opacity(1.4));
+    (c.accordion, c.group_box, c.group_box_foreground, c.tab_bar_segmented) = (p.surface_1, p.surface_2, p.text, p.surface_2);
+    (c.description_list_label, c.description_list_label_foreground) = (p.surface_2, p.text_muted);
+    // A list stands in a menu most of the time.
+    (c.list, c.list_even, c.list_head, c.list_hover) = (p.surface_1, p.surface_1, p.surface_2, t.menu_hover());
+    (c.list_active, c.list_active_border, c.list_highlight_foreground) = (a.text.opacity(0.14), a.text, a.text);
+    (c.table, c.table_even, c.table_hover, c.table_row_border) = (p.surface_1, p.surface_1, p.hover, p.hairline);
+    (c.table_active, c.table_active_border) = (a.text.opacity(0.14), a.text);
+    (c.table_head, c.table_head_foreground) = (p.surface_2, p.text_muted);
+    (c.table_foot, c.table_foot_foreground) = (p.surface_2, p.text_muted);
+    (c.sidebar, c.sidebar_foreground, c.sidebar_border) = (p.surface_1, p.text, p.hairline);
+    (c.sidebar_accent, c.sidebar_accent_foreground) = (p.surface_3, p.text);
+    (c.sidebar_primary, c.sidebar_primary_foreground) = (a.fill, a.on_fill);
+    (c.chart_1, c.chart_2, c.chart_3, c.chart_4, c.chart_5) = (p.chart_1, p.chart_2, p.chart_3, p.chart_4, p.chart_5);
+    (c.chart_bullish, c.chart_bearish, c.chart_grid) = (p.success, p.danger, p.chart_grid);
+    (c.window_border, c.red, c.red_light) = (p.border_strong, p.danger, p.danger_tint);
+    (c.green, c.green_light, c.yellow, c.yellow_light) = (p.success, p.success_tint, p.warning, p.warning_tint);
+    (c.blue, c.blue_light, c.cyan, c.cyan_light) = (p.info, p.info_tint, p.info, p.info_tint);
+    (c.magenta, c.magenta_light) = (p.chart_5, p.chart_5.opacity(0.14));
 }
 
 fn pixels<'de, D: Deserializer<'de>>(d: D) -> Result<Pixels, D::Error> {
@@ -525,6 +570,29 @@ fn parse(text: &str) -> Option<Hsla> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[expect(clippy::unwrap_used, reason = "a test ends at its first fault")]
+    fn every_color_of_the_parts_from_outside_is_ours() {
+        let nobodys: Hsla = gpui::rgb(0x12_3456).into();
+        let mut fields = serde_json::to_value(ThemeColor::default()).unwrap();
+        let fields = fields.as_object_mut().unwrap();
+        fields.values_mut().for_each(|v| *v = serde_json::to_value(nobodys).unwrap());
+        let mut colors: ThemeColor = serde_json::from_value(fields.clone().into()).unwrap();
+        paint(&Theme::of(Look::new(Accent::GRAPHITE)), &mut colors);
+        let painted = serde_json::to_value(colors).unwrap();
+        let left: Vec<_> = fields
+            .iter()
+            .filter(|(name, v)| painted[*name] == **v)
+            .map(|(name, _)| name)
+            .collect();
+        assert!(
+            fields.len() > 100 && left.is_empty(),
+            "{} of {} are not ours: {left:?}",
+            left.len(),
+            fields.len()
+        );
+    }
 
     #[test]
     fn a_color_is_read_in_two_forms_and_in_no_other() {

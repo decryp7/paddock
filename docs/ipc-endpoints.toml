@@ -69,6 +69,14 @@ ending_test = "crates/paddock-ipc/tests/it/endings.rs::ipc_link_server_ends_ever
 consumers = "LinkServer::start: a companion process serving its link (Pitcrew's capped server model, ADR 0001)"
 
 [[endpoint]]
+id = "ipc-link-server"
+file = "kit/paddock-desktop/src/instance.rs"
+calls = ["paddock_ipc::link::LinkServer::start"]
+sites = 1
+ending_test = "crates/paddock-ipc/tests/it/endings.rs::ipc_link_server_ends_every_connection_right_or_is_in_the_ratchet"
+consumers = "the first start of a program with the GPUI kit: a second start tells it what to open. It ends as the program ends, by LinkServer's own stop"
+
+[[endpoint]]
 id = "ipc-launcher"
 file = "crates/paddock-ipc/src/launch.rs"
 calls = ["paddock_ipc::Host::listen*"]

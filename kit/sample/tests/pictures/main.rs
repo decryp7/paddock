@@ -12,8 +12,9 @@ use paddock_desktop::dialogs::{Choice, Question, ask, blocking};
 use paddock_desktop::dock::{self, Dock};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, FakeClock, FakeToaster, List, Program};
+use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
-use paddock_desktop::{settings, windows};
+use paddock_desktop::{crash, settings, windows};
 use paddock_sample::{Charts, Main, Page, Tables, Workbench, workbench};
 use serde_json::json;
 use std::cell::OnceCell;
@@ -36,6 +37,10 @@ fn main() {
             ("the_workbench_looks_as_stored", the_workbench_looks_as_stored),
             ("the_popover_looks_as_stored", the_popover_looks_as_stored),
             ("the_settings_look_as_stored", the_settings_look_as_stored),
+            (
+                "the_question_after_a_crash_looks_as_stored",
+                the_question_after_a_crash_looks_as_stored,
+            ),
             ("about_and_the_news_look_as_stored", about_and_the_news_look_as_stored),
             ("the_messages_look_as_stored", the_messages_look_as_stored),
             ("the_past_messages_look_as_stored", the_past_messages_look_as_stored),
@@ -264,6 +269,26 @@ fn the_settings_look_as_stored() -> Result<(), NotMeasured> {
         studio.press(window, "secondary-a 5 enter");
         is_as_stored(&format!("settings{end}"), &studio.picture(window)?)?;
         studio.update(|cx| windows::close("settings", cx));
+    }
+    Ok(())
+}
+
+fn the_question_after_a_crash_looks_as_stored() -> Result<(), NotMeasured> {
+    for (end, look) in looks() {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        let seen = Seen {
+            scheme: look.scheme,
+            contrast: look.contrast,
+        };
+        studio
+            .update(|cx| {
+                let system = system::pretended(seen, cx);
+                crash::show(&paddock_sample::SPEC, system, cx)
+            })
+            .unwrap();
+        let window = studio.update(|cx| windows::get(crash::NAME, cx)).unwrap();
+        studio.picture(window)?;
+        is_as_stored(&format!("after-crash{end}"), &studio.picture(window)?)?;
     }
     Ok(())
 }

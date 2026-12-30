@@ -144,6 +144,10 @@ fn classify(output: &str) -> Output {
         "rerun_jobs" | "webkit" | "selection" | "partial" | "dev_tool_hash" | "dev_tool_sha256" => {
             Output::Shape
         }
+        // The jobs of `ui` and `icons` are gone (roadmap 1706), but a branch reads main's ci.yml too, and there they stand until 1706 has
+        // landed. Take these lines out in the first change after it.
+        "ui" => Output::Project("ui"),
+        "icons" => Output::Project("icons"),
         o if o.ends_with("_legs") || o.ends_with("_filter") => Output::Shape,
         _ => Output::Unknown,
     }

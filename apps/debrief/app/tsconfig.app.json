@@ -9,12 +9,5 @@
   },
   "include": [
     "src/**/*.ts"
-  ],
-  "exclude": [
-    "src/**/*.spec.ts",
-    "src/**/test-setup.ts",
-    "src/**/test-support.ts",
-    "src/**/visual-testing.ts",
-    "src/**/testing/**"
   ]
 }

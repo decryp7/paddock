@@ -4048,6 +4048,7 @@ dependencies = [
  "paddock-env",
  "paddock-jobs",
  "paddock-limits",
+ "paddock-proc",
  "paddock-workspace-hack",
  "serde",
  "serde_json",

@@ -25,11 +25,6 @@
    "file": "apps/dyno/crates/dyno-agent/tests/helper_seam.rs",
    "line": 906,
    "hash": "a38302f709b598e3"
-  },
-  {
-   "file": "crates/paddock-updater/src/tauri/tests.rs",
-   "line": 942,
-   "hash": "64e28b6b6689e928"
   }
  ]
 }

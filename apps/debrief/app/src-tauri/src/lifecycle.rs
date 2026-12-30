@@ -29,6 +29,7 @@
 use crate::storage::walk::reason;
 use crate::windows::{CurrentWindow, Windows, MAIN};
 use crate::{err, CmdResult, State};
+use anyhow::Context as _;
 use debrief_core::project::ProjectFile;
 use paddock_env::{there, There};
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,11 @@ const MARKER: &str = "running.marker";
 const SESSION_FILE: &str = "last-session.debriefproj";
 const SESSIONS_DIR: &str = "sessions";
 const RECOVERED_DIR: &str = "recovered";
+/// How the folders of sessions begin that a separate instance handed over at a restart (`restarted-<pid>-<n>`; no window has such a
+/// label). One that nobody opened again stays, and its store with it: Debrief deletes no text that the user pasted without their knowing.
+/// "Session backups" in Settings ▸ Storage clears it.
+const TAKEN_OVER: &str = "restarted-";
+const MAX_TAKEN_OVER: u32 = 20;
 const MANIFEST: &str = "manifest.json";
 const SESSIONS_VERSION: u32 = 2;
 const MARKER_VERSION: u32 = 1;
@@ -277,6 +283,8 @@ pub struct Lifecycle {
     pub safe_mode: bool,
     /// Debrief did not shut down cleanly last time (crash, kill, power loss).
     pub previous_crash: bool,
+    /// The data folder, which all instances share.
+    data: Option<PathBuf>,
     /// This instance's state folder (see [`InstanceScope`]).
     dir: Option<PathBuf>,
     scope: InstanceScope,
@@ -312,7 +320,7 @@ impl Lifecycle {
                 log::info!(Folders = pruned as u64; "Removed the state of instances that are no longer running");
             }
         }
-        let dir = data.map(|d| match scope {
+        let dir = data.clone().map(|d| match scope {
             InstanceScope::Main => d,
             InstanceScope::Separate => d.join(INSTANCES_DIR).join(own_pid.to_string()),
         });
@@ -339,6 +347,7 @@ impl Lifecycle {
         Lifecycle {
             safe_mode,
             previous_crash,
+            data,
             dir,
             scope,
             own,
@@ -370,18 +379,43 @@ impl Lifecycle {
         self.sessions.as_ref().and_then(|s| s.last_session(label))
     }
 
-    /// The store folders the autosaved sessions reopen. An error when one session cannot be read: what it needs is not known, so no
-    /// store may be removed as unused.
-    pub fn session_stores(&self) -> Result<Vec<PathBuf>, SessionUnread> {
-        self.sessions.as_ref().map_or_else(|| Ok(Vec::new()), SessionStore::stores)
+    /// [`Lifecycle::session_path`] for the process that takes this one's place. A separate instance removes its own folder as it ends, so
+    /// it copies the session to those of the main instance first, whose next start then keeps the store. An error when that fails: a
+    /// restart would lose the work.
+    pub(crate) fn session_to_hand_over(&self, label: &str) -> anyhow::Result<Option<PathBuf>> {
+        let session = self.session_path(label);
+        match (&self.data, session) {
+            (Some(data), Some(session)) if self.scope == InstanceScope::Separate => SessionStore::new(data.clone())
+                .take_over(&session, self.own.pid)
+                .map(Some)
+                .context("the open files could not be handed over, so Debrief was not restarted. Save them as a project first"),
+            (_, session) => Ok(session),
+        }
+    }
+
+    /// Autosaves a window's session. In the main instance a session handed over by a restart goes once this one names its store.
+    fn save_session(&self, label: &str, project: &ProjectFile) -> anyhow::Result<()> {
+        let Some(sessions) = &self.sessions else { return Ok(()) };
+        sessions.save(label, project)?;
+        sessions.drop_taken_over(project);
+        Ok(())
+    }
+
+    /// The store folders the autosaved sessions reopen. An error when one session cannot be read, and in a separate instance: what the
+    /// sessions need is not known then, so no store may be removed as unused.
+    pub fn session_stores(&self) -> Result<NeededStores, SessionUnread> {
+        self.known_sessions()?
+            .map_or_else(|| Ok(Vec::new()), SessionStore::stores)
+            .map(NeededStores)
     }
 
     /// The opened files and folders the autosaved sessions (this run's and the recovered ones) name, or an error as in
     /// [`Lifecycle::session_stores`]. The sessions of separate instances (`instances/<pid>/`) are not listed: they are not
     /// swept by (and not visible to) the main instance, and a project they open marks its own bundle folders as used.
-    pub fn session_sources(&self) -> Result<Vec<PathBuf>, SessionUnread> {
+    pub fn session_sources(&self) -> Result<NeededSources, SessionUnread> {
         let mut sources: Vec<PathBuf> = self
-            .saved_sessions()?
+            .known_sessions()?
+            .map_or_else(|| Ok(Vec::new()), SessionStore::saved)?
             .into_iter()
             .flat_map(|(_, session)| session.sources)
             .map(PathBuf::from)
@@ -389,12 +423,24 @@ impl Lifecycle {
         // A session file stays in `sessions/` after it is copied to `recovered/`: each source once.
         sources.sort();
         sources.dedup();
-        Ok(sources)
+        Ok(NeededSources(sources))
     }
 
-    /// None without a data folder: no session is saved then.
-    fn saved_sessions(&self) -> Result<Vec<(PathBuf, ProjectFile)>, SessionUnread> {
-        self.sessions.as_ref().map_or_else(|| Ok(Vec::new()), SessionStore::saved)
+    /// The saved sessions, for whoever removes what none of them needs. A separate instance does not know them: all instances share
+    /// the stores and bundles, and it sees only its own sessions. None without a data folder: no session is saved then, and the stores
+    /// are this process's own. The unpacked bundles, copies all of them, may lie in another folder and go by their age then.
+    fn known_sessions(&self) -> Result<Option<&SessionStore>, SessionUnread> {
+        match (&self.sessions, self.scope) {
+            (Some(_), InstanceScope::Separate) => Err(SessionUnread::OtherInstance),
+            (sessions, _) => Ok(sessions.as_ref()),
+        }
+    }
+
+    /// The store in `dir`, reopened from a session, if it goes with its window. A separate instance gets sessions of the main one
+    /// ("Restart in Safe Mode"), which still name their store, so there none does; the process id in its name proves nothing, because ids
+    /// come back. A start of the main instance removes it, once no session names it.
+    fn own_reopened(&self, dir: &Path) -> Option<OwnStore> {
+        (self.scope == InstanceScope::Main).then(|| OwnStore(dir.to_path_buf()))
     }
 
     /// A window was closed by the user: it is not restored after a crash.
@@ -405,31 +451,136 @@ impl Lifecycle {
     }
 }
 
-/// A saved session, or the folder of them, that cannot be read: which stores and bundles it needs is not known.
+/// The stores that the saved sessions need. Whoever removes stores takes this, and only a [`Lifecycle`] can say it: who does not ask
+/// does not compile.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionUnread {
-    /// Below Debrief's data folder, so it may stand in the log.
-    file: PathBuf,
-    why: String,
+pub struct NeededStores(Vec<PathBuf>);
+
+/// The files that the saved sessions need, for whoever removes unpacked bundles (as [`NeededStores`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NeededSources(Vec<PathBuf>);
+
+impl std::ops::Deref for NeededStores {
+    type Target = [PathBuf];
+    fn deref(&self) -> &[PathBuf] {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for NeededSources {
+    type Target = [PathBuf];
+    fn deref(&self) -> &[PathBuf] {
+        &self.0
+    }
+}
+
+/// A test says itself what is needed.
+#[cfg(test)]
+impl From<Vec<PathBuf>> for NeededStores {
+    fn from(stores: Vec<PathBuf>) -> NeededStores {
+        NeededStores(stores)
+    }
+}
+
+#[cfg(test)]
+impl From<Vec<PathBuf>> for NeededSources {
+    fn from(sources: Vec<PathBuf>) -> NeededSources {
+        NeededSources(sources)
+    }
+}
+
+/// A store folder that goes when its window lets go of it: the window made it just now ([`OwnStore::made_here`]), or it is the main
+/// instance's to remove ([`own_reopened_store`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnStore(PathBuf);
+
+impl OwnStore {
+    /// `dir`, which the caller made just now, if its name says so too.
+    pub fn made_here(dir: &Path) -> Option<OwnStore> {
+        (crate::engine::scratch_pid(dir) == Some(std::process::id())).then(|| OwnStore(dir.to_path_buf()))
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// The stores that the saved sessions need ([`Lifecycle::session_stores`]), as whoever removes stores has to ask. Without a
+/// [`Lifecycle`] that is not known.
+pub fn needed_stores(life: Option<&Lifecycle>) -> Result<NeededStores, SessionUnread> {
+    set_up(life)?.session_stores()
+}
+
+/// The files that the saved sessions need ([`Lifecycle::session_sources`]), as whoever removes unpacked bundles has to ask. Without a
+/// [`Lifecycle`] that is not known.
+pub fn needed_sources(life: Option<&Lifecycle>) -> Result<NeededSources, SessionUnread> {
+    set_up(life)?.session_sources()
+}
+
+/// The reopened store in `dir`, if this instance may remove it when its window lets go of it. Without a [`Lifecycle`] that is not
+/// known, and it stays.
+pub(crate) fn own_reopened_store(life: Option<&Lifecycle>, dir: &Path) -> Option<OwnStore> {
+    // `set_up` logged why it is not known.
+    set_up(life).ok()?.own_reopened(dir)
+}
+
+fn set_up(life: Option<&Lifecycle>) -> Result<&Lifecycle, SessionUnread> {
+    life.ok_or_else(|| {
+        // `setup` manages it before the first command: a mistake in our code.
+        log::error!("No Lifecycle is managed, so what the saved sessions need is not known and nothing they may need is removed");
+        SessionUnread::NotSetUp
+    })
+}
+
+/// Which stores and bundles the saved sessions need is not known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionUnread {
+    /// A saved session, or the folder of them, cannot be read.
+    File {
+        /// Below Debrief's data folder, so it may stand in the log.
+        file: PathBuf,
+        why: String,
+    },
+    /// This is a separate instance: the sessions of the main one are not its own.
+    OtherInstance,
+    /// No [`Lifecycle`] can be found.
+    NotSetUp,
 }
 
 impl SessionUnread {
     fn new(data: &Path, file: &Path, why: String) -> SessionUnread {
         let file = file.strip_prefix(data).unwrap_or(file).to_path_buf();
-        SessionUnread { file, why }
+        SessionUnread::File { file, why }
+    }
+
+    /// Logs that a start removed none of `what`.
+    pub fn log_kept_at_start(&self, what: &str) {
+        match self {
+            // Nothing is wrong: the next start of the main instance does it.
+            SessionUnread::OtherInstance => log::info!("A separate instance removes no {what}: the main one does"),
+            SessionUnread::File { .. } | SessionUnread::NotSetUp => log::warn!("No {what} was removed at this start: {self}"),
+        }
     }
 }
 
 impl std::fmt::Display for SessionUnread {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Debrief cannot read the saved session {} in its data folder ({}), so what it still needs is not known. Make it readable, or \
-             clear “Session backups” in Settings, Storage if you do not need it, and try again. After a crash they can be cleared from \
-             the next start of Debrief on",
-            self.file.display(),
-            self.why
-        )
+        match self {
+            SessionUnread::File { file, why } => write!(
+                f,
+                "Debrief cannot read the saved session {} in its data folder ({why}), so what it still needs is not known. Make it readable, or \
+                 clear “Session backups” in Settings, Storage if you do not need it, and try again. After a crash they can be cleared from \
+                 the next start of Debrief on",
+                file.display(),
+            ),
+            SessionUnread::OtherInstance => f.write_str(
+                "this Debrief runs beside the main one (in safe mode, or as a separate instance) and does not know what the saved sessions \
+                 still need. To remove stores and opened bundles, clear them from the other window, or start Debrief the normal way",
+            ),
+            SessionUnread::NotSetUp => f.write_str(
+                "a part of Debrief did not start, so what the saved sessions still need is not known. Quit and restart Debrief and try again",
+            ),
+        }
     }
 }
 
@@ -443,6 +594,12 @@ struct SessionManifest {
     version: u32,
     #[serde(default)]
     windows: Vec<String>,
+}
+
+/// The stores that `source` was pasted into, by its path (`<store>/pasted/x.log`): one, unless a folder further up has the same name.
+fn stores_pasted_into(source: &Path) -> impl Iterator<Item = &Path> {
+    let is_paste_dir = |folder: &&Path| folder.file_name() == Some(debrief_core::paste::PASTE_DIR.as_ref());
+    source.ancestors().filter(is_paste_dir).filter_map(Path::parent)
 }
 
 /// Window labels become folder names: only `[A-Za-z0-9_-]`, 1..=64 characters.
@@ -471,6 +628,8 @@ impl SessionStore {
                 let mut found: Vec<String> = std::fs::read_dir(&root)
                     .map(|r| r.flatten().filter_map(|e| e.file_name().to_str().map(String::from)).collect())
                     .unwrap_or_default();
+                // Its next Debrief opens it by path, not as a window of the run before.
+                found.retain(|l| !l.starts_with(TAKEN_OVER));
                 found.sort_by_key(|l| crate::windows::label_order(l));
                 found
             }
@@ -526,6 +685,57 @@ impl SessionStore {
             self.write_manifest(SESSIONS_DIR, windows)?;
         }
         Ok(path)
+    }
+
+    /// Copies the session file `from` of the instance `pid` to a name of its own among these sessions: it replaces none.
+    fn take_over(&self, from: &Path, pid: u32) -> anyhow::Result<PathBuf> {
+        let bytes = std::fs::read(from)?;
+        for n in 1..=MAX_TAKEN_OVER {
+            let to = self
+                .file(SESSIONS_DIR, &format!("{TAKEN_OVER}{pid}-{n}"))
+                .ok_or_else(|| anyhow::anyhow!("invalid name"))?;
+            if to.try_exists()? {
+                continue;
+            }
+            std::fs::create_dir_all(to.parent().ok_or_else(|| anyhow::anyhow!("invalid session folder"))?)?;
+            paddock_env::write_atomic(&to, &bytes, false)?;
+            log::info!("The session was handed over to the next Debrief");
+            return Ok(to);
+        }
+        anyhow::bail!("{MAX_TAKEN_OVER} sessions of earlier restarts still lie there; clear the session backups in Settings ▸ Storage")
+    }
+
+    /// Removes the taken-over sessions with the same store as `saved`, which a window opened and saved again as its own.
+    fn drop_taken_over(&self, saved: &ProjectFile) {
+        if saved.store.is_none() {
+            return;
+        }
+        let entries = match there(std::fs::read_dir(self.dir.join(SESSIONS_DIR))) {
+            There::Yes(entries) => entries,
+            There::No => return,
+            There::NotKnown(e) => return log::warn!("The handed-over sessions could not be listed ({e}): they stay"),
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => return log::warn!("The handed-over sessions could not be listed ({e}): the rest stays"),
+            };
+            if !entry.file_name().to_string_lossy().starts_with(TAKEN_OVER) {
+                continue;
+            }
+            match ProjectFile::load(&entry.path().join(SESSION_FILE)) {
+                Ok(taken) if taken.store == saved.store => {}
+                Ok(_) => continue,
+                // The cause may quote what the file holds: not for the log.
+                Err(_) => {
+                    log::warn!("A handed-over session could not be read and stays");
+                    continue;
+                }
+            }
+            if let Err(e) = std::fs::remove_dir_all(entry.path()) {
+                log::warn!("A handed-over session could not be removed ({e}); the next save tries again");
+            }
+        }
     }
 
     fn current_manifest(&self) -> Vec<String> {
@@ -592,19 +802,20 @@ impl SessionStore {
         Ok(found)
     }
 
-    /// The stores the saved sessions name ([`Lifecycle::session_stores`]).
+    /// The stores the saved sessions name ([`Lifecycle::session_stores`]), and those that hold text which they name as a source: when a
+    /// store could not be reopened, its session goes on in a new one and still reads the pasted text in the old one.
     fn stores(&self) -> Result<Vec<PathBuf>, SessionUnread> {
         let mut stores = Vec::new();
         for (file, session) in self.saved()? {
-            let Some(store) = session.store.map(PathBuf::from) else {
-                continue;
-            };
-            // Whoever compares it with a folder has to resolve it, and could not say whose it is.
-            if let Err(why) = crate::paths::resolved(&store) {
-                let why = format!("where its store is could not be found out: {}", reason(&why));
-                return Err(SessionUnread::new(&self.dir, &file, why));
+            let pasted_into = session.sources.iter().flat_map(|source| stores_pasted_into(Path::new(source)));
+            for store in session.store.iter().map(Path::new).chain(pasted_into) {
+                // Whoever compares it with a folder has to resolve it, and could not say whose it is.
+                if let Err(why) = crate::paths::resolved(store) {
+                    let why = format!("where its store is could not be found out: {}", reason(&why));
+                    return Err(SessionUnread::new(&self.dir, &file, why));
+                }
+                stores.push(store.to_path_buf());
             }
-            stores.push(store);
         }
         Ok(stores)
     }
@@ -851,8 +1062,11 @@ pub(crate) fn relaunch_args(safe_mode: bool, session: Option<&Path>) -> Vec<std:
 }
 
 /// The calling window's autosaved session, when `reopen` asks for it.
-pub(crate) fn session_to_reopen(state: &CurrentWindow, lifecycle: &Lifecycle, reopen: bool) -> Option<PathBuf> {
-    reopen.then(|| lifecycle.session_path(state.label())).flatten()
+pub(crate) fn session_to_reopen(state: &CurrentWindow, lifecycle: &Lifecycle, reopen: bool) -> CmdResult<Option<PathBuf>> {
+    if !reopen {
+        return Ok(None);
+    }
+    Ok(lifecycle.session_to_hand_over(state.label()).map_err(err)?)
 }
 
 /// Relaunches Debrief, optionally in safe mode, reopening the calling window's autosaved session when
@@ -865,7 +1079,7 @@ pub async fn restart_app<R: tauri::Runtime>(
     safe_mode: bool,
     reopen_session: bool,
 ) -> CmdResult<()> {
-    relaunch(&app, safe_mode, session_to_reopen(&state, &lifecycle, reopen_session).as_deref()).map_err(err)?;
+    relaunch(&app, safe_mode, session_to_reopen(&state, &lifecycle, reopen_session)?.as_deref()).map_err(err)?;
     Ok(())
 }
 
@@ -886,7 +1100,9 @@ pub(crate) fn relaunch<R: tauri::Runtime>(app: &tauri::AppHandle<R>, safe_mode: 
 /// Autosaves the calling window's session (open files, profile, UI state) for crash recovery.
 #[tauri::command]
 pub async fn save_session(state: CurrentWindow, lifecycle: State<'_, Lifecycle>, ui: Value, reports: Option<Vec<Value>>) -> CmdResult<()> {
-    let Some(store) = &lifecycle.sessions else { return Ok(()) };
+    if lifecycle.sessions.is_none() {
+        return Ok(());
+    }
     let mut project = crate::workspace_commands::session_of(&state, "Last session".into(), ui).await?;
     // Autosave never fails over a report: one that does not parse is left out.
     project.reports = reports
@@ -894,7 +1110,7 @@ pub async fn save_session(state: CurrentWindow, lifecycle: State<'_, Lifecycle>,
         .into_iter()
         .filter_map(|r| debrief_core::report::Report::parse(r).ok())
         .collect();
-    crate::error::lift(store.save(state.label(), &project).map(|_| ()).map_err(err))
+    crate::error::lift(lifecycle.save_session(state.label(), &project).map_err(err))
 }
 
 /// Path of the calling window's autosaved session (open it with `open_project`, which it is granted to),
@@ -1107,8 +1323,8 @@ mod tests {
         // Without a saved session nothing is reopened: the command line holds no path at all.
         let state = CurrentWindow::of(&main, "main").unwrap();
         let lifecycle = Lifecycle::begin(None, false);
-        assert_eq!(session_to_reopen(&state, &lifecycle, true), None);
-        assert_eq!(session_to_reopen(&state, &lifecycle, false), None);
+        assert_eq!(session_to_reopen(&state, &lifecycle, true).unwrap(), None);
+        assert_eq!(session_to_reopen(&state, &lifecycle, false).unwrap(), None);
     }
 
     /// Installs the panic logging hook once for this test process (it chains the previous hook).
@@ -1491,6 +1707,80 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    /// Safe mode ends with "Restart" or "Restart as administrator": its folder goes, and the session it hands over still opens, with a
+    /// store that the next start keeps. Nothing restarts here: these are the two functions that both commands get their command line from.
+    #[test]
+    fn a_separate_instance_hands_its_session_over_before_its_folder_goes() {
+        let d = temp("hand-over");
+        let procs = [(10, 1_000), (20, 2_000)];
+        let app = crate::test_support::test_app(None);
+        let window = crate::test_support::main_window(&app);
+        let old = Lifecycle::begin_with(Some(d.clone()), true, InstanceScope::Separate, 20, &table(&procs));
+        let store = d.join("stores").join("main-20-1");
+        old.sessions.as_ref().unwrap().save(MAIN, &project_with_store(&store)).unwrap();
+        let handed = session_to_reopen(&window, &old, true).unwrap();
+        let args = relaunch_args(false, handed.as_deref());
+        old.end();
+        let next = Lifecycle::begin_with(Some(d.clone()), false, InstanceScope::Main, 10, &table(&procs));
+        let opened = ProjectFile::load(Path::new(args.last().unwrap())).expect("the next process opens it");
+        assert_eq!(opened.store.as_deref().map(Path::new), Some(store.as_path()));
+        assert_eq!(
+            &*next.session_stores().unwrap(),
+            std::slice::from_ref(&store),
+            "its start keeps the store"
+        );
+
+        // Another window's save leaves it, and so does a separate instance, whose own session the main one does not see.
+        let other = Lifecycle::begin_with(Some(d.clone()), true, InstanceScope::Separate, 20, &table(&procs));
+        next.save_session("w-2", &project_with_store(&d.join("stores").join("w-2-10-1")))
+            .unwrap();
+        other.save_session(MAIN, &opened).unwrap();
+        assert!(handed.as_ref().unwrap().is_file(), "not opened and saved by the main instance yet");
+        // Opened and saved again: the window's own session names the store now.
+        next.save_session(MAIN, &opened).unwrap();
+        assert!(!handed.unwrap().try_exists().unwrap());
+        assert!(next.session_stores().unwrap().contains(&store));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    fn project_with_store(store: &Path) -> ProjectFile {
+        ProjectFile {
+            store: Some(store.to_string_lossy().into_owned()),
+            ..project("work")
+        }
+    }
+
+    /// What an earlier restart handed over and nobody opened stays, and so do the main instance's own sessions.
+    #[test]
+    fn a_handed_over_session_replaces_no_other() {
+        let d = temp("hand-over-twice");
+        let procs = [(10, 1_000), (20, 2_000)];
+        let main = Lifecycle::begin_with(Some(d.clone()), false, InstanceScope::Main, 10, &table(&procs));
+        main.save_session(MAIN, &project("the main one's")).unwrap();
+        let old = Lifecycle::begin_with(Some(d.clone()), true, InstanceScope::Separate, 20, &table(&procs));
+        old.save_session(MAIN, &project("first")).unwrap();
+        let first = old.session_to_hand_over(MAIN).unwrap().unwrap();
+        old.save_session(MAIN, &project("second")).unwrap();
+        let second = old.session_to_hand_over(MAIN).unwrap().unwrap();
+        let names = [first, second, main.session_path(MAIN).unwrap()].map(|p| name_of(&p));
+        assert_eq!(names, ["first", "second", "the main one's"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Nothing is restarted when the session cannot be handed over: the old process still has the work.
+    #[test]
+    fn a_session_that_cannot_be_handed_over_stops_the_restart() {
+        let d = temp("no-hand-over");
+        let app = crate::test_support::test_app(None);
+        let window = crate::test_support::main_window(&app);
+        let old = Lifecycle::begin_with(Some(d.clone()), true, InstanceScope::Separate, 20, &table(&[(20, 2_000)]));
+        old.sessions.as_ref().unwrap().save(MAIN, &project("work")).unwrap();
+        std::fs::write(d.join(SESSIONS_DIR), "a file in the way").unwrap();
+        let said = session_to_reopen(&window, &old, true).unwrap_err();
+        assert!(said.message.contains("Debrief was not restarted"), "{}", said.message);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     #[test]
     fn separate_instances_keep_their_own_state() {
         let d = temp("instances");
@@ -1667,24 +1957,22 @@ mod tests {
     #[test]
     fn session_sources_come_from_every_saved_session_and_a_damaged_one_is_named() {
         let d = temp("session-sources");
+        // Whole paths on every system: one without a drive gets the session folder's on Windows.
+        let [old, more, new] = ["a/old.log", "b/more.log", "b/new.log"].map(|name| d.join("bundles").join(name));
         {
             let store = SessionStore::new(d.clone());
             store.rotate();
-            store.save("w-old", &project_naming(&["/bundles/a/old.log"])).unwrap();
+            store.save("w-old", &project_naming(&[old.to_str().unwrap()])).unwrap();
             std::fs::write(d.join(MARKER), r#"{"version":1,"pid":4000000000,"startedAt":1}"#).unwrap();
         }
         let life = Lifecycle::begin_in(Some(d.clone()), false, InstanceScope::Main);
         life.sessions
             .as_ref()
             .unwrap()
-            .save(MAIN, &project_naming(&["/bundles/b/new.log", "/bundles/b/more.log"]))
+            .save(MAIN, &project_naming(&[new.to_str().unwrap(), more.to_str().unwrap()]))
             .unwrap();
         let got = life.session_sources().unwrap();
-        let want: Vec<PathBuf> = ["/bundles/a/old.log", "/bundles/b/more.log", "/bundles/b/new.log"]
-            .iter()
-            .map(PathBuf::from)
-            .collect();
-        assert_eq!(got, want);
+        assert_eq!(*got, [old, more, new]);
         let corrupt = d.join(SESSIONS_DIR).join("w-bad");
         std::fs::create_dir_all(&corrupt).unwrap();
         std::fs::write(corrupt.join(SESSION_FILE), "{ \"private words\" }").unwrap();
@@ -1695,8 +1983,37 @@ mod tests {
         }
         assert_eq!(
             Lifecycle::begin_in(None, false, InstanceScope::Main).session_sources(),
-            Ok(Vec::new())
+            Ok(Vec::new().into())
         );
+    }
+
+    /// Who removes stores and bundles asks these two: the start of the bundles' clean-up is left out of test builds.
+    #[test]
+    fn without_a_lifecycle_what_the_sessions_need_is_not_known() {
+        assert_eq!(needed_stores(None), Err(SessionUnread::NotSetUp));
+        assert_eq!(needed_sources(None), Err(SessionUnread::NotSetUp));
+        let made_here = format!("main-{}-1", std::process::id());
+        assert_eq!(own_reopened_store(None, Path::new(&made_here)), None);
+        let d = temp("session-needed");
+        let life = Lifecycle::begin(Some(d.clone()), false);
+        let sessions = life.sessions.as_ref().unwrap();
+        let source = d.join("x.log");
+        sessions.save(MAIN, &project_naming(&[source.to_str().unwrap()])).unwrap();
+        assert_eq!(needed_stores(Some(&life)), Ok(Vec::new().into()));
+        assert_eq!(needed_sources(Some(&life)), Ok(vec![source].into()));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// All instances share the stores and bundles, and a separate one sees only its own sessions. Without a data folder nothing is shared.
+    #[test]
+    fn a_separate_instance_does_not_know_what_the_sessions_need() {
+        let d = temp("session-separate");
+        let second = Lifecycle::begin_in(Some(d.clone()), true, InstanceScope::Separate);
+        assert_eq!(second.session_stores(), Err(SessionUnread::OtherInstance));
+        assert_eq!(second.session_sources(), Err(SessionUnread::OtherInstance));
+        let alone = Lifecycle::begin_in(None, true, InstanceScope::Separate);
+        assert_eq!(alone.session_stores(), Ok(Vec::new().into()));
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     /// A file in the place of the folder: reading it as one fails on every system, for an administrator too.

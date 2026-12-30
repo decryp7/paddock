@@ -25,126 +25,28 @@
 //! `updates_cancel`), and every change is an [`UpdateStatus`] on [`STATUS_EVENT`].
 
 mod native;
+#[cfg(all(windows, feature = "install"))]
+pub use crate::{ShellElevator, is_administrator};
 #[cfg(feature = "install")]
 pub use native::PluginInstaller;
-#[cfg(all(windows, feature = "install"))]
-pub use native::{ShellElevator, is_administrator};
 
 #[cfg(doc)]
 use crate::UpdatePhase;
+use crate::updates::background;
+pub use crate::updates::{AUTO_CHECK_POLL, Updates};
 use crate::{
-    About, AboutInfo, CancelOutcome, Channel, ExitAction, INSTALLER_WAIT_BOUND,
-    INSTALLER_WAIT_SLICE, InstallScope, Installer, InstallerLock, Preferences, RecordStore,
-    STATUS_EVENT, ServiceHooks, ServicesOutcome, Target, UpdateError, UpdateErrorDto, UpdateKey,
-    UpdateStatus, Updater, UpdaterConfig, WhatsNew, WhatsNewDecision,
+    About, AboutInfo, Channel, ExitAction, InstallScope, Installer, InstallerLock, Installs,
+    Preferences, RecordStore, STATUS_EVENT, ServiceHooks, Target, UpdateError, UpdateErrorDto,
+    UpdateKey, UpdateStatus, Updater, UpdaterConfig, WhatsNew, WhatsNewDecision,
 };
 use ::tauri::ipc::Invoke;
 use ::tauri::{AppHandle, Emitter, Manager, Runtime};
 use paddock_commands::DialogGrant;
 use paddock_commands::tauri::Guard;
 use paddock_download::Downloader;
-use paddock_jobs::{JobId, JobPool, JobRegistry, Workers};
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
-
-/// How often the background thread asks whether the automatic check is due.
-pub const AUTO_CHECK_POLL: Duration = Duration::from_secs(60);
-
-/// The managed state (as `Arc<Updates>`): the updater, About, and where their work runs.
-pub struct Updates {
-    pub updater: Arc<Updater>,
-    pub about: Arc<About>,
-    jobs: Arc<JobRegistry>,
-    pool: Arc<JobPool>,
-    stopped: Arc<AtomicBool>,
-    /// Test seam: runs right after a job is spawned, so a test can let the job finish before the command replies.
-    #[cfg(test)]
-    after_spawn: std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-}
-
-impl Updates {
-    #[cfg(test)]
-    fn spawned(&self) {
-        let hook = self.after_spawn.lock().unwrap().clone();
-        if let Some(h) = hook {
-            h();
-        }
-    }
-    #[cfg(not(test))]
-    fn spawned(&self) {}
-
-    /// Stops the background thread at its next wake-up (at exit; tests).
-    pub fn stop(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
-    }
-
-    /// Starts a check as a job; returns the status (Checking with its job) at once.
-    pub fn start_check(&self) -> Result<UpdateStatus, UpdateError> {
-        let (_, ticket) = self.updater.begin_check()?;
-        let ctx = self
-            .jobs
-            .register("update-check", "Checking for updates", None);
-        self.updater.set_job(ticket, ctx.id().0);
-        // Taken before the job can run: once spawned it may finish (and change the phase) before this returns.
-        let started = self.updater.status();
-        let updater = self.updater.clone();
-        // The one error: the pool is closed, because the app is ending.
-        if self
-            .pool
-            .spawn_job(ctx.clone(), move |ctx| updater.run_check(ctx, ticket))
-            .is_err()
-        {
-            self.jobs.cancel(ctx.id());
-            self.updater.abandon(ticket);
-            return Ok(self.updater.status());
-        }
-        self.spawned();
-        Ok(started)
-    }
-
-    /// Starts downloading the update found as a job; returns the status (Downloading with its job) at once.
-    pub fn start_download(&self) -> Result<UpdateStatus, UpdateError> {
-        let (status, ticket) = self.updater.begin_download()?;
-        let Some(ticket) = ticket else {
-            return Ok(status);
-        };
-        let version = status
-            .phase
-            .info()
-            .map(|i| i.version.clone())
-            .unwrap_or_default();
-        let ctx = self
-            .jobs
-            .register("update-download", "Downloading the update", Some(&version));
-        self.updater.set_job(ticket, ctx.id().0);
-        // Taken before the job can run, as in `start_check`.
-        let started = self.updater.status();
-        let updater = self.updater.clone();
-        // The one error: the pool is closed, because the app is ending.
-        if self
-            .pool
-            .spawn_job(ctx.clone(), move |ctx| updater.run_download(ctx, ticket))
-            .is_err()
-        {
-            self.jobs.cancel(ctx.id());
-            self.updater.abandon(ticket);
-            return Ok(self.updater.status());
-        }
-        self.spawned();
-        Ok(started)
-    }
-
-    /// Cancels the check or download in flight (its job), or drops a verified download.
-    pub fn cancel(&self) -> Result<UpdateStatus, UpdateError> {
-        if let CancelOutcome::Job(id) = self.updater.cancel()? {
-            self.jobs.cancel(JobId(id));
-        }
-        Ok(self.updater.status())
-    }
-}
 
 /// Builds [`Updates`] (see the module example).
 pub struct UpdatesBuilder {
@@ -157,8 +59,7 @@ pub struct UpdatesBuilder {
     legal: Vec<(String, String, Cow<'static, str>)>,
     build: (Option<String>, Option<String>),
     hooks: Option<Arc<dyn ServiceHooks>>,
-    installer: Option<Arc<dyn Installer>>,
-    no_install: bool,
+    installs: Option<Installs>,
     installer_kind: Option<String>,
     scope: InstallScope,
     install_dir: Option<PathBuf>,
@@ -173,6 +74,7 @@ pub struct UpdatesBuilder {
 }
 
 impl UpdatesBuilder {
+    /// `app_name` is the name in the texts and the [`Product`](crate::Product) that an update must be signed for: the `productName` of the app's packages.
     pub fn new(app_name: &str) -> UpdatesBuilder {
         UpdatesBuilder {
             app_name: app_name.into(),
@@ -184,8 +86,7 @@ impl UpdatesBuilder {
             legal: Vec::new(),
             build: (None, None),
             hooks: None,
-            installer: None,
-            no_install: false,
+            installs: None,
             installer_kind: None,
             scope: InstallScope::PerUser,
             install_dir: None,
@@ -251,8 +152,7 @@ impl UpdatesBuilder {
     /// and with or without a key, so a build that downloads an update it can never install cannot ship (a check, not a
     /// convention: Pitcrew 1.1 did).
     pub fn installer(mut self, installer: Arc<dyn Installer>) -> Self {
-        self.installer = Some(installer);
-        self.no_install = false;
+        self.installs = Some(Installs::With(installer));
         self
     }
 
@@ -260,8 +160,7 @@ impl UpdatesBuilder {
     /// The status then says `canInstall: false`: the Updates dialog offers neither Download, "Restart to update" nor
     /// "Install when the app quits", and points to the releases page. Replaces an installer set before.
     pub fn no_install(mut self) -> Self {
-        self.installer = None;
-        self.no_install = true;
+        self.installs = Some(Installs::OnlyTells);
         self
     }
 
@@ -288,13 +187,13 @@ impl UpdatesBuilder {
 
     /// Whether an installer is set (a build without one finds updates but cannot install them).
     pub fn has_installer(&self) -> bool {
-        self.installer.is_some()
+        matches!(self.installs, Some(Installs::With(_)))
     }
 
     /// Whether the builder says how it installs: an installer, or [`no_install`](Self::no_install). [`install`] refuses one
     /// that does not, so an app can check a branch of its wiring without starting the updater.
     pub fn declares_install(&self) -> bool {
-        self.installer.is_some() || self.no_install
+        self.installs.is_some()
     }
 
     /// What this build was bundled as (`nsis`, `msi`, `appimage`, `deb`, `rpm`, `app`): its package is preferred.
@@ -341,6 +240,8 @@ pub enum InstallError {
     Legal(String),
     /// No downloader could be made.
     Downloader(String),
+    /// The app's name can't be the name of its packages.
+    Product(String),
     /// The builder says neither [`UpdatesBuilder::installer`] nor [`UpdatesBuilder::no_install`].
     InstallerUndeclared,
 }
@@ -350,6 +251,7 @@ impl std::fmt::Display for InstallError {
         match self {
             InstallError::Legal(e) => write!(f, "cannot register the legal document: {e}"),
             InstallError::Downloader(e) => write!(f, "cannot create the update downloader: {e}"),
+            InstallError::Product(e) => write!(f, "cannot set the updater up: {e}"),
             InstallError::InstallerUndeclared => f.write_str(
                 "the updater does not say how it installs: call UpdatesBuilder::installer(..) (PluginInstaller), or no_install() for a build that only notifies",
             ),
@@ -377,9 +279,10 @@ pub fn install<R: Runtime>(
     if let Some(u) = app.try_state::<Arc<Updates>>() {
         return Ok(u.inner().clone());
     }
-    if b.installer.is_none() && !b.no_install {
+    let Some(installs) = b.installs else {
         return Err(InstallError::InstallerUndeclared);
-    }
+    };
+    let product = crate::Product::new(&b.app_name).map_err(InstallError::Product)?;
     let (endpoint, config_key) = plugin_config(app);
     let mut channels = b.channels;
     if channels.is_empty()
@@ -425,7 +328,7 @@ pub fn install<R: Runtime>(
     };
     let records = Arc::new(RecordStore::new(config_dir.as_deref()));
     let version = app.package_info().version.to_string();
-    let mut config = UpdaterConfig::new(&version, key, channels, cache_dir);
+    let mut config = UpdaterConfig::new(product, &version, key, channels, cache_dir);
     config.target = Target::current(b.installer_kind.as_deref());
     config.releases_page = b.releases_page.clone();
     if let Some(max) = b.max_download_bytes {
@@ -440,6 +343,7 @@ pub fn install<R: Runtime>(
     let handle = app.clone();
     let mut updater = Updater::new(
         config,
+        installs,
         downloader,
         records.clone(),
         Box::new(move |s| {
@@ -450,9 +354,6 @@ pub fn install<R: Runtime>(
             let _ = handle.emit(STATUS_EVENT, s);
         }),
     );
-    if let Some(i) = b.installer {
-        updater = updater.with_installer(i);
-    }
     if let Some(h) = b.hooks {
         updater = updater.with_service_hooks(h);
     }
@@ -475,87 +376,17 @@ pub fn install<R: Runtime>(
             .legal(&id, &title, text)
             .map_err(|e| InstallError::Legal(e.to_string()))?;
     }
-    let updates = Arc::new(Updates {
-        updater: Arc::new(updater),
-        about: Arc::new(about),
-        jobs: paddock_jobs::tauri::manage(app),
-        pool: Arc::new(JobPool::new(Workers::new(2))),
-        stopped: Arc::new(AtomicBool::new(false)),
-        #[cfg(test)]
-        after_spawn: std::sync::Mutex::new(None),
-    });
+    let updates = Arc::new(Updates::new(
+        updater,
+        about,
+        paddock_jobs::tauri::manage(app),
+    ));
     app.manage(updates.clone());
     log::info!(Available = available; "Updates are {}", if available { "available" } else { "not available in this build" });
     if b.background {
         background(updates.clone(), AUTO_CHECK_POLL);
     }
     Ok(updates)
-}
-
-/// One more wait slice: the time waited so far and whether a whole [`INSTALLER_WAIT_BOUND`] has now passed (then the count
-/// starts again and one line is logged). A slice that returned at once still counts a tenth of a slice, so a lock that cannot
-/// wait never spins without the line coming.
-fn advance_wait(waited: Duration, took: Duration) -> (Duration, bool) {
-    let next = waited + took.max(INSTALLER_WAIT_SLICE / 10);
-    if next >= INSTALLER_WAIT_BOUND {
-        (Duration::ZERO, true)
-    } else {
-        (next, false)
-    }
-}
-
-/// The start-up work off the main thread: the services' hook once per version change, then, until [`Updates::stop`], either the
-/// wait for an installer that is running (in slices of [`INSTALLER_WAIT_SLICE`], so a stop is noticed; each
-/// [`INSTALLER_WAIT_BOUND`] that passes is logged and the wait goes on) or the automatic check whenever it is due (looked at
-/// every `poll`).
-pub fn background(updates: Arc<Updates>, poll: Duration) -> Option<std::thread::JoinHandle<()>> {
-    let spawned = std::thread::Builder::new().name("paddock-updates".into()).spawn(move || {
-        match updates.updater.on_start() {
-            ServicesOutcome::Unchanged => {}
-            ServicesOutcome::Registered { previous } => {
-                log::info!(Previous = previous.as_deref().unwrap_or("none"); "Services registered for this version")
-            }
-            ServicesOutcome::Failed(e) => {
-                log::error!("Registering the services for this version failed (retried at the next start): {e}")
-            }
-        }
-        let (mut waited, since) = (Duration::ZERO, std::time::Instant::now());
-        while !updates.stopped.load(Ordering::SeqCst) {
-            // While another user's installer runs, nothing else starts (ADR 0053 section 4.1 step 4). The wait is bounded
-            // per slice, never forever in one call; what a bound that passes means is logged (ER-27).
-            if updates.updater.installer_running() {
-                let slice_began = std::time::Instant::now();
-                if updates.updater.settle_handoff(INSTALLER_WAIT_SLICE) {
-                    log::warn!(Ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX); "The installer of a newer version stopped before it finished; shown in the Updates dialog");
-                    continue;
-                }
-                let (now_waited, bound_passed) = advance_wait(waited, slice_began.elapsed());
-                waited = now_waited;
-                if bound_passed {
-                    log::warn!(Seconds = since.elapsed().as_secs(); "The installer of a newer version is still running; still waiting (the Updates dialog says so)");
-                }
-                if slice_began.elapsed() < INSTALLER_WAIT_SLICE / 10 {
-                    std::thread::park_timeout(poll);
-                }
-                continue;
-            }
-            if updates.updater.auto_check_due() {
-                // Refused when a check of the user began in this moment, and then that one answers.
-                if let Err(e) = updates.start_check() {
-                    log::info!(Why = e.to_string().as_str(); "The automatic update check did not start; the next one is asked for again");
-                }
-            }
-            std::thread::park_timeout(poll);
-        }
-    });
-    match spawned {
-        Ok(thread) => Some(thread),
-        // The app goes on; "Check now" works without the thread.
-        Err(e) => {
-            log::warn!("Automatic update checks are off: {e}");
-            None
-        }
-    }
 }
 
 /// The folder the system names for this app. Without one the updates go on, and the log says what is `lost`.
@@ -574,11 +405,7 @@ pub fn on_exit<R: Runtime>(app: &AppHandle<R>) -> ExitAction {
     let Some(updates) = app.try_state::<Arc<Updates>>() else {
         return ExitAction::Nothing;
     };
-    updates.stop();
-    let action = updates.updater.install_at_exit();
-    if matches!(action, ExitAction::Failed { .. }) {
-        log::error!("Installing the update failed; it is shown at the next start");
-    }
+    let action = updates.at_exit();
     native::relaunch_after(app, action);
     action
 }

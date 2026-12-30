@@ -1,32 +1,10 @@
 {
-  "$comment": "The CI contract of the shared UI package (ADR 0038 §1; ci.yml's `ui` job call `./dev ci run ui <phase>`, one phase per step). Commands run from the repo root, one per line; one `cd` holds for the lines after it (tools/paddock-dev/src/ci_run).",
-  "tokens": [
-    "cd ui",
-    "npm run test:tokens"
-  ],
-  "specs": [
-    "cd ui",
-    "npm test"
-  ],
-  "scripts": [
-    "cd ui",
-    "npm run test:scripts"
-  ],
+  "$comment": "The CI contract of the shared UI package (ADR 0038 §1; no CI job runs it since roadmap 1706; by hand: `./dev ci run ui <phase>`). Commands run from the repo root, one per line; one `cd` holds for the lines after it (tools/paddock-dev/src/ci_run).",
   "build": [
     "cd ui",
     "npm run build"
   ],
   "graph": {
-    "tests": {
-      "vitest": [
-        "projects/paddock-ui/**/*.spec.ts",
-        "projects/workbench-demo/**/*.spec.ts"
-      ],
-      "node-test": [
-        "scripts/*.test.mjs",
-        "projects/paddock-ui/bin/*.test.mjs"
-      ]
-    },
     "smoke": {
       "phases": [
         "build"

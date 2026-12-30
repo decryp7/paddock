@@ -2,7 +2,7 @@ import { contrast, deltaE2000, over, simulate, tryParseColor, type Cvd, type Rgb
 
 /**
  * Contrast and colour-vision checks for an app's accent (plan X49, WCAG 1.4.3, 1.4.11, 2.4.11): the targets the shell's
- * own token tests hold every accent to (`test/tokens`), as pure functions an app can run on its own accent in its
+ * own token tests held every accent to until roadmap 1706, as pure functions an app can run on its own accent in its
  * unit tests. No DOM and no Angular: it reads the compiled token stylesheet as text (`@decryp7/paddock-ui/css/tokens.css`).
  */
 

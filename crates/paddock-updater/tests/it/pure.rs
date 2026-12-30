@@ -222,6 +222,40 @@ fn release_information_parses_and_is_sanitized() {
 }
 
 #[test]
+fn a_file_that_the_old_script_wrote_is_read_and_its_signature_fits() {
+    let m = manifest::parse(&recorded_manifest()).unwrap();
+    assert_eq!(m.version, semver::Version::new(9, 9, 9));
+    assert_eq!(m.notes, "## Demo 9.9.9\n\n- Faster.");
+    assert_eq!(m.pub_date.as_deref(), Some("2026-12-30T10:10:22Z"));
+    let deb = Target {
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        installer: Some("deb".into()),
+    };
+    let (platform, package_info) = m.select(&deb).unwrap();
+    assert_eq!(platform, "linux-x86_64-deb");
+    assert_eq!(
+        package_info.url,
+        "https://updates.test/r/Demo_9.9.9_amd64.deb"
+    );
+    assert_eq!(package_info.size, Some(package().len() as u64));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("p");
+    std::fs::write(&file, package()).unwrap();
+    assert_eq!(
+        signature::verify_file(
+            &key(),
+            &file,
+            &package_info.signature,
+            &product(),
+            &m.version,
+            None
+        ),
+        Ok(())
+    );
+}
+
+#[test]
 fn the_package_for_this_system_is_chosen_most_specific_first() {
     let m = manifest::parse(&manifest_json().to_string()).unwrap();
     let win = |installer: Option<&str>| Target {
@@ -414,7 +448,7 @@ fn the_trusted_comment_of_a_signature_is_readable_and_garbage_has_none() {
     let comment = signature::trusted_comment(&signature("update.bin.sig")).expect("a comment");
     assert_eq!(
         comment,
-        "timestamp:1792821970\tfile:p-9.9.9.bin\tversion:9.9.9"
+        "timestamp:1\tfile:Demo_9.9.9_amd64.deb\tversion:9.9.9"
     );
     assert_eq!(signature::trusted_comment("not base64!"), None);
     assert_eq!(signature::trusted_comment(""), None);
@@ -428,7 +462,14 @@ fn a_package_signed_for_the_announced_version_passes() {
     std::fs::write(&file, package()).unwrap();
     let v = semver::Version::new(9, 9, 9);
     assert_eq!(
-        signature::verify_file(&key(), &file, &signature("update.bin.sig"), &v, None),
+        signature::verify_file(
+            &key(),
+            &file,
+            &signature("update.bin.sig"),
+            &product(),
+            &v,
+            None
+        ),
         Ok(())
     );
     // With a job: the bytes are counted, and a cancel stops the check.
@@ -440,7 +481,14 @@ fn a_package_signed_for_the_announced_version_passes() {
         Some(package().len() as u64),
     ));
     assert_eq!(
-        signature::verify_file(&key(), &file, &signature("update.bin.sig"), &v, Some(&ctx)),
+        signature::verify_file(
+            &key(),
+            &file,
+            &signature("update.bin.sig"),
+            &product(),
+            &v,
+            Some(&ctx)
+        ),
         Ok(())
     );
     assert_eq!(
@@ -458,7 +506,14 @@ fn a_package_signed_for_the_announced_version_passes() {
     );
     reg.cancel(ctx.id());
     assert_eq!(
-        signature::verify_file(&key(), &file, &signature("update.bin.sig"), &v, Some(&ctx)),
+        signature::verify_file(
+            &key(),
+            &file,
+            &signature("update.bin.sig"),
+            &product(),
+            &v,
+            Some(&ctx)
+        ),
         Err(VerifyError::Cancelled)
     );
 }
@@ -471,6 +526,7 @@ fn refusal(file_bytes: &[u8], sig: &str, version: &str) -> String {
         &key(),
         &file,
         sig,
+        &product(),
         &semver::Version::parse(version).unwrap(),
         None,
     ) {
@@ -538,6 +594,7 @@ fn a_bad_signature_is_refused() {
         &key(),
         std::path::Path::new("/nonexistent/p"),
         &signature("update.bin.sig"),
+        &product(),
         &semver::Version::new(9, 9, 9),
         None,
     );
@@ -555,6 +612,102 @@ fn a_bad_signature_is_refused() {
             .into_update_error(),
         UpdateError::SignatureInvalid { .. }
     ));
+}
+
+#[test]
+fn a_validly_signed_package_of_another_app_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("p");
+    std::fs::write(&file, package()).unwrap();
+    let v = semver::Version::new(9, 9, 9);
+    let e = signature::verify_file(
+        &key(),
+        &file,
+        &signature("other-product.sig"),
+        &product(),
+        &v,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.into_update_error(),
+        UpdateError::SignatureInvalid {
+            detail: "the signature was made for the package Other_9.9.9_amd64.deb, which is not one of Demo 9.9.9".into()
+        }
+    );
+    // It is this app's name that decides, not the file.
+    let other = Product::new("Other").unwrap();
+    assert_eq!(
+        signature::verify_file(
+            &key(),
+            &file,
+            &signature("other-product.sig"),
+            &other,
+            &v,
+            None
+        ),
+        Ok(())
+    );
+}
+
+/// The names stand in the signatures of the packages that were released until December 2026 (read from their `latest.json`).
+#[test]
+fn every_released_package_is_taken_for_its_own_app_and_for_no_other() {
+    let released = [
+        ("Debrief", "1.0.1", "Debrief.app.tar.gz"),
+        ("Debrief", "1.0.1", "Debrief_1.0.1_amd64.deb"),
+        ("Debrief", "1.0.1", "Debrief-1.0.1-1.x86_64.rpm"),
+        ("Debrief", "1.0.1", "Debrief_1.0.1_x64-setup.exe"),
+        ("Dyno", "1.1.0", "Dyno.app.tar.gz"),
+        ("Dyno", "1.1.0", "Dyno_1.1.0_amd64.AppImage"),
+        ("Dyno", "1.1.0", "Dyno_1.1.0_amd64.deb"),
+        ("Dyno", "1.1.0", "Dyno_1.1.0_x64-setup.exe"),
+        ("Pitcrew", "1.0.1", "Pitcrew.app.tar.gz"),
+        ("Pitcrew", "1.0.1", "Pitcrew_1.0.1_amd64.AppImage"),
+        ("Pitcrew", "1.0.1", "Pitcrew_1.0.1_x64-setup.exe"),
+        ("Pitwall", "1.0.3", "Pitwall.app.tar.gz"),
+        ("Pitwall", "1.0.3", "Pitwall_1.0.3_amd64.deb"),
+        ("Pitwall", "1.0.3", "Pitwall_1.0.3_x64-setup.exe"),
+    ];
+    let check = |product: &str, version: &str, file: &str| {
+        signature::check_signed_product(
+            &format!("timestamp:1\tfile:{file}\tversion:{version}"),
+            &Product::new(product).unwrap(),
+            &semver::Version::parse(version).unwrap(),
+        )
+    };
+    for (product, version, file) in released {
+        for app in ["Debrief", "Dyno", "Pitcrew", "Pitwall", "Spotter"] {
+            assert_eq!(
+                check(app, version, file).is_ok(),
+                app == product,
+                "{app}: {file}"
+            );
+        }
+    }
+    for file in [
+        "Dyno_Pro_1.1.0_x64-setup.exe",
+        "Dyno-Pro-1.1.0-1.x86_64.rpm",
+        "Dyno_Pro.app.tar.gz",
+        "Dyno_1.1.0",
+        "Dyno_1.1.0_",
+        "Dyno_1.0.0_x64-setup.exe",
+        "Dyno-1.1.0-1.x86_64.exe",
+        "Dyno_1.1.0_x/../Spotter.exe",
+        "dyno.app.tar.gz",
+        "",
+    ] {
+        assert!(check("Dyno", "1.1.0", file).is_err(), "{file}");
+    }
+    let nameless = signature::check_signed_product(
+        "timestamp:1\tversion:1.1.0",
+        &Product::new("Dyno").unwrap(),
+        &semver::Version::new(1, 1, 0),
+    );
+    assert!(nameless.unwrap_err().contains("does not name the package"));
+    for bad in ["", "  ", "a/b", "a\\b", "a\tb"] {
+        assert!(Product::new(bad).is_err(), "{bad:?}");
+    }
 }
 
 #[test]

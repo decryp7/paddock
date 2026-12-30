@@ -14,7 +14,7 @@ use futures::future::Shared;
 use futures::{FutureExt, StreamExt};
 use gpui::text::t;
 use gpui::theme::{Contrast, Density, Look, Scheme, Theme, apply};
-use gpui::{App, AppContext, Entity, Global, SharedString, Size, Task, Window, WindowBounds, px, size};
+use gpui::{AnyView, App, AppContext, Context, Entity, Global, Render, SharedString, Size, Task, Window, WindowBounds, px, size};
 use paddock_settings::shell::APPEARANCE;
 use paddock_settings::{ChangeSink, SetResult, Settings, SettingsChanged, SettingsError, SettingsOverview, SettingsSection};
 use serde_json::{Value, json};
@@ -157,6 +157,53 @@ pub fn change_look(look: Look, cx: &mut App) {
         // A failure is in the log.
         drop(change(APPEARANCE, Value::Object(values), cx));
     }
+}
+
+/// Something of the program's own in the window with the settings: a list with an order, a state with a button.
+pub trait Part: Render {
+    /// Before the window closes, or the program ends: stores what is typed, or asks the person. `None` when nothing waits; with `false` the
+    /// window stays. The rules are those of [`windows::before_close`].
+    fn finish(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<Task<bool>> {
+        None
+    }
+}
+
+type Finish = Box<dyn Fn(&mut Window, &mut App) -> Option<Task<bool>>>;
+type Open = dyn Fn(&mut Window, &mut App) -> (AnyView, Finish);
+
+/// A [`Part`] of the program, of any type.
+struct AddedPart {
+    section: &'static str,
+    words: SharedString,
+    open: Box<Open>,
+}
+
+#[derive(Default)]
+struct Parts(Vec<Rc<AddedPart>>);
+
+impl Global for Parts {}
+
+/// Puts a part of the program's own into a section, below its settings. A section without any settings is a page of the program's own. The
+/// window makes the part when the person first sees it. The search finds it by the section's title and these `words`.
+pub fn add_part<V: Part>(
+    section: &'static str,
+    words: impl Into<SharedString>,
+    cx: &mut App,
+    open: impl Fn(&mut Window, &mut App) -> Entity<V> + 'static,
+) {
+    let part = AddedPart {
+        section,
+        words: words.into(),
+        open: Box::new(move |window, cx| {
+            let part = open(window, cx);
+            let view = part.clone().into();
+            (
+                view,
+                Box::new(move |window, cx| part.update(cx, |part, cx| part.finish(window, cx))),
+            )
+        }),
+    };
+    cx.default_global::<Parts>().0.push(Rc::new(part));
 }
 
 /// Shows the window with the settings.

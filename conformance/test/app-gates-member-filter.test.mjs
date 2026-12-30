@@ -46,7 +46,7 @@ function run({ filter = '', testsOnly = '', last = '', list = '', lastList = '',
     cwd: dir,
     env: {
       PATH: `${dir}:${process.env.PATH}`, RUNNER_OS: 'Linux', GITHUB_WORKSPACE: dir, RUNNER_TEMP: dir, FAKE_LIST: list, FAKE_LAST: lastList,
-      NEXTEST_CONFIG: '', CARGO_DIR: 'apps/x', FAKE_NEXTEST_ARGS: nextestArgs, FILTER: filter, TESTS_ONLY: testsOnly, GRAPH_FILTER: graph, DISPLAY_TESTS: '', LAST_PACKAGES: last, WINDOWS_CLIPPY: '',
+      CARGO_DIR: 'apps/x', FAKE_NEXTEST_ARGS: nextestArgs, FILTER: filter, TESTS_ONLY: testsOnly, GRAPH_FILTER: graph, DISPLAY_TESTS: '', LAST_PACKAGES: last, WINDOWS_CLIPPY: '',
     },
   });
   let log = '';

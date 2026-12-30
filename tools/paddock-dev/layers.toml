@@ -63,7 +63,6 @@ name = "host"
 uses = ["core"]
 modules = [
     "audit",
-    "ci_build_env",
     "ci_build_jobs",
     "ci_cargo_downloads",
     "ci_dev_tool_store",

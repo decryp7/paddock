@@ -218,6 +218,19 @@ fn an_optional_job_that_needs_every_other_one_belongs_to_the_run_and_to_no_proje
     }
 }
 
+/// Main's ci.yml asks for these two until roadmap 1706 has landed, and a branch reads that file as well as its own.
+#[test]
+fn the_plan_outputs_of_the_deleted_web_jobs_can_still_be_read_but_are_not_written() {
+    for name in ["ui", "icons"] {
+        let wf = format!(
+            "jobs:\n  j:\n    if: needs.plan.outputs.{name} == 'true'\n    steps:\n      - run: a\n"
+        );
+        let m = model(&wf, &Declared::default()).unwrap();
+        assert!(format!("{m:?}").contains(&format!("{name:?}")), "{m:?}");
+        assert!(!PROJECT_OUTPUTS.iter().any(|(output, _, _)| *output == name));
+    }
+}
+
 #[test]
 fn an_unknown_plan_output_is_a_problem() {
     let wf = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.mystery == 'true' }}\n    steps:\n      - run: a\n";

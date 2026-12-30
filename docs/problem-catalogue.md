@@ -7,7 +7,10 @@ faced are addressed across all apps"); rule 40 applies: a class that recurs gets
 Sources: [lessons.md](lessons.md), [rules.md](rules.md) (40 rules), each app's `docs/suite-lessons.md` and `AGENTS.md`, the
 owner's notes (memory and briefs), and `git log main` of Debrief (213 fix/ci commits), Pitcrew (35), Pitwall (23), Spotter (23)
 and Dyno (28). The per-app results are in [audits/](audits/); the shared check that closes most gaps is proposed in
-[conformance-proposal.md](conformance-proposal.md) (check ids `C01` to `C27` below refer to it).
+[conformance-proposal.md](conformance-proposal.md) (check ids `C01` to `C27` below refer to it). C07, C08 and the scripts
+that built, checked and published the installers (`check-bundle.sh`, `tauri-bundle.sh`, `macos-verify-bundle.sh`, `publish.mjs`,
+`latest-json.mjs`) went with the web apps' release workflows (roadmap 1706). Where a row below calls one of them today's check, nothing
+checks it now; the bundler and the release job of the GPUI apps bring back what they checked (roadmap 1597).
 
 ## How to read the tables
 
@@ -86,7 +89,7 @@ and Dyno (28). The per-app results are in [audits/](audits/); the shared check t
 | U02 | Three notifications for one failure; "X not running" pointing at the page it is shown on | No single notification/health model | rules 19, 40 | **ADR 0010**. ADR |
 | U03 | Each layout fix squeezes the next pane (AI pane 180 px, one-letter titles) | No declared min/preferred sizes | rules 18, 40 | **ADR 0011**. ADR |
 | U04 | Overflow/clipping at narrow widths; paths cut at the end | Viewport media queries; no truncation rule | rule 18 | **A** Debrief overflow e2e; container queries: Debrief 6 files, Dyno 4, Pitwall 2, Pitcrew/Spotter 0. **S** `paddock-ui` truncation component + `C11`. partial |
-| U05 | Suite UI mistakes repeated in all apps (filled button per row, cards for tables, mono headings, native selects) | Standard lived in a brief | ui-review-2 patterns (20 rules) | **A** Debrief `lint-styles`, Spotter `style-guard`, units/count guard. **S** `paddock-ui` components + stylelint/ESLint rules (proposed, `C09`); the rest **R** (design review) |
+| U05 | Suite UI mistakes repeated in all apps (filled button per row, cards for tables, mono headings, native selects) | Standard lived in a brief | ui-review-2 patterns (20 rules) | **A** Spotter `style-guard`, units/count guard. **S** `paddock-ui` components + stylelint/ESLint rules (proposed, `C09`); the rest **R** (design review) |
 | U06 | Search cannot find an identifier written differently | Tokenisation | rule 20 | **A** Debrief tests; **R** elsewhere (Pitwall/Spotter/Dyno search boxes). |
 | U07 | Skeleton waits forever; failed load shows "No watches yet" | No request status union | rules 30, 38 | **S** `withRequestStatus` in `paddock-ui` (not yet built; 35 `loading:` flags in Debrief). `C09`. proposed |
 | U08 | Mock backend hides a feature that does not work (pasted sources, version `0.1.0`) | Mock drifts from the engine | AGENTS "The mock backend" | **A** Debrief mock derives version from the changelog; others hard-code. `C16`, `C19b`. partial |

@@ -1,4 +1,4 @@
-//! The prune steps: `dev ci prune-folder`, `prune-build-folder` and `prune-agent-builds`.
+//! The prune steps: `dev ci prune-folder` and `prune-agent-builds`.
 //!
 //! - **`prune-folder <folder> <max-gb>`**: a persistent CI build folder (host runners) stays within a cap so nothing piles up on the
 //!   owner's machines. Over the cap the incremental-compilation caches go first (the bulk, and cheap to rebuild); still over, the
@@ -6,11 +6,6 @@
 //!   the allocated size and the length of the files: a file system that allocates late (ZFS, btrfs, a compressed volume) reports
 //!   next to nothing allocated for data written a moment ago, which once kept a full folder under the cap.
 //!   `PADDOCK_PRUNE_UNIT=kb` makes the cap kilobytes instead of gigabytes (tests).
-//! - **`prune-build-folder (--max-gb <n> | --no-cap) [--drop-bundles]`**: the CI form. Only the job's own kept build folder
-//!   (`$PADDOCK_BUILD_FOLDER`), and only when `ci isolation owns <folder> target` says it is a `target-<name>-<slot>` folder of this
-//!   job's slot directly in the CI home: a link, `$HOME`, `/`, a project folder, a path outside the CI home and another slot's folder
-//!   (a concurrent job's) are refused with a notice. `--drop-bundles` first removes `<folder>/dist/bundle` (installers already
-//!   uploaded). Always exits 0.
 //! - **`prune-agent-builds --app <id> [--remove] [--keep <suffix>]...`**: lists the build folders agents left (`~/.<app>-target*` and
 //!   `<repo>/target/*` except debug, release, rust-analyzer, doc, tmp and flycheck*) with their sizes; with `--remove` deletes those
 //!   not kept (a `--keep 6c` keeps `~/.<app>-target-6c*` and `target/agent-6c*`). Ends with the free space of the repository's drive.
@@ -18,10 +13,9 @@
 //! Deletions go through [`safe_remove`](crate::safe_remove): only under the folder being capped, never through a link.
 
 // conformance: file-layout-guess — the prune code never names `deps`; its tests use it only as filler data for a build folder to prune
-use super::Step;
 use crate::safe_remove::{self, RemoveError};
 use clap::Args as ClapArgs;
-use paddock_ci_config::settings::{PADDOCK_BUILD_FOLDER, PADDOCK_CI_SLOT, PADDOCK_PRUNE_UNIT};
+use paddock_ci_config::settings::PADDOCK_PRUNE_UNIT;
 use paddock_cli::note;
 use paddock_env::{There, there};
 use std::collections::{HashMap, HashSet};
@@ -35,21 +29,6 @@ pub struct FolderArgs {
     pub folder: PathBuf,
     /// The cap in whole gigabytes (kilobytes with `PADDOCK_PRUNE_UNIT=kb`).
     pub max_gb: String,
-}
-
-/// `dev ci prune-build-folder`.
-#[derive(ClapArgs, Debug)]
-pub struct CiArgs {
-    /// The cap in whole gigabytes.
-    #[arg(long, default_value = "20")]
-    pub max_gb: String,
-    /// No size cap: the folder's size is `./dev health`'s to judge (its disk levels, decision 805). With `--drop-bundles` the bundles
-    /// still go.
-    #[arg(long)]
-    pub no_cap: bool,
-    /// First removes `<folder>/dist/bundle` (installers already uploaded as artifacts).
-    #[arg(long)]
-    pub drop_bundles: bool,
 }
 
 /// `dev ci prune-agent-builds`.
@@ -283,60 +262,6 @@ pub fn run_folder(env: &HashMap<String, String>, a: &FolderArgs, out: &mut dyn W
             0
         }
     }
-}
-
-/// `dev ci prune-build-folder`: the CI form; always 0.
-pub fn run_ci(env: &HashMap<String, String>, windows: bool, a: &CiArgs, out: &mut dyn Write) -> i32 {
-    let mut step = Step {
-        env,
-        out,
-        windows,
-        name: "prune",
-    };
-    let Some(dir) = step.var(PADDOCK_BUILD_FOLDER.name).map(str::to_string) else {
-        step.say("prune: no build folder was set in this job; nothing to prune");
-        return 0;
-    };
-    let max = match a.max_gb.parse::<u64>() {
-        _ if a.no_cap => None,
-        Ok(n) if a.max_gb.bytes().all(|b| b.is_ascii_digit()) => Some(n),
-        _ => {
-            step.say(format!(
-                "prune: the cap must be a whole number, got '{}'; nothing to prune",
-                a.max_gb
-            ));
-            return 0;
-        }
-    };
-    if let Err(why) = step.isolation(&["owns", &dir, "target"]) {
-        let slot = step.var(PADDOCK_CI_SLOT.name).unwrap_or("<slot>").to_string();
-        // It says no without a word.
-        step.say(if why.is_empty() {
-            format!("prune: {dir} is not a kept build folder of this job's slot (target-<name>-{slot} in the CI home); leaving it alone")
-        } else {
-            format!("prune: leaving {dir} alone: {why}")
-        });
-        return 0;
-    }
-    let real = match paddock_env::winpath::real(Path::new(&dir)) {
-        Ok(p) => p,
-        Err(e) => {
-            step.say(format!("prune: cannot read {dir} ({e}); nothing to prune"));
-            return 0;
-        }
-    };
-    let home = home_of(env);
-    if a.drop_bundles
-        && let Err(e) = safe_remove::remove_under(&real, &real.join("dist").join("bundle"), home.as_deref())
-    {
-        step.say(format!("::warning::prune: could not remove the bundles: {e}"));
-    }
-    if let Some(max) = max
-        && let Err(e) = cap_folder(env, &real, max, step.out)
-    {
-        step.say(format!("::warning::prune: {} was not removed: {e}", real.display()));
-    }
-    0
 }
 
 /// The match of a name against a prefix pattern, ignoring case (PowerShell's `-like 'prefix*'`).
@@ -645,151 +570,6 @@ mod tests {
             dir.join("debug/deps/blob").try_exists().unwrap(),
             "the folder whose parent is the home folder stays"
         );
-    }
-
-    // ---- the CI form ----
-
-    struct Ci {
-        /// Keeps the scratch folder alive; read only by the Unix tests.
-        #[allow(dead_code)]
-        d: tempfile::TempDir,
-        home: PathBuf,
-    }
-
-    fn ci() -> Ci {
-        let d = crate::ci_host::canonical_tempdir();
-        let home = paddock_env::winpath::real(d.path()).unwrap().join("home");
-        std::fs::create_dir_all(home.join(".paddock-ci")).unwrap();
-        Ci { d, home }
-    }
-
-    fn ci_prune(c: &Ci, dir: &str, slot: &str, drop: bool) -> (i32, String) {
-        ci_prune_with(c, dir, slot, drop, false)
-    }
-
-    fn ci_prune_with(c: &Ci, dir: &str, slot: &str, drop: bool, no_cap: bool) -> (i32, String) {
-        let mut env = kb_env();
-        env.insert("HOME".into(), c.home.display().to_string());
-        env.insert("RUNNER_OS".into(), "macOS".into());
-        if !slot.is_empty() {
-            env.insert("PADDOCK_CI_SLOT".into(), slot.into());
-        }
-        if !dir.is_empty() {
-            env.insert("PADDOCK_BUILD_FOLDER".into(), dir.into());
-        }
-        let mut out = Vec::new();
-        let code = run_ci(
-            &env,
-            false,
-            &CiArgs {
-                max_gb: "1".into(),
-                no_cap,
-                drop_bundles: drop,
-            },
-            &mut out,
-        );
-        (code, String::from_utf8(out).unwrap())
-    }
-
-    #[test]
-    fn a_target_folder_of_this_slot_in_the_ci_home_is_capped_and_its_bundles_go_with_drop_bundles() {
-        let c = ci();
-        let dir = c.home.join(".paddock-ci/target-app-app-s1");
-        big(&dir, "debug/incremental", 3000);
-        big(&dir, "dist/bundle", 10);
-        let (code, out) = ci_prune(&c, &dir.display().to_string(), "s1", true);
-        assert_eq!(code, 0, "{out}");
-        assert!(!dir.join("debug/incremental").try_exists().unwrap(), "{out}");
-        assert!(!dir.join("dist/bundle").try_exists().unwrap());
-        // Another job's folder (another slot) is never pruned, even by name.
-        let theirs = c.home.join(".paddock-ci/target-app-app-s2");
-        big(&theirs, "debug/incremental", 3000);
-        let (_, out) = ci_prune(&c, &theirs.display().to_string(), "s1", false);
-        assert!(out.contains("leaving it alone"), "{out}");
-        assert!(
-            theirs.join("debug/incremental/blob").try_exists().unwrap(),
-            "the other slot's build folder stays"
-        );
-        let (_, out) = ci_prune(&c, &dir.display().to_string(), "", false);
-        assert!(
-            out.starts_with("prune: leaving ") && out.contains("this job holds no slot"),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn without_a_cap_a_folder_over_the_old_cap_keeps_its_incremental_data_and_only_the_bundles_go() {
-        // Decision 805: the macOS kept paddock-dev folder grew past the fixed 20 GiB cap with incremental data, and the cap deleted it
-        // on every run. `--no-cap` is the size left to `./dev health`.
-        let c = ci();
-        let dir = c.home.join(".paddock-ci/target-app-app-s1");
-        big(&dir, "debug/incremental", 3000);
-        big(&dir, "dist/bundle", 10);
-        let (code, out) = ci_prune_with(&c, &dir.display().to_string(), "s1", true, true);
-        assert_eq!(code, 0, "{out}");
-        assert!(dir.join("debug/incremental/blob").try_exists().unwrap(), "{out}");
-        assert!(
-            !dir.join("dist/bundle").try_exists().unwrap(),
-            "the uploaded installers still go: {out}"
-        );
-        let (code, out) = ci_prune_with(&c, &dir.display().to_string(), "s1", false, true);
-        assert_eq!(code, 0, "{out}");
-        assert!(dir.join("debug/incremental/blob").try_exists().unwrap(), "{out}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn anything_else_is_left_alone_with_a_notice() {
-        let c = ci();
-        let outside = paddock_env::winpath::real(c.d.path()).unwrap().join("outside");
-        big(&outside, "target-x/debug/incremental", 3000);
-        let real = c.home.join(".paddock-ci/target-real-s1");
-        big(&real, "debug/incremental", 3000);
-        std::os::unix::fs::symlink(&real, c.home.join(".paddock-ci/target-link")).unwrap();
-        big(&c.home, ".paddock-ci/notes/debug/incremental", 3000);
-        big(&c.home, "Documents/debug/incremental", 3000);
-        let dotted = paddock_testkit::path::under(&c.home, ".paddock-ci/target-real-s1/../target-real-s1/../../Documents")
-            .display()
-            .to_string();
-        let cases: Vec<(&str, String, PathBuf)> = vec![
-            ("unset", String::new(), real.join("debug/incremental/blob")),
-            (
-                "home",
-                c.home.display().to_string(),
-                c.home.join("Documents/debug/incremental/blob"),
-            ),
-            ("root", "/".into(), c.home.join("Documents/debug/incremental/blob")),
-            (
-                "outside",
-                outside.join("target-x").display().to_string(),
-                outside.join("target-x/debug/incremental/blob"),
-            ),
-            (
-                "symlink",
-                c.home.join(".paddock-ci/target-link").display().to_string(),
-                real.join("debug/incremental/blob"),
-            ),
-            (
-                "not target-*",
-                c.home.join(".paddock-ci/notes").display().to_string(),
-                c.home.join(".paddock-ci/notes/debug/incremental/blob"),
-            ),
-            (
-                "the CI home",
-                c.home.join(".paddock-ci").display().to_string(),
-                real.join("debug/incremental/blob"),
-            ),
-            ("a dotted path out of it", dotted, c.home.join("Documents/debug/incremental/blob")),
-        ];
-        for (name, dir, canary) in cases {
-            let (code, out) = ci_prune(&c, &dir, "s1", false);
-            assert_eq!(code, 0, "{name}: {out}");
-            assert!(canary.try_exists().unwrap(), "{name} must not delete {}", canary.display());
-            assert!(
-                out.contains("nothing to prune") || out.contains("leaving it alone"),
-                "{name}: {out}"
-            );
-        }
     }
 
     // ---- agent builds ----

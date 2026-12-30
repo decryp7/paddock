@@ -109,34 +109,11 @@
       "problemMatcher": []
     },
     {
-      "label": "UI: lint",
-      "type": "shell",
-      "command": "npm run lint",
-      "options": { "cwd": "${workspaceFolder}/app" },
-      "problemMatcher": []
-    },
-    {
       "label": "UI: build",
       "type": "shell",
       "command": "npx ng build",
       "options": { "cwd": "${workspaceFolder}/app" },
       "problemMatcher": ["$tsc"]
-    },
-    {
-      "label": "UI: unit tests",
-      "type": "shell",
-      "command": "npx ng test --watch=false",
-      "options": { "cwd": "${workspaceFolder}/app" },
-      "problemMatcher": [],
-      "group": "test"
-    },
-    {
-      "label": "UI: unit tests (watch)",
-      "type": "shell",
-      "command": "npx ng test",
-      "options": { "cwd": "${workspaceFolder}/app" },
-      "isBackground": true,
-      "problemMatcher": []
     },
     {
       "label": "UI: extract i18n",

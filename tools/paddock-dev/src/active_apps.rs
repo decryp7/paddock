@@ -183,18 +183,6 @@ pub fn inactive(set: &ActiveApps, apps: &BTreeSet<String>, beside: &BTreeSet<Str
         .collect()
 }
 
-/// Takes the apps a full check does not plan out of the ones whose installers it would build; the reason, when that leaves none to build.
-pub fn take_unplanned(wanted: &mut BTreeSet<String>, inactive: &BTreeSet<String>) -> Option<String> {
-    let off: Vec<String> = wanted.intersection(inactive).cloned().collect();
-    wanted.retain(|a| !inactive.contains(a));
-    (!off.is_empty() && wanted.is_empty()).then(|| {
-        format!(
-            "a full check (the nightly) builds installers only for the apps it plans, and {FILE} leaves out {}: the landing run that reaches one builds its installers",
-            off.join(", ")
-        )
-    })
-}
-
 /// Takes the inactive apps out of a plan (`apps`, `kinds`, the graph's selection and `cargoOnly`) and lists them as the plan's
 /// `inactive`, so nothing downstream (the matrix, the declared scope) plans them and the output names them. A plan
 /// with none is left as it is.

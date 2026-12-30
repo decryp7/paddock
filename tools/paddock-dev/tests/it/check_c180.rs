@@ -114,7 +114,7 @@ fn live_c180_the_real_tree_runs_and_blocks_nothing() {
     assert_eq!(r.errors(), 0, "blocking, no error: {:?}", r.findings);
 }
 
-/// Where a release or a tag run reads shell: the workflows and actions, the demo and Dyno bundle verifiers, Debrief's macOS verifier
+/// Where a release or a tag run reads shell: the workflows and actions, the bundle verifiers, Debrief's macOS verifier
 /// and the release-notes and publish scripts. A finding here means a release can say "check broken" or "not signed" for a bundle that
 /// is fine (user decision 130c, 2026-11-27: the release-path copies C180 reported are fixed in one batch).
 const RELEASE_PATH: &[&str] = &[
@@ -123,7 +123,6 @@ const RELEASE_PATH: &[&str] = &[
     "conformance/ci/",
     "conformance/release/",
     "apps/debrief/scripts/ci/",
-    "apps/dyno/scripts/check-bundle.sh",
 ];
 
 /// This working tree: no stage of a release-path script or step leaves its input early under pipefail. Fails when one is added back.

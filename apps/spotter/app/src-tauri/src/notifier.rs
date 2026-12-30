@@ -34,7 +34,34 @@ pub trait OpenLocation: Send + Sync {
     fn open(&self, location: &str) -> Result<(), String>;
 }
 
+/// The system's own way to open something. [`CheckedOpen`] is the only caller, so nothing gets here unchecked.
+pub trait SystemOpen: Send + Sync {
+    /// Opens a web address in the browser.
+    fn url(&self, url: &str) -> Result<(), String>;
+    /// Opens a file or folder with its program.
+    fn path(&self, path: &str) -> Result<(), String>;
+}
+
+/// The guard in front of [`SystemOpen`]: only an [`openable`] location gets through, a web address to the browser and everything else as
+/// a path.
+pub struct CheckedOpen<S>(pub S);
+
+impl<S: SystemOpen> OpenLocation for CheckedOpen<S> {
+    fn open(&self, location: &str) -> Result<(), String> {
+        if !openable(location) {
+            return Err("This release's location is not something Spotter can open.".into());
+        }
+        let result = if location.starts_with("http://") || location.starts_with("https://") {
+            self.0.url(location)
+        } else {
+            self.0.path(location)
+        };
+        result.map_err(|e| format!("The location could not be opened: {e}"))
+    }
+}
+
 struct Inner {
+    runtime: tokio::runtime::Handle,
     toast: Arc<dyn OsToast>,
     opener: Arc<dyn OpenLocation>,
     engine: OnceLock<Engine>,
@@ -50,10 +77,17 @@ pub struct ShellNotifier {
 
 impl ShellNotifier {
     /// A notifier. Its engine is attached with [`ShellNotifier::attach`] once the engine exists (the engine needs the
-    /// notifier first).
-    pub fn new(toast: Arc<dyn OsToast>, opener: Arc<dyn OpenLocation>, http: Http, default_folder: PathBuf) -> ShellNotifier {
+    /// notifier first). Actions run on `runtime`, because the engine may ask for them from any thread.
+    pub fn new(
+        runtime: tokio::runtime::Handle,
+        toast: Arc<dyn OsToast>,
+        opener: Arc<dyn OpenLocation>,
+        http: Http,
+        default_folder: PathBuf,
+    ) -> ShellNotifier {
         ShellNotifier {
             inner: Arc::new(Inner {
+                runtime,
                 toast,
                 opener,
                 engine: OnceLock::new(),
@@ -161,7 +195,7 @@ impl Notifier for ShellNotifier {
     fn run_actions(&self, request: &ActionRequest) {
         // Actions can take minutes, so they get a task of their own and the engine is not held up.
         let (request, this) = (request.clone(), self.clone());
-        tauri::async_runtime::spawn(async move { this.run(&request).await });
+        self.inner.runtime.spawn(async move { this.run(&request).await });
     }
 }
 
@@ -250,7 +284,13 @@ mod tests {
     }
 
     fn notifier(opened: Arc<Opened>, toasts: Arc<Toasts>) -> ShellNotifier {
-        ShellNotifier::new(toasts, opened, Http::new("test").unwrap(), PathBuf::from("/nonexistent-default"))
+        ShellNotifier::new(
+            tokio::runtime::Handle::current(),
+            toasts,
+            opened,
+            Http::new("test").unwrap(),
+            PathBuf::from("no-such-default"),
+        )
     }
 
     fn request(actions: Vec<Action>, location: &str) -> ActionRequest {
@@ -262,8 +302,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn notifications_become_toasts() {
+    #[tokio::test]
+    async fn notifications_become_toasts() {
         let toasts = Arc::new(Toasts::default());
         let n = notifier(Arc::new(Opened::default()), toasts.clone());
         n.notify(&Notification {
@@ -290,10 +330,10 @@ mod tests {
         assert_eq!(toasts.0.lock().unwrap()[1], ("3 new releases".to_string(), "Digest".to_string()));
     }
 
-    #[test]
-    fn the_download_folder_falls_back_to_the_default() {
+    #[tokio::test]
+    async fn the_download_folder_falls_back_to_the_default() {
         let n = notifier(Arc::new(Opened::default()), Arc::new(Toasts::default()));
-        assert_eq!(n.folder_for("  "), PathBuf::from("/nonexistent-default"));
+        assert_eq!(n.folder_for("  "), PathBuf::from("no-such-default"));
         assert_eq!(n.folder_for("/data/in"), PathBuf::from("/data/in"));
     }
 
@@ -431,6 +471,38 @@ mod tests {
         ))
         .await;
         assert_eq!(std::fs::read_to_string(out).unwrap(), "https://example.org/a");
+    }
+
+    #[derive(Default)]
+    struct System(Mutex<Vec<String>>);
+    impl SystemOpen for &System {
+        fn url(&self, url: &str) -> Result<(), String> {
+            self.0.lock().unwrap().push(format!("url {url}"));
+            Ok(())
+        }
+        fn path(&self, path: &str) -> Result<(), String> {
+            self.0.lock().unwrap().push(format!("path {path}"));
+            Err("no program".into())
+        }
+    }
+
+    #[test]
+    fn the_system_opens_only_what_was_checked_and_a_path_never_as_an_address() {
+        let system = System::default();
+        let open = CheckedOpen(&system);
+        assert!(open
+            .open("javascript:alert(1)")
+            .unwrap_err()
+            .contains("not something Spotter can open"));
+        assert!(open.open("relative/path").is_err());
+        assert!(system.0.lock().unwrap().is_empty(), "a refused location never reaches the system");
+        assert!(open.open("https://example.org/a").is_ok());
+        let e = open.open(r"\\server\drops").unwrap_err();
+        assert_eq!(e, "The location could not be opened: no program");
+        assert_eq!(
+            system.0.lock().unwrap().as_slice(),
+            ["url https://example.org/a", r"path \\server\drops"]
+        );
     }
 
     #[test]

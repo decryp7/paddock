@@ -823,14 +823,14 @@ fn e2e_files() -> (PathBuf, String, String) {
 #[test]
 #[ignore = "Windows CI only: PADDOCK_SETUP_VM=1 (./dev ci setup-windows-tests, ER-14); needs no administrator (the seams S1 and S2)"]
 fn a_validly_signed_update_of_another_family_app_is_refused_and_leaves_nothing() {
-    // The fixture is signed with the right key but for `p-9.9.9.bin`; the e2e installer under another product's name.
+    // The fixture is signed with the right key but for `Demo_9.9.9_amd64.deb`; the e2e installer under another product's name.
     let site = Site::with_exe("otherapp", "PADDOCK_SETUP_EXE");
     let (dir, file) = write_download("otherapp-src");
     let (code, out) = apply(&site, &file, &sig_text(UPDATE_SIG), "9.9.9");
     assert_eq!(code, 29, "{out}\n{}", site.log());
     let log = site.log();
     assert!(
-        log.contains("signature and signed version verified on the held copy"),
+        log.contains("the signature itself is valid"),
         "the signature itself is good: {log}"
     );
     assert!(

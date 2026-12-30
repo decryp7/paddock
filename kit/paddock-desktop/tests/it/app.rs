@@ -1,9 +1,12 @@
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Theme};
 use gpui::{App, AppContext, Context, IntoElement, Render, TestAppContext, Window, div};
-use paddock_desktop::app::lifecycle::PreviousRun;
+use paddock_desktop::app::Mode;
+use paddock_desktop::app::lifecycle::{self, InstanceScope, Lifecycle, PreviousRun, Start};
 use paddock_desktop::app::{self, Open, Program, Spec};
-use paddock_desktop::frame::window_options;
+use paddock_desktop::crash::settle;
+use paddock_desktop::dialogs;
+use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::instance::{Asked, InstanceError};
 use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::settings;
@@ -11,7 +14,8 @@ use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Memory, QUIT_ID, TrayView, item};
 use paddock_desktop::windows::{self, Showing};
 use paddock_env::{AppDirs, AppId, MapVars, Os};
-use std::cell::RefCell;
+use serde_json::json;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,6 +32,11 @@ const SPEC: Spec = Spec {
 /// The system that the programs of these tests ask.
 const DARK: Seen = Seen {
     scheme: Scheme::Dark,
+    contrast: Contrast::More,
+};
+
+const LIGHT: Seen = Seen {
+    scheme: Scheme::Light,
     contrast: Contrast::More,
 };
 
@@ -52,9 +61,14 @@ fn asked(args: &[&str], folder: &Path) -> Asked {
 
 /// What the start with these arguments comes to. The folders are below `home`.
 fn begin(args: &[&str], home: &Path) -> gpui::Result<Option<Program>> {
+    Program::begin(&SPEC, dirs(home).1, &asked(args, home), Duration::ZERO)
+}
+
+fn dirs(home: &Path) -> (AppId, AppDirs) {
+    let app = AppId::new(SPEC.id, SPEC.name).unwrap();
     let vars = MapVars::new().with("KIT_TEST_HOME", home);
-    let dirs = AppDirs::resolve(&AppId::new(SPEC.id, SPEC.name)?, Os::current(), &vars, None, true)?;
-    Program::begin(&SPEC, dirs, &asked(args, home), Duration::ZERO)
+    let dirs = AppDirs::resolve(&app, Os::current(), &vars, None, true).unwrap();
+    (app, dirs)
 }
 
 type Heard = Rc<RefCell<Vec<Open>>>;
@@ -130,6 +144,202 @@ fn a_second_start_at_login_changes_nothing(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(heard.borrow().is_empty());
     assert!(cx.windows().is_empty());
+}
+
+/// A run that stopped because of a fault leaves this.
+fn crash(home: &Path) {
+    let program = begin(&[], home).unwrap().unwrap();
+    let record = json!({
+        "version": 1, "process": "app", "pid": 1, "time": "2026-12-30T10:00:00Z", "thread": "main", "message": "no", "location": "a.rs:1",
+    });
+    std::fs::write(program.dirs.data().join("crash-app.json"), record.to_string()).unwrap();
+}
+
+/// Starts as [`app::run`] does, and says when the program ended before it began.
+fn start_after_a_crash(cx: &TestAppContext, program: Program) -> (TestAppContext, Rc<Cell<bool>>) {
+    let cx = cx.new_app();
+    cx.executor().allow_parking();
+    let ended = Rc::<Cell<bool>>::default();
+    let tell = ended.clone();
+    let main = |cx: &mut App| {
+        gpui::init(Look::new(SPEC.accent), cx)?;
+        let view = |_: &mut Window, cx: &mut App| cx.new(|_| Titled);
+        Ok(Some(windows::show("main", window_options(), cx, view)))
+    };
+    cx.update(|cx| {
+        let system = system::pretended(LIGHT, cx);
+        cx.spawn(async move |cx| match settle(program, &SPEC, system, cx).await.unwrap() {
+            Some(program) => drop(cx.update(|cx| program.go_on(SPEC, system, main, |_, _| {}, cx)).unwrap()),
+            None => tell.set(true),
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    (cx, ended)
+}
+
+struct Titled;
+
+impl Render for Titled {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Frame::new("Kit test")
+    }
+}
+
+fn page(name: &str, cx: &TestAppContext) -> Option<Page> {
+    cx.run_until_parked();
+    let window = cx.read(|cx| windows::get(name, cx))?;
+    Some(Page::new(name, window, cx))
+}
+
+#[gpui::test]
+fn after_a_crash_the_person_chooses_how_to_go_on(cx: &mut TestAppContext) {
+    for (click, mode) in [("usual", Mode::Normal), ("safe", Mode::Safe)] {
+        let home = paddock_testkit::tempdir();
+        crash(home.path());
+        let (cx, _) = start_after_a_crash(cx, begin(&[], home.path()).unwrap().unwrap());
+        assert!(page("main", &cx).is_none(), "nothing else opens before the answer");
+        let shown = cx.read(|cx| *Theme::get(cx));
+        assert_eq!((shown.look.scheme, shown.look.contrast), (LIGHT.scheme, LIGHT.contrast));
+        page("after-crash", &cx).unwrap().click(click);
+        let main = page("main", &cx).unwrap();
+        assert!(page("after-crash", &cx).is_none());
+        assert_eq!(cx.read(|cx| Program::get(cx).unwrap().life.mode()), mode);
+        assert_eq!(main.shows("Kit test (safe mode)"), mode == Mode::Safe);
+        // One in safe mode leaves the place to a normal start.
+        let beside = begin(&[], home.path()).unwrap();
+        assert_eq!(beside.is_some(), mode == Mode::Safe);
+        if let Some(beside) = beside {
+            assert_eq!(beside.life.previous_run(), PreviousRun::Clean, "it was settled");
+            beside.life.end();
+        }
+        cx.run_until_parked();
+        cx.quit();
+        let next = begin(&[], home.path()).unwrap().unwrap();
+        assert_eq!(next.life.previous_run(), PreviousRun::Clean, "{click}");
+    }
+}
+
+#[gpui::test]
+fn whoever_closes_the_question_after_a_crash_is_asked_again(cx: &mut TestAppContext) {
+    let home = paddock_testkit::tempdir();
+    crash(home.path());
+    for _ in 0..2 {
+        let (cx, ended) = start_after_a_crash(cx, begin(&[], home.path()).unwrap().unwrap());
+        page("after-crash", &cx).unwrap().vanish();
+        cx.run_until_parked();
+        assert!(ended.get() && page("main", &cx).is_none());
+    }
+}
+
+struct Faulty;
+
+impl Render for Faulty {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fault();
+        div()
+    }
+}
+
+fn fault() {
+    panic!("a planted fault");
+}
+
+/// A run with a log of its own meets `fault`; there is one report of it, and the next start knows of it. The log belongs to the process, so each kind
+/// of fault is a test of its own.
+fn leaves_one_report(fault: impl FnOnce(&TestAppContext)) {
+    let home = paddock_testkit::tempdir();
+    let (app, dirs) = dirs(home.path());
+    dirs.ensure().unwrap();
+    let log = app::start_log(&SPEC, &app, &dirs).unwrap();
+    let program = begin(&[], home.path()).unwrap().unwrap();
+    // The fault leaves it half way, so nothing looks at it again: with `gpui::test` its own end would.
+    let broken = std::mem::ManuallyDrop::new(TestAppContext::single());
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fault(&broken)));
+    assert!(stopped.is_err());
+    drop(program);
+    let written = std::fs::read_to_string(log.active_file().unwrap()).unwrap();
+    assert_eq!(written.matches("a planted fault").count(), 1, "{written}");
+    let next = begin(&[], home.path()).unwrap().unwrap();
+    let unclean = next.life.report(true).unclean.unwrap();
+    assert!(unclean.crash.is_some() && unclean.offers.safe_mode);
+}
+
+#[test]
+fn a_fault_in_a_window_leaves_one_report() {
+    leaves_one_report(|cx| {
+        cx.clone().update(|cx| {
+            gpui::init(Look::new(SPEC.accent), cx).unwrap();
+            drop(windows::show("main", window_options(), cx, |_, cx| cx.new(|_| Faulty)));
+        });
+        cx.run_until_parked();
+    });
+}
+
+#[test]
+fn a_fault_in_a_dialog_leaves_one_report() {
+    leaves_one_report(|cx| {
+        cx.clone().update(|cx| {
+            gpui::init(Look::new(SPEC.accent), cx).unwrap();
+            show(cx);
+        });
+        let main = page("main", cx).unwrap().window();
+        cx.clone()
+            .update(|cx| dialogs::form(main, "Faulty", "Go on", cx, |_, cx| cx.new(|_| Faulty)).detach());
+        cx.run_until_parked();
+    });
+}
+
+#[test]
+fn a_fault_in_work_beside_the_windows_leaves_one_report() {
+    leaves_one_report(|cx| {
+        cx.executor().spawn(async { fault() }).detach();
+        cx.run_until_parked();
+    });
+}
+
+#[test]
+fn a_fault_in_a_thread_leaves_one_report() {
+    leaves_one_report(|_| {
+        let ended = std::thread::spawn(fault).join();
+        std::panic::resume_unwind(ended.unwrap_err());
+    });
+}
+
+/// The computer went off, the last run never ended, or nobody sits there: that is no reason to ask.
+#[gpui::test]
+fn without_a_fault_on_record_and_at_login_nobody_is_asked(cx: &mut TestAppContext) {
+    for (with_record, args) in [(false, &[][..]), (true, &["--hidden"][..])] {
+        let home = paddock_testkit::tempdir();
+        if with_record {
+            crash(home.path());
+        } else {
+            drop(begin(&[], home.path()).unwrap());
+        }
+        let program = begin(args, home.path()).unwrap().unwrap();
+        assert_eq!(program.life.previous_run(), PreviousRun::Crashed);
+        let (cx, _) = start_after_a_crash(cx, program);
+        assert!(page("after-crash", &cx).is_none() && page("main", &cx).is_some(), "{args:?}");
+    }
+}
+
+#[gpui::test]
+fn safe_mode_is_not_offered_after_a_crash_in_it(cx: &mut TestAppContext) {
+    let home = paddock_testkit::tempdir();
+    crash(home.path());
+    let data = begin(&[], home.path()).unwrap().unwrap().dirs.data().to_owned();
+    // The record names process 1 as the one that stopped.
+    let run = Start {
+        data_dir: &data,
+        process: "app",
+        mode: Mode::Safe,
+        scope: InstanceScope::Separate,
+        app_version: "1.2.3",
+    };
+    drop(Lifecycle::begin_with(run, 1, &|_| lifecycle::Look::Gone));
+    let (cx, _) = start_after_a_crash(cx, begin(&[], home.path()).unwrap().unwrap());
+    let question = page("after-crash", &cx).unwrap();
+    assert!(question.shows("usual") && !question.shows("safe"));
 }
 
 /// What the file holds may be the reason for the trouble.

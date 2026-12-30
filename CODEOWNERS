@@ -15,8 +15,6 @@ apps/pitwall/.* @decryp7
 apps/recce/.* @decryp7
 apps/sighter/.* @decryp7
 apps/spotter/.* @decryp7
-apps/shell-demo/.* @decryp7
-apps/workbench-demo/.* @decryp7
 
 # Shared code.
 crates/.* @decryp7

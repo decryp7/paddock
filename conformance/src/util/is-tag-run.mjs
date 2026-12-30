@@ -1,10 +1,10 @@
 // What "this CI run is a tag run" means, defined once: the ref is a tag (`refs/tags/...`, GITHUB_REF or GITEA_REF) or a ref type says so
 // (GITHUB_REF_TYPE or GITEA_REF_TYPE, each on its own). JavaScript callers import `isTagRun`. Shell callers run `node is-tag-run.mjs`:
 // exit 0 is a tag run, 3 is not; ANY other status (a crash, a missing file, a bad import) is a failure to tell, which they must treat as
-// an error and never as "not a tag" (updater-key.sh's `updater_key_tag_run` and apps/dyno/scripts/check-bundle.sh do).
+// an error and never as "not a tag".
 //
 // The tag rehearsal (no workflow runs one until the next release path, roadmap 1706) runs a tag's release path on a branch: PADDOCK_TAG_REHEARSAL=1 makes the answer
-// "tag" for every release-path decision, and the callers then use a throw-away signing key and never publish (updater-key.sh). It can never be combined with a real tag: a tag ref with the variable set is REFUSED (exit 4, a throw in JavaScript),
+// "tag" for every release-path decision, and the callers then use a throw-away signing key and never publish. It can never be combined with a real tag: a tag ref with the variable set is REFUSED (exit 4, a throw in JavaScript),
 // and so is any value other than 1, 0 or empty, so the one run that could reach the real key and the rehearsal switch never coexist.
 import { isMain } from './is-main.mjs';
 

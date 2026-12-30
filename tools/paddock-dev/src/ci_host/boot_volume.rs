@@ -14,8 +14,8 @@
 //!
 //! The rule is [`volume_is_external`]; `job-tmpdir` ([`crate::ci_isolation`]) uses it in process. The commands it reads (`df`, `diskutil`,
 //! `getconf`) and the folders it looks at sit behind [`Probe`], so every branch is tested with a fake machine; the real one runs them
-//! through [`ToolCall`](crate::ci_tool::ToolCall) with a limit (ER-32). The shell script stays for `paddock_testkit::boot_volume`, Dyno's
-//! `check-bundle.sh` and the release path (it is sourced by `job-tmpdir.sh`) until those move (WP-11).
+//! through [`ToolCall`](crate::ci_tool::ToolCall) with a limit (ER-32). The shell script stays for `paddock_testkit::boot_volume`
+//! and the release path (it is sourced by `job-tmpdir.sh`) until those move (WP-11).
 
 use crate::ci_tool::ToolCall;
 use clap::{Args as ClapArgs, Subcommand};

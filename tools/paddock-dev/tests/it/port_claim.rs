@@ -82,7 +82,7 @@ fn a_file_that_main_does_not_have_is_no_port() {
     let (_d, work) = repo();
     // Only in this tree, a folder, and one that never was.
     std::fs::write(work.join("own.mjs"), "x").unwrap();
-    for what in ["own.mjs", "scripts", "scripts/never.mjs", "C07"] {
+    for what in ["own.mjs", "scripts", "scripts/never.mjs", "C13"] {
         let said = claim(&Real, &work, what, Some("a"))
             .err()
             .unwrap_or_else(|| panic!("{what} was claimed"))

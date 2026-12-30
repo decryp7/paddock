@@ -15,19 +15,6 @@
           "endsPattern": { "regexp": "bundle generation (complete|failed)|Local:\\s+http" }
         }
       }
-    },
-    {
-      "label": "UI: unit tests",
-      "type": "shell",
-      "command": "npx ng test --watch=false",
-      "problemMatcher": [],
-      "group": "test"
-    },
-    {
-      "label": "UI: lint",
-      "type": "shell",
-      "command": "npm run lint",
-      "problemMatcher": []
     }
   ]
 }

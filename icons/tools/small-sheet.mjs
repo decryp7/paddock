@@ -17,7 +17,7 @@ import { check, contrast } from './cvd.mjs';
 import { TRAY_STATES, bareSmall, iso as iso48, master, mixFrame, small, tray } from './iso-family.mjs';
 import { FRONTS, MIX, SMOOTH_FAMILY, SMOOTH_TRAY_STATES, smallFlat, smoothTray, smoothTrayGlyph, tileBase } from './small-flat.mjs';
 
-/** Ink coverage at `px` against the bare tile, the measure of tileCoverage in tools/iso-family.test.mjs (importing a test file runs it). */
+/** Ink coverage at `px` against the bare tile. */
 function tileCoverage(svg, bare, px) {
   const a = render(svg, px).pixels, b = render(bare, px).pixels;
   let s = 0;

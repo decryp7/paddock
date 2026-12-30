@@ -1,7 +1,7 @@
 // C136: a unit test that starts a live mock feed runs it on a clock the test moves (ER-21 class "a test asserts a value while a live
 // mock feed keeps changing it"; instance: Debrief's events-grid live tail, run 8191; related, in e2e, the Dyno row menu under live
 // updates, which the e2e kit's `pauseLive` / `withLivePaused` cover). Common practice for a feed on timers is a clock the test
-// advances (Debrief's `ManualClock` in apps/debrief/app/src/testing/manual-clock.ts, which every `MockBackend` takes as `clock`) or
+// advances (Debrief's `ManualClock` was one until roadmap 1706; every `MockBackend` takes it as `clock`) or
 // Vitest's fake timers, never the page's real ones.
 // Flagged: a `MockBackend(` or `synthetic(` call in a unit spec (`*.spec.ts` under `apps/` or `ui/`, not an e2e folder) whose options (any
 // number of lines) have `liveMs: <literal>` below one second, a feed that ticks on the page's own timers (a long `liveMs` never ticks and
@@ -19,7 +19,7 @@ const SYSTEM_CLOCK = /\bclock\s*:\s*systemMockClock\b/;
 const BEFORE_EACH = /^(\s*)beforeEach\s*\(/;
 const BLOCK = /^\s*(?:it|test)(?:\.\w+)*\s*\(/;
 const CALL = /(?:\bMockBackend\b\s*\(|\bsynthetic\s*\()/g;
-const FIX = 'Run the feed on a clock the test moves: `new MockBackend({ liveMs, clock })` with a `ManualClock` and `await clock.advance(ms)` per tick (apps/debrief/app/src/testing/manual-clock.ts), or `vi.useFakeTimers()`.';
+const FIX = 'Run the feed on a clock the test moves: `new MockBackend({ liveMs, clock })` with a `ManualClock` and `await clock.advance(ms)` per tick, or `vi.useFakeTimers()`.';
 
 const lineOf = (text, index) => text.slice(0, index).split('\n').length;
 

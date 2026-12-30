@@ -61,6 +61,7 @@ mod native_feel;
 mod notes;
 mod notification_centre;
 mod notify;
+pub mod old_app_folders;
 mod opener;
 mod ordering;
 mod panel_windows;
@@ -654,13 +655,9 @@ fn setup(app: &mut tauri::App, launch: &instance::LaunchArgs, safe_mode: bool, s
     }
     app.manage(after_paint);
     after_first_paint::arm_fallback(app.handle());
-    // Scratch stores no window or session will use again (left by a crash) are removed in the background.
-    {
-        let (root, keep, config) = (shared.store_root.clone(), life.session_stores(), ctx.config.clone());
-        std::thread::spawn(move || {
-            storage::clean_stores_at_start(config, &root, keep);
-        });
-    }
+    // Scratch stores no window or session will use again (left by a crash) are removed in the background. Nobody waits for it: what
+    // it has not removed when Debrief quits, the next start removes.
+    storage::clean_stores_at_start(ctx.config.clone(), &shared.store_root, &life);
     step("plugins warm-up and sweep");
     app_context::install(app.handle(), ctx);
     let windows = windows::Windows::new(shared.factory());
@@ -898,6 +895,25 @@ pub(crate) mod test_support {
 
     thread_local! {
         static SCRATCH: std::cell::RefCell<Vec<tempfile::TempDir>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Two names of the one `folder` in `t`, as they meet in the app. On Windows without and with the `\\?\` that resolving a path
+    /// puts in front; elsewhere directly and through a link.
+    pub fn both_names(t: &TempDir, folder: &std::path::Path) -> [PathBuf; 2] {
+        #[cfg(windows)]
+        let names = {
+            assert!(folder.starts_with(&t.0));
+            let real = std::fs::canonicalize(folder).unwrap();
+            [crate::paths::plain(real.clone()), real]
+        };
+        #[cfg(not(windows))]
+        let names = {
+            let link = t.0.join("link");
+            std::os::unix::fs::symlink(folder, &link).unwrap();
+            [folder.to_path_buf(), link]
+        };
+        assert_ne!(names[0], names[1]);
+        names
     }
 
     /// A fresh empty folder named `debrief-<prefix>-...` in the OS temp folder, removed when the calling (test) thread

@@ -311,7 +311,8 @@ fn looks_absolute(os: Os, path: &str) -> bool {
     }
 }
 
-fn absolute(os: Os, vars: &dyn Vars, key: &str) -> Option<PathBuf> {
+/// The variable `key`, if it holds a full path by `os`'s rules.
+pub(crate) fn absolute(os: Os, vars: &dyn Vars, key: &str) -> Option<PathBuf> {
     let v = vars.get(key)?;
     looks_absolute(os, &v.to_string_lossy()).then(|| PathBuf::from(v))
 }

@@ -3,7 +3,7 @@
 
 use super::model::{CategoryClearResult, CategoryId, StorageCategory};
 use super::walk::{confined, reason, remove, size_of, Budget};
-use crate::lifecycle::SessionUnread;
+use crate::lifecycle::{NeededSources, SessionUnread};
 use crate::paths::resolved;
 use paddock_env::{there, There};
 use std::path::{Path, PathBuf};
@@ -30,7 +30,7 @@ pub struct Folders {
     /// The previous run crashed: its sessions are kept so they can be restored.
     pub previous_crash: bool,
     /// What the saved sessions open again. While one cannot be read, no bundle can be cleared.
-    pub bundle_sources: Result<Vec<PathBuf>, SessionUnread>,
+    pub bundle_sources: Result<NeededSources, SessionUnread>,
 }
 
 /// One top-level thing in a category.
@@ -242,7 +242,7 @@ fn bundle_extracts(f: &Folders) -> Category {
 }
 
 /// The bundle folders that saved sessions name; an error with the reason when that is not known.
-fn named_bundles(root: &Path, sources: &Result<Vec<PathBuf>, SessionUnread>) -> Result<Vec<PathBuf>, String> {
+fn named_bundles(root: &Path, sources: &Result<NeededSources, SessionUnread>) -> Result<Vec<PathBuf>, String> {
     let sources = sources.as_ref().map_err(ToString::to_string)?;
     sources
         .iter()

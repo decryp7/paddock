@@ -2,6 +2,7 @@
 //! temporary folders, and waiting is event-driven (bounded), never a sleep.
 
 use super::*;
+use crate::{AppInfo, Redactor, Section};
 use crate::{Content, Context, SectionFile, SectionOutput};
 use ::tauri::ipc::{CallbackFn, InvokeBody};
 use ::tauri::test::{
@@ -9,11 +10,16 @@ use ::tauri::test::{
 };
 use ::tauri::webview::InvokeRequest;
 use ::tauri::{Listener, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use paddock_env::AppDirs;
 use paddock_env::{AppId, MapVars, Os};
 use serde_json::{Value, json};
-use std::path::Path;
-use std::sync::atomic::AtomicUsize;
-use std::sync::mpsc;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, mpsc};
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 type App = ::tauri::App<MockRuntime>;
 
@@ -271,7 +277,7 @@ fn saving_asks_the_user_writes_a_job_and_reports_the_outcome() {
         "{:?}",
         snapshot.state
     );
-    assert!(!lock(&rig.state.active).saving, "ready for the next save");
+    assert!(!rig.state.is_saving(), "ready for the next save");
 }
 
 #[test]
@@ -588,25 +594,22 @@ fn a_save_without_the_jobs_state_is_refused_and_a_panicking_picker_fails_the_sav
         json!(false)
     );
     assert!(
-        !lock(
-            &install(
-                app.handle(),
-                Setup::new(
-                    AppInfo::new("a", "A", "1", ""),
-                    AppDirs::resolve(
-                        &id,
-                        Os::MacOs,
-                        &MapVars::new().with("DEMO_HOME", root.path()),
-                        None,
-                        true
-                    )
-                    .unwrap()
-                ),
-                None
-            )
-            .active
+        !install(
+            app.handle(),
+            Setup::new(
+                AppInfo::new("a", "A", "1", ""),
+                AppDirs::resolve(
+                    &id,
+                    Os::MacOs,
+                    &MapVars::new().with("DEMO_HOME", root.path()),
+                    None,
+                    true
+                )
+                .unwrap()
+            ),
+            None
         )
-        .saving
+        .is_saving()
     );
 
     // A picker that panics: the job contains it, the save ends as failed with words, and the next save can start.

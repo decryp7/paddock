@@ -21,7 +21,8 @@ pub enum StoreFailure {
 impl StoreFailure {
     /// Classifies a failure from the error text and the worker's recent standard error.
     pub fn classify(error: &str, stderr: &str) -> StoreFailure {
-        let all = format!("{stderr}\n{error}").to_lowercase();
+        // The store's own files are called `data.duckdb`: one of them missing says nothing about the library.
+        let all = format!("{stderr}\n{error}").to_lowercase().replace("data.duckdb", "");
         let has = |s: &str| all.contains(s);
         if has("different team ids")
             || has("not valid for use in process")
@@ -105,6 +106,10 @@ mod tests {
             StoreFailure::Crashed
         );
         assert_eq!(StoreFailure::classify("something odd", ""), StoreFailure::Other);
+        for own_file in ["data.duckdb", "data.duckdb.wal"] {
+            let error = format!("IO Error: Cannot open file \"/x/{own_file}\": No such file or directory");
+            assert_eq!(StoreFailure::classify(&error, ""), StoreFailure::Other, "{own_file}");
+        }
     }
 
     #[test]

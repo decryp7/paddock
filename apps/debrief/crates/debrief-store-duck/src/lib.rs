@@ -18,6 +18,7 @@ mod hits;
 mod inspect;
 mod lanes;
 mod mining;
+mod open_folders;
 mod parsers;
 mod pos;
 mod profiles;
@@ -348,6 +349,8 @@ pub(crate) struct Inner {
     pub(crate) preaggregate_above: AtomicU64,
     /// Tests: seed of the streaming import's random delays (0 = none), see `StreamOptions::jitter`.
     pub(crate) import_jitter: AtomicU64,
+    /// The last field: the folder is given back when everything above is closed.
+    folder: open_folders::Claim,
 }
 
 /// The catalog tables that hold the imported data; a reload keeps their rows aside until it completes.
@@ -894,7 +897,7 @@ pub(crate) fn invalid(e: anyhow::Error) -> StoreError {
 
 impl DuckStore {
     /// A new, empty store in `dir` (an existing database there is replaced) reading with `profile`
-    /// and the plugins in `registry`.
+    /// and the plugins in `registry`. A folder whose store is still open in this process is refused.
     pub fn create(dir: &Path, profile: Profile, registry: PluginRegistry) -> StoreResult<DuckStore> {
         Self::create_with(dir, profile, registry, StoreOptions::default())
     }
@@ -905,6 +908,12 @@ impl DuckStore {
         let parsers = registry.compile_parsers(&profile, &ParserSetup::builtins()).map_err(invalid)?;
         let compiled = parsers.base().clone();
         std::fs::create_dir_all(dir)?;
+        let open_folders::Folder::Free(folder) = open_folders::take(dir, open_folders::LONGEST_CLOSING)? else {
+            return Err(StoreError::Busy(format!(
+                "the logs in {} are still open. Close it there, or choose another folder.",
+                dir.display()
+            )));
+        };
         for f in [DB_FILE.to_string(), format!("{DB_FILE}.wal")] {
             match std::fs::remove_file(dir.join(f)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -932,10 +941,10 @@ impl DuckStore {
             conn.execute("INSERT INTO marker_kinds VALUES (0, ?, ?, ?)", params![bit as u8, m.kind, m.owner])
                 .map_err(engine)?;
         }
-        Ok(Self::with(dir, conn, schema, parsers, registry, opts))
+        Ok(Self::with(folder, dir, conn, schema, parsers, registry, opts))
     }
 
-    /// Reopens the store in `dir`. A database written by a newer Debrief is refused with a message.
+    /// Reopens the store in `dir`; one that is still open in this process is given as it is, with its own profile. A database written by a newer Debrief is refused with a message.
     pub fn open(dir: &Path, profile: Profile, registry: PluginRegistry) -> StoreResult<DuckStore> {
         Self::open_with(dir, profile, registry, StoreOptions::default())
     }
@@ -945,6 +954,10 @@ impl DuckStore {
         if !dir.join(DB_FILE).is_file() {
             return Err(StoreError::NotFound(format!("no store in {}", dir.display())));
         }
+        let folder = match open_folders::take(dir, open_folders::LONGEST_CLOSING)? {
+            open_folders::Folder::Open(inner) => return Ok(DuckStore { inner }),
+            open_folders::Folder::Free(folder) => folder,
+        };
         registry.resolve();
         let parsers = registry.compile_parsers(&profile, &ParserSetup::builtins()).map_err(invalid)?;
         let conn = open_db(dir, &opts)?;
@@ -983,10 +996,12 @@ impl DuckStore {
         if pos::is_stale(&conn) {
             log::warn!("the events' time order is stale; it is rebuilt by the next ordering");
         }
-        Ok(Self::with(dir, conn, schema, parsers, registry, opts))
+        Ok(Self::with(folder, dir, conn, schema, parsers, registry, opts))
     }
 
+    #[allow(clippy::too_many_arguments)] // the parts of a store, given once by `create_with` and `open_with`
     fn with(
+        folder: open_folders::Claim,
         dir: &Path,
         conn: Connection,
         schema: EventSchema,
@@ -1032,7 +1047,7 @@ impl DuckStore {
             .and_then(|c| catalogue::CatalogueService::start(c, write_lock.clone(), heavy.clone(), generation.clone()))
             .map_err(|e| log::warn!("the catalogue is unavailable: {e:#}"))
             .ok();
-        DuckStore {
+        let store = DuckStore {
             inner: Arc::new(Inner {
                 dir: dir.to_path_buf(),
                 db: Mutex::new(conn),
@@ -1063,8 +1078,11 @@ impl DuckStore {
                 flights: Mutex::new(std::collections::HashMap::new()),
                 preaggregate_above: AtomicU64::new(PREAGGREGATE_ABOVE),
                 import_jitter: AtomicU64::new(0),
+                folder,
             }),
-        }
+        };
+        store.inner.folder.opened(&store.inner);
+        store
     }
 
     /// The store folder.
@@ -1622,6 +1640,37 @@ mod tests {
         // Pooled connections go back with tracking off, and a run without a control starts no relay.
         let conn = store.inner.conn().unwrap();
         assert!(conn.relay.is_none());
+    }
+
+    fn new_store(dir: &Path) -> StoreResult<DuckStore> {
+        DuckStore::create(dir, Profile::default_profile(), PluginRegistry::new())
+    }
+
+    fn reopened(dir: &Path) -> StoreResult<DuckStore> {
+        DuckStore::open(dir, Profile::default_profile(), PluginRegistry::new())
+    }
+
+    /// The window has let go of its store, and a call that still runs holds it.
+    #[test]
+    fn a_folder_that_is_still_open_gives_the_same_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("s");
+        let running = new_store(&dir).unwrap();
+        let again = reopened(&tmp.path().join(".").join("s")).unwrap();
+        assert!(Arc::ptr_eq(&running.inner, &again.inner));
+        drop((running, again));
+        reopened(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_store_never_takes_the_files_of_one_that_is_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let open = new_store(tmp.path()).unwrap();
+        let refused = new_store(tmp.path()).map(drop).unwrap_err();
+        assert!(matches!(&refused, StoreError::Busy(why) if why.contains("Close it")), "{refused}");
+        assert!(tmp.path().join(DB_FILE).try_exists().unwrap(), "the open store keeps its database");
+        drop(open);
+        new_store(tmp.path()).unwrap();
     }
 
     #[test]

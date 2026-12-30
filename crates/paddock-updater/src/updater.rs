@@ -7,7 +7,7 @@ use crate::error::{DEFAULT_MAX_DOWNLOAD_BYTES, UpdateError};
 use crate::install::{InstallInfo, InstallScope, InstallerLock};
 use crate::manifest::{self, MAX_MANIFEST_BYTES, Manifest, Platform, Target};
 use crate::record::{FailedInstall, Handoff, RecordStore};
-use crate::signature::{self, UpdateKey, VerifyError};
+use crate::signature::{self, Product, UpdateKey, VerifyError};
 use crate::state::{self, Event, UpdateInfo, UpdatePhase};
 use paddock_download::{Downloader, Get, Integrity, Request};
 use paddock_env::{There, there};
@@ -131,6 +131,16 @@ pub trait Installer: Send + Sync {
     fn install(&self, package: &Package<'_>, relaunch: bool) -> Result<(), UpdateError>;
 }
 
+/// What a build does with an update that it found. [`Updater::new`] asks for it, so no app can leave it open: a build that
+/// downloads an update it can never install cannot be written by forgetting something.
+#[derive(Clone)]
+pub enum Installs {
+    /// Installs a verified update with this installer.
+    With(Arc<dyn Installer>),
+    /// Never installs: the status says `can_install: false`, nothing is downloaded, and the user is sent to the releases page.
+    OnlyTells,
+}
+
 /// The app's services across updates (rule 24). An app without background services needs none.
 pub trait ServiceHooks: Send + Sync {
     /// Before an install replaces the app: stop what runs from the app bundle. An error stops the install.
@@ -182,6 +192,8 @@ pub struct Ticket(u64);
 /// How the updater is set up.
 #[derive(Debug, Clone)]
 pub struct UpdaterConfig {
+    /// The app: a package that was signed for another one is refused.
+    pub product: Product,
     /// The running version (the app's package version).
     pub current_version: String,
     pub target: Target,
@@ -205,12 +217,14 @@ pub struct UpdaterConfig {
 
 impl UpdaterConfig {
     pub fn new(
+        product: Product,
         current_version: &str,
         key: Option<UpdateKey>,
         channels: Vec<Channel>,
         download_dir: impl Into<PathBuf>,
     ) -> Self {
         UpdaterConfig {
+            product,
             current_version: current_version.into(),
             target: Target::current(None),
             channels,
@@ -287,6 +301,7 @@ impl Updater {
     /// not a semantic version; an install that failed when the app last quit is shown as the first phase.
     pub fn new(
         config: UpdaterConfig,
+        installs: Installs,
         downloader: Arc<Downloader>,
         records: Arc<RecordStore>,
         emit: Emit,
@@ -337,7 +352,10 @@ impl Updater {
         Updater {
             current,
             downloader,
-            installer: None,
+            installer: match installs {
+                Installs::With(installer) => Some(installer),
+                Installs::OnlyTells => None,
+            },
             hooks: None,
             installer_lock: None,
             store: std::sync::OnceLock::new(),
@@ -361,12 +379,7 @@ impl Updater {
         }
     }
 
-    pub fn with_installer(mut self, installer: Arc<dyn Installer>) -> Updater {
-        self.installer = Some(installer);
-        self
-    }
-
-    /// Whether this build can install a downloaded update (an [`Installer`] is set).
+    /// Whether this build can install a downloaded update ([`Installs::With`]).
     pub fn can_install(&self) -> bool {
         self.installer.is_some()
     }
@@ -718,6 +731,7 @@ impl Updater {
             &key,
             &downloaded.path,
             &found.platform.signature,
+            &self.config.product,
             &found.manifest.version,
             Some(ctx),
         ) {
@@ -1012,10 +1026,15 @@ impl Updater {
             (_, Err(e)) => Err(UpdateError::SignatureInvalid {
                 detail: format!("the staged update's version cannot be read ({e})"),
             }),
-            (Some(key), Ok(announced)) => {
-                signature::verify_file(key, file, &platform.signature, &announced, None)
-                    .map_err(VerifyError::into_update_error)
-            }
+            (Some(key), Ok(announced)) => signature::verify_file(
+                key,
+                file,
+                &platform.signature,
+                &self.config.product,
+                &announced,
+                None,
+            )
+            .map_err(VerifyError::into_update_error),
         };
         match outcome {
             Ok(()) => {
@@ -1165,6 +1184,7 @@ mod tests {
         )
         .unwrap();
         let config = UpdaterConfig::new(
+            Product::new("Demo").unwrap(),
             "1.0.0",
             Some(key),
             vec![Channel::new(
@@ -1176,6 +1196,7 @@ mod tests {
         );
         let u = Updater::new(
             config,
+            Installs::OnlyTells,
             Arc::new(Downloader::new(Arc::new(NoNetwork))),
             Arc::new(RecordStore::new(None)),
             Box::new(|_| {}),

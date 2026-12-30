@@ -2,6 +2,7 @@
 //!
 //! The frame also lays the shield over a window that waits for a dialog, so no window can forget it.
 
+use crate::app::{Mode, Program};
 use crate::{dialogs, menus, notices, windows};
 use gpui::base::ElementExt;
 use gpui::button::{focus_ring, own_focus};
@@ -159,6 +160,14 @@ impl RenderOnce for Frame {
         // A dialog has room for its question only.
         let notices = notices::area(self.controls, self.status.is_some(), window, cx);
         let activities: Vec<_> = self.activities.into_iter().map(|a| a.render(window, cx)).collect();
+        let safe = self.controls && Program::get(cx).is_some_and(|p| p.life.mode() == Mode::Safe);
+        let title: SharedString = if safe {
+            gpui::text::t("frame-safe-mode").replace("{title}", &self.title).into()
+        } else {
+            self.title
+        };
+        // A test finds the title by its name, and what is special about it by its words.
+        let title_name = if safe { title.clone() } else { "window-title".into() };
         let t = Theme::get(cx);
         let c = &t.colors;
         // The room beside the title is shared out so that the title stands in the middle of the window. A long title first takes the free
@@ -180,8 +189,8 @@ impl RenderOnce for Frame {
             .truncate()
             .text_size(t.text.body.size)
             .text_color(c.text_muted)
-            .debug_selector(|| "window-title".into())
-            .child(self.title);
+            .debug_selector(move || title_name.to_string())
+            .child(title);
         let title_bar = TitleBar::new()
             .window_controls(self.controls)
             // Only Linux asks for it. Without it GPUI Kit's X closes the window past every question.
