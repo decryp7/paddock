@@ -103,6 +103,7 @@ fn against(a: &Against) -> String {
 mod tests {
     use super::super::sample;
     use super::*;
+    use crate::runs::report::Outcome;
 
     const M: i64 = 60_000_000;
 
@@ -163,6 +164,29 @@ mod tests {
         ] {
             assert!(page.contains(line), "{line}\n{page}");
         }
+    }
+
+    #[test]
+    fn a_job_that_only_waited_longer_stands_open_too() {
+        let c = Comparison {
+            runs: vec![3, 2, 1],
+            run: Ok(held(12, 12)),
+            jobs: vec![pair("a", None, held(12, 30))],
+            not: Vec::new(),
+        };
+        let page = shown(Ok(c));
+        assert!(
+            page.contains("It waited 30.0 min for a machine, 18.0 min longer") && !page.contains("as long as usual"),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn a_run_that_goes_on_has_no_section() {
+        let mut r = sample::report(vec![sample::job("a", Outcome::Open)]);
+        assert_eq!(sample::read(&section(&r)), "");
+        r.jobs[0].outcome = Outcome::Passed;
+        assert!(sample::read(&section(&r)).contains("Longer or shorter than usual"));
     }
 
     #[test]
