@@ -1,12 +1,10 @@
-//! Native capture of a window's webview for error snapshots (ADR 0034). The UI asks with
-//! `capture_window_image`; the shell asks the platform webview for a picture (`native`), waits for its
-//! completion callback without blocking any thread, then bounds and encodes it on a blocking worker (`bound`).
+//! The picture of a window for error snapshots (ADR 0034). Whoever shows the windows takes it; it is bounded and encoded
+//! here ([`bound`]), on a blocking worker.
 //! A capture that can't be taken is not an error: the reply says why, and the snapshot is saved without a
 //! picture. The wire contract is `WindowCapture` in `app/src/app/core/api.types.ts`.
 
 pub mod bound;
 
-use crate::CmdResult;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use bound::Bounded;
@@ -89,42 +87,6 @@ impl From<Result<Bounded, CaptureError>> for WindowCapture {
 /// (not a docked browser's page), only when the webview itself refused, and only once.
 pub fn should_raise_and_retry(error: &CaptureError, user_requested: bool, own_window: bool, retried: bool) -> bool {
     user_requested && own_window && !retried && matches!(error, CaptureError::Webview(_))
-}
-
-/// A picture of the calling window's webview. `user_requested` is set when the user asked for the snapshot (then
-/// a refusal is retried once after raising the window). Never blocks the UI thread: the platform call returns at
-/// once and its completion callback is awaited; encoding runs on a blocking worker.
-pub async fn capture_window_image(webview: tauri::Webview<R>, user_requested: Option<bool>) -> CmdResult<WindowCapture> {
-    let mut result = capture(&webview).await;
-    if let Err(e) = &result {
-        // The window's own webview carries its window's label; a separate (docked browser) webview does not.
-        let own_window = webview.label() == webview.window().label();
-        if should_raise_and_retry(e, user_requested.unwrap_or(false), own_window, false) {
-            log::info!(Reason = e.to_string().as_str(); "Raising the window to retry the capture");
-            let _ = webview.window().set_focus();
-            tokio::time::sleep(RAISE_SETTLE).await;
-            result = capture(&webview).await;
-        }
-    }
-    match &result {
-        // Size only: no image data.
-        Ok(b) => log::debug!(Width = b.width, Height = b.height, Bytes = b.bytes.len() as u64; "Window captured"),
-        Err(e) => log::info!(Reason = e.to_string().as_str(); "Window capture unavailable"),
-    }
-    Ok(result.into())
-}
-
-async fn capture(webview: &tauri::Webview<R>) -> Result<Bounded, CaptureError> {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    native::start(webview, tx)?;
-    let raw = match tokio::time::timeout(CAPTURE_TIMEOUT, rx.recv()).await {
-        Err(_) => return Err(CaptureError::TimedOut),
-        Ok(None) => return Err(CaptureError::NoAnswer),
-        Ok(Some(reply)) => reply?,
-    };
-    crate::runtime::spawn_blocking(move || bound::bound(raw))
-        .await
-        .map_err(|e| CaptureError::Encode(e.to_string()))?
 }
 
 #[cfg(test)]

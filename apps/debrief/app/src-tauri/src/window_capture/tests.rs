@@ -212,26 +212,6 @@ fn the_reply_carries_the_image_or_why_there_is_none() {
 }
 
 #[test]
-fn without_a_platform_webview_the_command_answers_unavailable_at_once() {
-    // The mock runtime has no platform webview: `with_webview` drops the request, so nobody answers.
-    use crate::test_support::Now;
-    let app = crate::test_support::test_app(None);
-    tauri::WebviewWindowBuilder::new(&app, "w-capture", tauri::WebviewUrl::default())
-        .build()
-        .unwrap();
-    let webview = app.get_webview("w-capture").unwrap();
-    let started = std::time::Instant::now();
-    let reply = capture_window_image(webview, None).now().unwrap();
-    assert_eq!(
-        reply,
-        WindowCapture::Unavailable {
-            reason: CaptureError::NoAnswer.to_string()
-        }
-    );
-    assert!(started.elapsed() < CAPTURE_TIMEOUT, "no waiting for the timeout");
-}
-
-#[test]
 fn a_refused_capture_is_retried_once_only_for_a_user_request_of_the_apps_own_window() {
     let refused = CaptureError::Webview("An unknown error occurred".into());
     assert!(should_raise_and_retry(&refused, true, true, false));

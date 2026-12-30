@@ -16,7 +16,7 @@ use crate::app::App;
 pub mod centre;
 pub mod persist;
 
-use crate::jobs::{Clock, SystemClock};
+use crate::jobs::Clock;
 use crate::notify::NotificationKind;
 use crate::windows::CurrentWindow;
 use centre::{Centre, NewNotice, Notice, NoticeId, NoticeScope, Posted, APP_CAP, PROJECT_CAP};
@@ -251,15 +251,9 @@ impl NotificationCentre {
     }
 }
 
-/// Creates the centre (app messages from the data folder). Call from `setup`.
-pub fn init(app: &App) {
-    let file = crate::app_dirs::data(app).ok().map(|d| d.join(FILE_NAME));
-    app.manage(NotificationCentre::new(file, Arc::new(SystemClock)));
-}
-
 /// Whether some Debrief window has the focus (the user sees in-app toasts).
 fn debrief_focused(app: &App) -> bool {
-    app.windows().iter().any(|(_, w)| w.is_focused().unwrap_or(false))
+    app.desk().windows().iter().any(|w| app.desk().look(w).is_some_and(|l| l.focused))
 }
 
 fn emit_snapshot(app: &App, centre: &NotificationCentre, label: &str, posted: Option<&Notice>) {
@@ -271,16 +265,18 @@ fn emit_snapshot(app: &App, centre: &NotificationCentre, label: &str, posted: Op
 }
 
 fn labels(app: &App) -> Vec<String> {
-    app.try_state::<crate::windows::Windows>()
-        .map(|w| w.all().iter().map(|s| s.label().to_string()).collect())
-        .unwrap_or_default()
+    app.state::<crate::windows::Windows>()
+        .all()
+        .iter()
+        .map(|s| s.label().to_string())
+        .collect()
 }
 
 /// Posts a message for producers and tells the windows that show it. `os` raises an OS notification of
 /// that kind when no Debrief window is focused (the user's notification setting and the rate limit apply).
 /// Never fails: without the centre nothing happens.
 pub fn post(app: &App, window: Option<&str>, new: NewNotice, os: Option<NotificationKind>) -> Option<Notice> {
-    let centre = app.try_state::<NotificationCentre>()?;
+    let centre = app.state::<NotificationCentre>();
     let quiet = new.quiet;
     let posted = centre.post(window, new);
     let notice = posted.notice;
@@ -292,58 +288,48 @@ pub fn post(app: &App, window: Option<&str>, new: NewNotice, os: Option<Notifica
     match notice.scope {
         NoticeScope::App => {
             for label in labels(app) {
-                emit_snapshot(app, &centre, &label, toast);
+                emit_snapshot(app, centre, &label, toast);
             }
         }
-        NoticeScope::Project => emit_snapshot(app, &centre, window.unwrap_or_default(), toast),
+        NoticeScope::Project => emit_snapshot(app, centre, window.unwrap_or_default(), toast),
     }
     if let Some(kind) = os {
         // Focus is a window getter, which waits for the main thread: decided there, never here.
         let (shown, window) = (notice.clone(), window.map(str::to_string));
-        crate::ui_dispatch::run(app, move |app| {
-            if crate::notify::notify(app, kind, debrief_focused(app), &shown.title, &shown.body) {
-                if let Some(centre) = app.try_state::<NotificationCentre>() {
-                    centre.note_shown(shown.id, window.as_deref());
-                }
-            }
-        });
+        if crate::notify::notify(app, kind, debrief_focused(app), &shown.title, &shown.body) {
+            app.state::<NotificationCentre>().note_shown(shown.id, window.as_deref());
+        }
     }
     Some(notice)
 }
 
 /// The cause cleared: removes the message with this cause (if any) and tells every window. Never fails.
 pub fn resolve_cause(app: &App, cause: &str) {
-    let Some(centre) = app.try_state::<NotificationCentre>() else {
-        return;
-    };
+    let centre = app.state::<NotificationCentre>();
     if centre.resolve(cause) {
         for label in labels(app) {
-            emit_snapshot(app, &centre, &label, None);
+            emit_snapshot(app, centre, &label, None);
         }
     }
 }
 
 /// A window got the focus: if it was an OS notification's click, the window opens that message.
 pub fn on_focus(app: &App, label: &str) {
-    let Some(centre) = app.try_state::<NotificationCentre>() else {
-        return;
-    };
+    let centre = app.state::<NotificationCentre>();
     if let Some((id, window)) = centre.take_pending() {
-        let target = window.filter(|w| app.get_window(w).is_some()).unwrap_or_else(|| label.to_string());
+        let target = window.filter(|w| app.desk().look(w).is_some()).unwrap_or_else(|| label.to_string());
         crate::windows::emit_to_window(app, &target, OPEN_EVENT, id);
     }
 }
 
 /// A window closed: its project messages go with it.
 pub fn forget_window(app: &App, label: &str) {
-    if let Some(c) = app.try_state::<NotificationCentre>() {
-        c.forget_window(label);
-    }
+    let c = app.state::<NotificationCentre>();
+    c.forget_window(label);
 }
 
-fn centre<'a>(app: &'a App) -> crate::CmdResult<&NotificationCentre> {
-    app.try_state::<NotificationCentre>()
-        .ok_or_else(|| crate::CmdError::unavailable("Debrief is not ready yet"))
+fn centre(app: &App) -> crate::CmdResult<&NotificationCentre> {
+    Ok(app.state::<NotificationCentre>())
 }
 
 fn changed(app: &App, centre: &NotificationCentre, label: &str, app_wide: bool) {
@@ -363,21 +349,21 @@ pub async fn notifications_list(app: App, win: CurrentWindow) -> crate::CmdResul
 pub async fn notifications_mark_read(app: App, win: CurrentWindow, id: u64) -> crate::CmdResult<bool> {
     let c = centre(&app)?;
     let done = c.mark_read(win.label(), NoticeId(id));
-    changed(&app, &c, win.label(), true);
+    changed(&app, c, win.label(), true);
     Ok(done)
 }
 
 pub async fn notifications_mark_all_read(app: App, win: CurrentWindow) -> crate::CmdResult<usize> {
     let c = centre(&app)?;
     let n = c.mark_all_read(win.label());
-    changed(&app, &c, win.label(), true);
+    changed(&app, c, win.label(), true);
     Ok(n)
 }
 
 pub async fn notifications_dismiss(app: App, win: CurrentWindow, id: u64) -> crate::CmdResult<bool> {
     let c = centre(&app)?;
     let done = c.dismiss(win.label(), NoticeId(id));
-    changed(&app, &c, win.label(), true);
+    changed(&app, c, win.label(), true);
     Ok(done)
 }
 
@@ -397,7 +383,7 @@ pub struct RestoredNotices {
 pub async fn notifications_restore(app: App, win: CurrentWindow, record: Option<Value>) -> crate::CmdResult<RestoredNotices> {
     let c = centre(&app)?;
     let warning = c.restore(win.label(), record.as_ref());
-    changed(&app, &c, win.label(), false);
+    changed(&app, c, win.label(), false);
     Ok(RestoredNotices {
         snapshot: c.snapshot(win.label()),
         warning,
@@ -412,7 +398,6 @@ mod tests {
     use crate::test_support::{test_app_with_commands, window, TempDir};
     use crate::tools::tests::ipc;
     use serde_json::json;
-    use tauri::Listener;
 
     fn alert(n: u32) -> NewNotice {
         NewNotice::new(
@@ -570,18 +555,13 @@ mod tests {
         window(&app, "main").listen(OPEN_EVENT, move |ev| *lock(&o) = serde_json::from_str(ev.payload()).ok());
         on_focus(app.handle(), "main");
         assert!(lock(&opened).is_some());
-        // Without the centre, producers are not affected.
-        let bare = crate::test_support::mock_app(tauri::test::mock_builder());
-        assert!(post(bare.handle(), Some("main"), failed(), None).is_none());
-        on_focus(bare.handle(), "main");
-        forget_window(bare.handle(), "main");
     }
 
     #[test]
     fn a_recovered_crash_and_safe_mode_are_app_messages() {
         let app = crate::test_support::test_app(None);
-        crate::session_notices(app.handle(), true, true);
-        crate::session_notices(app.handle(), true, false);
+        crate::start::session_notices(app.handle(), true, true);
+        crate::start::session_notices(app.handle(), true, false);
         let list = app.state::<NotificationCentre>().snapshot("main");
         let titles: Vec<&str> = list.notices.iter().map(|n| n.title.as_str()).collect();
         assert_eq!(titles.len(), 2, "one per session: {titles:?}");

@@ -1,19 +1,16 @@
 //! The start-up contract's Rust half (ADR 0058): every Debrief webview reports `window_ready` once it has painted
 //! its frame; a watchdog reloads a window that did not within [`READY_TIMEOUT`] and, if the reload does not help
 //! either, shows a native "not responding" dialog (Reload / Restart in Safe Mode / Keep Waiting). A window whose
-//! web content process terminated is reloaded by `window_manager::web_content_terminated` and marked here, so the
+//! content process terminated is reloaded and marked here, so the
 //! reloaded page can tell the user calmly what happened.
 //!
 //! Why: the webview's content process is a separate process that can be paused or throttled for seconds (CPU
 //! limiters such as App Tamer stop it), killed, or can lose its first IPC message; the window then stayed blank
-//! with no way out but quitting. The decisions are pure ([`Watchdog`]); the ticker thread only applies them.
+//! with no way out but quitting. The decisions are pure ([`Watchdog`]); whoever shows the windows applies them.
 //!
 //! Each page also keeps its UI state in memory here (`ui_checkpoint`), so a page Debrief reloads gets its query,
 //! filters and selection back with its `window_ready` reply.
-//!
-//! Commands: `window_ready`, `window_boot_error`, `ui_checkpoint`.
 
-use crate::app::App;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -35,7 +32,7 @@ const MAX_ERROR_LEN: usize = 500;
 pub enum Recovery {
     /// The page did not report ready in time.
     Unresponsive,
-    /// The web content process terminated (crashed, killed, out of memory). Reported on macOS only (Tauri 2).
+    /// The web content process terminated (crashed, killed, out of memory). Reported on macOS only.
     #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
     Terminated,
 }
@@ -219,83 +216,6 @@ pub fn watched(webview_label: &str, window_label: &str) -> bool {
     webview_label == window_label && webview_label != crate::drag_ghost::GHOST_LABEL
 }
 
-/// `Builder::on_page_load`: arms the watchdog when one of Debrief's pages starts loading.
-pub fn on_page_load(webview: &tauri::Webview<R>, payload: &tauri::webview::PageLoadPayload<'_>) {
-    if payload.event() != tauri::webview::PageLoadEvent::Started || !watched(webview.label(), webview.window().label()) {
-        return;
-    }
-    if let Some(w) = webview.try_state::<StartupWatchdog>() {
-        w.with(|w| w.page_started(webview.label(), Instant::now()));
-    }
-    if webview.label() == crate::windows::MAIN {
-        crate::startup_timings::mark(webview, crate::startup_timings::Mark::PageLoad);
-    }
-}
-
-/// A web content process terminated: the reloaded page will hear why.
-#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
-pub fn note_terminated(webview: &tauri::Webview<R>) {
-    if let Some(w) = webview.try_state::<StartupWatchdog>() {
-        w.with(|w| w.terminated(webview.label(), Instant::now()));
-    }
-}
-
-/// Starts the ticker thread (background; never the main thread). It ends with the process.
-pub fn start(app: &App) {
-    let app = app.clone();
-    let spawned = std::thread::Builder::new().name("startup-watchdog".into()).spawn(move || loop {
-        std::thread::sleep(TICK);
-        if app.try_state::<crate::windows::Windows>().is_some_and(|w| w.exiting()) {
-            return;
-        }
-        let Some(dog) = app.try_state::<StartupWatchdog>() else { continue };
-        // Windows that are gone are forgotten.
-        let gone: Vec<String> = dog.with(|w| w.windows.keys().filter(|l| app.get_webview(l).is_none()).cloned().collect());
-        dog.checkpoints(|c| gone.iter().for_each(|l| c.closed(l)));
-        let actions = dog.with(|w| {
-            gone.iter().for_each(|l| w.closed(l));
-            w.due(Instant::now())
-        });
-        for action in actions {
-            apply(&app, action);
-        }
-    });
-    if let Err(e) = spawned {
-        log::error!("The start-up watchdog could not start: {e}");
-    }
-}
-
-fn apply(app: &App, action: Action) {
-    match action {
-        Action::Reload(label) => {
-            log::error!(Window = label.as_str(), TimeoutS = READY_TIMEOUT.as_secs(); "Window {label} did not finish starting in time; reloading it");
-            crate::ui_dispatch::run(app, move |app| {
-                if let Some(w) = app.get_webview(&label) {
-                    if let Err(e) = w.reload() {
-                        log::error!(Window = label.as_str(); "Could not reload window {label}: {e}");
-                    }
-                }
-            });
-        }
-        Action::Recover(label) => {
-            log::error!(Window = label.as_str(); "Window {label} did not start after a reload; asking the user");
-            gave_up(app, &label);
-            crate::ui_dispatch::run(app, move |app| ask(app, label));
-        }
-    }
-}
-
-/// The watchdog gave up on window `label`'s page: a dialog whose page cannot answer may then be closed by the OS close
-/// (a required choice included; rule 19).
-pub fn gave_up(app: &App, label: &str) {
-    crate::dialog_windows::page_unresponsive(app, label, true);
-}
-
-/// Window `label`'s page reported ready: it answers again, so a dialog keeps its own close rules.
-pub fn answered(app: &App, label: &str) {
-    crate::dialog_windows::page_unresponsive(app, label, false);
-}
-
 /// What the user chose in the "not responding" dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
@@ -308,90 +228,6 @@ pub const RELOAD_LABEL: &str = "Reload";
 pub const SAFE_MODE_LABEL: &str = "Restart in Safe Mode";
 pub const WAIT_LABEL: &str = "Keep Waiting";
 
-/// The dialog's answer as a choice (custom labels on macOS and Windows; Yes/No/Cancel elsewhere).
-pub fn choice_of(result: &tauri_plugin_dialog::MessageDialogResult) -> Choice {
-    use tauri_plugin_dialog::MessageDialogResult as R;
-    match result {
-        R::Yes | R::Ok => Choice::Reload,
-        R::No => Choice::SafeMode,
-        R::Custom(s) if s == RELOAD_LABEL => Choice::Reload,
-        R::Custom(s) if s == SAFE_MODE_LABEL => Choice::SafeMode,
-        _ => Choice::Wait,
-    }
-}
-
-fn ask(app: &App, label: String) {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    let mut dialog = app
-        .dialog()
-        .message(
-            "This Debrief window did not finish starting, even after a reload. Another app may be pausing Debrief \
-             (for example a CPU limiter), or the window's content keeps failing. Your open files are kept.",
-        )
-        .title("Debrief is not responding")
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::YesNoCancelCustom(
-            RELOAD_LABEL.into(),
-            SAFE_MODE_LABEL.into(),
-            WAIT_LABEL.into(),
-        ));
-    if let Some(w) = app.get_window(&label) {
-        dialog = dialog.parent(&w);
-    }
-    let app = app.clone();
-    dialog.show_with_result(move |result| {
-        let choice = choice_of(&result);
-        log::info!(Window = label.as_str(), Choice = format!("{choice:?}"); "Not-responding dialog answered");
-        match choice {
-            Choice::Reload => {
-                if let Some(d) = app.try_state::<StartupWatchdog>() {
-                    d.with(|w| w.keep_waiting(&label, Instant::now()));
-                }
-                crate::ui_dispatch::run(&app, move |app| {
-                    if let Some(w) = app.get_webview(&label) {
-                        let _ = w.reload();
-                    }
-                });
-            }
-            Choice::SafeMode => {
-                let life = app.try_state::<crate::lifecycle::Lifecycle>();
-                let session = life.map_or(Ok(None), |l| l.session_to_hand_over(&label));
-                if let Err(e) = session.and_then(|s| crate::lifecycle::relaunch(&app, true, s.as_deref())) {
-                    log::error!("Could not restart in safe mode: {e:#}");
-                }
-            }
-            Choice::Wait => {
-                if let Some(d) = app.try_state::<StartupWatchdog>() {
-                    d.with(|w| w.keep_waiting(&label, Instant::now()));
-                }
-            }
-        }
-    });
-}
-
-/// The calling page has painted its frame (the start-up contract's "ready"). Tells it whether Debrief reloaded it.
-pub async fn window_ready(webview: tauri::Webview<R>, dog: &StartupWatchdog) -> crate::CmdResult<ReadyReply> {
-    let label = webview.label().to_string();
-    let reply = dog.checkpoints(|c| dog.with(|w| ready_reply(w, c, &label)));
-    answered(webview.app_handle(), &label);
-    if label == crate::windows::MAIN {
-        crate::startup_timings::mark(&webview, crate::startup_timings::Mark::WindowReady);
-        // The window painted: the start-up work it did not need starts now, in the background.
-        crate::after_first_paint::first_paint(&webview);
-    }
-    log::info!(Window = label.as_str(), Recovered = format!("{:?}", reply.recovered), RestoresUi = reply.ui.is_some(); "Window {label} ready");
-    Ok(reply)
-}
-
-/// The calling window's current UI state (memory only; debounced by the UI). Restored if Debrief reloads the page.
-pub async fn ui_checkpoint(webview: tauri::Webview<R>, dog: &StartupWatchdog, ui: serde_json::Value) -> crate::CmdResult<()> {
-    if !ui.is_object() {
-        return Err("the UI state must be an object".into());
-    }
-    dog.checkpoints(|c| c.put(webview.label(), ui));
-    Ok(())
-}
-
 /// One line of a boot error for the log: no control characters, at most [`MAX_ERROR_LEN`] characters.
 pub fn clean_error(text: &str) -> String {
     let mut out: String = text
@@ -403,17 +239,6 @@ pub fn clean_error(text: &str) -> String {
         out.push('…');
     }
     out
-}
-
-/// An uncaught error or unhandled rejection in a page before (or while) it started, logged with its window.
-/// `kind` is `error`, `rejection` or `bootstrap`; the message is cut to one bounded line (no file contents: the UI
-/// sends the error's message and first stack frame only).
-pub async fn window_boot_error(webview: tauri::Webview<R>, kind: String, message: String) {
-    let kind = match kind.as_str() {
-        "error" | "rejection" | "bootstrap" => kind,
-        _ => "other".into(),
-    };
-    log::error!(Window = webview.label(), Kind = kind.as_str(); "Uncaught {kind} in window {}: {}", webview.label(), clean_error(&message));
 }
 
 #[cfg(test)]
@@ -567,17 +392,6 @@ mod tests {
         assert!(watched("p-main-1", "p-main-1"));
         assert!(!watched("browser-main-1", "main"), "the internal browser's page");
         assert!(!watched(crate::drag_ghost::GHOST_LABEL, crate::drag_ghost::GHOST_LABEL));
-    }
-
-    #[test]
-    fn dialog_answers_map_to_choices_on_every_platform() {
-        use tauri_plugin_dialog::MessageDialogResult as R;
-        assert_eq!(choice_of(&R::Custom(RELOAD_LABEL.into())), Choice::Reload);
-        assert_eq!(choice_of(&R::Custom(SAFE_MODE_LABEL.into())), Choice::SafeMode);
-        assert_eq!(choice_of(&R::Custom(WAIT_LABEL.into())), Choice::Wait);
-        assert_eq!(choice_of(&R::Yes), Choice::Reload);
-        assert_eq!(choice_of(&R::No), Choice::SafeMode);
-        assert_eq!(choice_of(&R::Cancel), Choice::Wait, "closing the dialog waits");
     }
 
     #[test]

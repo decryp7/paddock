@@ -4,19 +4,16 @@
 //! menu bar on Windows and Linux). On macOS it sends that model with `set_app_menu`; this module
 //! validates it ([`parse`]), turns it into a native menu spec with the standard macOS items
 //! ([`native_spec`]: app menu with Services/Hide and the model's `app.quit` last, Edit with Undo..Select All wired to the
-//! webview, Window with Minimize/Zoom) and applies it, rebuilding only when the structure changed
-//! and otherwise updating check marks and enabled states in place ([`diff`]). A click is sent to
+//! webview, Window with Minimize/Zoom) and says what changed ([`diff`]): it is built again only when the structure changed,
+//! and otherwise check marks and enabled states are updated in place. A click is sent to
 //! the focused window (a pop-out's host) as `debrief://menu` with the item id ([`route`]).
 //!
-//! On other platforms `set_app_menu` validates and does nothing: the UI shows its own menu bar.
+//! On other platforms the UI shows its own menu bar.
 //!
-//! Command: `set_app_menu`. Event: `debrief://menu` (to the focused window only).
+//! Event: `debrief://menu` (to the focused window only).
 
-use crate::app::App;
-use crate::CmdResult;
 use serde::Deserialize;
 use std::collections::HashSet;
-use std::sync::Mutex;
 
 /// Event carrying the id of the chosen menu item to the focused window.
 pub const MENU_EVENT: &str = "debrief://menu";
@@ -71,7 +68,7 @@ pub enum EntryDto {
 pub struct Item {
     pub id: String,
     pub label: String,
-    /// A Tauri accelerator ("CmdOrCtrl+Shift+O"); `None` when there is no (usable) key binding.
+    /// An accelerator ("CmdOrCtrl+Shift+O"); `None` when there is no (usable) key binding.
     pub accelerator: Option<String>,
     pub checked: Option<bool>,
     pub enabled: bool,
@@ -155,7 +152,7 @@ fn label(text: String) -> Result<String, MenuError> {
     Ok(trimmed.to_string())
 }
 
-/// Turns a UI key binding ("Mod+Shift+O", "Alt+Left", "F1", "Ctrl+Alt+1") into a Tauri
+/// Turns a UI key binding ("Mod+Shift+O", "Alt+Left", "F1", "Ctrl+Alt+1") into an
 /// accelerator ("CmdOrCtrl+Shift+O"). `None` for a binding a menu cannot show.
 pub fn accelerator(binding: &str) -> Option<String> {
     if binding.is_empty() || binding.len() > MAX_KEYBINDING {
@@ -520,185 +517,9 @@ pub fn applies(caller_focused: bool, caller_is_target: bool) -> bool {
     caller_focused || caller_is_target
 }
 
-// ---- Tauri glue ----
-
-/// Managed state: the spec the menu bar shows.
-#[derive(Default)]
-pub struct NativeMenu {
-    shown: Mutex<Option<Vec<Native>>>,
-    /// How often the menu bar was built (a start builds it twice: the standard menus, then the UI's once loaded).
-    builds: std::sync::atomic::AtomicU64,
-}
-
-impl NativeMenu {
-    #[cfg(test)]
-    pub fn builds(&self) -> u64 {
-        self.builds.load(std::sync::atomic::Ordering::Relaxed)
-    }
-}
-
-fn build(app: &App, spec: &[Native]) -> tauri::Result<tauri::menu::Menu<R>> {
-    let menu = tauri::menu::Menu::new(app)?;
-    for n in spec {
-        if let Native::Submenu { label, role, items } = n {
-            let sub = submenu(app, label, items)?;
-            #[cfg(target_os = "macos")]
-            {
-                if *role == MenuRole::Window {
-                    sub.set_as_windows_menu_for_nsapp()?;
-                }
-                if *role == MenuRole::Help {
-                    sub.set_as_help_menu_for_nsapp()?;
-                }
-            }
-            #[cfg(not(target_os = "macos"))]
-            let _ = role;
-            menu.append(&sub)?;
-        }
-    }
-    Ok(menu)
-}
-
-fn submenu(app: &App, label: &str, items: &[Native]) -> tauri::Result<tauri::menu::Submenu<R>> {
-    use tauri::menu::{CheckMenuItem, MenuItem, PredefinedMenuItem, Submenu};
-    let sub = Submenu::new(app, label, true)?;
-    for n in items {
-        match n {
-            Native::Item(i) => match i.checked {
-                Some(checked) => sub.append(&CheckMenuItem::with_id(
-                    app,
-                    &i.id,
-                    &i.label,
-                    i.enabled,
-                    checked,
-                    i.accelerator.as_deref(),
-                )?)?,
-                None => sub.append(&MenuItem::with_id(app, &i.id, &i.label, i.enabled, i.accelerator.as_deref())?)?,
-            },
-            Native::Header(text) => sub.append(&MenuItem::new(app, text, false, None::<&str>)?)?,
-            Native::Separator => sub.append(&PredefinedMenuItem::separator(app)?)?,
-            Native::Predefined(p) => sub.append(&predefined(app, *p)?)?,
-            Native::Submenu { label, items, .. } => sub.append(&submenu(app, label, items)?)?,
-        }
-    }
-    Ok(sub)
-}
-
-fn predefined(app: &App, p: Predefined) -> tauri::Result<tauri::menu::PredefinedMenuItem<R>> {
-    use tauri::menu::PredefinedMenuItem as M;
-    match p {
-        Predefined::Services => M::services(app, None),
-        Predefined::Hide => M::hide(app, Some("Hide Debrief")),
-        Predefined::HideOthers => M::hide_others(app, None),
-        Predefined::ShowAll => M::show_all(app, None),
-        Predefined::Undo => M::undo(app, None),
-        Predefined::Redo => M::redo(app, None),
-        Predefined::Cut => M::cut(app, None),
-        Predefined::Copy => M::copy(app, None),
-        Predefined::Paste => M::paste(app, None),
-        Predefined::SelectAll => M::select_all(app, None),
-        Predefined::Minimize => M::minimize(app, None),
-        Predefined::Zoom => M::maximize(app, Some("Zoom")),
-    }
-}
-
-/// Finds an item by id anywhere in the menu bar.
-fn find(items: Vec<tauri::menu::MenuItemKind<R>>, id: &str) -> Option<tauri::menu::MenuItemKind<R>> {
-    for kind in items {
-        if kind.id().as_ref() == id {
-            return Some(kind);
-        }
-        if let Some(sub) = kind.as_submenu() {
-            if let Some(found) = sub.items().ok().and_then(|items| find(items, id)) {
-                return Some(found);
-            }
-        }
-    }
-    None
-}
-
-fn set_states(app: &App, changed: &[Item]) -> tauri::Result<bool> {
-    let Some(menu) = app.menu() else { return Ok(false) };
-    let items = menu.items()?;
-    for item in changed {
-        match find(items.clone(), &item.id) {
-            Some(tauri::menu::MenuItemKind::Check(c)) => {
-                c.set_enabled(item.enabled)?;
-                c.set_checked(item.checked.unwrap_or(false))?;
-            }
-            Some(tauri::menu::MenuItemKind::MenuItem(m)) => m.set_enabled(item.enabled)?,
-            _ => return Ok(false),
-        }
-    }
-    Ok(true)
-}
-
-/// Shows `spec` in the menu bar: nothing when unchanged, states in place when only they changed, else a rebuild.
-pub fn apply(app: &App, spec: Vec<Native>) -> tauri::Result<Update> {
-    apply_with(app, spec, |app, spec| app.set_menu(build(app, spec)?).map(drop))
-}
-
-/// [`apply`] with the menu bar built by `set` (tests count builds without a native menu bar).
-fn apply_with(app: &App, spec: Vec<Native>, set: impl FnOnce(&App, &[Native]) -> tauri::Result<()>) -> tauri::Result<Update> {
-    let state = app.state::<NativeMenu>();
-    let mut shown = crate::sync::lock(&state.shown);
-    let update = diff(shown.as_deref(), &spec);
-    let rebuild = match &update {
-        Update::Unchanged => false,
-        Update::States(changed) => !set_states(app, changed)?,
-        Update::Rebuild => true,
-    };
-    if rebuild {
-        set(app, &spec)?;
-        state.builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        log::info!(Menus = spec.len(), Items = item_ids(&spec).len(); "Native menu bar built with {} menus", spec.len());
-    }
-    *shown = Some(spec);
-    Ok(update)
-}
-
-/// Routes clicks on the menu bar to the focused window. On macOS, also replaces Tauri's default
-/// menu with the standard one until the UI sends its model.
-pub fn install(app: &App) {
-    app.manage(NativeMenu::default());
-    app.on_menu_event(|app, event| {
-        let id = event.id().as_ref();
-        let target = {
-            let state = app.state::<NativeMenu>();
-            let shown = crate::sync::lock(&state.shown);
-            let ids = shown.as_deref().map(item_ids).unwrap_or_default();
-            route(id, &ids, crate::window_manager::target(app).as_deref())
-        };
-        if let Some(label) = target {
-            // Only that window (not its pop-outs): it runs the command once.
-            let _ = app.emit_to(&label, MENU_EVENT, id.to_string());
-        }
-    });
-    if cfg!(target_os = "macos") {
-        if let Err(e) = apply(app, native_spec(&AppMenu::default())) {
-            log::warn!("could not build the native menu bar: {e}");
-        }
-    }
-}
-
-/// The UI's menus for the native menu bar (macOS). Elsewhere the model is validated and ignored.
-pub async fn set_app_menu(app: App, window: tauri::Window<R>, menu: MenuModelDto) -> CmdResult<()> {
-    let model = parse(menu).map_err(crate::err)?;
-    if !cfg!(target_os = "macos") {
-        return Ok(());
-    }
-    let label = crate::panel_windows::resolve(window.label()).to_string();
-    let is_target = crate::window_manager::target(&app).as_deref() == Some(label.as_str());
-    if !applies(window.is_focused().unwrap_or(false), is_target) {
-        return Ok(());
-    }
-    crate::error::lift(apply(&app, native_spec(&model)).map(|_| ()).map_err(crate::err))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::Now as _;
     use serde_json::json;
 
     fn model(v: serde_json::Value) -> Result<AppMenu, MenuError> {
@@ -743,74 +564,6 @@ mod tests {
         assert_eq!(accelerator("Mod+/").as_deref(), Some("CmdOrCtrl+Slash"));
         for bad in ["", "Mod+", "Hyper+K", "Mod+F25", "Mod+Fx", "Mod+é", &"K+".repeat(30)] {
             assert_eq!(accelerator(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn every_converted_key_name_is_one_tauri_accepts() {
-        // Names of muda's accelerator parser (the one Tauri's menus use).
-        let keys = [
-            "-",
-            ",",
-            ".",
-            "/",
-            ";",
-            "=",
-            "[",
-            "]",
-            "\\",
-            "'",
-            "`",
-            "Enter",
-            "Tab",
-            "Esc",
-            "Space",
-            "Backspace",
-            "Delete",
-            "Home",
-            "End",
-            "PageUp",
-            "PageDown",
-            "Left",
-            "Right",
-            "Up",
-            "Down",
-            "a",
-            "7",
-            "F24",
-        ];
-        let known = [
-            "Minus",
-            "Comma",
-            "Period",
-            "Slash",
-            "Semicolon",
-            "Equal",
-            "BracketLeft",
-            "BracketRight",
-            "Backslash",
-            "Quote",
-            "Backquote",
-            "Enter",
-            "Tab",
-            "Escape",
-            "Space",
-            "Backspace",
-            "Delete",
-            "Home",
-            "End",
-            "PageUp",
-            "PageDown",
-            "ArrowLeft",
-            "ArrowRight",
-            "ArrowUp",
-            "ArrowDown",
-            "A",
-            "7",
-            "F24",
-        ];
-        for (k, want) in keys.iter().zip(known) {
-            assert_eq!(key_name(k).as_deref(), Some(want), "{k}");
         }
     }
 
@@ -996,45 +749,5 @@ mod tests {
         assert_eq!(route("quit", &ids, Some("main")), None);
         assert_eq!(route("view:anomalies", &ids, None), None);
         assert!(applies(true, false) && applies(false, true) && !applies(false, false));
-    }
-
-    // Native menus can only be created on the macOS main thread, which a test is not on: the build
-    // itself is checked in the real app; here the command's validation and the non-macOS path.
-    #[test]
-    fn set_app_menu_rejects_an_invalid_model() {
-        use crate::test_support::{test_app, window};
-        let app = test_app(None);
-        app.manage(NativeMenu::default());
-        let main = window(&app, crate::windows::MAIN);
-        let bad: MenuModelDto =
-            serde_json::from_value(json!({ "menus": [{ "id": "f", "label": "F", "items": [item("a", "x"), item("a", "y")] }] })).unwrap();
-        let err = set_app_menu(app.handle().clone(), main.as_ref().window(), bad).now().unwrap_err();
-        assert!(err.contains("used twice"), "{err}");
-        #[cfg(not(target_os = "macos"))]
-        {
-            let good: MenuModelDto =
-                serde_json::from_value(json!({ "menus": [{ "id": "f", "label": "F", "items": [item("a", "x")] }] })).unwrap();
-            assert_eq!(set_app_menu(app.handle().clone(), main.as_ref().window(), good).now(), Ok(()));
-        }
-    }
-
-    /// A start builds the menu bar once with the standard menus and once with the UI's (the UI sends it once its
-    /// workspace loaded, coalesced: `native-menu.ts`); the same model again builds nothing (check marks that changed
-    /// are updated in place: see the diff test).
-    #[test]
-    fn a_start_builds_the_menu_bar_once_per_real_change() {
-        let app = crate::test_support::test_app(None);
-        app.manage(NativeMenu::default());
-        let h = app.handle();
-        let set = |_: &App, _: &[Native]| Ok(());
-        let builds = || app.state::<NativeMenu>().builds();
-        apply_with(h, native_spec(&AppMenu::default()), set).unwrap();
-        assert_eq!(builds(), 1);
-        apply_with(h, native_spec(&sample()), set).unwrap();
-        assert_eq!(builds(), 2);
-        for _ in 0..3 {
-            assert_eq!(apply_with(h, native_spec(&sample()), set).unwrap(), Update::Unchanged);
-        }
-        assert_eq!(builds(), 2, "the same model again builds nothing");
     }
 }

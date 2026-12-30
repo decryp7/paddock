@@ -84,7 +84,7 @@ impl WindowPrefs {
     }
 }
 
-/// The values in effect; managed as Tauri state and updated when the section is applied.
+/// The values in effect; one per app and updated when the section is applied.
 #[derive(Clone, Default)]
 pub struct SharedPrefs(Arc<RwLock<WindowPrefs>>);
 
@@ -163,10 +163,7 @@ impl Configurable for WindowSection {
 
 /// Registers the section with the settings service and applies its stored values.
 pub fn register(app: &App) -> anyhow::Result<()> {
-    let prefs = app
-        .try_state::<SharedPrefs>()
-        .map(|p| p.inner().clone())
-        .ok_or_else(|| anyhow::anyhow!("the window preferences are not managed"))?;
+    let prefs = app.state::<SharedPrefs>().clone();
     crate::settings::register(app, Arc::new(WindowSection { prefs }), crate::settings::SectionGroup::App)
 }
 

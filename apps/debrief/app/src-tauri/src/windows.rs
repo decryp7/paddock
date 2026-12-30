@@ -1,11 +1,9 @@
 //! Per-window state. Every window has its own workspace (store, profile, open
 //! requests, live tail, import progress, project); app-wide things (config
-//! folder, settings, tools, lifecycle, background tasks) stay in managed
-//! state of their own.
+//! folder, settings, tools, lifecycle, background tasks) are services of the app.
 //!
-//! Commands get the calling window's state with the [`CurrentWindow`]
-//! extractor (resolved from the window label of the invoking webview), so a
-//! command looks like `async fn query_page(state: CurrentWindow, request: PageQuery)`.
+//! Functions get the calling window's state as [`CurrentWindow`]
+//! (from the window's label, [`CurrentWindow::of`]):  `async fn query_page(state: CurrentWindow, request: PageQuery)`.
 //! A window's state is created on its first use and dropped when the window
 //! is destroyed (see `window_manager`), which closes its store (in the store
 //! worker) and stops its live tail.
@@ -20,10 +18,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use tauri::ipc::{CommandArg, CommandItem, InvokeError};
-use tauri::EventTarget;
 
-/// Label of the window created at startup (tauri.conf.json).
+/// Label of the window created at the start.
 pub const MAIN: &str = "main";
 /// Labels of windows opened later: `w-2`, `w-3`, ... (never reused in a run).
 pub const LABEL_PREFIX: &str = "w-";
@@ -174,7 +170,7 @@ impl WindowState {
 /// Builds the state of a new window (its own store with its own plugin registry).
 pub type WindowFactory = Box<dyn Fn(&str) -> anyhow::Result<WindowState> + Send + Sync>;
 
-/// The registry of window states, keyed by window label. Managed as Tauri state.
+/// The registry of window states, keyed by window label. One per app.
 pub struct Windows {
     map: RwLock<BTreeMap<String, Arc<WindowState>>>,
     /// Held while a window's state is built (outside `map`'s lock, so lookups never wait for a build).
@@ -306,7 +302,7 @@ impl CurrentWindow {
     /// The state of window `label` (created on first use). A pop-out panel
     /// window (`p-<host>-<n>`) has no workspace of its own: it gets its window's.
     pub fn of(manager: &App, label: &str) -> CmdResult<CurrentWindow> {
-        let windows = manager.try_state::<Windows>().ok_or("Debrief is not ready yet")?;
+        let windows = manager.state::<Windows>();
         crate::error::lift(
             windows
                 .get_or_create(crate::panel_windows::resolve(label))
@@ -327,19 +323,6 @@ impl Deref for CurrentWindow {
     }
 }
 
-impl<'de> CommandArg<'de, R> for CurrentWindow {
-    fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
-        let webview = command.message.webview();
-        let label = webview.window().label().to_string();
-        // Debrief's own webview is its window's only one with the window's label; another webview in it (the browser's
-        // page, ADR 0024) never acts for the window.
-        if webview.label() != label {
-            return Err(InvokeError::from("this webview is not Debrief's"));
-        }
-        CurrentWindow::of(&webview, &label).map_err(InvokeError::from)
-    }
-}
-
 /// Events only the window itself acts on (files to open, its close and open
 /// prompts); its pop-out panels do not get them.
 pub const HOST_ONLY_EVENTS: [&str; 3] = [
@@ -355,14 +338,7 @@ pub fn emit_to_window<S: Serialize + Clone>(app: &App, label: &str, event: &str,
         let _ = app.emit_to(label, event, payload);
         return;
     }
-    // Like `emit_to(label)` (any target kind with that label), for the whole group.
-    let _ = app.emit_filter(event, payload, |target| match target {
-        EventTarget::Window { label: l }
-        | EventTarget::Webview { label: l }
-        | EventTarget::WebviewWindow { label: l }
-        | EventTarget::AnyLabel { label: l } => l == label || crate::panel_windows::resolve(l) == label,
-        _ => false,
-    });
+    let _ = app.emit_to_group(label, event, payload);
 }
 
 /// Queues paths for a window's UI and tells it to take them.

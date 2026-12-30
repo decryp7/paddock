@@ -5,7 +5,7 @@
 //! clean up after itself.
 //!
 //! Window operations themselves (closing a window's pop-outs and browser) stay in
-//! [`crate::window_manager::destroyed`]: they run on the main thread before the state hooks.
+//! [`crate::windows::destroyed`]: they run on the main thread before the state hooks.
 
 use crate::app::App;
 use std::sync::{Arc, RwLock};
@@ -55,9 +55,6 @@ impl WindowScopes {
 }
 
 fn scopes(app: &App) -> &WindowScopes {
-    if app.try_state::<WindowScopes>().is_none() {
-        app.manage(WindowScopes::<R>::default());
-    }
     app.state::<WindowScopes>()
 }
 
@@ -90,9 +87,8 @@ pub fn install(app: &App) {
     register(
         app,
         Scope::on_destroyed("background tasks", |app, label| {
-            if let Some(tasks) = app.try_state::<crate::background::BackgroundTasks>() {
-                tasks.remove_window(label);
-            }
+            let tasks = app.state::<crate::background::BackgroundTasks>();
+            tasks.remove_window(label);
         }),
     );
     register(

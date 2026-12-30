@@ -13,13 +13,12 @@
 //! The pure helpers ([`parse`], [`output_file`], [`confined`]) are the only path validators of the shell.
 
 use crate::app::App;
-use crate::{err, CmdError, CmdResult, ErrorCode};
+use crate::{CmdError, CmdResult, ErrorCode};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::ipc::{CommandArg, CommandItem, InvokeError};
 
 /// `path` with its links resolved, to compare it with another. One that is missing stays as it is: it is no folder that exists. Any
 /// other failure is an error, because then it is not known which folder the name means.
@@ -202,11 +201,7 @@ fn file_name(p: &Path) -> String {
 
 /// The grants of an app (created on first use).
 pub fn grants(manager: &App) -> PathGrants {
-    if let Some(g) = manager.try_state::<PathGrants>() {
-        return g.inner().clone();
-    }
-    manager.manage(PathGrants::default());
-    manager.try_state::<PathGrants>().map(|g| g.inner().clone()).unwrap_or_default()
+    manager.state::<PathGrants>().clone()
 }
 
 /// The grant key of a window: a pop-out panel uses its host's.
@@ -215,7 +210,7 @@ fn key(label: &str) -> String {
 }
 
 /// Grants `path` to `window` (see [`PathGrants::grant`]).
-pub fn grant<M: Manager<R>>(manager: &M, window: &str, path: &Path, access: Access, source: GrantSource) -> CmdResult<GrantedPath> {
+pub fn grant(manager: &App, window: &str, path: &Path, access: Access, source: GrantSource) -> CmdResult<GrantedPath> {
     grants(manager).grant(&key(window), path, access, source)
 }
 
@@ -324,14 +319,6 @@ impl debrief_core::plugin::tools::PathPolicy for WindowGrants {
             (PathAccess::Write, PathKind::File) => self.write(raw, &[]),
         };
         granted.map(|g| g.path).map_err(|e| e.message)
-    }
-}
-
-impl<'de> CommandArg<'de, R> for WindowGrants {
-    fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
-        let webview = command.message.webview();
-        let label = webview.window().label().to_string();
-        Ok(WindowGrants::of(&webview, &label))
     }
 }
 
@@ -517,6 +504,22 @@ impl PickRequest {
         Ok(self)
     }
 
+    /// Grants to `window` what the user chose in the file dialog: the only way a window gets a path it may use. The paths
+    /// it may use now.
+    pub fn granted(&self, app: &App, window: &str, chosen: &[PathBuf]) -> Vec<String> {
+        let mut granted = Vec::with_capacity(chosen.len());
+        for path in chosen {
+            match grant(app, window, path, self.access(), GrantSource::Dialog) {
+                Ok(_) => granted.push(path.to_string_lossy().into_owned()),
+                Err(e) => log::warn!(
+                    "a chosen path could not be granted: {}",
+                    crate::activity::privacy::redact(&e.message)
+                ),
+            }
+        }
+        granted
+    }
+
     fn access(&self) -> Access {
         if self.kind == PickKind::Save {
             Access::Write
@@ -524,62 +527,6 @@ impl PickRequest {
             Access::Read
         }
     }
-}
-
-/// Shows a native open or save dialog for the calling window and grants what the user chose to it.
-/// Returns the chosen paths (empty when cancelled). The only way the webview gets a path it may use.
-pub async fn pick_paths(app: App, window: tauri::Window<R>, request: PickRequest) -> CmdResult<Vec<String>> {
-    let request = request.validated()?;
-    let chosen = show(&app, &window, &request).await?;
-    let access = request.access();
-    let mut granted = Vec::with_capacity(chosen.len());
-    for path in chosen {
-        match grant(&app, window.label(), &path, access, GrantSource::Dialog) {
-            Ok(_) => granted.push(path.to_string_lossy().into_owned()),
-            Err(e) => log::warn!(
-                "a chosen path could not be granted: {}",
-                crate::activity::privacy::redact(&e.message)
-            ),
-        }
-    }
-    Ok(granted)
-}
-
-/// Runs the dialog; the answer comes back through a callback (the dialog runs on the main thread).
-async fn show(app: &App, window: &tauri::Window<R>, request: &PickRequest) -> CmdResult<Vec<PathBuf>> {
-    use tauri_plugin_dialog::{DialogExt, FilePath};
-    let mut dialog = app.dialog().file().set_parent(window);
-    if !request.title.is_empty() {
-        dialog = dialog.set_title(&request.title);
-    }
-    for f in &request.filters {
-        let exts: Vec<&str> = f.extensions.iter().map(String::as_str).collect();
-        dialog = dialog.add_filter(&f.name, &exts);
-    }
-    if let Some(n) = &request.default_name {
-        dialog = dialog.set_file_name(n);
-    }
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<FilePath>>();
-    let one = {
-        let tx = tx.clone();
-        move |p: Option<FilePath>| {
-            let _ = tx.send(p.into_iter().collect());
-        }
-    };
-    let many = move |p: Option<Vec<FilePath>>| {
-        let _ = tx.send(p.unwrap_or_default());
-    };
-    match request.kind {
-        PickKind::OpenFile => dialog.pick_file(one),
-        PickKind::OpenFolder => dialog.pick_folder(one),
-        PickKind::Save => dialog.save_file(one),
-        PickKind::OpenFiles => dialog.pick_files(many),
-        PickKind::OpenFolders => dialog.pick_folders(many),
-    }
-    let chosen = crate::runtime::spawn_blocking(move || rx.recv().unwrap_or_default())
-        .await
-        .map_err(err)?;
-    Ok(chosen.into_iter().filter_map(|p| p.into_path().ok()).collect())
 }
 
 #[cfg(test)]
@@ -779,13 +726,18 @@ mod tests {
             .unwrap_err()
             .contains("not a folder"));
         assert!(WindowGrants::of(app.handle(), "main").read_file(&s(&t.0), &[]).is_err());
+        // Files chosen in the dialog, for reading only.
+        let request: PickRequest = serde_json::from_value(serde_json::json!({ "kind": "openFile" })).unwrap();
+        let there = [file.clone(), t.0.join("gone.log")];
+        assert_eq!(
+            request.granted(app.handle(), "w-3", &there),
+            [s(&file)],
+            "what is not there is left out"
+        );
+        assert!(WindowGrants::of(app.handle(), "w-3").read_file(&s(&file), &[]).is_ok());
+        assert!(WindowGrants::of(app.handle(), "w-3").write(&s(&file), &[]).is_err());
         // Dropped files.
-        let w2 = crate::test_support::window(&app, "w-2");
-        let drop = tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
-            paths: vec![file.clone()],
-            position: tauri::PhysicalPosition::new(0.0, 0.0),
-        });
-        crate::window_manager::on_window_event(&w2.as_ref().window(), &drop);
+        crate::window_manager::dropped(app.handle(), "w-2", std::slice::from_ref(&file));
         assert!(WindowGrants::of(app.handle(), "w-2").read_file(&s(&file), &[]).is_ok());
         // The command refuses what nobody chose, through the IPC as the webview calls it.
         let main = crate::test_support::window(&app, "main");

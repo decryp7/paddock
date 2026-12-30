@@ -1,7 +1,7 @@
 //! Desktop notifications: which events notify (a pure policy over the user's
 //! setting and whether the user can already see the event), a rate limiter so
-//! a noisy log cannot flood the desktop, and the thin adapter over
-//! `tauri-plugin-notification`. Notification text never contains file contents.
+//! a noisy log cannot flood the desktop, and how it is said:
+//! on the desktop or in the notification centre. Notification text never contains file contents.
 
 use crate::app::App;
 use crate::window_prefs::{NotificationLevel, SharedPrefs};
@@ -107,13 +107,11 @@ pub struct Notifier(Mutex<RateLimiter>);
 
 /// Shows a notification when the policy and the rate limit allow it; returns whether it was shown. Never fails.
 pub fn notify(app: &App, kind: NotificationKind, seen_in_window: bool, title: &str, body: &str) -> bool {
-    let level = app.try_state::<SharedPrefs>().map(|p| p.get().notifications).unwrap_or_default();
+    let level = app.state::<SharedPrefs>().get().notifications;
     if !should_notify(level, kind, seen_in_window) {
         return false;
     }
-    let Some(notifier) = app.try_state::<Notifier>() else {
-        return false;
-    };
+    let notifier = app.state::<Notifier>();
     if !crate::sync::lock(&notifier.0).allow(kind, Instant::now()) {
         log::debug!("notification rate-limited");
         return false;
@@ -124,8 +122,7 @@ pub fn notify(app: &App, kind: NotificationKind, seen_in_window: bool, title: &s
 
 #[cfg(not(test))]
 fn show(app: &App, title: &str, body: &str) {
-    use tauri_plugin_notification::NotificationExt;
-    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+    if let Err(e) = app.desk().notify(title, body) {
         log::warn!("could not show a notification: {e}");
     }
 }
@@ -176,13 +173,9 @@ pub(crate) mod tests {
 
     #[test]
     fn notify_respects_the_setting_and_the_limit() {
-        let app = crate::test_support::mock_app(tauri::test::mock_builder());
+        let app = crate::test_support::test_app(None);
         let h = app.handle();
         SHOWN.with(|s| s.borrow_mut().clear());
-        // Without state nothing is shown (and nothing fails).
-        notify(h, NotificationKind::LiveAlert, false, "none", "");
-        app.manage(Notifier::default());
-        app.manage(SharedPrefs::default());
         notify(h, NotificationKind::LiveAlert, false, "first", "");
         notify(h, NotificationKind::LiveAlert, false, "limited", "");
         notify(h, NotificationKind::ImportFinished, false, "not an alert", "");

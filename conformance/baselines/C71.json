@@ -12,16 +12,6 @@
    "hash": "d6b395f9d534be1a"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/dialog_windows.rs",
-   "line": 1114,
-   "hash": "9bd1c9f701701e50"
-  },
-  {
-   "file": "apps/debrief/app/src-tauri/src/dialog_windows.rs",
-   "line": 1126,
-   "hash": "9bd1c9f701701e50"
-  },
-  {
    "file": "apps/debrief/app/src-tauri/src/jobs/tests.rs",
    "line": 368,
    "hash": "d9c419ca60ddbc31"

@@ -71,9 +71,8 @@ fn spawn(name: &'static str, task: Task) {
 
 /// Starts the waiting tasks (the main window painted).
 pub fn first_paint(app: &App) {
-    if let Some(a) = app.try_state::<AfterFirstPaint>() {
-        a.start();
-    }
+    let a = app.state::<AfterFirstPaint>();
+    a.start();
 }
 
 /// Starts the waiting tasks after [`FALLBACK`] when no paint was reported (a background thread that only waits).
@@ -81,14 +80,13 @@ pub fn arm_fallback(app: &App) {
     let app = app.clone();
     let _ = std::thread::Builder::new().name("after-paint-fallback".into()).spawn(move || {
         std::thread::sleep(FALLBACK);
-        if let Some(a) = tauri::Manager::try_state::<AfterFirstPaint>(&app) {
-            if !a.started() {
-                log::info!(
-                    "No first paint reported within {} s; starting the background start-up work",
-                    FALLBACK.as_secs()
-                );
-                a.start();
-            }
+        let a = app.state::<AfterFirstPaint>();
+        if !a.started() {
+            log::info!(
+                "No first paint reported within {} s; starting the background start-up work",
+                FALLBACK.as_secs()
+            );
+            a.start();
         }
     });
 }
@@ -129,16 +127,8 @@ mod tests {
 
     #[test]
     fn the_main_windows_ready_starts_the_work() {
-        use crate::test_support::Now as _;
         let app = crate::test_support::test_app(None);
-        app.manage(AfterFirstPaint::default());
-        app.manage(crate::startup_watchdog::StartupWatchdog::default());
-        let ready = |label: &str| {
-            let w = crate::test_support::window(&app, label);
-            crate::startup_watchdog::window_ready(w.as_ref().clone(), app.state())
-                .now()
-                .unwrap();
-        };
+        let ready = |label: &str| crate::window_manager::painted(&app, label);
         let (tx, rx) = mpsc::channel();
         app.state::<AfterFirstPaint>().later("probe", move || tx.send(()).unwrap());
         ready("w2");

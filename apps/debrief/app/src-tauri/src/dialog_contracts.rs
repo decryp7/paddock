@@ -1,11 +1,10 @@
 //! The declared contract of every dialog (ADR 0054, Paddock ADR 0009): its kind, modality, minimum size and the IPC
 //! commands its window may call. The TypeScript registry (`dialog-registry.ts`) is the source; `dialog-contracts.json`
-//! is generated from it by a unit test (which fails when the copy is stale) and read here, the same way
-//! `generated_types.rs` mirrors `api.types.ts`.
+//! is generated from it by a unit test (which fails when the copy is stale) and read here.
 //!
 //! This module has no Debrief dependency and is written to move to the shared `paddock-dialogs` crate unchanged: it
-//! parses a contract file, validates it once (parse, don't validate) and answers "may dialog X call command Y?". The
-//! guard in `commands.rs` asks it for every call from a dialog window.
+//! parses a contract file, validates it once (parse, don't validate) and answers "may dialog X call command Y?". Nobody
+//! asks that now: the GPUI version calls functions, not commands.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
