@@ -6,7 +6,7 @@
 //! file. Pure: the texts come in, and a [`RustLex`] reads the lines in them.
 //!
 //! Not followed: a module that a file brought in this way takes from beside itself. It is named by where it lies, and so is a file that
-//! two places bring in. A test of paddock-dev looks each of its tests up under the module that is given here, and is red for such a one.
+//! two such lines bring in. One that a plain `mod` line brings in too has the name of the line with the `path`. A test of paddock-dev looks each of its tests up under the module that is given here, and is red for such a one.
 
 use super::os::{FOLDER_MODULE, RUST, RustLex, SRC, TESTS};
 use crate::join_normalized;

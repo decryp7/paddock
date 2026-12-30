@@ -5738,4 +5738,5 @@ other job ran on Windows; each run started after the one before it had ended.
 
 - An earlier measurement the same day, with cargo alone and not the whole reading: 0.58 s and 0.09 s.
 - **All 23 at the same time,** measured in turn with 8 while others built: 0.08 to 0.13 s against 0.11 to 0.14 s.
+- **Chosen:** all at the same time. It is no slower and needs no limit.
 - **Not measured:** Linux and Windows.
