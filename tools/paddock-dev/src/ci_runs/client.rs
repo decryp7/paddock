@@ -502,6 +502,21 @@ fn is_not_found(e: &str) -> bool {
     e.contains("error: 404") || e.contains("HTTP 404")
 }
 
+/// What one job reported to its commit (`GET .../commits/<commit>/status`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    /// The job: `<workflow> / <job> (<event>)`.
+    pub name: String,
+    /// `success`, `skipped`, `pending`, `failure` or another word of the server.
+    pub state: String,
+    /// The state in the server's words. Only they tell a stopped job from a failed one.
+    pub says: String,
+    /// The path of the job's page on the server.
+    pub job: String,
+    /// When.
+    pub at: String,
+}
+
 /// One artifact of a run (`GET .../runs/<id>/artifacts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactInfo {
@@ -640,6 +655,58 @@ impl<'a> Client<'a> {
                 all.map_or("an unknown number".into(), |n| n.to_string())
             )),
         }
+    }
+
+    /// What the jobs of `commit` reported to it, each with its last word: all that a token without a right to the runs may read of them.
+    pub fn reports(&mut self, commit: &str) -> Result<Vec<Report>, String> {
+        let url = format!("{}/commits/{commit}/status?limit={PAGE}", self.of_repo());
+        let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
+        let listed = body.as_ref().and_then(|b| b["statuses"].as_array());
+        // A commit that nobody reported to has `null` there.
+        let listed = match (listed, &body) {
+            (Some(listed), _) => listed.as_slice(),
+            (None, Some(b)) if b["total_count"] == 0 => &[],
+            _ => return Err("the server gave no list of what the checks reported".into()),
+        };
+        // The server gives no number of all reports.
+        if listed.len() as u64 >= PAGE {
+            return Err(format!("the newest commit has {PAGE} reports or more, and only that many are read"));
+        }
+        let of = |r: &Value| {
+            let text = |key: &str| r[key].as_str().map(str::to_string);
+            Some(Report {
+                name: text("context")?,
+                state: text("status")?,
+                says: text("description")?,
+                job: text("target_url")?,
+                at: text("updated_at")?,
+            })
+        };
+        let reports: Option<Vec<Report>> = listed.iter().map(of).collect();
+        reports.ok_or_else(|| "a report of a check cannot be read".into())
+    }
+
+    /// The texts of the workflow files at `commit`, each with its name. It needs only the right to read the code.
+    pub fn workflow_texts(&mut self, commit: &str) -> Result<Vec<(String, String)>, String> {
+        const FOLDER: &str = ".gitea/workflows";
+        let url = format!("{}/contents/{FOLDER}?ref={commit}", self.of_repo());
+        let listed = self.retry(|c| c.http.get_json(&url, &c.token))?;
+        let listed = listed.ok_or("it has no folder of workflows")?;
+        let listed = listed.as_array().ok_or("the server's list of the workflow files cannot be read")?;
+        let names: Option<Vec<&str>> = listed.iter().map(|f| f["name"].as_str()).collect();
+        let names = names.ok_or("the server's list of the workflow files cannot be read")?;
+        let names: Vec<&str> = names.into_iter().filter(|n| n.ends_with(".yml") || n.ends_with(".yaml")).collect();
+        let urls: Vec<String> = names
+            .iter()
+            .map(|n| format!("{}/raw/{FOLDER}/{}?ref={commit}", self.of_repo(), encode_path(n)))
+            .collect();
+        let texts = self.http.get_text_many(&urls, &self.token);
+        names.iter().zip(texts).map(|(n, text)| Ok((n.to_string(), text?))).collect()
+    }
+
+    /// The address of the repository in the server's API.
+    fn of_repo(&self) -> String {
+        format!("{}/api/v1/repos/{}", self.server.trim_end_matches('/'), self.repo)
     }
 
     /// Whether the repository of the run `id` is private, in the server's own words. Every other answer is an error, one without the word

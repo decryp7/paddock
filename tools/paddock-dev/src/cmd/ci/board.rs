@@ -1,6 +1,6 @@
 // ci-runs-reader: makes the board of the roadmap for a person, with no pass/fail on a commit
 use crate::ci_runs::artifact_upload::ThisRun;
-use crate::ci_runs::board::{PAGE, PrivateRun, Texts, send, shelf};
+use crate::ci_runs::board::{PAGE, PrivateRun, Readable, Texts, send, shelf};
 use crate::ci_runs::main_state::{Judged, address, main_state};
 use crate::ci_runs::{SERVER, client::Client, token};
 use crate::cmd::{Flow, Io};
@@ -92,21 +92,14 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let texts = Texts::read(&own::store(&a.roadmap)?)?.cleared(&root, &env)?;
 
     let mut http = CurlUntil::after(READING);
-    let by_workflows = |repo: &String| {
-        (
-            repo.clone(),
-            Judged::ByWorkflows {
-                own: own_run.filter(|_| *repo == a.repo),
-            },
-        )
-    };
+    let mut http = Readable(&mut http);
     let lands = Judged::AsLandings {
         workflow: LANDS,
         root: &root,
     };
-    let all = [(a.project.clone(), lands), by_workflows(&a.repo)]
+    let all = [(a.project.clone(), lands), (a.repo.clone(), Judged::ByWorkflows { own: own_run })]
         .into_iter()
-        .chain(a.also.iter().map(by_workflows));
+        .chain(a.also.iter().map(|repo| (repo.clone(), Judged::ByReports)));
     let repositories = all.map(|(repo, by)| Repository {
         // per-item: each repository has its own list of runs.
         main: main_state(

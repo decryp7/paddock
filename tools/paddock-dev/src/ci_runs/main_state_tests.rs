@@ -483,3 +483,120 @@ fn only_the_server_s_own_word_makes_a_run_private() {
             .contains("shows no run 9")
     );
 }
+
+const WORKFLOWS: &str = "https://gitea.invalid/api/v1/repos/example/tides/contents/.gitea/workflows?ref=c0ffee";
+const REPORTS: &str = "https://gitea.invalid/api/v1/repos/example/tides/commits/c0ffee/status?limit=50";
+/// What Gitea 28.5 said to a job of another private repository that asked for the workflows, on 30 December 2026.
+const REFUSED: &str = "curl exited with exit status: 22: curl: (22) The requested URL returned error: 403 {\"message\":\"user should have specific read permission or be a repo admin or a site admin\",\"url\":\"https://gitea.invalid/api/swagger\"}";
+
+/// One entry of the server's answer about a commit (its fields of 30 December 2026).
+fn report(job: u64, name: &str, state: &str, says: &str) -> Value {
+    json!({
+        "id": job, "status": state, "target_url": format!("/example/tides/actions/runs/9/jobs/{job}"), "description": says,
+        "context": name, "creator": null, "created_at": "2026-03-02T09:00:00+08:00", "updated_at": "2026-03-02T09:10:00+08:00",
+    })
+}
+
+/// A private repository as the job of another one sees it: its code, and what was reported to its commit.
+fn elsewhere(reports: &[Value], files: &[(&str, &str)]) -> Fake {
+    let mut f = Fake::default();
+    f.error(&format!("{API}/actions/workflows"), REFUSED);
+    f.error(&format!("{API}/actions/runs?branch=main&limit=50&page=1"), REFUSED);
+    f.json(&format!("{API}/branches/main"), json!({"name": "main", "commit": {"id": "c0ffee"}}));
+    f.json(
+        REPORTS,
+        json!({"state": "success", "total_count": reports.len(), "statuses": reports}),
+    );
+    let names: Vec<Value> = files.iter().map(|(n, _)| json!({"name": n, "type": "file"})).collect();
+    f.json(WORKFLOWS, names.into());
+    for (name, text) in files {
+        f.file(&format!("{API}/raw/.gitea/workflows/{name}?ref=c0ffee"), text);
+    }
+    f
+}
+
+#[test]
+fn a_repository_whose_runs_may_not_be_read_is_judged_by_what_its_jobs_reported() {
+    use MainState::{Green, Red, Running};
+    let check = "name: check\non:\n  push:\n  pull_request:\njobs:\n  tides: {}\n  moon:\n    name: the moon\n";
+    let nightly = "on:\n  schedule:\n    - cron: '1 1 * * *'\njobs:\n  night: {}\n";
+    let files = [("check.yml", check), ("nightly.yml", nightly), ("README.md", "")];
+    let read = |reports: &[Value]| main_state(&mut client(&mut elsewhere(reports, &files)), AT, Judged::ByReports);
+    let good = report(1, "check / tides (push)", "success", "Successful in 6s");
+    let moon = |state, says| report(2, "check / the moon (push)", state, says);
+
+    for (last, state, job, says) in [
+        (moon("success", "Successful in 1s"), Green, 2, "all 2 checks of its newest commit"),
+        (moon("skipped", "Skipped"), Green, 1, "all 2 checks of its newest commit"),
+        (
+            moon("failure", "Failing after 1s"),
+            Red,
+            2,
+            "check / the moon (push) of its newest commit",
+        ),
+        (
+            moon("pending", "In progress"),
+            Running,
+            2,
+            "check / the moon (push) of its newest commit",
+        ),
+    ] {
+        let got = read(&[good.clone(), last]).unwrap();
+        assert_eq!((got.state, got.says.as_str(), got.at), (state, says, Some(ENDED)));
+        let run = got.run.unwrap();
+        assert_eq!((run.name, run.address), ("run 9".into(), format!("{AT}/actions/runs/9/jobs/{job}")));
+    }
+    let failed = report(1, "check / tides (push)", "failure", "Failing after 6s");
+    assert_eq!(read(&[moon("failure", "Canceled after 1s"), failed]).unwrap().state, Red);
+
+    for (reports, why) in [
+        // A job that waits is in no report, so the server's own sum says "success" here.
+        (vec![good.clone()], "has not reported: check / the moon (push)"),
+        (vec![], "has not reported: check / tides (push), check / the moon (push)"),
+        (
+            vec![good.clone(), moon("failure", "Canceled after 1s")],
+            "the moon (push) of its newest commit was stopped",
+        ),
+        (vec![good.clone(), moon("warning", "x")], "nobody here knows what that means"),
+        (vec![good.clone(), json!({"context": "x"})], "a report of a check cannot be read"),
+        (vec![good; 50], "only that many are read"),
+    ] {
+        let said = read(&reports).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+/// Which jobs a matrix or a condition makes is not worked out: the names differ then, and that is no green.
+#[test]
+fn a_job_whose_name_is_made_at_run_time_leaves_main_not_known() {
+    let of = |file: &str, reports: &[Value]| {
+        let mut f = elsewhere(reports, &[("check.yml", file)]);
+        main_state(&mut client(&mut f), AT, Judged::ByReports)
+    };
+    let one = [report(1, "check.yml / tides (linux) (push)", "success", "Successful in 6s")];
+    let matrix = "on: [push]\njobs:\n  tides:\n    strategy: {matrix: {os: [linux]}}\n";
+    assert!(of(matrix, &one).unwrap_err().contains("has not reported: check.yml / tides (push)"));
+    for (file, why) in [("jobs: {}", "does not say what starts it"), ("a: [", "cannot be read")] {
+        let said = of(file, &one).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    }
+    let mut none = elsewhere(&one, &[]);
+    none.remove_json(WORKFLOWS);
+    let said = main_state(&mut client(&mut none), AT, Judged::ByReports).unwrap_err();
+    assert_eq!(said, "it has no folder of workflows");
+}
+
+/// The page shows a reason as it is.
+#[test]
+fn a_person_reads_no_answer_of_curl() {
+    let mut f = elsewhere(&[], &[]);
+    let mut http = crate::ci_runs::board::Readable(&mut f);
+    let mut client = Client::new(&mut http, "https://gitea.invalid", "example/tides", "t");
+    let said = main_state(&mut client, AT, Judged::ByWorkflows { own: None }).unwrap_err();
+    assert_eq!(
+        said,
+        "the server does not let this job read it; the log of the job that made this page says why"
+    );
+    // The readers still know an answer that says there is none.
+    assert_eq!(client.run(9), Ok(None));
+}
