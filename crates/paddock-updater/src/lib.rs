@@ -47,6 +47,7 @@ pub mod record;
 pub mod signature;
 pub mod state;
 pub mod updater;
+pub mod updates;
 
 pub use about::{About, AboutError, AboutInfo, LegalDocInfo};
 pub mod limits;
@@ -68,6 +69,7 @@ pub use updater::{
     SIGNATURE_PHASE, STATUS_EVENT, ServiceHooks, ServicesOutcome, Ticket, UpdateStatus, Updater,
     UpdaterConfig,
 };
+pub use updates::Updates;
 
 paddock_commands::command_table! {
     /// The updater's and About's commands (`paddock_updater::tauri::handler` serves them). Queries may come from any
