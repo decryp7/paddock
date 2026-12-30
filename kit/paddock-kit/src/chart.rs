@@ -16,6 +16,7 @@ use crate::button::{Button, Kind, focus_ring, own_focus};
 use crate::number::{Region, Thousand};
 use crate::text::t;
 use crate::theme::{Colors, Contrast, Theme};
+use crate::tip::named;
 use gpui::accesskit::{Role, Toggled};
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -23,7 +24,6 @@ use gpui::{
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollEvent, SharedString,
     Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, point, px, size,
 };
-use gpui_kit::component::tooltip::Tooltip;
 use line::Place;
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -860,12 +860,7 @@ fn words(id: impl Into<ElementId>, name: SharedString, room: Pixels, theme: &The
         .max_w(room)
         .truncate()
         .child(name.clone())
-        .when(cut, |d| {
-            d.tooltip(move |window, cx| {
-                let whole = name.clone();
-                Tooltip::element(move |_, _| div().debug_selector(|| "whole-text".into()).child(whole.clone())).build(window, cx)
-            })
-        })
+        .when(cut, |d| d.tooltip(named("whole-text", name)))
 }
 
 impl Render for Chart {

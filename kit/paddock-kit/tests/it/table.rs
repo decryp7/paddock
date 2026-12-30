@@ -1,10 +1,11 @@
-use gpui::component::menu::{PopupMenu, PopupMenuItem};
+use crate::open;
+use gpui::menu;
 use gpui::table::{Branch, COPY_MOST, Column, Event, Order, PAD, Rows, Scroll, Sort, State, THUMB, Table, Width, fit};
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Density, Look, Theme, apply};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, Modifiers, ParentElement, Render, SharedString, Styled,
-    TestAppContext, Window, WindowHandle, WindowOptions, div, px,
+    TestAppContext, Window, WindowOptions, div, px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -137,14 +138,13 @@ impl Rows for Numbers {
     fn sort(&mut self, by: Sort, _: &mut App) {
         self.down = by.order == Order::Down;
     }
-    fn menu(&self, key: &u64, menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>) -> PopupMenu {
+    fn menu(&self, key: &u64, _: &App) -> Vec<menu::Entry> {
         // One row without a menu.
         if *key == 9 {
-            return menu;
+            return Vec::new();
         }
         let (key, acted) = (*key, self.acted.clone());
-        let entry = PopupMenuItem::element(move |_, _| div().h(px(20.0)).debug_selector(move || format!("menu-of-{key}")));
-        menu.item(entry.on_click(move |_, _, _| acted.borrow_mut().push(key)))
+        vec![menu::Entry::new(format!("menu-of-{key}"), move |_, _| acted.borrow_mut().push(key))]
     }
 }
 
@@ -177,13 +177,6 @@ fn columns() -> Vec<Column> {
         Column::new("size", "Size").number().sorts(Order::Down),
         Column::new("rare", "Rare").off(),
     ]
-}
-
-#[expect(clippy::disallowed_methods, reason = "a window in memory, below the crate that opens windows")]
-fn open<R: Rows>(cx: &TestAppContext, table: impl FnOnce(&mut Context<Table<R>>) -> Table<R> + 'static) -> WindowHandle<Table<R>> {
-    cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(table)).detach());
-    cx.run_until_parked();
-    cx.windows()[0].downcast().unwrap()
 }
 
 fn show(cx: &mut TestAppContext, count: u64, with: impl FnOnce(Table<Numbers>) -> Table<Numbers> + 'static) -> Shown {
@@ -631,8 +624,8 @@ struct Heading;
 impl Rows for Heading {
     type Key = u64;
     const MENU: bool = true;
-    fn menu(&self, _: &u64, menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>) -> PopupMenu {
-        menu.item(PopupMenuItem::new("Open"))
+    fn menu(&self, _: &u64, _: &App) -> Vec<menu::Entry> {
+        vec![menu::Entry::new("Open", |_, _| {})]
     }
     fn count(&self) -> u64 {
         2

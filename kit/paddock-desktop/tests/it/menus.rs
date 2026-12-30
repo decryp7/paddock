@@ -136,6 +136,48 @@ fn wrong_menus_are_refused_and_the_old_ones_stay(cx: &mut TestAppContext) {
     assert_eq!(taken(&ran), ["open"]);
 }
 
+/// As in every menu bar: while one menu is open, the pointer and the arrow keys go on to the others.
+#[gpui::test]
+fn an_open_menu_bar_goes_from_menu_to_menu(cx: &mut TestAppContext) {
+    let (cx, main, ran) = program(cx);
+    let menu = |name: &str, of: Command| Menu::new(name, name, [Entry::from(of)]);
+    let find = Entry::Submenu("Find".into(), vec![command("next", &ran).into()]);
+    let menus = vec![
+        menu("File", command("open", &ran)),
+        Menu::new("Search", "Search", [find]),
+        menu("Help", command("about", &ran)),
+    ];
+    cx.update(|cx| menus::set("Sample", menus, cx)).unwrap();
+    main.point_at("Search", 0.0, 0.0);
+    assert!(!main.shows("menu-0"), "nothing opens before a click");
+    main.click("File").point_at("Search", 0.0, 0.0);
+    assert!(main.shows("Find") && !main.shows("open"));
+    main.point_at("Help", 0.0, 0.0);
+    assert!(main.shows("about") && !main.shows("Find"));
+    main.press("right");
+    assert!(main.shows("open"));
+    main.press("left");
+    assert!(main.shows("about"));
+    // To the left again, then into the submenu, and on from there.
+    main.press("left down right");
+    assert!(main.shows("next"));
+    main.press("right");
+    assert!(main.shows("about"));
+    main.press("down enter");
+    assert_eq!(taken(&ran), ["about"]);
+    // A click on the title closes it again.
+    main.click("File");
+    assert!(main.shows("open"));
+    main.click("File");
+    assert!(!main.shows("menu-0"));
+    // What the menus say changes while the bar is there.
+    cx.update(|cx| menus::set("Sample", vec![menu("Other", command("new", &ran))], cx))
+        .unwrap();
+    cx.run_until_parked();
+    main.click("Other").click("new");
+    assert_eq!(taken(&ran), ["new"]);
+}
+
 fn names(menu: &OwnedMenu) -> Vec<&str> {
     let name = |item: &OwnedMenuItem| match item {
         OwnedMenuItem::Separator => "-",

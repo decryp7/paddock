@@ -6,11 +6,11 @@
 use crate::layout;
 use gpui::base::FocusTrapElement;
 use gpui::button::{IconButton, focus_ring};
-use gpui::component::tooltip::Tooltip;
 use gpui::component::{Icon, IconName};
 use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::Theme;
+use gpui::tip::tip;
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, base, div, px,
@@ -244,7 +244,7 @@ impl Sidebar {
         });
         let says = entry.mark.as_ref().map(|m| m.says.clone());
         // The words already stand there.
-        let tip: Option<SharedString> = match (words, says) {
+        let says: Option<SharedString> = match (words, says) {
             (true, says) => says,
             (false, None) => Some(entry.name.clone()),
             (false, Some(says)) => Some(format!("{}: {says}", entry.name).into()),
@@ -287,9 +287,7 @@ impl Sidebar {
                 }
             })
             .children(focus_ring(focus, px(-2.0), window, cx))
-            .when_some(tip, |b, tip| {
-                b.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
+            .when_some(says, |b, says| b.tooltip(tip(says)))
             .on_click(cx.listener(move |bar, _, window, cx| {
                 bar.close(window, cx);
                 bar.go(id, cx);

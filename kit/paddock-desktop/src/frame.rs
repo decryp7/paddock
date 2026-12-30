@@ -7,10 +7,10 @@ use crate::sidebar::{self, Sidebar};
 use crate::{dialogs, menus, notices, windows};
 use gpui::base::ElementExt;
 use gpui::button::{focus_ring, own_focus};
-use gpui::component::tooltip::Tooltip;
 use gpui::component::{Icon, IconName, TitleBar};
 use gpui::prelude::FluentBuilder;
 use gpui::theme::Theme;
+use gpui::tip::tip;
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, WindowOptions, base, div, px,
@@ -87,7 +87,7 @@ impl Activity {
             })
             .child(Icon::new(self.icon).size(px(20.0)))
             .children(ring)
-            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+            .tooltip(tip(name))
             .on_click(self.on_click)
     }
 }
@@ -358,7 +358,7 @@ mod tests {
             );
         }
         main.click("Help");
-        assert!(main.shows("One"));
+        assert!(main.shows("Help.one"));
         // Even when there is no room for all of it, it stays in the window.
         main.resize(300.0, 400.0);
         assert!(main.shows("File"));

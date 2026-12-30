@@ -1,0 +1,24 @@
+//! The small text under the pointer. `clippy.toml` refuses GPUI Kit's own, whose edge can't be seen well in more contrast.
+
+use crate::theme::{Contrast, Theme};
+use gpui::prelude::FluentBuilder;
+use gpui::{AnyView, App, InteractiveElement, ParentElement, SharedString, Styled, Window, div};
+#[expect(clippy::disallowed_types, reason = "the one place that makes them")]
+use gpui_kit::component::tooltip::Tooltip;
+
+/// For `tooltip`: this text.
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    named("tip", text)
+}
+
+/// The same, with a name for tests.
+pub(crate) fn named(name: &'static str, text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |window, cx| {
+        let (text, look) = (text.clone(), Theme::get(cx));
+        let edge = (look.look.contrast == Contrast::More).then_some(look.colors.border_strong);
+        #[expect(clippy::disallowed_types, reason = "the one place that makes them")]
+        let tip = Tooltip::element(move |_, _| div().debug_selector(|| name.into()).child(text.clone()));
+        tip.when_some(edge, |tip, edge| tip.border_color(edge)).build(window, cx)
+    }
+}

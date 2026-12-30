@@ -444,7 +444,7 @@ impl Theme {
     }
 
     /// The row of a menu under the pointer.
-    fn menu_hover(&self) -> Hsla {
+    pub(crate) fn menu_hover(&self) -> Hsla {
         match self.look.contrast {
             Contrast::Standard => self.colors.surface_2,
             Contrast::More => self.colors.surface_1,

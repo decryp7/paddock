@@ -7,10 +7,9 @@ use crate::windows;
 use gpui::button::{Button, Kind};
 use gpui::component::input::{InputEvent, InputState, TextareaState};
 use gpui::component::scroll::ScrollableElement;
-use gpui::component::select::SelectEvent;
 use gpui::component::switch::Switch;
 use gpui::component::{Icon, IconName};
-use gpui::field::{Choice, Entry, Field, choice, lines};
+use gpui::field::{Choice, Chosen, Entry, Field, lines};
 use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::{Contrast, Theme};
@@ -57,7 +56,7 @@ impl Row {
         match &self.control {
             Control::Line(state) => state.update(cx, |s, cx| s.set_value(text, window, cx)),
             Control::Lines(state) => state.update(cx, |s, cx| s.set_value(text, window, cx)),
-            Control::Choice(state) => state.update(cx, |s, cx| s.set_selected_value(&text, window, cx)),
+            Control::Choice(state) => state.update(cx, |s, cx| s.set(&text, cx)),
             Control::Switch => {}
         }
     }
@@ -151,12 +150,9 @@ impl View {
                     value: o.value.clone(),
                     label: o.label.clone().into(),
                 });
-                let state = cx.new(|cx| choice(entries.collect(), &text, window, cx));
-                let heard = cx.subscribe_in(&state, window, move |view, _, e: &SelectEvent<_>, window, cx| {
-                    let SelectEvent::Confirm(chosen) = e;
-                    if let Some(chosen) = chosen {
-                        view.store(&name, json!(chosen), window, cx).detach();
-                    }
+                let state = cx.new(|cx| Choice::new(entries.collect(), &text, cx));
+                let heard = cx.subscribe_in(&state, window, move |view, _, Chosen(value), window, cx| {
+                    view.store(&name, json!(value), window, cx).detach();
                 });
                 (Control::Choice(state), Some(heard))
             }

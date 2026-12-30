@@ -12,6 +12,7 @@ pub mod button;
 pub mod chart;
 pub mod field;
 pub mod font;
+pub mod menu;
 pub mod number;
 pub mod path;
 pub mod table;
@@ -19,6 +20,7 @@ pub mod table;
 pub mod test_support;
 pub mod text;
 pub mod theme;
+pub mod tip;
 
 /// Prepares GPUI Kit, the fonts, the user's region and the look. Call it before the first window; again, it only changes the look.
 pub fn init(look: theme::Look, cx: &mut App) -> Result<()> {

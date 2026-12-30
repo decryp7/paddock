@@ -4,17 +4,21 @@
 //! ([`crate::frame::Frame::with_menu`]). `paddock-menu` checks the menus and says where the system's items stand.
 
 use crate::dialogs;
-use gpui::component::GlobalState;
 use gpui::component::input;
-use gpui::component::menu::AppMenuBar;
+use gpui::component::kbd::Kbd;
+use gpui::menu::{self, At};
+use gpui::prelude::FluentBuilder;
+use gpui::theme::Theme;
 use gpui::{
-    Action, AnyWindowHandle, App, Entity, Global, IntoElement, KeyBinding, MenuItem, NoAction, OsAction, OwnedMenu, SharedString,
-    SystemMenuType, WeakEntity, Window,
+    Action, AnyWindowHandle, App, Bounds, Context, DispatchPhase, FontWeight, Global, InteractiveElement, IntoElement, KeyBinding,
+    Keystroke, MenuItem, MouseButton, MouseMoveEvent, NoAction, OperatingSystem, OsAction, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, SystemMenuType, Window, accesskit, canvas, div,
 };
 use paddock_menu::{
     AppMenu, Entry as Checked, Item, MenuError, NativeMenuEntry, NativeMenuModel, NativeNode, NativeTopMenu, Predefined, QUIT_COMMAND,
     accelerator, native_spec, parse,
 };
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -157,8 +161,6 @@ struct Menus {
     /// The keys that GPUI knows, each with its command.
     keys: HashMap<String, String>,
     model: AppMenu,
-    /// The bars in the windows. GPUI Kit's bar reads the menus only when it is told.
-    bars: Vec<WeakEntity<AppMenuBar>>,
 }
 
 impl Global for Menus {}
@@ -194,18 +196,8 @@ pub fn set(app_name: &str, menus: Vec<Menu>, cx: &mut App) -> Result<(), Refused
             MenuItem::Submenu(menu) => Some(menu),
             _ => None,
         }));
-        let in_window = model.menus.iter().map(|m| menu(&m.label, m.items.iter().map(entry)).owned());
-        GlobalState::global_mut(cx).set_app_menus(in_window.collect());
-        for bar in before.bars.iter().filter_map(WeakEntity::upgrade) {
-            bar.update(cx, |bar, cx| bar.reload(cx));
-        }
     }
-    cx.set_global(Menus {
-        commands,
-        keys,
-        model,
-        bars: before.bars,
-    });
+    cx.set_global(Menus { commands, keys, model });
     Ok(())
 }
 
@@ -377,13 +369,31 @@ fn caption(text: &str) -> MenuItem {
     MenuItem::action(text.to_owned(), NoAction).disabled(true)
 }
 
-fn entry(entry: &Checked) -> MenuItem {
+/// A line of a menu in the window.
+fn in_window(entry: &Checked, commands: &HashMap<String, Command>) -> menu::Entry {
     match entry {
-        Checked::Item(item) => action(item),
-        Checked::Separator => MenuItem::Separator,
-        Checked::Header(text) => caption(text),
-        Checked::Submenu(label, items) => MenuItem::Submenu(menu(label, items.iter().map(self::entry))),
+        Checked::Item(item) => {
+            let id = item.id.clone();
+            let keys = commands.get(&id).and_then(|c| shown(c.keys.as_deref()?));
+            let entry = menu::Entry::new(item.label.clone(), move |_, cx| start(&id, cx));
+            let entry = entry.id(item.id.clone()).off(!item.enabled).keys(keys.unwrap_or_default());
+            match item.checked {
+                Some(checked) => entry.checked(checked),
+                None => entry,
+            }
+        }
+        Checked::Separator => menu::Entry::line(),
+        Checked::Header(text) => menu::Entry::caption(text.clone()),
+        Checked::Submenu(label, items) => menu::Entry::submenu(label.clone(), items.iter().map(|e| in_window(e, commands))),
     }
+}
+
+/// Keys as the person of this system reads them.
+fn shown(keys: &str) -> Option<String> {
+    let written = Keys::read(keys)?.written(if cfg!(target_os = "macos") { "cmd" } else { "ctrl" });
+    // `set` refused what can't be read. No name in it depends on the system any more.
+    let key = Keystroke::parse_with_os(&written, OperatingSystem::Unknown).ok()?;
+    Some(Kbd::format(&key))
 }
 
 fn native(node: &NativeNode) -> MenuItem {
@@ -413,26 +423,127 @@ fn native(node: &NativeNode) -> MenuItem {
 
 /// The menu bar in a window. `None` before the program has set its menus.
 pub fn bar(window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
-    if !cx.has_global::<Menus>() {
-        return None;
-    }
-    let bar = window.use_keyed_state("menu-bar", cx, |_, cx| {
-        let bar = AppMenuBar::new(cx);
-        cx.on_release(|bar: &mut Entity<AppMenuBar>, cx| empty(bar, cx)).detach();
-        let bars = &mut cx.global_mut::<Menus>().bars;
-        bars.retain(|bar| bar.upgrade().is_some());
-        bars.push(bar.downgrade());
-        bar
-    });
-    Some(bar.read(cx).clone())
+    let bar = |_: &mut Window, cx: &mut Context<Bar>| Bar {
+        open: 0,
+        menu: None,
+        titles: Rc::default(),
+        _changes: cx.observe_global::<Menus>(|_, cx| cx.notify()),
+        beside: None,
+    };
+    cx.has_global::<Menus>().then(|| window.use_keyed_state("menu-bar", cx, bar))
 }
 
-/// Takes the menus out of a bar whose window is gone. GPUI Kit's bar and its menus hold each other, so they would stay in memory for good.
-fn empty(bar: &Entity<AppMenuBar>, cx: &mut App) {
-    let menus: Vec<OwnedMenu> = GlobalState::global(cx).app_menus().to_vec();
-    GlobalState::global_mut(cx).set_app_menus(Vec::new());
-    bar.update(cx, |bar, cx| bar.reload(cx));
-    GlobalState::global_mut(cx).set_app_menus(menus);
+/// The menu bar that Windows and Linux have in the window.
+struct Bar {
+    /// Which menu is open, while one is.
+    open: usize,
+    menu: menu::Open,
+    /// Where the titles stand.
+    titles: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    _changes: Subscription,
+    /// Hears the arrow keys that lead out of the open menu.
+    beside: Option<Subscription>,
+}
+
+impl Bar {
+    fn open(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.titles.borrow().get(i).copied() else { return };
+        let menus = cx.global::<Menus>();
+        let Some(top) = menus.model.menus.get(i) else { return };
+        let entries: Vec<_> = top.items.iter().map(|e| in_window(e, &menus.commands)).collect();
+        self.open = i;
+        menu::open(entries, At::Under(at), None, |bar: &mut Self| &mut bar.menu, self, window, cx);
+        self.beside = self.menu.as_ref().map(|(menu, _)| {
+            cx.subscribe_in(menu, window, |bar, _, event, window, cx| {
+                let menu::Event::Beside { back } = event else { return };
+                let many = cx.global::<Menus>().model.menus.len();
+                bar.open((bar.open + if *back { many - 1 } else { 1 }) % many, window, cx);
+            })
+        });
+    }
+}
+
+impl Render for Bar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = *Theme::get(cx);
+        let c = look.colors;
+        let names: Vec<SharedString> = cx.global::<Menus>().model.menus.iter().map(|m| m.label.clone().into()).collect();
+        self.titles.borrow_mut().resize(names.len(), Bounds::default());
+        let open = self.menu.is_some().then_some(self.open);
+        let titles = names.into_iter().enumerate().map(|(i, name)| {
+            let (all, on) = (self.titles.clone(), open == Some(i));
+            let place = canvas(
+                move |bounds, _, _| {
+                    if let Some(title) = all.borrow_mut().get_mut(i) {
+                        *title = bounds;
+                    }
+                },
+                |_, (), _, _| {},
+            );
+            let id = name.clone();
+            div()
+                .id(("menu-title", i))
+                .debug_selector(move || id.to_string())
+                .role(accesskit::Role::MenuItem)
+                .aria_label(name.clone())
+                .aria_expanded(on)
+                .relative()
+                .flex_none()
+                .px(look.space.s2)
+                .py(look.space.s1)
+                .rounded(look.radius.control)
+                .text_color(if on { c.text } else { c.text_muted })
+                .map(|d| {
+                    if on {
+                        d.bg(c.pressed)
+                    } else {
+                        d.hover(|s| s.bg(c.hover).text_color(c.text))
+                    }
+                })
+                .child(place.absolute().inset_0())
+                .child(name)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |bar, _, window, cx| {
+                        bar.open(i, window, cx);
+                        // The title bar around it would take the press for the start of a drag, and the press the keyboard from the menu.
+                        cx.stop_propagation();
+                        window.prevent_default();
+                    }),
+                )
+        });
+        let titles: Vec<_> = titles.collect();
+        // While a menu is open, the pointer over another title opens that one. The menu lies over the bar, so the bar listens for itself.
+        let bar = cx.weak_entity();
+        let follow = open.map(|open| {
+            canvas(
+                |_, _, _| {},
+                move |_, (), window, _| {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        let Some(bar) = bar.upgrade().filter(|_| phase == DispatchPhase::Capture) else {
+                            return;
+                        };
+                        let over = bar.read(cx).titles.borrow().iter().position(|t| t.contains(&event.position));
+                        if let Some(over) = over.filter(|over| *over != open) {
+                            bar.update(cx, |bar, cx| bar.open(over, window, cx));
+                        }
+                    });
+                },
+            )
+        });
+        div()
+            .id("menu-bar")
+            .role(accesskit::Role::MenuBar)
+            .flex()
+            .items_center()
+            .h_full()
+            .text_size(look.text.body.size)
+            .line_height(look.text.body.line)
+            .font_weight(FontWeight::MEDIUM)
+            .children(titles)
+            .children(follow.map(|f| f.absolute()))
+            .children(menu::shown(&self.menu))
+    }
 }
 
 #[cfg(test)]

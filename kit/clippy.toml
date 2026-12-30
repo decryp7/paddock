@@ -131,6 +131,9 @@ disallowed-methods = [
 # allow-invalid: Clippy does not report a path into a crate that is not in the graph (measured 2026-11-08), and once keyring
 # is back in the graph the path resolves and the ban bites.
 disallowed-types = [
+    { path = "gpui_component::menu::PopupMenu", reason = "every menu is the one of paddock_kit::menu: its edge can be seen in more contrast" },
+    { path = "gpui_component::select::SelectState", reason = "a field with a few entries is paddock_kit::field::Field::choice, which opens the one menu" },
+    { path = "gpui_component::tooltip::Tooltip", reason = "the text under the pointer is paddock_kit::tip::tip: its edge can be seen in more contrast" },
     { path = "gpui_component::button::Button", reason = "every page has the one button of the design guide: gpui::button::Button" },
     { path = "gpui_component::notification::Notification", reason = "a message is posted with paddock_desktop::notices, which holds, counts and shows it in every window" },
     { path = "keyring::Entry", reason = "the macOS Keychain: no shipped process uses it; keep secrets in an owner-only file through paddock-secrets (ADR 0057, rule 72)" },
