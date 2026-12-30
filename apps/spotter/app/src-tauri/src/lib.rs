@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod lifecycle;
 pub mod native_feel;
 pub mod notifier;
+pub mod old_app_folders;
 pub mod state;
 pub mod toast;
 pub mod tray;

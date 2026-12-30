@@ -34,6 +34,7 @@
 //! - [`shown_address`]: an address in a message, without its login, query and fragment; the one place that says where a login ends.
 //! - [`RepeatedFailure`]: a failure that comes back at every look is said once per cause.
 //! - [`fronts`]: which folder on `PATH` holds fronts instead of the tools themselves.
+//! - [`tauri_folders()`]: where Tauri kept an app's files, for whoever reads what an old app left.
 //! - [`there()`]: the one way to ask whether something is there; a look that failed is [`There::NotKnown`], never "not there".
 //!
 //! Tests use temporary folders only and never read or write the user's real folders.
@@ -69,6 +70,7 @@ pub mod program_file;
 mod repeated;
 pub mod secret_names;
 pub mod starts;
+mod tauri_folders;
 pub mod test_fixture;
 #[cfg(test)]
 mod test_log;
@@ -99,6 +101,7 @@ pub use private::{
 };
 pub use process_vars::{var, vars, vars_skipping};
 pub use repeated::RepeatedFailure;
+pub use tauri_folders::{FolderNotKnown, TauriFolders, tauri_folders};
 pub use there::{There, there};
 pub use versioned::{
     DEFAULT_KEEP_CORRUPT, DEFAULT_MAX_BYTES, FIRST_VERSION, Loaded, Migration, Problem,

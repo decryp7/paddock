@@ -5,6 +5,7 @@
 //! validated here before anything is written.
 
 use crate::activity::{domain_event, privacy, OpId};
+use crate::lifecycle::NeededSources;
 use crate::paths::WindowGrants;
 use crate::windows::CurrentWindow;
 use crate::{err, CmdError, CmdResult, ErrorCode};
@@ -58,10 +59,18 @@ fn resolve_bundles_root(local: tauri::Result<PathBuf>) -> Option<PathBuf> {
     }
 }
 
-/// Starts the sweep of old extractions on its own thread, in the main instance only.
-fn start_bundle_sweep(root: PathBuf, main_instance: bool) -> Option<std::thread::JoinHandle<usize>> {
+/// Marks the folders that the saved sessions need as in use now, and only then starts the sweep of old extractions on its own thread, in
+/// the main instance only. When one cannot be marked, nothing is swept.
+fn start_bundle_sweep(root: &Path, needed: &NeededSources, main_instance: bool) -> Option<std::thread::JoinHandle<usize>> {
+    match touch_session_sources(root, needed, std::time::SystemTime::now()) {
+        Ok(touched) => log::info!(Folders = touched as u64; "Bundle folders named by saved sessions were marked as in use"),
+        Err(e) => {
+            log::warn!("No old bundle folder was removed at this start: one that a saved session names could not be marked as in use ({e}). Check the rights on Debrief's data folder");
+            return None;
+        }
+    }
     crate::app_dirs::sweep_in_background(
-        root,
+        root.to_path_buf(),
         None,
         STALE_BUNDLE_AGE,
         "extracted bundles",
@@ -82,9 +91,9 @@ pub(crate) fn touch_bundle_folder(path: &Path) {
 
 /// Marks the extraction folders that saved sessions name as in use now, before the sweep can look at them: a window
 /// restored later from such a session finds its sources. Returns how many folders were touched.
-fn touch_session_sources(root: &Path, sources: &[PathBuf], now: std::time::SystemTime) -> std::io::Result<usize> {
+fn touch_session_sources(root: &Path, sources: &NeededSources, now: std::time::SystemTime) -> std::io::Result<usize> {
     let mut touched = 0;
-    for source in sources {
+    for source in sources.iter() {
         touched += usize::from(touch_folder_under(root, source, now)?);
     }
     Ok(touched)
@@ -116,29 +125,16 @@ fn touch_folder_under(root: &Path, path: &Path, now: std::time::SystemTime) -> s
     }
 }
 
-/// The start-up work on the folder of extracted bundles, in this order: the folders saved sessions name are marked as in
-/// use now, and only then the sweep of old extractions starts (in the background, main instance only). When a session cannot be read or
-/// a folder not marked, nothing is swept at this start. Returns the sweep thread, when one was started.
-fn prepare_bundles(
-    root: &Path,
-    sources: Result<Vec<PathBuf>, crate::lifecycle::SessionUnread>,
-    main_instance: bool,
-) -> Option<std::thread::JoinHandle<usize>> {
-    let sources = match sources {
-        Ok(sources) => sources,
+/// The start-up work on the folder of extracted bundles: asks what the saved sessions need and starts the sweep of the rest
+/// ([`start_bundle_sweep`]). When that is not known, nothing is swept at this start. Returns the sweep thread, when one was started.
+fn prepare_bundles(root: &Path, life: Option<&crate::lifecycle::Lifecycle>, main_instance: bool) -> Option<std::thread::JoinHandle<usize>> {
+    match crate::lifecycle::needed_sources(life) {
+        Ok(needed) => start_bundle_sweep(root, &needed, main_instance),
         Err(unread) => {
-            log::warn!("No old bundle folder was removed at this start: {unread}");
-            return None;
-        }
-    };
-    match touch_session_sources(root, &sources, std::time::SystemTime::now()) {
-        Ok(touched) => log::info!(Folders = touched as u64; "Bundle folders named by saved sessions were marked as in use"),
-        Err(e) => {
-            log::warn!("No old bundle folder was removed at this start: one that a saved session names could not be marked as in use ({e}). Check the rights on Debrief's data folder");
-            return None;
+            unread.log_kept_at_start("old bundle folder");
+            None
         }
     }
-    start_bundle_sweep(root.to_path_buf(), main_instance)
 }
 
 /// Fixes the folder of extracted bundles under the app's local data folder (call from `setup`, in its own step) and
@@ -149,11 +145,7 @@ pub(crate) fn init_bundles_root<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(not(test))]
     if let Some(root) = resolve_bundles_root(crate::app_dirs::webview_data(app)) {
         let main_instance = app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0);
-        let sources = app
-            .try_state::<crate::lifecycle::Lifecycle>()
-            // Set up before this step.
-            .map_or_else(|| Ok(Vec::new()), |life| life.session_sources());
-        prepare_bundles(&root, sources, main_instance);
+        prepare_bundles(&root, app.try_state::<crate::lifecycle::Lifecycle>().as_deref(), main_instance);
         let _ = BUNDLES_ROOT.set(root);
     }
     #[cfg(test)]
@@ -563,19 +555,33 @@ mod tests {
             std::fs::create_dir_all(root.path().join(name).join("logs")).unwrap();
             crate::app_dirs::set_folder_mtime(&root.path().join(name), old).unwrap();
         }
-        let sources = vec![root.path().join("named").join("logs"), PathBuf::from("/not/a/bundle/file.log")];
+        let elsewhere = tempfile::tempdir().unwrap();
+        let sources = vec![root.path().join("named").join("logs"), elsewhere.path().join("file.log")].into();
         assert_eq!(touch_session_sources(root.path(), &sources, now).unwrap(), 1);
-        let handle = start_bundle_sweep(root.path().to_path_buf(), true).unwrap();
+        let handle = start_bundle_sweep(root.path(), &sources, true).unwrap();
         assert_eq!(handle.join().unwrap(), 1);
         assert!(root.path().join("named").exists(), "named by a session: kept");
         assert!(!root.path().join("unnamed").exists());
+    }
+
+    fn life_with_a_session_naming(data: &Path, source: &Path) -> crate::lifecycle::Lifecycle {
+        let project = debrief_core::project::ProjectFile {
+            version: 1,
+            name: "saved".into(),
+            sources: vec![source.to_string_lossy().into_owned()],
+            profile: "name = 'x'".into(),
+            ..Default::default()
+        };
+        crate::lifecycle::SessionStore::new(data.to_path_buf())
+            .save("main", &project)
+            .unwrap();
+        crate::lifecycle::Lifecycle::begin(Some(data.to_path_buf()), false)
     }
 
     /// End to end: a saved session on disk names a source in an old extraction; the start-up work keeps that folder and
     /// removes the old one nobody names.
     #[test]
     fn start_up_keeps_the_extraction_a_saved_session_names_and_sweeps_the_rest() {
-        use crate::lifecycle::{Lifecycle, SessionStore};
         let data = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
@@ -583,16 +589,8 @@ mod tests {
             std::fs::create_dir_all(root.path().join(name).join("logs")).unwrap();
             crate::app_dirs::set_folder_mtime(&root.path().join(name), old).unwrap();
         }
-        let project = debrief_core::project::ProjectFile {
-            version: 1,
-            name: "saved".into(),
-            sources: vec![root.path().join("named").join("logs").to_string_lossy().into_owned()],
-            profile: "name = 'x'".into(),
-            ..Default::default()
-        };
-        SessionStore::new(data.path().to_path_buf()).save("main", &project).unwrap();
-        let life = Lifecycle::begin(Some(data.path().to_path_buf()), false);
-        let handle = prepare_bundles(root.path(), life.session_sources(), true).expect("main instance sweeps");
+        let life = life_with_a_session_naming(data.path(), &root.path().join("named").join("logs"));
+        let handle = prepare_bundles(root.path(), Some(&life), true).expect("main instance sweeps");
         assert_eq!(handle.join().unwrap(), 1);
         assert!(root.path().join("named").exists(), "named by a saved session: kept");
         assert!(!root.path().join("unnamed").exists(), "named by nobody: removed");
@@ -607,7 +605,13 @@ mod tests {
         let saved = SessionStore::new(data.path().to_path_buf()).save("main", &project).unwrap();
         std::fs::write(saved, "{ not json").unwrap();
         let life = Lifecycle::begin(Some(data.path().to_path_buf()), false);
-        assert!(prepare_bundles(root.path(), life.session_sources(), true).is_none());
+        assert!(prepare_bundles(root.path(), Some(&life), true).is_none());
+    }
+
+    #[test]
+    fn nothing_is_swept_without_a_lifecycle() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(prepare_bundles(root.path(), None, true).is_none());
     }
 
     #[cfg(unix)]
@@ -620,7 +624,9 @@ mod tests {
         if std::fs::read_dir(&named).is_ok() {
             paddock_testkit::not_measured!("this user (root) reads what nobody may read");
         }
-        assert!(prepare_bundles(root.path(), Ok(vec![named.join("a.log")]), true).is_none());
+        let data = tempfile::tempdir().unwrap();
+        let life = life_with_a_session_naming(data.path(), &named.join("a.log"));
+        assert!(prepare_bundles(root.path(), Some(&life), true).is_none());
     }
 
     /// An entry of an archive in the bundle: no file has that name.
@@ -638,8 +644,9 @@ mod tests {
     #[test]
     fn a_second_instance_starts_no_bundle_sweep() {
         let root = tempfile::tempdir().unwrap();
-        assert!(start_bundle_sweep(root.path().to_path_buf(), false).is_none());
-        assert!(start_bundle_sweep(root.path().to_path_buf(), true).unwrap().join().is_ok());
+        let needed = Vec::new().into();
+        assert!(start_bundle_sweep(root.path(), &needed, false).is_none());
+        assert!(start_bundle_sweep(root.path(), &needed, true).unwrap().join().is_ok());
     }
 
     /// No data folder: no bundle folder (opening a bundle is refused with the next step), and a data folder gives

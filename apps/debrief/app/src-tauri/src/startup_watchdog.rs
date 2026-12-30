@@ -354,8 +354,9 @@ fn ask<R: Runtime>(app: &AppHandle<R>, label: String) {
                 });
             }
             Choice::SafeMode => {
-                let session = app.try_state::<crate::lifecycle::Lifecycle>().and_then(|l| l.session_path(&label));
-                if let Err(e) = crate::lifecycle::relaunch(&app, true, session.as_deref()) {
+                let life = app.try_state::<crate::lifecycle::Lifecycle>();
+                let session = life.map_or(Ok(None), |l| l.session_to_hand_over(&label));
+                if let Err(e) = session.and_then(|s| crate::lifecycle::relaunch(&app, true, s.as_deref())) {
                     log::error!("Could not restart in safe mode: {e:#}");
                 }
             }
