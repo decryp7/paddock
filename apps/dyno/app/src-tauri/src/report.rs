@@ -4,8 +4,9 @@
 //! scripted tools (ER-14); the OS commands run as the standard user, with a timeout, and their output is redacted with the rest.
 
 use crate::front::{Desk, SaveAs};
+use dyno_agent::paths::Dirs;
 use dyno_core::diagnostics::DiagnosticsFiles;
-use dyno_core::edition::{HELPER, LOGIN};
+use dyno_core::edition::{HELPER, LOGIN, RELEASE};
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_wire::HelperStatus;
 use dyno_platform::runner::{tool, Tool, ToolRunner};
@@ -68,10 +69,12 @@ const NO_LINK: &str = "the agent link is not running";
 
 /// Dyno's sections of Report a problem, for this machine: the crash reports of the system, the agent's files, the helper, the start at
 /// login and the install. `paddock_diag`'s own sections come beside them.
-pub fn sections(agent: Arc<dyn AgentPort>) -> Vec<Arc<dyn Section>> {
+///
+/// `dirs` are the agent's folders.
+pub fn sections(dirs: &Dirs, agent: Arc<dyn AgentPort>) -> Vec<Arc<dyn Section>> {
     let crashes = crate::crash_reports::CrashReports::new(crate::crash_reports::default_folders());
     std::iter::once(Arc::new(crashes) as Arc<dyn Section>)
-        .chain(disk_sections(agent))
+        .chain(disk_sections(dirs, agent))
         .collect()
 }
 
@@ -118,12 +121,14 @@ impl AgentPort for NoAgent {
     clippy::disallowed_methods,
     reason = "the report describes this machine, so the build OS is the host"
 )]
-fn disk_sections(agent: Arc<dyn AgentPort>) -> Vec<Arc<dyn Section>> {
+fn disk_sections(dirs: &Dirs, agent: Arc<dyn AgentPort>) -> Vec<Arc<dyn Section>> {
     let runner: Arc<dyn ToolRunner> = Arc::new(dyno_platform::runner::SystemRunner);
     let host = dyno_agent::helper_os::host();
     let exe = std::env::current_exe().unwrap_or_default();
     let home = home_dir();
     vec![
+        Arc::new(InTheAgentsFolder::new(dirs, paddock_diag::builtin::Logs::new())),
+        Arc::new(InTheAgentsFolder::new(dirs, paddock_diag::builtin::Crash::default())),
         Arc::new(AgentFiles::new(agent.clone())),
         Arc::new(HelperReport::new(
             agent,
@@ -163,7 +168,8 @@ pub fn export_cli(args: &[String], app: &paddock_diag::AppInfo) -> Option<i32> {
         let cwd = std::env::current_dir().unwrap_or_default();
         let dest = paddock_diag::export::resolve(&a, app, &cwd, &default_dirs(), now)?;
         let mut sections = paddock_diag::builtin::all();
-        sections.extend(disk_sections(Arc::new(NoAgent)));
+        let agents = Dirs::try_current(&RELEASE).map_err(|e| e.to_string())?;
+        sections.extend(disk_sections(&agents, Arc::new(NoAgent)));
         // A report the user reads and saves on this machine: private network addresses stay (paddock_diag::Redactor).
         let redactor = paddock_diag::Redactor::for_machine(&paddock_env::ProcessVars).keep_local_addresses();
         paddock_diag::export::write(app, &dirs, &sections, &redactor, &dest, now)
@@ -216,7 +222,8 @@ pub fn save_report_from_question(desk: &dyn Desk, agent: Arc<dyn AgentPort>) -> 
         let id = paddock_env::AppId::new(&app.id, &app.name).map_err(|e| e.to_string())?;
         let dirs = paddock_env::AppDirs::for_app(&id).map_err(|e| e.to_string())?;
         let mut sections = paddock_diag::builtin::all();
-        sections.extend(disk_sections(agent));
+        let agents = Dirs::try_current(&RELEASE).map_err(|e| e.to_string())?;
+        sections.extend(disk_sections(&agents, agent));
         // A report the user reads and saves on this machine: private network addresses stay (paddock_diag::Redactor).
         let redactor = paddock_diag::Redactor::for_machine(&paddock_env::ProcessVars).keep_local_addresses();
         paddock_diag::export::write(&app, &dirs, &sections, &redactor, dest, now).map(|_| ())
@@ -259,6 +266,45 @@ fn content_of(name: &str, text: String) -> Content {
         }
     }
     Content::Text(text)
+}
+
+/// A built-in section over the agent's folders. The agent keeps its logs and crash marks apart from the window's.
+struct InTheAgentsFolder<S> {
+    id: String,
+    places: paddock_env::AppDirs,
+    inner: S,
+}
+
+impl<S: Section> InTheAgentsFolder<S> {
+    fn new(dirs: &Dirs, inner: S) -> Self {
+        InTheAgentsFolder {
+            id: format!("agent-{}", inner.id()),
+            places: dirs.places().clone(),
+            inner,
+        }
+    }
+
+    fn there<'a>(&'a self, cx: &Context<'a>) -> Context<'a> {
+        Context { dirs: &self.places, ..*cx }
+    }
+}
+
+impl<S: Section> Section for InTheAgentsFolder<S> {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn collect(&self, cx: &Context<'_>) -> SectionOutput {
+        let mut found = self.inner.collect(&self.there(cx));
+        for note in &mut found.notes {
+            *note = format!("Dyno's agent: {note}");
+        }
+        found
+    }
+
+    fn reported(&self, cx: &Context<'_>) {
+        self.inner.reported(&self.there(cx));
+    }
 }
 
 /// The agent's data files (inventory, alarms, sockets, activity, alerts, the recorder, the helper's log). When the agent is down the
@@ -887,6 +933,36 @@ mod tests {
             file_text(&none, "install/setup.log").is_none() && none.notes().is_empty(),
             "no installer log is not a problem"
         );
+    }
+
+    /// Window and agent each have a folder for their logs and crash marks. The report has both, and says of whose folder a note is.
+    #[test]
+    fn a_report_holds_the_logs_and_crashes_of_the_window_and_of_the_agent() {
+        let root = paddock_testkit::private_tempdir().unwrap();
+        let window = dirs(root.path());
+        let agent = Dirs::of(&RELEASE, root.path().join("agent"));
+        let mark = r#"{"version":1,"process":"agent","pid":9,"time":"2026-11-05T08:00:00Z","thread":"poller","message":"boom","location":"src/y.rs:2"}"#;
+        let asked = || -> Vec<Arc<dyn Section>> {
+            let mut all = paddock_diag::builtin::all();
+            all.push(Arc::new(InTheAgentsFolder::new(&agent, paddock_diag::builtin::Logs::new())));
+            all.push(Arc::new(InTheAgentsFolder::new(&agent, paddock_diag::builtin::Crash::default())));
+            all
+        };
+        let none = collect(asked(), root.path());
+        assert!(
+            none.notes().iter().any(|n| n.starts_with("Dyno's agent: There are no log files")),
+            "{:?}",
+            none.notes()
+        );
+        for (folder, file) in [(window.logs(), "dyno.2026-11-05.log"), (&agent.logs(), "dyno-agent.2026-11-05.log")] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join(file), "{\"@t\":\"2026-11-05T09:00:00Z\",\"@m\":\"here\"}\n").unwrap();
+        }
+        std::fs::write(agent.root().join("crash-agent.json"), mark).unwrap();
+        let c = collect(asked(), root.path());
+        for file in ["logs/dyno.2026-11-05.log", "logs/dyno-agent.2026-11-05.log", "crash-agent.json"] {
+            assert!(file_text(&c, file).is_some(), "{file}");
+        }
     }
 
     /// The composition: Dyno's sections with the built-in ones over temporary folders (ER-14: nothing of this machine), written as the

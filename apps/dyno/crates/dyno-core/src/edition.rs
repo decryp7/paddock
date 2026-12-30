@@ -48,6 +48,8 @@ impl Edition {
     }
 }
 
+/// The agent's folder below each of the app's own.
+pub const AGENT_FOLDER: &str = "agent";
 /// The command for a terminal.
 pub const COMMAND: &str = "dyno";
 /// The programs that measure for a benchmark: everything but graphics, and graphics.

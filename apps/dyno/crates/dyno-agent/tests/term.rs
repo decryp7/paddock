@@ -75,7 +75,7 @@ fn start(dir: &std::path::Path) -> Agent {
     Agent(Some(
         TestCommand::new(env!("CARGO_BIN_EXE_dyno-agent"))
             .arg("run")
-            .env("DYNO_DATA_DIR", dir)
+            .env(dyno_core::edition::RELEASE.data_variable, dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(stderr)

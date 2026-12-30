@@ -23,7 +23,7 @@ fn start(dirs: Dirs) -> Result<Running, StartError> {
 fn run_bounded(root: &std::path::Path) -> std::process::Output {
     let child = TestCommand::new(env!("CARGO_BIN_EXE_dyno-agent"))
         .arg("run")
-        .env("DYNO_DATA_DIR", root)
+        .env(dyno_core::edition::RELEASE.data_variable, root)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -74,7 +74,7 @@ mod unix {
             panic!("the start must be refused")
         };
         assert!(
-            text.contains("chmod go-w") && text.contains("DYNO_DATA_DIR"),
+            text.contains("chmod go-w") && text.contains(dyno_core::edition::RELEASE.data_variable),
             "cause and next step: {text}"
         );
         assert_eq!(names(&root), before, "no lock file, no database, nothing was created");
@@ -109,7 +109,7 @@ mod unix {
         assert_eq!(out.status.code(), Some(dyno_agent::cli::EXIT_DATA_FOLDER_REFUSED), "{out:?}");
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(
-            err.contains("did not start") && err.contains("chmod go-w") && err.contains("DYNO_DATA_DIR"),
+            err.contains("did not start") && err.contains("chmod go-w") && err.contains(dyno_core::edition::RELEASE.data_variable),
             "{err}"
         );
         assert_eq!(names(&victims), victims_before, "nothing was created behind a link");
@@ -146,12 +146,15 @@ fn windows_a_data_folder_everyone_can_write_stops_the_start_before_the_lock_and_
     let Err(StartError::DataFolderRefused(text)) = start(Dirs::at(&root)) else {
         panic!("the start must be refused")
     };
-    assert!(text.contains("did not start") && text.contains("DYNO_DATA_DIR"), "{text}");
+    assert!(
+        text.contains("did not start") && text.contains(dyno_core::edition::RELEASE.data_variable),
+        "{text}"
+    );
     let after: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name()).collect();
     assert_eq!(before, after, "no lock file or database was created");
     let run = TestCommand::new(env!("CARGO_BIN_EXE_dyno-agent"))
         .arg("run")
-        .env("DYNO_DATA_DIR", &root)
+        .env(dyno_core::edition::RELEASE.data_variable, &root)
         .output()
         .unwrap();
     assert_eq!(run.status.code(), Some(dyno_agent::cli::EXIT_DATA_FOLDER_REFUSED));
@@ -169,7 +172,9 @@ fn a_refused_start_leaves_its_reason_in_the_os_logs_folder() {
     std::fs::create_dir(&root).unwrap();
     open_to_everyone(&root);
     let mut cmd = TestCommand::new(env!("CARGO_BIN_EXE_dyno-agent"));
-    cmd.arg("run").env("DYNO_DATA_DIR", &root).env_remove("DYNO_HOME");
+    cmd.arg("run")
+        .env(dyno_core::edition::RELEASE.data_variable, &root)
+        .env_remove(dyno_agent::paths::app_id(&dyno_core::edition::RELEASE).home_var());
     for var in [
         "HOME",
         "USERPROFILE",
@@ -193,7 +198,10 @@ fn a_refused_start_leaves_its_reason_in_the_os_logs_folder() {
             && (text.contains("its access list gives other users access") || text.contains("other users can change it")),
         "the line names the code, the kind and the reason class: {text}"
     );
-    assert!(text.contains("DYNO_DATA_DIR"), "and the next step: {text}");
+    assert!(
+        text.contains(dyno_core::edition::RELEASE.data_variable),
+        "and the next step: {text}"
+    );
     assert!(
         !text.contains(&*root.to_string_lossy()) && !text.contains("S-1-"),
         "and no folder path and no account id: {text}"

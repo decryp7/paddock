@@ -129,10 +129,10 @@ pub fn app_launcher(dirs: &Dirs) -> Box<dyn Launcher> {
         link::LaunchRoute::Launchd => Box::new(link::LaunchdLauncher::new(
             login::agent_program,
             link::launchd::Setup {
-                plist: dirs.root().join(link::launchd::PLIST_FILE),
+                dirs: dirs.clone(),
                 uid: paddock_service::native::current_uid(),
                 grace: link::driver::END_GRACE,
-                env: link::launchd::agent_env(|k| std::env::var(k).ok()),
+                env: link::launchd::agent_env(dirs, |k| std::env::var(k).ok()),
                 sys: Box::new(paddock_service::system::RealSystem::new().with_timeout(Duration::from_secs(5))),
                 clock: Arc::new(paddock_jobs::SystemClock),
             },
