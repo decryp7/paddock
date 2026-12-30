@@ -5,6 +5,7 @@
 use crate::check::{has_node, node, repo_root};
 use paddock_dev::check::sync::blocks::{AppNames, Block, State, from_rules, inspect};
 use paddock_dev::check::sync::{Plan, plan, write};
+use paddock_dev::ci_server::{REAL, REPO};
 use paddock_dev::generators::registry::Registry;
 use paddock_dev::generators::run::classify_failure;
 use paddock_env::{There, there};
@@ -94,7 +95,7 @@ fn a_document_in_order_holds_the_app_names_and_the_words_of_its_own() {
 #[test]
 fn the_rules_stand_one_level_down_with_links_that_work_from_an_app() {
     let block = from_rules(RULES).unwrap();
-    let docs = "https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/";
+    let docs = format!("{REAL}/{REPO}/src/branch/main/docs/");
     assert!(
         block.starts_with("## Paddock rules (binding)\n\nThe family's binding rules, copied from [paddock/docs/rules.md]("),
         "{block}"

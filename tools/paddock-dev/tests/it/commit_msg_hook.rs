@@ -133,13 +133,10 @@ fn without_an_answer_of_the_installed_tool_dev_of_the_checkout_looks() {
 /// The two damaged tools as they are met: an executable file without a byte.
 #[test]
 fn an_empty_file_in_the_place_of_a_tool_lets_nothing_through() {
-    use std::os::unix::fs::PermissionsExt;
     let c = Checkout::new(None, None);
     std::fs::create_dir_all(c.root().join(".git/paddock/hooks")).unwrap();
     for file in [".git/paddock/hooks/paddock-dev", "dev"] {
-        let path = c.root().join(file);
-        std::fs::write(&path, "").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        paddock_testkit::exe::write_program(c.root().join(file), "").unwrap();
     }
     let (through, said) = c.hook(BAD);
     assert!(!through, "{said}");

@@ -426,6 +426,20 @@ const BUILDS_ITS_TOOL: [&str; 4] = [
     "debrief-fuzz.yml fuzz",
 ];
 
+/// Whether `step`, a step of a shared action, doesn't run where `caller` uses the action: it runs only without an input that `caller` gives.
+/// An expression counts as given; should it be empty, the job builds the tool, which costs time only. Not for a question about secrets.
+fn stays_out(caller: &Yaml, step: &Yaml) -> bool {
+    let without = |input: &str| {
+        step["if"]
+            .as_str()
+            .is_some_and(|i| i.trim() == format!("${{{{ inputs.{input} == '' }}}}"))
+    };
+    let given = caller["with"].as_hash().into_iter().flatten();
+    given
+        .filter_map(|(k, v)| Some((k.as_str()?, v.as_str()?)))
+        .any(|(k, v)| !v.is_empty() && without(k))
+}
+
 /// The jobs of a workflow that start `./dev` and whose first step to do so has no key for the store: they build the tool from source, about 3
 /// minutes each. A job that never downloads (`PADDOCK_DEV_DOWNLOAD: "0"`, the checks before a release) does that on purpose. Returns how many
 /// jobs start `./dev` and the names of those without the key.
@@ -437,7 +451,7 @@ fn without_the_key(doc: &Yaml, shared: &Shared) -> (usize, Vec<String>) {
         let first = shared
             .leaves(steps)
             .into_iter()
-            .find(|l| starts_dev.is_match(&code_of(l.step["run"].as_str().unwrap_or_default())));
+            .find(|l| !stays_out(&steps[l.at], l.step) && starts_dev.is_match(&code_of(l.step["run"].as_str().unwrap_or_default())));
         let Some(first) = first else { continue };
         seen += 1;
         let never = |y: &Yaml| y["env"]["PADDOCK_DEV_DOWNLOAD"].as_str() == Some("0");
@@ -577,6 +591,11 @@ fn a_job_without_the_key_is_found() {
     let with = "T: '${{ secrets.BUILD_INPUTS_TOKEN }}'";
     assert_eq!(found(&job("", with)), ["a"]);
     assert!(found(&job(with, "")).is_empty());
+    // The action `keychain` starts `./dev` for the whole repository only.
+    let keychain = |scope: &str| format!("jobs:\n  a:\n    steps:\n      - uses: ./.gitea/actions/keychain\n        with: {{ {scope} }}\n");
+    assert_eq!(found(&keychain("paddock: .")), ["a"]);
+    assert_eq!(found(&keychain("scope: ''")), ["a"]);
+    assert!(found(&keychain("scope: apps/x")).is_empty());
 }
 
 /// The findings of the list's text, without what closes them.

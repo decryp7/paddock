@@ -12,11 +12,13 @@
 //! JavaScript until roadmap 1705 (docs/known-copies.toml, mechanism `doc-blocks`).
 
 use crate::check::jsre;
+use crate::ci_server::{REAL, REPO};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 
-const DOCS_URL: &str = "https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/";
+/// Where the rules' own links lead from an app's document: `docs/` of main on the server.
+static DOCS_URL: LazyLock<String> = LazyLock::new(|| format!("{REAL}/{REPO}/src/branch/main/docs/"));
 
 /// One block, its source text loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,12 +87,13 @@ pub fn from_rules(rules: &str) -> Result<String, String> {
         let line = LINK.replace_all(line, |c: &regex::Captures<'_>| {
             let to = &c[1];
             let stays = ["http:", "https:", "#", "mailto:"].iter().any(|p| to.starts_with(p));
-            if stays { c[0].to_string() } else { format!("]({DOCS_URL}{to})") }
+            if stays { c[0].to_string() } else { format!("]({}{to})", *DOCS_URL) }
         });
         body.push(format!("{deeper}{line}"));
     }
     Ok(format!(
-        "## Paddock rules (binding)\n\nThe family's binding rules, copied from [paddock/docs/rules.md]({DOCS_URL}rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.\n\n{}\n",
+        "## Paddock rules (binding)\n\nThe family's binding rules, copied from [paddock/docs/rules.md]({}rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.\n\n{}\n",
+        *DOCS_URL,
         without_last_newlines(&body.join("\n"))
     ))
 }

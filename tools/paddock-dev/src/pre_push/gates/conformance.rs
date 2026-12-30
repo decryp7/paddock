@@ -32,7 +32,7 @@ pub(super) fn approval_stage_env(facts: &Facts) -> Vec<(String, String)> {
 pub(super) fn conformance(facts: &Facts) -> Planned {
     let id = "conformance".to_string();
     // With every check in the Rust host the row starts no Node. The tests of the package (`conformance-tests`) still do.
-    let needs_npm = !matches!(facts.conformance, Some(Ok(None)));
+    let needs_npm = facts.conformance != Some(Ok(None));
     if needs_npm && let Some(p) = conformance_not_ready(&id, facts) {
         return p;
     }

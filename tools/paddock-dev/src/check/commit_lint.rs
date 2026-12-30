@@ -230,10 +230,27 @@ pub fn main(argv: &[String], env: &Env, err: &mut dyn Write) -> i32 {
     })
 }
 
-/// The commits that `argv` names, and whether they are landed ones (`--range`).
-fn asked_for(argv: &[String], cwd: &Path) -> Result<(Vec<Commit>, &'static str), String> {
+/// Whether the command line knows `option`: the reader of its options answers.
+#[cfg(test)]
+pub fn knows_option(option: &str) -> bool {
+    parse_args(&[option, "--range", "a..b"].map(String::from)).is_ok()
+}
+
+/// What to look at, as `--subject`, `--file` or `--range` with its value, and whether `--first-parent` stood before it.
+fn parse_args(argv: &[String]) -> Result<(&'static str, &str, bool), String> {
     let first_parent = argv.first().is_some_and(|a| a == "--first-parent");
     let rest = if first_parent { &argv[1..] } else { argv };
+    match (rest.first().map_or("", String::as_str), rest.get(1)) {
+        ("--subject", Some(v)) => Ok(("--subject", v, first_parent)),
+        ("--file", Some(v)) if !v.is_empty() => Ok(("--file", v, first_parent)),
+        ("--range", Some(v)) if !v.is_empty() => Ok(("--range", v, first_parent)),
+        _ => Err(USAGE.to_string()),
+    }
+}
+
+/// The commits that `argv` names, and the option that named them.
+fn asked_for(argv: &[String], cwd: &Path) -> Result<(Vec<Commit>, &'static str), String> {
+    let (option, v, first_parent) = parse_args(argv)?;
     let one = |id: &str, message: String| {
         vec![Commit {
             id: id.to_string(),
@@ -241,16 +258,15 @@ fn asked_for(argv: &[String], cwd: &Path) -> Result<(Vec<Commit>, &'static str),
             message,
         }]
     };
-    match (rest.first().map_or("", String::as_str), rest.get(1)) {
-        ("--subject", Some(v)) => Ok((one("subject", v.clone()), "--subject")),
-        ("--file", Some(v)) if !v.is_empty() => std::fs::read(v)
-            .map(|bytes| (one(v, String::from_utf8_lossy(&bytes).into_owned()), "--file"))
-            .map_err(|e| format!("commit-lint: {v}: {e}")),
-        ("--range", Some(v)) if !v.is_empty() => messages_in_range(v, cwd, first_parent)
-            .map(|commits| (commits, "--range"))
-            .map_err(|e| format!("commit-lint: {e}")),
-        _ => Err(USAGE.to_string()),
-    }
+    let commits = match option {
+        "--subject" => one("subject", v.to_string()),
+        "--file" => {
+            let bytes = std::fs::read(v).map_err(|e| format!("commit-lint: {v}: {e}"))?;
+            one(v, String::from_utf8_lossy(&bytes).into_owned())
+        }
+        _ => messages_in_range(v, cwd, first_parent).map_err(|e| format!("commit-lint: {e}"))?,
+    };
+    Ok((commits, option))
 }
 
 /// The whole of [`main`]; an error is what kept it from looking.
