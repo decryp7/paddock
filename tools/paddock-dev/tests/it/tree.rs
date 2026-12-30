@@ -1285,45 +1285,54 @@ struct Func {
     body: String,
 }
 
-/// The functions of a Rust file's text. LEXICAL (a blind spot, named): braces inside a string, a char or a comment unbalance the body,
-/// a macro that generates tests is not seen, and a helper in another file or behind two calls is not followed.
+/// The functions of a Rust file's text, read from its code alone: strings, chars and comments are blanked first. Blind spots, named: a macro
+/// that generates tests is not seen, and a helper in another file or behind two calls is not followed.
 fn functions(text: &str) -> Vec<Func> {
+    let code = paddock_dev::check::lex::rust::mask(text);
     let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("fn ") {
-        let before = &rest[..at];
-        let boundary = before.chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
-        let attrs = before.rsplit('\n').take(3).collect::<Vec<_>>().join("\n");
-        let test_next = boundary && attrs.contains("#[test]");
-        let after = &rest[at + 3..];
-        let name: String = after.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-        let Some(open) = after.find('{').filter(|_| boundary && !name.is_empty()) else {
-            rest = after;
+    let mut from = 0;
+    while let Some(at) = code[from..].find("fn ").map(|i| from + i) {
+        let head = at + "fn ".len();
+        from = head;
+        let within_a_word = code[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let name: String = code[head..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        if within_a_word || name.is_empty() {
             continue;
-        };
-        let mut depth = 0usize;
-        let mut end = after.len();
-        for (i, c) in after[open..].char_indices() {
-            match c {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = open + i + 1;
-                        break;
-                    }
-                }
-                _ => {}
-            }
         }
+        let Some(body) = body_after(&code, head) else { continue };
+        // What stands between the end of the item before and the `fn` is this function's own: its attributes and its visibility.
+        let own = &code[code[..at].rfind([';', '{', '}']).map_or(0, |i| i + 1)..at];
+        from = body.end;
         out.push(Func {
             name,
-            test: test_next,
-            body: after[open..end].to_string(),
+            test: own.contains("#[test]"),
+            body: code[body].to_string(),
         });
-        rest = &after[end..];
     }
     out
+}
+
+/// The braces that hold the body of the function whose name begins at `head`; `None` for one that is only declared (`fn a();`).
+fn body_after(code: &str, head: usize) -> Option<std::ops::Range<usize>> {
+    let (mut open, mut depth) = (None, 0usize);
+    for (i, c) in code[head..].char_indices().map(|(i, c)| (head + i, c)) {
+        match c {
+            '{' if depth == 0 => {
+                open = Some(i);
+                depth = 1;
+            }
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if let (0, Some(open)) = (depth, open) {
+                    return Some(open..i + 1);
+                }
+            }
+            ';' if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether `body` calls the free function `name` (`name(` not preceded by an identifier character, `::` or `.`: `Command::new(` is not a
@@ -1403,6 +1412,30 @@ fn tree_the_whole_tree_audit_sees_a_planted_test_and_a_helper_of_one_level_and_i
         "a fixture repository is not the real tree"
     );
     assert!(unclassed_whole_tree_tests(&planted.replace("plan_reads_everything", "live_plan")).is_empty());
+}
+
+/// The scan reads code, not text: with one brace in a string the body used to run on and take the next function with it, so that function's
+/// name and its `#[test]` were never seen.
+#[test]
+fn the_function_scan_is_not_led_astray_by_a_string_a_comment_or_a_declaration() {
+    let seen = |text: &str| functions(text).into_iter().map(|f| (f.name, f.test)).collect::<Vec<_>>();
+    let both = [("first".to_string(), true), ("second".to_string(), true)];
+    for inside in [
+        "let a = \"{\";",
+        "let a = '{';",
+        "let a = r#\"}\"#;",
+        "// a brace {",
+        "let a = \"fn no() {\";",
+    ] {
+        let text = format!("#[test]\nfn first() {{\n    {inside}\n}}\n\n#[test]\nfn second() {{\n    g();\n}}\n");
+        assert_eq!(seen(&text), both, "{inside}");
+    }
+    // A method without a body has none, and the function behind it keeps its own.
+    let declared = "trait T {\n    fn a(&self, x: [u8; 2]);\n}\n#[test]\nfn b() {}\n";
+    assert_eq!(seen(declared), [("b".to_string(), true)]);
+    // `#[test]` may stand above any number of other attributes, and one of the function before is not this one's.
+    let far = "#[test]\n#[cfg(unix)]\n#[ignore]\n#[allow(dead_code)]\nfn a() {}\nfn b() {}\n";
+    assert_eq!(seen(far), [("a".to_string(), true), ("b".to_string(), false)]);
 }
 
 #[test]
