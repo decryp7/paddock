@@ -39,6 +39,8 @@ impl Trouble {
 /// What is seen of a [`Reading`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum Shows<'a, V> {
+    /// Nothing at all, because nobody has asked yet.
+    Unasked,
     /// That it is on its way.
     Waiting,
     /// Why there is nothing.
@@ -71,7 +73,8 @@ impl<V> Default for Reading<V> {
 
 impl<V> Reading<V> {
     /// It is being read. What is seen stays until the answer is there, and words say that one is on its way.
-    /// For a read that takes a while: numbers that come by themselves each second need only [`Reading::came`].
+    /// A page calls it when it opens, also when it only waits for the first number, and then for a read that takes a while: numbers that
+    /// come by themselves each second need only [`Reading::came`].
     pub fn asks(&mut self) {
         self.asking = true;
     }
@@ -104,7 +107,8 @@ impl<V> Reading<V> {
     /// What is seen now.
     pub fn shows(&self) -> Shows<'_, V> {
         match (&self.last, &self.trouble) {
-            (None, None) => Shows::Waiting,
+            (None, None) if self.asking => Shows::Waiting,
+            (None, None) => Shows::Unasked,
             (None, Some(why)) => Shows::Trouble(why),
             (Some((value, at)), None) if self.asking => Shows::Again(value, *at),
             (Some((value, _)), None) => Shows::Value(value),
@@ -129,6 +133,7 @@ impl<V> Reading<V> {
             button.into_iter().chain(help).collect::<Vec<_>>()
         };
         let (above, inside) = match self.shows() {
+            Shows::Unasked => (None, div().into_any_element()),
             Shows::Waiting => (None, Instead::waiting(id).into_any_element()),
             Shows::Trouble(why) => (
                 None,
@@ -366,7 +371,7 @@ mod tests {
         let at = date(2026, 12, 30).at(14, 28, 0, 0);
         let (failed, away) = (Trouble::Failed("no answer".into()), Trouble::Away("it is off".into()));
         let mut reading = Reading::default();
-        assert_eq!(reading.shows(), Shows::Waiting, "nothing was asked yet, and nothing is claimed");
+        assert_eq!(reading.shows(), Shows::Unasked, "nobody has asked, and nothing is claimed");
         reading.asks();
         assert_eq!(reading.shows(), Shows::Waiting);
         reading.troubled(failed.clone());

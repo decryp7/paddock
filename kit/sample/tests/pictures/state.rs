@@ -33,7 +33,7 @@ impl Render for States {
                 .child(inside)
         };
         let all: Vec<Div> = vec![
-            card(of("waiting", &|_| {}, cx)),
+            card(of("waiting", &|r| r.asks(), cx)),
             card(of(
                 "failed",
                 &|r| r.troubled(Trouble::Failed("The file is locked by another program.".into())),
