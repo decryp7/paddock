@@ -25,6 +25,13 @@ Conventional Commits; one semver tag for the whole repo.
 - The server, its service and its installer files are unchanged. The programs that the Windows installer stops are listed in each app's `windows/per-machine.json` (`programs`) now, not in `tauri.conf.json`.
 - pitwall-app's tests run on Windows and macOS in CI too: they were kept off, because building it put an empty file in the place of the server program.
 
+### Pitcrew's window is gone (roadmap 1706)
+
+- The program of the web version is deleted: `main.rs`, the Tauri commands, tray, updater plugin and configuration. `pitcrew-app` is a library with what the window didn't decide by itself: the feed
+  from the service (`events::start`), the tray's icon, texts, menu and clicks, the repair of the service's registration at start, activity and insights, the diagnostics and the hand-off to Debrief.
+  The GPUI version starts from it. The service is unchanged.
+- `Cargo.lock` of Pitcrew loses 267 packages.
+
 ### Spotter's window is gone (roadmap 1706)
 
 - The program of the web version is deleted: `main.rs`, the Tauri commands, tray, popup, updater plugin and configuration. `spotter-app` is a library with what the window didn't decide by itself:

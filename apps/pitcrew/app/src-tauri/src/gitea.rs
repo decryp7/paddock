@@ -179,4 +179,47 @@ mod tests {
         assert_eq!(outcomes(&f, &[], None).len(), 1);
         assert!(get("ftp://x", "t").is_err());
     }
+
+    #[test]
+    fn a_refresh_asks_about_few_jobs_newest_first_and_stops_when_it_is_refused() {
+        let lookups = |status, body| {
+            let server = crate::test_data::Server::start(status, body);
+            let dir = paddock_testkit::canonical_tempdir();
+            let jobs: Vec<FinishedJob> = (1..=30)
+                .map(|id| FinishedJob {
+                    info: JobInfo {
+                        job_id: Some(id),
+                        repository: Some("owner/app".into()),
+                        server: Some(server.url.clone()),
+                        ..JobInfo::default()
+                    },
+                    started_at: Timestamp(0),
+                    finished_at: Timestamp(1),
+                    outcome: None,
+                    peak_cpu_permille: 0,
+                    peak_mem_bytes: 0,
+                    leftovers: 0,
+                })
+                .collect();
+            let known = outcomes(&dir.join("c.json"), &jobs, Some("t"));
+            (server.asked().len(), known.len(), known.contains_key(&30))
+        };
+        assert_eq!(lookups(200, r#"{"conclusion":"success"}"#), (MAX_LOOKUPS, MAX_LOOKUPS, true));
+        assert_eq!(lookups(401, "{}"), (1, 0, false));
+    }
+
+    #[test]
+    fn the_cache_keeps_the_newest_outcomes_only() {
+        let dir = paddock_testkit::canonical_tempdir();
+        let f = dir.join("c.json");
+        let details = JobDetails {
+            conclusion: gitea_api::Conclusion::Success,
+            queued_ms: None,
+        };
+        let jobs = (0..=MAX_CACHED as u64).map(|id| (id, details)).collect();
+        save(&f, &Cache { version: 1, jobs });
+        let kept = outcomes(&f, &[], None);
+        assert_eq!((kept.len(), kept.contains_key(&0)), (MAX_CACHED, false));
+        assert_eq!(load(&f).jobs.len(), MAX_CACHED);
+    }
 }

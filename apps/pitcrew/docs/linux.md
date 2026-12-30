@@ -1,5 +1,8 @@
 # Pitcrew on Linux: build, install, register a runner, verify
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
+> source; the service builds and runs. The rest of this page is about the released web version (1.0.x).
+
 Pitcrew on Linux is the app (window and tray icon) plus the Pitcrew service running as **your own systemd user service**
 (ADR 0009): it starts when you log in, needs no root, and runs the runners in your session, so jobs get your home
 folder and tools. Supported: x86-64 and ARM64 with systemd, a desktop with a status-notifier tray (GNOME needs the
@@ -9,12 +12,11 @@ AppIndicator extension; KDE, XFCE and others work out of the box).
 
 ```sh
 git clone https://dev.decryptology.net/decryp7/Pitcrew.git && cd Pitcrew
-bash scripts/linux-bootstrap.sh
+cd app && npm ci && npx tauri build --bundles deb,appimage -- --profile dist   # the released web version only
 ```
 
-It checks Rust, Node 24 (`app/.nvmrc`) and the development packages (it prints the `apt` command for what is missing),
-runs `npm ci` and `npx tauri build --bundles deb,appimage`, and prints where the `.deb` and the AppImage are
-(`target/dist/bundle/`). It installs nothing. On Debian/Ubuntu the packages are:
+It needs Rust, Node 24 (`app/.nvmrc`) and the development packages below. The `.deb` and the AppImage are in
+`target/dist/bundle/`. On Debian/Ubuntu the packages are:
 
 ```sh
 sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf file xdg-utils build-essential pkg-config
@@ -72,11 +74,13 @@ A `runner.envs: PATH` stopgap in the runner's `config.yaml` is no longer needed.
 ## 4. Verify
 
 ```sh
-bash scripts/linux-verify.sh
+systemctl --user is-active pitcrew.service; systemctl --user is-enabled pitcrew.service
+loginctl show-user "$USER" -p Linger                                 # yes: runners go on after log-out
+pitcrew-service status                                               # the service answers (AppImage: ~/.local/share/Pitcrew/bin/)
+grep -l "declare successfully" ~/.local/share/Pitcrew/runners/*/logs/runner.log
 ```
 
-It checks the service program, the user unit and its state, lingering, the socket (`$XDG_RUNTIME_DIR/pitcrew/pitcrew.sock`),
-the service's answer, and the end of each runner's log. Then push a commit to a repository with a job such as:
+The last line names the runners that their server accepted. All of them only read. Then push a commit to a repository with a job such as:
 
 ```yaml
 jobs:
@@ -112,4 +116,4 @@ remove the package or the AppImage. The runner folders stay.
 See the README status table. The Linux unit text, the XDG paths, the service against the fake runner (start, graceful
 SIGTERM stop of the runner's process group, the environment passed) and the Rust test suite run in a Linux container
 (Debian, arm64) during development and on the `ubuntu-latest` CI jobs; the `systemctl` calls and the tray need a real
-desktop session and are checked with `scripts/linux-verify.sh` on the target machine.
+desktop session and are checked by hand on the target machine ("Verify" above).

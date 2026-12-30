@@ -4,6 +4,7 @@
 //! The app sends: it holds the keychain access (the service never sees a secret) and is running whenever the tray is.
 //! A runner box with no app running gets OS notifications only; that limit is in the ADR.
 
+use crate::dto::CommandError;
 use notify_channels::{Dispatcher, Message, SecretStore, SendError, Settings, Severity};
 use paddock_secrets::{OsVault, Secret, Vault};
 use pitcrew_core::notify::{Notification, Severity as PcSeverity};
@@ -149,18 +150,47 @@ pub fn message_for(n: &Notification) -> Message {
 
 /// Sends `n` to the channels that want it, on a background thread. Failures are logged without any content.
 pub fn dispatch_in_background(dir: std::path::PathBuf, n: &Notification) {
-    let settings = load(&dir);
+    dispatch_with(&dir, n, Keychain, crate::applog::write);
+}
+
+/// [`dispatch_in_background`] with the secrets from `secrets`; `log` gets a line for each channel that failed.
+fn dispatch_with(dir: &Path, n: &Notification, secrets: impl SecretStore + Send + 'static, log: impl Fn(&str) + Send + 'static) {
+    let settings = load(dir);
     if settings.channels.iter().all(|c| !c.enabled) {
         return;
     }
     let msg = message_for(n);
     std::thread::spawn(move || {
-        for (id, result) in Dispatcher::new(settings).dispatch(&msg, &Keychain) {
+        for (id, result) in Dispatcher::new(settings).dispatch(&msg, &secrets) {
             if let Err(e) = result {
-                crate::applog::write(&format!("notification channel {id}: {}", describe(&e)));
+                log(&format!("notification channel {id}: {}", describe(&e)));
             }
         }
     });
+}
+
+/// Sends a test message through the saved channel `id`, switched on or not and whatever its event list says, and says how it went.
+pub fn test(dir: &Path, id: &str, secrets: &dyn SecretStore) -> Result<String, CommandError> {
+    let mut settings = load(dir);
+    settings.channels.retain(|c| c.id == id);
+    let Some(c) = settings.channels.first_mut() else {
+        return Err(CommandError::bad("save the channel first, then test it"));
+    };
+    c.enabled = true;
+    c.events = vec!["test".into()];
+    c.min_severity = Severity::Info;
+    let msg = Message {
+        title: "Pitcrew test message".into(),
+        body: "If you can read this, the channel works.".into(),
+        severity: Severity::Info,
+        kind: "test".into(),
+        source: "pitcrew".into(),
+    };
+    match Dispatcher::new(settings).dispatch(&msg, secrets).into_iter().next() {
+        Some((_, Ok(()))) => Ok("Sent. Check the destination.".to_string()),
+        Some((_, Err(e))) => Err(CommandError::bad(format!("The test failed: {}", describe(&e)))),
+        None => Err(CommandError::internal("nothing was sent")),
+    }
 }
 
 /// A failure in words (never includes secrets or message text).
@@ -218,16 +248,42 @@ mod tests {
         );
     }
 
-    #[test]
-    fn notifications_become_messages_with_the_kind_id_the_ui_uses() {
-        let n = Notification {
+    fn disk_low() -> Notification {
+        Notification {
             kind: NotificationKind::DiskLow,
             severity: PcSeverity::Warning,
             runner: RunnerName::parse("mac").unwrap(),
             title: "t".into(),
             body: "b".into(),
             at: Timestamp(1),
+        }
+    }
+
+    #[test]
+    fn a_notification_goes_to_the_channels_that_are_on_and_a_failure_is_logged() {
+        let d = temp();
+        let lines = |enabled| {
+            let mut c = webhook();
+            c.enabled = enabled;
+            c.transport = Transport::Webhook {
+                url: "http://127.0.0.1:1".into(),
+                secret_key: Some("gone".into()),
+            };
+            save(&d, &Settings { channels: vec![c] }).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            // The missing secret stops it before a request.
+            let none = notify_channels::MemorySecrets::default();
+            dispatch_with(&d, &disk_low(), none, move |l| tx.send(l.to_string()).unwrap());
+            rx.iter().collect::<Vec<_>>()
         };
+        let on = lines(true);
+        assert!(on.len() == 1 && on[0].starts_with("notification channel hook1: "), "{on:?}");
+        assert!(lines(false).is_empty());
+    }
+
+    #[test]
+    fn notifications_become_messages_with_the_kind_id_the_ui_uses() {
+        let n = disk_low();
         let m = message_for(&n);
         assert_eq!(
             (m.kind.as_str(), m.severity, m.source.as_str()),
@@ -277,5 +333,25 @@ mod tests {
         assert!(e.starts_with("the secret could not be stored: ") && !e.contains("s3cr"), "{e}");
         assert!(!c.has("hook1.secret"));
         assert!(c.clear("hook1.secret").is_err());
+    }
+
+    #[test]
+    fn a_test_goes_through_the_saved_channel_whatever_it_listens_to() {
+        let d = temp();
+        let none = ChannelSecrets(&paddock_secrets::MemoryVault::default());
+        let unsaved = test(&d, "hook1", &none).unwrap_err();
+        assert_eq!(unsaved.message, "save the channel first, then test it");
+        let mut c = webhook();
+        c.enabled = false;
+        c.min_severity = Severity::Error;
+        c.transport = Transport::Webhook {
+            url: "http://127.0.0.1:1".into(),
+            secret_key: Some("gone".into()),
+        };
+        save(&d, &Settings { channels: vec![c] }).unwrap();
+        // The missing secret stops it before a request: the message got as far as the channel.
+        let e = test(&d, "hook1", &none).unwrap_err().message;
+        assert!(e.starts_with("The test failed: ") && e.contains("keychain"), "{e}");
+        assert!(!load(&d).channels[0].enabled, "the saved channel stays as it is");
     }
 }

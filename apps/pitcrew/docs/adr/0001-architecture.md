@@ -1,6 +1,6 @@
 # 1. Architecture: a pure core, a privileged service, an unprivileged app
 
-- Status: accepted (2026-10-22)
+- Status: accepted (2026-10-22); its web window is gone, see the amendment of 2026-12-30 at the end
 - Related: ADR 0002 (runner auto-update), ADR 0003 (service model), AGENTS.md
 
 ## Context
@@ -95,3 +95,16 @@ service builds there with "not supported yet" answers.
   guessed around.
 - The service is privileged on Windows, so its request handling is the main attack surface: it must stay small,
   typed and bounded, and is reviewed as such.
+
+## Amendment: the web window is gone (2026-12-30, roadmap 1706)
+
+Decision 934 of 2026-12-23 moves the apps to GPUI, and roadmap 1706 removes the web part first. Until Pitcrew's GPUI version exists,
+`pitcrew-app` is a library that nothing starts. Core, service and protocol are unchanged.
+
+- **Still holds:** the app keeps no runner state, talks to the service only through `ServiceClient`, runs without raised rights and may be
+  closed or crash at any time. The feed is `events::start`, the tray's icon, menu and clicks are `tray.rs`, the repair of the service's
+  registration at start is `service_install::repair_in_background`, and what a window asks for is in `commands.rs` and `ops.rs`.
+- **Gone with Tauri:** the program, the window, the commands and events of the page with its rights (capabilities and CSP), the plugins
+  for notifications, start at login, opening and updates. Nothing shows a window, a notification or a tray icon today.
+- **For the GPUI version:** closing destroys the window and the tray stays; the tray and the Dock icon bring it back; without a tray
+  closing quits; quitting never stops the runners; start at login stays in the tray; updates only when the user asks.

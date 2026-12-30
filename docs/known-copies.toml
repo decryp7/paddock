@@ -68,13 +68,6 @@ paths = ["crates/paddock-service/src/login.rs", "crates/paddock-service/src/logi
 status = "built"
 adr = "0034"
 
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src-tauri/src/lib.rs", "apps/pitcrew/app/src-tauri/src/commands.rs"]
-  symbols = ["text:tauri_plugin_autostart"]
-  kind = "wiring"
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
-
 # =====================================================================================================================
 # IPC and the plugin platform (ADR 0001)
 # =====================================================================================================================
@@ -302,13 +295,6 @@ adr = "0012"
   delete_by = "pitwall-v1.2.0"
   note = "Its own menu-entry and view types beside paddock-window's TrayEntry and TrayView; Pitwall 1.1 keeps them."
 
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src-tauri/src/tray.rs"]
-  symbols = ["item:build_menu", "item:create", "item:update"]
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
-  note = "Builds the tray by hand with TrayIconBuilder; Pitcrew 1.1 builds it through paddock-window and drops these items."
-
 [[mechanism]]
 id = "tray-popover"
 title = "The popover window opened from the tray icon: position, height, toggle"
@@ -460,9 +446,10 @@ adr = "0012"
 
   [[mechanism.copy]]
   paths = ["apps/pitcrew/app/src-tauri/src/updater.rs"]
+  symbols = ["item:resolve_pubkey", "item:looks_like_public_key"]
   owner = "pitcrew"
   delete_by = "pitcrew-v1.1.0"
-  note = "Pitcrew 1.1 deletes it."
+  note = "The key of the build. Pitcrew's GPUI version takes the shared updater's UpdateKey."
 
 [[mechanism]]
 id = "model-download"
