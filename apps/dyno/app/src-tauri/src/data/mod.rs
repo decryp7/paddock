@@ -18,10 +18,10 @@ use dyno_core::activity::ActivityEntry;
 use dyno_core::alarms::AlarmChange;
 use dyno_core::alerts::Alert;
 use dyno_core::disk::scan::DiskScanStatus;
-use dyno_core::disk::volume::Volume;
+use dyno_core::disk::volume::{freshness_of, Freshness, Volume};
 use dyno_core::power::schedule::WakesView;
 use dyno_core::power::PowerView;
-use dyno_core::protocol::{LiveDetail, LiveUpdate, Reply, Request};
+use dyno_core::protocol::{LiveDetail, LiveUpdate, Overhead, Reply, Request};
 use dyno_core::tray_host::TrayAvailability;
 use dyno_core::widgets::popover_values::{Navigate, PopoverSurfaceValues};
 use dyno_core::widgets::DynoSurface;
@@ -35,7 +35,7 @@ use paddock_desktop::state::{Reading, Trouble};
 use pulse::Pulse;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often it is looked whether news still comes, while somebody watches.
 const LOOKS: Duration = Duration::from_secs(1);
@@ -250,15 +250,30 @@ impl Drop for Watched {
     }
 }
 
+/// The agent sends readings, and the one of this page isn't among them.
+const MISSING: &str = "The Dyno agent sends readings, but this one is missing from them.";
+
+/// How often a value of this detail is meant to come. The processes are read less often than the rest.
+fn comes_each(detail: LiveDetail, overhead: &Overhead) -> Duration {
+    let each = match detail {
+        LiveDetail::Processes => overhead.sampling_interval_ms.max(overhead.process_interval_ms),
+        LiveDetail::Summary | LiveDetail::Tray => overhead.sampling_interval_ms,
+    };
+    Duration::from_millis(each.into()).max(LOOKS)
+}
+
 /// A value that comes by itself with the readings, for as long as its page is there.
 pub struct Live<T> {
     reading: Reading<T>,
+    /// Since when it is waited for while readings come. `None`: the next reading begins the wait.
+    since: Option<Instant>,
     _watched: Watched,
     _hears: [Subscription; 3],
 }
 
 impl<T: 'static> Live<T> {
-    /// `place` is where the page keeps it, and `read` takes it out of the readings (`None`: they don't have it this time).
+    /// `place` is where the page keeps it, and `read` takes it out of the readings (`None`: they don't have it this time;
+    /// when that goes on, the page says so).
     pub fn new<V: 'static>(
         detail: LiveDetail,
         cx: &mut Context<V>,
@@ -273,21 +288,33 @@ impl<T: 'static> Live<T> {
             None => reading.asks(),
         }
         let came = cx.subscribe(&link, move |page, _, update: &LiveUpdate, cx| {
+            let now = cx.background_executor().now();
+            let live = place(page);
+            let since = *live.since.get_or_insert(now);
             if let Some(value) = read(update) {
-                place(page).reading.came(value, jiff::Zoned::now().datetime());
+                live.reading.came(value, jiff::Zoned::now().datetime());
+                live.since = Some(now);
+                cx.notify();
+            } else if freshness_of(now.saturating_duration_since(since), comes_each(detail, &update.overhead)) == Freshness::Stale {
+                live.reading.troubled(Trouble::Away(MISSING.into()));
                 cx.notify();
             }
         });
         let away = cx.subscribe(&link, move |page, _, Away(why), cx| {
-            place(page).reading.troubled(Trouble::Away(why.clone()));
+            let live = place(page);
+            live.reading.troubled(Trouble::Away(why.clone()));
+            live.since = None;
             cx.notify();
         });
         let again = cx.subscribe(&link, move |page, _, _: &TriesAgain, cx| {
-            place(page).reading.asks();
+            let live = place(page);
+            live.reading.asks();
+            live.since = None;
             cx.notify();
         });
         Live {
             reading,
+            since: None,
             _watched: watched,
             _hears: [came, away, again],
         }

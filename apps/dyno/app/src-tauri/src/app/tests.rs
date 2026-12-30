@@ -1,14 +1,17 @@
 use super::*;
 use crate::front::Push;
+use crate::link::ports::Launcher;
 use crate::pages::PLACES;
 use crate::shell::Shell;
 use crate::testrig::{FakeLogin, InProcess};
 use dyno_core::edition::RELEASE;
 use dyno_core::widgets::popover_values::{Navigate, Page as To};
 use gpui::test_support::{self, Page};
-use gpui::TestAppContext;
+use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, WindowOptions};
 use paddock_desktop::notices::FakeToaster;
 use paddock_testkit::wait::wait_until;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Mutex;
 
 /// The front of the windows, with a door for the agent's readings.
@@ -204,6 +207,82 @@ fn every_place_opens(cx: &mut TestAppContext) {
     }
 }
 
+/// Those that are opened from another page and have no line in the sidebar.
+#[gpui::test]
+fn every_place_without_a_line_opens(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.main().vanish();
+    let made = Rc::<RefCell<Option<Entity<Main>>>>::default();
+    let keeps = made.clone();
+    let seen = stage
+        .cx
+        .update(|cx| cx.observe_new(move |_: &mut Main, _, cx| *keeps.borrow_mut() = Some(cx.entity())));
+    let page = stage.show();
+    let main = made.take().unwrap();
+    drop(seen);
+    let mut opened = Vec::new();
+    for place in PLACES.iter().filter(|p| p.inside.is_some()) {
+        let go = |window: &mut Window, cx: &mut App| main.update(cx, |main, cx| main.go(place.id, window, cx));
+        page.window().update(&mut stage.cx.clone(), |_, window, cx| go(window, cx)).unwrap();
+        stage.cx.run_until_parked();
+        assert!(page.shows(&format!("page-{}", place.id)), "{}", place.name);
+        opened.push(place.id);
+    }
+    assert_eq!(opened, ["cpu"]);
+}
+
+struct Work(Entity<jobs::List>);
+
+impl Render for Work {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+/// The jobs of an agent that was only away for a moment go on. Those of one that is gone have ended with it.
+#[gpui::test]
+fn only_another_agent_has_forgotten_its_jobs(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let work = stage.cx.update(start_jobs);
+    let list = work.clone();
+    drop(stage.cx.update(|cx| {
+        windows::show("work", WindowOptions::default(), cx, move |_, cx| {
+            cx.new(|cx| Work(cx.new(|cx| jobs::List::new(&list, cx))))
+        })
+    }));
+    let page = stage.window("work");
+    // The agent doesn't know this one, so whoever only asks it again is told that.
+    let begins = |id| {
+        let job = JobSnapshot {
+            id: jobs::JobId(id),
+            kind: paddock_jobs::JobKind("copy".into()),
+            title: "Copy".into(),
+            subject: None,
+            state: paddock_jobs::JobState::Queued,
+            seq: 1,
+            elapsed_ms: 0,
+            eta_ms: None,
+            cancellable: true,
+            not_cancellable_reason: None,
+        };
+        stage.cx.update(|cx| work.update(cx, |jobs, cx| jobs.hear([job], cx)));
+        stage.cx.run_until_parked();
+    };
+    let forgotten = "The part of the program that did this work answers, and doesn't know the job any more.";
+    let anew = "The part of the program that did this work was started again meanwhile.";
+    begins(998);
+    let first = stage.link().agent_run();
+    stage.link().reconnect();
+    stage.until("the same agent was asked again", || page.shows(forgotten));
+    assert!(!page.shows(anew));
+    assert_eq!(stage.link().agent_run(), first);
+    stage.until("the link is back", || stage.link().connected());
+    begins(999);
+    stage.agent.finish(Duration::ZERO);
+    stage.until("another agent answers", || page.shows(anew));
+    assert_ne!(stage.link().agent_run(), first);
+}
+
 #[gpui::test]
 fn whoever_is_sent_to_a_page_gets_there(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
@@ -230,6 +309,18 @@ fn quit_ends_the_agent_and_closing_the_window_does_not(cx: &mut TestAppContext) 
     stage.until("the agent has ended", || !stage.agent.runs());
 }
 
+#[test]
+fn a_program_that_stays_says_whether_something_still_measures() {
+    let title = |worked, left| stays(&worked, left).0;
+    let not_known = "It is not known whether Dyno still measures";
+    assert_eq!(title(Worked::Done, Some(Left::Nothing)), "Dyno no longer measures");
+    assert_eq!(title(Worked::Done, Some(Left::TheService)), "Dyno shows nothing new");
+    assert_eq!(title(Worked::TooLate, None), not_known);
+    let (failed, text) = stays(&Worked::Failed("The agent still answers.".into()), None);
+    assert_eq!(failed, not_known);
+    assert_eq!(text, "The agent still answers. Quit Dyno and open it again.");
+}
+
 /// The shell decided already that the system shows it, so the window doesn't decide again.
 #[gpui::test]
 fn what_the_shell_tells_the_system_is_shown_at_once(cx: &mut TestAppContext) {
@@ -241,7 +332,6 @@ fn what_the_shell_tells_the_system_is_shown_at_once(cx: &mut TestAppContext) {
 }
 
 /// A page that was left is gone, with what it watched.
-#[cfg(feature = "leak-detection")]
 #[gpui::test]
 fn twenty_rounds_through_all_places_leave_nothing_behind(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);

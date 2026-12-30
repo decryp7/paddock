@@ -85,14 +85,15 @@ pub struct SaveAs {
 /// The system's own dialogs and what else a button needs of the desktop. The dialogs wait for the person, so nobody calls them on the
 /// window's thread.
 pub trait Desk: Send + Sync {
-    /// Asks for a folder. `None`: the person cancelled.
+    /// Asks for a folder. `None`: the person cancelled. `title` says what for, where the system's dialog has a title; those of the new
+    /// windows have none.
     fn pick_folder(&self, title: &str) -> Option<std::path::PathBuf>;
     /// Asks where to save a file. `None`: the person cancelled.
     fn save_as(&self, dialog: &SaveAs) -> Option<std::path::PathBuf>;
-    /// Opens an address with the system's default program.
+    /// Opens an address with the system's default program. Whether that one showed it isn't known.
     ///
     /// # Errors
-    /// It did not open, and why.
+    /// The wish could not be passed on, and why.
     fn open_url(&self, url: &str) -> Result<(), String>;
     /// Shows the main window, or makes it.
     fn show_main(&self);

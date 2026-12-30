@@ -12,6 +12,7 @@ use dyno_core::alerts::Alert;
 use dyno_core::protocol::{LiveUpdate, Reply, Request};
 use dyno_platform::fake::{process, Fake};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,6 +32,8 @@ pub(crate) fn noted(log: &Log) -> Vec<String> {
 pub(crate) struct InProcess {
     dirs: Dirs,
     running: Arc<Mutex<Option<Running>>>,
+    /// It was started at least once. One that ended then has an end, as a process has.
+    launched: Arc<AtomicBool>,
     pub log: Log,
     /// The computer that it measures.
     pub fake: Fake,
@@ -43,6 +46,7 @@ impl InProcess {
         InProcess {
             dirs,
             running: Arc::default(),
+            launched: Arc::default(),
             log,
             fake,
         }
@@ -66,11 +70,14 @@ impl Launcher for InProcess {
             Box::new(|_| Ok(())),
         )?;
         *self.running.lock().unwrap() = Some(running);
+        self.launched.store(true, Ordering::SeqCst);
         Ok(())
     }
     fn child(&self) -> Child {
         if self.runs() {
             Child::Running { pid: std::process::id() }
+        } else if self.launched.load(Ordering::SeqCst) {
+            Child::Exited { code: Some(0) }
         } else {
             Child::None
         }

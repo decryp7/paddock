@@ -148,6 +148,57 @@ fn an_open_link_without_news_is_shown_as_old_and_comes_back(cx: &mut TestAppCont
     assert!(page.shows("used-8") && !page.shows("used-above"));
 }
 
+/// Readings come, so the link is well, and only this page's value is not among them.
+#[gpui::test]
+fn a_value_that_stays_away_from_the_readings_is_shown_as_old(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.main().click("processes");
+    shut(&stage);
+    let shown = stage.cx.update(|cx| {
+        windows::show("probe", WindowOptions::default(), cx, |_, cx| {
+            cx.new(|cx| {
+                let read = |u: &LiveUpdate| u.processes.as_ref().map(|all| all.len() as f32);
+                Probe(Live::new(LiveDetail::Processes, cx, |page: &mut Probe| &mut page.0, read))
+            })
+        })
+    });
+    drop(shown);
+    let page = stage.window("probe");
+    // The processes are read every two seconds, the rest every second.
+    let tells = |processes: Option<Vec<_>>| {
+        let update = live(0.0);
+        let overhead = Overhead {
+            process_interval_ms: 2_000,
+            ..update.overhead
+        };
+        tell(
+            &stage,
+            Push::Live(Box::new(LiveUpdate {
+                overhead,
+                processes,
+                ..update
+            })),
+        );
+    };
+    let without = |seconds| {
+        for _ in 0..seconds {
+            pass(&stage, 1);
+            tells(None);
+        }
+    };
+    tells(None);
+    without(10);
+    assert!(page.shows("used-waiting"), "five times its interval is not over");
+    without(1);
+    assert!(page.shows("used-again") && !page.shows("used-waiting"));
+    tells(Some(Vec::new()));
+    assert!(page.shows("used-0") && !page.shows("used-above"));
+    without(10);
+    assert!(page.shows("used-0") && !page.shows("used-above"));
+    without(1);
+    assert!(page.shows("used-0") && page.shows("used-above") && page.shows("used-reason"));
+}
+
 #[gpui::test]
 fn an_agent_that_sends_nothing_at_all_is_told(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);

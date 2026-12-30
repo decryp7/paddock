@@ -545,6 +545,55 @@ fn it_starts_an_agent_when_none_runs_forwards_requests_and_stops_what_it_started
     assert_eq!(r.link.call(Request::Settings).unwrap_err().code, ErrorCode::AgentUnavailable);
 }
 
+/// Pages come and go faster than the agent answers.
+#[test]
+fn many_wishes_wait_on_one_thread_and_the_newest_counts() {
+    let r = rig(false);
+    let handle = r.link.spawn().unwrap();
+    running(&r.link, &r.statuses);
+    let sent = || *lock(&r.link.sent);
+    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Tray)), "{:?}", sent());
+    let idle = Arc::strong_count(&r.link);
+    let answers = lock(&r.link.syncing);
+    for _ in 0..20 {
+        r.link.wish("page", LiveDetail::Summary);
+        r.link.drop_window("page");
+    }
+    r.link.wish("page", LiveDetail::Processes);
+    // Each thread holds the link once.
+    assert!(
+        Arc::strong_count(&r.link) <= idle + 1,
+        "{} threads",
+        Arc::strong_count(&r.link) - idle
+    );
+    drop(answers);
+    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Processes)), "{:?}", sent());
+    assert!(
+        until(HANG_GUARD, || !lock(&r.link.detail).runs),
+        "the thread ends when nothing is due"
+    );
+    r.link.quit();
+    handle.join().unwrap();
+}
+
+/// The connection stays open, so nothing else would ask again.
+#[test]
+fn a_wish_that_failed_on_an_open_connection_is_tried_again() {
+    let r = rig(false);
+    let handle = r.link.spawn().unwrap();
+    running(&r.link, &r.statuses);
+    let sent = || *lock(&r.link.sent);
+    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Tray)), "{:?}", sent());
+    let peer = lock(&r.link.peer).take();
+    r.link.wish("page", LiveDetail::Processes);
+    assert!(until(HANG_GUARD, || lock(&r.link.detail).failures > 0), "the request failed");
+    assert!(r.link.connected());
+    *lock(&r.link.peer) = peer;
+    assert!(until(HANG_GUARD, || sent() == Some(LiveDetail::Processes)), "{:?}", sent());
+    r.link.quit();
+    handle.join().unwrap();
+}
+
 #[test]
 fn a_request_made_before_the_first_connection_waits_for_it() {
     let r = rig(false);

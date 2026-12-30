@@ -250,19 +250,15 @@ fn beside_the_link(shell: &Arc<Shell>, link: &Arc<AgentLink>, ops: &Arc<ServiceO
 /// registration is replaced once per version and whenever launchd says it is stale (`paddock_service::Manager::on_start`), so measuring
 /// goes on without the user's help.
 fn repair_the_service(link: Arc<AgentLink>, ops: Arc<ServiceOps>, login: Arc<dyn LoginSystem>, after: Duration) {
-    // Quit waits until this is dropped, however the thread ends.
-    let done = ops.track_repair();
     background::run("dyno-service-repair", move || {
-        let _done = done;
         std::thread::sleep(after);
-        let Some(cancel) = ops.begin() else {
-            logging::info("the service's registration is not looked at: the app is quitting");
-            return;
-        };
-        match login.service(cancel).repair(Arc::new(move || link.connected())) {
-            Ok(true) => logging::warn("registered the agent service again (a new version, or launchd refused the old registration)"),
-            Ok(false) => {}
-            Err(e) => logging::warn(&format!("the agent service could not be registered again: {e}")),
+        // Quit waits for it from here on, and not for the pause before.
+        let looked = ops.run_tracked(|cancel| login.service(cancel).repair(Arc::new(move || link.connected())));
+        match looked {
+            Some(Ok(true)) => logging::warn("registered the agent service again (a new version, or launchd refused the old registration)"),
+            Some(Ok(false)) => {}
+            Some(Err(e)) => logging::warn(&format!("the agent service could not be registered again: {e}")),
+            None => logging::info("the service's registration is not looked at: the app is quitting"),
         }
     });
 }
@@ -545,15 +541,13 @@ mod tests {
     fn a_repair_that_comes_after_quit_does_nothing_and_quit_does_not_wait_for_it() {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let (login, ops) = (FakeLogin::new(tmp.path()), Arc::new(ServiceOps::default()));
+        let repair = |after| repair_the_service(crate::testrig::idle_link(tmp.path()), ops.clone(), Arc::new(login.clone()), after);
+        // It still pauses, for longer than this test takes.
+        repair(Duration::from_secs(3_600));
         ops.quit();
-        repair_the_service(
-            crate::testrig::idle_link(tmp.path()),
-            ops.clone(),
-            Arc::new(login.clone()),
-            Duration::ZERO,
-        );
-        assert_eq!(ops.tracked(), 1, "Quit knows of the repair before its thread has begun");
-        assert!(ops.join_repair(Duration::from_secs(30)));
+        assert_eq!(ops.tracked(), 0, "Quit would wait for the pause");
+        repair(Duration::ZERO);
+        wait_until("the second one has ended", || Arc::strong_count(&ops) == 2);
         assert!(noted(&login.log).is_empty());
     }
 

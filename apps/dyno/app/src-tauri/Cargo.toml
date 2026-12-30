@@ -14,10 +14,6 @@ doctest = false # doctests are off (crates/README.md, "Doctests")
 name = "dyno_app_lib"
 crate-type = ["rlib"]
 
-[features]
-# Counts in tests what stays in memory.
-leak-detection = ["paddock-desktop/leak-detection"]
-
 [dependencies]
 dyno-core.workspace = true
 paddock-ipc.workspace = true
@@ -87,7 +83,8 @@ objc2-service-management = { version = "0.3", default-features = false, features
 
 [dev-dependencies]
 paddock-kit = { path = "../../../../kit/paddock-kit", features = ["test-support"] }
-paddock-desktop = { path = "../../../../kit/paddock-desktop", features = ["test-support"] }
+# With leak detection, the tests can count what stays in memory.
+paddock-desktop = { path = "../../../../kit/paddock-desktop", features = ["test-support", "leak-detection"] }
 paddock-service = { path = "../../../../crates/paddock-service", features = ["test-support"] }
 paddock-jobs = { path = "../../../../crates/paddock-jobs", features = ["test-support"] }
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }

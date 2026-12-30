@@ -49,7 +49,7 @@ pub use ports::{agent_exe, launch_route, Child, LaunchRoute, Launcher, ProcessLa
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// Every request fails after this long.
@@ -295,6 +295,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The work of bringing the subscription up to date beside whoever wished for it.
+#[derive(Debug, Default)]
+struct DetailWork {
+    /// A wish came that nobody looked at yet.
+    due: bool,
+    /// The thread runs.
+    runs: bool,
+    /// So many requests failed one after the other.
+    failures: u32,
+}
+
 /// The connection manager: the facade over the supervisor. Its methods send an event to the owner thread or read what it
 /// published; none of them decides anything about the agent.
 pub struct AgentLink {
@@ -304,11 +315,16 @@ pub struct AgentLink {
     pub(crate) launcher: Arc<dyn Launcher>,
     /// What requests go to (set by the supervisor's `UsePeer`).
     pub(crate) peer: Mutex<Option<Arc<BodyPeer<Message>>>>,
+    /// The private endpoint of the agent that was connected last. Each agent makes a new one with a random name.
+    pub(crate) agent_run: Mutex<Option<String>>,
     votes: Mutex<DetailVotes>,
     /// The detail last sent over the current connection.
     sent: Mutex<Option<LiveDetail>>,
     /// Serialises the syncs of the subscription.
     syncing: Mutex<()>,
+    /// What the one thread beside knows that brings the subscription up to date.
+    detail: Mutex<DetailWork>,
+    detail_due: Condvar,
     /// The last failed request's name and code, so a repeat is not told again.
     fail_gate: Mutex<steps::KeyedGate>,
     probe: Mutex<Option<ServiceProbe>>,
@@ -358,9 +374,12 @@ impl AgentLink {
             sink,
             launcher: Arc::from(launcher),
             peer: Mutex::new(None),
+            agent_run: Mutex::new(None),
             votes: Mutex::new(DetailVotes::default()),
             sent: Mutex::new(None),
             syncing: Mutex::new(()),
+            detail: Mutex::default(),
+            detail_due: Condvar::new(),
             fail_gate: Mutex::new(steps::KeyedGate::default()),
             probe: Mutex::new(None),
             before_first: Mutex::new(None),
@@ -519,6 +538,11 @@ impl AgentLink {
         self.transitions.current().started_by_this_app()
     }
 
+    /// Which agent it is, or was last, connected to. Another one has another value, and the same one keeps it over a new connection.
+    pub fn agent_run(&self) -> Option<String> {
+        lock(&self.agent_run).clone()
+    }
+
     /// Whether the link is connected.
     pub fn connected(&self) -> bool {
         self.transitions.current().connected()
@@ -625,14 +649,47 @@ impl AgentLink {
     }
 
     fn sync_beside(self: &Arc<Self>) {
+        let mut work = lock(&self.detail);
+        work.due = true;
+        self.detail_due.notify_all();
+        if std::mem::replace(&mut work.runs, true) {
+            return;
+        }
         let me = self.clone();
-        let spawned = std::thread::Builder::new().name("dyno-detail".into()).spawn(move || {
-            if let Err(e) = me.sync_detail() {
-                logging::warn(&format!("the detail subscription could not be brought up to date: {}", e.message));
-            }
-        });
+        let spawned = std::thread::Builder::new()
+            .name("dyno-detail".into())
+            .spawn(move || me.sync_until_nothing_is_due());
         if let Err(e) = spawned {
+            work.runs = false;
             logging::warn(&format!("the detail thread could not be started: {e}"));
+        }
+    }
+
+    /// One thread for all wishes, of which only the newest counts. A request that failed on a connection that stays open is tried again,
+    /// each time after a longer pause ([`backoff`]); a new connection asks by itself.
+    fn sync_until_nothing_is_due(&self) {
+        loop {
+            {
+                let mut work = lock(&self.detail);
+                if !std::mem::take(&mut work.due) {
+                    (work.runs, work.failures) = (false, 0);
+                    return;
+                }
+            }
+            let Err(e) = self.sync_detail() else {
+                lock(&self.detail).failures = 0;
+                continue;
+            };
+            logging::warn(&format!("the detail subscription could not be brought up to date: {}", e.message));
+            let mut work = lock(&self.detail);
+            if self.connected() && !self.quit_called.load(Ordering::SeqCst) {
+                let pause = self.pace * machine::TICKS_PER_SECOND * u32::try_from(backoff(work.failures).as_secs()).unwrap_or(u32::MAX);
+                work.failures += 1;
+                // A new wish ends the pause.
+                let waited = self.detail_due.wait_timeout_while(work, pause, |work| !work.due);
+                work = waited.unwrap_or_else(|e| e.into_inner()).0;
+                work.due = true;
+            }
         }
     }
 
@@ -681,6 +738,8 @@ impl AgentLink {
         if self.quit_called.swap(true, Ordering::SeqCst) {
             return false;
         }
+        // The one that waits to ask again looks, and ends.
+        self.detail_due.notify_all();
         if lock(&self.inbox).is_some() {
             return false; // never run: nothing to stop
         }

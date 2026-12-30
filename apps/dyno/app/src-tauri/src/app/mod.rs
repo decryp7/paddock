@@ -7,6 +7,7 @@ use crate::dto::{AgentState, AgentStatus};
 use crate::front::Front;
 use crate::gate::{self, Decided};
 use crate::health::Hub;
+use crate::quit::Left;
 use crate::shell::NoPixels;
 use crate::window::Main;
 use crate::{quit, CHANGELOG, LEGAL, VERSION};
@@ -22,12 +23,12 @@ use paddock_desktop::jobs::{JobId, JobSnapshot};
 use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, NewNotice, NoticeScope, NoticeSeverity, OsSettings, SharedOsSettings, SystemClock, Toaster};
-use paddock_desktop::windows::{self, LastWork, Showing};
+use paddock_desktop::windows::{self, LastWork, Showing, Worked};
 use paddock_desktop::{about, health, jobs, palette, settings, updates};
 use paddock_health::notify::os::{OsLevel, OsToast};
 use paddock_service::stop::StopTimings;
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// So long the end waits for the agent.
@@ -149,7 +150,8 @@ pub(crate) fn start(
     let faults = cx.new(|cx| health::Health::new(watched, health::Program::default(), cx).hears(news, cx));
     start_notices(&faults, toaster.clone(), cx);
     let (bridge, called) = Bridge::new(toast(toaster));
-    // Dyno's own jobs. It has none yet; what is shown are those of the agent.
+    // What is shown are the agent's jobs. "Start Dyno at login", which the shell registers here, is shown nowhere yet: that comes with
+    // its switch in the settings.
     let own = Arc::new(paddock_jobs::JobRegistry::new(jobs::news().0));
     let started = agent_start::start(parts(bridge.clone(), hub, own))?;
     let desk = Windows::start(show, cx);
@@ -228,17 +230,18 @@ fn toast(toaster: Arc<dyn Toaster>) -> Toast {
 /// Quit ends the agent, unless a service keeps it measuring.
 fn end_with_the_agent(cx: &mut App) {
     windows::before_end("the agent", cx, |cx| {
-        let started = data::link(cx).read(cx).started();
-        let (link, login) = (started.link.clone(), started.login.clone());
+        let mut steps = data::link(cx).read(cx).started().stop_steps();
         let timings = StopTimings {
             gone_wait: END,
             ..StopTimings::default()
         };
         let (tell, told) = futures::channel::oneshot::channel();
+        let left: Arc<OnceLock<Left>> = Arc::default();
+        let note = left.clone();
         // On a thread of its own, because it waits for other programs.
         let runs = crate::background::run("dyno-quit", move || {
             // Nobody listens any more when the limit is over.
-            let _ = tell.send(quit::quit_plainly(&link, login.as_ref(), timings));
+            let _ = tell.send(quit::quit_plainly(&mut steps, timings));
         });
         let task = cx.background_spawn(told.map(move |ended| {
             let ended = ended.unwrap_or_else(|_| {
@@ -248,28 +251,43 @@ fn end_with_the_agent(cx: &mut App) {
                     "the computer has no room for one more thread".into()
                 })
             });
-            ended.map_err(|why| std::io::Error::other(why).into())
+            ended
+                .map(|left| {
+                    note.get_or_init(|| left);
+                })
+                .map_err(|why| std::io::Error::other(why).into())
         }));
         LastWork {
-            limit: END + Duration::from_secs(2),
+            limit: quit::longest_quit(timings) + Duration::from_secs(2),
             task,
             must_end: false,
-            if_stays: Some(Box::new(|_, cx| {
-                let text = "Its agent has ended already, because Dyno was about to quit. Quit Dyno and open it again.";
-                notices::post(
-                    NewNotice::new(
-                        "dy.quit.stayed",
-                        "dyno",
-                        NoticeSeverity::Warning,
-                        "Dyno no longer measures",
-                        NoticeScope::App,
-                    )
-                    .body(text),
-                    cx,
-                );
+            if_stays: Some(Box::new(move |worked, cx| {
+                let (title, text) = stays(&worked, left.get().copied());
+                let notice = NewNotice::new("dy.quit.stayed", "dyno", NoticeSeverity::Warning, title, NoticeScope::App);
+                notices::post(notice.body(text), cx);
             })),
         }
     });
+}
+
+/// What the person reads when the program stays after all, although its link to the agent has ended.
+fn stays(worked: &Worked, left: Option<Left>) -> (&'static str, String) {
+    const NEXT: &str = "Quit Dyno and open it again.";
+    match (worked, left) {
+        (Worked::Done, Some(Left::Nothing)) => (
+            "Dyno no longer measures",
+            format!("Its agent has ended already, because Dyno was about to quit. {NEXT}"),
+        ),
+        (Worked::Done, Some(Left::TheService)) => (
+            "Dyno shows nothing new",
+            format!("Its service goes on measuring, but the window let go of it, because Dyno was about to quit. {NEXT}"),
+        ),
+        (Worked::Failed(why), _) => ("It is not known whether Dyno still measures", format!("{why} {NEXT}")),
+        (Worked::Done, None) | (Worked::TooLate, _) => (
+            "It is not known whether Dyno still measures",
+            format!("Its agent did not end in time when Dyno was about to quit. {NEXT}"),
+        ),
+    }
 }
 
 /// The agent's jobs, as the kit shows them.
@@ -307,11 +325,17 @@ fn start_jobs(cx: &mut App) -> Entity<jobs::Jobs> {
         to.update(cx, |jobs, cx| jobs.hear([job.clone()], cx))
     })
     .detach();
-    let mut ran = false;
-    cx.subscribe(&link, move |_, status: &AgentStatus, cx| {
+    let (mut ran, mut run) = (false, link.read(cx).started().link.agent_run());
+    cx.subscribe(&link, move |link, status: &AgentStatus, cx| {
         let runs = status.state == AgentState::Running;
-        if runs && !ran {
-            again.update(cx, |jobs, cx| jobs.begin_anew(cx));
+        let now = link.read(cx).started().link.agent_run();
+        // Asked each time: of a short break only the end may be heard here.
+        if runs && now != run {
+            // Only another agent has forgotten its jobs.
+            let first = std::mem::replace(&mut run, now).is_none();
+            again.update(cx, |jobs, cx| if first { jobs.ask(cx) } else { jobs.begin_anew(cx) });
+        } else if runs && !ran {
+            again.update(cx, |jobs, cx| jobs.ask(cx));
         }
         ran = runs;
     })
