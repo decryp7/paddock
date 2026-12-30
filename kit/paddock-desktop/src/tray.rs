@@ -10,7 +10,7 @@ mod items;
 mod native;
 mod popover;
 
-pub use items::{Drawn, Item, MAX_ITEMS, heights, set_items};
+pub use items::{Drawn, Item, MAX_ITEMS, heights, set_items, shows};
 pub use native::{Native, Pictures};
 pub use paddock_window::popover::Rect;
 pub use paddock_window::tray::{QUIT_ID, SHOW_ID, TrayEntry, TrayView, check, disabled, item, submenu};
@@ -67,12 +67,19 @@ pub struct Place {
 }
 
 /// The icon in the system.
+///
+/// It is made, changed and dropped on the main thread only. `tray-icon` counts its handles without atomics, and the last one dropped on another
+/// thread takes the icon out of the menu bar there, which ends a program on macOS (SIGTRAP; Dyno crashed so twice). So nobody has to think of
+/// it: [`start`] holds the icon in GPUI's `App`, which never leaves the main thread, [`Native::new`] asks for that `App`, and a handle can't be
+/// sent to another thread. What another thread knows, it sends as an [`Event`].
 pub trait Icon {
     /// Shows it, or changes what it shows: these items, or without any the program's own icon. `menu_on_click`: a left click opens the menu,
     /// where the system leaves that to the program.
     fn show(&self, view: &TrayView, items: &[Item], menu_on_click: bool) -> Result<()>;
     /// Where it is, or the item with this id; `None` when the system doesn't say.
     fn place(&self, item: Option<&str>) -> Option<Place>;
+    /// Whether the system shows the item with this id, as far as is known.
+    fn shows(&self, item: &str) -> bool;
     /// Takes it away.
     fn remove(&self);
     /// Whether the person can see it, as far as is known. An icon that isn't there after all says so with [`Event::Gone`].
@@ -105,16 +112,20 @@ struct Tray {
 
 impl Global for Tray {}
 
-/// Shows the icon that `make` gives, once per program. When the system can't show it, the program is told in the log only, and
-/// [`is_shown`] is false. From now on the program ends with its last window only when there is no icon.
-pub fn start(view: &TrayView, program: Program, cx: &mut App, make: impl FnOnce(Events) -> Rc<dyn Icon>) {
+/// Shows the icon that `make` gives, once per program, or these items from the first moment. When the system can't show it, the program is told
+/// in the log only, and [`is_shown`] is false. From now on the program ends with its last window only when there is no icon.
+pub fn start(view: &TrayView, items: Vec<Item>, program: Program, cx: &mut App, make: impl FnOnce(Events, &App) -> Rc<dyn Icon>) {
     let (tell, told) = unbounded();
+    let items = items::check(&items).map(|()| items).unwrap_or_else(|e| {
+        log::error!("the program's own icon is shown instead of its items: {e:#}");
+        Vec::new()
+    });
     cx.set_global(Tray {
-        icon: make(tell),
+        icon: make(tell, cx),
         program: Rc::new(program),
         popover: popover::State::default(),
         view: RefCell::new(view.clone()),
-        items: RefCell::default(),
+        items: RefCell::new(items),
     });
     if let Err(e) = set(view, cx) {
         log::warn!("there is no tray icon: {e:#}");
@@ -235,9 +246,9 @@ pub struct Memory {
 #[expect(clippy::expect_used, reason = "a test ends at its first fault")]
 impl Memory {
     /// Gives it to [`start`].
-    pub fn give(self: &Rc<Self>) -> impl FnOnce(Events) -> Rc<dyn Icon> + use<> {
+    pub fn give(self: &Rc<Self>) -> impl FnOnce(Events, &App) -> Rc<dyn Icon> + use<> {
         let icon = self.clone();
-        move |events| {
+        move |events, _| {
             *icon.events.borrow_mut() = Some(events);
             icon
         }
@@ -284,6 +295,10 @@ impl Icon for Memory {
             None => self.place.get(),
             Some(id) => self.places.borrow().get(id).copied(),
         }
+    }
+
+    fn shows(&self, item: &str) -> bool {
+        self.items.borrow().iter().any(|i| i.id == item)
     }
 
     fn remove(&self) {

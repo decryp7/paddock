@@ -2,7 +2,7 @@
 //!
 //! The frame also lays the shield over a window that waits for a dialog, so no window can forget it.
 
-use crate::app::{Mode, Program};
+use crate::app::Program;
 use crate::{dialogs, menus, notices, windows};
 use gpui::base::ElementExt;
 use gpui::button::{focus_ring, own_focus};
@@ -160,7 +160,7 @@ impl RenderOnce for Frame {
         // A dialog has room for its question only.
         let notices = notices::area(self.controls, self.status.is_some(), window, cx);
         let activities: Vec<_> = self.activities.into_iter().map(|a| a.render(window, cx)).collect();
-        let safe = self.controls && Program::get(cx).is_some_and(|p| p.life.mode() == Mode::Safe);
+        let safe = self.controls && Program::is_safe(cx);
         let title: SharedString = if safe {
             gpui::text::t("frame-safe-mode").replace("{title}", &self.title).into()
         } else {

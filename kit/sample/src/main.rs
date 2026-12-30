@@ -16,7 +16,7 @@ fn main() -> ExitCode {
         SPEC,
         gpui::assets::Assets,
         |cx| {
-            let icon = |events| Rc::new(Native::new(paddock_sample::tray::PICTURES, events)) as Rc<dyn Icon>;
+            let icon = |events, cx: &_| Rc::new(Native::new(paddock_sample::tray::PICTURES, events, cx)) as Rc<dyn Icon>;
             paddock_sample::start(cx, icon, |cx| Arc::new(notices::Native::new(SPEC.id, SPEC.name, cx)))
         },
         |asked, cx| paddock_sample::open(&asked, cx),

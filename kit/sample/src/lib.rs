@@ -7,6 +7,7 @@ pub mod about;
 mod card;
 mod charts;
 mod commands;
+mod icons;
 pub mod notices;
 mod opened;
 mod page;
@@ -47,7 +48,7 @@ pub const SPEC: Spec = Spec {
 /// Shows the icon that `icon` gives, the notifications of the system with `toaster`, and the main window unless the program starts without one.
 pub fn start(
     cx: &mut App,
-    icon: impl FnOnce(Events) -> Rc<dyn Icon>,
+    icon: impl FnOnce(Events, &App) -> Rc<dyn Icon>,
     toaster: impl FnOnce(&mut App) -> Arc<dyn Toaster>,
 ) -> Result<Option<Showing>> {
     gpui::init(gpui::theme::Look::new(SPEC.accent), cx)?;

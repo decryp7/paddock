@@ -219,6 +219,17 @@ fn after_a_crash_the_person_chooses_how_to_go_on(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn who_does_not_see_the_question_after_a_crash_hears_it(cx: &mut TestAppContext) {
+    let home = paddock_testkit::tempdir();
+    crash(home.path());
+    let (cx, ..) = start_after_a_crash(cx, begin(&[], home.path()).unwrap().unwrap());
+    let role = crate::roles(&page("after-crash", &cx).unwrap(), &cx);
+    let title = format!("{} stopped because of a fault", SPEC.name);
+    assert_eq!(role(&title), Some("Label".into()));
+    assert_eq!(role(&gpui::text::t("crash-message")), Some("Label".into()));
+}
+
+#[gpui::test]
 fn whoever_closes_the_question_after_a_crash_is_asked_again(cx: &mut TestAppContext) {
     let home = paddock_testkit::tempdir();
     crash(home.path());
@@ -477,6 +488,6 @@ fn only_a_program_with_an_icon_starts_hidden(cx: &mut TestAppContext) {
         popover: None,
     };
     let view = TrayView::new("Idle", vec![item(QUIT_ID, "Quit")], "idle");
-    cx.update(|cx| tray::start(&view, program, cx, icon.give()));
+    cx.update(|cx| tray::start(&view, vec![], program, cx, icon.give()));
     assert!(cx.read(Program::starts_hidden));
 }

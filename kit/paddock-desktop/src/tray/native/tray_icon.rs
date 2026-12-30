@@ -1,8 +1,11 @@
 //! macOS and Windows, with the crates `tray-icon` and `muda`.
 
+#[cfg(windows)]
+use super::by_number;
 use super::{Face, Look, Pictures, faces};
+use crate::tray::items::number_of;
 use crate::tray::{Event, Events, Icon, Item, Place, TrayEntry, TrayView};
-use gpui::Result;
+use gpui::{App, Result};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -12,6 +15,8 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIc
 /// The system's icons. Make it on the main thread, when the program has started.
 pub struct Native {
     pictures: Pictures,
+    /// In safe mode the program may run beside a normal one, and the places are that one's.
+    keeps_places: bool,
     shown: RefCell<Vec<Shown>>,
     /// The person chose something in a menu, and the system turned the tick there by itself.
     ticked: Arc<AtomicBool>,
@@ -21,11 +26,22 @@ struct Shown {
     icon: TrayIcon,
     face: Face,
     menu: Vec<TrayEntry>,
+    /// The number by which Windows knows it, when it has one.
+    #[cfg(windows)]
+    number: Option<u128>,
+}
+
+/// By what the system knows the place of an icon again.
+struct KeptPlace {
+    /// On macOS.
+    name: String,
+    /// On Windows.
+    number: u128,
 }
 
 impl Native {
     /// Not shown yet.
-    pub fn new(pictures: Pictures, events: Events) -> Self {
+    pub fn new(pictures: Pictures, events: Events, cx: &App) -> Self {
         let clicks = events.clone();
         // A program that ends hears nothing more, in both.
         TrayIconEvent::set_event_handler(Some(move |event| {
@@ -48,6 +64,7 @@ impl Native {
         })));
         Self {
             pictures,
+            keeps_places: !crate::app::Program::is_safe(cx),
             shown: RefCell::default(),
             ticked,
         }
@@ -81,8 +98,8 @@ impl Native {
         Ok(())
     }
 
-    /// `in_place`: under the name by which the system keeps the place of an item.
-    fn make(&self, face: &Face, menu: &Menu, menu_on_click: bool, in_place: bool) -> Result<TrayIcon> {
+    /// With `place` the system keeps the place of the icon.
+    fn make(&self, face: &Face, menu: &Menu, menu_on_click: bool, place: Option<&KeptPlace>) -> Result<TrayIcon> {
         anyhow::ensure!(has_taskbar(), "Windows shows no taskbar in this session");
         let name = self.pictures.name(face.item.as_deref());
         let mut icon = TrayIconBuilder::new()
@@ -90,10 +107,8 @@ impl Native {
             .with_tooltip(&face.tooltip)
             .with_menu(Box::new(menu.clone()))
             .with_menu_on_left_click(menu_on_click);
-        if let Some(item) = face.item.as_deref().filter(|_| in_place) {
-            icon = icon
-                .with_autosave_name(self.place_name(item))
-                .with_guid(crate::tray::items::number_of(self.pictures.id, item));
+        if let Some(place) = place {
+            icon = icon.with_autosave_name(&place.name).with_guid(place.number);
         }
         // macOS gets it below, because two sizes need another way.
         #[cfg(windows)]
@@ -104,30 +119,47 @@ impl Native {
         Ok(icon)
     }
 
-    fn make_in_place(&self, face: &Face, menu: &Menu, menu_on_click: bool) -> Result<TrayIcon> {
-        let icon = self.make(face, menu, menu_on_click, true)?;
-        if has_place(&icon) || face.item.is_none() {
-            return Ok(icon);
+    /// A new icon, in the place that the system keeps for it when it can have that.
+    fn make_in_place(&self, face: Face, menu: &Menu, menu_on_click: bool) -> Result<Shown> {
+        let kept = self.kept_place(&face);
+        // A run that crashed leaves its icon. Windows refuses a second one with that number, and a question by the number finds the dead one.
+        #[cfg(windows)]
+        if let Some(kept) = &kept {
+            by_number::take_away(kept.number);
         }
-        // Windows keeps a number for the program at one path. A program that has moved gets no icon under it.
-        log::warn!(
-            "the tray icon {:?} doesn't get its old place",
-            self.pictures.name(face.item.as_deref())
-        );
-        drop(icon);
-        self.make(face, menu, menu_on_click, false)
+        let name = self.pictures.name(face.item.as_deref());
+        let icon = self.make(&face, menu, menu_on_click, kept.as_ref())?;
+        let (icon, kept) = if kept.is_none() || has_place(&icon) {
+            (icon, kept)
+        } else {
+            // Windows keeps a number for the program at one path. A program that has moved gets no icon under it.
+            log::warn!("the tray icon {name:?} doesn't get its old place");
+            drop(icon);
+            (self.make(&face, menu, menu_on_click, None)?, None)
+        };
+        log::info!("the tray icon {name:?} is made; the system keeps its place: {}", kept.is_some());
+        Ok(Shown {
+            icon,
+            face,
+            menu: Vec::new(),
+            #[cfg(windows)]
+            number: kept.map(|k| k.number),
+        })
     }
 
-    /// The name by which macOS keeps the place of an item.
-    fn place_name(&self, item: &str) -> String {
-        format!("{}.menubar.{item}", self.pictures.id)
+    /// The names by which the system keeps the place of a drawn icon. The program's own has none.
+    fn kept_place(&self, face: &Face) -> Option<KeptPlace> {
+        let item = face.item.as_deref().filter(|_| self.keeps_places)?;
+        Some(KeptPlace {
+            name: format!("{}.menubar.{item}", self.pictures.id),
+            number: number_of(self.pictures.id, item),
+        })
     }
 
     fn take_away(&self, gone: Shown) {
         #[cfg(target_os = "macos")]
-        if let Some(item) = &gone.face.item {
-            let name = self.place_name(item);
-            return keep_place(&name, || drop(gone));
+        if let Some(kept) = self.kept_place(&gone.face) {
+            return keep_place(&kept.name, || drop(gone));
         }
         drop(gone);
     }
@@ -135,7 +167,8 @@ impl Native {
     /// Makes one icon look so. `menu` is a new one for all icons, when they need it.
     fn change(&self, shown: &mut Shown, face: &Face, view: &TrayView, menu: Option<&Menu>) -> Result<()> {
         // A new menu closes the open one. So each part changes only when it has to, and is noted when it has.
-        if shown.face.look != face.look {
+        let drawn = shown.face.look != face.look;
+        if drawn {
             self.draw(&shown.icon, &face.look)?;
             shown.face.look = face.look.clone();
         }
@@ -143,13 +176,31 @@ impl Native {
             shown.icon.set_menu(Some(Box::new(menu.clone())));
             shown.menu.clone_from(&view.menu);
         }
-        if shown.face.tooltip != face.tooltip {
+        // When the taskbar starts again, `tray-icon` shows an icon with its first text. So a new picture brings the text with it.
+        if shown.face.tooltip != face.tooltip || (cfg!(windows) && drawn) {
+            #[cfg(windows)]
+            match shown.number {
+                Some(number) => by_number::say(number, &face.tooltip)?,
+                None => shown.icon.set_tooltip(Some(&face.tooltip))?,
+            }
+            #[cfg(target_os = "macos")]
             shown.icon.set_tooltip(Some(&face.tooltip))?;
             shown.face.tooltip.clone_from(&face.tooltip);
         }
         Ok(())
     }
 }
+
+/// The icons stay on the thread that made them, see [`Icon`]. This line doesn't compile when `Native` can be sent to another one: then both
+/// lines below fit, and the compiler can't choose.
+const _: fn() = || {
+    trait Stays<Which> {
+        fn here() {}
+    }
+    impl<T> Stays<()> for T {}
+    impl<T: Send> Stays<u8> for T {}
+    <Native as Stays<_>>::here();
+};
 
 impl Icon for Native {
     fn show(&self, view: &TrayView, items: &[Item], menu_on_click: bool) -> Result<()> {
@@ -173,9 +224,9 @@ impl Icon for Native {
                     self.change(there, &face, view, menu)
                 }
                 None => match &menu {
-                    Some(menu) => self.make_in_place(&face, menu, menu_on_click).map(|icon| {
-                        let menu = view.menu.clone();
-                        shown.push(Shown { icon, face, menu });
+                    Some(menu) => self.make_in_place(face, menu, menu_on_click).map(|mut new| {
+                        new.menu.clone_from(&view.menu);
+                        shown.push(new);
                     }),
                     // It is there whenever an icon is missing.
                     None => Ok(()),
@@ -191,6 +242,13 @@ impl Icon for Native {
 
     fn place(&self, item: Option<&str>) -> Option<Place> {
         place(&self.shown.borrow().iter().find(|s| s.face.item.as_deref() == item)?.icon)
+    }
+
+    fn shows(&self, item: &str) -> bool {
+        self.shown
+            .borrow()
+            .iter()
+            .any(|s| s.face.item.as_deref() == Some(item) && has_place(&s.icon))
     }
 
     fn remove(&self) {

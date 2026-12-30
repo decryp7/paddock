@@ -22,7 +22,7 @@ pub const PICTURES: Pictures = Pictures {
 };
 
 /// Shows the icon that `icon` gives.
-pub fn start(cx: &mut App, icon: impl FnOnce(Events) -> Rc<dyn Icon>) {
+pub fn start(cx: &mut App, icon: impl FnOnce(Events, &App) -> Rc<dyn Icon>) {
     let program = Program {
         show: Box::new(|cx| drop(crate::show(cx))),
         quit: Box::new(windows::quit),
@@ -39,7 +39,7 @@ pub fn start(cx: &mut App, icon: impl FnOnce(Events) -> Rc<dyn Icon>) {
         item(SHOW_ID, "Show window"),
         item(QUIT_ID, &format!("Quit {NAME}")),
     ];
-    tray::start(&TrayView::new(NAME, menu, "idle"), program, cx, icon);
+    tray::start(&TrayView::new(NAME, menu, "idle"), vec![], program, cx, icon);
 }
 
 /// What the popover shows.
