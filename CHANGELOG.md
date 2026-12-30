@@ -335,11 +335,11 @@ Conventional Commits; one semver tag for the whole repo.
 - A new test file of `tests/it` that reads the repository, makes no folder and starts no program is refused until the profile has it. What this
   check does not see stands at `only_reads_the_tree`: an audit beside other tests, for example, still has to be named by hand.
 
-### The known hole in zbus 5 is repaired in our lock files (roadmap 1847 and 1887)
+### The known holes in zbus 5 are repaired in our lock files (roadmap 1847, 1887 and 1953)
 
-- `zbus` 5.19.1 in every lock file that we build from and that had 5.19.0 (`crates`, Debrief, Dyno and its fuzz tests, Pitcrew, Pitwall, Spotter, the Shell demo).
-  Dyno's copy of `tray-icon` brings a lock file of its own, which no build of ours reads and which still names 5.19.0. On Linux, a message on
-  D-Bus could cut a program off from it until the program restarted (RUSTSEC-2026-0724); nothing was read or changed.
+- `zbus` 5.19.2 and `zvariant` 5.15.2 in every lock file (`crates`, Debrief, Dyno and its fuzz tests, Pitcrew, Pitwall, Spotter). On Linux, a message on
+  D-Bus could cut a program off from it until the program restarted (RUSTSEC-2026-0724, repaired in 5.19.1), cut it off or use up its memory
+  (RUSTSEC-2026-0740), or make `zvariant` stop the program or use up its memory (RUSTSEC-2026-0741); nothing was read or changed.
 - No `deny.toml` accepts a known hole. For one day those of these seven workspaces accepted RUSTSEC-2026-0724, because RustSec's list didn't name 5.19.1 as
   repaired yet. It does since 28 December 2026: the entries turned the nightly's audit red, as planned, and are removed. `unused-ignored-advisory = "deny"` stays for
   the next exception.
