@@ -812,24 +812,21 @@ test('every app workspace has a nextest ci profile with one retry and no time li
   }
 });
 
-test('app-gates tests last-packages apart on Linux only, and a host leg leaves them out of clippy and tests; no doc tests run', () => {
+test('app-gates lints and tests the whole workspace unless a host leg names its packages; no doc tests run', () => {
   const gates = read(join(ACTIONS, 'app-gates', 'action.yml'));
-  assert.match(gates, /for pkg in \$LAST_PACKAGES; do exclude\+=\(--exclude "\$pkg"\); last\+=\(-p "\$pkg"\); done/, 'one list feeds the exclusions and the separate run');
   assert.match(gates, /scope=\(--workspace\)/, 'the default scope is the whole workspace');
-  assert.match(gates, /sel=\("\$\{scope\[@\]\}" \$\{exclude\[@\]\+"\$\{exclude\[@\]\}"\}/, 'the workspace run never includes them');
-  assert.match(gates, /if \[ "\$RUNNER_OS" = Linux \] && \[ \$\{#last\[@\]\} -gt 0 \]; then\n\s+sel=\(\$\{last\[@\]\+"\$\{last\[@\]\}"\}/, 'Linux runs them after the rest');
-  assert.match(gates, /step check "Clippy" cargo clippy "\$\{scope\[@\]\}" \$\{hostexclude\[@\]\+"\$\{hostexclude\[@\]\}"\}/, 'clippy: excluded on a host only');
+  assert.match(gates, /sel=\("\$\{scope\[@\]\}" /, 'the tests take it');
+  assert.match(gates, /step check "Clippy" cargo clippy "\$\{scope\[@\]\}" --all-targets -- -D warnings/, 'clippy takes it');
   assert.doesNotMatch(gates, /cargo test\b[^\n]*--doc/, 'doc tests are off (crates/README.md, "Doctests")');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /rust-checks: \$\{\{ matrix\.rust_checks \}\}/, 'ci.yml hands rustChecks to app-gates');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /host-rust-checks: \$\{\{ matrix\.host_rust_checks \}\}/, 'ci.yml hands hostRustChecks to app-gates');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /notices: \$\{\{ matrix\.notices \}\}/, 'ci.yml hands the notices check to app-gates');
-  assert.match(read(join(WORKFLOWS, 'ci.yml')), /last-packages: \$\{\{ matrix\.last_packages \}\}/, 'ci.yml hands the contract field to app-gates');
 });
 
 test('hostTests (OS-scoped tests): a host leg builds and tests only its packages, Linux never does, and the nightly runs everything', () => {
   const gates = read(join(ACTIONS, 'app-gates', 'action.yml'));
   assert.match(gates, /if \[ "\$RUNNER_OS" != Linux \] && \[ "\$TESTS_ONLY" != true \]; then\n\s+if \[ -n "\$HOST_PACKAGES" \]/, 'only a host leg that is not a rerun of failed tests is scoped');
-  assert.match(gates, /for pkg in \$HOST_PACKAGES; do scope\+=\(-p "\$pkg"\); done; exclude=\(\); hostexclude=\(\)/, '--exclude only goes with --workspace');
+  assert.match(gates, /for pkg in \$HOST_PACKAGES; do scope\+=\(-p "\$pkg"\); done$/m, 'the packages it names');
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   assert.match(ci, /host-packages: \$\{\{ matrix\.host_packages \}\}/, 'ci.yml hands the packages to app-gates');
   assert.match(ci, /host-filter: \$\{\{ matrix\.host_filter \}\}/, 'ci.yml hands the filterset to app-gates');
@@ -847,7 +844,7 @@ test('hostTests (OS-scoped tests): a host leg builds and tests only its packages
 
 test('app-gates reports every failed check: the steps after a failed check still run', () => {
   const gates = read(join(ACTIONS, 'app-gates', 'action.yml'));
-  for (const name of ['Rust checks', 'Rust (', 'UI (', 'End-to-end tests']) {
+  for (const name of ['Rust checks', 'Rust (']) {
     const at = gates.indexOf(`- name: ${name}`);
     assert.ok(at > 0, name);
     assert.match(gates.slice(at, at + 300), /if: \$\{\{ !cancelled\(\) && env\.PADDOCK_JOB_ABORTED != '1' && steps\.prepare\.outcome != 'failure' && /, `${name} runs after an earlier check failed, but not after the job's setup (./dev marks it) failed`);
@@ -917,24 +914,6 @@ test('the real-browser tests of the crates and of Debrief take turns under nexte
     ),
     "Debrief's research-browser tests are in the real-browser group",
   );
-});
-
-test("a kit app's end-to-end legs and failure report: ci.yml forwards the shard, the webkit input and uploads the report from the stable workspace", () => {
-  const ci = read(join(WORKFLOWS, 'ci.yml'));
-  assert.match(ci, /e2e-checks: \$\{\{ matrix\.e2e_checks \}\}\n\s+e2e-shard: \$\{\{ matrix\.e2e_shard \}\}/);
-  const step = /- uses: ChristopherHX\/gitea-upload-artifact@\S+ # v4\n\s+if: failure\(\) && matrix\.e2e_artifacts != ''\n[\s\S]*?\n\n/.exec(ci)?.[0] ?? '';
-  assert.match(step, /path: \$\{\{ env\.PADDOCK_WORKSPACE \|\| github\.workspace \}\}\/\$\{\{ matrix\.e2e_artifacts \}\}/, 'under the stable workspace');
-  assert.match(step, /name: \$\{\{ matrix\.app \}\}-\$\{\{ matrix\.e2e_leg \|\| 'ui' \}\}-results-\$\{\{ strategy\.job-index \}\}/, 'one name per leg');
-  // `./dev ci run` derives E2E_INDEX (i of i/N) from E2E_SHARD (tools/paddock-dev/src/ci_run/tests.rs); the step hands it the shard.
-  assert.match(read(join(ACTIONS, 'app-gates', 'action.yml')), /E2E_SHARD: \$\{\{ inputs\.e2e-shard \}\}\n[\s\S]*?\.\/dev ci run "\$APP" "\$E2E_PHASE"/);
-});
-
-test('a manual ci.yml run can ask for WebKit (workflow_dispatch input), compared as a boolean or a string', () => {
-  const ci = read(join(WORKFLOWS, 'ci.yml'));
-  const dispatch = /^  workflow_dispatch:\n((?:    .*\n|\n)+)/m.exec(ci)?.[1] ?? '';
-  assert.match(dispatch, /^      webkit:\n(?:        .*\n)*?        type: boolean\n        default: false/m, 'workflow_dispatch has a webkit input');
-  assert.match(ci, /PLAN_WEBKIT: \$\{\{ \(inputs\.webkit == true \|\| inputs\.webkit == 'true'\) && '1' \|\| '' \}\}/, 'the plan job turns the input into the WebKit leg');
-  // That a release workflow's gates job asks for no WebKit on a manual dispatch (decision 382) is `contracts.rs`'s test, which reads the YAML through its parser.
 });
 
 test('the node-caches action keys npm by OS, Node and the lockfile, the cache pinned and summarised', () => {
@@ -1115,8 +1094,8 @@ test("app-gates runs every command list through `./dev ci run <app> <phase>` (th
   assert.doesNotMatch(gates, /bash -euo pipefail -c "\$COMMANDS"/, 'no anonymous bash -c over a command list');
   assert.doesNotMatch(gates, /run-commands\.sh/, 'the script is gone: the executor replaced it');
   assert.doesNotMatch(gates, /COMMANDS:/, 'the lists are read from the contract, not passed through the environment');
-  const phases = [...gates.matchAll(/\.\/dev ci run "\$APP" (?:"\$E2E_PHASE"|(\w+))/g)].map((m) => m[1] ?? 'e2e|e2eWebkit');
-  assert.deepEqual(phases, ['prepare', 'checks', 'rustChecks', 'hostRustChecks', 'ui', 'e2e|e2eWebkit'], 'prepare, checks, rust-checks, host-rust-checks, ui and e2e');
+  const phases = [...gates.matchAll(/\.\/dev ci run "\$APP" (\w+)/g)].map((m) => m[1]);
+  assert.deepEqual(phases, ['prepare', 'checks', 'rustChecks', 'hostRustChecks'], 'prepare, checks, rust-checks and host-rust-checks');
   assert.ok(!existsSync(join(PADDOCK, 'conformance', 'ci', 'run-commands.sh')), 'deleted');
 });
 

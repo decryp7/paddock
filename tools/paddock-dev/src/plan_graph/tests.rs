@@ -13,10 +13,7 @@ use paddock_repo_graph::model::{Alters, NodeReach, Reach};
 
 fn app_contract() -> Value {
     json!({"dir": "apps/x", "cargo": "app/src-tauri", "os": ["ubuntu-latest", "macos-latest"],
-           "prepare": ["npm run x:prepare"], "checks": ["node scripts/x-check.mjs"], "rustChecks": ["cargo deny check"],
-           "ui": ["cd apps/x/app", "npx ng test --watch=false --coverage"],
-           "e2e": ["cd apps/x/app", "npx playwright test --shard=$E2E_SHARD"], "e2eShards": 2,
-           "e2eWebkit": ["cd apps/x/app", "npx playwright test --project=webkit"]})
+           "prepare": ["npm run x:prepare"], "checks": ["node scripts/x-check.mjs"], "rustChecks": ["cargo deny check"]})
 }
 
 fn graph() -> RepoGraph {
@@ -94,7 +91,6 @@ fn legs_of(plan: &Value, g: &RepoGraph) -> Vec<Value> {
         g,
         MatrixOpts {
             narrow: false,
-            webkit: true,
             full_os: false,
         },
     )
@@ -115,18 +111,12 @@ fn a_plumbing_change_plans_the_smoke_set_only() {
     assert_eq!(p["apps"], json!(["x"]));
     assert_eq!(p["graph"]["app:x"]["modes"], json!(["smoke"]));
     let legs = legs_of(&p, &g);
-    let linux = legs.iter().find(|l| l["os"] == LINUX && l["e2e_leg"] == "").unwrap();
+    let linux = legs.iter().find(|l| l["os"] == LINUX).unwrap();
     assert_eq!(linux["filter"], "package(=x-core)");
-    assert_eq!(
-        (linux["checks"].as_str().unwrap().is_empty(), linux["ui_checks"].as_str().unwrap()),
-        (false, "")
-    );
+    assert_ne!(linux["checks"], "");
+    assert_eq!(linux["rust_checks"], "", "a phase the smoke set does not name");
     assert!(linux.get("tests_only").is_none(), "a smoke run keeps the gates");
     assert_eq!(linux["graph_filter"], "true", "the graph's filterset fails on no test (P2-2)");
-    assert!(
-        legs.iter().all(|l| l["e2e_leg"] == ""),
-        "no e2e leg: the smoke set keeps no e2e phase"
-    );
     assert!(
         legs.iter().any(|l| l["os"] == "macos-latest"),
         "a plumbing change runs on every OS the app declares"
@@ -156,7 +146,9 @@ fn a_test_only_change_passes_only_the_affected_targets_and_spec_files() {
         ]
         .into(),
     );
-    let (g, w) = (graph(), world());
+    let (mut g, w) = (graph(), world());
+    // The checks are the phase that a spec file's runner stands in.
+    g.configs.get_mut("x").unwrap()["checks"] = json!(["cd apps/x/app", "npx ng test --watch=false --coverage"]);
     let p = plan(&r, &w, &g, &root(), &lint());
     let d = &p["graph"]["app:x"];
     assert_eq!(d["modes"], json!(["affected"]));
@@ -168,15 +160,11 @@ fn a_test_only_change_passes_only_the_affected_targets_and_spec_files() {
     );
     assert_eq!(
         d["narrow"]["phases"],
-        json!(["prepare", "ui"]),
+        json!(["checks", "prepare"]),
         "the phase whose runner has the file, and the preparation"
     );
     let legs = legs_of(&p, &g);
-    assert_eq!(
-        legs.len(),
-        1,
-        "no e2e legs (no Playwright file), no macOS leg (x-core holds no host code): {legs:?}"
-    );
+    assert_eq!(legs.len(), 1, "no macOS leg (x-core holds no host code): {legs:?}");
     // The gates (fmt, clippy) still run: no rerun semantics (review round 2 P2-1); the filterset goes through its own channel (P2-2).
     assert!(legs[0].get("tests_only").is_none(), "{:?}", legs[0]);
     assert_eq!(
@@ -187,7 +175,7 @@ fn a_test_only_change_passes_only_the_affected_targets_and_spec_files() {
         ),
         (Some("true"), Some("binary_id(=x-core::it)"), Some(true))
     );
-    assert_eq!(legs[0]["checks"], "", "the checks phase has no affected file");
+    assert_eq!(legs[0]["rust_checks"], "", "the Rust checks have no affected file");
     // Control: a reached target in a package with OS-specific code keeps the host leg.
     r.targets.get_mut("app:x").unwrap().insert("nextest:x-host".into());
     let p = plan(&r, &w, &g, &root(), &lint());
@@ -204,12 +192,9 @@ fn a_foundation_change_plans_no_app_and_an_app_change_plans_it_in_full() {
     let (g, w) = (graph(), world());
     let p = plan(&r, &w, &g, &root(), &lint());
     assert_eq!(p["apps"], json!([]));
-    assert_eq!(
-        (p["paddockDev"].as_bool(), p["crates"].as_bool(), p["ui"].as_bool()),
-        (Some(true), Some(false), Some(false))
-    );
+    assert_eq!((p["paddockDev"].as_bool(), p["crates"].as_bool()), (Some(true), Some(false)));
     assert!(legs_of(&p, &g).is_empty(), "no app leg");
-    // An app's code: that app in full, its halves as reached; the other app does not run.
+    // An app's code: that app in full, its Rust half as reached; the other app does not run.
     r.nodes.insert("app:x".into(), hit(Reach::Code, true, false));
     let p = plan(&r, &w, &g, &root(), &lint());
     assert_eq!((p["apps"].clone(), p["kinds"]["x"].clone()), (json!(["x"]), json!(["rust"])));
@@ -226,7 +211,7 @@ fn an_unowned_file_plans_everything_in_full() {
         unowned: vec!["Mystery".into()],
         ..Reached::default()
     };
-    for id in ["app:x", "app:y", "crates", "ui", "tools", "paddock-dev"] {
+    for id in ["app:x", "app:y", "crates", "tools", "paddock-dev"] {
         r.nodes.insert(id.into(), NodeReach::full("fail closed"));
     }
     let (g, w) = (graph(), world());
@@ -234,7 +219,7 @@ fn an_unowned_file_plans_everything_in_full() {
     assert_eq!(p["all"], true);
     assert_eq!(p["apps"], json!(["x", "y"]));
     assert!(p["graph"].as_object().unwrap().is_empty(), "nothing narrowed");
-    assert_eq!(p["kinds"]["x"], json!(["rust", "ui"]));
+    assert_eq!(p["kinds"]["x"], json!(["rust"]));
 }
 
 #[test]
@@ -484,7 +469,7 @@ fn the_whole_plan_runs_every_project_and_app_in_full_and_gives_the_matrix_what_e
         assert_eq!(whole[key], true, "{key}");
     }
     assert_eq!(whole["apps"], json!(["x", "y"]));
-    assert_eq!(whole["kinds"], json!({"x": ["rust", "ui"], "y": ["rust", "ui"]}));
+    assert_eq!(whole["kinds"], json!({"x": ["rust"], "y": ["rust"]}));
     assert_eq!(whole["cargoOnly"], json!([]), "no project runs a subset of its packages");
     assert_eq!(whole["why"]["app:x"], json!(["everything (a control)"]));
     assert!(crate::plan::reaches_conformance(&whole), "the reason of conformance is its own");
@@ -495,7 +480,6 @@ fn the_whole_plan_runs_every_project_and_app_in_full_and_gives_the_matrix_what_e
     };
     for id in [
         "crates",
-        "ui",
         "conformance",
         "c99",
         "tools",
@@ -511,7 +495,6 @@ fn the_whole_plan_runs_every_project_and_app_in_full_and_gives_the_matrix_what_e
     for key in [
         "all",
         "crates",
-        "ui",
         "conformance",
         "c99",
         "tools",

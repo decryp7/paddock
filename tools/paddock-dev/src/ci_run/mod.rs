@@ -8,7 +8,7 @@
 //! - a `cd <folder>` line holds for the lines after it (a plain folder; a `cd` with a variable, quote or operator is refused:
 //!   it could not hold);
 //! - each line runs in its own `bash -euo pipefail -c <line>` (the script's `( set -e; eval line )` under `set -uo pipefail`),
-//!   with the job's whole environment, as the step's shell had it; so `$((..))`, pipes, `VAR=1 cmd` and `$E2E_INDEX` work;
+//!   with the job's whole environment, as the step's shell had it; so `$((..))`, pipes, `VAR=1 cmd` and `$NAME` work;
 //! - the first failing line ends the phase with its exit code, unless `--keep-going` (every line runs, the exit is 1).
 //!
 //! What it adds (ER-27, ER-32, ER-33): every line is logged with its duration and how it ended (`ran:`, with the NTSTATUS in hex for
@@ -276,9 +276,6 @@ pub fn run_with(
             Err(e) => return fail(out, e, "fix the `conformance.rust` list in conformance/paddock.ci.json"),
         }
     }
-    // The end-to-end step's index: `i` of a shard `i/N`, empty for a leg without one (the WebKit leg), so `bash -u` never meets it unset.
-    let shard = env.get("E2E_SHARD").map(String::as_str).unwrap_or("");
-    child_env.insert("E2E_INDEX".into(), shard.split('/').next().unwrap_or("").to_string());
     if args.list {
         return match print_lines(&lines, out) {
             Ok(()) => 0,

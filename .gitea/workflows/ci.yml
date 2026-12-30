@@ -36,10 +36,6 @@ on:
         description: "A landing run: diff from this commit, the base the dispatch chose: main's newest complete green run or green landing run of its own diff (./dev ci dispatch --landing fills it in for a full dispatch; ADR 0117 WP-8). Unlike base it is not a member run: every test of what the diff reaches runs, and a push to main reuses the run. Empty: no diff, everything"
         required: false
         default: ""
-      webkit:
-        description: "No browser tests exist since decision 938 of 2026-12-23: this input starts no job"
-        type: boolean
-        default: false
       os_full:
         description: "Test every package on every OS (hostTests unscoped: the nightly's and the release gates' scope); empty: the OS-specific code on each OS, the rest on Linux (OS-scoped tests)"
         type: boolean
@@ -59,10 +55,6 @@ on:
         description: "Always true here, and not set by any caller: the run that calls this workflow has a page of its own, so no second one is made"
         type: boolean
         default: true
-      webkit:
-        description: "No browser tests exist since decision 938 of 2026-12-23: this input starts no job"
-        type: boolean
-        default: false
       app:
         description: "Only this app's legs, every half, whatever changed: the gates of an app's own release"
         type: string
@@ -147,9 +139,6 @@ jobs:
       # A member run (a dispatch with a base): the nextest filterset of the packages of that workspace the change reaches (empty: every
       # test, and always so on main, a tag and a manual run with no base: the final head's full run). The Linux crate tests run
       # whole (the nightly and a tag also under coverage in `crates`).
-      # Whether the WebKit tests and the reference apps' browser jobs run: the e2e and e2e-webkit jobs and the scope this run declares
-      # (ADR 0113) read the one value of the planner.
-      webkit: ${{ steps.plan.outputs.webkit }}
       crates_filter: ${{ steps.plan.outputs.crates_filter }}
       paddock_dev_filter: ${{ steps.plan.outputs.paddock_dev_filter }}
       # The repository graph's narrowed projects (ADR 0117 §5; the one planner since user decision 178, tools/paddock-dev/src/plan_graph.rs):
@@ -246,7 +235,6 @@ jobs:
           # (tools/paddock-dev/src/plan_ci.rs full_os); every other run tests OS-specific code on each OS and the rest on Linux.
           PLAN_FULL_OS: ${{ (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true') && 'true' || '' }}
           PLAN_RELEASE: ${{ inputs.release == true && 'true' || '' }}
-          PLAN_WEBKIT: ${{ (inputs.webkit == true || inputs.webkit == 'true') && '1' || '' }}
           # The rerun reads the earlier run's jobs and logs through the API (tools/paddock-dev/src/plan_since.rs).
           PLAN_SINCE_RUN: ${{ github.event.inputs.since_run }}
           # The scope of a rerun planner's reading of this run (plan_since::MODE_LINE). It is not the verdict: `./dev plan --ci` prints
@@ -1200,15 +1188,15 @@ jobs:
           steps: ${{ toJSON(steps) }}
 
   # One leg per affected app and operating system (ADR 0014 §6): the app's CI contract (apps/<app>/paddock.ci.json) through
-  # the shared app-gates action, only the halves the change reaches (rust, ui). Linux (the paddock-ci image) carries the
-  # whole contract: prepare, checks, the Rust gates and the UI. An app that lists Windows or macOS in `os` also gets a host
+  # the shared app-gates action, its Rust half only when the change reaches it. Linux (the paddock-ci image) carries the
+  # whole contract: prepare, checks and the Rust gates. An app that lists Windows or macOS in `os` also gets a host
   # leg per OS with the Rust gates only, for the code that differs there (services, launch agents, Keychain).
-  # A change to a shell crate or to the UI that breaks an app fails here before a tag. No job builds an installer until the
+  # A change to a shared crate that breaks an app fails here before a tag. No job builds an installer until the
   # apps' GPUI versions (roadmap 1706).
   # Host legs: the same physical checkout path and a kept build folder every run (kept-clone, build-folder), the pinned
   # cargo-nextest (host-tools), nothing left behind (host-cleanup).
   app:
-    name: app ${{ matrix.app }} (${{ matrix.os }}${{ matrix.e2e_leg != '' && format(', {0}', matrix.e2e_leg) || '' }})
+    name: app ${{ matrix.app }} (${{ matrix.os }})
     needs: [plan]
     if: ${{ needs.plan.outputs.any_app == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["app"]'), 'app') }}
     runs-on: ${{ matrix.os }}
@@ -1359,26 +1347,13 @@ jobs:
           host-rust-checks: ${{ matrix.host_rust_checks }}
           host-packages: ${{ matrix.host_packages }}
           host-filter: ${{ matrix.host_filter }}
-          ui-checks: ${{ matrix.ui_checks }}
           rust: ${{ matrix.rust }}
-          ui: ${{ matrix.ui }}
-          last-packages: ${{ matrix.last_packages }}
           windows-clippy: ${{ matrix.windows_clippy }}
           notices: ${{ matrix.notices }}
           filter: ${{ matrix.filter }}
           tests-only: ${{ matrix.tests_only }}
           graph-filter: ${{ matrix.graph_filter }}
           display: ${{ matrix.display }}
-          e2e-checks: ${{ matrix.e2e_checks }}
-          e2e-shard: ${{ matrix.e2e_shard }}
-
-      # The failure report of the app's browser tests (paddock.ci.json `e2eArtifacts`, a folder from the repo root); Gitea lists only v4 artifacts, so these are the Gitea fork of the v4 action.
-      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
-        if: failure() && matrix.e2e_artifacts != ''
-        with:
-          name: ${{ matrix.app }}-${{ matrix.e2e_leg || 'ui' }}-results-${{ strategy.job-index }}
-          path: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/${{ matrix.e2e_artifacts }}
-          if-no-files-found: ignore
 
       # Nothing of this job may stay behind on a host: no fake runners or test programs of the app's tests (paddock.ci.json
       # `processPatterns`, each anchored on a folder of this job), no temp folders of its tests.
@@ -1402,7 +1377,7 @@ jobs:
       - uses: ./.gitea/actions/job-record
         if: always()
         with:
-          job-name: app ${{ matrix.app }} (${{ matrix.os }}${{ matrix.e2e_leg != '' && format(', {0}', matrix.e2e_leg) || '' }})
+          job-name: app ${{ matrix.app }} (${{ matrix.os }})
           status: ${{ cancelled() && 'cancelled' || job.status }}
           steps: ${{ toJSON(steps) }}
 

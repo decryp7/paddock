@@ -28,7 +28,7 @@ use crate::log_text::or_warn;
 use crate::plan::{Request, planned, planned_with_graph};
 use crate::plan_ci::{
     BaseInput, MatrixOpts, USAGE, choose_base, ci_outputs, coverage_run, full_os, matrix, member_run, only_app, package_filters,
-    parse_args, summary, wants_webkit, workspace_legs,
+    parse_args, summary, workspace_legs,
 };
 use crate::plan_since::{APP_WORKFLOWS, GiteaRuns, SincePlan};
 use crate::run_scope::{ExpectedMap, PlannedLegs, Scope, ci_scope, expected_of, load_model, scope_of};
@@ -503,7 +503,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         &graph,
         MatrixOpts {
             narrow,
-            webkit: wants_webkit(env),
             full_os: full_os(env),
         },
     )
@@ -531,7 +530,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         }
     }
     if app.is_none()
-        && let Some(l) = crate::plan_ci::web_not_measured(&plan)
+        && let Some(l) = crate::plan_ci::icons_not_measured(&plan)
     {
         crate::log_text::oline(&format!("::notice::{l}"));
     }
@@ -623,7 +622,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     }
     let mut plan = plan;
     plan["filters"] = package_filters(&plan, &graph, narrow);
-    plan["webkit"] = serde_json::json!(wants_webkit(env));
     let mut outputs = ci_outputs(&plan, &legs);
     // OS-scoped tests: the legs of the `crate` and `paddock-dev` jobs (the one function the rerun-everything plan uses too).
     let ws = workspace_legs_of(root, env, &graph, &plan, &log)?;
@@ -656,7 +654,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             &model,
             &plan,
             &legs,
-            wants_webkit(env),
             &os_legs,
             &[filter_of(&plan, "crates").as_str(), filter_of(&plan, "paddockDev").as_str()],
         )
@@ -703,14 +700,13 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         &graph,
         MatrixOpts {
             narrow: false,
-            webkit: false,
             full_os: true,
         },
     )
     .map_err(fail)?;
     // A push to main's scope has no WebKit and no reference-app end-to-end jobs (the nightly's), so a landing's full run is complete
     // without them (user, 2026-11-24).
-    let mut need = scope_of(&model, &need_plan, &need_legs, false, &os_legs, &[]);
+    let mut need = scope_of(&model, &need_plan, &need_legs, &os_legs, &[]);
     // A narrowed `crate` or `paddock-dev` job runs on the legs the selection kept, and a push's or a landing's need (its own plan)
     // asks for it there only: one definition for both (ER-22; train y, run 9243). The whole tree's need is not narrowed.
     crate::plan_graph::declare_selected_legs(&mut ran, &mut need, !reused, !need_whole, &workspace_oses);
@@ -1060,8 +1056,6 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
             plan.workflow
         )));
     }
-    // The WebKit legs too when a WebKit job or leg failed, or the matrix would have no leg to rerun it in.
-    let webkit = wants_webkit(env) || plan.needs_webkit();
     let history = GitHistory::new(root);
     let all = Request {
         files: Vec::new(),
@@ -1090,7 +1084,6 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         &graph,
         MatrixOpts {
             narrow: false,
-            webkit,
             ..MatrixOpts::default()
         },
     )
@@ -1101,13 +1094,12 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         &graph,
         MatrixOpts {
             narrow: false,
-            webkit: true,
             ..MatrixOpts::default()
         },
     )
     .map_err(fail)?;
     let model = scope_model(root, &|l| crate::log_text::eline(l));
-    let need = scope_of(&model, &everything, &need_legs, true, &crate::plan_ci::os_legs(), &[]);
+    let need = scope_of(&model, &everything, &need_legs, &crate::plan_ci::os_legs(), &[]);
     eprintln!(
         "{}",
         ci_scope(Scope::default(), true, need, true).with_inactive(inactive.clone()).line()

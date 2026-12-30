@@ -89,7 +89,6 @@ fn legs(plan: &Value, opts: MatrixOpts) -> Vec<Value> {
 fn graph_a_shared_crate_marks_crates_and_every_app_whose_cargo_graph_reaches_it_rust_half_only() {
     let r = run(&["crates/paddock-jobs/src/lib.rs"]);
     assert_eq!(r["crates"], true);
-    assert_ne!(r["ui"], true, "no test of ui reads Rust");
     assert_eq!(names(&r["apps"]), ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]);
     assert_eq!(r["kinds"]["pitwall"], json!(["rust"]));
     assert_eq!(r["kinds"]["debrief"], json!(["rust"]));
@@ -104,7 +103,7 @@ fn graph_docs_mark_only_the_link_check() {
     let d = run(&[adr.as_str(), "crates/paddock-jobs/README.md", "README.md", "diagrams/paddock.xml"]);
     // The README is read by C100, so it also reaches conformance and, through it, the apps' gates (wider than the retired rule tables).
     // (A crate's own README reaches its project, `crates`.)
-    assert_eq!((d["ui"].clone(), d["docs"].clone()), (json!(false), json!(true)));
+    assert_eq!(d["docs"], true);
     let c = run(&["apps/pitwall/CHANGELOG.md"]);
     assert!(list(&c["apps"]).contains(&"pitwall"));
     let rules = run(&["docs/rules.md"]);
@@ -115,9 +114,8 @@ fn graph_docs_mark_only_the_link_check() {
 }
 
 #[test]
-fn graph_an_apps_rust_source_marks_its_app_and_not_ui() {
+fn graph_an_apps_rust_source_marks_its_app() {
     let r = run(&["apps/dyno/app/src-tauri/src/health.rs"]);
-    assert_ne!(r["ui"], true);
     assert!(list(&r["apps"]).contains(&"dyno") && list(&r["kinds"]["dyno"]).contains(&"rust"));
 }
 
@@ -128,7 +126,7 @@ fn leg_rows(plan: &Value, opts: MatrixOpts, app: &str) -> Vec<Value> {
 }
 
 #[test]
-fn graph_everything_gives_every_app_both_halves_on_linux_and_the_summary_names_each_leg() {
+fn graph_everything_gives_every_app_its_rust_half_on_linux_and_the_summary_names_each_leg() {
     let plan = plan_of(&[], true);
     let all = legs(&plan, MatrixOpts::default());
     let expected: Vec<String> = graph()
@@ -140,27 +138,20 @@ fn graph_everything_gives_every_app_both_halves_on_linux_and_the_summary_names_e
         })
         .cloned()
         .collect();
-    let main_legs: Vec<(String, bool, bool)> = all
+    let main_legs: Vec<(String, bool)> = all
         .iter()
-        .filter(|l| l["os"] == LINUX && l["e2e_shard"] == "")
-        .map(|l| {
-            (
-                l["app"].as_str().unwrap().to_string(),
-                l["rust"].as_bool().unwrap(),
-                l["ui"].as_bool().unwrap(),
-            )
-        })
+        .filter(|l| l["os"] == LINUX)
+        .map(|l| (l["app"].as_str().unwrap().to_string(), l["rust"].as_bool().unwrap()))
         .collect();
-    assert_eq!(main_legs, expected.iter().map(|a| (a.clone(), true, true)).collect::<Vec<_>>());
+    assert_eq!(main_legs, expected.iter().map(|a| (a.clone(), true)).collect::<Vec<_>>());
     let md = paddock_dev::plan_ci::summary(&plan, "everything", &all, &Default::default());
     for a in &expected {
-        assert!(md.contains(&format!("| app {a} | rust + ui")), "{a}\n{md}");
+        assert!(md.contains(&format!("| app {a} | rust")), "{a}\n{md}");
     }
     for l in legs(
         &plan,
         MatrixOpts {
             narrow: true,
-            webkit: false,
             ..MatrixOpts::default()
         },
     ) {
@@ -202,18 +193,17 @@ fn graph_rust_checks_and_windows_clippy_follow_the_apps_contract() {
 }
 
 #[test]
-fn graph_a_tags_gates_keep_one_app_both_halves_and_no_other_project() {
+fn graph_a_tags_gates_keep_one_app_whole_and_no_other_project() {
     let only = only_app(&plan_of(&[], true), "pitcrew");
     assert_eq!(only["apps"], json!(["pitcrew"]));
-    assert_eq!(only["kinds"], json!({"pitcrew": ["rust", "ui"]}));
-    for k in ["crates", "ui", "conformance", "tools", "icons", "all"] {
+    assert_eq!(only["kinds"], json!({"pitcrew": ["rust"]}));
+    for k in ["crates", "conformance", "tools", "icons", "all"] {
         assert_eq!(only[k], false, "{k}");
     }
-    let rows: Vec<(String, bool, bool, String)> = legs(
+    let rows: Vec<(String, bool, String)> = legs(
         &only,
         MatrixOpts {
             narrow: true,
-            webkit: false,
             ..MatrixOpts::default()
         },
     )
@@ -222,7 +212,6 @@ fn graph_a_tags_gates_keep_one_app_both_halves_and_no_other_project() {
         (
             l["os"].as_str().unwrap().into(),
             l["rust"].as_bool().unwrap(),
-            l["ui"].as_bool().unwrap(),
             l["filter"].as_str().unwrap().into(),
         )
     })
@@ -230,9 +219,9 @@ fn graph_a_tags_gates_keep_one_app_both_halves_and_no_other_project() {
     assert_eq!(
         rows,
         [
-            ("ubuntu-latest".into(), true, true, "".into()),
-            ("windows-latest".into(), true, false, "".into()),
-            ("macos-latest".into(), true, false, "".into())
+            ("ubuntu-latest".into(), true, "".into()),
+            ("windows-latest".into(), true, "".into()),
+            ("macos-latest".into(), true, "".into())
         ]
     );
 }
@@ -421,7 +410,7 @@ fn graph_ci_yml_passes_every_field_of_a_matrix_leg_to_app_gates() {
         let re = regex::Regex::new(&format!(r"\$\{{\{{ matrix\.{key}( \|\| '[^']*')? \}}\}}")).unwrap();
         assert!(re.is_match(job), "ci.yml passes matrix.{key}");
     }
-    for input in ["app", "cargo", "prepare", "checks", "ui-checks", "rust", "ui", "filter"] {
+    for input in ["app", "cargo", "prepare", "checks", "rust", "filter"] {
         assert!(gates.contains(&format!("\n  {input}:\n")), "{input}");
     }
     assert!(job.contains("include: ${{ fromJSON(needs.plan.outputs.apps) }}"));
@@ -838,7 +827,6 @@ fn graph_a_per_machine_apps_installer_files_run_c91_and_the_shared_crates_sync_t
 fn graph_a_pull_request_narrows_nextest_to_the_reached_crates() {
     let narrow = || MatrixOpts {
         narrow: true,
-        webkit: false,
         ..MatrixOpts::default()
     };
     let lib = leg_rows(&run(&["apps/pitwall/app/src-tauri/src/lib.rs"]), narrow(), "pitwall");
@@ -1042,26 +1030,20 @@ fn graph_pitcrew_has_a_host_leg_per_os_with_the_rust_gates_only() {
         MatrixOpts::default(),
         "pitcrew",
     );
-    let rows: Vec<(String, bool, bool)> = rust
+    let rows: Vec<(String, bool)> = rust
         .iter()
-        .map(|l| {
-            (
-                l["os"].as_str().unwrap().to_string(),
-                l["rust"].as_bool().unwrap(),
-                l["ui"].as_bool().unwrap(),
-            )
-        })
+        .map(|l| (l["os"].as_str().unwrap().to_string(), l["rust"].as_bool().unwrap()))
         .collect();
     assert_eq!(
         rows,
         [
-            ("ubuntu-latest".to_string(), true, false),
-            ("windows-latest".to_string(), true, false),
-            ("macos-latest".to_string(), true, false)
+            ("ubuntu-latest".to_string(), true),
+            ("windows-latest".to_string(), true),
+            ("macos-latest".to_string(), true)
         ]
     );
     for host in rust.iter().filter(|l| l["os"] != LINUX) {
-        for k in ["prepare", "checks", "ui_checks"] {
+        for k in ["prepare", "checks"] {
             assert_eq!(host[k], "", "the host legs carry no commands: {k}");
         }
     }

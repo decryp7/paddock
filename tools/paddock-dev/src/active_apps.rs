@@ -206,7 +206,7 @@ pub fn apply(plan: &mut Value, inactive: &BTreeSet<String>) {
     plan["inactive"] = json!(inactive);
 }
 
-/// The apps active here and not at the run's base (made active by the change): each is planned in full, every leg and both halves,
+/// The apps active here and not at the run's base (made active by the change): each is planned in full, every leg and its Rust half,
 /// whatever the change reached, so the activating commit's run is the app's first full run. Returns them.
 pub fn resume(plan: &mut Value, base_active: &BTreeSet<String>, head_inactive: &BTreeSet<String>, apps: &BTreeSet<String>) -> Vec<String> {
     let resumed: Vec<String> = apps
@@ -226,7 +226,7 @@ pub fn resume(plan: &mut Value, base_active: &BTreeSet<String>, head_inactive: &
         if !plan["kinds"].is_object() {
             plan["kinds"] = json!({});
         }
-        plan["kinds"][app.as_str()] = json!(["rust", "ui"]);
+        plan["kinds"][app.as_str()] = json!(["rust"]);
         if let Some(graph) = plan["graph"].as_object_mut() {
             graph.remove(&format!("app:{app}"));
         }
@@ -385,7 +385,7 @@ mod tests {
 
     #[test]
     fn apply_takes_the_inactive_apps_out_and_lists_them() {
-        let mut plan = json!({"apps": ["a", "b"], "kinds": {"a": ["rust"], "b": ["ui"]}, "graph": {"app:a": {}, "crates": {}},
+        let mut plan = json!({"apps": ["a", "b"], "kinds": {"a": ["rust"], "b": []}, "graph": {"app:a": {}, "crates": {}},
                               "cargoOnly": ["app:a", "crates"]});
         apply(&mut plan, &["a".to_string()].into());
         assert_eq!(plan["apps"], json!(["b"]));
@@ -406,7 +406,7 @@ mod tests {
         // `a` is active here (not inactive) and was not at the base; `b` is inactive here.
         assert_eq!(resume(&mut plan, &BTreeSet::new(), &["b".to_string()].into(), &apps), ["a"]);
         assert_eq!(plan["apps"], json!(["a"]));
-        assert_eq!(plan["kinds"]["a"], json!(["rust", "ui"]));
+        assert_eq!(plan["kinds"]["a"], json!(["rust"]));
         assert!(plan["graph"].get("app:a").is_none() && plan["cargoOnly"] == json!([]));
         // Positive control: an app active at the base too is left to the change's own plan.
         let mut same = json!({"apps": []});

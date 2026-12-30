@@ -20,7 +20,7 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
     let mut x: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     x["graph"] = json!({"tests": {"vitest": ["app/src/**/*.spec.ts"]}, "smoke": {"phases": ["checks"], "nextest": "package(=x-core)"}});
     // A test runner line `./dev ci run` can give files to (an unknown one runs the phase whole).
-    x["ui"] = json!(["cd apps/x/app", "npx ng test --watch=false --coverage"]);
+    x["checks"] = json!(["cd apps/x/app", "npx ng test --watch=false --coverage"]);
     std::fs::write(&path, serde_json::to_string_pretty(&x).unwrap()).unwrap();
     // The app job's gates use a setup-only action (`node-caches`, declared in the fixture's inputs file): a change to it is plumbing.
     std::fs::write(

@@ -429,9 +429,9 @@ mod tests {
     }
 
     #[test]
-    fn an_app_leg_with_an_e2e_leg_renders_the_format_call_and_a_main_leg_does_not() {
+    fn an_app_leg_is_expected_under_its_name_and_an_empty_value_of_it_is_not_stored() {
         let apps = vec![
-            json!({"app": "dyno", "os": "ubuntu-latest", "e2e_leg": "e2e-1"}),
+            json!({"app": "dyno", "os": "ubuntu-latest", "filter": "package(=a)"}),
             json!({"app": "dyno", "os": "macos-latest", "e2e_leg": ""}),
         ];
         let planned = PlannedLegs {
@@ -439,11 +439,11 @@ mod tests {
             ..PlannedLegs::default()
         };
         let scope = Scope {
-            apps: ["dyno@ubuntu-latest:e2e-1".to_string(), "dyno@macos-latest".to_string()].into(),
+            apps: ["dyno@ubuntu-latest".to_string(), "dyno@macos-latest".to_string()].into(),
             ..Scope::default()
         };
         let map = expected_of(&model(), &test_outputs(&scope), &planned).unwrap();
-        assert_eq!(map["app dyno (ubuntu-latest, e2e-1)"].leg["e2e_leg"], "e2e-1");
+        assert_eq!(map["app dyno (ubuntu-latest)"].leg["os"], "ubuntu-latest");
         assert_eq!(map["app dyno (macos-latest)"].leg["app"], "dyno");
         assert!(
             !map["app dyno (macos-latest)"].leg.contains_key("e2e_leg"),

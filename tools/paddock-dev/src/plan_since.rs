@@ -916,16 +916,6 @@ impl SincePlan {
         out
     }
 
-    /// Whether the rerun needs the WebKit legs in the matrix: the WebKit job failed, an app's WebKit leg failed, or an app leg
-    /// that cannot be told failed (it may be the WebKit one). Without them a failed WebKit leg would not be found to rerun.
-    pub fn needs_webkit(&self) -> bool {
-        self.reruns.iter().any(|r| match r.key.as_deref() {
-            Some("e2e-webkit") => true,
-            Some("app") => r.leg.e2e_leg.as_deref().is_none_or(|e| e == "e2e-webkit"),
-            _ => false,
-        })
-    }
-
     /// The plan as JSON (`dev plan --since-run`).
     pub fn to_json(&self) -> Value {
         let jobs: Vec<Value> = self
@@ -1019,8 +1009,6 @@ impl SincePlan {
                         ("tests_only", json!("true")),
                         ("checks", json!("")),
                         ("rust_checks", json!("")),
-                        ("ui_checks", json!("")),
-                        ("ui", json!(false)),
                         ("notices", json!("false")),
                     ] {
                         l[k] = v;
@@ -1746,7 +1734,7 @@ mod tests {
     }
 
     fn leg(app: &str, os: &str, e2e: &str) -> Value {
-        json!({"app": app, "os": os, "e2e_leg": e2e, "filter": "", "checks": "x", "rust_checks": "y", "ui_checks": "z", "ui": true, "notices": "true"})
+        json!({"app": app, "os": os, "e2e_leg": e2e, "filter": "", "checks": "x", "rust_checks": "y", "notices": "true"})
     }
 
     #[test]
@@ -1845,7 +1833,6 @@ mod tests {
         // The narrowed macOS leg runs only its tests; the Windows leg (its log is not in the fixture) runs whole.
         assert_eq!(apps[0]["tests_only"], "true");
         assert_eq!(apps[0]["checks"], "");
-        assert_eq!(apps[0]["ui"], false);
         assert!(
             apps[0]["filter"]
                 .as_str()
@@ -1903,26 +1890,6 @@ mod tests {
                 Some((job.id.clone(), entry))
             })
             .collect()
-    }
-
-    #[test]
-    fn a_failed_webkit_job_or_webkit_leg_asks_for_the_webkit_legs() {
-        let app = |e2e: Option<&str>| Leg {
-            os: Some("ubuntu-latest".into()),
-            app: Some("x".into()),
-            e2e_leg: e2e.map(str::to_string),
-            shard: None,
-            part_label: None,
-            test_packages: None,
-            part_extra: None,
-        };
-        assert!(plan_of(vec![rerun("e2e-webkit", Leg::default())]).needs_webkit());
-        assert!(plan_of(vec![rerun("app", app(Some("e2e-webkit")))]).needs_webkit());
-        assert!(
-            plan_of(vec![rerun("app", Leg::default())]).needs_webkit(),
-            "an unknown leg may be the WebKit one"
-        );
-        assert!(!plan_of(vec![rerun("app", app(Some(""))), rerun("e2e", Leg::default())]).needs_webkit());
     }
 
     #[test]

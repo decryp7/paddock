@@ -398,8 +398,6 @@ pub const LEG_KEYS: &[&str] = &[
     "checks",
     "rust_checks",
     "host_rust_checks",
-    "ui_checks",
-    "last_packages",
     "windows_clippy",
     "notices",
     "process_patterns",
@@ -408,14 +406,9 @@ pub const LEG_KEYS: &[&str] = &[
     "test_browser_no_sandbox",
     "display",
     "rust",
-    "ui",
     "filter",
     "host_packages",
     "host_filter",
-    "e2e_checks",
-    "e2e_shard",
-    "e2e_leg",
-    "e2e_artifacts",
 ];
 
 const LINUX: &str = "ubuntu-latest";
@@ -427,9 +420,8 @@ fn join_lines(v: &Json, key: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The legs of one app: every half the change can reach (the model assumes the planner marks them, §2.4), the end-to-end
-/// legs per shard, and the WebKit leg when `webkit`.
-fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<String, String>>, String> {
+/// The legs of one app: every half the change can reach (the model assumes the planner marks them, §2.4).
+fn app_legs(app: &str, contract: &Json) -> Result<Vec<BTreeMap<String, String>>, String> {
     let has = |k: &str| {
         contract
             .get(k)
@@ -438,7 +430,7 @@ fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<Str
     if contract.get("workflow").is_some_and(|w| !w.is_null()) {
         return Ok(Vec::new());
     }
-    if !(contract.get("cargo").and_then(Json::as_str).is_some_and(|s| !s.is_empty()) || has("prepare") || has("checks") || has("ui")) {
+    if !(contract.get("cargo").and_then(Json::as_str).is_some_and(|s| !s.is_empty()) || has("prepare") || has("checks")) {
         return Ok(Vec::new());
     }
     let oses: Vec<String> = match contract.get("os").and_then(Json::as_array) {
@@ -455,7 +447,6 @@ fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<Str
         .filter(|c| !c.is_empty())
         .map(|c| shell::normalise(&format!("{dir}/{c}")).unwrap_or_default())
         .unwrap_or_default();
-    let s = |k: &str| contract.get(k).and_then(Json::as_str).unwrap_or("").to_string();
     let tb = |k: &str| {
         contract
             .get("testBrowser")
@@ -497,15 +488,6 @@ fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<Str
             ),
             ("host_packages", host_scope.packages.join(" ")),
             ("host_filter", host_scope.filter.clone()),
-            ("ui_checks", if linux { join_lines(contract, "ui") } else { String::new() }),
-            (
-                "last_packages",
-                contract
-                    .get("lastPackages")
-                    .and_then(Json::as_array)
-                    .map(|a| a.iter().filter_map(Json::as_str).collect::<Vec<_>>().join(" "))
-                    .unwrap_or_default(),
-            ),
             (
                 "windows_clippy",
                 flag(contract.get("windowsClippy").and_then(Json::as_bool).unwrap_or(false)),
@@ -533,44 +515,12 @@ fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<Str
                 flag(linux && contract.get("display").and_then(Json::as_bool).unwrap_or(false)),
             ),
             ("rust", "true".to_string()),
-            ("ui", flag(linux)),
             ("filter", String::new()),
-            ("e2e_checks", String::new()),
-            ("e2e_shard", String::new()),
-            ("e2e_leg", String::new()),
-            ("e2e_artifacts", if linux { s("e2eArtifacts") } else { String::new() }),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
         legs.push(m);
-    }
-    let base = legs.iter().find(|l| l["os"] == LINUX).cloned().unwrap_or_default();
-    let blank = |mut b: BTreeMap<String, String>, checks: String, shard: String, leg: String| {
-        for k in ["prepare", "checks", "ui_checks"] {
-            b.insert(k.to_string(), String::new());
-        }
-        for (k, v) in [("rust", "false"), ("ui", "false"), ("display", "false"), ("notices", "false")] {
-            b.insert(k.to_string(), v.to_string());
-        }
-        b.insert("e2e_checks".into(), checks);
-        b.insert("e2e_shard".into(), shard);
-        b.insert("e2e_leg".into(), leg);
-        b
-    };
-    if has("e2e") {
-        let shards = contract.get("e2eShards").and_then(Json::as_u64).unwrap_or(1).max(1);
-        for i in 1..=shards {
-            legs.push(blank(
-                base.clone(),
-                join_lines(contract, "e2e"),
-                format!("{i}/{shards}"),
-                format!("e2e-{i}"),
-            ));
-        }
-    }
-    if webkit && has("e2eWebkit") {
-        legs.push(blank(base, join_lines(contract, "e2eWebkit"), String::new(), "e2e-webkit".into()));
     }
     Ok(legs)
 }
@@ -845,7 +795,7 @@ impl Walker<'_> {
             return;
         }
         // The matrix: every combination, or one empty one.
-        let combos = self.combos(job, ctx);
+        let combos = self.combos(job);
         for combo in combos {
             let mut acc = outer.clone();
             let matrix_ref = combo.as_ref();
@@ -946,7 +896,7 @@ impl Walker<'_> {
         }
     }
 
-    fn combos(&mut self, job: &Job, ctx: &Context) -> Vec<Option<BTreeMap<String, String>>> {
+    fn combos(&mut self, job: &Job) -> Vec<Option<BTreeMap<String, String>>> {
         let Some(m) = &job.matrix else { return vec![None] };
         let mut out: Vec<BTreeMap<String, String>> = Vec::new();
         if !m.axes.is_empty() {
@@ -967,10 +917,8 @@ impl Walker<'_> {
         }
         out.extend(m.include.iter().cloned());
         if m.app_legs {
-            // The WebKit legs: a tag, the nightly and a manual ask (plan_ci::wants_webkit), never a branch or a push to main.
-            let webkit = !matches!(ctx.level, Level::Branch | Level::Main);
             for (name, c) in self.contracts {
-                match app_legs(name, c, webkit) {
+                match app_legs(name, c) {
                     Ok(legs) => out.extend(legs),
                     Err(e) => self.problems.push((format!("apps/{name}/paddock.ci.json"), e)),
                 }
@@ -1470,9 +1418,9 @@ mod tests {
     #[test]
     fn a_malformed_host_tests_is_an_error_of_the_model_not_a_silent_unscoped_leg() {
         let ok = serde_json::json!({"cargo": ".", "hostTests": {"add": [{"name": "a", "reason": "a reason here"}]}});
-        assert!(app_legs("x", &ok, false).is_ok());
+        assert!(app_legs("x", &ok).is_ok());
         let bad = serde_json::json!({"cargo": ".", "hostTests": {"ad": []}});
-        let e = app_legs("x", &bad, false).unwrap_err();
+        let e = app_legs("x", &bad).unwrap_err();
         assert!(e.contains("apps/x/paddock.ci.json") && e.contains("unknown `hostTests.ad`"), "{e}");
     }
 

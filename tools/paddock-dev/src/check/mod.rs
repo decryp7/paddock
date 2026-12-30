@@ -503,8 +503,6 @@ pub enum Needs {
     All,
     /// A Rust workspace.
     Rust,
-    /// A UI.
-    Ui,
 }
 
 impl Needs {
@@ -513,7 +511,6 @@ impl Needs {
         match self {
             Needs::All => "all",
             Needs::Rust => "rust",
-            Needs::Ui => "ui",
         }
     }
 }

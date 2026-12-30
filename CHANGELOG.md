@@ -9,6 +9,13 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-updater`: `UpdaterConfig::new` takes the app's `Product`, and `signature::verify_file` refuses a validly signed package whose signed file name belongs to another app. The apps of the family
   share one update key, so release information that named another app's package by mistake would have replaced the app by that one. Until now only `paddock-setup` compared the product.
 
+### The plan and the CI jobs of an app have no web half (roadmap 1706)
+
+- A contract's `ui`, `lastPackages`, `e2e`, `e2eShards`, `e2eWebkit` and `e2eArtifacts` are read by nobody; no contract holds one. `./dev plan` names no `ui` project, `kinds` is `["rust"]` or empty, and a leg has no `ui`,
+  `ui_checks`, `last_packages` or `e2e_*` field.
+- `ci.yml` has no input `webkit`, and `app-gates` has no step for the UI or for tests in a browser. An app that a change reaches only beside its Rust code still gets its `prepare`, its `checks` and, on Linux, its notices check.
+- The line `plan scope:` keeps its form, so runs from before stay readable. `$E2E_INDEX` is gone from `./dev ci run`, and `.gitea/actions/conformance`, which nothing used, is deleted.
+
 ### The shared web package is gone (roadmap 1706)
 
 - `ui/` (`@decryp7/paddock-ui`: tokens, components, styles, the gallery) and `tsconfig/` are deleted. `git show d4a3f7b985:ui/<path>` still shows a file. npm's workspace holds `conformance` alone.

@@ -359,7 +359,7 @@ fn the_job_model_knows_the_job_and_the_scope_never_expects_it() {
     assert!(!job.projects.is_empty(), "the job runs for a project by choice");
     let plan: serde_json::Value = serde_json::json!({"paddockDev": true, "crates": true, "ui": true, "conformance": true});
     let os: Vec<String> = paddock_dev::plan_ci::OS_LEGS.iter().map(|o| o.to_string()).collect();
-    let scope = paddock_dev::run_scope::scope_of(&m, &plan, &[], true, &os, &[]);
+    let scope = paddock_dev::run_scope::scope_of(&m, &plan, &[], &os, &[]);
     assert!(
         !scope.jobs.iter().any(|j| j.starts_with(JOB)),
         "a plan never expects the prebuild: {:?}",

@@ -43,8 +43,8 @@ or narrowed tests) and what a push to main does for the same tree (`need`), both
 ci.yml, `./dev ci scope` for debrief.yml and the shared plan action). `./dev ci verdict` counts a run only when `ran` covers `need`
 and the run is not a rerun; `ci reuse` asks it, so nothing else decides. A dispatch with `app` is one app only, a member run is
 narrowed, a reused or skipped run ran nothing: none is complete. The reason is printed ("it did not cover what a push to main does:
-apps ..."). A push to main's scope has no WebKit and no reference-app browser jobs since 2026-11-24 (the user's cut: the nightly runs
-them, as a `v*` tag and a manual run with `webkit` do), so a landing's full dispatch is complete without them. That is what lets a
+apps ..."). No job tests in a browser any more (decision 938 of 2026-12-23), so the line's `engines` is empty; runs before that
+name theirs, and the reader still compares them. A landing's full dispatch is therefore complete, which lets a
 landed branch's push to main reuse the landing's run (ER-49). `./dev ci verdict`'s hint
 of the last fully tested commit asks the same reader about each of main's newest commits, so a push that reused a landing run
 (partial itself) still names the commit the landing tested. The reader also checks that the run **ran what it declared** ("ran means ran", as GitHub's required checks:
@@ -169,7 +169,7 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
 nightly `installers (<App>, ...)` job, none since roadmap 1706); the landing hold (`nightly_hold::latest_for_hold`) holds only on the jobs it names as blocking.
 
 **Making an app active** is one line: add it to `active`. The planner reads the set at the run's base too: an app active here and
-not at the base is planned in full, every leg and both halves, whatever else the change reached, so the activating commit's own run
+not at the base is planned in full, every leg and its Rust half, whatever else the change reached, so the activating commit's own run
 is the app's first full run. Land it as its own member, watch that run, and fix what it finds before the next app comes back.
 Taking an app out again is the same line removed.
 

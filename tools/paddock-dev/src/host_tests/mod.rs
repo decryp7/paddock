@@ -445,16 +445,7 @@ pub fn read(contract: &Value, what: &str, derived: &Derived) -> Result<Option<Ho
     let Some(ex) = Exceptions::parse(contract, what)? else {
         return Ok(None);
     };
-    // The packages the contract keeps off the host legs by an older decision (`lastPackages`: a Tauri shell whose build overwrites a
-    // binary the other tests start) are not host packages, whatever the code says.
-    let last: BTreeSet<String> = contract
-        .get("lastPackages")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-        .unwrap_or_default();
-    let mut derived = derived.clone();
-    derived.packages.retain(|p| !last.contains(p));
-    let resolved = ex.resolved(&derived);
+    let resolved = ex.resolved(derived);
     let empty = resolved.as_object().is_some_and(|o| {
         o.values()
             .all(|v| v.as_array().is_some_and(Vec::is_empty) || v.as_object().is_some_and(serde_json::Map::is_empty))
@@ -653,14 +644,8 @@ mod tests {
             None,
             "no field, not scoped"
         );
-        let h = read(
-            &json!({"hostTests": {}, "lastPackages": ["shell"]}),
-            "x.json",
-            &derived(&["a", "shell"], &[]),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(h.scope("windows-latest").packages, ["a"], "the shell is tested last on Linux");
+        let h = read(&json!({"hostTests": {}}), "x.json", &derived(&["a"], &[])).unwrap().unwrap();
+        assert_eq!(h.scope("windows-latest").packages, ["a"]);
         assert!(resolved_covers(&json!({"modules": ["a::"]}), "a::b::") && !resolved_covers(&json!({"modules": ["a::"]}), "b::"));
         assert!(resolved_covers(&json!({"packages": ["p"]}), "p") && !resolved_covers(&json!({"packages": ["p"]}), "q"));
     }
