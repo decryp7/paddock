@@ -127,6 +127,7 @@ fn the_copies_of_the_rules_in_the_apps_are_in_order_after_a_numbering() {
     copy_tree(&from.join("docs/blocks"), &d.path().join("docs/blocks"));
     let head = "# An app\n\n<!-- paddock:block rules rev=00000000 -->\nold\n<!-- /paddock:block rules -->\n";
     put(d.path(), "apps/an-app/AGENTS.md", head);
+    put(d.path(), "apps/an-app/paddock.ci.json", "{}\n");
     put(d.path(), RULES_FILE, &RULES.replacen("# Rules\n", "# Rules\n\n## All\n", 1));
     git(d.path(), &["add", "--all"]);
     git(d.path(), &["commit", "-q", "-m", "an app"]);
