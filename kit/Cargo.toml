@@ -14,6 +14,7 @@ publish = false
 paddock-desktop = { path = "paddock-desktop" }
 paddock-kit = { path = "paddock-kit" }
 # The shared crates, without their `tauri` feature.
+paddock-bundle = { path = "../crates/paddock-bundle" }
 paddock-env = { path = "../crates/paddock-env" }
 paddock-testkit = { path = "../crates/paddock-testkit" }
 paddock-ipc = { path = "../crates/paddock-ipc" }

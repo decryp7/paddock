@@ -59,7 +59,13 @@ fn a_value_that_cannot_be_used_is_refused_with_its_field() {
         let why = Manifest::parse(&text).unwrap_err().to_string();
         assert!(why.contains(&format!("{field}: `")), "{is}: {why}");
     }
-    assert!(Manifest::parse(&"#".repeat(64 * 1024 + 1)).is_err());
+    let long = format!("{MANIFEST}#{}", " ".repeat(64 * 1024));
+    assert!(
+        Manifest::parse(&long)
+            .unwrap_err()
+            .to_string()
+            .contains("64 KiB")
+    );
 }
 
 #[test]

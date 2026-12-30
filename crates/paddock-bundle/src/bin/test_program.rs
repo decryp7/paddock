@@ -1,8 +1,10 @@
 //! The program that this crate's tests put into an app. It answers the self-test; under a name with `broken` in it, it fails it.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_proc::self_test::{Check, handle};
 
 fn main() {
+    paddock_proc::guardian::run_if_requested();
     let me = std::env::args().next().unwrap_or_default();
     let engine = Check::new("engine", move || {
         if me.contains("broken") {
