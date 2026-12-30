@@ -108,12 +108,12 @@ impl Places<'_> {
     fn of(&self, name: &str, numbers: Option<Numbers>) -> To {
         if name.bytes().all(|b| b.is_ascii_digit()) {
             return match numbers {
-                // conformance: dropped-error — a number too large for an entry is the number of none
+                // A number too large for an entry is the number of none.
                 Some(Numbers::Entry) => match name.parse() {
                     Ok(id) if self.entries.contains(&id) => To::Entry(id),
                     _ => To::Nothing,
                 },
-                // conformance: dropped-error — a number that large is above every entry
+                // A number too large to read is above every entry.
                 Some(Numbers::Run)
                     if name.len() >= RUN_DIGITS && name.parse().unwrap_or(u32::MAX) > self.last =>
                 {
@@ -170,7 +170,6 @@ impl Places<'_> {
 
 /// What is known; why something isn't stands once at the end of the page, not at each word.
 fn known<T>(of: &Seen<T>) -> Option<&T> {
-    // conformance: dropped-error — the board says the reason at its end
     of.as_ref().ok()
 }
 

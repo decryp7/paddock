@@ -632,7 +632,7 @@ impl Page<'_> {
                     To::Entry(id) => jump(&card_id(id), inner),
                     To::Run => match &self.beside.links.runs {
                         Ok(runs) => self.say.link(&format!("{runs}{word}"), inner),
-                        // conformance: dropped-error — the reason stands once at the end of the page
+                        // The reason stands once at the end of the page.
                         Err(_) => inner,
                     },
                     To::RoadmapFile(path) => self.to_file(&self.beside.links.roadmap, &path, inner),
@@ -654,7 +654,9 @@ impl Page<'_> {
                     inner
                 }
             }
-            _ => inner,
+            Ok(_) => inner,
+            // conformance: dropped-error — the reason stands once at the end of the page.
+            Err(_) => inner,
         }
     }
 
@@ -782,11 +784,10 @@ impl Page<'_> {
             }
         };
         let steps = |of: fn(&Steps) -> i64| {
-            // conformance: dropped-error — why it is not known stands on the item and at the end of the page
+            // Why it is not known stands on the item and at the end of the page.
             move |l: &Landed<'_>| l.steps.as_ref().ok().map(of)
         };
         let rounds = |w: &[&Landed<'_>]| {
-            // conformance: dropped-error — as above
             let known: Vec<usize> = w
                 .iter()
                 .filter_map(|l| Some(l.steps.as_ref().ok()?.rounds))
@@ -801,7 +802,6 @@ impl Page<'_> {
         let rows = [
             head,
             row("Landed", &|w| self.say.text(&w.len().to_string())),
-            // conformance: dropped-error — as above
             row("From start to main", &|w| {
                 middle(&|l| l.whole.as_ref().ok().copied(), w)
             }),
