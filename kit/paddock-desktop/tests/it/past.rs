@@ -323,7 +323,8 @@ fn remove_all_leaves_what_came_after_the_list_was_drawn(cx: &mut TestAppContext)
 #[gpui::test]
 fn a_time_that_no_calendar_has_is_not_known(cx: &mut TestAppContext) {
     let app = App::new(cx, None);
-    app.clock.advance_ms(i64::MAX as u64 / 4);
+    // About 19,000 years: more than a calendar has, and not more than Windows can count.
+    app.clock.advance_ms(600_000_000_000_000);
     app.come();
     app.say("a");
     assert!(app.page.shows("Time not known"));
