@@ -428,10 +428,6 @@ paths = ["docs/**", "diagrams/**", "*.md", "LICENSE*", ".gitea/**/*.md"]
 node = "doc"
 
 [[owner]]
-paths = ["spikes/**"]
-node = "none"
-
-[[owner]]
 paths = [".gitignore", ".editorconfig", ".DS_Store", ".gitea/ISSUE_TEMPLATE/**"]
 node = "none"
 

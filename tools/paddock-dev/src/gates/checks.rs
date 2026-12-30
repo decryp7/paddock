@@ -193,7 +193,7 @@ const SCRIPT_ROOTS: &[&str] = &["scripts/**", "conformance/**", "apps/*/scripts/
 const SCRIPT_NAMES: &[&str] = &["check-*.mjs", "check-*.sh", "check-*.ps1", "*.test.mjs"];
 
 fn ignored_path(p: &str) -> bool {
-    ["/node_modules/", "/fixtures/", "/vendor/", "/target/", "/spikes/"]
+    ["/node_modules/", "/fixtures/", "/vendor/", "/target/"]
         .iter()
         .any(|x| p.contains(x))
         || p.starts_with("node_modules/")

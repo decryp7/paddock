@@ -89,8 +89,8 @@ mod declared {
     #[test]
     fn the_gaps_close_on_the_declared_inputs() {
         let i = inputs();
-        // G3: a spike is not built, an unknown root file fails closed.
-        let s = run(&["spikes/dialog-hidden/Cargo.lock"], &i, &none);
+        // G3: a file that no build reads reaches nothing, an unknown root file fails closed.
+        let s = run(&[".gitea/ISSUE_TEMPLATE/bug.yaml"], &i, &none);
         assert!(s.nodes.is_empty() && !s.everything);
         assert!(run(&["mystery.cfg"], &i, &none).everything);
         // G7 and G8: a README under .gitea and a check-id reservation reach no project's tests.

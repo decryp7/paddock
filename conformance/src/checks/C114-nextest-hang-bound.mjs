@@ -16,7 +16,7 @@ import { error } from '../finding.mjs';
 export const SLOW_SECONDS = 60;
 /** The one guard: a test still running after this long is stopped and fails, in seconds (15 minutes, user decision 707). */
 export const GUARD_SECONDS = 900;
-const EXCLUDED = /(?:^|\/)(?:fuzz|vendor|spikes|research|fixture|fixtures|node_modules|target)\//;
+const EXCLUDED = /(?:^|\/)(?:fuzz|vendor|research|fixture|fixtures|node_modules|target)\//;
 const UNITS = { ms: 0.001, s: 1, m: 60, min: 60, h: 3600 };
 
 /** The seconds in a nextest duration such as "30s", "2m" or "500ms" (NaN when it is not one). */

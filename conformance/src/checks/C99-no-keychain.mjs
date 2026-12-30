@@ -3,7 +3,7 @@
 // waits with no time limit and no window.
 //
 // Built here (ADR 0057 §3, layers 1 and 2):
-// 1. Manifest scan of every Cargo.toml that ships (fuzz targets, research harnesses, spikes, tools/paddock-dev and
+// 1. Manifest scan of every Cargo.toml that ships (fuzz targets, research harnesses, tools/paddock-dev and
 //    conformance fixtures are not shipped). A table names a crate in its body (a dependency, a renamed one with `package`,
 //    a feature entry such as `paddock-secrets/keyring` or `paddock-secrets?/keyring`) or in its header
 //    (`[dependencies.keyring]`).
@@ -44,7 +44,7 @@ import { graphFindings, MACOS_ONLY_BANNED, ONE_DOOR, probeWorkspace, readGraph, 
 const cannotRead = (f) => unwaivable(f, 'not-measured');
 
 /** Paths that never ship: their manifests and sources are not checked. */
-const NOT_SHIPPED = [/(^|\/)fuzz\//, /^tools\/paddock-dev\//, /(^|\/)harness\//, /^spikes\//, /^conformance\//, /(^|\/)node_modules\//];
+const NOT_SHIPPED = [/(^|\/)fuzz\//, /^tools\/paddock-dev\//, /(^|\/)harness\//, /^conformance\//, /(^|\/)node_modules\//];
 
 const OFF_MACOS = new Set(['not(target_os = "macos")', 'windows', 'target_os = "windows"', 'target_os = "linux"']);
 const EXEMPT = new Set(['paddock-secrets', 'paddock-workspace-hack']);
