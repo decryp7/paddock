@@ -8,7 +8,7 @@ use crate::{
 use paddock_download::{Config, Downloader, Get, Headers, Response, Transport, TransportError};
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Condvar, Mutex};
 
 const MANIFEST: &str = "https://updates.test/latest.json";
@@ -66,6 +66,8 @@ impl paddock_jobs::EventSink for NoEvents {
 struct FakeInstaller {
     calls: Mutex<Vec<bool>>,
     works: bool,
+    /// As the installer of Windows does, on every system.
+    starts_itself: AtomicBool,
 }
 
 impl FakeInstaller {
@@ -73,6 +75,7 @@ impl FakeInstaller {
         Arc::new(FakeInstaller {
             calls: Mutex::new(Vec::new()),
             works,
+            starts_itself: AtomicBool::new(false),
         })
     }
 }
@@ -87,6 +90,10 @@ impl Installer for FakeInstaller {
                 detail: "the disk is full".into(),
             })
         }
+    }
+
+    fn starts_the_new_version(&self) -> bool {
+        self.starts_itself.load(Ordering::SeqCst)
     }
 }
 
@@ -211,6 +218,18 @@ fn the_exit_installs_a_verified_update_once_and_says_whether_the_app_starts_agai
     assert_eq!(
         r.updates.at_exit(),
         ExitAction::Installed { relaunch: true }
+    );
+    assert_eq!(*installer.calls.lock().unwrap(), [true]);
+
+    // An installer that starts the new version itself: it must not start twice.
+    let installer = FakeInstaller::new(true);
+    installer.starts_itself.store(true, Ordering::SeqCst);
+    let r = plain(Installs::With(installer.clone()));
+    r.ready();
+    r.updates.updater.prepare_restart().unwrap();
+    assert_eq!(
+        r.updates.at_exit(),
+        ExitAction::Installed { relaunch: false }
     );
     assert_eq!(*installer.calls.lock().unwrap(), [true]);
 
