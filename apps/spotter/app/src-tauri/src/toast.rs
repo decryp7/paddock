@@ -21,7 +21,7 @@ pub const WATCH_KEY: &str = "watchId";
 
 const OPEN: &str = "open";
 const SEEN: &str = "seen";
-/// The id for for a click on the toast itself.
+/// The id for a click on the toast itself.
 const TAP: &str = "tap";
 
 /// What the user asked for on a toast.

@@ -120,7 +120,7 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    /// The table shared with the UI's `units.spec.ts`: both sides must produce exactly these texts.
+    /// Exactly these texts: the UI writes the same ones.
     #[test]
     fn agrees_with_the_shared_case_table() {
         let table: Value = serde_json::from_str(include_str!("../units-cases.json")).expect("units-cases.json is JSON");

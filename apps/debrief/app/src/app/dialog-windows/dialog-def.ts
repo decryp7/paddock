@@ -16,7 +16,7 @@ export function defineDialog<const Id extends string, C, R>(spec: DialogSpec<Id,
 /**
  * The commands every dialog window of Debrief calls whatever it shows, besides the kit's own (taking its input,
  * answering, sizing): the UI state sync with the host, theme and display settings, logging and the activity log.
- * A dialog never lists these. `check-dialog-commands.mjs` derives them from the shell and the base providers.
+ * A dialog never lists these.
  */
 export const DIALOG_BASE_COMMANDS: readonly string[] = ['capture_window_image', 'diagnostics_settings', 'recent_list', 'save_error_snapshot', 'window_ready'];
 
@@ -36,7 +36,6 @@ export const DIALOG_SYNC_COMMANDS: readonly string[] = ['live_state', 'workspace
 /**
  * Commands the providers of a backend group send by themselves when a window boots with it (the AI status store asks the
  * engine for its status as soon as it exists). Every dialog that names the group may send them; a dialog never lists them.
- * `dialog-commands-boot.spec.ts` finds them: it boots every dialog over the real Tauri backends and records what is sent.
  */
 export const DIALOG_BACKEND_COMMANDS: Readonly<Partial<Record<DialogBackend, readonly string[]>>> = {
   ai: ['ai_status'],

@@ -2834,6 +2834,7 @@ dependencies = [
  "jiff",
  "paddock-env",
  "paddock-secrets",
+ "paddock-testkit",
  "serde",
  "serde_json",
  "spotter-core",

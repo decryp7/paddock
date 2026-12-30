@@ -136,7 +136,7 @@ at 16 and in the tray. The rendering rules are in `STYLE.md`.
 
 ## Seam scan
 
-`node tools/build.mjs` fails when a master has a hard seam in the tile (`tools/scan.mjs`, tests in `tools/scan.test.mjs`, `npm test`).
+`node tools/build.mjs` fails when a master has a hard seam in the tile (`tools/scan.mjs`).
 For every icon and both masters it renders the tile background alone (`masterSvg(app, { bare: true })`: no glyph, no livery sweep) at
 1024 px and walks each pixel column. A pixel is tile body when it and the pixels 8 px left, right, above and below are fully opaque (this
 drops the rounded edge, its rim strokes and the drop shadow); no channel may change by more than 3 levels between adjacent body pixels.
@@ -151,7 +151,6 @@ cd icons
 npm run all                  # everything: SVG, PNG, tray, Tauri sets, .ico, preview, screenshots
 ONLY=pacenotes node tools/build.mjs   # one app (or ONLY=paddock for the umbrella mark)
 node tools/install.mjs                # copy the built sets into the apps and the docs (--check only compares)
-npm test                              # seam scan, coverage at 16 and in the tray, tray alpha, docs copies
 node tools/umbrella-sheet.mjs <dir>   # review renders: the umbrella beside the apps, small frames, tray
 ```
 
@@ -165,7 +164,7 @@ Each `<app>/tauri/` folder is a drop-in replacement for the app's `src-tauri/ico
 embed the 18 pt @2x template and the 32 px light and dark PNGs. `node tools/install.mjs` copies both into each app in its own layout
 (Pitwall maps its tray states Idle, Busy, Paused, Unavailable to serving, busy, idle, error) and the in-app copies (favicons, brand
 logos). The ecosystem image and the app posters inline the 60 frame (`<app>/<app>-60.svg`, copied to `docs/images/src/icons/`;
-`npm test` fails when a copy is stale); then run `node docs/images/src/ecosystem.mjs --png` and
+`node tools/install.mjs --check` fails when a copy is stale); then run `node docs/images/src/ecosystem.mjs --png` and
 `PADDOCK_APPS=$PWD/../apps node docs/images/src/app-poster.mjs all --png`.
 
 ## Chosen direction: Enamel

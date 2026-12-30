@@ -413,7 +413,7 @@ moved_to = "nothing: no app carries a copy of the publishing scripts any more; t
 
 [[retired]]
 id = "C56"
-commit = "3909849cf0"
+commit = "037885511d"
 moved_to = "the bundler of the GPUI apps, which sets the commit and the date of a build itself and checks that a built app shows them (roadmap 1597)"
 
 [[retired]]
@@ -469,7 +469,7 @@ moved_to = "nothing: warnings only and no CI line ran it; ADR 0019's limit list 
 [[retired]]
 id = "C03"
 commit = "8f044def2"
-moved_to = "icons/tools/iso-family.test.mjs checks that the artwork fills the canvas; run it by hand (`npm test -w icons`), because no CI job runs it since ci.yml's ui job is gone (roadmap 1706); the app icon hashes stay a review rule"
+moved_to = "nothing checks that the artwork fills the canvas since roadmap 1706, and no icon is built until the icon tools are Rust and check it (roadmap 1597); the app icon hashes stay a review rule"
 
 [[retired]]
 id = "C04"

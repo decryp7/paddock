@@ -41,7 +41,7 @@ export const READ_RETRY_CLOCK = new InjectionToken<ReadRetryClock>('PADDOCK_READ
 
 /**
  * What a store declares about its request status (ADR 0058), as the argument of `withRequestStatus`. Every store
- * declares one; the spec `request-status-stores.spec.ts` checks each declaration against the store's behaviour.
+ * declares one.
  */
 export type ReadPolicy =
   /**

@@ -10,7 +10,7 @@ crates/spotter-sources   source adapters behind the ReleaseSource port (folders,
 crates/spotter-engine    the engine: watches, scheduler, SQLite store, notifications
 crates/spotter-render    the supervised Chromium renderer behind the PageRenderer trait (ADR 0002)
 app/src-tauri            the app without its window: start, tray, notifications, jobs (the web window is gone, roadmap 1706)
-scripts/                 pin-chromium.mjs, install-test-browser.mjs, ci/check-icons.mjs (each with a .test.mjs); commit lint, latest.json, publish, bundle verify and check-index are the shared kit in conformance/
+scripts/                 pin-chromium.mjs, install-test-browser.mjs, ci/check-icons.mjs (each with a .test.mjs); the checks shared by all apps are ./dev and conformance/
 docs/adr/                architecture decisions
 .gitea/workflows/        CI
 ```

@@ -132,6 +132,7 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_testkit::wait::wait_until;
     use spotter_engine::clock::{Clock, SystemClock};
     use spotter_engine::secrets::MemorySecrets;
 
@@ -146,12 +147,18 @@ mod tests {
     }
 
     fn started(override_dir: Option<String>, data_dir: PathBuf, on_change: impl Fn(&Engine) + Send + 'static) -> Shared {
-        let place = Place {
-            override_dir,
-            data_dir,
-            downloads: None,
-            version: "0.0.0".into(),
-        };
+        started_at(
+            Place {
+                override_dir,
+                data_dir,
+                downloads: None,
+                version: "0.0.0".into(),
+            },
+            on_change,
+        )
+    }
+
+    fn started_at(place: Place, on_change: impl Fn(&Engine) + Send + 'static) -> Shared {
         let desktop = Desktop {
             toast: Arc::new(Silent),
             opener: Arc::new(Silent),
@@ -179,6 +186,45 @@ mod tests {
         assert!(notifications_paused(&state.engine));
         state.stop();
         assert!(*state.stop.borrow());
+    }
+
+    /// Nobody asks for the first check: the scheduler does it. A download by the watch is then in the history. What the user
+    /// downloads by hand gets a folder of its own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_checks_by_itself_and_keeps_a_watchs_download_in_the_history() {
+        let (data, share, downloads) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        std::fs::write(share.path().join("app-1.2.0.zip"), b"old").unwrap();
+        let into = data.path().join("into");
+        let id = {
+            let services = Services::new(Arc::new(MemorySecrets::new()));
+            let engine = Engine::open(EngineConfig::new(data.path(), "0.0.0"), services).unwrap();
+            let mut spec = engine.presets()[0].spec.clone();
+            spec.name = "App".into();
+            spec.source = spotter_core::source::SourceConfig::new("folder", &[("path", share.path().to_str().unwrap())]);
+            spec.actions = vec![spotter_core::action::Action::download(into.to_str().unwrap(), false)];
+            engine.save_watch(spec, &Default::default()).unwrap().id
+        };
+        let place = Place {
+            override_dir: None,
+            data_dir: data.path().into(),
+            downloads: Some(downloads.path().into()),
+            version: "0.0.0".into(),
+        };
+        let state = started_at(place, |_| {});
+        wait_until("the first check", || state.engine.get_watch(&id).unwrap().summary.latest.is_some());
+        std::fs::write(share.path().join("app-1.3.0.zip"), b"new").unwrap();
+        state.engine.check_now(Some(&id)).await.unwrap();
+        wait_until("the download in the history", || {
+            let events = state.engine.events(20, None).unwrap();
+            events.iter().any(|e| e.kind == "download-finished")
+        });
+        assert_eq!(std::fs::read(into.join("app-1.3.0.zip")).unwrap(), b"new");
+        assert_eq!(state.default_downloads, downloads.path().join("Spotter"));
+        state.stop();
     }
 
     #[tokio::test]
