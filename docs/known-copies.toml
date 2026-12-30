@@ -979,12 +979,6 @@ adr = "0041"
   delete_by = "spotter-v1.2.0"
   note = "As Pitcrew's."
 
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/testing/helpers.ts"]
-  symbols = ["item:settle"]
-  owner = "debrief"
-  delete_by = "debrief-v1.3.0"
-  note = "As Pitcrew's."
 # Per-machine Windows install (family ADR 0053)
 # =====================================================================================================================
 

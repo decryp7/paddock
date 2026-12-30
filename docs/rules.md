@@ -215,8 +215,8 @@ every open origin branch), which replaces every citation and sets the rule field
 ## Test isolation (user, 2026-10-29)
 49. **Specs never wait a fixed number of event-loop turns and never leave a patch behind.** Specs of one bundle share a
     page (the Angular builder runs Vitest with `isolate: false`), so: (a) wait on the condition, never on a count of
-    turns or timers: Debrief's `openDialog()` (`testing/helpers.ts`) waits
-    with `vi.waitFor` for a lazily loaded dialog and fails when none opens; (b) an optional chain never performs a
+    turns or timers: wait with `vi.waitFor` for a lazily loaded dialog, and
+    fail when none opens; (b) an optional chain never performs a
     test's action (no `stack().at(-1)?.ref.close()`): a missing thing must fail the test; (c) a patch on a prototype is
     a `vi.spyOn`, put back by `restoreMocks` and by a global `afterEach(vi.restoreAllMocks)`, never an assignment,
     `Object.defineProperty` or `Object.assign` on it. C71 and C154 check (a), and C154 that faked timers are put back; the lint that

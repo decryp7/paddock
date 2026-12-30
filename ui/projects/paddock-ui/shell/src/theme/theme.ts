@@ -70,7 +70,7 @@ const BOUNDARY_PAIRS: readonly (readonly [string, string])[] = [
 /**
  * Defects of a theme pack, as sentences. Structural checks always run (id, name, token names and values, limits); the
  * contrast checks run on every pair whose two colours the pack sets (with `common` merged under each scheme), so a pack
- * that recolours text and surfaces is measured by the same targets as the shell's own tokens (test/tokens). Pure.
+ * that recolours text and surfaces is measured by the same targets as the shell's own tokens. Pure.
  */
 export function themeProblems(def: unknown): string[] {
   if (typeof def !== 'object' || def === null) return ['is not a theme definition'];

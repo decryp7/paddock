@@ -91,7 +91,7 @@ fn graph_a_shared_crate_marks_crates_and_every_app_whose_cargo_graph_reaches_it_
     assert_eq!(r["crates"], true);
     assert_eq!(
         r["ui"], true,
-        "ui cause-codes.spec.ts scans the shared crates for health cause codes"
+        "ui holds types that the shared crates generate"
     );
     assert_eq!(names(&r["apps"]), ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]);
     assert_eq!(r["kinds"]["pitwall"], json!(["rust"]));

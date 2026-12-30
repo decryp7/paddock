@@ -1,8 +1,7 @@
 // C98: a store's temporary opt-out of the read retry ends on time (ADR 0058, rule 30). In the shared UI
 // (`ui/projects/paddock-ui`, specs skipped), a `withRequestStatus({ retry: false, kind: 'temporary', ... })` names `until`, the
-// date (YYYY-MM-DD) by which the store adopts the retry; a missing date, or one before today, is an error. The unit spec
-// `request-status-stores.spec.ts` checks the declaration itself; the calendar lives here, so the unit suite never turns red
-// by date. Adopt the retry (`retry: true`), or move the date with a reason in the commit.
+// date (YYYY-MM-DD) by which the store adopts the retry; a missing date, or one before today, is an error.
+// Adopt the retry (`retry: true`), or move the date with a reason in the commit.
 import { error } from '../finding.mjs';
 
 const SOURCE = /^ui\/projects\/paddock-ui\/.*\.ts$/;
