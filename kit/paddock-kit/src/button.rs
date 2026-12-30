@@ -3,8 +3,8 @@
 use crate::theme::Theme;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, BoxShadow, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, accesskit, point, px, transparent_black,
+    App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, accesskit, div, px, transparent_black,
 };
 use gpui_kit::base::Button as Plain;
 
@@ -17,8 +17,10 @@ pub enum Kind {
     Ordinary,
     /// One that stays in the background, such as "Cancel" or an action in a row.
     Quiet,
-    /// One that destroys something.
+    /// One that destroys something, or asks before it does.
     Danger,
+    /// The one main action of a question before something is destroyed. Nowhere else.
+    Destroy,
 }
 
 /// How a button is now.
@@ -54,6 +56,7 @@ impl Face {
             Kind::Ordinary => (c.surface_2, c.text, c.border_strong),
             Kind::Quiet => (none, c.text_muted, none),
             Kind::Danger => (c.surface_2, c.danger, c.border_strong),
+            Kind::Destroy => (c.danger_fill, c.on_danger, none),
         };
         let face = Self {
             fill,
@@ -69,8 +72,8 @@ impl Face {
                 edge: t.accent.text,
                 weight: FontWeight::SEMIBOLD,
             },
-            // Half of an accent would still look like a button that works.
-            (State::Off, Kind::Main) => Self {
+            // Half of a strong colour would still look like a button that works.
+            (State::Off, Kind::Main | Kind::Destroy) => Self {
                 fill: none,
                 text: c.text_subtle.opacity(0.75),
                 edge: c.border_strong,
@@ -84,6 +87,33 @@ impl Face {
             },
         }
     }
+}
+
+/// The ring of the focus and its distance from what has it.
+const RING: f32 = 2.0;
+const RING_GAP: f32 = 2.0;
+
+/// The focus that an element of this name keeps, for a part that gets none from its caller.
+pub fn own_focus(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+    window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle()).read(cx).clone()
+}
+
+/// The ring around what has the focus, `outside` its edge (less than nothing: inside), while the person uses the keyboard. The element that
+/// takes it is `relative`.
+pub fn focus_ring(focus: &FocusHandle, outside: Pixels, window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
+    let t = Theme::get(cx);
+    (focus.is_focused(window) && window.last_input_was_keyboard()).then(|| {
+        div()
+            .debug_selector(|| "focus-ring".into())
+            .absolute()
+            .top(-outside)
+            .right(-outside)
+            .bottom(-outside)
+            .left(-outside)
+            .rounded(t.radius.control + outside.max(px(0.0)))
+            .border(px(RING))
+            .border_color(t.accent.text)
+    })
 }
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -140,9 +170,12 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = self.focus.unwrap_or_else(|| own_focus(&self.id, window, cx));
+        // Outside the button's own edge of one pixel.
+        let ring = focus_ring(&focus, px(RING_GAP + RING + 1.0), window, cx);
         let t = Theme::get(cx);
-        let (c, ring) = (&t.colors, t.accent.text);
+        let c = &t.colors;
         let state = match (self.off, self.chosen) {
             (true, _) => State::Off,
             (false, Some(true)) => State::Chosen,
@@ -152,6 +185,7 @@ impl RenderOnce for Button {
         let (hover, pressed) = match (state, self.kind) {
             (State::Chosen, _) => (face.fill, face.fill),
             (_, Kind::Main) => (t.accent.fill_hover, t.accent.fill_hover),
+            (_, Kind::Destroy) => [c.danger_fill.blend(c.on_danger.opacity(0.08)); 2].into(),
             (_, Kind::Quiet) => (c.hover, c.pressed),
             _ => (c.surface_2.blend(c.text.opacity(0.07)), c.surface_2.blend(c.pressed)),
         };
@@ -172,19 +206,12 @@ impl RenderOnce for Button {
             .whitespace_nowrap()
             .hover(|s| s.bg(hover).text_color(hover_text))
             .active(|s| s.bg(pressed))
-            .focus_visible(|s| {
-                s.border_color(ring).shadow(vec![BoxShadow {
-                    color: ring,
-                    offset: point(px(0.0), px(0.0)),
-                    blur_radius: px(0.0),
-                    spread_radius: px(1.0),
-                    inset: false,
-                }])
-            })
             .when(self.off, |b| b.cursor_not_allowed())
             .when_some(self.chosen, |b, chosen| b.aria_toggled(accesskit::Toggled::from(chosen)))
-            .when_some(self.focus, |b, focus| b.track_focus(&focus))
+            .track_focus(&focus)
+            .relative()
             .when_some(self.on_click, |b, f| b.on_click(f))
             .child(self.label)
+            .children(ring)
     }
 }

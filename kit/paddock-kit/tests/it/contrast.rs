@@ -171,7 +171,7 @@ fn marks_and_edges_are_seen() {
 
 #[test]
 fn a_button_shows_what_it_is() {
-    let kinds = [Kind::Main, Kind::Ordinary, Kind::Quiet, Kind::Danger];
+    let kinds = [Kind::Main, Kind::Ordinary, Kind::Quiet, Kind::Danger, Kind::Destroy];
     for (scheme, t) in both() {
         let c = t.colors;
         for back in [c.bg, c.surface_1, c.surface_2] {

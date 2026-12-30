@@ -2,7 +2,7 @@ use gpui::button::{Button, Kind};
 use gpui::path::path;
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look, Theme};
-use gpui::{App, AppContext, Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, WindowOptions, div};
+use gpui::{App, AppContext, Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, WindowOptions, div, px};
 
 /// Counts the clicks on its buttons.
 struct Parts(usize);
@@ -36,9 +36,12 @@ fn a_button_that_is_off_does_nothing_and_a_path_shows_itself_whole(cx: &mut Test
     assert_eq!(clicks(), 0);
     page.click("on");
     assert_eq!(clicks(), 1);
-    // The focus is on the button now.
+    // The focus is on the button now. Its ring shows with the keyboard only, with a gap of two pixels.
+    assert!(!page.shows("focus-ring"));
     page.press("enter").press("space");
     assert_eq!(clicks(), 3);
+    let (button, ring) = (page.bounds("on").unwrap(), page.bounds("focus-ring").unwrap());
+    assert_eq!(ring, button.dilate(px(4.0)));
     assert_eq!(
         page.bounds("on").unwrap().size.height,
         cx.read(|cx| Theme::get(cx).density.button_height)
