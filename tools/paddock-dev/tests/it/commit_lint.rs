@@ -279,15 +279,21 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// A repository whose commits carry `messages`, oldest first: built once for each list, copied for the test.
-fn repo(messages: &[&str]) -> tempfile::TempDir {
-    let made = template_with("commit-lint", include_str!("commit_lint.rs"), messages, |b, _, messages| {
-        git(b, &["init", "-q", "-b", "main"]);
-        lf_only(b);
-        for m in messages {
-            git(b, &["commit", "-q", "--allow-empty", "-m", m]);
-        }
-    });
+/// A repository whose commits carry `messages`, oldest first: built once for each `name`, copied for the test. Another list needs another
+/// name: a template that is built removes those of its own name with other contents, also while another test copies one.
+fn repo(name: &str, messages: &[&str]) -> tempfile::TempDir {
+    let made = template_with(
+        &format!("commit-lint-{name}"),
+        include_str!("commit_lint.rs"),
+        messages,
+        |b, _, messages| {
+            git(b, &["init", "-q", "-b", "main"]);
+            lf_only(b);
+            for m in messages {
+                git(b, &["commit", "-q", "--allow-empty", "-m", m]);
+            }
+        },
+    );
     let d = tempfile::tempdir().unwrap();
     copy_tree(&made, d.path());
     d
@@ -354,7 +360,7 @@ fn commit_lint_subject_checks_a_subject_before_committing_through_the_conformanc
 }
 
 fn waiver_repo(waiver: Option<&dyn Fn(&str) -> String>) -> (tempfile::TempDir, String) {
-    let d = repo(&["feat: one", "wip: not conventional", "fix: three"]);
+    let d = repo("waiver", &["feat: one", "wip: not conventional", "fix: three"]);
     let s = sha(d.path(), "HEAD~1");
     if let Some(w) = waiver {
         std::fs::write(d.path().join("paddock.waivers.toml"), w(&s)).unwrap();
@@ -411,7 +417,7 @@ fn commit_lint_range_a_waiver_with_a_date_does_not_apply_and_an_unused_or_other_
 
 #[test]
 fn commit_lint_first_parent_also_lints_the_merge_commit_itself() {
-    let d = repo(&["feat: one"]);
+    let d = repo("one", &["feat: one"]);
     let base = sha(d.path(), "HEAD");
     git(d.path(), &["checkout", "-q", "-b", "f"]);
     git(d.path(), &["commit", "-q", "--allow-empty", "-m", "wip: branch work"]);
@@ -445,7 +451,7 @@ fn commit_lint_first_parent_also_lints_the_merge_commit_itself() {
 
 #[test]
 fn commit_lint_range_tells_an_existing_commit_to_be_reworded() {
-    let d = repo(&["feat: ok", &format!("feat: {}", "y".repeat(100))]);
+    let d = repo("too-long", &["feat: ok", &format!("feat: {}", "y".repeat(100))]);
     let (code, out) = range(d.path(), "HEAD~1..HEAD");
     assert_eq!(code, 1);
     assert!(
@@ -456,13 +462,16 @@ fn commit_lint_range_tells_an_existing_commit_to_be_reworded() {
 
 /// A history with re-lands before and after the commit that introduces the rule.
 fn reland_history() -> (tempfile::TempDir, String) {
-    let d = repo(&[
-        "feat: one",
-        "revert: reapply old one",
-        "feat: the rule lands",
-        "revert(ci): reapply new one",
-        "Reapply \"feat: fine\"\n\nThis reverts commit 0123456789abcdef0123456789abcdef01234567.",
-    ]);
+    let d = repo(
+        "reland",
+        &[
+            "feat: one",
+            "revert: reapply old one",
+            "feat: the rule lands",
+            "revert(ci): reapply new one",
+            "Reapply \"feat: fine\"\n\nThis reverts commit 0123456789abcdef0123456789abcdef01234567.",
+        ],
+    );
     let rule = sha(d.path(), "HEAD~2");
     (d, rule)
 }
@@ -474,7 +483,7 @@ fn commit_lint_range_judges_a_reland_that_descends_from_the_rule_commit_and_only
     assert_eq!(code, 1);
     assert_eq!(out.lines().filter(|l| l.contains("git revert <sha>")).count(), 1, "{out}");
     assert!(!out.contains("old one"), "{out}");
-    let clean = repo(&["feat: one", "revert: reapply old one", "feat: the rule lands"]);
+    let clean = repo("reland-clean", &["feat: one", "revert: reapply old one", "feat: the rule lands"]);
     let clean_rule = sha(clean.path(), "HEAD");
     assert_eq!(lint_main(&["--range", "HEAD~2..HEAD"], clean.path(), &clean_rule, false).0, 0);
     // The rule's commit missing from the clone is "not measured", said aloud; in CI it fails.
@@ -485,6 +494,24 @@ fn commit_lint_range_judges_a_reland_that_descends_from_the_rule_commit_and_only
     let (code, out) = lint_main(&["--range", "HEAD~4..HEAD"], d.path(), &lost_rule, true);
     assert_eq!(code, 1, "in CI it fails");
     assert!(out.contains("not measured") && out.contains("fetch-depth: 0"), "{out}");
+}
+
+/// The program itself, in a repository that lacks the rule's commit: whether the rule holds for this commit is not known. In CI that is
+/// a failure, on a person's machine a warning.
+#[test]
+fn a_clone_without_the_rules_commit_fails_in_ci_and_warns_elsewhere() {
+    let d = repo("no-rule-commit", &["feat: first", "revert: reapply x"]);
+    for (ci, code, word) in [("true", 1, "re-land"), ("", 0, "warning:")] {
+        let out = crate::dev_bin::command()
+            .args(["conformance", "commit-lint", "--range", "HEAD~1..HEAD"])
+            .current_dir(d.path())
+            .env("CI", ci)
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(code), "CI={ci}: {said}");
+        assert!(said.contains(word) && said.contains(&RELAND_RULE_COMMIT[..10]), "CI={ci}: {said}");
+    }
 }
 
 /// In a cut clone git answers "no" to "does it descend from the rule's commit?" although the way may lie behind the cut.
@@ -503,7 +530,7 @@ fn a_history_that_git_cannot_answer_for_is_not_known_and_never_no() {
 
 #[test]
 fn a_range_that_git_cannot_read_is_said_with_gits_words() {
-    let d = repo(&["feat: one"]);
+    let d = repo("one", &["feat: one"]);
     let (code, out) = range(d.path(), "nowhere..HEAD");
     assert_eq!(code, 2);
     assert!(out.starts_with("commit-lint: ") && out.contains("nowhere..HEAD"), "{out}");
