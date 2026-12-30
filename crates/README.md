@@ -1434,7 +1434,8 @@ file.save(&loaded.value)?;                                // atomic; refused whe
 - `VersionedFile`: JSON object with a top-level `version` (missing = 1). Missing gives defaults; damaged gives the valid `.bak`
   or defaults, with the file kept as `<name>.corrupt-<time>` (newest 5); newer is untouched, defaults, saves refused with a
   clear error; older runs the `with_migration(from, step)` chain once, writes the new format and keeps `<name>.v<from>.bak`.
-  Saves write a temporary file, fsync, rename; the previous good file becomes `.bak` (a damaged one never replaces it).
+  Saves write a temporary file, fsync, rename; the previous good file becomes `.bak` (a damaged one never replaces it). A save looks
+  at the file first: a damaged one is set aside or the save is refused, and one that the last load couldn't use is never written over.
   `write_atomic` is the same replace for non-JSON files.
 - Answers that may be unknown: `there(path.metadata())` is `Yes`, `No` or `NotKnown(why)`, in the place of `Path::exists`, which takes an error for
   "no". `var(name)` reads one variable and warns when its value is no Unicode. `nobody_waits(sender.send(x))` is for a message whose reader may be gone.
