@@ -1282,8 +1282,13 @@ mod tests {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let login = crate::testrig::FakeLogin::new(tmp.path());
         let (link, left) = with_a_left_agent(&login, tmp.path());
+        // As the agent's program does it: asked to exit, it ends and frees the folder.
+        let ends = std::thread::spawn(move || {
+            paddock_testkit::wait::wait_until("the agent is asked to exit", || left.stopped());
+            left.stop();
+        });
         assert_eq!(quit_plainly(&link, &login, StopTimings::default()), Ok(()));
-        assert!(left.stopped(), "nothing measures after \"Quit Dyno\"");
+        ends.join().unwrap();
     }
 
     #[test]
