@@ -1,7 +1,7 @@
 use super::super::super::report::{Counted, LeftOut, Outcome};
 use super::super::sample::{job, read, report};
 use super::*;
-use crate::shown::Shown;
+use crate::shown::{Known, Shown};
 
 const NOTHING: &str = "Every test that ran could check what it is for, and nothing is missing.";
 
@@ -13,6 +13,16 @@ fn after(change: impl FnOnce(&mut NotMeasured)) -> String {
     let mut report = two_jobs();
     change(report.not_measured.as_mut().unwrap());
     read(&section(&report))
+}
+
+fn blinds(n: usize) -> Vec<BlindTest> {
+    let befores = [Ok(Before::Also(6)), Ok(Before::NotNamed(6)), Err("no page".into())];
+    let test = |before: &Known<Before>| BlindTest {
+        what: "a test".into(),
+        why: "no display".into(),
+        before: before.clone(),
+    };
+    befores.iter().cycle().take(n).map(test).collect()
 }
 
 fn gaps(n: usize) -> Vec<Gap> {
@@ -43,8 +53,9 @@ fn that_nothing_is_missing_is_said_only_when_it_is_so() {
             "What else is missing on this page (1)\na test: no display",
         ),
         (
-            after(|m| m.blind = blind(gaps(2), &[])),
-            "two: 2 tests could not check what they are for. They count as passed there.\nWhich, and why (2)\na test: no display\na test: no display",
+            after(|m| m.blind = blind(blinds(3), &[])),
+            "two: 3 tests could not check what they are for. They count as passed there.\nWhich, and why (3)\na test: no display (It could not in run 6 either.)\n\
+             a test: no display (Run 6 does not name it.)\na test: no display (Whether it could before nobody knows: no page.)",
         ),
         (
             after(|m| m.blind = blind(Vec::new(), &["its log was cut"])),
@@ -93,7 +104,7 @@ fn a_long_list_is_counted_and_the_section_stays_small() {
     let mut wide = two_jobs();
     let one = |i: usize| Blind {
         job: JobAt(i % 2),
-        tests: gaps(500),
+        tests: blinds(500),
         maybe_more: Vec::new(),
     };
     wide.not_measured.as_mut().unwrap().blind = (0..100).map(one).collect();

@@ -11,6 +11,7 @@ use paddock_env::not_measured::{self, Read};
 use paddock_env::{There, there};
 use paddock_run::programs::Work;
 use regex::Regex;
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,12 +25,39 @@ const COUNTS: &str = "; such a test counts as passed here";
 
 const NOT_MEASURED: i32 = paddock_cli::Exit::NotMeasured as i32;
 
+/// A test of a step that must look which may say that it could not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MayNot {
+    /// Its name inside its package.
+    test: String,
+    /// Why the machine can't show what it checks.
+    why: String,
+}
+
+impl MayNot {
+    /// Reads `TEST=WHY`.
+    ///
+    /// # Errors
+    /// One of the two is missing.
+    pub fn read(text: &str) -> Result<MayNot, String> {
+        match text.split_once('=').map(|(test, why)| (test.trim(), why.trim())) {
+            Some((test, why)) if !test.is_empty() && !why.is_empty() => Ok(MayNot {
+                test: test.into(),
+                why: why.into(),
+            }),
+            _ => Err("give the test and the reason: <TEST>=<WHY>".into()),
+        }
+    }
+}
+
 /// The file in which the step's tests say that they could not look.
 pub(super) struct Looks {
     file: PathBuf,
     /// This step made the file, so a missing one was taken away; else the job named it, and no file is no test that said so.
     ours: bool,
     must: bool,
+    /// Of a step that must look: the tests that may say that they could not.
+    may_not: Vec<MayNot>,
 }
 
 impl Looks {
@@ -40,19 +68,29 @@ impl Looks {
     /// # Errors
     /// The file cannot be made.
     pub(super) fn of(args: &StepArgs, get: &dyn Fn(&str) -> Option<String>) -> Result<Option<Looks>, String> {
-        if args.kind != Work::Test && !args.must_look {
+        if args.kind != Work::Test && !args.must() {
             return Ok(None);
         }
-        let must = args.must_look;
+        let (must, may_not) = (args.must(), args.may_not_look.clone());
         if let Some(named) = get(not_measured::VAR).filter(|v| !v.is_empty()) {
             let file = PathBuf::from(named);
-            return Ok(must.then_some(Looks { file, ours: false, must }));
+            return Ok(must.then_some(Looks {
+                file,
+                ours: false,
+                must,
+                may_not,
+            }));
         }
         // The folder goes with the job, and the file with it. Two steps of one job never share a file.
         let temp = super::var(get, "RUNNER_TEMP")?;
         let file = Path::new(&temp).join(format!("step-{}-{}", std::process::id(), not_measured::FILE_NAME));
         File::create(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        Ok(Some(Looks { file, ours: true, must }))
+        Ok(Some(Looks {
+            file,
+            ours: true,
+            must,
+            may_not,
+        }))
     }
 
     /// Tells the command where its tests say it.
@@ -62,7 +100,7 @@ impl Looks {
 
     /// Prints which tests could not look, and gives the step's exit code: `code`, or "not measured" for a success that must have looked.
     pub(super) fn after(&self, code: i32) -> i32 {
-        let (lines, code) = judged(self.read(), code, self.must);
+        let (lines, code) = judged(self.read(), code, self.must, &self.may_not);
         print(&lines);
         code
     }
@@ -211,7 +249,7 @@ impl Blinds {
 
 /// What a step says when it cannot ask its tests; the exit code, when it then must not run.
 pub(super) fn cannot_ask(why: &str, must: bool) -> Option<i32> {
-    let (lines, code) = judged(Err(why.to_string()), 0, must);
+    let (lines, code) = judged(Err(why.to_string()), 0, must, &[]);
     print(&lines);
     (code != 0).then_some(code)
 }
@@ -223,9 +261,25 @@ fn print(lines: &[String]) {
 }
 
 /// The lines about the tests that could not look, and the step's exit code. A command that failed keeps its own code: that is the first thing
-/// to repair.
-fn judged(read: Result<Read, String>, code: i32, must: bool) -> (Vec<String>, i32) {
+/// to repair. `may_not`: the tests that may say it in a step that must look.
+fn judged(read: Result<Read, String>, code: i32, must: bool, may_not: &[MayNot]) -> (Vec<String>, i32) {
     let mut lines = Vec::new();
+    let listed = |test: &str| may_not.iter().any(|m| m.test == test);
+    let may = |r: &Read| r.unreadable == 0 && r.records.iter().all(|t| listed(&t.test));
+    let must = must && !read.as_ref().is_ok_and(may);
+    // After a failure a test that says nothing may have failed or not run.
+    if let Ok(read) = &read
+        && code == 0
+        && read.unreadable == 0
+    {
+        for m in may_not.iter().filter(|m| read.records.iter().all(|t| t.test != m.test)) {
+            lines.push(format!(
+                "::notice::{} may say that it could not look ({}), and it did not: it looked, or it did not run under this name. Next: when it \
+                 looked, take its --may-not-look out of the step; else give it the test's name of today",
+                m.test, m.why
+            ));
+        }
+    }
     let (what, next) = match read {
         Ok(read) if read.is_clean() => return (lines, code),
         Ok(read) => {
@@ -235,15 +289,23 @@ fn judged(read: Result<Read, String>, code: i32, must: bool) -> (Vec<String>, i3
                     test.package, test.test, test.reason, test.next
                 ));
             }
-            (read.summary(), "give the machine what each test names above, so that it can look")
+            let others = read.records.iter().filter(|t| !listed(&t.test));
+            let others: BTreeSet<&str> = others.map(|t| t.test.as_str()).collect();
+            let who = if may_not.is_empty() || others.is_empty() {
+                "each test".into()
+            } else {
+                Vec::from_iter(others).join(" and ")
+            };
+            let next = format!("give the machine what {who} names above, so that it can look");
+            (read.summary(), next)
         }
         Err(why) => (
             format!("{SAID}which tests could not look is not known ({why})"),
-            "read why above; then run the step again",
+            "read why above; then run the step again".into(),
         ),
     };
     if must {
-        lines.push(error_line(&format!("{what}."), next));
+        lines.push(error_line(&format!("{what}."), &next));
         return (lines, if code == 0 { NOT_MEASURED } else { code });
     }
     lines.push(format!("::warning::{what}{COUNTS}"));
@@ -279,6 +341,7 @@ mod tests {
             kind: Work::Test,
             made: Vec::new(),
             must_look: true,
+            may_not_look: Vec::new(),
             obey_file_rights: false,
             command: Vec::new(),
         };
@@ -311,7 +374,7 @@ mod tests {
     #[test]
     fn the_tests_that_a_step_names_are_read_again() {
         for must in [false, true] {
-            let (lines, _) = judged(Ok(blind()), 0, must);
+            let (lines, _) = judged(Ok(blind()), 0, must, &[]);
             let step: Vec<&str> = [STARTS, SUM].into_iter().chain(lines.iter().map(String::as_str)).collect();
             let test = |test: &str| Blind {
                 test: test.into(),
@@ -323,7 +386,7 @@ mod tests {
             };
             assert_eq!(blinds(&log(&[&step, &["more"]], WHOLE)), want, "{must}");
         }
-        let (lines, _) = judged(Err("gone".into()), 0, false);
+        let (lines, _) = judged(Err("gone".into()), 0, false, &[]);
         let read = blinds(&log(&[&[STARTS, SUM, &lines[0]]], WHOLE));
         assert!(read.tests.is_empty());
         assert_eq!(read.not_known.len(), 1, "{read:?}");
@@ -336,7 +399,7 @@ mod tests {
     /// The runner takes the indent from a command, so a line that a test printed looks like the step's own; only its place tells.
     #[test]
     fn a_closing_line_that_a_test_printed_is_not_the_steps() {
-        let (closing, _) = judged(Ok(blind()), 0, true);
+        let (closing, _) = judged(Ok(blind()), 0, true, &[]);
         let closing: Vec<&str> = closing.iter().map(String::as_str).collect();
         let inside = [&[STARTS][..], &closing, &[SUM]].concat();
         assert_eq!(blinds(&log(&[&inside], WHOLE)), Blinds::default());
@@ -412,21 +475,72 @@ mod tests {
             (Ok(blind()), 0, false, 0),
             (Err("gone".to_string()), 0, false, 0),
         ] {
-            assert_eq!(judged(read.clone(), code, must).1, want, "{read:?} {code} {must}");
+            assert_eq!(judged(read.clone(), code, must, &[]).1, want, "{read:?} {code} {must}");
+        }
+    }
+
+    /// Only the tests that the job names may say it, and nobody may be unread.
+    #[test]
+    fn a_step_that_must_look_passes_with_the_tests_that_may_not() {
+        let may = ["a=no gauge", "b=no gauge"].map(|m| MayNot::read(m).unwrap());
+        let (lines, code) = judged(Ok(blind()), 0, true, &may);
+        assert_eq!((code, said_in(&lines.join("\n"))), (0, None));
+        let step: Vec<&str> = [STARTS, SUM].into_iter().chain(lines.iter().map(String::as_str)).collect();
+        assert_eq!(blinds(&log(&[&step], WHOLE)).tests.len(), 2, "whoever reads the log finds them");
+        let (lines, code) = judged(Ok(blind()), 0, true, &may[..1]);
+        assert_eq!(code, NOT_MEASURED);
+        assert!(lines[2].contains("give the machine what b names above"), "{lines:?}");
+        let torn = Read { unreadable: 1, ..blind() };
+        assert_eq!(judged(Ok(torn), 0, true, &may).1, NOT_MEASURED);
+        assert_eq!(judged(Err("gone".into()), 0, true, &may).1, NOT_MEASURED);
+        assert_eq!(judged(Ok(blind()), 100, true, &may).1, 100);
+    }
+
+    /// The list of the tests that may not look can only shrink when somebody hears that one of them did.
+    #[test]
+    fn a_listed_test_that_does_not_say_it_could_not_look_gives_a_note() {
+        let may = ["a=no gauge", "b=no gauge", "c=no lamp here"].map(|m| MayNot::read(m).unwrap());
+        let noted = |read, code| {
+            let (lines, end) = judged(read, code, true, &may);
+            let notes = lines
+                .into_iter()
+                .filter_map(|l| Some(l.strip_prefix("::notice::")?.split(',').next()?.to_string()));
+            (notes.collect::<Vec<_>>(), end)
+        };
+        let of = |test: &str, why: &str| format!("{test} may say that it could not look ({why})");
+        assert_eq!(noted(Ok(blind()), 0), (vec![of("c", "no lamp here")], 0));
+        let all = vec![of("a", "no gauge"), of("b", "no gauge"), of("c", "no lamp here")];
+        assert_eq!(noted(Ok(Read::default()), 0), (all, 0));
+        assert_eq!(noted(Ok(blind()), 100).0, [""; 0], "after a failure nobody knows");
+        assert_eq!(noted(Ok(Read { unreadable: 1, ..blind() }), 0).0, [""; 0]);
+        assert_eq!(noted(Err("gone".into()), 0).0, [""; 0]);
+    }
+
+    #[test]
+    fn a_test_that_may_not_look_has_a_reason() {
+        assert_eq!(
+            MayNot::read("m::t = the token = none"),
+            Ok(MayNot {
+                test: "m::t".into(),
+                why: "the token = none".into()
+            })
+        );
+        for bad in ["m::t", "m::t=", "=why", "", " = "] {
+            assert!(MayNot::read(bad).is_err(), "{bad:?}");
         }
     }
 
     #[test]
     fn each_blind_test_is_named_once_with_its_reason() {
-        assert!(judged(Ok(Read::default()), 0, true).0.is_empty());
-        let (lines, _) = judged(Ok(blind()), 0, true);
+        assert!(judged(Ok(Read::default()), 0, true, &[]).0.is_empty());
+        let (lines, _) = judged(Ok(blind()), 0, true, &[]);
         assert_eq!(lines[0], "could not look: parts a: no gauge here. Next: install one");
         assert_eq!(lines.len(), 3, "{lines:?}");
         assert!(
             lines[2].starts_with("::error::not measured: 2 tests (parts a, parts b)."),
             "{lines:?}"
         );
-        let (lines, _) = judged(Ok(blind()), 0, false);
+        let (lines, _) = judged(Ok(blind()), 0, false, &[]);
         assert_eq!(said_in(&lines.join("\n")), None, "a step that need not look");
         assert!(lines[2].starts_with("::warning::not measured: 2 tests"), "{lines:?}");
     }
@@ -435,7 +549,7 @@ mod tests {
     #[test]
     fn a_step_that_must_look_says_so_in_the_log_whatever_its_code() {
         for (read, code) in [(Ok(blind()), 0), (Ok(blind()), 100), (Err("gone".to_string()), 100)] {
-            let (lines, _) = judged(read, code, true);
+            let (lines, _) = judged(read, code, true, &[]);
             assert!(said_in(&lines.join("\n")).is_some(), "{code}: {lines:?}");
         }
         assert_eq!(said_in("::error::failed (exit 1): cargo clippy"), None);

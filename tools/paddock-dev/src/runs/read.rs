@@ -1,6 +1,7 @@
 // ci-runs-reader: reads one run for its page; the page says how it ended and gives no pass/fail verdict on a commit
 //! Everything that the report of a run needs from the server, read once and here alone: the sections of the page ask for nothing.
 
+use super::before;
 use super::dev_waits::{held, may_be_told};
 use super::facts::{self, Digest, Raw, digest, in_order, micros, ran};
 use super::log::{Asked, Sent, machines_at_red, red_of};
@@ -79,12 +80,14 @@ pub(super) fn raw(c: &mut Client<'_>, place: Place<'_>, id: u64) -> Result<Raw, 
         files,
         planned: place.settings.workflow.clone(),
         near: Ok(Vec::new()),
+        earlier: Ok(Vec::new()),
         logs,
         scope,
         message,
         secrets: place.secrets,
         now: place.now,
     };
+    raw.earlier = before::read(c, &raw.run, &facts::could_not_look(&raw));
     // The list of every run's jobs costs a third of all requests, so it is read only when a job of another run may explain something.
     if facts::asks_for_others(&raw) {
         raw.near = match (created, last) {

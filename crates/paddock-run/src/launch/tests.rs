@@ -557,6 +557,15 @@ fn a_program_is_written_below_the_one_that_started_it() {
         let ends: Vec<_> = ended(&said).into_iter().map(|(s, _)| s).collect();
         assert_eq!(ends, order, "{what}");
     }
+    // One without a known parent stands below the program that the step became, also with the same start and a lower pid.
+    let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
+    let beside = [all[0], row(id(5, 1), None, 1, None, 0)];
+    let mut said = look(&mut tree, 1, &beside, 0);
+    said.extend(look(&mut tree, 2, &beside, 0));
+    let starts: Vec<_> = started(&said).into_iter().map(|(_, s, p)| (s, p)).collect();
+    let below =
+        [("40-1", step.as_str()), ("5-1", "40-1")].map(|(s, p)| (s.to_string(), p.to_string()));
+    assert_eq!(starts, below);
     // A look that misses the starter, which goes on: its line comes later, and the one below it names it all the same.
     let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
     look(&mut tree, 1, &all, 0);

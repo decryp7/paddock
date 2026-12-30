@@ -7,8 +7,10 @@ use super::log::{
 use crate::ci_runs::client::Client;
 use crate::ci_runs::job_record::{StepsArgs, WriteArgs, steps_for, write_for};
 use crate::ci_runs::testutil::{Fake, zip_of_all};
+use paddock_cli::outcome::Measured;
 use paddock_proc::{ProcessId, StartTime};
 use paddock_run::capture::{Keep, RunEnd, RunLog};
+use paddock_run::programs::read::RunRecord;
 use paddock_run::programs::{
     About, DiskAnswer, End, Event, Host, Hundredths, Id, Judge, Left, Line, Looks, Outcome, Place, Program, Room, Sample, Span, Start,
     Title, Unread, Used, Version, Work,
@@ -130,7 +132,7 @@ fn file_name() -> String {
     format!("ci-7-1-crate/programs-{}.clef", step_span().as_str())
 }
 
-fn end(left: Left, outcome: Outcome, ms: u64, cpu: Result<u64, Unread>) -> End {
+pub(super) fn end(left: Left, outcome: Outcome, ms: u64, cpu: Result<u64, Unread>) -> End {
     End {
         left,
         outcome,
@@ -216,6 +218,12 @@ fn record(cut: Option<usize>) -> String {
         place.clone(),
         Event::StepEnd(end(Left::Code(101), Outcome::Failed, 71_000, Ok(65_000))),
     ));
+    written(events, cut)
+}
+
+/// The lines of a step's record as the launcher writes them, without those from `cut` on.
+fn written(events: Vec<(Place, Event)>, cut: Option<usize>) -> String {
+    let place = events[0].0.clone();
     let mut room = Room::default();
     let mut text = Vec::new();
     for (place, event) in events {
@@ -231,6 +239,128 @@ fn record(cut: Option<usize>) -> String {
     text.push(last.text());
     text.truncate(cut.unwrap_or(text.len()));
     text.join("\n") + "\n"
+}
+
+/// A step with these programs: its own pid, their names, pids, parents (0: the step) and processor times in seconds; it used `cpu` seconds.
+fn step_of(own: u32, parent: Option<Span>, programs: &[(&str, u32, u32, u64)], cpu: Result<u64, Unread>) -> (String, String) {
+    let place = Place {
+        trace: Id::new("ci-7-1-crate").unwrap(),
+        span: Span::step(process(own), 1),
+        parent,
+        job: Some(Title::given(Some("crate"))),
+        step: Title::given(Some("Build")),
+    };
+    let start = |name: &str, pid: u32| Start {
+        program: Program::of(name, |_| true),
+        process: process(pid),
+    };
+    let mut events = vec![(place.clone(), Event::StepStart(start("cargo", own + 1), Work::Compile, about()))];
+    for (name, pid, parent, cpu) in programs {
+        let parent = if *parent == 0 {
+            place.span.clone()
+        } else {
+            Span::program(process(*parent))
+        };
+        let place = place.program(process(*pid), &parent);
+        events.push((place.clone(), Event::ProgramStart(start(name, *pid))));
+        events.push((place, Event::ProgramEnd(end(Left::Code(0), Outcome::Ok, 1000, Ok(cpu * 1000)))));
+    }
+    let name = format!("programs-{}.clef", place.span.as_str());
+    events.push((
+        place,
+        Event::StepEnd(end(Left::Code(0), Outcome::Ok, 71_000, cpu.map(|s| s * 1000))),
+    ));
+    (name, written(events, None))
+}
+
+/// The processor time that each step's programs of one name show.
+fn processor(files: &[(String, String)]) -> Vec<String> {
+    let mut run = RunRecord::default();
+    for (name, text) in files {
+        run.take(Id::new("ci-7-1-crate").as_ref(), name, || Ok(text.clone().into_bytes()));
+    }
+    let job = super::programs::view(&run);
+    let of = |s: &super::programs::StepView| s.used().map(|(name, n, cpu)| format!("{name} {n:?} {cpu:?}")).collect::<Vec<_>>();
+    job.steps.iter().flat_map(of).collect()
+}
+
+/// A program that took under a second is left out of those with the most time; one whose time nobody knows is not.
+#[test]
+fn a_program_that_took_under_a_second_is_not_named() {
+    let of = |cpu| {
+        let mut run = RunRecord::default();
+        let (name, text) = step_of(10, None, &[("node", 20, 0, 0), ("sh", 21, 0, 1)], cpu);
+        run.take(Id::new("ci-7-1-crate").as_ref(), &name, || Ok(text.into_bytes()));
+        super::load::did(&super::programs::view(&run)).programs
+    };
+    let Measured::Value(all) = of(Ok(5)) else {
+        panic!("the record is whole")
+    };
+    let names: Vec<&str> = all.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["sh"]);
+}
+
+/// A program's time holds what it started, so `node` below `node` is in it already, also with another program between them.
+#[test]
+fn a_program_below_one_of_its_name_is_not_counted_twice() {
+    let nested = [("node", 20, 0, 60), ("sh", 21, 20, 50), ("node", 22, 21, 40), ("node", 23, 0, 5)];
+    let all = processor(&[step_of(10, None, &nested, Ok(70))]);
+    assert_eq!(all, ["node Value(3) Value(65000)", "sh Value(1) Value(50000)"]);
+    let circle = processor(&[step_of(10, None, &[("node", 20, 21, 6), ("sh", 21, 20, 5)], Ok(70))]);
+    assert_eq!(
+        circle,
+        ["node Value(1) Value(0)", "sh Value(1) Value(0)"],
+        "a damaged record ends too"
+    );
+}
+
+/// A background server goes on after the program that started it, and its time is in nobody's then.
+#[test]
+fn a_program_that_outlived_the_one_of_its_name_makes_the_sum_unknown() {
+    let server = [
+        ("sccache", 20, 0, 1),
+        ("sh", 21, 20, 1),
+        ("sccache", 22, 21, 100),
+        ("node", 23, 0, 5),
+    ];
+    let [node, sccache, sh] = &processor(&[step_of(10, None, &server, Ok(200))])[..] else {
+        panic!("three names")
+    };
+    assert!(sccache.contains("Value(2) Not") && sccache.contains("went on after"), "{sccache}");
+    assert_eq!([node, sh], ["node Value(1) Value(5000)", "sh Value(1) Value(1000)"]);
+    let same = processor(&[step_of(10, None, &[("node", 20, 0, 7), ("node", 21, 20, 7)], Ok(7))]);
+    assert_eq!(same, ["node Value(2) Value(7000)"], "all of it is in the first one's");
+}
+
+/// More than the step used can't be true: the record then says that a program stood beside the one that started it.
+#[test]
+fn a_time_above_the_steps_own_is_not_known() {
+    let beside = [("cargo", 20, 0, 60), ("cargo", 21, 0, 50), ("sh", 22, 0, 70)];
+    let [cargo, sh] = &processor(&[step_of(10, None, &beside, Ok(70))])[..] else {
+        panic!("two names")
+    };
+    assert!(
+        cargo.contains("Value(2) Not") && cargo.contains("counts some of them twice"),
+        "{cargo}"
+    );
+    assert_eq!(sh, "sh Value(1) Value(70000)");
+    let unread = processor(&[step_of(10, None, &beside, Err(Unread::Failed))]);
+    assert_eq!(unread[0], "cargo Value(2) Value(110000)", "there is nothing to compare with");
+}
+
+/// What a job's steps used is the system's count at each end; a step inside another is in that one's numbers.
+#[test]
+fn a_step_inside_another_is_said_to_be_inside() {
+    let outer = step_of(10, None, &[], Ok(70));
+    let inner = step_of(30, Some(Span::step(process(10), 1)), &[], Ok(40));
+    let mut run = RunRecord::default();
+    for (name, text) in [outer, inner] {
+        run.take(Id::new("ci-7-1-crate").as_ref(), &name, || Ok(text.into_bytes()));
+    }
+    let job = super::programs::view(&run);
+    assert_eq!(job.steps.iter().map(|s| s.inside).collect::<Vec<_>>(), [false, true]);
+    let own = super::load::did(&job).own;
+    assert_eq!(own, Measured::Value(Some(98)), "70 of 71 s");
 }
 
 fn client(f: &mut Fake) -> Client<'_> {
@@ -1354,8 +1484,8 @@ fn a_run_says_its_warnings_once_the_dead_helper_first_with_what_compiling_cost()
         text,
         "2 different warnings in the 2 logs that were read; not read: 1 (crate (windows): the server has no log of it):\n\
          \x20 HELPER NOT LIVE: the build runs without the compile cache., in crate (linux); the compile steps of these jobs took 1m11s\n\
-         \x20 slot 3 is busy (3 times), in crate (linux), docs\n\
-         \x20 and 1 findings of checks about places in the code, in docs"
+         \x20 slot 3 is busy (3 times, also with other numbers), in crate (linux), docs\n\
+         \x20 and 1 warning about places in the code, in docs"
     );
     // A job whose record does not say what it compiled is named beside the sum of the others; no log read is no "no warning".
     f.log(2, &format!("{at} ::warning::the build runs without the compile cache.\n"));
@@ -1424,7 +1554,7 @@ fn a_warning_that_ends_with_a_colon_goes_on_in_the_next_line() {
     let of = |log: &str| super::warnings::lines(log);
     assert_eq!(
         of("::warning::the last 1:\n  no answer \nmore"),
-        ["::warning::the last 1: no answer"]
+        ["::warning::the last 1: no answer …"]
     );
     assert_eq!(of("::warning::whole\nnext"), ["::warning::whole"]);
     assert_eq!(
@@ -1433,6 +1563,40 @@ fn a_warning_that_ends_with_a_colon_goes_on_in_the_next_line() {
         "each warning is its own"
     );
     assert_eq!(of("::warning::a:"), ["::warning::a:"], "the log ends there");
+    for command in ["::error::b", "::group::b", "##[error]Process completed with exit code 1."] {
+        let log = format!("::warning::a:\n{command}");
+        assert_eq!(of(&log), ["::warning::a:"], "{command} is for the runner");
+    }
+}
+
+/// What would end a command goes to the runner as a code, and a person reads the sign.
+#[test]
+fn a_warning_is_read_as_it_was_meant() {
+    let collect = |of: &[(&'static str, &[&str])]| {
+        let logs = of
+            .iter()
+            .map(|(job, l)| (*job, l.iter().map(|l| format!("::warning::{l}")).collect()));
+        super::warnings::collect(logs, &[]).0
+    };
+    let [one] = &collect(&[("a", &["72%25 used,%0Awhich is%0D%0Amuch; %250A"])])[..] else {
+        panic!("one warning")
+    };
+    assert_eq!(one.text, "72% used, which is  much; %0A");
+    for (of, differs) in [
+        ([("a", &["load 63 on 14"][..]), ("b", &["load 63 on 14"])], false),
+        ([("a", &["load 63 on 14"]), ("b", &["load 80 on 30"])], true),
+    ] {
+        let all = collect(&of);
+        assert_eq!((all.len(), all[0].times, all[0].differs), (1, 2, differs));
+        let looked = crate::looked::Looked::at(of, "log", "logs");
+        let text = super::warnings::text(&all, &Default::default(), &BTreeMap::new(), &looked).join("\n");
+        let want = if differs {
+            "(2 times, also with other numbers)"
+        } else {
+            "(2 times)"
+        };
+        assert!(text.contains(want), "{text}");
+    }
 }
 
 /// The launcher gives a step's programs a file for what they reused, and a step that runs tests would get invented facts from them. Cargo and

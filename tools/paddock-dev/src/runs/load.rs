@@ -88,8 +88,9 @@ fn stretches(step: &StepView) -> impl Iterator<Item = (Micros, Micros, &paddock_
 /// What the programs of one job did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Did {
-    /// The processors that its own steps and that everything on the machine had busy, in hundredths, on average over the time of the readings;
-    /// `None` when no step took long enough for one.
+    /// The processors that its own steps had busy, in hundredths, on average over their time; `None` when they took none.
+    pub own: Measured<Option<u64>>,
+    /// The same for everything on the machine, over the time of the readings; `None` when no step took long enough for one.
     pub busy: Measured<Option<Share>>,
     /// The least memory that was free, in bytes; `None` as above.
     pub least_free: Measured<Option<u64>>,
@@ -110,12 +111,10 @@ pub struct Program {
     pub took: Measured<Micros>,
 }
 
-/// How many processors were busy.
+/// How many processors of a machine were busy, with whatever ran there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Share {
-    /// With the job's own steps.
-    pub own: u64,
-    /// With everything.
+    /// On average.
     pub all: u64,
     /// How much time the readings are about.
     pub seen: Micros,
@@ -126,6 +125,7 @@ pub fn did(job: &JobPrograms) -> Did {
     if let Some(why) = job.gap() {
         let not = || why.clone();
         return Did {
+            own: Measured::not(not()),
             busy: Measured::not(not()),
             least_free: Measured::not(not()),
             quiet: Measured::not(not()),
@@ -142,6 +142,7 @@ pub fn did(job: &JobPrograms) -> Did {
         None => s.took().map(|_| (0, String::new())),
     });
     Did {
+        own: own(job),
         busy: match shares(job) {
             None if samples().next().is_some() => Measured::not("no reading says it"),
             share => Measured::Value(share),
@@ -156,25 +157,55 @@ fn micros(ms: u64) -> Micros {
     Micros::try_from(ms.saturating_mul(1000)).unwrap_or(Micros::MAX)
 }
 
-/// The averages over the readings that say both numbers.
+/// The average that its own steps had busy. The system counts a step's processor time to its end; the readings miss what begins and ends between
+/// two of them, on Windows more than half.
+fn own(job: &JobPrograms) -> Measured<Option<u64>> {
+    let steps = || job.steps.iter().filter(|s| !s.inside);
+    let used = steps().map(|s| match &s.end {
+        Some(end) => end.used.cpu_ms.map_err(|why| why.word()).into(),
+        None => s.took(),
+    });
+    let used: Measured<u64> = used.sum();
+    let times: Measured<Vec<(Micros, Micros)>> = Measured::all(steps().map(|s| s.took().map(|ms| (s.at, s.at.saturating_add(micros(ms))))));
+    match (used, times) {
+        (Measured::Not(why), _) | (_, Measured::Not(why)) => Measured::Not(why),
+        (Measured::Value(used), Measured::Value(times)) => {
+            // Steps that ran beside each other share their time.
+            let (mut long, mut until) = (0, Micros::MIN);
+            for (from, to) in times {
+                long += (to - from.max(until)).max(0);
+                until = until.max(to);
+            }
+            Measured::Value((long > 0).then(|| {
+                let mean = i128::from(used) * 100_000 / i128::from(long);
+                u64::try_from(mean).unwrap_or(u64::MAX)
+            }))
+        }
+    }
+}
+
+/// The average over the readings that say it.
 fn shares(job: &JobPrograms) -> Option<Share> {
-    let (mut time, mut own, mut all) = (0i128, 0i128, 0i128);
+    let (mut time, mut all) = (0i128, 0i128);
     for (began, at, s) in job.steps.iter().flat_map(stretches) {
         // conformance: dropped-error — a first reading has nothing to compare with; what is left out here is missing in `seen`, which the page shows
-        let (Ok(busy), Ok(other)) = (s.cores_busy, s.other_cores) else {
+        let Ok(busy) = s.cores_busy else {
             continue;
         };
         let part = i128::from(at - began);
         time += part;
         all += part * i128::from(busy.0);
-        own += part * i128::from(busy.0.saturating_sub(other.0));
     }
     let mean = |sum: i128| u64::try_from(sum / time).unwrap_or(u64::MAX);
     (time > 0).then(|| Share {
-        own: mean(own),
         all: mean(all),
         seen: Micros::try_from(time).unwrap_or(Micros::MAX),
     })
+}
+
+/// Whether a program of the job asked the compile cache.
+pub fn used_the_cache(job: &JobPrograms) -> bool {
+    job.steps.iter().flat_map(StepView::used).any(|(name, ..)| name == "sccache")
 }
 
 fn programs(job: &JobPrograms) -> Measured<Vec<Program>> {

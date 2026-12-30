@@ -48,7 +48,7 @@ pub enum RunOutcome {
     PassedBut {
         /// The run was started for a part of the work: so many jobs passed, and so many were left out.
         part: Option<(usize, usize)>,
-        /// This many tests could not look, as far as it is known.
+        /// This many tests could not look and are not known to have been so before.
         blind: usize,
         /// Why there may be more.
         maybe_more: Option<Shown>,
@@ -521,7 +521,9 @@ pub struct JobLoad {
 /// What the programs of a job did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Used {
-    /// The processors that they had busy; `None` when no step took long enough to look.
+    /// The processors that they had busy, in hundredths of one, on average over the time of its steps; `None` when these took no time.
+    pub own: Known<Option<u64>>,
+    /// Those that everything on the machine had busy; `None` when no step took long enough to look.
     pub busy: Known<Option<BusyShare>>,
     /// The least memory that was free, in bytes; `None` as above.
     pub least_free: Known<Option<u64>>,
@@ -529,18 +531,16 @@ pub struct Used {
     pub quiet: Known<Option<Quiet>>,
     /// Those with the most processor time, then those of which it is not known.
     pub programs: Known<Vec<Program>>,
-    /// What was asked of the compile cache; `None` when the job kept no numbers.
-    pub cache: Option<CacheUse>,
+    /// What was asked of the compile cache; `None` when the job did not use it.
+    pub cache: Known<Option<CacheUse>>,
     /// That the system ended some of them because its memory was full.
     pub killed: Option<Shown>,
 }
 
-/// How many processors were busy, in hundredths of one, on average.
+/// How many processors of a machine were busy, with whatever ran there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BusyShare {
-    /// With the programs of the job.
-    pub own: u64,
-    /// With everything on the machine.
+    /// On average, in hundredths of one.
     pub all: u64,
     /// How much time was looked at.
     pub seen: Micros,
@@ -584,6 +584,8 @@ pub struct Warned {
     pub text: Shown,
     /// How often it was said.
     pub times: usize,
+    /// Not every time with the numbers in `text`.
+    pub differs: bool,
     /// By which jobs.
     pub jobs: Vec<JobAt>,
     /// It says that a helper which makes the run fast did not work.
@@ -718,9 +720,19 @@ pub struct NotMeasured {
 }
 
 impl NotMeasured {
-    /// How many tests could not look, and why there may be more.
+    /// The tests that could not look and are not known to have been so before.
+    pub fn news(&self) -> impl Iterator<Item = &BlindTest> {
+        let all = self.blind.iter().flat_map(|b| &b.tests);
+        all.filter(|t| match t.before {
+            Ok(Before::Also(_)) => false,
+            // conformance: dropped-error — the head and "Not measured" show the reason
+            Ok(Before::NotNamed(_)) | Err(_) => true,
+        })
+    }
+
+    /// How many tests could not look and are not known to have been so before, and why there may be more.
     pub fn could_not_look(&self) -> (usize, Option<Shown>) {
-        let known = self.blind.iter().map(|b| b.tests.len()).sum();
+        let known = self.news().count();
         let cut = self.blind.iter().find_map(|b| b.maybe_more.first().cloned());
         let unread = || (self.logs.read < self.logs.of).then(|| "not every log could be read".into());
         (known, cut.or_else(unread))
@@ -732,10 +744,30 @@ impl NotMeasured {
 pub struct Blind {
     /// The job.
     pub job: JobAt,
-    /// Each test, and why.
-    pub tests: Vec<Gap>,
+    /// The tests.
+    pub tests: Vec<BlindTest>,
     /// Why there may be more.
     pub maybe_more: Vec<Shown>,
+}
+
+/// A test that could not look.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlindTest {
+    /// Its package and name.
+    pub what: Shown,
+    /// Why it could not.
+    pub why: Shown,
+    /// Whether it could in an earlier run.
+    pub before: Known<Before>,
+}
+
+/// What the page of an earlier run says of a test that could not look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Before {
+    /// It could not look in this run either.
+    Also(u64),
+    /// This run does not name it: it could look there, or it did not run there.
+    NotNamed(u64),
 }
 
 /// How many tests a job ran and left out.
@@ -989,9 +1021,10 @@ mod tests {
 
     #[test]
     fn tests_that_could_not_look_stand_beside_the_pass() {
-        let gap = || Gap {
+        let gap = || BlindTest {
             what: "a test".into(),
             why: "no display".into(),
+            before: Ok(Before::NotNamed(6)),
         };
         let blind = |n: usize, more: &[&'static str]| Blind {
             job: JobAt(0),
@@ -1024,6 +1057,21 @@ mod tests {
             let said = report(vec![job(Outcome::Passed, Ok(false))], of, logs).outcome();
             assert_eq!(said.words(), words);
             assert_eq!(said.look() == look::PASSED, words == "Passed", "{words}");
+        }
+        // What never could is no news, and one that is news stands alone.
+        let with = |all: &[Known<Before>]| {
+            let mut of = blind(all.len(), &[]);
+            for (test, before) in of.tests.iter_mut().zip(all) {
+                test.before = before.clone();
+            }
+            report(vec![job(Outcome::Passed, Ok(false))], vec![of], ALL).outcome()
+        };
+        let usual = || Ok(Before::Also(6));
+        assert_eq!(with(&[usual(), usual(), usual()]), RunOutcome::Passed);
+        for news in [Ok(Before::NotNamed(6)), Err("no earlier run has a page yet".into())] {
+            let ended = with(&[usual(), news, usual()]);
+            assert_eq!(ended.words(), "Passed, 1 test could not check what it is for");
+            assert_eq!(ended.look(), look::NOT_MEASURED);
         }
         // Nobody looked for such tests at all.
         let mut nobody = report(vec![job(Outcome::Passed, Ok(false))], Vec::new(), ALL);

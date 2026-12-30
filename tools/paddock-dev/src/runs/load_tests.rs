@@ -1,5 +1,6 @@
 use super::*;
-use paddock_run::programs::{Hundredths, Sample, Unread};
+use crate::runs::log_tests::end;
+use paddock_run::programs::{Hundredths, Left, Outcome, Sample, Unread};
 
 const S: Micros = SECOND;
 
@@ -86,16 +87,65 @@ fn a_reading_from_before_or_after_the_time_is_left_out() {
 }
 
 #[test]
-fn a_job_has_its_own_part_of_the_busy_processors() {
+fn what_was_read_after_the_time_is_not_the_most_of_it() {
+    let late = job(0, &[(10, Some(300)), (30, Some(200)), (50, Some(800))]);
+    let of = busy(&[&late], 0, 20 * S).unwrap();
+    assert_eq!((of.values, of.most), (vec![Some(300), Some(200)], 300));
+}
+
+#[test]
+fn the_machines_busy_processors_are_an_average_over_the_readings() {
     let share = did(&job(0, &[(10, Some(300)), (20, None), (40, Some(600))])).busy;
     let Measured::Value(Some(share)) = share else { panic!("{share:?}") };
-    assert_eq!((share.own, share.all, share.seen), (400, 500, 30 * S));
-    // Less than the others were said to have is a rounding of two readings.
-    let little = did(&job(0, &[(10, Some(50))])).busy;
-    let Measured::Value(Some(little)) = little else {
-        panic!("{little:?}")
+    assert_eq!((share.all, share.seen), (500, 30 * S));
+}
+
+/// Steps with their beginning, length and processor time in seconds.
+fn ended(steps: &[(Micros, u64, Result<u64, Unread>)]) -> JobPrograms {
+    let mut out = JobPrograms::default();
+    out.steps = steps
+        .iter()
+        .map(|(at, long, cpu)| {
+            let mut step = job(*at, &[]).steps.remove(0);
+            step.end = Some(end(Left::Code(0), Outcome::Ok, long * 1000, cpu.map(|s| s * 1000)));
+            step
+        })
+        .collect();
+    out
+}
+
+/// The readings miss what begins and ends between two of them, so a job's own part comes from the ends of its steps.
+#[test]
+fn a_jobs_own_part_is_what_its_steps_used() {
+    let own = |steps: &[_]| did(&ended(steps)).own;
+    assert_eq!(own(&[(0, 100, Ok(250)), (100, 100, Ok(50))]), Measured::Value(Some(150)));
+    // The time between two steps is none of theirs, and steps beside each other share their time.
+    assert_eq!(own(&[(0, 100, Ok(100)), (300, 100, Ok(100))]), Measured::Value(Some(100)));
+    assert_eq!(
+        own(&[(0, 100, Ok(100)), (50, 50, Ok(100)), (90, 20, Ok(20))]),
+        Measured::Value(Some(200))
+    );
+    assert_eq!(own(&[(0, 0, Ok(0))]), Measured::Value(None));
+    let Measured::Not(why) = own(&[(0, 100, Ok(100)), (100, 100, Err(Unread::Failed))]) else {
+        panic!("one of them is not known")
     };
-    assert_eq!(little.own, 0);
+    assert_eq!(why.as_str(), Unread::Failed.word());
+}
+
+#[test]
+fn a_job_without_a_recorded_step_says_so() {
+    let all = did(&JobPrograms::default());
+    for w in [
+        all.own.map(|_| ()),
+        all.busy.map(|_| ()),
+        all.quiet.map(|_| ()),
+        all.programs.map(|_| ()),
+    ] {
+        let Measured::Not(why) = w else { panic!("a value") };
+        assert_eq!(why.as_str(), "no step of it ran through the launcher");
+    }
+    let text = JobPrograms::default().text();
+    assert_eq!(text, ["not measured: no step of it ran through the launcher"]);
 }
 
 #[test]
@@ -104,12 +154,19 @@ fn a_job_whose_record_has_a_gap_gives_no_sums() {
     assert!(matches!(did(&torn).least_free, Measured::Value(Some(b)) if b == 8 << 30), "control");
     torn.lose_a_step();
     let Did {
+        own,
         busy,
         least_free,
         quiet,
         programs,
     } = did(&torn);
-    let words = [busy.map(|_| ()), least_free.map(|_| ()), quiet.map(|_| ()), programs.map(|_| ())];
+    let words = [
+        own.map(|_| ()),
+        busy.map(|_| ()),
+        least_free.map(|_| ()),
+        quiet.map(|_| ()),
+        programs.map(|_| ()),
+    ];
     for w in words {
         let Measured::Not(why) = w else { panic!("a value") };
         assert!(why.as_str().contains("a step"), "{}", why.as_str());
