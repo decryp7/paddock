@@ -156,7 +156,8 @@ pub fn items(source: &Source) -> Result<Vec<Item>, BundleError> {
     Ok(items)
 }
 
-/// Starts the app. A program that lacks a library ends before its own first line, so this says it for the program.
+/// Starts the app. A program that lacks a library ends before its own first line, so this says it for the program. After a double click there
+/// is no terminal that shows it, so it also goes into a window, by the first of the tools that a desktop may have.
 fn start(source: &Source, linux: &Linux) -> String {
     let quoted = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
     let first = |entry: &String| entry.split(' ').next().unwrap_or_default().to_string();
@@ -164,9 +165,22 @@ fn start(source: &Source, linux: &Linux) -> String {
     format!(
         r#"#!/bin/sh
 app="${{0%/*}}/{}/{}"
-missing=$(LD_TRACE_LOADED_OBJECTS=1 "$app" | sed -n 's/^[[:space:]]*\([^ ]*\) => not found.*/\1/p')
+missing=$(LD_TRACE_LOADED_OBJECTS=1 "$app" | while read -r name found; do
+    case $found in "=> not found"*) printf '%s\n' "$name" ;; esac
+done)
 if [ -n "$missing" ]; then
-    printf '%s\n' {} "$missing" {} >&2
+    text=$(printf '%s\n' {} "$missing" {})
+    printf '%s\n' "$text" >&2
+    [ -t 2 ] && exit 1
+    for tool in zenity kdialog xmessage notify-send; do
+        command -v "$tool" >/dev/null || continue
+        case $tool in
+            zenity) zenity --error --no-markup --text "$text" ;;
+            kdialog) kdialog --error "$text" ;;
+            *) "$tool" "$text" ;;
+        esac
+        break
+    done
     exit 1
 fi
 exec "$app" "$@"
