@@ -19,11 +19,11 @@ pub use control::control;
 
 /// The action that names the version.
 pub const ACTION: &str = ".gitea/actions/gitleaks/action.yml";
+/// The rules of a repository, which each search is given.
+const RULES: &str = ".gitleaks.toml";
 /// The options of each search. With `-l warn` the program writes to its error output what it did not read, beside what went wrong;
 /// with `-l error` it leaves out a file for its rights without a word.
 pub const OPTIONS: &[&str] = &[
-    "--config",
-    ".gitleaks.toml",
     "--redact=100",
     "--no-banner",
     "--no-color",
@@ -102,6 +102,8 @@ pub enum Part<'a> {
     Tree,
     /// The commits `<base>..<tip>`.
     Commits(&'a str),
+    /// The files in this folder of our own, outside the repository ([`in_texts`]).
+    Folder(&'a Path),
 }
 
 /// What one search came to. gitleaks ends with 0 when it found nothing and with 1 when it did; anything else, an end that its report does
@@ -208,9 +210,15 @@ fn search(
     let tool = program(root, version, env, &mut log)?;
     let dir = tempfile::tempdir().map_err(|e| format!("no folder for the report: {e}"))?;
     let report = dir.path().join("report.json");
-    let (mode, commits) = match part {
+    let (mode, more) = match part {
         Part::Tree => ("dir", None),
         Part::Commits(range) => ("git", Some(format!("--log-opts={SHOWN} {range}"))),
+        // Who writes the texts is not who decides about an exception.
+        Part::Folder(_) => ("dir", Some("--ignore-gitleaks-allow".into())),
+    };
+    let (place, rules) = match part {
+        Part::Folder(folder) => (folder, root.join(RULES)),
+        _ => (root, RULES.into()),
     };
     let events = dir.path().join("git-events.json");
     let mut call = ToolCall::new(tool)
@@ -223,10 +231,11 @@ fn search(
     }
     let ran = call
         .args([mode, "."])
+        .args(["--config".to_string(), rules.to_string_lossy().into_owned()])
         .args(OPTIONS.iter().copied())
         .args(["-r".to_string(), report.to_string_lossy().into_owned()])
-        .args(commits)
-        .cwd(root)
+        .args(more)
+        .cwd(place)
         .run(env, &mut log);
     let said = std::fs::read(&driver_log).map_err(|e| format!("what the merge drivers said could not be read: {e}"))?;
     // What this process knows too: the merge drivers see it, and `env` holds no value that is not Unicode.
@@ -235,7 +244,7 @@ fn search(
     words.extend(lines);
     let found = judge(&ran, std::fs::read_to_string(&report).map_err(|e| e.to_string()))?;
     let whole = whole.and_then(|()| match part {
-        Part::Tree => Ok(()),
+        Part::Tree | Part::Folder(_) => Ok(()),
         Part::Commits(_) => std::fs::read_to_string(&events)
             .map_err(|e| format!("what git wrote about its own end could not be read: {e}"))
             .and_then(|events| git_ended(&events)),
@@ -244,6 +253,40 @@ fn search(
         Err(why) if found.is_empty() => return Err(why),
         Err(why) => words.push(format!("::warning::check secrets: there may be more than these findings: {why}")),
         Ok(()) => {}
+    }
+    Ok(found)
+}
+
+/// The findings in `texts` (a name and its text each), by the rules and with the gitleaks of the repository at `root`: the same as for a push and
+/// for CI, but an exception written into a text (`gitleaks:allow`) counts for nothing. `file` of a finding is the name of its text.
+///
+/// Each search shows that it can see: a value planted beside the texts has to be found, else it has not looked.
+pub fn in_texts(root: &Path, texts: &[(String, String)], env: &HashMap<String, String>) -> Result<Vec<Found>, String> {
+    let dir = tempfile::tempdir().map_err(|e| format!("no folder for the texts: {e}"))?;
+    let write =
+        |name: &str, text: &str| std::fs::write(dir.path().join(name), text).map_err(|e| format!("a text could not be written: {e}"));
+    // Numbers as names: neither the name of a text nor its ending decides whether gitleaks reads it.
+    let name = |n: usize| format!("{n}.txt");
+    for (n, (_, text)) in texts.iter().enumerate() {
+        write(&name(n), text)?;
+    }
+    let control = name(texts.len());
+    write(&control, &control::planted())?;
+    let mut words = Vec::new();
+    let (planted, mut found): (Vec<_>, Vec<_>) = search(root, Part::Folder(dir.path()), env, None, &mut words)?
+        .into_iter()
+        .partition(|f| f.file == control);
+    if planted.is_empty() {
+        return Err("gitleaks did not find the value that was planted beside the texts".into());
+    }
+    for f in &mut found {
+        let of = f
+            .file
+            .strip_suffix(".txt")
+            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|n| texts.get(n));
+        let (name, _) = of.ok_or_else(|| format!("gitleaks names a finding in {:?}, which is none of the texts", f.file))?;
+        f.file.clone_from(name);
     }
     Ok(found)
 }
@@ -549,6 +592,49 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!((found[0].file.as_str(), found[0].rule.as_str()), ("token.txt", "gitlab-pat"));
         assert!(added.starts_with(&found[0].commit), "{found:?} {added}");
+    }
+
+    /// The texts of the board go out of the repository: they are searched as a push and CI search theirs.
+    #[test]
+    fn texts_outside_the_repository_are_searched_with_its_program_and_its_rules() {
+        let s = Sample::new();
+        if let Some(why) = s.without_the_program() {
+            paddock_testkit::not_measured!(&why);
+        }
+        let text = |name: &str, text: String| (name.to_string(), text);
+        let allowed = planted().replace('\n', " # gitleaks:allow\n");
+        let texts = [
+            text("plain.md", "nothing here\n".into()),
+            // A name that gitleaks would leave out, and one that leads out of the folder.
+            text("picture.svg", format!("one\ntwo\n{}", planted())),
+            text("../notes/7.md", allowed),
+            text("own.md", "tide-rule-0815\n".into()),
+        ];
+        let of = |found: Vec<Found>| -> Vec<(String, u64, String)> {
+            let mut of: Vec<_> = found.into_iter().map(|f| (f.file, f.line, f.rule)).collect();
+            of.sort();
+            of
+        };
+        let hit = |name: &str, line: u64, rule: &str| (name.to_string(), line, rule.to_string());
+        let usual = [hit("../notes/7.md", 1, "gitlab-pat"), hit("picture.svg", 3, "gitlab-pat")];
+        assert_eq!(of(in_texts(s.root(), &texts, &s.env).unwrap()), usual);
+        assert_eq!(in_texts(s.root(), &texts[..1], &s.env), Ok(vec![]));
+
+        // A rule of the repository holds for a push and here.
+        let rules = "[extend]\nuseDefault = true\n[[rules]]\nid = \"tide\"\nregex = 'tide-rule-[0-9]{4}'\n";
+        s.commit(".gitleaks.toml", rules);
+        let here = of(in_texts(s.root(), &texts[3..], &s.env).unwrap());
+        assert_eq!(here, [hit("own.md", 1, "tide")]);
+        let tip = s.commit("own.md", "tide-rule-0815\n");
+        assert_eq!(of(look(&s, &format!("{}..{tip}", s.start)).unwrap()), here);
+        // Rules that see nothing: that is no clean search.
+        s.commit(".gitleaks.toml", "[[rules]]\nid = \"none\"\nregex = 'nowhere-[0-9]{40}'\n");
+        assert!(in_texts(s.root(), &texts[..1], &s.env).unwrap_err().contains("planted"));
+        // The version is the repository's too.
+        let other = std::fs::read_to_string(s.root().join(ACTION)).unwrap();
+        let other = other.replace(pinned(&other).unwrap(), "0.0.0");
+        s.commit(ACTION, &other);
+        assert!(in_texts(s.root(), &texts[..1], &s.env).unwrap_err().contains("no gitleaks 0.0.0"));
     }
 
     /// git ends a range it cannot read with a message, and gitleaks then ends well with an empty report, having read nothing.
