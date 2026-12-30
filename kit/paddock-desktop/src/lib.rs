@@ -14,6 +14,7 @@ pub mod instance;
 pub mod layout;
 pub mod menus;
 pub mod notices;
+pub mod palette;
 pub mod save;
 pub mod screens;
 pub mod settings;

@@ -44,7 +44,10 @@ fn set(cx: &mut App) -> Result<()> {
         }
     });
     let pages = Command::new("view.pages", "Window with pages", crate::pages::show);
+    let [all, go] = paddock_desktop::palette::commands();
     let view = [
+        all.into(),
+        go.into(),
         pages.into(),
         Entry::Separator,
         dark.checked(now.scheme == Scheme::Dark).into(),

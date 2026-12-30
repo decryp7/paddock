@@ -340,6 +340,20 @@ fn the_window_with_pages_looks_as_stored() -> Result<(), NotMeasured> {
             }
             is_as_stored(&format!("{name}{end}"), &studio.picture(window)?)?;
         }
+        // The command palette, as it opens and with a text.
+        studio
+            .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(960.0), px(440.0)))))
+            .unwrap();
+        studio.update(paddock_sample::commands::start).unwrap();
+        studio.update(|cx| window.update(cx, |_, w, _| w.activate_window())).unwrap();
+        for (name, keys) in [
+            ("palette-pages", "secondary-p"),
+            ("palette", "secondary-shift-p"),
+            ("palette-found", "t h e"),
+        ] {
+            studio.press(window, keys);
+            is_as_stored(&format!("{name}{end}"), &studio.picture(window)?)?;
+        }
         studio.update(|cx| windows::close("pages", cx));
     }
     Ok(())

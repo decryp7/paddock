@@ -323,7 +323,7 @@ fn binding(keys: &str, id: &str, action: Box<dyn Action>, cx: &App) -> Result<Ke
 }
 
 /// Runs a command, unless the person has a question to answer first.
-fn start(id: &str, cx: &mut App) {
+pub(crate) fn start(id: &str, cx: &mut App) {
     let Some(command) = cx.global::<Menus>().commands.get(id).filter(|c| !c.off) else {
         return log::warn!("the command {id:?} is off or gone");
     };
@@ -374,9 +374,9 @@ fn in_window(entry: &Checked, commands: &HashMap<String, Command>) -> menu::Entr
     match entry {
         Checked::Item(item) => {
             let id = item.id.clone();
-            let keys = commands.get(&id).and_then(|c| shown(c.keys.as_deref()?));
+            let keys = keys_of(&id, commands);
             let entry = menu::Entry::new(item.label.clone(), move |_, cx| start(&id, cx));
-            let entry = entry.id(item.id.clone()).off(!item.enabled).keys(keys.unwrap_or_default());
+            let entry = entry.id(item.id.clone()).off(!item.enabled).keys(keys);
             match item.checked {
                 Some(checked) => entry.checked(checked),
                 None => entry,
@@ -386,6 +386,53 @@ fn in_window(entry: &Checked, commands: &HashMap<String, Command>) -> menu::Entr
         Checked::Header(text) => menu::Entry::caption(text.clone()),
         Checked::Submenu(label, items) => menu::Entry::submenu(label.clone(), items.iter().map(|e| in_window(e, commands))),
     }
+}
+
+/// A command as the palette shows it.
+pub(crate) struct Listed {
+    pub(crate) id: String,
+    /// The menu it stands in. The program's own menu says nothing about it.
+    pub(crate) group: Option<String>,
+    pub(crate) label: String,
+    pub(crate) keys: String,
+    pub(crate) checked: bool,
+    pub(crate) off: bool,
+}
+
+/// All commands of the menus, in their order.
+pub(crate) fn listed(cx: &App) -> Vec<Listed> {
+    fn all(entries: &[Checked], group: Option<&String>, commands: &HashMap<String, Command>, found: &mut Vec<Listed>) {
+        for entry in entries {
+            match entry {
+                Checked::Item(item) => found.push(Listed {
+                    id: item.id.clone(),
+                    group: group.cloned(),
+                    label: item.label.clone(),
+                    keys: keys_of(&item.id, commands),
+                    checked: item.checked == Some(true),
+                    off: !item.enabled,
+                }),
+                Checked::Submenu(label, entries) => all(entries, Some(label), commands, found),
+                Checked::Separator | Checked::Header(_) => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    if let Some(menus) = cx.try_global::<Menus>() {
+        for menu in &menus.model.menus {
+            all(
+                &menu.items,
+                (menu.role != paddock_menu::MenuRole::App).then_some(&menu.label),
+                &menus.commands,
+                &mut found,
+            );
+        }
+    }
+    found
+}
+
+fn keys_of(id: &str, commands: &HashMap<String, Command>) -> String {
+    commands.get(id).and_then(|c| shown(c.keys.as_deref()?)).unwrap_or_default()
 }
 
 /// Keys as the person of this system reads them.

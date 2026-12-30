@@ -64,6 +64,10 @@ impl Entry {
         self.id
     }
 
+    pub(crate) fn icon(&self) -> &Icon {
+        &self.icon
+    }
+
     /// Its name.
     pub fn name(&self) -> &SharedString {
         &self.name

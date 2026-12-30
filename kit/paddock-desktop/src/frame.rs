@@ -4,7 +4,7 @@
 
 use crate::app::Program;
 use crate::sidebar::{self, Sidebar};
-use crate::{dialogs, menus, notices, windows};
+use crate::{dialogs, menus, notices, palette, windows};
 use gpui::base::ElementExt;
 use gpui::button::{focus_ring, own_focus};
 use gpui::component::{Icon, IconName, TitleBar};
@@ -166,6 +166,8 @@ impl ParentElement for Frame {
 impl RenderOnce for Frame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let right = if self.controls { CONTROLS } else { px(0.0) };
+        // A dialog has no commands of its own.
+        let palette = self.controls.then(|| palette::draw(self.sidebar.as_ref(), window, cx)).flatten();
         let sidebar = self.sidebar.map(|bar| sidebar::draw(&bar, window, cx));
         let before = if sidebar.is_some() {
             BEFORE_TITLE + SIDEBAR_BUTTON
@@ -289,6 +291,7 @@ impl RenderOnce for Frame {
                     .children(status_bar)
                     .children(over),
             )
+            .children(palette)
             .children(notices)
             .children(shield)
     }

@@ -6,7 +6,7 @@ extern crate paddock_kit as gpui;
 pub mod about;
 mod card;
 mod charts;
-mod commands;
+pub mod commands;
 mod icons;
 pub mod notices;
 mod opened;

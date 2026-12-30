@@ -30,6 +30,7 @@ paddock-ipc.workspace = true
 paddock-kit.workspace = true
 paddock-log.workspace = true
 paddock-menu.workspace = true
+paddock-names.workspace = true
 paddock-panels.workspace = true
 paddock-settings.workspace = true
 paddock-startup.workspace = true
