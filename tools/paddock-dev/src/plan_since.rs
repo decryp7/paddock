@@ -469,7 +469,7 @@ pub fn job_needs(workflow: &str) -> Result<Vec<(String, Vec<String>)>, String> {
         .collect()
 }
 
-/// A matrix leg of a failed job, read from its display name (`crate (macos-latest)`, `app dyno (ubuntu-latest, e2e-1)`,
+/// A matrix leg of a failed job, read from its display name (`crate (macos-latest)`, `app dyno (ubuntu-latest)`,
 /// `end-to-end (shard 2/4)`). `None` fields are unknown: every leg of that kind reruns.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Leg {
@@ -477,8 +477,6 @@ pub struct Leg {
     pub os: Option<String>,
     /// The app of an `app` leg.
     pub app: Option<String>,
-    /// The end-to-end leg of an `app` leg (`e2e-1`), `Some("")` for the main leg.
-    pub e2e_leg: Option<String>,
     /// The shard of a sharded job of an app's workflow (`matrix.shard`).
     pub shard: Option<String>,
     /// The partition label of a split `crate` leg (`, 2/3`), so a rerun keeps its partition.
@@ -490,14 +488,13 @@ pub struct Leg {
 }
 
 /// The leg of a job from the run's scope line (ADR 0123 §3): `None` fields when the line does not name the job, so every leg of that
-/// kind reruns. An `app` leg without an e2e leg is the main leg (`Some("")`).
-fn leg_of(key: &str, leg: Option<&BTreeMap<String, String>>) -> Leg {
+/// kind reruns. A run from before roadmap 1706 may name an end-to-end leg of an app (`e2e_leg`): it is that system's one leg today.
+fn leg_of(leg: Option<&BTreeMap<String, String>>) -> Leg {
     let Some(l) = leg else { return Leg::default() };
     let get = |k: &str| l.get(k).cloned();
     Leg {
         os: get("os"),
         app: get("app"),
-        e2e_leg: (key == "app").then(|| get("e2e_leg").unwrap_or_default()),
         shard: get("shard"),
         part_label: get("part_label"),
         test_packages: get("test_packages"),
@@ -579,7 +576,7 @@ pub fn classify(job: &RunJob, log: Result<&str, &str>, workflow: &str, expected:
         found.as_ref().map(|f| f.job.clone())
     };
     let leg = match (&key, &found) {
-        (Some(k), Some(f)) => leg_of(k, f.leg),
+        (Some(_), Some(f)) => leg_of(f.leg),
         _ => Leg::default(),
     };
     let vitest = text.map(vitest_failed_files).unwrap_or_default();
@@ -855,7 +852,7 @@ impl SincePlan {
                 self.reruns.push(Rerun {
                     id: j.id,
                     name: j.name.clone(),
-                    leg: leg_of(key, *leg),
+                    leg: leg_of(*leg),
                     key: Some(key.clone()),
                     scope: Scope::Job(format!("it did not run: {need}, which it needs, failed")),
                     vitest: Vec::new(),
@@ -932,9 +929,6 @@ impl SincePlan {
                 if let Some(app) = &r.leg.app {
                     o.insert("app".into(), json!(app));
                 }
-                if let Some(e2e) = r.leg.e2e_leg.as_ref().filter(|e| !e.is_empty()) {
-                    o.insert("e2eLeg".into(), json!(e2e));
-                }
                 match &r.scope {
                     Scope::Job(why) => {
                         o.insert("scope".into(), json!("job"));
@@ -986,7 +980,7 @@ impl SincePlan {
         for r in self.reruns.iter().filter(|r| r.key.as_deref() == Some("app")) {
             let matches = |l: &Value| {
                 let is = |field: &str, want: &Option<String>| want.as_ref().is_none_or(|w| l[field].as_str() == Some(w.as_str()));
-                is("app", &r.leg.app) && is("os", &r.leg.os) && is("e2e_leg", &r.leg.e2e_leg)
+                is("app", &r.leg.app) && is("os", &r.leg.os)
             };
             let mut found: Vec<Value> = legs.iter().filter(|l| matches(l)).cloned().collect();
             if found.is_empty() {
@@ -1558,7 +1552,6 @@ mod tests {
             Leg {
                 os: Some("macos-latest".into()),
                 app: Some("dyno".into()),
-                e2e_leg: Some(String::new()),
                 shard: None,
                 part_label: None,
                 test_packages: None,
@@ -1733,8 +1726,18 @@ mod tests {
         .to_string())
     }
 
-    fn leg(app: &str, os: &str, e2e: &str) -> Value {
-        json!({"app": app, "os": os, "e2e_leg": e2e, "filter": "", "checks": "x", "rust_checks": "y", "notices": "true"})
+    /// The app legs of today's matrix, made by the planner itself: a leg written by hand keeps a key that the planner has dropped, and the
+    /// test stays green while no failed leg is found any more.
+    fn planned_legs(apps: &[(&str, &[&str])]) -> Vec<Value> {
+        let contract = |app: &str, os: &[&str]| json!({"dir": format!("apps/{app}"), "cargo": ".", "os": os, "checks": ["x"], "rustChecks": ["y"], "notices": {}});
+        let graph = crate::plan::RepoGraph {
+            apps: apps.iter().map(|(a, _)| a.to_string()).collect(),
+            configs: apps.iter().map(|(a, os)| (a.to_string(), contract(a, os))).collect(),
+            ..Default::default()
+        };
+        let names: Vec<&str> = apps.iter().map(|(a, _)| *a).collect();
+        let kinds: BTreeMap<&str, Vec<&str>> = names.iter().map(|a| (*a, vec!["rust"])).collect();
+        crate::plan_ci::matrix(&json!({"all": true, "apps": names, "kinds": kinds}), &graph, Default::default()).unwrap()
     }
 
     #[test]
@@ -1765,20 +1768,13 @@ mod tests {
             narrowed,
             ["crate (macos-latest)", "app dyno (macos-latest)", "app pitwall (windows-latest)"]
         );
-        let all_legs = vec![
-            leg("dyno", "ubuntu-latest", ""),
-            leg("dyno", "macos-latest", ""),
-            leg("dyno", "windows-latest", ""),
-            leg("dyno", "ubuntu-latest", "e2e-1"),
-            leg("pitwall", "windows-latest", ""),
-            leg("pitwall", "ubuntu-latest", ""),
-            leg("pitwall", "ubuntu-latest", "e2e-1"),
-            leg("pitwall", "ubuntu-latest", "e2e-2"),
-            leg("pitcrew", "ubuntu-latest", ""),
-            leg("spotter", "ubuntu-latest", ""),
-            leg("spotter", "ubuntu-latest", "e2e-1"),
-            leg("spotter", "macos-latest", ""),
-        ];
+        const EVERY_OS: &[&str] = &["ubuntu-latest", "windows-latest", "macos-latest"];
+        let all_legs = planned_legs(&[
+            ("dyno", EVERY_OS),
+            ("pitcrew", EVERY_OS),
+            ("pitwall", EVERY_OS),
+            ("spotter", EVERY_OS),
+        ]);
         let mut warned = Vec::new();
         let out: BTreeMap<String, String> = plan.ci_outputs(&all_legs, &mut |w| warned.push(w)).into_iter().collect();
         assert!(warned.is_empty(), "{warned:?}");
@@ -1823,13 +1819,10 @@ mod tests {
                 pair("dyno", "ubuntu-latest"),
                 pair("pitcrew", "ubuntu-latest"),
                 pair("pitwall", "ubuntu-latest"),
-                pair("pitwall", "ubuntu-latest"),
-                pair("pitwall", "ubuntu-latest"),
                 pair("spotter", "ubuntu-latest"),
             ],
-            "the failed legs only: not dyno's passed end-to-end leg, not spotter's"
+            "one leg for each failed one, on its own system; the end-to-end legs of that run are the app's Linux leg today"
         );
-        assert_eq!(apps[6]["e2e_leg"], "e2e-2");
         // The narrowed macOS leg runs only its tests; the Windows leg (its log is not in the fixture) runs whole.
         assert_eq!(apps[0]["tests_only"], "true");
         assert_eq!(apps[0]["checks"], "");
@@ -1839,8 +1832,8 @@ mod tests {
                 .unwrap()
                 .starts_with("(binary_id(=dyno-app) & test(=link::model::")
         );
-        assert_eq!(apps[1]["checks"], "x");
         assert!(apps[1].get("tests_only").is_none());
+        assert_eq!(apps[3]["checks"], "x", "Dyno's Linux leg runs whole");
         assert_eq!(out["any_app"], "true");
         let summary = plan.summary();
         assert!(summary.contains("| crate (macos-latest) | 1 failed test(s) only |"), "{summary}");
@@ -1959,7 +1952,6 @@ mod tests {
                 leg: Leg {
                     os: Some("freebsd-latest".into()),
                     app: Some("dyno".into()),
-                    e2e_leg: Some(String::new()),
                     shard: None,
                     part_label: None,
                     test_packages: None,
@@ -1975,9 +1967,10 @@ mod tests {
         };
         let mut warned = Vec::new();
         let out: BTreeMap<String, String> = plan
-            .ci_outputs(&[leg("dyno", "ubuntu-latest", ""), leg("spotter", "ubuntu-latest", "")], &mut |w| {
-                warned.push(w)
-            })
+            .ci_outputs(
+                &planned_legs(&[("dyno", &["ubuntu-latest"]), ("spotter", &["ubuntu-latest"])]),
+                &mut |w| warned.push(w),
+            )
             .into_iter()
             .collect();
         assert_eq!(warned.len(), 1);
