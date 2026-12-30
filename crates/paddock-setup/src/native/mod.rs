@@ -317,19 +317,17 @@ fn run(command: Command) -> Exit {
             let program = format!(r"{}\paddock-setup.exe", c.proof.path());
             let asked = format!("remove-my-data --folder \"{}\"", folder.as_str());
             let ended = start::as_desktop_user(&program, &asked).and_then(|p| p.ended());
-            let exit = match ended {
-                Ok(0) => Exit::Ok,
-                Ok(code) => {
-                    let text = format!("the user's data stays: the program ended with {code}");
-                    c.log.line("remove-data", &text);
-                    Exit::Failed
+            let (exit, why) = match ended {
+                Ok(0) => (Exit::Ok, "deleted".to_string()),
+                Ok(code) if i32::try_from(code) == Ok(Exit::Failed.code()) => {
+                    (Exit::Failed, "a part of it could not be deleted".into())
                 }
-                Err(why) => {
-                    let text = format!("the user's data stays: {why}");
-                    c.log.line("remove-data", &text);
-                    Exit::Failed
-                }
+                Ok(code) => (Exit::NotAsked, format!("the program ended with {code}")),
+                Err(why) => (Exit::NotAsked, why),
             };
+            c.log
+                .line("remove-data", &format!("the user's data: {why}"));
+            say(&format!("the user's data: {why}"));
             finish(&mut c, exit)
         }
         Command::RemoveMyData { folder } => {
@@ -361,11 +359,7 @@ fn run(command: Command) -> Exit {
                 Ok(c) => c,
                 Err(exit) => return exit,
             };
-            let keep = keep.map(|list| match appfiles::read(Path::new(list.as_str())) {
-                Ok(Listed::Files(files)) => Ok(files),
-                Ok(Listed::Nothing) => Err("there is none".to_string()),
-                Ok(Listed::Damaged(why)) | Err(why) => Err(why),
-            });
+            let keep = keep.map(|list| new_list(&list));
             let exit = match keep.transpose() {
                 Err(why) => {
                     let text =
@@ -379,6 +373,23 @@ fn run(command: Command) -> Exit {
                         true => Exit::Ok,
                         false => Exit::Failed,
                     }
+                }
+            };
+            finish(&mut c, exit)
+        }
+        Command::AddFiles { dir, list } => {
+            let mut c = match folder_of(&dir) {
+                Ok(c) => c,
+                Err(exit) => return exit,
+            };
+            let folder = PathBuf::from(c.proof.path());
+            let added = new_list(&list).and_then(|new| appfiles::add(&folder, &new, &mut c.log));
+            let exit = match added {
+                Ok(()) => Exit::Ok,
+                Err(why) => {
+                    let text = format!("the list of the installed files is not known: {why}");
+                    c.log.line("add-files", &text);
+                    Exit::Failed
                 }
             };
             finish(&mut c, exit)
@@ -437,6 +448,15 @@ fn run(command: Command) -> Exit {
                 }
             }
         }
+    }
+}
+
+/// The files of the version that is being installed.
+fn new_list(list: &LocalPath) -> Result<appfiles::AppFiles, String> {
+    match appfiles::read(Path::new(list.as_str()))? {
+        Listed::Files(files) => Ok(files),
+        Listed::Nothing => Err(format!("there is no {}", list.as_str())),
+        Listed::Damaged(why) => Err(why),
     }
 }
 

@@ -59,6 +59,15 @@ fn stand_in(log: &Path) -> std::io::Result<i32> {
         args.get(at).map(Path::new)
     };
     let folder = || value("--dir").ok_or_else(|| std::io::Error::other("the call has no --dir"));
+    if command == "add-files" {
+        let new = match value("--list").map(appfiles::read).transpose() {
+            Ok(Some(Listed::Files(new))) => new,
+            strange => return Err(std::io::Error::other(format!("{strange:?}"))),
+        };
+        if appfiles::add(folder()?, &new, &mut Quiet).is_err() {
+            return Ok(5);
+        }
+    }
     if command == "clean-files" {
         // The real work, without the question whether an administrator owns the folder.
         let keep = match value("--keep").map(appfiles::read).transpose() {

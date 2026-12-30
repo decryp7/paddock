@@ -609,6 +609,17 @@ mod tests {
     }
 
     #[test]
+    fn without_anybody_signed_in_the_installers_account_is_still_looked_at() {
+        let mut f = base();
+        f.desktop = None;
+        f.keys
+            .insert(INSTALLER.into(), entry(r"C:\Users\inst\AppData\Local\Dyno"));
+        let (d, log) = run(&f, false, false);
+        assert!(matches!(d, Decision::Blocked { .. }), "{d:?}");
+        assert!(log.iter().any(|l| l.contains("no desktop user")), "{log:?}");
+    }
+
+    #[test]
     fn not_known_whose_desktop_it_is_is_not_nobody() {
         let session = |domain: &str, user: &str| Ok((domain.to_string(), user.to_string()));
         let sid = |account: &str| (account == r"PC\desk").then(|| DESKTOP.to_string());

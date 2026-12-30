@@ -102,6 +102,28 @@ pub fn read(path: &Path) -> Result<Listed, String> {
     })
 }
 
+/// Adds `new`, the files that are about to be written, to the list in the app's `folder`. What the list names already stays in it.
+///
+/// # Errors
+/// The list can't be read or written. Then no file may be written: nobody would know it when the install stops half way.
+pub fn add(folder: &Path, new: &AppFiles, log: &mut dyn Sink) -> Result<(), String> {
+    let list = folder.join(LIST);
+    let mut all = match read(&list)? {
+        Listed::Files(files) => files,
+        Listed::Nothing => AppFiles::default(),
+        Listed::Damaged(why) => {
+            log.line(
+                "add-files",
+                &format!("the list of the installed files is damaged, so files of an older version may stay: {why}"),
+            );
+            AppFiles::default()
+        }
+    };
+    all.0.extend(new.0.clone());
+    paddock_env::write_atomic(&list, all.text().as_bytes(), false)
+        .map_err(|e| format!("{}: {e}", list.display()))
+}
+
 /// Removes from the app's `folder` what its list names and `keep` doesn't, and leaves `keep` there as the new list. A file that can't be
 /// removed now stays in the list, so the next install or the uninstall tries again. Without `keep` everything of the list goes, and the
 /// list too. True when nothing is left to do.
@@ -264,6 +286,36 @@ mod tests {
         );
     }
 
+    /// 1.1 stopped after it had written `new.dll`, and 1.2 doesn't have that file.
+    #[test]
+    fn a_file_of_an_install_that_stopped_half_way_goes_later() {
+        let app = App::with(&["app.exe", "new.dll"], "app.exe\nold.dll\n");
+        let mut said = Said::default();
+        add(app.0.path(), &files("App.exe\nnew.dll\n"), &mut said).unwrap();
+        assert_eq!(app.list(), "App.exe\nnew.dll\nold.dll\n");
+        let next = files("app.exe\n");
+        add(app.0.path(), &next, &mut said).unwrap();
+        assert!(clean(app.0.path(), Some(&next), &mut said));
+        assert!(app.has("app.exe") && !app.has("new.dll"));
+        assert_eq!(files(&app.list()), next);
+    }
+
+    #[test]
+    fn a_first_install_and_a_damaged_list_get_a_new_one() {
+        let app = App::with(&[], "../strange\n");
+        let (new, mut said) = (files("app.exe\n"), Said::default());
+        add(app.0.path(), &new, &mut said).unwrap();
+        assert_eq!((files(&app.list()), said.0.len()), (new.clone(), 1));
+        let list = app.0.path().join(LIST);
+        std::fs::remove_file(&list).unwrap();
+        add(app.0.path(), &new, &mut said).unwrap();
+        assert_eq!((files(&app.list()), said.0.len()), (new.clone(), 1));
+        // A list that can't be read may name files that nobody else knows.
+        std::fs::remove_file(&list).unwrap();
+        std::fs::create_dir(&list).unwrap();
+        assert!(add(app.0.path(), &new, &mut said).is_err());
+    }
+
     #[test]
     fn an_uninstall_leaves_no_list() {
         let app = App::with(&["agent.exe", "mine.txt"], "agent.exe\n");
@@ -352,6 +404,14 @@ mod tests {
         let mut said = Said::default();
         assert!(!clean(app.0.path(), Some(&files("app.exe\n")), &mut said));
         assert!(app.has("agent.exe") && app.has(LIST), "{:?}", said.0);
+    }
+
+    #[test]
+    fn a_list_that_is_too_long_is_damaged() {
+        let line = format!("{}\n", "a".repeat(200));
+        let app = App::with(&["app.exe"], &line.repeat(MAX_BYTES as usize / 200));
+        let read = read(&app.0.path().join(LIST)).unwrap();
+        assert_eq!(read, Listed::Damaged("it is too long".into()));
     }
 
     #[test]

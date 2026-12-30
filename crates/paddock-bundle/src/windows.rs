@@ -58,6 +58,11 @@ pub fn items(source: &Source) -> Result<Vec<Item>, BundleError> {
         content: Content::Bytes(Packaging::Setup.note().into()),
     });
     for file in &source.manifest.files {
+        // An install ends only the programs that lie beside the app's own.
+        if file.to.contains('/') && file.to.to_ascii_lowercase().ends_with(".exe") {
+            let why = "a program can't lie in a subfolder, because an update would not end it. Put it beside the app";
+            return Err(BundleError::Refused(wrong("files.to", &file.to, why)));
+        }
         items.push(Item {
             to: file.to.clone(),
             content: Content::Bytes(source.read(&file.from)?),

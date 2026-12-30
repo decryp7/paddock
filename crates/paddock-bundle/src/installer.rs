@@ -53,6 +53,36 @@ pub fn make_with(
     work: &Path,
     harness: Option<&Harness>,
 ) -> Result<PathBuf, BundleError> {
+    prepare(source, programs, work, harness)?;
+    let mut asked = command(makensis);
+    // `-WX`: a warning is an error, for example a variable that nobody sets.
+    asked
+        .args(["-NOCONFIG", "-INPUTCHARSET", "UTF8", "-V2", "-WX"])
+        .arg("installer.nsi")
+        .current_dir(work);
+    let out = run_bounded(asked, Limits::hang_guarded())
+        .map_err(|e| BundleError::Refused(e.to_string()))?;
+    if !matches!(out.outcome, Outcome::Exited(status) if status.success()) {
+        let said = [out.stdout().last_words(), out.stderr().last_words()].concat();
+        let why = format!("makensis made no installer ({:?}): {said}", out.outcome);
+        return Err(BundleError::Refused(why));
+    }
+    let made = work.join(name(source));
+    // Reading how long it is fails when it isn't there.
+    std::fs::metadata(&made).map_err(unread(&made))?;
+    Ok(made)
+}
+
+/// Puts everything into `work` that `makensis` reads: the app's files, the template and what it says about this app.
+///
+/// # Errors
+/// What is missing.
+pub fn prepare(
+    source: &Source,
+    programs: &Path,
+    work: &Path,
+    harness: Option<&Harness>,
+) -> Result<(), BundleError> {
     let part = windows::part(source)?;
     let folder = work.join("files");
     write(&windows::items(source)?, programs, &folder)?;
@@ -80,21 +110,7 @@ pub fn make_with(
     // The include wants it beside itself.
     let beside = work.join(program(SETUP));
     std::fs::copy(&setup, &beside).map_err(unwritten(&beside))?;
-
-    let mut asked = command(makensis);
-    // `-WX`: a warning is an error, for example a variable that nobody sets.
-    asked
-        .args(["-NOCONFIG", "-INPUTCHARSET", "UTF8", "-V2", "-WX"])
-        .arg("installer.nsi")
-        .current_dir(work);
-    let out = run_bounded(asked, Limits::hang_guarded())
-        .map_err(|e| BundleError::Refused(e.to_string()))?;
-    if !matches!(out.outcome, Outcome::Exited(status) if status.success()) {
-        let said = [out.stdout().last_words(), out.stderr().last_words()].concat();
-        let why = format!("makensis made no installer ({:?}): {said}", out.outcome);
-        return Err(BundleError::Refused(why));
-    }
-    Ok(work.join(name(source)))
+    Ok(())
 }
 
 /// The installer's file name.

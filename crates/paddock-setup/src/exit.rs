@@ -25,6 +25,8 @@ pub enum Exit {
     VersionMismatch,
     /// `not-older`: the installed app is newer than the one being installed.
     NewerInstalled,
+    /// `remove-data`: nobody could be asked, so nothing was deleted.
+    NotAsked,
     /// `apply-update` refused.
     Refused(Refusal),
 }
@@ -43,6 +45,7 @@ impl Exit {
             Exit::StillRunning => 11,
             Exit::VersionMismatch => 12,
             Exit::NewerInstalled => 13,
+            Exit::NotAsked => 14,
             Exit::Refused(r) => r.code(),
         }
     }
@@ -60,6 +63,7 @@ impl Exit {
             Exit::StillRunning,
             Exit::VersionMismatch,
             Exit::NewerInstalled,
+            Exit::NotAsked,
         ]
         .into_iter()
         .find(|e| e.code() == code)
@@ -85,6 +89,7 @@ impl Exit {
             }
             Exit::StillRunning => "a program of the app is still running for another user",
             Exit::NewerInstalled => "a newer version is installed",
+            Exit::NotAsked => "nobody could be asked to delete the user's data",
             Exit::VersionMismatch => "paddock-setup.exe is not the version being installed",
             Exit::Refused(r) => crate::apply::sentence(r),
         }
@@ -125,6 +130,7 @@ mod tests {
             Exit::StillRunning,
             Exit::VersionMismatch,
             Exit::NewerInstalled,
+            Exit::NotAsked,
         ];
         let ours = Refusal::ALL.into_iter().filter(|r| r.code() < 40);
         v.extend(ours.map(Exit::Refused));

@@ -80,6 +80,14 @@ pub enum Command {
         /// The list of the version that is being installed.
         keep: Option<LocalPath>,
     },
+    /// `add-files --dir <install folder> --list <list>`: adds the files of the version that is about to be installed to the list in the
+    /// folder. When the install stops half way, the next one and an uninstall still know what it had written.
+    AddFiles {
+        /// `$INSTDIR`.
+        dir: String,
+        /// The list of the version that is being installed.
+        list: LocalPath,
+    },
     /// `note --dir <install folder> --text <text>`: appends one line to `setup.log` (the installer include writes why it refused,
     /// through the same checked, protected log as every other step, never to a path the elevated installer could be steered to).
     Note {
@@ -377,6 +385,10 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
                 .map(|path| local_path("--keep", &path))
                 .transpose()?,
         },
+        "add-files" => Command::AddFiles {
+            dir: o.required("--dir")?,
+            list: o.local_path("--list")?,
+        },
         "apply-update" => {
             let file = o.local_path("--file")?;
             let (signature, version, size) = o.announced()?;
@@ -456,6 +468,14 @@ mod tests {
             assert_eq!(asked, Ok(Command::CleanFiles { dir, keep }));
         }
         assert!(p("clean-files|--dir|D|--keep|list").is_err());
+        assert_eq!(
+            p(&format!("add-files|--dir|D|--list|{list}")),
+            Ok(Command::AddFiles {
+                dir: "D".into(),
+                list: LocalPath::parse(list).unwrap()
+            })
+        );
+        assert!(p("add-files|--dir|D").is_err());
         assert_eq!(
             p(&format!("start-as-user|--program|{program}")),
             Ok(Command::StartAsUser {

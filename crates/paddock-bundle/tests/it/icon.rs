@@ -85,6 +85,26 @@ fn a_picture_that_cannot_be_read_is_never_passed_over() {
     }
 }
 
+/// A gray PNG of `side` by `side` points, all with this value.
+fn gray(side: u32, value: u8) -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, side, side);
+    encoder.set_color(png::ColorType::Grayscale);
+    let mut writer = encoder.write_header().unwrap();
+    let points = vec![value; (side * side) as usize];
+    writer.write_image_data(&points).unwrap();
+    writer.finish().unwrap();
+    file
+}
+
+#[test]
+fn a_gray_picture_is_read_and_a_huge_one_is_not() {
+    assert!(problems(&gray(32, 90)).is_empty());
+    assert!(!problems(&gray(32, 255)).is_empty(), "white is empty");
+    let why = Picture::png(&gray(2048, 90)).err().unwrap();
+    assert!(why.contains("larger than an icon"), "{why}");
+}
+
 #[test]
 fn the_readers_never_panic() {
     let good = drawing(0..32);

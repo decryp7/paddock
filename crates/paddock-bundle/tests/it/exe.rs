@@ -213,6 +213,7 @@ fn a_damaged_program_is_not_known_to_be_good() {
             "a name outside the file",
             with(FILE + 0x100 + 12, &number(0x9_0000)),
         ),
+        ("neither 32 nor 64 bit", with(0x58, &[0x0c])),
         ("the old kind of list", with(FILE + 0x400, &number(0))),
         (
             "a list without an end",

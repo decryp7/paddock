@@ -7,7 +7,7 @@ use crate::support::{Place, broken_in_every_way, without_self_test};
 use paddock_bundle::check::Fault;
 #[cfg(windows)]
 use paddock_bundle::check::Finding;
-use paddock_bundle::installer::{Harness, check, make_with};
+use paddock_bundle::installer::{self, Harness, make_with};
 #[cfg(windows)]
 use paddock_bundle::windows::start;
 use paddock_bundle::windows::{build_lines, folder, items};
@@ -102,7 +102,7 @@ fn a_finished_installer_says_what_it_is() {
     let found = |name: &str, texts: &[_]| {
         let path = folder.with_file_name(name);
         std::fs::write(&path, program(&[], &[], texts)).unwrap();
-        let found = check(&path, &app.source()).unwrap();
+        let found = installer::check(&path, &app.source()).unwrap();
         found.into_iter().map(|f| f.what).collect::<Vec<_>>()
     };
     let name = "Try App_1.2.3_x64-setup.exe";
@@ -128,6 +128,18 @@ fn a_finished_installer_says_what_it_is() {
             found.len() == 1 && found[0].contains(says),
             "{says}: {found:?}"
         );
+    }
+}
+
+/// An install ends the programs in the app's folder and not those below it, so an update would always find such a file in use.
+#[test]
+fn a_program_in_a_subfolder_is_refused() {
+    let app = Try::new();
+    for (to, refused) in [("tools/more.EXE", true), ("more.exe", false)] {
+        let more = format!("[[files]]\nfrom = \"NOTICES.md\"\nto = \"{to}\"\n");
+        app.put("bundle.toml", format!("{MANIFEST}{more}{PART}"));
+        let items = items(&app.source());
+        assert_eq!(items.is_err(), refused, "{to}: {items:?}");
     }
 }
 

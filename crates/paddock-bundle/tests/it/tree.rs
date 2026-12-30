@@ -70,6 +70,23 @@ fn macos_is_told_what_the_app_is_and_opens() {
     assert_eq!(first(links).as_string(), Some("try-app"));
 }
 
+#[test]
+fn an_app_that_only_shows_its_files_says_so() {
+    let app = Try::new();
+    let other = MANIFEST
+        .replace("\"utilities\"", "\"developer-tools\"")
+        .replace("\"editor\"", "\"viewer\"");
+    app.put("bundle.toml", other);
+    let items = macos::items(&app.source()).unwrap();
+    let Content::Bytes(bytes) = &items[0].content else {
+        panic!("Info.plist is no program")
+    };
+    let text = std::str::from_utf8(bytes).unwrap();
+    for word in ["public.app-category.developer-tools", "Viewer"] {
+        assert!(text.contains(&format!("<string>{word}</string>")), "{word}");
+    }
+}
+
 /// Why this app can't be packed.
 fn refused(change: impl FnOnce(&Try)) -> String {
     let app = Try::new();
