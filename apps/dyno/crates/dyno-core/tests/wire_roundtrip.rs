@@ -21,6 +21,7 @@ use dyno_core::helper_wire::{HelperMessage, HelperReply, HelperRequest};
 use dyno_core::history::HistoryRange;
 use dyno_core::issues::IssuesQuery;
 use dyno_core::jobs::{JobOutput, JobSpec};
+use dyno_core::old_history::{FileBecame, NotTaken, OldHistory, TableRows, TakenFile, TakenOver};
 use dyno_core::process::ProcessRef;
 use dyno_core::protocol::*;
 use dyno_core::settings::Settings;
@@ -267,6 +268,7 @@ fn tag_request(v: &Request) -> &'static str {
         Request::HelperStatus => "HelperStatus",
         Request::PowerState => "PowerState",
         Request::PowerWakes => "PowerWakes",
+        Request::OldHistory => "OldHistory",
         Request::PowerSetWake { .. } => "PowerSetWake",
         Request::PowerCancelWake { .. } => "PowerCancelWake",
         Request::WolDevices => "WolDevices",
@@ -370,6 +372,7 @@ fn tag_reply(v: &Reply) -> &'static str {
         Reply::HelperStatus(_) => "HelperStatus",
         Reply::Power(_) => "Power",
         Reply::PowerWakes(_) => "PowerWakes",
+        Reply::OldHistory(_) => "OldHistory",
         Reply::Wol(_) => "Wol",
         Reply::WolCandidates(_) => "WolCandidates",
         Reply::WolReadiness(_) => "WolReadiness",
@@ -705,6 +708,7 @@ fn request_samples() -> Vec<Request> {
         Request::HelperStatus,
         Request::PowerState,
         Request::PowerWakes,
+        Request::OldHistory,
         Request::PowerSetWake { entry: zero() },
         Request::PowerCancelWake { id: 2 },
         Request::WolDevices,
@@ -894,6 +898,24 @@ fn reply_samples() -> Vec<Reply> {
         Reply::HelperStatus(Box::new(zero())),
         Reply::Power(Box::default()),
         Reply::PowerWakes(Box::new(zero())),
+        Reply::OldHistory(Box::default()),
+        Reply::OldHistory(Box::new(OldHistory::TakenOver(TakenOver {
+            at: Timestamp(2),
+            until: Some(Timestamp(1)),
+            rows: vec![TableRows {
+                table: "points".into(),
+                rows: 3,
+            }],
+            missing: vec!["power_events".into()],
+            unknown: vec![],
+            files: vec![TakenFile {
+                name: "settings.json".into(),
+                became: FileBecame::Unusable("damaged".into()),
+            }],
+            lists_without_key: 1,
+            plugins: Some(2),
+        }))),
+        Reply::OldHistory(Box::new(OldHistory::Failed(NotTaken::Newer(2)))),
         Reply::Wol(Box::new(zero())),
         Reply::WolCandidates(vec![]),
         Reply::WolReadiness(Box::new(zero())),

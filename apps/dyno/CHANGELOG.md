@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- The new Dyno brings the measurements, the notes, the settings, the benchmark results and the lists of internet addresses of an earlier Dyno along, once, at its first start. The earlier files are only read, also while the earlier Dyno runs; what it measures afterwards stays with it. Start at login, planned wakes, timed actions and sleep when idle are off until you switch them on. Keys in the address of a list and plugins stay behind, and Dyno says so.
+
 ### Removed
 
 - The web window (roadmap 1706). From this source there is no app to install or start until the GPUI version. The agent, the command line and the administrator helper are unchanged. Version 1.1.0 stays on the releases page.

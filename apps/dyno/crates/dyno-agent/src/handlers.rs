@@ -292,6 +292,7 @@ fn dispatch(shared: &Arc<Shared>, conn: &Conn, request: Request) -> Answer {
             let t = now();
             Ok(Reply::AlarmStats(Box::new(lock(&shared.core).alarms.stats(t))))
         }
+        Request::OldHistory => Ok(Reply::OldHistory(Box::new(lock(&shared.core).old_history.clone()))),
         Request::AcknowledgeAlarms { ids } => {
             if ids.is_empty() || ids.len() > 500 {
                 return Err(bad("Choose between 1 and 500 alarms to acknowledge."));

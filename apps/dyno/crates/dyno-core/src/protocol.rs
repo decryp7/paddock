@@ -675,6 +675,8 @@ pub enum Request {
         /// Which.
         id: u32,
     },
+    /// What became of the history of the Dyno that was installed before. Appended.
+    OldHistory,
 }
 
 /// Dyno's own cost.
@@ -997,6 +999,8 @@ pub enum Reply {
     WolReadiness(Box<crate::wol::ThisPcWol>),
     /// The scheduled wakes.
     PowerWakes(Box<crate::power::schedule::WakesView>),
+    /// The answer to [`Request::OldHistory`]. Appended.
+    OldHistory(Box<crate::old_history::OldHistory>),
 }
 
 /// The inventory report that was written.
@@ -1089,6 +1093,7 @@ impl Reply {
             Reply::WolCandidates(x) => v(x),
             Reply::WolReadiness(x) => v(x),
             Reply::PowerWakes(x) => v(x),
+            Reply::OldHistory(x) => v(x),
         }
     }
 }

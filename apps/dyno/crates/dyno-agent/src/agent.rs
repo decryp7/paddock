@@ -359,6 +359,8 @@ pub struct Core {
     /// Apps that are crashing repeatedly now (refreshed after each read of the OS logs); the crash-loop alert and the
     /// health report read them.
     pub crash_loops: Vec<dyno_core::anomaly::Anomaly>,
+    /// What became of the earlier Dyno's history at this start.
+    pub old_history: dyno_core::old_history::OldHistory,
     /// The user's local time zone (from the platform): every local day, hour and minute goes through it.
     pub zone: dyno_core::time::Zone,
 }
@@ -650,6 +652,11 @@ impl Shared {
             }
         };
         notes.extend(note);
+        // Before the settings are read, because those of the earlier Dyno come along.
+        let old_history = match store_kind {
+            "file" => crate::old_history::at_start(&dirs, &store, t),
+            _ => dyno_core::old_history::OldHistory::NotLooked,
+        };
         let (settings, warn) = files::load(&dirs.settings(), dyno_core::settings::parse);
         notes.extend(warn);
         let mut settings = settings.unwrap_or_default().normalised();
@@ -707,6 +714,7 @@ impl Shared {
             alarms,
             recorder: crate::recorder::Recorder::new(),
             crash_loops: Vec::new(),
+            old_history,
             zone,
         };
         for n in notes {
