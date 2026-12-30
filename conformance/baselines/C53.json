@@ -235,11 +235,6 @@
    "file": "crates/paddock-startup/src/lifecycle.rs",
    "line": 96,
    "hash": "ee768c80f322b855"
-  },
-  {
-   "file": "crates/paddock-run/src/probe.rs",
-   "line": 17,
-   "hash": "39d9704acaf0a279"
   }
  ]
 }
