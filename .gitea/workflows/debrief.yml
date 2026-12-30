@@ -253,6 +253,10 @@ jobs:
       - name: Clippy (workspace)
         run: ../../dev ci step --name "Clippy (workspace)" --kind check -- cargo clippy --workspace --all-targets -- -D warnings
 
+      # The tests' dependencies switch features on for everything, so Clippy and nextest never build what ships.
+      - name: Programs without the tests' dependencies
+        run: ../../dev ci step --name "Programs without the tests' dependencies" --kind check -- cargo check --locked --lib --bins -p debrief-app -p debrief-cli -p debrief-agent -p debrief-collect -p debrief-monitor -p debrief-plugins -p debrief-store-worker
+
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
@@ -495,6 +499,12 @@ jobs:
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
         run: node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --check "$RUNNER_TEMP/temp-leaks.json"
+
+      # As in rust-lint, for the code that only macOS builds.
+      - name: Programs without the tests' dependencies
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        run: ../../dev ci step --name "Programs without the tests' dependencies" --kind check -- cargo check --locked --lib --bins -p debrief-app -p debrief-cli -p debrief-agent -p debrief-collect -p debrief-monitor -p debrief-plugins -p debrief-store-worker
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
