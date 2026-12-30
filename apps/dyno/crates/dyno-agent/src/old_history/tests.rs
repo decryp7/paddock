@@ -260,6 +260,24 @@ fn changes_that_only_the_earlier_dyno_can_read_are_not_left_out_in_silence() {
     assert_eq!(rows(&own)["points"], 0);
 }
 
+/// The file is read without locks when nobody has it open, so a Dyno that starts and quits meanwhile is seen by a second look.
+#[test]
+fn a_file_that_changed_while_it_was_read_is_not_kept() {
+    let t = Try::new();
+    let database = t.old().join("dyno.db");
+    let before = look(&database).unwrap();
+    // Enough rows that the file grows, whatever the clock of the file system tells.
+    let more = "INSERT INTO scores WITH RECURSIVE n(i) AS (SELECT 2000 UNION ALL SELECT i + 1 FROM n WHERE i < 9000) SELECT i, 1 FROM n";
+    t.earlier().exec_for_test(more);
+    let own = t.own();
+    let files = files::copy(&t.old(), &t.dirs()).unwrap();
+    assert_eq!(copy_as(before, &database, &own, NOW, &files).unwrap(), None);
+    assert_eq!((rows(&own)["scores"], own.meta(DONE).unwrap()), (0, None));
+    // The next try sees one state.
+    taken(t.take(&own));
+    assert_eq!(rows(&own)["scores"], 7002);
+}
+
 /// Nothing there may be written, and nothing has to be.
 #[cfg(unix)]
 #[test]
