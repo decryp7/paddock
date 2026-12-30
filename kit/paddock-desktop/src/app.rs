@@ -309,6 +309,10 @@ pub fn run(
     start: impl FnOnce(&mut App) -> Result<Option<Showing>> + 'static,
     open: impl Fn(Open, &mut App) + Clone + 'static,
 ) -> ExitCode {
+    // Before anything is read or made: whoever checks a finished package starts the program so, and no window opens.
+    if let Some(code) = paddock_proc::self_test::handle(spec.id, spec.version, &[]) {
+        return if code == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
     let begun = match begin(&spec) {
         Ok(None) => return ExitCode::SUCCESS,
         Ok(Some(program)) => Ok(program),
