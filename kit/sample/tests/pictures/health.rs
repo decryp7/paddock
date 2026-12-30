@@ -11,6 +11,8 @@ use paddock_desktop::jobs::{self, JobId, JobSnapshot, Jobs};
 use paddock_desktop::notices::{self, FakeClock, FakeToaster};
 use paddock_jobs::{CancelReason, JobKind, JobState, Phase, PhaseProgress};
 use paddock_sample::health::{Parts, kind};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 type Answer<T> = Result<T, SharedString>;
@@ -30,6 +32,19 @@ impl health::Owner for Fixed<Snapshot> {
 impl jobs::Owner for Fixed<Vec<JobSnapshot>> {
     fn jobs(&self, _: &mut App) -> Task<Answer<Vec<JobSnapshot>>> {
         Task::ready(self.0.clone())
+    }
+
+    fn cancel(&self, _: JobId, _: &mut App) -> Task<Answer<()>> {
+        Task::ready(Ok(()))
+    }
+}
+
+/// Tells its jobs once, and then knows none of them any more.
+struct Forgets(RefCell<Vec<JobSnapshot>>);
+
+impl jobs::Owner for Forgets {
+    fn jobs(&self, _: &mut App) -> Task<Answer<Vec<JobSnapshot>>> {
+        Task::ready(Ok(self.0.take()))
     }
 
     fn cancel(&self, _: JobId, _: &mut App) -> Task<Answer<()>> {
@@ -133,6 +148,7 @@ struct Place {
     parts: Entity<Parts>,
     faults: Entity<health::Status>,
     jobs: Entity<jobs::Status>,
+    work: Entity<Jobs>,
 }
 
 impl Render for Place {
@@ -142,10 +158,10 @@ impl Render for Place {
     }
 }
 
-fn place(health: Answer<Snapshot>, work: Answer<Vec<JobSnapshot>>, cx: &mut App) -> Entity<Place> {
+fn place(health: Answer<Snapshot>, work: impl jobs::Owner, cx: &mut App) -> Entity<Place> {
     let clock = Arc::new(FakeClock::at_wall_ms(1_798_444_800_000));
     let program = health::Program {
-        settings: Some(std::rc::Rc::new(|_, _| {})),
+        settings: Some(Rc::new(|_, _| {})),
         clock: clock.clone(),
         ..health::Program::default()
     };
@@ -155,19 +171,20 @@ fn place(health: Answer<Snapshot>, work: Answer<Vec<JobSnapshot>>, cx: &mut App)
     };
     notices::start(list, Arc::<FakeToaster>::default(), cx);
     let health = cx.new(|cx| Health::new(Fixed(health), program, cx));
-    let jobs = cx.new(|cx| Jobs::new(Fixed(work), [kind()], cx));
+    let jobs = cx.new(|cx| Jobs::new(work, [kind()], cx));
     let list = cx.new(|cx| health::List::new(&health, cx).in_zone(TimeZone::UTC));
     cx.new(|cx| Place {
         parts: cx.new(|cx| Parts::new(list, &jobs, cx)),
         faults: cx.new(|cx| health::Status::new(&health, cx)),
         jobs: cx.new(|cx| jobs::Status::new(&jobs, cx)),
+        work: jobs,
     })
 }
 
 pub fn health_and_jobs_look_as_stored() -> Result<(), NotMeasured> {
     for (end, look) in looks() {
         let mut studio = Studio::new(look, gpui::assets::Assets);
-        let window = studio.open(1100.0, 820.0, |_, cx| place(Ok(parts()), Ok(work()), cx));
+        let window = studio.open(1100.0, 820.0, |_, cx| place(Ok(parts()), Fixed(Ok(work())), cx));
         is_as_stored(&format!("health{end}"), &studio.picture(window)?)?;
         if look.contrast == Contrast::More {
             continue;
@@ -184,9 +201,21 @@ pub fn health_and_jobs_look_as_stored() -> Result<(), NotMeasured> {
         studio.update(|cx| paddock_desktop::windows::close_window(window, cx));
         let window = studio.open(900.0, 420.0, |_, cx| {
             let why = SharedString::from("The agent does not answer.");
-            place(Err(why.clone()), Err(why), cx)
+            place(Err(why.clone()), Fixed(Err(why)), cx)
         });
         is_as_stored(&format!("health-missing{end}"), &studio.picture(window)?)?;
+        studio.update(|cx| paddock_desktop::windows::close_window(window, cx));
+        let jobs = Rc::<RefCell<Option<Entity<Jobs>>>>::default();
+        let kept = jobs.clone();
+        let window = studio.open(900.0, 820.0, move |_, cx| {
+            let place = place(Ok(parts()), Forgets(work().into()), cx);
+            *kept.borrow_mut() = Some(place.read(cx).work.clone());
+            place
+        });
+        studio.picture(window)?;
+        let jobs = jobs.take().expect("the window has its jobs");
+        studio.update(|cx| jobs.update(cx, Jobs::ask));
+        is_as_stored(&format!("health-forgotten{end}"), &studio.picture(window)?)?;
     }
     Ok(())
 }

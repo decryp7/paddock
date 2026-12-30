@@ -151,7 +151,11 @@ impl Render for Parts {
         let narrow = window.viewport_size().width < gpui::px(760.0);
         let half = |title: &'static str, cx: &App| {
             let card = card(title, cx).min_h(gpui::px(0.0));
-            if narrow { card.h(relative(0.5)) } else { card.flex_1().h_full() }
+            if narrow {
+                card.h(relative(0.5))
+            } else {
+                card.flex_1().min_w(gpui::px(0.0)).h_full()
+            }
         };
         let both = div().flex().flex_1().min_h(gpui::px(0.0)).gap(t.density.card_gap);
         let both = if narrow { both.flex_col() } else { both };
