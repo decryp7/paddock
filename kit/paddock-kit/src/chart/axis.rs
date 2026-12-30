@@ -130,6 +130,11 @@ impl Axis {
         self.seen
     }
 
+    /// All of the time, from its first to its last millisecond.
+    pub(super) fn all(&self) -> (i64, i64) {
+        (self.whole.0 as i64, self.whole.1 as i64)
+    }
+
     /// Whether only a part is seen.
     pub fn is_zoomed(&self) -> bool {
         self.seen != self.whole
@@ -266,11 +271,11 @@ fn whole(from: i64, to: i64) -> (f64, f64) {
 pub enum Scale {
     /// From zero to this value, or without one to the highest reading. Readings below zero stay in the chart.
     Zero(Option<f64>),
-    /// Close around the readings, for a level that hardly moves: at least `least` high and never above `most`.
+    /// Close around the readings, for a level that hardly moves: at least `least` high, and not above `most` or below zero while no reading is.
     Around {
         /// The least height.
         least: f64,
-        /// The highest value there can be.
+        /// The highest value there should be. A reading above it stays in the chart.
         most: f64,
     },
 }
@@ -285,8 +290,9 @@ impl Scale {
             Self::Zero(None) => (low.min(0.0), if high > 0.0 { high } else { unit }, true),
             Self::Around { least, most } => {
                 let span = ((high - low) * 1.3).max(least).min(most.max(least));
-                let from = ((low + high - span) / 2.0).min(most - span).max(0.0);
-                (from, from + span, false)
+                let floor = if low < 0.0 { f64::MIN } else { 0.0 };
+                let from = ((low + high - span) / 2.0).min(most - span).max(floor);
+                (from.min(low), (from + span).max(high), false)
             }
         };
         let to = if to > from { to } else { from + unit };
@@ -495,5 +501,9 @@ mod tests {
         assert_eq!(around(1.0, 2.0), (0.0, 8.0));
         assert_eq!(around(99.0, 99.0), (92.0, 100.0));
         assert_eq!(around(0.0, 100.0), (0.0, 100.0));
+        // A sensor that is too hot or too cold is seen too.
+        assert_eq!(around(108.0, 108.0), (92.0, 108.0));
+        assert_eq!(around(-60.0, -58.0), (-63.0, -55.0));
+        assert_eq!(around(-10.0, 108.0), (-10.0, 108.0));
     }
 }

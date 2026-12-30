@@ -4,8 +4,8 @@ use gpui::test::TestWindowExt;
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look, Theme};
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement, Render, Styled, TestAppContext,
-    VisualTestContext, Window, WindowHandle, WindowOptions, div, point, px,
+    AppContext, Context, Entity, InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
+    PlatformInput, Render, Styled, TestAppContext, VisualTestContext, Window, WindowHandle, WindowOptions, div, point, px, size,
 };
 use jiff::tz::TimeZone;
 use std::cell::Cell;
@@ -28,7 +28,8 @@ impl Render for Two {
             div()
                 .debug_selector(move || format!("box-{n}"))
                 .h(px(200.0))
-                .w(px(800.0))
+                .w_full()
+                .max_w(px(800.0))
                 .child(chart.clone())
         });
         div()
@@ -95,6 +96,14 @@ impl Shown {
         (from.round() as i64, to.round() as i64)
     }
 
+    /// What a screen reader gets.
+    fn told(&self) -> String {
+        let mut seen = VisualTestContext::from_window(self.page.window(), &self.cx);
+        seen.simulate_accessibility_activation();
+        self.page.shows("chart");
+        seen.update(|w, _| w.debug_a11y_tree_json()).unwrap()
+    }
+
     fn cursor(&self) -> Option<i64> {
         self.cx.read(|cx| self.axis.read(cx).cursor())
     }
@@ -102,7 +111,7 @@ impl Shown {
 
 #[gpui::test]
 fn the_cursor_stands_at_the_same_time_in_all_charts_of_an_axis(cx: &mut TestAppContext) {
-    let s = shown(cx, |c| c);
+    let s = shown(cx, |c| c.measure(Measure::unit("°C")));
     s.set(0, Data::Lines(vec![Line::new("Core 1", every_minute())]));
     let half: Vec<_> = (0..20)
         .map(|n| Reading::new(n * 30 * MINUTE, (n != 10).then_some(n as f64)))
@@ -120,6 +129,12 @@ fn the_cursor_stands_at_the_same_time_in_all_charts_of_an_axis(cx: &mut TestAppC
     // Its reading at that time says that nothing is known, and the other line has none near it.
     assert_eq!(s.cursor(), Some(300 * MINUTE));
     assert!(s.page.shows("Core 1: 300 °C") && s.page.shows("Fan: Not known") && s.page.shows("Pump: Not known"));
+    // Straight down from one to the next, at one time.
+    s.set(1, Data::Lines(vec![Line::new("Core 2", every_minute())]));
+    s.page.point_at("box-0", 0.0, 0.0);
+    let at = s.cursor();
+    s.page.point_at("box-1", 0.0, 0.0);
+    assert!(at.is_some() && s.cursor() == at);
     s.page.point_at("box-1", 0.0, 250.0);
     assert!(s.cursor().is_none() && !s.page.shows("chart-readout"));
 }
@@ -170,6 +185,36 @@ fn a_drag_moves_the_time_and_with_shift_it_chooses_a_part(cx: &mut TestAppContex
     let (from, to) = s.seen();
     let minutes = (to - from) / MINUTE;
     assert!((60..100).contains(&minutes), "{minutes}");
+    // The box with the values goes while the time moves, and the button may be let go outside the window.
+    show(200 * MINUTE, 400 * MINUTE);
+    s.page.point_at("chart-plot", 0.0, 0.0);
+    assert!(s.page.shows("chart-readout"));
+    s.page.hold("chart-plot", 50.0, 0.0);
+    assert!(!s.page.shows("chart-readout"));
+    let held = s.seen();
+    s.page.point_at("chart-plot", -100.0, 0.0).point_at("chart-plot", 100.0, 0.0);
+    assert_eq!(s.seen(), held);
+    assert!(s.page.shows("chart-readout"));
+    // So does a click that is over before the next frame.
+    cx.update(|w, cx| {
+        let (button, position) = (MouseButton::Left, middle);
+        let down = MouseDownEvent {
+            button,
+            position,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        };
+        w.dispatch_event(PlatformInput::MouseDown(down), cx);
+        let up = MouseUpEvent {
+            button,
+            position,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        };
+        w.dispatch_event(PlatformInput::MouseUp(up), cx);
+    });
+    s.page.point_at("chart-plot", 0.0, 0.0);
+    assert!(s.page.shows("chart-readout"));
     // A click with Shift chooses nothing.
     show(0, 600 * MINUTE);
     s.page.click_with("chart-plot", Modifiers::shift());
@@ -192,6 +237,7 @@ fn the_keys_do_what_the_pointer_does(cx: &mut TestAppContext) {
     s.page.press("left left left");
     assert_eq!(s.cursor(), Some(0));
     assert!(s.page.shows("a: 0 °C") && s.page.shows("focus-ring"));
+    assert!(s.told().contains("1 Jan 1970, 00:00; a: 0 °C"), "{}", s.told());
     s.page.press("+ +");
     assert_eq!(s.seen(), (0, 384 * MINUTE));
     s.page.press("shift-right");
@@ -206,6 +252,25 @@ fn the_keys_do_what_the_pointer_does(cx: &mut TestAppContext) {
     assert_eq!((s.seen(), s.cursor()), ((0, 600 * MINUTE), Some(0)));
     s.page.press("escape");
     assert_eq!(s.cursor(), None);
+    assert!(s.told().contains("The arrow keys show the values"));
+}
+
+#[gpui::test]
+fn the_values_stay_at_the_cursor_when_the_window_gets_another_size(cx: &mut TestAppContext) {
+    let s = shown(cx, |c| c);
+    s.set(0, Data::Lines(vec![Line::new("a", every_minute())]));
+    s.page.click("chart-plot").press("end left left");
+    s.cx.update(|cx| s.axis.update(cx, |a, _| a.point_to(Some(HOUR))));
+    // As the system draws it, without the frames that a page of the tests asks for.
+    let mut cx = VisualTestContext::from_window(s.page.window(), &s.cx);
+    let mut away = |width: f32| {
+        cx.simulate_resize(size(px(width), px(500.0)));
+        cx.run_until_parked();
+        let (plot, says) = (cx.debug_bounds("chart-plot").unwrap(), cx.debug_bounds("chart-readout").unwrap());
+        f32::from(says.left() - plot.left()) / f32::from(plot.size.width)
+    };
+    let (wide, small) = (away(800.0), away(400.0));
+    assert!((0.05..0.25).contains(&wide) && (0.05..0.35).contains(&small), "{wide} {small}");
 }
 
 #[gpui::test]
@@ -237,6 +302,10 @@ fn a_chart_without_readings_says_why(cx: &mut TestAppContext) {
     assert!(s.page.shows("No readings yet"));
     s.set(0, Data::Unknown("The sensor doesn't answer.".into()));
     assert!(s.page.shows("Not known") && s.page.shows("chart-why") && !s.page.shows("chart-plot"));
+    assert!(s.told().contains("Processor: Not known; The sensor doesn't answer."));
+    // A sensor that stopped before the time that is shown.
+    s.set(0, Data::Lines(vec![Line::new("a", vec![Reading::new(-HOUR, 5.0)])]));
+    assert!(s.page.shows("No readings in this time") && !s.page.shows("chart-plot"));
     // One reading is a chart.
     s.set(0, Data::Lines(vec![Line::new("a", vec![Reading::new(HOUR, 5.0)])]));
     s.page.point_at("chart-plot", 0.0, 0.0);

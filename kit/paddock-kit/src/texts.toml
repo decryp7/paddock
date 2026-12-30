@@ -1,8 +1,10 @@
 # Every text that the kit itself shows, in the order of the ids.
 chart-empty = "No readings yet"
+chart-empty-here = "No readings in this time"
 chart-highest = "highest"
 chart-latest = "latest"
 chart-more = "{count} more lines have no room here"
+chart-no-cursor = "The arrow keys show the values"
 chart-not-known = "Not known"
 chart-reset = "Show all"
 dialog-busy = "The window waits for another dialog already"

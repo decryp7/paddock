@@ -463,11 +463,11 @@ impl Chart {
             .into_any_element()
     }
 
-    /// The values at the cursor, beside it.
-    fn readout(&self, theme: &Theme, window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
-        let (axis, region, (all, plot)) = (self.axis.read(cx), Region::get(cx), self.places.get());
+    /// What was read at the cursor, when its time is seen.
+    fn at_cursor(&self, cx: &App) -> Option<AtCursor> {
+        let (axis, region) = (self.axis.read(cx), Region::get(cx));
         let at = axis.cursor()?;
-        let x = axis.cursor_x(self.width()).filter(|_| self.drag.is_none())?;
+        let x = axis.cursor_x(self.width())?;
         let when = axis.date_time(at);
         // Within minutes the seconds count, and nobody asks for the day.
         let when = when.map_or_else(
@@ -477,43 +477,56 @@ impl Chart {
                 false => region.date_time(when).into(),
             },
         );
-        let (c, space, text) = (theme.colors, theme.space, theme.text.label);
         // Of a heat map only the row under the cursor speaks.
         let (first, most) = if self.heat { (self.row, 1) } else { (0, COLORS) };
-        let rows = self.shown(&c).skip(first).take(most).map(|(line, color)| {
+        let values = self.shown(&Theme::get(cx).colors).skip(first).take(most).map(|(line, color)| {
             // Another line may have been read at other times: a value counts as long as the place is the same for the eye.
             let near = line.nearest(at).filter(|r| (axis.x(r.at as f64, self.width()) - x).abs() <= NEAR);
             let known = near.and_then(|r| r.value);
-            let says = known.map_or_else(|| t("chart-not-known"), |v| self.measure.write(v, region));
-            let name = words(
-                ElementId::Name(format!("chart-value-{}", line.name).into()),
-                line.name.clone(),
-                px(160.0),
-                theme,
-                window,
-            );
+            Value {
+                name: line.name.clone(),
+                color,
+                known: known.is_some(),
+                says: known.map_or_else(|| t("chart-not-known"), |v| self.measure.write(v, region)),
+            }
+        });
+        Some(AtCursor {
+            x,
+            when,
+            values: values.collect(),
+            marks: self.marks_near(x, axis).map(|m| m.name.clone()).take(4).collect(),
+        })
+    }
+
+    /// The values at the cursor, beside it.
+    fn readout(&self, theme: &Theme, cx: &App) -> Option<impl IntoElement + use<>> {
+        let (all, plot) = self.places.get();
+        let AtCursor { x, when, values, marks } = self.at_cursor(cx).filter(|_| self.drag.is_none())?;
+        let (c, space, text) = (theme.colors, theme.space, theme.text.label);
+        let rows = values.into_iter().map(|v| {
             div()
                 .flex()
                 .items_center()
                 .gap(space.s2)
-                .when(!self.heat, |d| d.child(div().flex_none().w(px(10.0)).h(px(2.0)).bg(color)))
-                .child(name.flex_1().text_color(c.text_muted))
+                .when(!self.heat, |d| d.child(div().flex_none().w(px(10.0)).h(px(2.0)).bg(v.color)))
+                // A tooltip can't be reached here, so a long name takes more lines.
+                .child(div().flex_1().min_w(px(0.0)).text_color(c.text_muted).child(v.name.clone()))
                 .child(
                     div()
                         .debug_selector({
-                            let said = format!("{}: {says}", line.name);
+                            let said = v.said();
                             move || said
                         })
                         .flex_none()
-                        .text_color(if known.is_some() { c.text } else { c.text_subtle })
-                        .child(says),
+                        .text_color(if v.known { c.text } else { c.text_subtle })
+                        .child(v.says),
                 )
         });
         let rows: Vec<_> = rows.collect();
-        let marks = self
-            .marks_near(x, axis)
-            .map(|m| div().debug_selector(|| format!("mark: {}", m.name)).child(m.name.clone()));
-        let marks: Vec<_> = marks.take(4).collect();
+        let marks = marks
+            .into_iter()
+            .map(|m| div().debug_selector(|| format!("mark: {m}")).child(m.clone()));
+        let marks: Vec<_> = marks.collect();
         let right = x > self.width() / 2.0;
         let from_left = plot.left() - all.left() + px(x);
         Some(
@@ -547,6 +560,38 @@ impl Chart {
 
     fn is_on(&self, mark: &Mark) -> bool {
         self.kinds.get(mark.kind).is_some_and(|kind| !self.off.contains(&kind.name))
+    }
+}
+
+/// What was read at the time of the cursor.
+struct AtCursor {
+    /// Pixels from the left side of the plot.
+    x: f32,
+    when: SharedString,
+    values: Vec<Value>,
+    marks: Vec<SharedString>,
+}
+
+/// One line's reading at the cursor.
+struct Value {
+    name: SharedString,
+    color: Hsla,
+    known: bool,
+    says: SharedString,
+}
+
+impl Value {
+    fn said(&self) -> String {
+        format!("{}: {}", self.name, self.says)
+    }
+}
+
+impl AtCursor {
+    fn said(&self) -> String {
+        let values = self.values.iter().map(Value::said);
+        let marks = self.marks.iter().map(ToString::to_string);
+        let all = std::iter::once(self.when.to_string()).chain(values).chain(marks);
+        all.collect::<Vec<_>>().join("; ")
     }
 }
 
@@ -600,18 +645,9 @@ impl Drawing {
             // Rows that are lower than a word name only every second or third.
             let every = (text.line / row.max(px(1.0))).ceil().max(1.0) as usize;
             for (n, name) in self.names.iter().enumerate().step_by(every) {
-                let room = Bounds::new(
-                    point(plot.left() - px(160.0) - space.s2, plot.top()),
-                    size(px(160.0), plot.size.height),
-                );
-                let w = word(name, window);
-                let at = point(
-                    (plot.left() - space.s2 - w.width()).max(room.left()),
-                    plot.top() + row * (n as f32 + 0.5),
-                );
-                window.with_content_mask(Some(ContentMask { bounds: room }), |window| {
-                    draw::say(&w, at, text.line, window, cx)
-                });
+                let w = draw::word_in(px(160.0), name, text.size, c.text_subtle, window);
+                let at = point(plot.left() - space.s2 - w.width(), plot.top() + row * (n as f32 + 0.5));
+                draw::say(&w, at, text.line, window, cx);
             }
         } else {
             for (value, name) in &self.values {
@@ -638,7 +674,9 @@ impl Drawing {
             draw::say(&w, point(left, middle), text.line, window, cx);
         }
         let floor = y(0f64.clamp(from, to));
-        window.with_content_mask(Some(ContentMask { bounds: plot }), |window| {
+        // A line at the highest value is as thick as elsewhere.
+        let bounds = plot.dilate(px(1.0));
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for (n, (line, color)) in self.lines.iter().enumerate() {
                 if self.heat {
                     self.row(n, line, *color, plot, window);
@@ -767,11 +805,12 @@ impl Chart {
         }
     }
 
-    /// What a chart without a picture says: why nothing is known, or that nothing was read yet.
-    fn nothing(&self) -> Option<(SharedString, Option<SharedString>)> {
+    /// What a chart without a picture says: why nothing is known, or that nothing was read yet, or not in this time.
+    fn nothing(&self, cx: &App) -> Option<(SharedString, Option<SharedString>)> {
         match &self.data {
             Data::Unknown(why) => Some((t("chart-not-known"), Some(why.clone()))),
             Data::Lines(lines) if lines.iter().all(|l| l.range.is_none()) => Some((t("chart-empty"), None)),
+            Data::Lines(lines) if !lines.iter().any(|l| l.is_in(self.axis.read(cx).all())) => Some((t("chart-empty-here"), None)),
             Data::Lines(_) => None,
         }
     }
@@ -779,7 +818,7 @@ impl Chart {
     /// The chart in words, for who doesn't see it.
     fn said(&self, cx: &App) -> String {
         let region = Region::get(cx);
-        let said = match self.nothing() {
+        let said = match self.nothing(cx) {
             Some((what, why)) => [Some(what), why].into_iter().flatten().map(|s| s.to_string()).collect::<Vec<_>>(),
             None => {
                 let lines = self.lines().iter().take(if self.heat { usize::MAX } else { COLORS });
@@ -829,7 +868,7 @@ impl Render for Chart {
         let theme = *Theme::get(cx);
         let (c, space, text) = (theme.colors, theme.space, theme.text.label);
         let legend = self.legend(&theme, window, cx);
-        let nothing = self.nothing();
+        let nothing = self.nothing(cx);
         let zoomed = nothing.is_none() && self.axis.read(cx).is_zoomed();
         // The button that comes with a zoom has its room before, so that nothing moves under the pointer.
         let head = (nothing.is_none() || !legend.is_empty()).then(|| {
@@ -880,7 +919,7 @@ impl Render for Chart {
         div()
             .id("chart")
             .debug_selector(|| "chart".into())
-            .role(Role::Image)
+            .role(Role::Group)
             .aria_label(self.said(cx))
             .size_full()
             .flex()
@@ -936,6 +975,10 @@ impl Chart {
             .size_full()
             .track_focus(&self.focus)
             .tab_index(0)
+            // The arrow keys move the cursor, and a screen reader says the value then.
+            .role(Role::Slider)
+            .aria_label(self.name.clone())
+            .aria_value(self.at_cursor(cx).map_or_else(|| t("chart-no-cursor"), |read| read.said().into()))
             .cursor_crosshair()
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
@@ -956,7 +999,7 @@ impl Chart {
             }))
             .on_scroll(cx.listener(Self::wheel))
             .child(picture.size_full())
-            .children(self.readout(theme, window, cx))
+            .children(self.readout(theme, cx))
             .children(focus_ring(&self.focus, px(0.0), window, cx))
     }
 }

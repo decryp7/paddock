@@ -78,6 +78,13 @@ pub(super) fn word(text: impl Into<SharedString>, size: Pixels, color: Hsla, win
     window.text_system().shape_line(text, size, &[run], None)
 }
 
+/// The same with only so much room. A word that is cut ends in "…".
+pub(super) fn word_in(room: Pixels, text: &SharedString, size: Pixels, color: Hsla, window: &Window) -> ShapedLine {
+    let mut cuts = window.text_system().line_wrapper(window.text_style().font(), size);
+    let (text, _) = cuts.truncate_line(text.clone(), room, "…", &[], gpui::TruncateFrom::End);
+    word(text, size, color, window)
+}
+
 /// Paints a word with its left side and its middle at `at`.
 pub(super) fn say(word: &ShapedLine, at: Point<Pixels>, height: Pixels, window: &mut Window, cx: &mut App) {
     if let Err(e) = word.paint(point(at.x, at.y - height / 2.0), height, TextAlign::Left, None, window, cx) {

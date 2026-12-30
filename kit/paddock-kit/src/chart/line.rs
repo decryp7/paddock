@@ -93,6 +93,19 @@ impl Line {
         self
     }
 
+    /// Whether something of it can be seen between two times: a value, or the line between one before and one after.
+    pub(super) fn is_in(&self, (from, to): (i64, i64)) -> bool {
+        let first = self.readings.partition_point(|r| r.at < from);
+        let end = self.readings.partition_point(|r| r.at <= to);
+        let known = |r: &Reading| r.value.is_some();
+        self.readings[first..end].iter().any(known)
+            || (first == end
+                && first.checked_sub(1).is_some_and(|before| {
+                    let around = self.readings.get(before..=first).unwrap_or_default();
+                    around.len() == 2 && around.iter().all(known) && around[1].at.saturating_sub(around[0].at) <= self.gap
+                }))
+    }
+
     /// The last reading.
     pub fn last(&self) -> Option<Reading> {
         self.readings.last().copied()
@@ -220,6 +233,32 @@ impl Pixel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reading_that_was_put_together_by_hand_is_cleaned_too() {
+        let reading = |at, value| Reading { at, value: Some(value) };
+        let line = Line::new("a", vec![reading(0, f64::NAN), reading(1, 5.0), reading(2, f64::INFINITY)]);
+        assert_eq!(line.range, Some((5.0, 5.0)));
+        assert_eq!(line.last(), Some(Reading { at: 2, value: None }));
+    }
+
+    #[test]
+    fn a_line_is_in_a_time_with_a_value_or_when_it_runs_through() {
+        let through = line(&[(0, Some(1.0)), (10, Some(1.0)), (20, None), (30, Some(1.0))]);
+        for (time, is) in [
+            ((0, 5), true),
+            ((10, 10), true),
+            ((3, 7), true),
+            ((12, 15), false),
+            ((20, 25), false),
+            ((31, 40), false),
+            ((-5, -1), false),
+        ] {
+            assert_eq!(through.is_in(time), is, "{time:?}");
+        }
+        assert!(!through.gap_after(5).is_in((3, 7)));
+        assert!(!line(&[]).is_in((0, 1)));
+    }
 
     fn line(readings: &[(i64, Option<f64>)]) -> Line {
         Line::new("a", readings.iter().map(|(at, v)| Reading::new(*at, *v)).collect())
