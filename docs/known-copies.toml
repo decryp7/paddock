@@ -1158,7 +1158,7 @@ adr = "docs/adr/0022-rust-developer-and-ci-tool.md"
   symbols = ["text:boot-volume"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "boot-volume.sh stays for job-tmpdir.sh (sourced), paddock_testkit::boot_volume and Dyno's check-bundle.sh, and `ci boot-volume` is the same rule in Rust (job-tmpdir's rule in process delegates to it); tools/paddock-dev/tests/it/host_steps.rs holds the two equal. The answers of the other host steps are recorded in tools/paddock-dev/tests/golden/host-steps."
+  note = "boot-volume.sh stays for job-tmpdir.sh (sourced), paddock_testkit::boot_volume, and `ci boot-volume` is the same rule in Rust (job-tmpdir's rule in process delegates to it); tools/paddock-dev/tests/it/host_steps.rs holds the two equal. The answers of the other host steps are recorded in tools/paddock-dev/tests/golden/host-steps."
 
 # =====================================================================================================================
 # Environment overrides in a shipped build
@@ -1458,7 +1458,6 @@ adr = "0022"
     "conformance/src/util/mask-rust.mjs",
     "conformance/src/util/workflows.mjs",
     "conformance/src/util/windows-bash.mjs",
-    "conformance/src/util/version.mjs",
     "conformance/src/util/scope.mjs",
     "conformance/src/util/full-checkout.mjs",
     "conformance/src/util/keychain-graph.mjs",

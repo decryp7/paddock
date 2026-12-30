@@ -8,7 +8,6 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { effectiveBuild, hookOf, main as beforeBuild, mergePatch } from '../ci/before-build.mjs';
-import { checkSelfTest } from '../release/check-per-machine-installer.mjs';
 import { checkDir, main, parsePublicKey, verifySignature } from '../release/updater-key-check.mjs';
 import { makeTempDir } from './helpers.mjs';
 
@@ -50,15 +49,6 @@ test('updater-key-check: the folder check finds every .sig, fails a changed inst
   assert.match(checkDir(PUB, empty).findings[0], /the signed file .* is missing/);
   assert.match(checkDir('not a key', empty).findings[0], /the updater public key cannot be read/);
   assert.equal(main(['--dir', empty], quiet()), 2);
-});
-
-test('per-machine installer gate: on a tag paddock-setup.exe must verify with the app\'s updater key', () => {
-  const out = 'identifier=net.decryptology.dyno\nstop_all=present\nseams=absent\nkey_fingerprint=29DBCCA3854ABCBC\n';
-  const args = { stdout: out, status: 0, identifier: 'net.decryptology.dyno', name: 'a-setup.exe' };
-  assert.deepEqual(checkSelfTest({ ...args, keyId: parsePublicKey(PUB).id }), []);
-  assert.match(checkSelfTest({ ...args, keyId: '0707070707070707' }).join(), /verifies updates with key 29DBCCA3854ABCBC, but the app's updater key is 0707070707070707/);
-  assert.match(checkSelfTest({ ...args, stdout: out.replace(/key_fingerprint=.*\n/, ''), keyId: '0707070707070707' }).join(), /with key missing/);
-  assert.deepEqual(checkSelfTest(args), [], 'no key named (a dispatch): not compared');
 });
 
 test('before-build: the hook is merged as Tauri merges it, platform file and --config files in order', () => {

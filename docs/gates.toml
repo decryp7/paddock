@@ -24,22 +24,6 @@ SCCACHE_REDIS_DB = "5"
 [measurements]
 files = ["docs/benchmarks.md", "apps/*/docs/performance.md"]
 
-[[level]]
-id = "C07"
-level = "release"
-reason = "release consistency: one version, the release job needs every gate: the release workflow of each app runs it on the tagged commit (a step of its plan job, or of the gates job of a demo) before any gate or installer starts; a branch has no tag to read, so it is not a branch check (audit 2026-12-16, user decision 446)"
-owner = "ADR 0060 WP-6"
-since = 2026-12-16
-approved = "user"
-
-[[level]]
-id = "C08"
-level = "release"
-reason = "the shared release scripts, no drifted copy, and the release files: the release workflow of each app runs it on the tagged commit (a step of its plan job, or of the gates job of a demo) before any gate or installer starts; a branch has no tag to read, so it is not a branch check (audit 2026-12-16, user decision 446)"
-owner = "ADR 0060 WP-6"
-since = 2026-12-16
-approved = "user"
-
 [[not_gated]]
 id = "C23"
 apps = ["debrief", "dyno", "pacenotes", "pitcrew", "pitwall", "sighter", "spotter"]
@@ -89,31 +73,7 @@ approved = "coordinator"
 [[level]]
 id = "apps/debrief/scripts/ci/macos-smoke.test.mjs"
 level = "main"
-reason = "macOS only (PlistBuddy) and run with the Debrief bundle on main, nightly and release; a branch run has no macOS bundle"
-owner = "ADR 0060 WP-7 (kept at its level)"
-since = 2026-11-08
-approved = "coordinator"
-
-[[level]]
-id = "apps/dyno/scripts/check-bundle.sh"
-level = "release"
-reason = "reads the built Tauri bundle (.deb, .app): only the installer jobs build one, in the release workflows, the nightly and the rule-54 dispatches (docs/ci-rule54.toml)"
-owner = "ADR 0060 WP-7 (kept at its level)"
-since = 2026-11-08
-approved = "coordinator"
-
-[[level]]
-id = "apps/dyno/scripts/check-pe-subsystem.mjs"
-level = "release"
-reason = "reads the built Windows binaries of the release: only the installer jobs build them"
-owner = "ADR 0060 WP-7 (kept at its level)"
-since = 2026-11-08
-approved = "coordinator"
-
-[[level]]
-id = "conformance/release/check-per-machine-installer.mjs"
-level = "release"
-reason = "reads the built NSIS installer: only the installer jobs build one"
+reason = "macOS only (PlistBuddy): it needs the Debrief bundle, and nothing builds one until the next release path (roadmap 1706)"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
 approved = "coordinator"
@@ -494,7 +454,7 @@ moved_to = "nothing: warnings only and no CI line ran it; ADR 0019's limit list 
 [[retired]]
 id = "C03"
 commit = "8f044def2"
-moved_to = "the icons step of ci.yml's ui job (icons/tools, iso-family.test.mjs) checks that the artwork fills the canvas; the app icon hashes stay a review rule"
+moved_to = "icons/tools/iso-family.test.mjs checks that the artwork fills the canvas; run it by hand (`npm test -w icons`), because no CI job runs it since ci.yml's ui job is gone (roadmap 1706); the app icon hashes stay a review rule"
 
 [[retired]]
 id = "C04"

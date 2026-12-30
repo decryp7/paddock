@@ -1,5 +1,5 @@
 //! The host steps of `dev ci` against their recorded answers (docs/plans/ci-in-rust.md, WP-4): `stable-workspace`, `node-caches`,
-//! `host-tools`, `sccache-stats`, `build-folder`, `prune-folder`, `prune-build-folder` and `host-cleanup` run as the Rust command. The one
+//! `host-tools`, `sccache-stats`, `build-folder`, `prune-folder` and `host-cleanup` run as the Rust command. The one
 //! step that keeps a shell form, `boot-volume`, runs as the shell does (under the runner's `bash -e -o pipefail`) as well, each on its own
 //! copy of the same fixture folder. The answers must agree on everything that reaches the job: the exit code, standard output, `$GITHUB_ENV`, `$GITHUB_PATH`, the calls of the wrapped programs and the state of
 //! the folders afterwards. Spellings that differ on purpose are normalised before the comparison: durations, the scratch folder, the
@@ -1109,63 +1109,6 @@ fn prune_folder_with_an_unreadable_subfolder_keeps_a_folder_under_its_cap() {
         "nothing is removed: {}",
         rust.stdout
     );
-}
-
-fn prune_ci(dir: &'static str, slot: &'static str, drop: bool) -> Step {
-    let mut rust = vec!["prune-build-folder", "--max-gb", "1"];
-    if drop {
-        rust.push("--drop-bundles");
-    }
-    let mut env = vec![
-        ("PADDOCK_PRUNE_UNIT", "kb".to_string()),
-        ("RUNNER_OS", "macOS".into()),
-        ("PADDOCK_BUILD_FOLDER", dir.to_string()),
-    ];
-    if !slot.is_empty() {
-        env.push(("PADDOCK_CI_SLOT", slot.to_string()));
-    }
-    Step {
-        shell: vec![],
-        rust,
-        env,
-        cwd: None,
-    }
-}
-
-#[test]
-fn prune_build_folder_caps_only_this_jobs_kept_folder_and_leaves_everything_else_alone() {
-    let setup = |fx: &Fx| {
-        fx.big("home/.paddock-ci/target-app-app-s1/debug/incremental", 3000);
-        fx.big("home/.paddock-ci/target-app-app-s1/dist/bundle", 10);
-        fx.big("home/.paddock-ci/target-app-app-s2/debug/incremental", 3000);
-        fx.big("home/.paddock-ci/notes/debug/incremental", 3000);
-        fx.big("home/Documents/debug/incremental", 3000);
-        std::os::unix::fs::symlink(fx.p("home/.paddock-ci/target-app-app-s1"), fx.p("home/.paddock-ci/target-link")).unwrap();
-    };
-    let own = same(&setup, &prune_ci("<ROOT>/home/.paddock-ci/target-app-app-s1", "s1", true));
-    assert!(
-        !own.tree
-            .iter()
-            .any(|l| l.contains("target-app-app-s1/debug/incremental") || l.contains("dist/bundle")),
-        "{own:?}"
-    );
-    for (dir, slot) in [
-        ("<ROOT>/home/.paddock-ci/target-app-app-s2", "s1"),
-        ("<ROOT>/home/.paddock-ci/target-app-app-s1", ""),
-        ("<ROOT>/home", "s1"),
-        ("/", "s1"),
-        ("<ROOT>/home/.paddock-ci/notes", "s1"),
-        ("<ROOT>/home/.paddock-ci/target-link", "s1"),
-        ("<ROOT>/home/.paddock-ci", "s1"),
-        ("<ROOT>/home/.paddock-ci/target-app-app-s1/../../Documents", "s1"),
-    ] {
-        let seen = same(&setup, &prune_ci(dir, slot, false));
-        assert_eq!(seen.code, 0, "{dir}");
-        assert!(
-            seen.tree.iter().any(|l| l.starts_with("f home/Documents/debug/incremental/blob")),
-            "{dir} must not delete the user's files"
-        );
-    }
 }
 
 // ---- host-cleanup ----

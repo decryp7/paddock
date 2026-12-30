@@ -7,7 +7,8 @@ faced are addressed across all apps"); rule 40 applies: a class that recurs gets
 Sources: [lessons.md](lessons.md), [rules.md](rules.md) (40 rules), each app's `docs/suite-lessons.md` and `AGENTS.md`, the
 owner's notes (memory and briefs), and `git log main` of Debrief (213 fix/ci commits), Pitcrew (35), Pitwall (23), Spotter (23)
 and Dyno (28). The per-app results are in [audits/](audits/); the shared check that closes most gaps is proposed in
-[conformance-proposal.md](conformance-proposal.md) (check ids `C01` to `C27` below refer to it).
+[conformance-proposal.md](conformance-proposal.md) (check ids `C01` to `C27` below refer to it). C07 and C08 went with the web
+apps' release workflows (roadmap 1706); the release job of the GPUI apps brings back what they checked.
 
 ## How to read the tables
 

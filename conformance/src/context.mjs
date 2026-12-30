@@ -38,7 +38,7 @@ export function loadConfig(root, app) {
   return config;
 }
 
-/** What a check sees. `options` carries the run-specific inputs (bundle, artifacts, paddock checkout, preflight, injected exec/fetch). */
+/** What a check sees. `options` carries the run-specific inputs (paddock checkout, injected exec). */
 export function createContext({ root, config, options = {} }) {
   const tree = openTree(root);
   let workflows = null;

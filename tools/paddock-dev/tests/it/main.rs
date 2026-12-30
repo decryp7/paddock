@@ -90,7 +90,6 @@ mod dev_toolchain_lock;
 mod doc_blocks;
 mod doctests_off;
 mod download_lint;
-mod dyno_check_bundle;
 mod fixture_inputs_lint;
 mod folder_time_lint;
 mod front_repair;

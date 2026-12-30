@@ -1,5 +1,5 @@
 //! `dev ci <host step>`: the host-runner steps of the CI kit, what the shared actions `stable-workspace`, `node-caches`,
-//! `host-tools`, `sccache-stats`, `build-folder`, `prune-build-folder` and `host-cleanup` run (docs/plans/ci-in-rust.md, WP-4).
+//! `host-tools`, `sccache-stats`, `build-folder` and `host-cleanup` run (docs/plans/ci-in-rust.md, WP-4).
 //!
 //! ```text
 //! dev ci stable-workspace --name <name>          move the checkout to the job slot's kept folder, leave a link
@@ -7,7 +7,6 @@
 //! dev ci host-tools                              the pinned cargo-nextest
 //! dev ci sccache-stats
 //! dev ci build-folder <workspace> <name>         the job's build folder as cargo configuration
-//! dev ci prune-build-folder --max-gb <n> [--drop-bundles]   cap the job's own kept build folder (CI form)
 //! dev ci prune-folder <folder> <max-gb>          cap one folder (incremental caches first, then the folder)
 //! dev ci prune-agent-builds --app <id> [--remove] [--keep <suffix>...]   list or remove agents' build folders
 //! dev ci host-cleanup --id <app> [--process-pattern <p>]... [--temp-prefix <p>] [--build-outputs]
@@ -70,9 +69,6 @@ pub enum HostStep {
     BootVolume(boot_volume::Args),
     /// A job's Rust build folder as cargo configuration, `<workspace>/.cargo/ci.toml` (the shell twin is gone).
     BuildFolder(build_folder::Args),
-    /// Caps this job's kept build folder (`$PADDOCK_BUILD_FOLDER`, only a target-* folder of the job's slot): the CI form of
-    /// prune-folder. Always exits 0.
-    PruneBuildFolder(prune::CiArgs),
     /// Caps one folder: over the cap the incremental caches go, still over the folder goes.
     PruneFolder(prune::FolderArgs),
     /// Lists, or with --remove deletes, the build folders agents left (`~/.<app>-target*`, `<repo>/target/agent-*`; the port of
@@ -95,7 +91,6 @@ pub fn run(step: &HostStep, ask: crate::child_env::Ask<'_>, out: &mut dyn Write,
         HostStep::SccacheStats => sccache_stats::run(&env, out),
         HostStep::BootVolume(a) => boot_volume::run(&env, a, out, err),
         HostStep::BuildFolder(a) => build_folder::run(&env, windows, a, out),
-        HostStep::PruneBuildFolder(a) => prune::run_ci(&env, windows, a, out),
         HostStep::PruneFolder(a) => prune::run_folder(&env, a, out, err),
         HostStep::PruneAgentBuilds(a) => prune::run_agent(&env, a, out, err),
         HostStep::HostCleanup(a) => cleanup::run(&env, windows, a, out, err),

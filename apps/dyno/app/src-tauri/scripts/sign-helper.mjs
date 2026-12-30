@@ -9,9 +9,9 @@
 // hardened runtime only for a real Apple identity), so the helper is sealed here the same way first. Measured 2026-11-04 and again in
 // conformance/test/dyno-helper-sign.test.mjs: an ad-hoc `codesign --force -s -` of an ad-hoc signed dyno-helper under another file name leaves the
 // bytes identical (the identifier comes from the embedded Info.plist), so Tauri ships the bytes signed here. With a Developer ID the bytes
-// would change: check-bundle.sh then fails loudly, and that release signs after the bundle instead.
+// would change: the release has to compare them (the check comes back with the bundler, roadmap 1706) and to sign after the bundle instead.
 // Outputs: binaries/dyno-helper.minisig (bundled into Contents/Resources by tauri.macos.conf.json) and binaries/dyno-helper.sha256, the
-// hash it covers, which scripts/check-bundle.sh compares with the helper inside the built .app. Without a key off a tag (forks, pull
+// hash it covers, which the release has to compare with the helper inside the built .app. Without a key off a tag (forks, pull
 // requests, dev) both files are empty; on a tag a missing key is an error.
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

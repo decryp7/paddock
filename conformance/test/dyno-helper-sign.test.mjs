@@ -186,7 +186,7 @@ test('wiring: tauri-bundle.sh gives the key to the sign part only', () => {
   assert.ok(at(/updater_key_exec node "\$pre_sign" sign/) > at(/updater_key_throwaway "\$app_dir"/) && at(/updater_key_exec node "\$pre_sign" sign/) < at(/before-build\.mjs/), 'with the key the bundle gets, before the hook');
 });
 
-test('macOS only: the bundle\'s ad-hoc re-sign leaves the signed helper\'s bytes unchanged, so check-bundle.sh\'s hash holds', { skip: process.platform !== 'darwin' && 'needs macOS codesign and cc (not measured elsewhere)' }, () => {
+test('macOS only: the bundle\'s ad-hoc re-sign leaves the signed helper\'s bytes unchanged, so its hash holds', { skip: process.platform !== 'darwin' && 'needs macOS codesign and cc (not measured elsewhere)' }, () => {
   const dir = makeTempDir('dyno-helper-macho-');
   writeFileSync(join(dir, 'Info.plist'), '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>net.decryptology.dyno.helper</string><key>CFBundleName</key><string>dyno-helper</string><key>CFBundleVersion</key><string>1</string></dict></plist>');
   writeFileSync(join(dir, 'm.c'), 'int main(void){return 0;}');
@@ -202,6 +202,6 @@ test('macOS only: the bundle\'s ad-hoc re-sign leaves the signed helper\'s bytes
   const re = spawnSync('codesign', ['--force', '-s', '-', bundled], { encoding: 'utf8' });
   assert.equal(re.status, 0, re.stderr);
   assert.match(re.stderr, /replacing existing signature/);
-  assert.equal(sha(bundled), signedHash, 'the re-sign changed the helper\'s bytes: check-bundle.sh would fail the release');
+  assert.equal(sha(bundled), signedHash, 'the re-sign changed the helper\'s bytes: the signature would no longer fit');
   assert.match(spawnSync('codesign', ['-dv', bundled], { encoding: 'utf8' }).stderr, /Identifier=net\.decryptology\.dyno\.helper/);
 });

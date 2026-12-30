@@ -13,8 +13,7 @@ import { syncMain } from './sync/main.mjs';
 import { windowWeightMain } from './window-weight/cli.mjs';
 
 const USAGE = `usage: paddock-conformance --app <name> [--root <dir>] [--only C06,C15] [--json] [--out file] [--summary file]
-                           [--strict C30,C36] [--no-graph] [--scope apps/<app>] [--artifacts <dir>] [--paddock <dir>] [--version vX.Y.Z] [--rules-md <file>]
-                           [--preflight vX.Y.Z]
+                           [--strict C30,C36] [--no-graph] [--scope apps/<app>] [--paddock <dir>] [--rules-md <file>]
        paddock-conformance commit-lint --subject <text> | --file <path> | --range <rev-range>
        paddock-conformance sync --app <name> [--root <dir>] [--paddock <dir>] [--write] [--blocks-only]   # C28 baseline files and C23 doc blocks
        paddock-conformance window-weight [kind...] [--root <dir>] [--stats <file>] [--max <kB>] [--record]   # rule 35
@@ -40,7 +39,7 @@ export function listChecks(registry = checks, dir = CHECKS_DIR) {
   }));
 }
 
-const VALUE = new Set(['stats', 'max', 'app', 'root', 'only', 'out', 'summary', 'artifacts', 'paddock', 'version', 'preflight', 'api', 'repo', 'strict', 'scope', 'rules-md']);
+const VALUE = new Set(['stats', 'max', 'app', 'root', 'only', 'out', 'summary', 'paddock', 'strict', 'scope', 'rules-md']);
 
 /** Parses `--key value` / `--flag` into an object; throws on anything unknown. */
 export function parseArgs(argv) {
@@ -118,13 +117,7 @@ export async function main(argv, { log = console.log, err = console.error, env =
       app: o.app,
       only: o.only ? o.only.split(',').map((s) => s.trim().toUpperCase()) : null,
       options: {
-        artifacts: o.artifacts && resolve(o.artifacts),
         paddock: o.paddock ? resolve(o.paddock) : ownPaddock(),
-        version: o.version,
-        preflight: o.preflight,
-        api: o.api,
-        repo: o.repo,
-        token: env.GITEA_TOKEN,
         // Offline local runs only (C99 layers 3 and 4 need the registry); CI never passes it. The run says so (a warning).
         graph: o['no-graph'] ? 'skipped' : undefined,
         // C99 only: judge one app's workspaces and crates/ (a release of that app, ER-31).

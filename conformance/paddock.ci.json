@@ -4,8 +4,6 @@
     "app": "paddock",
     "root": ".",
     "skip": {
-      "C07": "see docs/gates.toml [[not_gated]] C07",
-      "C08": "see docs/gates.toml [[not_gated]] C08",
       "C13": "see docs/gates.toml [[not_gated]] C13",
       "C50": "see docs/gates.toml [[not_gated]] C50",
       "C85": "see docs/gates.toml [[not_gated]] C85",

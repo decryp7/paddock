@@ -92,7 +92,7 @@ shared folder. Test bundles are never uploaded, tagged or published (ER-15); del
 - The **CI-built signed `<version>`**, the build the tag would ship (the installers of the manual `dyno-release` run with `gates: true` on the commit to be tagged) carries
   the real public key and the public feed baked in, so it cannot read a local feed or accept a test signature. It is used
   for the install rows only (24a, 24b, 24j, 24m, 24k, 24h, 24l); the update rows (24c to 24g) start from `1.0.0-test`, which is built with the
-  same feature flags and sidecars but not CI's bundle checks (`check-bundle.sh`, `macos-verify`), which run only in CI on the real build.
+  same feature flags and sidecars but not checks of the finished bundle, which come back with the bundler of the GPUI apps (roadmap 1706).
 
 | # | Steps | Expected |
 | --- | --- | --- |
