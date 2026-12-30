@@ -270,7 +270,7 @@ impl<R: Runtime> WindowsBuilder<R> {
         self
     }
 
-    /// The state; reads the bounds file (missing, damaged, newer or unreadable: no memory, logged; a damaged one is kept aside).
+    /// The state; reads the bounds file as [`Places::open`] says.
     pub fn build(self) -> Windows<R> {
         Windows {
             config: self.config,

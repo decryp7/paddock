@@ -149,6 +149,7 @@ mod tests {
     fn the_window_title_names_the_host() {
         assert_eq!(window_title("Log", ""), "Log");
         assert_eq!(window_title("Log", "Incident 7"), "Log - Incident 7");
+        assert_eq!(window_title("Log", "\u{7}Incident 7"), "Log - Incident 7");
     }
 
     #[test]

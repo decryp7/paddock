@@ -16,8 +16,9 @@ pub struct Places {
 }
 
 impl Places {
-    /// Reads `file` (missing, damaged, newer or unreadable: no memory, logged; a damaged one is kept aside). Without a file the
-    /// places are remembered for this run only.
+    /// Reads `file`. A damaged one is kept aside and the last good copy is used, if there is one. Missing, newer, unreadable or damaged
+    /// without a copy: no memory. What went wrong is logged.
+    /// Without a file the places are remembered for this run only.
     pub fn open(file: Option<PathBuf>) -> Places {
         let file = file.map(|path| VersionedFile::new(path, bounds::BOUNDS_VERSION));
         Places {
@@ -168,6 +169,53 @@ mod tests {
             (here.saved("main"), here.save()),
             (Some(place(1.0)), Ok(()))
         );
+    }
+
+    /// Every log line of this crate's `places`, of every test in this process.
+    static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    struct Capture;
+
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            if record.target() == "paddock_window::places" {
+                LOGGED
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(format!("{} {}", record.level(), record.args()));
+            }
+        }
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn a_damaged_file_gives_the_places_of_the_last_good_copy_and_the_log_says_so() {
+        // Under plain `cargo test` another test of this binary may have set it already; it is the same one.
+        if log::set_logger(&Capture).is_ok() {
+            log::set_max_level(log::LevelFilter::Warn);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("window-state.json");
+        let places = Places::open(Some(file.clone()));
+        for x in [10.0, 20.0] {
+            places.remember("main", place(x));
+            places.save().unwrap();
+        }
+        std::fs::write(&file, "{ damaged").unwrap();
+        assert_eq!(
+            Places::open(Some(file)).saved("main"),
+            Some(place(10.0)),
+            "the copy that the second save kept"
+        );
+        let logged = LOGGED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let warning = "WARN The places of the windows are not restored as they were saved";
+        assert!(logged.iter().any(|l| l == warning), "{logged:?}");
     }
 
     #[test]
