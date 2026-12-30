@@ -5,7 +5,7 @@ Dyno watches your PC and, when you ask, manages its power and nothing else ([ADR
 (`crates/dyno-plugin-api`, `crates/dyno-plugin-host`), a Tauri 2 shell (`app/src-tauri`) and an Angular UI
 (`app/src`). See README.md for what it does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=e9625649 -->
+<!-- paddock:block rules rev=569efc79 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -212,8 +212,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
 ### Test isolation (user, 2026-10-29)
 49. **Specs never wait a fixed number of event-loop turns and never leave a patch behind.** Specs of one bundle share a
     page (the Angular builder runs Vitest with `isolate: false`), so: (a) wait on the condition, never on a count of
-    turns or timers: Debrief's `openDialog()` (`testing/helpers.ts`) waits
-    with `vi.waitFor` for a lazily loaded dialog and fails when none opens; (b) an optional chain never performs a
+    turns or timers: wait with `vi.waitFor` for a lazily loaded dialog, and
+    fail when none opens; (b) an optional chain never performs a
     test's action (no `stack().at(-1)?.ref.close()`): a missing thing must fail the test; (c) a patch on a prototype is
     a `vi.spyOn`, put back by `restoreMocks` and by a global `afterEach(vi.restoreAllMocks)`, never an assignment,
     `Object.defineProperty` or `Object.assign` on it. C71 and C154 check (a), and C154 that faked timers are put back; the lint that
@@ -1034,7 +1034,7 @@ Dyno reads untrusted data (process names, command lines, file names, plugin outp
 - Status colours always come with words; keep colours readable (contrast).
 <!-- /paddock:block style -->
 
-<!-- paddock:block working-practices rev=ee5bf945 -->
+<!-- paddock:block working-practices rev=2283c317 -->
 ## Working practices
 
 - Flaky or platform-dependent failures cite the vendor's documentation in the commit (ER-28; the bug-fix skill has the steps).
@@ -1046,7 +1046,7 @@ Dyno reads untrusted data (process names, command lines, file names, plugin outp
 - Record every benchmark you quote (rule 48): first as a results block in the app's `docs/performance.md` (shared code:
   `docs/benchmarks.md`), then link it from the ADR, plan, CHANGELOG, commit or PR that quotes the number.
 - Specs never wait a fixed number of event-loop turns and never leave a patch behind (rule 49): wait on the condition
-  (Debrief's `openDialog()` in `testing/helpers.ts`), never let an optional chain perform a test's
+  (`vi.waitFor`), never let an optional chain perform a test's
   action, and patch a prototype only with `vi.spyOn` (restored after each test).
 - Spend CI only on what a change needs (rule 50): one run per branch head, none while review fixes are pending or for a
   branch already merged elsewhere, none for docs-only changes; branches run the affected plan, full gates once on main.

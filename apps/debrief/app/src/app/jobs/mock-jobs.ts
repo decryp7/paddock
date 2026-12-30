@@ -459,7 +459,7 @@ export function mockJobs(): MockJobs {
   return instance;
 }
 
-/** What the shared instance still holds (queued or running jobs), or `null`; never creates the instance (the leak detector, `test-setup.ts`). */
+/** What the shared instance still holds (queued or running jobs), or `null`; never creates the instance. */
 export function mockJobsLeftover(): string | null {
   const active = instance?.activeCount() ?? 0;
   return active > 0 ? `${active} queued or running job(s)` : null;

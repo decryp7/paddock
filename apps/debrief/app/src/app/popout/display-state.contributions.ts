@@ -7,7 +7,7 @@ import type { SharedStateDef } from './shared-state';
 /*
  * The shared state groups of a dialog window (Debrief's `debriefSharedState` kind): display settings and the data
  * version. Its bootstrap registers these; the workspace group stays out (`shared-state.contributions.ts`), so a dialog
- * window never imports the stores it binds (check-dialog-commands).
+ * window never imports the stores it binds.
  */
 
 /** The groups a dialog window registers, in sync order. */

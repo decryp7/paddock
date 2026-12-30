@@ -871,7 +871,10 @@ test('a kit app lists the OS legs its old workflow had, keeps its build folder o
       assert.equal(existsSync(join(PADDOCK, 'apps', app, copy)), false, `${app}: ${copy} is the kit's (rule 42/43)`);
     }
     assert.equal(existsSync(join(WORKFLOWS, `${app}-release.yml`)), false, `${app}: releases nothing until its GPUI version (roadmap 1706)`);
-    const conf = JSON.parse(read(join(PADDOCK, 'apps', app, 'app', 'src-tauri', 'tauri.conf.json')));
+    // An app whose Tauri part is gone has no configuration, and with it no address, until its GPUI version (roadmap 1706).
+    const file = join(PADDOCK, 'apps', app, 'app', 'src-tauri', 'tauri.conf.json');
+    if (!existsSync(file)) continue;
+    const conf = JSON.parse(read(file));
     // An app on the shared shell reads its feed from the `UPDATE_FEED` constant of its Rust updater (paddock-updater), not from the plugin config.
     const feeds = conf.plugins?.updater?.endpoints ?? [/pub const UPDATE_FEED: &str = "([^"]+)";/.exec(read(join(PADDOCK, 'apps', app, 'app', 'src-tauri', 'src', 'lib.rs')))?.[1]];
     assert.deepEqual(feeds, [`https://dev.decryptology.net/decryp7/paddock/releases/download/${app}-latest/latest.json`], `${app}: the updater reads only Paddock's ${app}-latest`);

@@ -21,9 +21,9 @@
 
 use crate::ci_run::contract;
 use paddock_cli::{CliError, Exit, Report};
-use paddock_env::{there, There};
-use paddock_proc::{command as proc_command, run_bounded, Limits};
-use serde_json::{json, Value};
+use paddock_env::{There, there};
+use paddock_proc::{Limits, command as proc_command, run_bounded};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 

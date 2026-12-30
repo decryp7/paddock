@@ -89,10 +89,7 @@ fn legs(plan: &Value, opts: MatrixOpts) -> Vec<Value> {
 fn graph_a_shared_crate_marks_crates_and_every_app_whose_cargo_graph_reaches_it_rust_half_only() {
     let r = run(&["crates/paddock-jobs/src/lib.rs"]);
     assert_eq!(r["crates"], true);
-    assert_eq!(
-        r["ui"], true,
-        "ui cause-codes.spec.ts scans the shared crates for health cause codes"
-    );
+    assert_eq!(r["ui"], true, "ui holds types that the shared crates generate");
     assert_eq!(names(&r["apps"]), ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]);
     assert_eq!(r["kinds"]["pitwall"], json!(["rust"]));
     assert_eq!(r["kinds"]["debrief"], json!(["rust"]));

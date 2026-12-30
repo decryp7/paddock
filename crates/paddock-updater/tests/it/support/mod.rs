@@ -48,6 +48,12 @@ pub fn signature(name: &str) -> String {
         .to_string()
 }
 
+/// A `latest.json` as the released apps' own script wrote it (`conformance/release/latest-json.mjs`, before it went with
+/// roadmap 1706), for `update.bin` as `Demo_9.9.9_amd64.deb`. Whatever writes the file next must be read the same way.
+pub fn recorded_manifest() -> String {
+    std::fs::read_to_string(fixture("latest.json")).unwrap()
+}
+
 /// `latest.json` announcing `version` for this system with `sig` (and the package's size when `sized`).
 pub fn manifest(version: &str, sig: &str, sized: bool) -> String {
     let target = paddock_updater::Target::current(None).keys().pop().unwrap();

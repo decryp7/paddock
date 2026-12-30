@@ -23,7 +23,6 @@
   "files": [],
   "references": [
     { "path": "./projects/paddock-ui/tsconfig.lib.json" },
-    { "path": "./projects/paddock-ui/tsconfig.spec.json" },
     { "path": "./projects/gallery/tsconfig.app.json" },
     { "path": "./projects/shell-demo/tsconfig.app.json" },
     { "path": "./projects/workbench-demo/tsconfig.app.json" }

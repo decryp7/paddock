@@ -97,7 +97,6 @@ mod tests {
 
     #[test]
     fn fingerprints_match_the_ui() {
-        // Same vectors as core/activity/privacy.spec.ts.
         assert_eq!(fingerprint(""), "811c9dc5");
         assert_eq!(fingerprint("a"), "e40c292c");
         assert_eq!(fingerprint("level:error"), fingerprint("level:error"));

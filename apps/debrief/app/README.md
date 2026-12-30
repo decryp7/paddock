@@ -23,8 +23,6 @@ npm start               # the UI in a browser against the mock backend, http://l
 npx tauri dev           # the desktop app with the real engine (needs libduckdb, see below)
 npx tauri build         # installers for the current OS, in ../target/release/bundle/
 npm run build           # production UI build (use this, not plain `ng build`: it passes the build info)
-npm test                # unit and component tests (Vitest, `ng test`)
-npm run lint            # angular-eslint and the style lint
 npm run e2e             # Playwright flows (run `npm run e2e:install` once)
 npm run i18n            # extract messages and regenerate the pseudo-locale
 npm run screenshots     # regenerate ../docs/screenshots

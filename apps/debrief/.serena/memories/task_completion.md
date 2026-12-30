@@ -5,7 +5,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
 cargo deny --workspace check
-cd app && npm run i18n && npm run lint && npx ng build && npx ng test --watch=false
+cd app && npm run i18n && npx ng build
 ```
 Plus, as relevant:
 - Playwright specs for touched features (`--project=chromium`; WebKit via `npx playwright install webkit` if needed).

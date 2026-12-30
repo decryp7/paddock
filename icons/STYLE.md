@@ -248,14 +248,14 @@ The apps' bundles, trays and in-app copies carry this set since 2026-11-03 (`too
 |---|---|---|
 | Acceptance | independent review: professional at 512, 112 and 60, reads as its object, no P1 left | rule 22 |
 | Tile CVD distance | every tile at least 17.7 normal, 11.6 protan, 13.6 deutan, 10.7 tritan from every other | `node tools/cvd.mjs` |
-| Contrast | the object's front, and the flat glyph's ink, against the tile base at least 3:1 (Paddock `#C9D0D8` on `#2B3038`: 9.6:1). One approved exception (user, 2026-11-03): Pitcrew's isometric front, 2.7:1 on orange, since a front light enough for 3:1 would lose the 8 L step to its white top (section 2; mid-light fronts, section 3); its white top is 3.3:1 | `contrast()` in `tools/cvd.mjs`; `npm test` |
+| Contrast | the object's front, and the flat glyph's ink, against the tile base at least 3:1 (Paddock `#C9D0D8` on `#2B3038`: 9.6:1). One approved exception (user, 2026-11-03): Pitcrew's isometric front, 2.7:1 on orange, since a front light enough for 3:1 would lose the 8 L step to its white top (section 2; mid-light fronts, section 3); its white top is 3.3:1 | `contrast()` in `tools/cvd.mjs` |
 | Face steps | adjacent faces at least 8 L apart | OKLab |
 | Visual weight | fitted with `weight: 0.68`; measured weight 0.68 to 0.78 and ink area within 0.08 of the pit building's | `visibleBox()` in `tools/iso.mjs` |
-| Coverage at 16 | 18 to 26 % (line glyphs), up to 30 % (filled silhouettes); the class of each glyph is `GLYPH_KIND` in `tools/iso-family.mjs` | `npm test` (`tools/iso-family.test.mjs`) |
-| Tray coverage | the same limits, measured on the tray glyph **without its state badge** (`smoothTrayGlyph()`, at 32 px). A badge adds ink by design, so the rule judges the symbol | `npm test` |
-| Tray alpha | templates are black with alpha only; edges anti-aliased (the apps ship one image per platform, which the OS scales) | `npm test` |
-| Whole pixels | the flat glyph's rects and polygons on whole pixels at 16 to 40, no part under one pixel, weights whole and never lighter at a larger size | `npm test`; `zoom.png` |
-| Seams | the tile background has no step over 3 levels | `npm test` |
+| Coverage at 16 | 18 to 26 % (line glyphs), up to 30 % (filled silhouettes); the class of each glyph is `GLYPH_KIND` in `tools/iso-family.mjs` | nothing since roadmap 1706 |
+| Tray coverage | the same limits, measured on the tray glyph **without its state badge** (`smoothTrayGlyph()`, at 32 px). A badge adds ink by design, so the rule judges the symbol | nothing since roadmap 1706 |
+| Tray alpha | templates are black with alpha only; edges anti-aliased (the apps ship one image per platform, which the OS scales) | nothing since roadmap 1706 |
+| Whole pixels | the flat glyph's rects and polygons on whole pixels at 16 to 40, no part under one pixel, weights whole and never lighter at a larger size | `zoom.png` |
+| Seams | the tile background has no step over 3 levels | `node tools/build.mjs` |
 
 ## 10. Worked example: Paddock
 

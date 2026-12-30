@@ -203,7 +203,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo nextest run --workspace
 cargo test --workspace --doc
 cargo deny --workspace check
-(cd app && npm audit --omit=dev --audit-level=high && npx ng build && npx ng test --watch=false)
+(cd app && npm audit --omit=dev --audit-level=high && npx ng build)
 ```
 
 ### Before a push to main or a tag: the local gate matches CI
@@ -231,7 +231,7 @@ the CI job's packages, and the x86 CI image only to confirm.
 - **UI tests** are layered: Vitest + TestBed unit and component tests, and Playwright end-to-end flows
   against the browser build (Chromium and WebKit, with accessibility checks and a production-CSP check):
   `cd app && npm run e2e`.
-- **Lint and i18n:** `cd app && npm run lint` (angular-eslint); `npm run i18n` extracts the
+- **i18n:** `cd app && npm run i18n` extracts the
   translations and regenerates the pseudo-locale, and CI fails on duplicate message ids or an
   out-of-date pseudo-locale.
 - **Desktop rules the build enforces:** child processes start through `debrief_core::process::quiet_command`
