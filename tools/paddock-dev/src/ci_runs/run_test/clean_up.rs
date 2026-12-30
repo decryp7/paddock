@@ -413,7 +413,7 @@ impl Taken {
             }
             (begins, pattern.to_string())
         };
-        // conformance: dropped-error — a pattern that doesn't compile is one that this doesn't read; nextest says what is wrong with it
+        // A pattern that doesn't compile is one that this doesn't read; nextest says what is wrong with it
         let path = regex::Regex::new(&path).ok()?;
         Some(Taken { binary, begins, path })
     }
