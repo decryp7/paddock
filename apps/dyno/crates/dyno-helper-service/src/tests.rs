@@ -15,7 +15,10 @@ fn roots() -> Roots {
 #[test]
 fn the_spec_is_valid_and_carries_the_adrs_hardening() {
     let s = spec();
-    assert_eq!((s.label(), s.name(), s.program()), (LABEL, SERVICE_NAME, PROGRAM));
+    assert_eq!(
+        (s.label(), s.name(), s.program()),
+        ("net.decryptology.dyno.helper", "DynoHelper", "dyno-helper")
+    );
     assert_eq!(s.unit_file_name(), "dyno-helper.service");
     assert_eq!(s.kind(), Kind::SystemService);
     let h = s.hardening().unwrap();
@@ -354,17 +357,17 @@ fn a_build_without_the_family_key_refuses_every_helper() {
 
 #[test]
 fn the_signature_is_looked_for_next_to_the_helper_and_in_the_bundles_resources() {
-    use crate::source_check::{signature_locations, SIGNATURE_FILE};
+    use crate::source_check::{signature_file, signature_locations};
     assert_eq!(
         signature_locations(Path::new(MAC_SOURCE)),
         [
-            PathBuf::from("/Applications/Dyno.app/Contents/MacOS").join(SIGNATURE_FILE),
+            PathBuf::from("/Applications/Dyno.app/Contents/MacOS").join(signature_file()),
             PathBuf::from(MAC_SIGNATURE)
         ]
     );
     assert_eq!(
         signature_locations(Path::new("/opt/dyno/dyno-helper")),
-        [PathBuf::from("/opt/dyno").join(SIGNATURE_FILE)]
+        [PathBuf::from("/opt/dyno").join(signature_file())]
     );
 }
 

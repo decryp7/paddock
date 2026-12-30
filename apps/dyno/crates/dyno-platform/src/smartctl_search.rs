@@ -5,6 +5,7 @@
 //! installer registered (both registry views), the folders of `PATH`, and last the default folder.
 
 use crate::tool_install::{smartctl_path, PINS};
+use dyno_core::edition::HELPER;
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_requests::ToolKind;
 use std::path::{Path, PathBuf};
@@ -86,7 +87,7 @@ fn windows_stages<'a>(env: &'a dyn SearchEnv) -> Vec<Box<dyn Fn() -> Vec<PathBuf
                 PINS.iter()
                     .find(|p| p.tool == ToolKind::Smartmontools && p.host == HelperHost::Windows),
             ) {
-                let tools = win_join(&data, r"Dyno\Helper\tools");
+                let tools = win_join(&data, &format!(r"{}\Helper\tools", HELPER.folder));
                 v.push(smartctl_path(&tools, pin.version));
             }
             v

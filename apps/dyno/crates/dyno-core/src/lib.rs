@@ -14,6 +14,7 @@ pub mod counters;
 pub mod diagnosis;
 pub mod diagnostics;
 pub mod disk;
+pub mod edition;
 pub mod extras;
 pub mod facts;
 pub mod firewall;

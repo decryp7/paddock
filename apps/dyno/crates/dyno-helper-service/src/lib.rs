@@ -12,6 +12,7 @@
 //! Registration goes through `paddock-service` (rule 55): this crate only says what Dyno's helper is ([`spec`]) and
 //! where Dyno keeps it ([`windows_roots`], [`install_roots`]).
 
+use dyno_core::edition::HELPER;
 use dyno_core::helper_paths::WindowsRoots;
 use dyno_core::helper_wire::{HelperAction, HelperUser, HELPER_API};
 use paddock_env::Os;
@@ -25,14 +26,6 @@ use paddock_service::spec::{Kind, Restart, ServiceSpec, WindowsStart};
 use paddock_service::{Elevator, ServiceError, Start, Switch, System};
 use std::path::{Path, PathBuf};
 
-/// The launchd label (also the protected file's name on macOS).
-pub const LABEL: &str = "net.decryptology.dyno.helper";
-/// The Windows service name.
-pub const SERVICE_NAME: &str = "DynoHelper";
-/// The program's file name without `.exe`, and the systemd unit's name.
-pub const PROGRAM: &str = "dyno-helper";
-/// The folder under Program Files (Windows).
-pub const WINDOWS_FOLDER: &str = "Dyno Helper";
 /// The oldest installed helper this Dyno accepts (ADR 0027 §4: raised only when a helper fix must reach users). WP-3
 /// moves it next to `HELPER_API` in `dyno_core::helper_wire`.
 pub const MIN_HELPER_VERSION: &str = "1.1.0";
@@ -52,7 +45,7 @@ pub const UNINSTALL_VERB: &str = "uninstall";
 /// ADR 0027 §1 (no network, only `/proc`, root-only files, SMART pass-through and `nft`).
 ///
 /// # Panics
-/// Never: the constants above are valid (a test builds it).
+/// Never: the names in [`dyno_core::edition`] are valid (a test builds it).
 pub fn spec() -> ServiceSpec {
     let hardening = Hardening::new()
         .windows_privileges(["SeChangeNotifyPrivilege"])
@@ -67,13 +60,13 @@ pub fn spec() -> ServiceSpec {
                     "CAP_NET_ADMIN",
                 ])
                 .address_families(["AF_UNIX", "AF_NETLINK"])
-                .state_dir("dyno-helper")
-                .runtime_dir("dyno-helper")
-                .logs_dir("dyno-helper"),
+                .state_dir(HELPER.program)
+                .runtime_dir(HELPER.program)
+                .logs_dir(HELPER.program),
         );
-    ServiceSpec::builder(LABEL, SERVICE_NAME, PROGRAM)
-        .unit(PROGRAM)
-        .display_name("Dyno helper")
+    ServiceSpec::builder(HELPER.label, HELPER.service, HELPER.program)
+        .unit(HELPER.program)
+        .display_name(HELPER.display)
         .description(DESCRIPTION)
         .args(["serve"])
         .kind(Kind::SystemService)
@@ -131,7 +124,7 @@ pub fn install_roots(folders: &dyn KnownFolders) -> Result<Roots, ServiceError> 
 /// # Errors
 /// Never for the constant spec; the error type is the layout's.
 pub fn helper_layout(os: Os, roots: &Roots) -> Result<Layout, ServiceError> {
-    layout(os, &spec(), WINDOWS_FOLDER, roots)
+    layout(os, &spec(), HELPER.program_folder, roots)
 }
 
 /// What to tell the user before the OS prompt (ADR 0027 R1: the prompt does not always name Dyno).

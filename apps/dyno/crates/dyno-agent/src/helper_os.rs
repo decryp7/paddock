@@ -4,6 +4,7 @@
 use crate::helper_centre::{HelperCentre, HelperInstaller};
 use crate::helper_link::{HelperLink, HelperTransport};
 use crate::helper_peer::PeerTransport;
+use dyno_core::edition::HELPER;
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_paths::{HelperPaths, WindowsRoots};
 use dyno_core::helper_wire::{HelperAction, HelperUser};
@@ -134,9 +135,9 @@ pub fn uninstall_program<'a>(host: HelperHost, bundled: &'a Path, installed: &'a
 /// The helper program that ships with the agent.
 pub fn bundled_helper(host: HelperHost, agent_exe: &Path) -> PathBuf {
     match host {
-        HelperHost::Linux if Path::new("/usr/bin/dyno-helper").is_file() => PathBuf::from("/usr/bin/dyno-helper"),
-        HelperHost::Windows => agent_exe.with_file_name("dyno-helper.exe"),
-        _ => agent_exe.with_file_name("dyno-helper"),
+        HelperHost::Linux if HELPER.linux_program().is_file() => HELPER.linux_program(),
+        HelperHost::Windows => agent_exe.with_file_name(format!("{}.exe", HELPER.program)),
+        _ => agent_exe.with_file_name(HELPER.program),
     }
 }
 
@@ -166,7 +167,7 @@ fn elevator() -> Box<dyn Elevator> {
 fn helper_error_text(os: Os, e: paddock_service::privileged::ElevationError) -> String {
     match e {
         paddock_service::privileged::ElevationError::Failed { code: Some(1..=3), .. } => {
-            match paddock_service::os_log::read_it_in(os, dyno_helper_service::SERVICE_NAME) {
+            match paddock_service::os_log::read_it_in(os, HELPER.service) {
                 Some(place) => format!("{e} The reason and the next step stand in {place}."),
                 None => e.to_string(),
             }
@@ -281,7 +282,7 @@ impl crate::helper_peer::Revive for ServiceReviver {
         paddock_service::start::revive(
             &mut RealSystem::new(),
             self.os,
-            dyno_helper_service::SERVICE_NAME,
+            HELPER.service,
             budget,
             &mut pace,
             &dyno_core::helper_wire::start_exit_words,

@@ -7,6 +7,7 @@ use crate::config::HelperConfig;
 use crate::elevate::{helper_paths, this_host};
 use crate::paths::HelperPaths;
 use crate::serve::os_of;
+use dyno_core::edition::HELPER;
 use dyno_core::helper_wire::HelperUser;
 use dyno_helper_service::source_check::FamilyKey;
 use dyno_helper_service::{install_in_place, install_roots, uninstall_in_place, uninstall_self_in_place};
@@ -44,7 +45,11 @@ fn make_lifecycle_folder_public(paths: &HelperPaths, files: &mut dyn ProtectedFi
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let Some(parent) = paths.data_dir.parent().filter(|p| p.file_name().is_some_and(|n| n == "Dyno")) else {
+        let Some(parent) = paths
+            .data_dir
+            .parent()
+            .filter(|p| p.file_name().is_some_and(|n| n == HELPER.folder))
+        else {
             return;
         };
         let made = files
@@ -461,7 +466,7 @@ pub fn remove_data_folder_with(paths: &HelperPaths, quiesce_log: &dyn Fn()) -> R
         // Best effort: a file that cannot be removed never stops the data folder and the audit log from going.
         match crate::lifecycle::remove(file) {
             Ok(()) => {
-                if let Some(parent) = file.parent().filter(|p| p.file_name().is_some_and(|n| n == "dyno-helper")) {
+                if let Some(parent) = file.parent().filter(|p| p.file_name().is_some_and(|n| n == HELPER.program)) {
                     // Linux: the unit's LogsDirectory (empty now); a folder with something else in it stays.
                     if let Err(e) = std::fs::remove_dir(parent) {
                         log::debug!(Error = e.to_string().as_str(); "Helper: the logs folder stays");
@@ -499,7 +504,7 @@ pub fn remove_data_folder_with(paths: &HelperPaths, quiesce_log: &dyn Fn()) -> R
     match std::fs::remove_dir(dir) {
         Ok(()) => {
             // `.../Dyno` holds the helper's folder and nothing else of ours: it goes when it is empty (never with something in it).
-            if let Some(parent) = dir.parent().filter(|p| p.file_name().is_some_and(|n| n == "Dyno")) {
+            if let Some(parent) = dir.parent().filter(|p| p.file_name().is_some_and(|n| n == HELPER.folder)) {
                 let _ = std::fs::remove_dir(parent);
             }
             Ok("removed".into())

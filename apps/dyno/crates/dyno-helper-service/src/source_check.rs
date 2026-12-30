@@ -2,33 +2,36 @@
 //!
 //! The helper sits in Dyno's bundle, which its user owns (a drag install), so no ownership rule can vouch for it. The release
 //! job signs the final bytes of the bundled helper with the family update key and ships the signature as
-//! [`SIGNATURE_FILE`] in the bundle; the elevated install reads the helper once, verifies those bytes with the key compiled
+//! [`signature_file`] in the bundle; the elevated install reads the helper once, verifies those bytes with the key compiled
 //! into it and writes exactly those bytes. A missing or bad signature, or a build without the key, refuses the install with a
 //! next step. What this cannot stop (a replaced helper and a replaced signature plus key before the password prompt) is the
 //! accepted risk of ADR 0027's code-signing amendment.
 
+use dyno_core::edition::HELPER;
 use paddock_service::privileged::SourceVerifier;
 use paddock_updater::signature::{verify_bytes, UpdateKey, VerifyError};
 use std::path::{Path, PathBuf};
 
 /// The signature file the release job places in the bundle (next to the helper, or in the bundle's `Resources`).
-pub const SIGNATURE_FILE: &str = "dyno-helper.minisig";
+pub fn signature_file() -> String {
+    format!("{}.minisig", HELPER.program)
+}
 
 /// Where the signature of the helper at `source` may be: next to it, then in `../Resources` of an app bundle's `MacOS` folder.
 pub fn signature_locations(source: &Path) -> Vec<PathBuf> {
-    let mut places = vec![source.with_file_name(SIGNATURE_FILE)];
+    let mut places = vec![source.with_file_name(signature_file())];
     let bundle_contents = source
         .parent()
         .filter(|d| d.file_name().is_some_and(|n| n == "MacOS"))
         .and_then(Path::parent);
     if let Some(contents) = bundle_contents {
-        places.push(contents.join("Resources").join(SIGNATURE_FILE));
+        places.push(contents.join("Resources").join(signature_file()));
     }
     places
 }
 
 /// The file name the release signs the helper under, and so the `file:` field of the signature's trusted comment:
-/// `dyno-helper-<version>-<target triple>`. The signature therefore holds only for this version on this architecture; an older
+/// `<helper program>-<version>-<target triple>`. The signature therefore holds only for this version on this architecture; an older
 /// family-signed helper, or another architecture's, never passes (the trusted comment is covered by the signature).
 pub fn expected_signed_name() -> String {
     let triple = match std::env::consts::ARCH {
@@ -36,7 +39,7 @@ pub fn expected_signed_name() -> String {
         "x86_64" if cfg!(target_os = "macos") => "x86_64-apple-darwin",
         _ => "unknown",
     };
-    format!("dyno-helper-{}-{triple}", env!("CARGO_PKG_VERSION"))
+    format!("{}-{}-{triple}", HELPER.program, env!("CARGO_PKG_VERSION"))
 }
 
 /// Checks a helper against the family update key (Tauri's key format, [`UpdateKey`]) and the name it must have been signed as.

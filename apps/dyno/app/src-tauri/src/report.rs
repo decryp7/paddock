@@ -5,8 +5,8 @@
 
 use crate::front::{Desk, SaveAs};
 use dyno_core::diagnostics::DiagnosticsFiles;
+use dyno_core::edition::HELPER;
 use dyno_core::helper::HelperHost;
-use dyno_core::helper_paths::{LINUX_UNIT, MAC_LABEL, WINDOWS_SERVICE};
 use dyno_core::helper_wire::HelperStatus;
 use dyno_platform::runner::{tool, Tool, ToolRunner};
 use paddock_diag::{Content, Context, Section, SectionFile, SectionOutput};
@@ -303,15 +303,15 @@ impl Section for AgentFiles {
 /// The OS tools that show the helper's registration as a standard user can see it.
 pub fn helper_os_tools(host: HelperHost) -> Vec<(&'static str, Tool)> {
     match host {
-        HelperHost::Macos => vec![("launchd", tool("/bin/launchctl", &["print", &format!("system/{MAC_LABEL}")]))],
-        HelperHost::Windows => vec![("service", tool("sc.exe", &["queryex", WINDOWS_SERVICE]))],
+        HelperHost::Macos => vec![("launchd", tool("/bin/launchctl", &["print", &format!("system/{}", HELPER.label)]))],
+        HelperHost::Windows => vec![("service", tool("sc.exe", &["queryex", HELPER.service]))],
         HelperHost::Linux => vec![(
             "systemd",
             tool(
                 "systemctl",
                 &[
                     "show",
-                    LINUX_UNIT.trim_end_matches(".service"),
+                    HELPER.program,
                     "--no-pager",
                     "--property=LoadState,ActiveState,SubState,Result,ExecMainStatus,ExecMainCode,NRestarts",
                 ],
@@ -410,7 +410,7 @@ impl Section for HelperReport {
             },
         }
         if self.host == HelperHost::Windows {
-            let lines = dyno_platform::issues::windows::source_events(self.runner.as_ref(), WINDOWS_SERVICE, EVENT_HOURS, EVENT_MAX);
+            let lines = dyno_platform::issues::windows::source_events(self.runner.as_ref(), HELPER.service, EVENT_HOURS, EVENT_MAX);
             out.files.push(SectionFile::app(
                 "helper/event-log.txt",
                 "Windows Event Log entries of the Dyno helper service from the last week",
