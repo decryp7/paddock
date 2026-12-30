@@ -117,11 +117,13 @@ fn without_an_answer_of_the_installed_tool_dev_of_the_checkout_looks() {
         let c = Checkout::new(installed, Some(real(d.path())));
         let (through, said) = c.hook(GOOD);
         assert!(through, "{why}: {said}");
+        // Beside it only a word of the shell itself may stand: the sh of Linux writes "Killed" for a tool that a signal ended.
+        let own: Vec<&str> = said.lines().filter(|l| l.trim() != "Killed").collect();
+        assert_eq!(own.len(), 1, "the words of a tool that can't are not shown: {said}");
         assert!(
-            said.starts_with(&format!("commit-msg: {why}")) && said.trim_end().ends_with(HINT),
+            own[0].starts_with(&format!("commit-msg: {why}")) && own[0].ends_with(HINT),
             "{said}"
         );
-        assert_eq!(said.lines().count(), 1, "the words of a tool that can't are not shown: {said}");
         assert!(matches!(there(d.path().join("asked").metadata()), There::Yes(_)));
         let (through, said) = c.hook(BAD);
         assert!(!through && said.contains("does not start with"), "{why}: {said}");
