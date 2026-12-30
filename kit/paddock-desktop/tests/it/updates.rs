@@ -100,6 +100,8 @@ struct Notes {
     /// The mark that a program runs, and whether it was there when the installer began.
     mark: Mutex<Option<(PathBuf, bool)>>,
     fails: AtomicBool,
+    /// The new version is started by the installer.
+    starts: AtomicBool,
 }
 
 impl Installer for Notes {
@@ -113,6 +115,10 @@ impl Installer for Notes {
             return Err(UpdateError::InstallFailed { detail: "no right".into() });
         }
         Ok(())
+    }
+
+    fn starts_the_new_version(&self) -> bool {
+        self.starts.load(Ordering::SeqCst)
     }
 }
 
@@ -254,6 +260,31 @@ fn an_update_is_found_fetched_and_installed_last(cx: &mut TestAppContext) {
     );
     app.page.click("updates-restart");
     assert_eq!(app.installed(), [("9.9.9".to_owned(), true)]);
+}
+
+/// On every system: the installer says whether it starts the new version. Two would run otherwise, or none.
+#[gpui::test]
+fn the_new_version_is_started_once(cx: &mut TestAppContext) {
+    for by_the_installer in [false, true] {
+        let app = App::new(cx, true);
+        app.installer.starts.store(by_the_installer, Ordering::SeqCst);
+        app.ready();
+        let mut again = app.cx.expect_restart();
+        app.page.click("updates-restart");
+        let wanted = [("9.9.9".to_owned(), true)];
+        assert_eq!(app.installed(), wanted);
+        // It has ended once an end can begin again.
+        let ended = Rc::<Cell<bool>>::default();
+        while !ended.get() {
+            app.cx.run_until_parked();
+            let ended = ended.clone();
+            app.cx.clone().update(|cx| windows::end(cx, move |_| ended.set(true)));
+            std::thread::park_timeout(Duration::from_millis(5));
+        }
+        let restarts = again.try_recv().is_ok_and(|asked| asked.is_some());
+        assert_eq!(restarts, !by_the_installer);
+        app.cx.quit();
+    }
 }
 
 #[gpui::test]
