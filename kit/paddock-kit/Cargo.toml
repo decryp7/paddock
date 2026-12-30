@@ -9,17 +9,30 @@ publish.workspace = true
 [lib]
 doctest = false
 
+# What the tests read in the repository, for the test cache (rule 79).
+[package.metadata.paddock]
+test-reads = ["kit/**", "apps/*/paddock.ci.json", "docs/repo-graph.toml"]
+
 [features]
 # Page objects for tests of windows in memory. Never in a shipped program.
-test-support = ["gpui/test-support", "gpui_platform/test-support", "gpui-kit/test-support"]
+test-support = ["dep:futures", "dep:image", "gpui/test-support", "gpui_platform/test-support", "gpui-kit/test-support"]
 # GPUI's own count of what stays in memory. Without it the leak tests would see nothing.
 leak-detection = ["test-support", "gpui/leak-detection"]
 
 [dependencies]
+futures = { workspace = true, optional = true }
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-kit.workspace = true
+icu_calendar.workspace = true
+icu_datetime.workspace = true
+icu_decimal.workspace = true
+icu_locale_core.workspace = true
+image = { workspace = true, optional = true }
+jiff.workspace = true
+log.workspace = true
 serde.workspace = true
+sys-locale.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
@@ -30,9 +43,12 @@ name = "it"
 path = "tests/it/main.rs"
 required-features = ["test-support"]
 
-# gpui_platform stands here for its features (fonts, shaders at start, Wayland, X11), which gpui-kit doesn't choose; no code names it yet.
-[package.metadata.cargo-machete]
-ignored = ["gpui_platform"]
+# Real fonts and the graphics card need the main thread, so this program brings its own `main`.
+[[test]]
+name = "drawn"
+path = "tests/drawn/main.rs"
+harness = false
+required-features = ["test-support"]
 
 [lints]
 workspace = true

@@ -5,7 +5,9 @@
 
 use futures::FutureExt;
 use futures::future::Shared;
+use gpui::text::t;
 use gpui::{AnyWindowHandle, App, Entity, Global, Render, SharedString, Task, Window, WindowOptions};
+use std::any::TypeId;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -17,17 +19,35 @@ pub struct Opened<V> {
     pub view: Entity<V>,
 }
 
-/// Why a window didn't open.
+/// Why there is no window as it was asked for.
 #[derive(Debug, Clone)]
-pub struct OpenError(Arc<anyhow::Error>);
+pub enum OpenError {
+    /// It was closed while it opened.
+    Closed,
+    /// The window with this name shows a view of another type.
+    OtherView(SharedString),
+    /// GPUI or the system could not open it.
+    Failed(Arc<anyhow::Error>),
+}
 
 impl std::fmt::Display for OpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the window did not open: {:#}", self.0)
+        match self {
+            Self::Closed => f.write_str(&t("window-closed")),
+            Self::OtherView(name) => write!(f, "{}: {name}", t("window-other-view")),
+            Self::Failed(_) => f.write_str(&t("window-not-opened")),
+        }
     }
 }
 
-impl std::error::Error for OpenError {}
+impl std::error::Error for OpenError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Failed(e) => Some(&***e),
+            Self::Closed | Self::OtherView(_) => None,
+        }
+    }
+}
 
 /// The end of [`show`]: the window, once it is open. It may be dropped; the window opens all the same.
 pub type Showing = Shared<Task<Result<AnyWindowHandle, OpenError>>>;
@@ -35,6 +55,8 @@ pub type Showing = Shared<Task<Result<AnyWindowHandle, OpenError>>>;
 struct Named {
     /// Tells this window from a later one of the same name.
     serial: u64,
+    /// The type of its view.
+    view: TypeId,
     showing: Showing,
     /// `None` until it is open.
     window: Option<AnyWindowHandle>,
@@ -48,7 +70,7 @@ struct Windows {
 
 impl Global for Windows {}
 
-/// Opens a window. When the task is dropped before its end, no window opens.
+/// Opens a window. When the task is dropped before `build` runs, no window opens; after that the window stays.
 #[expect(clippy::disallowed_methods, reason = "this is the one place that opens windows")]
 pub fn open<V: Render>(
     options: WindowOptions,
@@ -61,12 +83,13 @@ pub fn open<V: Render>(
     });
     cx.spawn(async move |_| match opening.await {
         Ok((window, view)) => Ok(Opened { window, view }),
-        Err(e) => Err(OpenError(Arc::new(e))),
+        Err(e) => Err(OpenError::Failed(Arc::new(e))),
     })
 }
 
 /// Shows the window with this name: brings it to the front, or opens it when it isn't there, also when it went without the program closing it.
-/// With `focus: false` in the options it neither takes the focus nor comes to the front.
+/// `options` and `build` count only when it opens. A window of this name with a view of another type stays as it is, and the answer is
+/// [`OpenError::OtherView`]. With `focus: false` in the options the window neither takes the focus nor comes to the front.
 pub fn show<V: Render>(
     name: impl Into<SharedString>,
     options: WindowOptions,
@@ -76,6 +99,10 @@ pub fn show<V: Render>(
     let name = name.into();
     forget_gone(cx);
     if let Some(known) = cx.default_global::<Windows>().named.get(&name) {
+        if known.view != TypeId::of::<V>() {
+            log::error!("{}", OpenError::OtherView(name.clone()));
+            return Task::ready(Err(OpenError::OtherView(name))).shared();
+        }
         let (showing, window) = (known.showing.clone(), known.window);
         if let Some(window) = window
             && options.focus
@@ -103,6 +130,7 @@ pub fn show<V: Render>(
     .detach();
     let named = Named {
         serial,
+        view: TypeId::of::<V>(),
         showing: showing.clone(),
         window: None,
     };
@@ -138,10 +166,12 @@ fn opened(name: &str, serial: u64, result: Result<AnyWindowHandle, OpenError>, c
     let mine = named.get_mut(name).filter(|n| n.serial == serial);
     match (&result, mine) {
         (Ok(window), Some(mine)) => mine.window = Some(*window),
-        // It was closed while it opened.
-        (Ok(window), None) => close_window(*window, cx),
+        (Ok(window), None) => {
+            close_window(*window, cx);
+            return Err(OpenError::Closed);
+        }
         (Err(e), mine) => {
-            log::error!("{name}: {e}");
+            log::error!("{name}: {:#}", anyhow::Error::from(e.clone()));
             if mine.is_some() {
                 named.remove(name);
             }

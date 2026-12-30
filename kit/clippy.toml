@@ -1,7 +1,12 @@
-# The kit's clippy configuration: the family preset (lint/clippy.toml) and, first, the kit's own two entries.
+# The kit's clippy configuration: the family preset (lint/clippy.toml) and, first, the kit's own entries.
+# paddock-kit/tests/it/bans.rs calls each of these, so a wrong or missing entry is red.
 disallowed-methods = [
     { path = "gpui::App::open_window", reason = "open a window through paddock_desktop::windows, the one place that holds the cure for the hang after about 64 windows on macOS" },
+    { path = "gpui::AsyncApp::open_window", reason = "open a window through paddock_desktop::windows, the one place that holds the cure for the hang after about 64 windows on macOS" },
     { path = "gpui_kit::open_window", reason = "open a window through paddock_desktop::windows, the one place that holds the cure for the hang after about 64 windows on macOS" },
+    { path = "gpui_platform::application", reason = "a test must never start the real platform: it would open windows on the screen of whoever works here; only the main of a program does (tests: paddock_kit::test_support)" },
+    { path = "gpui_platform::current_platform", reason = "a test must never start the real platform: it would open windows on the screen of whoever works here; only the main of a program does (tests: paddock_kit::test_support)" },
+    { path = "gpui_platform::headless", reason = "a test must never start the real platform: it would open windows on the screen of whoever works here; only the main of a program does (tests: paddock_kit::test_support)" },
     { path = "std::env::vars", reason = "panics on a variable that is not valid Unicode: read the environment through paddock_env::vars (skips and names it)" },
     # ADR 0100 amendment 2026-11-16: the environment is process-wide, and tests share one process under the plain harness; a
     # change made outside the test kit's lock is seen by every other test thread (the hermetic flake, fixed in 9ac185c24). Change

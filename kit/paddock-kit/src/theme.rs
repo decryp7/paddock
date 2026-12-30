@@ -1,17 +1,13 @@
 //! Paddock's look: colours in dark and light, the program's accent, sizes, and three densities. The values stand in `tokens.toml`; a view
 //! asks [`Theme::get`] and never writes a colour or a distance of its own.
 
+use crate::font::{MONO, SANS};
 use gpui::{App, Global, Hsla, Pixels, Rgba, px};
 use gpui_kit::component::theme::{Theme as KitTheme, ThemeMode};
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::LazyLock;
 use std::time::Duration;
-
-/// The font of every text.
-pub const SANS: &str = "IBM Plex Sans";
-/// The font of code, paths and logs.
-pub const MONO: &str = "JetBrains Mono";
 
 /// Dark or light.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -433,6 +429,8 @@ pub fn apply(look: Look, cx: &mut App) {
         (c.tab_bar, c.tab, c.tab_active) = (p.surface_1, p.surface_1, p.surface_2);
         (c.tab_foreground, c.tab_active_foreground) = (p.text_muted, p.text);
         (c.danger, c.danger_foreground, c.link) = (p.danger_fill, p.on_danger, a.text);
+        (c.button_danger, c.button_danger_foreground) = (p.danger_tint, p.danger);
+        (c.button_danger_hover, c.button_danger_active) = (p.danger_tint.opacity(1.4), p.danger_tint.opacity(1.4));
         (c.drag_border, c.drop_target, c.overlay) = (a.text, a.text.opacity(0.18), p.scrim);
         (c.scrollbar_thumb, c.scrollbar_thumb_hover) = (p.text_subtle.opacity(0.45), p.text_subtle);
         c.selection = a.text.opacity(0.3);

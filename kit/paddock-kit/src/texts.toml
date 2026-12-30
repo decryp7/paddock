@@ -1,0 +1,4 @@
+# Every text that the kit itself shows, in the order of the ids.
+window-closed = "The window was closed while it opened"
+window-not-opened = "The window did not open"
+window-other-view = "The window with this name shows something else"

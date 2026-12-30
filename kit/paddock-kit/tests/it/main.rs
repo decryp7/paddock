@@ -5,5 +5,9 @@
 // `gpui_kit::` here, because the package depends on gpui-kit. Elsewhere it doesn't.
 extern crate paddock_kit as gpui;
 
+mod bans;
+mod contrast;
+mod folder;
+mod glob;
 mod page;
 mod theme;

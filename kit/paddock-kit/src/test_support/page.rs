@@ -41,14 +41,33 @@ impl Page {
     /// Where the element is, or `None` when the window doesn't show it.
     pub fn bounds(&self, name: &str) -> Option<Bounds<Pixels>> {
         let mut cx = self.drawn();
-        let by_id = |e: &&ElementSnapshot| e.path().last().is_some_and(|id| id.to_string() == name);
         let kit = cx.update(|w, _| {
-            let all = w.elements();
-            let found = all.iter().find(by_id).or_else(|| all.iter().find(|e| e.label() == Some(name)));
-            found.filter(|e| e.visible()).map(ElementSnapshot::bounds)
+            let all: Vec<_> = w.elements().into_iter().filter(|e| e.visible()).collect();
+            let by_id = |e: &ElementSnapshot| e.path().last().is_some_and(|id| id.to_string() == name);
+            self.only_one(name, &all, by_id)
+                .or_else(|| self.only_one(name, &all, |e| e.label() == Some(name)))
         });
         // GPUI wants a name that lives as long as the program; a test has a few dozen.
         kit.or_else(|| cx.debug_bounds(String::from(name).leak()))
+    }
+
+    /// The place of the one element that `is` finds. Two are a fault in the test: it would use the first and prove nothing about the other.
+    fn only_one(&self, name: &str, all: &[ElementSnapshot], is: impl Fn(&ElementSnapshot) -> bool) -> Option<Bounds<Pixels>> {
+        let path = |e: &ElementSnapshot| e.path().iter().map(ToString::to_string).collect::<Vec<_>>();
+        let found: Vec<_> = all.iter().filter(|e| is(e)).map(|e| (path(e), e.bounds())).collect();
+        // A part and what it is made of can have one label; the part counts.
+        let whole = |p: &[String]| !found.iter().any(|(other, _)| other.len() < p.len() && p.starts_with(other));
+        let mut parts = found.iter().filter(|(p, _)| whole(p));
+        let first = parts.next()?;
+        let rest: Vec<_> = parts.map(|(p, _)| p.join("/")).collect();
+        assert!(
+            rest.is_empty(),
+            "the {} has {name:?} more than once; use the id of one:\n  {}\n  {}",
+            self.name,
+            first.0.join("/"),
+            rest.join("\n  ")
+        );
+        Some(first.1)
     }
 
     /// Whether the window shows the element.

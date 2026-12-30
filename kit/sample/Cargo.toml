@@ -6,9 +6,30 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+test-support = ["paddock-desktop/test-support", "paddock-kit/test-support"]
+leak-detection = ["test-support", "paddock-desktop/leak-detection", "paddock-kit/leak-detection"]
+
 [dependencies]
+anyhow.workspace = true
+jiff.workspace = true
 paddock-desktop.workspace = true
 paddock-kit.workspace = true
+
+[dev-dependencies]
+paddock-testkit.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["test-support"]
+
+# Real fonts and the graphics card need the main thread, so this program brings its own `main`.
+[[test]]
+name = "pictures"
+path = "tests/pictures/main.rs"
+harness = false
+required-features = ["test-support"]
 
 [lints]
 workspace = true

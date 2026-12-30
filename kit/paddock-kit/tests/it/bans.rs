@@ -1,0 +1,43 @@
+//! One function for each path that the kit adds to clippy.toml. Nobody calls them; Clippy reads them. When an entry is missing or misspelt,
+//! its `expect` has nothing to expect, and that is an error in the checks.
+#![allow(dead_code, reason = "only Clippy reads these")]
+
+use gpui::{App, AppContext, AsyncApp, Context, Empty, IntoElement, Render, Window, WindowOptions};
+
+struct Nothing;
+
+impl Render for Nothing {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+#[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
+fn app_open_window(cx: &mut App) {
+    drop(cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Nothing)));
+}
+
+#[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
+fn async_app_open_window(cx: &AsyncApp) {
+    drop(cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Nothing)));
+}
+
+#[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
+fn kit_open_window(cx: &mut App) {
+    drop(gpui::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Nothing)));
+}
+
+#[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
+fn application() {
+    drop(gpui::application());
+}
+
+#[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
+fn headless() {
+    drop(gpui::platform::headless());
+}
+
+#[expect(clippy::disallowed_methods, reason = "shows that the ban holds")]
+fn current_platform() {
+    drop(gpui::platform::current_platform(true));
+}

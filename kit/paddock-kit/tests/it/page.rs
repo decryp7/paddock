@@ -12,6 +12,7 @@ struct Form {
     name: Entity<InputState>,
     saved: usize,
     held: bool,
+    twice: bool,
 }
 
 impl Render for Form {
@@ -29,6 +30,12 @@ impl Render for Form {
                     .size(px(20.0))
                     .on_mouse_down(MouseButton::Left, cx.listener(|form, _, _, _| form.held = true))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(|form, _, _, _| form.held = false)),
+            )
+            .children(
+                self.twice
+                    .then(|| [Button::new("one").label("Same"), Button::new("two").label("Same")])
+                    .into_iter()
+                    .flatten(),
             )
             .children((self.saved > 0).then(|| div().debug_selector(|| "saved".into()).size(px(10.0))))
     }
@@ -48,6 +55,7 @@ fn form(cx: &TestAppContext) -> (Page, Entity<Form>, TestAppContext) {
                 name,
                 saved: 0,
                 held: false,
+                twice: false,
             })
         })
     });
@@ -76,4 +84,12 @@ fn a_page_is_used_as_a_person_does(cx: &mut TestAppContext) {
 #[should_panic(expected = "the form has no \"send\". It shows, of GPUI Kit's parts")]
 fn a_missing_element_says_what_is_there(cx: &mut TestAppContext) {
     form(cx).0.click("send");
+}
+
+#[gpui::test]
+#[should_panic(expected = "the form has \"Same\" more than once; use the id of one")]
+fn a_label_that_two_elements_have_is_refused(cx: &mut TestAppContext) {
+    let (page, view, cx) = form(cx);
+    cx.update(|cx| view.update(cx, |form, _| form.twice = true));
+    page.click("one").click("Same");
 }

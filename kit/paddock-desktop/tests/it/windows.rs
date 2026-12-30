@@ -5,7 +5,7 @@ use gpui::{
     AnyWindowHandle, App, AppContext, Context, InteractiveElement, IntoElement, MouseButton, Render, Styled, TestAppContext, Window,
     WindowOptions, div,
 };
-use paddock_desktop::windows::{self, Showing};
+use paddock_desktop::windows::{self, OpenError, Showing};
 
 /// A window whose content shows the main window again when it is clicked.
 struct Content;
@@ -34,7 +34,7 @@ fn shown(cx: &TestAppContext) -> AnyWindowHandle {
     cx.read(|cx| windows::get("main", cx)).expect("the main window is open")
 }
 
-#[gpui::test]
+#[gpui::test(iterations = 20)]
 fn showing_a_window_twice_gives_the_same_one(cx: &mut TestAppContext) {
     let cx = app(cx);
     // The second time while it opens, the third when it is open.
@@ -45,7 +45,7 @@ fn showing_a_window_twice_gives_the_same_one(cx: &mut TestAppContext) {
     assert_eq!((shown(&cx), cx.windows().len()), (first[0], 1));
 }
 
-#[gpui::test]
+#[gpui::test(iterations = 20)]
 fn a_window_that_shows_itself_opens_no_second_one(cx: &mut TestAppContext) {
     let cx = app(cx);
     let window = shown(&cx);
@@ -54,7 +54,7 @@ fn a_window_that_shows_itself_opens_no_second_one(cx: &mut TestAppContext) {
     assert_eq!(cx.windows(), [window]);
 }
 
-#[gpui::test]
+#[gpui::test(iterations = 20)]
 fn show_opens_a_window_that_vanished(cx: &mut TestAppContext) {
     let cx = app(cx);
     let first = shown(&cx);
@@ -65,7 +65,7 @@ fn show_opens_a_window_that_vanished(cx: &mut TestAppContext) {
     assert_eq!(cx.windows(), [second]);
 }
 
-#[gpui::test]
+#[gpui::test(iterations = 20)]
 fn a_window_closes_also_while_it_opens(cx: &mut TestAppContext) {
     let cx = app(cx);
     let showing = cx.update(|cx| {
@@ -75,7 +75,7 @@ fn a_window_closes_also_while_it_opens(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 0);
-    drop(showing);
+    assert!(matches!(showing.now_or_never(), Some(Err(OpenError::Closed))));
     // Closed and shown in one step: the new one stays.
     cx.update(|cx| {
         drop(show(cx));
@@ -86,7 +86,23 @@ fn a_window_closes_also_while_it_opens(cx: &mut TestAppContext) {
     assert_eq!(cx.windows(), [cx.read(|cx| windows::get("main", cx)).unwrap()]);
 }
 
-#[gpui::test]
+#[gpui::test(iterations = 20)]
+fn a_name_belongs_to_one_type_of_view(cx: &mut TestAppContext) {
+    struct Other;
+    impl Render for Other {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+    let cx = app(cx);
+    let window = shown(&cx);
+    let other = cx.update(|cx| windows::show("main", WindowOptions::default(), cx, |_, cx| cx.new(|_| Other)));
+    cx.run_until_parked();
+    assert!(matches!(other.now_or_never(), Some(Err(OpenError::OtherView(name))) if name == "main"));
+    assert_eq!(cx.windows(), [window]);
+}
+
+#[gpui::test(iterations = 20)]
 fn a_window_can_close_itself(cx: &mut TestAppContext) {
     let mut cx = app(cx);
     let window = shown(&cx);
@@ -96,7 +112,7 @@ fn a_window_can_close_itself(cx: &mut TestAppContext) {
     assert_eq!(cx.windows().len(), 0);
 }
 
-#[gpui::test]
+#[gpui::test(iterations = 20)]
 fn opened_windows_stand_beside_each_other(cx: &mut TestAppContext) {
     let cx = app(cx);
     let [a, b] = cx.update(|cx| [0, 1].map(|_| windows::open(WindowOptions::default(), cx, |_, cx| cx.new(|_| Content))));
@@ -104,4 +120,26 @@ fn opened_windows_stand_beside_each_other(cx: &mut TestAppContext) {
     let [a, b] = [a, b].map(|t| t.now_or_never().expect("it is open").unwrap().window);
     assert_ne!(a, b);
     assert_eq!(cx.windows().len(), 2);
+}
+
+/// Red when a closed window leaves its view, its entry or a handle behind.
+#[cfg(feature = "leak-detection")]
+#[gpui::test]
+fn a_window_opens_and_closes_100_times(cx: &mut TestAppContext) {
+    let cx = app(cx);
+    gpui::test_support::leaks::assert_nothing_stays(&cx, 100, || {
+        shown(&cx);
+        cx.update(|cx| windows::close("main", cx));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 0);
+    });
+}
+
+/// What counts as staying: without this the test above could be blind.
+#[cfg(feature = "leak-detection")]
+#[gpui::test]
+#[should_panic(expected = "leak")]
+fn a_view_that_somebody_keeps_is_seen(cx: &mut TestAppContext) {
+    let mut kept = Vec::new();
+    gpui::test_support::leaks::assert_nothing_stays(cx, 2, || kept.push(cx.update(|cx| cx.new(|_| Content))));
 }

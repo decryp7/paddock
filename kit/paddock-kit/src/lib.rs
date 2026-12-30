@@ -4,13 +4,22 @@
 //! `extern crate paddock_kit as gpui;`, because GPUI's macros write `::gpui::...` and find only a crate of that name.
 
 pub use gpui_kit::*;
+// The glob brings GPUI Kit's own hidden `gpui`. Without this line `use gpui::*;` in a program makes the name ambiguous for the macros.
+#[doc(hidden)]
+pub use crate as gpui;
 
+pub mod font;
+pub mod number;
 #[cfg(feature = "test-support")]
 pub mod test_support;
+pub mod text;
 pub mod theme;
 
-/// Prepares GPUI Kit and the look. Call it once, before the first window.
-pub fn init(look: theme::Look, cx: &mut App) {
+/// Prepares GPUI Kit, the fonts, the user's region and the look. Call it once, before the first window.
+pub fn init(look: theme::Look, cx: &mut App) -> Result<()> {
     gpui_kit::init(cx);
+    font::load(cx)?;
+    cx.set_global(number::Region::of_system());
     theme::apply(look, cx);
+    Ok(())
 }

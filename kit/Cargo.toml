@@ -14,6 +14,7 @@ publish = false
 paddock-desktop = { path = "paddock-desktop" }
 paddock-kit = { path = "paddock-kit" }
 # The shared crates, without their `tauri` feature.
+paddock-testkit = { path = "../crates/paddock-testkit" }
 paddock-dialogs = { path = "../crates/paddock-dialogs" }
 # GPUI and GPUI Kit: only `paddock-kit` may name them, everybody else gets them from it. All three move together, in a commit of their own.
 gpui = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
@@ -24,10 +25,17 @@ gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders",
 # to leave them out. They go out when gpui_platform_linux no longer needs those two; look at each GPUI update.
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 anyhow = "1"
+icu_calendar = { version = "2.4", default-features = false }
+icu_datetime = "2.4"
+icu_decimal = "2.4"
+icu_locale_core = "2.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
+jiff = { version = "0.2", default-features = false, features = ["std"] }
 futures = "0.3"
 log = { version = "0.4", features = ["std"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAnimation", "NSResponder", "NSView", "NSWindow"] }
 raw-window-handle = "0.6"
+sys-locale = "0.3"
 serde = { version = "1", features = ["derive"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
 

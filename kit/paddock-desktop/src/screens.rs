@@ -54,8 +54,20 @@ pub fn uuid(window: &Window, cx: &App) -> Option<String> {
     Some(window.display(cx)?.uuid().ok()?.to_string())
 }
 
-/// The display that was saved, or the main one when that is gone. `None` when the system names no display.
-pub fn saved(uuid: Option<&str>, cx: &App) -> Option<Screen> {
-    let known = uuid.and_then(|u| cx.displays().into_iter().find(|d| d.uuid().is_ok_and(|d| d.to_string() == u)));
-    known.or_else(|| cx.primary_display()).as_ref().map(Screen::new)
+/// Where a window goes that remembers its display.
+#[derive(Debug, Clone, Copy)]
+pub enum Saved {
+    /// The saved display is there, and so a place saved on it holds.
+    Same(Screen),
+    /// It is gone. This is the main one; a saved place means nothing here.
+    Main(Screen),
+}
+
+/// Looks for the display that [`uuid`] named. `None` when the system names no display at all.
+pub fn saved(uuid: &str, cx: &App) -> Option<Saved> {
+    let same = cx.displays().into_iter().find(|d| d.uuid().is_ok_and(|d| d.to_string() == uuid));
+    match same {
+        Some(display) => Some(Saved::Same(Screen::new(&display))),
+        None => cx.primary_display().map(|d| Saved::Main(Screen::new(&d))),
+    }
 }
