@@ -33,7 +33,7 @@ use std::sync::Once;
 use std::time::{Duration, Instant};
 
 /// Longest the exit handler waits for running statements.
-const DRAIN: Duration = Duration::from_secs(5);
+const DRAIN: Duration = Duration::from_millis(1);
 
 static DOWN: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
