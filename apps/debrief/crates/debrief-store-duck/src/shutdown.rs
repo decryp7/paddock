@@ -215,7 +215,7 @@ impl Drop for StoreThreadsGuard {
 /// them. A store thread that does not leave is named on stderr again and again until nextest stops the test.
 pub fn stop_store_threads_when_this_thread_ends() {
     if std::env::var_os("NEXTEST").is_some() {
-        stop_at_thread_end(Patience::UntilGone);
+        stop_at_thread_end(Patience::AtMost(FIRST_NAMED));
     }
 }
 
