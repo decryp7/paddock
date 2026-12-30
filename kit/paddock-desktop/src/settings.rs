@@ -16,6 +16,7 @@ use gpui::{App, AppContext, Global, SharedString, Size, Task, Window, WindowAppe
 use paddock_settings::shell::APPEARANCE;
 use paddock_settings::{ChangeSink, SetResult, Settings, SettingsChanged, SettingsError, SettingsOverview, SettingsSection};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -29,7 +30,7 @@ struct Started {
     /// The values that this run of the program started with.
     at_start: SettingsOverview,
     /// The last change that is on its way.
-    last: Shared<Task<()>>,
+    last: RefCell<Shared<Task<()>>>,
     restart: Rc<dyn Fn(&mut App)>,
 }
 
@@ -61,7 +62,7 @@ pub fn start(settings: Arc<Settings>, restart: impl Fn(&mut App) + 'static, cx: 
     cx.set_global(Started {
         at_start: settings.overview(),
         settings,
-        last: Task::ready(()).shared(),
+        last: RefCell::new(Task::ready(()).shared()),
         restart: Rc::new(restart),
     });
     follow_appearance(cx);
@@ -75,8 +76,8 @@ pub fn start(settings: Arc<Settings>, restart: impl Fn(&mut App) + 'static, cx: 
         }
     })
     .detach();
-    // A change that was made just before the end is stored too.
-    cx.on_app_quit(|cx| cx.global::<Started>().last.clone()).detach();
+    // `windows::quit` waits for the last change. When the system ends the program, GPUI waits a fifth of a second and logs that it gave up.
+    cx.on_app_quit(|cx| settled(cx)).detach();
 }
 
 /// The program's settings, once they are started.
@@ -98,7 +99,7 @@ pub fn change(section: &str, values: Value, cx: &mut App) -> Task<Result<SetResu
         log::error!("{e}");
         return Task::ready(Err(e));
     };
-    let (settings, before) = (shared.settings.clone(), shared.last.clone());
+    let (settings, before) = (shared.settings.clone(), shared.last.borrow().clone());
     let changed = cx
         .background_spawn(async move {
             before.await;
@@ -111,14 +112,32 @@ pub fn change(section: &str, values: Value, cx: &mut App) -> Task<Result<SetResu
         .shared();
     let last = changed.clone();
     let last = cx.background_spawn(async move { drop(last.await) }).shared();
-    cx.global_mut::<Started>().last = last.clone();
+    // Not `global_mut`: nothing has changed yet, and whoever observes the settings would be called.
+    *cx.global::<Started>().last.borrow_mut() = last;
     cx.spawn(async move |_| changed.await)
 }
 
-/// Stores this look in the section "Appearance"; the windows follow it. The accent is the program's, and no setting.
+/// The end of the changes that were made until now.
+pub(crate) fn settled(cx: &App) -> Shared<Task<()>> {
+    let last = cx.try_global::<Started>().map(|s| s.last.borrow().clone());
+    last.unwrap_or_else(|| Task::ready(()).shared())
+}
+
+/// Stores in the section "Appearance" what this look has other than the windows now; they follow it. What stays the same isn't stored, so a
+/// theme that follows the system still does after a change of the density. The accent is the program's, and no setting.
 pub fn change_look(look: Look, cx: &mut App) {
-    // A failure is in the log.
-    drop(change(APPEARANCE, json!({ "theme": look.scheme, "density": look.density }), cx));
+    let now = Theme::get(cx).look;
+    let mut values = serde_json::Map::new();
+    if look.scheme != now.scheme {
+        values.insert("theme".into(), json!(look.scheme));
+    }
+    if look.density != now.density {
+        values.insert("density".into(), json!(look.density));
+    }
+    if !values.is_empty() {
+        // A failure is in the log.
+        drop(change(APPEARANCE, Value::Object(values), cx));
+    }
 }
 
 /// Shows the window with the settings.

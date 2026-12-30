@@ -15,8 +15,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::{
-    AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions,
-    Render, SharedString, Styled, Subscription, Window, div, px,
+    AppContext, Context, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    PathPromptOptions, Render, SharedString, Styled, Subscription, Task, Window, div, px,
 };
 use paddock_settings::{FieldKind, SectionView, SettingField, SettingsError, SettingsOverview};
 use serde_json::{Value, json};
@@ -68,6 +68,8 @@ pub(super) struct View {
     section: String,
     advanced: bool,
     search: Entity<InputState>,
+    /// The focus of each section's button.
+    focus: HashMap<String, FocusHandle>,
     said: SharedString,
     /// Why a change could not be stored.
     failed: Option<SharedString>,
@@ -91,6 +93,7 @@ impl View {
             rows: HashMap::new(),
             advanced: false,
             search,
+            focus: shown.sections.iter().map(|s| (s.section.id.clone(), cx.focus_handle())).collect(),
             said: t("settings-hint"),
             failed: None,
             shown,
@@ -108,7 +111,7 @@ impl View {
         let this = cx.weak_entity();
         windows::before_close(window, cx, move |window, cx| {
             // Without the view there is nothing to lose.
-            this.update(cx, |view, cx| view.may_close(window, cx)).unwrap_or(true)
+            this.update(cx, |view, cx| view.finish(window, cx)).unwrap_or(None)
         });
         view
     }
@@ -127,7 +130,7 @@ impl View {
                 let heard = cx.subscribe_in(&state, window, move |view, _, e: &SelectEvent<_>, window, cx| {
                     let SelectEvent::Confirm(chosen) = e;
                     if let Some(chosen) = chosen {
-                        view.store(&name, json!(chosen), window, cx);
+                        view.store(&name, json!(chosen), window, cx).detach();
                     }
                 });
                 (Control::Choice(state), Some(heard))
@@ -166,28 +169,32 @@ impl View {
                 cx.notify();
             }
             InputEvent::PressEnter { .. } if lines => {}
-            InputEvent::PressEnter { .. } | InputEvent::Blur => self.store_typed(name, window, cx),
+            InputEvent::PressEnter { .. } | InputEvent::Blur => self.store_typed(name, window, cx).detach(),
             InputEvent::Focus => {}
         }
     }
 
     /// Stores what stands in the field, if it is another value.
-    fn store_typed(&mut self, name: &Name, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((field, now)) = self.find(name) else { return };
+    fn store_typed(&mut self, name: &Name, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        let Some((field, now)) = self.find(name) else {
+            return Task::ready(());
+        };
         let Some((row, text)) = self.rows.get(name).and_then(|r| Some((r, r.text(cx)?))) else {
-            return;
+            return Task::ready(());
         };
         let value = values::read(&field.kind, &text);
         if !values::same(&field, &value, &now) {
-            self.store(name, value, window, cx);
-        } else if text != values::typed(&field.kind, &now) {
+            return self.store(name, value, window, cx);
+        }
+        if text != values::typed(&field.kind, &now) {
             // The same value, written another way.
             row.set(&field.kind, &now, window, cx);
         }
+        Task::ready(())
     }
 
-    /// Stores a value; `null` is the default.
-    fn store(&mut self, name: &Name, value: Value, window: &mut Window, cx: &mut Context<Self>) {
+    /// Stores a value; `null` is the default. The change is made also when the task is dropped, but its end shows only while it is kept.
+    fn store(&mut self, name: &Name, value: Value, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         let (sent, key) = (self.rows.get(name).and_then(|r| r.text(cx)), name.1.clone());
         let changing = change(&name.0, json!({ key: value }), cx);
         let name = name.clone();
@@ -196,7 +203,6 @@ impl View {
             // The window may be closed by now; the change is made all the same.
             let _ = view.update_in(cx, |view, window, cx| view.stored(&name, sent, result, window, cx));
         })
-        .detach();
     }
 
     fn stored(
@@ -211,10 +217,18 @@ impl View {
         let Some((field, now)) = self.find(name) else { return };
         // Without the changes that other settings of the same save caused, there is one error at most; a set as a whole has no key.
         let wrong = match result {
-            Ok(result) => result.errors.into_iter().next().map(|e| e.message),
+            Ok(result) => {
+                let wrong = result.errors.into_iter().next().map(|e| e.message);
+                if wrong.is_none() {
+                    self.failed = None;
+                    self.said = t("settings-saved").replace("{name}", &field.label).into();
+                }
+                wrong
+            }
             // The values hold; only the file is old.
             Err(e @ (SettingsError::Save(_) | SettingsError::Kept(_))) => {
                 self.failed = Some(e.to_string().into());
+                self.said = SharedString::default();
                 None
             }
             Err(e) => Some(e.to_string()),
@@ -234,7 +248,6 @@ impl View {
             if still {
                 row.set(&field.kind, &now, window, cx);
             }
-            self.said = t("settings-saved").replace("{name}", &field.label).into();
         }
         cx.notify();
     }
@@ -280,27 +293,39 @@ impl View {
         .collect()
     }
 
-    /// Whether the window may close now. With unsaved values it asks first, and closes itself after the answer.
-    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let unsaved = names(self.unsaved(cx).into_iter().map(|u| u.1));
-        if unsaved.is_empty() {
-            return true;
+    /// Stores what was typed before the window closes or the program ends. It asks only about what was refused, and stays when a value is
+    /// not in the file: that is said once, and the next try closes.
+    fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Task<bool>> {
+        let typed = self.unsaved(cx);
+        if typed.is_empty() {
+            return None;
         }
-        let question = Question {
-            title: t("settings-unsaved-title"),
-            message: t("settings-unsaved").replace("{names}", &unsaved).into(),
-            choices: vec![Answer::new("discard", t("settings-discard")).destroys()],
-        };
-        let handle = window.window_handle();
-        let answer = ask(handle, question, cx);
-        cx.spawn(async move |_, cx| {
-            // Not asked means that a question is open already, which has come to the front.
-            if let Ok(Some(_)) = answer.await {
-                cx.update(|cx| windows::close_window(handle, cx));
+        let storing: Vec<_> = typed.iter().map(|(name, _)| self.store_typed(name, window, cx)).collect();
+        Some(cx.spawn_in(window, async move |view, cx| {
+            futures::future::join_all(storing).await;
+            let asked = view.update_in(cx, |view, window, cx| {
+                let refused = names(view.unsaved(cx).into_iter().map(|u| u.1));
+                if refused.is_empty() {
+                    if view.failed.is_some() {
+                        window.activate_window();
+                    }
+                    return Err(view.failed.is_none());
+                }
+                let question = Question {
+                    title: t("settings-unsaved-title"),
+                    message: t("settings-unsaved").replace("{names}", &refused).into(),
+                    choices: vec![Answer::new("discard", t("settings-discard")).destroys()],
+                };
+                Ok(ask(window.window_handle(), question, cx))
+            });
+            match asked {
+                // Not asked means that a question is open already, which has come to the front.
+                Ok(Ok(answer)) => matches!(answer.await, Ok(Some(_))),
+                Ok(Err(may)) => may,
+                // The window is closed.
+                Err(_) => true,
             }
-        })
-        .detach();
-        false
+        }))
     }
 
     /// The sections with something to show.
@@ -315,7 +340,7 @@ impl View {
     }
 
     /// The arrow keys go through the sections.
-    fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let step = match e.keystroke.key.as_str() {
             "down" => 1,
             "up" => -1,
@@ -325,6 +350,10 @@ impl View {
         let now = places.iter().position(|s| s.section.id == self.section).unwrap_or(0);
         if let Some(next) = now.checked_add_signed(step).and_then(|i| places.get(i)) {
             let next = next.section.id.clone();
+            if let Some(focus) = self.focus.get(&next) {
+                // The list scrolls to it.
+                focus.focus(window, cx);
+            }
             self.go(next, cx);
         }
         cx.stop_propagation();
@@ -343,6 +372,7 @@ impl View {
                     Button::new(SharedString::from(id.clone()), Kind::Quiet, s.section.title.clone())
                         .chosen(!searching && id == self.section)
                         .wide()
+                        .when_some(self.focus.get(&id), |b, focus| b.track_focus(focus))
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.search.update(cx, |s, cx| s.set_value("", window, cx));
                             view.go(to.clone(), cx);
@@ -392,10 +422,14 @@ impl View {
                     .on_key_down(cx.listener(Self::key))
                     .flex_1()
                     .min_h(px(0.0))
-                    .flex()
-                    .flex_col()
-                    .gap(t.space.s1)
-                    .children(places),
+                    // Room for the ring of the focus, which the list would cut.
+                    .mx(-t.space.s2)
+                    .child(
+                        div()
+                            .size_full()
+                            .overflow_y_scrollbar()
+                            .child(div().flex().flex_col().gap(t.space.s1).p(t.space.s2).children(places)),
+                    ),
             )
             .child(
                 Switch::new("advanced")
@@ -483,7 +517,7 @@ impl View {
             None => div().into_any_element(),
             Some(Control::Switch) => {
                 let to = name.clone();
-                let change = cx.listener(move |view: &mut Self, on: &bool, window, cx| view.store(&to, json!(on), window, cx));
+                let change = cx.listener(move |view: &mut Self, on: &bool, window, cx| view.store(&to, json!(on), window, cx).detach());
                 let below = |text: SharedString, color: Hsla| div().text_size(t.text.label.size).text_color(color).child(text);
                 div()
                     .flex()
@@ -538,7 +572,7 @@ impl View {
         let badges: Vec<_> = badges.into_iter().filter(|b| b.0).map(|b| badge(b.1)).collect();
         let reset = (!values::same(field, &value, &field.default)).then(|| {
             let label = gpui::text::t("settings-reset").replace("{value}", &values::words(&field.kind, &field.default));
-            let click = cx.listener(move |view: &mut Self, _, window, cx| view.store(&name, Value::Null, window, cx));
+            let click = cx.listener(move |view: &mut Self, _, window, cx| view.store(&name, Value::Null, window, cx).detach());
             Button::new(SharedString::from(format!("reset-{id}")), Kind::Quiet, label).on_click(click)
         });
         let more = !badges.is_empty() || reset.is_some();
@@ -584,7 +618,7 @@ impl View {
             };
             // The window may be closed by now, and then the person doesn't want the change any more.
             let _ = view.update_in(cx, |view, window, cx| match path.to_str() {
-                Some(path) => view.store(&name, json!(path), window, cx),
+                Some(path) => view.store(&name, json!(path), window, cx).detach(),
                 None => {
                     view.failed = Some(gpui::text::t("settings-odd-path"));
                     cx.notify();
@@ -639,7 +673,7 @@ impl View {
             let text = text.replace("{count}", &count).replace("{names}", &names(waiting));
             let restart = |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
                 let restart = cx.global::<Started>().restart.clone();
-                restart(cx);
+                windows::end(cx, move |cx| restart(cx));
             };
             let button = Button::new("restart", Kind::Ordinary, gpui::text::t("settings-restart")).on_click(restart);
             banners.push(banner("waiting", IconName::Info, c.info, text.into(), Some(button)));
@@ -657,6 +691,7 @@ impl Render for View {
         let asked = self.search.read(cx).value().trim().to_owned();
         let page = self.page(&asked, cx);
         let said = self.said.clone();
+        let section = SharedString::from(format!("page-{}", self.section));
         let content = div()
             .flex_1()
             .min_w(px(0.0))
@@ -668,7 +703,8 @@ impl Render for View {
                 div()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(div().size_full().overflow_y_scrollbar().child(page)),
+                    // Each section begins at its top.
+                    .child(div().size_full().overflow_y_scrollbar().id(section).child(page)),
             );
         Frame::new(t("settings-title"))
             .status(div().debug_selector(move || said.to_string()).child(self.said.clone()), div())

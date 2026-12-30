@@ -6,6 +6,7 @@ use gpui::button::{Button, Kind};
 use gpui::theme::Theme;
 use gpui::{App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div};
 use paddock_desktop::tray::{self, Events, Icon, Pictures, Popover, Program, QUIT_ID, SHOW_ID, TrayEntry, TrayView, disabled, item};
+use paddock_desktop::windows;
 use std::rc::Rc;
 
 /// The pictures of the real icon.
@@ -24,7 +25,7 @@ pub const PICTURES: Pictures = Pictures {
 pub fn start(cx: &mut App, icon: impl FnOnce(Events) -> Rc<dyn Icon>) {
     let program = Program {
         show: Box::new(|cx| drop(crate::show(cx))),
-        quit: Box::new(|cx| cx.quit()),
+        quit: Box::new(windows::quit),
         // The menu has no entries of its own.
         act: Box::new(|_, _| {}),
         popover: Some(Popover {
@@ -51,7 +52,7 @@ impl Render for Summary {
             tray::close_popover(cx);
             drop(crate::show(cx));
         });
-        let quit = Button::new("quit", Kind::Quiet, "Quit").on_click(|_, _, cx| cx.quit());
+        let quit = Button::new("quit", Kind::Quiet, "Quit").on_click(|_, _, cx| windows::quit(cx));
         column(t.space.s3)
             .child(text(t.text.subtitle).child(NAME))
             .child(text(t.text.body).text_color(t.colors.text_muted).child("Nothing is running."))

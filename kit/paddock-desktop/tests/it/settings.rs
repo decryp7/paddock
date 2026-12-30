@@ -119,6 +119,11 @@ fn a_typed_value_is_stored_on_enter_and_on_leaving(cx: &mut TestAppContext) {
     write(&page, "scan.every", "3");
     page.click("scan.threads");
     assert_eq!(app.value("every"), json!(10_800_000));
+    // The same value, written another way, is written as it is stored.
+    write(&page, "scan.every", "3.0");
+    assert!(page.shows("unsaved-scan"));
+    page.press("enter");
+    assert!(!page.shows("unsaved-scan"));
     // One line for each: Enter begins the next one.
     write(&page, "scan.skip", "one");
     page.press("enter").type_text("two").click("scan.threads");
@@ -146,6 +151,7 @@ fn a_switch_and_a_choice_act_at_once(cx: &mut TestAppContext) {
     let page = app.scan();
     page.click("scan.links");
     assert_eq!(app.value("links"), json!(true));
+    assert!(!page.shows("waiting"));
     page.click("reset-scan.links");
     assert_eq!(app.value("links"), json!(false));
     assert!(!page.shows("reset-scan.links"));
@@ -248,6 +254,110 @@ fn the_window_asks_before_it_loses_a_value(cx: &mut TestAppContext) {
     assert_eq!(app.value("threads"), json!(4));
 }
 
+/// Closing the window, quitting and a new start all store what was typed, and ask only about what was refused.
+#[gpui::test]
+fn what_was_typed_is_stored_before_the_end(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let ended = Rc::new(Cell::new(0));
+    let end = || {
+        let ended = ended.clone();
+        app.cx.update(|cx| windows::end(cx, move |_| ended.set(ended.get() + 1)));
+        app.cx.run_until_parked();
+    };
+    let page = app.scan();
+    write(&page, "scan.threads", "9");
+    end();
+    assert_eq!((ended.get(), app.value("threads")), (1, json!(9)));
+    write(&page, "scan.threads", "99");
+    for (answer, times) in [("cancel", 1), ("discard", 2)] {
+        end();
+        assert_eq!(ended.get(), 1);
+        let dialog = app.cx.read(|cx| dialogs::blocking(page.window().window_id(), cx)).unwrap();
+        Page::new("question", dialog, &app.cx).click(answer);
+        app.cx.run_until_parked();
+        assert_eq!(ended.get(), times, "{answer}");
+    }
+    // "Restart now" goes the same way.
+    write(&page, "scan.threads", "8");
+    page.press("enter")
+        .click("scan.every")
+        .press("secondary-a backspace")
+        .type_text("4")
+        .click("restart");
+    app.cx.run_until_parked();
+    assert_eq!((app.restarted.get(), app.value("every")), (true, json!(14_400_000)));
+    write(&page, "scan.every", "5");
+    assert!(!page.click_close());
+    assert_eq!(app.value("every"), json!(18_000_000));
+    assert!(app.cx.read(|cx| windows::get("settings", cx)).is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn the_title_bars_own_button_asks_too(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let page = app.scan();
+    write(&page, "scan.threads", "99");
+    // With the system's own title bar there is no such button.
+    let mut bar = gpui::VisualTestContext::from_window(page.window(), &app.cx);
+    let tiling = gpui::Tiling::default();
+    bar.simulate_window_decorations_change(page.window(), gpui::Decorations::Client { tiling });
+    page.click("close");
+    app.cx.run_until_parked();
+    assert!(app.cx.read(|cx| dialogs::blocking(page.window().window_id(), cx)).is_some());
+}
+
+#[gpui::test]
+fn a_change_of_the_density_leaves_the_theme_to_the_system(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    app.cx.update(|cx| {
+        let look = Look {
+            density: Density::Compact,
+            ..Theme::get(cx).look
+        };
+        settings::change_look(look, cx);
+    });
+    assert_eq!(app.look(), (Scheme::Light, Density::Compact));
+    assert_eq!(app.settings.values("pd.appearance").unwrap().get("theme"), Some(&json!("system")));
+}
+
+/// Whoever observes may itself make a change.
+#[gpui::test]
+fn who_observes_hears_a_change_once_it_is_made(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let heard = Rc::<std::cell::RefCell<Vec<Value>>>::default();
+    let (told, given) = (heard.clone(), app.settings.clone());
+    app.cx.update(|cx| {
+        settings::observe(cx, move |_| {
+            told.borrow_mut()
+                .push(given.values("scan").unwrap().get("threads").cloned().unwrap())
+        })
+        .detach();
+        drop(settings::change("scan", json!({ "threads": 9 }), cx));
+    });
+    app.cx.run_until_parked();
+    assert_eq!(*heard.borrow(), [json!(9)]);
+}
+
+#[gpui::test]
+fn the_list_of_sections_scrolls_and_the_focus_goes_along(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    for i in 0..30 {
+        let field = SettingField::new("on", "On", FieldKind::Bool, true);
+        let section = SettingsSection::new(format!("more-{i}"), format!("More {i}"), SectionOwner::App).field(field);
+        app.settings.register(Arc::new(section)).unwrap();
+    }
+    let page = app.shown();
+    page.resize(860.0, 640.0).click("scan");
+    assert!(!page.shows("more-29"));
+    page.press(&"down ".repeat(30));
+    assert!(page.shows("more-29.on"));
+    assert!(page.bounds("more-29").unwrap().bottom() <= page.bounds("advanced").unwrap().top());
+    // The focus is there too, so Enter chooses the same one.
+    page.press("enter");
+    assert!(page.shows("more-29.on"));
+}
+
 #[gpui::test]
 fn a_folder_is_chosen_in_the_systems_window(cx: &mut TestAppContext) {
     let app = App::in_memory(cx);
@@ -272,9 +382,88 @@ fn a_change_that_is_not_stored_says_so(cx: &mut TestAppContext) {
     assert!(page.shows("problem") && !page.shows("failed"));
     page.click("scan.links");
     assert_eq!(app.value("links"), json!(true));
-    assert!(page.shows("failed"));
+    assert!(page.shows("failed") && !page.shows("Follow links saved."));
     page.click("dismiss");
     assert!(!page.shows("failed"));
+    // What was typed holds, but is in no file: the window says so once before it goes.
+    write(&page, "scan.threads", "9");
+    assert!(!page.click_close());
+    assert!(page.shows("failed"));
+    assert!(page.click_close());
+}
+
+#[gpui::test]
+fn a_failed_save_is_said_until_one_works(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::scratch::canonical_tempdir();
+    let file = folder.path().join("settings.json");
+    let app = App::new(cx, Settings::open(&file));
+    let page = app.scan();
+    std::fs::create_dir(&file).unwrap();
+    write(&page, "scan.threads", "9");
+    page.press("enter");
+    assert_eq!(app.value("threads"), json!(9));
+    // The value holds, so the field is right.
+    assert!(page.shows("failed") && !page.shows("scan.threads-wrong"));
+    std::fs::remove_dir(&file).unwrap();
+    page.click("scan.links");
+    assert_eq!(app.value("links"), json!(true));
+    assert!(!page.shows("failed") && page.shows("Follow links saved."));
+}
+
+/// The answer to a value comes later than the next key.
+#[gpui::test]
+fn what_is_typed_while_a_value_is_stored_stays(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let page = app.scan();
+    let at_once = |keys: &'static str| {
+        for key in keys.split(' ') {
+            let key = gpui::Keystroke::parse(key).unwrap();
+            app.cx
+                .update(|cx| page.window().update(cx, |_, w, cx| w.dispatch_keystroke(key, cx)))
+                .unwrap();
+        }
+        app.cx.run_until_parked();
+    };
+    write(&page, "scan.threads", "9");
+    at_once("9 enter 9");
+    assert_eq!(app.value("threads"), json!(4));
+    assert!(page.shows("unsaved-scan") && !page.shows("scan.threads-wrong"));
+    write(&page, "scan.threads", "1");
+    at_once("enter 2");
+    assert_eq!(app.value("threads"), json!(1));
+    page.press("enter");
+    assert_eq!(app.value("threads"), json!(12));
+}
+
+#[gpui::test]
+fn a_change_just_before_the_end_is_stored(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    app.cx.update(|cx| drop(settings::change("scan", json!({ "threads": 9 }), cx)));
+    app.cx.quit();
+    assert_eq!(app.settings.values("scan").unwrap().get("threads"), Some(&json!(9)));
+    // GPUI ends the test only when nothing waits any more.
+    app.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_section_begins_at_its_top(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let page = app.scan();
+    page.resize(860.0, 400.0);
+    let top = page.bounds("scan.every").unwrap().top();
+    page.scroll("scan.every", 0.0, -300.0).click("pd.appearance").click("scan");
+    assert_eq!(page.bounds("scan.every").unwrap().top(), top);
+}
+
+/// The frame looks like the field, also beside the text.
+#[gpui::test]
+fn the_whole_field_takes_a_click(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let page = app.scan();
+    let field = page.bounds("scan.every").unwrap();
+    page.click_at(field.origin + gpui::point(gpui::px(5.0), gpui::px(4.0)));
+    page.press("secondary-a backspace").type_text("2").press("enter");
+    assert_eq!(app.value("every"), json!(7_200_000));
 }
 
 #[gpui::test]

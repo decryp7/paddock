@@ -34,7 +34,7 @@ fn set(cx: &mut App) -> Result<()> {
         density("view.standard", "Standard", Density::Standard),
         density("view.compact", "Compact", Density::Compact),
     ];
-    let quit = Command::quit(format!("Quit {NAME}"), |cx| cx.quit());
+    let quit = Command::quit(format!("Quit {NAME}"), windows::quit);
     let settings = Command::new("settings", "Settings...", |cx| drop(settings::show(cx))).keys("Mod+,");
     let close = Command::new("window.close", "Close window", |cx| {
         if let Some(window) = cx.active_window() {

@@ -2,7 +2,7 @@
 //!
 //! The frame also lays the shield over a window that waits for a dialog, so no window can forget it.
 
-use crate::{dialogs, menus};
+use crate::{dialogs, menus, windows};
 use gpui::base::ElementExt;
 use gpui::button::{focus_ring, own_focus};
 use gpui::component::tooltip::Tooltip;
@@ -182,6 +182,8 @@ impl RenderOnce for Frame {
             .child(self.title);
         let title_bar = TitleBar::new()
             .window_controls(self.controls)
+            // Only Linux asks for it. Without it GPUI Kit's X closes the window past every question.
+            .on_close_window(|_, window, cx| windows::ask_to_close(window.window_handle(), cx))
             .h(t.layout.title_bar_height)
             .pl(px(0.0))
             // GPUI Kit's bar never gets narrower than its content. This row asks for nothing and takes what is there.

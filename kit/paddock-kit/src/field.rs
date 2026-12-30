@@ -3,8 +3,8 @@
 
 use crate::theme::Theme;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, Styled, Window, div, px,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, RenderOnce, SharedString, Styled, Window, div, px,
 };
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
@@ -162,7 +162,7 @@ impl RenderOnce for Field {
             None if self.focus.contains_focused(window, cx) => t.accent.text,
             None => c.border_control,
         };
-        let line = t.text.label.line;
+        let (line, focus) = (t.text.label.line, self.focus.clone());
         let named = |part: &'static str| {
             let id = self.id.clone();
             move || format!("{id}{part}")
@@ -193,7 +193,14 @@ impl RenderOnce for Field {
             .gap(t.space.s2)
             .px(t.space.s3)
             .text_size(t.text.body.size)
-            .line_height(t.text.body.line);
+            .line_height(t.text.body.line)
+            // The frame looks like the field, so a click beside the text is one on the field. What takes the focus itself has done so by now.
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                if !window.default_prevented() {
+                    focus.focus(window, cx);
+                    window.prevent_default();
+                }
+            });
         let frame = if self.grows {
             frame.py(t.space.s3)
         } else {

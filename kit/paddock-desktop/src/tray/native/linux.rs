@@ -230,8 +230,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_icon_that_could_not_be_shown_is_tried_again() {
-        let set = |name| std::env::var_os(name).is_some();
-        if set("DBUS_SESSION_BUS_ADDRESS") || set("XDG_RUNTIME_DIR") || std::path::Path::new("/run/user").exists() {
+        // Where zbus looks for a session bus. A folder without one is no desktop: the CI image has that.
+        let named = std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("bus"));
+        let users = std::fs::read_dir("/run/user")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|d| d.path().join("bus"));
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() || users.chain(named).any(|bus| bus.exists()) {
             paddock_testkit::not_measured!("here is a desktop, and it would show the icon", "run it in the CI image");
         }
         let (events, mut heard) = unbounded();

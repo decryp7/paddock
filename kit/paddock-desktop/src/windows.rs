@@ -71,7 +71,7 @@ struct Windows {
     asks: HashMap<WindowId, MayClose>,
 }
 
-type MayClose = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+type MayClose = Rc<dyn Fn(&mut Window, &mut App) -> Option<Task<bool>>>;
 
 impl Global for Windows {}
 
@@ -166,15 +166,28 @@ pub fn close(name: &str, cx: &mut App) {
     }
 }
 
-/// Lets the window decide whether it may close, when the person closes it: with its button or through [`ask_to_close`]. With `false` it stays,
-/// and closes itself later with [`close_window`], for example after a question.
-pub fn before_close(window: &Window, cx: &mut App, may: impl Fn(&mut Window, &mut App) -> bool + 'static) {
+/// Lets the window finish before it closes: with its button, through [`ask_to_close`], or when the program ends ([`end`]). `None` closes it
+/// at once. A task first stores what is open or asks the person; with `false` the window stays, and so does the program.
+pub fn before_close(window: &Window, cx: &mut App, may: impl Fn(&mut Window, &mut App) -> Option<Task<bool>> + 'static) {
     let may: MayClose = Rc::new(may);
     window.on_window_should_close(cx, {
         let may = may.clone();
-        move |window, cx| may(window, cx)
+        move |window, cx| closes_now(&may, window, cx)
     });
     cx.default_global::<Windows>().asks.insert(window.window_handle().window_id(), may);
+}
+
+/// Whether the window closes at once. If not, it does so by itself as soon as it may.
+fn closes_now(may: &MayClose, window: &mut Window, cx: &mut App) -> bool {
+    let Some(asked) = may(window, cx) else { return true };
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        if asked.await {
+            cx.update(|cx| close_window(handle, cx));
+        }
+    })
+    .detach();
+    false
 }
 
 /// Closes a window as its button does: it may refuse ([`before_close`]).
@@ -183,11 +196,45 @@ pub fn ask_to_close(window: AnyWindowHandle, cx: &mut App) {
     cx.defer(move |cx| {
         // The only failure is that the window is closed already.
         let _ = window.update(cx, |_, w, cx| {
-            if may.is_none_or(|may| may(w, cx)) {
+            if may.is_none_or(|may| closes_now(&may, w, cx)) {
                 w.remove_window();
             }
         });
     });
+}
+
+/// Ends the program with `then`, once every window may close ([`before_close`]) and every change of a setting is stored. When one window
+/// stays, nothing happens.
+pub fn end(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    forget_gone(cx);
+    let asks: Vec<_> = {
+        let windows = cx.windows();
+        let asks = &cx.default_global::<Windows>().asks;
+        windows
+            .into_iter()
+            .filter_map(|w| Some((w, asks.get(&w.window_id())?.clone())))
+            .collect()
+    };
+    cx.spawn(async move |cx| {
+        for (window, may) in asks {
+            // A window that closed since has nothing left to say.
+            let asked = cx.update(|cx| window.update(cx, |_, w, cx| may(w, cx)).ok().flatten());
+            if let Some(asked) = asked
+                && !asked.await
+            {
+                return;
+            }
+        }
+        cx.update(|cx| crate::settings::settled(cx)).await;
+        cx.update(then);
+    })
+    .detach();
+}
+
+/// Ends the program as [`end`] does. Use it in the place of GPUI's `App::quit`, which asks no window. No lint can say so: GPUI's own macro for
+/// tests calls that one.
+pub fn quit(cx: &mut App) {
+    end(cx, |cx| cx.quit());
 }
 
 /// Closes a window, without asking it. It may be called from the window itself: it closes after the present step.
