@@ -710,8 +710,14 @@ fn a_preset_is_applied_saved_and_deleted(cx: &mut TestAppContext) {
     assert!(app.page.shows("board-widget-memory"), "as at the start");
     app.page.click("board-more").press("down down enter");
     assert!(!app.page.shows("board-widget-memory"));
-    app.page.click("board-more").press("up up enter enter");
+    let ask = || {
+        app.page.click("board-more").press("up up enter enter");
+        app.cx.run_until_parked();
+    };
+    ask();
+    app.dialog().press("escape");
     app.cx.run_until_parked();
+    ask();
     app.dialog().click("delete");
     app.cx.run_until_parked();
     app.hears("The preset Mine is deleted.");
@@ -906,4 +912,149 @@ fn a_full_board_and_a_full_list_of_presets_take_no_more(cx: &mut TestAppContext)
     app.cx.run_until_parked();
     let asks = app.cx.read(|cx| dialogs::blocking(app.page.window().window_id(), cx));
     assert!(asks.is_none());
+}
+
+#[gpui::test]
+fn undo_by_key_goes_on_after_a_widget_went(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.edit();
+    app.page.press("right");
+    app.page.click("board-add").press("down enter");
+    assert!(app.page.shows("board-widget-note-2"));
+    app.page.press("secondary-z");
+    assert!(!app.page.shows("board-widget-note-2"));
+    app.page.press("secondary-z");
+    assert_eq!(app.cells("load").0, 0, "the second undo is done too");
+}
+
+#[gpui::test]
+fn undo_by_key_brings_back_the_last_widget(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.edit();
+    app.page.press("delete delete delete");
+    assert!(app.page.shows("board-empty"));
+    app.page.press("secondary-z");
+    assert!(!app.page.shows("board-empty"));
+}
+
+#[gpui::test]
+fn escape_leaves_only_the_mode_after_the_last_widget_went(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.edit();
+    app.page.press("delete delete delete escape");
+    assert!(!app.page.shows("board-done"));
+}
+
+#[gpui::test]
+fn undo_during_a_drag(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.edit();
+    app.page.press("right");
+    app.page.hold("board-over-note", 340.0, 6.0).press("secondary-z");
+    assert!(!app.page.shows("board-goal"), "the drag ended");
+    app.page.release();
+    assert_eq!((app.cells("load").0, app.cells("note").0), (0, 0));
+}
+
+/// The board's part of the stored file.
+fn on_disk(file: &Path) -> Value {
+    let mut all: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    find(&mut all, "board:main").unwrap().clone()
+}
+
+#[gpui::test]
+fn a_board_that_was_only_opened_keeps_a_widget_it_does_not_know(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let file = folder.path().join("layout.json");
+    changed(cx, &file, |board| board["placements"][0]["widget"] = json!({ "kind": "gone" }));
+    let app = kept(cx, Some(&file));
+    assert!(app.page.shows("board-note"));
+    app.page.vanish();
+    stored(&app);
+    let now = on_disk(&file);
+    assert!(now.to_string().contains("gone"), "only opened, and the file is now {now}");
+}
+
+#[gpui::test]
+fn the_reason_is_the_edge_and_not_the_size(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.edit();
+    app.page.press("end");
+    app.page.press("right right right right right right right right right right");
+    assert_eq!((app.cells("load").0, app.cells("load").2), (8, 4), "{:?}", app.cells("load"));
+    app.page.press("shift-right");
+    assert_eq!(app.cells("load").2, 4);
+    app.hears("Load is already at the right edge.");
+}
+
+#[gpui::test]
+fn removed_by_its_menu_the_next_one_has_the_focus(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.edit();
+    app.page.click("board-menu-load").press("up enter");
+    assert!(!app.page.shows("board-widget-load"));
+    app.page.press("shift-down");
+    assert_eq!(app.cells("memory").3, 6);
+}
+
+#[gpui::test]
+fn after_a_preset_by_the_menu_escape_ends_the_mode(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.edit();
+    app.page.press("right");
+    app.page.click("board-more").press("down enter");
+    assert!(!app.page.shows("board-widget-memory"));
+    app.page.press("escape");
+    assert!(!app.page.shows("board-done"));
+}
+
+#[gpui::test]
+fn after_escape_in_a_menu_the_keys_work_again(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.edit();
+    app.page.click("board-menu-load").press("escape");
+    app.page.press("right");
+    assert_eq!(app.cells("load").0, 4);
+}
+
+#[gpui::test]
+fn after_a_move_by_the_menu_the_keys_work_again(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.edit();
+    app.page.click("board-menu-note").press("down enter");
+    assert_eq!(app.cells("note").0, 1);
+    app.page.press("right");
+    assert_eq!(app.cells("note").0, 2);
+}
+
+#[gpui::test]
+fn after_a_move_by_the_menu_undo_by_key_works(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.edit();
+    app.page.click("board-menu-note").press("down enter");
+    app.page.press("secondary-z");
+    assert_eq!(app.cells("note").0, 0);
+}
+
+#[gpui::test]
+fn after_the_last_undo_by_its_button_escape_works(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.edit();
+    app.page.press("right");
+    app.page.click("board-undo").press("escape");
+    assert!(!app.page.shows("board-done"));
+}
+
+#[gpui::test]
+fn while_editing_the_keyboard_presses_no_button_in_a_widget(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    let error = WidgetState::Error {
+        title: "No reading".into(),
+        cause: None,
+        next: act("Try again", "retry"),
+    };
+    app.say("load", error);
+    app.edit();
+    app.page.press("tab enter");
+    assert!(app.known.acted.borrow().is_empty(), "{:?}", app.known.acted.borrow());
 }

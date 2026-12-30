@@ -1,9 +1,9 @@
 //! Taking a widget with the pointer: to another place, or at an edge to another size.
 
 use super::grid::{self, Grid};
-use super::{Board, Tiles};
+use super::{Board, Tiles, View};
 use gpui::{App, Bounds, Context, Pixels, Point, Window, point, px, size};
-use paddock_widgets::{Edit, GridGesture, PlacementId, Rect, Stored};
+use paddock_widgets::{Edit, GridGesture, PlacementId, Rect, Stored, WidgetError};
 use std::time::{Duration, Instant};
 
 /// How far the pointer goes before a widget follows it, so that a click stays a click.
@@ -104,9 +104,16 @@ impl<T: Tiles> Board<T> {
         cx.notify();
     }
 
+    /// What the crate says to this gesture. Nothing is changed.
+    pub(super) fn would(&self, gesture: GridGesture) -> Option<Result<View<T::Catalogue>, WidgetError>> {
+        let view = self.view.as_ref()?;
+        let now = Stored::<T::Catalogue>::at(view.layout.clone(), view.revision);
+        Some(now.and_then(|now| now.preview(view.revision, gesture)))
+    }
+
     /// Looks up which cells the dragged widget would take, and what the others would do.
     pub(super) fn aim(&mut self) {
-        let (Some(drag), Some(grid), Some(view)) = (&self.drag, self.grid, &self.view) else {
+        let (Some(drag), Some(grid)) = (&self.drag, self.grid) else {
             return;
         };
         if !drag.active {
@@ -124,9 +131,8 @@ impl<T: Tiles> Board<T> {
             id: drag.id.clone(),
             rect: target,
         };
-        let now = Stored::<T::Catalogue>::at(view.layout.clone(), view.revision).and_then(|s| s.preview(view.revision, gesture));
         // conformance: dropped-error — where it can't go the others stay, and the keeper says why when the person lets go there.
-        self.preview = now.ok();
+        self.preview = self.would(gesture).and_then(Result::ok);
         if let Some(drag) = &mut self.drag {
             drag.target = target;
         }

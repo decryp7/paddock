@@ -19,15 +19,15 @@ pub use keeper::Keeper;
 use crate::{drag, layout};
 use gpui::button::{Button, Kind};
 use gpui::component::IconName;
-use gpui::component::menu::PopupMenu;
 use gpui::component::scroll::ScrollableElement;
+use gpui::menu;
 use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
-    canvas, div, point, px, size,
+    AnyElement, App, AvailableSpace, Bounds, Context, EventEmitter, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, canvas, div, point,
+    px, size,
 };
 use grid::Grid;
 use jiff::tz::TimeZone;
@@ -79,7 +79,8 @@ pub trait Tiles: Sized + 'static {
     /// How this widget is now, `None` while nothing is known yet. Only asked for a widget in view.
     fn state(&self, id: &PlacementId, widget: &WidgetOf<Self>, cx: &App) -> Option<WidgetState<Self::Value, Self::Action>>;
 
-    /// Draws the value of this widget.
+    /// Draws the value of this widget. Give buttons with its state ([`WidgetState`]): one that is drawn here can be pressed by key while the
+    /// person arranges the widgets.
     fn draw(&self, id: &PlacementId, widget: &WidgetOf<Self>, value: &Self::Value, window: &mut Window, cx: &mut App) -> AnyElement;
 
     /// Does what a button in a widget stands for.
@@ -96,6 +97,8 @@ pub trait Tiles: Sized + 'static {
 }
 
 /// These widgets are in view now, from the top. Fetch values for them and for no others.
+///
+/// It comes from drawing: while the page with the board isn't shown, nothing says so. The program knows that itself and stops fetching.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InView(pub Vec<PlacementId>);
 
@@ -137,10 +140,11 @@ struct Said {
     bad: bool,
 }
 
-struct OpenMenu {
-    menu: Entity<PopupMenu>,
-    at: Point<Pixels>,
-    _closed: Subscription,
+/// Where the keyboard goes next.
+enum GoTo {
+    Widget(PlacementId),
+    /// No widget is left for it.
+    Board,
 }
 
 /// Widgets that the person arranges.
@@ -163,7 +167,7 @@ pub struct Board<T: Tiles> {
     /// How it will be when the person lets go, and until the keeper has answered.
     preview: Option<View<T::Catalogue>>,
     drag: Option<Drag>,
-    menu: Option<OpenMenu>,
+    menu: menu::Open,
     focus: FocusHandle,
     edit_focus: FocusHandle,
     parts: HashMap<PlacementId, Part>,
@@ -173,8 +177,7 @@ pub struct Board<T: Tiles> {
     /// The widget that the keyboard is in.
     entered: Option<PlacementId>,
     reveal: Option<PlacementId>,
-    /// The widget that gets the focus next.
-    go_to: Option<PlacementId>,
+    go_to: Option<GoTo>,
     in_view: Vec<PlacementId>,
 }
 
@@ -182,10 +185,12 @@ impl<T: Tiles> EventEmitter<InView> for Board<T> {}
 impl<T: Tiles> EventEmitter<Options> for Board<T> {}
 
 impl<T: Tiles> Board<T> {
-    /// A board whose arrangement is stored under this name with the windows and panels of the program.
+    /// A board whose arrangement is stored under this name with the windows and panels of the program. Only one board of a name may be open:
+    /// of two, the one that closes last would store its own over the other's.
     pub fn kept(name: &str, tiles: T, cx: &mut Context<Self>) -> Self {
         let key = format!("board:{name}");
-        let stored = match layout::get(&key, cx).map(serde_json::from_value::<Stored<T::Catalogue>>) {
+        let was = layout::get(&key, cx);
+        let stored = match was.clone().map(serde_json::from_value::<Stored<T::Catalogue>>) {
             Some(Ok(stored)) => stored,
             Some(Err(e)) => {
                 log::error!("{key}: {e}");
@@ -196,10 +201,16 @@ impl<T: Tiles> Board<T> {
         for note in stored.notes() {
             log::warn!("{key}: {}", note.message);
         }
+        let first = stored.revision();
         let stored = Rc::new(RefCell::new(stored));
         let (weak, read, name) = (cx.weak_entity(), stored.clone(), key.clone());
         let now = move || {
-            serde_json::to_value(&*read.borrow())
+            let stored = read.borrow();
+            // Until the person changes something the file keeps what it had: another version may know a widget that this one doesn't.
+            if stored.revision() == first {
+                return was.clone();
+            }
+            serde_json::to_value(&*stored)
                 .inspect_err(|e| log::error!("{name}: the arrangement can't be stored: {e}"))
                 .ok()
         };
@@ -308,7 +319,10 @@ impl<T: Tiles> Board<T> {
                 if self.view.as_ref().is_none_or(|old| old.revision != view.revision) {
                     self.cancel();
                 }
-                (self.view, self.trouble) = (Some(view), None);
+                self.trouble = None;
+                if let Some(old) = self.view.replace(view) {
+                    self.follow(&old);
+                }
             }
             Err(e) if self.view.is_some() => self.say(words::refused(&e, ""), true),
             Err(e) => self.trouble = Some(words::refused(&e, "")),
@@ -327,8 +341,10 @@ impl<T: Tiles> Board<T> {
         match answer {
             Ok(view) => {
                 self.busy = false;
+                self.cancel();
                 let Some(old) = self.view.replace(view) else { return };
                 self.after(&edit, &old);
+                self.follow(&old);
             }
             // Somebody else changed it. The person meant this widget, so it is tried once on the new arrangement.
             Err(WidgetError::Stale) if !again => {
@@ -362,7 +378,7 @@ impl<T: Tiles> Board<T> {
         let title = |id: &PlacementId| title(&self.tiles, new, id);
         let ids = |v: &View<T::Catalogue>| v.layout.placements.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
         let preset = |id| new.builtin_presets.iter().chain(&new.layout.presets).find(|p| &p.id == id);
-        let mut go_to = None;
+        let mut added = None;
         let said = match edit {
             Edit::Arrange { gesture } => {
                 if !matches!(gesture, GridGesture::Place { .. }) {
@@ -373,14 +389,12 @@ impl<T: Tiles> Board<T> {
             }
             Edit::Add { .. } => {
                 let known = ids(old);
-                go_to = ids(new).into_iter().find(|id| !known.contains(id));
-                go_to.as_ref().map(|id| words::with(&t("board-added"), &title(id)))
+                added = ids(new).into_iter().find(|id| !known.contains(id));
+                added.as_ref().map(|id| words::with(&t("board-added"), &title(id)))
             }
             Edit::Remove { id } => {
-                // The one that stood behind it, or the last.
-                let (was, now) = (ids(old), ids(new));
-                let behind = was.iter().skip_while(|i| *i != id).skip(1);
-                go_to = behind.chain(now.last()).find(|i| now.contains(i)).cloned();
+                // Its menu may have had the keyboard.
+                self.entered = Some(id.clone());
                 Some(words::with(&t("board-removed"), &self::title(&self.tiles, old, id)))
             }
             Edit::Undo => Some(t("board-undone")),
@@ -395,8 +409,27 @@ impl<T: Tiles> Board<T> {
             _ => None,
         };
         self.said = said.map(|text| Said { text, bad: false });
-        self.reveal = go_to.clone().or(self.reveal.take());
-        self.go_to = go_to;
+        if let Some(id) = added {
+            self.reveal = Some(id.clone());
+            self.go_to = Some(GoTo::Widget(id));
+        }
+    }
+
+    /// Leads the keyboard on when the widget that it was in is gone: to the one that stood behind it, or the last.
+    fn follow(&mut self, old: &View<T::Catalogue>) {
+        let (Some(id), Some(new)) = (&self.entered, &self.view) else {
+            return;
+        };
+        let (was, now) = (&old.layout.placements, &new.layout.placements);
+        let there = |id: &PlacementId| now.iter().any(|p| &p.id == id);
+        if self.go_to.is_some() || there(id) {
+            return;
+        }
+        let behind = was.iter().skip_while(|p| &p.id != id).skip(1);
+        let next = behind.chain(now.last()).map(|p| &p.id).find(|id| there(id)).cloned();
+        self.reveal.clone_from(&next);
+        self.go_to = Some(next.map_or(GoTo::Board, GoTo::Widget));
+        self.entered = None;
     }
 
     fn say(&mut self, text: SharedString, bad: bool) {
@@ -417,7 +450,7 @@ impl<T: Tiles> Board<T> {
         self.said = None;
         if self.editing {
             // The button that was pressed is gone.
-            self.go_to = self.placed(0).first().map(|(id, _)| id.clone());
+            self.go_to = self.placed(0).first().map(|(id, _)| GoTo::Widget(id.clone()));
         } else {
             self.edit_focus.focus(window, cx);
         }
@@ -475,12 +508,14 @@ impl<T: Tiles> Board<T> {
     }
 
     fn go(&mut self, does: Move, id: PlacementId, cx: &mut Context<Self>) {
-        if self.works(does, &id) {
-            self.edit(Edit::Arrange { gesture: does.gesture(id) }, cx);
-        } else {
-            self.say(does.refused(&self.title(&id)), true);
-            cx.notify();
+        let gesture = does.gesture(id.clone());
+        if !self.works(does, &id)
+            && let Some(Err(why)) = self.would(gesture.clone())
+        {
+            self.say(does.refused(&why, &self.title(&id)), true);
+            return cx.notify();
         }
+        self.edit(Edit::Arrange { gesture }, cx);
     }
 
     fn works(&self, does: Move, id: &PlacementId) -> bool {
@@ -649,14 +684,19 @@ impl<T: Tiles> Render for Board<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *Theme::get(cx);
         let (c, space, text) = (theme.colors, theme.space, theme.text);
-        if let Some(id) = self.go_to.take() {
-            // One that is new has no focus before it was drawn.
-            let part = self.parts.entry(id).or_insert_with(|| Part {
-                focus: cx.focus_handle().tab_stop(true),
-                scroll: ScrollHandle::new(),
-                spot: None,
-            });
-            let focus = part.focus.clone();
+        if let Some(to) = self.go_to.take() {
+            let focus = match to {
+                GoTo::Board => self.focus.clone(),
+                // One that is new has no focus before it was drawn.
+                GoTo::Widget(id) => {
+                    let part = self.parts.entry(id).or_insert_with(|| Part {
+                        focus: cx.focus_handle().tab_stop(true),
+                        scroll: ScrollHandle::new(),
+                        spot: None,
+                    });
+                    part.focus.clone()
+                }
+            };
             window.defer(cx, move |window, cx| focus.focus(window, cx));
         }
         let bar = self.bar(cx);
@@ -708,7 +748,6 @@ impl<T: Tiles> Render for Board<T> {
             self.tell(Vec::new(), window, cx);
         }
         let dragged = self.drag.is_some().then(|| drag::follow(cx.entity(), Self::drag_to, Self::drop));
-        let menu = self.menu.as_ref().map(|m| menus::over(m, &theme));
         let scrolls = !empty && self.view.is_some();
         div()
             .id("board")
@@ -734,7 +773,7 @@ impl<T: Tiles> Render for Board<T> {
                     .when(scrolls, |d| d.vertical_scrollbar(&self.scroll)),
             )
             .children(dragged)
-            .children(menu)
+            .children(menu::shown(&self.menu))
     }
 }
 

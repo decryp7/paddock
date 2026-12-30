@@ -1,35 +1,23 @@
 //! The board's menus: for one widget, to add one, and for the whole board.
 
 use super::words::{MOVES, Move, with};
-use super::{Board, OpenMenu, Options, Tiles};
+use super::{Board, Options, Tiles};
 use crate::dialogs::{Choice, Question, ask, form};
 use gpui::component::input::{Input, InputState};
-use gpui::component::menu::{PopupMenu, PopupMenuItem};
+use gpui::menu::{self, At, Entry};
 use gpui::text::t;
 use gpui::theme::Theme;
-use gpui::{
-    AppContext, ClickEvent, Context, DismissEvent, Entity, Focusable, IntoElement, ParentElement, Pixels, Point, Render, SharedString,
-    Styled, WeakEntity, Window, anchored, deferred, div,
-};
+use gpui::{AppContext, Context, Entity, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Styled, WeakEntity, Window, div};
 use paddock_widgets::{Dir, Edit, PlacementId, Preset, PresetId, Widget};
-
-/// An open menu, over everything else.
-pub(super) fn over(open: &OpenMenu, theme: &Theme) -> impl IntoElement + use<> {
-    let menu = anchored()
-        .position(open.at)
-        .snap_to_window_with_margin(theme.space.s2)
-        .child(open.menu.clone());
-    deferred(menu).with_priority(1)
-}
 
 /// An entry that does something with the board.
 fn entry<T: Tiles>(
     board: &WeakEntity<Board<T>>,
     label: impl Into<SharedString>,
     does: impl Fn(&mut Board<T>, &mut Window, &mut Context<Board<T>>) + 'static,
-) -> PopupMenuItem {
+) -> Entry {
     let board = board.clone();
-    PopupMenuItem::new(label).on_click(move |_: &ClickEvent, window, cx| {
+    Entry::new(label, move |window, cx| {
         if let Some(board) = board.upgrade() {
             board.update(cx, |board, cx| does(board, window, cx));
         }
@@ -37,41 +25,35 @@ fn entry<T: Tiles>(
 }
 
 impl<T: Tiles> Board<T> {
-    fn open(&mut self, menu: Entity<PopupMenu>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        // It gives the focus back itself when it closes.
-        menu.focus_handle(cx).focus(window, cx);
-        let closed = cx.subscribe_in(&menu, window, move |board, _, _: &DismissEvent, _, cx| {
-            board.menu = None;
-            cx.notify();
-        });
-        self.menu = Some(OpenMenu { menu, at, _closed: closed });
-        cx.notify();
+    fn open(&mut self, entries: Vec<Entry>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        menu::open(entries, At::Point(at), None, |board: &mut Self| &mut board.menu, self, window, cx);
     }
 
     pub(super) fn open_widget_menu(&mut self, id: &PlacementId, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(kind) = self.widget(id).map(Widget::kind) else { return };
         let (board, title, options) = (cx.weak_entity(), self.title(id), self.tiles.has_options(kind));
-        let works = MOVES.map(|does| self.works(does, id));
-        let id = id.clone();
-        let menu = PopupMenu::build(window, cx, move |mut menu, _, _| {
-            for (does, works) in MOVES.into_iter().zip(works) {
-                let id = id.clone();
-                menu = menu.item(entry(&board, does.label(), move |b, _, cx| b.go(does, id.clone(), cx)).disabled(!works));
-                if matches!(does, Move::Nudge(Dir::Down) | Move::Last | Move::Grow(Dir::Up)) {
-                    menu = menu.separator();
-                }
+        let mut entries = Vec::new();
+        for does in MOVES {
+            let of = id.clone();
+            entries.push(entry(&board, does.label(), move |b, _, cx| b.go(does, of.clone(), cx)).off(!self.works(does, id)));
+            if matches!(does, Move::Nudge(Dir::Down) | Move::Last | Move::Grow(Dir::Up)) {
+                entries.push(Entry::line());
             }
-            if options {
-                let id = id.clone();
-                menu = menu.item(entry(&board, with(&t("board-options"), &title), move |_, _, cx| {
-                    cx.emit(Options(id.clone()))
-                }));
-            }
-            menu.item(entry(&board, with(&t("board-remove"), &title), move |b, _, cx| {
-                b.edit(Edit::Remove { id: id.clone() }, cx);
-            }))
-        });
-        self.open(menu, at, window, cx);
+        }
+        if options {
+            let of = id.clone();
+            let emit = move |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| cx.emit(Options(of.clone()));
+            entries.push(entry(&board, with(&t("board-options"), &title), emit));
+        }
+        let of = id.clone();
+        entries.push(entry(&board, with(&t("board-remove"), &title), move |b, _, cx| {
+            b.edit(Edit::Remove { id: of.clone() }, cx);
+        }));
+        // The keyboard goes back to the widget that the menu was about.
+        if let Some(part) = self.parts.get(id) {
+            part.focus.focus(window, cx);
+        }
+        self.open(entries, at, window, cx);
     }
 
     pub(super) fn open_add_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -87,30 +69,18 @@ impl<T: Tiles> Board<T> {
             } else {
                 k.title.clone().into()
             };
-            (k.kind, label, !there && !full)
+            let kind = k.kind;
+            let add = move |b: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if !b.editing {
+                    b.set_editing(true, window, cx);
+                }
+                let (widget, span, at) = (b.tiles.fresh(kind), None, None);
+                b.edit(Edit::Add { widget, span, at }, cx);
+            };
+            entry(&board, label, add).off(there || full)
         });
-        let kinds: Vec<_> = kinds.collect();
-        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            let menu = if full { menu.label(t("board-full")) } else { menu };
-            kinds.into_iter().fold(menu.scrollable(true), |menu, (kind, label, can)| {
-                let add = move |b: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                    if !b.editing {
-                        b.set_editing(true, window, cx);
-                    }
-                    let widget = b.tiles.fresh(kind);
-                    b.edit(
-                        Edit::Add {
-                            widget,
-                            span: None,
-                            at: None,
-                        },
-                        cx,
-                    );
-                };
-                menu.item(entry(&board, label, add).disabled(!can))
-            })
-        });
-        self.open(menu, at, window, cx);
+        let entries = full.then(|| Entry::caption(t("board-full"))).into_iter().chain(kinds).collect();
+        self.open(entries, at, window, cx);
     }
 
     pub(super) fn open_more_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -125,34 +95,28 @@ impl<T: Tiles> Board<T> {
         };
         let (built_in, own) = (names(&view.builtin_presets), names(&view.layout.presets));
         let most = usize::from(view.catalogue.surface.max_user_presets);
-        let menu = PopupMenu::build(window, cx, move |mut menu, window, cx| {
-            if !(built_in.is_empty() && own.is_empty()) {
-                menu = menu.label(t("board-presets"));
-            }
-            for (id, name) in built_in.iter().chain(&own).cloned() {
-                menu = menu.item(entry(&board, name, move |b, _, cx| {
-                    b.edit(Edit::ApplyPreset { id: id.clone() }, cx)
-                }));
-            }
-            if most > 0 {
-                let save = entry(&board, t("board-save"), Self::save_preset).disabled(own.len() >= most);
-                menu = menu.separator().item(save);
-            }
-            if !own.is_empty() {
-                let board = board.clone();
-                menu = menu.submenu(t("board-delete"), window, cx, move |menu, _, _| {
-                    own.iter().cloned().fold(menu, |menu, (id, name)| {
-                        let label = name.clone();
-                        menu.item(entry(&board, label, move |b, window, cx| {
-                            b.delete_preset(id.clone(), &name, window, cx)
-                        }))
-                    })
-                });
-            }
-            menu.separator()
-                .item(entry(&board, t("board-reset"), |b, _, cx| b.edit(Edit::ResetToDefaults, cx)))
-        });
-        self.open(menu, at, window, cx);
+        let mut entries = Vec::new();
+        if !(built_in.is_empty() && own.is_empty()) {
+            entries.push(Entry::caption(t("board-presets")));
+        }
+        for (id, name) in built_in.iter().chain(&own).cloned() {
+            let apply = move |b: &mut Self, _: &mut Window, cx: &mut Context<Self>| b.edit(Edit::ApplyPreset { id: id.clone() }, cx);
+            entries.push(entry(&board, name, apply));
+        }
+        if most > 0 {
+            entries.push(Entry::line());
+            entries.push(entry(&board, t("board-save"), Self::save_preset).off(own.len() >= most));
+        }
+        if !own.is_empty() {
+            let delete = own.into_iter().map(|(id, name)| {
+                let label = name.clone();
+                entry(&board, label, move |b, window, cx| b.delete_preset(id.clone(), &name, window, cx))
+            });
+            entries.push(Entry::submenu(t("board-delete"), delete));
+        }
+        entries.push(Entry::line());
+        entries.push(entry(&board, t("board-reset"), |b, _, cx| b.edit(Edit::ResetToDefaults, cx)));
+        self.open(entries, at, window, cx);
     }
 
     fn save_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {

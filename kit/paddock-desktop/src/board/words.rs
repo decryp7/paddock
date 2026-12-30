@@ -83,14 +83,12 @@ impl Move {
         }
     }
 
-    /// Why it changes nothing.
-    pub fn refused(self, title: &str) -> SharedString {
+    /// Why it changes nothing, with the crate's own reason.
+    pub fn refused(self, error: &WidgetError, title: &str) -> SharedString {
         match self {
             Self::First => with(&t("board-already-first"), title),
             Self::Last => with(&t("board-already-last"), title),
-            Self::Nudge(dir) => blocked(title, Block::Edge(dir)),
-            Self::Grow(Dir::Right | Dir::Down) => blocked(title, Block::Largest),
-            Self::Grow(Dir::Left | Dir::Up) => blocked(title, Block::Smallest),
+            _ => refused(error, title),
         }
     }
 }
@@ -211,15 +209,21 @@ mod tests {
 
     #[test]
     fn a_refusal_names_the_widget_and_the_reason() {
-        for (what, says) in [
-            (Move::Nudge(Dir::Left), "Memory is already at the left edge."),
-            (Move::Nudge(Dir::Down), "Memory is already at the bottom."),
-            (Move::First, "Memory is already the first."),
-            (Move::Last, "Memory is already the last."),
-            (Move::Grow(Dir::Down), "Memory can't get any larger."),
-            (Move::Grow(Dir::Left), "Memory can't get any smaller."),
+        let (wider, same) = (Move::Grow(Dir::Right), Block::Unchanged);
+        for (what, why, says) in [
+            (
+                Move::Nudge(Dir::Left),
+                Block::Edge(Dir::Left),
+                "Memory is already at the left edge.",
+            ),
+            (Move::Nudge(Dir::Down), Block::Edge(Dir::Down), "Memory is already at the bottom."),
+            (Move::First, same, "Memory is already the first."),
+            (Move::Last, same, "Memory is already the last."),
+            (wider, Block::Largest, "Memory can't get any larger."),
+            (wider, Block::Edge(Dir::Right), "Memory is already at the right edge."),
+            (Move::Grow(Dir::Left), Block::Smallest, "Memory can't get any smaller."),
         ] {
-            assert_eq!(what.refused("Memory"), says);
+            assert_eq!(what.refused(&WidgetError::Blocked(why), "Memory"), says);
         }
         for (error, says) in [
             (WidgetError::Blocked(Block::Unchanged), "Memory stays where it is."),

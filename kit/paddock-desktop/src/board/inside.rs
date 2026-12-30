@@ -132,7 +132,14 @@ impl<T: Tiles> Board<T> {
                     Role::Status,
                 );
                 let cancel = cancel.map(|cancel| div().flex().ml(-theme.space.s3).child(cancel));
-                let last = last.map(|value| self.tiles.draw(id, widget, &value, window, cx));
+                let last = last.map(|value| {
+                    let words = div()
+                        .text_size(theme.text.label.size)
+                        .line_height(theme.text.label.line)
+                        .text_color(c.text_muted)
+                        .child(t("board-last"));
+                    div().child(words).child(self.tiles.draw(id, widget, &value, window, cx))
+                });
                 div()
                     .flex()
                     .flex_col()
@@ -189,7 +196,9 @@ impl<T: Tiles> Board<T> {
             board.tiles.act(action.clone(), window, cx);
             cx.notify();
         });
-        Button::new(SharedString::from(format!("board-act-{id}")), Kind::Quiet, label).on_click(click)
+        Button::new(SharedString::from(format!("board-act-{id}")), Kind::Quiet, label)
+            .off(self.editing)
+            .on_click(click)
     }
 
     fn skeleton(&self, cx: &App) -> Div {
