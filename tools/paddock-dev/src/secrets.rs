@@ -257,38 +257,47 @@ fn search(
     Ok(found)
 }
 
+/// What stands before each text of [`in_texts`].
+const FIRST_LINE: &str = "text\n";
+
 /// The findings in `texts` (a name and its text each), by the rules and with the gitleaks of the repository at `root`: the same as for a push and
 /// for CI, but an exception written into a text (`gitleaks:allow`) counts for nothing. `file` of a finding is the name of its text.
 ///
-/// Each search shows that it can see: a value planted beside the texts has to be found, else it has not looked.
+/// gitleaks leaves out a file whose first bytes look like another kind ("SQLite", "MZ", "%PDF") and says nothing. So a line of our own stands
+/// before each text, and a planted value behind it: a text whose planted value is not found was not read to its end, and nobody knows
+/// what it holds.
 pub fn in_texts(root: &Path, texts: &[(String, String)], env: &HashMap<String, String>) -> Result<Vec<Found>, String> {
     let dir = tempfile::tempdir().map_err(|e| format!("no folder for the texts: {e}"))?;
-    let write =
-        |name: &str, text: &str| std::fs::write(dir.path().join(name), text).map_err(|e| format!("a text could not be written: {e}"));
-    // Numbers as names: neither the name of a text nor its ending decides whether gitleaks reads it.
-    let name = |n: usize| format!("{n}.txt");
     for (n, (_, text)) in texts.iter().enumerate() {
-        write(&name(n), text)?;
+        // Numbers as names: neither the name of a text nor its ending decides whether gitleaks reads it.
+        std::fs::write(
+            dir.path().join(n.to_string()),
+            format!("{FIRST_LINE}{text}\n{}", control::planted()),
+        )
+        .map_err(|e| format!("a text could not be written: {e}"))?;
     }
-    let control = name(texts.len());
-    write(&control, &control::planted())?;
     let mut words = Vec::new();
-    let (planted, mut found): (Vec<_>, Vec<_>) = search(root, Part::Folder(dir.path()), env, None, &mut words)?
-        .into_iter()
-        .partition(|f| f.file == control);
-    if planted.is_empty() {
-        return Err("gitleaks did not find the value that was planted beside the texts".into());
-    }
-    for f in &mut found {
-        let of = f
-            .file
-            .strip_suffix(".txt")
-            .and_then(|n| n.parse::<usize>().ok())
-            .and_then(|n| texts.get(n));
-        let (name, _) = of.ok_or_else(|| format!("gitleaks names a finding in {:?}, which is none of the texts", f.file))?;
+    let all = search(root, Part::Folder(dir.path()), env, None, &mut words)?;
+    // The line of the planted value, counted from 1 with the first line of ours.
+    let planted_at = |text: &str| text.matches('\n').count() as u64 + 3;
+    let mut read = vec![false; texts.len()];
+    let mut found = Vec::new();
+    for mut f in all {
+        let of = f.file.parse::<usize>().ok().and_then(|n| Some((n, texts.get(n)?)));
+        let (n, (name, text)) = of.ok_or_else(|| format!("gitleaks names a finding in {:?}, which is none of the texts", f.file))?;
+        if f.line >= planted_at(text) {
+            read[n] = true;
+            continue;
+        }
         f.file.clone_from(name);
+        f.line = f.line.saturating_sub(1);
+        found.push(f);
     }
-    Ok(found)
+    let unread = texts.iter().zip(&read).find(|(_, read)| !**read);
+    match unread {
+        Some(((name, _), _)) => Err(format!("gitleaks did not find the value that was planted at the end of {name}")),
+        None => Ok(found),
+    }
 }
 
 /// How many commits `range` has.
@@ -608,6 +617,9 @@ mod tests {
             // A name that gitleaks would leave out, and one that leads out of the folder.
             text("picture.svg", format!("one\ntwo\n{}", planted())),
             text("../notes/7.md", allowed),
+            text("page-cache.md", format!("SQLite keeps the page cache.\n{}", planted())),
+            // Longer than what gitleaks reads at once.
+            text("long.md", format!("{}{}", "a line of a long note\n".repeat(20_000), planted())),
             text("own.md", "tide-rule-0815\n".into()),
         ];
         let of = |found: Vec<Found>| -> Vec<(String, u64, String)> {
@@ -616,14 +628,40 @@ mod tests {
             of
         };
         let hit = |name: &str, line: u64, rule: &str| (name.to_string(), line, rule.to_string());
-        let usual = [hit("../notes/7.md", 1, "gitlab-pat"), hit("picture.svg", 3, "gitlab-pat")];
+        let usual = [
+            hit("../notes/7.md", 1, "gitlab-pat"),
+            hit("long.md", 20_001, "gitlab-pat"),
+            hit("page-cache.md", 2, "gitlab-pat"),
+            hit("picture.svg", 3, "gitlab-pat"),
+        ];
         assert_eq!(of(in_texts(s.root(), &texts, &s.env).unwrap()), usual);
         assert_eq!(in_texts(s.root(), &texts[..1], &s.env), Ok(vec![]));
+        // Every way in which gitleaks takes a text for something else.
+        for begins in [
+            "%PDF",
+            "%!PS",
+            "MZ",
+            "BZh",
+            "Cr24",
+            "LZIP",
+            "{\\rtf",
+            "\u{1f}\u{8b}",
+            "PK\u{3}\u{4}",
+            "\0",
+        ] {
+            // per-item: one search for each beginning.
+            let one = [text("one.md", format!("{begins} is how it begins\n{}", planted()))];
+            assert_eq!(
+                of(in_texts(s.root(), &one, &s.env).unwrap()),
+                [hit("one.md", 2, "gitlab-pat")],
+                "{begins:?}"
+            );
+        }
 
         // A rule of the repository holds for a push and here.
         let rules = "[extend]\nuseDefault = true\n[[rules]]\nid = \"tide\"\nregex = 'tide-rule-[0-9]{4}'\n";
         s.commit(".gitleaks.toml", rules);
-        let here = of(in_texts(s.root(), &texts[3..], &s.env).unwrap());
+        let here = of(in_texts(s.root(), &texts[5..], &s.env).unwrap());
         assert_eq!(here, [hit("own.md", 1, "tide")]);
         let tip = s.commit("own.md", "tide-rule-0815\n");
         assert_eq!(of(look(&s, &format!("{}..{tip}", s.start)).unwrap()), here);
