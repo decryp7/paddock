@@ -236,3 +236,64 @@ fn no_menu_bar_is_left_after_20_windows(cx: &mut TestAppContext) {
     main.click("open");
     assert_eq!(taken(&ran), ["open"]);
 }
+
+#[gpui::test]
+fn a_bare_key_of_a_command_waits_while_a_menu_is_open(cx: &mut TestAppContext) {
+    let (cx, main, ran) = program(cx);
+    set(&cx, [command("reload", &ran).keys("F5"), command("remove", &ran).keys("Delete")]).unwrap();
+    main.click("File");
+    assert!(main.shows("menu-0"));
+    main.press("delete");
+    assert_eq!((taken(&ran), main.shows("menu-0")), (vec![], true), "delete");
+}
+
+#[gpui::test]
+fn a_shortcut_closes_an_open_menu(cx: &mut TestAppContext) {
+    let (cx, main, ran) = program(cx);
+    set(&cx, [command("save", &ran).keys("Mod+S")]).unwrap();
+    main.click("File").press("secondary-s");
+    assert_eq!((taken(&ran), main.shows("menu-0")), (vec!["save"], false));
+}
+
+#[gpui::test]
+fn a_menu_without_entries_in_the_bar_is_passed_over(cx: &mut TestAppContext) {
+    let (cx, main, ran) = program(cx);
+    let menus = vec![
+        Menu::new("File", "File", [Entry::from(command("open", &ran))]),
+        Menu::new("Tools", "Tools", []),
+        Menu::new("Help", "Help", [Entry::from(command("about", &ran))]),
+    ];
+    let set = cx.update(|cx| menus::set("Sample", menus, cx));
+    assert_eq!(set, Ok(()));
+    main.click("File").point_at("Tools", 0.0, 0.0);
+    // The menu of File and its title stay together.
+    assert!(main.shows("open"));
+    main.press("right");
+    assert!(main.shows("about"));
+    main.press("escape").click("Tools");
+    assert!(!main.shows("menu-0"));
+}
+
+#[gpui::test]
+fn the_keyboard_is_back_after_a_walk_through_the_bar(cx: &mut TestAppContext) {
+    let (cx, main, ran) = program(cx);
+    let menu = |name: &str, of: Command| Menu::new(name, name, [Entry::from(of)]);
+    let menus = vec![menu("File", command("open", &ran)), menu("Help", command("about", &ran))];
+    cx.update(|cx| menus::set("Sample", menus, cx)).unwrap();
+    let field = cx.update(|cx| {
+        main.window().update(cx, |_, window, cx| {
+            let handle = cx.focus_handle();
+            handle.focus(window, cx);
+            handle
+        })
+    });
+    let field = field.unwrap();
+    cx.run_until_parked();
+    main.click("File").press("right");
+    assert!(main.shows("about"));
+    main.press("escape");
+    let back = cx
+        .update(|cx| main.window().update(cx, |_, window, _| field.is_focused(window)))
+        .unwrap();
+    assert!(back, "the keyboard is not where it was");
+}

@@ -12,6 +12,7 @@ pub mod button;
 pub mod chart;
 pub mod field;
 pub mod font;
+pub mod keys;
 pub mod menu;
 pub mod number;
 pub mod path;

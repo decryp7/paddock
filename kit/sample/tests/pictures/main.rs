@@ -160,6 +160,7 @@ fn a_menu_of_a_table_looks_as_stored() -> Result<(), NotMeasured> {
         let window = studio.open(1000.0, 420.0, |_, cx| cx.new(Tables::new));
         studio.picture(window)?;
         studio.click_with(MouseButton::Right, window, 300.0, 73.0);
+        studio.press(window, "down");
         is_as_stored(&format!("table-menu{end}"), &studio.picture(window)?)?;
     }
     Ok(())

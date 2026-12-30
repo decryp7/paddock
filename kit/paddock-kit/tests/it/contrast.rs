@@ -131,6 +131,18 @@ fn a_menu_is_told_from_the_card_in_more_contrast() {
     }
 }
 
+/// The row of a menu that the keyboard is on is seen by the line at its edge, and its text can still be read.
+#[test]
+fn the_chosen_row_of_a_menu_is_seen() {
+    for (scheme, t) in all() {
+        let row = t.menu_fill().blend(t.accent.tint);
+        at_least(3.0, contrast(on(t.accent.text, row), plain(row)), "the line of the row", scheme);
+        for (limit, front, what) in [(4.5, t.colors.text, "text"), (4.5, t.colors.text_muted, "keys")] {
+            at_least(limit, contrast(on(front, row), plain(row)), what, scheme);
+        }
+    }
+}
+
 #[test]
 fn text_can_be_read() {
     for (scheme, t) in all() {

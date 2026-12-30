@@ -333,3 +333,54 @@ fn nothing_is_left_after_20_dialogs(cx: &mut TestAppContext) {
         assert_eq!(program.of(answer), None);
     });
 }
+
+/// A form with a field of a few entries.
+struct Unit(Entity<gpui::field::Choice>);
+
+impl Render for Unit {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().h(px(300.0)).child(gpui::field::Field::choice("unit", "Unit", &self.0, cx))
+    }
+}
+
+type Entered = Task<Result<Option<Entity<Unit>>, NotAsked>>;
+
+fn unit(program: &Program) -> (Entered, Page) {
+    let entered = program.cx.update(|cx| {
+        dialogs::form(program.main.window(), "Unit", "Take unit", cx, |_, cx| {
+            let entry = |v: &str| gpui::field::Entry {
+                value: v.into(),
+                label: v.to_owned().into(),
+            };
+            let choice = cx.new(|cx| gpui::field::Choice::new(vec![entry("c"), entry("f")], "c", cx));
+            cx.new(|_| Unit(choice))
+        })
+    });
+    program.cx.run_until_parked();
+    let dialog = program.dialog().unwrap();
+    dialog.click("unit");
+    assert!(dialog.shows("menu-0"));
+    (entered, dialog)
+}
+
+#[gpui::test]
+fn enter_in_a_menu_of_a_form_chooses(cx: &mut TestAppContext) {
+    let program = Program::new(cx);
+    let (_entered, dialog) = unit(&program);
+    dialog.press("down enter");
+    assert!(program.dialog().is_some(), "Enter in the menu confirmed the whole form");
+    assert!(dialog.shows("chosen-f"));
+    dialog.press("escape");
+    assert!(program.dialog().is_none());
+}
+
+#[gpui::test]
+fn escape_in_a_menu_of_a_form_closes_only_the_menu(cx: &mut TestAppContext) {
+    let program = Program::new(cx);
+    let (_entered, dialog) = unit(&program);
+    dialog.press("escape");
+    assert!(program.dialog().is_some(), "Esc in the menu cancelled the whole form");
+    assert!(!dialog.shows("menu-0"));
+    dialog.press("escape");
+    assert!(program.dialog().is_none());
+}

@@ -210,6 +210,15 @@ fn what_was_used_lately_stands_first(cx: &mut TestAppContext) {
     assert!(app.top("palette-dark") < app.top("palette-report"));
 }
 
+#[gpui::test]
+fn while_it_is_open_the_keys_of_the_commands_wait(cx: &mut TestAppContext) {
+    let app = App::new(cx, false, None);
+    app.page.press("secondary-shift-p secondary-d");
+    assert_eq!((app.ran(), app.page.shows("palette")), (vec![], true));
+    app.page.press("escape secondary-d");
+    assert_eq!(app.ran(), ["dark"]);
+}
+
 /// The person answers first. The palette stands in the window that waits, and a command would run behind the question.
 #[gpui::test]
 fn while_a_dialog_asks_nothing_runs(cx: &mut TestAppContext) {

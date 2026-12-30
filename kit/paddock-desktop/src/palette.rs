@@ -4,16 +4,18 @@
 use crate::sidebar::Sidebar;
 use crate::{layout, menus};
 use gpui::base::FocusTrapElement;
-use gpui::component::input::{self, Input, InputEvent, InputState};
+use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::{Icon, IconName};
+use gpui::keys;
+use gpui::menu;
 use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::tip::tip;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Global, HighlightStyle, InteractiveElement,
-    IntoElement, ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription,
-    UnderlineStyle, WeakEntity, Window, WindowId, div, px,
+    IntoElement, Keystroke, ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText,
+    Subscription, UnderlineStyle, WeakEntity, Window, WindowId, div, px,
 };
 use paddock_names::{Catalogue, Entry, How};
 use serde_json::json;
@@ -173,7 +175,7 @@ pub(crate) struct Palette {
     lately: Vec<String>,
     trap: FocusHandle,
     scroll: ScrollHandle,
-    _typed: Subscription,
+    _heard: [Subscription; 2],
 }
 
 impl Palette {
@@ -185,11 +187,12 @@ impl Palette {
         palettes.retain(|window, _| open.contains(window));
         palettes.insert(id, this);
         let input = cx.new(|cx| InputState::new(window, cx));
-        let typed = cx.subscribe_in(&input, window, |palette, _, event, window, cx| match event {
-            InputEvent::Change => palette.look(cx),
-            InputEvent::PressEnter { .. } => palette.accept(palette.now, window, cx),
-            _ => {}
+        let typed = cx.subscribe(&input, |palette, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                palette.look(cx);
+            }
         });
+        let pressed = keys::first(&input.focus_handle(cx), window, cx, Self::key);
         let lately = layout::get(KEPT, cx).and_then(|kept| {
             let ids = kept["lately"].as_array()?.iter();
             Some(ids.filter_map(|id| Some(id.as_str()?.to_owned())).take(MOST.0).collect())
@@ -204,7 +207,7 @@ impl Palette {
             lately: lately.unwrap_or_default(),
             trap: cx.focus_handle(),
             scroll: ScrollHandle::new(),
-            _typed: typed,
+            _heard: [typed, pressed],
         }
     }
 
@@ -288,8 +291,24 @@ impl Palette {
         cx.notify();
     }
 
+    /// The keys that walk through the list. The field gets the others.
+    fn key(&mut self, pressed: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.open.is_none() || pressed.modifiers.modified() {
+            return false;
+        }
+        match pressed.key.as_str() {
+            "down" => self.go(1, true, cx),
+            "up" => self.go(-1, true, cx),
+            "pagedown" => self.go(PAGE, false, cx),
+            "pageup" => self.go(-PAGE, false, cx),
+            "enter" => self.accept(self.now, window, cx),
+            "escape" => self.close(window, cx),
+            _ => return false,
+        }
+        true
+    }
+
     fn go(&mut self, by: isize, around: bool, cx: &mut Context<Self>) {
-        cx.stop_propagation();
         let many = self.found.places.len() as isize;
         if many > 0 {
             let to = self.now as isize + by;
@@ -351,11 +370,7 @@ impl Palette {
             .px(look.space.s3)
             .rounded(look.radius.control)
             .text_color(if thing.off { quiet } else { c.text })
-            // Not by its colour alone: the line at the edge too.
-            .when(now, |d| {
-                let line = div().absolute().left_0().top(px(4.0)).bottom(px(4.0)).w(px(2.0));
-                d.bg(look.accent.tint).child(line.rounded(look.radius.pill).bg(look.accent.text))
-            })
+            .when(now, |d| menu::chosen(d, look))
             // As in a menu: only a pointer that moves chooses, not one that lies where the list opens.
             .on_mouse_move(cx.listener(move |palette, _, _, cx| {
                 if palette.now != row {
@@ -465,13 +480,11 @@ impl Palette {
             .text_size(look.text.body.size)
             .line_height(look.text.body.line)
             .occlude()
-            .capture_action(cx.listener(|p, _: &input::MoveDown, _, cx| p.go(1, true, cx)))
-            .capture_action(cx.listener(|p, _: &input::MoveUp, _, cx| p.go(-1, true, cx)))
-            .capture_action(cx.listener(|p, _: &input::MovePageDown, _, cx| p.go(PAGE, false, cx)))
-            .capture_action(cx.listener(|p, _: &input::MovePageUp, _, cx| p.go(-PAGE, false, cx)))
-            .capture_action(cx.listener(|p, _: &input::Escape, window, cx| {
-                p.close(window, cx);
-                cx.stop_propagation();
+            // The keys of the other commands wait.
+            .on_action(cx.listener(|_, run: &menus::Run, _, cx| {
+                if OWN.contains(&run.id.as_str()) {
+                    cx.propagate();
+                }
             }))
             .child(field)
             .children(says)
