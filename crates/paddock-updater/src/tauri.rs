@@ -34,9 +34,9 @@ pub use native::PluginInstaller;
 use crate::UpdatePhase;
 use crate::{
     About, AboutInfo, CancelOutcome, Channel, ExitAction, INSTALLER_WAIT_BOUND,
-    INSTALLER_WAIT_SLICE, InstallScope, Installer, InstallerLock, Preferences, RecordStore,
-    STATUS_EVENT, ServiceHooks, ServicesOutcome, Target, UpdateError, UpdateErrorDto, UpdateKey,
-    UpdateStatus, Updater, UpdaterConfig, WhatsNew, WhatsNewDecision,
+    INSTALLER_WAIT_SLICE, InstallScope, Installer, InstallerLock, Installs, Preferences,
+    RecordStore, STATUS_EVENT, ServiceHooks, ServicesOutcome, Target, UpdateError, UpdateErrorDto,
+    UpdateKey, UpdateStatus, Updater, UpdaterConfig, WhatsNew, WhatsNewDecision,
 };
 use ::tauri::ipc::Invoke;
 use ::tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -157,8 +157,7 @@ pub struct UpdatesBuilder {
     legal: Vec<(String, String, Cow<'static, str>)>,
     build: (Option<String>, Option<String>),
     hooks: Option<Arc<dyn ServiceHooks>>,
-    installer: Option<Arc<dyn Installer>>,
-    no_install: bool,
+    installs: Option<Installs>,
     installer_kind: Option<String>,
     scope: InstallScope,
     install_dir: Option<PathBuf>,
@@ -184,8 +183,7 @@ impl UpdatesBuilder {
             legal: Vec::new(),
             build: (None, None),
             hooks: None,
-            installer: None,
-            no_install: false,
+            installs: None,
             installer_kind: None,
             scope: InstallScope::PerUser,
             install_dir: None,
@@ -251,8 +249,7 @@ impl UpdatesBuilder {
     /// and with or without a key, so a build that downloads an update it can never install cannot ship (a check, not a
     /// convention: Pitcrew 1.1 did).
     pub fn installer(mut self, installer: Arc<dyn Installer>) -> Self {
-        self.installer = Some(installer);
-        self.no_install = false;
+        self.installs = Some(Installs::With(installer));
         self
     }
 
@@ -260,8 +257,7 @@ impl UpdatesBuilder {
     /// The status then says `canInstall: false`: the Updates dialog offers neither Download, "Restart to update" nor
     /// "Install when the app quits", and points to the releases page. Replaces an installer set before.
     pub fn no_install(mut self) -> Self {
-        self.installer = None;
-        self.no_install = true;
+        self.installs = Some(Installs::OnlyTells);
         self
     }
 
@@ -288,13 +284,13 @@ impl UpdatesBuilder {
 
     /// Whether an installer is set (a build without one finds updates but cannot install them).
     pub fn has_installer(&self) -> bool {
-        self.installer.is_some()
+        matches!(self.installs, Some(Installs::With(_)))
     }
 
     /// Whether the builder says how it installs: an installer, or [`no_install`](Self::no_install). [`install`] refuses one
     /// that does not, so an app can check a branch of its wiring without starting the updater.
     pub fn declares_install(&self) -> bool {
-        self.installer.is_some() || self.no_install
+        self.installs.is_some()
     }
 
     /// What this build was bundled as (`nsis`, `msi`, `appimage`, `deb`, `rpm`, `app`): its package is preferred.
@@ -377,9 +373,9 @@ pub fn install<R: Runtime>(
     if let Some(u) = app.try_state::<Arc<Updates>>() {
         return Ok(u.inner().clone());
     }
-    if b.installer.is_none() && !b.no_install {
+    let Some(installs) = b.installs else {
         return Err(InstallError::InstallerUndeclared);
-    }
+    };
     let (endpoint, config_key) = plugin_config(app);
     let mut channels = b.channels;
     if channels.is_empty()
@@ -440,6 +436,7 @@ pub fn install<R: Runtime>(
     let handle = app.clone();
     let mut updater = Updater::new(
         config,
+        installs,
         downloader,
         records.clone(),
         Box::new(move |s| {
@@ -450,9 +447,6 @@ pub fn install<R: Runtime>(
             let _ = handle.emit(STATUS_EVENT, s);
         }),
     );
-    if let Some(i) = b.installer {
-        updater = updater.with_installer(i);
-    }
     if let Some(h) = b.hooks {
         updater = updater.with_service_hooks(h);
     }

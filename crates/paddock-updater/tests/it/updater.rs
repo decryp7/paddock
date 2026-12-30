@@ -39,12 +39,23 @@ fn rig_with(
     dir: tempfile::TempDir,
     edit: impl FnOnce(Updater) -> Updater,
 ) -> Rig {
+    rig_that(Installs::OnlyTells, version, key, dir, edit)
+}
+
+fn rig_that(
+    installs: Installs,
+    version: &str,
+    key: Option<UpdateKey>,
+    dir: tempfile::TempDir,
+    edit: impl FnOnce(Updater) -> Updater,
+) -> Rig {
     let server = FakeServer::new();
     let records = Arc::new(RecordStore::new(Some(&dir.path().join("config"))));
     let statuses = Arc::new(Mutex::new(Vec::new()));
     let seen = statuses.clone();
     let updater = Updater::new(
         config(dir.path(), key, version),
+        installs,
         downloader(&server),
         records.clone(),
         Box::new(move |s| seen.lock().unwrap().push(s.clone())),
@@ -62,9 +73,13 @@ fn rig_with(
 }
 
 fn rig() -> Rig {
-    rig_with("1.0.0", Some(key()), tempfile::tempdir().unwrap(), |u| {
-        u.with_installer(Arc::new(FakeInstaller::default()))
-    })
+    rig_that(
+        Installs::With(Arc::new(FakeInstaller::default())),
+        "1.0.0",
+        Some(key()),
+        tempfile::tempdir().unwrap(),
+        |u| u,
+    )
 }
 
 impl Rig {
@@ -183,6 +198,7 @@ fn a_build_without_a_key_says_updates_are_not_available_and_checks_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let none = Updater::new(
         UpdaterConfig::new("1.0.0", Some(key()), vec![], dir.path()),
+        Installs::OnlyTells,
         downloader(&r.server),
         r.records.clone(),
         Box::new(|_| {}),
@@ -191,6 +207,7 @@ fn a_build_without_a_key_says_updates_are_not_available_and_checks_nothing() {
     assert_eq!(none.status().channel, "");
     let odd = Updater::new(
         config(dir.path(), Some(key()), "dev"),
+        Installs::OnlyTells,
         downloader(&r.server),
         r.records.clone(),
         Box::new(|_| {}),
@@ -475,11 +492,11 @@ fn an_update_over_the_size_limit_is_refused_before_downloading() {
     c.max_download_bytes = 1000;
     let u = Updater::new(
         c,
+        Installs::With(Arc::new(FakeInstaller::default())),
         downloader(&server),
         Arc::new(RecordStore::new(None)),
         Box::new(|_| {}),
-    )
-    .with_installer(Arc::new(FakeInstaller::default()));
+    );
     server.json(
         MANIFEST_URL,
         &manifest("9.9.9", &signature("update.bin.sig"), true),
@@ -767,14 +784,12 @@ fn the_automatic_check_follows_the_preference_and_the_clock() {
 // ---- install ----
 
 fn ready_rig(installer: Option<Arc<FakeInstaller>>, hooks: Option<Arc<dyn ServiceHooks>>) -> Rig {
-    let r = rig_with(
+    let r = rig_that(
+        installer.map_or(Installs::OnlyTells, |i| Installs::With(i)),
         "1.0.0",
         Some(key()),
         tempfile::tempdir().unwrap(),
         |mut u| {
-            if let Some(i) = installer {
-                u = u.with_installer(i);
-            }
             if let Some(h) = hooks {
                 u = u.with_service_hooks(h);
             }
@@ -1133,6 +1148,7 @@ fn a_job_body_on_an_updater_without_updates_fails_quietly() {
     let dir = tempfile::tempdir().unwrap();
     let none = Updater::new(
         UpdaterConfig::new("1.0.0", Some(key()), vec![], dir.path()),
+        Installs::OnlyTells,
         downloader(&a.server),
         a.records.clone(),
         Box::new(|_| {}),
@@ -1144,6 +1160,7 @@ fn a_job_body_on_an_updater_without_updates_fails_quietly() {
     a.publish("9.9.9", "update.bin.sig");
     let odd = Updater::new(
         config(dir.path(), Some(key()), "dev"),
+        Installs::OnlyTells,
         downloader(&a.server),
         a.records.clone(),
         Box::new(|_| {}),
@@ -1165,6 +1182,7 @@ fn the_automatic_check_is_due_after_the_start_up_delay_and_a_day() {
     c.auto_check_delay_secs = 0;
     let u = Updater::new(
         c,
+        Installs::OnlyTells,
         downloader(&server),
         Arc::new(RecordStore::new(None)),
         Box::new(|_| {}),
