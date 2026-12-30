@@ -1,9 +1,11 @@
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
-use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, VisualTestContext, Window};
+use gpui::{
+    AppContext, Context, IntoElement, Render, SystemNotificationResponse, TestAppContext, VisualTestContext, Window, WindowVisibility,
+};
 use paddock_desktop::dialogs;
 use paddock_desktop::frame::{Frame, window_options};
-use paddock_desktop::notices::{self, Action, NewNotice, NoticeAction, NoticeScope, NoticeSeverity, Program, SharedOsSettings};
+use paddock_desktop::notices::{self, Action, NewNotice, NoticeAction, NoticeScope, NoticeSeverity, Program, SharedOsSettings, Toaster};
 use paddock_desktop::windows;
 use paddock_health::notify::centre::NoticeId;
 use paddock_health::notify::os::{
@@ -106,6 +108,14 @@ impl App {
     }
 }
 
+fn question() -> dialogs::Question {
+    dialogs::Question {
+        title: "Go on?".into(),
+        message: "It takes a while.".into(),
+        choices: vec![dialogs::Choice::new("go", "Go on")],
+    }
+}
+
 fn report(cause: &str) -> NewNotice {
     let open = NoticeAction::new("openReport").arg("report", 7);
     message(cause, NoticeSeverity::Error, "The report failed").primary(open)
@@ -134,6 +144,19 @@ fn a_cause_has_one_message_that_counts_and_goes_when_it_is_over(cx: &mut TestApp
     assert!(app.main().shows("The disk is full (×2)") && !app.main().shows("The disk is full"));
     app.cx.update(|cx| notices::resolve("disk", cx));
     assert!(!app.main().shows("notices"));
+    // One that is said only once doesn't come back after its time.
+    app.post(message("tip", NoticeSeverity::Info, "A tip").once());
+    app.wait(5100);
+    app.post(message("tip", NoticeSeverity::Info, "A tip").once());
+    assert!(!app.main().shows("notices"));
+    // The time of a covered message begins when another goes.
+    app.say("copy", NoticeSeverity::Success, "Copied");
+    for cause in ["a", "b", "c"] {
+        app.say(cause, NoticeSeverity::Error, cause);
+    }
+    app.cx.update(|cx| notices::resolve("b", cx));
+    app.wait(5100);
+    assert!(!app.main().shows("Copied") && app.main().shows("a"));
 }
 
 #[gpui::test(iterations = 20)]
@@ -209,7 +232,7 @@ fn the_messages_leave_the_edges_free_and_old_ones_are_counted(cx: &mut TestAppCo
     let app = App::new(cx);
     for n in 1..=5 {
         app.post(message(&format!("cause-{n}"), NoticeSeverity::Error, &format!("Error {n}")).body("Why it is so. ".repeat(70)));
-        app.main().click(&format!("notice-whole-{n}"));
+        app.main().click(&format!("notice-whole-{n}")).point_at("title-bar", 0.0, 0.0);
     }
     let page = app.main();
     assert!(page.shows("notices-more") && !page.shows("Error 2") && page.shows("Error 5"));
@@ -229,13 +252,8 @@ fn every_window_shows_a_message_and_a_dialog_none(cx: &mut TestAppContext) {
     app.say("copy", NoticeSeverity::Error, "Not copied");
     let second = app.page("second").unwrap();
     assert!(app.main().shows("Not copied") && second.shows("Not copied"));
-    let question = dialogs::Question {
-        title: "Go on?".into(),
-        message: "It takes a while.".into(),
-        choices: vec![dialogs::Choice::new("go", "Go on")],
-    };
     let main = app.main().window();
-    app.cx.update(|cx| dialogs::ask(main, question, cx)).detach();
+    app.cx.update(|cx| dialogs::ask(main, question(), cx)).detach();
     app.cx.run_until_parked();
     let dialog = app.cx.read(|cx| dialogs::blocking(main.window_id(), cx)).unwrap();
     assert!(!Page::new("dialog", dialog, &app.cx).shows("Not copied"));
@@ -260,6 +278,16 @@ fn the_system_shows_a_message_only_to_who_does_not_look(cx: &mut TestAppContext)
         shown[0].buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(),
         ["Open report"]
     );
+    // A dialog is as good as the window that it stands before.
+    let main = app.main().window();
+    app.cx.update(|cx| dialogs::ask(main, question(), cx)).detach();
+    app.cx.run_until_parked();
+    let dialog = app.cx.read(|cx| dialogs::blocking(main.window_id(), cx)).unwrap();
+    app.cx.update(|cx| dialog.update(cx, |_, w, _| w.activate_window())).unwrap();
+    app.cx.run_until_parked();
+    app.post(message("three", NoticeSeverity::Error, "Behind a dialog"));
+    assert_eq!(app.system.shown().len(), 2);
+    Page::new("dialog", dialog, &app.cx).press("escape");
     // The status bar tells of a service, and a quiet message is only kept.
     assert!(!app.main().shows("Quiet") && !app.main().shows("The index stopped"));
 }
@@ -279,13 +307,21 @@ fn a_click_on_a_notification_shows_its_message_or_does_what_the_button_says(cx: 
     };
     click(1, Target::Toast);
     assert!(app.main().shows("It is done"));
+    // Also when its time in the window was over.
+    app.post(message("copy", NoticeSeverity::Warning, "Copied, with a gap"));
+    app.cx.update(|cx| windows::to_front("main", cx));
+    assert!(app.main().shows("Copied, with a gap"));
+    app.wait(5100);
+    assert!(!app.main().shows("Copied, with a gap"));
+    click(2, Target::Toast);
+    assert!(app.main().shows("Copied, with a gap"));
     app.post(report("report"));
     app.main().vanish();
-    click(2, Target::Button(Slot::Primary));
+    click(3, Target::Button(Slot::Primary));
     assert_eq!((app.opened.borrow().len(), app.page("main").is_none()), (1, true));
     // A button that fails brings the program and says why.
     app.broken.set(true);
-    click(2, Target::Button(Slot::Primary));
+    click(3, Target::Button(Slot::Primary));
     assert!(app.main().shows("The report is gone."));
     // A message that is gone, and a button that it doesn't have.
     app.main().vanish();
@@ -331,4 +367,221 @@ fn messages_held_in_quiet_hours_are_told_afterwards(cx: &mut TestAppContext) {
     assert_eq!(titles, ["2 notifications held during quiet hours"]);
     app.wait(600_000);
     assert_eq!(app.system.shown().len(), 1);
+}
+
+#[gpui::test]
+fn an_unread_error_outlives_a_hundred_other_messages_and_a_lost_one_is_counted(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    // Covered, and unread until the end.
+    app.say("old", NoticeSeverity::Info, "Never seen");
+    for n in 0..3 {
+        app.say(&format!("first:{n}"), NoticeSeverity::Error, "First");
+    }
+    app.say("seen", NoticeSeverity::Info, "Seen to its end");
+    app.wait(5100);
+    app.say("closed", NoticeSeverity::Error, "Closed");
+    app.main().click("notice-dismiss-6");
+    for n in 0..96 {
+        app.say(&format!("more:{n}"), NoticeSeverity::Error, "More");
+    }
+    // What was closed and what was seen went first, though both are newer.
+    assert!(app.main().shows("97 more messages"));
+    app.say("one", NoticeSeverity::Error, "One more");
+    assert!(
+        app.main().shows("97 more messages"),
+        "the one that was never seen went, before any error"
+    );
+    app.say("two", NoticeSeverity::Error, "Two more");
+    assert!(app.main().shows("97 more messages. 1 older error had no more room"));
+    app.say("three", NoticeSeverity::Error, "Three more");
+    assert!(app.main().shows("97 more messages. 2 older errors had no more room"));
+}
+
+#[gpui::test(iterations = 20)]
+fn the_time_of_a_message_runs_only_while_it_can_be_seen(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    app.main().vanish();
+    app.say("space", NoticeSeverity::Warning, "Little room");
+    app.wait(60_000);
+    app.cx.update(|cx| {
+        show("main", cx);
+        windows::to_front("main", cx);
+    });
+    assert!(app.main().shows("Little room"));
+    // The person works with another program.
+    app.go_away();
+    app.wait(60_000);
+    assert!(app.main().shows("Little room"));
+    app.cx.update(|cx| windows::to_front("main", cx));
+    // Minimised: the window is still the one in front.
+    let main = VisualTestContext::from_window(app.main().window(), &app.cx);
+    main.simulate_visibility_change(WindowVisibility::Hidden);
+    app.wait(60_000);
+    main.simulate_visibility_change(WindowVisibility::Visible);
+    app.wait(4900);
+    assert!(app.main().shows("Little room"));
+    app.wait(200);
+    assert!(!app.main().shows("Little room"));
+}
+
+#[gpui::test(iterations = 20)]
+fn a_message_of_the_quiet_hours_waits_for_the_person(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    app.go_away();
+    app.settings.set(OsSettings {
+        level: OsLevel::All,
+        quiet_hours: Some(around_now()),
+        ..OsSettings::default()
+    });
+    app.say("a", NoticeSeverity::Warning, "First");
+    app.wait(20_000);
+    app.cx.update(|cx| windows::to_front("main", cx));
+    app.settings.set(OsSettings::default());
+    assert!(app.main().shows("First"));
+    app.wait(60_000);
+    // It was seen, so nothing has to be told.
+    assert!(app.system.shown().is_empty());
+}
+
+#[gpui::test(iterations = 20)]
+fn what_somebody_reads_stays_open_and_in_its_place(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    let long = "The server took the file and then said nothing for a long time. ".repeat(9);
+    let again = || message("server", NoticeSeverity::Error, "No answer").body(long.clone());
+    app.post(again());
+    app.main().click("notice-whole-1").point_at("notice-card-1", 0.0, 0.0);
+    let place = || app.main().bounds("notice-card-1").unwrap();
+    let before = place();
+    app.post(again());
+    assert_eq!((place().bottom(), place().size.width), (before.bottom(), before.size.width));
+    assert!(place().size.height >= before.size.height, "the count may take a line");
+    let before = place();
+    for cause in ["a", "b", "c", "d"] {
+        app.say(cause, NoticeSeverity::Error, cause);
+        assert_eq!(place(), before);
+    }
+    assert!(app.main().shows("2 more messages"));
+}
+
+#[gpui::test]
+fn in_a_narrow_window_a_title_is_whole_or_can_be_shown(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    app.main().resize(420.0, 400.0);
+    for (n, (title, cut)) in [("Failed", false), ("The report of the quarter failed", true)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut new = report(title);
+        new.title = title.to_owned();
+        app.post(new);
+        let shows = |part: &str| app.main().shows(&format!("notice-{part}-{}", n + 1));
+        assert_eq!((shows("whole"), shows("primary")), (cut, !cut), "{title}");
+    }
+    app.main().click("notice-whole-2");
+    assert!(app.main().shows("notice-primary-2"));
+    // A second button has no room, so there is a way to it.
+    app.post(report("two").secondary(NoticeAction::new("later")));
+    assert!(app.main().shows("notice-whole-3"));
+}
+
+/// The role of the part with this label, anywhere below `node`.
+fn role(node: &serde_json::Value, label: &str) -> Option<String> {
+    match node {
+        serde_json::Value::Object(fields) if fields.get("label").is_some_and(|l| l == label) => {
+            Some(fields.get("role")?.as_str()?.to_owned())
+        }
+        serde_json::Value::Object(fields) => fields.values().find_map(|v| role(v, label)),
+        serde_json::Value::Array(all) => all.iter().find_map(|v| role(v, label)),
+        _ => None,
+    }
+}
+
+#[gpui::test]
+fn who_does_not_see_a_message_hears_what_it_is(cx: &mut TestAppContext) {
+    let app = App::new(cx);
+    app.say("a", NoticeSeverity::Success, "Copied");
+    app.post(message("b", NoticeSeverity::Error, "Not saved").body("The disk is full."));
+    let page = app.main();
+    page.shows("notices");
+    let mut cx = VisualTestContext::from_window(page.window(), &app.cx);
+    cx.simulate_accessibility_activation();
+    page.shows("notices");
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json()).unwrap();
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let role = |label: &str| role(&tree, label);
+    assert_eq!(role("Done: Copied"), Some("Status".into()));
+    assert_eq!(role("Error: Not saved. The disk is full."), Some("Alert".into()));
+}
+
+/// A program whose button "Save again" does `run`.
+fn with_save_again(
+    cx: &TestAppContext,
+    run: impl Fn(&mut gpui::App) + 'static,
+    toaster: fn(&mut gpui::App) -> Arc<dyn Toaster>,
+) -> TestAppContext {
+    let again = Action::new("again", "Save again", move |_, cx| {
+        run(cx);
+        Ok(())
+    });
+    let program = Program {
+        show: Box::new(|cx| show("main", cx)),
+        actions: vec![again],
+        settings: SharedOsSettings::default(),
+    };
+    start(cx, Look::new(Accent::GRAPHITE), |cx| {
+        let toaster = toaster(cx);
+        notices::start(program, toaster, cx);
+    })
+}
+
+#[gpui::test(iterations = 20)]
+fn an_action_that_posts_the_message_again_keeps_it(cx: &mut TestAppContext) {
+    let failed = || message("save", NoticeSeverity::Error, "Not saved").primary(NoticeAction::new("again"));
+    let native = |cx: &mut gpui::App| -> Arc<dyn Toaster> { Arc::new(notices::Native::new("a.b.c", "Name", cx)) };
+    let cx = with_save_again(cx, move |cx| notices::post(failed(), cx), native);
+    cx.update(|cx| show("main", cx));
+    cx.run_until_parked();
+    cx.update(|cx| windows::to_front("main", cx));
+    cx.run_until_parked();
+    let page = Page::new("main", cx.read(|cx| windows::get("main", cx)).unwrap(), &cx);
+    page.shows("notices");
+    cx.update(|cx| notices::post(failed(), cx));
+    page.click("notice-primary-1");
+    assert!(page.shows("Not saved (×2)"));
+    // The person looks at this window: it was posted by a click in it.
+    assert!(cx.shown_system_notifications().is_empty());
+}
+
+#[gpui::test(iterations = 20)]
+fn the_system_gets_a_message_with_its_buttons_and_gives_it_back_when_it_is_over(cx: &mut TestAppContext) {
+    let done = Rc::<Cell<u32>>::default();
+    let count = done.clone();
+    let native = |cx: &mut gpui::App| -> Arc<dyn Toaster> { Arc::new(notices::Native::new("a.b.c", "Name", cx)) };
+    let cx = with_save_again(cx, move |_| count.set(count.get() + 1), native);
+    let post = |cause: &str, title: &str| {
+        let new = message(cause, NoticeSeverity::Error, title).primary(NoticeAction::new("again"));
+        cx.update(|cx| notices::post(new, cx));
+        cx.run_until_parked();
+    };
+    post("save", "Not saved");
+    post("disk", "The disk is full");
+    let shown = cx.shown_system_notifications();
+    let tags: Vec<&str> = shown.iter().map(|n| n.tag.as_ref()).collect();
+    assert_eq!((tags, shown[0].actions[0].label.as_ref()), (vec!["1:save", "2:disk"], "Save again"));
+    let press = |tag: &'static str| {
+        cx.simulate_system_notification_response(SystemNotificationResponse {
+            tag: tag.into(),
+            action_id: Some("primary".into()),
+        });
+        cx.run_until_parked();
+    };
+    // From an earlier run of the program: its number belongs to another message now.
+    press("1:yesterday");
+    assert_eq!(done.get(), 0);
+    press("1:save");
+    assert_eq!(done.get(), 1);
+    cx.update(|cx| notices::resolve("disk", cx));
+    cx.run_until_parked();
+    let left = cx.delivered_system_notifications();
+    assert!(left.iter().all(|n| n.tag.as_ref() != "2:disk"));
 }

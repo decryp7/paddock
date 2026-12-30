@@ -157,7 +157,7 @@ impl RenderOnce for Frame {
         let menu = self.menu.then(|| menu(right, window, cx)).flatten();
         let shield = dialogs::shield(window, cx);
         // A dialog has room for its question only.
-        let notices = self.controls.then(|| notices::area(self.status.is_some(), window, cx)).flatten();
+        let notices = notices::area(self.controls, self.status.is_some(), window, cx);
         let activities: Vec<_> = self.activities.into_iter().map(|a| a.render(window, cx)).collect();
         let t = Theme::get(cx);
         let c = &t.colors;

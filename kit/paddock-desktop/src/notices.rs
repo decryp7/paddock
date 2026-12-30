@@ -21,12 +21,12 @@ use gpui::text::t;
 use gpui::theme::{Colors, Theme};
 use gpui::{
     AnyElement, App, FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, WindowId, accesskit::Role, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowId, accesskit::Role, div, prelude::FluentBuilder, px,
 };
 use paddock_health::notify::NotificationCentre;
 use paddock_health::notify::os::{ActionLabels, Click, DIGEST_CAUSE, OsLevel, OsNotifier, Outcome, Skip, Slot, Target};
 use showing::{Holds, Showing, Shown};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -87,8 +87,7 @@ struct Notices {
     os: Rc<OsNotifier>,
     program: Rc<Program>,
     showing: Showing,
-    /// The windows that show messages.
-    windows: HashSet<WindowId>,
+    windows: HashMap<WindowId, Look>,
     /// Until the next message goes.
     timer: Option<Task<()>>,
     /// Until the quiet hours are over, while something is held back.
@@ -97,6 +96,25 @@ struct Notices {
 }
 
 impl Global for Notices {}
+
+impl Notices {
+    /// The person has done with a message. It stays in the list, as read.
+    fn close(&mut self, id: NoticeId) {
+        self.centre.mark_read("", id);
+        self.showing.close(id);
+    }
+}
+
+/// What is known of a window, noted when it is drawn. GPUI tells nothing of a window that is just being changed, so it can't be asked.
+struct Look {
+    /// It shows messages; a dialog doesn't.
+    shows: bool,
+    /// The person works with it.
+    active: bool,
+    /// It is on the screen, neither hidden nor minimised.
+    visible: bool,
+    _watch: Subscription,
+}
 
 /// Begins to show messages. `toaster` shows the system's notifications: [`Native`], or one in memory for a test.
 pub fn start(program: Program, toaster: Arc<dyn Toaster>, cx: &mut App) {
@@ -120,7 +138,7 @@ pub fn start(program: Program, toaster: Arc<dyn Toaster>, cx: &mut App) {
         os: Rc::new(os),
         program: Rc::new(program),
         showing: Showing::default(),
-        windows: HashSet::new(),
+        windows: HashMap::new(),
         timer: None,
         quiet: None,
         _clicks: clicks,
@@ -139,6 +157,7 @@ pub fn post(new: NewNotice, cx: &mut App) {
         return;
     }
     let notice = posted.notice;
+    notices.showing.lost += posted.lost.len();
     if !notice.cause.starts_with(HEALTH) {
         notices.showing.show(notice.id, notice.severity < NoticeSeverity::Error);
     }
@@ -148,30 +167,38 @@ pub fn post(new: NewNotice, cx: &mut App) {
     settle(cx);
 }
 
-/// The cause is over: its message goes.
+/// The cause is over: its message goes, and the system's notification of it.
 pub fn resolve(cause: &str, cx: &mut App) {
-    if cx.try_global::<Notices>().is_some_and(|n| n.centre.resolve(cause)) {
+    let Some(notices) = cx.try_global::<Notices>() else { return };
+    let all = notices.centre.snapshot("").notices;
+    if let Some(notice) = all.iter().find(|n| n.cause == cause) {
+        notices.centre.resolve(cause);
+        notices.os.toaster().withdraw(notice.id, cause);
         settle(cx);
     }
 }
 
 /// Whether the person has a window before them that shows messages, or a dialog of one.
-fn is_seen(cx: &mut App) -> bool {
+fn is_seen(cx: &App) -> bool {
     let Some(window) = cx.active_window() else { return false };
-    let shows = cx.global::<Notices>().windows.contains(&window.window_id()) || dialogs::asks(window, cx);
     // One that closed just now shows nothing.
-    shows && window.update(cx, |_, w, _| w.is_visible()).unwrap_or(false)
+    let known = cx.global::<Notices>().windows.get(&window.window_id());
+    cx.windows().contains(&window) && known.is_some_and(|w| w.visible && (w.shows || dialogs::asks(window, cx)))
 }
 
 /// Takes away what is over, draws the windows and waits for the next time that a message goes.
 fn settle(cx: &mut App) {
     let now = cx.background_executor().now();
     let open: HashSet<WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();
+    let looks = is_seen(cx);
     let notices = cx.global_mut::<Notices>();
-    notices.windows.retain(|w| open.contains(w));
+    notices.windows.retain(|w, _| open.contains(w));
     let Notices { showing, centre, .. } = notices;
     showing.keep(|w| open.contains(&w), |id| centre.find(id).is_some());
-    let next = showing.settle(now);
+    let (gone, next) = showing.settle(now, looks);
+    for id in gone {
+        centre.mark_read("", id);
+    }
     let timer = next.map(|at| {
         cx.spawn(async move |cx| {
             cx.background_executor().timer(at.saturating_duration_since(now)).await;
@@ -228,7 +255,6 @@ fn clicked(click: Click, cx: &mut App) {
     let acts = match (click.target, &there) {
         (Target::Button(slot), Some(_)) => act(click.notice, slot, cx),
         (Target::Toast, Some(notice)) => {
-            notices.centre.mark_read("", notice.id);
             // Whoever asked for it reads it as long as they like.
             notices.showing.show(notice.id, false);
             false
@@ -245,6 +271,7 @@ fn clicked(click: Click, cx: &mut App) {
 fn act(id: NoticeId, slot: Slot, cx: &mut App) -> bool {
     let notices = cx.global::<Notices>();
     let notice = notices.centre.find(id);
+    let count = notice.as_ref().map(|n| n.count);
     let Some(action) = notice.as_ref().and_then(|n| slot.action(n)).cloned() else {
         return false;
     };
@@ -254,10 +281,9 @@ fn act(id: NoticeId, slot: Slot, cx: &mut App) -> bool {
     let done = run(&action, cx);
     let notices = cx.global_mut::<Notices>();
     match &done {
-        Ok(()) => {
-            notices.centre.mark_read("", id);
-            notices.showing.close(id);
-        }
+        // It may have posted the same message again, and then that is news.
+        Ok(()) if notices.centre.find(id).map(|n| n.count) == count => notices.close(id),
+        Ok(()) => {}
         Err(why) => notices.showing.fail(id, why.clone()),
     }
     settle(cx);
@@ -271,17 +297,47 @@ fn change(id: NoticeId, cx: &mut App, change: impl FnOnce(&mut Shown)) {
     cx.refresh_windows();
 }
 
-/// The messages of a window, in its lower right corner. They leave the status bar and the buttons at a page's end free.
-pub(crate) fn area(status_bar: bool, window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
-    let here = window.window_handle().window_id();
-    if !cx.try_global::<Notices>()?.windows.contains(&here) {
-        cx.global_mut::<Notices>().windows.insert(here);
+/// Notes whether a window can be seen. When that is new, the time of the messages runs or stops.
+fn look(shows: bool, window: &Window, cx: &mut App) {
+    let (here, active, visible) = (window.window_handle().window_id(), window.is_window_active(), window.is_visible());
+    let known = &mut cx.global_mut::<Notices>().windows;
+    match known.get_mut(&here) {
+        Some(w) if (w.active, w.visible) == (active, visible) => return,
+        Some(w) => (w.active, w.visible) = (active, visible),
+        None => {
+            // A window that is hidden is not drawn, so it says so itself.
+            let watch = window.observe_window_visibility(move |visibility, _, cx| {
+                if let Some(w) = cx.global_mut::<Notices>().windows.get_mut(&here) {
+                    w.visible = visibility.is_visible();
+                }
+                cx.defer(settle);
+            });
+            let look = Look {
+                shows,
+                active,
+                visible,
+                _watch: watch,
+            };
+            known.insert(here, look);
+        }
+    }
+    cx.defer(settle);
+}
+
+/// The messages of a window, in its lower right corner. They leave the status bar and the buttons at a page's end free. A dialog has room for
+/// its question only and `shows` none.
+pub(crate) fn area(shows: bool, status_bar: bool, window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
+    cx.try_global::<Notices>()?;
+    look(shows, window, cx);
+    if !shows {
+        return None;
     }
     let notices = cx.global::<Notices>();
     let covered = notices.showing.covered();
     let program = notices.program.clone();
+    let lost = notices.showing.lost;
     // The newest is on top: there the area begins when it has to be scrolled, and the others stay where they are.
-    let seen = notices.showing.seen().iter().rev();
+    let seen = notices.showing.seen();
     let cards: Vec<Card> = seen
         .filter_map(|shown| Card::of(notices.centre.find(shown.id)?, shown, &program))
         .collect();
@@ -296,19 +352,25 @@ pub(crate) fn area(status_bar: bool, window: &mut Window, cx: &mut App) -> Optio
     let bar = if status_bar { theme.layout.statusbar_height } else { px(0.0) };
     let bottom = bar + theme.layout.page_footer_safe + space.s2;
     let cards: Vec<_> = cards.into_iter().map(|card| card.render(width, narrow, window, cx)).collect();
-    let more = match covered {
+    let count = |n: usize, one: SharedString, some: SharedString| match n {
         0 => None,
-        1 => Some(t("notice-more-one")),
-        _ => Some(t("notice-more-some").replace("{count}", &covered.to_string()).into()),
+        1 => Some(one.to_string()),
+        _ => Some(some.replace("{count}", &n.to_string())),
     };
-    let more = more.map(|text: SharedString| {
+    let more = [
+        count(covered, t("notice-more-one"), t("notice-more-some")),
+        count(lost, t("notice-lost-one"), t("notice-lost-some")),
+    ];
+    let more: Vec<String> = more.into_iter().flatten().collect();
+    let text = more.join(". ");
+    let more = (!text.is_empty()).then(|| {
         surface(&theme)
             .debug_selector(|| "notices-more".into())
             .self_end()
             .px(space.s2)
             .text_size(theme.text.caption.size)
             .text_color(theme.colors.text_muted)
-            .child(text)
+            .child(div().debug_selector(|| text.clone()).child(text.clone()))
     });
     Some(
         div()
@@ -323,8 +385,9 @@ pub(crate) fn area(status_bar: bool, window: &mut Window, cx: &mut App) -> Optio
             .flex()
             .flex_col()
             .gap(space.s2)
-            .children(cards)
-            .children(more),
+            // Above the others, for what comes and goes there moves no message.
+            .children(more)
+            .children(cards),
     )
 }
 
@@ -392,7 +455,14 @@ impl Card {
         let room = (width - beside).max(px(1.0));
         let cut = |text: &SharedString, weight, lines| is_cut(text, weight, theme.text.body.size, room, lines, window);
         let is_long = if line {
-            !body.is_empty() || cut(&title, FontWeight::SEMIBOLD, 1)
+            // The button beside the words takes its room too, and a second one has none.
+            let button = self.buttons.first().map_or(px(0.0), |(_, label)| {
+                let text = wide(label, FontWeight::MEDIUM, theme.text.body.size, window);
+                text + (space.s3 + px(1.0)) * 2.0 + space.s2
+            });
+            let room = (room - button).max(px(1.0));
+            let cut = is_cut(&title, FontWeight::SEMIBOLD, theme.text.body.size, room, 1, window);
+            !body.is_empty() || self.buttons.len() > 1 || cut
         } else {
             cut(&title, FontWeight::SEMIBOLD, TITLE_LINES) || cut(&body, FontWeight::NORMAL, BODY_LINES)
         };
@@ -429,7 +499,8 @@ impl Card {
         hold(
             id,
             Holds::Focus(window.window_handle().window_id()),
-            focuses.iter().any(|f| f.is_focused(window)),
+            // A click leaves the focus on a button, and that is no reading.
+            window.last_input_was_keyboard() && focuses.iter().any(|f| f.is_focused(window)),
             window,
             cx,
         );
@@ -447,7 +518,7 @@ impl Card {
             .hover(|s| s.bg(c.hover).text_color(c.text))
             .active(|s| s.bg(c.pressed))
             .on_click(move |_, _, cx| {
-                cx.global_mut::<Notices>().showing.close(id);
+                cx.global_mut::<Notices>().close(id);
                 settle(cx);
             })
             .child(Icon::new(IconName::Close).size(px(14.0)))
@@ -532,6 +603,13 @@ fn hold(id: NoticeId, who: Holds, on: bool, window: &Window, cx: &mut App) {
             settle(cx);
         });
     }
+}
+
+/// How wide a text is in one line.
+fn wide(text: &SharedString, weight: FontWeight, size: Pixels, window: &Window) -> Pixels {
+    let mut run = window.text_style().to_run(text.len());
+    run.font.weight = weight;
+    window.text_system().shape_line(text.clone(), size, &[run], None).width()
 }
 
 /// Whether `text` needs more than `lines` lines of this width.

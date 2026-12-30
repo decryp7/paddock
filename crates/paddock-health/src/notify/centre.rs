@@ -278,6 +278,16 @@ impl NewNotice {
     }
 }
 
+/// `s` as one line of at most `max` characters, with an ellipsis when it is cut: nobody takes a part for the whole.
+pub(crate) fn one_line(s: &str, max: usize) -> String {
+    let whole = clean(s, usize::MAX);
+    if whole.chars().count() <= max {
+        return whole;
+    }
+    let cut: String = whole.chars().take(max.saturating_sub(1)).collect();
+    format!("{}\u{2026}", cut.trim_end())
+}
+
 /// One line of plain text: tabs and newlines become spaces, other control characters go, at most `max` characters.
 pub(crate) fn clean(s: &str, max: usize) -> String {
     s.chars()
@@ -297,6 +307,8 @@ pub struct Posted {
     pub merged: bool,
     /// A `once` message that was already there: nothing changed.
     pub unchanged: bool,
+    /// Errors that nobody had read and that went because the list was full.
+    pub lost: Vec<Notice>,
 }
 
 /// One list of messages (the app's, or one window's project), oldest first.
@@ -332,8 +344,8 @@ impl Centre {
         } else {
             key
         };
-        let title = clean(&new.title, MAX_TITLE);
-        let body = clean(&new.body, MAX_BODY);
+        let title = one_line(&new.title, MAX_TITLE);
+        let body = one_line(&new.body, MAX_BODY);
         let code = new.code.map(|c| clean(&c, MAX_KEY));
         let (primary, secondary, tertiary) = (
             new.primary.map(NoticeAction::bounded),
@@ -346,6 +358,7 @@ impl Centre {
                     notice: self.notices[i].clone(),
                     merged: true,
                     unchanged: true,
+                    lost: Vec::new(),
                 };
             }
             let mut n = self.notices.remove(i);
@@ -365,6 +378,7 @@ impl Centre {
                 notice: n,
                 merged: true,
                 unchanged: false,
+                lost: Vec::new(),
             };
         }
         let source = clean(new.source.as_str(), MAX_KEY);
@@ -391,11 +405,12 @@ impl Centre {
             scope: new.scope,
         };
         self.notices.push(n.clone());
-        self.trim();
+        let lost = self.trim();
         Posted {
             notice: n,
             merged: false,
             unchanged: false,
+            lost,
         }
     }
 
@@ -417,12 +432,23 @@ impl Centre {
         Some(self.notices.remove(i))
     }
 
-    /// Over the cap: the oldest read messages go first, then the oldest unread ones.
-    fn trim(&mut self) {
+    /// Over the cap: the oldest read messages go first, then the oldest unread ones that are no error, and only then the
+    /// oldest error. Returns the errors that nobody had read.
+    fn trim(&mut self) -> Vec<Notice> {
+        let mut lost = Vec::new();
         while self.notices.len() > self.cap {
-            let i = self.notices.iter().position(|n| n.read).unwrap_or(0);
-            self.notices.remove(i);
+            let read = self.notices.iter().position(|n| n.read);
+            let small = || {
+                self.notices
+                    .iter()
+                    .position(|n| n.severity < NoticeSeverity::Error)
+            };
+            let gone = self.notices.remove(read.or_else(small).unwrap_or(0));
+            if !gone.read && gone.severity >= NoticeSeverity::Error {
+                lost.push(gone);
+            }
         }
+        lost
     }
 
     /// Marks one message read. False when it is not here.
@@ -612,6 +638,43 @@ mod tests {
     }
 
     #[test]
+    fn an_unread_error_is_the_last_to_go() {
+        let post = |c: &mut Centre, i: u64, severity| {
+            c.post(
+                NewNotice::new(format!("c:{i}"), "job", severity, "t", NoticeScope::App),
+                NoticeId(i),
+                i as i64,
+            )
+        };
+        let ids = |c: &Centre| -> Vec<u64> { c.notices().iter().map(|n| n.id.0).collect() };
+        let (error, done) = (NoticeSeverity::Error, NoticeSeverity::Success);
+        let mut c = Centre::new(3);
+        for (i, severity) in [(1, error), (2, done), (3, error), (4, done)] {
+            assert!(post(&mut c, i, severity).lost.is_empty());
+        }
+        assert_eq!(ids(&c), [1, 3, 4]);
+        c.mark_read(NoticeId(3));
+        assert!(post(&mut c, 5, error).lost.is_empty());
+        assert_eq!(
+            ids(&c),
+            [1, 4, 5],
+            "a read error goes before what nobody read"
+        );
+        assert!(post(&mut c, 6, NoticeSeverity::Critical).lost.is_empty());
+        assert_eq!(ids(&c), [1, 5, 6]);
+        // Only unread errors are left, and the caller hears of it.
+        assert_eq!(
+            post(&mut c, 7, error)
+                .lost
+                .iter()
+                .map(|n| n.id.0)
+                .collect::<Vec<_>>(),
+            [1]
+        );
+        assert_eq!(ids(&c), [5, 6, 7]);
+    }
+
+    #[test]
     fn read_state_dismissal_and_cleaning() {
         let mut c = Centre::new(10);
         let p = c.post(
@@ -630,6 +693,7 @@ mod tests {
         );
         assert_eq!(p.notice.title, "Plugin quarantined");
         assert_eq!(p.notice.body.chars().count(), MAX_BODY);
+        assert!(p.notice.body.ends_with("x\u{2026}"), "a cut text says so");
         assert_eq!(p.notice.cause, "plugin:p");
         assert_eq!(p.notice.code.as_deref(), Some("plugin.quarantined"));
         c.post(

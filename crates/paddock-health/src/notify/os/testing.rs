@@ -1,13 +1,14 @@
 //! A [`Toaster`] that shows nothing: it records the toasts, can be told to fail, and plays clicks back. Public so an
 //! app's wiring tests use the same fake (rule 7: tests never post real notifications).
 
-use super::{Click, ClickSink, OsToast, Permission, ToastError, Toaster};
+use super::{Click, ClickSink, NoticeId, OsToast, Permission, ToastError, Toaster};
 use std::sync::Mutex;
 
 /// Records toasts instead of showing them.
 #[derive(Default)]
 pub struct FakeToaster {
     shown: Mutex<Vec<OsToast>>,
+    withdrawn: Mutex<Vec<NoticeId>>,
     sink: Mutex<Option<ClickSink>>,
     failing: Mutex<Option<String>>,
     permission: Mutex<Option<Permission>>,
@@ -23,6 +24,11 @@ impl FakeToaster {
     /// The toasts shown so far.
     pub fn shown(&self) -> Vec<OsToast> {
         lock(&self.shown).clone()
+    }
+
+    /// The messages whose toasts were taken away.
+    pub fn withdrawn(&self) -> Vec<NoticeId> {
+        lock(&self.withdrawn).clone()
     }
 
     /// Makes the next toasts fail with `reason` (`None`: succeed again).
@@ -59,6 +65,10 @@ impl Toaster for FakeToaster {
         }
         lock(&self.shown).push(toast.clone());
         Ok(())
+    }
+
+    fn withdraw(&self, notice: NoticeId, _: &str) {
+        lock(&self.withdrawn).push(notice);
     }
 
     fn subscribe(&self, sink: ClickSink) {

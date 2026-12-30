@@ -206,9 +206,9 @@ fn the_messages_look_as_stored() -> Result<(), NotMeasured> {
         studio.picture(window)?;
         // The place "Messages", then "Save again" and "Show all" of the last message.
         studio.click(window, 28.0, 182.0);
-        studio.click(window, 705.0, 351.0);
+        studio.click(window, 705.0, 379.0);
         is_as_stored(&format!("messages{end}"), &studio.picture(window)?)?;
-        studio.click(window, 705.0, 390.0);
+        studio.click(window, 705.0, 415.0);
         studio
             .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(420.0), px(560.0)))))
             .unwrap();

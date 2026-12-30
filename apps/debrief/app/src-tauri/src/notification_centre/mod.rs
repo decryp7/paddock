@@ -138,6 +138,12 @@ impl NotificationCentre {
         if posted.unchanged {
             return posted;
         }
+        if !posted.lost.is_empty() {
+            log::warn!(
+                "The list of notifications is full: {} errors that nobody read were dropped, the oldest first.",
+                posted.lost.len()
+            );
+        }
         let (source, severity) = (format!("{:?}", posted.notice.source), format!("{:?}", posted.notice.severity));
         let count = posted.notice.count.to_string();
         crate::activity::domain_event(

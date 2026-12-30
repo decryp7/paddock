@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### An unread error is the last notification to go (roadmap 1928)
+
+- The notification list keeps a number of messages. When it is full, read ones go first, then unread ones that are no error, and an unread error only when nothing else is left; the log says so then, and
+  `Posted::lost` names it. Before, the oldest unread message went, whatever it said. Debrief's own copy does the same.
+- A title or a text that is longer than the list keeps ends in "…". Before, it stopped in the middle and looked whole.
+- `Toaster::withdraw` takes a system notification away when its cause is over. Without an implementation it does nothing, as before.
+
 ### A conformance run names the new files that it left out (roadmap 1892)
 
 - `./dev conformance`, `./dev check run` and `paddock-conformance` read what git tracks. When there are new files that git doesn't track yet, one line at the end names them (20 at most) and says

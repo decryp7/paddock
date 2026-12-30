@@ -1,6 +1,7 @@
 # The kit's clippy configuration: the family preset (lint/clippy.toml) and, first, the kit's own entries.
 # paddock-kit/tests/it/bans.rs calls each of these, so a wrong or missing entry is red.
 disallowed-methods = [
+    { path = "gpui::App::show_system_notification", reason = "a message is posted with paddock_desktop::notices, which knows the quiet hours, the limits and the level" },
     { path = "gpui::App::open_window", reason = "open a window through paddock_desktop::windows, the one place that holds the cure for the hang after about 64 windows on macOS" },
     { path = "gpui::AsyncApp::open_window", reason = "open a window through paddock_desktop::windows, the one place that holds the cure for the hang after about 64 windows on macOS" },
     { path = "gpui_kit::open_window", reason = "open a window through paddock_desktop::windows, the one place that holds the cure for the hang after about 64 windows on macOS" },

@@ -233,6 +233,13 @@ impl NotificationCentre {
                 p
             }
         };
+        if !posted.lost.is_empty() {
+            log::warn!(
+                target: "paddock_health",
+                "The list of notifications is full: {} errors that nobody read were dropped, the oldest first.",
+                posted.lost.len()
+            );
+        }
         if !posted.unchanged {
             let n = &posted.notice;
             log::info!(

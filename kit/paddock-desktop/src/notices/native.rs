@@ -11,20 +11,31 @@ use paddock_health::notify::centre::NoticeId;
 use paddock_health::notify::os::{Click, ClickSink, OsToast, Target, ToastError, Toaster};
 use std::sync::{Arc, OnceLock};
 
+/// What the system is asked for, in this order.
+enum Ask {
+    Show(SystemNotification),
+    /// Takes away the notification with this tag.
+    Withdraw(String),
+}
+
 /// Shows notifications of the system. Make it once, before the first window opens.
 pub struct Native {
-    show: UnboundedSender<SystemNotification>,
+    ask: UnboundedSender<Ask>,
     clicks: Arc<OnceLock<ClickSink>>,
 }
 
 impl Native {
     /// `id` and `name` are the program's.
+    #[expect(clippy::disallowed_methods, reason = "the one place that talks to the system")]
     pub fn new(id: &str, name: &str, cx: &mut App) -> Self {
         cx.set_app_identity(id, name);
-        let (show, mut asked) = unbounded();
+        let (ask, mut asked) = unbounded();
         cx.spawn(async move |cx| {
-            while let Some(notification) = asked.next().await {
-                cx.update(|cx| cx.show_system_notification(notification));
+            while let Some(ask) = asked.next().await {
+                cx.update(|cx| match ask {
+                    Ask::Show(notification) => cx.show_system_notification(notification),
+                    Ask::Withdraw(tag) => cx.dismiss_system_notification(&tag).detach(),
+                });
             }
         })
         .detach();
@@ -35,7 +46,7 @@ impl Native {
             (Some(click), Some(sink)) => sink(click),
             _ => super::show_program(cx),
         });
-        Self { show, clicks }
+        Self { ask, clicks }
     }
 }
 
@@ -51,7 +62,13 @@ impl Toaster for Native {
             body: toast.body.clone().into(),
             actions: actions.collect(),
         };
-        self.show.unbounded_send(notification).map_err(|e| ToastError(e.to_string()))
+        let asked = self.ask.unbounded_send(Ask::Show(notification));
+        asked.map_err(|e| ToastError(e.to_string()))
+    }
+
+    fn withdraw(&self, notice: NoticeId, cause: &str) {
+        // Nobody listens only when the program ends.
+        let _ = self.ask.unbounded_send(Ask::Withdraw(tag(notice, cause)));
     }
 
     fn subscribe(&self, sink: ClickSink) {
