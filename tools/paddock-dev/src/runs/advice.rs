@@ -46,11 +46,12 @@ pub struct Tip {
 /// What would have made it shorter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum What {
-    /// Had this work been done before the run began, in words that go on from "was": `building ...`.
+    /// Had this work been over before the run began, in the words of the log: `building ...`. That it could have been is not said: nobody can
+    /// build beforehand what this commit itself changed.
     Before(Shown),
     /// Had this machine, which had room, taken one more job at a time.
     Place(Shown),
-    /// The same of a machine of which nobody knows whether it had room.
+    /// The same of a machine of which nobody knows whether it had room all that time.
     PlaceNotKnown(Shown),
 }
 
@@ -92,28 +93,36 @@ pub(super) struct Spent {
 pub(super) struct NoPlace {
     /// The job.
     pub job: usize,
-    /// How much of the machine was busy in that time, in hundredths.
-    pub busy: Known<u64>,
+    /// Whether the machine had room for one more job in all that time.
+    pub room: Known<bool>,
 }
 
 /// What would have made `run` shorter. `jobs` are its jobs by their places, then the others around it.
-pub(super) fn faster(jobs: &[schedule::Job], run: u64, spent: &[Spent], places: &[NoPlace], show: impl Fn(&str) -> Shown) -> Vec<Tip> {
+///
+/// # Errors
+///
+/// Nothing was found, and the run played again is so far from the real one that this says nothing: it waited for something that no job shows.
+pub(super) fn faster(
+    jobs: &[schedule::Job],
+    run: u64,
+    spent: &[Spent],
+    places: &[NoPlace],
+    show: impl Fn(&str) -> Shown,
+) -> Known<Vec<Tip>> {
     let slots = schedule::seen_at_once(jobs);
     let end = |slots: &BTreeMap<String, usize>, change: &Change, waits| what_if(jobs, slots, change, waits).run_end(jobs, run);
     let real = schedule::of_run(jobs, run).map(|i| jobs[i].end).max();
     let (Some(real), Some(replayed)) = (real, end(&slots, &Change::default(), Waits::Replayed)) else {
-        return Vec::new();
+        return Err("its jobs can't be played again".into());
     };
     // A run that is played again without a change does not end as the real one did. Less than that is nothing that playing could tell.
     let off = (real - replayed).abs();
+    let far = || format!("worked out again, this run ends {} from its real end", length(off));
     let tip = |what, jobs, saving: Saving| {
         let saves = if off < saving.most {
             Ok(saving)
         } else {
-            Err(show(&format!(
-                "worked out again, this run ends {} from its real end, and this would save no more than that",
-                length(off)
-            )))
+            Err(show(&format!("{}, and this would save no more than that", far())))
         };
         (saving.most >= LEAST).then_some((saving.most, Tip { what, jobs, saves }))
     };
@@ -138,14 +147,14 @@ pub(super) fn faster(jobs: &[schedule::Job], run: u64, spent: &[Spent], places: 
     let machines: BTreeSet<&str> = places.iter().map(|p| jobs[p.job].pool.as_str()).collect();
     for machine in machines {
         let of = || places.iter().filter(|p| jobs[p.job].pool == machine);
-        if of().any(|p| p.busy.as_ref().is_ok_and(|busy| *busy > ROOM)) {
+        if of().any(|p| p.room == Ok(false)) {
             continue;
         }
         let mut one_more = slots.clone();
         *one_more.entry(machine.to_string()).or_default() += 1;
         let most = end(&one_more, &Change::default(), Waits::Replayed).map_or(0, |with| (replayed - with).max(0));
         // One more job at a time makes the others slower, and by how much nobody can say.
-        let unread = of().find_map(|p| p.busy.as_ref().err());
+        let unread = of().find_map(|p| p.room.as_ref().err());
         let what = if unread.is_some() { What::PlaceNotKnown } else { What::Place }(show(machine));
         let found = tip(what, of().map(|p| JobAt(p.job)).collect(), Saving { least: 0, most });
         tips.extend(found.map(|(most, tip)| {
@@ -153,20 +162,26 @@ pub(super) fn faster(jobs: &[schedule::Job], run: u64, spent: &[Spent], places: 
             (most, Tip { saves, ..tip })
         }));
     }
+    if tips.is_empty() && off >= LEAST {
+        return Err(show(&far()));
+    }
     tips.sort_by_key(|(most, _)| std::cmp::Reverse(*most));
-    tips.into_iter().map(|(_, tip)| tip).collect()
+    Ok(tips.into_iter().map(|(_, tip)| tip).collect())
 }
 
-/// How much of a machine was busy from `from` to `to`, in hundredths, by its curve.
-pub(super) fn busy_then(curve: &Curve, from: Micros, to: Micros) -> Known<u64> {
+/// Whether a machine had room for one more job at each moment from `from` to `to`, by its curve. One moment without room is enough for a no.
+pub(super) fn had_room(curve: &Curve, from: Micros, to: Micros) -> Known<bool> {
     let all = curve.all.clone()?.max(1);
     let begins = (0..).map(|n| curve.from + n * curve.every);
     let then = curve.busy.iter().zip(begins).filter(|(_, at)| *at < to && at + curve.every > from);
-    let values: Option<Vec<u64>> = then.map(|(busy, _)| *busy).collect();
-    match values {
-        Some(values) if !values.is_empty() => Ok(values.iter().sum::<u64>() / values.len() as u64 * 100 / all),
-        _ => Err("nobody looked the whole time".into()),
+    let then: Vec<Option<u64>> = then.map(|(busy, _)| *busy).collect();
+    if then.iter().flatten().any(|busy| busy * 100 / all > ROOM) {
+        return Ok(false);
     }
+    if then.is_empty() || then.contains(&None) {
+        return Err("nobody looked the whole time".into());
+    }
+    Ok(true)
 }
 
 /// The work that was done more than once with the same input, from the records of the jobs.

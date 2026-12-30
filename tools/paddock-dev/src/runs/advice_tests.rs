@@ -44,8 +44,12 @@ fn spent(job: usize, what: &str, minutes: Micros) -> Spent {
 /// What, for which jobs, and how many minutes at least and at most.
 type Told = (What, Vec<usize>, Result<(Micros, Micros), String>);
 
+fn tips(jobs: &[schedule::Job], spent: &[Spent], places: &[NoPlace]) -> Known<Vec<Tip>> {
+    faster(jobs, 1, spent, places, |t| crate::shown::safe(&Default::default(), t))
+}
+
 fn asked(jobs: &[schedule::Job], spent: &[Spent], places: &[NoPlace]) -> Vec<Told> {
-    let tips = faster(jobs, 1, spent, places, |t| crate::shown::safe(&Default::default(), t));
+    let tips = tips(jobs, spent, places).unwrap();
     let saves = |t: &Tip| match &t.saves {
         Ok(s) => Ok((s.least / M, s.most / M)),
         Err(why) => Err(why.as_str().to_string()),
@@ -107,19 +111,24 @@ fn a_run_that_does_not_play_again_as_it_was_gives_no_number() {
     let all = asked(&jobs, &[spent(0, "building a", 4)], &[]);
     let why = "worked out again, this run ends 5.0 min from its real end, and this would save no more than that";
     assert_eq!(all, [(before("building a"), vec![0], Err(why.into()))]);
-    let all = asked(&jobs, &[], &[]);
-    assert_eq!(all, [], "nothing to say of");
+    // Then nothing found is no answer either: what `last` waited for may have been a place.
+    let far = || Err("worked out again, this run ends 5.0 min from its real end".into());
+    assert_eq!(tips(&jobs, &[], &[]), far());
+    let nobody_left = NoPlace { job: 3, room: Ok(true) };
+    assert_eq!(tips(&jobs, &[], &[nobody_left]), far());
+    assert_eq!(tips(&run(), &[], &[]), Ok(Vec::new()), "control");
+    assert!(tips(&[], &[], &[]).is_err(), "no job at all");
 }
 
 #[test]
 fn one_more_place_is_advice_only_on_a_machine_that_had_room() {
     let jobs = run();
-    let place = |busy: Known<u64>| [NoPlace { job: 3, busy }];
+    let place = |room: Known<bool>| [NoPlace { job: 3, room }];
     let big = || What::Place("big".into());
     // `last` would have begun after the plan, and `tests` ended at 25.
-    assert_eq!(asked(&jobs, &[], &place(Ok(ROOM))), [(big(), vec![3], Ok((0, 5)))]);
-    assert_eq!(asked(&jobs, &[], &place(Ok(ROOM + 1))), []);
-    let both = [place(Ok(10)), place(Ok(ROOM + 1))].concat();
+    assert_eq!(asked(&jobs, &[], &place(Ok(true))), [(big(), vec![3], Ok((0, 5)))]);
+    assert_eq!(asked(&jobs, &[], &place(Ok(false))), []);
+    let both = [place(Ok(true)), place(Ok(false))].concat();
     assert_eq!(asked(&jobs, &[], &both), [], "it was full once");
     let all = asked(&jobs, &[], &place(Err("no record".into())));
     assert_eq!(all, [(What::PlaceNotKnown("big".into()), vec![3], Err("no record".into()))]);
@@ -127,27 +136,29 @@ fn one_more_place_is_advice_only_on_a_machine_that_had_room() {
     let mut with_other = jobs.clone();
     with_other[2].run = 2;
     with_other[2].past = true;
-    assert_eq!(asked(&with_other, &[], &place(Ok(10))), [(big(), vec![3], Ok((0, 5)))]);
+    assert_eq!(asked(&with_other, &[], &place(Ok(true))), [(big(), vec![3], Ok((0, 5)))]);
 }
 
 #[test]
-fn how_busy_a_machine_was_is_the_average_of_that_time_and_a_gap_in_it_is_not_known() {
+fn a_machine_had_room_only_when_it_had_it_at_each_moment_and_a_gap_is_not_known() {
     let mut curve = Curve {
         machine: "big".into(),
         from: 100,
         to: 140,
         every: 10,
-        busy: vec![Some(1600), Some(400), Some(800), None],
+        busy: vec![Some(1216), Some(400), Some(1200), None],
         most: 1600,
         all: Ok(1600),
     };
-    assert_eq!(busy_then(&curve, 110, 130), Ok(37));
-    assert_eq!(busy_then(&curve, 109, 130), Ok(58), "the first one touches it too");
+    assert_eq!(had_room(&curve, 110, 130), Ok(true), "75 of 100 are busy at most");
+    // 76, 25 and 75 are 59 on average.
+    assert_eq!(had_room(&curve, 109, 130), Ok(false), "the first one touches it too");
+    assert_eq!(had_room(&curve, 100, 140), Ok(false), "it was full once, whatever the gap was");
     let gap = Err("nobody looked the whole time".into());
-    assert_eq!(busy_then(&curve, 110, 131), gap);
-    assert_eq!(busy_then(&curve, 140, 150), gap, "after its end");
+    assert_eq!(had_room(&curve, 110, 131), gap);
+    assert_eq!(had_room(&curve, 140, 150), gap, "after its end");
     curve.all = Err("no record says it".into());
-    assert_eq!(busy_then(&curve, 110, 130), Err("no record says it".into()));
+    assert_eq!(had_room(&curve, 110, 130), Err("no record says it".into()));
 }
 
 #[test]

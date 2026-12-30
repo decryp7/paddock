@@ -168,7 +168,12 @@ pub(super) fn in_order(mut jobs: Vec<WholeJob>) -> Vec<WholeJob> {
 
 /// Whether a machine worked on it: it has a log, and a place in the time.
 pub(super) fn ran(j: &WholeJob) -> bool {
-    j.timed.outcome != JobOutcome::Skipped && !j.times.is_caller() && !j.timed.never_ran() && j.times.started.is_some()
+    did_something(j) && j.times.started.is_some()
+}
+
+/// Whether a machine worked on it, also when the server does not say since when.
+fn did_something(j: &WholeJob) -> bool {
+    j.timed.outcome != JobOutcome::Skipped && !j.times.is_caller() && !j.timed.never_ran()
 }
 
 /// Why a job that ran has no place in the schedule: its start or its machine is missing.
@@ -797,7 +802,7 @@ impl<'a> Facts<'a> {
         let logs = || ran().filter_map(log);
         let passed = matches!(report.outcome(), RunOutcome::Passed | RunOutcome::PassedBut { .. });
         Advice {
-            faster: passed.then(|| self.faster(report, ran(), logs())),
+            faster: passed.then(|| self.faster(report, logs())),
             logs: Share {
                 read: logs().count(),
                 of: ran().count(),
@@ -811,18 +816,14 @@ impl<'a> Facts<'a> {
         }
     }
 
-    fn faster<'b>(
-        &self,
-        report: &Report,
-        mut ran: impl Iterator<Item = usize>,
-        logs: impl Iterator<Item = (usize, &'b Digest)>,
-    ) -> Known<Vec<advice::Tip>> {
+    fn faster<'b>(&self, report: &Report, logs: impl Iterator<Item = (usize, &'b Digest)>) -> Known<Vec<advice::Tip>> {
         let chain = report.chain.as_ref().map_err(Clone::clone)?;
         let lacks = |i: usize| -> Option<Shown> {
             let needs = self.said[i].needs.as_ref().err().map(|why| self.safe(why));
             Some([report.jobs[i].name.clone(), ": ".into(), needs.or(lost(&report.jobs[i]))?].into())
         };
-        if let Some(why) = ran.find_map(lacks) {
+        let mut worked = (0..self.raw.jobs.len()).filter(|i| did_something(&self.raw.jobs[*i]));
+        if let Some(why) = worked.find_map(lacks) {
             return Err(why);
         }
         let mut spent = Vec::new();
@@ -856,11 +857,11 @@ impl<'a> Facts<'a> {
             });
             Some(NoPlace {
                 job: l.job.0,
-                busy: curve.and_then(|c| advice::busy_then(c, job.start - waited, job.start)),
+                room: curve.and_then(|c| advice::had_room(c, job.start - waited, job.start)),
             })
         };
         let places: Vec<NoPlace> = chain.links.iter().filter_map(place).collect();
-        Ok(advice::faster(&self.all, self.raw.run.id, &spent, &places, |t| self.work_words(t)))
+        advice::faster(&self.all, self.raw.run.id, &spent, &places, |t| self.work_words(t))
     }
 
     /// The jobs that ran and keep a record of their programs, and those that keep none.
