@@ -1,13 +1,15 @@
 //! Puts an update in the place of the installed app. How depends on the way the app was packaged, which the note inside the package says
 //! ([`crate::packaging`]). [`installs`] finds that out for the running program.
 //!
-//! Every way asks the same rules ([`crate::rules`]) and has the same promise: when it is ended at any moment, one whole app is there, the old
-//! one or the new one.
+//! Every way asks the same rules ([`crate::rules`]) and has the same promise: when the program is ended at any moment, one whole app is
+//! there, the old one or the new one. For a power cut the new app is flushed to the disk before it gets its place, and the old one goes only
+//! after that; the order is tested, a real power cut was never tried.
 
 use crate::packaging::{Packaging, note_of};
 use crate::rules::Misfit;
 use crate::updater::{Installer, Installs, UpdaterConfig};
-use crate::{Target, UpdateError};
+use crate::{InstallScope, Target, UpdateError};
+use paddock_env::appimage::runs_from;
 use paddock_env::{There, there};
 use std::fs::File;
 use std::io::Read;
@@ -21,10 +23,8 @@ pub mod macos;
 #[cfg(unix)]
 mod stage;
 #[cfg(unix)]
-pub use stage::{Ours, Step, Tell};
+pub use stage::{Disk, Ours, RealDisk, Step, Tell};
 
-/// The variable in which a running AppImage finds its own file.
-const APPIMAGE: &str = "APPIMAGE";
 /// No note of ours is longer.
 const LONGEST_NOTE: u64 = 64;
 
@@ -42,11 +42,19 @@ pub fn installs(config: &mut UpdaterConfig, by_administrator: ByAdministrator) -
     let found = program.and_then(|program| {
         let kind = kind_of(&program)?;
         config.target = Target::current(Some(target(kind)));
-        let appimage = std::env::var_os(APPIMAGE).map(PathBuf::from);
-        installer(kind, &program, appimage, config, by_administrator)
+        let appimage = runs_from(&program, &|name| std::env::var_os(name));
+        Ok((
+            kind,
+            installer(kind, &program, appimage, config, by_administrator)?,
+        ))
     });
     match found {
-        Ok(installer) => Installs::With(installer),
+        Ok((kind, installer)) => {
+            if !matches!(kind, Packaging::App | Packaging::AppImage) {
+                config.scope = InstallScope::PerMachine;
+            }
+            Installs::With(installer)
+        }
         Err(why) => {
             log::info!(Why = why.as_str(); "update.place: this program only tells of new versions");
             Installs::OnlyTells
@@ -116,7 +124,7 @@ fn installer(
         }
         #[cfg(unix)]
         Packaging::AppImage => {
-            let file = appimage.ok_or("the AppImage did not say where its file is")?;
+            let file = appimage.ok_or("this program doesn't run from its AppImage")?;
             let running = semver::Version::parse(&config.current_version)
                 .map_err(|why| format!("the running version can't be read: {why}"))?;
             let installer = appimage::InAppImage::new(&file, running, ours)
@@ -209,7 +217,7 @@ mod tests {
         let appimage = Packaging::AppImage;
         assert_eq!(ask(appimage, Some(&file), true), "installs");
         assert!(ask(appimage, Some(&file), false).contains("no key"));
-        assert!(ask(appimage, None, true).contains("where its file is"));
+        assert!(ask(appimage, None, true).contains("doesn't run from its"));
         let gone = dir.path().join("gone");
         assert!(ask(appimage, Some(&gone), true).contains("can't be looked at"));
         for kind in [Packaging::Setup, Packaging::Deb] {

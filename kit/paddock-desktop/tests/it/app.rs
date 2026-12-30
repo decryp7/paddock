@@ -433,7 +433,9 @@ fn a_running_program_starts_again_in_safe_mode_and_back(cx: &mut TestAppContext)
 fn a_restart_starts_the_file_that_the_program_came_from(cx: &mut TestAppContext) {
     let home = paddock_testkit::tempdir();
     let mut program = begin(&[], home.path()).unwrap().unwrap();
-    assert_eq!(program.restarts, None, "this test is no AppImage");
+    // On Linux its own file, as it was called at the start.
+    let own = cfg!(target_os = "linux").then(|| std::env::current_exe().unwrap());
+    assert_eq!(program.restarts, own, "this test is no AppImage");
     let image = home.path().join("Sample.AppImage");
     program.restarts = Some(image.clone());
     let (cx, _) = run(cx, program);

@@ -27,7 +27,7 @@ use crate::localpath::LocalPath;
 use crate::log::Sink;
 use paddock_updater::Product;
 use paddock_updater::packaging::Packaging;
-use paddock_updater::rules::{App, Installed, Misfit, Update, decide};
+use paddock_updater::rules::{App, Misfit, Update, decide};
 use paddock_updater::signature::Signed;
 use semver::Version;
 
@@ -455,8 +455,7 @@ fn locked(
         packaging: Packaging::Setup,
         // An installer is a program: it can't be asked without starting it, and Windows doesn't know its name.
         known_as: req.product.as_str(),
-        // The version resource of the installed program holds nothing else.
-        installed: Installed::Numbers(installed),
+        installed,
     };
     let update = Update {
         signed: &signed,

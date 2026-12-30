@@ -1,14 +1,15 @@
 //! The app folder of macOS. The new app is taken apart beside the old one, and then the two change places in one step.
 
-use super::stage::{Ours, Stage, Step, Tell, announced, failed, into_the_log, no_place};
+use super::stage::{
+    Disk, Ours, RealDisk, Stage, Step, Tell, announced, failed, into_the_log, not_ready,
+};
 use crate::packaging::Packaging;
-use crate::rules::{App, Inside, Installed, Update, decide};
+use crate::rules::{App, Inside, Update, decide};
 use crate::updater::{Installer, Package};
 use crate::{UpdateError, UpdateError::InstallFailed};
-use paddock_archive::{NoControl, Options, extract};
-use paddock_env::exchange::exchange;
+use paddock_archive::{ArchiveError, NoControl, Options, extract};
 use plist::Dictionary;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 /// The app in which `program` lies: `Dyno.app` for `Dyno.app/Contents/MacOS/dyno`.
@@ -32,22 +33,31 @@ impl InApp {
         InApp { app, ours }
     }
 
-    /// Installs `package`, and tells of each step.
+    /// Installs `package` with the steps of `disk`, and tells of each step.
     ///
     /// # Errors
     /// The old app is still there, unchanged.
-    pub fn place(&self, package: &Package<'_>, tell: Tell) -> Result<(), UpdateError> {
+    pub fn place(
+        &self,
+        package: &Package<'_>,
+        disk: &dyn Disk,
+        tell: Tell,
+    ) -> Result<(), UpdateError> {
         let announced = announced(package)?;
-        let stage = Stage::beside(&self.app).map_err(no_place(&self.app))?;
+        // The new app is about as large as the old one.
+        let not_ready = |why: io::Error| not_ready(&self.app, &[package.file, &self.app], &why);
+        let stage = Stage::beside(&self.app).map_err(not_ready)?;
         // From here on only this copy counts.
         let copy = stage.at("update.app.tar.gz");
-        std::fs::copy(package.file, &copy).map_err(failed("the update could not be copied"))?;
+        disk.copy(package.file, &copy).map_err(not_ready)?;
         tell(Step::Copied);
         let signed = self.ours.check(&copy, package.signature, &announced)?;
         tell(Step::Checked);
         let opened = stage.at("opened");
-        extract(&copy, &opened, &Options::default(), &NoControl)
-            .map_err(failed("the update could not be taken apart"))?;
+        extract(&copy, &opened, &Options::default(), &NoControl).map_err(|why| match why {
+            ArchiveError::Io { source, .. } => not_ready(source),
+            why => failed("the update could not be taken apart")(why),
+        })?;
         let new = only_app(&opened)?;
         paddock_codesign::verify(&new).map_err(failed("the seal of the new app doesn't hold"))?;
         let (old, inside) = (about(&self.app)?, about(&new)?);
@@ -59,7 +69,7 @@ impl InApp {
             product: &self.ours.product,
             packaging: Packaging::App,
             known_as: &old.known_as,
-            installed: Installed::Whole(installed),
+            installed,
         };
         let update = Update {
             signed: &signed,
@@ -67,23 +77,32 @@ impl InApp {
             inside: Some(&inside),
         };
         decide(&app, &update)?;
-        exchange(&new, &self.app).map_err(|why| match why.kind() {
+        // Before the change: after a power cut a file that was never flushed could be empty in its new place.
+        disk.keep(&new).map_err(not_ready)?;
+        disk.exchange(&new, &self.app).map_err(|why| match why.kind() {
             ErrorKind::Unsupported => InstallFailed {
                 detail: format!(
                     "the disk of {} can't put a new app in the place of an old one. Install the new version from the releases page",
                     self.app.display()
                 ),
             },
-            _ => no_place(&self.app)(why),
+            _ => not_ready(why),
         })?;
         tell(Step::Placed);
+        // The old app goes only when the disk has the new name.
+        if let Err(why) = disk.keep_names(self.app.parent().unwrap_or(&self.app)) {
+            log::warn!(
+                "the old app stays beside the new one for a day: the disk did not confirm the change ({why})"
+            );
+            stage.leave();
+        }
         Ok(())
     }
 }
 
 impl Installer for InApp {
     fn install(&self, package: &Package<'_>, _relaunch: bool) -> Result<(), UpdateError> {
-        self.place(package, &mut into_the_log())
+        self.place(package, &RealDisk, &mut into_the_log())
     }
 }
 

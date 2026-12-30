@@ -67,7 +67,7 @@ pub mod limits;
 pub use error::{DEFAULT_MAX_DOWNLOAD_BYTES, UpdateError, UpdateErrorDto, UpdateErrorKind};
 pub use install::{
     ADMINISTRATOR_NOTICE, DECLINED, ElevatedHandoff, ElevatedOutcome, Elevator, InstallInfo,
-    InstallScope, InstallerLock, SetupContract,
+    InstallScope, InstallerLock, SetupContract, apply_update_args,
 };
 pub use manifest::{Manifest, Platform, Target};
 #[cfg(windows)]

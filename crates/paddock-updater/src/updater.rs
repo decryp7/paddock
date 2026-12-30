@@ -7,7 +7,7 @@ use crate::error::{DEFAULT_MAX_DOWNLOAD_BYTES, UpdateError};
 use crate::install::{InstallInfo, InstallScope, InstallerLock};
 use crate::manifest::{self, MAX_MANIFEST_BYTES, Manifest, Platform, Target};
 use crate::record::{FailedInstall, Handoff, RecordStore};
-use crate::rules::Installed;
+use crate::rules::is_newer;
 use crate::signature::{self, Product, UpdateKey, VerifyError};
 use crate::state::{self, Event, UpdateInfo, UpdatePhase};
 use paddock_download::{Downloader, Get, Integrity, Request};
@@ -130,6 +130,16 @@ pub trait Installer: Send + Sync {
     /// Installs `package`. `relaunch`: the installer starts the new version (Windows' installer does that itself and ends
     /// this process).
     fn install(&self, package: &Package<'_>, relaunch: bool) -> Result<(), UpdateError>;
+
+    /// Whether what it starts will start the new version, so that this program must not. An installer for Windows does.
+    fn starts_the_new_version(&self) -> bool {
+        cfg!(windows)
+    }
+
+    /// What says that an installation of this app runs already, perhaps for another user.
+    fn lock(&self) -> Option<Arc<dyn InstallerLock>> {
+        None
+    }
 }
 
 /// What a build does with an update that it found. [`Updater::new`] asks for it, so no app can leave it open: a build that
@@ -160,7 +170,7 @@ pub trait ServiceHooks: Send + Sync {
 pub enum ExitAction {
     /// Nothing was pending.
     Nothing,
-    /// The update was installed; start the new version when `relaunch` (not on Windows: its installer does).
+    /// The update was installed; start the new version when `relaunch` (not when its installer does, [`Installer::starts_the_new_version`]).
     Installed { relaunch: bool },
     /// Installing failed (recorded and shown at the next start); start the old version again when `relaunch`.
     Failed { relaunch: bool },
@@ -350,15 +360,16 @@ impl Updater {
             .first()
             .map(|c| c.id.clone())
             .unwrap_or_default();
+        let installer = match installs {
+            Installs::With(installer) => Some(installer),
+            Installs::OnlyTells => None,
+        };
         Updater {
             current,
             downloader,
-            installer: match installs {
-                Installs::With(installer) => Some(installer),
-                Installs::OnlyTells => None,
-            },
             hooks: None,
-            installer_lock: None,
+            installer_lock: installer.as_ref().and_then(|by| by.lock()),
+            installer,
             store: std::sync::OnceLock::new(),
             inner: Mutex::new(Inner {
                 phase,
@@ -611,7 +622,7 @@ impl Updater {
             return Err(UpdateError::NotAvailable);
         };
         // The same question that is asked before it is installed, so nothing is offered that would be refused then.
-        if !Installed::Whole(current.clone()).is_older_than(&m.version) {
+        if !is_newer(&m.version, current) {
             return Ok(None);
         }
         let platform = m
@@ -979,14 +990,11 @@ impl Updater {
                         r.handoff = None
                     });
             }
-            result
+            result.map(|()| installer.starts_the_new_version())
         })();
         match result {
-            // A per-machine install is restarted by the installer (`/R`, in the updating user's session only).
-            Ok(()) => ExitAction::Installed {
-                relaunch: relaunch
-                    && !cfg!(windows)
-                    && self.config.scope != InstallScope::PerMachine,
+            Ok(starts_itself) => ExitAction::Installed {
+                relaunch: relaunch && !starts_itself,
             },
             Err(e) => {
                 log::error!(Why = e.to_string().as_str(), Version = version.as_str(); "update.install failed");

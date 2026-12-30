@@ -1,9 +1,9 @@
 //! The entry with the system that this program runs on. No test calls it: it would change the login items of the computer.
 
 use super::{Item, State};
+use paddock_env::appimage::runs_from;
 use paddock_service::launch::refuse_unstable_location;
-use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[cfg(not(target_os = "macos"))]
 use {paddock_service::login::Autostart, paddock_service::system::RealSystem};
@@ -32,7 +32,7 @@ impl Native {
     /// as `net.example.program`.
     #[cfg_attr(target_os = "macos", expect(unused_variables, reason = "macOS knows the program by its bundle"))]
     pub fn new(name: &'static str, id: &'static str) -> Self {
-        let exe = std::env::current_exe().map(|exe| program(exe, &|name| std::env::var_os(name)));
+        let exe = std::env::current_exe().map(|exe| from_appimage(&exe).unwrap_or(exe));
         #[cfg(not(target_os = "macos"))]
         let item = paddock_service::login::AppItem {
             name,
@@ -90,46 +90,22 @@ impl Item for Native {
 
 /// Whether this program runs from an `AppImage`.
 pub(crate) fn is_appimage() -> bool {
-    starts_again().is_some()
+    this_program().is_some_and(|exe| from_appimage(&exe).is_some())
 }
 
-/// The file of the `AppImage` that this program runs from: it starts the program again, and the program itself can't.
+/// The file that a restart starts, when the system has to be told: that of the `AppImage` that this program runs from, and else on Linux the
+/// program's own file. It has to be asked for at the start: once an update is in its place, Linux calls the running program a deleted one.
 pub(crate) fn starts_again() -> Option<PathBuf> {
-    let exe = std::env::current_exe()
+    let exe = this_program()?;
+    from_appimage(&exe).or_else(|| cfg!(target_os = "linux").then_some(exe))
+}
+
+fn this_program() -> Option<PathBuf> {
+    std::env::current_exe()
         .inspect_err(|e| log::error!("the program doesn't know its own file: {e}"))
-        .ok()?;
-    let file = program(exe.clone(), &|name| std::env::var_os(name));
-    (file != exe).then_some(file)
+        .ok()
 }
 
-/// The file that starts this program again. An `AppImage` runs from a folder that goes when it ends; the file itself is in `APPIMAGE`. A
-/// program that was started by an `AppImage` inherits the variable, so its own place decides.
-fn program(exe: PathBuf, env: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
-    let inside = env("APPDIR").is_some_and(|dir| !dir.is_empty() && exe.starts_with(dir));
-    env("APPIMAGE").filter(|_| inside).map_or(exe, PathBuf::from)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use paddock_testkit::path::abs;
-
-    #[test]
-    fn an_appimage_is_started_by_its_file() {
-        let image = abs(["home", "a", "Sample.AppImage"]);
-        let mounted = abs(["tmp", ".mount_x"]);
-        let started = |exe: &PathBuf, dir: Option<OsString>| {
-            let env = |name: &str| match name {
-                "APPDIR" => dir.clone(),
-                _ => Some(image.clone().into()),
-            };
-            program(exe.clone(), &env)
-        };
-        assert_eq!(started(&mounted.join("sample"), Some(mounted.clone().into())), image);
-        // Another program's AppImage started this one.
-        let installed = abs(["usr", "bin", "sample"]);
-        for dir in [Some(mounted.into()), None, Some(OsString::new())] {
-            assert_eq!(started(&installed, dir), installed);
-        }
-    }
+fn from_appimage(exe: &Path) -> Option<PathBuf> {
+    runs_from(exe, &|name| std::env::var_os(name))
 }

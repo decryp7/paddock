@@ -2,7 +2,7 @@
 
 use paddock_updater::Product;
 use paddock_updater::packaging::Packaging::{self, App, AppImage, Deb, Rpm, Setup};
-use paddock_updater::rules::{self, Inside, Installed, Misfit, Update, decide, signed_for};
+use paddock_updater::rules::{self, Inside, Misfit, Update, decide, is_newer, signed_for};
 use paddock_updater::signature::Signed;
 use semver::Version;
 
@@ -31,7 +31,7 @@ struct Case {
     signed_version: &'static str,
     announced: &'static str,
     inside: Option<Inside>,
-    installed: Installed,
+    installed: Version,
 }
 
 fn answer(kind: Packaging, change: impl Fn(&mut Case)) -> Result<(), Misfit> {
@@ -44,7 +44,7 @@ fn answer(kind: Packaging, change: impl Fn(&mut Case)) -> Result<(), Misfit> {
             known_as: "dyno".into(),
             version: "1.2.0".into(),
         }),
-        installed: Installed::Whole(version("1.1.0")),
+        installed: version("1.1.0"),
     };
     change(&mut case);
     let app = rules::App {
@@ -94,7 +94,7 @@ fn one_wrong_thing_is_enough_to_refuse_every_kind() {
         }
         for installed in ["1.2.0", "1.2.0+build.7", "1.2.1", "2.0.0"] {
             let old = refused("not newer", &|c| {
-                c.installed = Installed::Whole(version(installed));
+                c.installed = version(installed);
             });
             assert!(matches!(old, Misfit::NotNewer { .. }), "{old:?}");
         }
@@ -145,33 +145,23 @@ fn a_try_version_is_written_inside_a_package_as_its_system_writes_it() {
 }
 
 #[test]
-fn a_version_is_newer_by_its_numbers_and_its_try_version_as_far_as_they_are_known() {
-    // Installed, announced, newer when the whole version is known, newer when only its numbers are.
-    for (installed, announced, whole, numbers) in [
-        ("1.2.0", "1.2.1", true, true),
-        ("1.2.0", "1.3.0-rc.1", true, true),
-        ("1.9.9", "1.10.0", true, true),
-        ("1.2.0-rc.1", "1.2.0", true, false),
-        ("1.2.0-rc.1", "1.2.0-rc.2", true, false),
-        ("1.2.0", "1.2.0-rc.1", false, false),
-        ("1.2.0", "1.2.0", false, false),
-        ("1.2.0", "1.2.0+build.7", false, false),
-        ("1.2.0+build.9", "1.2.0+build.10", false, false),
-        ("1.2.0", "1.1.9", false, false),
-        ("2.0.0", "1.9.9", false, false),
+fn a_version_is_newer_by_its_three_numbers_alone() {
+    // Installed, announced, newer.
+    for (installed, announced, newer) in [
+        ("1.2.0", "1.2.1", true),
+        ("1.2.0", "1.3.0-rc.1", true),
+        ("1.9.9", "1.10.0", true),
+        ("1.2.0-rc.1", "1.2.0", false),
+        ("1.2.0-rc.1", "1.2.0-rc.2", false),
+        ("1.2.0", "1.2.0-rc.1", false),
+        ("1.2.0", "1.2.0", false),
+        ("1.2.0", "1.2.0+build.7", false),
+        ("1.2.0", "1.1.9", false),
+        ("2.0.0", "1.9.9", false),
     ] {
-        let (old, new) = (version(installed), version(announced));
         let told = format!("{installed} to {announced}");
-        assert_eq!(
-            Installed::Whole(old.clone()).is_older_than(&new),
-            whole,
-            "{told}"
-        );
-        assert_eq!(
-            Installed::Numbers(old).is_older_than(&new),
-            numbers,
-            "{told}"
-        );
+        let answer = is_newer(&version(announced), &version(installed));
+        assert_eq!(answer, newer, "{told}");
     }
 }
 

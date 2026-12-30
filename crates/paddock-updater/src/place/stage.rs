@@ -6,13 +6,16 @@ use crate::{Package, Product, UpdateError};
 use paddock_env::{There, there};
 use paddock_proc::cleanup::remove_dir_all_warn;
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 /// Older than any update that may still run.
 const LEFT_BEHIND: Duration = Duration::from_secs(24 * 3600);
+
+/// How many names are tried for the folder.
+const TRIES: usize = 100;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -27,11 +30,26 @@ impl Stage {
             .ok_or_else(|| io::Error::other("it is in no folder"))?;
         let mut name = beginning(app);
         sweep(above, &name);
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        name.push(format!("{}-{number}", std::process::id()));
-        let folder = above.join(name);
-        make(&folder)?;
-        Ok(Stage(folder))
+        name.push(format!("{}-", std::process::id()));
+        for _ in 0..TRIES {
+            let mut name = name.clone();
+            name.push(NEXT.fetch_add(1, Ordering::Relaxed).to_string());
+            let folder = above.join(name);
+            match make(&folder) {
+                // Left by an earlier program that had the same number.
+                Err(why) if why.kind() == ErrorKind::AlreadyExists => {}
+                made => return made.map(|()| Stage(folder)),
+            }
+        }
+        Err(io::Error::other(
+            "folders of earlier updates take every name. Remove them, or try again tomorrow",
+        ))
+    }
+
+    /// Leaves the folder there. The sweep of a later update removes it.
+    #[cfg(target_os = "macos")]
+    pub(super) fn leave(self) {
+        std::mem::forget(self);
     }
 
     /// A place in the folder.
@@ -132,6 +150,66 @@ pub enum Step {
     Placed,
 }
 
+/// What an update asks of the disk. A test can refuse one step, or see their order.
+pub trait Disk {
+    /// Copies the download.
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
+        std::fs::copy(from, to).map(drop)
+    }
+
+    /// Has the disk keep what is in the file `file`, or in the folder `file` and everything below it.
+    fn keep(&self, file: &Path) -> io::Result<()> {
+        each(file, &mut |at, _| std::fs::File::open(at)?.sync_all())
+    }
+
+    /// Has the disk keep the names in `folder`.
+    fn keep_names(&self, folder: &Path) -> io::Result<()> {
+        std::fs::File::open(folder)?.sync_all()
+    }
+
+    /// Gives two folders each other's place.
+    #[cfg(target_os = "macos")]
+    fn exchange(&self, one: &Path, other: &Path) -> io::Result<()> {
+        paddock_env::exchange::exchange(one, other)
+    }
+}
+
+/// The disk itself.
+#[derive(Debug)]
+pub struct RealDisk;
+
+impl Disk for RealDisk {}
+
+/// Calls `with` for `at` and for each file and folder below it, what is in a folder before the folder. A link is not followed.
+fn each(
+    at: &Path,
+    with: &mut dyn FnMut(&Path, &std::fs::Metadata) -> io::Result<()>,
+) -> io::Result<()> {
+    let about = at.symlink_metadata()?;
+    if about.is_symlink() {
+        return Ok(());
+    }
+    if about.is_dir() {
+        for entry in std::fs::read_dir(at)? {
+            each(&entry?.path(), with)?;
+        }
+    }
+    with(at, &about)
+}
+
+/// How many bytes are in `at` and below it. `None`: not known.
+fn bytes_in(at: &Path) -> Option<u64> {
+    let mut all = 0_u64;
+    let counted = each(at, &mut |_, about| {
+        all = all.saturating_add(if about.is_file() { about.len() } else { 0 });
+        Ok(())
+    });
+    counted
+        .inspect_err(|why| log::warn!("how much is in {} is not known: {why}", at.display()))
+        .ok()?;
+    Some(all)
+}
+
 /// Hears of each [`Step`].
 pub type Tell<'a> = &'a mut dyn FnMut(Step);
 
@@ -150,16 +228,33 @@ pub(super) fn failed<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> UpdateEr
     }
 }
 
-/// Why nothing can be put beside `app`, and what the user can do.
-pub(super) fn no_place(app: &Path) -> impl Fn(std::io::Error) -> UpdateError + '_ {
-    move |why| {
-        let folder = app.parent().unwrap_or(app).display().to_string();
-        UpdateError::InstallFailed {
+/// Why the new version of `app` can't be made ready beside it, and what the user can do. `needs`: what has to have room there.
+pub(super) fn not_ready(app: &Path, needs: &[&Path], why: &io::Error) -> UpdateError {
+    let folder = app.parent().unwrap_or(app).display();
+    let releases = "install the new version from the releases page";
+    match why.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+            let needs: Option<u64> = needs.iter().map(|at| bytes_in(at)).sum();
+            let needs = needs.map_or("how much is not known".into(), |bytes| {
+                format!("about {}", paddock_download::human_bytes(bytes))
+            });
+            UpdateError::DiskFull {
+                detail: format!(
+                    "no room on the disk of {folder} ({why}). The update needs {needs} there until it is installed"
+                ),
+            }
+        }
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => UpdateError::InstallFailed {
             detail: format!(
                 "nothing can be written to {folder}: {why}. Move the app to a folder that you may change, for example Applications in your \
-                 home folder, or install the new version from the releases page"
+                 home folder, or {releases}"
             ),
-        }
+        },
+        _ => UpdateError::InstallFailed {
+            detail: format!(
+                "the update could not be made ready in {folder}: {why}. Try again, or {releases}"
+            ),
+        },
     }
 }
 
@@ -177,6 +272,54 @@ fn name_of(path: &Path) -> OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_that_is_taken_is_passed_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Try.app");
+        // The next numbers of this process. Other tests of it may take some of them, so there are a few.
+        let next = NEXT.load(Ordering::Relaxed);
+        for number in next..next + 5 {
+            let taken = format!(".Try.app.paddock-update-{}-{number}", std::process::id());
+            std::fs::create_dir(dir.path().join(taken)).unwrap();
+        }
+        let stage = Stage::beside(&app).unwrap();
+        assert!(stage.0.metadata().unwrap().is_dir());
+        drop(stage);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 5);
+    }
+
+    #[test]
+    fn each_reason_has_its_own_way_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Try.app");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(app.join("one"), vec![0; 3 << 20]).unwrap();
+        let download = dir.path().join("download");
+        std::fs::write(&download, vec![0; 2 << 20]).unwrap();
+        let folder = dir.path().display().to_string();
+        let says = |kind: ErrorKind, needs: &[&Path]| {
+            let why = not_ready(&app, needs, &kind.into());
+            assert!(why.to_string().contains(&folder), "{why}");
+            why
+        };
+        for full in [ErrorKind::StorageFull, ErrorKind::QuotaExceeded] {
+            let why = says(full, &[&app, &download]);
+            assert!(
+                matches!(&why, UpdateError::DiskFull { detail } if detail.contains("about 5")),
+                "{why}"
+            );
+            assert!(!why.to_string().contains("Move the app"), "{why}");
+        }
+        let gone = dir.path().join("gone");
+        let why = says(ErrorKind::StorageFull, &[&app, &gone]);
+        assert!(why.to_string().contains("not known"), "{why}");
+        for closed in [ErrorKind::PermissionDenied, ErrorKind::ReadOnlyFilesystem] {
+            assert!(says(closed, &[]).to_string().contains("Move the app"));
+        }
+        let other = says(ErrorKind::Other, &[]).to_string();
+        assert!(!other.contains("Move the app") && other.contains("releases page"));
+    }
 
     #[test]
     fn only_old_folders_of_this_app_are_swept_and_the_own_one_goes_at_the_end() {

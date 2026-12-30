@@ -1,9 +1,11 @@
 //! Updates put in the place of an installed app, with keys made in the test. Every app lies in a folder of the test, and none is started.
 
-use paddock_updater::place::{Ours, Step};
+use paddock_updater::place::{Disk, Ours, RealDisk, Step};
 use paddock_updater::signing::{SigningKey, comment};
 use paddock_updater::{Package, Product, UpdateError, UpdateErrorKind, UpdateKey};
 use semver::Version;
+use std::cell::RefCell;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// A package and its signature.
@@ -71,6 +73,91 @@ fn refused(outcome: Result<(), UpdateError>, kind: UpdateErrorKind, says: &str) 
     assert!(e.to_string().contains(says), "{e}");
 }
 
+/// A disk without room for the copy, or for what has to be kept.
+struct Full {
+    copy: bool,
+}
+
+impl Full {
+    const EACH: [Full; 2] = [Full { copy: true }, Full { copy: false }];
+}
+
+impl Disk for Full {
+    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        if self.copy {
+            return Err(ErrorKind::StorageFull.into());
+        }
+        RealDisk.copy(from, to)
+    }
+
+    fn keep(&self, _: &Path) -> std::io::Result<()> {
+        Err(ErrorKind::StorageFull.into())
+    }
+}
+
+/// The disk, and what `look` found in the place of the app at the beginning of each step.
+struct Watched<F> {
+    look: F,
+    seen: RefCell<Vec<(&'static str, String)>>,
+    /// The names are not confirmed.
+    unsure: bool,
+}
+
+impl<F: Fn(&Path) -> String> Watched<F> {
+    fn new(look: F) -> Self {
+        let seen = RefCell::default();
+        Watched {
+            look,
+            seen,
+            unsure: false,
+        }
+    }
+
+    fn see(&self, step: &'static str, at: &Path) {
+        self.seen.borrow_mut().push((step, (self.look)(at)));
+    }
+
+    fn seen(self) -> Vec<(&'static str, String)> {
+        self.seen.into_inner()
+    }
+}
+
+impl<F: Fn(&Path) -> String> Disk for Watched<F> {
+    fn keep(&self, file: &Path) -> std::io::Result<()> {
+        self.see("keep", file);
+        RealDisk.keep(file)
+    }
+
+    fn keep_names(&self, folder: &Path) -> std::io::Result<()> {
+        self.see("keep names", folder);
+        if self.unsure {
+            return Err(ErrorKind::Other.into());
+        }
+        RealDisk.keep_names(folder)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn exchange(&self, one: &Path, other: &Path) -> std::io::Result<()> {
+        self.see("exchange", one);
+        RealDisk.exchange(one, other)
+    }
+}
+
+/// What `ask` says while nothing can be written to `folder`. `None`: this user may write everywhere.
+#[cfg(unix)]
+fn locked<T>(folder: &Path, ask: impl FnOnce() -> T) -> Option<T> {
+    use std::os::unix::fs::PermissionsExt;
+    let rights = |mode| {
+        let rights = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(folder, rights).unwrap();
+    };
+    rights(0o555);
+    let as_root = std::fs::write(folder.join("try-it"), "").is_ok();
+    let answer = ask();
+    rights(0o755);
+    (!as_root).then_some(answer)
+}
+
 #[cfg(unix)]
 mod appimage {
     use super::*;
@@ -119,7 +206,10 @@ mod appimage {
             let wanted = if step == Step::Placed { "new" } else { "old" };
             assert_eq!(holds, wanted, "{step:?}");
         };
-        there.installer().place(&new.package(), &mut tell).unwrap();
+        there
+            .installer()
+            .place(&new.package(), &RealDisk, &mut tell)
+            .unwrap();
         let all = [Step::Copied, Step::Checked, Step::Opened, Step::Placed];
         assert_eq!(steps, all);
         there.is("new");
@@ -135,7 +225,9 @@ mod appimage {
         let ours = there.made.ours();
         let installer = InAppImage::new(&link, Version::new(1, 0, 0), ours).unwrap();
         let new = there.made.sign(b"new", NAME, "1.1.0");
-        installer.place(&new.package(), &mut |_| {}).unwrap();
+        installer
+            .place(&new.package(), &RealDisk, &mut |_| {})
+            .unwrap();
         assert!(link.symlink_metadata().unwrap().is_symlink());
         there.is("new");
     }
@@ -144,7 +236,11 @@ mod appimage {
     fn what_is_not_ours_is_never_put_in_place() {
         use UpdateErrorKind::{InstallFailed, SignatureInvalid};
         let there = There::new();
-        let place = |new: &Made| there.installer().place(&new.package(), &mut |_| {});
+        let place = |new: &Made| {
+            there
+                .installer()
+                .place(&new.package(), &RealDisk, &mut |_| {})
+        };
 
         let other = Try::new();
         let new = other.sign(b"new", NAME, "1.1.0");
@@ -173,14 +269,43 @@ mod appimage {
 
     #[test]
     fn a_download_swapped_after_it_was_copied_is_not_installed() {
+        for at in [Step::Copied, Step::Checked] {
+            let there = There::new();
+            let new = there.made.sign(b"new", NAME, "1.1.0");
+            let swap = &mut |step| {
+                if step == at {
+                    std::fs::write(&new.file, "bad").unwrap();
+                }
+            };
+            there
+                .installer()
+                .place(&new.package(), &RealDisk, swap)
+                .unwrap();
+            there.is("new");
+        }
+    }
+
+    #[test]
+    fn a_full_disk_changes_nothing_and_says_how_much_room_is_needed() {
         let there = There::new();
         let new = there.made.sign(b"new", NAME, "1.1.0");
-        let swap = &mut |step| {
-            if step == Step::Copied {
-                std::fs::write(&new.file, "bad").unwrap();
-            }
-        };
-        there.installer().place(&new.package(), swap).unwrap();
+        for disk in Full::EACH {
+            let outcome = there.installer().place(&new.package(), &disk, &mut |_| {});
+            refused(outcome, UpdateErrorKind::DiskFull, "needs about 3");
+            there.is("old");
+        }
+    }
+
+    #[test]
+    fn the_new_file_is_on_the_disk_before_it_gets_the_name() {
+        let there = There::new();
+        let new = there.made.sign(b"new", NAME, "1.1.0");
+        let disk = Watched::new(|_| std::fs::read_to_string(&there.file).unwrap());
+        there
+            .installer()
+            .place(&new.package(), &disk, &mut |_| {})
+            .unwrap();
+        assert_eq!(disk.seen(), [("keep", "old".to_string())]);
         there.is("new");
     }
 
@@ -192,7 +317,7 @@ mod appimage {
         std::fs::write(&theirs, "own").unwrap();
         std::fs::rename(&theirs, &there.file).unwrap();
         let new = there.made.sign(b"new", NAME, "1.1.0");
-        let outcome = installer.place(&new.package(), &mut |_| {});
+        let outcome = installer.place(&new.package(), &RealDisk, &mut |_| {});
         refused(outcome, UpdateErrorKind::InstallFailed, "was replaced");
         there.is("own");
     }
@@ -202,19 +327,13 @@ mod appimage {
         let there = There::new();
         let installer = there.installer();
         let new = there.made.sign(b"new", NAME, "1.1.0");
-        let rights = |mode| {
-            let rights = std::fs::Permissions::from_mode(mode);
-            std::fs::set_permissions(&there.folder, rights).unwrap();
-        };
-        rights(0o555);
-        let as_root = std::fs::write(there.folder.join("try-it"), "").is_ok();
-        let outcome = installer.place(&new.package(), &mut |_| {});
-        rights(0o755);
-        if as_root {
+        let Some(outcome) = locked(&there.folder, || {
+            installer.place(&new.package(), &RealDisk, &mut |_| {})
+        }) else {
             paddock_testkit::not_measured!(
                 "root may write to every folder; run the test as a user"
             );
-        }
+        };
         refused(
             outcome,
             UpdateErrorKind::InstallFailed,
@@ -280,7 +399,7 @@ mod macos {
 
         fn place(&self, new: &Made) -> Result<(), UpdateError> {
             let installer = InApp::new(self.app.clone(), self.made.ours());
-            installer.place(&new.package(), &mut |_| {})
+            installer.place(&new.package(), &RealDisk, &mut |_| {})
         }
 
         fn is(&self, version: &str) {
@@ -311,10 +430,97 @@ mod macos {
             whole(&there.app, version);
         };
         let installer = InApp::new(there.app.clone(), there.made.ours());
-        installer.place(&new.package(), &mut tell).unwrap();
+        installer
+            .place(&new.package(), &RealDisk, &mut tell)
+            .unwrap();
         let all = [Step::Copied, Step::Checked, Step::Opened, Step::Placed];
         assert_eq!(steps, all);
         there.is("1.1.0");
+    }
+
+    /// The versions of the app in its place and of the one that waits beside it.
+    fn versions(there: &There) -> String {
+        let text = |app: &Path| std::fs::read_to_string(app.join("Contents/Resources/text"));
+        let names = beside(&there.folder, "Try App.app");
+        let waits = match &names[..] {
+            [] => "nothing".into(),
+            [one] => text(&there.folder.join(one).join("opened/Try App.app")).unwrap(),
+            more => panic!("{more:?}"),
+        };
+        format!("{}, beside it {waits}", text(&there.app).unwrap())
+    }
+
+    #[test]
+    fn the_new_app_is_on_the_disk_before_the_change_and_the_old_one_goes_after_it() {
+        let there = There::new();
+        let new = there.update(ID, "1.1.0", |_| {});
+        let disk = Watched::new(|_| versions(&there));
+        let installer = InApp::new(there.app.clone(), there.made.ours());
+        installer.place(&new.package(), &disk, &mut |_| {}).unwrap();
+        let (before, after) = ("1.0.0, beside it 1.1.0", "1.1.0, beside it 1.0.0");
+        let wanted = [
+            ("keep", before),
+            ("exchange", before),
+            ("keep names", after),
+        ];
+        assert_eq!(disk.seen(), wanted.map(|(step, at)| (step, at.to_string())));
+        there.is("1.1.0");
+    }
+
+    #[test]
+    fn the_old_app_stays_while_the_disk_does_not_confirm_the_change() {
+        let there = There::new();
+        let new = there.update(ID, "1.1.0", |_| {});
+        let mut disk = Watched::new(|_| String::new());
+        disk.unsure = true;
+        let installer = InApp::new(there.app.clone(), there.made.ours());
+        installer.place(&new.package(), &disk, &mut |_| {}).unwrap();
+        assert_eq!(versions(&there), "1.1.0, beside it 1.0.0");
+    }
+
+    #[test]
+    fn a_full_disk_changes_nothing_and_names_the_room_that_is_needed() {
+        let there = There::new();
+        let new = there.update(ID, "1.1.0", |_| {});
+        let installer = InApp::new(there.app.clone(), there.made.ours());
+        for disk in Full::EACH {
+            let outcome = installer.place(&new.package(), &disk, &mut |_| {});
+            refused(outcome, UpdateErrorKind::DiskFull, "needs about");
+            there.is("1.0.0");
+        }
+    }
+
+    #[test]
+    fn a_download_swapped_after_it_was_copied_is_not_installed() {
+        for at in [Step::Copied, Step::Checked] {
+            let there = There::new();
+            let new = there.update(ID, "1.1.0", |_| {});
+            let swap = &mut |step| {
+                if step == at {
+                    std::fs::write(&new.file, "bad").unwrap();
+                }
+            };
+            let installer = InApp::new(there.app.clone(), there.made.ours());
+            installer.place(&new.package(), &RealDisk, swap).unwrap();
+            there.is("1.1.0");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_may_not_be_written_is_said_with_a_way_out() {
+        let there = There::new();
+        let new = there.update(ID, "1.1.0", |_| {});
+        let Some(outcome) = locked(&there.folder, || there.place(&new)) else {
+            paddock_testkit::not_measured!(
+                "root may write to every folder; run the test as a user"
+            );
+        };
+        refused(
+            outcome,
+            UpdateErrorKind::InstallFailed,
+            "Move the app to a folder",
+        );
+        there.is("1.0.0");
     }
 
     #[test]

@@ -1,12 +1,13 @@
 //! An AppImage: one file, wherever the user put it. The new file is checked beside it and then takes its name.
 
-use super::stage::{Ours, Stage, Step, Tell, announced, failed, into_the_log, no_place};
+use super::stage::{
+    Disk, Ours, RealDisk, Stage, Step, Tell, announced, failed, into_the_log, not_ready,
+};
 use crate::packaging::Packaging;
-use crate::rules::{App, Installed, Update, decide};
+use crate::rules::{App, Update, decide};
 use crate::updater::{Installer, Package};
 use crate::{UpdateError, UpdateError::InstallFailed};
 use paddock_env::file_identity::FileIdentity;
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -37,16 +38,22 @@ impl InAppImage {
         })
     }
 
-    /// Installs `package`, and tells of each step.
+    /// Installs `package` with the steps of `disk`, and tells of each step.
     ///
     /// # Errors
     /// The old file is still there, unchanged.
-    pub fn place(&self, package: &Package<'_>, tell: Tell) -> Result<(), UpdateError> {
+    pub fn place(
+        &self,
+        package: &Package<'_>,
+        disk: &dyn Disk,
+        tell: Tell,
+    ) -> Result<(), UpdateError> {
         let announced = announced(package)?;
-        let stage = Stage::beside(&self.file).map_err(no_place(&self.file))?;
+        let not_ready = |why: io::Error| not_ready(&self.file, &[package.file], &why);
+        let stage = Stage::beside(&self.file).map_err(not_ready)?;
         // From here on only this copy counts.
         let copy = stage.at("update.AppImage");
-        std::fs::copy(package.file, &copy).map_err(failed("the update could not be copied"))?;
+        disk.copy(package.file, &copy).map_err(not_ready)?;
         tell(Step::Copied);
         let signed = self.ours.check(&copy, package.signature, &announced)?;
         tell(Step::Checked);
@@ -54,7 +61,7 @@ impl InAppImage {
             product: &self.ours.product,
             packaging: Packaging::AppImage,
             known_as: self.ours.product.as_str(),
-            installed: Installed::Whole(self.running.clone()),
+            installed: self.running.clone(),
         };
         // An AppImage can't be asked what is in it without starting it.
         let update = Update {
@@ -64,11 +71,11 @@ impl InAppImage {
         };
         decide(&app, &update)?;
         // As the old file was, so that nobody gets a right or loses one.
-        let rights = std::fs::metadata(&self.file).and_then(|old| {
-            std::fs::set_permissions(&copy, old.permissions())?;
-            File::open(&copy)?.sync_all()
-        });
-        rights.map_err(failed("the new file could not be made ready"))?;
+        let rights = std::fs::metadata(&self.file)
+            .and_then(|old| std::fs::set_permissions(&copy, old.permissions()));
+        rights.map_err(not_ready)?;
+        // Before it gets the name: after a power cut a file that was never flushed could be empty under it.
+        disk.keep(&copy).map_err(not_ready)?;
         tell(Step::Opened);
         if !self.is_as_it_was()? {
             return Err(InstallFailed {
@@ -78,7 +85,7 @@ impl InAppImage {
                 ),
             });
         }
-        std::fs::rename(&copy, &self.file).map_err(no_place(&self.file))?;
+        std::fs::rename(&copy, &self.file).map_err(not_ready)?;
         tell(Step::Placed);
         Ok(())
     }
@@ -95,6 +102,6 @@ impl InAppImage {
 
 impl Installer for InAppImage {
     fn install(&self, package: &Package<'_>, _relaunch: bool) -> Result<(), UpdateError> {
-        self.place(package, &mut into_the_log())
+        self.place(package, &RealDisk, &mut into_the_log())
     }
 }

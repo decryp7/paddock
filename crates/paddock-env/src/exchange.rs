@@ -1,4 +1,4 @@
-//! Two files or folders change places in one step of the system.
+//! Two files or folders change places in one step of the system (macOS).
 #![allow(unsafe_code)]
 
 use std::ffi::CString;
@@ -6,8 +6,11 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-/// Gives `one` the place of `other` and the other way round. Both have to be there, on the same disk. A program or a Mac that ends at any
-/// moment leaves them either as they were or exchanged, never one missing.
+/// Gives `one` the place of `other` and the other way round. Both have to be there, on the same disk. A program that ends at any
+/// moment leaves the names either as they were or exchanged, never one missing.
+///
+/// This is about the names only. Whether what is in them is on the disk already is the caller's matter: after a power cut a file that was
+/// never flushed can be empty under its new name.
 ///
 /// # Errors
 /// Nothing was changed: one is missing, a folder can't be written, or the disk's format has no such step ([`io::ErrorKind::Unsupported`]).

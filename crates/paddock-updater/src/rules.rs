@@ -6,27 +6,12 @@
 use crate::packaging::Packaging;
 use crate::signature::{Product, Signed};
 use semver::Version;
-use std::cmp::Ordering;
 
-/// The version that is installed, as the system says it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Installed {
-    /// The whole version.
-    Whole(Version),
-    /// Only its numbers. The version of a program for Windows can't hold the `-rc.1` of a try version.
-    Numbers(Version),
-}
-
-impl Installed {
-    /// Whether `other` is newer. What stands behind a `+` never counts. When only the numbers are known, a version with the same numbers isn't
-    /// newer, whatever try version it is.
-    pub fn is_older_than(&self, other: &Version) -> bool {
-        let numbers = |v: &Version| (v.major, v.minor, v.patch);
-        match self {
-            Installed::Whole(installed) => other.cmp_precedence(installed) == Ordering::Greater,
-            Installed::Numbers(installed) => numbers(other) > numbers(installed),
-        }
-    }
+/// Whether `announced` is newer than `installed`: by the three numbers alone, on every system. The version of a program for Windows holds
+/// nothing else, so `1.2.0-rc.1` and `1.2.0` are the same version here, and nobody is offered one in the place of the other.
+pub fn is_newer(announced: &Version, installed: &Version) -> bool {
+    let numbers = |v: &Version| (v.major, v.minor, v.patch);
+    numbers(announced) > numbers(installed)
 }
 
 /// The app that is installed.
@@ -39,7 +24,7 @@ pub struct App<'a> {
     /// The name that the system knows it by: `paddock-sample` for `dpkg`, `net.example.sample` for macOS.
     pub known_as: &'a str,
     /// Its version.
-    pub installed: Installed,
+    pub installed: Version,
 }
 
 /// What a package says about itself, once it was opened.
@@ -147,7 +132,7 @@ pub fn decide(app: &App, update: &Update) -> Result<(), Misfit> {
             return Err(Misfit::SaysNothing);
         }
     }
-    if !app.installed.is_older_than(announced) {
+    if !is_newer(announced, &app.installed) {
         return Err(Misfit::NotNewer {
             announced: announced.clone(),
         });
