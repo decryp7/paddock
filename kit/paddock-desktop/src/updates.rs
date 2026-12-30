@@ -21,6 +21,7 @@ use gpui::component::scroll::ScrollableElement;
 use gpui::component::switch::Switch;
 use gpui::number::{Region, Thousand};
 use gpui::prelude::FluentBuilder;
+use gpui::select::selectable;
 use gpui::text::{heard, t};
 use gpui::theme::Theme;
 use gpui::{
@@ -594,7 +595,7 @@ impl Render for Page {
         let now = cx.global::<Running>().now.read(cx);
         let status = &now.status;
         let quiet = |id, text: SharedString| heard(id, text).text_size(look.text.label.size).text_color(look.colors.text_muted);
-        let bad = |id, e: &UpdateError, can: &[Step]| heard(id, why(e, can)).text_color(look.colors.danger);
+        let bad = |id, e: &UpdateError, can: &[Step]| div().max_w_full().text_color(look.colors.danger).child(selectable(id, why(e, can)));
         let new = matches!(status.phase, UpdatePhase::Available { .. } | UpdatePhase::Ready { .. });
         let buttons = offers(status)
             .into_iter()

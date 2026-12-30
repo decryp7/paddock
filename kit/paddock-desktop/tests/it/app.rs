@@ -9,6 +9,7 @@ use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::instance::{Asked, InstanceError};
 use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::menus::{self, Entry, Menu};
+use paddock_desktop::notices::{self, FakeClock, FakeToaster, SharedOsSettings};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Memory, QUIT_ID, TrayView, item};
 use paddock_desktop::windows::{self, Showing};
@@ -40,6 +41,14 @@ const LIGHT: Seen = Seen {
     scheme: Scheme::Light,
     contrast: Contrast::More,
 };
+
+struct Framed;
+
+impl Render for Framed {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Frame::new("Main").status("Ready", "")
+    }
+}
 
 struct Content;
 
@@ -101,6 +110,18 @@ fn run_with(
     (cx, heard)
 }
 
+fn start_messages(cx: &mut App) {
+    let messages = notices::Program {
+        show: Box::new(|_| {}),
+        actions: vec![],
+        settings: SharedOsSettings::default(),
+        list: None,
+        file: None,
+        clock: Arc::new(FakeClock::at_wall_ms(0)),
+    };
+    notices::start(messages, Arc::<FakeToaster>::default(), cx);
+}
+
 #[gpui::test]
 fn a_second_start_hands_over_its_link(cx: &mut TestAppContext) {
     let home = paddock_testkit::tempdir();
@@ -115,6 +136,51 @@ fn a_second_start_hands_over_its_link(cx: &mut TestAppContext) {
     assert_eq!(links, ["kit-test://show/7"]);
     assert_eq!(heard[0].what.paths.len(), 1, "{:?}", heard[0].what.paths);
     assert!(heard[0].what.paths[0].ends_with("notes.md"));
+}
+
+/// A file manager on Linux writes a file as an address: the desktop entry ends with `%U`.
+#[gpui::test]
+fn a_file_given_as_an_address_is_opened_at_the_first_start_and_later(cx: &mut TestAppContext) {
+    let home = paddock_testkit::tempdir();
+    let file = home.path().join("my 100% notes.md");
+    std::fs::write(&file, "").unwrap();
+    let address = url::Url::from_file_path(&file).unwrap().to_string();
+    assert!(address.starts_with("file:///") && address.ends_with("my%20100%25%20notes.md"));
+    let first = begin(&[&address], home.path()).unwrap().unwrap();
+    let same = |open: &Open| {
+        assert_eq!(open.what.paths.len(), 1);
+        assert!(open.what.paths[0].ends_with("my 100% notes.md"));
+    };
+    same(&first.open);
+    let (cx, heard) = run(cx, first);
+    assert!(begin(&[&address, "file://elsewhere/notes.md"], home.path()).unwrap().is_none());
+    cx.run_until_parked();
+    let heard = heard.borrow();
+    assert_eq!(heard.len(), 1);
+    same(&heard[0]);
+}
+
+/// Whoever clicked a file and sees nothing of it needs to know why, and what helps.
+#[gpui::test]
+fn what_cannot_be_opened_is_told_once_for_all_files(cx: &mut TestAppContext) {
+    let home = paddock_testkit::tempdir();
+    std::fs::write(home.path().join("notes.md"), "").unwrap();
+    let first = begin(&["smb://me:secret@nas/share/my%20film+1.mp4"], home.path()).unwrap().unwrap();
+    let (cx, heard) = run_with(cx, first, |cx| {
+        start_messages(cx);
+        drop(windows::show("main", window_options(), cx, |_, cx| cx.new(|_| Framed)));
+        Ok(None)
+    });
+    let main = page("main", &cx).unwrap();
+    main.resize(900.0, 700.0);
+    assert!(main.shows("“my film+1.mp4” can't be opened"));
+    let later = ["notes.md", "gone.md", "file:///x/a?b", "a.md", "b.md", "c.md"];
+    assert!(begin(&later, home.path()).unwrap().is_none());
+    cx.run_until_parked();
+    assert_eq!(heard.borrow().last().unwrap().what.paths.len(), 1, "the one that is there opens");
+    assert!(main.shows("5 files can't be opened"));
+    // The one before is gone.
+    assert!(!main.shows("“my film+1.mp4” can't be opened"));
 }
 
 #[gpui::test]
@@ -204,19 +270,19 @@ fn after_a_crash_the_person_chooses_how_to_go_on(cx: &mut TestAppContext) {
         assert!(page("after-crash", &cx).is_none());
         let record = cx.read(|cx| Program::get(cx).unwrap().dirs.data().join("crash-app.json"));
         assert!(!record.exists(), "the answer settles the fault, not the end of the program");
-        assert_eq!(cx.read(|cx| Program::get(cx).unwrap().life.mode()), mode);
+        assert_eq!(cx.read(|cx| Program::get(cx).unwrap().mode()), mode);
         assert_eq!(main.shows("Kit test (safe mode)"), mode == Mode::Safe);
         // One in safe mode leaves the place to a normal start.
         let beside = begin(&[], home.path()).unwrap();
         assert_eq!(beside.is_some(), mode == Mode::Safe);
         if let Some(beside) = beside {
-            assert_eq!(beside.life.previous_run(), PreviousRun::Clean, "it was settled");
-            beside.life.end();
+            assert_eq!(beside.previous_run(), PreviousRun::Clean, "it was settled");
+            run(&cx, beside).0.quit();
         }
         cx.run_until_parked();
         cx.quit();
         let next = begin(&[], home.path()).unwrap().unwrap();
-        assert_eq!(next.life.previous_run(), PreviousRun::Clean, "{click}");
+        assert_eq!(next.previous_run(), PreviousRun::Clean, "{click}");
     }
 }
 
@@ -269,7 +335,7 @@ fn enter_goes_on_as_usual_after_a_crash(cx: &mut TestAppContext) {
     let (cx, ..) = start_after_a_crash(cx, begin(&[], home.path()).unwrap().unwrap());
     page("after-crash", &cx).unwrap().press("enter");
     assert!(page("main", &cx).is_some());
-    assert_eq!(cx.read(|cx| Program::get(cx).unwrap().life.mode()), Mode::Normal);
+    assert_eq!(cx.read(|cx| Program::get(cx).unwrap().mode()), Mode::Normal);
 }
 
 struct Faulty;
@@ -301,8 +367,11 @@ fn leaves_one_report(fault: impl FnOnce(&TestAppContext)) {
     let written = std::fs::read_to_string(log.active_file().unwrap()).unwrap();
     assert_eq!(written.matches("a planted fault").count(), 1, "{written}");
     let next = begin(&[], home.path()).unwrap().unwrap();
-    let unclean = next.life.report(true).unclean.unwrap();
-    assert!(unclean.crash.is_some() && unclean.offers.safe_mode);
+    assert_eq!(
+        next.asks_after_crash(),
+        Some(true),
+        "the fault is on record, and safe mode may help"
+    );
 }
 
 #[test]
@@ -357,7 +426,7 @@ fn without_a_fault_on_record_and_at_login_nobody_is_asked(cx: &mut TestAppContex
             drop(begin(&[], home.path()).unwrap());
         }
         let program = begin(args, home.path()).unwrap().unwrap();
-        assert_eq!(program.life.previous_run(), PreviousRun::Crashed);
+        assert_eq!(program.previous_run(), PreviousRun::Crashed);
         let (cx, ..) = start_after_a_crash(cx, program);
         assert!(page("after-crash", &cx).is_none() && page("main", &cx).is_some(), "{args:?}");
     }
@@ -393,7 +462,7 @@ fn a_running_program_starts_again_in_safe_mode_and_back(cx: &mut TestAppContext)
     ] {
         let args: Vec<&str> = given.iter().map(String::as_str).collect();
         let (cx, _) = run(cx, begin(&args, home.path()).unwrap().unwrap());
-        assert_eq!(cx.read(|cx| Program::get(cx).unwrap().life.mode()), mode);
+        assert_eq!(cx.read(|cx| Program::get(cx).unwrap().mode()), mode);
         cx.update(|cx| {
             show(cx);
             let again = safe_mode::command(cx).keys("Mod+R");
@@ -447,6 +516,114 @@ fn a_restart_starts_the_file_that_the_program_came_from(cx: &mut TestAppContext)
     cx.update(|cx| windows::end(cx, App::restart));
     cx.run_until_parked();
     assert_eq!(again.try_recv().unwrap().unwrap().0, Some(image));
+}
+
+/// What holds the end up: the program's last work, or a disk that doesn't answer. The program ends all the same, and is asked about only where
+/// the person can lose something. The mark goes first when the system ends the program, because the system may not wait.
+#[gpui::test]
+fn a_quit_that_hangs_leaves_no_running_marker(cx: &mut TestAppContext) {
+    for hangs in ["last work", "settings", "layout", "files", "messages", "running mark"] {
+        for by_the_system in [false, true] {
+            let case = format!("{hangs}, by the system: {by_the_system}");
+            let home = paddock_testkit::tempdir();
+            let program = begin(&[], home.path()).unwrap().unwrap();
+            let mark = program.dirs.data().join("running.json");
+            let (seen, there) = (Rc::new(Cell::new(None)), mark.clone());
+            let see = seen.clone();
+            let (cx, _) = run_with(cx, program, move |cx| {
+                layout::start_with(None, cx);
+                settings::start(Arc::new(settings::store::Settings::in_memory()), |_| {}, cx);
+                start_messages(cx);
+                windows::before_end("last work", cx, move |cx| {
+                    see.set(Some(there.exists()));
+                    windows::LastWork {
+                        limit: Duration::from_secs(5),
+                        task: match hangs {
+                            "last work" => cx.background_spawn(std::future::pending()),
+                            _ => Task::ready(Ok(())),
+                        },
+                        must_end: false,
+                        if_stays: None,
+                    }
+                });
+                windows::pretend_stuck(hangs, cx);
+                show(cx);
+                Ok(None)
+            });
+            let main = page("main", &cx).unwrap();
+            assert!(mark.exists());
+            // Nothing comes from another thread any more, so the waits take the test's time.
+            cx.executor().forbid_parking();
+            if !by_the_system {
+                let ended = Rc::<Cell<bool>>::default();
+                let tell = ended.clone();
+                cx.clone().update(|cx| windows::end(cx, move |_| tell.set(true)));
+                let mut asked = 0;
+                for _ in 0..4 {
+                    cx.executor().advance_clock(Duration::from_secs(10));
+                    cx.run_until_parked();
+                    if let Some(question) = cx.read(|cx| dialogs::blocking(main.window().window_id(), cx)) {
+                        Page::new("question", question, &cx).click("quit");
+                        cx.run_until_parked();
+                        asked += 1;
+                    }
+                }
+                assert_eq!(
+                    asked,
+                    usize::from(["settings", "layout"].contains(&hangs)),
+                    "{case}: so often it asked"
+                );
+                assert!(ended.get(), "{case}");
+            }
+            let began = cx.executor().now();
+            cx.quit();
+            let most = Duration::from_secs(if hangs == "last work" { 5 } else { 2 });
+            let took = cx.executor().now() - began;
+            assert!(took <= most, "{case}: the program was held up for {took:?}");
+            assert_eq!(
+                seen.get(),
+                Some(!by_the_system || hangs == "running mark"),
+                "{case}: whether the mark is there while the program works"
+            );
+            assert_eq!(mark.exists(), hangs == "running mark", "{case}");
+            // Whatever the program stores went through the shared time.
+            let late = cx.clone().update(windows::not_stored);
+            match hangs {
+                "last work" => assert!(!late.contains(&"running mark"), "{case}: {late:?}"),
+                // Where the person quits, the files are waited for before, with a question of their own.
+                "files" if !by_the_system => assert!(late.is_empty(), "{case}: {late:?}"),
+                // What comes after it may have got no time.
+                _ => assert_eq!(late.first(), Some(&hangs), "{case}: {late:?}"),
+            }
+            let next = begin(&[], home.path()).unwrap().unwrap();
+            if hangs == "running mark" {
+                // Nobody can know why it stayed. The log says so, and the person isn't asked about a crash.
+                assert_eq!(next.previous_run(), PreviousRun::Crashed, "{case}");
+                assert_eq!(next.asks_after_crash(), None, "{case}");
+                let (cx, _) = run(&cx, next);
+                assert!(page("after-crash", &cx).is_none(), "{case}");
+            } else {
+                assert_eq!(next.previous_run(), PreviousRun::Clean, "{case}");
+            }
+        }
+    }
+}
+
+/// Nobody can be asked, so the time until the question comes once, and not again at each step that stores.
+#[gpui::test]
+fn a_disk_that_does_not_answer_holds_an_end_without_a_window_up_only_once(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(SPEC.accent), |cx| {
+        layout::start_with(None, cx);
+        windows::pretend_stuck("layout", cx);
+    });
+    let ended = Rc::<Cell<bool>>::default();
+    let tell = ended.clone();
+    cx.clone().update(|cx| windows::end(cx, move |_| tell.set(true)));
+    cx.run_until_parked();
+    assert!(!ended.get(), "it waits for the layout");
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert!(ended.get());
 }
 
 /// What the file holds may be the reason for the trouble.
@@ -509,8 +686,9 @@ fn a_program_that_ended_leaves_the_place_free() {
 fn a_start_with_new_instance_runs_beside_the_first() {
     let home = paddock_testkit::tempdir();
     let first = begin(&[], home.path()).unwrap().unwrap();
-    let other = begin(&["--new-instance"], home.path()).unwrap().unwrap();
-    assert_ne!(first.life.dir(), other.life.dir());
+    let _other = begin(&["--new-instance"], home.path()).unwrap().unwrap();
+    let data = first.dirs.data();
+    assert!(data.join("running.json").exists() && data.join("instances").read_dir().unwrap().count() == 1);
 }
 
 #[gpui::test]
@@ -519,7 +697,7 @@ fn a_program_that_ended_well_is_no_crash_and_frees_the_place(cx: &mut TestAppCon
     let (cx, _) = run(cx, begin(&[], home.path()).unwrap().unwrap());
     cx.quit();
     let next = begin(&[], home.path()).unwrap().unwrap();
-    assert_eq!(next.life.previous_run(), PreviousRun::Clean);
+    assert_eq!(next.previous_run(), PreviousRun::Clean);
 }
 
 #[gpui::test]

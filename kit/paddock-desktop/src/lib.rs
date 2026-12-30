@@ -19,6 +19,7 @@ pub mod jobs;
 pub mod layout;
 pub mod login;
 pub mod menus;
+mod not_opened;
 pub mod notices;
 pub mod palette;
 pub mod removal;

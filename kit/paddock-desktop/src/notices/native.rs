@@ -58,8 +58,8 @@ impl Toaster for Native {
         });
         let notification = SystemNotification {
             tag: tag(toast.notice, &toast.cause).into(),
-            title: toast.title.clone().into(),
-            body: toast.body.clone().into(),
+            title: toast.title.shown().to_owned().into(),
+            body: toast.body.shown().to_owned().into(),
             actions: actions.collect(),
         };
         let asked = self.ask.unbounded_send(Ask::Show(notification));

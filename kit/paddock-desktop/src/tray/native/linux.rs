@@ -124,7 +124,7 @@ impl Native {
 
 /// Of red, green, blue and alpha. The panel wants alpha first.
 fn picture_of(width: u32, height: u32, mut data: Vec<u8>) -> Result<ksni::Icon> {
-    data.chunks_exact_mut(4).for_each(|pixel| pixel.rotate_right(1));
+    data.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel.rotate_right(1));
     Ok(ksni::Icon {
         width: width.try_into()?,
         height: height.try_into()?,

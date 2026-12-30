@@ -14,7 +14,9 @@ impl log::Log for Kept {
         true
     }
     fn log(&self, record: &log::Record<'_>) {
-        LINES.with_borrow_mut(|l| l.push(record.args().to_string()));
+        let why = record.key_values().get("Why".into());
+        let why = why.map(|why| format!(": {why}")).unwrap_or_default();
+        LINES.with_borrow_mut(|l| l.push(format!("{}{why}", record.args())));
     }
     fn flush(&self) {}
 }

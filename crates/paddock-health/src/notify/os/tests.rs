@@ -162,7 +162,7 @@ fn a_shown_toast_carries_the_title_body_count_and_labelled_buttons() {
     };
     assert_eq!(toast, r.toaster.shown()[0]);
     assert_eq!(
-        (toast.notice, toast.cause.as_str(), toast.title.as_str()),
+        (toast.notice, toast.cause.as_str(), toast.title.shown()),
         (NoticeId(7), "health:engine", "Title")
     );
     assert_eq!(toast.body, "The engine stopped.  Choose Repair.");
@@ -193,17 +193,18 @@ fn text_is_bounded_a_repeat_shows_its_count_and_unlabelled_actions_have_no_butto
             .primary(NoticeAction::new("viewJob"))
             .tertiary(NoticeAction::open_settings("a"))
     });
-    n.title = "T".repeat(500);
+    n.title = "T".repeat(500).into();
     n.count = 4;
     let toast = toast_for(&n, &ActionLabels::default());
     assert!(
-        toast.title.chars().count() <= MAX_TOAST_TITLE && toast.title.ends_with("(4)"),
+        toast.title.shown().chars().count() <= MAX_TOAST_TITLE
+            && toast.title.shown().ends_with("(4)"),
         "{}",
-        toast.title
+        toast.title.shown()
     );
-    assert!(toast.title.contains('\u{2026}'));
-    assert_eq!(toast.body.chars().count(), MAX_TOAST_BODY);
-    assert!(toast.body.ends_with('\u{2026}'));
+    assert!(toast.title.shown().contains('\u{2026}'));
+    assert_eq!(toast.body.shown().chars().count(), MAX_TOAST_BODY);
+    assert!(toast.body.shown().ends_with('\u{2026}'));
     assert_eq!(
         toast.buttons,
         [ToastButton {

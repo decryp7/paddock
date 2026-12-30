@@ -286,9 +286,9 @@ fn a_damaged_file_is_one_notification_and_defaults() {
     let notice = &listed[0];
     assert_eq!(notice.title, "Settings were reset to defaults");
     assert!(
-        notice.body.contains("settings.json.corrupt"),
+        notice.body.shown().contains("settings.json.corrupt"),
         "{}",
-        notice.body
+        notice.body.shown()
     );
     assert_eq!(
         notice.primary.as_ref().map(|a| a.kind.as_str()),

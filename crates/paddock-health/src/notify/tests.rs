@@ -436,7 +436,7 @@ fn a_messages_file_as_it_is_written_today_reads_as_before() {
     let n = &list[0];
     assert_eq!((n.id, n.at, n.count, n.read), (NoticeId(7), 5, 1, true));
     assert_eq!(
-        (n.title.as_str(), n.cause.as_str()),
+        (n.title.shown(), n.cause.as_str()),
         ("Version 1.2 is available", "update:1.2")
     );
     assert_eq!(n.primary, Some(NoticeAction::new("installUpdate")));

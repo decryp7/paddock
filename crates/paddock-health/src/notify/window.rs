@@ -152,7 +152,7 @@ mod tests {
         assert!(n.body.is_empty());
         let k = parse(json!({ "severity": "info", "title": "Saved", "kind": "sd.save", "body": "All of it.", "scope": "window" })).unwrap();
         assert_eq!(
-            (k.cause.as_str(), k.source.as_str(), k.body.as_str()),
+            (k.cause.as_str(), k.source.as_str(), k.body.shown()),
             ("ui:sd.save:Saved", "sd.save", "All of it.")
         );
         assert_eq!(k.scope, NoticeScope::Project);
