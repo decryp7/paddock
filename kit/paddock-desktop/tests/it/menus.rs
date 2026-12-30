@@ -268,8 +268,10 @@ fn a_menu_without_entries_in_the_bar_is_passed_over(cx: &mut TestAppContext) {
     main.click("File").point_at("Tools", 0.0, 0.0);
     // The menu of File and its title stay together.
     assert!(main.shows("open"));
-    main.press("right");
-    assert!(main.shows("about"));
+    main.press("left");
+    assert!(main.shows("about"), "File is the one that is open, and Help stands before it");
+    main.press("left");
+    assert!(main.shows("open"));
     main.press("escape").click("Tools");
     assert!(!main.shows("menu-0"));
 }
