@@ -1987,7 +1987,7 @@ Usage: dev check secrets [OPTIONS]
 Options:
       --json           Write exactly one JSON object to standard output (errors included)
       --range <RANGE>  The commits, as `<base>..<tip>`
-      --tree           Every file in the folder, too, ignored build output included: for a clean checkout, as CI's job has one
+      --tree           Every file of the commit that is checked out, too. What is not committed is not searched
       --control        First show, on a planted value, that the search can find one
       --root <ROOT>    The repository root (default: the folder containing .git, found from the current folder)
   -h, --help           Print help

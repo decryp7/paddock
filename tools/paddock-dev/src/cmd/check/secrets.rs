@@ -12,7 +12,7 @@ pub(crate) struct Args {
     /// The commits, as `<base>..<tip>`.
     #[arg(long)]
     range: Option<String>,
-    /// Every file in the folder, too, ignored build output included: for a clean checkout, as CI's job has one.
+    /// Every file of the commit that is checked out, too. What is not committed is not searched.
     #[arg(long)]
     tree: bool,
     /// First show, on a planted value, that the search can find one.

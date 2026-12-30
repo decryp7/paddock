@@ -5529,6 +5529,8 @@ Whether a push gets slower when git shows gitleaks everything (`--text`, no rena
 - **With the options for `git replace`, first commits and the form of a commit** (`d8c37d3e05`, 1-minute load 21): a push of 3 commits 0.66, 0.66, 0.57 s; the branch of 236 commits 1.3 s; with `--control` 1.8, 1.7 s.
 - The whole history was searched in a clone without a checkout, so without merge drivers. The command itself ends such a range after 120 s as not measured; no push and no job asks for it.
 - **Found in the history:** 18 places before, 24 now, none lost. The new ones are made-up values in tests whose files were moved, and one more line of a place that was known.
+- **`--tree` through a commit of its own** (30 December 2026, roadmap 1786, today's tree with 16,347 files, 3 rounds in turns, 1-minute load 44): 4.8, 8.8, 11.4 s; before, as a folder, 10.0, 11.3, 9.3 s.
+  At that load the difference is within the spread: it is no slower.
 
 ## What a build waits for while the clean removes its folder (2026-12-25, disk-daily-clean)
 
