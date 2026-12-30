@@ -26,23 +26,49 @@ const DEMO_FILES: [&str; 5] = [
 /// What rule 54 reads of a product: its contract's `workflow` (else `<app>-release.yml`), the input its release workflow takes, and the
 /// jobs and legs of its `releaseProof`. Recorded on 30 December 2026, before the web part went and the release workflows with it (roadmap
 /// 1706): the recorded runs these tests replay are theirs.
-const PRODUCTS: [(&str, Option<&str>, &str, &[&str], &[&str]); 5] = [
-    (
-        "debrief",
-        Some("debrief.yml"),
-        "bundles",
-        &["rust format + clippy", "rust tests", "frontend build, lint + unit tests"],
-        &[],
-    ),
-    ("dyno", None, "gates", &["gates"], &["app dyno ("]),
-    ("pitcrew", None, "gates", &["gates"], &["app pitcrew ("]),
-    ("pitwall", None, "gates", &["gates"], &["app pitwall ("]),
-    ("spotter", None, "gates", &["gates"], &["app spotter ("]),
+const PRODUCTS: [Product; 5] = [
+    Product {
+        app: "debrief",
+        workflow: Some("debrief.yml"),
+        input: "bundles",
+        jobs: &["rust format + clippy", "rust tests", "frontend build, lint + unit tests"],
+        legs: &[],
+    },
+    in_ci_yml("dyno", &["app dyno ("]),
+    in_ci_yml("pitcrew", &["app pitcrew ("]),
+    in_ci_yml("pitwall", &["app pitwall ("]),
+    in_ci_yml("spotter", &["app spotter ("]),
 ];
+
+struct Product {
+    app: &'static str,
+    workflow: Option<&'static str>,
+    input: &'static str,
+    jobs: &'static [&'static str],
+    legs: &'static [&'static str],
+}
+
+/// A product whose tests are legs of ci.yml, released by its `<app>-release.yml`.
+const fn in_ci_yml(app: &'static str, legs: &'static [&'static str]) -> Product {
+    Product {
+        app,
+        workflow: None,
+        input: "gates",
+        jobs: &["gates"],
+        legs,
+    }
+}
 
 /// The contract or the release workflow of a product, as far as rule 54 reads it; `None` for any other path.
 fn recorded_product(path: &str) -> Option<String> {
-    PRODUCTS.iter().find_map(|(app, workflow, input, jobs, legs)| {
+    PRODUCTS.iter().find_map(|p| {
+        let Product {
+            app,
+            workflow,
+            input,
+            jobs,
+            legs,
+        } = p;
         if path == format!("apps/{app}/paddock.ci.json") {
             let mut contract = json!({"releaseProof": {"gates": {"jobs": jobs, "legs": legs}, "bundles": {"legs": ["bundle ("]}}});
             if let Some(workflow) = workflow {
@@ -75,7 +101,7 @@ impl Source for WithRecorded {
     /// The folders of the checkout and the recorded apps, whether their folders are still there or not.
     fn apps(&self) -> Result<Vec<String>, String> {
         let mut apps: BTreeSet<String> = Checkout(repo_root()).apps()?.into_iter().collect();
-        apps.extend(PRODUCTS.iter().map(|p| p.0.to_string()));
+        apps.extend(PRODUCTS.iter().map(|p| p.app.to_string()));
         apps.extend(
             DEMO_FILES
                 .iter()
@@ -1528,6 +1554,26 @@ fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_
     );
     assert!(out.contains("gates=true"), "{out}");
     assert!(out.contains("dry run: nothing was pushed or dispatched"), "{out}");
+}
+
+/// `--all` and `--apps` name an app whose contract says it releases nothing, with the contract's reason; it is never planned.
+#[test]
+fn the_command_names_an_app_that_releases_nothing_with_its_reason() {
+    let repo = repo_with(&["dyno", "debrief"], &[]);
+    let file = repo.path().join("apps/debrief/paddock.ci.json");
+    let mut contract: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    contract["releaseProof"] = json!({"none": "no installer until its GPUI version"});
+    std::fs::write(&file, contract.to_string()).unwrap();
+    git_in(repo.path(), &["commit", "-q", "-a", "-m", "debrief releases nothing"]);
+    for args in [&["--all"][..], &["--apps", "debrief"]] {
+        let (code, out, err) = cli_in(repo.path(), &[&["--train", "HEAD", "--dry-run"], args].concat());
+        assert_eq!(code, 0, "{args:?}: {err}{out}");
+        assert!(
+            out.contains("debrief: skipped: releases nothing: no installer until its GPUI version"),
+            "{args:?}: {out}"
+        );
+        assert!(!out.contains("1. debrief"), "{args:?}: {out}");
+    }
 }
 
 /// At a real commit whose active-apps file names dyno: the active product is planned with its gates on (no counting run exists for

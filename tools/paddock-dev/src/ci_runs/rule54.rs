@@ -469,6 +469,11 @@ pub struct Releases {
 }
 
 impl Releases {
+    /// Every app whose contract answers for its release: with a workflow, or that it releases nothing.
+    fn all(&self) -> BTreeSet<String> {
+        self.workflows.keys().chain(self.nothing.keys()).cloned().collect()
+    }
+
     /// `reached` less the apps that release nothing, and those with why (they are shown, never silently dropped).
     pub fn split(&self, reached: BTreeSet<String>) -> (BTreeSet<String>, Vec<(String, String)>) {
         let (left, asked): (BTreeSet<String>, BTreeSet<String>) = reached.into_iter().partition(|a| self.nothing.contains_key(a));
@@ -541,7 +546,7 @@ pub fn active_apps(src: &dyn Source) -> Result<BTreeSet<String>, String> {
 /// runs everything.
 pub fn reached_apps(plan: &Value, releases: &Releases) -> BTreeSet<String> {
     if plan["all"] == Value::Bool(true) {
-        return releases.workflows.keys().chain(releases.nothing.keys()).cloned().collect();
+        return releases.all();
     }
     plan["apps"]
         .as_array()
@@ -1507,7 +1512,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     // are what a landing asks, which the phase narrows.
     let explicit = !a.apps.is_empty() && !a.all;
     let reached: BTreeSet<String> = if a.all {
-        release.keys().cloned().collect()
+        releases.all()
     } else if explicit {
         a.apps.iter().cloned().collect()
     } else {
