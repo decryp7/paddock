@@ -20,6 +20,8 @@
 - **§6.3, "Delete the application data"** becomes "Delete my data too", empty at first. It deletes `%LOCALAPPDATA%\<name of the app>` of the
   person at the desktop, and that person's rights do it: `remove-data` starts the installed program as that person. A silent uninstall has no box and
   keeps the data.
+- **§2, the public key in `paddock-setup.exe`** comes from `PADDOCK_UPDATE_PUBKEY`, and the app reads the same name. Until now it was `PADDOCK_SETUP_UPDATE_KEY`.
+- **`nsis.txt`** lies in the app's folder: the licences of NSIS, whose parts are in every installer.
 
 ## What changes in ADR 0059
 

@@ -146,7 +146,7 @@ impl SigningKey {
         )
     }
 
-    /// The public key in Tauri's text form: the base64 of a minisign `.pub` file (what `PADDOCK_SETUP_UPDATE_KEY` holds).
+    /// The public key in Tauri's text form: the base64 of a minisign `.pub` file (what `PADDOCK_UPDATE_PUBKEY` holds).
     pub fn public_text(&self) -> String {
         let mut raw = b"Ed".to_vec();
         raw.extend_from_slice(&self.id);

@@ -11,7 +11,7 @@
 //!
 //! The variables (all set by that command): `PADDOCK_SETUP_EXE` is a build with `PADDOCK_SETUP_IDENTIFIER=net.decryptology.paddock-setup-test`,
 //! `PADDOCK_SETUP_PRODUCT=PaddockSetupTest`, `PADDOCK_SETUP_MAIN=paddock-setup.exe`, `PADDOCK_SETUP_TEST_VERSION=0.1.0` and
-//! `PADDOCK_SETUP_UPDATE_KEY` = the text of `paddock-updater/tests/fixtures/key.pub`;
+//! `PADDOCK_UPDATE_PUBKEY` = the text of `paddock-updater/tests/fixtures/key.pub`;
 //! `PADDOCK_SETUP_EXE_STOP` is the same build (`paddock_proc::installed` is in the tree, so every build has the stopper);
 //! `PADDOCK_SETUP_EXE_E2E_NEWER` is the e2e build with `PADDOCK_SETUP_TEST_VERSION=9.9.9` (for the downgrade refusal).
 //! The success path needs a program that really is signed: `PADDOCK_SETUP_EXE_E2E` is a 0.1.0 build with a throw-away

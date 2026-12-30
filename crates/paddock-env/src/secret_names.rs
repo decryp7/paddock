@@ -169,6 +169,7 @@ mod tests {
             "KEYBOARD_LAYOUT",
             "PADDOCK_SECRETS_FORBID_REAL",
             "TAURI_UPDATER_PUBKEY",
+            "PADDOCK_UPDATE_PUBKEY",
             "PADDOCK_SCCACHE_S3_ENDPOINT",
             "PATH",
             "",
