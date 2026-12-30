@@ -11,22 +11,25 @@ mod hold;
 pub mod mutex;
 mod registry;
 mod staging_fs;
+mod start;
 #[cfg(feature = "test-seams")]
 mod test_seams;
 mod wide;
 
 pub use mutex::{installer_probe, wait_for_installer};
 
+use crate::appfiles::{self, Listed};
 use crate::args::{self, Command};
 use crate::checkdir::{self, CheckedDir};
 use crate::exit::Exit;
+use crate::localpath::LocalPath;
 use crate::log::{Clock, NoLog, SetupLog, Sink};
 use crate::logfs::{FileLog, SystemClock};
-use crate::{BAKED, guard, runvalues, samefolder, selftest, staging, stop};
+use crate::{BAKED, guard, remove_data, runvalues, samefolder, selftest, staging, stop};
 use facts::Machine;
 pub use facts::RealDirs;
 use registry::{Root, View};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 
 type FileSetupLog = SetupLog<Option<FileLog>, SystemClock>;
@@ -219,6 +222,17 @@ fn run(command: Command) -> Exit {
                 }
             };
             let t = c.log.begin("stop-all");
+            // An older version may have programs that this one doesn't have.
+            let mut images = images;
+            let listed = appfiles::read(&PathBuf::from(c.proof.path()).join(appfiles::LIST));
+            match listed {
+                Ok(Listed::Files(files)) => images.extend(files.programs()),
+                Ok(Listed::Nothing) => {}
+                Ok(Listed::Damaged(why)) | Err(why) => c.log.line(
+                    "stop-all",
+                    &format!("the programs of the installed version are not known: {why}"),
+                ),
+            }
             let (exit, still_running) =
                 stop::run(&mut StopAdapter, c.proof.path(), &images, &mut c.log);
             c.log.end("stop-all", t, exit.sentence());
@@ -274,6 +288,64 @@ fn run(command: Command) -> Exit {
             };
             finish(&mut c, exit)
         }
+        Command::NotOlder { installed, version } => {
+            match crate::versioncheck::may_replace(&installed, &version) {
+                Ok(true) => Exit::Ok,
+                Ok(false) => {
+                    say(&format!("{installed} is installed, and {version} is older"));
+                    Exit::NewerInstalled
+                }
+                Err(why) => {
+                    eprintln!("paddock-setup: the installed version can't be read: {why}");
+                    Exit::Failed
+                }
+            }
+        }
+        Command::StartAsUser { program } => match start::as_desktop_user(program.as_str(), "") {
+            Ok(_) => Exit::Ok,
+            Err(why) => {
+                eprintln!("paddock-setup: the app was not started: {why}");
+                Exit::Failed
+            }
+        },
+        Command::RemoveData { dir, folder } => {
+            let mut c = match folder_of(&dir) {
+                Ok(c) => c,
+                Err(exit) => return exit,
+            };
+            // The installed copy: nobody but an administrator may read the installer's own folder.
+            let program = format!(r"{}\paddock-setup.exe", c.proof.path());
+            let asked = format!("remove-my-data --folder \"{}\"", folder.as_str());
+            let ended = start::as_desktop_user(&program, &asked).and_then(|p| p.ended());
+            let exit = match ended {
+                Ok(0) => Exit::Ok,
+                Ok(code) => {
+                    let text = format!("the user's data stays: the program ended with {code}");
+                    c.log.line("remove-data", &text);
+                    Exit::Failed
+                }
+                Err(why) => {
+                    let text = format!("the user's data stays: {why}");
+                    c.log.line("remove-data", &text);
+                    Exit::Failed
+                }
+            };
+            finish(&mut c, exit)
+        }
+        Command::RemoveMyData { folder } => {
+            // Where the app itself looks (`paddock_env::dirs`).
+            let local = std::env::var("LOCALAPPDATA").map_err(|e| e.to_string());
+            let removed = local
+                .and_then(|local| LocalPath::parse(&local).map_err(|e| e.to_string()))
+                .and_then(|local| remove_data::remove(Path::new(local.as_str()), &folder));
+            match removed {
+                Ok(_) => Exit::Ok,
+                Err(why) => {
+                    eprintln!("paddock-setup: the data stays: {why}");
+                    Exit::Failed
+                }
+            }
+        }
         Command::Note { dir, text } => {
             // Through the checked log only: a folder that fails `check-dir` gets no file (the include then has the message and
             // the exit level only).
@@ -283,6 +355,33 @@ fn run(command: Command) -> Exit {
             };
             c.log.line("refused", &text);
             finish(&mut c, Exit::Ok)
+        }
+        Command::CleanFiles { dir, keep } => {
+            let mut c = match folder_of(&dir) {
+                Ok(c) => c,
+                Err(exit) => return exit,
+            };
+            let keep = keep.map(|list| match appfiles::read(Path::new(list.as_str())) {
+                Ok(Listed::Files(files)) => Ok(files),
+                Ok(Listed::Nothing) => Err("there is none".to_string()),
+                Ok(Listed::Damaged(why)) | Err(why) => Err(why),
+            });
+            let exit = match keep.transpose() {
+                Err(why) => {
+                    let text =
+                        format!("nothing is removed, the new version's list is not known: {why}");
+                    c.log.line("clean-files", &text);
+                    Exit::Failed
+                }
+                Ok(keep) => {
+                    let folder = PathBuf::from(c.proof.path());
+                    match appfiles::clean(&folder, keep.as_ref(), &mut c.log) {
+                        true => Exit::Ok,
+                        false => Exit::Failed,
+                    }
+                }
+            };
+            finish(&mut c, exit)
         }
         Command::CleanStaging { dir, keep } => {
             let mut c = match folder_of(&dir) {

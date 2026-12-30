@@ -5,7 +5,7 @@ use super::wide::to_wide;
 use semver::Version;
 use std::path::Path;
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
 
 /// The version of the program at `path`, or why it could not be read.
@@ -28,15 +28,10 @@ pub fn file_version(path: &Path) -> Result<Version, String> {
     // SAFETY: `data` is a version block; `ptr` points into it afterwards.
     if unsafe { VerQueryValueW(data.as_ptr().cast(), root.as_ptr(), &mut ptr, &mut len) } == 0
         || ptr.is_null()
-        || (len as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>()
     {
         return Err("no fixed version info".into());
     }
-    // SAFETY: checked length; read unaligned.
-    let fixed = unsafe { std::ptr::read_unaligned(ptr.cast::<VS_FIXEDFILEINFO>()) };
-    Ok(Version::new(
-        u64::from(fixed.dwFileVersionMS >> 16),
-        u64::from(fixed.dwFileVersionMS & 0xFFFF),
-        u64::from(fixed.dwFileVersionLS >> 16),
-    ))
+    // SAFETY: Windows says that `len` bytes stand there, and they lie in `data`, which outlives this.
+    let fixed = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len as usize) };
+    crate::versioncheck::fixed_version(fixed).ok_or_else(|| "no fixed version info".into())
 }

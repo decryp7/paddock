@@ -2,14 +2,17 @@
 
 use super::handle::{self, Owned};
 use super::registry::{self, Root, View};
-use super::wide::to_wide;
+use super::wide::{from_wide, to_wide};
 use crate::checkdir::{self, DirFacts, DirInspect, UpdatesInspect, components};
-use crate::guard::{InstallFacts, UninstallEntry, expand_local_app_data};
+use crate::guard::{self, InstallFacts, UninstallEntry, expand_local_app_data};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HANDLE};
-use windows_sys::Win32::Security::TOKEN_QUERY;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FileBasicInfo,
     GetFileAttributesW, GetFileInformationByHandleEx, INVALID_FILE_ATTRIBUTES,
+};
+use windows_sys::Win32::System::RemoteDesktop::{
+    WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_INFO_CLASS, WTSDomainName, WTSFreeMemory,
+    WTSQuerySessionInformationW, WTSUserName,
 };
 use windows_sys::Win32::System::Threading::{
     OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -19,7 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThrea
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 
 /// The shell process of the installer's session, opened for its token; `None` when no shell runs there.
-fn shell_process_token(access: u32) -> Result<Option<Owned>, String> {
+pub(super) fn shell_process_token(access: u32) -> Result<Option<Owned>, String> {
     let failed = |what: &str| {
         format!(
             "the user of the desktop could not be read: {what} (error {})",
@@ -49,14 +52,36 @@ fn shell_process_token(access: u32) -> Result<Option<Owned>, String> {
     }
 }
 
-/// The desktop user's SID: the owner of the installer session's shell process; `None` when no shell runs there.
+/// One text that Windows knows of the session this runs in.
+fn session_text(what: WTS_INFO_CLASS) -> Result<String, String> {
+    let (mut text, mut bytes) = (std::ptr::null_mut(), 0u32);
+    // SAFETY: valid out pointers; Windows gives a NUL-terminated text, which is copied and freed once.
+    unsafe {
+        let asked = WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            what,
+            &mut text,
+            &mut bytes,
+        );
+        if asked == 0 || text.is_null() {
+            return Err(format!(
+                "Windows did not say whose session this is (error {})",
+                handle::last_error()
+            ));
+        }
+        let units = std::slice::from_raw_parts(text, bytes as usize / 2);
+        let said = from_wide(units);
+        WTSFreeMemory(text.cast());
+        Ok(said)
+    }
+}
+
+/// The desktop user's SID, from the session. No program of that user has to be opened for it, which Windows may refuse.
 pub fn desktop_user() -> Result<Option<String>, String> {
-    let Some(token) = shell_process_token(TOKEN_QUERY)? else {
-        return Ok(None);
-    };
-    handle::token_user_sid(&token)
-        .map(Some)
-        .ok_or_else(|| "the user of the desktop could not be read from the shell's token".into())
+    let session =
+        session_text(WTSUserName).and_then(|user| Ok((session_text(WTSDomainName)?, user)));
+    guard::desktop_user_of(session, handle::account_sid)
 }
 
 /// Registry and file facts of this machine.

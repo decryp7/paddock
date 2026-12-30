@@ -24,8 +24,12 @@
 //! least_system = "13.0"
 //! info = "macos/Info.plist"                     # more entries of the app's own
 //! launch_agents = ["macos/net.example.agent.plist"]
+//!
+//! [windows]                                     # without it there is no package for Windows
+//! icon = "icons/icon.ico"
 //! ```
 
+use crate::windows::Windows;
 use serde::Deserialize;
 
 /// The most that a `bundle.toml` may hold.
@@ -71,6 +75,8 @@ pub struct Manifest {
     pub file_types: Vec<FileType>,
     /// Only for macOS.
     pub macos: Macos,
+    /// Only for Windows.
+    pub windows: Option<Windows>,
 }
 
 /// The places in the system's lists that our apps use.
@@ -235,6 +241,9 @@ impl Manifest {
         for path in self.macos.info.iter().chain(&self.macos.launch_agents) {
             inside("macos", path)?;
         }
+        if let Some(windows) = &self.windows {
+            windows.checked(&self.programs().collect::<Vec<_>>())?;
+        }
         Ok(self)
     }
 }
@@ -255,10 +264,13 @@ pub(crate) fn line(field: &str, text: &str) -> Result<(), String> {
 /// A name that a person reads and that stands in file names, on every system.
 fn file_name(field: &str, name: &str) -> Result<(), String> {
     line(field, name)?;
-    let strange = name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|', '_']);
+    let strange = name.contains([
+        '/', '\\', ':', '*', '?', '"', '<', '>', '|', '_', '\'', '`', '$',
+    ]);
     if strange || name.len() > MAX_NAME || name.starts_with('.') || name.ends_with('.') {
-        let how =
-            format!("use up to {MAX_NAME} characters that can stand in a file name, and no _");
+        let how = format!(
+            "use up to {MAX_NAME} characters that can stand in a file name, and no _ $ ` or '"
+        );
         return Err(wrong(field, name, &how));
     }
     Ok(())

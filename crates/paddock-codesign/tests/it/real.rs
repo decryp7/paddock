@@ -44,3 +44,18 @@ fn a_file_changed_after_sealing_breaks_the_seal() {
     let why = verify(&app).unwrap_err().to_string();
     assert!(why.contains("Try.app"), "{why}");
 }
+
+#[test]
+fn a_byte_changed_in_a_side_program_breaks_the_seal_of_the_app() {
+    let (_dir, app, side) = app();
+    let part = Part {
+        path: side.clone(),
+        identifier: "net.example.try.side".into(),
+    };
+    seal(&app, "net.example.try", &[part]).unwrap();
+    let mut bytes = std::fs::read(&side).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    std::fs::write(&side, bytes).unwrap();
+    assert!(matches!(verify(&app), Err(SealError::Refused { .. })));
+}

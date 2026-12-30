@@ -1,7 +1,7 @@
-//! A whole app on a Mac: put together, sealed without an identity, compared, its side program started. It stays in a folder of the test,
+//! A whole app on a Mac: put together, sealed without an identity, compared, its programs started with `--self-test`. It stays in a folder of the test,
 //! no keychain is opened and nothing is installed.
 
-use crate::support::{MANIFEST, Try, drawing, icns};
+use crate::support::{MANIFEST, Place, Try, broken_in_every_way, drawing, icns, without_self_test};
 use paddock_bundle::check::{Fault, Finding, Purpose, app};
 use paddock_bundle::{macos, stage};
 use paddock_proc::{Limits, command, run_bounded};
@@ -19,8 +19,15 @@ fn seal(made: Try) -> Try {
     made
 }
 
+/// What is wrong with the app. That no program was started because of it is held here, and not said again in each test.
 fn check(made: &Try) -> Vec<Finding> {
-    app(&made.out(), &made.source(), Purpose::Release).unwrap()
+    let mut found = app(&made.out(), &made.source(), Purpose::Release).unwrap();
+    let crashes = |f: &Finding| matches!(f.fault, Fault::Seal | Fault::Linked);
+    if found.iter().any(crashes) {
+        let last = found.pop().unwrap();
+        assert!(last.what.contains("none was started"), "{last}");
+    }
+    found
 }
 
 fn faults(found: &[Finding]) -> Vec<Fault> {
@@ -57,16 +64,75 @@ fn an_app_that_only_the_linker_sealed_is_red() {
 }
 
 #[test]
-fn a_side_program_that_does_not_start_in_the_app_is_red() {
-    let more = MANIFEST.replace("[\"try-agent\"]", "[\"try-agent\", \"try-broken\"]");
-    let made = seal(staged(|app| {
-        app.put("bundle.toml", more);
-        app.program("try-broken");
-    }));
+fn an_app_broken_in_any_way_is_red() {
+    let finished = || {
+        let made = seal(staged(|_| {}));
+        let programs = made.out().join("Contents/MacOS");
+        (
+            made,
+            Box::new(move |name: &str| programs.join(name)) as Place,
+        )
+    };
+    broken_in_every_way(finished, check);
+}
+
+#[test]
+fn a_side_program_without_a_good_self_test_is_red() {
+    for (name, says) in [
+        ("try-broken", "the engine is broken"),
+        ("try-silent", "made no self-test"),
+        ("try-strange", "was not started"),
+    ] {
+        let more = MANIFEST.replace("[\"try-agent\"]", &format!("[\"try-agent\", \"{name}\"]"));
+        let made = seal(staged(|app| {
+            app.put("bundle.toml", more);
+            app.program(name);
+            if name == "try-strange" {
+                without_self_test(&app.built(name));
+            }
+        }));
+        let found = check(&made);
+        assert_eq!(faults(&found), [Fault::Start], "{found:?}");
+        assert!(found[0].what.contains(says), "{found:?}");
+    }
+}
+
+#[test]
+fn a_main_program_without_a_self_test_is_red_and_not_started() {
+    let made = seal(staged(|app| without_self_test(&app.built("try"))));
     let found = check(&made);
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].fault, Fault::Start);
-    assert!(found[0].what.contains("the engine is broken"), "{found:?}");
+    assert_eq!(faults(&found), [Fault::Start], "{found:?}");
+    assert_eq!(found[0].place, "Contents/MacOS/try");
+    assert!(found[0].what.contains("was not started"), "{found:?}");
+}
+
+#[test]
+fn a_library_that_is_not_in_the_app_is_red_in_a_real_program() {
+    // The folder of Swift's libraries, where one of ours is never found.
+    let library = "@rpath/libgone.dylib";
+    let made = staged(|_| {});
+    let system = "/usr/lib/libSystem.B.dylib";
+    for how in [
+        &["-change", system, library][..],
+        &["-add_rpath", "/usr/lib/swift"],
+    ] {
+        tool(&made, "/usr/bin/install_name_tool", how);
+    }
+    let found = check(&seal(made));
+    assert_eq!(faults(&found), [Fault::Linked], "{found:?}");
+    assert!(found[0].what.contains(library), "{found:?}");
+}
+
+#[test]
+fn a_byte_changed_in_a_side_program_after_the_seal_is_red() {
+    let made = seal(staged(|_| {}));
+    let side = made.out().join("Contents/MacOS/try-agent");
+    let mut bytes = std::fs::read(&side).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    std::fs::write(side, bytes).unwrap();
+    let found = check(&made);
+    assert_eq!(faults(&found), [Fault::Seal], "{found:?}");
 }
 
 #[test]
@@ -140,8 +206,13 @@ fn a_program_that_cannot_be_read_is_not_known_to_be_good() {
 #[test]
 fn a_library_named_only_as_a_file_is_red() {
     let library = std::fs::read(env!("CARGO_BIN_EXE_paddock-bundle-test-program")).unwrap();
-    let made = seal(staged(|app| app.put("NOTICES.md", library)));
-    let found = check(&made);
-    assert_eq!(faults(&found), [Fault::Linked], "{found:?}");
-    assert!(found[0].what.contains("not known"), "{found:?}");
+    // The other forms are known by their first four bytes: 32 bit, and several processors in one file, small and large.
+    let start = |bytes: u32| bytes.to_be_bytes().to_vec();
+    let others = [0xcefa_edfe, 0xcafe_babe, 0xcafe_babf].map(start);
+    for library in others.into_iter().chain([library]) {
+        let made = seal(staged(|app| app.put("NOTICES.md", library)));
+        let found = check(&made);
+        assert_eq!(faults(&found), [Fault::Linked], "{found:?}");
+        assert!(found[0].what.contains("not known"), "{found:?}");
+    }
 }

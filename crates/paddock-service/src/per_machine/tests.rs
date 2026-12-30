@@ -484,9 +484,18 @@ fn the_uninstaller_decides_trust_before_it_copies_anything_of_its_folder() {
         .expect("the decision macro exists");
     let decision = &t[start..start + t[start..].find("!macroend").unwrap()];
     assert!(
-        decision.contains(r#"ReadRegStr $R7 HKLM "${UNINSTKEY}" "UninstallString""#),
-        "HKLM, written by administrators only"
+        decision.contains(r#"ReadRegStr $R7 ${PADDOCK_HIVE} "${UNINSTKEY}" "UninstallString""#),
+        "the registered folder"
     );
+    // HKLM, written by administrators only. The include refuses every other one outside a test.
+    let hive = &t[t.find("!ifndef PADDOCK_HIVE").unwrap()..start];
+    let refuses = r#"!ifndef PADDOCK_HIVE
+  !define PADDOCK_HIVE HKLM
+!endif
+!ifndef PADDOCK_TEST_HARNESS
+  !if "${PADDOCK_HIVE}" != "HKLM"
+    !error"#;
+    assert!(hive.replace("\r\n", "\n").starts_with(refuses), "{hive}");
     assert!(
         decision.contains("_PADDOCK_PF_CHILD"),
         "directly under Program Files (the shared spelling test)"

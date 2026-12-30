@@ -21,6 +21,7 @@
 //! method, outcome), exit codes. No user names, profile paths or command lines.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+pub mod appfiles;
 pub mod apply;
 pub mod args;
 pub mod checkdir;
@@ -33,6 +34,7 @@ pub mod localpath;
 pub mod log;
 mod logfs;
 pub mod principals;
+pub mod remove_data;
 pub mod runvalues;
 pub mod samefolder;
 #[cfg(any(test, feature = "test-seams"))]
@@ -71,6 +73,9 @@ pub struct Baked {
 /// the same across app releases, so whoever checks the installed copy (the installer's `check-version`, the app's start-up health check)
 /// compares with this value.
 pub const PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The installer's steps that keep an install safe. Our bundler puts them beside its template.
+pub const INSTALLER_INCLUDE: &str = include_str!("../nsis/paddock-per-machine.nsh");
 
 /// Whether this build can stop other sessions' programs (`paddock_proc::installed` was in the tree, see build.rs).
 pub const STOP_ALL_PRESENT: bool = cfg!(has_proc_installed);

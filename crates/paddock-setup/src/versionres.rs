@@ -4,7 +4,7 @@
 //! linker.
 
 /// The strings of the resource.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VersionInfo {
     /// `FileDescription`: what the UAC prompt names ("Dyno update").
     pub description: String,
@@ -45,8 +45,8 @@ pub fn manifest(version: &str, name: &str) -> String {
     )
 }
 
-/// One resource record of a `.res` file: data size, header size, type, name, version, flags, language, data version, characteristics.
-fn resource(kind: u16, id: u16, flags: u16, data: Vec<u8>) -> Vec<u8> {
+/// One resource record of a `.res` file, behind those of [`version_res`]: data size, header size, type, name, version, flags, language, data version, characteristics.
+pub fn resource(kind: u16, id: u16, flags: u16, data: Vec<u8>) -> Vec<u8> {
     let mut res = Vec::new();
     res.extend((data.len() as u32).to_le_bytes());
     res.extend(32u32.to_le_bytes());
@@ -66,6 +66,14 @@ fn resource(kind: u16, id: u16, flags: u16, data: Vec<u8>) -> Vec<u8> {
 /// The `.res` bytes: an empty resource header, one `RT_VERSION` resource (id 1) and one `RT_MANIFEST` resource (id 1), language 0x0409.
 /// Same input, same bytes (nothing in it depends on the clock or the machine).
 pub fn to_res(info: &VersionInfo) -> Vec<u8> {
+    let mut res = version_res(info);
+    let manifest = manifest(&info.version, &info.internal_name);
+    res.extend(resource(24, 1, 0x0030, manifest.into_bytes()));
+    res
+}
+
+/// The beginning of a `.res` file: the empty resource, and the version. For a program that gets its manifest from elsewhere.
+pub fn version_res(info: &VersionInfo) -> Vec<u8> {
     let (ms, ls) = numeric_version(&info.version);
     let mut fixed = Vec::with_capacity(52);
     for dword in [
@@ -119,12 +127,6 @@ pub fn to_res(info: &VersionInfo) -> Vec<u8> {
     res.extend([0xFF, 0xFF, 0, 0, 0xFF, 0xFF, 0, 0]);
     res.extend([0u8; 16]);
     res.extend(resource(16, 1, 0x0030, data));
-    res.extend(resource(
-        24,
-        1,
-        0x0030,
-        manifest(&info.version, &info.internal_name).into_bytes(),
-    ));
     res
 }
 

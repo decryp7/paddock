@@ -10,7 +10,7 @@
 //! It stands in a crate of its own with few others below it, because the job that will hold the real identity runs nothing else.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
-use paddock_proc::{Limits, Outcome, RunError, command, run_bounded};
+use paddock_proc::{Limits, Outcome, Output, RunError, command, run_bounded};
 use std::path::{Path, PathBuf};
 
 /// Apple's program, by its whole path: a program of the same name on the `PATH` isn't it.
@@ -39,6 +39,14 @@ pub enum SealError {
     /// `codesign` could not be run.
     #[error("{0} The seal can only be made and read on a Mac.")]
     NotRun(#[from] RunError),
+    /// It gave no answer, or only a part of one. So nothing is known about the seal.
+    #[error("codesign didn't answer about {}: {why}", .path.display())]
+    NoAnswer {
+        /// What it was asked about.
+        path: PathBuf,
+        /// What became of it.
+        why: String,
+    },
     /// Its answer has not the form that we know.
     #[error("codesign says nothing about the {0} of the seal. Look at `codesign -dvvv <file>`")]
     Unreadable(&'static str),
@@ -106,16 +114,28 @@ fn codesign(args: &[&str], path: &Path) -> Result<String, SealError> {
     let mut asked = command(CODESIGN);
     // Its words are read, so they have to be the English ones.
     asked.args(args).arg(path).env("LC_ALL", "C");
-    let out = run_bounded(asked, Limits::hang_guarded())?;
-    let refused = |said: String| SealError::Refused {
-        path: path.to_path_buf(),
-        said,
-    };
+    answer(path, &run_bounded(asked, Limits::hang_guarded())?)
+}
+
+/// What `codesign` said about `path`. Only one that ended by itself has said no.
+fn answer(path: &Path, out: &Output) -> Result<String, SealError> {
+    let path = path.to_path_buf();
     match out.outcome {
         Outcome::Exited(status) if status.success() => {
-            out.stderr().text().map_err(|cut| refused(cut.into()))
+            let whole = out.stderr().text();
+            whole.map_err(|cut| SealError::NoAnswer {
+                path,
+                why: cut.into(),
+            })
         }
-        _ => Err(refused(out.stderr().last_words().trim().to_string())),
+        Outcome::Exited(status) if status.code().is_some() => Err(SealError::Refused {
+            path,
+            said: out.stderr().last_words().trim().to_string(),
+        }),
+        ended => Err(SealError::NoAnswer {
+            path,
+            why: format!("{ended:?}"),
+        }),
     }
 }
 
@@ -155,4 +175,27 @@ pub fn read(printed: &str) -> Result<Seal, SealError> {
         maker,
         hardened: has("runtime"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_codesign_that_ended_by_itself_has_said_no() {
+        let about = |outcome| answer(Path::new("Try.app"), &Output::fake(outcome, "", "words"));
+        assert_eq!(about(Outcome::fake_exit(0)).unwrap(), "words");
+        let no = about(Outcome::fake_exit(1)).unwrap_err();
+        assert!(matches!(no, SealError::Refused { said, .. } if said == "words"));
+        let none = about(Outcome::TimedOut).unwrap_err();
+        assert!(matches!(none, SealError::NoAnswer { .. }));
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            // Somebody ended it: signal 9.
+            let ended = Outcome::Exited(std::process::ExitStatus::from_raw(9));
+            let none = about(ended).unwrap_err();
+            assert!(matches!(none, SealError::NoAnswer { .. }));
+        }
+    }
 }

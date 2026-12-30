@@ -23,6 +23,10 @@ fn the_include_can_call_every_command() {
         r"apply-update --file C:\t\u.exe --signature c2ln --version 1.2.3 --size 10 --restart",
         "hold-installing",
         "hold-installing --dir D",
+        "clean-files --dir D",
+        r"clean-files --dir D --keep C:\t\installed-files.txt",
+        "not-older --installed 1.3.0 --version 1.2.0",
+        r"start-as-user --program C:\Program-Files\Dyno\dyno.exe",
         "self-test",
     ] {
         assert!(parse(&words(line)).is_ok(), "{line}");
@@ -59,6 +63,8 @@ fn documented_codes_never_change() {
         (Exit::Failed, 5),
         (Exit::UpdatesUnsafe, 6),
         (Exit::StillRunning, 11),
+        (Exit::VersionMismatch, 12),
+        (Exit::NewerInstalled, 13),
         (Exit::Refused(Refusal::NoKey), 20),
         (Exit::Refused(Refusal::Busy), 21),
         (Exit::Refused(Refusal::InstallDir), 22),

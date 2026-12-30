@@ -1,0 +1,280 @@
+//! The installer for Windows: NSIS's `makensis` makes it from our template `nsis/installer.nsi`, from the steps that keep an install safe
+//! (`paddock_setup::INSTALLER_INCLUDE`), and from `app.nsh`, which is written here and says what the app is.
+
+use crate::check::{Fault, Finding};
+use crate::exe;
+use crate::stage::{BundleError, Source, files, unread, unwritten, write};
+use crate::windows::{self, SETUP, program};
+use paddock_proc::{Limits, Outcome, command, run_bounded};
+use paddock_setup::INSTALLER_INCLUDE;
+use paddock_setup::appfiles::{self, AppFiles};
+use paddock_updater::packaging::Packaging;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+const TEMPLATE: &str = include_str!("../nsis/installer.nsi");
+/// The text in the version resource that says which version of the include an installer was made with. A test installer has none.
+const INCLUDE: &str = "PaddockInclude";
+
+/// For an installer that only a test runs: into a folder and a part of the user's registry of its own, without an administrator. It is
+/// never accepted as finished ([`check`]).
+#[derive(Debug, Clone)]
+pub struct Harness {
+    /// The part of the registry below `HKEY_CURRENT_USER`.
+    pub key: String,
+    /// What the stand-in of `paddock-setup` calls its version.
+    pub setup_version: String,
+}
+
+/// Makes the installer in `work`, a new folder, and says where it is.
+///
+/// `programs` has the app's built programs and its `paddock-setup.exe`; `makensis` is the program of NSIS 3.13, with its own folder around it.
+///
+/// # Errors
+/// What is missing, or what `makensis` said. The folder is then left behind half made and has to go.
+pub fn make(
+    source: &Source,
+    programs: &Path,
+    makensis: &Path,
+    work: &Path,
+) -> Result<PathBuf, BundleError> {
+    make_with(source, programs, makensis, work, None)
+}
+
+/// [`make`], or with a [`Harness`] an installer for a test.
+///
+/// # Errors
+/// As [`make`].
+pub fn make_with(
+    source: &Source,
+    programs: &Path,
+    makensis: &Path,
+    work: &Path,
+    harness: Option<&Harness>,
+) -> Result<PathBuf, BundleError> {
+    let part = windows::part(source)?;
+    let folder = work.join("files");
+    write(&windows::items(source)?, programs, &folder)?;
+    let setup = folder.join(program(SETUP));
+    let setup_version = match harness {
+        Some(harness) => harness.setup_version.clone(),
+        None => version_of(&setup)?,
+    };
+    let (mut texts, list) = definitions(source, &folder, &setup_version)?;
+    if let Some(harness) = harness {
+        define(&mut texts, "PADDOCK_TEST_HARNESS", "1");
+        define(&mut texts, "PADDOCK_TEST_KEY", &harness.key);
+    }
+    for (name, bytes) in [
+        ("installer.nsi", TEMPLATE.as_bytes()),
+        ("paddock-per-machine.nsh", INSTALLER_INCLUDE.as_bytes()),
+        // Without its first three bytes NSIS takes a file for one in the letters of the machine.
+        ("app.nsh", &[b"\xef\xbb\xbf", texts.as_bytes()].concat()),
+        ("app.ico", &source.read(&part.icon)?),
+        (appfiles::LIST, list.text().as_bytes()),
+    ] {
+        let path = work.join(name);
+        std::fs::write(&path, bytes).map_err(unwritten(&path))?;
+    }
+    // The include wants it beside itself.
+    let beside = work.join(program(SETUP));
+    std::fs::copy(&setup, &beside).map_err(unwritten(&beside))?;
+
+    let mut asked = command(makensis);
+    // `-WX`: a warning is an error, for example a variable that nobody sets.
+    asked
+        .args(["-NOCONFIG", "-INPUTCHARSET", "UTF8", "-V2", "-WX"])
+        .arg("installer.nsi")
+        .current_dir(work);
+    let out = run_bounded(asked, Limits::hang_guarded())
+        .map_err(|e| BundleError::Refused(e.to_string()))?;
+    if !matches!(out.outcome, Outcome::Exited(status) if status.success()) {
+        let said = [out.stdout().last_words(), out.stderr().last_words()].concat();
+        let why = format!("makensis made no installer ({:?}): {said}", out.outcome);
+        return Err(BundleError::Refused(why));
+    }
+    Ok(work.join(name(source)))
+}
+
+/// The installer's file name.
+pub fn name(source: &Source) -> String {
+    Packaging::Setup.file_name(&source.manifest.name, &source.version)
+}
+
+/// Compares a finished installer with what `bundle.toml` says, on any system. What is in it was compared before it was packed
+/// ([`windows::folder`]).
+///
+/// # Errors
+/// It can't be read. Then it is not known whether it is good.
+pub fn check(installer: &Path, source: &Source) -> Result<Vec<Finding>, BundleError> {
+    let bytes = std::fs::read(installer).map_err(unread(installer))?;
+    let exe = exe::read(&bytes)
+        .map_err(|why| BundleError::Refused(format!("{}: {why}", installer.display())))?;
+    let called = installer.file_name().unwrap_or_default().to_string_lossy();
+    let mut wrong = Vec::new();
+    if called != name(source) {
+        wrong.push(format!("it has to be called {}", name(source)));
+    }
+    let include = define_in(INSTALLER_INCLUDE, "PADDOCK_INCLUDE_VERSION").unwrap_or_default();
+    for (text, expected) in [
+        ("ProductName", source.manifest.name.as_str()),
+        (INCLUDE, include),
+    ] {
+        match exe.version.get(text) {
+            Some(says) if says == expected => {}
+            Some(says) => wrong.push(format!("its {text} is {says}, not {expected}")),
+            None if text == INCLUDE => wrong.push(format!(
+                "it has no {INCLUDE}: it is an installer for a test, or not one of ours"
+            )),
+            None => wrong.push(format!("it doesn't say its {text}")),
+        }
+    }
+    let finding = |what| Finding::new(Fault::Version, &called, what);
+    let mut found: Vec<_> = wrong.into_iter().map(finding).collect();
+    found.extend(windows::version(&exe, &called, source));
+    Ok(found)
+}
+
+/// The value of `!define <name> "<value>"` in an NSIS text.
+fn define_in<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let line = |line: &'a str| line.trim().strip_prefix("!define ")?.strip_prefix(name);
+    let value = text.lines().find_map(line)?;
+    value.trim().strip_prefix('"')?.strip_suffix('"')
+}
+
+/// The version of a built program, as `paddock-setup` reads it.
+fn version_of(path: &Path) -> Result<String, BundleError> {
+    let refused = |why: &str| BundleError::Refused(format!("{}: {why}", path.display()));
+    let bytes = std::fs::read(path).map_err(unread(path))?;
+    let exe = exe::read(&bytes).map_err(|why| refused(&why))?;
+    let version = exe
+        .numbers
+        .ok_or_else(|| refused("it has no numbers for its version"));
+    version.map(|version| version.to_string())
+}
+
+/// `text` between quotes in an NSIS script.
+fn quoted(text: &str) -> String {
+    let text = text.replace('$', "$$").replace('"', "$\\\"");
+    format!("\"{text}\"")
+}
+
+fn define(into: &mut String, name: &str, value: &str) {
+    line(into, format_args!("!define {name} {}", quoted(value)));
+}
+
+fn line(into: &mut String, line: std::fmt::Arguments<'_>) {
+    // Writing into a `String` can't fail.
+    into.write_fmt(line).unwrap_or_default();
+    into.push('\n');
+}
+
+/// What `app.nsh` holds: the app's names, its files in `folder`, its file types and links.
+fn definitions(
+    source: &Source,
+    folder: &Path,
+    setup: &str,
+) -> Result<(String, AppFiles), BundleError> {
+    let manifest = &source.manifest;
+    let version = &source.version;
+    let numbers = format!("{}.{}.{}.0", version.major, version.minor, version.patch);
+    let there = files(folder)?;
+    let mut size = 0;
+    for path in there.values() {
+        size += std::fs::metadata(path).map_err(unread(path))?.len();
+    }
+    let images: Vec<_> = manifest.programs().map(program).collect();
+    let mut text = String::new();
+    for (key, value) in [
+        // The include asks for the names of our own template by this one.
+        ("PADDOCK_BUNDLER", "1"),
+        ("PRODUCTNAME", &manifest.name),
+        ("MAINBINARYNAME", &manifest.program),
+        ("BUNDLEID", &manifest.id),
+        ("PUBLISHER", &manifest.publisher),
+        ("SUMMARY", manifest.summary.trim_end_matches('.')),
+        ("VERSION", &version.to_string()),
+        ("VERSION_NUMBERS", &numbers),
+        ("SIZE_KIB", &size.div_ceil(1024).to_string()),
+        ("PACKAGE_FILE", &name(source)),
+        ("PADDOCK_STOP_IMAGES", &images.join(",")),
+        ("PADDOCK_SETUP_VERSION", setup),
+        ("APP_LIST", appfiles::LIST),
+    ] {
+        define(&mut text, key, value);
+    }
+
+    // The include installs `paddock-setup.exe` itself.
+    let setup = program(SETUP);
+    let files: Vec<&String> = there.keys().filter(|name| **name != setup).collect();
+    let mut folders = BTreeSet::new();
+    let list: String = files.iter().map(|file| format!("{file}\n")).collect();
+    let list = AppFiles::parse(&list).map_err(BundleError::Refused)?;
+    text.push_str("!macro APP_FILES\n");
+    for file in &files {
+        let to = file.replace('/', "\\");
+        let above = to.rsplit_once('\\').map_or("", |(above, _)| above);
+        let above = format!("$INSTDIR\\{}", inner(above));
+        let name = to.rsplit('\\').next().unwrap_or(&to);
+        line(
+            &mut text,
+            format_args!(
+                "  !insertmacro PUT \"{}\" \"{}\" \"files/{}\"",
+                above.trim_end_matches('\\'),
+                inner(name),
+                inner(file)
+            ),
+        );
+        let above = to.match_indices('\\').map(|(at, _)| to[..at].to_string());
+        folders.extend(above);
+    }
+    text.push_str("!macroend\n!macro APP_FILES_GONE\n");
+    for file in &files {
+        let to = inner(&file.replace('/', "\\"));
+        line(
+            &mut text,
+            format_args!("  !insertmacro TAKE \"$INSTDIR\\{to}\""),
+        );
+    }
+    // A folder stands before what is in it, so backwards. One with a file of the user stays.
+    for folder in folders.iter().rev() {
+        line(
+            &mut text,
+            format_args!("  RMDir \"$INSTDIR\\{}\"", inner(folder)),
+        );
+    }
+    text.push_str("!macroend\n");
+    let types = manifest.file_types.iter();
+    let types: Vec<_> = types
+        .flat_map(|kind| kind.extensions.iter().map(|e| (e, &kind.name)))
+        .collect();
+    text.push_str("!macro APP_ENTRIES\n");
+    for (extension, name) in &types {
+        line(
+            &mut text,
+            format_args!("  !insertmacro FILE_TYPE {extension} {}", quoted(name)),
+        );
+    }
+    for link in &manifest.links {
+        line(&mut text, format_args!("  !insertmacro LINK {link}"));
+    }
+    text.push_str("!macroend\n!macro APP_ENTRIES_GONE\n");
+    for (extension, _) in &types {
+        line(
+            &mut text,
+            format_args!("  !insertmacro FILE_TYPE_GONE {extension}"),
+        );
+    }
+    for link in &manifest.links {
+        line(&mut text, format_args!("  !insertmacro LINK_GONE {link}"));
+    }
+    text.push_str("!macroend\n");
+    Ok((text, list))
+}
+
+/// `text` for the middle of a quoted one.
+fn inner(text: &str) -> String {
+    let quoted = quoted(text);
+    quoted[1..quoted.len() - 1].to_string()
+}

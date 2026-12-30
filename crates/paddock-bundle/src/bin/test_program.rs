@@ -1,11 +1,21 @@
-//! The program that this crate's tests put into an app. It answers the self-test; under a name with `broken` in it, it fails it.
+//! The program that this crate's tests put into an app. It answers the self-test; under a name with `broken` in it, it fails it, and
+//! with `silent` it ends well without a word. With `PADDOCK_STUB_LOG` it stands in for `paddock-setup`, which an installer calls.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_proc::self_test::{Check, handle};
+use paddock_setup::appfiles::{self, Listed};
+use std::io::Write as _;
+use std::path::Path;
 
-fn main() {
+fn main() -> std::io::Result<()> {
     paddock_proc::guardian::run_if_requested();
+    if let Some(log) = std::env::var_os("PADDOCK_STUB_LOG") {
+        std::process::exit(stand_in(Path::new(&log))?);
+    }
     let me = std::env::args().next().unwrap_or_default();
+    if me.contains("silent") {
+        return Ok(());
+    }
     let engine = Check::new("engine", move || {
         if me.contains("broken") {
             return Err("the engine is broken".into());
@@ -16,4 +26,60 @@ fn main() {
     if let Some(code) = handle("paddock-bundle-test-program", version, &[engine]) {
         std::process::exit(code);
     }
+    Ok(())
+}
+
+struct Quiet;
+impl paddock_setup::log::Sink for Quiet {
+    fn line(&mut self, _: &str, _: &str) {}
+}
+
+/// Writes the call into the log and does what the test chose for it, by variables that begin with `PADDOCK_STUB_`:
+/// `EXIT_<COMMAND>` is its exit code and `SAY_<COMMAND>` what it prints; after the command `GONE_AFTER` its own file is away, and after
+/// `DROP_AFTER` the installed copy, as when Windows Security takes it.
+fn stand_in(log: &Path) -> std::io::Result<i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = args.first().cloned().unwrap_or_default();
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)?;
+    // In one piece: another program may write at the same time.
+    file.write_all(format!("{}\n", args.join(" ")).as_bytes())?;
+    let chosen = |what: &str| {
+        let text = std::env::var_os(format!("PADDOCK_STUB_{what}"));
+        text.map(|text| text.to_string_lossy().into_owned())
+    };
+    let name = command.to_uppercase().replace('-', "_");
+    if let Some(says) = chosen(&format!("SAY_{name}")) {
+        println!("{says}");
+    }
+    let value = |name: &str| {
+        let at = args.iter().position(|arg| arg == name)? + 1;
+        args.get(at).map(Path::new)
+    };
+    let folder = || value("--dir").ok_or_else(|| std::io::Error::other("the call has no --dir"));
+    if command == "clean-files" {
+        // The real work, without the question whether an administrator owns the folder.
+        let keep = match value("--keep").map(appfiles::read).transpose() {
+            Ok(Some(Listed::Files(keep))) => Some(keep),
+            Ok(None) => None,
+            strange => return Err(std::io::Error::other(format!("{strange:?}"))),
+        };
+        if !appfiles::clean(folder()?, keep.as_ref(), &mut Quiet) {
+            return Ok(5);
+        }
+    }
+    if chosen("GONE_AFTER").as_ref() == Some(&command) {
+        // Windows doesn't delete a program that runs, but it moves one.
+        let me = std::env::current_exe()?;
+        std::fs::rename(&me, me.with_extension("gone"))?;
+    }
+    if chosen("DROP_AFTER").as_ref() == Some(&command) {
+        std::fs::remove_file(folder()?.join("paddock-setup.exe"))?;
+    }
+    if let Some(code) = chosen(&format!("EXIT_{name}")) {
+        return code.parse().map_err(std::io::Error::other);
+    }
+    Ok(0)
 }

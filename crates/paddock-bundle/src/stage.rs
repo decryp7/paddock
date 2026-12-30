@@ -38,7 +38,7 @@ pub(crate) fn unread(path: &Path) -> impl FnOnce(std::io::Error) -> BundleError 
     }
 }
 
-fn unwritten(path: &Path) -> impl FnOnce(std::io::Error) -> BundleError {
+pub(crate) fn unwritten(path: &Path) -> impl FnOnce(std::io::Error) -> BundleError {
     let path = path.to_path_buf();
     move |error| BundleError::File {
         path,

@@ -43,6 +43,19 @@ impl Packaging {
         }
     }
 
+    /// The file name of a package, for example `Dyno_1.4.0_x64-setup.exe`. The updater finds an app's own package by it, so a `name` has
+    /// no `_`. Every system names the processor in its own way; we build for one.
+    pub fn file_name(self, name: &str, version: &semver::Version) -> String {
+        let version = self.version(version);
+        match self {
+            Packaging::App => format!("{name}.app.tar.gz"),
+            Packaging::AppImage => format!("{name}_{version}_amd64.AppImage"),
+            Packaging::Deb => format!("{name}_{version}_amd64.deb"),
+            Packaging::Rpm => format!("{name}-{version}-1.x86_64.rpm"),
+            Packaging::Setup => format!("{name}_{version}_x64-setup.exe"),
+        }
+    }
+
     /// How a package of this kind writes the version `version` of its app. For the systems of Linux a try version such as 1.3.0-rc.1 has a
     /// `~`: it comes before 1.3.0 there, and with a `-` it would come after it.
     pub fn version(self, version: &semver::Version) -> String {
@@ -64,7 +77,6 @@ impl Packaging {
         if of_system && written.contains(['-', '+']) {
             return None;
         }
-        // conformance: dropped-error — the text is no version of ours, which is what `None` says
         semver::Version::parse(&written.replace('~', "-")).ok()
     }
 
@@ -128,6 +140,20 @@ mod tests {
         for strange in ["", "app", "App\n", "app\r\n", "app\napp\n", "msi\n"] {
             assert_eq!(Packaging::of_note(strange), None, "{strange:?}");
         }
+    }
+
+    #[test]
+    fn every_kind_has_the_file_name_that_the_old_packages_had() {
+        let names =
+            Packaging::ALL.map(|kind| kind.file_name("Try App", &semver::Version::new(1, 2, 3)));
+        let expected = [
+            "Try App.app.tar.gz",
+            "Try App_1.2.3_amd64.AppImage",
+            "Try App_1.2.3_amd64.deb",
+            "Try App-1.2.3-1.x86_64.rpm",
+            "Try App_1.2.3_x64-setup.exe",
+        ];
+        assert_eq!(names, expected);
     }
 
     #[test]
