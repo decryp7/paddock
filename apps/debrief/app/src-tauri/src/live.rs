@@ -7,6 +7,7 @@
 //! at the end of a file (plain text events may continue on the next lines) is written by a follow-up refresh once the
 //! file has been idle for `TailOptions::carry_flush_ms`.
 
+use crate::app::App;
 use crate::background::{BackgroundTasks, TaskKind, TaskSpec};
 use crate::notify::{notify, NotificationKind};
 use crate::windows::{emit_to_window, CurrentWindow, WindowState, Windows};
@@ -23,7 +24,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, Runtime};
 
 /// Event telling a window that live tail changed its workspace.
 pub(crate) const CHANGED_EVENT: &str = "debrief://workspace-changed";
@@ -42,7 +42,7 @@ const POLL_RANGE: std::ops::RangeInclusive<u64> = 100..=600_000;
 /// Options of `set_live` (all optional; camelCase on the wire).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(crate) struct LiveOptions {
+pub struct LiveOptions {
     /// auto (events, polling for network paths and after errors) | events | polling.
     pub watch: WatchPreference,
     pub poll_interval_ms: Option<u64>,
@@ -68,7 +68,7 @@ impl LiveOptions {
 /// Reply of `live_state`: whether the window's live tail runs, and its options.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct LiveState {
+pub struct LiveState {
     pub enabled: bool,
     pub options: LiveOptions,
 }
@@ -207,7 +207,7 @@ fn watch_settings(debounce: Duration, options: &LiveOptions) -> WatchSettings {
 
 /// Tells the owning window what a refresh changed, and raises its alerts
 /// (also as a desktop notification while the window is hidden or minimised).
-pub(crate) fn emit_report<R: Runtime>(app: &AppHandle<R>, label: &str, report: &TailReport) {
+pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
     if report.is_empty() {
         return;
     }
@@ -226,12 +226,8 @@ pub(crate) fn emit_report<R: Runtime>(app: &AppHandle<R>, label: &str, report: &
     };
     // Window getters wait for the main thread: they run there, never on this worker.
     let label = label.to_string();
-    crate::ui_dispatch::run(app, move |app| {
-        let seen = app
-            .get_window(&label)
-            .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
-        notify(app, NotificationKind::LiveAlert, seen, "Debrief live alert", &body);
-    });
+    let seen = app.desk().look(&label).is_some_and(|w| w.visible && !w.minimized);
+    notify(app, NotificationKind::LiveAlert, seen, "Debrief live alert", &body);
 }
 
 /// A live alert as a notification-centre message: repeats of the same kind on the same instance (or rule)
@@ -274,15 +270,14 @@ pub(crate) fn alert_notice(alert: &debrief_core::workspace::LiveAlert) -> crate:
 /// Turns a window's live tail on (replacing a running session) or off;
 /// returns how many folders are watched. Never waits for a batch in flight: stopping a session only
 /// sets its stop token (see [`LiveTail`]), and the workspace is touched without holding the session lock.
-pub(crate) fn set<R: Runtime>(app: &AppHandle<R>, state: &Arc<WindowState>, enabled: bool, options: LiveOptions) -> CmdResult<usize> {
+pub(crate) fn set(app: &App, state: &Arc<WindowState>, enabled: bool, options: LiveOptions) -> CmdResult<usize> {
     let label = state.label().to_string();
     // Stops the previous session; its batch in flight, if any, sees the stop token and applies nothing.
     let previous = state.live.lock().take();
     drop(previous);
     if !enabled {
-        if let Some(tasks) = app.try_state::<BackgroundTasks>() {
-            tasks.remove(&task_id(&label));
-        }
+        let tasks = app.state::<BackgroundTasks>();
+        tasks.remove(&task_id(&label));
         return Ok(0);
     }
     let options = options.resolved();
@@ -340,13 +335,9 @@ pub(crate) fn set<R: Runtime>(app: &AppHandle<R>, state: &Arc<WindowState>, enab
 }
 
 /// Lists the window's live tail as background work that the tray can stop.
-fn register_task<R: Runtime>(app: &AppHandle<R>, label: &str) {
-    let Some(tasks) = app.try_state::<BackgroundTasks>() else { return };
-    let title = app
-        .try_state::<Windows>()
-        .and_then(|w| w.get(label))
-        .map(|w| w.title())
-        .unwrap_or_default();
+fn register_task(app: &App, label: &str) {
+    let tasks = app.state::<BackgroundTasks>();
+    let title = app.state::<Windows>().get(label).map(|w| w.title()).unwrap_or_default();
     let spec = TaskSpec {
         id: task_id(label),
         label: if title.is_empty() {
@@ -369,8 +360,8 @@ fn register_task<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 /// Stops a window's live tail from outside its UI and tells the window.
-pub(crate) fn stop<R: Runtime>(app: &AppHandle<R>, label: &str) {
-    if let Some(state) = app.try_state::<Windows>().and_then(|w| w.get(label)) {
+pub(crate) fn stop(app: &App, label: &str) {
+    if let Some(state) = app.state::<Windows>().get(label) {
         *state.live.lock() = None;
         log::info!("Live tail stopped from the tray");
     }
@@ -379,7 +370,7 @@ pub(crate) fn stop<R: Runtime>(app: &AppHandle<R>, label: &str) {
 
 /// Posts what refreshes said the user should know as messages, each once (a refresh repeats it while it holds), and starts
 /// the ordering job when a refresh found the time order incomplete (at most one per window).
-fn post_notices<R: Runtime>(app: &AppHandle<R>, label: &str, state: &WindowState) {
+fn post_notices(app: &App, label: &str, state: &WindowState) {
     use crate::notification_centre::centre::{NewNotice, NoticeScope, NoticeSeverity, NoticeSource};
     let notices = std::mem::take(&mut *crate::sync::lock(&state.live.notices));
     let mut unique: Vec<String> = Vec::new();
@@ -479,7 +470,7 @@ pub(crate) fn apply_changes(state: &WindowState, paths: &[PathBuf]) -> TailRepor
 
 /// After `carry_flush_ms` (the tail option) asks the store again, with no paths, for the events it held back at the end of idle files
 /// (once per wait, however many refreshes asked); repeats while it still holds some. Ends when the session of the newest request stops.
-fn schedule_flush<R: Runtime>(app: &AppHandle<R>, state: &Weak<WindowState>, label: &str, stop: &StopToken) {
+fn schedule_flush(app: &App, state: &Weak<WindowState>, label: &str, stop: &StopToken) {
     let Some(strong) = state.upgrade() else { return };
     if strong.live.flush.ask(stop.clone()) != Answer::Start {
         return;
@@ -498,7 +489,7 @@ fn schedule_flush<R: Runtime>(app: &AppHandle<R>, state: &Weak<WindowState>, lab
 
 /// The follow-up loop of [`schedule_flush`] for the session `first`: `wait` waits for the idle time (tests run it on their own thread and
 /// ask in it).
-fn flush_loop<R: Runtime>(app: &AppHandle<R>, state: &Weak<WindowState>, label: &str, first: StopToken, wait: &dyn Fn(Duration)) {
+fn flush_loop(app: &App, state: &Weak<WindowState>, label: &str, first: StopToken, wait: &dyn Fn(Duration)) {
     let mut stop = first;
     loop {
         let Some(win) = state.upgrade() else { return };
@@ -528,8 +519,7 @@ fn flush_loop<R: Runtime>(app: &AppHandle<R>, state: &Weak<WindowState>, label: 
 
 /// Per-file live tail state (offset, size, lines/s, rotation...) and totals,
 /// with how each file is watched.
-#[tauri::command]
-pub(crate) async fn tail_status(state: CurrentWindow) -> CmdResult<TailStatus> {
+pub async fn tail_status(state: CurrentWindow) -> CmdResult<TailStatus> {
     let win = state.arc().clone();
     crate::engine::with_store(&state, move |s| {
         let running = win.live.lock();
@@ -542,15 +532,13 @@ pub(crate) async fn tail_status(state: CurrentWindow) -> CmdResult<TailStatus> {
 /// Whether the calling window's live tail runs, and the options in effect
 /// (as last given to `set_live`, with defaults filled in and values clamped).
 /// The UI restores its live controls from it (e.g. after a webview reload).
-#[tauri::command]
-pub(crate) async fn live_state(state: CurrentWindow) -> LiveState {
+pub async fn live_state(state: CurrentWindow) -> LiveState {
     state.live.state()
 }
 
 /// Mutes the calling window's live alerts of one kind or rule until
 /// `untilMs` (wall clock, at most a day ahead); they are not raised meanwhile.
-#[tauri::command]
-pub(crate) async fn mute_alerts(state: CurrentWindow, target: AlertTarget, until_ms: i64) -> CmdResult<()> {
+pub async fn mute_alerts(state: CurrentWindow, target: AlertTarget, until_ms: i64) -> CmdResult<()> {
     state
         .live
         .session()
@@ -559,21 +547,14 @@ pub(crate) async fn mute_alerts(state: CurrentWindow, target: AlertTarget, until
 }
 
 /// Lifts a mute set with `mute_alerts`.
-#[tauri::command]
-pub(crate) async fn unmute_alerts(state: CurrentWindow, target: AlertTarget) -> CmdResult<()> {
+pub async fn unmute_alerts(state: CurrentWindow, target: AlertTarget) -> CmdResult<()> {
     state.live.session().unmute(&target);
     Ok(())
 }
 
 /// Opens files and folders for live tail. With `startAtEnd` only the lines written from now on are read (files that
 /// cannot be followed from the middle, such as archives and JSON documents, are read in full).
-#[tauri::command]
-pub(crate) async fn open_paths_live<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    paths: Vec<String>,
-    start_at_end: Option<bool>,
-) -> CmdResult<u64> {
+pub async fn open_paths_live(app: App, state: CurrentWindow, paths: Vec<String>, start_at_end: Option<bool>) -> CmdResult<u64> {
     let paths: Vec<String> = crate::workspace_commands::open_request(&app, state.label(), paths)?
         .into_iter()
         .map(|p| p.to_string_lossy().into_owned())
@@ -633,10 +614,9 @@ mod tests {
     use crate::test_support::{block, main_window, test_app, window, TempDir};
     use crate::workspace_commands::{open_paths, set_live, workspace_summary};
     use std::sync::Mutex as StdMutex;
-    use tauri::{Listener, Manager};
 
     /// An app whose `label` window has `dir` opened.
-    fn opened(app: &tauri::App<tauri::test::MockRuntime>, label: &str, dir: &Path) -> CurrentWindow {
+    fn opened(app: &App, label: &str, dir: &Path) -> CurrentWindow {
         let win = CurrentWindow::of(app.handle(), label).unwrap();
         crate::paths::allow_under(app.handle(), label, dir);
         crate::test_support::finished(

@@ -19,7 +19,6 @@ const SELF_TEST_MEMORY: u64 = 512 << 20;
 
 /// What a passed self-test found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SelfTestReport {
     /// The version FFmpeg reports.

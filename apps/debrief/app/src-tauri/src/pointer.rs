@@ -3,13 +3,12 @@
 
 /// Whether the primary (usually left) mouse button is held down anywhere on screen; `None` when the platform cannot
 /// tell (then the host falls back to docking when the pointer rests on a guide).
-#[tauri::command]
 pub async fn pointer_button_down() -> Option<bool> {
     platform_button_down()
 }
 
-/// What the host acts on: the platform's answer, or in tests the test's own (see [`hold_primary_button_for_test`]).
-pub(crate) fn primary_button_down() -> Option<bool> {
+/// What the host acts on: the platform's answer, or in tests always "up".
+pub fn primary_button_down() -> Option<bool> {
     #[cfg(test)]
     return TEST_BUTTON.with(std::cell::Cell::get);
     #[cfg(not(test))]
@@ -51,15 +50,9 @@ fn platform_button_down() -> Option<bool> {
 
 #[cfg(test)]
 thread_local! {
-    // The button as this test thread sets it; up unless a test holds it.
+    // Up: no test reads the real mouse of the machine it runs on (a click on the shared CI Mac failed a drag test, Debrief
+    // run 7955; ER-14).
     static TEST_BUTTON: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(Some(false)) };
-}
-
-/// Tests set what the primary button reports on their thread, so no test reads the real mouse of the machine it runs on (a
-/// click on the shared CI Mac failed a drag test, Debrief run 7955; ER-14).
-#[cfg(test)]
-pub(crate) fn hold_primary_button_for_test(down: Option<bool>) {
-    TEST_BUTTON.with(|b| b.set(down));
 }
 
 #[cfg(test)]

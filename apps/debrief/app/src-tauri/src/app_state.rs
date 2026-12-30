@@ -8,9 +8,9 @@ use debrief_plugin_host::Builtins;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Managed as Tauri state.
+/// One per app.
 #[derive(Clone)]
-pub(crate) struct AppState {
+pub struct AppState {
     pub(crate) profile_dir: Option<PathBuf>,
     /// The app's configuration folder (plugin and app settings).
     pub(crate) config_dir: Option<PathBuf>,

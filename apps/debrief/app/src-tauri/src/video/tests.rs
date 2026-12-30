@@ -4,17 +4,15 @@
 //! the PATH (a clip generated with its `testsrc`, never user footage).
 
 use super::commands::*;
-use super::media::serve_for_tests;
 use super::runtime_commands::*;
 use super::*;
-use crate::test_support::{block, finished, finished_as, main_window, samples, test_app, window, TempDir};
+use crate::app::App;
+use crate::test_support::{block, finished, finished_as, main_window, samples, test_app_with, window, TempDir};
 use crate::windows::CurrentWindow;
 use debrief_video::align::UserAlignment;
 use debrief_video::api::*;
 use debrief_video::record::{key_of, FrameRecord, VideoRecord, RECORD_VERSION};
 use debrief_video::select::SelectOptions;
-use tauri::http::{header, Request, StatusCode};
-use tauri::test::MockRuntime;
 
 const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -23,10 +21,9 @@ fn png(n: u8) -> Vec<u8> {
 }
 
 /// A test app whose main window has a store, and a video of three frames saved in its project folder.
-fn app_with_video(tag: &str) -> (TempDir, tauri::App<MockRuntime>, VideoRecord, std::path::PathBuf) {
+fn app_with_video(tag: &str) -> (TempDir, App, VideoRecord, std::path::PathBuf) {
     let dir = TempDir::new(tag);
-    let app = test_app(Some(dir.0.join("profiles")));
-    app.manage(VideoState::new(dir.0.join("video")));
+    let app = test_app_with(Some(dir.0.join("profiles")), |p| p.context.data = Some(dir.0.clone()));
     crate::paths::allow_under(app.handle(), "main", &dir.0);
     let win = main_window(&app);
     let folder = folder_of(&win).unwrap();
@@ -132,19 +129,6 @@ fn engine_errors_become_typed_command_errors() {
         assert_eq!(got.code, want);
     }
     assert!(cmd(V::NoRuntime("x".into())).hint.is_some_and(|h| h.contains("Settings")));
-}
-
-#[test]
-fn the_csp_allows_the_media_scheme_and_nothing_remote() {
-    let conf: serde_json::Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
-    let csp = conf["app"]["security"]["csp"].as_str().unwrap();
-    let media = csp
-        .split(';')
-        .map(str::trim)
-        .find(|d| d.starts_with("media-src"))
-        .expect("media-src");
-    assert_eq!(media, "media-src 'self' media: http://media.localhost");
-    assert!(!csp.contains("unsafe-eval") && !csp.contains("https:"));
 }
 
 #[test]
@@ -467,8 +451,7 @@ fn sniffing_picks_videos_by_name_and_first_bytes() {
 #[test]
 fn the_runtime_commands_report_validate_and_refuse_what_cannot_work() {
     let dir = TempDir::new("video-runtime");
-    let app = test_app(None);
-    app.manage(VideoState::new(dir.0.join("video")));
+    let app = test_app_with(None, |p| p.context.data = Some(dir.0.clone()));
     let h = app.handle().clone();
     let v = block(video_runtime(h.clone())).unwrap();
     assert_eq!(v.status.mode, debrief_video::runtime::RuntimeMode::None);
@@ -510,55 +493,6 @@ fn the_runtime_commands_report_validate_and_refuse_what_cannot_work() {
     );
 }
 
-fn get(uri: &str, range: Option<&str>) -> Request<Vec<u8>> {
-    let mut b = Request::builder().method("GET").uri(uri);
-    if let Some(r) = range {
-        b = b.header(header::RANGE, r);
-    }
-    b.body(Vec::new()).unwrap()
-}
-
-#[test]
-fn the_player_gets_ranges_of_its_own_windows_videos_only() {
-    let (_dir, app, r, file) = app_with_video("video-media");
-    let handle = app.handle();
-    let uri = format!("{MEDIA_BASE}{}", r.key);
-    let len = std::fs::metadata(&file).unwrap().len();
-    let resp = serve_for_tests(handle, "main", &get(&uri, Some("bytes=0-99")));
-    assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
-    assert_eq!(resp.body().len(), 100);
-    assert_eq!(resp.headers()[header::CONTENT_RANGE], format!("bytes 0-99/{len}").as_str());
-    assert_eq!(resp.headers()[header::CONTENT_TYPE], "video/mp4");
-    assert_eq!(resp.headers()["X-Content-Type-Options"], "nosniff");
-    let tail = serve_for_tests(handle, "main", &get(&uri, Some("bytes=-16")));
-    assert_eq!(tail.body().len(), 16);
-    let whole = serve_for_tests(handle, "main", &get(&uri, None));
-    assert_eq!((whole.status(), whole.body().len() as u64), (StatusCode::PARTIAL_CONTENT, len));
-    assert_eq!(
-        serve_for_tests(handle, "main", &get(&uri, Some(&format!("bytes={len}-")))).status(),
-        StatusCode::RANGE_NOT_SATISFIABLE
-    );
-    // Another window's project has no such video; nor does a made-up key, a path, or a POST.
-    let _other = window(&app, "w-2");
-    assert_eq!(serve_for_tests(handle, "w-2", &get(&uri, None)).status(), StatusCode::NOT_FOUND);
-    for bad in [
-        "media://localhost/ffffffffffffffff",
-        "media://localhost/../../etc/passwd",
-        "media://localhost/",
-    ] {
-        assert_eq!(
-            serve_for_tests(handle, "main", &get(bad, None)).status(),
-            StatusCode::NOT_FOUND,
-            "{bad}"
-        );
-    }
-    let post = Request::builder().method("POST").uri(&uri).body(Vec::new()).unwrap();
-    assert_eq!(serve_for_tests(handle, "main", &post).status(), StatusCode::METHOD_NOT_ALLOWED);
-    // The file moved: nothing to serve.
-    std::fs::remove_file(&file).unwrap();
-    assert_eq!(serve_for_tests(handle, "main", &get(&uri, None)).status(), StatusCode::NOT_FOUND);
-}
-
 /// With a real `ffmpeg` on the PATH: choose it, analyse a generated clip and find its frames in the workspace.
 #[test]
 fn a_generated_clip_is_analysed_end_to_end_when_ffmpeg_is_installed() {
@@ -572,8 +506,7 @@ fn a_generated_clip_is_analysed_end_to_end_when_ffmpeg_is_installed() {
         return;
     };
     let dir = TempDir::new("video-e2e");
-    let app = test_app(Some(dir.0.join("profiles")));
-    app.manage(VideoState::new(dir.0.join("video")));
+    let app = test_app_with(Some(dir.0.join("profiles")), |p| p.context.data = Some(dir.0.clone()));
     crate::paths::allow_under(app.handle(), "main", &dir.0);
     let clip = dir.0.join("recording 2026-10-14 10-40-00.mp4");
     #[allow(clippy::disallowed_methods)] // a test generating its clip
@@ -632,16 +565,31 @@ fn a_generated_clip_is_analysed_end_to_end_when_ffmpeg_is_installed() {
 /// Without a data folder video support stays unavailable and says what to do; it never falls back to the shared temp folder.
 #[test]
 fn without_a_data_folder_video_is_unavailable_with_the_next_step() {
-    let m = super::data_folder(Err(tauri::Error::WindowNotFound)).unwrap_err();
+    let m = super::data_folder(Err(crate::app_dirs::NoFolder)).unwrap_err();
     assert!(m.starts_with("Video support is unavailable"), "{m}");
     assert!(m.contains("user profile folder could not be found"), "{m}");
 }
 
-/// The start-up itself takes the fail-closed path: no video state is managed.
+/// The start-up itself takes the fail-closed path: there is no video state.
 #[test]
-fn video_init_without_a_data_folder_manages_no_state() {
-    let app = test_app(None);
-    super::init_with(app.handle(), Err(tauri::Error::WindowNotFound));
-    assert!(app.try_state::<VideoState>().is_none());
+fn video_without_a_data_folder_has_no_state() {
+    let app = test_app_with(None, |p| p.context.data = None);
+    assert!(app.state::<Option<VideoState>>().is_none());
     assert!(state(app.handle()).is_err(), "the commands answer not ready");
+}
+
+/// Who may play a video: the window whose project has it, by the video's key alone, and only while the file is there.
+#[test]
+fn a_window_plays_only_its_own_projects_videos() {
+    let (_dir, app, r, file) = app_with_video("video-media");
+    let of = |label: &str, key: &str| playable(CurrentWindow::of(&app, label).unwrap().arc(), key);
+    let (path, name) = of("main", &r.key).expect("its own video");
+    assert_eq!((path.as_path(), name.as_str()), (file.as_path(), r.name.as_str()));
+    window(&app, "w-2");
+    assert!(of("w-2", &r.key).is_none(), "another window's project has no such video");
+    for bad in ["ffffffffffffffff", "../../etc/passwd", ""] {
+        assert!(of("main", bad).is_none(), "{bad}");
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert!(of("main", &r.key).is_none(), "the file is gone");
 }

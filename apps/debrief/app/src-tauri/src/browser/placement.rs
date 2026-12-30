@@ -1,7 +1,7 @@
 //! Where the AI browser's window opens: on the display of the Debrief window that started it, centred on that window
 //! and kept inside the display's work area (never on "the primary display" unless that is where the window is).
 //!
-//! Pure geometry. Displays and the owner window come in physical pixels (what Tauri reports), so displays with
+//! Pure geometry. Displays and the owner window come in physical pixels (what the system reports), so displays with
 //! different scale factors and displays left of or above the primary one (negative coordinates) are compared
 //! correctly. The result is in the units the browser reads `--window-position` and `--window-size` in: the chosen
 //! display's physical pixels divided by its scale (points on macOS; device-independent pixels elsewhere, where the

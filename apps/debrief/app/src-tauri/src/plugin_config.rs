@@ -3,7 +3,7 @@
 //! and `plugin_set_enabled` alike; `plugin_reset` lifts a quarantine. Split out of `lifecycle.rs`.
 
 use crate::windows::Windows;
-use crate::{err, AppState, CmdResult, State};
+use crate::{err, AppState, CmdResult};
 use debrief_core::{Plugin, PluginRegistry};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -71,17 +71,15 @@ pub(crate) fn reset_plugin_everywhere(windows: &Windows, state: &AppState, id: &
 }
 
 /// Lifts a plugin's quarantine (after repeated crashes) immediately, in every window.
-#[tauri::command]
-pub async fn plugin_reset(windows: State<'_, Windows>, state: State<'_, AppState>, op: crate::activity::OpId, id: String) -> CmdResult<()> {
-    reset_plugin_everywhere(&windows, &state, &id);
+pub async fn plugin_reset(windows: &Windows, state: &AppState, op: crate::activity::OpId, id: String) -> CmdResult<()> {
+    reset_plugin_everywhere(windows, state, &id);
     crate::activity::domain_event("plugin.reset", op.as_deref(), &[("Plugin", &id)]);
     Ok(())
 }
 
 /// Enables or disables a plugin from the next start (returns `true`: restart needed).
-#[tauri::command]
-pub async fn plugin_set_enabled(state: State<'_, AppState>, op: crate::activity::OpId, id: String, enabled: bool) -> CmdResult<bool> {
-    set_plugin_enabled(&state, id, enabled, op.as_deref())
+pub async fn plugin_set_enabled(state: &AppState, op: crate::activity::OpId, id: String, enabled: bool) -> CmdResult<bool> {
+    set_plugin_enabled(state, id, enabled, op.as_deref())
 }
 
 /// Enables or disables a plugin from the next start (what `plugin_set_enabled` does); `true`: restart needed.

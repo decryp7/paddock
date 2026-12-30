@@ -2,27 +2,20 @@
 //! chosen encoding (an import job of the calling window). Detection and decoding are the engine's
 //! (`debrief_core::ingest`); the shell only validates the request and starts the job.
 
+use crate::app::App;
 use crate::jobs::{JobKind, JobSpec};
 use crate::windows::CurrentWindow;
 use crate::{CmdError, CmdResult};
 use debrief_core::batch::SourceId;
 use debrief_core::ingest::{encoding_options, EncodingChoice, EncodingOption};
-use tauri::{AppHandle, Runtime};
 
 /// The encodings the source menu and Settings offer (any other label the engine knows is accepted too).
-#[tauri::command]
-pub(crate) async fn list_encodings() -> CmdResult<Vec<EncodingOption>> {
+pub async fn list_encodings() -> CmdResult<Vec<EncodingOption>> {
     Ok(encoding_options())
 }
 
 /// "Encoding…": reads one source again as `encoding` (a label; `None` or `auto`: detected again).
-#[tauri::command]
-pub(crate) async fn set_source_encoding<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    source_id: u32,
-    encoding: Option<String>,
-) -> CmdResult<u64> {
+pub async fn set_source_encoding(app: App, state: CurrentWindow, source_id: u32, encoding: Option<String>) -> CmdResult<u64> {
     // Refused here with the message that says what to fix; the store checks it again.
     let choice = match encoding.as_deref() {
         Some(label) => EncodingChoice::parse(label).map_err(|m| CmdError::invalid(m).field("encoding"))?,

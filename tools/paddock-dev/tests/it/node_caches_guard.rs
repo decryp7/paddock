@@ -238,9 +238,9 @@ fn on_a_tag_the_kit_step_reads_no_kept_cache_whatever_the_os_and_a_branch_does()
     );
 }
 
-/// What names a kept node cache of a host slot that branch runs fill (npm's download cache, the Angular build cache and the Windows
-/// `node_modules` copy; rule 78: a tag reads none of them). Not every kept folder: `target` and `browser` are other kinds (a follow-up).
-const KEPT_NODE_CACHE_FOLDERS: [&str; 3] = ["isolation path npm", "isolation path angular", "windows-node-modules.sh link"];
+/// What names a kept node cache of a host slot that branch runs fill (npm's download cache and the Angular build cache; rule 78: a tag
+/// reads none of them). Not every kept folder: `target` and `browser` are other kinds (a follow-up).
+const KEPT_NODE_CACHE_FOLDERS: [&str; 2] = ["isolation path npm", "isolation path angular"];
 
 /// The steps of every job of a workflow with a tag trigger (or a reusable one, which a tag's workflow calls) that name a kept node cache folder
 /// and have no `if` that turns them off on a tag: `(job, step name)`, and how many steps named one at all (the read count).

@@ -1,6 +1,6 @@
 {
   // rust-analyzer checks into its own target folder, so its background checks never block
-  // `cargo build` / `tauri dev` in the terminal (a shared folder makes them wait on each other).
+  // `cargo build` in the terminal (a shared folder makes them wait on each other).
   "rust-analyzer.cargo.targetDir": true,
   "rust-analyzer.check.command": "clippy",
   "rust-analyzer.check.extraArgs": ["--all-targets"],

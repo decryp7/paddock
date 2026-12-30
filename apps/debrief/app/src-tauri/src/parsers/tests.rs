@@ -3,15 +3,15 @@
 use super::commands::*;
 use super::dto::*;
 use crate::activity::OpId;
+use crate::app::App;
 use crate::test_support::Now as _;
 use crate::test_support::{import, job_done, main_window, samples, test_app, TempDir};
 use crate::{AppState, ErrorCode};
 use std::path::Path;
-use tauri::Manager;
 
 const MINE: &str = "# shared by a colleague\nschema = 1\nid = \"orders\"\nname = \"Orders\"\nversion = \"1.0.0\"\n[match]\nfiles = ['*.orders']\n[format]\nkind = \"text\"\nregexes = ['^(?P<timestamp>\\S+ \\S+) (?P<level>\\w+) (?P<message>.*)$']\n";
 
-fn grant(app: &tauri::App<tauri::test::MockRuntime>, path: &Path, access: crate::paths::Access) {
+fn grant(app: &App, path: &Path, access: crate::paths::Access) {
     crate::paths::grant(app.handle(), "main", path, access, crate::paths::GrantSource::Dialog).unwrap();
 }
 

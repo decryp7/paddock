@@ -127,15 +127,6 @@ since = 2026-11-11
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/debrief/app/src-tauri/src/lifecycle.rs"
-tests = ["quitting_finishes_with_live_tail_jobs_and_the_tray"]
-gate = "not-gated"
-reason = "ignored or env-gated: macOS creates the tray menu on the main thread only, and the test harness runs tests on worker threads; it runs on Linux and Windows CI"
-owner = "Debrief 1.2"
-since = 2026-11-08
-approved = "coordinator"
-
-[[ignored]]
 path = "apps/debrief/crates/debrief-core/tests/it/names_perf.rs"
 tests = ["timings_at_fifty_thousand_entities"]
 gate = "not-gated"

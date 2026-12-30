@@ -4,6 +4,7 @@
 //! app/src/app/core/api.types.ts.
 
 use crate::activity::{domain_event, privacy, OpId};
+use crate::app::App;
 use crate::engine::{with_store, StoreKind};
 use crate::jobs::{JobKind, JobLink, JobSpec};
 use crate::live;
@@ -23,7 +24,6 @@ use debrief_core::ports::{Analyzed, ImportReport, PageQuery, PageReply};
 use debrief_core::Profile;
 use serde_json::Value;
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager as _, Runtime};
 
 /// The window's summary: the store's (when one is open) with the host's profile and plugins.
 pub(crate) async fn summary_of(state: &CurrentWindow) -> CmdResult<WorkspaceSummary> {
@@ -58,8 +58,7 @@ pub(crate) fn summary_now(state: &CurrentWindow) -> CmdResult<WorkspaceSummary> 
     ))
 }
 
-#[tauri::command]
-pub(crate) async fn workspace_summary(state: CurrentWindow) -> CmdResult<WorkspaceSummary> {
+pub async fn workspace_summary(state: CurrentWindow) -> CmdResult<WorkspaceSummary> {
     summary_of(&state).await
 }
 
@@ -82,7 +81,7 @@ fn open_spec(paths: &[String]) -> JobSpec {
 }
 
 /// Retry of an import: the window opens the paths again (through its UI, as after a launch).
-pub(crate) fn retry_import<R: Runtime>(app: &AppHandle<R>, job: &crate::jobs::model::Job) -> Result<Option<crate::jobs::JobId>, String> {
+pub(crate) fn retry_import(app: &App, job: &crate::jobs::model::Job) -> Result<Option<crate::jobs::JobId>, String> {
     let label = job.window().ok_or("this import has no window")?;
     let paths: Vec<String> = job
         .request
@@ -101,7 +100,7 @@ pub(crate) fn retry_import<R: Runtime>(app: &AppHandle<R>, job: &crate::jobs::mo
 
 /// What the store says the user should know although the import worked (e.g. the events could not be put in time
 /// order, which the next open or import tries again) becomes a warning message, one per text.
-pub(crate) fn report_notices<R: Runtime>(app: &AppHandle<R>, label: &str, notices: &[String]) {
+pub(crate) fn report_notices(app: &App, label: &str, notices: &[String]) {
     use crate::notification_centre::centre::{NewNotice, NoticeScope, NoticeSeverity, NoticeSource};
     for text in notices {
         let notice = NewNotice::new(
@@ -118,7 +117,7 @@ pub(crate) fn report_notices<R: Runtime>(app: &AppHandle<R>, label: &str, notice
 
 /// Files of an import that Debrief could not use (not crashed: those are engine errors) become one message
 /// with "Set up format".
-fn report_not_imported<R: Runtime>(app: &AppHandle<R>, label: &str, files: &[debrief_core::api::UnrecognizedFile]) {
+fn report_not_imported(app: &App, label: &str, files: &[debrief_core::api::UnrecognizedFile]) {
     use crate::notification_centre::centre::{NewNotice, NoticeAction, NoticeLink, NoticeScope, NoticeSeverity, NoticeSource};
     let new: Vec<_> = files
         .iter()
@@ -181,7 +180,7 @@ pub(crate) fn timestamp_notice(source: &debrief_core::api::SourceInfo) -> Option
     Some(notice)
 }
 
-fn report_timestamp_issues<R: Runtime>(app: &AppHandle<R>, label: &str, sources: &[debrief_core::api::SourceInfo]) {
+fn report_timestamp_issues(app: &App, label: &str, sources: &[debrief_core::api::SourceInfo]) {
     for notice in sources.iter().filter_map(timestamp_notice) {
         crate::notification_centre::post(app, Some(label), notice, None);
     }
@@ -194,7 +193,7 @@ pub(crate) const MAX_OPEN_PATHS: usize = 1024;
 /// dialog, dropped, from the command line or Debrief's own output) or an entry of the recent list (granted
 /// again now), canonicalised. A recent entry that no longer exists keeps its spelling, so the import
 /// reports it as not found.
-pub(crate) fn open_request<R: Runtime>(app: &AppHandle<R>, window: &str, paths: Vec<String>) -> CmdResult<Vec<PathBuf>> {
+pub(crate) fn open_request(app: &App, window: &str, paths: Vec<String>) -> CmdResult<Vec<PathBuf>> {
     if paths.len() > MAX_OPEN_PATHS {
         return Err(crate::CmdError::from(format!(
             "{} files at once are too many: open at most {MAX_OPEN_PATHS}, or open their folder",
@@ -222,8 +221,7 @@ pub(crate) fn open_request<R: Runtime>(app: &AppHandle<R>, window: &str, paths: 
 
 /// Opens the paths the user chose as an import job and returns its id at once; the job's value is the
 /// [`WorkspaceSummary`] (`jobs_wait`, or the Jobs events).
-#[tauri::command]
-pub(crate) async fn open_paths<R: Runtime>(app: AppHandle<R>, state: CurrentWindow, paths: Vec<String>) -> CmdResult<u64> {
+pub async fn open_paths(app: App, state: CurrentWindow, paths: Vec<String>) -> CmdResult<u64> {
     let paths: Vec<String> = open_request(&app, state.label(), paths)?
         .into_iter()
         .map(|p| p.to_string_lossy().into_owned())
@@ -236,12 +234,7 @@ pub(crate) async fn open_paths<R: Runtime>(app: AppHandle<R>, state: CurrentWind
 
 /// What an import reported to the user and the logs: files not imported, crashes (typed engine errors),
 /// unreadable timestamps.
-pub(crate) fn after_import<R: Runtime>(
-    app: &AppHandle<R>,
-    state: &CurrentWindow,
-    before: &crate::engine_errors::HealthSnapshot,
-    report: &ImportReport,
-) {
+pub(crate) fn after_import(app: &App, state: &CurrentWindow, before: &crate::engine_errors::HealthSnapshot, report: &ImportReport) {
     let after = crate::engine_errors::HealthSnapshot::new(&state.host.registry.plugins(), &report.unrecognized);
     for e in crate::engine_errors::new_errors(before, &after) {
         crate::snapshots::emit_engine_error(app, state.label(), &e);
@@ -265,8 +258,8 @@ pub(crate) fn after_import<R: Runtime>(
 /// returns its id at once, optionally at the end of the files (only the lines written from now on are read). The job
 /// does everything after the engine import (the report's messages, the summary, the notification); `then` runs with the
 /// summary once it is done.
-pub(crate) fn start_open_at<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn start_open_at(
+    app: &App,
     state: &CurrentWindow,
     paths: Vec<String>,
     at_end: bool,
@@ -289,8 +282,8 @@ pub(crate) fn start_open_at<R: Runtime>(
 }
 
 /// The body of an open job: diagnostics reports become the folders of their logs, the rest is imported.
-pub(crate) fn open_in_job<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn open_in_job(
+    app: &App,
     state: &CurrentWindow,
     ctx: &crate::jobs::JobCtx,
     cancel: &std::sync::atomic::AtomicBool,
@@ -313,8 +306,8 @@ pub(crate) fn open_in_job<R: Runtime>(
 
 /// One import with what follows it, on the calling job's thread: the report's messages and logs, the window loaded,
 /// the summary, the "import finished" notification.
-fn import_in_job<R: Runtime>(
-    app: &AppHandle<R>,
+fn import_in_job(
+    app: &App,
     state: &CurrentWindow,
     ctx: &crate::jobs::JobCtx,
     cancel: &std::sync::atomic::AtomicBool,
@@ -350,16 +343,14 @@ pub(crate) fn log_unrecognized(files: &[debrief_core::api::UnrecognizedFile]) {
 }
 
 /// Limits what the next imports of the window read to a time range (epoch ms; both open: everything), ADR 0047.
-#[tauri::command]
-pub(crate) async fn set_import_window(state: CurrentWindow, from: Option<i64>, to: Option<i64>) -> CmdResult<()> {
+pub async fn set_import_window(state: CurrentWindow, from: Option<i64>, to: Option<i64>) -> CmdResult<()> {
     let window = debrief_core::ingest::ImportWindow::new(from, to)
         .map_err(CmdError::invalid)?
         .unwrap_or_default();
     with_store(&state, move |s| s.set_import_window(&window)).await
 }
 
-#[tauri::command]
-pub(crate) async fn remove_source(state: CurrentWindow, source_id: u32) -> CmdResult<WorkspaceSummary> {
+pub async fn remove_source(state: CurrentWindow, source_id: u32) -> CmdResult<WorkspaceSummary> {
     let win = state.arc().clone();
     with_store(&state, move |s| {
         s.remove_source(SourceId(source_id))?;
@@ -370,8 +361,7 @@ pub(crate) async fn remove_source(state: CurrentWindow, source_id: u32) -> CmdRe
     summary_of(&state).await
 }
 
-#[tauri::command]
-pub(crate) async fn clear_workspace(state: CurrentWindow) -> CmdResult<WorkspaceSummary> {
+pub async fn clear_workspace(state: CurrentWindow) -> CmdResult<WorkspaceSummary> {
     state.set_project(None);
     if state.engine.opened().is_some() {
         with_store(&state, |s| s.clear()).await?;
@@ -382,8 +372,7 @@ pub(crate) async fn clear_workspace(state: CurrentWindow) -> CmdResult<Workspace
 }
 
 /// Reads the opened files again as an import job; returns its id at once (the job's value is the [`WorkspaceSummary`]).
-#[tauri::command]
-pub(crate) async fn reload_workspace<R: Runtime>(app: AppHandle<R>, state: CurrentWindow) -> CmdResult<u64> {
+pub async fn reload_workspace(app: App, state: CurrentWindow) -> CmdResult<u64> {
     // A reload asked while one runs queues one more (the files may have changed since it began); asked while one waits, it joins.
     let spec = crate::jobs::key::keyed_while_queued(
         JobSpec::new(JobKind::Import, "Reload the files").window(state.label()),
@@ -397,8 +386,7 @@ pub(crate) async fn reload_workspace<R: Runtime>(app: AppHandle<R>, state: Curre
     })
 }
 
-#[tauri::command]
-pub(crate) async fn query_page(state: CurrentWindow, request: PageQuery) -> CmdResult<PageReply> {
+pub async fn query_page(state: CurrentWindow, request: PageQuery) -> CmdResult<PageReply> {
     let view = state.host.redacted_view();
     with_store(&state, move |s| {
         let mut page = s.page(&request)?;
@@ -410,13 +398,11 @@ pub(crate) async fn query_page(state: CurrentWindow, request: PageQuery) -> CmdR
     .await
 }
 
-#[tauri::command]
-pub(crate) async fn query_timeline(state: CurrentWindow, request: TimelineRequest) -> CmdResult<Timeline> {
+pub async fn query_timeline(state: CurrentWindow, request: TimelineRequest) -> CmdResult<Timeline> {
     with_store(&state, move |s| s.timeline(&request)).await
 }
 
-#[tauri::command]
-pub(crate) async fn query_facet(state: CurrentWindow, request: FacetRequest) -> CmdResult<Facet> {
+pub async fn query_facet(state: CurrentWindow, request: FacetRequest) -> CmdResult<Facet> {
     let view = state.host.redacted_view();
     with_store(&state, move |s| {
         let mut facet = s.facet(&request)?;
@@ -428,38 +414,29 @@ pub(crate) async fn query_facet(state: CurrentWindow, request: FacetRequest) -> 
     .await
 }
 
-#[tauri::command]
-pub(crate) async fn query_chart(state: CurrentWindow, request: ChartRequest) -> CmdResult<ChartData> {
+pub async fn query_chart(state: CurrentWindow, request: ChartRequest) -> CmdResult<ChartData> {
     with_store(&state, move |s| s.chart(&request)).await
 }
 
-#[tauri::command]
-pub(crate) async fn preview_extractor(state: CurrentWindow, request: ExtractPreviewRequest) -> CmdResult<ExtractPreview> {
+pub async fn preview_extractor(state: CurrentWindow, request: ExtractPreviewRequest) -> CmdResult<ExtractPreview> {
     with_store(&state, move |s| s.preview_extractor(&request)).await
 }
 
 /// Progress of the running import (the import job's, which the Jobs pane also shows).
-#[tauri::command]
-pub(crate) async fn import_progress(state: CurrentWindow) -> debrief_core::workspace::ProgressSnapshot {
+pub async fn import_progress(state: CurrentWindow) -> debrief_core::workspace::ProgressSnapshot {
     state.engine.progress()
 }
 
 /// The automatic health check: findings, most severe first, with how much of the data it covered.
-#[tauri::command]
-pub(crate) async fn overview<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    request: debrief_core::api::QueryRequest,
-) -> CmdResult<Analyzed<Vec<Finding>>> {
+pub async fn overview(app: App, state: CurrentWindow, request: debrief_core::api::QueryRequest) -> CmdResult<Analyzed<Vec<Finding>>> {
     let ql = request.query.ql.clone();
     crate::insights::analysis(&app, &state, "Check the data", "overview", &ql, move |s| s.overview(&request)).await
 }
 
 /// The Home dashboard's summary: counts, the history by level with its markers and anomalies, exception groups.
 /// An analysis job (Jobs pane, progress and Cancel), because its anomaly and exception analyses scan the events.
-#[tauri::command]
-pub(crate) async fn home_summary<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn home_summary(
+    app: App,
     state: CurrentWindow,
     request: debrief_core::home::HomeRequest,
 ) -> CmdResult<debrief_core::home::HomeSummary> {
@@ -472,25 +449,19 @@ pub(crate) async fn home_summary<R: Runtime>(
 
 /// Ranges and points found by plugin annotators (reboots, service uptime, ...) overlapping the request, by
 /// start time: what they found when they last ran over the store (after each import, see `engine::annotate`).
-#[tauri::command]
-pub(crate) async fn annotations(state: CurrentWindow, request: AnnotationsRequest) -> CmdResult<Vec<AnnotationDto>> {
+pub async fn annotations(state: CurrentWindow, request: AnnotationsRequest) -> CmdResult<Vec<AnnotationDto>> {
     Ok(state.host.registry.annotations(&request))
 }
 
 /// Runs between lifecycle markers (`[[span]]`): a sorted page for the Runs view plus every span kind's
 /// summary over the selection. The request is bounded in the engine (page size, lane list).
-#[tauri::command]
-pub(crate) async fn query_runs(
-    state: CurrentWindow,
-    request: debrief_core::spans::RunsRequest,
-) -> CmdResult<debrief_core::spans::RunsReply> {
+pub async fn query_runs(state: CurrentWindow, request: debrief_core::spans::RunsRequest) -> CmdResult<debrief_core::spans::RunsReply> {
     with_store(&state, move |s| s.runs(&request)).await
 }
 
 /// The Runs editor's preview of a candidate rule over the loaded data: field errors, warnings, counts, the
 /// first runs and anomalies, and what saving writes (the store pairs it like the Runs table).
-#[tauri::command]
-pub(crate) async fn preview_spans(
+pub async fn preview_spans(
     state: CurrentWindow,
     request: debrief_core::spans::SpanPreviewRequest,
 ) -> CmdResult<debrief_core::spans::SpanPreview> {
@@ -499,8 +470,7 @@ pub(crate) async fn preview_spans(
 
 /// Import problems of the window's sources (ADR 0014 §5): unreadable timestamps, lines too long, files no
 /// importer reads... counted per source and kind, with sample lines and a checked fix where there is one.
-#[tauri::command]
-pub(crate) async fn import_problems(state: CurrentWindow) -> CmdResult<Vec<debrief_core::ports::DiagnosticRow>> {
+pub async fn import_problems(state: CurrentWindow) -> CmdResult<Vec<debrief_core::ports::DiagnosticRow>> {
     if state.engine.opened().is_none() {
         return Ok(Vec::new());
     }
@@ -509,17 +479,12 @@ pub(crate) async fn import_problems(state: CurrentWindow) -> CmdResult<Vec<debri
 
 /// How many affected events a proposed fix (a profile override, from the engine or the AI) would repair,
 /// checked on the stored events before the user applies it.
-#[tauri::command]
-pub(crate) async fn evaluate_fix(
-    state: CurrentWindow,
-    fix: debrief_core::ports::QuickFix,
-) -> CmdResult<debrief_core::ports::FixEvaluation> {
+pub async fn evaluate_fix(state: CurrentWindow, fix: debrief_core::ports::QuickFix) -> CmdResult<debrief_core::ports::FixEvaluation> {
     with_store(&state, move |s| s.evaluate_fix(&fix)).await
 }
 
 /// How far the full-text index is (search covers indexed events only).
-#[tauri::command]
-pub(crate) async fn index_status(state: CurrentWindow) -> CmdResult<debrief_core::ports::IndexStatus> {
+pub async fn index_status(state: CurrentWindow) -> CmdResult<debrief_core::ports::IndexStatus> {
     if state.engine.opened().is_none() {
         return Ok(debrief_core::ports::IndexStatus {
             indexed: 0,
@@ -531,19 +496,12 @@ pub(crate) async fn index_status(state: CurrentWindow) -> CmdResult<debrief_core
 }
 
 /// Delivery counters of the plugins' event subscribers (plugin health).
-#[tauri::command]
-pub(crate) async fn plugin_events(state: CurrentWindow) -> Vec<SubscriberMetrics> {
+pub async fn plugin_events(state: CurrentWindow) -> Vec<SubscriberMetrics> {
     state.event_metrics()
 }
 
 /// Writes the events matching the query to a file chosen by the user (an export job; Cancel stops it).
-#[tauri::command]
-pub(crate) async fn export_events<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    op: OpId,
-    mut request: ExportRequest,
-) -> CmdResult<u64> {
+pub async fn export_events(app: App, state: CurrentWindow, op: OpId, mut request: ExportRequest) -> CmdResult<u64> {
     let target = crate::paths::WindowGrants::of(&app, state.label())
         .write(&request.path, &[])?
         .path()
@@ -582,8 +540,7 @@ fn exported_line(result: &debrief_core::api::ExportResult, redacted: bool) -> St
     }
 }
 
-#[tauri::command]
-pub(crate) async fn source_context(state: CurrentWindow, request: ContextRequest) -> CmdResult<SourceContext> {
+pub async fn source_context(state: CurrentWindow, request: ContextRequest) -> CmdResult<SourceContext> {
     let view = state.host.redacted_view();
     with_store(&state, move |s| {
         let mut context = s.source_context(&request)?;
@@ -616,10 +573,9 @@ pub(crate) async fn session_of(state: &CurrentWindow, name: String, ui: Value) -
 /// profile, the UI state and reports) and shareable; it opens without the original log files. Written by a
 /// file job (it can take a while for a large store): the command returns the job's id at once and the job's
 /// value (`jobs_wait`) is the saved project's path and name.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)] // the command's arguments are its wire contract
-pub(crate) async fn save_project<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn save_project(
+    app: App,
     state: CurrentWindow,
     grants: crate::paths::WindowGrants,
     op: OpId,
@@ -677,14 +633,7 @@ pub(crate) async fn save_project<R: Runtime>(
 /// folder) or a `.debrief` project folder; its events open without the original log files. Debrief's own workspace
 /// files (`.debriefproj`: the autosaved session, the activity log) reopen their store or import their files.
 /// An import job does the work and the command returns its id at once; the job's value is the [`OpenedProject`].
-#[tauri::command]
-pub(crate) async fn open_project<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    grants: crate::paths::WindowGrants,
-    op: OpId,
-    path: String,
-) -> CmdResult<u64> {
+pub async fn open_project(app: App, state: CurrentWindow, grants: crate::paths::WindowGrants, op: OpId, path: String) -> CmdResult<u64> {
     let recents = crate::recent::recents(&app);
     let file = grants
         .read_or_listed(
@@ -731,8 +680,8 @@ pub(crate) async fn open_project<R: Runtime>(
 }
 
 /// Opens a saved project (`.debriefz` or `.debrief`) as the window's store, on the calling job's thread.
-fn open_store_project_in_job<R: Runtime>(
-    app: &AppHandle<R>,
+fn open_store_project_in_job(
+    app: &App,
     state: &CurrentWindow,
     ctx: &crate::jobs::JobCtx,
     cancel: &std::sync::atomic::AtomicBool,
@@ -796,8 +745,8 @@ fn apply_window_profile(state: &CurrentWindow, profile: Profile) -> CmdResult<()
 /// Opens a workspace file that was checked already (granted, or Debrief's own: a session, an unpacked bundle's).
 /// `shown` is the path as the UI names it. Its store folder is reopened when it is still there; otherwise its
 /// files are imported. Grants the window the captures the project's UI state reopens.
-pub(crate) fn open_project_file_in_job<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn open_project_file_in_job(
+    app: &App,
     state: &CurrentWindow,
     ctx: &crate::jobs::JobCtx,
     cancel: &std::sync::atomic::AtomicBool,
@@ -822,10 +771,10 @@ pub(crate) fn open_project_file_in_job<R: Runtime>(
     let reopened = match project.store.as_deref().map(PathBuf::from).filter(|d| d.is_dir()) {
         Some(dir) => {
             let win = state.arc().clone();
-            let life = app.try_state::<crate::lifecycle::Lifecycle>();
+            let life = app.state::<crate::lifecycle::Lifecycle>();
             let kind = Some(&dir)
                 .filter(|d| d.starts_with(win.engine.scratch_root()))
-                .and_then(|d| crate::lifecycle::own_reopened_store(life.as_deref(), d))
+                .and_then(|d| life.own_reopened(d))
                 .map_or(StoreKind::Project, StoreKind::Scratch);
             let reopen = move || -> Result<_, CmdError> {
                 let store = win.engine.reopen(&dir, kind)?;
@@ -897,13 +846,7 @@ fn source_exists(p: &str) -> bool {
 /// and after a watcher error); appended lines are read by the store and
 /// `debrief://workspace-changed` is emitted to this window (at most about four per
 /// second). Returns how many folders are watched.
-#[tauri::command]
-pub(crate) async fn set_live<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    enabled: bool,
-    options: Option<live::LiveOptions>,
-) -> CmdResult<usize> {
+pub async fn set_live(app: App, state: CurrentWindow, enabled: bool, options: Option<live::LiveOptions>) -> CmdResult<usize> {
     let window = state.arc().clone();
     crate::runtime::spawn_blocking(move || live::set(&app, &window, enabled, options.unwrap_or_default()))
         .await
@@ -914,8 +857,7 @@ pub(crate) async fn set_live<R: Runtime>(
 /// opened from the OS, a restored session). Projects and workspace files should be opened
 /// with `open_project`, others with `open_paths`. Only Rust queues them, so they are granted to the
 /// window as they are handed over.
-#[tauri::command]
-pub(crate) async fn take_pending_open(state: CurrentWindow, grants: crate::paths::WindowGrants) -> CmdResult<Vec<String>> {
+pub async fn take_pending_open(state: CurrentWindow, grants: crate::paths::WindowGrants) -> CmdResult<Vec<String>> {
     let pending = state.take_pending();
     for p in &pending {
         let _ = grants.grant(
@@ -937,12 +879,13 @@ mod tests {
     use debrief_core::query::Query;
     use debrief_core::DEFAULT_PROFILE_TOML;
     use serde_json::json;
-    use tauri::test::MockRuntime;
-    use tauri::Manager;
 
     /// An app whose main workspace has `paths` opened, as the UI does after startup.
-    fn opened(dir: Option<PathBuf>, paths: &[PathBuf]) -> tauri::App<MockRuntime> {
-        let app = test_app(dir);
+    fn opened(dir: Option<PathBuf>, paths: &[PathBuf]) -> App {
+        opened_in(test_app(dir), paths)
+    }
+
+    fn opened_in(app: App, paths: &[PathBuf]) -> App {
         main_window(&app).queue(crate::instance::existing(paths));
         let pending = take_pending_open(main_window(&app), crate::paths::WindowGrants::of(app.handle(), "main"))
             .now()
@@ -1278,7 +1221,7 @@ mod tests {
     }
 
     fn save(
-        app: &tauri::App<MockRuntime>,
+        app: &App,
         label: &str,
         path: &str,
         name: &str,
@@ -1305,7 +1248,7 @@ mod tests {
         crate::test_support::finished(app, started).map(|v| serde_json::from_value(v).expect("the saved project"))
     }
 
-    fn open(app: &tauri::App<MockRuntime>, label: &str, path: &str) -> CmdResult<Value> {
+    fn open(app: &App, label: &str, path: &str) -> CmdResult<Value> {
         let st = crate::windows::CurrentWindow::of(app.handle(), label).unwrap();
         crate::test_support::finished(
             app,
@@ -1414,9 +1357,19 @@ mod tests {
 
     /// An imported workspace's autosaved session, saved to a file: the app, the session, the file, the folder that holds it and
     /// the workspace's event total.
-    fn a_saved_session() -> (tauri::App<MockRuntime>, debrief_core::project::ProjectFile, PathBuf, TempDir, usize) {
+    fn a_saved_session() -> (App, debrief_core::project::ProjectFile, PathBuf, TempDir, usize) {
+        a_saved_session_of(crate::lifecycle::InstanceScope::Main, std::process::id())
+    }
+
+    /// The same where Debrief runs in `scope` as the process `pid`.
+    fn a_saved_session_of(
+        scope: crate::lifecycle::InstanceScope,
+        pid: u32,
+    ) -> (App, debrief_core::project::ProjectFile, PathBuf, TempDir, usize) {
         let dir = TempDir::new("session-store");
-        let app = opened(None, &[samples().join("log4net")]);
+        let life = crate::lifecycle::Lifecycle::begin_with(Some(dir.0.join("data")), true, scope, pid, &|_| crate::lifecycle::Look::Gone);
+        let app = crate::test_support::test_app_with(None, |p| p.lifecycle = life);
+        let app = opened_in(app, &[samples().join("log4net")]);
         let total = block(workspace_summary(main_window(&app))).unwrap().total;
         let session = block(session_of(&main_window(&app), "Last session".into(), json!({"zoom": 1}))).unwrap();
         assert!(session.store.is_some() && !session.sources.is_empty());
@@ -1426,11 +1379,11 @@ mod tests {
     }
 
     /// Opens the session file in the window `label`.
-    fn reopen(app: &tauri::App<MockRuntime>, label: &str, file: PathBuf) -> OpenedProject {
+    fn reopen(app: &App, label: &str, file: PathBuf) -> OpenedProject {
         try_reopen(app, label, file).unwrap()
     }
 
-    fn try_reopen(app: &tauri::App<MockRuntime>, label: &str, file: PathBuf) -> CmdResult<OpenedProject> {
+    fn try_reopen(app: &App, label: &str, file: PathBuf) -> CmdResult<OpenedProject> {
         let w = crate::windows::CurrentWindow::of(app.handle(), label).unwrap();
         open_project_file_in_job(
             app.handle(),
@@ -1462,7 +1415,7 @@ mod tests {
         let w = crate::windows::CurrentWindow::of(app.handle(), "main").unwrap();
         w.engine.shutdown(true);
         crate::names::schedule_rebuild(app.handle(), "main");
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         for id in jobs.find_active(|j| j.kind == crate::jobs::JobKind::Names) {
             assert_eq!(
                 jobs.wait_end(id).state,
@@ -1486,11 +1439,9 @@ mod tests {
 
     /// Debrief in `scope` as the process `pid` reopens a session whose store this test made, in window `w-2`, after the window that
     /// made it let go of it. The store's folder.
-    fn reopened_by(scope: crate::lifecycle::InstanceScope, pid: u32) -> (tauri::App<MockRuntime>, PathBuf, TempDir) {
-        let (app, session, file, dir, _) = a_saved_session();
+    fn reopened_by(scope: crate::lifecycle::InstanceScope, pid: u32) -> (App, PathBuf, TempDir) {
+        let (app, session, file, dir, _) = a_saved_session_of(scope, pid);
         app.state::<Windows>().get_or_create("main").unwrap().shutdown(true);
-        let life = crate::lifecycle::Lifecycle::begin_with(Some(dir.0.join("data")), true, scope, pid, &|_| crate::lifecycle::Look::Gone);
-        assert!(app.manage(life), "the only Lifecycle of this app");
         reopen(&app, "w-2", file);
         let store = PathBuf::from(session.store.unwrap());
         let reopened = crate::windows::CurrentWindow::of(app.handle(), "w-2")
@@ -1532,12 +1483,9 @@ mod tests {
     /// stays, because the session names it.
     #[test]
     fn a_session_that_opens_while_debrief_quits_keeps_its_store() {
-        let (app, session, file, dir, _) = a_saved_session();
+        let (app, session, file, _dir, _) = a_saved_session_of(crate::lifecycle::InstanceScope::Main, 1);
         let windows = app.state::<Windows>();
         windows.get_or_create("main").unwrap().shutdown(true);
-        let scope = crate::lifecycle::InstanceScope::Main;
-        let life = crate::lifecycle::Lifecycle::begin_with(Some(dir.0.join("data")), true, scope, 1, &|_| crate::lifecycle::Look::Gone);
-        assert!(app.manage(life), "the only Lifecycle of this app");
         windows.get_or_create("w-2").unwrap().shutdown(true);
         let ended = try_reopen(&app, "w-2", file).err().map(|e| e.code);
         assert_eq!(ended, Some(crate::ErrorCode::Cancelled));
@@ -1724,7 +1672,11 @@ mod tests {
         assert!(matches!(n.primary, Some(NoticeAction::FixTimestamps { format: None, .. })));
         assert!(!n.body.contains("format"));
         // Posted twice (a reload), it is one message.
-        let centre = crate::notification_centre::NotificationCentre::new(None, std::sync::Arc::new(crate::jobs::SystemClock));
+        let centre = crate::notification_centre::NotificationCentre::new(
+            None,
+            std::sync::Arc::new(crate::jobs::SystemClock),
+            std::time::Duration::ZERO,
+        );
         centre.post(Some("main"), timestamp_notice(&source).unwrap());
         centre.post(Some("main"), timestamp_notice(&source).unwrap());
         let snap = centre.snapshot("main");
@@ -1770,31 +1722,12 @@ mod tests {
     /// own workspace, resolved from the window label through the real IPC path.
     #[test]
     fn commands_are_routed_to_the_calling_window() {
-        use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
-        use tauri::test::{get_ipc_response, INVOKE_KEY};
-        use tauri::webview::InvokeRequest;
-
         let app = crate::test_support::test_app_with_commands(None);
         let a = window(&app, "main");
         crate::paths::allow_under(app.handle(), "w-2", &samples());
         let b = window(&app, "w-2");
-        let invoke = |w: &tauri::WebviewWindow<MockRuntime>, cmd: &str, body: Value| {
-            let res = get_ipc_response(
-                w,
-                InvokeRequest {
-                    cmd: cmd.into(),
-                    callback: CallbackFn(0),
-                    error: CallbackFn(1),
-                    url: crate::test_support::ipc_url(),
-                    body: InvokeBody::Json(body),
-                    headers: Default::default(),
-                    invoke_key: INVOKE_KEY.to_string(),
-                },
-            );
-            let reply = res.map(|body| match body {
-                InvokeResponseBody::Json(s) => serde_json::from_str::<Value>(&s).unwrap(),
-                InvokeResponseBody::Raw(_) => Value::Null,
-            });
+        let invoke = |w: &crate::test_window::TestWindow, cmd: &str, body: Value| {
+            let reply = crate::ask::ask(w, w.label(), cmd, body, None);
             crate::test_support::settle(w, cmd, reply).unwrap()
         };
         let csv = samples().join("csv").to_string_lossy().into_owned();
@@ -1916,12 +1849,7 @@ mod tests {
 
     /// Starts an events export to `name` that holds its job until the returned sender is used (or dropped); the job's key is
     /// made from the target and `params`. `Err` when another export is writing the file with other parameters.
-    fn try_held_export(
-        app: &tauri::App<MockRuntime>,
-        dir: &std::path::Path,
-        name: &str,
-        params: &str,
-    ) -> CmdResult<(u64, std::sync::mpsc::Sender<()>)> {
+    fn try_held_export(app: &App, dir: &std::path::Path, name: &str, params: &str) -> CmdResult<(u64, std::sync::mpsc::Sender<()>)> {
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let path = dir.join(name);
         let key = crate::jobs::export_key("Export events to", Some("main"), &path).text(params);
@@ -1933,7 +1861,7 @@ mod tests {
         Ok((id, tx))
     }
 
-    fn held_export(app: &tauri::App<MockRuntime>, dir: &std::path::Path, name: &str, params: &str) -> (u64, std::sync::mpsc::Sender<()>) {
+    fn held_export(app: &App, dir: &std::path::Path, name: &str, params: &str) -> (u64, std::sync::mpsc::Sender<()>) {
         try_held_export(app, dir, name, params).unwrap()
     }
 
@@ -1974,10 +1902,6 @@ mod tests {
     fn the_same_import_started_twice_while_it_runs_is_one_job_and_other_sources_run_beside_it() {
         let dir = TempDir::new("import-twice");
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
-        app.manage(crate::notification_centre::NotificationCentre::new(
-            None,
-            std::sync::Arc::new(crate::jobs::SystemClock),
-        ));
         let start = |path: &str, at_end: bool| {
             let (tx, rx) = std::sync::mpsc::channel::<()>();
             // `then` runs inside the job after the import: holding it holds the job.
@@ -2017,14 +1941,7 @@ mod tests {
         }
     }
 
-    fn with_notices(app: &tauri::App<MockRuntime>) {
-        app.manage(crate::notification_centre::NotificationCentre::new(
-            None,
-            std::sync::Arc::new(crate::jobs::SystemClock),
-        ));
-    }
-
-    fn told(app: &tauri::App<MockRuntime>, body: &str) -> bool {
+    fn told(app: &App, body: &str) -> bool {
         app.state::<crate::notification_centre::NotificationCentre>()
             .snapshot("main")
             .notices
@@ -2036,9 +1953,8 @@ mod tests {
     fn an_export_asked_again_joins_the_running_one_even_though_its_file_exists_and_another_writer_is_refused() {
         let dir = TempDir::new("export-exists");
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
-        with_notices(&app);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let out = dir.0.join("events.clef");
         let ask = |format: &str, overwrite: bool| {
             let req: ExportRequest =
@@ -2074,8 +1990,7 @@ mod tests {
     fn imports_in_another_order_are_one_job_and_a_cancelled_import_does_not_serve_the_next_ask() {
         let dir = TempDir::new("import-order");
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
-        with_notices(&app);
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let (a, b) = (
             samples().join("csv").to_string_lossy().into_owned(),
             samples().join("log4net").to_string_lossy().into_owned(),
@@ -2100,9 +2015,8 @@ mod tests {
     fn reload_open_project_and_open_bundle_are_keyed() {
         let dir = TempDir::new("keyed-opens");
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
-        with_notices(&app);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let key_of = |id: u64| jobs.get(crate::jobs::JobId(id)).and_then(|j| j.key).expect("the job has no key");
         jobs.hold_starts(true);
         // A reload asked while one waits joins it.
@@ -2150,7 +2064,7 @@ mod tests {
         let dir = TempDir::new("save-twice");
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let file = dir.0.join("p.debriefz").to_string_lossy().into_owned();
         let save = |ui: Value| {
             block(save_project(
@@ -2182,9 +2096,8 @@ mod tests {
     fn an_export_identical_to_a_running_one_that_is_being_cancelled_says_so_and_runs_once_it_ended() {
         let dir = TempDir::new("export-cancelling");
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
-        with_notices(&app);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let out = dir.0.join("events.clef");
         let target = crate::paths::WindowGrants::of(app.handle(), "main")
             .write(&out.to_string_lossy(), &[])

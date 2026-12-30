@@ -76,11 +76,6 @@
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/debrief/app/src-tauri/src/window_capture/tests.rs",
-      "site": "assert!(started.elapsed() < CAPTURE_TIMEOUT, \"no waiting for the timeout\");",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
       "path": "apps/debrief/app/src-tauri/src/windows.rs",
       "site": "assert!(started.elapsed() < std::time::Duration::from_secs(1), \"the registry lock was free\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
