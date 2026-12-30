@@ -97,4 +97,24 @@ mod tests {
         assert_eq!(of_landing(&asked, &landed, &landed), Ok(vec![]), "nothing was brought");
         assert!(of_landing(&asked, "gone", &landed).is_err());
     }
+
+    /// git's own merge takes two sides, so what conflicted in a merge of three is not known, and that is not "none".
+    #[test]
+    fn a_merge_with_three_parents_is_not_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path();
+        git(at, &["init", "-q", "-b", "main"]).unwrap();
+        commit(at, &[("calm", "one\n")]);
+        for (branch, file) in [("work", "tides"), ("side", "ports")] {
+            git(at, &["checkout", "-q", "-b", branch, "main"]).unwrap();
+            commit(at, &[(file, "one\n")]);
+        }
+        git(at, &["checkout", "-q", "main"]).unwrap();
+        let main = commit(at, &[("lamps", "one\n")]);
+        git(at, &["checkout", "-q", "work"]).unwrap();
+        git(at, &["merge", "-q", "--no-edit", "side", "main"]).unwrap();
+        let landed = git(at, &["rev-parse", "HEAD"]).unwrap();
+        let why = of_landing(&Git::new(at), &main, &landed).unwrap_err();
+        assert!(why.contains(&landed[..10]) && why.contains("more than two parents"), "{why}");
+    }
 }

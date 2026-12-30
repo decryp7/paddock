@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 /// A value in the shape of a token, built from parts so that no file of this repository holds one.
+/// How the page says that three files had conflicts.
+const CONFLICTS: &str = "<dt>Files with conflicts</dt><dd>3</dd>";
+
 fn planted() -> String {
     ["glpat", "-abcdefghijklmnopqrst"].concat()
 }
@@ -124,6 +127,26 @@ fn the_search_gets_what_the_page_shows() {
     let review = &given.iter().find(|(name, _)| name == "review.md").unwrap().1;
     assert_eq!(*review, format!("\n\n# Review {}", planted()), "the title, in its own line");
     assert!(given.iter().any(|(name, _)| name == "settings.toml"));
+}
+
+/// What a landing wrote down about its conflicts stands at its entry.
+#[test]
+fn the_conflicts_of_a_landing_are_on_the_page() {
+    let (_dir, at) = lamps();
+    let store = own::store(&at).unwrap();
+    let now = own::now().unwrap();
+    store
+        .write("one lamp landed", &now, &mut |_: &str| {}, |map, _| {
+            map.done(1, "wick landed as 0123456789", &now).map(|_| Vec::new())
+        })
+        .unwrap();
+    let of = |commit: &str| {
+        let text = format!("format = 1\n\n[[merge]]\nbranch = \"wick\"\ncommit = \"{commit}\"\nconflicts = [\"a\", \"b\", \"c\"]\n");
+        std::fs::write(at.join(MERGES_FILE), text).unwrap();
+        made(&at, &Secrets::default()).to_send().unwrap().contains(CONFLICTS)
+    };
+    assert!(of("0123456789"));
+    assert!(!of("9876543210"), "the control: another landing");
 }
 
 #[test]
