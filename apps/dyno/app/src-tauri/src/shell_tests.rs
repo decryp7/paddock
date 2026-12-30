@@ -944,6 +944,7 @@ fn a_switch_turned_on_hands_the_agent_over_to_the_service() {
     // The look that belongs to the connection is over (the newest look wins), so only the switch can bring the next one.
     rig.link.refresh_service();
     let now = || rig.link.transitions().current();
+    // conformance: ordered — the link started this agent before it was connected, and no service was found that could take over
     wait_until("the link knows that there is no service", || now().changes_answered == 1);
     assert!(rig.link.started_by_this_app());
     s.saves_over(&rig.link, false).unwrap();
@@ -967,6 +968,7 @@ fn a_switch_turned_on_makes_quit_leave_the_agent_running() {
         ..Default::default()
     });
     s.saves_over(&rig.link, true).unwrap();
+    // conformance: ordered — the job tells the link before it ends
     wait_until("the job ended", || {
         let jobs = s.jobs.snapshots();
         !jobs.is_empty() && jobs.iter().all(|j| j.state.is_terminal())
