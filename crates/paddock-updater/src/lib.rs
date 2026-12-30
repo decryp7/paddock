@@ -50,6 +50,7 @@ pub mod manifest;
 #[cfg(windows)]
 mod native;
 pub mod notes;
+pub mod packaging;
 pub mod record;
 pub mod signature;
 pub mod state;

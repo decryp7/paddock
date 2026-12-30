@@ -1,0 +1,25 @@
+[package]
+name = "paddock-codesign"
+version = "0.1.0"
+description = "The seal of an app for macOS: seals the programs inside it and then the app, with Apple's `codesign`, and reads what a seal says."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = ["decryp7"]
+
+[package.metadata.paddock]
+# Unfinished until the job that signs with a real identity is there (plan-gpui-kit, 4b).
+scaffold = true
+
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[dependencies]
+paddock-proc = { workspace = true }
+thiserror = "2"
+paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
+
+[dev-dependencies]
+# The never-panics test of the reader (conformance check C36).
+paddock-testkit = { workspace = true }
+tempfile = "3"

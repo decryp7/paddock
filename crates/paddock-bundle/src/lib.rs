@@ -1,0 +1,23 @@
+//! Packs an app. One file per app, `bundle.toml`, says what is in it, and everything here works from that file.
+//!
+//! 1. [`Manifest::parse`] reads `bundle.toml`. An unknown field is refused, so that a misspelt one can't be overlooked.
+//! 2. [`macos::items`] says what the finished app consists of: the [`Item`]s. Nothing is written yet.
+//! 3. [`stage::write`] writes them into a new folder, and [`macos::seal`] seals the app.
+//! 4. [`check::app`] compares a finished app with `bundle.toml`: every file, the seal, the libraries, and whether each side program starts.
+//!
+//! [`Hashes`] go from one step to the next, because the steps run in different jobs: a file that was changed in between is found.
+//!
+//! No key is needed and none is read here.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
+pub mod check;
+mod hashes;
+pub mod icon;
+pub mod linked;
+pub mod macos;
+pub mod manifest;
+pub mod stage;
+
+pub use hashes::Hashes;
+pub use manifest::{Manifest, ManifestError};
+pub use stage::{BundleError, Content, Item, Source};

@@ -4105,6 +4105,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "paddock-bundle"
+version = "0.1.0"
+dependencies = [
+ "paddock-codesign",
+ "paddock-proc",
+ "paddock-testkit",
+ "paddock-updater",
+ "paddock-workspace-hack",
+ "plist",
+ "png",
+ "semver",
+ "serde",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "paddock-channels"
 version = "0.1.0"
 dependencies = [
@@ -4168,6 +4187,17 @@ dependencies = [
  "paddock-testkit",
  "paddock-workspace-hack",
  "serde_json",
+]
+
+[[package]]
+name = "paddock-codesign"
+version = "0.1.0"
+dependencies = [
+ "paddock-proc",
+ "paddock-testkit",
+ "paddock-workspace-hack",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5139,6 +5169,7 @@ dependencies = [
  "serde",
  "serde_core",
  "serde_json",
+ "simd-adler32",
  "slab",
  "smallvec",
  "socket2",

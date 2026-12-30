@@ -1,0 +1,241 @@
+//! Compares a finished package with `bundle.toml`.
+
+use crate::icon;
+use crate::linked;
+use crate::macos;
+use crate::manifest::Manifest;
+use crate::stage::{BundleError, Content, Item, Source, files, unread};
+use paddock_codesign::{Maker, look, verify};
+use paddock_proc::{Limits, Outcome, command, run_bounded, self_test};
+use std::collections::BTreeSet;
+use std::fmt;
+use std::path::Path;
+
+/// What is wrong with a package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fault {
+    /// A file isn't there.
+    Missing,
+    /// A file that nobody named.
+    Extra,
+    /// A file holds something else.
+    Changed,
+    /// The icon can't be read, or its drawing doesn't fill it.
+    Icon,
+    /// The seal doesn't hold, or it is not the one that we make.
+    Seal,
+    /// A program that would find a library only on the machine that built it, or that needs a newer system.
+    Linked,
+    /// A program that doesn't start.
+    Start,
+    /// A try build in the place of a release.
+    Preview,
+}
+
+/// One fault, in words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    /// The kind.
+    pub fault: Fault,
+    /// Where and what.
+    pub text: String,
+}
+
+impl Finding {
+    /// A finding about `place` in the package.
+    pub fn new(fault: Fault, place: &str, what: impl fmt::Display) -> Finding {
+        let text = format!("{place}: {what}");
+        Finding { fault, text }
+    }
+}
+
+impl fmt::Display for Finding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+/// What a package is made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// Everybody gets it.
+    Release,
+    /// To try it from the folder where it was built.
+    Try,
+}
+
+/// Compares the finished `app` with what `bundle.toml` says, on a Mac.
+///
+/// # Errors
+/// There is no such app, or something could not be looked at. Then nothing is known about it.
+pub fn app(app: &Path, source: &Source, purpose: Purpose) -> Result<Vec<Finding>, BundleError> {
+    let items = macos::items(source)?;
+    let there = files(app)?;
+    let mut found: Vec<Finding> = purpose_fits(&source.manifest, purpose)
+        .into_iter()
+        .collect();
+    // The seal of the app itself is the one file that is not an item.
+    let seal = "Contents/_CodeSignature/CodeResources";
+    let whole = tree(app, &items)?;
+    found.extend(
+        whole
+            .into_iter()
+            .filter(|f| f.fault != Fault::Extra || !f.text.starts_with(seal)),
+    );
+
+    if let Some(path) = there.get(macos::ICON) {
+        let bytes = std::fs::read(path).map_err(unread(path))?;
+        found.extend(
+            icon_problems(&bytes)
+                .into_iter()
+                .map(|what| Finding::new(Fault::Icon, macos::ICON, what)),
+        );
+    }
+    if let Err(why) = verify(app) {
+        found.push(Finding::new(Fault::Seal, "the app", why));
+    }
+    let names: BTreeSet<&str> = there.keys().map(String::as_str).collect();
+    let manifest = &source.manifest;
+    // A missing one is found above.
+    for name in manifest
+        .programs()
+        .filter(|name| there.contains_key(&macos::program(name)))
+    {
+        let place = macos::program(name);
+        let path = &there[&place];
+        // The seal of the main program is that of the app.
+        let sealed = if name == manifest.program { app } else { path };
+        found.extend(seal_problems(
+            sealed,
+            &place,
+            &macos::identifier(source, name),
+            name == manifest.program,
+        ));
+        let folder = place.rsplit_once('/').map_or("", |(folder, _)| folder);
+        let printed = otool(path)?;
+        let linked = linked::read(&printed)
+            .map_err(|why| BundleError::Refused(format!("{place}: {why}")))?;
+        let wrong = linked::problems(&linked, folder, folder, &names, manifest.macos.least_system);
+        found.extend(
+            wrong
+                .into_iter()
+                .map(|what| Finding::new(Fault::Linked, &place, what)),
+        );
+        // The main program would open its window.
+        if name != manifest.program {
+            found.extend(starts(path, &place));
+        }
+    }
+    Ok(found)
+}
+
+/// A release never carries the name of a try build.
+pub fn purpose_fits(manifest: &Manifest, purpose: Purpose) -> Option<Finding> {
+    let wrong = purpose == Purpose::Release && manifest.is_preview();
+    let what = "it is a try build, and this is a release";
+    wrong.then(|| Finding::new(Fault::Preview, &manifest.name, what))
+}
+
+/// Compares the files of `package` with `items`. A program only has to be there: sealing changes it.
+///
+/// # Errors
+/// The package isn't there or can't be read.
+pub fn tree(package: &Path, items: &[Item]) -> Result<Vec<Finding>, BundleError> {
+    let mut there = files(package)?;
+    let mut found = Vec::new();
+    for item in items {
+        let Some(path) = there.remove(&item.to) else {
+            found.push(Finding::new(Fault::Missing, &item.to, "it is missing"));
+            continue;
+        };
+        if let Content::Bytes(bytes) = &item.content
+            && std::fs::read(&path).map_err(unread(&path))? != *bytes
+        {
+            let what = "it holds something else than bundle.toml says";
+            found.push(Finding::new(Fault::Changed, &item.to, what));
+        }
+    }
+    let extra = there
+        .keys()
+        .map(|name| Finding::new(Fault::Extra, name, "bundle.toml doesn't name it"));
+    found.extend(extra);
+    Ok(found)
+}
+
+/// Starts a side program from the package with `--self-test`, which it has to end well: all its libraries are found there.
+pub fn starts(program: &Path, place: &str) -> Option<Finding> {
+    let mut asked = command(program);
+    asked.arg(self_test::FLAG);
+    let what = match run_bounded(asked, Limits::hang_guarded()) {
+        Err(e) => e.to_string(),
+        Ok(out) => match out.outcome {
+            Outcome::Exited(status) if status.success() => return None,
+            ended => {
+                let said = [out.stdout().last_words(), out.stderr().last_words()].concat();
+                format!("its self-test ended with {ended:?}: {}", said.trim())
+            }
+        },
+    };
+    Some(Finding::new(Fault::Start, place, what))
+}
+
+/// What is wrong with the pictures of an `.icns` file.
+fn icon_problems(bytes: &[u8]) -> Vec<String> {
+    match icon::icns(bytes) {
+        Err(why) => vec![why],
+        Ok(pictures) => pictures
+            .iter()
+            .flat_map(|(kind, picture)| {
+                icon::problems(picture)
+                    .into_iter()
+                    .map(move |what| format!("{kind}: {what}"))
+            })
+            .collect(),
+    }
+}
+
+/// What is wrong with the seal at `path`.
+fn seal_problems(path: &Path, place: &str, identifier: &str, app: bool) -> Vec<Finding> {
+    let seal = match look(path) {
+        Ok(seal) => seal,
+        Err(why) => return vec![Finding::new(Fault::Seal, place, why)],
+    };
+    let mut wrong = Vec::new();
+    match seal.maker {
+        Maker::Linker => {
+            wrong.push("only the linker sealed it, and macOS calls such an app damaged".to_string())
+        }
+        Maker::Nobody if seal.hardened => {
+            wrong.push("it has the hardened runtime without an identity, so it can't load the libraries of other makers".into());
+        }
+        Maker::Nobody | Maker::Identity { .. } => {}
+    }
+    if seal.identifier != identifier {
+        wrong.push(format!(
+            "macOS knows it as {}, not as {identifier}",
+            seal.identifier
+        ));
+    }
+    if app && !seal.covers_files {
+        wrong.push("its seal doesn't cover the files of the app".into());
+    }
+    wrong
+        .into_iter()
+        .map(|what| Finding::new(Fault::Seal, place, what))
+        .collect()
+}
+
+/// What `otool -l` prints about a program.
+fn otool(path: &Path) -> Result<String, BundleError> {
+    let refused =
+        |why: String| BundleError::Refused(format!("otool can't read {}: {why}", path.display()));
+    let mut asked = command("/usr/bin/otool");
+    asked.arg("-l").arg(path);
+    let out = run_bounded(asked, Limits::hang_guarded()).map_err(|e| refused(e.to_string()))?;
+    match out.outcome {
+        Outcome::Exited(status) if status.success() => {
+            out.stdout().text().map_err(|cut| refused(cut.into()))
+        }
+        _ => Err(refused(out.stderr().last_words())),
+    }
+}
