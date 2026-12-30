@@ -15,7 +15,7 @@ pub use small::{Bar, Bars, Ring, Sparkline};
 use crate::button::{Button, Kind, focus_ring, own_focus};
 use crate::number::{Region, Thousand};
 use crate::text::t;
-use crate::theme::{Colors, Theme};
+use crate::theme::{Colors, Contrast, Theme};
 use gpui::accesskit::{Role, Toggled};
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -743,9 +743,14 @@ impl Drawing {
         let gap = if high > px(6.0) { px(1.0) } else { px(0.0) };
         let (from, to) = self.ends;
         let (top, bottom) = (plot.top() + high * n as f32, plot.top() + high * (n + 1) as f32 - gap);
+        // How faint the lowest values are. In more contrast a zero stands out from a gap.
+        let least = match self.theme.look.contrast {
+            Contrast::Standard => 0.35,
+            Contrast::More => 1.0,
+        };
         for (left, right, value) in line.cells(&self.axis, width) {
             let part = ((value - from) / (to - from)).clamp(0.0, 1.0) as f32;
-            let fill = draw::mix(color, self.theme.colors.chart_neutral_bar, part).opacity(0.35 + 0.65 * part);
+            let fill = draw::mix(color, self.theme.colors.chart_neutral_bar, part).opacity(least + (1.0 - least) * part);
             let cell = Bounds::from_corners(point(plot.left() + px(left), top), point(plot.left() + px(right), bottom));
             window.paint_quad(gpui::fill(cell, fill));
         }
