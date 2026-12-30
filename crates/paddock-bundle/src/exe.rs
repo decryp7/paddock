@@ -265,7 +265,9 @@ impl<'a> File<'a> {
         let (_, languages) = *entries(names & !FOLDER)?.first()?;
         let (_, data) = *entries(languages & !FOLDER)?.first()?;
         let size = u32_at(all, data + 4)?;
-        let block = self.at(u32_at(all, data)?)?.get(..size)?;
+        let resource = self.at(u32_at(all, data)?)?.get(..size)?;
+        // The block says its own length. The resources in Windows' own libraries are a few zeros longer.
+        let block = resource.get(..u16_at(resource, 0)?)?;
         blocks(block, 0, &mut said.version)?;
         let value = wide(block, 6)?.1.next_multiple_of(4);
         let numbers = block.get(value..value + u16_at(block, 2)?)?;

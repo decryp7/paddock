@@ -91,7 +91,9 @@ pub fn numbered(
         for (n, number) in [0xFEEF_04BD, 0x0001_0000, ms, ls].iter().enumerate() {
             fixed[n * 4..][..4].copy_from_slice(&u32::to_le_bytes(*number));
         }
-        let whole = block("VS_VERSION_INFO", None, &fixed, &[strings, other]);
+        let mut whole = block("VS_VERSION_INFO", None, &fixed, &[strings, other]);
+        // The resources in Windows' own libraries are a few zeros longer than the block in them.
+        whole.extend([0; 8]);
         // Kind, name and language, each a folder with one entry; the kind stands behind another one.
         let start = 0x1000;
         for (at, entries) in [
@@ -152,6 +154,14 @@ fn a_program_says_its_libraries_and_its_version() {
 }
 
 #[test]
+fn a_version_block_longer_than_its_resource_is_damaged() {
+    let mut made = program(&[], &[], &VERSION);
+    put(&mut made, FILE + 0x1100, &[0xff, 0x7f]);
+    let why = "its version resource is damaged";
+    assert_eq!(read(&made), Err(why.to_owned()));
+}
+
+#[test]
 fn a_library_that_windows_does_not_bring_is_red() {
     let wrong = |library: &str, files: &[&str]| {
         let exe = Exe {
@@ -191,7 +201,9 @@ fn every_library_of_the_list_is_a_part_of_windows() {
         .into_iter()
         .filter(|(_, product)| !product.as_ref().is_ok_and(|p| p.contains("Windows")))
         .collect::<Vec<_>>();
-    assert_eq!(others, []);
+    // It is a part of Windows and names the project that it comes from.
+    let icu = "International Components for Unicode";
+    assert_eq!(others, [("icuuc", Ok(icu.to_owned()))]);
 }
 
 #[test]
