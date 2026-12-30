@@ -20,7 +20,7 @@ const PAGE: &str = "run-page.html";
 /// app.ini, unset on our server), written here because the upload has to name a day. A larger number would change nothing: the server keeps
 /// no file longer than its setting.
 const DAYS: u32 = 90;
-/// All the reading together takes at most this long. The job that makes the page ends after 10 minutes, and by then the page has to be sent,
+/// All the reading together takes at most this long. The step that makes the page ends after 8 minutes, and by then the page has to be sent,
 /// with what was read and the names of the rest.
 const READING: Duration = Duration::from_secs(3 * 60);
 
