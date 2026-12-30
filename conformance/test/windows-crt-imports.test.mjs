@@ -23,6 +23,7 @@ test('every app turns Tauri\'s partial static VC runtime off, so +crt-static alo
   const confs = folders.map((d) => join(d, 'tauri.conf.json')).filter((p) => existsSync(join(REPO, p)));
   // The other reading: an app that depends on Tauri has a configuration, and no other app has one. The test goes with the last of them.
   const users = folders.filter((d) => existsSync(join(REPO, d, 'Cargo.toml')) && /^tauri = /m.test(readFileSync(join(REPO, d, 'Cargo.toml'), 'utf8')));
+  assert.ok(users.length > 0, 'no app depends on Tauri: either the folders moved, or this test goes');
   assert.deepEqual(confs.map((p) => dirname(p)), users);
   for (const p of confs) {
     const conf = JSON.parse(readFileSync(join(REPO, p), 'utf8'));

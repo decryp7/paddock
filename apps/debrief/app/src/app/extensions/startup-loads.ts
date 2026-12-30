@@ -1,6 +1,6 @@
 /**
  * The code loads that start-up began on its own (a lazy command set's chunk, started when the window is idle or when a
- * gated key is read), kept so a test can wait for exactly those before it tears its module down (`testing/startup.ts`).
+ * gated key is read), kept so a test could wait for exactly those before it tore its module down. Those tests went with roadmap 1706.
  * A chunk that is still loading at teardown is imported into a torn-down environment, and Vitest reports an
  * `EnvironmentTeardownError` against whichever file runs next (debrief.yml run 8170). The record changes nothing at run
  * time: it holds the promise the load already has and forgets it when it settles, success or failure.
