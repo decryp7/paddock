@@ -206,7 +206,7 @@ reads = ["script:scripts/notices.sh"]
 paths = ["apps/dyno/Cargo.lock", "apps/dyno/paddock.ci.json", "apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
 outputs = ["apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md"]
 cost = "heavy"
-needs = ["node-modules", "cargo-about"]
+needs = ["cargo-about"]
 
 [[generator]]
 id = "notices-pitwall"
