@@ -58,7 +58,6 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny --workspace check
 node --test conformance/test/*.test.mjs   # (repo root) the shared scripts
-(cd app && npm audit --omit=dev --audit-level=high && npx ng lint && npx ng build && npx ng test --watch=false)
 ```
 
 Platform code must type-check on the other OS too (no SDK needed for these crates):
@@ -69,21 +68,19 @@ cargo clippy -p pitcrew-core -p pitcrew-service --all-targets --target x86_64-ap
 cargo clippy -p pitcrew-core -p pitcrew-service --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 ```
 
-Coverage of the core: `cargo llvm-cov -p pitcrew-core --summary-only` (target ≥ 99% lines). UI coverage:
-`npx ng test --watch=false --coverage`.
+Coverage of the core: `cargo llvm-cov -p pitcrew-core --summary-only` (target ≥ 99% lines).
 
 ## App icon
 
-The icon set is not drawn in this repo. It comes from Paddock's `icons/pitcrew` (the family's isometric icon) and is copied in by
-`node icons/tools/install.mjs` (run in the Paddock checkout): `app/src-tauri/icons` (the Tauri set and the tray PNGs the tray code embeds),
-the in-app copies under `app/public`, and `docs/images/pitcrew-icon.svg` for the README header. `install.mjs --check` (and the `check-icons`
-script) fail when a copy differs from the build. Never run `tauri icon` on a local source and never keep a local icon source: it would
-revert the family icon. To change the icon, change it in Paddock (`icons/tools/iso-family.mjs`), rebuild there and install again. Pitcrew ships no mobile or Store packages, so the installed set keeps only the files its bundle uses.
+The icon set is not drawn here. It comes from Paddock's `icons/pitcrew`, the family's isometric icon: `app/src-tauri/icons` (the app's icons and
+the pictures that the tray code embeds) and `docs/images/pitcrew-icon.svg` for the README header. Never keep a local icon source: it would
+revert the family icon. No icon can be made or changed until the tools exist in Rust: Paddock's [icons/README.md](../../../icons/README.md) says how they were made and at which commit the programs stand.
+Pitcrew ships no mobile or Store packages, so the installed set keeps only the files its bundle uses.
 
 ## CI/CD
 
 Pitcrew is a leg of the monorepo's `ci.yml` (`apps/pitcrew/paddock.ci.json`, the shared `app-gates` action): on Linux format,
-clippy, nextest, doc tests, `cargo deny`, then the frontend (npm audit, lint, build, unit tests with coverage); on Windows and
+clippy, nextest, doc tests and `cargo deny`; on Windows and
 macOS the Rust gates (clippy not on Windows) for the code that differs there. Commit messages are checked by the push gate
 and by C23 in `ci.yml`'s conformance job. No installers are built until its GPUI version (roadmap 1706). See [releasing.md](releasing.md).
 

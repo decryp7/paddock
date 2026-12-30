@@ -28,8 +28,8 @@ they are used.
 5. **Keep the build gentle.** Use `CARGO_BUILD_JOBS=2`, a private `CARGO_TARGET_DIR` per app per worktree, and at most
    one heavy job at a time through the machine's semaphore (ER-24, rule 41). Build before the measuring window, and
    never measure while compiling.
-6. **Measure real memory.** Use physical footprint on macOS (`apps/debrief/scripts/perf/procsample.py`, or
-   `paddock-proc`), PSS on Linux, and the private working set on Windows. Some older harnesses still sample RSS (see
+6. **Measure real memory.** Use physical footprint on macOS
+   (`paddock-proc`), PSS on Linux, and the private working set on Windows. Some older harnesses still sample RSS (see
    Gaps). When a result shows RSS, label it RSS.
 7. **Record the run** with the [results template](#results-template) in the app's `docs/performance.md`, newest first.
    Do this even when the run first appears in an ADR, a research note or a pull request.
@@ -49,7 +49,7 @@ that quotes a result links to the block instead of carrying the only copy.
 - **Machine:** <host, CPU, cores, RAM, OS and version> (for example Mac mini M4 Pro, 14 cores, 64 GB, macOS 27.2)
 - **Load:** 1-minute load <min–max> during the runs; <other jobs running, if any>
 - **Build:** release | debug; allocator; feature flags; library versions (for example libduckdb 1.5.6)
-- **Corpus:** <generator and arguments> (for example `gen_large.py OUT 0.3`), <events, files, bytes>; synthetic
+- **Corpus:** <generator and arguments> (for example `<script> OUT 0.3`), <events, files, bytes>; synthetic
 - **Command:** `<exact command, with every env var>`
 - **Runs:** <n> runs, interleaved A/B | single; what is reported (median, range, p95)
 - **Numbers:**
@@ -79,8 +79,8 @@ that quotes a result links to the block instead of carrying the only copy.
 
 A benchmark that gives a verdict on the shared Mac does not gate on the 1-minute load average (ER-24: it counts OrbStack and
 build threads, and run 8175 was red for starts that were not slowed), and it is never refused for a busy host (user, 2026-11-17).
-The one shared mechanism is `scripts/bench/busy-host.mjs` (tests: `busy-host.test.mjs`); Debrief's `scripts/ci/startup-bench.mjs`
-uses it, results in
+The rules below still hold. The program that applied them, `scripts/bench/busy-host.mjs`, and its one user, Debrief's
+`scripts/ci/startup-bench.mjs`, went with the web apps (roadmap 1706; both at commit `d4a3f7b985`). Results in
 [Debrief performance.md](../apps/debrief/docs/performance.md#start-up-benchmark-on-a-busy-host-2026-11-16-and-17-featbench-busy-host).
 
 - It is always taken, and the host CPU idle (`iostat`) and 1-minute load are recorded with every start.
@@ -93,11 +93,8 @@ uses it, results in
   2 to 5 times under loads that leave the app's start unmoved).
 - **Not measured** only when the app gave no timings (it did not start, or logged no "Startup timings" line): `::error::` and exit 6
   on every run (ER-33).
-- A new timing benchmark imports `verdict`, `annotations`, `readTreeCpuMs`, `readCpuIdle` and `hostSummary` from it and records its
-  thresholds the same way. Other load gates in the repo are admission gates (they decide whether to start work, they give no
-  verdict) and are not part of this: `scripts/vm-win.sh`, `scripts/vm-win/prepare.sh`, `scripts/vm-smoke/run.mjs` and
-  `tools/macos-vm-smoke.sh` (do not start a VM above a load), `tools/heavy` (the heavy-slot gate) and `./dev`'s queue reason
-  (`pre_push/exec.rs`).
+- A new timing benchmark follows the same rules and records its thresholds the same way. Other load gates in the repo are admission gates (they decide whether to start work, they give no
+  verdict) and are not part of this.
 
 ## Results of shared tooling
 
@@ -368,7 +365,7 @@ uses it, results in
   under 2 s) in three local runs on the loaded Mac, and a busy runner ended one of them first (train bl). The limit is now 20 s from the
   register, ten times the slowest healthy phase seen; the test no longer asserts elapsed time (the one `::error::` line naming the
   phase proves the step ended by its limit).
-- **Register:** `docs/test-time-limits.json` lists the classes (`unit-spec`, `script-phase`, `stand-in-tool`) with value, what it applies to,
+- **Register** (deleted with `ui/`, roadmap 1706: no program read it any more)**:** `docs/test-time-limits.json` listed the classes (`unit-spec`, `script-phase`, `stand-in-tool`) with value, what it applies to,
   the measurement and where it is read; `ui/vitest-preset.mts` and the conformance test read it, and a spec fails when a class lacks its
   value or basis. The next limit adds a class there with its measurement here.
   *(2026-12-24: `script-phase` left the register with `stable-workspace.sh` and its hang test, the class's only user (670, part 11); the spec checks each class it finds, not a list of names.)*
@@ -1447,7 +1444,6 @@ corpora are in each app's file.
 | [`crates/paddock-download/benches/segmented.rs`](../crates/paddock-download/benches/segmented.rs) | One stream against 2, 4 and 8 segmented connections, each connection rate-limited | `cargo bench -p paddock-download --features http`; `PADDOCK_BENCH_MIB` (32), `PADDOCK_BENCH_RATE_MIB` (8) | An in-process server; no network | none | No | [lessons](lessons.md) |
 | [`crates/paddock-bench`](../crates/paddock-bench) + [`bench-nightly.yml` template](../.gitea/workflow-templates/bench-nightly.yml) | The harness for rule 16: `Recorder`, `bench/<app>.results.json`, `bench/budgets.toml` (limit, tolerance, regression), `paddock-bench check` | see [crates/README.md](../crates/README.md#paddock-bench-plan-x26) | — | Whatever an app's `budgets.toml` says | **No app uses it yet** | — |
 | `perf/proc-per-pid`: `crates/paddock-proc/examples/watch_cpu.rs` (branch, not on main) | A process watcher's own CPU: whole process table against one pid | `cargo run --release -p paddock-proc --example watch_cpu -- 60` (Unix) | A `sleep` child | none (ADR 0024 D7: ≤ 0.5% of a core) | No | branch CHANGELOG |
-| Window weight ([`conformance/src/window-weight`](../conformance/src/window-weight)) | JS each window loads before first paint (rule 35) | `ng build --stats-json`, then `paddock-conformance window-weight [kind] [--max kB] [--record]` | The build | `windowWeight` in `paddock.conformance.json`, **not configured anywhere** | none (its check C29 was retired on 2026-11-24, configured nowhere) | — |
 | `./dev hook pre-tool-use` (RT-4, [ADR 0083](adr/0083-agents-cannot-write-outside-their-own-worktree.md) §2) | Per-call time of the installed guard binary on a PreToolUse call, the shim around it, and the binary's size growth | 300 runs of `<git-common-dir>/paddock/hooks/paddock-dev hook pre-tool-use` with a JSON call on stdin, as described in the section below (the script is not kept) | A short, a 6 KB and a malformed call | none yet (the plan expects about 4 to 6 ms) | No | [results](#hook-per-call-cost-and-binary-size-rt-4-2026-11-10) |
 | `./dev gates check` (C100, [ADR 0060](adr/0060-every-check-runs-somewhere.md)) | Run time of the meta-check: 328 checks, the CI model, 3,192 Rust files scanned, the docs | `./dev gates check` (release build of `tools/paddock-dev`) | This repository | none (ADR 0060: quote it only from here; a few seconds at most) | `ci.yml` conformance job, `nightly.yml` c100 job | [results](#2026-11-08-dev-gates-check) |
 | `./dev deps ui` (shared npm and ui/dist cache) | `npm ci` plus the ui build in a fresh worktree, before against cold and warm cache | `./dev deps ui` | This repository's root workspace | none | No | [results](#2026-11-26-shared-npm-and-uidist-cache-featnpm-ui-cache) |
@@ -1466,7 +1462,7 @@ Not benchmarks, though the names suggest it:
 
 | App | Benchmarks | Where |
 |---|---|---|
-| Debrief | 16 Rust benches and measurement tests (engine criterion; store at 10M; reads; analysis, import and worker memory; idle CPU; plugin idle; evtx memory; streaming; names; spans; profile engine; layout bake-off; large folder; `fts_bench` on a branch), the start-up benchmark, first-paint JS, Angular budgets, the macOS `scripts/perf` toolkit | [apps/debrief/docs/performance.md](../apps/debrief/docs/performance.md) |
+| Debrief | 16 Rust benches and measurement tests (engine criterion; store at 10M; reads; analysis, import and worker memory; idle CPU; plugin idle; evtx memory; streaming; names; spans; profile engine; layout bake-off; large folder; `fts_bench` on a branch), first-paint JS, Angular budgets. The start-up benchmark and the macOS `scripts/perf` toolkit went with the web part (roadmap 1706) | [apps/debrief/docs/performance.md](../apps/debrief/docs/performance.md) |
 | Dyno | `dyno-agent bench` (the agent's own CPU and memory); the file finder and the maintenance status (`finder_bench`, `maintenance_bench`); Angular budgets. `dyno-bench` and the Benchmarks page are a **product feature** (benchmarking the user's machine), not a test of Dyno | [apps/dyno/docs/performance.md](../apps/dyno/docs/performance.md) |
 | Pitcrew | Angular budgets; the auto-scale simulation (branch) | [apps/pitcrew/docs/performance.md](../apps/pitcrew/docs/performance.md) |
 | Pitwall | Angular budgets. Its Benchmarks page and `pitwall-core/src/benchmarks.rs` are a **product feature** (model benchmarks) | [apps/pitwall/docs/performance.md](../apps/pitwall/docs/performance.md) |
@@ -1482,9 +1478,8 @@ Not benchmarks, though the names suggest it:
 | [`debrief-bench.yml`](../.gitea/workflows/debrief-bench.yml) | `bench`: `cargo bench -p debrief-core --bench engine -- --quick` | Push to main touching `debrief-core`, `debrief-store-duck` or `debrief-store-worker`; nightly at 22:03 local (UTC+8; [ci-schedules.md](ci-schedules.md)); dispatch | Artifact `criterion-report` |
 | `debrief-bench.yml` | `store-bench`: `bench` and `bench_reads` at 10M events (report only), and the worker memory tests with 20 copies | Nightly and dispatch (skipped while main has not changed since the last green night) | Job log only |
 | [`debrief.yml`](../.gitea/workflows/debrief.yml) | `rust-test`, step "Memory budget": `analysis_memory` (release, Linux, `continue-on-error`) | Every run | Job log |
-| `debrief.yml` | `frontend`, step "First-paint JS budget": `window-weight.mjs main --max 1355`, `about --max 480` | Every run | Job log |
 | `debrief.yml` | `tauri-smoke`, steps "Start-up benchmark" on macOS (enforced) and Linux (report only) | Nightly 00:30 and dispatch | Artifact `startup-timings-<os>` |
-| `ci.yml` and each app's gates | `ng build` budgets; nextest runs the memory tests that are not ignored (Debrief `memory.rs`, `worker.rs`, profile `perf.rs` in debug) | Every run | Job log |
+| `ci.yml` and each app's gates | nextest runs the memory tests that are not ignored (Debrief `memory.rs`, `worker.rs`, profile `perf.rs` in debug) | Every run | Job log |
 | [`bench-nightly.yml` template](../.gitea/workflow-templates/bench-nightly.yml) | `paddock-bench check` against `bench/budgets.toml` and the previous night | Not used by any app | — |
 
 ## Budgets and the ADRs that own them
@@ -1499,9 +1494,7 @@ Not benchmarks, though the names suggest it:
 | Debrief CPU, memory and idle gates | idle ≤ 0.5% of a core and ≤ 1 wake-up/s; catalogue ≤ 512 MB; import ≤ 6 s and ≤ 32 CPU-s per GB; post-import ≤ 20 CPU-s/GB; name rebuild ≤ 1 s | Debrief [research/2026-10-28-cpu-memory.md](../apps/debrief/docs/research/2026-10-28-cpu-memory.md) §4; family [ADR 0024](adr/0024-background-work-contract.md) D7 | **nothing yet** (planned `bench/budgets.toml`) |
 | Debrief plugin memory | cap 1024 MB; import ≤ 512 MB (proposed) | Debrief ADR 0031; [plugins research](research/2026-10-plugins-memory-and-manager.md) | `evtx_memory.rs` (ignored, fails today) |
 | Debrief profile operations | 100–2000 ms each | Debrief [profiling.md](../apps/debrief/docs/profiling.md#performance) | `debrief-profile` `perf.rs` (CI, debug, budgets × 20) |
-| Debrief start-up (macOS) | fails over tree CPU 600 ms (host idle median 30% or more) or 875 ms (busy), or a mark over 5 times its baseline (firstInteractive 3100 ms); baselines windowCreated 208 … firstInteractive 620 ms (2026-11-17) | Rule 16, Debrief ADR 0058 | `startup-bench.mjs` (nightly, manual and every `debrief-v` tag) |
-| First-paint JS | Debrief main 1355 kB, About 480 kB; other apps not set | Rule 35 | `window-weight.mjs` (Debrief) |
-| Angular initial bundle | Debrief 185/192 kB; Dyno 900 kB/1.5 MB; Pitcrew 1/2 MB; Pitwall 1.2/2 MB; Spotter 1/2 MB; gallery 1.5/3 MB; shell-demo 500 kB/1 MB; workbench-demo 580 kB/1 MB | Rule 35 | `ng build` in CI |
+| Debrief start-up | none until the GPUI version | Rule 16, Debrief ADR 0058 | **nothing**: `startup-bench.mjs` went with the web part (roadmap 1706) |
 | Idle process | ≤ 0.5% of a core, ≤ 1 wake-up/s | [ADR 0024](adr/0024-background-work-contract.md) D7 | **nothing** shared; Debrief's gate is planned |
 | Cancel latency | 250 ms target (`CANCEL_LATENCY_TARGET_MS`); progress at most every 100 ms | [ADR 0008](adr/0008-long-operations.md) | mechanism constants, no wall-clock test (by design) |
 | Palette search | ≤ 50 ms over 250 000 names | `paddock-names` | the bench, when someone runs it |
@@ -1561,7 +1554,7 @@ Results of shared crates (rule 48: shared code records here), newest first.
 - **Corpus:** none (bundle sizes)
 - **Command:** `npm run build -w ui`, then in `apps/<app>/app` `npx ng build --stats-json --output-path <scratch>/<name>`, then
   `node ui/scripts/first-paint-weight.mjs <scratch>/<name>/browser-stats.json src/main.ts` (Debrief: add `src/bootstrap.ts src/app/app.ts src/app/app.config.ts`).
-  The script is the static closure of the entry chunks through `measure()` of `conformance/src/window-weight/measure.mjs`; Material, CDK and paddock-ui kB are the `bytesInOutput` of their inputs in those chunks
+  The script (gone with the pages on 30 December 2026) is the static closure of the entry chunks through `measure()` of `conformance/src/window-weight/measure.mjs`; Material, CDK and paddock-ui kB are the `bytesInOutput` of their inputs in those chunks
 - **Debrief files switched for the "change" build** (6, from `apps/debrief/app/src/app/`): `extensions/command-context.ts`, `extensions/command-registry.ts`,
   `extensions/context.ts`, `extensions/contributions.ts`, `extensions/lazy-registration.ts` and `testing/contributions.ts`: `@decryp7/paddock-ui/shell` became `@decryp7/paddock-ui/shell/contributions`
 - **Runs:** single (a build is deterministic)

@@ -1,7 +1,6 @@
 {
  "all": false,
  "crates": false,
- "ui": false,
  "conformance": true,
  "c99": true,
  "tools": false,
@@ -15,9 +14,7 @@
   "x"
  ],
  "kinds": {
-  "x": [
-   "ui"
-  ]
+  "x": []
  },
  "packages": {
   "apps/x/app/src-tauri": []

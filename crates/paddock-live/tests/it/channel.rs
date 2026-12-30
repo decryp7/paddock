@@ -1,10 +1,9 @@
 use paddock_live::{Channel, ChannelError};
 
 #[test]
-fn a_channel_is_a_short_lowercase_name_and_names_its_event() {
+fn a_channel_is_a_short_lowercase_name() {
     let c = Channel::new("overview-2").unwrap();
     assert_eq!(c.as_str(), "overview-2");
-    assert_eq!(c.event(), "paddock://live/overview-2");
 }
 
 #[test]

@@ -1,11 +1,10 @@
 {
-  "$comment": "Pitwall's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (the app's own checks, then fmt, clippy, tests, doc tests, deny; the page under app/src is frozen and not built any more) and, for the code that differs there (the server with its Windows service and macOS launch agent code), the Rust gates on Windows and macOS. It releases nothing until its GPUI version (roadmap 1706).",
+  "$comment": "Pitwall's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (the app's own checks, then fmt, clippy, tests, doc tests, deny) and, for the code that differs there (the server with its Windows service and macOS launch agent code), the Rust gates on Windows and macOS. It releases nothing until its GPUI version (roadmap 1706).",
   "cargo": ".",
   "os": ["ubuntu-latest", "windows-latest", "macos-latest"],
   "notices": {
     "name": "Pitwall",
     "manifests": ["app/src-tauri/Cargo.toml", "crates/pitwall-server/Cargo.toml"],
-    "npm": "app",
     "out": ["app/src-tauri/resources"],
     "components": ["app/src-tauri/resources/microsoft-vc-redist.md"]
   },
@@ -15,8 +14,7 @@
     "git fetch --no-tags --depth=1 origin '+refs/tags/pitwall-v*:refs/tags/pitwall-v*'",
     "node conformance/bin/paddock-conformance.mjs --app pitwall --root apps/pitwall --only C13 --paddock .",
     "cd apps/pitwall",
-    "node --test scripts/ci/*.test.mjs docs/diagrams/src/*.test.mjs",
-    "node scripts/ci/check-icons.mjs",
+    "node --test scripts/ci/*.test.mjs",
     "bash scripts/ci/privacy-check.sh"
   ],
   "rustChecks": [

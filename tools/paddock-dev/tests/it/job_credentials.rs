@@ -40,7 +40,7 @@ const TAG_RULE: &str = "${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
 /// The jobs known to run package code; each must be judged, or the check no longer sees them (ER-33).
-const EXPECTED: [&str; 4] = ["ci.yml app", "ci.yml conformance", "debrief.yml licences", "nightly.yml generators"];
+const EXPECTED: [&str; 3] = ["ci.yml app", "ci.yml conformance", "nightly.yml generators"];
 
 /// Findings that are known, `<what closes it> | <file> <job>: <finding>` a line. A line that matches nothing fails, and a finding the merge base's
 /// file does not have is red: the list only shrinks.
@@ -98,7 +98,7 @@ impl Shared {
         }
         out.launcher = std::fs::read_to_string(root().join("dev")).unwrap();
         assert!(
-            out.actions.len() > 10 && out.scripts.len() > 5 && out.contracts.len() > 10,
+            out.actions.len() > 10 && out.scripts.len() > 5 && out.contracts.len() > 8,
             "the shared actions, scripts and contracts moved"
         );
         out
@@ -221,7 +221,7 @@ fn program(word: &str) -> &str {
 /// and a project's commands when its contract has any. A project that is not written out may be any of them.
 fn dev_starts_npm(code: &str, contracts: &BTreeMap<String, String>, brought: bool) -> bool {
     let starts = |rest: &[&str]| match rest {
-        ["deps", "install" | "ui", ..] | ["gen", "check", ..] | ["worktree", "ready" | "add", ..] => true,
+        ["deps", "install", ..] | ["gen", "check", ..] | ["worktree", "ready" | "add", ..] => true,
         ["ci", "run", project, ..] => contracts.get(*project).is_none_or(|c| installs(&code_of(c), brought)),
         _ => false,
     };
@@ -909,7 +909,7 @@ fn the_commands_that_start_package_code_are_known() {
         ("./dev packages publish", false, false),
         ("./dev gen check --all", true, true),
         ("./dev worktree ready --needs node-modules", true, true),
-        ("./dev deps ui", true, true),
+        ("./dev deps install", true, true),
         ("./dev plan origin/main", false, false),
         ("./dev audit npm", false, false),
         ("echo \"Next: run ./dev deps install\"", false, false),

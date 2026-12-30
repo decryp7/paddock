@@ -1,6 +1,6 @@
 //! Human-readable quantities for text composed in Rust (AI summaries, exports, reports, log lines).
 //!
-//! These follow the same rules as the UI's `app/src/app/shared/format/units.ts`, in the source locale (en-US):
+//! These follow the rules of docs/units.md, in the source locale (en-US):
 //! binary steps with the labels KB / MB / GB / TB / PB, `12 bytes`, one decimal below 10 and none above (trailing
 //! zeros trimmed), `4.2 s` / `3 min 10 s` / `2 h 5 min` durations, grouped counts. Anything shown in the UI should
 //! travel as a typed value and be formatted there; use this only where the text itself is the product.

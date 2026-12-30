@@ -17,7 +17,7 @@
 //!   cleaned. After a red landing nothing is cleaned until the slot's next use. The removal functions of `worktree` keep a held slot and never
 //!   expire an idle one (`worktree::inventory`, one lock for the whole removal).
 //! - **The switch** leaves no file of the earlier branch: the checkout, then every untracked file that is not ignored, then the ignored ones
-//!   except what `docs/prerequisites.toml` declares (`provides`: `node_modules`, `ui/dist`, ...), the `target` folders and `.cargo`: those
+//!   except what `docs/prerequisites.toml` declares (`provides`: `node_modules`, ...), the `target` folders and `.cargo`: those
 //!   stay warm, and a prerequisite whose input changed is renewed by `worktree ready` from its content key, not from its existence.
 //! - **Setting:** `git config paddock.landSlots` (default 2, at most 8). `./dev worktree add` could take a free slot of the same pool later.
 

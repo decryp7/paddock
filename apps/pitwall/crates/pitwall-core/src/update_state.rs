@@ -49,7 +49,7 @@ impl UpdateSchedule {
     }
 }
 
-/// The update-check setting (`models.updateCheck` in `settings.toml`, `UpdateCheckSettings` in `api.types.ts`).
+/// The update-check setting (`models.updateCheck` in `settings.toml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UpdateCheckSettings {

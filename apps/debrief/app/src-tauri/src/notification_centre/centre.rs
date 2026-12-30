@@ -1,8 +1,6 @@
 //! The notification centre's messages and the pure list that keeps them: dedupe (the same key merges into
 //! one message with a count), caps (read messages are trimmed first), read state and dismissal. No
 //! threads, no clock (`now` is passed in) and no I/O, so every rule is unit-tested.
-//!
-//! Wire contract: `app/src/app/notifications/notifications.types.ts`.
 
 use serde::{Deserialize, Serialize};
 

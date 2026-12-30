@@ -4,13 +4,21 @@
 //  3. no shipped package enables `test-support` (the test doubles, ADR 0033) on dyno-platform, dyno-core or paddock-power, by
 //     `cargo tree -e normal -f '{p} {f}'` on every target, with a positive control (ER-33): the same probe with dev edges must see
 //     the feature, or the check reports `check broken` instead of passing.
-// The shipped set is derived, not kept by hand: `dyno-app` plus every `bundle.externalBin` of `app/src-tauri/tauri.conf.json`.
+// The shipped set is the list of the installed programs, `programs` in app/src-tauri/windows/per-machine.json. A program of the workspace
+// that is neither there nor in `NOT_SHIPPED` stops the check, so nobody can forget a new one.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
-/** The package of the app itself (its `mainBinaryName` is `dyno-app`). */
+/** The package of the app itself. Until the GPUI version it is a library without a program (roadmap 1706). */
 export const APP_PACKAGE = 'dyno-app';
+/** The list of the installed programs, from the folder `apps/dyno`. */
+export const INSTALLED = 'app/src-tauri/windows/per-machine.json';
+/** The programs that stay in the repository, each with its reason. */
+export const NOT_SHIPPED = {
+  'dyno-test-plugin': 'a plugin that the tests of the plugin host start',
+  'dyno-plugin-example': 'the example for people who write a plugin',
+};
 /** The crates that must not be in any shipped binary's dependency tree (the helper's own tree names itself, see `forbiddenIn`). */
 export const FORBIDDEN_CRATES = ['dyno-helper'];
 /** The crates that carry the test doubles behind a `test-support` feature (ADR 0033). */
@@ -19,28 +27,37 @@ export const TEST_SUPPORT_CRATES = ['dyno-platform', 'dyno-core', 'paddock-power
 export const TEST_SUPPORT_FEATURE = 'test-support';
 
 /**
- * The packages that ship: the app plus the package of each `bundle.externalBin` binary. `metadata` is `cargo metadata --no-deps`
- * output (it maps a binary target to its package), `conf` the parsed `tauri.conf.json`. A binary that no package builds throws.
+ * The programs that ship, each with its package: `installed` (the installer's list), looked up in `metadata` (`cargo metadata --no-deps`).
+ * It throws for a program that no package builds, and for one of the workspace that is in neither list or in both.
  */
-export function shippedPackages(metadata, conf) {
+export function shippedPrograms(metadata, installed, notShipped = NOT_SHIPPED) {
   const byBin = new Map();
   for (const p of metadata.packages) for (const t of p.targets) if (t.kind.includes('bin')) byBin.set(t.name, p.name);
-  const names = [APP_PACKAGE];
-  for (const entry of conf.bundle.externalBin) {
-    const bin = entry.split('/').pop();
-    const pkg = byBin.get(bin);
-    if (!pkg) throw new Error(`bundle.externalBin names ${bin}, which no package of the workspace builds`);
-    if (!names.includes(pkg)) names.push(pkg);
+  if (metadata.packages.some((p) => p.name === APP_PACKAGE)) byBin.set(APP_PACKAGE, APP_PACKAGE);
+  for (const bin of [...installed, ...Object.keys(notShipped)]) if (!byBin.has(bin)) throw new Error(`no package of the workspace builds ${bin}, which a list names`);
+  for (const bin of byBin.keys()) {
+    if (installed.includes(bin) === Object.hasOwn(notShipped, bin)) {
+      throw new Error(`${bin} must be in exactly one list: \`programs\` in ${INSTALLED} when it ships, NOT_SHIPPED in scripts/check-shipped.mjs with a reason when it does not`);
+    }
   }
-  return names;
+  return new Map(installed.map((bin) => [bin, byBin.get(bin)]));
+}
+
+/** `cargo metadata` of the workspace under `root`, without dependencies. */
+export function workspace(root) {
+  return JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 }));
+}
+
+/** The programs that the installer of the app under `root` installs. */
+export function installedPrograms(root) {
+  return JSON.parse(readFileSync(join(root, INSTALLED), 'utf8')).programs;
 }
 
 /** The shipped packages of the workspace under `root`. */
 export function shipped(root) {
-  const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 }));
-  const conf = JSON.parse(readFileSync(join(root, 'app/src-tauri/tauri.conf.json'), 'utf8'));
-  return shippedPackages(metadata, conf);
+  return [...new Set(shippedPrograms(workspace(root), installedPrograms(root)).values())];
 }
+
 /** Calls and phrases that ask the OS to run something with administrator rights. */
 export const ELEVATION_TOKENS = ['ShellExecuteExW', '"runas"', '"pkexec"', '/usr/bin/pkexec', 'with administrator privileges', 'AuthorizationExecuteWithPrivileges'];
 

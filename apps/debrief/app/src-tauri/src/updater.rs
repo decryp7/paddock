@@ -16,8 +16,7 @@
 //!
 //! Commands: `updates_status`, `updates_check`, `updates_download`, `updates_discard`,
 //! `updates_install_on_quit`, `updates_restart`, `updates_open_releases`. Event: `debrief://updates`
-//! (the [`UpdateStatus`], to every window: the updater is app-wide). Wire types:
-//! `app/src/app/updates/updates.types.ts`.
+//! (the [`UpdateStatus`], to every window: the updater is app-wide).
 
 use crate::app::App;
 pub mod client;

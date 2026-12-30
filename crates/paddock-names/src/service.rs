@@ -1,5 +1,4 @@
-//! The engine side of the palette's `names_search` command: the request and reply shapes (camelCase JSON, mirrored by the UI's
-//! `api.types.ts`), argument validation in Rust (the webview is not trusted), and a [`NamesService`] that holds the current
+//! The engine side of the palette's `names_search` command: the request and reply shapes (camelCase JSON), argument validation in Rust (the webview is not trusted), and a [`NamesService`] that holds the current
 //! catalogue and swaps a rebuilt one in whole (build new, then swap, rule 11).
 //!
 //! The app registers one query command that calls [`NamesService::search`]:

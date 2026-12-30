@@ -1,6 +1,6 @@
 //! Limits that explain themselves (family ADR 0019) and bounded replies that say what they left out (Debrief ADR 0065).
 //!
-//! A leaf crate: serde, and ts-rs behind the `ts` feature. API design: `docs/plans/debrief-1-2-api.md` section 4.6.
+//! A leaf crate: serde only. API design: `docs/plans/debrief-1-2-api.md` section 4.6.
 //!
 //! - [`LimitId`], [`Quantity`] (a value with its unit), [`Scope`], [`SettingPath`]: the vocabulary.
 //! - [`LimitRow`] and [`Registry`]: one row per limit (unit, default, bounds, Setting path or hard, kind, remedy);
@@ -37,6 +37,3 @@ pub use row::{
     BOUNDED_CUTS, BUILTIN, LimitRow, Registry, RegistryError, Remedy, RowKind, RowValue,
     SelectionKind,
 };
-
-#[cfg(all(test, feature = "ts"))]
-mod ts_tests;

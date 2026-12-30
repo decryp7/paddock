@@ -61,8 +61,9 @@ fn browser() -> Option<Browser> {
             std::env::var("SPOTTER_TEST_BROWSER_DIR").ok()
         );
         eprintln!(
-            "skipped: no test browser. Run `node scripts/install-test-browser.mjs` (pinned Chrome for Testing) or set \
-             SPOTTER_TEST_BROWSER to its executable; installed browsers are never used in tests"
+            "skipped: no test browser. Run `node conformance/ci/install-test-browser.mjs --catalogue apps/spotter/crates/spotter-render/src/chromium-manifest.toml --dir ~/.cache/spotter-test-browser` at the \
+             repository's root (pinned Chrome for Testing), or set SPOTTER_TEST_BROWSER to its executable; installed browsers \
+             are never used in tests"
         );
     }
     b

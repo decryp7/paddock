@@ -1,6 +1,7 @@
 # 32. Power: keep awake, Wake-on-LAN, idle and timed actions, scheduled wake and an energy report
 
 - Status: Accepted (user 2026-11-03: D1–D10 accepted; D11 changed: all features in 1.1.0, landing order unchanged). Claims marked [V] wait for WP-0's VM checks.
+- Amended 2026-12-30 (roadmap 1706): the web window is gone, see the end.
 - Date: 2026-11-03
 - Trigger: the user's decision of 2026-11-03 to add power features to Dyno 1.1.0, inspired by Enviprot's ASDM
   ([enviprot.com](https://www.enviprot.com/en/)) without its enterprise parts (console, policies, AD portals, WOL proxy
@@ -361,3 +362,16 @@ beside it. This comes on top of ADR 0027 (43 to 65) and ADR 0031 (20 to 28) for 
 - AMD, Magic Packet Technology, publication 20213 (1995):
   https://www.amd.com/content/dam/amd/en/documents/archived-tech-docs/white-papers/20213.pdf
 - Enviprot ASDM feature overview: https://www.enviprot.com/en/
+
+## Amendment: the web window is gone (2026-12-30, roadmap 1706)
+
+It follows from decision 934 of 2026-12-23 (the move to GPUI). The part "For the GPUI version" is proposed.
+
+Power is the agent's, so nothing of it changes: keep awake, idle actions, wakes and
+Wake-on-LAN run as set up, also without the app.
+
+- **Gone with Tauri:** the pages and the submenus as Tauri menu entries. The menus are data now (`power_menu.rs`, `wol_menu.rs`,
+  `tray_menu.rs`); a click comes back as the entry's id (`Shell::power_menu_chosen`, `Shell::wol_menu_chosen`).
+- **AI access (D7)** stays off until the user allows it, with the same tools and the same two actions. Until the GPUI version nothing serves it.
+- **For the GPUI version:** the countdown before an idle action needs a place that is seen while no window is open: a notification with
+  Cancel, a window of its own with Cancel focused and "Snooze 30 min", and the head of the tray menu.

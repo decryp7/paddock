@@ -566,6 +566,3 @@ function jobBlock(text, id) {
   for (let i = at + 1; i < lines.length; i++) if (/^  [A-Za-z0-9_-]+:\s*$/.test(lines[i])) { end = i; break; }
   return lines.slice(at, end).join('\n');
 }
-
-// node-caches links the Angular cache inside the kept clone, not the Windows bootstrap folder: tools/paddock-dev/tests/it/host_steps.rs
-// (node_caches_links_the_angular_cache_inside_the_kept_clone_not_the_bootstrap_folder).

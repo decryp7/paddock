@@ -1,4 +1,4 @@
-# https://editorconfig.org — matches rustfmt.toml and the Angular sources.
+# https://editorconfig.org — matches rustfmt.toml.
 root = true
 
 [*]

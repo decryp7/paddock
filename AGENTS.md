@@ -1,8 +1,7 @@
 # Paddock: rules for coding agents and contributors
 
 The Paddock app family in one repository (ADR [0014](docs/adr/0014-monorepo-under-paddock.md)): the shared Rust crates
-(`crates/`), the shared UI packages `@decryp7/paddock-ui` (`ui/`), the conformance and
-TypeScript presets, the family docs (`docs/`) and the apps under `apps/<app>/`. See README.md.
+(`crates/`), the conformance checks, the family docs (`docs/`) and the apps under `apps/<app>/`. See README.md.
 
 Read this file and the nearest `apps/<app>/AGENTS.md` (an app's own part: its architecture, where its logic lives, its
 own checks). Where they disagree, the rules win, then this file, then the app's.
@@ -18,16 +17,15 @@ The design principles are PRINCIPLES.md of the engineering playbook.
 ```
 crates/          shared Rust crates, one Cargo workspace (crates/Cargo.toml); paddock-slots, paddock-repo-files and
                  paddock-repo-graph are the libraries under tools/paddock-dev
-ui/              @decryp7/paddock-ui, the gallery and the demo UIs (one Angular workspace)
 apps/<app>/      one app each (debrief, dyno, pacenotes, pitcrew, pitwall, sighter, spotter), its tree
                  unchanged below its folder, its own Cargo workspace and Cargo.lock, and paddock.ci.json (its CI contract)
-conformance/ tsconfig/ lint/ icons/ templates/            shared checks, presets, the icon pipeline, templates of repository files
+conformance/ lint/ icons/ templates/            shared checks, presets, the icon pipeline, templates of repository files
 docs/            family docs: rules, lessons, ADRs, plans, research; an app's docs stay in apps/<app>/docs
 tools/paddock-dev  the Rust developer and CI tool (ADR 0022: its own Cargo workspace and lockfile; run it with `./dev`, which
                  builds or fetches the binary its inputs name)
 scripts/         family scripts
 .gitea/          ci.yml (the plan job and the per-project jobs), nightly.yml, each app's <app>.yml, the shared actions
-package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/app)
+package.json     the one npm workspace and package-lock.json (conformance)
 ```
 
 ## Working in the monorepo
@@ -70,12 +68,12 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   rule is one entry there with rows in `tools/paddock-dev/tests/fixtures/command-rules/samples.tsv`; code only when words are not enough (`crates/paddock-run/src/rules`). A refusal names
   its way out: take that, never a way around it.
 - **A worktree is made ready from one register (user decision 263, 2026-12-04; ADR 0134).** [docs/prerequisites.toml](docs/prerequisites.toml)
-  declares what a fresh worktree lacks (`node_modules`, the sccache wrapper, `ui/dist`, libduckdb, the Debrief test binaries, cargo-about): what each
+  declares what a fresh worktree lacks (`node_modules`, the sccache wrapper, libduckdb, the Debrief test binaries, cargo-about): what each
   provides, how to tell it is there, its setup command and its lock and owner. `./dev worktree add` makes the eager ones (`node-modules`, `sccache-config`),
   the push check makes those and what the generators its change makes due `need` before its rows, and
   `./dev worktree ready [--needs <id>,...]` makes any of them by hand, once each under one lock of the worktree. A generator's `needs` names the
   ids; its NOT MEASURED line says `./dev worktree ready --needs <ids>`. **A check never prepares anything (ER-14):** no install, download or build runs
-  inside `gen check` or a push row. npm and `ui/dist` go through `./dev deps install` and `./dev deps ui`, never a bare `npm ci`; a machine tool
+  inside `gen check` or a push row. npm goes through `./dev deps install`, never a bare `npm ci`; a machine tool
   (cargo-about) is checked and named, never installed. A new prerequisite is one entry there, not a `setup` string in a check.
   **The entry prepares, before its rows (user decision 356):** `./dev check --pre-push` makes the eager prerequisites and
   the `needs` of the generators its change makes due ready through the one function `prerequisites::before_rows::prepare`. A prerequisite it
@@ -161,23 +159,20 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   `setup-rust` reads it in CI). Upgrading Rust is one change: bump that file, rebuild the CI image, re-capture the
   Rust-tool rows (ADR 0090) and reformat with the new rustfmt. The pinned toolchain starts without extra targets: for the
   Windows lint (`cargo xwin`) run `rustup target add x86_64-pc-windows-msvc --toolchain <the channel in the file>` once.
-- **npm.** One workspace and one `package-lock.json` at the root: `./dev deps install` (a clone of the shared, content-keyed cache, or `npm ci` once; `./dev deps ui` does the same for `ui/dist`, [docs/dev-setup.md](docs/dev-setup.md#shared-npm-cache-dev-deps)) or `npm ci` there, never in a package folder; add a
-  dependency with `npm install <pkg> -w <workspace>`. Apps use `@decryp7/paddock-ui` from `ui/dist` (built with
-  `npm run build -w ui`). Name styles and assets in `angular.json` by package path, never `node_modules/...`.
+- **npm.** One workspace and one `package-lock.json` at the root: `./dev deps install` (a clone of the shared, content-keyed cache, or `npm ci` once, [docs/dev-setup.md](docs/dev-setup.md#shared-npm-cache-dev-deps)) or `npm ci` there, never in a package folder; add a
+  dependency with `npm install <pkg> -w <workspace>`. The one workspace left is `conformance`; npm goes with its last JavaScript check (roadmap 1705).
 - **Affected tests (rule 3).** `./dev plan origin/main --explain` lists the projects a change reaches (the
-  Cargo and npm graphs, Tauri `frontendDist`, `tsconfig`/`angular.json`/ESLint config paths, declared doc inputs). Run
-  those, plus the touched specs. CI runs the same plan; nightly.yml runs everything of the foundation and the active apps, and weekly-apps.yml every app once a week (user decision 892, 2026-12-22: `docs/ci-active-apps.toml`, docs/ci-schedules.md "Active apps").
-  Only `rust-toolchain` still marks everything (`all`); the root `package.json`, `package-lock.json`, `.npmrc`, `.nvmrc`, `.gitattributes` and `tsconfig/` reach the projects (and, for the two npm files and `ci-image/**`, the installers of every app that declares them: decision 784 (e)) through their
+  Cargo and npm graphs, declared doc inputs). Run those. CI runs the same plan; nightly.yml runs everything of the foundation and the active apps, and weekly-apps.yml every app once a week (user decision 892, 2026-12-22: `docs/ci-active-apps.toml`, docs/ci-schedules.md "Active apps").
+  Only `rust-toolchain` still marks everything (`all`); the root `package.json`, `package-lock.json`, `.npmrc`, `.nvmrc` and `.gitattributes` reach the projects (and, for the two npm files and `ci-image/**`, the installers of every app that declares them: decision 784 (e)) through their
   `[[input]]` entries, as the plan's `installers` list shows; the `[[input]]` entries of `docs/repo-graph.toml` (read through `tools/paddock-dev/src/repo_inputs.rs`) say what every other former global reaches:
   `tools/paddock-dev/src/plan*.rs` mark paddock-dev (the planner's tests are its own; the recorded answers in
   `tools/paddock-dev/tests/golden` are its reference), `.cargo/` and `lint/` the Rust builds (`lint/` also conformance), a `ci.yml` change only
   the jobs whose text changed (everything if the file cannot be split into jobs, uses YAML anchors, its header changed or
-  the `plan` job changed), a shared action or a script of `conformance/ci` or `conformance/release` only the jobs and
+  the `plan` job changed), a shared action or a script of `conformance/ci` only the jobs and
   workflows that use it, following scripts that import or name it (imports built at run time are not seen), reusable
   workflows to their callers, and ignoring mentions in comments and README prose; an action nobody uses marks everything. A changed script the model owns only as a script (`.sh`, `.mjs`, `.cjs`, `.js`, `.ts`) whose two revisions differ only in comments and blank lines reaches nothing, and `--explain` names it as `comment-only change: <path>` (`commentOnly`; user decision 257, 2026-12-04; `tools/paddock-dev/src/repo_model/comment_only.rs`: tree-sitter-bash for shell, oxc for JavaScript, a string, template or here-document is data, never a comment). A language without a reader (PowerShell, Python), text that does not parse, a script some other node reads as data and one an `adds` input names (a declared reader of its text, e.g. `conformance/src/util`) stay changed.
   `--files` means working tree against HEAD and takes uncommitted files only: a committed workflow, action or traced script cannot be read that way, so it is refused (`<path> is committed; plan it with a base`), never planned as everything; plan committed changes with a base (`./dev plan <base>`), as `./dev check --pre-push` does for a pushed commit or a clean tree. Users that run only
-  nightly, on a tag or manually are named as such in `--explain`; the reference apps' browser jobs (`e2e`, `e2e-webkit`) and the
-  apps' WebKit legs run only in the nightly, on a `v*` tag and on a manual run with `webkit` (user, 2026-11-24). `./dev plan`
+  nightly, on a tag or manually are named as such in `--explain`; no app has a job for browser tests of its pages any more (decision 938). `./dev plan`
   (`tools/paddock-dev`) is the one planner, the repository graph's (`plan::planned`, user decision 178, 2026-11-30): CI, the gates and the FLAKY grade read its answer, and the rule tables of `plan.rs` and their `--compare` and `--replay` are deleted. Its recorded answers are `tools/paddock-dev/tests/golden`.
 - **Text audits of an inactive app (user decision 270, 2026-12-05, option B; ER-7, ER-22, ER-33).** CI plans nothing of an inactive app, so a
   shared file that one of its tests reads as text (Pitwall's `service::tests::the_elevated_registration_touches_no_folder_the_user_controls`
@@ -286,7 +281,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   agent never adds one), `not measured: <why>` or `skipped:` (and `verdict` in `--json`); exit 5 on a red, 6 on a not-measured. **`--no-gates` is refused for an app that is neither active in the tip's `docs/ci-active-apps.toml`, nor a phase app of `docs/ci-rule54.toml`, nor tested by the counting run** (no `ci.yml` run of it runs its gates, rule 54 (a3)), and a record of a run with its gates off is held by a landing only when the counting run tested the app. A product keeps its gates until the counting run has tested it, an active one too. `./dev land` dispatches `ci.yml` first and `./dev ci rule54` second; `landing-held` needs both green on the exact commit (ER-8). On the first live use the integrator checks how Gitea treats the skipped `gates` job (the bundles must run and the run must end `success`) and records that run as a fixture (`./dev ci record-fixture`, [docs/testing/ci-replay.md](docs/testing/ci-replay.md)). It never deletes the throwaway ref: it lists it, and the
   user removes it. It records the result per tip in the repository's state folder, **merged per app** (a later `--apps` run adds to the record, a start never overwrites a finished one, one lock per tip is held for the whole run), and `./dev ci landing-held` then needs rule 54 green or accepted when the branch reaches an app with a release workflow (red refuses, missing, uncovered or gates-off is not held); an earlier tip of the same branch keeps its pass for an app when `plan(earlier..tip)` reaches nothing of it (and no shared crate, and not everything). It refuses the commit of a `measure/*` branch that no other branch on origin holds. By hand it needs `GITEA_TOKEN` (write scope).
   **No quiet window (decision 926 of 2026-12-23, replacing decisions 305 and 390):** rule 54 and its dispatches start at any hour, also while the nightly runs; they wait only for a free runner slot.
-  **The landing's counting run tests the reached apps (user decision 382, 2026-12-11):** a landing run (its role, `PLAN_LANDING_BASE` set) switches on every inactive app the diff reaches (`::notice::landing run: <app> is switched on`), as a trial with `--activate` does, so the run that counts for landing tests them. `landing-held` reads that run's declared scope (`verdict::apps_tested_by`) and holds a rule 54 record of such an app made with `gates=false` (installers only); an app the run did not test is not held with its gates off. `./dev ci rule54` defaults to gates off only for apps the counting run tested and for the phase's apps (decision 509; `--gates` forces them on, `--no-gates` still needs an active, phase or tested app). WebKit legs stay nightly, tag and `webkit` runs only. **While the foundation phase is set** (`phase` in docs/ci-rule54.toml, decision 431's one switch), a landing run switches on only the phase's apps (none today); products are left to the weekly run while inactive and to the nightly, with stop-the-line, while active (user decision 508, 2026-12-17; `plan_cmd::phase_landing_apps`).
+  **The landing's counting run tests the reached apps (user decision 382, 2026-12-11):** a landing run (its role, `PLAN_LANDING_BASE` set) switches on every inactive app the diff reaches (`::notice::landing run: <app> is switched on`), as a trial with `--activate` does, so the run that counts for landing tests them. `landing-held` reads that run's declared scope (`verdict::apps_tested_by`) and holds a rule 54 record of such an app made with `gates=false` (installers only); an app the run did not test is not held with its gates off. `./dev ci rule54` defaults to gates off only for apps the counting run tested and for the phase's apps (decision 509; `--gates` forces them on, `--no-gates` still needs an active, phase or tested app). **While the foundation phase is set** (`phase` in docs/ci-rule54.toml, decision 431's one switch), a landing run switches on only the phase's apps (none today); products are left to the weekly run while inactive and to the nightly, with stop-the-line, while active (user decision 508, 2026-12-17; `plan_cmd::phase_landing_apps`).
   **Before it lands (decision 306, revising 281):** a branch that reaches an app with a release workflow through a shared crate, or that changes what an inactive app builds, runs ONE `ci.yml` trial with the reached apps switched on, so their app legs run on every OS: `./dev ci dispatch ci.yml --trial <branch> --onto origin/main --activate <apps> --max 2h`. The trial's tree differs from the plain merge only in `docs/ci-active-apps.toml`; the merge keeps its two parents and a `Paddock-Trial-Activate` trailer. `./dev ci trial-verdict --needs-apps <apps>` reads it: a green trial whose declared scope has no leg of a required app proves nothing. Nothing dispatches it by itself ("Before hand-back"). The full installer run above stays once per landing.
 - **A red nightly holds landings (user decision 359).** `./dev ci landing-held` reads the newest finished scheduled `nightly.yml` run on main that measured something (never `weekly-apps.yml`, the weekly run of the inactive apps: `nightly_hold::is_a_night`)
   (`ci_runs/nightly_hold.rs`): while it is red, a red job with no fix recorded holds the landing until a later nightly is green, and `./dev land` reads the hold BEFORE it dispatches CI (step `nightly-hold`). Record a fix, once it
@@ -307,8 +302,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   Deleting a `measure/*` branch needs no tool of main. What nobody can recognise: a red proof in a worktree without a branch, pushed under another name. So give every red proof a `measure/` name, and run its tests on a CI machine (`./dev ci run-test`).
 - **Ownership.** [CODEOWNERS](CODEOWNERS) (Go regular expressions, Gitea's syntax) says who owns which paths; a brief
   names the paths its task owns, and nobody edits outside them. Shared integration points (every `lib.rs`, every workspace
-  `Cargo.toml`, the wire types and DTOs, `public-api.ts`,
-  `_tokens.scss`, the root `package.json`, `.gitea/`, `renovate.json`, `CODEOWNERS`) are changed by the integrating agent
+  `Cargo.toml`, the wire types and DTOs, the root `package.json`, `.gitea/`, `renovate.json`, `CODEOWNERS`) are changed by the integrating agent
   only, or by adding a single declared line.
 - **Shared code (rules 39, 42, 43).** A shared change and its adoption by the apps land in one change; there is no
   publish-and-consume step. A breaking change to a shared crate or package updates every app in the same change.
@@ -328,21 +322,20 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
 - **A new app** gets `apps/<app>/paddock.ci.json` (`workflow` for its own workflow, or its leg: Cargo workspace,
   prepare, checks, UI commands), a CODEOWNERS line and its workflow. `tools/paddock-dev/tests/it/contracts.rs` checks all three.
 
-## Shared code: `crates/` and `ui/`
+## Shared code: `crates/`
 
-- Tokens in `ui/projects/paddock-ui/scss/_tokens.scss` are the single source of truth; components use `var(--pd-...)`
-  only. The design guide documents them and the token test measures them; read `docs/design-guide.md` before touching
-  either.
-- Statuses, accents and densities are string-literal unions; status is never colour alone. Components never throw on odd
+- The shared web package `ui/` is gone (roadmap 1706; the last commit that holds it is in
+  [docs/plans/web-tests-removed.md](docs/plans/web-tests-removed.md)). Colours, sizes and spacing stand in `docs/design-guide.md` until the
+  GPUI kit is on main; then its `tokens.toml` is the one source.
+- Status is never colour alone. Components never throw on odd
   input (empty series, NaN, null): they render a defined state. Every state is designed (skeleton, empty, error with
   Retry).
 - Nothing remote: no web fonts, no CDN, no icon URLs. The CSP forbids `unsafe-eval` and inline style attributes: bind
   styles with Angular style bindings only. Never bind untrusted text with `[innerHTML]`.
-- The public API is `ui/projects/paddock-ui/src/public-api.ts` and the CSS custom properties `--pd-*`, `data-theme`,
-  `data-accent`, `data-density`. Any change is a CHANGELOG entry; no backward-compatibility shims before Paddock's v1.
-- Shared Rust crates have a pure core and a `tauri` feature for the adapter; typed errors, doc comments on public items,
+- No backward-compatibility shims before Paddock's v1.
+- Shared Rust crates have a pure core, and the window's side is an adapter outside it; typed errors, doc comments on public items,
   no `unwrap` on I/O or user data, bounded resources. Coverage: the goal is 99% of the lines per library, and no library below 90% (decided by the user, 28 December 2026, ADR 0050); not built yet: today one figure holds all of `crates/` to 90%, and security code has a report-only target of 99% (llvm-cov and `./dev coverage-gate` run in the nightly, a release's gates and a tag only, never on a branch or a push to main: user 2026-11-26, ADR 0116 D4), components 100%.
-- Anchor every ignore rule (`/ui/dist/`, not `dist/`); `node_modules` (no trailing slash, so it also matches a symlink) and `*.going/` (the rest of a stopped delete) are the unanchored rules; conformance C57 fails on any tracked symlink.
+- Anchor every ignore rule (`/crates/target/`, not `target/`); `node_modules` (no trailing slash, so it also matches a symlink) and `*.going/` (the rest of a stopped delete) are the unanchored rules; conformance C57 fails on any tracked symlink.
 
 ## Testing and quality gates
 
@@ -368,8 +361,8 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   spec, the kit `@decryp7/paddock-e2e`, ESLint with its preset and most Angular unit specs are removed; do not add them
   again. A spec stays only when a change in Rust or in shared data can break a frozen Angular app and nothing else would
   notice, or when the page alone protects the user's data. What was removed, what stays and how to bring it back:
-  [docs/plans/web-tests-removed.md](docs/plans/web-tests-removed.md). Debrief's WebDriver smoke test (`e2e-tauri`) runs
-  for a manual run only. A fix release of an Angular app is not tested in a browser.
+  [docs/plans/web-tests-removed.md](docs/plans/web-tests-removed.md). Debrief's WebDriver smoke test
+  (`e2e-tauri`) went with its page (roadmap 1706). A fix release of an Angular app is not tested in a browser.
 - **A test that starts a compiler or `cargo build` is in the build class.** Its function name starts with `build_`, and a call to
   `paddock_testkit::build_cost::charge` stands before the code that looks for or starts the build (a test of another name fails under
   nextest with the new name). Each workspace's `.config/nextest.toml` gives the class its budget from a measured cold build
@@ -388,8 +381,8 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
 - **A reader change adds or updates a replay shape (user decision 96, 2026-11-26).** A change to the CI verdict, reuse, green, fix-items or
   trial readers (`tools/paddock-dev/src/ci_runs/`, `run_scope`) records the real run that shows its shape with
   `./dev ci record-fixture <run>... --name <shape>` and adds or updates its row in `ci_runs/replay.rs`: [docs/testing/ci-replay.md](docs/testing/ci-replay.md).
-- Every change ships with tests; every bug fix starts with a failing test. Don't change a colour in `_tokens.scss`: its tests are gone
-  with the web part (roadmap 1706), and the GPUI kit, which has a copy with tests of its own, isn't on main yet.
+- Every change ships with tests; every bug fix starts with a failing test. No test measures the
+  contrast of the colours in `docs/design-guide.md` until the GPUI kit is on main.
 - **No VM or container on this Mac (user, 2026-11-26; docs/rules.md rule 101).** `./dev check --pre-push`
   starts no Docker, OrbStack or Fusion: there is no `clippy-linux`, `tests-linux` or `--warm-linux`. Linux Clippy (`-D warnings`),
   the Linux tests and the orphan guardian's acting tests as uid 65534 are CI's Linux jobs on the Linux runner (ci.yml: the crates job's
@@ -440,7 +433,6 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   ```sh
   npm ci
   ./dev plan origin/main
-  (cd ui && npm run build)
   (cd crates && cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features -- -D warnings)
   ```
 
@@ -470,7 +462,7 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
 ## Dependencies and releases
 
 - Prefer permissive, well-maintained dependencies; commit `package-lock.json` and each workspace's `Cargo.lock`; CI uses
-  `npm ci`. Renovate (the root `renovate.json`) groups Angular and Tauri across workspaces and keeps one lock PR per
+  `npm ci`. Renovate (the root `renovate.json`) groups the ordinary updates of a week and keeps one lock PR per
   lockfile.
 - Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `ci:`, `chore:`). No Co-Authored-By or AI
   attribution.
@@ -515,10 +507,7 @@ Run these as well as the touched-file checks, on the merged tree when you hand b
 - Comments only where intent isn't obvious. Rust uses `rustfmt.toml` (max_width 140). Never run `prettier --write` on TypeScript.
 - UI: standalone components, signals, OnPush, CSS custom properties for theme tokens (dark and light), real buttons
   and labels, sentence-case copy, verb plus object on buttons.
-- UI building blocks: use **Angular CDK** for behaviour (menus, overlays, dialogs, listbox, scrolling)
-  instead of hand-rolling them, and **Angular Material first** (rule 47: use a Material component wherever one fits), themed through the
-  `--pd-*` tokens. Icons are inline SVG registered with `MatIconRegistry`; no icon fonts and no icon URLs fetched at run time (the
-  CSP forbids it).
+- No icon fonts and no icon URLs fetched at run time.
 - Status colours always come with words; keep colours readable (contrast).
 
 ## Working practices

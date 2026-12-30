@@ -1,5 +1,8 @@
 # Manual tests
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build or install from this source. The steps
+> below are for the released version (1.1.0) and stay as the list of what the GPUI version has to show.
+
 What automated tests cannot cover: a real desktop, a real OS service manager, real hardware. Run these before a release on
 each OS you ship, with the release build. Use dummy
 programs (`yes > /dev/null`, `ping -t`, `sleep 1000`) as targets.
@@ -52,6 +55,8 @@ installs and runs them.
 Tart (a clone of the base image), Windows in the unactivated Windows test VM (no licence is needed to run the tests; the
 desktop watermark is expected). The Windows snapshot also holds a second standard account (for 24m) and the VM's
 administrator account (for 24l), each signed in once before the snapshot was taken. Linux is covered by the `.deb` and AppImage checks in rows 1 to 20 and is not part of this plan; its helper is checked on a Linux VM ([helper-verification.md](helper-verification.md)).
+
+> The builds below need the web version: the source of tag `dyno-v1.1.0`. This source builds no app until the GPUI version (roadmap 1706).
 
 **Keys.** Test keys only. Generate a throwaway pair on the host (`npx tauri signer generate -w <scratch>/dyno-test.key`, a
 throwaway password). The real family key (`PADDOCK_TAURI_*`) never leaves CI: it is not on the host, in a VM, or in a

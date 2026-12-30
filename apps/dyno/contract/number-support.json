@@ -1,0 +1,35 @@
+{
+  "mac": {
+    "fixed": null,
+    "formats": [
+      "stacked",
+      "line"
+    ],
+    "labelInIcon": true,
+    "note": null
+  },
+  "win16": {
+    "fixed": "Value only (label in the tooltip)",
+    "formats": [
+      "stacked"
+    ],
+    "labelInIcon": false,
+    "note": "Here, tray icons are 16 px, too small for a label above the number. The label shows in the tooltip; with display scaling at 150 % or more there is room for it."
+  },
+  "win20": {
+    "fixed": "Value only (label in the tooltip)",
+    "formats": [
+      "stacked"
+    ],
+    "labelInIcon": false,
+    "note": "Here, tray icons are 20 px, too small for a label above the number. The label shows in the tooltip; with display scaling at 150 % or more there is room for it."
+  },
+  "win24": {
+    "fixed": "Label over value",
+    "formats": [
+      "stacked"
+    ],
+    "labelInIcon": true,
+    "note": "Here, tray icons have one number layout: the label over the value. The label is also in the tooltip."
+  }
+}

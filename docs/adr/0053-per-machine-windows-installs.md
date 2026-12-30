@@ -9,6 +9,8 @@
 - Also decided by the user, 28 December 2026: the cases of §9 are the checklist for roadmap entry 1159, gone through by hand on the user's test machine before a
   release. Spotter, Debrief and Pitcrew follow with their move to GPUI.
 - Proposed, not part of those answers: §7 and §8 say that check C91 fails the build. C91 exists, but no CI run starts it for the apps (`docs/gates.toml`).
+- Amendment proposed 2026-12-30 (roadmap 1706): check C91 is gone. It asked for the shared installer parts in a release workflow, and no app has one now.
+  The bundler of the GPUI apps brings a check of the per-machine install back.
 - History: proposed 2026-11-04. The user decided the direction on 2026-11-04: Dyno 1.1.0 on Windows installs per
   machine, to `C:\Program Files\Dyno`, for all users; start at login is always written per user (HKCU), even when the app runs
   elevated; the other apps follow on the same mechanism (rule 42 / ER-22); **no migration**: a per-user copy is uninstalled by

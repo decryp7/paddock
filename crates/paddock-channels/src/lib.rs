@@ -14,7 +14,7 @@
 //!   Tests use [`FakePoster`] / [`FakeMail`] or an in-process loopback server; nothing here reaches a real network in tests.
 //! - Redirects are never followed (a redirect could leak the message or token to another host; it counts as a rejection).
 //!
-//! Dispatch blocks (rule 10): call it from a job or worker thread, never the UI or an IPC handler.
+//! Dispatch blocks (rule 10): call it from a job or worker thread, never the thread that draws.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod config;
@@ -48,37 +48,3 @@ pub use http::{
 pub use mail::LettreSender;
 pub use mail::{Login, MailRequest, MailSender};
 pub use message::{MAX_BODY_BYTES, MAX_TITLE_CHARS, Message, Severity};
-
-/// The event the channels adapter sends every update on, to every window (a [`ChannelsEvent`]).
-pub const EVENT_NAME: &str = "paddock://channels";
-
-paddock_commands::command_table! {
-    /// The commands of the channels adapter (`paddock_channels::tauri::invoke_handler` serves them; the shell plugin folds them
-    /// into its table). Every window may look; main windows and the Settings dialog change it; only the secret dialog's window
-    /// (a DIALOG) and the Settings dialog store a secret.
-    pub static COMMANDS;
-    /// The settings and which secrets are stored.
-    Query [WINDOW] => tauri::channels_get,
-    /// Validates and saves the settings.
-    Mutation [MAIN | DIALOG] => tauri::channels_save,
-    /// Stores a channel's token or password (the secret dialog).
-    Mutation [DIALOG] => tauri::channels_set_secret,
-    /// Removes a channel's token or password.
-    Mutation [MAIN | DIALOG] => tauri::channels_clear_secret,
-    /// Starts a test send (returns at once; the outcome is an event).
-    Mutation [MAIN | DIALOG] => tauri::channels_test,
-}
-
-paddock_dialogs::dialogs! {
-    /// The channels' dialogs (ADR 0026 §3): the secret dialog stores one channel's secret; the remove confirmation calls
-    /// nothing (the page removes the channel after a Remove).
-    pub static DIALOGS;
-    "pd.channels.secret" => Form(Modal) { width: Some(Narrow), commands: &[dialog_callable::channels_set_secret] },
-    "pd.channels.remove" => Decision { instanced: true },
-}
-
-#[cfg(feature = "tauri")]
-pub mod tauri;
-
-#[cfg(test)]
-mod generated;

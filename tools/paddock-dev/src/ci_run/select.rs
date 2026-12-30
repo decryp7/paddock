@@ -228,17 +228,20 @@ mod tests {
 
     #[test]
     fn the_selection_names_a_project_or_says_nothing_and_a_bad_value_is_an_error() {
-        let text = r#"{"ui": {"phases": ["build"]}, "app:x": {"files": {"vitest": ["apps/x/a.spec.ts"]}}}"#;
-        let ui = of(text, "ui").unwrap().unwrap();
-        assert_eq!(ui.phases, Some(BTreeSet::from(["build".to_string()])));
+        let text = r#"{"tools": {"phases": ["build"]}, "app:x": {"files": {"vitest": ["apps/x/a.spec.ts"]}}}"#;
+        let tools = of(text, "tools").unwrap().unwrap();
+        assert_eq!(tools.phases, Some(BTreeSet::from(["build".to_string()])));
         assert!(of(text, "app:x").unwrap().unwrap().phases.is_none());
         assert_eq!(of(text, "crates").unwrap(), None, "not named: in full");
-        assert_eq!(of("", "ui").unwrap(), None, "no selection: in full");
-        assert!(of("[1]", "ui").is_err() && of(r#"{"ui": {"phases": "build"}}"#, "ui").is_err());
-        assert_eq!((project_id("ui"), project_id("dyno")), ("ui".to_string(), "app:dyno".to_string()));
+        assert_eq!(of("", "tools").unwrap(), None, "no selection: in full");
+        assert!(of("[1]", "tools").is_err() && of(r#"{"tools": {"phases": "build"}}"#, "tools").is_err());
         assert_eq!(
-            of(&serde_json::json!({"ui": ui.json()}).to_string(), "ui"),
-            Ok(Some(ui)),
+            (project_id("tools"), project_id("dyno")),
+            ("tools".to_string(), "app:dyno".to_string())
+        );
+        assert_eq!(
+            of(&serde_json::json!({"tools": tools.json()}).to_string(), "tools"),
+            Ok(Some(tools)),
             "the planner's own shape reads back"
         );
     }

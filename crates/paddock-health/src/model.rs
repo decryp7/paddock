@@ -1,19 +1,13 @@
 //! The service-health model: a closed state per service, a plain cause and a repair action, and the snapshot and
-//! change shapes windows read. No app types, no Tauri, no I/O.
-//!
-//! Wire contract: `ui/projects/paddock-ui/shell/generated/health.ts` (camelCase JSON, generated from these types).
+//! change shapes windows read. No app types, no I/O.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
-
-/// The event every window listens to; its payload is a [`Snapshot`].
-pub const SERVICE_HEALTH_EVENT: &str = "paddock://service-health";
 
 /// The longest service id (it becomes part of the cause key `health:<id>`).
 pub const MAX_SERVICE_ID: usize = 64;
 
 /// How a service is doing. A closed set: a UI never has to guess from text.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ServiceState {
@@ -45,7 +39,6 @@ impl ServiceState {
 
 /// What the shell can do to bring a service back. It is always served by the shell, never by the broken service
 /// (Paddock rule 19).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RepairAction {
@@ -71,7 +64,6 @@ pub enum RepairAction {
 
 /// Advice to raise a memory cap that stopped a process: the UI offers "Raise the cap…" (it opens the setting with this
 /// value; the shell cannot change a user's setting by itself).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RaiseCap {
@@ -81,7 +73,6 @@ pub struct RaiseCap {
 }
 
 /// Why a service is not ok, in words for the user.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cause {
@@ -100,7 +91,6 @@ pub struct Cause {
     pub raise_cap: Option<Box<RaiseCap>>,
     /// The Settings section that fixes it (with the `openSettings` repair).
     #[serde(default)]
-    #[cfg_attr(test, ts(type = "string | null"))]
     pub settings: Option<Box<str>>,
 }
 
@@ -159,7 +149,6 @@ impl fmt::Display for Cause {
 }
 
 /// One service as windows see it.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceHealth {
@@ -176,11 +165,9 @@ pub struct ServiceHealth {
 
 /// Every service, in the order the app registered them, and a counter that grows with each change (a window keeps
 /// the newest).
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ServiceHealthSnapshot"))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
-    #[cfg_attr(test, ts(type = "number"))]
     pub revision: u64,
     pub services: Vec<ServiceHealth>,
 }

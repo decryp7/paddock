@@ -12,8 +12,7 @@ pub const MIN_QUEUE_CAP: usize = 4;
 /// The largest queue cap.
 pub const MAX_QUEUE_CAP: usize = 4096;
 
-/// The state of one feed. The same fold is written once more in the UI (`foldFrame`'s `apply`); a shared fixture test keeps
-/// the two equal.
+/// The state of one feed.
 pub trait LiveState: Clone + Send + Serialize + 'static {
     /// One change.
     type Delta: Clone + Send + Serialize + 'static;

@@ -143,7 +143,7 @@ pub enum Verdict {
     Unknown,
 }
 
-/// The fit check the UI shows (`Fit` in `api.types.ts`).
+/// The fit check the UI shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Fit {

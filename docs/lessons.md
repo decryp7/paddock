@@ -225,6 +225,7 @@ where an OS cannot do something (e.g. Dyno's Windows-only performance counters s
 
 ## Angular and SignalStore (research 2026-10)
 Source: [docs/research/2026-10-angular-and-signalstore.md](research/2026-10-angular-and-signalstore.md) (rules proposed there, awaiting approval).
+The rules that came of it and were only about Angular (27, 29, 31 to 33, 36 to 38) are retired by the decision of 30 December 2026 (roadmap 1959).
 - Angular 22 defaults components to OnPush and is zoneless by default; keep zone.js out and make state reactive (signals), because fields assigned in `subscribe` callbacks stop updating the view.
 - `effect` is for side effects outside the signal graph; state derived from state belongs in `computed`/`linkedSignal`/`resource`. Debrief has 165 effects (156 `untracked`) that mostly re-implement derivations, which makes ordering bugs likely.
 - `loading: boolean` + `error: string | null` can disagree; use one status union from a shared store feature (Debrief repeats the flags in 8 stores).
@@ -337,6 +338,7 @@ that enforces it ([conformance-proposal.md](conformance-proposal.md)).
   Common-Controls `/MANIFESTDEPENDENCY`, windows-msvc only); `paddock-startup/tests/it/common_controls_manifest.rs` checks
   that on every OS, so a new crate fails locally instead of first on the Windows runner. Whether the binary needs it
   depends on what the linker keeps, so a crate can pass by luck (paddock-shell did) until a test reaches the dialog.
+  Went with Tauri, roadmap 1706: no crate links that plugin any more, and the test is gone.
 - An e2e assertion that matches a transient value passes on a fast machine and fails on a slow one: the narrow status
   bar test expected the bell's "1" while the demo's asynchronous commands were still posting, and the settled count is
   2. The fast native gate saw the "1" on its first poll; CI did not. Assert the settled state (exact values, full
@@ -651,7 +653,8 @@ left to the runner's test timeout, which names the test (rule 5).
 ## Material first, because it is tested (2026-10-28)
 Hand-rolled components (for example `pd-table`'s sticky header over virtual scroll) cost us bugs that the Angular
 Material and CDK equivalents already solve and test. **Rule:** use a Material component wherever one fits and CDK for
-the behaviour Material lacks; hand-roll only what neither provides, with the reason in the doc comment (rule 47).
+the behaviour Material lacks; hand-roll only what neither provides, with the reason in the doc comment (rule 47, retired
+by the decision of 30 December 2026, roadmap 1959).
 
 ## aws-lc's jitter entropy aborts on Windows VMs; build with AWS_LC_SYS_NO_JITTER_ENTROPY=1 (2026-10-28, Spotter)
 
@@ -789,8 +792,8 @@ changes release output, though not its behaviour (verified function by function 
 mode into `-C metadata`, so the dependencies are compiled bitcode-only under new hashes (other `TypeId` values, folding
 and inlining). Also: cargo fingerprints the linker, so a timing wrapper set as the linker after a build recompiles
 everything. **Guidance:** app crates build an rlib only; measure link time with a linker wrapper
-([`scripts/perf/link-time/cc-timed.sh`](../scripts/perf/link-time/cc-timed.sh)) set before the first build, and compare
-release binaries function by function ([`classify.py`](../scripts/perf/link-time/classify.py)), not by checksum.
+(`scripts/perf/link-time/cc-timed.sh` at commit `d4a3f7b985`) set before the first build, and compare
+release binaries function by function (`classify.py` beside it), not by checksum.
 Results: [Debrief](../apps/debrief/docs/performance.md#2026-10-29-incremental-rebuild-and-link-time-docslink-time),
 [Dyno](../apps/dyno/docs/performance.md#2026-10-29-incremental-rebuild-and-link-time-docslink-time),
 [Dyno release identity](../apps/dyno/docs/performance.md#2026-10-29-release-identity-of-the-rlib-only-crate-type-docslink-time);
@@ -879,6 +882,8 @@ composed start with `paddock_shell::testing::start` (C50). Neither Spotter nor D
 crate, so every shared crate's line (the start's error among them) was lost: every app installs `paddock-log` first
 (`paddock_shell::logging::install`). Also: a start-up hang with an empty log is checked first with a symbolised stack,
 not by guessing at the VM.
+The rule of ADR 0029 and the check C50 went with Tauri, roadmap 1706: there are no plugin hooks any more. That each app tests
+its composed start is now roadmap 1928's; the log rule holds as before.
 
 **2026-10-30, Pitwall 1.1 on the shell.** Three things the move found. (1) The shared updater had no Offline switch: an app
 with a fail-closed Offline mode (Pitwall) would have let About's Updates and the daily check reach the network, and Dyno's
@@ -1208,6 +1213,7 @@ build script and the same bug: with `pitwall-server` / `pitcrew-service` built f
 (`sidecars` module: hide `externalBin` from tauri-build while a sidecar is a placeholder, delete empty copies of older builds), and an
 app's `build.rs` is `paddock_build::Build::new().sidecars([..]).run()`. A third app with sidecars gets it by calling that, never by
 copying Dyno's or Pitwall's lines. Dyno's local copy is replaced by the helper after its 1.0 tag.
+Went with Tauri, roadmap 1706: nothing copies sidecars over cargo's programs any more, and `paddock-build` is gone.
 
 ## What the browser e2e cannot see: three Dyno 1.0 features that passed it and failed in the real app (2026-11-01, ER-21)
 
@@ -1280,6 +1286,8 @@ the state and nothing but a reviewer's memory prevented it. **Rule (ER-21, no ne
 choice explicit and refuses the unchosen one at the app's start, independent of the CI's secrets (`tauri::install` returns
 `InstallerUndeclared` unless `.installer(..)` or `.no_install()` was called), the status says what the build can do
 (`canInstall`) so the UI offers only that, and a conformance check (C59) covers every app.
+The builder and C59 went with Tauri, roadmap 1706. The type holds the rule now: `Updater::new` asks for `Installs::With` or
+`Installs::OnlyTells`, so an app without the choice does not compile.
 
 ## A detached chart host resized to 0 stayed at height 0 (2026-11-03, Dyno; open question)
 

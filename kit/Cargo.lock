@@ -1509,9 +1509,6 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
-dependencies = [
- "serde_core",
-]
 
 [[package]]
 name = "derive_builder"
@@ -1981,16 +1978,6 @@ dependencies = [
  "libc",
  "thiserror 1.0.69",
  "winapi",
-]
-
-[[package]]
-name = "filetime"
-version = "0.2.29"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759"
-dependencies = [
- "cfg-if",
- "libc",
 ]
 
 [[package]]
@@ -5643,8 +5630,6 @@ dependencies = [
  "jiff 0.2.46",
  "libc",
  "log",
- "paddock-commands",
- "paddock-dialogs",
  "paddock-env",
  "paddock-jobs",
  "paddock-limits",
@@ -5697,19 +5682,6 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "paddock-files"
-version = "0.1.0"
-dependencies = [
- "log",
- "paddock-commands",
- "paddock-env",
- "paddock-proc",
- "paddock-workspace-hack",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -5838,7 +5810,6 @@ dependencies = [
  "paddock-env",
  "paddock-window",
  "paddock-workspace-hack",
- "percent-encoding",
  "serde",
  "serde_json",
 ]
@@ -5884,7 +5855,6 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-service-management",
  "paddock-cli",
- "paddock-commands",
  "paddock-env",
  "paddock-health",
  "paddock-proc",
@@ -5915,7 +5885,6 @@ name = "paddock-startup"
 version = "0.2.0"
 dependencies = [
  "log",
- "paddock-commands",
  "paddock-env",
  "paddock-log",
  "paddock-proc",
@@ -5945,11 +5914,8 @@ dependencies = [
  "base64 0.22.1",
  "log",
  "minisign-verify",
- "paddock-commands",
- "paddock-dialogs",
  "paddock-download",
  "paddock-env",
- "paddock-files",
  "paddock-jobs",
  "paddock-limits",
  "paddock-workspace-hack",
@@ -5988,9 +5954,6 @@ dependencies = [
 name = "paddock-workbench"
 version = "0.1.0"
 dependencies = [
- "log",
- "paddock-commands",
- "paddock-dialogs",
  "paddock-env",
  "paddock-workspace-hack",
  "serde",
@@ -6004,16 +5967,12 @@ dependencies = [
  "aho-corasick",
  "base64 0.23.1",
  "bitflags 2.13.2",
- "block2 0.6.2",
  "crc32fast",
  "crossbeam-utils",
- "deranged",
  "digest 0.11.3",
  "email_address",
  "errno",
  "flate2",
- "futures-core",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "hashbrown 0.17.2",
  "httparse",
@@ -6026,10 +5985,7 @@ dependencies = [
  "mio",
  "num",
  "num-traits",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
- "objc2-foundation 0.3.2",
  "once_cell",
  "percent-encoding",
  "proc-macro2",
@@ -6044,26 +6000,17 @@ dependencies = [
  "serde",
  "serde_core",
  "serde_json",
- "slab",
- "smallvec",
- "socket2",
  "subtle",
  "syn 2.0.119",
  "syn 3.0.10",
  "sysinfo 0.40.1",
- "tar",
  "thiserror 2.0.21",
- "time",
- "time-macros",
- "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
  "tracing",
  "tracing-core",
  "typenum",
- "url",
  "uuid",
  "windows 0.62.2",
- "windows-core 0.62.2",
  "windows-sys 0.61.2",
  "winnow 1.0.5",
  "zlib-rs",
@@ -8057,17 +8004,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tar"
-version = "0.4.46"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
-dependencies = [
- "filetime",
- "libc",
- "xattr",
-]
-
-[[package]]
 name = "target-features"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8200,7 +8136,6 @@ dependencies = [
  "powerfmt",
  "serde_core",
  "time-core",
- "time-macros",
 ]
 
 [[package]]
@@ -8208,16 +8143,6 @@ name = "time-core"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109"
-
-[[package]]
-name = "time-macros"
-version = "0.2.32"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
-dependencies = [
- "num-conv",
- "time-core",
-]
 
 [[package]]
 name = "tiny-keccak"
@@ -8713,7 +8638,6 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
- "serde_derive",
 ]
 
 [[package]]
@@ -9926,16 +9850,6 @@ name = "x11rb-protocol"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
-
-[[package]]
-name = "xattr"
-version = "1.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "963d6fab92d5504b971dc8bd90ca743c2575e590bc8071ea5bc571598667ae08"
-dependencies = [
- "libc",
- "rustix",
-]
 
 [[package]]
 name = "xcb"

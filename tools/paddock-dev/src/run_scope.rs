@@ -406,18 +406,15 @@ fn parse(text: &str) -> Result<Declared, String> {
     })
 }
 
-/// A leg's identity in [`Scope::apps`]: `app@os`, with `:e2e-n` or `:e2e-webkit` for a derived e2e leg.
+/// A leg's identity in [`Scope::apps`]: `app@os` (a line of a run before roadmap 1706 may add `:e2e-n` or `:e2e-webkit`).
 fn leg_id(leg: &Value) -> String {
-    let e2e = leg["e2e_leg"].as_str().unwrap_or("");
-    let base = format!("{}@{}", leg["app"].as_str().unwrap_or(""), leg["os"].as_str().unwrap_or(""));
-    if e2e.is_empty() { base } else { format!("{base}:{e2e}") }
+    format!("{}@{}", leg["app"].as_str().unwrap_or(""), leg["os"].as_str().unwrap_or(""))
 }
 
 /// The scope of a ci.yml plan: the project jobs it switched on (and each per-runner job of the model on each runner), the app legs,
-/// the engines (WebKit only when `webkit` and a UI is reached), and whether every test ran whole. Every job id comes from `model`: a job
-/// with planned per-runner legs (`crate_legs`, `paddock_dev_legs`) runs on each of `os_legs` when its project's flag is set, and a
-/// job that reads the plan's `webkit` output (the reference-app jobs) runs when `webkit` is wanted and a UI is reached.
-pub fn scope_of(model: &JobModel, plan: &Value, legs: &[Value], webkit: bool, os_legs: &[String], package_filters: &[&str]) -> Scope {
+/// no browser engine (no app has browser tests of its pages since decision 938; the line keeps the key, because its readers ask for it), and whether every test ran whole. Every job id comes from `model`: a job
+/// with planned per-runner legs (`crate_legs`, `paddock_dev_legs`) runs on each of `os_legs` when its project's flag is set.
+pub fn scope_of(model: &JobModel, plan: &Value, legs: &[Value], os_legs: &[String], package_filters: &[&str]) -> Scope {
     use paddock_ci_config::jobs::{Legs, PROJECT_OUTPUTS};
     // The project flags of a plan that each decide a job of ci.yml: the job model's one table.
     let flag_set = |key: &str| plan[key].as_bool() == Some(true);
@@ -434,29 +431,10 @@ pub fn scope_of(model: &JobModel, plan: &Value, legs: &[Value], webkit: bool, os
         if per_runner && flagged {
             jobs.extend(os_legs.iter().map(|os| format!("{}@{os}", job.id)));
         }
-        // The reference-app jobs of ci.yml (Chromium and WebKit) run when a UI is reached and the planner wants them (`webkit`: a tag,
-        // the nightly, a manual ask).
-        if job.reads_webkit && job.projects.contains("ui") && flag_set("ui") && webkit {
-            jobs.insert(job.id.clone());
-        }
-    }
-    let ui_leg = legs
-        .iter()
-        .any(|l| l["ui"].as_bool() == Some(true) || l["e2e_leg"].as_str().is_some_and(|e| e.starts_with("e2e")));
-    let ui = plan["ui"].as_bool() == Some(true) || ui_leg;
-    // A workflow with no job that reads the plan's `webkit` output has no browser tests, so there is no engine to declare.
-    let browsers = model.jobs.iter().any(|job| job.reads_webkit);
-    let mut engines = BTreeSet::new();
-    if ui && browsers {
-        engines.insert("chromium".to_string());
-        if webkit {
-            engines.insert("webkit".to_string());
-        }
     }
     let whole = package_filters.iter().all(|f| f.is_empty()) && legs.iter().all(|l| l["filter"].as_str().unwrap_or("").is_empty());
     Scope {
         jobs,
-        engines,
         apps: legs.iter().map(leg_id).collect(),
         whole,
         os_full: true,
@@ -628,24 +606,20 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    fn leg(app: &str, os: &str, e2e: &str, ui: bool) -> Value {
-        json!({"app": app, "os": os, "e2e_leg": e2e, "ui": ui, "filter": ""})
+    fn leg(app: &str, os: &str) -> Value {
+        json!({"app": app, "os": os, "filter": ""})
     }
 
     fn plan() -> Value {
         json!({"crates": true, "tools": true, "conformance": true, "paddockDev": false})
     }
 
-    fn legs(webkit: bool) -> Vec<Value> {
-        let mut l = vec![
-            leg("dyno", "ubuntu-latest", "", true),
-            leg("dyno", "macos-latest", "", false),
-            leg("spotter", "ubuntu-latest", "", true),
-        ];
-        if webkit {
-            l.push(leg("dyno", "ubuntu-latest", "e2e-webkit", true));
-        }
-        l
+    fn legs() -> Vec<Value> {
+        vec![
+            leg("dyno", "ubuntu-latest"),
+            leg("dyno", "macos-latest"),
+            leg("spotter", "ubuntu-latest"),
+        ]
     }
 
     /// The job model of the real ci.yml.
@@ -670,16 +644,16 @@ mod tests {
         l
     }
 
-    fn declared(ran_webkit: bool, filters: &[&str]) -> Declared {
-        let need = scope_of(&model(), &plan(), &legs(true), true, &os(), &[]);
-        let ran = scope_of(&model(), &plan(), &legs(ran_webkit), ran_webkit, &os(), filters);
+    fn declared(filters: &[&str]) -> Declared {
+        let need = scope_of(&model(), &plan(), &legs(), &os(), &[]);
+        let ran = scope_of(&model(), &plan(), &legs(), &os(), filters);
         // The names the run expects, rendered by the job model of the real ci.yml over these legs (what `./dev plan --ci` writes).
         let model = load_model_from(
             include_str!("../../../.gitea/workflows/ci.yml"),
             include_str!("../../../docs/repo-graph.toml"),
         )
         .unwrap();
-        let app_legs = legs(ran_webkit);
+        let app_legs = legs();
         let planned = PlannedLegs {
             crate_legs: &crate_legs(),
             apps: &app_legs,
@@ -691,7 +665,7 @@ mod tests {
 
     #[test]
     fn a_run_that_covers_every_job_engine_app_and_test_is_complete() {
-        let d = declared(true, &["", ""]);
+        let d = declared(&["", ""]);
         assert_eq!(d.complete(), Ok(()), "{}", d.line());
         // The scope has what it should: the crate jobs on each runner and no browser engine (decision 938: no browser job is left).
         assert!(d.need.jobs.contains("crate@macos-latest") && d.need.jobs.contains("tools"));
@@ -702,7 +676,7 @@ mod tests {
     fn a_landing_run_with_extra_app_legs_is_still_complete_and_lands() {
         // User decision 382: a train's landing run switches on the inactive apps the diff reaches, so its `ran` has app legs the push to
         // main's `need` does not: the run covers the need and a push to main can reuse it (ER-49).
-        let mut d = declared(true, &["", ""]);
+        let mut d = declared(&["", ""]);
         let before = d.ran.apps.len();
         d.ran.apps.insert("pitcrew@ubuntu-latest".into());
         d.ran.apps.insert("pitcrew@ubuntu-latest:e2e".into());
@@ -718,7 +692,7 @@ mod tests {
 
     #[test]
     fn an_os_only_run_is_never_complete_even_when_its_scope_covers_the_need() {
-        let d = declared(true, &[]).with_os(Some("linux"));
+        let d = declared(&[]).with_os(Some("linux"));
         assert_eq!(d.ran, d.need, "the control: nothing but the os flag differs from a complete run");
         let why = d.complete().unwrap_err();
         assert!(why.contains("linux") && why.contains("one operating system"), "{why}");
@@ -727,13 +701,13 @@ mod tests {
         assert_eq!(read.os.as_deref(), Some("linux"));
         assert!(read.complete().is_err());
         // Positive control: the same run with no os is complete, and a line with a malformed os is refused.
-        assert_eq!(declared(true, &[]).complete(), Ok(()));
+        assert_eq!(declared(&[]).complete(), Ok(()));
         assert!(read_err(&TEST_OS_ONLY.replace("\"linux\"", "7")).contains("os"));
     }
 
     /// The run that switched the macOS crate job off because every target of it reused a pass.
     fn reused_job_run() -> Declared {
-        let mut d = declared(true, &["", ""]);
+        let mut d = declared(&["", ""]);
         d.ran.jobs.remove("crate@macos-latest");
         d.with_reused(BTreeMap::from([(
             "crate@macos-latest".to_string(),
@@ -764,14 +738,14 @@ mod tests {
             vec!["crate@macos-latest: reused rust:crates/a@macOS-ARM64 from run 8635".to_string()]
         );
         // A line with no reuse has no key, and a malformed one is refused, never read as no reuse.
-        assert!(!declared(true, &[]).line().contains("reused"));
+        assert!(!declared(&[]).line().contains("reused"));
         let bad = d.line().replace("[\"rust:crates/a@macOS-ARM64 from run 8635\"]", "[]");
         assert!(read_err(&bad).contains("reused.crate@macos-latest"), "{}", read_err(&bad));
     }
 
     #[test]
     fn a_crate_job_split_into_partitions_must_have_every_partition_pass_before_its_declared_job_counts() {
-        let d = declared(true, &["", ""]);
+        let d = declared(&["", ""]);
         let mut jobs = run_jobs(&d, "success");
         for k in 1..=3 {
             assert!(
@@ -816,7 +790,7 @@ mod tests {
 
     #[test]
     fn the_line_is_version_3_and_carries_the_expected_map_that_reads_back_exactly() {
-        let d = declared(true, &["", ""]).with_expected(ExpectedMap::from([
+        let d = declared(&["", ""]).with_expected(ExpectedMap::from([
             expected_part("ubuntu-latest", ", 1/3"),
             expected_part("ubuntu-latest", ", 3/3"),
         ]));
@@ -845,31 +819,31 @@ mod tests {
     fn a_host_leg_with_a_host_scope_is_the_same_job_so_the_scope_does_not_change_and_a_narrowed_filter_still_does() {
         // OS-scoped tests: a host leg tests fewer packages but is still the job the push to main declares, and `need` is computed from
         // the same planner, so `ran` still covers it. Only a member run's package filter (`filter`) makes a run partial.
-        let mut scoped = legs(true);
+        let mut scoped = legs();
         for l in &mut scoped {
             l["host_packages"] = json!("a b");
             l["host_filter"] = json!("not (package(=a))");
         }
-        let need = scope_of(&model(), &plan(), &legs(true), true, &os(), &[]);
-        let ran = scope_of(&model(), &plan(), &scoped, true, &os(), &["", ""]);
+        let need = scope_of(&model(), &plan(), &legs(), &os(), &[]);
+        let ran = scope_of(&model(), &plan(), &scoped, &os(), &["", ""]);
         assert_eq!(ran, need);
         assert_eq!(ci_scope(ran, false, need.clone(), true).complete(), Ok(()));
         // Positive control: the same legs with a member filter are partial.
         scoped[1]["filter"] = json!("package(=a)");
-        let narrowed = scope_of(&model(), &plan(), &scoped, true, &os(), &["", ""]);
+        let narrowed = scope_of(&model(), &plan(), &scoped, &os(), &["", ""]);
         assert!(ci_scope(narrowed, false, need, true).complete().is_err());
     }
 
     #[test]
     fn a_tag_needs_an_every_os_run_and_a_landing_does_not() {
-        let mut scoped = declared(true, &["", ""]);
+        let mut scoped = declared(&["", ""]);
         scoped.ran.os_full = false;
         assert_eq!(scoped.complete(), Ok(()), "a landing may be scoped");
         let why = scoped.complete_for_tag().unwrap_err();
         assert!(why.contains("OS-scoped"), "{why}");
         // Positive control: the same run with os_full is fine for a tag; a line without the key is an error, never "every OS"
         // (review of 8cab10234, P2-2: fail closed).
-        let full = declared(true, &["", ""]);
+        let full = declared(&["", ""]);
         assert_eq!(full.complete_for_tag(), Ok(()));
         let old = parse(full.line().replace(",\"os_full\":true", "").trim_start_matches(SCOPE_LINE));
         assert!(old.unwrap_err().contains("os_full"));
@@ -879,7 +853,7 @@ mod tests {
     #[test]
     fn a_run_missing_one_engine_is_not_complete_and_the_positive_control_with_it_is() {
         // The reader still holds an older declaration to its engines (the D4 hole: a full run without WebKit).
-        let mut without = declared(true, &[]);
+        let mut without = declared(&[]);
         without.need.engines.insert("webkit".into());
         let why = without.complete().unwrap_err();
         assert!(why.contains("engines webkit"), "{why}");
@@ -889,14 +863,14 @@ mod tests {
 
     #[test]
     fn a_run_missing_one_app_or_one_runner_is_not_complete() {
-        let mut d = declared(true, &[]);
+        let mut d = declared(&[]);
         d.ran.apps.remove("spotter@ubuntu-latest");
         assert!(d.complete().unwrap_err().contains("apps spotter@ubuntu-latest"));
-        let mut d = declared(true, &[]);
+        let mut d = declared(&[]);
         d.ran.jobs.remove("crate@windows-latest");
         assert!(d.complete().unwrap_err().contains("jobs crate@windows-latest"));
         // A wider run is complete: extra jobs or apps do no harm.
-        let mut d = declared(true, &[]);
+        let mut d = declared(&[]);
         d.ran.apps.insert("pitwall@ubuntu-latest".into());
         assert_eq!(d.complete(), Ok(()));
     }
@@ -904,7 +878,7 @@ mod tests {
     #[test]
     fn a_scope_with_inactive_apps_names_them_is_complete_for_the_rest_and_never_covers_them() {
         // The planner leaves the inactive apps out of both `ran` and `need`: the foundation run is complete, and its line names them.
-        let d = declared(true, &[]).with_inactive(["pitwall".to_string()].into());
+        let d = declared(&[]).with_inactive(["pitwall".to_string()].into());
         assert_eq!(d.complete(), Ok(()));
         let line = d.line();
         assert!(line.contains(r#""inactive":["pitwall"]"#), "{line}");
@@ -926,30 +900,30 @@ mod tests {
 
     #[test]
     fn a_member_run_narrowed_to_packages_is_not_whole() {
-        let d = declared(true, &["package(=fx-b)", ""]);
+        let d = declared(&["package(=fx-b)", ""]);
         assert!(d.complete().unwrap_err().contains("whole-workspace tests"), "{:?}", d.complete());
         let narrowed_leg = {
-            let mut l = legs(true);
+            let mut l = legs();
             l[0]["filter"] = json!("package(=x)");
             l
         };
-        let ran = scope_of(&model(), &plan(), &narrowed_leg, true, &os(), &[]);
+        let ran = scope_of(&model(), &plan(), &narrowed_leg, &os(), &[]);
         assert!(!ran.whole);
     }
 
     #[test]
     fn a_rerun_and_a_run_that_ran_nothing_are_never_complete() {
-        let need = scope_of(&model(), &plan(), &legs(true), true, &os(), &[]);
+        let need = scope_of(&model(), &plan(), &legs(), &os(), &[]);
         let rerun = ci_scope(Scope::default(), true, need.clone(), true);
         assert!(rerun.complete().unwrap_err().contains("rerun"), "{:?}", rerun.complete());
         // Even a rerun that claims to have run everything is a rerun.
-        let mut claims = declared(true, &[]);
+        let mut claims = declared(&[]);
         claims.rerun = true;
         assert!(claims.complete().is_err());
         // A skipped or reused run declares an empty `ran`: it covers nothing.
         let skipped = Declared {
             ran: Scope::default(),
-            ..declared(true, &[])
+            ..declared(&[])
         };
         assert!(skipped.complete().is_err());
         // An empty need proves nothing (ER-33): a run that ran nothing against a need of nothing is not complete.
@@ -1039,7 +1013,7 @@ mod tests {
 
     #[test]
     fn ran_means_ran_a_skipped_or_cancelled_declared_job_is_partial_and_a_missing_one_is_not_measured() {
-        let d = declared(true, &[]);
+        let d = declared(&[]);
         let all = run_jobs(&d, "success");
         assert!(all.len() > 8, "a positive control: the declaration has jobs ({})", all.len());
         assert_eq!(check_ran(&d, &all), Ok(()));
@@ -1062,12 +1036,8 @@ mod tests {
         // A declared job with no job of that name: the declaration cannot be checked.
         let gone: Vec<_> = all.iter().filter(|(n, _)| !n.starts_with("conformance")).cloned().collect();
         assert!(matches!(check_ran(&d, &gone), Err(RanProblem::Missing(m)) if m.contains("conformance")));
-        let no_leg: Vec<_> = all
-            .iter()
-            .filter(|(n, _)| n != "app dyno (ubuntu-latest, e2e-webkit)")
-            .cloned()
-            .collect();
-        assert!(matches!(check_ran(&d, &no_leg), Err(RanProblem::Missing(m)) if m.contains("app dyno (ubuntu-latest, e2e-webkit)")));
+        let no_leg: Vec<_> = all.iter().filter(|(n, _)| n != "app dyno (ubuntu-latest)").cloned().collect();
+        assert!(matches!(check_ran(&d, &no_leg), Err(RanProblem::Missing(m)) if m.contains("app dyno (ubuntu-latest)")));
         // A failed job is the run's own red, not a partial scope.
         let mut failed = all.clone();
         failed[0].1 = JobOutcome::Failed;
@@ -1092,15 +1062,8 @@ mod tests {
     }
 
     #[test]
-    fn webkit_is_an_engine_only_when_a_ui_is_reached() {
-        let no_ui = json!({"crates": true, "ui": false});
-        let s = scope_of(&model(), &no_ui, &[], true, &os(), &[]);
-        assert!(s.engines.is_empty(), "a plan with no UI has no engine to miss: {:?}", s.engines);
-    }
-
-    #[test]
     fn the_line_round_trips_and_only_one_line_with_the_prefix_counts() {
-        let d = declared(true, &[]);
+        let d = declared(&[]);
         let line = d.line();
         assert!(line.starts_with(SCOPE_LINE) && !line.contains('\n'));
         let log = format!("2026-11-21T00:00:00.0000000Z \u{1b}[32m{line}\u{1b}[0m\nother\n");
@@ -1177,7 +1140,7 @@ mod tests {
     #[test]
     fn the_jobs_of_a_scope_come_from_the_job_model() {
         let plan = json!({"crates": true, "paddockDev": true, "tools": true, "ui": true});
-        let jobs = scope_of(&model(), &plan, &[], true, &os(), &[]).jobs;
+        let jobs = scope_of(&model(), &plan, &[], &os(), &[]).jobs;
         for os in os() {
             assert!(
                 jobs.contains(&format!("crate@{os}")) && jobs.contains(&format!("paddock-dev@{os}")),
@@ -1189,7 +1152,7 @@ mod tests {
             "{jobs:?}"
         );
         // Positive control: a project that is not reached has no job.
-        let without = scope_of(&model(), &json!({"crates": true}), &[], true, &os(), &[]).jobs;
+        let without = scope_of(&model(), &json!({"crates": true}), &[], &os(), &[]).jobs;
         assert!(!without.contains("tools") && without.contains("crate@ubuntu-latest"), "{without:?}");
     }
 }

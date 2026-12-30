@@ -7,7 +7,6 @@ use std::fmt;
 /// What a person can do about a limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Remedy {
     /// Raise the Setting.
     RaiseSetting {
@@ -27,7 +26,6 @@ pub enum Remedy {
 /// Where a limit's value comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum RowValue {
     /// A Setting (rule 21); the row's `min` and `max` are its bounds.
     Setting {
@@ -43,7 +41,6 @@ pub enum RowValue {
 /// What breaking the limit does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum RowKind {
     /// The work stops with a `LimitExceeded`.
     Stop,
@@ -56,7 +53,6 @@ pub enum RowKind {
 /// How a cut row may choose the part it shows (ADR 0065 section 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum SelectionKind {
     /// The first items in the source's order, or a page.
     First,
@@ -73,7 +69,6 @@ pub enum SelectionKind {
 /// One limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct LimitRow {
     /// Its key.
     pub id: LimitId,

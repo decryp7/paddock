@@ -195,27 +195,6 @@ impl<'de> Deserialize<'de> for LimitId {
     }
 }
 
-#[cfg(feature = "ts")]
-impl ts_rs::TS for LimitId {
-    type WithoutGenerics = Self;
-    type OptionInnerType = Self;
-    fn name() -> String {
-        "LimitId".into()
-    }
-    fn inline() -> String {
-        "string".into()
-    }
-    fn inline_flattened() -> String {
-        "string".into()
-    }
-    fn decl() -> String {
-        "type LimitId = string;".into()
-    }
-    fn decl_concrete() -> String {
-        "type LimitId = string;".into()
-    }
-}
-
 /// Why a key was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BadKey {
@@ -289,31 +268,9 @@ impl fmt::Display for SettingPath {
     }
 }
 
-#[cfg(feature = "ts")]
-impl ts_rs::TS for SettingPath {
-    type WithoutGenerics = Self;
-    type OptionInnerType = Self;
-    fn name() -> String {
-        "SettingPath".into()
-    }
-    fn inline() -> String {
-        "string".into()
-    }
-    fn inline_flattened() -> String {
-        "string".into()
-    }
-    fn decl() -> String {
-        "type SettingPath = string;".into()
-    }
-    fn decl_concrete() -> String {
-        "type SettingPath = string;".into()
-    }
-}
-
 /// The unit of a limit's [`Quantity`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Unit {
     /// Bytes.
     Bytes,
@@ -330,16 +287,15 @@ pub enum Unit {
 /// A value with its unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(tag = "kind", content = "n", rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Quantity {
     /// Bytes.
-    Bytes(#[cfg_attr(feature = "ts", ts(type = "number"))] u64),
+    Bytes(u64),
     /// A count.
-    Count(#[cfg_attr(feature = "ts", ts(type = "number"))] u64),
+    Count(u64),
     /// `n` to 1 (an archive's expansion ratio).
     Ratio(u32),
     /// Milliseconds.
-    Millis(#[cfg_attr(feature = "ts", ts(type = "number"))] u64),
+    Millis(u64),
     /// A percentage, 0 to 100.
     Percent(u8),
 }
@@ -556,7 +512,6 @@ impl fmt::Display for Quantity {
 /// What a limit applied to when it was hit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Scope {
     /// One file.
     File,

@@ -54,7 +54,6 @@ pub const DISK_THRESHOLDS: Thresholds = Thresholds {
 
 /// A page of the app a widget can open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum Page {
     /// The Overview.
@@ -77,7 +76,6 @@ pub enum Page {
 
 /// What a widget's button does: a closed set, run by the app's `run_widget_action`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum WidgetActionId {
     /// Open a page in the main window.
@@ -98,7 +96,6 @@ pub enum WidgetActionId {
 
 /// Where in Settings a widget's button leads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum SettingsSection {
     /// Menu bar > Popup widgets.
@@ -109,7 +106,6 @@ pub enum SettingsSection {
 
 /// What the main window is asked to open (`dyno://navigate`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum Navigate {
     /// A page.
@@ -154,7 +150,6 @@ pub type PopoverSurface = SurfaceValues<PopoverValue, WidgetActionId>;
 
 /// What the popup's one notice is about. The UI reads this, never the notice's text or action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum PopoverNoticeKind {
     /// The agent is not running: nothing is being measured.
@@ -163,7 +158,6 @@ pub enum PopoverNoticeKind {
 
 /// Everything the popup shows: the notice and its kind, and each placement's state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PopoverSurfaceValues {
     /// What the notice is about; none when there is no notice.
@@ -182,7 +176,6 @@ impl std::ops::Deref for PopoverSurfaceValues {
 
 /// How serious an alarm or issue is (always drawn with its word).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum Level {
     /// Worth knowing.
@@ -205,18 +198,15 @@ impl From<Severity> for Level {
 
 /// One alarm row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AlarmRow {
     /// The alarm's id.
-    #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
     pub id: u64,
     /// One line.
     pub title: String,
     /// How bad.
     pub level: Level,
     /// When the condition first appeared, ms since the epoch.
-    #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
     pub since: i64,
     /// Whether someone acknowledged it.
     pub acknowledged: bool,
@@ -224,7 +214,6 @@ pub struct AlarmRow {
 
 /// One volume row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct VolumeRow {
     /// The volume's id (its mount point).
@@ -234,10 +223,8 @@ pub struct VolumeRow {
     /// Used space, percent; none when the volume cannot say.
     pub used_percent: Option<f32>,
     /// Free bytes; none when the volume cannot say.
-    #[cfg_attr(any(test, feature = "ts"), ts(type = "number | null"))]
     pub free_bytes: Option<u64>,
     /// Capacity in bytes; none when the volume cannot say.
-    #[cfg_attr(any(test, feature = "ts"), ts(type = "number | null"))]
     pub total_bytes: Option<u64>,
     /// Against the disk thresholds.
     pub tone: ValueTone,
@@ -245,16 +232,13 @@ pub struct VolumeRow {
     pub reachable: bool,
     /// When the figures were read, ms since the epoch; none before the agent stamped them. For "as of 14:05" and
     /// "Not answering since 14:05".
-    #[cfg_attr(any(test, feature = "ts"), ts(type = "number | null"))]
     pub measured_at: Option<i64>,
     /// How old the figures are against the refresh interval (the agent decides; the app only words it).
-    #[cfg_attr(any(test, feature = "ts"), ts(type = "\"fresh\" | \"late\" | \"stale\""))]
     pub freshness: crate::disk::volume::Freshness,
 }
 
 /// One pinned counter row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CounterRow {
     /// The counter's path.
@@ -273,7 +257,6 @@ pub struct CounterRow {
 
 /// One busy app.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AppRow {
     /// The app's friendly name.
@@ -284,7 +267,6 @@ pub struct AppRow {
 
 /// The newest issue.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct IssueValue {
     /// One line.
@@ -296,7 +278,6 @@ pub struct IssueValue {
     /// How serious.
     pub level: Level,
     /// When it happened, ms since the epoch.
-    #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
     pub at: i64,
     /// How many days back the widget looks ([`ISSUE_DAYS`]); the UI says "last N days" from it.
     pub days: u32,
@@ -304,7 +285,6 @@ pub struct IssueValue {
 
 /// What one popup widget shows, by kind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum PopoverValue {
     /// The open alarms, most severe then newest.
@@ -328,10 +308,8 @@ pub enum PopoverValue {
         /// Against the CPU thresholds.
         cpu_tone: ValueTone,
         /// Memory in use, bytes.
-        #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
         memory_used: u64,
         /// Memory installed, bytes.
-        #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
         memory_total: u64,
         /// Memory in use, percent.
         memory_percent: f32,

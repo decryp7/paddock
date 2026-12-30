@@ -106,7 +106,7 @@ file = "crates/paddock-mcp/src/listener.rs"
 calls = ["paddock_mcp::serve_loopback", "std::net::TcpListener::bind"]
 sites = 2
 ending_test = "crates/paddock-mcp/tests/it/endings.rs::mcp_loopback_ends_every_connection_right_or_is_in_the_ratchet"
-consumers = "paddock-shell and Dyno's app (the MCP listener, ADR 0007); the stdio bridge in dyno-cli is its client"
+consumers = "Dyno's app (the MCP listener, ADR 0007); the stdio bridge in dyno-cli is its client"
 
 [[endpoint]]
 id = "pitcrew-service"

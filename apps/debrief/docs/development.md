@@ -3,6 +3,9 @@
 How to build, test and release Debrief, and where things live in the repository. Engineering rules for
 contributors are in [AGENTS.md](../AGENTS.md); the design is in [architecture.md](architecture.md).
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to start and no installer to build. The engine, the plugins, the workers, the
+> command lines and the app's services (`app/src-tauri`, a library) build and are tested. The page's source is at commit `d4a3f7b985`.
+
 Machine setup shared by every Paddock app (tools, build cache, worktrees, test runs): [paddock/docs/dev-setup.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/dev-setup.md). This page adds only what is specific to this app.
 
 - [Building from source](#building-from-source)
@@ -15,13 +18,11 @@ Machine setup shared by every Paddock app (tools, build cache, worktrees, test r
 ### Prerequisites
 
 - **Rust** (stable) with `rustfmt` and `clippy`.
-- **Node.js ≥ 24.15** (see [`app/.nvmrc`](../app/.nvmrc)) and npm.
-- **Tauri 2 platform dependencies** ([official guide](https://v2.tauri.app/start/prerequisites/)):
-  - *Linux:* `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf`
-    (as installed by CI on Debian/Ubuntu).
+- **Node.js ≥ 24.15** (the repository's `.nvmrc`), for the scripts under `scripts/ci/` and the shared checks.
+- **Platform dependencies:**
+  - *Linux:* a C compiler and linker (`build-essential` on Debian and Ubuntu).
   - *macOS:* Xcode Command Line Tools.
-  - *Windows:* Microsoft C++ Build Tools and the WebView2 runtime. The installer is NSIS only (`tauri build`
-    fetches NSIS itself).
+  - *Windows:* Microsoft C++ Build Tools.
 - **libduckdb 2.0.0** (the store, ADR 0014), the official prebuilt library, never compiled (the `bundled` feature
   needs several GB of RAM). The pins (version, assets, SHA-256) live in
   `crates/debrief-store-duck/scripts/fetch-libduckdb.sh`. Every cargo build of the workspace needs
@@ -51,31 +52,17 @@ Machine setup shared by every Paddock app (tools, build cache, worktrees, test r
 
   ```sh
   eval "$(bash crates/debrief-store-duck/scripts/fetch-libduckdb.sh "$HOME/.cache/debrief-libduckdb")"   # sh, CI
-  node app/scripts/libduckdb.mjs                                                                  # any OS: prints the lines to run
   ```
 
-  `node app/scripts/libduckdb.mjs [cache-dir]` works on Windows, which has no bash: it reads the same pins from
-  the script, checks the SHA-256 before unpacking, and prints PowerShell lines (`$env:DUCKDB_LIB_DIR = ...`, and the
-  library folder added to `PATH`) or `export` lines for sh. `npm run tauri build` and
-  `node app/scripts/build-sidecars.mjs` fetch the library themselves when `DUCKDB_LIB_DIR` is not set. The sidecar
-  build copies the library into the installer's `lib/` resource folder and also next to the built store worker, so an
-  app run straight from the target folder (development, the end-to-end builds) finds it. On macOS and Linux the
+  On Windows run it in Git Bash, or use `./dev debrief test-setup --lib-only`. On macOS and Linux the
   worker finds it by run path (`crates/debrief-store-worker/build/rpath.rs`), because a signed, notarized app ignores
   `DYLD_LIBRARY_PATH`: next to itself (`@executable_path`, `$ORIGIN`) and in the installed resource folder
   (`@executable_path/../Resources/lib` in `Debrief.app`, `$ORIGIN/../lib/Debrief/lib` from `/usr/bin` in the deb and rpm).
   The official `libduckdb.dylib` is installed as `@rpath/libduckdb.dylib` and `libduckdb.so` has the SONAME
-  `libduckdb.so`, so no `install_name_tool` / `patchelf` step is needed; the bundle job checks the packaged worker's
-  run paths. Debrief also passes the library folder in `PATH` / `LD_LIBRARY_PATH` / `DYLD_LIBRARY_PATH` as a fallback
+  `libduckdb.so`, so no `install_name_tool` / `patchelf` step is needed. Debrief also passes the library folder in `PATH` / `LD_LIBRARY_PATH` / `DYLD_LIBRARY_PATH` as a fallback
   (the only way on Windows).
 
 ### Develop
-
-```sh
-cd app
-npm ci
-npm start             # UI only, in a browser, against the built-in mock backend (http://localhost:4200)
-npx tauri dev         # the desktop app with the real engine (starts `npm run start` for you)
-```
 
 ```sh
 cargo nextest run -p debrief-core        # engine tests, including end-to-end runs over /samples
@@ -90,107 +77,45 @@ the tasks.
 
 ### Visual Studio Code (Windows and macOS)
 
-Open the **repository root** (not `app/`) and accept the recommended extensions
-(`.vscode/extensions.json`: rust-analyzer, Tauri, C/C++ for debugging on Windows, CodeLLDB for
-macOS and Linux, Angular, ESLint, Prettier, Playwright, draw.io, ...).
+Open `apps/debrief` and accept the recommended extensions
+(`.vscode/extensions.json`: rust-analyzer, C/C++ for debugging on Windows, CodeLLDB for
+macOS and Linux, draw.io, ...).
 
-1. Install the prerequisites above. On macOS: `xcode-select --install`, Rust from
-   [rustup.rs](https://rustup.rs), Node.js 24 (for example `brew install node@24`). On Windows: the
-   Rust MSVC toolchain, the "Desktop development with C++" workload (Build Tools) and Node.js 24.
-2. *Terminal ▸ Run Task… ▸ Debrief: install UI dependencies* (runs `npm ci` in `app/`).
-3. Run or debug:
-   - *Debrief: run app (tauri dev)* — the desktop app with hot reload.
-   - **F5** with *Debug Debrief app (Windows)* or *Debug Debrief app (macOS / Linux)* — starts the UI dev
-     server, builds the debug binary and attaches the native debugger (breakpoints in Rust).
-     The *with the samples* variants open `samples/serilog-clef` on start.
-   - *Debug UI in the browser (mock backend)* — the Angular UI alone, with Chrome DevTools-style
-     breakpoints in TypeScript.
-4. **Ctrl/Cmd+Shift+B** builds the debug binary; other tasks run the checks (`Rust: clippy`,
-   `Rust: test workspace`, `UI: lint`, `UI: unit tests`, `UI: e2e`, ...) or all of them in order
-   (*Debrief: all quality gates*). `Debrief: build installers (release)` runs `tauri build`.
+1. Install the prerequisites above. On macOS: `xcode-select --install`, Rust from [rustup.rs](https://rustup.rs). On Windows: the
+   Rust MSVC toolchain and the "Desktop development with C++" workload (Build Tools).
+2. *Terminal ▸ Run Task…* runs the checks (`Rust: clippy`, `Rust: test workspace`, `Rust: cargo deny`, ...) or all of them in order
+   (*Debrief: all quality gates*).
+3. On macOS and Linux, **F5** with *Debug debrief-core tests (macOS / Linux)* debugs the engine's tests.
 
 rust-analyzer checks into its own target folder, so it never blocks a build in the terminal.
 
-Debrief's windows switch off browser behaviour (`app/src-tauri/src/native_feel.rs` for WebView2's
-browser keys, `app/src/app/core/native-feel.ts` for the rest). Debug builds and `ng serve` keep the
-developer tools (`F12`, `Ctrl+Shift+I`, or Shift+right-click for the browser menu with *Inspect*)
-and hard reload (`Ctrl+Shift+R`, `Ctrl+F5`); `F5` and `Ctrl+R` are blocked everywhere. The UI is not
-text-selectable by default (ADR 0028): content users copy opts in with the `debrief-selectable` class (text fields,
-grid cells, `pre`/`code`, `role=alert` and `role=note` select by nature), and right-clicking selected text opens
-Debrief's own menu with *Copy*.
-
-### Package
-
-```sh
-cd app
-npx tauri build                         # all bundle types for the current OS
-npx tauri build --bundles deb,rpm       # Linux
-npx tauri build --bundles nsis          # Windows
-npx tauri build --bundles dmg           # macOS
-```
-
-Installers are written to `target/release/bundle/`:
-
-| OS | Output |
-|---|---|
-| Linux | `bundle/deb/*.deb`, `bundle/rpm/*.rpm` |
-| Windows | `bundle/nsis/*-setup.exe` |
-| macOS | `bundle/dmg/*.dmg` (and `bundle/macos/Debrief.app`) |
-
-Build the UI with `npm run build` (or `npm start`), not plain `npx ng build`: the npm scripts run
-[`app/scripts/build-info.mjs`](../app/scripts/build-info.mjs), which passes the commit and build date to
-the About dialog (`--define DEBRIEF_BUILD_INFO`); a plain `ng build` shows them as "unknown". `tauri build`
-and `tauri dev` use the npm scripts.
-
 ### Third-party notices
 
-`THIRD_PARTY_NOTICES.md` (bundled with the app and shown in *About Debrief*) and the texts compiled into
-the About dialog are generated, not edited by hand:
+`THIRD_PARTY_NOTICES.md` (shown in *About Debrief*) is generated, not edited by hand:
 
 ```sh
-scripts/notices.sh debrief      # from the repo root; needs cargo, node and cargo-about (installed if missing); --check verifies
+scripts/notices.sh debrief      # from the repo root; needs cargo, node and cargo-about; --check verifies
 ```
 
-It collects the Rust crate licences with `cargo-about` and the npm production dependencies from
-`package-lock.json`, writing `app/src-tauri/resources/THIRD_PARTY_NOTICES.md` and
-`app/src/app/about/generated/`. CI regenerates them and fails if the committed files are out of date;
-the installer builds regenerate them before bundling.
+It collects the Rust crate licences with `cargo-about` and writes `app/src-tauri/resources/THIRD_PARTY_NOTICES.md`.
+CI fails if the committed file is out of date.
 
-### Regenerating the screenshots
+### Screenshots
 
-The README screenshots are captured by a Playwright script against the browser build with the mock
-backend at 1440×900 and device pixel ratio 2, in both colour schemes (`name.png` is dark, `name-light.png` light). Views that
-are missing are skipped with a warning.
+The README pictures show the web version. New ones come with the GPUI version. The marketing images (`docs/images/debrief-*.svg` and PNGs) are
+finished files; the program that made them is gone (see Paddock's [ecosystem.md](../../../docs/ecosystem.md)).
 
-```sh
-cd app
-npm run e2e:install     # once: Playwright browsers
-npm run screenshots     # writes docs/screenshots/*.png
-```
+### Diagrams and the changelog
 
-The script is [`app/scripts/screenshots/capture.ts`](../app/scripts/screenshots/capture.ts); set
-`DEBRIEF_SHOT_PORT` to use another dev-server port, `DEBRIEF_SHOT_OUT` to write elsewhere, `DEBRIEF_SHOT_THEMES=dark` (or `light`)
-for one scheme and `DEBRIEF_SHOT_ONLY=home,jobs` for named shots. The marketing images (`docs/images/debrief-*.svg` and PNGs) are
-generated from these screenshots by Paddock's `docs/images/src/app-poster.mjs` (`PADDOCK_APPS=<parent of this checkout, named debrief>`).
-
-### Diagrams and What's new
-
-The `.drawio` sources are generated by the scripts in `docs/diagrams/src` (they need the Paddock checkout next to this repo): change a
-generator, run `docs/diagrams/src/generate.sh`, then `scripts/export-diagrams.sh` (draw.io desktop; on macOS it is found at
+Change a `.drawio` source in draw.io, then run `scripts/export-diagrams.sh` (draw.io desktop; on macOS it is found at
 `/Applications/draw.io.app`) and commit the `.drawio` files and the SVGs in `docs/diagrams/svg/` together. The 2x PNGs it writes
-under `docs/diagrams/png/` are git-ignored. `CHANGELOG.md` is curated by hand and feeds
-*Help ▸ What's new*: after editing it run `npm run whats-new` in `app/` (`npm start` and `npm run build` do it too) and
-commit the regenerated `app/src/app/whats-new/changelog.generated.ts`; a node test fails when it is stale.
+under `docs/diagrams/png/` are git-ignored. `CHANGELOG.md` is curated by hand.
 
 ### App icon
 
-The icon set is not drawn in this repo. It comes from Paddock's `icons/debrief` (the family's isometric icon) and is copied in by
-`node icons/tools/install.mjs` (run in the Paddock checkout): `app/src-tauri/icons` (the Tauri set and the tray PNGs the tray code embeds),
-the in-app copies under `app/public`, and `docs/images/debrief-icon.svg` for the README header. `install.mjs --check` (and the `check-icons`
-script) fail when a copy differs from the build. Never run `tauri icon` on a local source and never keep a local icon source: it would
-revert the family icon. To change the icon, change it in Paddock (`icons/tools/iso-family.mjs`), rebuild there and install again. The in-app logo (title bar, About) is the component
-[`app/src/app/shared/app-logo.ts`](../app/src/app/shared/app-logo.ts), which shows the installed master `app/public/brand/debrief-macos.svg`;
-the favicon and the splash use `app/public/favicon.ico` (the 16, 32 and 48 frames). Check any change at 16 px on a light and a dark taskbar.
+The icon set is not drawn here. It comes from Paddock's `icons/debrief`, the family's isometric icon: `app/src-tauri/icons` (the app's icons and
+the pictures that the tray code embeds) and `docs/images/debrief-icon.svg` for the README header. Never keep a local icon source: it would
+revert the family icon. No icon can be made or changed until the tools exist in Rust: Paddock's [icons/README.md](../../../icons/README.md) says how they were made and at which commit the programs stand.
 
 ## Testing and quality gates
 
@@ -203,7 +128,6 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo nextest run --workspace
 cargo test --workspace --doc
 cargo deny --workspace check
-(cd app && npm audit --omit=dev --audit-level=high && npx ng build)
 ```
 
 ### Before a push to main or a tag: the local gate matches CI
@@ -217,31 +141,20 @@ or a tag, also run:
 env -u DYLD_LIBRARY_PATH cargo nextest run --workspace --no-fail-fast
 # the app library without test-only features (cargo test unifies them; a real build does not)
 cargo check -p debrief-app --lib
-# Linux: CI's Linux job and e2e legs on the Linux runner. Note 2026-11-26: scripts/ci/smoke-linux-docker.sh and e2e-linux-local.sh
+# Linux: CI's Linux job on the Linux runner. Note 2026-11-26: scripts/ci/smoke-linux-docker.sh and e2e-linux-local.sh
 # (a local container) are removed; no container or VM runs on this Mac (user decision, docs/rules.md rule 101).
 ```
 
-The full suites (Chromium and WebKit) run once on the combined result before a build or tag (Paddock rule 3); in a
+The full suite runs once on the combined result before a build or tag (Paddock rule 3); in a
 branch, only the affected tests. For a fast iterate loop on Linux use a native arm64 Ubuntu machine (OrbStack) with
 the CI job's packages, and the x86 CI image only to confirm.
 
-- **Coverage targets:** `debrief-core` ≥ 99% lines (`cargo llvm-cov -p debrief-core --summary-only`); Angular
-  ≥ 80% lines overall and close to 100% for stores, services and pure utilities.
+- **Coverage targets:** `debrief-core` ≥ 99% lines (`cargo llvm-cov -p debrief-core --summary-only`).
 - **Engine end-to-end tests** run against [`samples/`](../samples/) (`crates/debrief-core/tests`).
-- **UI tests** are layered: Vitest + TestBed unit and component tests, and Playwright end-to-end flows
-  against the browser build (Chromium and WebKit, with accessibility checks and a production-CSP check):
-  `cd app && npm run e2e`.
-- **i18n:** `cd app && npm run i18n` extracts the
-  translations and regenerates the pseudo-locale, and CI fails on duplicate message ids or an
-  out-of-date pseudo-locale.
 - **Desktop rules the build enforces:** child processes start through `debrief_core::process::quiet_command`
-  (no console window on Windows; `clippy.toml` disallows `Command::new`), and every Tauri command that
-  builds a window is `async` (a window built from a synchronous command stays white on Windows;
-  `app/src-tauri/tests/it/window_commands.rs`).
+  (no console window on Windows; `clippy.toml` disallows `Command::new`).
 - **Commit messages** are checked against Conventional Commits by Paddock's shared lint (`./dev conformance commit-lint`: subject at most 100 characters, no co-author or AI attribution, a re-land names what it reverts). CI lints ranges through the root `commits` job and C23.
-- **Real-app smoke tests** drive the built Tauri app with WebdriverIO and `tauri-driver`
-  (`cd app && npm run e2e:tauri:build && npm run e2e:tauri`; Windows and Linux). Checks that need a
-  real desktop are in [docs/testing-manual.md](testing-manual.md).
+- Checks that need a real desktop are in [docs/testing-manual.md](testing-manual.md).
 - **Snapshot tests (insta)** pin the records each importer produces for the sample files
   (`crates/debrief-core/tests/it/snapshots`).
 - **Property tests (proptest)** assert that parsers never panic and that invariants hold;
@@ -271,10 +184,6 @@ the CI job's packages, and the x86 CI image only to confirm.
   [dev-setup.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/dev-setup.md).
 - **Linux linker:** CI's Linux test and smoke jobs link with mold (`CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`);
   on a Linux machine set it up as in Paddock's dev-setup.md. macOS keeps the default linker.
-- **Playwright** builds the production bundle once per run and every project (Chromium, WebKit) tests it under the Tauri
-  CSP. `DEBRIEF_E2E_PREBUILT=1` serves an existing `dist/` instead of building (CI builds in its own step). CI runs the full
-  suite in two shards (`--shard=1/2`, `--shard=2/2`); a branch runs only the related specs in Chromium:
-  `npx playwright test --project=chromium e2e/<spec>.e2e.ts`.
 
 ### Live search test
 
@@ -321,32 +230,12 @@ says so. There are no memory rlimits: they count address space that allocators r
 The query budget (300 MB) is measured on a release build, because unoptimised code keeps about 50 MB more resident: the
 `analysis_memory` test skips itself in debug builds and CI runs it with `cargo test --release` on Linux.
 
-### UI responsiveness rules
-
-- Dock panels are attached to Angular's change detection only while visible (`dock/angular-panel.ts`): a hidden
-  tab is not checked and its effects do not run until it is shown. A root store that queries the engine for a view
-  gates its effects on a `ConsumerGate` (`core/panel-visibility.ts`) that the views register with `gate.use()`.
-- Pointer moves publish at most once per animation frame (`FrameThrottle` in `shared/throttle.ts`); lines that
-  follow the pointer are drawn by a directive writing styles (`TimeCursorLine`), not by re-rendering the view.
-- Bursty work waits until the burst settles (`Debouncer`): bucket counts on resize (`shared/bucket-count.ts`,
-  also rounded to coarse steps; each chart sizes its own), grid pages while scrolling, the inspector's source context
-  while the selection moves. Failed requests are retried by Retry, never by the next scroll.
-- Mock backends are reached only through `browserMocks()` (`core/mock-registry.ts`); `mock-backends.ts` is loaded
-  dynamically before bootstrapping outside Tauri, so the desktop app never loads mock code. Never import a mock
-  backend statically from app code.
-
 ### Error snapshot capture
 
-The picture in an error snapshot is taken by the platform webview, not drawn by the page (ADR 0034,
-`app/src-tauri/src/window_capture/`): WebView2 `CapturePreview` on Windows, `WKWebView takeSnapshot` on macOS,
-WebKitGTK `get_snapshot` on Linux. The platform callback only copies bytes (macOS: an uncompressed BMP); decoding,
-scaling and PNG/JPEG encoding run on a blocking worker (`window_capture::bound`, unit-tested on every OS) and the
-result is at most 1600 px wide (on macOS at most the window's width in points, so a Retina capture is stored at
-logical size) and 3 MiB. Any failure (unsupported platform, the webview refusing, the 10 s timeout, undecodable or
-oversized data) saves the snapshot with a placeholder picture and "No screenshot: …". On macOS WebKit draws nothing
-for a window that is not on screen (minimised, covered, on another desktop), so such a window gets no picture. The platform halves need the
-real webview, so check them by hand on each OS: Tray → *Capture diagnostic screenshot*, then *View ▸ Diagnostics ▸ Error
-snapshots* (manual test 24 in [testing-manual.md](testing-manual.md)).
+Whoever shows the windows takes the picture of an error snapshot (ADR 0034). `app/src-tauri/src/window_capture/` bounds and encodes it on
+a blocking worker (`window_capture::bound`, unit-tested on every OS): at most 1600 px wide and 3 MiB. A picture that can't be taken is not an
+error: the snapshot is saved without one and says "No screenshot: …" with the reason. The part that asked the platform's webview went with the
+web window; the GPUI version brings its own.
 
 ## CI/CD
 
@@ -354,17 +243,12 @@ Gitea Actions workflows live in [`.gitea/workflows/`](../.gitea/workflows/):
 
 - **`debrief.yml`** (formerly `build.yml`) runs on pushes to `main`, pull requests, `debrief-v*` tags, nightly (06:03 local, UTC+8, on `main`; schedule table in [docs/ci-schedules.md](../../../docs/ci-schedules.md)) and on
   demand (`workflow_dispatch`):
-  1. *check* (Linux): `cargo nextest run --profile ci` (and the doc tests), `fmt`, `clippy -D warnings`, `cargo-deny`, the commit-message
-     check (pull requests), the Angular build with `npm audit`, the i18n extraction check, `ng lint`,
-     unit tests with coverage, the Playwright end-to-end tests, and a check that the generated
-     third-party notices are up to date.
-  2. *real-app smoke* (Windows and Linux): builds the debug app and runs the `tauri-driver` tests.
-  3. *bundle* (matrix), only for `v*` tags, the nightly run and manual runs (not for pushes or pull
-     requests, so an installer breakage shows up within 24 hours): `.deb`/`.rpm` on `ubuntu-latest`,
-     the NSIS `-setup.exe` on `windows-latest` and `.dmg` on `macos-latest`, uploaded as run artifacts.
-  4. *release*: on a `v*` tag, creates a Gitea release with all installers, release notes
-     (git-cliff), CycloneDX SBOMs for the Rust and UI dependencies and the signed updater manifest
-     `latest.json` ([docs/releasing.md](releasing.md)).
+  1. *rust-lint*: `fmt`, `clippy -D warnings`.
+  2. *rust-test* (Linux) and *rust-test-macos*: `cargo nextest run --profile ci` and the doc tests.
+  3. *plugin-sdk*: the templates for plugin authors.
+  4. *licences*: `cargo-deny` and a check that the generated third-party notices are up to date.
+
+  No installer is built and nothing is released until the GPUI version (roadmap 1706). How it was done: [docs/releasing.md](releasing.md).
 - **`fuzz.yml`** fuzzes every parser nightly (and on demand) in five shards and uploads reproducers on failure.
 - **`bench.yml`** runs the engine benchmarks on pushes to `main` that change `crates/debrief-core`, nightly and
   on demand, and uploads the criterion report.
@@ -378,18 +262,9 @@ scope). Dependencies are updated by Renovate, which also pins CI actions to comm
 ```text
 .
 ├── AGENTS.md                      engineering rules for contributors and coding agents
-├── assets/icon/                   application icon (SVG and PNG)
 ├── app/
-│   ├── src/app/                   Angular 22 UI: shell, grid, timeline, inspector, analysis, profile,
-│   │                              markers, live, tools, projects, lifecycle, windowing, about, dock,
-│   │                              core (backend + mock)
-│   ├── src-tauri/                 Tauri 2 shell: commands, capabilities, per-window workspaces, window
-│   │                              manager, tray, background tasks, single instance, notifications,
-│   │                              lifecycle (safe mode, crash detection, sessions)
-│   ├── e2e/                       Playwright end-to-end tests (mock backend)
-│   ├── e2e-tauri/                 WebdriverIO + tauri-driver smoke tests of the real app
-│   └── scripts/                   README screenshot generator, build info for the About dialog,
-│                                  i18n/ (locale and pseudo-locale generator)
+│   └── src-tauri/                 the app's services, a library without windows: operations, windows, jobs, tray,
+│                                  notifications, lifecycle (safe mode, crash detection, sessions)
 ├── crates/
 │   ├── debrief-core/                  engine: importers, profile, query/ql, ports (the Store traits), workspace (reference
 │   │                              store), live, home, search_all, analysis, known issues, incident, playbooks, export,
@@ -437,8 +312,6 @@ scope). Dependencies are updated by Renovate, which also pins CI actions to comm
 ├── docs/                          architecture, roadmap, plugins, fuzzing, ADRs, draw.io diagrams, screenshots
 ├── fuzz/                          cargo-fuzz targets
 ├── samples/                       generated sample logs, profiler captures (profiling/) and an example profile
-├── scripts/
-│   ├── notices/                   third-party notices generator (cargo-about + npm)
-│   └── release/                   updater manifest (latest.json) generator
-└── .gitea/workflows/              CI (build with release, fuzz, bench, mutants)
+├── scripts/ci/                    checks of fixtures and leftovers, the libduckdb pins
+└── .gitea/workflows/              CI (tests, fuzz, bench, mutants)
 ```

@@ -40,7 +40,7 @@
 #               outputs as covered. Keep these few: each one is a known gap.
 #   requires    files that must exist for the check to be possible on this tree (a script that is on another branch, an installed
 #               tool folder). A missing one is NOT MEASURED ("not on this tree"), never a pass (ER-33).
-#   needs       ids of the prerequisites of docs/prerequisites.toml the check needs on a fresh worktree (node_modules, ui/dist, libduckdb,
+#   needs       ids of the prerequisites of docs/prerequisites.toml the check needs on a fresh worktree (node_modules, libduckdb,
 #               cargo-about): a NOT MEASURED result says `./dev worktree ready --needs <ids>`, and the push check makes them before its
 #               rows. A check never installs, downloads or builds one itself (ER-45); `generators::load` refuses an id the register does not
 #               declare (a fresh worktree lacked them five times: docs/lessons.md; the single `setup` strings said `npm ci` and bypassed
@@ -148,7 +148,7 @@ id = "npm-lock"
 what = "package-lock.json agrees with every workspace's package.json (npm ci would refuse it otherwise)"
 check = ["npm", "ci", "--dry-run", "--ignore-scripts"]
 regenerate = "npm install --package-lock-only --ignore-scripts   # then commit package-lock.json"
-paths = ["package.json", "package-lock.json", "ui/package.json", "ui/projects/*/package.json", "icons/package.json", "conformance/package.json", "apps/*/app/package.json"]
+paths = ["package.json", "package-lock.json", "conformance/package.json"]
 outputs = ["package-lock.json"]
 cost = "heavy"
 drift_marker = ["in sync", "Missing:", "Invalid:"]
@@ -181,126 +181,42 @@ paths = ["crates/Cargo.toml", "crates/*/Cargo.toml", "crates/Cargo.lock", "tools
 outputs = []
 cost = "heavy"
 
-# ---- message catalogues -------------------------------------------------------------------------------------------------
-
-[[generator]]
-id = "i18n-paddock-ui"
-what = "the shared UI's message catalogue and its pseudo-locale (messages.pd.xlf)"
-check = ["npm", "run", "i18n:check"]
-regenerate = "npm run i18n   # in ui/"
-cwd = "ui"
-paths = ["ui/projects/paddock-ui/**", "ui/projects/shell-demo/**", "ui/paddock-i18n.json", "ui/package.json"]
-outputs = ["ui/projects/paddock-ui/i18n/*", "ui/projects/shell-demo/src/locale/*"]
-cost = "fast"
-needs = ["ui-dist"]
-requires = ["node_modules/.bin/ng", "ui/dist/paddock-ui/package.json"]
-
 # ---- notices ---------------------------------------------------------------------------------------------------------------
 
 [[generator]]
 id = "notices-debrief"
-what = "apps/debrief/app/src-tauri/resources/THIRD_PARTY_NOTICES.md (cargo-about for the Rust crates, the lockfile for npm production dependencies)"
+what = "apps/debrief/app/src-tauri/resources/THIRD_PARTY_NOTICES.md (cargo-about over the Rust crates)"
 check = ["sh", "-c", "command -v cargo-about >/dev/null 2>&1 && [ \"$(RUSTUP_AUTO_INSTALL=0 cargo about --version | awk '{print $2}')\" = 0.9.2 ] || { echo 'cargo-about 0.9.2 is not installed (this check never installs it)' >&2; exit 6; }; bash scripts/notices.sh debrief --check"]
 regenerate = "bash scripts/notices.sh debrief   # then commit the file"
 reads = ["script:scripts/notices.sh"]
-requires = ["node_modules/@angular/core/package.json"]   # a full root `npm ci`: the production packages are read from node_modules (a partial install is NOT MEASURED)
-paths = ["apps/debrief/Cargo.lock", "apps/debrief/paddock.ci.json", "apps/debrief/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "package-lock.json", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
+paths = ["apps/debrief/Cargo.lock", "apps/debrief/paddock.ci.json", "apps/debrief/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
 outputs = ["apps/debrief/app/src-tauri/resources/THIRD_PARTY_NOTICES.md"]
 cost = "heavy"
-needs = ["node-modules", "cargo-about"]
+needs = ["cargo-about"]
 
 [[generator]]
 id = "notices-dyno"
-what = "apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md (cargo-about for the Rust crates, the lockfile for npm production dependencies)"
+what = "apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md (cargo-about over the Rust crates)"
 check = ["sh", "-c", "command -v cargo-about >/dev/null 2>&1 && [ \"$(RUSTUP_AUTO_INSTALL=0 cargo about --version | awk '{print $2}')\" = 0.9.2 ] || { echo 'cargo-about 0.9.2 is not installed (this check never installs it)' >&2; exit 6; }; bash scripts/notices.sh dyno --check"]
 regenerate = "bash scripts/notices.sh dyno   # then commit the file"
 reads = ["script:scripts/notices.sh"]
-requires = ["node_modules/@angular/core/package.json"]   # a full root `npm ci`: the production packages are read from node_modules (a partial install is NOT MEASURED)
-paths = ["apps/dyno/Cargo.lock", "apps/dyno/paddock.ci.json", "apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "package-lock.json", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
+paths = ["apps/dyno/Cargo.lock", "apps/dyno/paddock.ci.json", "apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
 outputs = ["apps/dyno/app/src-tauri/resources/THIRD_PARTY_NOTICES.md"]
 cost = "heavy"
-needs = ["node-modules", "cargo-about"]
+needs = ["cargo-about"]
 
 [[generator]]
 id = "notices-pitwall"
-what = "apps/pitwall/app/src-tauri/resources/THIRD_PARTY_NOTICES.md (cargo-about for the Rust crates, the lockfile for npm production dependencies)"
+what = "apps/pitwall/app/src-tauri/resources/THIRD_PARTY_NOTICES.md (cargo-about over the Rust crates)"
 check = ["sh", "-c", "command -v cargo-about >/dev/null 2>&1 && [ \"$(RUSTUP_AUTO_INSTALL=0 cargo about --version | awk '{print $2}')\" = 0.9.2 ] || { echo 'cargo-about 0.9.2 is not installed (this check never installs it)' >&2; exit 6; }; bash scripts/notices.sh pitwall --check"]
 regenerate = "bash scripts/notices.sh pitwall   # then commit the file"
 reads = ["script:scripts/notices.sh"]
-requires = ["node_modules/@angular/core/package.json"]   # a full root `npm ci`: the production packages are read from node_modules (a partial install is NOT MEASURED)
-paths = ["apps/pitwall/Cargo.lock", "apps/pitwall/paddock.ci.json", "apps/pitwall/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "package-lock.json", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
+paths = ["apps/pitwall/Cargo.lock", "apps/pitwall/paddock.ci.json", "apps/pitwall/app/src-tauri/resources/THIRD_PARTY_NOTICES.md", "conformance/src/notices/**", "conformance/bin/paddock-notices.mjs"]
 outputs = ["apps/pitwall/app/src-tauri/resources/THIRD_PARTY_NOTICES.md"]
 cost = "heavy"
-needs = ["node-modules", "cargo-about"]
+needs = ["cargo-about"]
 
 # ---- code generated from Rust (ts-rs, tables, specs) -------------------------------------------------------------------
-
-[[generator]]
-id = "debrief-whats-new"
-what = "Debrief's What's new data, generated from its CHANGELOG.md"
-check = ["node", "scripts/whats-new.mjs", "--check"]
-regenerate = "npm run whats-new   # in apps/debrief/app"
-cwd = "apps/debrief/app"
-paths = ["apps/debrief/CHANGELOG.md", "apps/debrief/app/scripts/whats-new.mjs", "apps/debrief/app/src/app/whats-new/**"]
-outputs = ["apps/debrief/app/src/app/whats-new/changelog.generated.ts"]
-cost = "fast"
-
-[[generator]]
-id = "ts-dyno-widgets"
-what = "Dyno's widget wire types and golden tables for the UI, generated from dyno-core"
-check = ["cargo", "test", "-p", "dyno-core", "--lib", "widgets::"]
-build = ["cargo", "test", "--no-run", "-p", "dyno-core", "--lib"]
-regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run -p dyno-core --lib widgets::   # in apps/dyno"
-cwd = "apps/dyno"
-paths = ["apps/dyno/crates/dyno-core/**", "apps/dyno/Cargo.lock", "crates/paddock-widgets/**"]
-outputs = ["apps/dyno/app/src/app/core/generated/*.ts"]
-cost = "heavy"
-drift_marker = ["test result: FAILED"]
-
-[[generator]]
-id = "ts-pitwall-widgets"
-what = "Pitwall's widget wire types for the UI, generated from pitwall-core"
-check = ["cargo", "test", "-p", "pitwall-core", "--lib", "widgets::generated"]
-build = ["cargo", "test", "--no-run", "-p", "pitwall-core", "--lib"]
-regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run -p pitwall-core --lib widgets::generated   # in apps/pitwall"
-cwd = "apps/pitwall"
-paths = ["apps/pitwall/crates/pitwall-core/**", "apps/pitwall/Cargo.lock", "crates/paddock-widgets/**"]
-outputs = ["apps/pitwall/app/src/app/core/generated/*.ts"]
-cost = "heavy"
-drift_marker = ["test result: FAILED"]
-
-[[generator]]
-id = "ts-dyno-shell"
-what = "Dyno's command names and dialog contracts for the UI, generated from its command and dialog tables"
-check = ["cargo", "test", "--test", "shell"]
-build = ["cargo", "test", "--no-run", "--test", "shell"]
-regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run --test shell   # in apps/dyno/app/src-tauri"
-cwd = "apps/dyno/app/src-tauri"
-paths = ["apps/dyno/app/src-tauri/**", "apps/dyno/crates/**/*.rs", "crates/paddock-commands/**", "crates/paddock-dialogs/**", "crates/paddock-shell/**"]
-outputs = ["apps/dyno/app/src/app/generated/*.ts"]
-cost = "heavy"
-drift_marker = ["test result: FAILED"]
-
-[[generator]]
-id = "ts-shared-crates"
-what = "the shared crates' TypeScript (ts-rs types, command names, dialog contracts, fixtures), command_names.rs and window-classes.toml, each written by its crate's `generated` test"
-check = ["cargo", "test", "--workspace", "--all-features", "--lib", "generated"]
-build = ["cargo", "test", "--no-run", "--workspace", "--all-features", "--lib"]
-regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run -p <crate> --all-features --lib generated   # in crates; the failing test names the crate"
-cwd = "crates"
-paths = ["crates/**/*.rs", "crates/**/Cargo.toml", "crates/Cargo.lock", "ui/projects/paddock-ui/**/generated/**"]
-outputs = ["ui/projects/paddock-ui/**/generated/*.ts", "crates/*/permissions/window-classes.toml", "crates/*/src/command_names.rs"]
-cost = "heavy"
-drift_marker = ["test result: FAILED"]
-
-[[generator]]
-id = "tauri-permissions"
-what = "the Tauri permission files of the shared plugin crates (permissions/autogenerated and schemas), rewritten by their build scripts from the command tables"
-manual = "a check must build in a throwaway worktree so the checkout is never touched; that mechanism is WP-2's (pre-push) shared helper, which is in train 7 and not on main yet. Follow-up (train 8): move this entry onto that helper and give it a check"
-regenerate = "cargo check -p paddock-shell -p paddock-workbench   # in crates; commit what the build rewrites"
-paths = ["crates/paddock-shell/**", "crates/paddock-workbench/**", "crates/paddock-commands/**"]
-outputs = ["crates/*/permissions/autogenerated/**", "crates/*/permissions/schemas/schema.json"]
-cost = "heavy"
 
 [[generator]]
 id = "service-files"
@@ -309,15 +225,6 @@ manual = "each app's own tests write its files (they run in that app's workspace
 regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run   # in the Cargo workspace that holds the file (apps/<app>, apps/<app>/app/src-tauri): its tests rewrite every generated file they compare; use this, not a command an older file header names"
 paths = ["apps/**/src-tauri/linux/*.service", "apps/**/src-tauri/macos/*.plist", "apps/**/src-tauri/windows/installer-hooks.nsh", "crates/paddock-service/**"]
 outputs = ["apps/**/src-tauri/linux/*.service", "apps/**/src-tauri/macos/*.plist", "apps/**/src-tauri/windows/installer-hooks.nsh"]
-cost = "heavy"
-
-[[generator]]
-id = "dyno-world-map"
-what = "Dyno's world-map data, built from Natural Earth by scripts/build-world-map.mjs"
-manual = "the script reads a downloaded Natural Earth file, so a check would need the network"
-regenerate = "node apps/dyno/scripts/build-world-map.mjs <natural-earth.geojson>"
-paths = ["apps/dyno/scripts/build-world-map.mjs", "apps/dyno/app/src/app/features/map/world-map.data.ts"]
-outputs = ["apps/dyno/app/src/app/features/map/world-map.data.ts"]
 cost = "heavy"
 
 [[generator]]
@@ -424,16 +331,3 @@ paths = [
 outputs = []
 cost = "heavy"
 drift_marker = ["test result: FAILED"]
-
-# ---- icons and drawings --------------------------------------------------------------------------------------------------
-
-[[generator]]
-id = "icons"
-what = "the built family icons installed in the apps and the docs (icons/tools/install.mjs)"
-check = ["node", "icons/tools/install.mjs", "--check"]
-regenerate = "node icons/tools/install.mjs   # after `node icons/tools/build.mjs` when a design changed"
-paths = ["icons/**", "apps/*/app/src-tauri/icons/**", "apps/*/app/public/**", "docs/images/src/icons/*", "apps/*/docs/images/*-icon.svg"]
-outputs = ["apps/*/app/src-tauri/icons/**", "docs/images/src/icons/*", "apps/*/docs/images/*-icon.svg"]
-cost = "fast"
-requires = ["node_modules/.package-lock.json"]
-

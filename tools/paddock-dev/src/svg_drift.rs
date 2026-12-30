@@ -58,7 +58,7 @@ const EXPORT_ARGS: [&str; 8] = [
 /// folder that keeps its SVGs elsewhere.
 pub const EXPORT_DIRS: [(&str, &str); 2] = [
     ("apps/sighter/docs/diagrams", "apps/sighter/docs/images/diagrams/svg"), // its export script is run with out-dir docs/images/diagrams
-    ("docs/images/src/drawio", "docs/images"),                               // integrations.mjs copies the two family drawings out
+    ("docs/images/src/drawio", "docs/images"),                               // the two family drawings
 ];
 
 /// Folders whose `.drawio` files are sources only and have no committed export on purpose.
@@ -325,7 +325,9 @@ pub fn regenerate(drawio: &str, files: &BTreeSet<String>) -> String {
     let dir = dir_of(drawio);
     let name = stem_of(drawio);
     if dir == "docs/images/src/drawio" {
-        return "node docs/images/src/integrations.mjs".to_string();
+        return format!(
+            r#"out=$(mktemp -d) && diagrams/scripts/export-diagrams.sh "$PWD/{dir}" "$out" {name} && cp "$out/svg/{name}.svg" docs/images/{name}.svg"#
+        );
     }
     if let Some(rest) = dir.strip_prefix("apps/")
         && let Some((app, inner)) = rest.split_once('/')

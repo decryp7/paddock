@@ -786,7 +786,7 @@ mod tests {
         );
     }
 
-    /// The wire contract (ER: one declared definition, checked on both sides): the UI's `jobs.spec.ts` parses the same file.
+    /// The recorded form of every event; the web page's test parsed the same file until roadmap 1706.
     #[test]
     fn every_event_variant_serialises_to_the_shared_fixture() {
         let events = vec![

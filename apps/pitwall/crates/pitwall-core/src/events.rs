@@ -54,7 +54,7 @@ pub enum Severity {
     Error,
 }
 
-/// One event (`PitwallEvent` in `api.types.ts`).
+/// One event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {

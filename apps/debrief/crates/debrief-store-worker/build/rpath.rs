@@ -11,8 +11,7 @@ pub const PRODUCT_NAME: &str = "Debrief";
 
 /// The run paths for a Cargo `target_os`, most specific location first:
 ///
-/// - next to the worker (`@executable_path`, `$ORIGIN`): `cargo run`/dev builds, where build-sidecars.mjs copies
-///   the library beside the built worker;
+/// - next to the worker (`@executable_path`, `$ORIGIN`): a build whose library lies beside the worker;
 /// - the installed resource folder `lib/`: `Debrief.app/Contents/Resources/lib` from
 ///   `Contents/MacOS/`, and `/usr/lib/Debrief/lib` from `/usr/bin/` in the deb and rpm packages (and the AppImage's
 ///   `usr/` tree).

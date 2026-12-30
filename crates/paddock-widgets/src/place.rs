@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use crate::error::WidgetError;
 use crate::grid::{Rect, SizeRule, Steps};
 
-ts! {
 /// The place of a placement on a flow surface: columns it spans.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,7 +22,6 @@ pub struct Span {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cells {
     /// Where it is.
-    #[cfg_attr(any(test, feature = "ts"), ts(flatten))]
     pub rect: Rect,
 }
 
@@ -65,7 +63,6 @@ pub enum KindSize {
         /// Default height.
         default_h: u8,
     },
-}
 }
 
 // A rectangle on the wire is the rectangle itself (`x`, `y`, `w`, `h`), in every format.

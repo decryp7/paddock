@@ -17,7 +17,7 @@
 #            `app:<name>` for `apps/<name>`, found by its contract file
 # [paths]    the folders and file names the adapters read: workflows, actions, apps, contract, script_folders, node_tests, e2e,
 #            checkout, root_spellings
-# [hash]     runner_configs (the nextest, Vitest and Playwright files that select and run a node), contracts (the files whose command
+# [hash]     runner_configs (the nextest and Playwright files that select and run a node), contracts (the files whose command
 #            lines run a node's phases), image_files (what pins the CI image), workspace_files (the lockfile and root manifest of a
 #            Cargo package's workspace folder) and cargo_config_folders (the `.cargo` folders from that folder up): added to a node's
 #            input hash (§5, WP-7; ADR 0116 §2)
@@ -40,10 +40,6 @@ folder = "crates"
 [[project]]
 id = "kit"
 folder = "kit"
-
-[[project]]
-id = "ui"
-folder = "ui"
 
 [[project]]
 id = "conformance"
@@ -106,7 +102,7 @@ reaches = ["all"]
 
 [[input]]
 name = "npm-root"
-files = ["/package.json", "/.npmrc", "/.nvmrc", "tsconfig/**"]
+files = ["/package.json", "/.npmrc", "/.nvmrc"]
 reaches = ["all"]
 
 [[input]]
@@ -145,14 +141,6 @@ reaches = ["project:paddock-dev", "project:conformance"]
 name = "gates-register"
 files = ["docs/gates.toml"]
 reaches = ["project:paddock-dev", "project:conformance"]
-
-[[input]]
-# The two ui configs a paddock-dev test reads as text (tests/it/test_results_producers.rs: every Angular config of the
-# tree adds the JSON results reporter, ui's included). The files keep their owner (ui); a change to them also plans paddock-dev's tests.
-name = "test-results-producer-configs"
-files = ["ui/angular.json"]
-reaches = ["project:paddock-dev"]
-adds = true
 
 [[input]]
 # The register of kept folders names each with a text that must stand there (ELSEWHERE in kept_folders/register_tests.rs).
@@ -232,12 +220,6 @@ name = "os-removals"
 files = ["docs/os-removals.toml"]
 reaches = ["project:paddock-dev"]
 
-# The register of test time limits (user decision 392): ui/vitest-preset.mts reads it.
-[[input]]
-name = "test-time-limits"
-files = ["docs/test-time-limits.json"]
-reaches = ["project:ui"]
-
 [[input]]
 name = "design-docs"
 files = ["docs/design-guide.md", "docs/benchmarks.md", "docs/benchmarks/**"]
@@ -250,7 +232,7 @@ reaches = ["project:tools"]
 
 [[input]]
 name = "changelogs"
-files = ["apps/*/CHANGELOG.md", "crates/*/CHANGELOG.md", "ui/projects/*/CHANGELOG.md", "apps/*/vendor/**/*.md"]
+files = ["apps/*/CHANGELOG.md", "crates/*/CHANGELOG.md"]
 reaches = ["owner"]
 
 [[input]]
@@ -273,12 +255,12 @@ reaches = ["project:paddock-dev"]
 [[input]]
 name = "scripts"
 files = ["scripts/**"]
-reaches = ["project:tools", "project:ui"]
+reaches = ["project:tools"]
 
 [[input]]
 name = "ci-image"
 files = ["ci-image/**"]
-reaches = ["project:ci-image", "project:ui", "project:tools"]
+reaches = ["project:ci-image", "project:tools"]
 
 [[input]]
 name = "workflow-templates"
@@ -287,8 +269,7 @@ reaches = ["project:conformance", "project:crates"]
 
 [[input]]
 name = "diagram-sources"
-# diagrams/tools: the generators the diagram sources import (Debrief's docs/diagrams/src, `node diagrams/tools/apply-accent.mjs`).
-files = ["diagrams/**/*.xml", "diagrams/scripts/**", "diagrams/tools/**"]
+files = ["diagrams/**/*.xml", "diagrams/scripts/**"]
 reaches = ["project:tools"]
 
 [[input]]
@@ -360,8 +341,8 @@ reaches = ["project:paddock-dev"]
 adds = true
 
 [[input]]
-# An app's icon sources (icons/<app>/) are installed into that app (icons/tools/install.mjs): the app named by the second path
-# segment; a folder that names no app (icons/archive, icons/tools) reaches none through this input.
+# An app's icon sources (icons/<app>/) are copied into that app: the app named by the second path segment; a folder that names no
+# app (icons/archive) reaches none through this input.
 name = "icon-sources"
 files = ["icons/*/**"]
 reaches = ["app:{1}"]
@@ -381,10 +362,9 @@ reach = "release"
 adds = true
 
 [[input]]
-# The npm manifest and lockfile at the root (rule 54, decision 784 (e)): they bring @tauri-apps/cli, the program that makes the bundles, and
-# the front end the bundles hold, so a change can break a bundle. Measured on main 2026-12-20: 0 changes to either file in the last 30 days
-# (585 first-parent commits), so every one is rare and worth the Windows and macOS builds. If Renovate brings more of them, narrow this to the
-# lock lines of @tauri-apps/* (the `npm-lock` extractor) then, not now.
+# The npm manifest and lockfile at the root (rule 54, decision 784 (e)): they brought @tauri-apps/cli, the program that made the bundles, and
+# the front end in them. No bundle holds either since roadmap 1706; whether this entry goes is for the bundler of the GPUI apps (1597). Measured on main 2026-12-20: 0 changes to either file in the last 30 days
+# (585 first-parent commits), so every one is rare and worth the Windows and macOS builds.
 name = "installer-npm-tree"
 files = ["/package.json", "/package-lock.json"]
 reaches = ["apps"]
@@ -401,23 +381,10 @@ reach = "release"
 adds = true
 
 [[input]]
-name = "icon-tools"
-files = ["icons/tools/**", "icons/package.json"]
-reaches = ["apps"]
-adds = true
-
-[[input]]
 name = "notices"
 files = ["scripts/notices.sh", "templates/repo/about.toml", "conformance/src/notices/**"]
 reaches = ["apps"]
 adds = true
-
-[[input]]
-name = "generated-bindings"
-files = ["ui/**/generated/*.ts", "ui/**/generated/*.json"]
-reaches = ["project:crates"]
-adds = true
-except = ["**/public-api.ts", "**/ng-package.json"]
 
 [[input]]
 name = "test-guards"
@@ -430,10 +397,6 @@ except = ["**/node_modules/**"]
 [[owner]]
 paths = ["docs/**", "diagrams/**", "*.md", "LICENSE*", ".gitea/**/*.md"]
 node = "doc"
-
-[[owner]]
-paths = ["spikes/**"]
-node = "none"
 
 [[owner]]
 paths = [".gitignore", ".editorconfig", ".DS_Store", ".gitea/ISSUE_TEMPLATE/**"]
@@ -466,7 +429,7 @@ test-cache-shadow = ["crates"]   # the shadow report reads the crates workspace'
 dev-tool-prebuild = ["paddock-dev"] # the Windows ./dev built early: an optional job with no plan output (ADR 0126)
 
 [hash]
-runner_configs = ["**/.config/nextest.toml", "**/vitest.config.*", "**/playwright.config.*", "**/angular.json"]
+runner_configs = ["**/.config/nextest.toml", "**/playwright.config.*"]
 contracts = ["paddock.ci.json"]
 image_files = ["ci-image/VERSION", "ci-image/Dockerfile"]
 workspace_files = ["Cargo.lock", "Cargo.toml"]

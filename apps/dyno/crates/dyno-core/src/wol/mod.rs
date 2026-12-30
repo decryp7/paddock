@@ -195,7 +195,7 @@ impl std::fmt::Debug for SecureChange {
     }
 }
 
-/// Checks what the UI sent against `saved` (the agent re-validates whatever the webview says). The message says what to fix.
+/// Checks what the UI sent against `saved` (the agent re-validates whatever a window says). The message says what to fix.
 pub fn validate_input(input: &WolDeviceInput, saved: &[WolDevice]) -> Result<ValidDevice, String> {
     let name = input.name.trim();
     if name.is_empty() {

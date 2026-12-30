@@ -102,7 +102,7 @@ pub async fn ai_status(app: App) -> Ai<AiStatus> {
 // Every use case runs as a background AI job (one at a time, queued FIFO): `ai_start` returns the job at once, its
 // answer is the job's result (`jobs_result`, or `jobs_wait` while a dialog shows its progress), and a notification
 // with View tells the user when it is ready. Proposals go out as the tagged `Proposal` (`"kind": "pipeline"`, ...):
-// the UI picks the evidence and the Apply action by `kind` (api contract: `Proposal` in app/src/app/ai/ai.types.ts).
+// the UI picks the evidence and the Apply action by `kind`.
 
 /// Starts a use case as a background AI job and returns its id at once. `request` is an `AiRequest` (`op`:
 /// `explain`, `summarize`, `rootCauses`, `regex`, `profile`, `pipeline`, `markers`, `extractors`, `query`,

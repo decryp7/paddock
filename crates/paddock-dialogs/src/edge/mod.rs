@@ -1,24 +1,8 @@
-//! The per-OS edges of the dialog size state machine (ADR 0043 §3 and §4): thin adapters that read what only the OS
-//! knows (the window's DPI, its visible frame, its monitor's work area) in **physical px**, and turn it into the
+//! The per-OS edges of the dialog size state machine (ADR 0043 §3 and §4): what only the OS
+//! knows (the window's DPI, its visible frame, its monitor's work area) in **physical px**, turned into the
 //! logical [`Env`] that [`SizeState`](crate::size::SizeState) decides with. Every decision that can be made without a
-//! window is a pure function here (compiled and tested on every OS); the Windows and Linux modules only call the OS
-//! and feed these functions.
-//!
-//! * [`windows`] (Windows): `GetDpiForWindow`, `AdjustWindowRectExForDpi`, `DWMWA_EXTENDED_FRAME_BOUNDS`,
-//!   `GetMonitorInfoW`, and a window subclass for `WM_SIZING`, `SC_SIZE`, `WM_GETDPISCALEDSIZE`, `WM_EXITSIZEMOVE`.
-//! * [`linux`] (Linux): the frame as outer minus inner, the work area from the monitor, and the X11 or Wayland rules.
-
-#[cfg(all(feature = "tauri", target_os = "linux"))]
-pub mod linux;
-// The mock runtime has no native windows: there is nothing to observe, and `ns_window` would hand out a dangling pointer.
-#[cfg(all(
-    feature = "tauri",
-    target_os = "macos",
-    not(any(test, feature = "mock-runtime"))
-))]
-pub mod macos;
-#[cfg(all(feature = "tauri", windows))]
-pub mod windows;
+//! window is a pure function here (compiled and tested on every OS). The parts that call the OS went with the Tauri
+//! windows and are built again for GPUI (roadmap 1706).
 
 use crate::contract::Size;
 use crate::size::{Env, physical};
@@ -173,7 +157,7 @@ impl DisplayServer {
         }
     }
 
-    /// Whether `set_position` and `keep_on_monitor` do anything.
+    /// Whether the program can place a window itself.
     pub fn can_place(self) -> bool {
         self == DisplayServer::X11
     }

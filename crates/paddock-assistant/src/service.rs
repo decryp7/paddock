@@ -72,12 +72,10 @@ impl AssistantConfig {
 
 /// A question.
 #[derive(Debug, Clone, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SendRequest {
     /// The conversation to continue; none starts a new one.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub conversation_id: Option<String>,
     /// What the user typed.
     pub text: String,
@@ -89,13 +87,11 @@ pub struct SendRequest {
     pub allow_write: bool,
     /// What the question carries besides its text, by reference (ADR 0023 WP-2b; at most [`MAX_ATTACHMENTS`]).
     #[serde(default)]
-    #[cfg_attr(test, ts(as = "Option<Vec<Attachment>>", optional))]
     pub attachments: Vec<Attachment>,
     /// Whether the conversation this question starts is saved (ADR 0023 D3: "Don't save this chat" sends `false`); a
     /// follow-up keeps its conversation's choice. Left out: `true`. A store that keeps every conversation one way ignores it
     /// ([`Conversations::create_saved`]).
     #[serde(default = "saved_by_default")]
-    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
     pub save: bool,
 }
 
@@ -105,7 +101,6 @@ fn saved_by_default() -> bool {
 
 /// The answer to a send: the turn runs on and reports through events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SendAck {
     /// The conversation (new or continued).
@@ -114,7 +109,6 @@ pub struct SendAck {
 
 /// What the UI needs to know about the assistant besides the conversations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantInfo {
     /// The provider's name ("Pitwall (qwen3-8b)").

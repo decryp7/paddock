@@ -116,7 +116,7 @@ test('every run step of an action names its shell; every script it runs exists; 
 });
 
 test('the scripts the actions run are executable programs of this package', () => {
-  for (const f of ['plan.mjs', 'release-notes.mjs', 'install-test-browser.mjs']) assert.ok(existsSync(join(PADDOCK, 'conformance/ci', f)), f);
+  for (const f of ['plan.mjs', 'install-test-browser.mjs']) assert.ok(existsSync(join(PADDOCK, 'conformance/ci', f)), f);
 });
 
 const workflows = workflowFiles().filter((f) => f.startsWith('app-'));
@@ -459,7 +459,7 @@ test('a failed toolchain install fails the step with a message that names the ca
 // implementation). A job without the read credential builds ./dev from source: the dev script decides that, not a step of the action.
 test('setup-rust runs ./dev ci setup-rust on every run and keeps no shell copy of the compile-cache steps', () => {
   const text = read(join(ACTIONS, 'setup-rust', 'action.yml'));
-  const dev = text.slice(text.indexOf('- name: Compile cache and Tauri libraries'));
+  const dev = text.slice(text.indexOf('- name: Compile cache'));
   assert.match(dev, /if \[ -n "\$\{PADDOCK_DEV:-\}" \]; then\n\s+"\$PADDOCK_DEV" ci setup-rust /, 'the tool job-isolation pinned, not a second fetch');
   assert.match(dev, /bash "\$\{\{ github\.action_path \}\}\/\.\.\/\.\.\/\.\.\/dev" ci setup-rust /);
   assert.doesNotMatch(text, /kit\.sh|dev-tool-cache\.sh" no-download|PADDOCK_DEV_DOWNLOAD=0/, 'no step decides the download rule: the dev script does');
@@ -467,7 +467,7 @@ test('setup-rust runs ./dev ci setup-rust on every run and keeps no shell copy o
     assert.doesNotMatch(text, new RegExp(`- name: ${gone}\\n`), `${gone}: the shell copy is gone`);
   }
   // The toolchain comes before the first ./dev of the action (./dev hashes and builds itself with it).
-  assert.ok(text.indexOf('- name: Rust toolchain') < text.indexOf('- name: Compile cache and Tauri libraries'));
+  assert.ok(text.indexOf('- name: Rust toolchain') < text.indexOf('- name: Compile cache'));
 });
 
 // Review of ci-in-rust step 1 (P1): ci.yml's wiki, throttle and crates jobs ran setup-rust's ./dev without the tag rule, so a rule 54
@@ -812,24 +812,21 @@ test('every app workspace has a nextest ci profile with one retry and no time li
   }
 });
 
-test('app-gates tests last-packages apart on Linux only, and a host leg leaves them out of clippy and tests; no doc tests run', () => {
+test('app-gates lints and tests the whole workspace unless a host leg names its packages; no doc tests run', () => {
   const gates = read(join(ACTIONS, 'app-gates', 'action.yml'));
-  assert.match(gates, /for pkg in \$LAST_PACKAGES; do exclude\+=\(--exclude "\$pkg"\); last\+=\(-p "\$pkg"\); done/, 'one list feeds the exclusions and the separate run');
   assert.match(gates, /scope=\(--workspace\)/, 'the default scope is the whole workspace');
-  assert.match(gates, /sel=\("\$\{scope\[@\]\}" \$\{exclude\[@\]\+"\$\{exclude\[@\]\}"\}/, 'the workspace run never includes them');
-  assert.match(gates, /if \[ "\$RUNNER_OS" = Linux \] && \[ \$\{#last\[@\]\} -gt 0 \]; then\n\s+sel=\(\$\{last\[@\]\+"\$\{last\[@\]\}"\}/, 'Linux runs them after the rest');
-  assert.match(gates, /step check "Clippy" cargo clippy "\$\{scope\[@\]\}" \$\{hostexclude\[@\]\+"\$\{hostexclude\[@\]\}"\}/, 'clippy: excluded on a host only');
+  assert.match(gates, /sel=\("\$\{scope\[@\]\}" /, 'the tests take it');
+  assert.match(gates, /step check "Clippy" cargo clippy "\$\{scope\[@\]\}" --all-targets -- -D warnings/, 'clippy takes it');
   assert.doesNotMatch(gates, /cargo test\b[^\n]*--doc/, 'doc tests are off (crates/README.md, "Doctests")');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /rust-checks: \$\{\{ matrix\.rust_checks \}\}/, 'ci.yml hands rustChecks to app-gates');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /host-rust-checks: \$\{\{ matrix\.host_rust_checks \}\}/, 'ci.yml hands hostRustChecks to app-gates');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /notices: \$\{\{ matrix\.notices \}\}/, 'ci.yml hands the notices check to app-gates');
-  assert.match(read(join(WORKFLOWS, 'ci.yml')), /last-packages: \$\{\{ matrix\.last_packages \}\}/, 'ci.yml hands the contract field to app-gates');
 });
 
 test('hostTests (OS-scoped tests): a host leg builds and tests only its packages, Linux never does, and the nightly runs everything', () => {
   const gates = read(join(ACTIONS, 'app-gates', 'action.yml'));
   assert.match(gates, /if \[ "\$RUNNER_OS" != Linux \] && \[ "\$TESTS_ONLY" != true \]; then\n\s+if \[ -n "\$HOST_PACKAGES" \]/, 'only a host leg that is not a rerun of failed tests is scoped');
-  assert.match(gates, /for pkg in \$HOST_PACKAGES; do scope\+=\(-p "\$pkg"\); done; exclude=\(\); hostexclude=\(\)/, '--exclude only goes with --workspace');
+  assert.match(gates, /for pkg in \$HOST_PACKAGES; do scope\+=\(-p "\$pkg"\); done$/m, 'the packages it names');
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   assert.match(ci, /host-packages: \$\{\{ matrix\.host_packages \}\}/, 'ci.yml hands the packages to app-gates');
   assert.match(ci, /host-filter: \$\{\{ matrix\.host_filter \}\}/, 'ci.yml hands the filterset to app-gates');
@@ -847,7 +844,7 @@ test('hostTests (OS-scoped tests): a host leg builds and tests only its packages
 
 test('app-gates reports every failed check: the steps after a failed check still run', () => {
   const gates = read(join(ACTIONS, 'app-gates', 'action.yml'));
-  for (const name of ['Rust checks', 'Rust (', 'UI (', 'End-to-end tests']) {
+  for (const name of ['Rust checks', 'Rust (']) {
     const at = gates.indexOf(`- name: ${name}`);
     assert.ok(at > 0, name);
     assert.match(gates.slice(at, at + 300), /if: \$\{\{ !cancelled\(\) && env\.PADDOCK_JOB_ABORTED != '1' && steps\.prepare\.outcome != 'failure' && /, `${name} runs after an earlier check failed, but not after the job's setup (./dev marks it) failed`);
@@ -865,9 +862,8 @@ test('a kit app lists the OS legs its old workflow had, keeps its build folder o
       assert.match(read(join(dir, '.cargo', 'config.toml')), /^include = \[\{ path = "ci\.toml", optional = true \}\]$/m, `${app}: .cargo/config.toml includes the job's build folder`);
       assert.match(read(join(PADDOCK, 'apps', app, '.gitignore')), /^\.cargo\/ci\.toml$/m, `${app}: the job's ci.toml is never committed`);
     }
-    assert.match(read(join(PADDOCK, 'apps', app, 'app', 'angular.json')), /"cache": \{ "enabled": true, "environment": "all" \}/, `${app}: Angular keeps its cache in CI`);
     assert.equal(existsSync(join(WORKFLOWS, `${app}.yml`)), false, `${app}: no copy of the gates beside ci.yml`);
-    for (const copy of ['scripts/release', 'scripts/ci/macos-verify-bundle.sh', 'scripts/commit-lint.mjs', 'scripts/export-diagrams.sh', 'scripts/check-index.mjs']) {
+    for (const copy of ['scripts/release', 'scripts/ci/macos-verify-bundle.sh', 'scripts/commit-lint.mjs', 'scripts/export-diagrams.sh']) {
       assert.equal(existsSync(join(PADDOCK, 'apps', app, copy)), false, `${app}: ${copy} is the kit's (rule 42/43)`);
     }
     assert.equal(existsSync(join(WORKFLOWS, `${app}-release.yml`)), false, `${app}: releases nothing until its GPUI version (roadmap 1706)`);
@@ -920,34 +916,12 @@ test('the real-browser tests of the crates and of Debrief take turns under nexte
   );
 });
 
-test("a kit app's end-to-end legs and failure report: ci.yml forwards the shard, the webkit input and uploads the report from the stable workspace", () => {
-  const ci = read(join(WORKFLOWS, 'ci.yml'));
-  assert.match(ci, /e2e-checks: \$\{\{ matrix\.e2e_checks \}\}\n\s+e2e-shard: \$\{\{ matrix\.e2e_shard \}\}/);
-  const step = /- uses: ChristopherHX\/gitea-upload-artifact@\S+ # v4\n\s+if: failure\(\) && matrix\.e2e_artifacts != ''\n[\s\S]*?\n\n/.exec(ci)?.[0] ?? '';
-  assert.match(step, /path: \$\{\{ env\.PADDOCK_WORKSPACE \|\| github\.workspace \}\}\/\$\{\{ matrix\.e2e_artifacts \}\}/, 'under the stable workspace');
-  assert.match(step, /name: \$\{\{ matrix\.app \}\}-\$\{\{ matrix\.e2e_leg \|\| 'ui' \}\}-results-\$\{\{ strategy\.job-index \}\}/, 'one name per leg');
-  // `./dev ci run` derives E2E_INDEX (i of i/N) from E2E_SHARD (tools/paddock-dev/src/ci_run/tests.rs); the step hands it the shard.
-  assert.match(read(join(ACTIONS, 'app-gates', 'action.yml')), /E2E_SHARD: \$\{\{ inputs\.e2e-shard \}\}\n[\s\S]*?\.\/dev ci run "\$APP" "\$E2E_PHASE"/);
-});
-
-test('a manual ci.yml run can ask for WebKit (workflow_dispatch input), compared as a boolean or a string', () => {
-  const ci = read(join(WORKFLOWS, 'ci.yml'));
-  const dispatch = /^  workflow_dispatch:\n((?:    .*\n|\n)+)/m.exec(ci)?.[1] ?? '';
-  assert.match(dispatch, /^      webkit:\n(?:        .*\n)*?        type: boolean\n        default: false/m, 'workflow_dispatch has a webkit input');
-  assert.match(ci, /PLAN_WEBKIT: \$\{\{ \(inputs\.webkit == true \|\| inputs\.webkit == 'true'\) && '1' \|\| '' \}\}/, 'the plan job turns the input into the WebKit leg');
-  assert.match(ci, /name: app-\$\{\{ matrix\.app \}\}\$\{\{ matrix\.e2e_leg != '' && format\('-\{0\}', matrix\.e2e_leg\) \|\| '' \}\}/, 'parallel legs of one app never share an Angular cache');
-  // That a release workflow's gates job asks for no WebKit on a manual dispatch (decision 382) is `contracts.rs`'s test, which reads the YAML through its parser.
-});
-
-test('the node-caches action keys npm by OS, Node and the lockfile and Angular by the lockfile and the sources, each cache pinned and summarised', () => {
+test('the node-caches action keys npm by OS, Node and the lockfile, the cache pinned and summarised', () => {
   const action = read(join(ACTIONS, 'node-caches', 'action.yml'));
   assert.match(action, /key: npm-v1-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-node-\$\{\{ steps\.node\.outputs\.version \}\}-\$\{\{ hashFiles\('package-lock\.json'\) \}\}\n\s+restore-keys:/, 'npm may fall back to an older cache');
-  const ng = (/id: angular-cache[\s\S]*?(?=\n    - name:)/.exec(action)?.[0] ?? '').replace(/^\s*#.*$/gm, '');
-  assert.match(ng, /hashFiles\('package-lock\.json'\)[\s\S]*hashFiles\(format\('\{0\}\/projects\/\*\*'/, 'the Angular key holds the lockfile and the sources');
-  assert.match(ng, /restore-keys: \|\n\s+ng-v1-[^\n]*hashFiles\('package-lock\.json'\) \}\}-(?:\n|$)/, 'the Angular cache is content-addressed: an entry of the same lockfile may be restored partly, one of another lockfile never');
   assert.doesNotMatch(action.replace(/^(\s*#.*|description:.*)$/gm, ''), /\/sccache/, 'no use of the shared mount');
   // The one reader writes the summary's line, for a cache that was asked and for one that was not (ER-33).
-  assert.match(action, /Cache summary[\s\S]*cache-report\.sh[\s\S]*"\$r" line npm[\s\S]*"\$r" line Angular/, 'key and hit or miss in the job summary');
+  assert.match(action, /Cache summary[\s\S]*cache-report\.sh[\s\S]*"\$r" line npm/, 'key and hit or miss in the job summary');
   const report = read(join(PADDOCK, 'conformance', 'ci', 'cache-report.sh'));
   assert.equal(report.match(/tee -a "\$\{GITHUB_STEP_SUMMARY:-\/dev\/null\}"/g)?.length, 3, 'skipped, line and save each write the summary');
 });
@@ -1120,8 +1094,8 @@ test("app-gates runs every command list through `./dev ci run <app> <phase>` (th
   assert.doesNotMatch(gates, /bash -euo pipefail -c "\$COMMANDS"/, 'no anonymous bash -c over a command list');
   assert.doesNotMatch(gates, /run-commands\.sh/, 'the script is gone: the executor replaced it');
   assert.doesNotMatch(gates, /COMMANDS:/, 'the lists are read from the contract, not passed through the environment');
-  const phases = [...gates.matchAll(/\.\/dev ci run "\$APP" (?:"\$E2E_PHASE"|(\w+))/g)].map((m) => m[1] ?? 'e2e|e2eWebkit');
-  assert.deepEqual(phases, ['prepare', 'checks', 'rustChecks', 'hostRustChecks', 'ui', 'e2e|e2eWebkit'], 'prepare, checks, rust-checks, host-rust-checks, ui and e2e');
+  const phases = [...gates.matchAll(/\.\/dev ci run "\$APP" (\w+)/g)].map((m) => m[1]);
+  assert.deepEqual(phases, ['prepare', 'checks', 'rustChecks', 'hostRustChecks'], 'prepare, checks, rust-checks and host-rust-checks');
   assert.ok(!existsSync(join(PADDOCK, 'conformance', 'ci', 'run-commands.sh')), 'deleted');
 });
 
@@ -2185,7 +2159,7 @@ test('the breaker: the probe comes first, and every actions/cache step of dev-to
   assert.equal(dtc[0].id, 'probe', 'the probe is the first step, before any cache call');
   assert.match(dtc[0].run, /dev-tool-cache\.sh" probe/);
   const cacheSteps = [...dtc, ...stepsOf(loadAction('node-caches'))].filter((st) => /^actions\/cache(?:\/(?:save|restore))?@/.test(st.uses ?? ''));
-  assert.equal(cacheSteps.length, 5, 'restore, save and confirm of the tool, npm and Angular: the finder sees them all');
+  assert.equal(cacheSteps.length, 4, 'restore, save and confirm of the tool, and npm: the finder sees them all');
   for (const st of cacheSteps) assert.match(st.if ?? '', down, `${st.id}: skipped when the cache service is down`);
   // Positive control: a cache step without the guard is seen.
   assert.doesNotMatch("runner.os == 'Linux'", down);

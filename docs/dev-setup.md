@@ -36,15 +36,15 @@ scripts/setup-dev.sh --install  # macOS: installs the missing tools, then report
 | --- | --- | --- | --- | --- |
 | Rust stable + `rustfmt`, `clippy` | every app | [rustup](https://rustup.rs) | rustup | rustup |
 | `x86_64-pc-windows-msvc` target | type-check Windows code from a Mac or Linux | `rustup target add x86_64-pc-windows-msvc` | same | n/a |
-| Node.js (each app's `app/.nvmrc`) + npm | Angular UI, scripts | nvm | nvm | nvm-windows |
-| Tauri 2 platform dependencies | desktop shell | Xcode Command Line Tools | `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf` | MSVC Build Tools, WebView2 |
+| Node.js (each app's `app/.nvmrc`) + npm | the JavaScript conformance checks, scripts | nvm | nvm | nvm-windows |
+| the system's C toolchain | Rust links with it | Xcode Command Line Tools | `build-essential pkg-config` | MSVC Build Tools |
 | `sccache` | one Rust build cache shared by every checkout and worktree | `brew install sccache` | `cargo install sccache --locked` | same |
 | `cargo-nextest` | faster, isolated Rust test runs; flaky-test report | `brew install cargo-nextest` | `cargo install cargo-nextest --locked` | same |
 | `cargo-deny`, `cargo-llvm-cov` | licence and advisory gate, coverage | `cargo install --locked cargo-deny cargo-llvm-cov` | same | same |
 | `cargo-hakari`, `cargo-machete` | one feature set per dependency, unused dependencies | `cargo install --locked cargo-hakari cargo-machete` (or the prebuilt release binaries) | same | same |
 | gitleaks, the version of `.gitea/actions/gitleaks` | the push check searches the commits for secrets (`./dev check secrets`); without it the push is not measured | the release archive, its SHA-256 checked, unpacked by hand into `<dev-targets>/tools-local/gitleaks-<version>/`, or on `PATH` | same | same |
 | Docker (or OrbStack) | run the Linux CI image locally before pushing | Docker Desktop or OrbStack | docker | Docker Desktop |
-| Chrome for Testing (pinned) | tests that drive a real browser; never the installed Google Chrome (rule 7) | each app's `install-test-browser` script sets `CHROMIUM_TEST_PATH` | same | same |
+| Chrome for Testing (pinned) | tests that drive a real browser; never the installed Google Chrome (rule 7) | `conformance/ci/install-test-browser.mjs` sets `CHROMIUM_TEST_PATH` | same | same |
 
 ## Git hooks
 
@@ -161,24 +161,20 @@ systemd clears `/tmp` daily after 10 days without use and skips what is locked (
 
 ## Shared npm cache (`./dev deps`)
 
-`npm ci` and the `ui/dist` build are done once per content key, not once per worktree. `./dev deps install` gives the worktree its
-`node_modules` (the root's and each workspace's) and `./dev deps ui` adds `ui/dist` and the generated css: each is a copy-on-write
+`npm ci` is done once per content key, not once per worktree. `./dev deps install` gives the worktree its
+`node_modules` (the root's and each workspace's): a copy-on-write
 clone (APFS `clonefile` through `cp -c`, a reflink where the file system has one, else a plain copy) of an entry in
-`<dev-targets>/cache/npm/`, or the one build that makes the entry. A clone is a real folder of its own, never a link into the cache,
-so Angular, Vitest and Playwright resolve ordinary paths and no worktree can change another's. `./dev worktree add` makes `node_modules`
+`<dev-targets>/cache/npm/`, or the one `npm ci` that makes the entry. A clone is a real folder of its own, never a link into the cache,
+so programs resolve ordinary paths and no worktree can change another's. `./dev worktree add` makes `node_modules`
 through `./dev deps install` (the `node-modules` prerequisite of docs/prerequisites.toml: a clone on a warm cache, the one `npm ci` that fills the
-cache on a cold one, waited for under the cache's own per-key lock); `ui/dist` is made on demand by `./dev worktree ready --needs ui-dist`
-(`./dev deps ui`). A generator's NOT MEASURED line names that command, never `npm ci`.
+cache on a cold one, waited for under the cache's own per-key lock). A generator's NOT MEASURED line names `./dev worktree ready --needs <ids>`,
+never `npm ci`.
 
-- **Keys.** `node_modules`: `package-lock.json`, the Node version and the platform. `ui/dist`: the build guard's own content hashes
-  (`sourceHash` in `ui/scripts/source-hash.ts`, read from Node), the `node_modules` key and the hash of `ui/angular.json`,
-  `ui/package.json`, `ui/tsconfig.json`, `ui/scripts/` and `tsconfig/`. A changed lockfile or source is a new key (a miss), never an
-  edit of an old entry.
+- **Keys.** `package-lock.json`, the Node version and the platform. A changed lockfile is a new key (a miss), never an edit of an old entry.
 - **Owner, lock, size, eviction (ER-51).** Owner: `./dev deps` (`owner.json` in the folder). One kernel file lock per key
   (`<name>.lock`), exclusive while an entry is built and stored, shared while one is only cloned out, so two builders of one key
   build once and an entry is never read half made. An entry is made in a staging folder and renamed into place; `entry.json` records
-  its folders and file count, and an entry that fails the check is removed and rebuilt. An entry of `ui/dist` holds no stamps: a tree
-  gets them after everything else, so a copy that was stopped half way is made again. Cap 10 GiB (`PADDOCK_DEPS_CACHE_MAX_GIB`);
+  its folders and file count, and an entry that fails the check is removed and rebuilt. Cap 10 GiB (`PADDOCK_DEPS_CACHE_MAX_GIB`);
   over it, the least recently used entry (folder modification time, set on every hit) goes first, never the one just used or one
   whose lock is held. Every deletion goes through `safe_remove`.
 - **Measurements:** [docs/benchmarks.md](benchmarks.md#2026-11-26-shared-npm-and-uidist-cache-featnpm-ui-cache).
@@ -337,7 +333,7 @@ before; they do not share the agents' server (user decision 2026-11-17, after a 
 thing that can stop a runner). The agents share one server and one cache folder among themselves.
 
 **CI's Actions cache.** The CI runners use their built-in `cache.s3` against RustFS (the same server as above): bucket `ci-actions-cache`
-with a 7-day expiry for `actions/cache` (the `./dev` binary, npm, Angular, the nightly marker), and bucket `sccache-paddock` with a 30-day
+with a 7-day expiry for `actions/cache` (the `./dev` binary, npm, the nightly marker), and bucket `sccache-paddock` with a 30-day
 expiry for sccache. The Windows runner has no zstd, so its cache entries are not shared across operating systems (a Windows key never
 hits a Linux or macOS entry). No folder is shared between concurrent lanes (ADR 0111): each Linux lane has its own
 `<mount>/sccache-<lane>`, and everything kept between jobs goes through a keyed cache.
@@ -436,8 +432,7 @@ cleanup rules): type generic, keep the 25 most recent versions, remove versions 
   crate alone, so a dependency can be compiled again with another feature set than `cargo test --workspace` used (in Debrief, one
   `cargo build -p` inside a test recompiled 18 crates). A workspace-hack crate (`crates/paddock-workspace-hack`, settings in
   `crates/.config/hakari.toml`) depends on every such dependency with the union of its features, and every member depends
-  on it, so all builds share one compiled copy. Tauri is left out on purpose (the libraries take it without a webview
-  runtime). After adding or changing a dependency: `cargo hakari generate && cargo hakari manage-deps`; CI runs
+  on it, so all builds share one compiled copy. After adding or changing a dependency: `cargo hakari generate && cargo hakari manage-deps`; CI runs
   `cargo hakari generate --diff`, `cargo hakari manage-deps --dry-run` and `cargo hakari verify`. The crate is never
   published: `./dev packages publish` publishes with `cargo hakari publish`, which drops the dependency for the upload.
 - **A dependency added to a shared crate (`./dev locks guard`).** Twice (`toml`, then `oxc` and `syn` in `paddock-repo-graph`) a new
@@ -579,8 +574,7 @@ Esc is silence until the next turn ends normally. An open question or permission
   `main`. Never `git stash` (it is shared by all worktrees).
 - Own build folder per worktree (`./dev worktree build-dir <workspace>` names it). Seed a new one as a copy-on-write clone of a recent one
   to skip the first build: `cp -c -R <old folder> <new folder>` (APFS; no extra disk until it changes).
-- Branches: only the affected tests, Playwright in Chromium only. The combined branch: the full gate once, both
-  browsers. Everything green locally before pushing to `main` or tagging; CI confirms, it does not find failures.
+- Branches: only the affected tests. The combined branch: the full gate once. Everything green locally before pushing to `main` or tagging; CI confirms, it does not find failures.
 - Linux-only failures: run the CI image locally, for example
   `docker run --rm -v "$PWD:/src" -w /src <ci-image> cargo nextest run --workspace` (only containers you created).
 - Before starting another agent, ask `./dev load` (the coordinator's speed check, ER-24). It prints one line that starts with

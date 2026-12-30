@@ -5,7 +5,6 @@
 use serde::Serialize;
 
 /// What failed in the page.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BootErrorKind {

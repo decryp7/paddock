@@ -1,6 +1,6 @@
 # 0028. Every menu-bar item is its own icon, and the OS is given what it needs to remember its place
 
-- Status: Accepted (user, 28 December 2026). Proposed 2026-11-03. The claims marked [V] are not proven yet: see the note under "To verify"
+- Status: Accepted (user, 28 December 2026). Proposed 2026-11-03. The claims marked [V] are not proven yet: see the note under "To verify"; its web window is gone, see the amendment of 2026-12-30 at the end
 - Date: 2026-11-03
 - Related: ADR 0023 (the app shell), ADR 0027 (the helper for 1.1.0, on branch docs/dyno-helper-1-1; no dependency, listed so
   the numbers are not confused), the user's request of 2026-11-03 ("one for each metric so I can rearrange position on the menu
@@ -107,3 +107,15 @@ Position ...` or `NSStatusItem Visible ...` key for Dyno's items, so `tray_posit
 log) and `restore` has nothing to put back. ControlCenter, not the app's defaults, keeps the position on macOS 26. The mechanism above
 therefore does not keep an item's place there. It is not redesigned in 1.1.0: the places are still unproven on macOS 26 and the
 copy is harmless. Separately, the autosave name is now set before the status item connects (vendored `tray-icon`, PATCHES.md); this is housekeeping with no measured effect on whether the items show.
+
+## Amendment: the web window is gone (2026-12-30, roadmap 1706)
+
+It follows from decision 934 of 2026-12-23 (the move to GPUI). The part "For the GPUI version" is proposed.
+
+- **Still holds, and is in code:** one icon per item with an identity that stays the same (`tray_identity.rs`), one picture per change,
+  nothing drawn for an unchanged value, and icons left alone when the list of items didn't change (`tray.rs`).
+- **Gone with Tauri:** the tray crate's `TrayIcon` as Dyno used it. `tray.rs` works through the port `IconOps` now, and nothing implements
+  it until the GPUI version.
+- **For the GPUI version:** the identity must be set before the icon connects (macOS `autosaveName`, Windows the GUID). On the way out the
+  places are copied while the icons still exist (`tray_position.rs`; on macOS 26 there is nothing to copy). The points marked [V] have to be
+  shown with the new icons.

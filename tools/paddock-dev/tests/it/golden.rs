@@ -303,11 +303,11 @@ fn graph_an_uncommitted_job_edit_has_the_plan_of_the_committed_one() {
         head: "HEAD".into(),
     };
     let text = std::fs::read_to_string(root.join(ci)).unwrap();
-    std::fs::write(root.join(ci), touched(&text, ci, Some("ui"))).unwrap();
+    std::fs::write(root.join(ci), touched(&text, ci, Some("crates"))).unwrap();
     let dirty = canonical(planned(&root, &history, &req(&[ci], None)).unwrap());
     assert_eq!(dirty["all"], false, "{dirty}");
     assert_eq!(
-        (&dirty["ui"], &dirty["crates"]),
+        (&dirty["crates"], &dirty["tools"]),
         (&json!(true), &json!(false)),
         "only the edited job: {dirty}"
     );
@@ -632,8 +632,8 @@ fn a_push_plan_with_no_server_refuses_the_real_one_and_the_stand_in_is_read() {
     assert!(!stand_in.contains("a test reached the real CI server"), "{stand_in}");
 }
 
-/// ADR 0113: what a ci.yml plan declares for each kind of run, read back by the one reader. A push to main, a full dispatch (with
-/// or without WebKit: a push to main's scope has none since 2026-11-24) and a tag are complete; every smaller scope is not, each
+/// ADR 0113: what a ci.yml plan declares for each kind of run, read back by the one reader. A push to main, a full dispatch
+/// and a tag are complete; every smaller scope is not, each
 /// missing one dimension (positive controls: the same tree).
 #[test]
 fn ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main() {
@@ -643,25 +643,19 @@ fn ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main(
         e.extend_from_slice(extra);
         declared_scope(&e).0
     };
-    // Complete: a push to main (no WebKit, no reference-app browser jobs: the nightly's), a full dispatch, a tag (which runs them).
+    // Complete: a push to main, a full dispatch, a tag.
     let main = declared_scope(&push).0;
     assert_eq!(main.complete(), Ok(()), "{}", main.line());
-    assert!(
-        !main.need.engines.contains("webkit") && !main.ran.engines.contains("webkit") && !main.ran.jobs.contains("e2e"),
-        "{}",
-        main.line()
-    );
-    assert_eq!(dispatch(&[]).complete(), Ok(()), "a landing's full dispatch without WebKit");
-    assert_eq!(dispatch(&[("PLAN_WEBKIT", "1")]).complete(), Ok(()));
+    assert_eq!(dispatch(&[]).complete(), Ok(()), "a landing's full dispatch");
     let tag = declared_scope(&[("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/tags/v1.0.0")]).0;
     assert_eq!(tag.complete(), Ok(()));
-    // No browser engine (decision 938): no job of this fixture's ci.yml reads the plan's `webkit` output.
+    // No browser engine: no app has browser tests of its pages (decision 938).
     assert!(tag.ran.engines.is_empty(), "{}", tag.line());
-    // One app (and its legs) missing: a dispatch with `app` is that app only, with or without WebKit.
-    let app_only = dispatch(&[("PLAN_APP", "x"), ("PLAN_WEBKIT", "1")]);
+    // One app (and its legs) missing: a dispatch with `app` is that app only.
+    let app_only = dispatch(&[("PLAN_APP", "x")]);
     assert!(app_only.complete().unwrap_err().contains("apps "), "{}", app_only.line());
-    // A member run (a base) covers less than the whole tree even with WebKit.
-    let member = dispatch(&[("PLAN_BASE", "fixture-head"), ("PLAN_WEBKIT", "1")]);
+    // A member run (a base) covers less than the whole tree.
+    let member = dispatch(&[("PLAN_BASE", "fixture-head")]);
     assert!(member.complete().is_err(), "{}", member.line());
     // A landing run (ADR 0117 WP-8): the branch's diff from main's last complete commit, no member base. It needs what a push to main
     // does for this change, so it is complete; the same diff as a member run (`base`) is not (positive control).
@@ -1134,19 +1128,18 @@ fn job_edit_is_narrowed(repo: &Edits, at: usize, rel: &str, job: Option<&str>, n
     match job {
         Some(job) => {
             assert_eq!(got["all"], false, "an edit of job {job} is narrowed");
-            let have: std::collections::BTreeSet<String> =
-                ["crates", "ui", "conformance", "c99", "tools", "icons", "ciImage", "paddockDev"]
-                    .iter()
-                    .filter(|k| got[**k] == true)
-                    .map(|k| {
-                        if *k == "paddockDev" {
-                            "paddock-dev".to_string()
-                        } else {
-                            k.to_string()
-                        }
-                    })
-                    .chain(got["apps"].as_array().is_some_and(|a| !a.is_empty()).then(|| "apps".to_string()))
-                    .collect();
+            let have: std::collections::BTreeSet<String> = ["crates", "conformance", "c99", "tools", "icons", "ciImage", "paddockDev"]
+                .iter()
+                .filter(|k| got[**k] == true)
+                .map(|k| {
+                    if *k == "paddockDev" {
+                        "paddock-dev".to_string()
+                    } else {
+                        k.to_string()
+                    }
+                })
+                .chain(got["apps"].as_array().is_some_and(|a| !a.is_empty()).then(|| "apps".to_string()))
+                .collect();
             let runs = paddock_dev::plan_gitea::CI_JOBS.iter().find(|(j, _)| *j == job).unwrap().1;
             let mut want: std::collections::BTreeSet<String> = ["conformance", "paddock-dev"].map(String::from).into();
             want.extend(runs.iter().filter(|p| **p != "everything").map(|p| p.to_string()));
@@ -1162,30 +1155,21 @@ fn job_edit_is_narrowed(repo: &Edits, at: usize, rel: &str, job: Option<&str>, n
 
 #[test]
 fn graph_guard_edits_mark_conformance() {
-    // A new Rust test with an ignore and a TypeScript spec with an environment guard, and a comment-only edit of each (no mark).
-    let edits: [(&str, &str, bool); 4] = [
+    // A new Rust test with an ignore and a comment-only edit (no mark).
+    let edits: [(&str, &str, bool); 2] = [
         (
             "crates/paddock-cli/src/lib.rs",
             "\n#[test]\n#[ignore]\nfn skipped_by_the_guard_test() {}\n",
             true,
         ),
         ("crates/paddock-cli/src/lib.rs", "\n// a comment\n", false),
-        (
-            "ui/projects/paddock-ui/src/public-api.ts",
-            "\nit('guarded', () => { void process.env.X; });\n",
-            true,
-        ),
-        ("ui/projects/paddock-ui/src/public-api.ts", "\n// a comment\n", false),
     ];
-    let repo = Edits::new(
-        &["crates/paddock-cli/src/lib.rs", "ui/projects/paddock-ui/src/public-api.ts"],
-        |stored| {
-            edits
-                .iter()
-                .map(|(rel, add, _)| (rel.to_string(), format!("{}{add}", stored(rel))))
-                .collect()
-        },
-    );
+    let repo = Edits::new(&["crates/paddock-cli/src/lib.rs"], |stored| {
+        edits
+            .iter()
+            .map(|(rel, add, _)| (rel.to_string(), format!("{}{add}", stored(rel))))
+            .collect()
+    });
     for (at, (rel, add, marks)) in edits.into_iter().enumerate() {
         let got = repo.plan(at, rel, &format!("{add:?}"));
         let reasons = got["why"]["conformance"].as_array().cloned().unwrap_or_default();
@@ -1225,16 +1209,12 @@ fn plan_ci_in(root: &Path, env: &[(&str, &str)]) -> (String, String, String, Str
     )
 }
 
-/// The app legs (`app@os` or `app@os:e2e-leg`) of a plan's `apps` output.
+/// The app legs (`app@os`) of a plan's `apps` output.
 fn app_legs(outputs: &str) -> BTreeSet<String> {
     let apps = outputs.lines().find_map(|l| l.strip_prefix("apps=")).expect("the apps output");
     let legs: Vec<Value> = serde_json::from_str(apps).unwrap();
     legs.iter()
-        .map(|l| {
-            let e2e = l["e2e_leg"].as_str().unwrap_or("");
-            let id = format!("{}@{}", l["app"].as_str().unwrap(), l["os"].as_str().unwrap());
-            if e2e.is_empty() { id } else { format!("{id}:{e2e}") }
-        })
+        .map(|l| format!("{}@{}", l["app"].as_str().unwrap(), l["os"].as_str().unwrap()))
         .collect()
 }
 
@@ -1243,14 +1223,14 @@ fn output_line<'a>(out: &'a str, name: &str) -> Option<&'a str> {
     out.lines().find_map(|l| l.strip_prefix(&format!("{name}=")[..]))
 }
 
-/// No job tests the web's shared folders since roadmap 1706, so a run that reaches them says so where a person sees it: as a notice of
+/// No job tests the icons since roadmap 1706, so a run that reaches them says so where a person sees it: as a notice of
 /// the run, not only in the log.
 #[test]
-fn a_run_that_reaches_the_webs_folders_says_in_a_notice_that_nothing_tests_them() {
+fn a_run_that_reaches_the_icons_says_in_a_notice_that_nothing_tests_them() {
     let (_keep, root) = fixture_with_origin();
     let nightly = [("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")];
     let (_, _, stdout, _) = plan_ci_in(&root, &nightly);
-    let notice = "::notice::ui and icons: NOT MEASURED, no job tests it since roadmap 1706";
+    let notice = "::notice::icons: NOT MEASURED, no job tests it since roadmap 1706";
     assert!(stdout.lines().any(|l| l == notice), "{stdout}");
 }
 
@@ -1509,11 +1489,7 @@ fn an_inactive_app_plans_no_leg_is_named_and_comes_back_in_full_when_made_active
     .unwrap()
     .trim()
     .to_string();
-    let full = [
-        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
-        ("GITHUB_REF", "refs/heads/topic"),
-        ("PLAN_WEBKIT", "1"),
-    ];
+    let full = [("GITHUB_EVENT_NAME", "workflow_dispatch"), ("GITHUB_REF", "refs/heads/topic")];
     let (out, summary, stdout, stderr) = plan_ci_in(&root, &full);
     let legs = app_legs(&out);
     assert!(!legs.iter().any(|l| l.starts_with("x@")), "no leg of the inactive app: {legs:?}");
@@ -1556,12 +1532,7 @@ fn an_inactive_app_plans_no_leg_is_named_and_comes_back_in_full_when_made_active
     git(&root, &["commit", "-qam", "x active"]);
     let (out, _, _, stderr) = plan_ci_in(&root, &full);
     let legs = app_legs(&out);
-    for leg in [
-        "x@ubuntu-latest",
-        "x@macos-latest",
-        "x@ubuntu-latest:e2e-1",
-        "x@ubuntu-latest:e2e-webkit",
-    ] {
+    for leg in ["x@ubuntu-latest", "x@macos-latest"] {
         assert!(legs.contains(leg), "{leg}: {legs:?}");
     }
     assert!(paddock_dev::run_scope::read(&stderr).unwrap().unwrap().inactive.is_empty());
@@ -1569,19 +1540,12 @@ fn an_inactive_app_plans_no_leg_is_named_and_comes_back_in_full_when_made_active
     let member = [
         ("GITHUB_EVENT_NAME", "workflow_dispatch"),
         ("GITHUB_REF", "refs/heads/topic"),
-        ("PLAN_WEBKIT", "1"),
         ("PLAN_BASE", inactive_at.as_str()),
     ];
     let (out, _, _, stderr) = plan_ci_in(&root, &member);
     let legs = app_legs(&out);
     assert!(stderr.contains("resumed: x is active here and was not at the base"), "{stderr}");
-    for leg in [
-        "x@ubuntu-latest",
-        "x@macos-latest",
-        "x@ubuntu-latest:e2e-1",
-        "x@ubuntu-latest:e2e-2",
-        "x@ubuntu-latest:e2e-webkit",
-    ] {
+    for leg in ["x@ubuntu-latest", "x@macos-latest"] {
         assert!(legs.contains(leg), "{leg}: {legs:?}");
     }
 }

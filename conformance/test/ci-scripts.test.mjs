@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 import { checkPin, defaultGrant, defaultSign, executableIn, grantCommand, install, parseArgs, parseRustPin, platformId, signCommand, SIGNING_TOOL, urlFor } from '../ci/install-test-browser.mjs';
 import { decide, tagFor } from '../ci/plan.mjs';
 import { isTagRun } from '../src/util/is-tag-run.mjs';
-import { firstLaunch, releaseNotes } from '../ci/release-notes.mjs';
 import { makeApp, makeTempDir, PADDOCK } from './helpers.mjs';
 
 const CI = join(dirname(fileURLToPath(import.meta.url)), '..', 'ci');
@@ -45,33 +44,6 @@ test('plan CLI: writes run=false to GITHUB_OUTPUT and a notice', () => {
   assert.match(r.stdout, /::notice::main has not changed/);
   assert.equal(readFileSync(join(dir, 'out.txt'), 'utf8'), 'run=false\n');
   assert.match(node('plan.mjs', [], { EVENT: 'pull_request', SHA: 'abc' }).stdout, /run=true/);
-});
-
-// ---- release notes ----------------------------------------------------------------------------------------------------
-test('release notes: the changelog, then the First launch block with the product name', () => {
-  const notes = releaseNotes({ appName: 'Pitwall', changelog: '### Fixes\n\n- one\n\n\n' });
-  assert.match(notes, /^### Fixes\n\n- one\n\n### First launch\n\nPitwall is not code-signed yet/);
-  assert.match(notes, /Open Anyway\*\* ?\n?/);
-  assert.match(notes, /Windows protected your PC/);
-  assert.ok(notes.endsWith('\n') && !notes.endsWith('\n\n'));
-  assert.equal(releaseNotes({ appName: 'X', changelog: 'a\n', withFirstLaunch: false }), 'a\n');
-  const extra = releaseNotes({ appName: 'Pitcrew', changelog: '- one\n', extra: '  **Existing installs:** reinstall once.\n' });
-  assert.match(extra, /Open Anyway[^\n]*\n[^\n]*SmartScreen[^\n]*\n\n\*\*Existing installs:\*\* reinstall once\.\n$/, 'an app\'s own paragraph follows the block');
-  assert.equal(releaseNotes({ appName: 'X', changelog: 'a\n', withFirstLaunch: false, extra: '   ' }), 'a\n', 'a blank extra adds nothing');
-  assert.throws(() => firstLaunch('bad\nname'), /not a product name/);
-  assert.throws(() => firstLaunch('X', '/nonexistent/file.md'));
-});
-
-test('release notes CLI', () => {
-  const dir = makeApp({ 'c.md': '- fix\n' });
-  const out = join(dir, 'RELEASE_NOTES.md');
-  assert.equal(node('release-notes.mjs', ['--app', 'Dyno', '--changelog', join(dir, 'c.md'), '--out', out]).status, 0);
-  assert.match(readFileSync(out, 'utf8'), /Dyno is not code-signed yet/);
-  const withExtra = join(dir, 'EXTRA.md');
-  assert.equal(node('release-notes.mjs', ['--app', 'Dyno', '--changelog', join(dir, 'c.md'), '--out', withExtra, '--extra', 'Reinstall once.']).status, 0);
-  assert.match(readFileSync(withExtra, 'utf8'), /\n\nReinstall once\.\n$/);
-  assert.equal(node('release-notes.mjs', ['--app', 'Dyno']).status, 2);
-  assert.equal(node('release-notes.mjs', ['--wat']).status, 2);
 });
 
 // ---- test browser -----------------------------------------------------------------------------------------------------
@@ -225,10 +197,6 @@ test('is-tag-run: the ref, or either ref type on its own; both ref types set is 
   const cli = (env) => spawnSync(process.execPath, [join(CI, '..', 'src', 'util', 'is-tag-run.mjs')], { env, encoding: 'utf8' }).status;
   assert.equal(cli({ GITHUB_REF: 'refs/tags/x-v1' }), 0);
   assert.equal(cli({ GITHUB_REF: 'refs/heads/main' }), 3);
-});
-
-test('the shared sources the scripts read exist in this checkout', () => {
-  assert.ok(existsSync(join(PADDOCK, 'docs/blocks/first-launch.md')));
 });
 
 test('the CI shell scripts have no awk bracket expression that holds a closing bracket', () => {

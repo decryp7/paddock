@@ -1,7 +1,6 @@
 {
  "all": false,
  "crates": true,
- "ui": true,
  "conformance": true,
  "c99": true,
  "tools": false,

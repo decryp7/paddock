@@ -13,7 +13,6 @@ use serde::Serialize;
 pub const LOGIN_SECTION: &str = "pd.login";
 
 /// How the background service is doing, as a closed set the UI never has to guess from text.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Condition {
@@ -42,7 +41,6 @@ pub enum Condition {
 }
 
 /// The background service as the UI shows it.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceStatus {

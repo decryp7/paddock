@@ -32,14 +32,14 @@ pub const ID: &str = "C170";
 
 /// Feature names that turn on test-only code. `test-support` is rule 99's (and ADR 0073's) name; `testing` the name
 /// some crates used before (a stray one is still caught); `test-hooks` and `test-util` the same idea elsewhere (Pacenotes' branch, third-party crates
-/// such as tokio); `mock-runtime` builds a crate on Tauri's mock runtime (paddock-shell, paddock-dialogs, paddock-panels).
-pub const TEST_FEATURES: &[&str] = &["testing", "test-support", "test-hooks", "test-util", "mock-runtime"];
+/// such as tokio).
+pub const TEST_FEATURES: &[&str] = &["testing", "test-support", "test-hooks", "test-util"];
 
 /// Released binaries no Tauri configuration names: (Cargo workspace folder, package, why it ships).
 pub const EXTRA_SHIPPED: &[(&str, &str, &str)] = &[(
     "crates",
     "paddock-setup",
-    "paddock-setup.exe, embedded by the per-machine installers (scripts/stage-paddock-setup.mjs, ADR 0053)",
+    "paddock-setup.exe, embedded by the per-machine installers (ADR 0053)",
 )];
 
 /// The most one cargo call's output is read into.

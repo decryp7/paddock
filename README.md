@@ -6,7 +6,7 @@
   <a href="docs/ecosystem.md"><img src="docs/images/paddock-ecosystem.svg?v=79e35414" alt="Paddock: eight apps. Pacenotes, Debrief and Sighter above Pitwall, the local AI hub; Recce, Dyno and Spotter below it; Pitcrew under Dyno. Dash-dot lines marked MCP show what is planned for Pitwall 1.1: it calls the MCP servers of Pacenotes, Debrief, Sighter, Dyno and Recce, the family's retrieval engine. All are built on the shared Paddock foundation: the app shell every app uses and the workbench for the IDE-style apps." width="100%"></a>
 </p>
 
-<p align="center"><a href="docs/ecosystem.md">The ecosystem</a> · <a href="docs/ecosystem.md#integration-architecture">Integrations</a> · <a href="ui/README.md">UI kit</a> · <a href="docs/design-guide.md">Design guide</a> · <a href="icons/README.md">Icons</a></p>
+<p align="center"><a href="docs/ecosystem.md">The ecosystem</a> · <a href="docs/ecosystem.md#integration-architecture">Integrations</a> · <a href="docs/design-guide.md">Design guide</a> · <a href="icons/README.md">Icons</a></p>
 
 Paddock is a family of eight desktop apps for people who keep software and the machines it runs on healthy, and the
 foundation they share. Each app does one job well and is useful alone. Together they cover the loop from an incident in
@@ -63,7 +63,7 @@ The wiring, protocols and diagram: [integration architecture](docs/ecosystem.md#
 
 - **Local only and private.** No cloud, no telemetry. Nothing leaves your computer unless you ask for it.
 - **Windows, macOS and Linux are all first-class**, with a native feel on each.
-- **Rust engines, Angular UI, Tauri 2 shell.** The engine is the source of truth; the UI renders what it returns.
+- **Rust engines, native windows.** The engine is the source of truth; the window shows what it returns. The released apps still have a web window (Angular in Tauri 2); the new windows are written in Rust with GPUI.
 - **Pitwall is always optional.** Every app's core works without it; AI features appear when it is present.
 - **Observe before acting.** Apps that change things (Pitcrew's cleanup, Sighter's actions) do so only on a click or an enabled rule, with an undo; Dyno only observes, apart from the power actions you set up.
 - **Calm by default.** Neutral surfaces, colour for action and the one thing that needs attention.
@@ -73,7 +73,6 @@ The wiring, protocols and diagram: [integration architecture](docs/ecosystem.md#
 ```
 apps/<app>/       one folder per app (Recce gets its folder when work starts)
 crates/           shared Rust crates (Gitea cargo registry)
-ui/               @decryp7/paddock-ui and @decryp7/paddock-e2e
 icons/            the isometric icon family, per app and platform
 conformance/      the shared conformance checks every app runs
 diagrams/         the diagram kit (style spec, draw.io library)
@@ -86,27 +85,13 @@ docs/             rules, lessons, ADRs, design guide, ecosystem, images
 
 | Part | Path | What | Consume it |
 |---|---|---|---|
-| UI package `@decryp7/paddock-ui` | [`ui/`](ui/README.md) | design tokens (dark and light, five accents, three densities, a colour-vision-safe chart palette), Angular components, ECharts theme, gallery | npm, Gitea registry |
-| Design guide | [`docs/design-guide.md`](docs/design-guide.md) | principles, layout, type, colour, charts, components, motion, microcopy, polish checklist | read; `ui/` is its executable form |
+| Design guide | [`docs/design-guide.md`](docs/design-guide.md) | principles, layout, type, colour, charts, components, motion, microcopy, polish checklist | read |
 | Diagram kit | [`diagrams/`](diagrams/README.md) | style spec, draw.io shape library, templates, canonical export script | draw.io library URL |
 | Icon set | [`icons/`](icons/README.md) | the family app icons per platform and the tooling that builds them | copy the app's folder |
 | Release practices | [`docs/lessons.md`](docs/lessons.md), [`CHANGELOG.md`](CHANGELOG.md) | tag workflow, signed updates, `latest.json`, the release script | follow the lessons |
 | Rust crates | [`crates/`](crates/README.md) | shared Rust code. Planned: `paddock-mcp` (MCP servers across the family, ADR 0007), the plugin platform (host, IPC and API, extracted from Debrief's ADR 0017 model), `paddock-pitwall` (the Pitwall client) and `paddock-testplan` (the `.sighterplan` format) | Gitea cargo registry `decryp7` |
 | Rules | [`docs/rules.md`](docs/rules.md) | the binding rules for every app and agent | follow them; each app's AGENTS.md carries them |
 | Lessons | [`docs/lessons.md`](docs/lessons.md) | what building Debrief and Pitcrew taught | read before starting an app |
-
-### Use the UI package
-
-```ini
-# .npmrc (public package, no token needed to install)
-@decryp7:registry=https://dev.decryptology.net/api/packages/decryp7/npm/
-```
-
-```json
-"@decryp7/paddock-ui": "^0.1.0"
-```
-
-`npm ci` installs it from `package-lock.json`. Tokens, components and migration notes: [`ui/README.md`](ui/README.md).
 
 ### Use the diagram kit
 
@@ -116,8 +101,7 @@ In draw.io choose File, Open Library from, URL, and paste:
 https://dev.decryptology.net/decryp7/paddock/raw/branch/main/diagrams/paddock.xml
 ```
 
-Then apply an app's accent with `node diagrams/tools/apply-accent.mjs <app> <template> <out>`; see
-[`diagrams/README.md`](diagrams/README.md).
+[`diagrams/README.md`](diagrams/README.md) says how to start a new diagram.
 
 ### Use a crate
 

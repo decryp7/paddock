@@ -2,7 +2,7 @@
 //! access on every update; a read or write of an older build's item raises a password dialog and a blocked call waits with no time limit
 //! and no window.
 //!
-//! 1. Manifest scan of every Cargo.toml that ships (fuzz targets, research harnesses, spikes, tools/paddock-dev and conformance fixtures
+//! 1. Manifest scan of every Cargo.toml that ships (fuzz targets, research harnesses, tools/paddock-dev and conformance fixtures
 //!    are not shipped). A table names a crate in its body (a dependency, a renamed one with `package`, a feature entry such as
 //!    `paddock-secrets/keyring` or `paddock-secrets?/keyring`) or in its header (`[dependencies.keyring]`). Outside paddock-secrets,
 //!    `keyring`, `keyring-core` and the keyring store crates fail under any cfg; on macOS the `paddock-secrets/keyring` feature,
@@ -49,7 +49,7 @@ const CONTRACT: &str = "paddock.ci.json";
 
 /// Paths that never ship: their manifests and sources are not checked.
 static NOT_SHIPPED: LazyLock<Regex> =
-    LazyLock::new(|| rx(r"(^|/)fuzz/|^tools/paddock-dev/|(^|/)harness/|^spikes/|^conformance/|(^|/)node_modules/"));
+    LazyLock::new(|| rx(r"(^|/)fuzz/|^tools/paddock-dev/|(^|/)harness/|^conformance/|(^|/)node_modules/"));
 const OFF_MACOS: [&str; 4] = [
     "not(target_os = \"macos\")",
     "windows",

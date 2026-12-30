@@ -777,8 +777,8 @@ fn a_members_failed_row_is_never_reused_on_the_train() {
     assert_eq!(ex.take(), all(&["tests app"]));
 }
 
-/// The tests read more than their Cargo inputs: the shared UI package's generated files and tokens (crates' and Dyno's tests) and the
-/// workflows (Dyno's and Pitwall's release tests). A change there runs the tests rows, not the format row of the same workspace.
+/// The tests read more than their Cargo inputs: the workflows (Dyno's and Pitwall's
+/// release tests). A change there runs the tests rows, not the format row of the same workspace.
 #[test]
 fn a_tests_row_also_keys_on_what_tests_read_outside_the_workspace() {
     let s = Scratch::new();
@@ -786,7 +786,7 @@ fn a_tests_row_also_keys_on_what_tests_read_outside_the_workspace() {
     let planned = vec![tests_row("app"), Planned::Run(gate("fmt app", "app"))];
     run(&planned, &ex, Some(&s.reuse()));
     ex.take();
-    for (n, file) in ["ui/projects/paddock-ui/shell/generated/x.ts", ".gitea/workflows/app-release.yml"]
+    for (n, file) in [".gitea/workflows/app-release.yml", ".gitea/actions/x/action.yml"]
         .iter()
         .enumerate()
     {
@@ -794,7 +794,7 @@ fn a_tests_row_also_keys_on_what_tests_read_outside_the_workspace() {
         run(&planned, &ex, Some(&s.reuse()));
         assert_eq!(ex.take(), all(&["tests app"]), "{file}");
     }
-    s.commit("ui/projects/gallery/x.ts", "gallery\n");
+    s.commit("icons/x.md", "a sheet\n");
     run(&planned, &ex, Some(&s.reuse()));
     assert!(ex.take().is_empty(), "a file outside what the tests read changes nothing");
 }

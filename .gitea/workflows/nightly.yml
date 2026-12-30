@@ -338,7 +338,7 @@ jobs:
     # Measured once (2026-11-12, container on a Mac, amd64 emulated, 4 CPUs): 92 min. Before a real run, the limit is the sum of the hang guards of the heavy entries (tools/paddock-dev
     # generators/run.rs: 1800 s each, 24 of them, would be 12 h, so this takes the longest known chain instead): the UI
     # builds (about 15 min) plus the heaviest checks measured on 2026-11-12 on a loaded Mac (ts-debrief-wire 12 min cold,
-    # ts-dyno-shell 6 min, ts-shared-crates and the rest about 40 min together) and a cold cargo-about install (5 min), with a
+    # the rest about 40 min together) and a cold cargo-about install (5 min), with a
     # margin of 2: 150 minutes. Replace with the measured duration plus 50 % after the first run.
     timeout-minutes: 150
     needs: [gate]
@@ -377,11 +377,6 @@ jobs:
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: bash scripts/ci/libduckdb-env.sh
-      # i18n:check reads the built package.
-      - name: Build the UI package
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev ci step --name "Build the UI package" --kind compile -- npm run build -w ui
       # The notices checks never install their tool (a missing one is NOT MEASURED), so the job does, at the pinned version.
       - name: cargo-about
         env:

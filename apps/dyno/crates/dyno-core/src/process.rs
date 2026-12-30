@@ -540,7 +540,7 @@ mod tests {
         );
     }
 
-    /// The wire shape shared with the TypeScript tests: `contract/measured-wire.json` is read by both sides.
+    /// The JSON shape recorded in `contract/measured-wire.json`.
     #[test]
     fn the_shared_fixture_round_trips_and_names_every_reason() {
         use crate::others::OtherUsers;
@@ -557,8 +557,7 @@ mod tests {
         let other: OtherUsers = serde_json::from_value(fixture["otherUsers"].clone()).unwrap();
         assert_eq!((other.count, other.partial), (3, true));
         assert_eq!(serde_json::to_value(&other).unwrap(), fixture["otherUsers"]);
-        // Exhaustive: a new variant does not compile until it is named here, which sends you to the fixture and the
-        // TypeScript union (`UnavailableReason` in api.types.ts, `ALL_REASONS` in measured.ts).
+        // Exhaustive: a new variant does not compile until it is named here, which sends you to the fixture.
         let wire_name = |r: UnavailableReason| match r {
             UnavailableReason::NeedsAdmin => "needsAdmin",
             UnavailableReason::NotPermitted => "notPermitted",

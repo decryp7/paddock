@@ -1,5 +1,5 @@
 //! Embeds an Info.plist into the macOS binary, so its code-signing identifier is `net.decryptology.dyno.helper` and survives
-//! Tauri's ad-hoc re-signing (`codesign --force -s -` takes `CFBundleIdentifier` from the embedded plist), as the agent's does
+//! a bundler's second ad-hoc signature (`codesign --force -s -` takes `CFBundleIdentifier` from the embedded plist), as the agent's does
 //! (Dyno ADR 0026; the identifier is a release gate of ADR 0027).
 
 fn main() {

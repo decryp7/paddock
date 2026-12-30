@@ -16,7 +16,7 @@ A dynamometer measures an engine under load and shows where the power goes: Dyno
 ![Dyno: See why your PC is slow](docs/images/dyno-hero.svg?v=3af1d14e)
 
 
-> **Status: 1.2.0.** Dyno is a monitor: live and history, processes and why it is slow,
+> **Status: 1.1.0 is released; this source is 1.2.0, never published.** Dyno is a monitor: live and history, processes and why it is slow,
 > alarms, issues, a disk map, counters, extras, benchmarks and the command line, plus opt-in keep awake, Wake-on-LAN, scheduled wakes, sleep, hibernate (Windows and Linux) or shut-down after idle or at a set time, and the administrator helper (an optional, off-by-default AI access page also lets a local MCP client read these values and, only if you allow each one, wake a saved computer or keep this one awake for up to 12 hours). Taming, cleanup and tuning are dropped, not postponed
 > ([ADR 0021](docs/adr/0021-monitoring-only.md)). [docs/features.md](docs/features.md) says exactly what is real and
 > [docs/roadmap.md](docs/roadmap.md) lists what is left.
@@ -28,7 +28,7 @@ A dynamometer measures an engine under load and shows where the power goes: Dyno
 
 ## At a glance
 
-![Dyno at a glance: a window and tray in a Tauri shell and the dyno command line talk over one local IPC to a per-user agent that samples, answers requests, hosts sensor plugins, runs benchmarks in a child process on a click and keeps SQLite history, alarms, issues and a flight recorder; platform adapters for Windows, macOS and Linux sit around it; a pure Rust core holds every decision](diagrams/dyno-overview.svg)
+![Dyno at a glance, the web version: a window and tray in a Tauri shell and the dyno command line talk over one local IPC to a per-user agent that samples, answers requests, hosts sensor plugins, runs benchmarks in a child process on a click and keeps SQLite history, alarms, issues and a flight recorder; platform adapters for Windows, macOS and Linux sit around it; a pure Rust core holds every decision](diagrams/dyno-overview.svg)
 
 A per-user **agent** measures and keeps the history whether or not the window is open; an unprivileged **app** (window
 and tray) shows it and sends requests over one local IPC; a pure Rust **core** holds every rule (grouping, diagnosis,
@@ -81,7 +81,8 @@ Every feature, with its state, is in [docs/features.md](docs/features.md). Built
     `wake-schedule` and `mcp` ([docs/cli.md](docs/cli.md)), shipped in the installers.
 12. **Extensible with sensors:** the core and out-of-process Rust plugins that add sensors
     ([ADR 0007](docs/adr/0007-extensibility-three-tiers.md), [docs/plugins.md](docs/plugins.md)).
-13. **Updates itself** with the Tauri updater: signed, opt-in ([docs/releasing.md](docs/releasing.md)).
+13. **Updates itself** when you ask: signed releases ([docs/releasing.md](docs/releasing.md)). The web version does this; the GPUI
+    version gets it back.
 14. **Power** (1.1.0): keep awake, sleep, hibernate (Windows and Linux) or shut down after idle or at a set time, scheduled
     wakes and Wake-on-LAN, each only when you use it or turn it on ([ADR 0032](docs/adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)).
 15. **AI access** (1.1.0, off by default): a local MCP client reads eight reading tools and two power readings; it can wake a
@@ -93,7 +94,7 @@ suite tie-ins, session recording, a multi-PC view.
 
 ### Screenshots
 
-Taken against the mock backend (`docs/screenshots`, dark and light for every screen; `npm run screenshots` in `app/`). `npm run screenshots:check` in `app/` regenerates them into a scratch folder and says which tracked picture is stale (a pixel tolerance, not byte for byte: see `app/e2e/screenshot-tolerance.ts` for the limits and their measurement); a stale picture is regenerated from its spec, never edited.
+The pictures show the web window. New ones come with the GPUI version.
 
 | | |
 | --- | --- |
@@ -104,7 +105,8 @@ Taken against the mock backend (`docs/screenshots`, dark and light for every scr
 
 ## Quick start
 
-Dyno 1.2.0 is released on the repository's releases page. You can also build it yourself ([Building from source](#building-from-source)) or take the CI artifacts of a `dyno-v*` tag or the nightly run.
+Dyno 1.1.0 is the newest version on the repository's releases page; 1.2.0 was prepared, but never published. The steps below are for 1.1.0. From this source there is no app to install until the GPUI
+version (roadmap 1706); the agent and the command line build and run ([Building from source](#building-from-source)).
 
 ### Windows
 
@@ -139,9 +141,9 @@ status-notifier host (GNOME: the AppIndicator extension). Details: [docs/linux.m
 | Core | Built and unit-tested: model, grouping, diagnosis, anomalies, forecast, health, history, alarms, baselines, protocol. |
 | Agent | Sampling loop, SQLite history with rollups, alarms, issues, flight recorder, weekly report, disk usage, benchmarks, startup list (view), plugin host (sensors), service install/ensure. |
 | Platform adapters | macOS and Linux: sensors, details, locks, startup, facts, user activity (macOS tested on a real Mac, Linux in CI's Linux job, since 2026-11-26 no container runs on the Mac). Windows: sensors and user activity; details, locks, startup and facts are not wired yet. |
-| App | Dashboard, processes, why slow, alarms, issues, reports, counters, extras, benchmarks, network, settings, tray, native feel against the real agent through the shell. |
+| App | The web window is gone. What it did besides showing pages (the start, the link to the agent, tray icons and menus, start at login, quit, AI access) stays with its tests, and the GPUI version builds on it. |
 | Privileges | Everything runs with your own rights; unreadable figures say why and other users' processes are one "Other users" row. 1.1.0 adds the optional administrator helper (ADR 0027); "start as administrator at login" comes later. |
-| Installers | CI builds NSIS, `.dmg`, `.deb` and AppImage on `dyno-v*` tags, nightly and manual runs. 1.2.0 is published. |
+| Installers | 1.1.0 is published, 1.2.0 never was. None from this source until the GPUI version (roadmap 1706). |
 
 ## Roadmap
 
@@ -168,15 +170,10 @@ dependencies and the files it touches, plus the known gaps in the foundation.
 
 ## Building from source
 
-Prerequisites: Rust stable (1.89+), Node 24 (`app/.nvmrc`), and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)
-for your OS (WebView2 on Windows, Xcode command line tools on macOS; on Linux `libwebkit2gtk-4.1-dev` and friends).
+Prerequisites: Rust stable (1.89+), and the Xcode command line tools on macOS or the MSVC build tools on Windows.
 
 ```sh
-cd app && npm ci && cd ..
-cargo test --workspace                 # core, platform, agent, plugin and shell tests
-(cd app && npx ng test --watch=false)  # UI unit tests
-(cd app && npm start)                  # UI in a browser, against the mock backend (http://localhost:4200)
-(cd app && npx tauri dev)              # the desktop app with the real agent
+cargo nextest run --workspace          # core, platform, agent, plugin and app tests
 cargo run -p dyno-agent -- once        # one measurement as JSON, changes nothing
 cargo run -p dyno-agent -- bench 25 processes   # Dyno's own overhead
 ```
@@ -191,12 +188,11 @@ Read [AGENTS.md](AGENTS.md) first: design principles, safety, security and robus
 
 ## Security and privacy
 
-- The agent never trusts the app and the app never trusts the webview: every request is parsed into a typed value and
+- The agent never trusts the app: every request is parsed into a typed value and
   validated in Rust; the IPC is local only, token-authenticated and bounded.
 - Dyno writes its own data. It has no process actions, deletes or settings changes; power actions and the helper's scheduled wakes run as you set them up ([ADR 0021](docs/adr/0021-monitoring-only.md), [ADR 0032](docs/adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)).
 - Dyno runs with your own rights; only the optional administrator helper, which you turn on in Settings, runs elevated, and it audits every call.
-- Tauri capabilities are least-privilege (checked in CI by `scripts/check-capabilities.mjs`) and the CSP has no
-  `unsafe-eval` and no remote origins. Logs never contain file contents or command lines. No telemetry.
+- Logs never contain file contents or command lines. No telemetry.
 - Found a vulnerability? Please report it privately to the maintainers rather than in a public issue.
 
 ## Licence

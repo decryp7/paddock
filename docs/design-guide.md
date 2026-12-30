@@ -9,7 +9,7 @@ product-reference points come from established knowledge (marked "[k]" in Source
 > **paddock 0.1.0 changes to the proposal values** (measured by `ui/test/tokens` until roadmap 1706): the neutral-text, status,
 > chart-palette and Pitwall-fill values below are the validated ones; the original proposals failed WCAG or colour-vision checks.
 > A `border-control` token was added because the proposed input border (border-strong) is far below 3:1.
-> `paddock-ui` is the source of truth; if this table and `ui/projects/paddock-ui/scss/_tokens.scss` disagree, the SCSS wins.
+> This table is the source of truth since the web part went (roadmap 1706), until the GPUI kit is on main; then its `tokens.toml` is.
 
 ## 1. Principles
 
@@ -155,7 +155,7 @@ page and 7.5:1 on dark surface 1. Against the control border it is only 1.4-1.5:
 the ring keeps its 2 px offset: the page colour always sits between the ring and the border.
 
 App icon tiles are their own palette (Spotter: amber tile, teal accent). The tile closest to each new accent that keeps
-the family's smallest OKLab distance (`icons/tools/cvd.mjs`: 17.7 normal, 11.6 protan, 13.6 deutan, 10.7 tritan) was
+the family's smallest OKLab distance (measured with `cvd.mjs`, see [icons/README.md](../icons/README.md): 17.7 normal, 11.6 protan, 13.6 deutan, 10.7 tritan) was
 chosen (2026-10-24): Sighter on a lavender tile #A686D6 with a dark glyph (#2D1D43, 5.1:1; white reaches only 3.0:1),
 Pacenotes on a bronze-olive tile #6D590F with a white glyph (6.8:1). A plum tile (#975EA2) would have dropped the
 family to 10.2 normal and 5.1 deuteranopia against Dyno, an olive tile (#657C1F) to 1.6 protanopia against Pitcrew.
@@ -390,7 +390,7 @@ Durations: micro 100 ms, normal 180 ms, large 260 ms. Reduced motion: every dura
 - **Toasts**: bottom-right, kept clear of the status bar and of the page footer (`--pd-page-footer-safe`, 56 px: a footer up to 56 px
   tall, such as a wizard's Next, is not covered), 360 max, auto-dismiss 5 s (errors persist until dismissed), at most 3 stacked, with Undo
   where the action is reversible; `role=status` (errors `role=alert`).
-  **One toast area**: the notification host and the undo toast (a Material snack bar, rule 47) share it. Both are 360 px, bottom right,
+  **One toast area**: the notification host and the undo toast (a Material snack bar in the web part) share it. Both are 360 px, bottom right,
   on the same baseline with the same look (surface-3, hairline, shadow); the undo toast is the lowest and the host lifts itself by its
   height (`ToastArea`), so they stack and never overlap at any width. The snack bar is announced by its own polite live region
   (`aria-live="polite"`, the equivalent of `role=status`) and never takes focus; a snack bar shows one at a time, so another one
@@ -405,8 +405,8 @@ Durations: micro 100 ms, normal 180 ms, large 260 ms. Reduced motion: every dura
 - **Empty states**: 32 px muted icon, 15/600 title (what is missing), one muted sentence (why / what happens next), one
   button (the next step). **Error states**: icon in danger, what failed in plain words, likely cause, Retry + secondary
   ("Open logs"). Never raw exception text as the headline.
-- **Forms**: every field is a Material outline field (`mat-form-field appearance="outline"` with `floatLabel="always"`, rule 47
-  and decision D1, 2026-10-28): the label 12/500 sits in the outline's notch and stays there, empty or not. A labelled field is
+- **Forms**: every field is a Material outline field (`mat-form-field appearance="outline"` with `floatLabel="always"`,
+  decision D1, 2026-10-28): the label 12/500 sits in the outline's notch and stays there, empty or not. A labelled field is
   `--pd-field-height`, the control height plus 8 px above and below its text row (44 px at the standard density; 40 compact, 48 comfortable), so the
   label never touches the text and the text keeps 8 px from the outline; a textarea has the same padding and grows; a field
   without a label (a toolbar filter) is the control height. Do not mix a labelled field with a field without a label, or a
@@ -416,7 +416,7 @@ Durations: micro 100 ms, normal 180 ms, large 260 ms. Reduced motion: every dura
   `mat-timepicker`, a few exclusive choices `mat-button-toggle-group`. Toggles are for immediate effects, checkboxes for form
   submit; group settings by consequence, not by data model. (UI rule 11, "label above the input", is superseded: the label is in the notch.)
 
-### Material controls (rule 47)
+### Material controls of the web part (rule 47, retired by the decision of 30 December 2026, roadmap 1959)
 
 The family's control geometry and type are one named section of `scss/_material.scss` (`family-controls:begin` to `:end`), on `body`:
 never on `:root` and never copied into a component. A host app's Material theme sits on `html`/`:root` and loses to a descendant's

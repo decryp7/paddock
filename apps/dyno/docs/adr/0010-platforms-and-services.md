@@ -1,6 +1,6 @@
 # 10. Platforms and services: a per-user agent on every OS, registered the OS's own way
 
-- Status: accepted (2026-10-22)
+- Status: accepted (2026-10-22); its web window is gone, see the amendment of 2026-12-30 at the end
 - Related: ADR 0001, 0002, 0006, `dyno_agent::service` (`spec.rs`), `dyno_platform`, docs/macos.md, docs/linux.md;
   docs/suite-lessons.md (the pitfalls behind several rules below)
 
@@ -124,3 +124,21 @@ choice on Windows (a service) is the wrong one for Dyno.
 - On Windows a crashed agent stays down until the app or the next logon; documented in docs/architecture.md.
 - Per-OS verification commands (`dyno-agent service status`, `launchctl print`, `systemctl --user status`) are in
   docs/macos.md and docs/linux.md.
+
+## Amendment: the web window is gone (2026-12-30, roadmap 1706)
+
+It follows from decision 934 of 2026-12-23 (the move to GPUI). The part "For the GPUI version" is proposed.
+
+The services of this record are unchanged. What section 12
+says about the start of the app needs a new place:
+
+- **Still holds, and is in code:** the registrations (`login.rs`, `paddock_service`), the refusal for a translocated app or one under
+  `/Volumes/`, the one-time removal of the old `Dyno.plist`, the repair after an update, and one agent per data folder (section 11). The
+  service that "Quit and stop measuring" stopped comes back, and a first run registers, **before** the link may start an agent of its own
+  (`agent_start::start`).
+- **Gone with Tauri:** the moment in which the app decides between a window and only the tray. It was the run loop's `Ready` event, and the
+  plugin for a single running copy came first.
+- **For the GPUI version:** macOS tells about a start at login only in the open-application event, and it can be read only while that event
+  is handled (`applicationDidFinishLaunching`). Ask `paddock_service::apple_event::open_event` there and give the answer to
+  `paddock_service::launch::launch_reason`. On Windows and Linux `--hidden` says it. In doubt show the window. Without a tray never start
+  hidden. A second start shows the window of the running copy and starts nothing.

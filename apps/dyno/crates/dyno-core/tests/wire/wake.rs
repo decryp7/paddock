@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! The scheduled-wake wire contract with the UI (ADR 0032 section 5). The Rust types serialise into `app/src/app/core/wake.wire.json`;
-//! `wake.contract.spec.ts` holds the same values as TypeScript literals typed by `api.types.ts` and checks they equal this file.
-//! To update the file after a deliberate change, run this test with `DYNO_UPDATE_WIRE_FIXTURE=1` and commit it with the TypeScript.
+//! The JSON shape of the scheduled wakes (ADR 0032 section 5): the Rust types serialise into `contract/wake.wire.json`.
+//! To update the file after a deliberate change, run this test with
+//! `DYNO_UPDATE_WIRE_FIXTURE=1` and commit the result.
 
 use dyno_core::power::schedule::{
     DynoJob, LastRun, Repeat, RowState, WakeInput, WakeRoute, WakeRouteState, WakeRow, WakeSchedule, WakesView,
@@ -70,7 +70,7 @@ fn sample() -> Value {
 }
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app/src/app/core/wake.wire.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contract/wake.wire.json")
 }
 
 #[test]
@@ -83,6 +83,6 @@ fn the_wire_fixture_matches_the_rust_types() {
     let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("the fixture exists")).unwrap();
     assert_eq!(
         on_disk, now,
-        "run with DYNO_UPDATE_WIRE_FIXTURE=1 and update wake.contract.spec.ts to match"
+        "run with DYNO_UPDATE_WIRE_FIXTURE=1 and commit the file if the change is deliberate"
     );
 }

@@ -1,0 +1,34 @@
+== call 1
+Seen {
+    code: 0,
+    stdout: "tag-node-caches: npm <ROOT>/job-temp/npm-cache-tag-77 (new, this run only)",
+    github_env: "npm_config_cache=<ROOT>/job-temp/npm-cache-tag-77",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d home",
+        "d job-temp",
+        "d job-temp/npm-cache-tag-77",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}
+== call 2
+Seen {
+    code: 0,
+    stdout: "tag-node-caches: npm <ROOT>/job-temp/npm-cache-tag-77 (new, this run only)",
+    github_env: "npm_config_cache=<ROOT>/job-temp/npm-cache-tag-77",
+    github_path: "",
+    calls: "",
+    tree: [
+        "d home",
+        "d job-temp",
+        "d job-temp/npm-cache-tag-77",
+        "d work",
+        "d work/abc",
+        "d work/abc/hostexecutor",
+        "f work/abc/hostexecutor/Cargo.toml \"x\"",
+    ],
+}

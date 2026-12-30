@@ -10,7 +10,7 @@
 //! `browser_chat_status`, `browser_set_read_along`, `browser_set_agent`, `browser_agent_stop`, `browser_agent_continue`,
 //! `browser_agent_respond`, `browser_open_suggested`, `browser_open_and_read`, `browser_stop`, `research_browser_close`, `browser_runtime_status`,
 //! `browser_runtime_install`, `browser_runtime_remove`, `ai_research_draft`, `ai_research`, `browser_driving`.
-//! Events: `debrief://browser` (to the window). Wire contract: `app/src/app/browser/browser.types.ts`.
+//! Events: `debrief://browser` (to the window).
 
 use crate::app::App;
 pub mod approvals;

@@ -2,7 +2,7 @@
 //! event shapes windows read. No Debrief domain types and no window: this module is written to move into the shared
 //! `paddock-health` crate (Paddock ADR 0010) unchanged.
 //!
-//! Wire contract: `app/src/app/health/service-health.types.ts` (camelCase JSON). Change both sides together.
+//! The types go to the UI as camelCase JSON.
 
 use serde::{Deserialize, Serialize};
 

@@ -328,17 +328,6 @@ owner = "the slot's sweep (ci_isolation/slotflow.rs empty, safe_remove/whole.rs)
 cap = "the folders that one sweep deletes"
 eviction = "the sweep that moved it deletes it at once; what a stopped one left goes first in the slot's next sweep, at each job's start and end"
 
-[[entry]]
-id = "script-build-outputs"
-path = "apps/<app>/src-tauri/target, <repo>/target (tools/bootstrap.sh)"
-shared_by = "the one checkout the script runs in"
-key = "the checkout (the default is inside it) or the caller's CARGO_TARGET_DIR"
-lock = "cargo's own lock; one script run at a time per checkout"
-owner = "the script"
-cap = "one build's outputs"
-eviction = "removed with the worktree"
-sites = ["scripts/setup-dev.sh"]
-
 # Files that match a marker without creating a kept folder of their own: the resolvers, the readers and the helpers.
 
 [[entry]]
@@ -424,3 +413,7 @@ eviction = "a copy of another key, not used for 2 days, is removed when it can b
 [[derivation]]
 file = "conformance/ci/dev-tool-cache.sh"
 why = "reads the tool home (PADDOCK_DEV_HOME) to find a cached `./dev` binary for a CI step; it creates nothing (entry dev-tool-cache)"
+
+[[derivation]]
+file = "scripts/setup-dev.sh"
+why = "it only prints the line that sets SCCACHE_DIR in a shell profile"

@@ -1,6 +1,6 @@
 //! The read-only SQL console (UX audit C2, ADR 0030): requests, results and its limits. The store runs the SQL in
 //! a sandboxed DuckDB of its own over documented, versioned views (`debrief.events`, `debrief.sources`, `debrief.fields`,
-//! `debrief.notes`); see the adapter for the sandbox and the checks. camelCase on the wire; ts-rs with `ts`.
+//! `debrief.notes`); see the adapter for the sandbox and the checks. camelCase on the wire.
 
 use serde::{Deserialize, Serialize};
 use std::time::Duration;

@@ -5,9 +5,7 @@ the family guide, [docs/benchmarks.md](../../../docs/benchmarks.md). Record ever
 
 ## Benchmarks
 
-| Benchmark | Measures | Command | Budget asserted | CI |
-|---|---|---|---|---|
-| `app/angular.json` budgets | The initial bundle | `cd app && npx ng build` | initial warn 1 MB / error 2 MB; component style warn 8 kB / error 16 kB | `ci.yml` Spotter leg |
+None today. The one there was, the size of the page's first bundle, went with the web window (30 December 2026, roadmap 1706).
 
 The elapsed-time asserts in `crates/spotter-engine/tests` (`engine_robustness.rs` < 2 s, `long_operations.rs` < 10 s,
 `mail_delivery.rs` < 5/10 s, `fetch_http.rs` ≥ 280 ms between requests to one host) and in

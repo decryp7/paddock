@@ -2,9 +2,7 @@
 //! `scripts/coverage-gate.mjs`, which it replaces). The floor (default 90) is over everything and gates. The security code in
 //! [`SECURITY`] has a 99% target that is report-only (a `::warning::` with the files below it) until the privileged and trust tests land.
 //!
-//! One kind of line is not counted: the `#[tauri::command]` attribute line itself. Tauri's macro turns the attribute into a wrapper
-//! and llvm-cov charges every region of it to the attribute's line, which reads "not covered" whenever one arm cannot be triggered from a
-//! test. The command's body, signature and arguments are separate lines and stay counted. Nothing else is skipped.
+//! Every line of the file counts.
 //!
 //! A minimum that is not a finite number is a usage error (ER-33); the script printed `NaN` in its error line and exited 1.
 //!
@@ -47,7 +45,6 @@ fn re(pattern: &str) -> Regex {
 static ENV_PRIVATE: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|/)paddock-env/src/private\.rs$"));
 static SERVICE_PRIVILEGED: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|/)paddock-service/src/privileged/"));
 static IPC_TRUST: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|/)paddock-ipc/src/(?:trust|identity)\.rs$"));
-static GENERATED: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*#\[(::)?tauri::command(\([^\n\r\u{2028}\u{2029}]*\))?\]\s*$"));
 static CRATES_FOLDER: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|/)crates/([^/]+)/"));
 static FIRST_FOLDER: LazyLock<Regex> = LazyLock::new(|| re(r"^([^/]+)/"));
 
@@ -90,8 +87,6 @@ pub struct Count {
 pub struct Measured {
     /// Everything counted.
     pub all: Count,
-    /// `#[tauri::command]` attribute lines left out.
-    pub skipped: u64,
     /// Per crate.
     pub crates: BTreeMap<String, Count>,
     /// Security lines in total.
@@ -102,30 +97,16 @@ pub struct Measured {
     pub matched: [bool; 3],
 }
 
-/// Reads lcov text. `read` gives a source file's text, or `None` when unreadable (its lines are then all counted).
-pub fn measure(lcov: &str, read: &dyn Fn(&str) -> Option<String>) -> Measured {
+/// Reads lcov text.
+pub fn measure(lcov: &str) -> Measured {
     let mut out = Measured::default();
     let mut file = String::new();
-    let mut source: Option<Vec<String>> = None;
     for line in lcov.split('\n') {
         if let Some(f) = line.strip_prefix("SF:") {
             file = f.to_string();
-            source = read(&file).map(|t| t.split('\n').map(str::to_string).collect());
         } else if let Some(rest) = line.strip_prefix("DA:") {
-            let mut parts = rest.split(',');
-            let n = js_number(parts.next().unwrap_or(""));
-            let count = js_number(parts.next().unwrap_or(""));
-            if let Some(src) = &source {
-                let text = if n >= 1.0 && n.fract() == 0.0 {
-                    src.get(n as usize - 1).map_or("", String::as_str)
-                } else {
-                    ""
-                };
-                if GENERATED.is_match(text) {
-                    out.skipped += 1;
-                    continue;
-                }
-            }
+            // `DA:<line>,<count>[,<checksum>]`
+            let count = js_number(rest.split(',').nth(1).unwrap_or(""));
             let hit = count > 0.0;
             out.all.total += 1;
             out.all.hit += u64::from(hit);
@@ -181,21 +162,15 @@ pub fn table(crates: &BTreeMap<String, Count>) -> String {
 }
 
 /// Runs the gate over lcov text: the output lines and the exit code. The rule: the aggregate is at least the minimum.
-pub fn gate(lcov: &str, minimum: &str, read: &dyn Fn(&str) -> Option<String>) -> (Exit, Vec<String>) {
-    let m = measure(lcov, read);
+pub fn gate(lcov: &str, minimum: &str) -> (Exit, Vec<String>) {
+    let m = measure(lcov);
     let percent = if m.all.total == 0 {
         0.0
     } else {
         100.0 * m.all.hit as f64 / m.all.total as f64
     };
     let mut lines = vec![
-        format!(
-            "lines {}/{} = {}% ({} generated #[tauri::command] lines not counted)",
-            m.all.hit,
-            m.all.total,
-            to_fixed2(percent),
-            m.skipped
-        ),
+        format!("lines {}/{} = {}%", m.all.hit, m.all.total, to_fixed2(percent)),
         table(&m.crates),
     ];
     let unmatched: Vec<&str> = SECURITY
@@ -292,30 +267,6 @@ pub fn command(a: &CoverageGateArgs) -> Result<Report, CliError> {
             path.display()
         ))
     })?;
-    let read = |p: &str| {
-        let not_known = format!("coverage-gate: which lines of {p} are generated is not known, so all of them count");
-        crate::log_text::or_warn(std::fs::read_to_string(p), &not_known)
-    };
-    let (exit, lines) = gate(&text, minimum, &read);
+    let (exit, lines) = gate(&text, minimum);
     Ok(Report::new(json!({ "exit": exit.code(), "lines": lines }), lines.join("\n")).with_exit(exit))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Without its text no line of a file is known to be generated: all count, and that is said.
-    #[test]
-    fn a_source_that_cannot_be_read_is_said() {
-        let d = tempfile::tempdir().unwrap();
-        let (source, lcov) = (d.path().join("x.rs"), d.path().join("lcov.info"));
-        std::fs::write(&lcov, format!("SF:{}\nDA:1,1\nend_of_record\n", source.display())).unwrap();
-        let run = || crate::log_text::heard(|| command(&CoverageGateArgs::new(Some(lcov.clone()), None)).unwrap());
-        std::fs::write(&source, "fn x() {}\n").unwrap();
-        assert_eq!(run().1, "");
-        std::fs::write(&source, b"// \xff\n").unwrap();
-        let (report, said) = run();
-        assert_eq!(report.exit, Exit::Ok);
-        assert!(said.contains("which lines of") && said.contains("is not known"), "{said}");
-    }
 }

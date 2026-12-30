@@ -279,7 +279,7 @@ fn the_two_true_globals_reach_every_project() {
 #[test]
 fn the_strongest_kind_wins_and_reasons_accumulate() {
     let w = world();
-    let r = run(&w, &["docs/lessons.md", "tools/bootstrap.sh"], &none);
+    let r = run(&w, &["docs/lessons.md", "tools/mac-runner-move.sh"], &none);
     let t = &r.nodes["tools"];
     assert_eq!(t.reach, Reach::Code);
     assert_eq!(t.why.len(), 2);

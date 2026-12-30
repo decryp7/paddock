@@ -205,7 +205,7 @@ impl Bucket {
     }
 }
 
-/// A point of a history chart (`HistoryPoint` in `api.types.ts`).
+/// A point of a history chart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryPoint {

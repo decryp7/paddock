@@ -6,7 +6,7 @@ use paddock_widgets::{assign_spans, Catalogue, KindSpec, Placement, Refresh, Sur
 use serde::{Deserialize, Serialize};
 
 /// A widget of the tray popup. None has options yet; the variants are the kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PopoverWidget {
     /// Whether the server is up and serving, on which port, and whether its engines are healthy.
@@ -129,7 +129,7 @@ pub const fn rows_of(kind: PopoverWidget) -> usize {
 }
 
 /// The rows of one widget kind in its loading twin (see [`rows_of`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadingRows {
     /// The widget kind.

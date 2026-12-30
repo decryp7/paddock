@@ -2,9 +2,13 @@
 
 Dyno needs macOS 13 or newer (Apple Silicon or Intel). The build is ad-hoc signed, not notarised.
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
+> source; the agent and the command line build and run. What this page says about the app is for the released version (1.1.0).
+
 ## 1. Build
 
-Prerequisites: Xcode command line tools (`xcode-select --install`), Rust stable (1.88+), Node 24.
+The agent and the command line, from this source: `cargo build -p dyno-agent -p dyno-cli` (Xcode command line tools and Rust stable). The app,
+from the source of tag `dyno-v1.1.0` (Node 24 too):
 
 ```sh
 cd app
@@ -14,7 +18,7 @@ npx tauri build --bundles app,dmg -- --profile dist
 
 `beforeBuildCommand` builds the `dyno-agent` sidecar and the UI first. The bundle is
 `target/dist/bundle/macos/Dyno.app` and `target/dist/bundle/dmg/Dyno_<version>_aarch64.dmg` (or under `CARGO_TARGET_DIR`).
-`tauri.macos.conf.json` sets `signingIdentity "-"` (ad-hoc seal), `hardenedRuntime false` (rule 23) and bundles
+`tauri.macos.conf.json` of that version sets `signingIdentity "-"` (ad-hoc seal), `hardenedRuntime false` (rule 23) and bundles
 `Contents/Library/LaunchAgents/net.decryptology.dyno.agent.plist`. Set `CI=true` to stop the DMG step from scripting Finder.
 
 ```sh

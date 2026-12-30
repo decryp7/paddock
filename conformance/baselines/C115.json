@@ -7,11 +7,6 @@
    "hash": "9298b38440afa974"
   },
   {
-   "file": "apps/debrief/scripts/perf/perf-import.sh",
-   "line": 16,
-   "hash": "77b9eed00fd77360"
-  },
-  {
    "file": "conformance/ci/job-tmpdir.sh",
    "line": 147,
    "hash": "88828da3160ea13d"
@@ -20,46 +15,6 @@
    "file": "conformance/ci/job-tmpdir.sh",
    "line": 157,
    "hash": "9cb843ea621be30d"
-  },
-  {
-   "file": "crates/paddock-setup/nsis/test/run-dyno-e2e.ps1",
-   "line": 22,
-   "hash": "eeaa3714e3701b2f"
-  },
-  {
-   "file": "crates/paddock-setup/nsis/test/run-dyno-e2e.ps1",
-   "line": 75,
-   "hash": "fb25348ac55df69a"
-  },
-  {
-   "file": "crates/paddock-setup/nsis/test/run-harness.ps1",
-   "line": 145,
-   "hash": "f27635d2d4750ec3"
-  },
-  {
-   "file": "crates/paddock-setup/nsis/test/run-harness.ps1",
-   "line": 164,
-   "hash": "f27635d2d4750ec3"
-  },
-  {
-   "file": "crates/paddock-setup/nsis/test/run-harness.ps1",
-   "line": 165,
-   "hash": "eddc6caa54619ae2"
-  },
-  {
-   "file": "crates/paddock-setup/nsis/test/run-harness.ps1",
-   "line": 281,
-   "hash": "3d7508abd178750a"
-  },
-  {
-   "file": "crates/paddock-setup/nsis/test/run-harness.ps1",
-   "line": 305,
-   "hash": "4cd41770280c6d94"
-  },
-  {
-   "file": "crates/paddock-setup/nsis/test/run-harness.ps1",
-   "line": 311,
-   "hash": "4cd41770280c6d94"
   }
  ]
 }

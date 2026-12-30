@@ -465,7 +465,7 @@ pub struct PickFilter {
     pub extensions: Vec<String>,
 }
 
-/// `pick_paths`' request (camelCase on the wire; mirrored as `PickRequest` in api.types.ts).
+/// `pick_paths`' request (camelCase on the wire).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PickRequest {

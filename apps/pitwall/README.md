@@ -48,7 +48,7 @@ runs have not been done yet; see the [roadmap](docs/roadmap.md) for exactly what
 | When you quit Pitwall (setting and question) | ![quit setting, light](docs/screenshots/settings-quit-light.png) | ![quit question, dark](docs/screenshots/quit-dialog-dark.png) |
 | Tray popover (360 wide, widgets you choose) | ![Tray, light](docs/screenshots/tray-light.png) | ![Tray, dark](docs/screenshots/tray-dark.png) |
 
-The screenshots come from the browser build with the mock backend (`npm run screenshots` in `app/`; 1440x900 at 2x, long pages taller); they show the
+The pictures show the web window, with invented data; new ones come with the GPUI version. They show the
 design, not measurements from a real machine.
 
 ## At a glance

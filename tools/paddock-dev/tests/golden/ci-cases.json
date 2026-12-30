@@ -33,18 +33,6 @@
   }
  },
  {
-  "name": "ci-manual-run-with-a-base-and-webkit",
-  "args": [
-   "--ci"
-  ],
-  "env": {
-   "GITHUB_EVENT_NAME": "workflow_dispatch",
-   "GITHUB_REF": "refs/heads/topic",
-   "PLAN_BASE": "fixture-base",
-   "PLAN_WEBKIT": "1"
-  }
- },
- {
   "name": "ci-member-run-narrows-nextest-to-the-reached-package",
   "args": [
    "--ci"
@@ -216,8 +204,7 @@
   ],
   "env": {
    "GITHUB_EVENT_NAME": "workflow_dispatch",
-   "GITHUB_REF": "refs/heads/topic",
-   "PLAN_WEBKIT": "1"
+   "GITHUB_REF": "refs/heads/topic"
   },
   "edit": {
    "docs/ci-active-apps.toml": "# The fixture's active apps (tools/paddock-dev/src/active_apps.rs): every app, so the recorded plans keep every leg; the cases with an\n# inactive app edit this file.\ndecided = \"2026-11-24\"\nby = \"user\"\nreason = \"the fixture plans every app\"\nactive = [\"y\", \"z\"]\nnext = []\n"

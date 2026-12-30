@@ -231,7 +231,7 @@ fn allowed_bytes(machine_bytes: u64, percent: u8) -> u64 {
     (u128::from(machine_bytes) * u128::from(percent.min(100)) / 100) as u64
 }
 
-/// Which limit a status describes (`LimitKind` in `api.types.ts`).
+/// Which limit a status describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LimitKind {
@@ -262,7 +262,7 @@ pub enum LimitState {
 /// The percentage at which a limit starts to warn.
 pub const WARN_PERCENT: u64 = 80;
 
-/// One configured limit and how much of it is used (`LimitStatus` in `api.types.ts`).
+/// One configured limit and how much of it is used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LimitStatus {

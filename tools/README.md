@@ -6,15 +6,9 @@ a bad option and never touches anything outside what it names.
 
 | Script | What | Replaces |
 |---|---|---|
-| `bootstrap.sh --name Pitcrew [--check]` | check the prerequisites (macOS or Linux), `npm ci`, build the installers, print where they are and the next steps | Pitcrew `macos-bootstrap.sh`, `linux-bootstrap.sh`; Pitwall `linux-bootstrap.sh` |
-| `verify-installed.sh --name Pitcrew --label ... --unit ... --service ...` | read-only check of an installed app: bundle, launchd agent or systemd user unit, socket, service answer, log tail | Pitcrew/Pitwall `macos-verify.sh`, `linux-verify.sh`; Dyno `linux-verify.sh` |
 | `./dev ci prune-folder <folder> <max-gb>`, `./dev ci host-cleanup` | the CI clean-up steps | the shell scripts of this folder (670) |
 | `./dev ci prune-agent-builds --app debrief [--remove --keep 6c]` | list and remove build folders of finished worktrees (every OS; the port of `prune-build-folders.ps1`, WP-4) | Debrief `clean-build-dirs.ps1` |
 | `mac-runner-move.sh install\|rollback\|status --user <name> --daemon <lane> [--retire <lane>] [--dry-run]` | ADR 0120's runner move, run by the user with sudo, never by an agent: the Mac's runner leaves the user's GUI session as a LaunchDaemon (`mac-runners/runner-daemon.plist`, rendered with plutil from its current agent); retired lanes are stopped and parked, or left alone when already parked; then the runner must declare itself to Gitea; `rollback` puts the parked agent back. Runbook: docs/dev-setup.md, "Mac CI runner" | the hand steps of ADR 0120 |
-
-Parameters carry what differed between the copies: the product name, the launchd label, the systemd unit, the service
-program, the data folder and socket name (defaults follow `paddock-env`), the launch-agent minimum macOS. What the verify
-scripts read (unit, launchd state, discovery file) is what `paddock-service` (X4) registers; pass its names.
 
 Tests: `node --test tools/test/*.test.mjs`. They run every script in a scratch folder with a PATH of shims
 (`PADDOCK_TOOLS_OS` pretends to be macOS or Linux), so no launchd, systemd, Docker or installed app is touched. The PowerShell

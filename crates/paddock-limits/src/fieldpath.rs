@@ -122,27 +122,6 @@ impl<'de> Deserialize<'de> for FieldPath {
     }
 }
 
-#[cfg(feature = "ts")]
-impl ts_rs::TS for FieldPath {
-    type WithoutGenerics = Self;
-    type OptionInnerType = Self;
-    fn name() -> String {
-        "FieldPath".into()
-    }
-    fn inline() -> String {
-        "string".into()
-    }
-    fn inline_flattened() -> String {
-        "string".into()
-    }
-    fn decl() -> String {
-        "type FieldPath = string;".into()
-    }
-    fn decl_concrete() -> String {
-        "type FieldPath = string;".into()
-    }
-}
-
 impl FieldPath {
     /// The parts in order: a field name and the index after it, if any (`groups[3].ids` is `("groups", Some(3))`, `("ids", None)`).
     fn parts(&self) -> impl Iterator<Item = (&str, Option<u32>)> {

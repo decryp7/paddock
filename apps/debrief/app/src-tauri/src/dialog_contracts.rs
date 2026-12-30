@@ -1,6 +1,6 @@
 //! The declared contract of every dialog (ADR 0054, Paddock ADR 0009): its kind, modality, minimum size and the IPC
-//! commands its window may call. The TypeScript registry (`dialog-registry.ts`) is the source; `dialog-contracts.json`
-//! was generated from it and is read here. Neither changes until the web part goes (roadmap 1706).
+//! commands its window may call. `dialog-contracts.json` holds them all and is read
+//! here. It was generated from the web page's registry (gone, roadmap 1706) and is the only list now: change it by hand.
 //!
 //! This module has no Debrief dependency and is written to move to the shared `paddock-dialogs` crate unchanged: it
 //! parses a contract file, validates it once (parse, don't validate) and answers "may dialog X call command Y?". Nobody

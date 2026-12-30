@@ -1,4 +1,4 @@
-//! [`Files`]: the app's user-file service, the pure core behind the Tauri commands. It joins the grants, the recent lists, the
+//! [`Files`]: the app's user-file service, without any window. It joins the grants, the recent lists, the
 //! picker and the launcher, so every rule (a path is used only when the user chose it, nothing that runs on open is opened, a
 //! recent entry is granted again on use) is tested without a window.
 
@@ -14,8 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// One of the app's own folders, which the webview may ask to see by name (it never supplies the path).
-#[cfg_attr(test, derive(ts_rs::TS))]
+/// One of the app's own folders, which a window may ask to see by name (it never supplies the path).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AppFolder {
@@ -240,7 +239,7 @@ impl Files {
         )
     }
 
-    /// Shows a folder the app itself chose (never one named by the webview) in the file manager.
+    /// Shows a folder the app itself chose (never one named by a window) in the file manager.
     pub fn show_folder(&self, folder: &Path) -> Result<()> {
         let path = canonical(folder)?;
         self.start(&open::open_default(self.os, &path).map_err(Self::refuse)?)

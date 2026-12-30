@@ -5,8 +5,7 @@
 //!
 //! Commands: `save_error_snapshot`, `list_error_snapshots`, `read_error_snapshot`,
 //! `delete_error_snapshot`, `open_snapshots_folder`, `export_diagnostics`. Limits and the on/off switch are the
-//! shared `snapshots` section of the diagnostics settings (`crate::diagnostics`). Event: `debrief://error` (see [`EngineError`]). The wire contract is
-//! `app/src/app/diagnostics/snapshot.types.ts`.
+//! shared `snapshots` section of the diagnostics settings (`crate::diagnostics`). Event: `debrief://error` (see [`EngineError`]).
 
 use crate::activity::Breadcrumb;
 use crate::app::App;

@@ -51,9 +51,7 @@ pub mod c131;
 pub mod c141;
 pub mod c145;
 pub mod c15;
-pub mod c154;
 pub mod c155;
-pub mod c16;
 pub mod c173;
 pub mod c174;
 pub mod c175;
@@ -81,7 +79,6 @@ pub mod c203;
 pub mod c204;
 pub mod c24;
 pub mod c31;
-pub mod c34;
 pub mod c39;
 pub mod c53;
 pub mod c57;
@@ -506,8 +503,6 @@ pub enum Needs {
     All,
     /// A Rust workspace.
     Rust,
-    /// A UI.
-    Ui,
 }
 
 impl Needs {
@@ -516,7 +511,6 @@ impl Needs {
         match self {
             Needs::All => "all",
             Needs::Rust => "rust",
-            Needs::Ui => "ui",
         }
     }
 }

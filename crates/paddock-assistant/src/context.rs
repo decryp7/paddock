@@ -18,7 +18,6 @@ pub const HIGH_PERCENT: u64 = 80;
 
 /// How full the context is, in the engine's judgement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum ContextLevel {
     /// The model's context length is not known: nothing to compare with.
@@ -33,18 +32,14 @@ pub enum ContextLevel {
 
 /// The conversation's share of the model's context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUse {
     /// Tokens the next question carries before its own text.
-    #[cfg_attr(test, ts(type = "number"))]
     pub used_tokens: u64,
     /// Tokens the conversation may take: the model's window less [`reserve_tokens`](Self::reserve_tokens); 0 when the window is
     /// unknown.
-    #[cfg_attr(test, ts(type = "number"))]
     pub limit_tokens: u64,
     /// Tokens kept free for the answer.
-    #[cfg_attr(test, ts(type = "number"))]
     pub reserve_tokens: u64,
     /// `used_tokens` is the engine's own count, not an estimate.
     pub exact: bool,

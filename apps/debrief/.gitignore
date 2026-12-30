@@ -147,8 +147,6 @@ dist
 
 
 # Debrief
-app/dist/
-app/.angular/
 !samples/**
 !crates/**/tests/fixtures/**
 # AI inference worker sidecar, built by scripts/build-worker.sh

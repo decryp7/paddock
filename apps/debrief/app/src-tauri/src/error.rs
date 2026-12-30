@@ -1,5 +1,5 @@
 //! The one error every command rejects with (ADR 0016): [`CmdError`] `{ code, message, retryable, field?,
-//! line?, hint?, detail? }`, camelCase on the wire and mirrored as `CmdError` in api.types.ts. The UI shows
+//! line?, hint?, detail? }`, camelCase on the wire. The UI shows
 //! `message` (and `hint`, the next step), and reacts to `code` and `retryable`, never to the text.
 //!
 //! Domain errors keep their own types inside the shell and the libraries (`debrief_ai::Error`,

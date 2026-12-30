@@ -61,8 +61,6 @@ pub enum Needs {
     All,
     /// Apps with a Cargo workspace (`cargo` in `paddock.ci.json`).
     Rust,
-    /// Apps with a UI (`ui` commands or `angularDir`).
-    Ui,
 }
 
 /// One check.
@@ -164,8 +162,7 @@ pub fn conformance_checks(list_json: &str) -> Result<Vec<Check>, String> {
         let needs = match item.get("needs").and_then(Json::as_str) {
             None | Some("all") => Needs::All,
             Some("rust") => Needs::Rust,
-            Some("ui") => Needs::Ui,
-            Some(other) => return Err(format!("check {id}: needs {other:?} is not all, rust or ui")),
+            Some(other) => return Err(format!("check {id}: needs {other:?} is not all or rust")),
         };
         let mut c = Check::new(Kind::Conformance, id, item.get("file").and_then(Json::as_str), 1);
         c.scope = scope;
@@ -193,7 +190,7 @@ const SCRIPT_ROOTS: &[&str] = &["scripts/**", "conformance/**", "apps/*/scripts/
 const SCRIPT_NAMES: &[&str] = &["check-*.mjs", "check-*.sh", "check-*.ps1", "*.test.mjs"];
 
 fn ignored_path(p: &str) -> bool {
-    ["/node_modules/", "/fixtures/", "/vendor/", "/target/", "/spikes/"]
+    ["/node_modules/", "/fixtures/", "/vendor/", "/target/"]
         .iter()
         .any(|x| p.contains(x))
         || p.starts_with("node_modules/")

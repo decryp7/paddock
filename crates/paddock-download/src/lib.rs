@@ -54,8 +54,7 @@
 //!   as a job to the `JobPool`.
 //!
 //! The network is a port ([`Transport`]); `HttpTransport` (feature `http`, on by default) is ureq with rustls and the
-//! operating system's certificate store. The core has no Tauri dependency; the adapter is `paddock_download::tauri` behind the
-//! `tauri` feature.
+//! operating system's certificate store.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod config;
@@ -73,8 +72,6 @@ pub mod schedule;
 mod transport;
 
 pub mod limits;
-#[cfg(feature = "tauri")]
-pub mod tauri;
 
 pub use config::{Config, DEFAULT_MAX_BYTES, MAX_CONNECTIONS};
 pub use engine::{Downloaded, Downloader, FreeSpace, phases};

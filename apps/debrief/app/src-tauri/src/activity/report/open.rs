@@ -84,7 +84,7 @@ pub struct ReportSnapshot {
     pub breadcrumbs: Vec<Breadcrumb>,
 }
 
-/// An opened report, read-only (see `app/src/app/diagnostics/diagnostics-report.types.ts`).
+/// An opened report, read-only.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticsReportView {

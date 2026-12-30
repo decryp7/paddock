@@ -109,25 +109,21 @@ fn packages() -> Vec<String> {
         .collect()
 }
 
-fn app_leg(app: &str, os: &str, e2e_leg: &str) -> Value {
-    json!({ "app": app, "os": os, "e2e_leg": e2e_leg })
+fn app_leg(app: &str, os: &str) -> Value {
+    json!({ "app": app, "os": os })
 }
 
 /// The legs the planner can emit, made by the planner's own functions where it has them ([`plan_ci::workspace_legs`],
-/// [`plan_ci::partition_linux_legs`]); the app legs have the keys `plan_ci::matrix` gives a leg (`app`, `os`, `e2e_leg`), with its e2e
-/// shards and the WebKit leg.
+/// [`plan_ci::partition_linux_legs`]); the app legs have the keys `plan_ci::matrix` gives a leg (`app`, `os`).
 pub fn shapes() -> Vec<Shape> {
     let all = plan_ci::os_legs();
     let whole = || plan_ci::workspace_legs(&all, None, "", None);
     let partitioned = || plan_ci::partition_linux_legs(whole(), &packages(), LINUX_PARTITIONS);
     let apps_full = || {
         vec![
-            app_leg("x", "ubuntu-latest", ""),
-            app_leg("x", "macos-latest", ""),
-            app_leg("x", "ubuntu-latest", "e2e-1"),
-            app_leg("x", "ubuntu-latest", "e2e-2"),
-            app_leg("x", "ubuntu-latest", "e2e-webkit"),
-            app_leg("z", "ubuntu-latest", ""),
+            app_leg("x", "ubuntu-latest"),
+            app_leg("x", "macos-latest"),
+            app_leg("z", "ubuntu-latest"),
         ]
     };
     let mut out = vec![
@@ -160,19 +156,19 @@ pub fn shapes() -> Vec<Shape> {
             },
             crate_legs: one(),
             paddock_dev_legs: one(),
-            apps: vec![app_leg("x", os, "")],
+            apps: vec![app_leg("x", os)],
         });
     }
     out
 }
 
-/// The plan outputs of a run that wants everything: every project, WebKit and the apps.
+/// The plan outputs of a run that wants everything: every project and the apps.
 fn all_outputs() -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = jobs::PROJECT_OUTPUTS
         .iter()
         .map(|(output, _, _)| (output.to_string(), "true".to_string()))
         .collect();
-    for o in ["webkit", "any_app", "apps"] {
+    for o in ["any_app", "apps"] {
         out.push((o.to_string(), "true".to_string()));
     }
     out
@@ -433,10 +429,9 @@ pub enum UploadKind {
 /// a new upload is classified when it is added, never by default (ER-52: an unresolved case fails closed).
 pub fn upload_kind(name: &str) -> Option<UploadKind> {
     let diagnostic = ["plan-record", "crates-lcov", "chrome-logs-", "dev-tool-linux"];
-    let result = ["e2e-webkit-results"];
     if diagnostic.iter().any(|d| name.starts_with(d)) {
         Some(UploadKind::Diagnostic)
-    } else if result.contains(&name) || name.contains("-results-") {
+    } else if name.contains("-results-") {
         Some(UploadKind::Result)
     } else {
         None
@@ -655,11 +650,11 @@ mod tests {
     /// A result stays fatal and an upload nobody declared fails closed (ER-52, ER-33).
     #[test]
     fn a_result_upload_stays_fatal_and_an_undeclared_upload_is_a_finding() {
-        let result = "      - uses: ChristopherHX/gitea-upload-artifact@abc\n        with:\n          name: e2e-webkit-results\n";
+        let result = "      - uses: ChristopherHX/gitea-upload-artifact@abc\n        with:\n          name: app-x-results-1\n";
         assert_eq!(upload_findings(&one_job(result)), Vec::<Finding>::new());
         let loosened = result.replace("        with:", "        continue-on-error: true\n        with:");
         assert!(upload_findings(&one_job(&loosened))[0].message.contains("must stay fatal"));
-        let unknown = result.replace("e2e-webkit-results", "something-new");
+        let unknown = result.replace("app-x-results-1", "something-new");
         assert!(upload_findings(&one_job(&unknown))[0].message.contains("not declared"));
         // Positive control: a step that is not an upload is not looked at.
         assert!(upload_findings(&one_job("      - run: echo hi\n")).is_empty());

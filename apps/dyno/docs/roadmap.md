@@ -102,7 +102,7 @@ What the code does today, read from the code on 2026-10-22. Each is a small task
 | G11 | Done in WP-14 (`dyno_platform::toolpath`, ADR 0020). Was: the login-shell `PATH` resolver did not exist; nothing started user tools | `crates/dyno-platform/src/toolpath.rs` | done: bounded, timed out, cached, with a validated per-tool override; WP-15 reuses it |
 | G12 | On Windows nothing restarts a crashed agent until the app or the next logon does | `crates/dyno-agent/src/service` | Optional: a Task Scheduler "restart on failure" entry |
 | G13 | Dyno's overhead was measured once, under a high load average, on one machine; there is no CI artifact (`dyno-agent bench`) per OS | `docs/architecture.md`, `.gitea/workflows/dyno-release.yml` and `apps/dyno/paddock.ci.json` (repo root) | Run `bench` on release builds on a quiet runner per OS, record load next to the numbers, fail on a regression |
-| G15 | CI could not be run when it was written: the workflow, `scripts/check-bundle.sh`, and `scripts/check-capabilities.mjs` are validated as YAML and with shell syntax checks and unit tests only | `.gitea/workflows/dyno-release.yml` and `apps/dyno/paddock.ci.json` (repo root), `scripts/` | Run on the three runners and fix what the first runs show |
+| G15 | CI could not be run when it was written: the workflow and `scripts/check-bundle.sh` are validated as YAML and with shell syntax checks and unit tests only | `.gitea/workflows/dyno-release.yml` and `apps/dyno/paddock.ci.json` (repo root), `scripts/` | Run on the three runners and fix what the first runs show |
 
 ## Dyno's own overhead
 

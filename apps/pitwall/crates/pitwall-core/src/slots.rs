@@ -166,7 +166,7 @@ pub fn max_slots(size: &ModelSize, per_slot_context: u32, room: &Room, comfortab
         .unwrap_or(0)
 }
 
-/// One row of the fit table (`SlotChoice` in `api.types.ts`).
+/// One row of the fit table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SlotChoice {
@@ -184,7 +184,7 @@ pub struct SlotChoice {
     pub comfortable_context: u32,
 }
 
-/// The answer to "how much context or concurrency fits" (`SlotFit` in `api.types.ts`).
+/// The answer to "how much context or concurrency fits".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SlotFit {

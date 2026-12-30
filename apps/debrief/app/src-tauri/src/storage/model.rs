@@ -1,4 +1,4 @@
-//! The wire types of Settings ▸ Storage (mirrored in `app/src/app/settings/storage/storage.types.ts`).
+//! The wire types of Settings ▸ Storage (camelCase JSON).
 
 use serde::Serialize;
 

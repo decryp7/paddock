@@ -25,8 +25,7 @@
 #   provides  repository-relative files it leaves.
 #   keys      repository-relative files (or folders: their committed tree id) whose content decides whether `provides` is still current;
 #             the last good setup's key is kept in `<git dir of the worktree>/paddock-ready/<id>.key`, so a changed lockfile or pin makes it
-#             run again and an unchanged one never does. A folder's tree id is the committed one: an uncommitted edit does not change it
-#             (the ui build guard still refuses a stale ui/dist at load).
+#             run again and an unchanged one never does. A folder's tree id is the committed one: an uncommitted edit does not change it.
 #   check     "files" (provides exist and the key matches), "setup" (the command is its own idempotent check and always runs) or a
 #             command array with `expect` (a machine tool's version; the output must contain it).
 #   requires  ids that are made first; each is declared earlier in this file.
@@ -67,20 +66,6 @@ check = "setup"
 setup = "./dev sccache env"
 lock = "the sccache server's own port; the command is idempotent, so a repeat run only reads"
 owner = "tools/paddock-dev local_sccache; writes the tool cache and <worktree root>/.cargo/config.toml (kept folders dev-tool-cache, sccache-local)"
-
-[[prerequisite]]
-id = "ui-dist"
-what = "ui/dist and the generated css (@decryp7/paddock-ui), cloned from the shared cache (or built once, then stored)"
-scope = "worktree"
-when = "on-demand"
-cost = "heavy"
-provides = ["ui/dist/paddock-ui/package.json", "ui/projects/paddock-ui/css/tokens.css"]
-keys = ["package-lock.json", "ui"]
-check = "files"
-requires = ["node-modules"]
-setup = "./dev deps ui"
-lock = "the cache's per-key kernel lock (deps_cache.rs), held by `./dev deps` for the whole clone or build, never by this register's caller"
-owner = "tools/paddock-dev deps_cache; writes ui/dist and the css in the worktree and the cache (kept folder deps-cache)"
 
 [[prerequisite]]
 id = "libduckdb"

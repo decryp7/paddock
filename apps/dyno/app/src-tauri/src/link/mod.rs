@@ -1,5 +1,5 @@
 //! The link to the agent (ADR 0002, ADR 0025): finds the running agent, starts one when there is none, keeps one `paddock-ipc`
-//! connection, forwards the webview's requests and fans the agent's pushes out to a [`Sink`].
+//! connection, forwards the windows' requests and fans the agent's pushes out to a [`Sink`].
 //!
 //! The supervision is a pure state machine ([`machine::Supervisor`]) with one owner thread ([`driver`], the generic
 //! mechanism in [`crate::supervise`]): the phase says what the link waits for, every answer from the world carries the number
@@ -114,6 +114,34 @@ pub trait Sink: Send + Sync {
     /// The program files on disk are another build than the one this app started from (`true`): the app was updated while it ran.
     /// The link uses the agent of the new build, and the chip says to restart Dyno. `false` when that no longer holds.
     fn app_updated(&self, _updated: bool) {}
+}
+
+/// The agent as whoever asks it something sees it. [`AgentLink`] is the real one.
+pub trait Agent: Send + Sync {
+    /// Sends one request and waits for the answer.
+    ///
+    /// # Errors
+    /// Why there is no answer, with the next step.
+    fn call(&self, request: Request) -> Result<Reply, CommandError>;
+    /// The same with a wait of at most `limit`.
+    ///
+    /// # Errors
+    /// As [`Agent::call`].
+    fn call_within(&self, request: Request, limit: Duration) -> Result<Reply, CommandError>;
+    /// Whether the agent answers now.
+    fn connected(&self) -> bool;
+}
+
+impl Agent for AgentLink {
+    fn call(&self, request: Request) -> Result<Reply, CommandError> {
+        AgentLink::call(self, request)
+    }
+    fn call_within(&self, request: Request, limit: Duration) -> Result<Reply, CommandError> {
+        AgentLink::call_within(self, request, limit)
+    }
+    fn connected(&self) -> bool {
+        AgentLink::connected(self)
+    }
 }
 
 /// Tells the build key of the agent file the app would start now (cached by the file's stamp, so a call costs a `stat` unless
@@ -583,6 +611,12 @@ impl AgentLink {
         if let Err(e) = spawned {
             logging::warn(&format!("the detail thread could not be started: {e}"));
         }
+    }
+
+    /// What the windows and the menu bar want together.
+    #[cfg(test)]
+    pub(crate) fn wanted_detail(&self) -> LiveDetail {
+        lock(&self.votes).effective()
     }
 
     /// Brings the agent's subscription up to what the windows want. Syncs are serialised (one request at a time, so two

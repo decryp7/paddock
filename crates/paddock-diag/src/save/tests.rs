@@ -6,9 +6,10 @@ use paddock_env::{AppId, MapVars, Os};
 use paddock_jobs::JobState;
 use std::sync::atomic::AtomicUsize;
 
-/// Contributes one file and counts how often it heard that it was reported.
+/// Contributes one file and counts how often it was collected and how often it heard that it was reported.
 #[derive(Default)]
 struct Counting {
+    collected: AtomicUsize,
     reported: AtomicUsize,
     panics: bool,
 }
@@ -18,6 +19,7 @@ impl Section for Counting {
         "counting"
     }
     fn collect(&self, _: &Context<'_>) -> SectionOutput {
+        self.collected.fetch_add(1, Ordering::SeqCst);
         SectionOutput::one(SectionFile::app(
             "extra/info.txt",
             "A file of the app",
@@ -53,9 +55,6 @@ struct Rig {
 
 fn rig(picker: Option<Arc<dyn SavePicker>>, section: Counting) -> Rig {
     let root = tempfile::tempdir().unwrap();
-    let id = AppId::new("demo", "Demo").unwrap();
-    let vars = MapVars::new().with("DEMO_HOME", root.path());
-    let dirs = AppDirs::resolve(&id, Os::MacOs, &vars, None, true).unwrap();
     let clock = paddock_log::FakeClock::at_wall(
         "2026-10-24T10:30:00Z"
             .parse::<jiff::Timestamp>()
@@ -63,7 +62,7 @@ fn rig(picker: Option<Arc<dyn SavePicker>>, section: Counting) -> Rig {
             .into(),
     );
     let section = Arc::new(section);
-    let setup = Setup::new(AppInfo::new("demo", "Demo", "1.0.0", ""), dirs)
+    let setup = Setup::new(AppInfo::new("demo", "Demo", "1.0.0", ""), dirs(root.path()))
         .section(section.clone())
         .clock(Arc::new(clock));
     Rig {
@@ -116,6 +115,15 @@ fn a_saved_report_is_a_done_job_and_only_then_the_sections_hear_of_it() {
         panic!("not saved")
     };
     assert_eq!(saved.bytes, std::fs::metadata(&dest).unwrap().len());
+    // The zip holds the files of the preview, with the description of the save.
+    let seen = rig.state.preview(Some("r1"), "it broke").preview;
+    let zip = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
+    let mut written: Vec<_> = zip.file_names().map(Result::unwrap).collect();
+    let mut previewed: Vec<&str> = seen.files.iter().map(|f| f.name.as_str()).collect();
+    written.sort_unstable();
+    previewed.sort_unstable();
+    assert_eq!(written, previewed);
+    assert!(previewed.contains(&"description.txt") && previewed.contains(&"extra/info.txt"));
     assert!(matches!(rig.job(), JobState::Done));
     assert_eq!((rig.reported(), rig.state.is_saving()), (1, false));
 }
@@ -205,4 +213,153 @@ fn a_section_that_fails_when_it_is_told_does_not_undo_the_save() {
     );
     assert!(matches!(rig.start().unwrap().run(), SaveOutcome::Saved(_)));
     assert_eq!((rig.reported(), rig.state.is_saving()), (1, false));
+}
+
+#[test]
+fn a_later_preview_uses_what_was_collected_and_an_unknown_token_collects_again() {
+    let rig = rig(None, Counting::default());
+    let collected = || rig.section.collected.load(Ordering::SeqCst);
+    let first = rig.state.preview(None, "");
+    assert_eq!(collected(), 1);
+    let typed = rig.state.preview(Some(&first.token), "it broke");
+    assert_eq!((typed.token.as_str(), collected()), (&*first.token, 1));
+    let description = typed
+        .preview
+        .files
+        .iter()
+        .find(|f| f.name == "description.txt");
+    assert_eq!(description.map(|f| f.bytes), Some(8));
+    let stale = rig.state.preview(Some("stale"), "");
+    assert_ne!(stale.token, first.token);
+    assert_eq!(collected(), 2);
+}
+
+#[test]
+fn a_cancel_while_the_user_is_asked_writes_nothing() {
+    let out = tempfile::tempdir().unwrap();
+    let dest = out.path().join("report.zip");
+    let jobs: Arc<Mutex<Option<Arc<JobRegistry>>>> = Arc::default();
+    let seen = jobs.clone();
+    let rig = rig(
+        picking(move |_, _| {
+            let jobs = lock(&seen).clone().unwrap();
+            assert!(jobs.cancel(jobs.snapshots().last().unwrap().id));
+            Some(dest.clone())
+        }),
+        Counting::default(),
+    );
+    *lock(&jobs) = Some(rig.jobs.clone());
+    assert_eq!(rig.start().unwrap().run(), SaveOutcome::Cancelled);
+    assert_eq!((rig.reported(), rig.state.is_saving()), (0, false));
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+}
+
+fn dirs(root: &std::path::Path) -> AppDirs {
+    let id = AppId::new("demo", "Demo").unwrap();
+    let vars = MapVars::new().with("DEMO_HOME", root);
+    AppDirs::resolve(&id, Os::MacOs, &vars, None, true).unwrap()
+}
+
+#[test]
+fn the_report_holds_the_settings_file_that_the_app_names() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = dirs(root.path());
+    std::fs::create_dir_all(dirs.config()).unwrap();
+    std::fs::write(dirs.config().join("shell-settings.json"), "{}").unwrap();
+    let app = AppInfo::new("demo", "Demo", "1.0.0", "");
+    let notes = |setup: Setup| {
+        let preview = Diagnostics::new(setup, None).preview(None, "").preview;
+        preview.notes.join(" ")
+    };
+    let plain = Setup::new(app.clone(), dirs.clone());
+    let named = Setup::new(app, dirs).settings_file("shell-settings.json");
+    let ids = |s: &Setup| -> Vec<String> { s.sections.iter().map(|s| s.id().into()).collect() };
+    assert_eq!(ids(&plain), ids(&named), "the same sections, in order");
+    assert!(notes(plain).contains("no settings file"));
+    assert!(!notes(named).contains("no settings file"));
+}
+
+#[test]
+fn lines_that_the_log_holds_back_are_written_before_a_report_is_collected() {
+    let root = tempfile::tempdir().unwrap();
+    let id = AppId::new("demo", "Demo").unwrap();
+    let config = paddock_log::LogConfig::new(&id, "app", "1.0.0")
+        .with_log_dir(root.path())
+        .with_stdout(false)
+        .with_panic_hook(false);
+    paddock_log::Logging::new(config).scoped(|handle| {
+        let app = AppInfo::new("demo", "Demo", "1.0.0", "");
+        let setup = Setup::new(app, dirs(root.path())).log(handle.clone());
+        let state = Diagnostics::new(setup, None);
+        assert_eq!(
+            state.log_handle().and_then(|h| h.active_file()),
+            handle.active_file()
+        );
+        for _ in 0..2 {
+            tracing::error!("disk exploded");
+        }
+        let text = || std::fs::read_to_string(handle.active_file().unwrap()).unwrap();
+        assert!(!text().contains("repeated"));
+        state.preview(None, "");
+        assert!(text().contains("disk exploded (repeated 1 times"));
+    });
+}
+
+/// One file with the text that the test gives.
+struct Holding(String);
+
+impl Section for Holding {
+    fn id(&self) -> &str {
+        "holding"
+    }
+    fn collect(&self, _: &Context<'_>) -> SectionOutput {
+        SectionOutput::one(SectionFile::app(
+            "extra/held.txt",
+            "A file of the app",
+            Content::Text(self.0.clone()),
+        ))
+    }
+}
+
+/// The file `extra/held.txt` of the saved report that `change` set up over `held`, and what the preview says was removed.
+fn saved_text(held: &str, change: impl FnOnce(Setup) -> Setup) -> (String, crate::RedactionCounts) {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("report.zip");
+    let app = AppInfo::new("demo", "Demo", "1.0.0", "");
+    let setup = Setup::new(app, dirs(root.path())).section(Arc::new(Holding(held.into())));
+    let picked = dest.clone();
+    let picker = picking(move |_, _| Some(picked.clone()));
+    let state = Arc::new(Diagnostics::new(change(setup), picker));
+    let reply = state.preview(None, "");
+    let jobs = JobRegistry::new(Arc::new(NoEvents));
+    let save = state.start_save(&jobs, "main", &reply.token, "").unwrap();
+    assert!(matches!(save.run(), SaveOutcome::Saved(_)));
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
+    let mut file = zip.by_name("extra/held.txt").unwrap();
+    let text = std::io::read_to_string(&mut file).unwrap();
+    (text, reply.preview.redactions)
+}
+
+#[test]
+fn a_saved_report_holds_no_name_that_the_apps_redactor_knows() {
+    let alex = || Redactor::new().with_personal(&["alex".into()], &[], &[]);
+    let (text, removed) = saved_text("saved by alex, sent to alex", |s| s.redactor(alex()));
+    assert!(!text.contains("alex"), "{text}");
+    assert!(removed.user_names >= 2, "{removed:?}");
+}
+
+#[test]
+fn a_setup_without_a_redactor_of_the_app_uses_the_one_for_this_machine() {
+    use paddock_env::Vars;
+    // Nothing of the machine is printed: the messages below hold no text of the report.
+    let home = ["HOME", "USERPROFILE"]
+        .iter()
+        .find_map(|name| paddock_env::ProcessVars.get(name))
+        .expect("the test needs a home folder in its environment");
+    let home = home.to_string_lossy();
+    let held = format!("{home}/notes.txt on 10.0.0.7");
+    let (text, removed) = saved_text(&held, |s| s);
+    assert!(!text.contains(&*home), "the home folder is in the report");
+    assert!(removed.home_paths >= 1, "no home folder was removed");
+    assert!(text.contains("10.0.0.7"), "a local address was removed");
 }

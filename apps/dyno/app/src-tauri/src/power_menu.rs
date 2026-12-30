@@ -8,7 +8,7 @@ use dyno_core::power::{Capability, PowerView};
 
 /// Entry ids; the shell's tray hands a chosen id back to [`action_of`].
 pub const PREFIX: &str = "dy.awake.";
-const STOP: &str = "dy.awake.stop";
+pub(crate) const STOP: &str = "dy.awake.stop";
 
 /// The durations the submenu offers, in order: id, text, minutes (`None` = until stopped).
 const CHOICES: [(&str, &str, Option<u32>); 5] = [
@@ -66,10 +66,10 @@ pub enum Action {
     SnoozeIdle,
 }
 
-const CANCEL_IDLE: &str = "dy.awake.cancel-idle";
-const SNOOZE_IDLE: &str = "dy.awake.snooze-idle";
+pub(crate) const CANCEL_IDLE: &str = "dy.awake.cancel-idle";
+pub(crate) const SNOOZE_IDLE: &str = "dy.awake.snooze-idle";
 
-const DISPLAY: &str = "dy.awake.display";
+pub(crate) const DISPLAY: &str = "dy.awake.display";
 const BUSY: [(&str, &str); 4] = [
     ("dy.awake.busy.cpu", "CPU is busy"),
     ("dy.awake.busy.network", "Network is busy"),

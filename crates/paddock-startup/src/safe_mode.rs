@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 pub const SAFE_MODE_FLAG: &str = "--safe-mode";
 
 /// How the app was started.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {

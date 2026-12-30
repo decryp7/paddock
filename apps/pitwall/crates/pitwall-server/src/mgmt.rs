@@ -1,6 +1,6 @@
 //! The management API Pitwall's own window uses (admin key only): one JSON call per UI backend method
 //! (`POST /mgmt/v1/rpc/{method}`), a server-sent live feed and the playground stream. The DTOs are
-//! `pitwall_core::mgmt` (mirrored by `api.types.ts`).
+//! `pitwall_core::mgmt`.
 
 use crate::app::{lock, AppState, Meta};
 use crate::auth::Principal;

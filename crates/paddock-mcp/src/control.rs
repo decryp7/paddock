@@ -1,6 +1,5 @@
 //! The engine side of the app's "AI access (MCP)" settings page: the saved settings, the tools and their exposure, the clients'
-//! keys (issued once, only a hash kept in an owner-only file in the config folder, revocable), and the audit log. Pure Rust; the Tauri adapter
-//! ([`crate::tauri`]) maps its commands and event onto this.
+//! keys (issued once, only a hash kept in an owner-only file in the config folder, revocable), and the audit log.
 //!
 //! Every method is quick and bounded (a small file): none needs a job (rule 10). Nothing here ever returns
 //! a key except [`McpControl::issue_key`], once.
@@ -27,7 +26,6 @@ const MAX_NAMES: usize = 256;
 
 /// What the user chose. Off by default (ADR 0007 rule 2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct McpSettings {
     /// The master switch.
@@ -113,7 +111,6 @@ impl SettingsStore for MemorySettings {
 
 /// A tool as the page lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ToolInfo {
     /// Its name.
@@ -130,16 +127,13 @@ pub struct ToolInfo {
 
 /// A client key as the page lists it; never the key itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct KeyInfo {
     /// The id to revoke by.
-    #[cfg_attr(test, ts(type = "number"))]
     pub id: u64,
     /// The client it was issued to.
     pub client: String,
     /// When it was issued (epoch milliseconds).
-    #[cfg_attr(test, ts(type = "number"))]
     pub created_ms: i64,
     /// Revoked keys stay in the list but no longer work.
     pub revoked: bool,
@@ -147,7 +141,6 @@ pub struct KeyInfo {
 
 /// What the page shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct McpView {
     /// The saved settings.
@@ -165,13 +158,11 @@ pub struct McpView {
     pub keys_problem: Option<String>,
 }
 
-/// The reply of `mcp_issue_key`: the key, shown once.
+/// The reply to a request for a new key: the key, shown once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct IssuedKey {
     /// The key's id (in the list).
-    #[cfg_attr(test, ts(type = "number"))]
     pub id: u64,
     /// The client it belongs to.
     pub client: String,
@@ -181,24 +172,19 @@ pub struct IssuedKey {
 
 /// A call in the audit log, as the viewer shows it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AuditRow {
     /// When (epoch milliseconds).
-    #[cfg_attr(test, ts(type = "number"))]
     pub at_ms: i64,
     /// Who asked.
     pub client: String,
     /// The tool.
     pub tool: String,
     /// The arguments, redacted.
-    #[cfg_attr(test, ts(type = "unknown"))]
     pub arguments: Value,
     /// Bytes of the result.
-    #[cfg_attr(test, ts(type = "number"))]
     pub result_bytes: u64,
     /// How long it took.
-    #[cfg_attr(test, ts(type = "number"))]
     pub duration_ms: u64,
     /// How it ended.
     pub outcome: Outcome,
@@ -206,8 +192,6 @@ pub struct AuditRow {
 
 /// Why a command did not work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[cfg_attr(test, ts(rename = "McpErrorCode"))]
 #[serde(rename_all = "camelCase")]
 pub enum ErrorCode {
     /// The input is not acceptable; the message says what to fix.
@@ -220,7 +204,6 @@ pub enum ErrorCode {
 
 /// A refused command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct McpError {
     /// The kind.
@@ -243,7 +226,6 @@ impl McpError {
 
 /// What is sent to every window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum McpEvent {
     /// A call was recorded or the log was cleared; `count` is how many entries it holds.
@@ -253,7 +235,7 @@ pub enum McpEvent {
     },
 }
 
-/// How the control tells the adapter about events.
+/// How the control tells the app about events.
 pub type Emit = Arc<dyn Fn(&McpEvent) + Send + Sync>;
 
 /// An [`AuditLog`] that also tells the windows when a call is recorded.
@@ -559,12 +541,6 @@ impl McpControl {
     pub fn clear_audit(&self) {
         self.audit.clear();
         (self.emit)(&McpEvent::Audit { count: 0 });
-    }
-
-    /// The server, for tests of the adapter (only the `tauri` adapter's tests use it).
-    #[cfg(all(test, feature = "tauri"))]
-    pub(crate) fn server_for_tests(&self) -> &Server {
-        &self.server
     }
 
     /// The key store, to give to [`crate::serve_loopback`].

@@ -51,7 +51,7 @@ pub struct PairingView {
     pub expires_at_ms: u64,
 }
 
-/// Pitwall as the UI sees it (wire contract: `PitwallStatus` in `ai.types.ts`).
+/// Pitwall as the UI sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PitwallView {

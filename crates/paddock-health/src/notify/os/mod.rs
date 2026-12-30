@@ -13,8 +13,7 @@
 //!   the centre's message and never from the OS's payload.
 //! - [`FakeToaster`]: records toasts and plays clicks, so no test posts a real notification.
 //!
-//! The Tauri side is `paddock_health::tauri::Setup::os_notifier`; the plugin adapter is `paddock_health::tauri::native`
-//! (feature `os-notify`).
+//! The app gives the [`Toaster`] of its system; [`open_system_settings`] opens the page where the user allows messages.
 
 mod limiter;
 mod policy;
@@ -78,7 +77,7 @@ pub enum Permission {
 /// Where the OS reports clicks to.
 pub type ClickSink = Arc<dyn Fn(Click) + Send + Sync>;
 
-/// The port to the OS (the real one is `tauri::native::PluginToaster`; tests use [`FakeToaster`]).
+/// The port to the OS (the app gives the real one; tests use [`FakeToaster`]).
 pub trait Toaster: Send + Sync {
     /// Shows the toast. Must not block on the user.
     fn show(&self, toast: &OsToast) -> Result<(), ToastError>;

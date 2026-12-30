@@ -13,14 +13,14 @@ use std::path::PathBuf;
 /// of the wrong shape aside as `.corrupt`.
 pub const SHELL_SETTINGS_FILE: &str = "shell-settings.json";
 
-/// The path of the shell's settings file for `dirs`: what the log reads before Tauri starts and what the settings
+/// The path of the shell's settings file for `dirs`: what the log reads first and what the settings
 /// service opens afterwards, so both see the same file.
 pub fn shell_settings_path(dirs: &AppDirs) -> PathBuf {
     dirs.config().join(SHELL_SETTINGS_FILE)
 }
 
 /// [`shell_settings_path`] for the running app, `None` when its folders are unknown.
-pub(crate) fn shell_settings_path_for(identity: &AppIdentity) -> Option<PathBuf> {
+pub fn shell_settings_path_for(identity: &AppIdentity) -> Option<PathBuf> {
     let dirs = AppId::new(&identity.id, &identity.name).and_then(|id| AppDirs::for_app(&id));
     paddock_env::known("The settings of the shell have no folder", dirs)
         .map(|dirs| shell_settings_path(&dirs))

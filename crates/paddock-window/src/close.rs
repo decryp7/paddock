@@ -8,7 +8,6 @@
 use serde::{Deserialize, Serialize};
 
 /// What closing the last window does (a user setting).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OnClose {
@@ -16,7 +15,7 @@ pub enum OnClose {
     Quit,
     /// Keep running in the tray.
     Tray,
-    /// Ask the user (the window shows a prompt and answers with `window_resolve_close`).
+    /// Ask the user (the window shows a prompt and sends back the answer).
     #[default]
     Ask,
 }
@@ -64,8 +63,8 @@ pub fn decide_close(
     }
 }
 
-/// Whether an exit request is refused so the app keeps running in the tray: Tauri asks to exit without a code when
-/// the last window was destroyed, and with one for an explicit exit (Quit). Once quitting has begun, nothing is refused.
+/// Whether an exit request is refused so the app keeps running in the tray: an exit request has no code when
+/// the last window was destroyed, and has one for an explicit exit (Quit). Once quitting has begun, nothing is refused.
 pub fn keeps_running(code: Option<i32>, tray_available: bool, quitting: bool) -> bool {
     code.is_none() && tray_available && !quitting
 }
@@ -77,7 +76,6 @@ pub fn creates_main_at_start(hidden: bool, tray_available: bool) -> bool {
 }
 
 /// The user's answer to the close question.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CloseChoice {
@@ -96,7 +94,6 @@ impl CloseChoice {
 }
 
 /// The user's answer to "open here or in a new window?".
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OpenChoice {

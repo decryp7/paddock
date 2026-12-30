@@ -214,7 +214,7 @@ adr = "0033"
 id = "launch-plan"
 title = "What a launch asks for, single instance, and where files and links from outside go (openFilesIn)"
 canonical = "paddock-window"
-paths = ["crates/paddock-window/src/launch.rs", "crates/paddock-window/src/tauri/instance.rs"]
+paths = ["crates/paddock-window/src/launch.rs"]
 status = "built"
 adr = "0012"
 
@@ -228,7 +228,7 @@ adr = "0012"
 id = "window-manager"
 title = "Opening, listing, revealing and closing windows; what closing the last window does"
 canonical = "paddock-window"
-paths = ["crates/paddock-window/src/tauri/manager.rs", "crates/paddock-window/src/close.rs"]
+paths = ["crates/paddock-window/src/places.rs", "crates/paddock-window/src/close.rs"]
 status = "built"
 adr = "0012"
 
@@ -242,7 +242,7 @@ adr = "0012"
 id = "run-lifecycle"
 title = "The run lifecycle: running marker, unclean-shutdown detection, restore offer, exit teardown"
 canonical = "paddock-startup"
-paths = ["crates/paddock-startup/src/lifecycle.rs", "crates/paddock-window/src/exit.rs", "crates/paddock-window/src/tauri/lifecycle.rs"]
+paths = ["crates/paddock-startup/src/lifecycle.rs", "crates/paddock-window/src/exit.rs"]
 status = "built"
 adr = "0012"
 
@@ -254,7 +254,7 @@ adr = "0012"
 
 [[mechanism]]
 id = "startup-watchdog"
-title = "The start-up contract: window_ready, reload once, ask, ping and pause gaps"
+title = "The start-up contract: a window reports that it is ready, reload once, ask, ping and pause gaps"
 canonical = "paddock-startup"
 paths = ["crates/paddock-startup/src/watchdog.rs"]
 status = "built"
@@ -270,13 +270,13 @@ adr = "0012"
 id = "tray"
 title = "The tray or menu-bar icon: building it, its menu and its actions"
 canonical = "paddock-window"
-paths = ["crates/paddock-window/src/tray.rs", "crates/paddock-window/src/tauri/tray.rs"]
+paths = ["crates/paddock-window/src/tray.rs"]
 status = "built"
 adr = "0012"
 
   [[mechanism.copy]]
   paths = ["apps/debrief/app/src-tauri/src/tray.rs"]
-  symbols = ["item:MenuEntry", "item:TrayAction", "item:parse_action", "item:create", "item:build", "item:to_menu", "item:refresh_now"]
+  symbols = ["item:MenuEntry", "item:TrayAction", "item:parse_action"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
   note = "The canonical tray.rs was ported from this file. Debrief's menu content (windows, recent projects, tasks) stays Debrief's."
@@ -292,7 +292,7 @@ adr = "0012"
 id = "tray-popover"
 title = "The popover window opened from the tray icon: position, height, toggle"
 canonical = "paddock-window"
-paths = ["crates/paddock-window/src/popover.rs", "crates/paddock-window/src/tauri/popover.rs"]
+paths = ["crates/paddock-window/src/popover.rs"]
 status = "built"
 adr = "0012"
 
@@ -302,14 +302,6 @@ adr = "0012"
   owner = "spotter"
   delete_by = "spotter-v1.0.0"
   note = "Spotter 1.0 drops these items for paddock-window's popover (itself ported from Dyno's popover)."
-
-[[mechanism]]
-id = "window-feel"
-title = "Native feel of a desktop window on the Rust side (webview defaults, context menu, zoom)"
-canonical = "paddock-window"
-paths = ["crates/paddock-window/src/feel.rs"]
-status = "built"
-adr = "0012"
 
 [[mechanism]]
 id = "command-table"
@@ -326,7 +318,7 @@ canonical = "paddock-dialogs"
 paths = ["crates/paddock-dialogs/src/**"]
 status = "built"
 adr = "0026"
-# ADR 0043 (2026-11-03): the canonical sizing is now `paddock_dialogs::size` and `tauri/sizing.rs`. Debrief's copy is frozen: it takes no sizing
+# ADR 0043 (2026-11-03): the canonical sizing is now `paddock_dialogs::size`. Debrief's copy is frozen: it takes no sizing
 # change except a fix with the rule 55 trailer, and adopts the shared dialogs on this model in 1.2 (docs/plans/debrief-1-2-api-dialogs.md).
 
   [[mechanism.copy]]
@@ -597,217 +589,8 @@ status = "planned"
   note = "Debrief's own job queue holds the key (JobSpec::keyed, and keyed_while_queued for work that must run again after a trigger that arrives while it runs). Plan J1 puts the key in paddock-jobs, adopted by Debrief with M2a (jobs move to paddock-jobs); the canonical must keep both modes."
 
 # =====================================================================================================================
-# UI (@decryp7/paddock-ui)
-# =====================================================================================================================
-
-[[mechanism]]
-id = "request-status"
-title = "Request status of a store and the retry of a failed read (withRequestStatus, rule 30, ADR 0058)"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/shell/store/src/request-status.ts", "ui/projects/paddock-ui/shell/store/src/read-retry.ts"]
-status = "built"
-adr = "docs/adr/0058-failed-reads-retry.md"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/shared/store/with-request-status.ts"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "Debrief's own feature (11 stores, no read retry). User decision D1 (2026-11-08): Debrief 1.2 moves onto the shared one, service-health first, and deletes this file."
-
-[[mechanism]]
-id = "native-feel"
-title = "Native feel in the page: text selection, context menu, drag and keyboard defaults of a desktop app"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/shell/feel/src/native-feel.ts"]
-status = "built"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/core/native-feel.ts"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src/app/core/native-feel.ts"]
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src/app/core/native-feel.ts"]
-  owner = "spotter"
-  delete_by = "spotter-v1.0.0"
-  note = "Spotter 1.0 deletes it."
-
-[[mechanism]]
-id = "copy-menu"
-title = "The Copy context menu (right click, release, keyboard)"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/src/lib/copy-menu.ts"]
-status = "built"
-
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src/app/shared/ui/copy-menu.ts"]
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
-  note = "87 lines against the canonical's 88. Two copy-menu mechanisms blocked a merge before (SP8)."
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src/app/shared/ui/copy-menu.ts"]
-  owner = "spotter"
-  delete_by = "spotter-v1.0.0"
-  note = "Spotter 1.0 deletes it."
-
-[[mechanism]]
-id = "sparkline"
-title = "The sparkline chart"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/src/lib/sparkline.ts"]
-status = "built"
-
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src/app/shared/ui/sparkline.ts"]
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/share/dashboard/dashboard-tile.ts"]
-  symbols = ["item:sparkPoints"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "sparkPoints draws a polyline for the dashboard tile; Debrief 1.2 uses pd-sparkline."
-
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src/app/shared/geometry.ts"]
-  symbols = ["item:sparkPaths"]
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
-  note = "sparkPaths is the geometry of Pitcrew's sparkline copy above; it goes with it. runners/usage-chart.ts (line 93) uses sparkPaths too and moves to pd-sparkline with it."
-
-[[mechanism]]
-id = "schedule-editors"
-title = "Schedule and pause editors (days, times, quiet hours)"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/schedule/src/pause-editor.ts", "ui/projects/paddock-ui/schedule/src/schedule-editor.ts"]
-status = "built"
-
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src/app/shared/policy/pause-editor.ts"]
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src/app/features/editor/schedule-editor.ts"]
-  owner = "spotter"
-  delete_by = "spotter-v1.1.0"
-
-[[mechanism]]
-id = "clipboard"
-title = "Writing text to the clipboard"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/src/lib/clipboard.ts"]
-status = "built"
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src/app/shared/clipboard.ts"]
-  owner = "spotter"
-  delete_by = "spotter-v1.1.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/tools/clipboard.ts"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
-[[mechanism]]
-id = "workbench-dock"
-title = "The workbench dock: layout, placement, persistence, auto-hide, keys"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/workbench/dock/**"]
-status = "built"
-adr = "0013"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/dock/**"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "The approved shared workbench move (docs/plans/2026-10-29-shared-workbench-move.md, Debrief 1.2 Track U)."
-
-[[mechanism]]
-id = "palette-ranking"
-title = "Ranking the command palette's entries and the did-you-mean suggestion"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/workbench/palette/src/match.ts"]
-status = "built"
-adr = "0013"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/palette/palette-match.ts", "apps/debrief/app/src/app/palette/did-you-mean.ts"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
-[[mechanism]]
-id = "palette-recent"
-title = "The commands last run from the palette"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/workbench/palette/src/recent.ts"]
-status = "built"
-adr = "0013"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/palette/palette-recent.ts"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
-[[mechanism]]
-id = "shell-regions"
-title = "The frame's regions and the F6 / Shift+F6 cycle"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/shell/src/frame/regions.ts"]
-status = "built"
-adr = "0012"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/shell/regions.ts"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
-[[mechanism]]
-id = "ui-locale"
-title = "The UI language and the locale every formatter uses"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/locale/src/locale.ts"]
-status = "built"
-adr = "0012"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/i18n/locale.ts"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
-# =====================================================================================================================
 # Scripts
 # =====================================================================================================================
-
-[[mechanism]]
-id = "icon-check-script"
-title = "Checking an app's icon set (sizes, formats, the family style)"
-canonical = "icons"
-paths = ["icons/check.mjs"]
-status = "planned"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/scripts/ci/check-icons.mjs"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "Has drifted from the Pitwall and Spotter copies, which are identical."
-
-  [[mechanism.copy]]
-  paths = ["apps/pitwall/scripts/ci/check-icons.mjs"]
-  owner = "pitwall"
-  delete_by = "pitwall-v1.2.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/scripts/ci/check-icons.mjs"]
-  owner = "spotter"
-  delete_by = "spotter-v1.1.0"
 
 [[mechanism]]
 id = "diagram-export-script"
@@ -876,7 +659,6 @@ adr = "0041"
     "crates/paddock-ipc/tests/it/clocked.rs",
     "crates/paddock-jobs/tests/it/parallel.rs",
     "crates/paddock-download/tests/it/http.rs",
-    "crates/paddock-window/src/tauri/tests.rs",
   ]
   owner = "paddock"
   delete_by = "v0.5.0"
@@ -907,41 +689,6 @@ adr = "0041"
   delete_by = "pitwall-v1.3.0"
   note = "A test-only async wait helper inside the commands module's tests."
 
-[[mechanism]]
-id = "ts-test-settle"
-title = "Settling a component fixture in a spec on a fake clock, not on real time"
-canonical = "@decryp7/paddock-ui/testing"
-paths = ["ui/projects/paddock-ui/testing/**"]
-status = "planned"
-adr = "0041"
-
-  [[mechanism.copy]]
-  paths = ["apps/dyno/app/src/testing/settle.ts"]
-  owner = "dyno"
-  delete_by = "dyno-v1.3.0"
-  note = "The fake-clock settle (settle, useSettleClock, untilResolved); it moves to @decryp7/paddock-ui/testing (ADR 0041 WP-3, and ADR 0082 §3 `settleUntil`/`untilState`) and the apps then call it. `untilResolved` is the `until` copy: audit 2026-11-22."
-
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src/testing/test-helpers.ts"]
-  symbols = ["item:settle"]
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.2.0"
-  note = "The app's own settle (flush promises and render). One shared settle goes to @decryp7/paddock-ui/testing (ADR 0041 WP-3); Dyno's fake-clock file moves there too, and the copies then call it."
-
-  [[mechanism.copy]]
-  paths = ["apps/pitwall/app/src/testing/render.ts"]
-  symbols = ["item:settle"]
-  owner = "pitwall"
-  delete_by = "pitwall-v1.3.0"
-  note = "As Pitcrew's."
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src/testing/test-helpers.ts"]
-  symbols = ["item:settle"]
-  owner = "spotter"
-  delete_by = "spotter-v1.2.0"
-  note = "As Pitcrew's."
-
 # Per-machine Windows install (family ADR 0053)
 # =====================================================================================================================
 
@@ -951,14 +698,6 @@ title = "The updater's per-machine hand-off wired into an app (install_with, ado
 canonical = "paddock-setup"
 paths = ["crates/paddock-setup/src/wiring.rs"]
 status = "planned"
-
-  [[mechanism.copy]]
-  paths = ["apps/dyno/app/src-tauri/src/lib.rs"]
-  symbols = ["item:install_with", "item:adopt_handoff"]
-  kind = "wiring"
-  owner = "dyno"
-  delete_by = "dyno-v1.2.0"
-  note = "paddock-updater's tauri adapter cannot depend on paddock-setup (paddock-setup depends on the updater for the signature check), so each app wires it in itself; what can be shared is (paddock_setup::wiring: the contract, the lock, the folder and handoff_for, which builds the hand-off), and what is left of the copy is the adapter lines: install_with's builder calls (ShellElevator, is_administrator, install_scope, installer_lock) and adopt_handoff. Follow-up: a builder step in paddock-setup behind a feature that links the adapter, so an app calls one function; Pitcrew is the third member and takes that route, not a third copy."
 
 # =====================================================================================================================
 # CI kit: job isolation (ADR 0025, ADR 0022 R1; Rust tooling plan RT-1)
@@ -1558,14 +1297,6 @@ status = "built"
   owner = "paddock"
   delete_by = "v0.5.0"
   note = "C71's own test-region function. Moves to `withoutTestItems`."
-
-  [[mechanism.copy]]
-  paths = ["conformance/src/checks/C85-features-register.mjs"]
-  symbols = ["item:rustProduction"]
-  kind = "copy"
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "C85 `rustProduction`: its own test-item blanker. Moves to `withoutTestItems`."
 
   [[mechanism.copy]]
   paths = ["tools/paddock-dev/src/check/c120.rs"]

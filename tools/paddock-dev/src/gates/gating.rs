@@ -334,8 +334,8 @@ impl Gating {
 /// The facts about the apps that per-app checks need.
 #[derive(Debug, Default, Clone)]
 pub struct AppFacts {
-    /// Apps and whether each has Rust and a UI, from `paddock.ci.json`.
-    pub apps: BTreeMap<String, (bool, bool)>,
+    /// Apps and whether each has Rust, from `paddock.ci.json`.
+    pub apps: BTreeMap<String, bool>,
 }
 
 impl AppFacts {
@@ -348,8 +348,7 @@ impl AppFacts {
                 continue;
             };
             let rust = j.get("cargo").and_then(Json::as_str).is_some_and(|c| !c.is_empty());
-            let ui = j.get("ui").and_then(Json::as_array).is_some_and(|a| !a.is_empty()) || j.get("angularDir").is_some();
-            apps.insert(name.clone(), (rust, ui));
+            apps.insert(name.clone(), rust);
         }
         AppFacts { apps }
     }
@@ -358,10 +357,9 @@ impl AppFacts {
     pub fn applicable(&self, needs: Needs) -> Vec<String> {
         self.apps
             .iter()
-            .filter(|(_, (rust, ui))| match needs {
+            .filter(|(_, rust)| match needs {
                 Needs::All => true,
-                Needs::Rust => *rust,
-                Needs::Ui => *ui,
+                Needs::Rust => **rust,
             })
             .map(|(n, _)| n.clone())
             .collect()
@@ -396,7 +394,7 @@ fn conformance_run(inv: &Invocation) -> Option<ConfRun> {
         .or_else(|| tokens.windows(2).position(|w| is_dev(w[0]) && w[1] == "conformance").map(|i| i + 1))?;
     let rest = &tokens[at + 1..];
     if rest.first().is_some_and(|t| !t.starts_with("--")) {
-        return None; // a subcommand: commit-lint, sync, run, list, window-weight
+        return None; // a subcommand: commit-lint, sync, run, list
     }
     let flag = |name: &str| {
         rest.iter()

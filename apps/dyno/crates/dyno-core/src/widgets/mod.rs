@@ -20,9 +20,6 @@ pub mod stored_wire;
 pub mod style_support;
 pub mod wire;
 
-#[cfg(test)]
-mod generated;
-
 pub use choices::{widget_choices, DashboardKindChoices, MenuBarKindChoices, MetricChoice, PopoverKindChoices, WidgetChoices};
 pub use dashboard::{DashboardCatalogue, DashboardKind, DashboardWidget, Thresholds, WidgetOptions};
 pub use menu_bar::{MenuBarCatalogue, MenuBarItem, MenuBarKind, NumberFormat};
@@ -37,7 +34,6 @@ use serde::{Deserialize, Serialize};
 
 /// Dyno's surfaces, one catalogue each (the shared crate's `SurfaceId`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum DynoSurface {
     /// The tray popup.

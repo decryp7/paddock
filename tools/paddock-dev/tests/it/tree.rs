@@ -89,7 +89,6 @@ fn legs(plan: &Value, opts: MatrixOpts) -> Vec<Value> {
 fn graph_a_shared_crate_marks_crates_and_every_app_whose_cargo_graph_reaches_it_rust_half_only() {
     let r = run(&["crates/paddock-jobs/src/lib.rs"]);
     assert_eq!(r["crates"], true);
-    assert_ne!(r["ui"], true, "no test of ui reads Rust");
     assert_eq!(names(&r["apps"]), ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]);
     assert_eq!(r["kinds"]["pitwall"], json!(["rust"]));
     assert_eq!(r["kinds"]["debrief"], json!(["rust"]));
@@ -104,7 +103,7 @@ fn graph_docs_mark_only_the_link_check() {
     let d = run(&[adr.as_str(), "crates/paddock-jobs/README.md", "README.md", "diagrams/paddock.xml"]);
     // The README is read by C100, so it also reaches conformance and, through it, the apps' gates (wider than the retired rule tables).
     // (A crate's own README reaches its project, `crates`.)
-    assert_eq!((d["ui"].clone(), d["docs"].clone()), (json!(false), json!(true)));
+    assert_eq!(d["docs"], true);
     let c = run(&["apps/pitwall/CHANGELOG.md"]);
     assert!(list(&c["apps"]).contains(&"pitwall"));
     let rules = run(&["docs/rules.md"]);
@@ -115,12 +114,9 @@ fn graph_docs_mark_only_the_link_check() {
 }
 
 #[test]
-fn graph_an_apps_rust_source_marks_its_app_and_not_ui_and_the_storage_cases_mark_dynos_rust_half() {
+fn graph_an_apps_rust_source_marks_its_app() {
     let r = run(&["apps/dyno/app/src-tauri/src/health.rs"]);
-    assert_ne!(r["ui"], true);
     assert!(list(&r["apps"]).contains(&"dyno") && list(&r["kinds"]["dyno"]).contains(&"rust"));
-    let s = run(&["ui/projects/paddock-ui/format/src/storage-cases.json"]);
-    assert!(list(&s["apps"]).contains(&"dyno") && s["ui"] == true && list(&s["kinds"]["dyno"]).contains(&"rust"));
 }
 
 // ----------------------------------------------------------------------------------------------- matrix on real apps
@@ -130,7 +126,7 @@ fn leg_rows(plan: &Value, opts: MatrixOpts, app: &str) -> Vec<Value> {
 }
 
 #[test]
-fn graph_everything_gives_every_app_both_halves_on_linux_and_the_summary_names_each_leg() {
+fn graph_everything_gives_every_app_its_rust_half_on_linux_and_the_summary_names_each_leg() {
     let plan = plan_of(&[], true);
     let all = legs(&plan, MatrixOpts::default());
     let expected: Vec<String> = graph()
@@ -142,27 +138,20 @@ fn graph_everything_gives_every_app_both_halves_on_linux_and_the_summary_names_e
         })
         .cloned()
         .collect();
-    let main_legs: Vec<(String, bool, bool)> = all
+    let main_legs: Vec<(String, bool)> = all
         .iter()
-        .filter(|l| l["os"] == LINUX && l["e2e_shard"] == "")
-        .map(|l| {
-            (
-                l["app"].as_str().unwrap().to_string(),
-                l["rust"].as_bool().unwrap(),
-                l["ui"].as_bool().unwrap(),
-            )
-        })
+        .filter(|l| l["os"] == LINUX)
+        .map(|l| (l["app"].as_str().unwrap().to_string(), l["rust"].as_bool().unwrap()))
         .collect();
-    assert_eq!(main_legs, expected.iter().map(|a| (a.clone(), true, true)).collect::<Vec<_>>());
+    assert_eq!(main_legs, expected.iter().map(|a| (a.clone(), true)).collect::<Vec<_>>());
     let md = paddock_dev::plan_ci::summary(&plan, "everything", &all, &Default::default());
     for a in &expected {
-        assert!(md.contains(&format!("| app {a} | rust + ui")), "{a}\n{md}");
+        assert!(md.contains(&format!("| app {a} | rust")), "{a}\n{md}");
     }
     for l in legs(
         &plan,
         MatrixOpts {
             narrow: true,
-            webkit: false,
             ..MatrixOpts::default()
         },
     ) {
@@ -204,18 +193,17 @@ fn graph_rust_checks_and_windows_clippy_follow_the_apps_contract() {
 }
 
 #[test]
-fn graph_a_tags_gates_keep_one_app_both_halves_and_no_other_project() {
+fn graph_a_tags_gates_keep_one_app_whole_and_no_other_project() {
     let only = only_app(&plan_of(&[], true), "pitcrew");
     assert_eq!(only["apps"], json!(["pitcrew"]));
-    assert_eq!(only["kinds"], json!({"pitcrew": ["rust", "ui"]}));
-    for k in ["crates", "ui", "conformance", "tools", "icons", "all"] {
+    assert_eq!(only["kinds"], json!({"pitcrew": ["rust"]}));
+    for k in ["crates", "conformance", "tools", "icons", "all"] {
         assert_eq!(only[k], false, "{k}");
     }
-    let rows: Vec<(String, bool, bool, String)> = legs(
+    let rows: Vec<(String, bool, String)> = legs(
         &only,
         MatrixOpts {
             narrow: true,
-            webkit: false,
             ..MatrixOpts::default()
         },
     )
@@ -224,7 +212,6 @@ fn graph_a_tags_gates_keep_one_app_both_halves_and_no_other_project() {
         (
             l["os"].as_str().unwrap().into(),
             l["rust"].as_bool().unwrap(),
-            l["ui"].as_bool().unwrap(),
             l["filter"].as_str().unwrap().into(),
         )
     })
@@ -232,9 +219,9 @@ fn graph_a_tags_gates_keep_one_app_both_halves_and_no_other_project() {
     assert_eq!(
         rows,
         [
-            ("ubuntu-latest".into(), true, true, "".into()),
-            ("windows-latest".into(), true, false, "".into()),
-            ("macos-latest".into(), true, false, "".into())
+            ("ubuntu-latest".into(), true, "".into()),
+            ("windows-latest".into(), true, "".into()),
+            ("macos-latest".into(), true, "".into())
         ]
     );
 }
@@ -423,7 +410,7 @@ fn graph_ci_yml_passes_every_field_of_a_matrix_leg_to_app_gates() {
         let re = regex::Regex::new(&format!(r"\$\{{\{{ matrix\.{key}( \|\| '[^']*')? \}}\}}")).unwrap();
         assert!(re.is_match(job), "ci.yml passes matrix.{key}");
     }
-    for input in ["app", "cargo", "prepare", "checks", "ui-checks", "rust", "ui", "filter"] {
+    for input in ["app", "cargo", "prepare", "checks", "rust", "filter"] {
         assert!(gates.contains(&format!("\n  {input}:\n")), "{input}");
     }
     assert!(job.contains("include: ${{ fromJSON(needs.plan.outputs.apps) }}"));
@@ -816,24 +803,8 @@ fn graph_a_crate_nothing_else_uses_marks_only_crates_and_an_app_crate_only_its_a
         );
     }
     let r = run(&["apps/pitwall/crates/pitwall-cli/src/main.rs"]);
-    assert_eq!(
-        (r["apps"].clone(), r["crates"].clone(), r["ui"].clone()),
-        (json!(["pitwall"]), json!(false), json!(false))
-    );
+    assert_eq!((r["apps"].clone(), r["crates"].clone()), (json!(["pitwall"]), json!(false)));
     assert_eq!(r["packages"]["apps/pitwall"], json!(["pitwall-cli"]));
-}
-
-#[test]
-fn graph_a_generated_ui_file_marks_the_crate_that_checks_it_or_every_crate_when_none_does() {
-    let r = run(&["ui/projects/paddock-ui/shell/generated/dialogs.ts"]);
-    assert!(r["crates"] == true && r["ui"] == true);
-    assert!(list(&r["packages"]["crates"]).contains(&"paddock-dialogs"));
-    let unknown = run(&["ui/projects/paddock-ui/shell/generated/no-such-file.json"]);
-    assert_eq!(unknown["crates"], true);
-    assert!(unknown["packages"]["crates"].as_array().unwrap().len() > 5);
-    // The graph treats every file of a `generated` folder as a crate test's output, the hand-written ones too (wider than the retired
-    // rule tables, which exempted `public-api.ts` and `ng-package.json`).
-    assert_eq!(run(&["ui/projects/paddock-ui/shell/src/public-api.ts"])["crates"], false);
 }
 
 #[test]
@@ -856,7 +827,6 @@ fn graph_a_per_machine_apps_installer_files_run_c91_and_the_shared_crates_sync_t
 fn graph_a_pull_request_narrows_nextest_to_the_reached_crates() {
     let narrow = || MatrixOpts {
         narrow: true,
-        webkit: false,
         ..MatrixOpts::default()
     };
     let lib = leg_rows(&run(&["apps/pitwall/app/src-tauri/src/lib.rs"]), narrow(), "pitwall");
@@ -888,22 +858,9 @@ fn graph_a_crate_no_app_uses_still_runs_its_own_tests() {
 }
 
 #[test]
-fn graph_a_ui_change_marks_the_tauri_shells_that_embed_a_ui_build_both_halves() {
-    let r = run(&["ui/projects/paddock-ui/shell/src/public-api.ts"]);
-    assert_eq!(r["ui"], true);
-    // Debrief maps @decryp7/paddock-ui and @decryp7/paddock-e2e to ui/dist in its tsconfig (package 0.4 of the 1.2 plan), as
-    // Spotter and Dyno do, so its UI half is marked too (the retired affected.test.mjs said the same).
-    assert_eq!(names(&r["apps"]), ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]);
-    assert_eq!(r["kinds"]["debrief"], json!(["ui"]));
-    assert_eq!(r["kinds"]["spotter"], json!(["ui"]));
-    assert_eq!(r["kinds"]["dyno"], json!(["ui"]));
-}
-
-#[test]
 fn graph_an_apps_cargo_toml_and_readme_run_conformance() {
     let r = run(&["apps/pitwall/app/src-tauri/Cargo.toml"]);
     assert_eq!(r["conformance"], true);
-    // Other apps' gates run C48 on it too in the graph's plan (wider than the rule tables' single app).
     assert!(list(&r["apps"]).contains(&"pitwall"));
     assert_eq!(
         run(&["apps/pitwall/app/src-tauri/src/lib.rs"])["conformance"],
@@ -952,7 +909,6 @@ fn graph_debrief_pacenotes_and_sighter_keep_their_own_shape() {
         (json!(["debrief"]), json!(["rust"]), json!(false))
     );
     assert!(list(&core["packages"]["apps/debrief"]).contains(&"debrief-app"));
-    assert!(list(&run(&["apps/debrief/app/src/main.ts"])["kinds"]["debrief"]).contains(&"ui"));
     let proc = run(&["crates/paddock-proc/src/lib.rs"]);
     assert!(
         list(&proc["apps"]).contains(&"debrief"),
@@ -971,29 +927,24 @@ fn graph_debrief_pacenotes_and_sighter_keep_their_own_shape() {
     // An app's own workflow file marks its app and nothing else.
     let debrief = run(&[".gitea/workflows/debrief-bench.yml"]);
     assert_eq!(
-        (
-            debrief["apps"].clone(),
-            debrief["crates"].clone(),
-            debrief["ui"].clone(),
-            debrief["all"].clone()
-        ),
-        (json!(["debrief"]), json!(false), json!(false), json!(false))
+        (debrief["apps"].clone(), debrief["crates"].clone(), debrief["all"].clone()),
+        (json!(["debrief"]), json!(false), json!(false))
     );
 }
 
 #[test]
 fn graph_global_inputs_mark_everything_an_unknown_root_file_too_and_editor_metadata_nothing() {
-    for f in ["rust-toolchain.toml", "package.json", ".npmrc", "tsconfig/base.json"] {
+    for f in ["rust-toolchain.toml", "package.json", ".npmrc"] {
         let r = run(&[f]);
         // `all` is the unowned-file flag: a global input reaches every project without it.
-        for k in ["crates", "ui", "conformance", "tools"] {
+        for k in ["crates", "conformance", "tools"] {
             assert_eq!(r[k], true, "{f} {k}");
         }
         assert_eq!(names(&r["apps"]), apps(), "{f}");
     }
     assert_eq!(run(&["Makefile"])["all"], true);
     for files in [
-        vec![".gitignore", "ui/.gitignore", ".editorconfig"],
+        vec![".gitignore", "icons/.gitignore", ".editorconfig"],
         vec![".gitea/ISSUE_TEMPLATE/bug.yaml", ".gitea/ISSUE_TEMPLATE/config.yaml"],
     ] {
         let m = run(&files);
@@ -1005,18 +956,13 @@ fn graph_global_inputs_mark_everything_an_unknown_root_file_too_and_editor_metad
 fn graph_icons_conformance_scripts_ci_image_and_the_developer_tool_mark_what_they_feed() {
     assert_eq!(run(&["icons/pitwall/pitwall-macos-1024.png"])["apps"], json!(["pitwall"]));
     // Apps without a CI workflow yet (pacenotes, sighter) are not planned: every app that has one is.
-    for f in ["icons/tools/build.mjs", "conformance/src/checks/C13-rust-lints.mjs"] {
-        let got = names(&run(&[f])["apps"]);
-        assert!(got.len() >= 5 && got.iter().all(|a| apps().contains(a)), "{f}: {got:?}");
-    }
+    let got = names(&run(&["conformance/src/checks/C13-rust-lints.mjs"])["apps"]);
+    assert!(got.len() >= 5 && got.iter().all(|a| apps().contains(a)), "{got:?}");
     assert_eq!(run(&["conformance/test/core.test.mjs"])["apps"], json!([]));
     let s = run(&["scripts/test-kit.mjs"]);
-    assert_eq!(
-        (s["tools"].clone(), s["ui"].clone(), s["crates"].clone()),
-        (json!(true), json!(true), json!(false))
-    );
+    assert_eq!((s["tools"].clone(), s["crates"].clone()), (json!(true), json!(false)));
     let i = run(&["ci-image/Dockerfile"]);
-    assert_eq!((i["ciImage"].clone(), i["ui"].clone()), (json!(true), json!(true)));
+    assert_eq!((i["ciImage"].clone(), i["tools"].clone()), (json!(true), json!(true)));
     let own = run(&["tools/paddock-dev/src/lib.rs"]);
     assert_eq!(
         (
@@ -1038,11 +984,11 @@ fn graph_icons_conformance_scripts_ci_image_and_the_developer_tool_mark_what_the
     );
     assert_eq!(run(&["crates/paddock-cli/src/lib.rs"])["paddockDev"], true);
     assert_eq!(run(&[".cargo/config.toml"])["paddockDev"], true, "global inputs reach it");
-    assert_eq!(run(&["tools/bootstrap.sh"])["paddockDev"], false);
+    assert_eq!(run(&["tools/mac-runner-move.sh"])["paddockDev"], false);
 }
 
 #[test]
-fn graph_scripts_mark_tools_and_ui_never_an_app_and_the_rust_inputs_only_the_rust_builds() {
+fn graph_scripts_mark_tools_never_an_app_and_the_rust_inputs_only_the_rust_builds() {
     for f in ["scripts/test-kit.mjs", "scripts/test-kit.test.mjs"] {
         let r = run(&[f]);
         assert_eq!(
@@ -1051,15 +997,12 @@ fn graph_scripts_mark_tools_and_ui_never_an_app_and_the_rust_inputs_only_the_rus
                 r["apps"].clone(),
                 r["crates"].clone(),
                 r["tools"].clone(),
-                r["ui"].clone(),
                 r["paddockDev"].clone()
             ),
-            (json!(false), json!([]), json!(false), json!(true), json!(true), json!(false)),
+            (json!(false), json!([]), json!(false), json!(true), json!(false)),
             "{f}"
         );
     }
-    let t = run(&["rust-toolchain.toml"]);
-    assert!(t["ui"] == true && t["crates"] == true);
     let cargo_apps: Vec<String> = graph()
         .apps
         .iter()
@@ -1069,14 +1012,8 @@ fn graph_scripts_mark_tools_and_ui_never_an_app_and_the_rust_inputs_only_the_rus
     for f in [".cargo/config.toml", "lint/clippy.toml"] {
         let r = run(&[f]);
         assert_eq!(
-            (
-                r["all"].clone(),
-                r["ui"].clone(),
-                r["crates"].clone(),
-                r["paddockDev"].clone(),
-                json!(because(&r))
-            ),
-            (json!(false), json!(false), json!(true), json!(true), json!(false)),
+            (r["all"].clone(), r["crates"].clone(), r["paddockDev"].clone(), json!(because(&r))),
+            (json!(false), json!(true), json!(true), json!(false)),
             "{f}"
         );
         assert_eq!(names(&r["apps"]), cargo_apps, "{f}");
@@ -1087,32 +1024,26 @@ fn graph_scripts_mark_tools_and_ui_never_an_app_and_the_rust_inputs_only_the_rus
 }
 
 #[test]
-fn graph_pitcrew_has_a_host_leg_per_os_with_the_rust_gates_only_and_a_ui_only_change_adds_none() {
+fn graph_pitcrew_has_a_host_leg_per_os_with_the_rust_gates_only() {
     let rust = leg_rows(
         &run(&["apps/pitcrew/crates/pitcrew-core/src/lib.rs"]),
         MatrixOpts::default(),
         "pitcrew",
     );
-    let rows: Vec<(String, bool, bool)> = rust
+    let rows: Vec<(String, bool)> = rust
         .iter()
-        .map(|l| {
-            (
-                l["os"].as_str().unwrap().to_string(),
-                l["rust"].as_bool().unwrap(),
-                l["ui"].as_bool().unwrap(),
-            )
-        })
+        .map(|l| (l["os"].as_str().unwrap().to_string(), l["rust"].as_bool().unwrap()))
         .collect();
     assert_eq!(
         rows,
         [
-            ("ubuntu-latest".to_string(), true, false),
-            ("windows-latest".to_string(), true, false),
-            ("macos-latest".to_string(), true, false)
+            ("ubuntu-latest".to_string(), true),
+            ("windows-latest".to_string(), true),
+            ("macos-latest".to_string(), true)
         ]
     );
     for host in rust.iter().filter(|l| l["os"] != LINUX) {
-        for k in ["prepare", "checks", "ui_checks", "angular_dir"] {
+        for k in ["prepare", "checks"] {
             assert_eq!(host[k], "", "the host legs carry no commands: {k}");
         }
     }
@@ -1120,10 +1051,6 @@ fn graph_pitcrew_has_a_host_leg_per_os_with_the_rust_gates_only_and_a_ui_only_ch
         rust.iter()
             .all(|l| l["cargo"] == "apps/pitcrew" && l["process_patterns"].as_str().unwrap().contains("fake_runner"))
     );
-    let ui = leg_rows(&run(&["apps/pitcrew/app/src/main.ts"]), MatrixOpts::default(), "pitcrew");
-    assert_eq!(ui.len(), 1);
-    assert_eq!(ui[0]["angular_dir"], "apps/pitcrew/app");
-    assert!(ui[0]["ui_checks"].as_str().unwrap().contains("ng build"));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1138,13 +1065,13 @@ fn whole_tree_class_clauses() -> Vec<String> {
 }
 
 #[test]
-fn graph_a_landing_run_adds_the_whole_tree_class_to_the_real_plan_of_a_docs_line_a_scss_file_and_an_app_file() {
-    // (a) one line in docs/, (b) one .scss in ui/, (c) one app's .ts (shapes like run 11113's change): none reaches paddock-dev itself.
+fn graph_a_landing_run_adds_the_whole_tree_class_to_the_real_plan_of_a_docs_line_a_picture_and_an_app_file() {
+    // (a) one line in docs/, (b) one picture in icons/, (c) one app's text (shapes like run 11113's change): none reaches paddock-dev itself.
     // docs/rules.md does: a test reads the numbers of its rules.
     for f in [
         "docs/ci-schedules.md",
-        "ui/projects/paddock-ui/scss/_tokens.scss",
-        "apps/spotter/app/src/test-setup.ts",
+        "icons/pitwall/pitwall-128.png",
+        "apps/spotter/docs/development.md",
     ] {
         let mut r = run(&[f]);
         assert!(

@@ -250,7 +250,7 @@ impl UpdateKind {
     }
 }
 
-/// One offered update (`UpdateNotice` in `api.types.ts`).
+/// One offered update.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateNotice {

@@ -55,8 +55,7 @@ pub fn route(id: &str, shown: &[&str], target: Option<&str>) -> Option<String> {
 }
 
 /// Whether a click on item `id` is the host's to run: it is one of the shown items and no window is the target (the last
-/// window was closed to the tray and the menu bar still shows its model), so no window can take it. The host runs it
-/// ([`crate::tauri::NativeMenu::on_no_window`]): Quit quits, any other item brings the main window back. Pure.
+/// window was closed to the tray and the menu bar still shows its model), so no window can take it. The host runs it: Quit quits, any other item brings the main window back. Pure.
 pub fn runs_without_window(id: &str, shown: &[&str], target: Option<&str>) -> bool {
     target.is_none() && shown.contains(&id)
 }

@@ -1,6 +1,6 @@
 //! The one error every command rejects with (plan X28): [`CommandError`] `{ code, message, retryable, hint?, field?,
-//! cause?, kind? }`, camelCase on the wire (read back too, for a Rust peer such as a service or helper that relays it) and mirrored as `CommandError` in `@decryp7/paddock-ui/ipc` (generated from
-//! this file by `ts-rs`, checked by [`crate::testing::sync_generated`]). The UI shows `message` (and `hint`, the next
+//! cause?, kind? }`, camelCase on the wire (read back too, for a Rust peer such as a service or helper that relays it).
+//! The UI shows `message` (and `hint`, the next
 //! step) and reacts to `code` and `retryable`, never to the text.
 //!
 //! The code list is short and general on purpose: a code means the same in every app. An app's own distinctions
@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// What kind of failure an error is (camelCase on the wire).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ErrorCode {
@@ -47,7 +46,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    /// Every code, in the order of the enum (also the order of the generated `ERROR_CODES` list).
+    /// Every code, in the order of the enum.
     pub const ALL: [ErrorCode; 14] = [
         ErrorCode::Failed,
         ErrorCode::Invalid,
@@ -95,7 +94,6 @@ impl ErrorCode {
 }
 
 /// The error a command rejects with.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandError {
@@ -107,19 +105,15 @@ pub struct CommandError {
     pub retryable: bool,
     /// The next step for the user.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub hint: Option<String>,
     /// The argument a refusal is about.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub field: Option<String>,
     /// The service outage this is a symptom of (`health:store`): service health reports it once and no panel repeats it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub cause: Option<String>,
     /// The app's own distinction within the code (`noModel`, `unknownRunner`); the UI of that app matches on it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub kind: Option<String>,
 }
 

@@ -1,7 +1,7 @@
 //! The picture of a window for error snapshots (ADR 0034). Whoever shows the windows takes it; it is bounded and encoded
 //! here ([`bound`]), on a blocking worker.
 //! A capture that can't be taken is not an error: the reply says why, and the snapshot is saved without a
-//! picture. The wire contract is `WindowCapture` in `app/src/app/core/api.types.ts`.
+//! picture.
 
 pub mod bound;
 

@@ -4,11 +4,8 @@ debug/
 **/*.rs.bk
 *.pdb
 
-# Node / Angular
+# Node
 node_modules/
-app/dist/
-app/.angular/
-app/coverage/
 *.tsbuildinfo
 .npm
 .eslintcache

@@ -4,8 +4,7 @@
 //! crashing or hanging reader is contained and counted against its plugin. The file is lent by ranges: a full dump
 //! of many gigabytes is never read whole.
 //!
-//! Every command rejects with the one [`crate::CmdError`]. Wire contract: `debrief_dump::api`, generated into
-//! `app/src/app/core/generated/dumps.ts`.
+//! Every command rejects with the one [`crate::CmdError`]. The wire types are `debrief_dump::api`.
 
 use crate::app::App;
 use crate::paths::WindowGrants;

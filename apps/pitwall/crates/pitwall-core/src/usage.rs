@@ -14,7 +14,7 @@ use crate::time::{day_start, hour_start, month_start, Millis, DAY, HOUR};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Counters of one app in one bucket (`UsageCounters` in `api.types.ts`).
+/// Counters of one app in one bucket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Counters {
@@ -94,7 +94,7 @@ pub struct UsageEvent<'a> {
     pub saved_tokens: u64,
 }
 
-/// A usage range (`UsageRange` in `api.types.ts`): hourly buckets up to a week, daily buckets for 30 days.
+/// A usage range: hourly buckets up to a week, daily buckets for 30 days.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UsageRange {
     /// The last 24 hours, hourly.
@@ -127,7 +127,7 @@ impl UsageRange {
     }
 }
 
-/// One app's series (`AppUsageSeries` in `api.types.ts`).
+/// One app's series.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUsageSeries {
@@ -139,7 +139,7 @@ pub struct AppUsageSeries {
     pub totals: Counters,
 }
 
-/// Usage over a range (`UsageSeries` in `api.types.ts`).
+/// Usage over a range.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSeries {

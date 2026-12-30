@@ -973,12 +973,11 @@ fn scenario(name: &str) -> Facts {
 
 const MB: u64 = 1024 * 1024;
 
-/// The UI's mock serves these files' contents instead of re-deriving the engine's rules in TypeScript: for every scenario the
-/// state of every widget kind (as if all were placed), the header and the surface notice, besides the catalogue, the default
-/// layout and the loading shape. `PADDOCK_WRITE_TS=1 cargo test -p pitwall-core --lib widgets::build::tests::the_mock_fixtures`
-/// rewrites it.
+/// The recorded answers in `popover-fixtures.json`: for every scenario the state of every widget kind (as if all were placed),
+/// the header and the surface notice, besides the catalogue, the default layout and the loading shape. To write them anew:
+/// `PADDOCK_WRITE_TS=1 cargo test -p pitwall-core --lib widgets::build::tests::the_recorded_answers`.
 #[test]
-fn the_mock_fixtures_are_the_engines_output() {
+fn the_recorded_answers_are_the_engines_output() {
     use paddock_commands::testing::{self, WriteMode};
     let mut all = Stored::<PopoverCatalogue>::default();
     for widget in [PopoverWidget::Downloads, PopoverWidget::Updates, PopoverWidget::RecentErrors] {
@@ -1017,6 +1016,6 @@ fn the_mock_fixtures_are_the_engines_output() {
     )
     .unwrap()
         + "\n";
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/src/app/core/mock/popover-fixtures.json");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/widgets/build/popover-fixtures.json");
     testing::sync_generated(&path, &text, WriteMode::from_env()).unwrap_or_else(|e| panic!("{e}"));
 }

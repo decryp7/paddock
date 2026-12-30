@@ -233,10 +233,10 @@ fn every_upload_of_ci_yml_is_declared_and_keeps_the_convention_of_its_kind() {
     let found = paddock_dev::ci_job_model::findings_at(&root()).unwrap();
     let uploads: Vec<_> = found.iter().filter(|f| f.part == paddock_dev::ci_job_model::Part::Upload).collect();
     assert!(uploads.is_empty(), "{uploads:#?}");
-    // Positive control: the check sees the uploads of the real file at all (four of ci.yml's are declared).
+    // Positive control: the check sees the uploads of the real file at all (the plan record, the coverage and Spotter's browser logs).
     let text = ci_text();
     assert!(
-        text.matches("gitea-upload-artifact@").count() >= 4,
+        text.matches("gitea-upload-artifact@").count() >= 3,
         "ci.yml no longer has its uploads, or the scan cannot see them"
     );
 }

@@ -4,7 +4,7 @@
 // entry, so a new generated file cannot exist without a check (`./dev gen check`, `./dev merge check`) and a regenerate command.
 // Also: an `outputs` glob that matches no tracked file is a warning (the registry names something that is gone).
 // Not covered on purpose (EXEMPT): folders whose lockfiles and copies are no product, no gate reads and a person never edits:
-// fuzz targets, spikes, vendored sources, test fixtures, research harnesses.
+// fuzz targets, vendored sources, test fixtures, research harnesses.
 // Positive control (ER-33): the registry is read and has entries, else the check is broken, not clean. Only a repository that
 // has `docs/generators.toml` is checked (the Paddock repository); any other root reports nothing.
 import { execFileSync } from 'node:child_process';
@@ -17,7 +17,6 @@ export const REGISTRY = 'docs/generators.toml';
 /** Paths no registry entry has to cover (see the header). */
 export const EXEMPT = [
   /(^|\/)fuzz\//,
-  /^spikes\//,
   /(^|\/)vendor\//,
   /(^|\/)tests?\/(fixtures|golden)\//,
   /^conformance\/fixtures\//,

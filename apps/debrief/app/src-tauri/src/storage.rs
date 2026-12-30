@@ -12,8 +12,7 @@
 //! inside each category's canonical root, never follows links, skips and reports files in use, and keeps
 //! today's log and this run's sessions ([`plan`]).
 //!
-//! Commands: `storage_usage`, `storage_clear`, `storage_reveal`. The wire contract is
-//! `app/src/app/settings/storage/storage.types.ts`.
+//! Commands: `storage_usage`, `storage_clear`, `storage_reveal`.
 
 use crate::app::App;
 pub mod model;

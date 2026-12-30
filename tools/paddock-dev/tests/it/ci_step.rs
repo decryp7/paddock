@@ -667,10 +667,10 @@ fn a_step_inside_a_step_has_a_record_of_its_own_below_the_first() {
 #[test]
 fn the_lines_of_a_phase_are_recorded_one_by_one() {
     let job = Job::new();
-    std::fs::create_dir(job.repo().join("ui")).unwrap();
+    std::fs::create_dir_all(job.repo().join("tools")).unwrap();
     let contract = r#"{"checks": ["printf one", "exit 7"], "slow": ["sleep 600"]}"#;
-    std::fs::write(job.repo().join("ui").join("paddock.ci.json"), contract).unwrap();
-    let run = |recorded, args: &[&str]| job.ci(recorded).args(["run", "ui"]).args(args).output().unwrap();
+    std::fs::write(job.repo().join("tools").join("paddock.ci.json"), contract).unwrap();
+    let run = |recorded, args: &[&str]| job.ci(recorded).args(["run", "tools"]).args(args).output().unwrap();
     // The times in the log differ from run to run.
     let log = |out: &Output| {
         text(&out.stdout)
@@ -696,9 +696,9 @@ fn the_lines_of_a_phase_are_recorded_one_by_one() {
         .collect();
     found.sort_by(|a, b| a.0.cmp(&b.0));
     let want = [
-        ("ui checks 1/2", Outcome::Ok),
-        ("ui checks 2/2", Outcome::Failed),
-        ("ui slow", Outcome::Cancelled),
+        ("tools checks 1/2", Outcome::Ok),
+        ("tools checks 2/2", Outcome::Failed),
+        ("tools slow", Outcome::Cancelled),
     ];
     assert_eq!(found, want.map(|(n, o)| (n.to_string(), o)));
 }

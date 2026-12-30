@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The leg keys the line keeps (a leg value that is empty is left out).
-pub const LEG_KEYS: [&str; 7] = ["os", "app", "e2e_leg", "part_label", "test_packages", "part_extra", "shard"];
+pub const LEG_KEYS: [&str; 6] = ["os", "app", "part_label", "test_packages", "part_extra", "shard"];
 
 /// A job a run is expected to have, by display name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -256,20 +256,16 @@ pub fn expected_of(model: &JobModel, outputs: &[(String, String)], planned: &Pla
     Ok(out)
 }
 
-/// The plan outputs a test's `ran` scope stands for: each project flag true when its plan key ran (`ui` also when a reference-app job
-/// did), `webkit` when a reference-app job did, `any_app` when an app leg did; no `rerun_jobs` (a full run).
+/// The plan outputs a test's `ran` scope stands for: each project flag true when its plan key ran, `any_app` when an app leg did; no `rerun_jobs` (a full run).
 #[cfg(test)]
 pub fn test_outputs(ran: &Scope) -> Vec<(String, String)> {
-    let webkit = ran.jobs.contains("e2e") || ran.jobs.contains("e2e-webkit");
     let mut out: Vec<(String, String)> = jobs::PROJECT_OUTPUTS
         .iter()
         .map(|(output, project, key)| {
-            // The reference-app jobs run for a UI.
-            let on = ran.jobs.contains(*key) || ran.jobs.contains(*project) || (webkit && *project == "ui");
+            let on = ran.jobs.contains(*key) || ran.jobs.contains(*project);
             (output.to_string(), on.to_string())
         })
         .collect();
-    out.push(("webkit".into(), webkit.to_string()));
     out.push(("any_app".into(), (!ran.apps.is_empty()).to_string()));
     out
 }
@@ -429,24 +425,24 @@ mod tests {
     }
 
     #[test]
-    fn an_app_leg_with_an_e2e_leg_renders_the_format_call_and_a_main_leg_does_not() {
+    fn an_app_leg_is_expected_under_its_name_and_an_empty_value_of_it_is_not_stored() {
         let apps = vec![
-            json!({"app": "dyno", "os": "ubuntu-latest", "e2e_leg": "e2e-1"}),
-            json!({"app": "dyno", "os": "macos-latest", "e2e_leg": ""}),
+            json!({"app": "dyno", "os": "ubuntu-latest", "filter": "package(=a)"}),
+            json!({"app": "dyno", "os": "macos-latest", "part_label": ""}),
         ];
         let planned = PlannedLegs {
             apps: &apps,
             ..PlannedLegs::default()
         };
         let scope = Scope {
-            apps: ["dyno@ubuntu-latest:e2e-1".to_string(), "dyno@macos-latest".to_string()].into(),
+            apps: ["dyno@ubuntu-latest".to_string(), "dyno@macos-latest".to_string()].into(),
             ..Scope::default()
         };
         let map = expected_of(&model(), &test_outputs(&scope), &planned).unwrap();
-        assert_eq!(map["app dyno (ubuntu-latest, e2e-1)"].leg["e2e_leg"], "e2e-1");
+        assert_eq!(map["app dyno (ubuntu-latest)"].leg["os"], "ubuntu-latest");
         assert_eq!(map["app dyno (macos-latest)"].leg["app"], "dyno");
         assert!(
-            !map["app dyno (macos-latest)"].leg.contains_key("e2e_leg"),
+            !map["app dyno (macos-latest)"].leg.contains_key("part_label"),
             "an empty value is not stored"
         );
     }

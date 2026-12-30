@@ -1,5 +1,5 @@
 //! The report without a window: `<app> --export-diagnostics [<path.zip>] [--force]` writes the same report as Report a problem and
-//! exits, for the case where the window itself failed to start (Dyno's tray app with a blank window, a webview that never
+//! exits, for the case where the window itself failed to start (Dyno's tray app with a blank window, a window that never
 //! answers). It is the shared form of Debrief's `report/cli.rs` (which migrates to it later). Nothing here starts a window, a
 //! plugin or a worker, and the report is redacted exactly as the dialog's is.
 //!

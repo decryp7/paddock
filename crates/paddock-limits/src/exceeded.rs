@@ -46,7 +46,6 @@ impl SettingLabels for NoLabels {
 /// turns it into a `String`. `limit` and `reached` are in the same unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct LimitExceeded {
     /// Which limit.
     pub id: LimitId,

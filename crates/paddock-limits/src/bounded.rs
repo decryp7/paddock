@@ -49,18 +49,15 @@ impl std::error::Error for BoundedError {}
 /// How many items there were.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Total {
     /// Exactly `n`.
     Exact {
         /// The count.
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
         n: u64,
     },
     /// More than `n - 1`: `n` is one past what was looked at, never counted further (rule 51).
     AtLeast {
         /// One past the limit.
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
         n: u64,
     },
     /// Something may have been left out, and nobody knows how much: [`Cut::maybe`] makes it, and so do the window
@@ -72,12 +69,10 @@ pub enum Total {
 /// Which items were kept.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Selection {
     /// Items `from .. from + shown` in the source's own order (a page, or the first ones from 0).
     First {
         /// Where the shown part starts.
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
         from: u64,
     },
     /// The last `shown`, such as the newest lines of a tail.
@@ -87,7 +82,6 @@ pub enum Selection {
         /// What the ranking sorts by.
         key: SortKey,
         /// Ranks skipped.
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
         from: u64,
     },
     /// A sample.
@@ -132,7 +126,6 @@ impl Selection {
 /// What a ranking sorts by.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SortKey {
     /// The field of the listed items.
     pub field: FieldPath,
@@ -143,7 +136,6 @@ pub struct SortKey {
 /// Sort direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Order {
     /// Largest first.
     Desc,
@@ -154,7 +146,6 @@ pub enum Order {
 /// What the person can do about a cut; derived from the registry row, never chosen at the call site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Next {
     /// Fetch the next page.
     Page,
@@ -328,14 +319,12 @@ impl<S> CutRow<S> {
 /// The wire form of a [`Cut`]; deserializing a `Cut` runs the same checks as the constructors.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "Cut"))]
 pub struct CutWire {
     /// The limit.
     pub limit: LimitId,
     /// The list that was cut.
     pub of: FieldPath,
     /// Items in the reply, or looked at.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub shown: u64,
     /// How many there were.
     pub total: Total,
@@ -672,12 +661,10 @@ impl Cut {
 
 /// The wire form of [`Bounded`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "Bounded"))]
 pub struct BoundedWire<T> {
     /// The reply.
     pub result: T,
     /// What was left out of it; empty means complete.
-    #[cfg_attr(feature = "ts", ts(as = "Vec<CutWire>"))]
     pub cuts: Vec<Cut>,
 }
 
@@ -926,73 +913,6 @@ impl<T> Bounded<Vec<T>> {
     pub fn sampled(items: Vec<T>, total: u64, row: &CutRow<Sample>, of: FieldPath) -> Self {
         let cut = Cut::counted_sample(row, of, items.len() as u64, total);
         Self::with(items, cut)
-    }
-}
-
-// ---- TypeScript ------------------------------------------------------------------------------------------------
-
-/// `Bounded<T>` and `Cut` cross the wire as `BoundedWire<T>` and `CutWire`; their declarations are those, so a struct
-/// that holds them can derive `TS`.
-#[cfg(feature = "ts")]
-mod ts_impls {
-    use super::{Bounded, BoundedWire, Cut, CutWire};
-    use ts_rs::{TS, TypeVisitor};
-
-    macro_rules! delegate {
-        () => {
-            fn ident() -> String {
-                <<Self as Wired>::Wire as TS>::ident()
-            }
-            fn name() -> String {
-                <<Self as Wired>::Wire as TS>::name()
-            }
-            fn inline() -> String {
-                <<Self as Wired>::Wire as TS>::inline()
-            }
-            fn inline_flattened() -> String {
-                <<Self as Wired>::Wire as TS>::inline_flattened()
-            }
-            fn decl() -> String {
-                <<Self as Wired>::Wire as TS>::decl()
-            }
-            fn decl_concrete() -> String {
-                <<Self as Wired>::Wire as TS>::decl_concrete()
-            }
-            fn visit_dependencies(v: &mut impl TypeVisitor)
-            where
-                Self: 'static,
-            {
-                <<Self as Wired>::Wire as TS>::visit_dependencies(v)
-            }
-            fn visit_generics(v: &mut impl TypeVisitor)
-            where
-                Self: 'static,
-            {
-                <<Self as Wired>::Wire as TS>::visit_generics(v)
-            }
-        };
-    }
-
-    trait Wired {
-        type Wire: TS + 'static;
-    }
-    impl Wired for Cut {
-        type Wire = CutWire;
-    }
-    impl<T: TS + 'static> Wired for Bounded<T> {
-        type Wire = BoundedWire<T>;
-    }
-
-    impl TS for Cut {
-        type WithoutGenerics = Self;
-        type OptionInnerType = Self;
-        delegate!();
-    }
-
-    impl<T: TS + 'static> TS for Bounded<T> {
-        type WithoutGenerics = Bounded<ts_rs::Dummy>;
-        type OptionInnerType = Self;
-        delegate!();
     }
 }
 

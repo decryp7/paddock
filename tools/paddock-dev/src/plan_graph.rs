@@ -3,7 +3,7 @@
 //!
 //! | Selection of a project | What the plan job writes |
 //! |---|---|
-//! | `full` | the project's flag (an app: its legs, both halves the change reaches), as the plan job always wrote it |
+//! | `full` | the project's flag (an app: its legs, with the Rust half when the change reaches it), as the plan job always wrote it |
 //! | `smoke` | the flag; the declared smoke phases in `selection` (`./dev ci run` skips the others); the smoke filterset as the leg `filter` (apps: member semantics, the gates run) or the `crate`/`paddock-dev` leg `filter` |
 //! | `affected` | the flag; a nextest filterset of the reached targets (`binary_id(=..)`) through the graph's own channel (`graph_filter`, `test_filter`: no test found fails), lint and format phases kept; the affected spec files per runner in `selection` (Vitest `--include`, Playwright and `node --test` file arguments); only the phases whose test runners have an affected file |
 //! | `phases` | the flag; those contract phases in `selection` |
@@ -35,9 +35,8 @@ use std::path::Path;
 pub const OUTPUTS: [&str; 2] = ["selection", "partial"];
 
 /// The plan's project keys and the project ids they stand for.
-pub const PROJECT_KEYS: [(&str, &str); 8] = [
+pub const PROJECT_KEYS: [(&str, &str); 7] = [
     ("crates", "crates"),
-    ("ui", "ui"),
     ("conformance", "conformance"),
     ("c99", "c99"),
     ("tools", "tools"),
@@ -47,12 +46,11 @@ pub const PROJECT_KEYS: [(&str, &str); 8] = [
 ];
 
 /// The contract fields of an app leg each phase fills (the leg key it blanks when the phase is not kept).
-const APP_PHASES: [(&str, &str); 5] = [
+const APP_PHASES: [(&str, &str); 4] = [
     ("prepare", "prepare"),
     ("checks", "checks"),
     ("rustChecks", "rust_checks"),
     ("hostRustChecks", "host_rust_checks"),
-    ("ui", "ui_checks"),
 ];
 
 /// The phases of a contract: its fields that hold a list of command lines.
@@ -256,7 +254,7 @@ pub fn apply_whole(sel: &mut BTreeMap<String, Selection>, whole: &BTreeSet<Strin
     }
 }
 
-/// The graph's plan in the rule tables' JSON shape (`plan.rs` `affected`): the project flags, the apps and their halves, the reached
+/// The graph's plan in the rule tables' JSON shape (`plan.rs` `affected`): the project flags, the apps and whether their Rust half runs, the reached
 /// packages and the reasons, plus `graph` (each narrowed project's [`narrowed`] record) and `planner: "graph"`; `root` holds the root
 /// projects' contracts. Every field comes from the model: the rule tables' plan is read for nothing.
 pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, lint: &[String]) -> Value {
@@ -284,27 +282,20 @@ pub fn plan(reached: &Reached, world: &World, graph: &RepoGraph, root: &Path, li
         } else {
             narrowed(&id, s, reached, world, graph.config(a), lint)
         };
-        let (rust, ui) = match d {
+        let rust = match d {
             None => match n {
-                Some(n) if !reached.everything && (n.rust || n.ui) => (n.rust, n.ui),
-                _ => (true, true),
+                // Reached, but not through Rust (`ui`): the app's checks run and its Rust gates do not. Reached and nobody said how: both run.
+                Some(n) if !reached.everything && (n.rust || n.ui) => n.rust,
+                _ => true,
             },
             Some(d) => {
                 let kept = |p: &str| d["narrow"]["phases"].as_array().is_some_and(|l| l.iter().any(|x| x == p));
                 let rust = !d["nextest"].as_str().unwrap_or("").is_empty() || kept("rustChecks") || kept("hostRustChecks");
-                let ui = kept("ui") || kept("e2e") || kept("e2eWebkit");
                 detail.insert(id.clone(), d);
-                (rust, ui)
+                rust
             }
         };
-        let mut k = Vec::new();
-        if rust {
-            k.push("rust");
-        }
-        if ui {
-            k.push("ui");
-        }
-        kinds.insert(a.to_string(), json!(k));
+        kinds.insert(a.to_string(), if rust { json!(["rust"]) } else { json!([]) });
     }
     for (_, id) in PROJECT_KEYS.iter().filter(|(_, id)| *id != "conformance") {
         if let Some(s) = sel.get(*id).filter(|s| !s.skip() && !s.full) {
@@ -391,8 +382,8 @@ fn target_packages(d: &Value, graph: &RepoGraph) -> BTreeMap<String, Vec<String>
 }
 
 /// The plan that runs everything, made from the graph of the repository alone: what `--ci` answers when the repository model cannot be
-/// built (fail closed, the cause in the log). The shape of [`plan`] for an `everything` reach: every project and every app, both halves
-/// of each app, no reached-package list (a project runs whole), no narrowed record, and `reason` as the reason of each project.
+/// built (fail closed, the cause in the log). The shape of [`plan`] for an `everything` reach: every project and every app with its Rust
+/// half, no reached-package list (a project runs whole), no narrowed record, and `reason` as the reason of each project.
 pub fn whole(graph: &RepoGraph, reason: &str) -> Value {
     let mut out = Map::new();
     out.insert("all".into(), json!(true));
@@ -413,7 +404,7 @@ pub fn whole(graph: &RepoGraph, reason: &str) -> Value {
     out.insert("apps".into(), json!(apps));
     // Everything is reached, the installers too.
     out.insert("installers".into(), json!(apps));
-    let kinds: Map<String, Value> = apps.iter().map(|a| (a.to_string(), json!(["rust", "ui"]))).collect();
+    let kinds: Map<String, Value> = apps.iter().map(|a| (a.to_string(), json!(["rust"]))).collect();
     out.insert("kinds".into(), Value::Object(kinds));
     // Everything is reached: every workspace is named, in full (an empty list), never left out (ER-33).
     let workspaces: BTreeMap<&str, Vec<String>> = graph.cargo.iter().map(|(_, n)| (n.workspace.as_str(), Vec::new())).collect();
@@ -445,8 +436,7 @@ fn host_packages(d: &Value, graph: &RepoGraph, workspace: &str) -> Result<BTreeS
 }
 
 /// The app legs of `matrix` narrowed by the graph's selection: phases blanked, the graph's filterset on the Rust step through its own
-/// channel (`graph_filter`: no test found fails, review round 2 P2-2) with the gates kept (fmt, clippy: P2-1), e2e legs dropped when
-/// no e2e phase is kept, a host leg for affected tests only when a reached target holds OS-specific code, and a leg left with
+/// channel (`graph_filter`: no test found fails, review round 2 P2-2) with the gates kept (fmt, clippy: P2-1), a host leg for affected tests only when a reached target holds OS-specific code, and a leg left with
 /// nothing to run dropped.
 ///
 /// # Errors
@@ -460,10 +450,6 @@ pub fn narrow_app_legs(legs: Vec<Value>, plan: &Value, graph: &RepoGraph) -> Res
                 return Some(Ok(leg));
             };
             let kept = |p: &str| d["narrow"]["phases"].as_array().is_some_and(|l| l.iter().any(|x| x == p));
-            let e2e = leg["e2e_leg"].as_str().unwrap_or("").to_string();
-            if e2e == "e2e-webkit" && !kept("e2eWebkit") || e2e.starts_with("e2e-") && e2e != "e2e-webkit" && !kept("e2e") {
-                return None;
-            }
             let affected_only = d["affectedOnly"].as_bool() == Some(true);
             // The app's folder is its leg's `dir` (from its contract), the key of its derived placement.
             let dir = leg["dir"].as_str().unwrap_or("").to_string();
@@ -479,20 +465,13 @@ pub fn narrow_app_legs(legs: Vec<Value>, plan: &Value, graph: &RepoGraph) -> Res
                     leg[key] = json!("");
                 }
             }
-            if !kept("ui") {
-                leg["ui"] = json!(false);
-            }
             let nextest = d["nextest"].as_str().unwrap_or("");
-            if e2e.is_empty() {
-                leg["rust"] = json!(!nextest.is_empty());
-                leg["filter"] = json!(nextest);
-                leg["graph_filter"] = json!(if nextest.is_empty() { "" } else { "true" });
-                let idle = ["prepare", "checks", "rust_checks", "host_rust_checks", "ui_checks"]
-                    .iter()
-                    .all(|k| leg[*k].as_str().unwrap_or("").is_empty());
-                if idle && nextest.is_empty() {
-                    return None;
-                }
+            leg["rust"] = json!(!nextest.is_empty());
+            leg["filter"] = json!(nextest);
+            leg["graph_filter"] = json!(if nextest.is_empty() { "" } else { "true" });
+            let idle = APP_PHASES.iter().all(|(_, key)| leg[*key].as_str().unwrap_or("").is_empty());
+            if idle && nextest.is_empty() {
+                return None;
             }
             Some(Ok(leg))
         })

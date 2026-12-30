@@ -4,11 +4,8 @@ debug/
 **/*.rs.bk
 *.pdb
 
-# Node / Angular
+# Node
 node_modules/
-app/dist/
-app/.angular/
-app/coverage/
 *.tsbuildinfo
 .npm
 .eslintcache
@@ -33,7 +30,7 @@ logs/
 .DS_Store
 ._*
 
-# Diagram PNG exports are for local review (see docs/diagrams/src/README.md)
+# Diagram PNG exports are for local review (see docs/diagrams/STYLE.md)
 docs/diagrams/png/
 
 # Written by the build-folder CI action on host runners.

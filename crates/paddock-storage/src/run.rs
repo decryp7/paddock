@@ -1,5 +1,5 @@
 //! What a long operation reports to and asks of its caller: phases with counts, and whether the user pressed Cancel. A port, so
-//! the core is tested without a job registry; `paddock_storage::tauri` implements it over a job (rule 11).
+//! the core is tested without a job registry; an app implements it over a job (rule 11).
 
 /// Progress and cancellation of one operation.
 pub trait Run: Sync {

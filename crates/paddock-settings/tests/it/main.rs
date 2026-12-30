@@ -3,4 +3,3 @@
 
 mod limits_path;
 mod never_panics;
-mod tauri;

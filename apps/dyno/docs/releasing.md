@@ -1,7 +1,7 @@
 # Releasing Dyno (and signed updates)
 
 > Releases nothing until its GPUI version (roadmap 1706). The workflows, actions and scripts named below that built, checked (`check-bundle.sh`,
-> `check-per-machine-installer.mjs`, `macos-verify-bundle.sh`) and published the installers are gone; the bundler of the GPUI apps brings the checks back. This page
+> `check-per-machine-installer.mjs`, `macos-verify-bundle.sh`), signed the helper (`sidecar.mjs`, `sign-helper.mjs`) and published the installers are gone; the bundler of the GPUI apps brings the checks back. This page
 > tells how it was done.
 
 A `dyno-v*` tag on `main` runs `.gitea/workflows/dyno-release.yml` (repo root): first the gates (Dyno's legs of `ci.yml`, WebKit e2e included), then the shared `app-release.yml`, whose `bundle` jobs build the installers (Windows NSIS on the
@@ -90,7 +90,7 @@ In this order, on one commit:
    `installers: not built` proves nothing about the release path (rule 54).
 2c. The benchmark unit check on Linux, by hand on a Linux machine with a user session (CI skips it: no CI container has a systemd user manager; user decisions 159, 2026-11-29, and 293, 2026-12-07, in chat). Before a Dyno tag, on a Linux machine where you are logged in (`systemctl --user is-system-running` prints `running` or `degraded`; on a headless machine run `sudo loginctl enable-linger $USER` first and set `XDG_RUNTIME_DIR=/run/user/$(id -u)`), in `apps/dyno` of the tagged commit: `cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1` (ADR 0030 D5). All three tests must pass. A failure blocks the tag: set `LINUX_UNITS_VERIFIED` to false in `crates/dyno-agent/src/bench.rs` or fix it.
 2c. The agent-launch check, by hand in your own login session (it is NOT MEASURED in CI: the CI Mac is a LaunchDaemon with no login session, ADR 0120, ER-60): on the built `.app`, `apps/dyno/scripts/check-bundle.sh --launch-view <the .app>/Contents/MacOS/dyno-agent` must print `bundled agent socket view (as a launchd job): identifier=net.decryptology.dyno.agent ...` and exit 0. A CI run that printed the NOT MEASURED warning is not this check. A failure blocks the tag.
-2d. Release items that need hardware this repository's agents do not have, for the benchmark tool (ADR 0030): run `scripts/bench-smoke.sh` against each installed build (it starts both runners with tiny sizes and asserts mechanics only); verify direct I/O on a **Windows** and on a **Linux** runner (the disk test must report "Direct I/O: yes" on the system drive, or say why not, and leave no scratch file); and do the signing dry runs of `dyno-bench-gpu` on all three systems (macOS signing id and notarization, Windows signing, Linux package contents via `check-bundle.sh`). A failure blocks the tag.
+2d. Release items that need hardware this repository's agents do not have, for the benchmark tool (ADR 0030): run each benchmark (processor, memory, disk, graphics) in each installed build: every one ends with one result, done or unavailable with a reason, its numbers are above zero, and the disk test leaves nothing in its folder; verify direct I/O on a **Windows** and on a **Linux** runner (the disk test must report "Direct I/O: yes" on the system drive, or say why not, and leave no scratch file); and do the signing dry runs of `dyno-bench-gpu` on all three systems (macOS signing id and notarization, Windows signing, Linux package contents via `check-bundle.sh`). A failure blocks the tag.
 3. Run the install and update plan, rows 24a to 24i of [testing-manual.md](testing-manual.md#install-and-update-in-a-throwaway-vm),
    on those installers (the VM plan says how the test builds are made).
 3b. Run the power checks of [ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md) (P12) on those installers, in the
@@ -143,15 +143,15 @@ to keep its bytes:
 - **Its own version.** `paddock-setup` has the version of its crate (`crates/paddock-setup/Cargo.toml`), not the app's. `FileVersion` and the
   installer's `check-version` use it (read from the embedded file at compile time, include v5). Change the crate version only when the program's
   code or constants change; an app release alone leaves the hash as it was.
-- **Deterministic link and paths.** `build.rs` links with `/Brepro` and `/DEBUG:NONE`; `scripts/stage-paddock-setup.mjs` remaps the home folder,
+- **Deterministic link and paths.** `build.rs` links with `/Brepro` and `/DEBUG:NONE`; the bundle step (`scripts/stage-paddock-setup.mjs`, gone, last at commit `d4a3f7b985`) remaps the home folder,
   cargo home and checkout with `--remap-path-prefix` for this one build. The gate (`check-per-machine-installer.mjs`) fails a program without the
   full version resource (CompanyName, FileDescription, FileVersion, InternalName, LegalCopyright, OriginalFilename, ProductName), without the
   `asInvoker` manifest with `supportedOS`, with a different `FileVersion` than the crate's, or with a build path in it.
 - **What was measured (2026-11-08).** On a Mac with `cargo xwin` (rustc 1.99.1, cargo-xwin-xwin 0.23.1; the toolchain is the floating `stable` channel, so the hash changes
   whenever the toolchain does): the same commit built three times from clean target folders, with app versions 1.1.1, 1.2.0 and 1.3.0, gave the same
   sha256 (see the commit body of the change). One of the three was built from a second checkout path. **Not measured:** the Windows runner
-  (rust-lld via plain cargo), and equality between that build and the Mac's. Do it before the first release that relies on it: build twice with
-  `node scripts/stage-paddock-setup.mjs --app dyno` from two checkout folders and compare the printed `paddock-setup.exe sha256` lines; then fill
+  (rust-lld via plain cargo), and equality between that build and the Mac's. Do it before the first release that relies on it: build it twice
+  from two checkout folders and compare the SHA-256 of the two programs; then fill
   `released-hashes.json`.
 
 **After each tag** (once per release, from the tag's installer):
@@ -172,6 +172,8 @@ to keep its bytes:
 The apps are not signed or notarized: updates are protected by the family update key, and paid certificates would be needed to remove the OS warnings (decision 2026-11-05). The release workflow appends a "First launch" section to every release's notes (and so to `latest.json`) explaining **Open Anyway** (macOS) and **More info > Run anyway** (Windows SmartScreen).
 
 ## The helper's signature (macOS) and how to test it locally
+
+The scripts went with the web page (30 December 2026); commit `968897dd93` still has them. The bundler will sign the helper (roadmap 1597).
 
 The macOS helper that the one password prompt copies into `/Library/PrivilegedHelperTools` is verified by the elevated install
 against a minisign signature made with the family update key (security review of the helper install; ADR 0027 amendment).

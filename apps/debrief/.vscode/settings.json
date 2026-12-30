@@ -5,32 +5,20 @@
   "rust-analyzer.check.command": "clippy",
   "rust-analyzer.check.extraArgs": ["--all-targets"],
   "rust-analyzer.rustfmt.extraArgs": ["--config-path", "${workspaceFolder}/rustfmt.toml"],
-  "rust-analyzer.files.exclude": ["app/node_modules", "app/dist", "fuzz/target"],
+  "rust-analyzer.files.exclude": ["fuzz/target"],
   "[rust]": {
     "editor.defaultFormatter": "rust-lang.rust-analyzer",
     "editor.formatOnSave": true
   },
 
-  // The UI lives in app/: use its TypeScript config and Prettier settings.
-  "js/ts.tsdk.path": "app/node_modules/typescript/lib",
-  "[typescript]": { "editor.defaultFormatter": "esbenp.prettier-vscode" },
-  "[html]": { "editor.defaultFormatter": "esbenp.prettier-vscode" },
-  "[scss]": { "editor.defaultFormatter": "esbenp.prettier-vscode" },
-
   "[toml]": { "editor.defaultFormatter": "tamasfe.even-better-toml" },
 
-  "files.exclude": { "**/.angular": true },
   "search.exclude": {
     "**/target": true,
-    "**/node_modules": true,
-    "app/dist": true,
-    "app/.angular": true,
-    "app/src/locale/messages.pseudo.json": true
+    "**/node_modules": true
   },
   "files.watcherExclude": {
     "**/target/**": true,
-    "**/node_modules/**": true,
-    "app/dist/**": true,
-    "app/.angular/**": true
+    "**/node_modules/**": true
   }
 }

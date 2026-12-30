@@ -5,8 +5,8 @@ use std::fmt;
 /// Longest channel name.
 pub const MAX_LEN: usize = 32;
 
-/// A feed's name: 1 to 32 lowercase letters, digits and dashes, starting with a letter. Parsed once at the edge (the IPC
-/// argument of `live_snapshot`), so an event name built from it is always valid.
+/// A feed's name: 1 to 32 lowercase letters, digits and dashes, starting with a letter. Parsed once at the edge (what a
+/// window sends), so an address or a log line built from it is always valid.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Channel(String);
 
@@ -54,10 +54,5 @@ impl Channel {
     /// The name.
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    /// The event the channel's frames are emitted on: `paddock://live/<name>`.
-    pub fn event(&self) -> String {
-        format!("paddock://live/{}", self.0)
     }
 }

@@ -26,28 +26,18 @@ const MAX_CLIENTS: usize = 4;
 /// The longest `keep_awake` an AI client may ask for, in minutes (12 hours).
 pub const MAX_KEEP_AWAKE_MINUTES: u64 = 12 * 60;
 
-/// The app's wiring: the agent link the shell holds (looked up at each call, so a tool works after the agent reconnects).
-pub struct ShellCalls<R: tauri::Runtime>(pub tauri::AppHandle<R>);
-
-impl<R: tauri::Runtime> AgentCalls for ShellCalls<R> {
+/// The app's wiring: the shell asks its link at each call, so a tool works again after the agent reconnects.
+impl AgentCalls for crate::shell::Shell {
     fn call(&self, request: Request) -> Result<Reply, String> {
-        use tauri::Manager;
-        match self.0.try_state::<Arc<crate::shell::ShellOf<R>>>() {
-            Some(shell) => shell.call_agent(request),
-            None => Err("Dyno is still starting; try again in a moment.".into()),
-        }
+        self.call_agent(request)
     }
 
     fn live(&self) -> Result<LiveUpdate, String> {
-        use tauri::Manager;
-        match self.0.try_state::<Arc<crate::shell::ShellOf<R>>>() {
-            Some(shell) => shell.newest_live(),
-            None => Err("Dyno is still starting; try again in a moment.".into()),
-        }
+        self.newest_live()
     }
 }
 
-/// How a tool reaches the agent. The app's wiring is its agent link; a test is a script.
+/// How a tool reaches the agent. The app's wiring is its [`crate::shell::Shell`]; a test is a script.
 pub trait AgentCalls: Send + Sync {
     /// Sends one request; the error is the agent's message, for the client to read.
     fn call(&self, request: Request) -> Result<Reply, String>;

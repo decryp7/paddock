@@ -1,6 +1,6 @@
 //! Launch at login: one Settings switch that means "the app opens at login (in the tray) and its background service
 //! keeps working while the window is closed" (Dyno's design). Two registrations back it, each tried even when the
-//! other fails: the app's own login item (an [`Autostart`], e.g. `tauri-plugin-autostart`) and the service
+//! other fails: the app's own login item (an [`Autostart`], e.g. [`MainAppItem`]) and the service
 //! ([`Manager::install`] / [`Manager::uninstall`]).
 //!
 //! The section only stores the switch; applying it registers with the OS, which is slow, so the app runs
@@ -64,7 +64,7 @@ impl Elevation for ProcessElevation {
 /// `reg.exe` on the same backend as the service's `Run` entry ([`crate::backend::WindowsRun`]).
 ///
 /// - It never writes (or deletes) while the process has a full elevated token ([`Elevation`]): an elevated process may
-///   belong to a different account than the one logging in, and `tauri-plugin-autostart` would write the machine-wide key.
+///   belong to a different account than the one logging in, so the entry would be made for the wrong user.
 /// - An `HKLM\...\Run` value of the same name that starts this very program (what an elevated Dyno wrote earlier) is
 ///   removed, only while elevated (only then can it be).
 /// - A write is read back; a value that is not there afterwards is an error.

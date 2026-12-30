@@ -30,7 +30,7 @@ Commands:
   overview           Writes one page for a phone, in one HTML file: what ran, which errors are still open, what waits and how long the CI of the landings took
   worktree           Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean. The caller's agent id is self-declared until the guard hook (RT-7) passes the real one
   sccache            The local sccache for an agent's own cargo calls: `eval "$(./dev sccache env)"` installs the pinned release when needed, starts the one local server and prints the `export` lines (RUSTC_WRAPPER and the cache settings). Warns and prints nothing when sccache cannot be used (the build then runs without it)
-  deps               The shared cache of `node_modules` and `ui/dist`: `install` and `ui` give this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or build it once
+  deps               The shared cache of `node_modules`: `install` gives this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or builds it once
   rules              The rules file: `number` gives every `NEW-<slug>` rule the next free number and rewrites its citations and checks' rule fields
   debrief            Debrief's developer chores. `test-setup` gives the worktree what the host tests need (the pinned libduckdb, the store worker and the plugins in the worktree's own build folder, and a git-ignored cargo config with `DUCKDB_LIB_DIR` and `DEBRIEF_PLUGINS`)
   disk               Disk watch and clean-up: free-space check, usage report, scan, owner records, clean
@@ -87,12 +87,12 @@ Usage: dev ci [OPTIONS] <COMMAND>
 Commands:
   slot                 Job-isolation slots held by kernel file locks
   isolation            The CI kit's job isolation on a host runner: slots, kept folders, ports, process patterns, temp folders. Values go to standard output, messages to standard error
-  setup-rust           The compile cache (sccache: installed, configured, a fresh server) and the Tauri Linux libraries of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
+  setup-rust           The compile cache (sccache: installed, configured, a fresh server) of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
   s3-guard             The localhost proxy in front of CI's S3 compile cache that cuts a request the store does not answer (user decision 2026-11-20): `ci setup-rust` starts it, `ci sccache-stats` stops it
   rust-pin             The compiler a release job builds with is the exact version `rust-toolchain.toml` pins (`rustc --version` against its `channel`, read with the TOML parser): one `::error::` line naming both versions when they differ or the channel floats
   job-model            ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective over the legs the planner emits. The plan job of ci.yml runs it
   job-record           The job's own result record (user decision 172, 2026-11-29): `write` puts the record of the job that is ending in a file and names its artifact, which the `job-record` action uploads as the last step of every graded job; the verdict, landing and trial readers read it back when the server marks a job failed but its log is missing or shows every step passed
-  test-results         The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
+  test-results         The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest and Playwright into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
   setup-windows-tests  The machine side of paddock-setup's Windows tests (user decisions 301 and 308): `prepare` checks that this is an elevated Windows job of Gitea Actions (otherwise not measured, exit 6), sweeps what an earlier run left, builds and signs the inputs and writes the variables to `$GITHUB_ENV`; `clean` removes everything the tests make (the `PaddockSetupTest-*` folders under Program Files, the Run values and the Uninstall key of those names)
   nextest-exit         What a report-only `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the build or the set-up broke) is exit 7, so the step needs no `continue-on-error`
   build-jobs           The host's load at the start of the job, logged. It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
@@ -103,7 +103,7 @@ Commands:
   run                  The gate executor (ADR 0038 §1): the commands of one phase of a project's `paddock.ci.json`, one per line, a `cd` holds for the lines after it, each logged with its duration and exit; the port of conformance/ci/run-commands.sh for every project (an app under apps/, or crates, ui, conformance, tools, icons, eslint). `--list` prints the lines and runs nothing
   step                 Runs one command of a CI step (`ci step --name "..." --kind compile -- cargo build`) with its own exit code and output. With DEVKIT_RECORD=1 the launcher also writes down what the step and the programs below it used (docs/runs.toml); without it this only starts the command
   stable-workspace     Moves the checkout to a fixed folder of the job's slot in the CI home and leaves a link at the old path (a clone where it cannot move), sets PADDOCK_WORKSPACE (the port of the stable-workspace action). Never fails the job
-  node-caches          Keeps npm's download cache and the Angular build cache between runs (the port of the node-caches action)
+  node-caches          Keeps npm's download cache between runs (the port of the node-caches action)
   host-tools           The pinned cargo-nextest on every OS: kept in the CI home on a host, checked everywhere (the port of the host-tools action)
   kept-clone           Brings the job slot's kept git clone to the job's commit and sets PADDOCK_WORKSPACE. Never fails the job for lack of a clone
   guardian-as-user     Runs the orphan guardian's acting tests as a non-root user (Linux crates job)
@@ -239,7 +239,7 @@ Options:
   -h, --help             Print help
 
 === ci setup-rust
-The compile cache (sccache: installed, configured, a fresh server) and the Tauri Linux libraries of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
+The compile cache (sccache: installed, configured, a fresh server) of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
 
 Usage: dev ci setup-rust [OPTIONS]
 
@@ -250,8 +250,6 @@ Options:
           s3 (the default: the local disk first and the shared S3 store behind it, falling back to the local disk alone, with a notice naming the cause, when S3 cannot be used or the run is a release or tag run), local (sccache's disk cache), auto (Redis when PADDOCK_SCCACHE_REDIS_ENDPOINT is set, else local) or redis [default: s3]
       --sccache-redis-db <SCCACHE_REDIS_DB>
           The Redis database number for sccache (empty: 5, the shared server's database for sccache) [default: ""]
-      --tauri-linux-deps <TAURI_LINUX_DEPS>
-          "true": install the Linux libraries Tauri needs (ignored on other systems) [default: false]
   -h, --help
           Print help
 
@@ -349,7 +347,7 @@ Options:
   -h, --help       Print help
 
 === ci test-results
-The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
+The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest and Playwright into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
 
 Usage: dev ci test-results [OPTIONS] <COMMAND>
 
@@ -371,12 +369,11 @@ Options:
       --json                         Write exactly one JSON object to standard output (errors included)
       --nextest <NEXTEST>            nextest's JUnit XML files (every `junit.xml` of the job's runs); a missing file is skipped
       --playwright <PLAYWRIGHT>      Playwright's JSON report files; a missing file is skipped
-      --vitest <VITEST>              vitest's JSON report files; a missing file is skipped
       --dir <DIR>                    The folder `results.jsonl` is written to
       --newer-than <NEWER_THAN>      The job's start marker (`$PADDOCK_JOB_TEMP/.job-start`, made by `job-tmpdir.sh setup`): a report not newer than it is an earlier job's (the build folder is kept between jobs) and is left out; a marker that does not exist proves nothing, so no report is read
       --since-job-start              The same, with the marker at the path the job's first step makes ([`crate::ci_build_jobs::job_start_marker`] below `$RUNNER_TEMP`)
       --runner-reports               Also read every `playwright-*.json` of [`crate::ci_build_jobs::test_results_folder`] below `$RUNNER_TEMP` (the reporter's folder)
-      --discover <DISCOVER>          The checkout to search for the job's reports ([`super::results_find`]): nextest's `junit*.xml` of every `target/nextest/ci` and vitest's `vitest-*.json` of every `.angular/vitest-results`, none of it inside `node_modules` or `.git`. Added to the files named above
+      --discover <DISCOVER>          The checkout to search for the job's reports ([`super::results_find`]): nextest's `junit*.xml` of every `target/nextest/ci`, none of it inside `node_modules` or `.git`. Added to the files named above
       --build-folder <BUILD_FOLDER>  With `--discover`: the job's build folder (`$PADDOCK_BUILD_FOLDER`), whose `nextest/ci` is searched as well
       --job-name <JOB_NAME>          The job's display name: with `--attempt`, the artifact's name is written to the step outputs as `name`
       --attempt <ATTEMPT>            The run attempt
@@ -566,15 +563,13 @@ Options:
   -h, --help         Print help
 
 === ci node-caches
-Keeps npm's download cache and the Angular build cache between runs (the port of the node-caches action)
+Keeps npm's download cache between runs (the port of the node-caches action)
 
-Usage: dev ci node-caches [OPTIONS] --name <NAME>
+Usage: dev ci node-caches [OPTIONS]
 
 Options:
-      --angular-dir <ANGULAR_DIR>  The Angular workspace whose `.angular/cache` is kept (relative to the checkout); empty keeps only the npm cache [default: ""]
-      --json                       Write exactly one JSON object to standard output (errors included)
-      --name <NAME>                The Angular cache's folder: one per job (and per matrix shard); on a host the job's slot is appended
-  -h, --help                       Print help
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
 
 === ci host-tools
 The pinned cargo-nextest on every OS: kept in the CI home on a host, checked everywhere (the port of the host-tools action)
@@ -2582,13 +2577,12 @@ Options:
   -h, --help            Print help
 
 === deps
-The shared cache of `node_modules` and `ui/dist`: `install` and `ui` give this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or build it once
+The shared cache of `node_modules`: `install` gives this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or builds it once
 
 Usage: dev deps [OPTIONS] <COMMAND>
 
 Commands:
   install  `node_modules` for this lockfile, Node and platform: a copy-on-write clone from the shared cache, or `npm ci` once (then stored)
-  ui       `ui/dist` and the generated css for these sources: `install` first, then a clone from the shared cache, or `npm run build -w ui` once (then stored)
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -2598,16 +2592,6 @@ Options:
 `node_modules` for this lockfile, Node and platform: a copy-on-write clone from the shared cache, or `npm ci` once (then stored)
 
 Usage: dev deps install [OPTIONS]
-
-Options:
-      --json         Write exactly one JSON object to standard output (errors included)
-      --root <ROOT>  The worktree root (default: the repository of the current folder)
-  -h, --help         Print help
-
-=== deps ui
-`ui/dist` and the generated css for these sources: `install` first, then a clone from the shared cache, or `npm run build -w ui` once (then stored)
-
-Usage: dev deps ui [OPTIONS]
 
 Options:
       --json         Write exactly one JSON object to standard output (errors included)

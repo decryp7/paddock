@@ -126,14 +126,13 @@ Pacenotes: toolsets `orient`, `code`, `review`, `diagrams`, `requirements` and `
   un-ignored and passes.
 
 - **Done (WP-2.1).** The UI uses paddock-ui's `--pd-*` tokens and Material theme (`data-accent="pitwall"`); Pitwall's own
-  scale is gone; the chart colours are derived from the shared tokens (`scripts/ci/tokens.test.mjs`).
+  scale is gone; the chart colours are derived from the shared tokens.
 - **Done (WP-2.2).** No layout problem at 900, 1024 and 1280 px in Chromium and WebKit (`e2e/layout.baseline.json` is
   empty): tables fit their panel, the detail panel lies over a list too narrow for both, forms and toolbars step down.
 - **Done (WP-2.4, Rust).** The app crate runs on `paddock-shell`: the shell opens the tray and the main window (ADR 0029),
   owns the windows, the exit and its watchdog, and guards Pitwall's commands; start tests on the mock runtime. The main
   window is opaque (user, 2026-10-30).
-- **Done (WP-2.3).** Every control is Material or paddock-ui (rule 47; `scripts/ci/controls.test.mjs` fails on a native or
-  retired one); one filled primary per region (`e2e/primary.e2e.ts`); the axe baseline is empty.
+- **Done (WP-2.3).** Every control is Material or paddock-ui (rule 47); one filled primary per region (`e2e/primary.e2e.ts`); the axe baseline is empty.
 - **Done (WP-2.7, first half).** `THIRD_PARTY_NOTICES.md` for the app, the server and the UI, checked in CI; About shows it
   once the shell's updater is registered.
 - **Done (tables).** Every table is Angular Material's `mat-table` with a sticky header; a column constant across three or

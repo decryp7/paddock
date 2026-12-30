@@ -4,14 +4,6 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Debug UI in the browser (mock backend)",
-      "type": "chrome",
-      "request": "launch",
-      "url": "http://localhost:4200/",
-      "webRoot": "${workspaceFolder}/app",
-      "preLaunchTask": "Debrief: UI dev server"
-    },
-    {
       "name": "Debug debrief-core tests (macOS / Linux)",
       "type": "lldb",
       "request": "launch",

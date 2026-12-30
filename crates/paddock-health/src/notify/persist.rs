@@ -15,7 +15,6 @@ pub const VERSION: u32 = 1;
 pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Saved messages with their version.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoticesRecord {

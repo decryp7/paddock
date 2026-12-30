@@ -1322,7 +1322,7 @@ fn every_rule_number_that_a_check_prints_is_a_rule_and_that_rule_knows_the_check
     assert_eq!(of(&[("C201", 852), ("C6", 2)]).len(), 2, "the control");
 
     let checks = rule_numbers();
-    assert!(checks.len() > 80, "only {} checks were read", checks.len());
+    assert!(checks.len() > 60, "only {} checks were read", checks.len());
     let rules = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/rules.md")).unwrap();
     assert!(paddock_dev::rules_number::numbered(&rules).len() > 80);
     let wrong = wrong_rule_numbers(&checks, &rules);

@@ -1,5 +1,5 @@
-//! `dev ci setup-rust`: the compile cache and the Tauri Linux libraries of a CI job, the port of the shell steps "Install
-//! sccache", "sccache" and "Linux dependencies for Tauri" of `.gitea/actions/setup-rust/action.yml` (docs/plans/ci-in-rust.md,
+//! `dev ci setup-rust`: the compile cache of a CI job, the port of the shell steps "Install
+//! sccache" and "sccache" of `.gitea/actions/setup-rust/action.yml` (docs/plans/ci-in-rust.md,
 //! step 1). The action keeps two steps in YAML, on purpose: the host-load line (the build-jobs script) and the Rust toolchain.
 //! `./dev` needs `rustc` to compute its input hash and to build itself, and every later `./dev` of the job must see the same
 //! compiler, so the toolchain is installed and made the default before the first `./dev` of the action runs.
@@ -15,7 +15,6 @@
 //!    port on Windows: [`crate::sccache_endpoint`], user decision 677), the local folder and size (the slot's kept folder on a host; in a container the job's lane folder
 //!    `<mount>/sccache-<lane>`, never the mount itself: ADR 0111, a fixed [`LANE_SCCACHE_SIZE`]; on a host the budget divided between its slots), a fresh server for this job, and `RUSTC_WRAPPER=sccache` with the settings in
 //!    `$GITHUB_ENV`. A server that does not start leaves the wrapper unset: the cache may slow a build, never fail it.
-//! 3. **Tauri libraries** (`--tauri-linux-deps true`, Linux only): `apt-get update` and `apt-get install` of the libraries.
 //!
 //! Messages and `::warning::`/`::notice::` lines go to standard output, as the shell's `echo` did; a failure is one
 //! `::error::` line with the next step, and exit 1. The Redis endpoint is read from `PADDOCK_SCCACHE_REDIS_ENDPOINT` (never
@@ -27,7 +26,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_isolation::{self, Ctx, Sinks, home};
-use crate::ci_tool::{NETWORK_ENV, Output, TAIL_LINES, ToolCall, tail};
+use crate::ci_tool::{NETWORK_ENV, TAIL_LINES, ToolCall, tail};
 use crate::local_sccache::{server_env, start_server};
 use crate::log_text::error_line;
 use crate::look::done_with;
@@ -146,16 +145,6 @@ fn pass_sccache(call: ToolCall, env: &HashMap<String, String>) -> ToolCall {
         .filter(|k| !k.starts_with("SCCACHE_") && crate::child_env::is_secret(k))
         .fold(call.pass(SCCACHE_PASS), |c, k| c.without(k))
 }
-/// The packages Tauri needs on Linux.
-const TAURI_LINUX_PACKAGES: [&str; 6] = [
-    "libwebkit2gtk-4.1-dev",
-    "libgtk-3-dev",
-    "librsvg2-dev",
-    "libayatana-appindicator3-dev",
-    "patchelf",
-    "cmake",
-];
-
 /// `dev ci setup-rust`.
 #[derive(Args, Debug)]
 pub struct SetupRustArgs {
@@ -167,9 +156,6 @@ pub struct SetupRustArgs {
     /// The Redis database number for sccache (empty: 5, the shared server's database for sccache).
     #[arg(long, default_value = "")]
     pub sccache_redis_db: String,
-    /// "true": install the Linux libraries Tauri needs (ignored on other systems).
-    #[arg(long, default_value = "false")]
-    pub tauri_linux_deps: String,
 }
 
 /// A release asset of the pinned version.
@@ -1439,38 +1425,6 @@ impl Step<'_> {
         self.clean_legacy_mount(mount);
         Ok(slot)
     }
-
-    // ---- 3. Tauri libraries ------------------------------------------------------------------------------------------
-
-    fn tauri_linux_deps(&mut self) -> Phase {
-        let sudo = self.find("sudo", &[]);
-        let apt = |args: &[&str]| {
-            let c = match &sudo {
-                Some(s) => ToolCall::new(s.to_string_lossy()).args(["apt-get"]),
-                None => ToolCall::new("apt-get"),
-            };
-            c.args(args.iter().copied())
-                .pass(NETWORK_ENV.iter().copied())
-                .pass(["DEBIAN_FRONTEND"])
-                .output(Output::Stream)
-                .builds()
-        };
-        let mut install = vec!["install", "-y"];
-        install.extend(TAURI_LINUX_PACKAGES);
-        for call in [apt(&["update"]), apt(&install)] {
-            match self.run(&call) {
-                Ok(r) if r.success => {}
-                Ok(r) => {
-                    return Err(self.fail(error_line(
-                        &format!("`{}` failed ({}); its output is above.", call.display(), r.how),
-                        "rerun the job; if it repeats, check the container image's package sources.",
-                    )));
-                }
-                Err(e) => return Err(self.fail(error_line(&e, "use the Paddock CI image, which has apt-get."))),
-            }
-        }
-        Ok(())
-    }
 }
 
 /// `dev ci setup-rust` for the real process. Returns the exit code.
@@ -1492,14 +1446,7 @@ pub fn run_with(ctx: Ctx, args: &SetupRustArgs, out: &mut dyn Write, err: &mut d
     };
     let result = step
         .phase("install sccache", Step::install)
-        .and_then(|()| step.phase("configure sccache", |s| s.configure(args)))
-        .and_then(|()| {
-            if step.os() == "Linux" && args.tauri_linux_deps == "true" {
-                step.phase("Linux libraries for Tauri", Step::tauri_linux_deps)
-            } else {
-                Ok(())
-            }
-        });
+        .and_then(|()| step.phase("configure sccache", |s| s.configure(args)));
     match result {
         Ok(()) => 0,
         Err(code) => code,

@@ -89,8 +89,8 @@ mod declared {
     #[test]
     fn the_gaps_close_on_the_declared_inputs() {
         let i = inputs();
-        // G3: a spike is not built, an unknown root file fails closed.
-        let s = run(&["spikes/dialog-hidden/Cargo.lock"], &i, &none);
+        // G3: a file that no build reads reaches nothing, an unknown root file fails closed.
+        let s = run(&[".gitea/ISSUE_TEMPLATE/bug.yaml"], &i, &none);
         assert!(s.nodes.is_empty() && !s.everything);
         assert!(run(&["mystery.cfg"], &i, &none).everything);
         // G7 and G8: a README under .gitea and a check-id reservation reach no project's tests.
@@ -125,7 +125,7 @@ mod declared {
         // The true globals reach every project.
         assert!(run(&["rust-toolchain.toml"], &i, &none).nodes.len() >= i.projects.len());
         assert!(
-            !run(&["ui/package.json"], &i, &none).nodes.contains_key("tools"),
+            !run(&["conformance/package.json"], &i, &none).nodes.contains_key("tools"),
             "a leading slash anchors package.json at the root"
         );
     }
@@ -143,7 +143,6 @@ mod declared {
             ),
             ("per-machine", "apps/dyno/app/src-tauri/windows/hooks.nsh", "conformance"),
             ("notices", "scripts/notices.sh", "app:dyno"),
-            ("generated-bindings", "ui/projects/paddock-ui/src/generated/health.ts", "crates"),
             ("templates", "templates/brief-template.toml", "paddock-dev"),
         ];
         for (name, file, reader) in cases {
@@ -570,7 +569,7 @@ fn graph_every_declared_smoke_set_names_real_packages_and_phases() {
         }
         checked += 1;
     }
-    assert!(checked >= 8, "only {checked} smoke sets checked");
+    assert!(checked >= 6, "only {checked} smoke sets checked");
     // Positive control: a package that does not exist is found.
     assert_eq!(missing("crates", "package(=paddock-no-such-crate)"), ["paddock-no-such-crate"]);
 }

@@ -1,5 +1,5 @@
 //! Request and response types of live tail. Their serde names are the wire
-//! format the UI depends on (`app/src/app/core/api.types.ts`).
+//! format the UI depends on.
 
 use crate::analysis::AnomalyKind;
 use crate::api::Severity;

@@ -1,5 +1,9 @@
 # Manual tests
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
+> source. The steps about the window, the tray and updates are for the released web version (1.0.x) and stay as the list of what the GPUI version
+> has to show; the steps about the server work as they are.
+
 Some behaviour depends on the operating system, the GPU or the real engine and cannot be covered by the fake-engine tests, the
 browser build with the mock backend, or Tauri's mock runtime: installing a real engine build, loading a real model, GPU use,
 the tray, the service and updates. Run this checklist on each platform (Windows, macOS, Linux) before a release, against a

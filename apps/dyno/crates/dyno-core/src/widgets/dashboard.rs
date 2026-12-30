@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 /// When a value turns amber and red.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Thresholds {
     /// Warning level, in the metric's unit.
@@ -46,7 +45,6 @@ impl Thresholds {
 
 /// How serious a reading is, from its thresholds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum ValueTone {
     /// No threshold is crossed.
@@ -59,7 +57,6 @@ pub enum ValueTone {
 
 /// Per-widget display options.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct WidgetOptions {
     /// How much history a graph or heat map shows, seconds (30-3600).
@@ -89,7 +86,6 @@ fn is_hex_colour(s: &str) -> bool {
 
 /// What a dashboard widget draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum DashboardKind {
     /// A history line graph.
@@ -157,7 +153,6 @@ impl DashboardKind {
 
 /// One dashboard widget: what it draws, what it measures and how it looks. Its place and width are the placement's.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardWidget {
     /// What it draws.

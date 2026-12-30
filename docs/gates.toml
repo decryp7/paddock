@@ -12,7 +12,7 @@ version = 1
 [docs]
 include = ["AGENTS.md", "apps/*/AGENTS.md", "docs/rules.md", "docs/design-guide.md", "**/README.md", "docs/wiki/**/*.md"]
 exclude = ["docs/adr/**", "apps/*/docs/adr/**", "docs/research/**", "docs/plans/**", "docs/planned/**", "docs/audits/**",
-           "docs/lessons.md", "**/CHANGELOG.md", "**/vendor/**", "**/fixtures/**", "**/spikes/**", "ui/docs/review/**",
+           "docs/lessons.md", "**/CHANGELOG.md", "**/fixtures/**",
            "**/node_modules/**"]
 
 # Repository variables as CI sets them (section 2.4); a vars.* not listed here makes the line conditional.
@@ -29,73 +29,6 @@ id = "C23"
 apps = ["debrief", "dyno", "pacenotes", "pitcrew", "pitwall", "sighter", "spotter"]
 reason = "the commit-lint half runs in ci.yml's conformance job (Paddock's own line) and the push gate; the doc-blocks half is `app-doc-blocks` of docs/generators.toml, for all apps at once"
 owner = "ADR 0060 WP-6"
-since = 2026-11-08
-approved = "coordinator"
-
-[[not_gated]]
-id = "C34"
-apps = ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]
-reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
-owner = "ADR 0060 WP-6"
-since = 2026-11-08
-approved = "coordinator"
-
-[[not_gated]]
-id = "C50"
-reason = "fails on the current tree: apps/dyno/app/src-tauri/Cargo.toml opens its own main window (ADR 0029); fix Dyno, then add C50 to the conformance line; user approved 2026-11-23; Dyno shell-start fix (ADR 0029) queued after ADR 0117 lands"
-owner = "Dyno shell start (ADR 0029)"
-since = 2026-11-08
-approved = "coordinator"
-
-[[not_gated]]
-id = "C91"
-apps = ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]
-reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
-owner = "ADR 0060 WP-6"
-since = 2026-11-08
-approved = "coordinator"
-
-[[not_gated]]
-id = "C85"
-apps = ["debrief", "dyno", "pacenotes", "pitcrew", "pitwall", "sighter", "spotter"]
-reason = "report-only first (ADR 0052 WP-A4, enforced before Pitcrew 1.1): no workflow line runs it. Pitwall's CI contract ran it for the one register that exists (apps/pitwall/features.toml) until the page's generated files, which it reads, went (roadmap 1706). The check goes with the web folders. Release-time report (ADR 0052 amendment 2026-11-12, user: report-only, never blocks a tag): the plan job of Pitwall's release workflow, gone until the next release path (roadmap 1706), ran C85 with --version on a pitwall-v* tag and reports the owed findings (an owed_until tag that exists or is past, an expired date, one past the next release line) as warnings; the step does not fail the plan. NOT measured by C85: panes, tray popovers and widget kinds (their surfaces are checked for spelling only; no reader enumerates them), so a pane with no feature is not seen until ADR 0052 WP-A1's wire.toml names them (the summary line says so too). Gap (owner: ADR 0052 WP-A4): a date-form `owed_until` can be renewed by editing the date, since the `Wiring-date: <entry> <old> -> <new> approved:` trailer of ADR 0052 §1.1 is not built; C85 counts the 60 days from the commit that last wrote the line, so a rewrite restarts the clock"
-owner = "ADR 0052 WP-A4"
-since = 2026-11-11
-approved = "coordinator"
-
-[[not_gated]]
-id = "apps/debrief/scripts/ci/check-smoke-dialogs.mjs"
-reason = "no reachable CI line runs this script"
-owner = "ADR 0060 WP-7"
-since = 2026-11-08
-approved = "coordinator"
-
-[[level]]
-id = "apps/debrief/scripts/ci/macos-smoke.test.mjs"
-level = "main"
-reason = "macOS only (PlistBuddy); debrief.yml runs it on its macOS job, which a branch run does not start"
-owner = "ADR 0060 WP-7 (kept at its level)"
-since = 2026-11-08
-approved = "coordinator"
-
-[[not_gated]]
-id = "apps/debrief/app:check:dialog-weight"
-reason = "defined, but no reachable CI line runs this npm script or its command in the package folder"
-owner = "ADR 0060 WP-7"
-since = 2026-11-08
-approved = "coordinator"
-
-[[not_gated]]
-id = "apps/debrief/app:check:window-weight"
-reason = "defined, but no reachable CI line runs this npm script or its command in the package folder"
-owner = "ADR 0060 WP-7"
-since = 2026-11-08
-approved = "coordinator"
-
-[[not_gated]]
-id = "action:conformance"
-reason = "no workflow reaches this action (its only callers are the unreachable reusable workflows or nobody)"
-owner = "ADR 0060 WP-7"
 since = 2026-11-08
 approved = "coordinator"
 
@@ -393,6 +326,46 @@ approved = "user"
 # nobody fixed, and C29, configured nowhere; the evidence is the conformance log of ci.yml run 8869 (cdd4c3d10).
 
 [[retired]]
+id = "C16"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing, there are no pages: it read page specs and mock backends only; rule 6 stays"
+
+[[retired]]
+id = "C34"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing yet: it read the sidecars of tauri.conf.json, and no app has that file; the bundler of the GPUI apps starts each sidecar with --self-test (roadmap 1597). Rule 23 and paddock_proc::self_test stay"
+
+[[retired]]
+id = "C35"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing: it read the call time limits of a page, and no window calls the engine through a page any more; rule 12 (a running job is never timed out) stays"
+
+[[retired]]
+id = "C43"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing: it read style sheets for a table header that rows paint over. A GPUI table draws its header itself. One style sheet with a sticky row is left, the page of ./dev runs, and that row has its level"
+
+[[retired]]
+id = "C98"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing: it read when a page's store may leave out the repeated read, and the stores went with ui/"
+
+[[retired]]
+id = "C136"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing: it read the unit specs of the pages for a mock feed on real time, and no spec and no mock backend is left"
+
+[[retired]]
+id = "C138"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "the GPUI kit's lists and tables, which are the only ones to move their scroll position; the check read page code (ADR 0105)"
+
+[[retired]]
+id = "C154"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing: no page spec is left. Rule 49 stays; no check asks whether a Rust test puts back a clock that it faked"
+
+[[retired]]
 id = "C07"
 commit = "3909849cf0"
 moved_to = "the release job of the GPUI apps, which has to compare the version in every file and to need every gate (roadmap 1597); until then conformance/ci/request-tag.mjs refuses a tag for an app without a bundle.toml"
@@ -403,9 +376,24 @@ commit = "3909849cf0"
 moved_to = "nothing: no app carries a copy of the publishing scripts any more; the check of what was published comes with the release job of the GPUI apps (roadmap 1597)"
 
 [[retired]]
+id = "C48"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing: it read the permissions of an app's web dialogs, and a GPUI dialog needs none"
+
+[[retired]]
+id = "C50"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "the GPUI kit: kit/clippy.toml refuses every way to open a window but paddock_desktop::windows, and paddock_desktop::app::run is the only start and begins the log; that each app tests its own start comes with roadmap 1928"
+
+[[retired]]
 id = "C56"
 commit = "037885511d"
 moved_to = "the bundler of the GPUI apps, which sets the commit and the date of a build itself and checks that a built app shows them (roadmap 1597)"
+
+[[retired]]
+id = "C59"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "the type: Updater::new of paddock-updater takes an Installs, so an app that does not say how it installs updates does not compile"
 
 [[retired]]
 id = "C137"
@@ -450,7 +438,7 @@ moved_to = "nothing: report-only by design and never run in CI; ADR 0031's start
 [[retired]]
 id = "C61"
 commit = "4c18ea5c1"
-moved_to = "nothing: report-only, 0 warnings, never run in CI; rule 47 (Material first) stays a review rule"
+moved_to = "nothing: report-only, 0 warnings, never run in CI; rule 47 (Material first) stayed a review rule until the decision of 30 December 2026 (roadmap 1959)"
 
 [[retired]]
 id = "C62"
@@ -480,7 +468,7 @@ moved_to = "nothing: the hermetic wrapper (`paddock-conformance run --`) was use
 [[retired]]
 id = "C29"
 commit = "2ff2d766f"
-moved_to = "nothing: no app configured window budgets; Debrief's frontend job keeps its own `window-weight.mjs` budget step, and `paddock-conformance window-weight` stays as a tool"
+moved_to = "nothing: no app configured window budgets, and the last step that weighed a page went with Debrief's page (roadmap 1706)"
 
 [[retired]]
 id = "C118"
@@ -546,6 +534,26 @@ moved_to = "nothing: expectStreamDone (@decryp7/paddock-e2e) stays the way to wa
 id = "C192"
 commit = "this branch (fix/switches-turn-on, decision 932 of 2026-12-23)"
 moved_to = "nothing: rule 115 (a unit test reads only its own fixture) stays a review rule; its report-only phase found 350 sites, most of them a test that names a live file on purpose"
+
+[[retired]]
+id = "C167"
+commit = "f86f88fc89"
+moved_to = "nothing: it watched jobs that run `npm run test:scripts`, and no such script is left (roadmap 1706). A check without its merge base says not measured itself (conformance/src/util/baseline.mjs, check::baseline)"
+
+[[retired]]
+id = "C85"
+commit = "c8b512db61"
+moved_to = "nothing yet: it read the page files and the list of steps of vm-smoke. The first GPUI app decides what tells that a page, dialog or job has a test (roadmap 1597); apps/pitwall/features.toml stays as the list of features"
+
+[[retired]]
+id = "C91"
+commit = "c8b512db61"
+moved_to = "the bundler of the GPUI apps, the only way to make an installer: it uses the shared installer parts itself (roadmap 1597)"
+
+[[retired]]
+id = "C135"
+commit = "this branch (refactor/web-out-ui, roadmap 1706)"
+moved_to = "nothing: it read calls of installLeakDetector (@decryp7/paddock-ui/testing) in the page specs, and both are gone"
 
 [[report_only]]
 id = "C174"

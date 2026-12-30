@@ -69,7 +69,6 @@ kept! {
     OrphanBuildOutputs "orphan-build-outputs",
     CiRunnerKept "ci-runner-kept",
     CiRunnerGoing "ci-runner-going",
-    ScriptBuildOutputs "script-build-outputs",
     WaitLocks "wait-locks",
     CommandRules "command-rules",
     RunFront "run-front",

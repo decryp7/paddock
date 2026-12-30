@@ -269,9 +269,8 @@ fn no_worktree_entry_runs_a_bare_npm_install() {
             e.setup
         );
     }
-    // npm and ui/dist go through the shared cache's commands.
+    // npm goes through the shared cache's command.
     assert_eq!(r.get("node-modules").unwrap().setup, "./dev deps install");
-    assert_eq!(r.get("ui-dist").unwrap().setup, "./dev deps ui");
 }
 
 // ---- the ready step ------------------------------------------------------------------------------------------------------------

@@ -60,8 +60,6 @@ pub struct Job {
     /// The raw `if:` of the job (`None` when it has none: it is not gated by the plan, like the plan job itself). The planner evaluates
     /// it against the outputs it is about to emit to know which jobs the run has ([`expr::condition`]).
     pub condition: Option<String>,
-    /// Whether its `if:` reads the plan's `webkit` output: it runs only when the planner wants WebKit (a tag, the nightly, a manual ask).
-    pub reads_webkit: bool,
     /// Whether a step that restores the dev tool comes before the first step that runs `./dev`.
     pub tool_cache_before_first_dev: bool,
     /// Whether the job's first dev-tool cache use (the one that does the work: later uses in the job do nothing) is the producer, the
@@ -144,8 +142,8 @@ fn classify(output: &str) -> Output {
         "rerun_jobs" | "webkit" | "selection" | "partial" | "dev_tool_hash" | "dev_tool_sha256" => {
             Output::Shape
         }
-        // The jobs of `ui` and `icons` are gone (roadmap 1706), but a branch reads main's ci.yml too, and there they stand until 1706 has
-        // landed. Take these lines out in the first change after it.
+        // The jobs of `ui` and `icons` and the output `webkit` above are gone (roadmap 1706), but a branch reads main's ci.yml too, and there they stand until 1706 has
+        // landed. Take `webkit` and these lines out in the first change after it.
         "ui" => Output::Project("ui"),
         "icons" => Output::Project("icons"),
         o if o.ends_with("_legs") || o.ends_with("_filter") => Output::Shape,
@@ -523,10 +521,6 @@ pub fn model(workflow_text: &str, declared: &Declared) -> Result<JobModel, Vec<P
             needs: text_list(body.get("needs")),
             asks_rerun_jobs: asks_rerun_jobs(id, body.get_text("if")),
             condition: body.get_text("if").map(str::to_string),
-            reads_webkit: body
-                .get_text("if")
-                .and_then(reads)
-                .is_some_and(|outputs| outputs.iter().any(|o| o == "webkit")),
             tool_cache_before_first_dev: !restore_applies(body)
                 || tool_cache_before_first_dev(steps, declared),
             tool_cache_producer: tool_cache_producer(steps, declared),

@@ -51,7 +51,7 @@ load rules are in [docs/development.md](docs/development.md); releases in [docs/
 
 ## Screenshots
 
-1440x900 at 2x, dark and light (`SCREENSHOTS=1 npx playwright test --project=screenshots` in `app/`, against the mock backend with invented data).
+The pictures show the web window, with invented data. New ones come with the GPUI version.
 
 | Dashboard | Watches |
 | --- | --- |

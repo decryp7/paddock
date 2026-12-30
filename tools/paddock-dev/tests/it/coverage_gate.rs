@@ -1,10 +1,10 @@
 //! `dev coverage-gate` against the script it replaced (user decision 379): `tests/golden/coverage-gate/cases.json` holds what
-//! `scripts/coverage-gate.mjs` printed and exited with on each case (the lcov text, the source files its lines point at, the minimum),
-//! recorded by running the script. The port must print the same lines and exit alike. `a_file_the_script_could_not_read` and the
-//! usage case are the two places the port deliberately differs (module doc of `coverage_gate`).
+//! `scripts/coverage-gate.mjs` printed and exited with on each case (the lcov text, the minimum),
+//! recorded by running the script. The port must print the same lines and exit alike, less what its first line said about the attribute
+//! lines of Tauri, which it left out until roadmap 1706. The usage case differs on purpose (module doc of `coverage_gate`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_cli::Exit;
-use paddock_dev::coverage_gate::{self, CoverageGateArgs, SECURITY, crate_of, gate, measure};
+use paddock_dev::coverage_gate::{self, CoverageGateArgs, SECURITY, crate_of, gate};
 use paddock_dev::js_value::{js_number, js_show, to_fixed2};
 use serde_json::Value;
 use std::path::Path;
@@ -20,10 +20,8 @@ fn cases() -> Vec<Value> {
 fn every_recorded_case_prints_what_the_script_printed() {
     for c in cases() {
         let name = c["name"].as_str().unwrap();
-        let files = c["files"].as_object().unwrap();
-        let read = |p: &str| files.get(p).map(|t| t.as_str().unwrap().to_string());
         let minimum = c["minimum"].as_str().unwrap_or(coverage_gate::DEFAULT_MINIMUM);
-        let (exit, lines) = gate(c["lcov"].as_str().unwrap(), minimum, &read);
+        let (exit, lines) = gate(c["lcov"].as_str().unwrap(), minimum);
         // The one deliberate difference in the text: the warning names the file that holds the list now.
         let want = c["stdout"]
             .as_str()
@@ -68,12 +66,6 @@ fn crate_of_names_the_folder_after_crates_or_the_first_folder() {
     assert_eq!(crate_of("/work/paddock/crates/paddock-proc/src/lib.rs"), "paddock-proc");
     assert_eq!(crate_of("paddock-ipc/src/a.rs"), "paddock-ipc");
     assert_eq!(crate_of("lib.rs"), "(other)");
-}
-
-#[test]
-fn a_file_that_cannot_be_read_keeps_all_its_lines() {
-    let m = measure("SF:gone.rs\nDA:1,0\nDA:2,1\nend_of_record", &|_| None);
-    assert_eq!((m.all.hit, m.all.total, m.skipped), (1, 2, 0));
 }
 
 #[test]

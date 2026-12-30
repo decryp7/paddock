@@ -2,8 +2,8 @@
 
 The profiler analysis views (roadmap phase 4b) run on one engine, `crates/debrief-profile`, a pure
 library with no I/O. Importers are in the `crates/debrief-plugin-profiling` plugin. The app exposes
-the engine per window through `app/src-tauri/src/profiling.rs`. The wire contract is the
-"Profiling" section of `app/src/app/core/api.types.ts`.
+the engine per window through `app/src-tauri/src/profiling.rs`. The types a window gets are in
+`crates/debrief-profile/src/api.rs`.
 
 ```
 capture file ──▶ importer (plugin, `profiling.importers` point, guarded)
@@ -103,9 +103,8 @@ the code) at the backend edge and decides by code, never by message text:
 
 ## Drag and drop
 
-Dropped files are routed once: the workspace offers them to the `DROPPED_FILES_HANDLERS` (multi
-token, `app/src/app/core/dropped-files.ts`) and opens only the unclaimed ones as logs. Profiling's
-handler calls `profiling_sniff` (first 64 KiB of each file, nothing is opened), opens the captures
+Dropped files are routed once: the window offers them to each feature first and opens only the unclaimed
+ones as logs. Profiling calls `profiling_sniff` (first 64 KiB of each file, nothing is opened), opens the captures
 and heap snapshots, and shows their real errors (missing file, I/O, damaged capture) in the
 Profiles view with Retry. Folders and unreadable paths sniff as `none` and go to the log import.
 

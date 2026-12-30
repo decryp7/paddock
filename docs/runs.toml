@@ -48,11 +48,11 @@ spin_cpu_min = 15
 
 # What a program is for, by its file name in lower case without `.exe`. The name of a program that is not listed here is not written
 # into a record. A step that starts one of the first four kinds goes through the launcher; `tool` is recorded by name only. These kinds
-# decide only that. A view sums time by the step's own `Kind`: npm installs, builds and tests, and ng, tsc, playwright and vitest run as node.
+# decide only that. A view sums time by the step's own `Kind`: npm installs, builds and tests, and ng, tsc and playwright run as node.
 [kinds]
 compile = ["cargo", "cargo-clippy", "cargo-xwin", "clippy-driver", "ng", "rustc", "sccache", "tsc"]
 setup = ["npm", "rustup"]
-test = ["cargo-nextest", "playwright", "vitest"]
+test = ["cargo-nextest", "playwright"]
 installer = ["dpkg-deb", "hdiutil", "linuxdeploy", "makensis"]
 tool = ["bash", "cargo-deny", "git", "node", "npx", "pwsh", "run"]
 

@@ -1,5 +1,5 @@
 //! [`Checklist`]: the steps, the user's answers kept in a [`VersionedFile`] of `paddock-env`, and the actions run on a
-//! worker. Pure of Tauri: the adapter ([`super::tauri`]) gives it an emit function and a thread.
+//! worker. The app gives it an emit function and a thread.
 
 use super::model::{
     Check, ItemStatus, ItemView, SetupCommandError, SetupErrorCode, SetupItem, SetupState,
