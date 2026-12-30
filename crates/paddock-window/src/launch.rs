@@ -452,7 +452,7 @@ mod tests {
             for text in [&address, &here, &one] {
                 assert_eq!(parse_file(text), Some(Ok(path.clone())), "{text}");
                 let args = parse_args(args(&[text]), Some(Path::new("/work")), SCHEMES);
-                assert_eq!(args.paths, [path.clone()], "{text}");
+                assert_eq!(args.paths, std::slice::from_ref(&path), "{text}");
             }
         }
         for no in [
