@@ -1064,6 +1064,8 @@ fn a_test_that_looks_nowhere_any_more_is_news_although_one_place_never_could() {
     const LEAK: &str = "leak::a_killed_test_leaves_no_run_and_no_command_behind";
     const AS_ROOT: u64 = 94595;
     const AS_USER: u64 = 94582;
+    // On another system it can look, and that says nothing of this one.
+    const MAC: u64 = 94583;
     // Stands for the job whose log the server lost.
     const NO_LOG: u64 = 0;
     // What nextest writes, and with `blind` what the step writes behind it.
@@ -1082,8 +1084,9 @@ fn a_test_that_looks_nowhere_any_more_is_news_although_one_place_never_could() {
     let page = |job: u64, as_user: Option<bool>, earlier: Option<&Report>| {
         let mut f = server(PASSED, |_| {});
         // The recording has no line of a test that passed, so the one as root gets its line back.
-        let more: Vec<(u64, String)> = [(AS_ROOT, run(false))].into_iter().chain(as_user.map(|b| (job, run(b)))).collect();
-        for id in [AS_ROOT, if job == NO_LOG { AS_USER } else { job }] {
+        let always = [(AS_ROOT, run(false)), (MAC, run(false))];
+        let more: Vec<(u64, String)> = always.into_iter().chain(as_user.map(|b| (job, run(b)))).collect();
+        for id in [AS_ROOT, MAC, if job == NO_LOG { AS_USER } else { job }] {
             let log = std::fs::read_to_string(folder(PASSED).join(format!("log-{id}.txt"))).unwrap();
             let at = log.split(' ').next().unwrap();
             let own = more.iter().filter(|(of, _)| *of == id).flat_map(|(_, m)| m.lines());
@@ -1128,4 +1131,77 @@ fn a_test_that_looks_nowhere_any_more_is_news_although_one_place_never_could() {
         assert_eq!(leaks(&blind), [((0, 2), better()), ((0, 2), better())], "{job}");
         assert!(matches!(blind.outcome(), RunOutcome::PassedBut { blind: 2, .. }));
     }
+}
+
+/// The advice of the recorded run: its last job waited 217 s for our tool, and the plan before it built it for 104 s.
+#[test]
+fn a_run_says_what_would_have_made_it_shorter_from_its_own_logs() {
+    use super::advice::{Advice, Saving, What};
+    const LAST: u64 = 94593;
+    let advice = |change: &dyn Fn(&mut Fake)| -> (Report, Advice) {
+        let mut f = server(PASSED, |_| {});
+        change(&mut f);
+        let r = ask(&mut f, PASSED);
+        let a = r.advice.clone().unwrap();
+        (r, a)
+    };
+    let changed = |edit: &dyn Fn(&str, &str) -> String| {
+        let log = std::fs::read_to_string(folder(PASSED).join(format!("log-{LAST}.txt"))).unwrap();
+        let lines = log.lines().map(|l| match l.split_once(' ') {
+            Some((at, rest)) => edit(at, rest) + "\n",
+            None => format!("{l}\n"),
+        });
+        let text: String = lines.collect();
+        advice(&|f| f.log(LAST, &text))
+    };
+    let tool = "building paddock-dev 08324d2e91";
+    let of = |(r, a): &(Report, Advice)| -> Vec<(What, usize, Saving)> {
+        let tips = a.faster.as_ref().unwrap().as_ref().unwrap();
+        let last = |t: &super::advice::Tip| t.jobs.iter().filter(|j| r.jobs[j.0].id == LAST).count();
+        let told = tips
+            .iter()
+            .map(|t| (t.what.clone(), t.jobs.len() - last(t), t.saves.clone().unwrap()));
+        told.collect()
+    };
+    let whole = advice(&|_| ());
+    let jobs = whole.1.faster.as_ref().unwrap().as_ref().unwrap()[0].jobs.len();
+    let tips = of(&whole);
+    assert_eq!((tips.len(), &tips[0].0, tips[0].1, jobs), (1, &What::Before(tool.into()), 4, 5));
+    // 104 s + 217 s, and what the schedule itself is off.
+    assert!((318 * S..=323 * S).contains(&tips[0].2.most), "{:?}", tips[0].2);
+    assert_eq!((whole.1.logs.read, whole.1.logs.of), (19, 19));
+    assert_eq!((whole.1.records.read, whole.1.records.of), (18, 18));
+
+    // Waiting for a thing that is only used there is nothing that could have been done before.
+    let cargo = "    Blocking waiting for file lock on package cache";
+    let other = changed(&|at, rest| match rest.starts_with("dev: another run is building") {
+        true => format!("{at} {cargo}"),
+        false => format!("{at} {rest}"),
+    });
+    let wait = other.0.jobs.iter().find(|j| j.id == LAST).unwrap().waits.as_ref().unwrap();
+    assert!(
+        wait.iter().any(|w| w.to.as_ref().is_ok_and(|to| to - w.from >= 60 * S)),
+        "control: {wait:?}"
+    );
+    let tips = of(&other);
+    assert_eq!((tips.len(), &tips[0].0, tips[0].1), (1, &What::Before(tool.into()), 4));
+    assert!(tips[0].2.most < 150 * S, "{:?}", tips[0].2);
+
+    // The times of a machine whose clock is off are no times.
+    let off = changed(&|at, rest| {
+        let at: jiff::Timestamp = at.parse().unwrap();
+        format!("{} {rest}", at - jiff::SignedDuration::from_mins(5))
+    });
+    assert_eq!((off.1.logs.read, off.1.logs.of), (18, 19));
+    assert!(of(&off)[0].2.most < 150 * S);
+
+    // Without the needs of the jobs nobody can say what would have begun earlier.
+    let sha = "7b7cbd21cb97933aca86a3e71c07f7cb584596bc";
+    let (_, blind) = advice(&|f| f.remove_json(&format!("{API}/raw/.gitea/workflows/ci.yml?ref={sha}")));
+    assert!(blind.faster.unwrap().unwrap_err().as_str().contains("no such file"));
+
+    // A red run is to become green first.
+    let red = ask(&mut server(FAILED, |_| {}), FAILED).advice.unwrap();
+    assert_eq!(red.faster, None);
+    assert_eq!(red.logs.read, red.logs.of);
 }

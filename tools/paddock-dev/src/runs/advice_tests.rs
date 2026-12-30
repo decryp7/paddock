@@ -81,6 +81,9 @@ fn only_work_on_the_way_to_the_end_is_advice_and_its_saving_is_that_of_the_run()
         (before("building a"), vec![0, 3], Ok((3, 3))),
     ];
     assert_eq!(all, expected);
+    // One job did it twice.
+    let all = asked(&jobs, &[spent(0, "building a", 2), spent(0, "building a", 1)], &[]);
+    assert_eq!(all, [(before("building a"), vec![0], Ok((3, 3)))]);
 }
 
 #[test]
@@ -116,6 +119,8 @@ fn one_more_place_is_advice_only_on_a_machine_that_had_room() {
     // `last` would have begun after the plan, and `tests` ended at 25.
     assert_eq!(asked(&jobs, &[], &place(Ok(ROOM))), [(big(), vec![3], Ok((0, 5)))]);
     assert_eq!(asked(&jobs, &[], &place(Ok(ROOM + 1))), []);
+    let both = [place(Ok(10)), place(Ok(ROOM + 1))].concat();
+    assert_eq!(asked(&jobs, &[], &both), [], "it was full once");
     let all = asked(&jobs, &[], &place(Err("no record".into())));
     assert_eq!(all, [(What::PlaceNotKnown("big".into()), vec![3], Err("no record".into()))]);
     // Another run has the place then: one more place lets both in.
