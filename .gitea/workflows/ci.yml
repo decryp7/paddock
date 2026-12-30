@@ -1,6 +1,5 @@
 # The monorepo's CI (ADR 0014 §6): a plan job decides which projects a change reaches (./dev plan: the Cargo and
-# npm graphs plus the frontendDist and config-path edges), then only those run: the shared UI package and its entry points,
-# the reference apps, the Rust crates, the conformance and tools packages, and one matrix leg per affected app
+# npm graphs plus the config-path edges), then only those run: the Rust crates, the conformance and tools packages, and one matrix leg per affected app
 # (apps/<app>/paddock.ci.json, through .gitea/actions/app-gates). The base of the diff: the last green push run of main for a
 # push to main, the `base` input of a manual run, the `landing_base` input of a landing run (the base the dispatch chose: a complete green run or a green landing run of its own diff); tags
 # and manual runs without a base run everything. No pull_request trigger (the contract test no_workflow_runs_on_a_pull_request);
@@ -56,7 +55,7 @@ on:
         type: boolean
         default: true
       app:
-        description: "Only this app's legs, every half, whatever changed: the gates of an app's own release"
+        description: "Only this app's legs, whatever changed: the gates of an app's own release"
         type: string
         default: ""
       release:

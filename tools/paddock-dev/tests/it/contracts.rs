@@ -166,7 +166,7 @@ fn every_folder_under_apps_has_a_ci_contract_whose_cargo_workspace_and_commands_
                 "{name}: cargo folder {c} has no Cargo.toml"
             );
         }
-        for k in ["prepare", "checks", "ui"] {
+        for k in ["prepare", "checks"] {
             assert!(app.get(k).is_none_or(Value::is_array), "{name}: {k} is a list of commands");
         }
     }

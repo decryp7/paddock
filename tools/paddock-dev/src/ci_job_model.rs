@@ -429,10 +429,9 @@ pub enum UploadKind {
 /// a new upload is classified when it is added, never by default (ER-52: an unresolved case fails closed).
 pub fn upload_kind(name: &str) -> Option<UploadKind> {
     let diagnostic = ["plan-record", "crates-lcov", "chrome-logs-", "dev-tool-linux"];
-    let result = ["e2e-webkit-results"];
     if diagnostic.iter().any(|d| name.starts_with(d)) {
         Some(UploadKind::Diagnostic)
-    } else if result.contains(&name) || name.contains("-results-") {
+    } else if name.contains("-results-") {
         Some(UploadKind::Result)
     } else {
         None
@@ -651,11 +650,11 @@ mod tests {
     /// A result stays fatal and an upload nobody declared fails closed (ER-52, ER-33).
     #[test]
     fn a_result_upload_stays_fatal_and_an_undeclared_upload_is_a_finding() {
-        let result = "      - uses: ChristopherHX/gitea-upload-artifact@abc\n        with:\n          name: e2e-webkit-results\n";
+        let result = "      - uses: ChristopherHX/gitea-upload-artifact@abc\n        with:\n          name: app-x-results-1\n";
         assert_eq!(upload_findings(&one_job(result)), Vec::<Finding>::new());
         let loosened = result.replace("        with:", "        continue-on-error: true\n        with:");
         assert!(upload_findings(&one_job(&loosened))[0].message.contains("must stay fatal"));
-        let unknown = result.replace("e2e-webkit-results", "something-new");
+        let unknown = result.replace("app-x-results-1", "something-new");
         assert!(upload_findings(&one_job(&unknown))[0].message.contains("not declared"));
         // Positive control: a step that is not an upload is not looked at.
         assert!(upload_findings(&one_job("      - run: echo hi\n")).is_empty());

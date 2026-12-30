@@ -704,8 +704,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         },
     )
     .map_err(fail)?;
-    // A push to main's scope has no WebKit and no reference-app end-to-end jobs (the nightly's), so a landing's full run is complete
-    // without them (user, 2026-11-24).
     let mut need = scope_of(&model, &need_plan, &need_legs, &os_legs, &[]);
     // A narrowed `crate` or `paddock-dev` job runs on the legs the selection kept, and a push's or a landing's need (its own plan)
     // asks for it there only: one definition for both (ER-22; train y, run 9243). The whole tree's need is not narrowed.
