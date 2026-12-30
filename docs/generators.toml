@@ -421,13 +421,13 @@ requires = ["node_modules/.package-lock.json"]   # the modules are imported to c
 
 [[generator]]
 id = "app-doc-blocks"
-what = "the shared blocks between the `paddock:block` markers of each app's AGENTS.md, docs/releasing.md and docs/suite-lessons.md, with the mark of what they were copied from: from docs/rules.md and docs/blocks; a change to a rule leaves seven copies stale, and one edited by hand has the old mark. The two demos have no shared block"
-check = ["sh", "-c", "for dir in apps/*/; do app=$(basename \"$dir\"); case $app in *-demo) continue;; esac; said=$(node conformance/bin/paddock-conformance.mjs sync --app \"$app\" --root \"apps/$app\" --paddock . --blocks-only 2>&1) || { echo \"$app: $(echo \"$said\" | head -n 1)\"; if echo \"$said\" | grep -q '^differs'; then bad=1; else unread=1; fi; }; done; [ -z \"$unread\" ] || exit 6; [ -z \"$bad\" ] || { echo 'test result: FAILED'; exit 1; }"]
-regenerate = "node conformance/bin/paddock-conformance.mjs sync --app <app> --root apps/<app> --paddock . --blocks-only --write   # for each app that the output names; never by hand"
-paths = ["docs/rules.md", "docs/blocks/*", "apps/*/AGENTS.md", "apps/*/docs/releasing.md", "apps/*/docs/suite-lessons.md", "apps/*/paddock.conformance.json", "conformance/src/sync/*", "docs/generators.toml"]
+what = "the shared blocks between the `paddock:block` markers of each app's AGENTS.md, docs/releasing.md and docs/suite-lessons.md, with the mark of what they were copied from: from docs/rules.md and docs/blocks; a change to a rule leaves seven copies stale, and one edited by hand has the old mark. An app without shared blocks is named in docs/blocks/blocks.json, `appsWithoutBlocks`"
+check = ["./dev", "conformance", "sync", "--blocks-only"]
+regenerate = "./dev conformance sync --blocks-only --write   # never by hand"
+paths = ["docs/rules.md", "docs/blocks/*", "apps/*/AGENTS.md", "apps/*/docs/releasing.md", "apps/*/docs/suite-lessons.md", "apps/*/paddock.conformance.json", "tools/paddock-dev/src/check/sync/*", "tools/paddock-dev/src/check/jsre.rs", "docs/generators.toml"]
 outputs = ["apps/*/AGENTS.md", "apps/*/docs/releasing.md", "apps/*/docs/suite-lessons.md"]   # in part: what stands between the markers
 cost = "fast"
-drift_marker = ["test result: FAILED"]
+drift_marker = ["run with --write to repair them"]
 
 [[generator]]
 id = "rust-check-lists"

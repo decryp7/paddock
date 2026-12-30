@@ -5,6 +5,8 @@
 use crate::check::{has_node, node, repo_root};
 use paddock_dev::check::sync::blocks::{AppNames, Block, State, from_rules, inspect};
 use paddock_dev::check::sync::{Plan, plan, write};
+use paddock_dev::generators::registry::Registry;
+use paddock_dev::generators::run::classify_failure;
 use paddock_env::{There, there};
 use paddock_testkit::git_fixture::copy_tree;
 use serde_json::{Value, json};
@@ -227,6 +229,27 @@ fn what_cannot_be_read_is_an_error_with_its_name_and_no_difference() {
     std::fs::rename(d.path().join("apps/an-app"), d.path().join("moved")).unwrap();
     let (code, _, err) = command(d.path(), &["--blocks-only"]);
     assert!(code == 2 && err.contains("no app was looked at"), "{code} {err}");
+}
+
+/// `./dev gen check` calls the copies stale only when the command found a difference. Text that could not be compared is not measured:
+/// writing the copies again helps nobody who has a broken checkout.
+#[test]
+fn the_generator_tells_a_stale_copy_from_one_that_nobody_could_compare() {
+    let registry = Registry::parse(&text(&repo_root(), "docs/generators.toml")).unwrap();
+    let g = registry.generators.iter().find(|g| g.id == "app-doc-blocks").unwrap();
+    assert_eq!(g.check[..3], ["./dev", "conformance", "sync"]);
+    let args: Vec<&str> = g.check[3..].iter().map(String::as_str).collect();
+    let answer = |root: &Path| {
+        let (code, out, err) = command(root, &args);
+        let said = format!("{out}{err}");
+        (code, classify_failure(g, Some(code), "", &said).is_ok())
+    };
+    let d = checkout();
+    assert_eq!(command(d.path(), &args).0, 0);
+    put(d.path(), "docs/blocks/style.md", "## Style\n\nnew\n");
+    assert_eq!(answer(d.path()), (1, true));
+    std::fs::remove_file(d.path().join("docs/blocks/style.md")).unwrap();
+    assert_eq!(answer(d.path()), (2, false));
 }
 
 #[test]
