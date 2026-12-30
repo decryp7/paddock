@@ -102,15 +102,6 @@ pub const APP_ITEM: paddock_service::login::AppItem<'static> = paddock_service::
     args: &[paddock_window::launch::HIDDEN_FLAG],
 };
 
-/// The launch agent Dyno 1.0's `tauri-plugin-autostart` wrote on macOS (`~/Library/LaunchAgents/Dyno.plist`), which
-/// `migrate_legacy_login_at_start` (macOS) replaces with `SMAppService.mainApp`.
-pub const LEGACY_LAUNCH_AGENT: paddock_service::login::LegacyLaunchAgent<'static> = paddock_service::login::LegacyLaunchAgent {
-    label: "Dyno",
-    bundle: "Dyno.app",
-    exe: "dyno-app",
-    flag: paddock_window::launch::HIDDEN_FLAG,
-};
-
 /// The marker's file name inside the user's own app data folder.
 pub const FIRST_RUN_MARKER: &str = "login-default-applied";
 
@@ -128,7 +119,7 @@ pub fn apply_first_run(
 }
 
 /// Whether the first run registers start at login, read from the settings file the app already has before any agent runs: a
-/// missing file is a fresh install (the default, on); a file that says `false` is the user's choice (an upgrade from 1.0.0).
+/// missing file is a fresh install (the default, on); a file that says `false` is the user's choice.
 pub fn first_run_wanted(settings_file: &std::path::Path) -> bool {
     let (settings, warning) = dyno_agent::files::load(settings_file, dyno_core::settings::parse);
     if let Some(w) = warning {
@@ -536,8 +527,8 @@ impl AgentService for LinuxService {
 // ---------------------------------------------------------------------------------------------------------- Windows
 
 /// On Windows the app's own `Run` value is the logon entry and the app starts the agent hidden: the agent is not registered
-/// separately (an entry that started only the agent opened a console and left no tray icon, Dyno 1.0.0), so `install` only
-/// removes the stale agent entry 1.0.0 wrote, and `repair` does the same and says whether it was there.
+/// separately (an entry that started only the agent opened a console and left no tray icon, Dyno 1.0.0), so `install` and `repair` have
+/// nothing to do.
 #[cfg(windows)]
 pub struct CliService;
 
@@ -551,11 +542,7 @@ impl CliService {
 #[cfg(windows)]
 impl paddock_service::login::LoginService for CliService {
     fn install(&mut self) -> Result<(), String> {
-        let mut s = self.service()?;
-        if s.app_is_logon_entry() {
-            return s.clear_stale_run_entry().map(|_| ());
-        }
-        s.install()
+        Ok(())
     }
 
     fn uninstall(&mut self) -> Result<(), String> {
@@ -566,28 +553,8 @@ impl paddock_service::login::LoginService for CliService {
 #[cfg(windows)]
 impl AgentService for CliService {
     fn repair(&mut self, _agent_answers: AnswerFn) -> Result<bool, String> {
-        let mut s = self.service()?;
-        if s.app_is_logon_entry() {
-            return s.clear_stale_run_entry();
-        }
-        s.ensure()
+        Ok(false)
     }
-}
-
-/// Dyno 1.0.0 on Windows replaced the app's logon entry (`Dyno` = `dyno-app.exe --hidden`) with the agent's (`Dyno` =
-/// `dyno-agent.exe run`), five seconds after every start, so the next logon started only the agent. At the first sight of the
-/// switch after an update: the stale entry is removed, and the app's own entry is registered again when start at login is on
-/// (when it is off, removing it is all). Returns whether a stale entry was there.
-pub fn repair_stale_agent_entry(
-    start_at_login: bool,
-    service: &mut dyn AgentService,
-    autostart: &mut dyn Autostart,
-) -> Result<bool, String> {
-    let cleaned = service.repair(std::sync::Arc::new(|| true))?;
-    if cleaned && start_at_login {
-        autostart.set(true)?;
-    }
-    Ok(cleaned)
 }
 
 /// Windows, at every start: when start at login is on, the app's own `Run` value is written again (idempotent), so a switch
@@ -662,7 +629,7 @@ fn repair_result(started: paddock_service::manager::Started) -> Result<bool, Str
 // ---------------------------------------------------------------------------------------------------------- macOS
 
 #[cfg(target_os = "macos")]
-pub use mac::{migrate_legacy_login_at_start, SmService};
+pub use mac::SmService;
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -672,7 +639,7 @@ mod mac {
     //! stop and resume are `paddock_service::Manager`'s; this file names Dyno's service and maps the results to Dyno's messages.
 
     use super::*;
-    use paddock_service::login::{LoginService, MainAppItem};
+    use paddock_service::login::LoginService;
     use paddock_service::manager::Started;
     use paddock_service::repair::Timings;
     use paddock_service::{Manager, ServiceSpec};
@@ -693,16 +660,6 @@ mod mac {
         /// The service for the first run (no one asked): Login Items is opened at most once.
         pub fn first_run(cancel: crate::service_ops::OpCancel) -> SmService {
             SmService { first_run: true, cancel }
-        }
-    }
-
-    /// Dyno 1.1.0 records the registered version with the shared service record; the 1.0.0 file is of no use any more.
-    fn forget_old_version_file(root: &std::path::Path) {
-        let old = root.join("service-registered-version");
-        match std::fs::remove_file(&old) {
-            Ok(()) => crate::logging::info("removed the 1.0.0 registered-version file (the service record replaces it)"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => crate::logging::warn(&format!("the 1.0.0 registered-version file could not be removed: {e}")),
         }
     }
 
@@ -752,20 +709,6 @@ mod mac {
         manager(std::sync::Arc::new(|| false), Timings::default())
     }
 
-    /// Moves a start-at-login the old route (`tauri-plugin-autostart`) wrote to `SMAppService.mainApp`
-    /// ([`paddock_service::login::LegacyLaunchAgent::migrate`]).
-    pub fn migrate_legacy_login_at_start() {
-        let Some(home) = std::env::var_os("HOME") else { return };
-        let dir = PathBuf::from(home).join("Library/LaunchAgents");
-        match super::LEGACY_LAUNCH_AGENT.migrate(&dir, super::current_location(), &mut MainAppItem::new()) {
-            Ok(paddock_service::login::LegacyPlist::Removed) => {
-                crate::logging::info("moved start at login from the old Dyno.plist to a Login Items entry")
-            }
-            Ok(_) => {}
-            Err(e) => crate::logging::warn(&format!("the old start-at-login file could not be moved: {e}")),
-        }
-    }
-
     impl LoginService for SmService {
         /// Registers the agent without waiting for it to answer (`install_timings`): the link waits for it and falls back to an
         /// agent of its own. A change that finds another one running answers Busy after the lock's own look (about 0.4 s); the
@@ -802,7 +745,6 @@ mod mac {
             // From a disk image or a translocated path the bundle cannot register the agent: replacing would remove a job
             // that runs and fail to put it back.
             super::current_location()?;
-            forget_old_version_file(dyno_agent::paths::Dirs::current(&dyno_core::edition::RELEASE).root());
             let mut m = manager(agent_answers, Timings::default())?;
             // Another registration or repair (the first run, a second copy) may hold the lock: wait for it a while.
             let started = m.on_start_patient(self.cancel.flag(), 6, std::time::Duration::from_secs(5));
@@ -942,8 +884,6 @@ pub trait LoginSystem: Send + Sync {
     fn system(&self, limit: Option<std::time::Duration>) -> Box<dyn paddock_service::System>;
     /// Whether a service runs the agent, asked by the link before it starts one.
     fn probe(&self) -> crate::link::ServiceProbe;
-    /// Moves a login item of an older Dyno to today's (macOS; nothing elsewhere).
-    fn migrate_legacy(&self);
 }
 
 /// The real [`LoginSystem`] of the computer that Dyno runs on.
@@ -974,10 +914,6 @@ impl LoginSystem for ThisSystem {
     }
     fn probe(&self) -> crate::link::ServiceProbe {
         service_probe()
-    }
-    fn migrate_legacy(&self) {
-        #[cfg(target_os = "macos")]
-        migrate_legacy_login_at_start();
     }
 }
 
@@ -1720,119 +1656,6 @@ mod tests {
             APP_ITEM.xdg(None, Ok("/opt/dyno/dyno-app".into()), Box::new(sys)).err().as_deref(),
             Some("the home folder or the app's folder cannot be found")
         );
-    }
-
-    /// Pins which old file is Dyno 1.0's: label `Dyno`, `Dyno.app/Contents/MacOS/dyno-app`, optionally `--hidden`.
-    #[test]
-    fn the_legacy_launch_agent_is_dyno_1_0s_file_and_no_other() {
-        let file = |label: &str, args: &str| {
-            format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n<key>Label</key>\n<string>{label}</string>\n\
-                 <key>AssociatedBundleIdentifiers</key>\n<array></array>\n<key>ProgramArguments</key>\n<array>{args}</array>\n\
-                 <key>RunAtLoad</key>\n<true/>\n</dict>\n</plist>"
-            )
-        };
-        let exe = "<string>/Applications/Dyno.app/Contents/MacOS/dyno-app</string>";
-        assert!(LEGACY_LAUNCH_AGENT.matches(&file("Dyno", &format!("{exe}<string>--hidden</string>"))));
-        assert!(LEGACY_LAUNCH_AGENT.matches(&file("Dyno", exe)));
-        assert!(!LEGACY_LAUNCH_AGENT.matches(&file("Spotter", exe)));
-        assert!(!LEGACY_LAUNCH_AGENT.matches(&file("Dyno", "<string>/Applications/Dyno.app/Contents/MacOS/dyno</string>")));
-        assert!(!LEGACY_LAUNCH_AGENT.matches(&file("Dyno", &format!("{exe}<string>--safe-mode</string>"))));
-    }
-
-    #[test]
-    fn a_removed_legacy_file_registers_the_new_entry_once_and_nothing_else_does() {
-        let dir = paddock_testkit::private_tempdir().unwrap();
-        let old = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n<key>Label</key>\n<string>Dyno</string>\n\
-            <key>AssociatedBundleIdentifiers</key>\n<array></array>\n<key>ProgramArguments</key>\n<array><string>/Applications/Dyno.app/Contents/MacOS/dyno-app</string>\
-            <string>--hidden</string></array>\n<key>RunAtLoad</key>\n<true/>\n</dict>\n</plist>";
-        let calls = Calls::default();
-        let mut a = FakeAutostart {
-            calls: calls.0.clone(),
-            fail: false,
-        };
-        // Nothing there: nothing registered.
-        assert_eq!(
-            LEGACY_LAUNCH_AGENT.migrate(dir.path(), Ok(()), &mut a),
-            Ok(paddock_service::login::LegacyPlist::Absent)
-        );
-        // A foreign file is kept and nothing is registered.
-        std::fs::write(dir.path().join("Dyno.plist"), "mine").unwrap();
-        assert_eq!(
-            LEGACY_LAUNCH_AGENT.migrate(dir.path(), Ok(()), &mut a),
-            Ok(paddock_service::login::LegacyPlist::Foreign)
-        );
-        assert!(calls.0.lock().unwrap().is_empty());
-        // The old file: removed, new entry registered.
-        std::fs::write(dir.path().join("Dyno.plist"), old).unwrap();
-        assert_eq!(
-            LEGACY_LAUNCH_AGENT.migrate(dir.path(), Ok(()), &mut a),
-            Ok(paddock_service::login::LegacyPlist::Removed)
-        );
-        assert_eq!(*calls.0.lock().unwrap(), vec!["autostart true".to_string()]);
-        // From an unstable place the file goes but nothing is registered.
-        std::fs::write(dir.path().join("Dyno.plist"), old).unwrap();
-        assert_eq!(
-            LEGACY_LAUNCH_AGENT.migrate(dir.path(), Err("x".into()), &mut a),
-            Ok(paddock_service::login::LegacyPlist::Removed)
-        );
-        assert_eq!(calls.0.lock().unwrap().len(), 1);
-    }
-
-    struct StaleService {
-        stale: bool,
-        calls: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl paddock_service::login::LoginService for StaleService {
-        fn install(&mut self) -> Result<(), String> {
-            self.calls.lock().unwrap().push("service install".into());
-            Ok(())
-        }
-        fn uninstall(&mut self) -> Result<(), String> {
-            Ok(())
-        }
-    }
-
-    impl AgentService for StaleService {
-        fn repair(&mut self, _: AnswerFn) -> Result<bool, String> {
-            self.calls.lock().unwrap().push("repair".into());
-            Ok(std::mem::take(&mut self.stale))
-        }
-    }
-
-    fn upgrade(stale: bool, start_at_login: bool) -> (Result<bool, String>, Vec<String>) {
-        let calls = Calls::default();
-        let mut s = StaleService {
-            stale,
-            calls: calls.0.clone(),
-        };
-        let mut a = FakeAutostart {
-            calls: calls.0.clone(),
-            fail: false,
-        };
-        let r = repair_stale_agent_entry(start_at_login, &mut s, &mut a);
-        let log = calls.0.lock().unwrap().clone();
-        (r, log)
-    }
-
-    #[test]
-    fn upgrading_from_1_0_0_with_start_at_login_on_puts_the_apps_entry_back() {
-        assert_eq!(
-            upgrade(true, true),
-            (Ok(true), vec!["repair".to_string(), "autostart true".to_string()])
-        );
-    }
-
-    #[test]
-    fn upgrading_from_1_0_0_with_start_at_login_off_only_removes_the_stale_entry() {
-        assert_eq!(upgrade(true, false), (Ok(true), vec!["repair".to_string()]));
-    }
-
-    #[test]
-    fn without_a_stale_entry_the_apps_entry_is_left_alone() {
-        assert_eq!(upgrade(false, true), (Ok(false), vec!["repair".to_string()]));
-        assert_eq!(upgrade(false, false), (Ok(false), vec!["repair".to_string()]));
     }
 
     // ---- the Settings switch while a change runs, a cancel in the middle of one, and a stale app item

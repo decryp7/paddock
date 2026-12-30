@@ -252,9 +252,6 @@ impl LoginSystem for FakeLogin {
             me.state.lock().unwrap().clone().map_err(|_| crate::link::ServiceNotKnown)
         })
     }
-    fn migrate_legacy(&self) {
-        note(&self.log, "migrate legacy");
-    }
 }
 
 /// What a [`Scripted`] agent answers; `None` is no answer.

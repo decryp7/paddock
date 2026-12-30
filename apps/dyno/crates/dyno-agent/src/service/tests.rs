@@ -275,46 +275,9 @@ fn the_agents_windows_entry_never_shares_the_apps_value_name() {
     s.answer("/v Dyno", true, r#"Dyno REG_SZ C:\Dyno\dyno-app.exe --hidden"#);
     assert_eq!(svc.status(), Status::NotInstalled);
     assert!(!svc.ensure().unwrap());
-    assert_eq!(svc.clear_stale_run_entry(), Ok(false));
     assert!(
         s.calls().iter().all(|c| !c.contains("reg add") && !c.contains("reg delete")),
         "{:?}",
         s.calls()
     );
-    assert!(svc.app_is_logon_entry());
-}
-
-/// A start entry that nobody could look for is not known, never "none".
-#[test]
-fn an_entry_that_nobody_could_look_for_is_not_known() {
-    let dir = paddock_testkit::private_tempdir().unwrap();
-    let s = Script::default();
-    let mut svc = service(Os::Windows, dir.path(), &s);
-    s.no_answer("reg query", "only a part came");
-    let e = svc.clear_stale_run_entry().unwrap_err();
-    assert!(e.contains("only a part came"), "{e}");
-    assert!(s.calls().iter().all(|c| c.starts_with("reg query")), "{:?}", s.calls());
-}
-
-#[test]
-fn the_1_0_0_entry_that_replaced_the_apps_is_removed_and_reported() {
-    let dir = paddock_testkit::private_tempdir().unwrap();
-    let s = Script::default();
-    let mut svc = Service::with(
-        r"C:\Dyno\dyno-agent.exe".into(),
-        dir.path().to_path_buf(),
-        0,
-        Box::new(s.clone()),
-        Os::Windows,
-    );
-    s.answer("/v Dyno", true, r#"Dyno REG_SZ "C:\Dyno\dyno-agent.exe" run"#);
-    assert_eq!(svc.clear_stale_run_entry(), Ok(true));
-    assert!(s
-        .calls()
-        .iter()
-        .any(|c| c.starts_with(r"reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Dyno /f")));
-    // Other systems have no such entry.
-    let mut mac = service(Os::Mac, dir.path(), &s);
-    assert_eq!(mac.clear_stale_run_entry(), Ok(false));
-    assert!(!mac.app_is_logon_entry());
 }

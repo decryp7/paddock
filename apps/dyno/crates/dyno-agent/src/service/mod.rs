@@ -219,7 +219,7 @@ impl Service {
             Os::Linux => Err(LINUX_IS_THE_MANAGERS.into()),
             Os::Windows => {
                 self.tolerated("reg", &["delete", spec::WINDOWS_RUN_KEY, "/v", LOGIN.agent_value, "/f"]);
-                self.clear_stale_run_entry().map(|_| ())
+                Ok(())
             }
         }
     }
@@ -252,30 +252,6 @@ impl Service {
                 Ok((false, _)) => Status::NotInstalled,
                 Err(why) => Status::NotKnown(why),
             },
-        }
-    }
-
-    /// Whether the app (not this service) is what starts at logon, and starts the agent itself: on Windows the app's own `Run`
-    /// value does, hidden in the tray; an entry that started only the agent would leave no tray icon and no window.
-    pub fn app_is_logon_entry(&self) -> bool {
-        self.os == Os::Windows
-    }
-
-    /// Windows: removes the 1.0.0 entry (`Dyno` = `dyno-agent.exe run`) that replaced the app's own `Dyno` value, and says
-    /// whether it was there (the caller then registers the app again). Nothing else is touched; other systems return false.
-    pub fn clear_stale_run_entry(&mut self) -> Result<bool, String> {
-        if self.os != Os::Windows {
-            return Ok(false);
-        }
-        match self.runner.run("reg", &["query", spec::WINDOWS_RUN_KEY, "/v", LOGIN.window_value]) {
-            Ok((true, out)) if spec::is_agent_run_value(&out) => {
-                self.check("reg", &["delete", spec::WINDOWS_RUN_KEY, "/v", LOGIN.window_value, "/f"])?;
-                Ok(true)
-            }
-            Ok(_) => Ok(false),
-            Err(why) => Err(format!(
-                "Whether an older Dyno left its start entry is not known, so none was removed: {why}. Try again."
-            )),
         }
     }
 

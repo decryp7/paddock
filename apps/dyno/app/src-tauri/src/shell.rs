@@ -442,31 +442,10 @@ impl Shell {
         match previous {
             None => {
                 *self.launch_at_login.lock().unwrap_or_else(|e| e.into_inner()) = Some(wanted);
-                // Windows, once per start: the entry Dyno 1.0.0 left in place of the app's own is repaired with the switch.
+                // Windows, once per start: a switch that is on while nothing is registered puts itself right.
                 #[cfg(windows)]
-                {
-                    let mut service = self.login.service(crate::service_ops::OpCancel::default());
-                    let mut autostart = self.login.autostart();
-                    match login::ensure_app_entry(wanted, autostart.as_mut()) {
-                        Ok(_) => {}
-                        Err(e) => {
-                            log::warn!(target: "dyno", Error = e.as_str(); "Start at login is on but the app's logon entry could not be written. Turn Start at login off and on in Settings.")
-                        }
-                    }
-                    match login::repair_stale_agent_entry(wanted, service.as_mut(), autostart.as_mut()) {
-                        Ok(true) => logging::info(&format!(
-                            "removed the stale agent logon entry that Dyno 1.0.0 wrote; the app's own entry is {}",
-                            if wanted {
-                                "registered again"
-                            } else {
-                                "not needed (start at login is off)"
-                            }
-                        )),
-                        Ok(false) => {}
-                        Err(e) => {
-                            log::warn!(target: "dyno", Error = e.as_str(); "The stale agent logon entry of Dyno 1.0.0 could not be repaired; start at login may start only the agent. Turn Start at login off and on in Settings.")
-                        }
-                    }
+                if let Err(e) = login::ensure_app_entry(wanted, self.login.autostart().as_mut()) {
+                    log::warn!(target: "dyno", Error = e.as_str(); "Start at login is on but the app's logon entry could not be written. Turn Start at login off and on in Settings.")
                 }
                 // The app's own login item does not outlive a switch that is off (an interrupted change, or an earlier build).
                 #[cfg(not(windows))]
