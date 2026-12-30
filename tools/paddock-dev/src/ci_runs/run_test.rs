@@ -1357,11 +1357,23 @@ fn kept_off(os: Os, report: &RunReport) -> Option<String> {
     match left.len() {
         0 => None,
         n if ran.is_empty() => Some(format!(
-            "macOS: started no test, all {n} that the filter takes were left out: {why}: {}",
+            "macOS: not measured: started no test, all {n} that the filter takes were left out: {why}: {}",
             some(&left)
         )),
         n => Some(format!("macOS: {n} left out: {why}: {}", some(&left))),
     }
+}
+
+/// The answer for a run on macOS that would start none of its tests, all of them in `left`.
+fn none_for_the_mac(left: &[String]) -> paddock_cli::CliError {
+    let why = format!(
+        "not measured: {} tests left out on the user's Mac, so no run was started: {}. Tests of modules that delete or end something don't run there.",
+        left.len(),
+        some(left)
+    );
+    paddock_cli::CliError::new(Exit::NotMeasured, why).with_hint(
+        "Run them with --os linux and --os windows. On macOS the landing's and the nightly's own jobs run some of them in folders apart.",
+    )
 }
 
 /// `ci run-test`: one run ([`run_one`]) with its report, or with `--new` the runs of the branch's own tests.
@@ -1424,6 +1436,9 @@ fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::C
         CliError::failure(format!("not dispatched: which tests may run on macOS is not known: {e}."))
             .with_hint("Run `git fetch origin`, then this again.")
     })?;
+    if let Some(left) = may_run.all_left_out(&req.filter) {
+        return Err(none_for_the_mac(&left));
+    }
     // ER-27: one start and one end line, sharing the request as their key.
     let path = if req.rehearsal { " (release rehearsal)" } else { "" };
     let key = format!("{} {} on {} x{}{path}", req.os.input(), req.what(), req.git_ref, req.stress);

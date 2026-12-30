@@ -1630,7 +1630,7 @@ pub(super) mod tests {
         assert!(some.contains("the landing's and the nightly's own jobs"), "{some}");
         let none = of(Os::Macos, &["disk::d"], &[]).unwrap();
         assert!(
-            none.starts_with("macOS: started no test, all 1 that the filter takes were left out"),
+            none.starts_with("macOS: not measured: started no test, all 1 that the filter takes were left out"),
             "{none}"
         );
         assert_eq!(of(Os::Macos, &["t::x"], &["t::x"]), None);
@@ -1643,6 +1643,24 @@ pub(super) mod tests {
         assert!(said(&r).contains("not known: no results file"));
         r.built = Err(super::super::Unlisted::NotThere("no list".into()));
         assert!(said(&r).contains("not known"));
+    }
+
+    /// A run that would start nothing is not begun, and that is no red.
+    #[test]
+    fn a_run_on_the_mac_that_would_start_nothing_is_not_measured() {
+        let no = super::super::none_for_the_mac(&["a disk::d".to_string()]);
+        assert_eq!(no.exit, Exit::NotMeasured);
+        assert!(
+            no.message.starts_with("not measured: 1 tests left out on the user's Mac"),
+            "{}",
+            no.message
+        );
+        assert!(
+            no.message.contains("a disk::d") && no.hint.contains("--os linux"),
+            "{} {}",
+            no.message,
+            no.hint
+        );
     }
 
     /// A filter by hand that misses a new test says so; what isn't known is said, and never as nothing.
