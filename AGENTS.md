@@ -54,7 +54,8 @@ package.json     the one npm workspace and package-lock.json (ui, icons, the dem
   names the entries, texts and unmerged branches of a decision record. The page and `./dev roadmap check` warn of a branch without an entry, an end
   date in a file or an entry, an entry that does not move and an accepted record without an entry; a warning stops nothing, and its text holds the
   command that settles it (the days, words and folders are in the folder's `settings.toml`). `./dev roadmap --board` writes the entries as cards into
-  one HTML file and prints where it is; the file is a picture of that moment, only for reading (`--tag <tag>` shows a part).
+  one HTML file and prints where it is, with a search, links and how long landed work took; the file is a picture of that moment, only for reading
+  (`--tag <tag>` shows a part).
 - **What stands still: `./dev next` (roadmap 1880).** It names cleared work that nobody lands, a red nightly without a fix and a free building place, each with its next step.
   Red runs, stopped landings, branches that changed after their review and begun work are named when the entry shows no sign of work: a command or a change in its checkout, a CI run or a landing of it.
   Without one for 15 minutes the entry stands under MAY STAND STILL, for 30 minutes, 60 in review (`git config devkit.silence 45m`), among what stands still. It changes nothing in the roadmap, on the server or in a branch. What is under NOT KNOWN is not an answer; `./dev next --why` says more. The judgement is `crates/devkit-next`.

@@ -326,6 +326,7 @@ fn a_landing_closes_only_work_that_is_going_on() {
         (State::Inbox, false),
         (State::Next, false),
         (State::Parked, false),
+        (State::Dropped, false),
         (State::Building, true),
         (State::Review, true),
         (State::Landing, true),
@@ -335,6 +336,7 @@ fn a_landing_closes_only_work_that_is_going_on() {
         assert_eq!(!said.is_empty(), closes, "{from:?}: {said:?}");
         let to = if closes { State::Done } else { from };
         assert_eq!(state(&m, 1), to, "{from:?}");
+        assert_eq!(m.get(1).unwrap().evidence.is_some(), closes, "{from:?}");
     }
 }
 
