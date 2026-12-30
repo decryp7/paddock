@@ -14,6 +14,7 @@ mod linux_app;
 #[cfg(target_os = "macos")]
 mod mac;
 mod manifest;
+mod packages;
 mod start;
 mod support;
 mod template;

@@ -1875,6 +1875,8 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
 - `paddock-codesign` uses no identity, so it opens no keychain. The job that signs with one comes later and runs nothing else.
 - `./dev bundle make kit/sample <new folder>` builds the app and makes the packages of the system it runs on: the app for macOS, the installer for Windows, or the `.deb`
   and the AppImage for Linux. It ends with 0 when each is there and right, with 1 when one is wrong, and with 6 when a tool is missing.
+  A package lies directly in the new folder only when it was compared and nothing is wrong with it. The folders beside it are work folders; a
+  faulty package stays in one of them. None is signed with a key, so they are to try, not to give to others.
 - `./dev bundle tools <new folder>` fetches the tools that no system brings from our package store, each known by its hash
-  ([packing-tools.toml](paddock-bundle/packing-tools.toml)).
+  ([packing-tools.toml](paddock-bundle/packing-tools.toml)). The packer compares each file that it starts once more, so another version of NSIS is refused.
 - The program `paddock-bundle` does the work, so nothing of the bundler is compiled into `./dev`.

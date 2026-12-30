@@ -115,19 +115,8 @@ fn only_a_test_gets_a_harness() {
 }
 
 #[test]
-fn an_installer_that_was_not_made_is_told() {
+fn without_makensis_or_a_version_nothing_is_made() {
     let app = app();
-    app.program("try-silent");
-    // It ends well and writes nothing.
-    let work = app.out().with_file_name("work");
-    let why = make(
-        &app.source(),
-        &app.programs(),
-        &app.built("try-silent"),
-        &work,
-    );
-    let why = why.unwrap_err().to_string();
-    assert!(why.contains("Try App_1.2.3_x64-setup.exe"), "{why}");
     let none = app.programs().join("none");
     let again = app.out().with_file_name("again");
     assert!(make(&app.source(), &app.programs(), &none, &again).is_err());

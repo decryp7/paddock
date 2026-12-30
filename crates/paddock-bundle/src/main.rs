@@ -1,7 +1,7 @@
 //! Builds an app and makes its packages for the system that it runs on.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
-use paddock_bundle::packages::{Outcome, Verdict, kinds, make, verdict};
+use paddock_bundle::packages::{Verdict, kinds, make, said, verdict};
 use paddock_bundle::programs::{Places, build};
 use std::ffi::OsString;
 use std::path::absolute;
@@ -55,24 +55,8 @@ fn packages(named: [&OsString; 4]) -> Result<Verdict, Box<dyn std::error::Error>
         let outcome = make(*kind, &source, &programs, out, &|name| {
             std::env::var_os(name)
         });
-        let found = match &outcome {
-            Outcome::Made(package, found) => {
-                println!("{kind}: {}", package.display());
-                found.as_slice()
-            }
-            Outcome::Failed(why) => {
-                println!("{kind}: not made: {why}");
-                &[]
-            }
-            Outcome::NoTool { variable, found } => {
-                println!(
-                    "{kind}: NOT MEASURED: {variable} names no tool that makes it. Next: `./dev bundle tools <folder>` fetches it."
-                );
-                found.as_slice()
-            }
-        };
-        for finding in found {
-            println!("{kind}: fault: {finding}");
+        for line in said(*kind, &outcome) {
+            println!("{line}");
         }
         outcomes.push((*kind, outcome));
     }
