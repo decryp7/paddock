@@ -6,9 +6,8 @@
 //! after that; the order is tested, a real power cut was never tried.
 
 use crate::packaging::{Packaging, note_of};
-use crate::rules::Misfit;
 use crate::updater::{Installer, Installs, UpdaterConfig};
-use crate::{InstallScope, Target, UpdateError};
+use crate::{InstallScope, Target};
 use paddock_env::appimage::runs_from;
 use paddock_env::{There, there};
 use std::fs::File;
@@ -39,10 +38,21 @@ pub fn installs(config: &mut UpdaterConfig, by_administrator: ByAdministrator) -
     let program = std::env::current_exe()
         .and_then(|program| paddock_env::winpath::real(&program))
         .map_err(|why| format!("where this program is could not be found out: {why}"));
+    how(program, config, by_administrator, &|program| {
+        runs_from(program, &|name| std::env::var_os(name))
+    })
+}
+
+fn how(
+    program: Result<PathBuf, String>,
+    config: &mut UpdaterConfig,
+    by_administrator: ByAdministrator,
+    appimage: &dyn Fn(&Path) -> Option<PathBuf>,
+) -> Installs {
     let found = program.and_then(|program| {
         let kind = kind_of(&program)?;
         config.target = Target::current(Some(target(kind)));
-        let appimage = runs_from(&program, &|name| std::env::var_os(name));
+        let appimage = appimage(&program);
         Ok((
             kind,
             installer(kind, &program, appimage, config, by_administrator)?,
@@ -135,20 +145,6 @@ fn installer(
     }
 }
 
-impl From<Misfit> for UpdateError {
-    fn from(misfit: Misfit) -> UpdateError {
-        let detail = misfit.to_string();
-        match misfit {
-            Misfit::OtherVersion { .. }
-            | Misfit::OtherProduct { .. }
-            | Misfit::OtherPackaging { .. } => UpdateError::SignatureInvalid { detail },
-            Misfit::SaysNothing | Misfit::OtherInside { .. } | Misfit::NotNewer { .. } => {
-                UpdateError::InstallFailed { detail }
-            }
-        }
-    }
-}
-
 #[cfg(all(test, unix, feature = "test-support"))]
 mod tests {
     use super::*;
@@ -157,6 +153,52 @@ mod tests {
 
     fn nobody(kind: Packaging, _: &Path, _: &UpdaterConfig) -> Result<Arc<dyn Installer>, String> {
         Err(format!("asked for {kind:?}"))
+    }
+
+    #[derive(Debug)]
+    struct Administrator;
+
+    impl Installer for Administrator {
+        fn install(&self, _: &crate::Package<'_>, _: bool) -> Result<(), crate::UpdateError> {
+            Ok(())
+        }
+    }
+
+    /// A program with this note beside it: what it looks for, whom the update is for, and whether it can install one.
+    fn found(note: &str, by: ByAdministrator) -> (Vec<String>, InstallScope, bool) {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("try");
+        std::fs::write(&program, "").unwrap();
+        std::fs::write(folder.path().join(NOTE), note).unwrap();
+        let mut config = config(true);
+        let how = how(Ok(program.clone()), &mut config, by, &|_| {
+            Some(program.clone())
+        });
+        let installs = matches!(how, Installs::With(_));
+        (config.target.keys(), config.scope, installs)
+    }
+
+    #[test]
+    fn a_program_looks_for_its_own_kind_and_only_tells_when_it_cannot_install_it() {
+        let able: ByAdministrator = &|_, _, _| Ok(Arc::new(Administrator));
+        for (note, kind, scope) in [
+            ("appimage\n", "appimage", InstallScope::PerUser),
+            ("deb\n", "deb", InstallScope::PerMachine),
+            ("rpm\n", "rpm", InstallScope::PerMachine),
+            ("setup\n", "nsis", InstallScope::PerMachine),
+        ] {
+            let (looks_for, whom, installs) = found(note, able);
+            assert!(
+                looks_for.iter().any(|key| key.ends_with(kind)),
+                "{looks_for:?}"
+            );
+            assert_eq!((whom, installs), (scope, true), "{note}");
+        }
+        // Nobody can install it, but the release information of the right kind still says what is new.
+        let (looks_for, _, installs) = found("rpm\n", &nobody);
+        assert!(looks_for.iter().any(|key| key.ends_with("rpm")));
+        assert!(!installs);
+        assert!(!found("snap\n", able).2, "a kind of a later version");
     }
 
     fn config(with_key: bool) -> UpdaterConfig {
@@ -207,7 +249,7 @@ mod tests {
         let file = dir.path().join("try.AppImage");
         std::fs::write(&file, "old").unwrap();
         let ask = |kind, file: Option<&Path>, with_key| {
-            let program = Path::new("/nowhere/try");
+            let program = &dir.path().join("try");
             let file = file.map(Path::to_path_buf);
             match installer(kind, program, file, &config(with_key), &nobody) {
                 Ok(_) => "installs".to_string(),

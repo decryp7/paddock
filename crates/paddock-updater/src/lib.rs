@@ -63,11 +63,14 @@ pub mod updater;
 pub mod updates;
 
 pub use about::{About, AboutError, AboutInfo, LegalDocInfo};
+pub use paddock_download::human_bytes;
 pub mod limits;
+pub mod next;
+pub mod refusal;
 pub use error::{DEFAULT_MAX_DOWNLOAD_BYTES, UpdateError, UpdateErrorDto, UpdateErrorKind};
 pub use install::{
-    ADMINISTRATOR_NOTICE, DECLINED, ElevatedHandoff, ElevatedOutcome, Elevator, InstallInfo,
-    InstallScope, InstallerLock, SetupContract, apply_update_args,
+    ADMINISTRATOR_NOTICE, ElevatedHandoff, ElevatedOutcome, Elevator, InstallInfo, InstallScope,
+    InstallerLock, SetupContract, apply_update_args,
 };
 pub use manifest::{Manifest, Platform, Target};
 #[cfg(windows)]
@@ -75,7 +78,7 @@ pub use native::{ShellElevator, is_administrator};
 pub use notes::{NotesGroup, ReleaseNotes, WhatsNew, WhatsNewDecision};
 pub use record::{Handoff, Record, RecordStore};
 pub use signature::{Product, UpdateKey};
-pub use state::{Event, UpdateInfo, UpdatePhase};
+pub use state::{Event, UpdateInfo, UpdatePhase, Work};
 pub use updater::{
     CHECK_PHASE, CancelOutcome, Channel, ChannelInfo, ExitAction, INSTALLER_WAIT_BOUND,
     INSTALLER_WAIT_SLICE, Installer, Installs, Package, PreferenceStore, Preferences,

@@ -24,6 +24,7 @@ paddock-startup = { path = "../crates/paddock-startup", features = ["os-probe"] 
 paddock-proc = { path = "../crates/paddock-proc" }
 paddock-settings = { path = "../crates/paddock-settings" }
 paddock-menu = { path = "../crates/paddock-menu" }
+paddock-diag = { path = "../crates/paddock-diag" }
 paddock-dialogs = { path = "../crates/paddock-dialogs" }
 paddock-names = { path = "../crates/paddock-names" }
 paddock-panels = { path = "../crates/paddock-panels" }
@@ -66,7 +67,12 @@ tray-icon = { version = "=0.28.0", default-features = false }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 url = "2"
+# Look for a desktop before GPUI does. Both are the versions that GPUI uses.
+wayland-client = "0.31"
+x11rb = "0.13"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# Reads the saved reports in the tests; `paddock-diag` writes them with the same one.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
 
 [workspace.lints.rust]

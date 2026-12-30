@@ -128,6 +128,15 @@ impl Page {
         self
     }
 
+    /// Clicks the middle of an element with the right button.
+    pub fn click_other(&self, name: &str) -> &Self {
+        let (at, button) = (self.at(name), MouseButton::Right);
+        let mut cx = self.visual();
+        cx.simulate_mouse_down(at, button, Modifiers::default());
+        cx.simulate_mouse_up(at, button, Modifiers::default());
+        self
+    }
+
     /// Clicks a place in the window.
     pub fn click_at(&self, at: Point<Pixels>) -> &Self {
         self.visual().simulate_click(at, Modifiers::default());

@@ -29,7 +29,8 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use paddock_download::{Downloader, HttpConfig};
 use paddock_jobs::{EventSink, JobRegistry, JobSnapshot, JobState};
-use paddock_updater::{ExitAction, Preferences, UpdateError, UpdateInfo, UpdatePhase, UpdateStatus};
+use paddock_updater::next::Step;
+use paddock_updater::{ExitAction, Preferences, UpdateError, UpdateInfo, UpdatePhase, UpdateStatus, Work};
 use std::sync::Arc;
 
 pub use paddock_setup::wiring::installs;
@@ -38,6 +39,8 @@ pub use paddock_updater::UpdateInfo as Info;
 #[cfg(feature = "test-support")]
 pub use paddock_updater::UpdatePhase as Phase;
 pub use paddock_updater::{Channel, Installer, Installs, Product, UpdateKey, Updater, UpdaterConfig, Updates};
+#[cfg(feature = "test-support")]
+pub use paddock_updater::{UpdateError as Error, Work as Failed, packaging, refusal};
 
 /// The section of the settings that [`start`] fills.
 pub const SECTION: &str = shell::UPDATES;
@@ -73,6 +76,10 @@ struct Now {
     job: Option<JobSnapshot>,
     /// Why the last thing that the person asked for could not begin.
     refused: Option<UpdateError>,
+    /// The person tries the install of this version again: the check and the package are its first steps, and then it begins by itself.
+    installs_again: Option<String>,
+    /// The cause of the last news, which a message may still show.
+    told: Option<String>,
 }
 
 impl Now {
@@ -123,13 +130,14 @@ pub fn start(
         status: updates.updater.status(),
         job: None,
         refused: None,
+        installs_again: None,
+        told: None,
     });
     cx.set_global(Running {
         updates: updates.clone(),
         now,
         _hears: None,
     });
-    ending::watch(cx);
     follow_settings(cx);
     settings::observe(cx, follow_settings).detach();
     settings::add_part(SECTION, t("updates-words"), cx, |_, cx| {
@@ -155,6 +163,7 @@ pub fn start(
                 // A choice that was refused while a download ran.
                 follow_settings(cx);
                 say(cx);
+                go_on(cx);
             });
         }
     });
@@ -186,6 +195,13 @@ pub fn pretend(phase: UpdatePhase, cx: &mut App) {
     });
 }
 
+/// As [`pretend`], and tells the person of it.
+#[cfg(feature = "test-support")]
+pub fn pretend_news(phase: UpdatePhase, cx: &mut App) {
+    pretend(phase, cx);
+    say(cx);
+}
+
 /// Gives the updater the choices of the settings. While a download runs it refuses another channel, and is asked again afterwards.
 fn follow_settings(cx: &mut App) {
     let Some(values) = settings::get(cx).and_then(|s| s.values(SECTION)) else {
@@ -206,29 +222,78 @@ fn follow_settings(cx: &mut App) {
 /// Tells the person of an update that was found, or that failed, unless the settings are open before them.
 fn say(cx: &mut App) {
     let now = cx.global::<Running>().now.clone();
-    let phase = now.read(cx).status.phase.clone();
-    let show = NoticeAction::new(SHOW);
+    let status = now.read(cx).status.clone();
+    // Each news has a cause of its own: a second message with the same one is not shown, and the system hears of a cause once in a while only.
+    let news = match &status.phase {
+        // The person who looks for one sees it on the page, and the next automatic check comes by itself.
+        UpdatePhase::Failed { work: Work::Check, .. } | UpdatePhase::Checking { .. } | UpdatePhase::Idle => return,
+        UpdatePhase::Available { info } => Some((format!("found.{}", info.version), NoticeSeverity::Info, String::new())),
+        UpdatePhase::Failed { work, error, .. } => {
+            let what = match work {
+                Work::Download { version } => format!("download.{version}"),
+                Work::Install { version } => format!("install.{version}"),
+                Work::Check => "check".into(),
+            };
+            Some((format!("{what}.{:?}", error.kind()), NoticeSeverity::Error, error.message()))
+        }
+        _ => None,
+    };
+    let cause = news.as_ref().map(|(cause, ..)| format!("{CAUSE}.{cause}"));
+    // What was told before is over. This hears of the state as it is now, and can have missed what was between.
+    let told = now.update(cx, |now, _| std::mem::replace(&mut now.told, cause.clone()));
+    if let Some(told) = told.filter(|told| Some(told) != cause.as_ref()) {
+        notices::resolve(&told, cx);
+    }
+    let (Some((_, severity, body)), Some(cause)) = (news, cause) else {
+        return;
+    };
     let settings = windows::get("settings", cx);
-    let seen = settings.is_some() && cx.active_window() == settings;
-    match phase {
-        UpdatePhase::Available { info } => {
-            if !seen {
-                let title = t("updates-available").replace("{version}", &info.version);
-                notices::post(
-                    NewNotice::new(CAUSE, "updates", NoticeSeverity::Info, title, NoticeScope::App)
-                        .primary(show)
-                        .once(),
-                    cx,
-                );
-            }
+    if settings.is_some() && cx.active_window() == settings {
+        return;
+    }
+    let notice = NewNotice::new(cause, "updates", severity, Page::says(&status), NoticeScope::App).body(body);
+    notices::post(notice.primary(NoticeAction::new(SHOW)).once(), cx);
+}
+
+/// "Try again" after an install that failed: once the package is there again, it is installed as after "Restart to update".
+fn go_on(cx: &mut App) {
+    let now = cx.global::<Running>().now.clone();
+    let Some(version) = now.read(cx).installs_again.clone() else {
+        return;
+    };
+    match &now.read(cx).status.phase {
+        UpdatePhase::Checking { .. } | UpdatePhase::Downloading { .. } => return,
+        // A newer one is only offered: nobody asked for it, and its install restarts the program.
+        UpdatePhase::Available { info } if info.version == version => {
+            act(cx, Updates::start_download);
+            return go_on_with(version, cx);
         }
-        UpdatePhase::Failed { error, info: Some(info) } if !seen => {
-            let title = t("updates-failed").replace("{version}", &info.version);
-            let notice = NewNotice::new(CAUSE, "updates", NoticeSeverity::Error, title, NoticeScope::App);
-            notices::post(notice.body(error.message()).primary(show).once(), cx);
+        _ => now.update(cx, |now, _| now.installs_again = None),
+    }
+    if matches!(now.read(cx).status.phase, UpdatePhase::Ready { .. }) {
+        ending::end_as(Way::Update, cx, App::restart);
+    }
+}
+
+/// What could not begin must not make a later check install something.
+fn go_on_with(version: String, cx: &mut App) {
+    let now = cx.global::<Running>().now.clone();
+    now.update(cx, |now, _| now.installs_again = now.refused.is_none().then_some(version));
+}
+
+/// Does again what failed.
+fn again(cx: &mut App) {
+    let now = cx.global::<Running>().now.clone();
+    let UpdatePhase::Failed { work, .. } = now.read(cx).status.phase.clone() else {
+        return;
+    };
+    match work {
+        Work::Check => act(cx, Updates::start_check),
+        Work::Download { .. } => act(cx, Updates::start_download),
+        Work::Install { version } => {
+            act(cx, Updates::start_check);
+            go_on_with(version, cx);
         }
-        UpdatePhase::Failed { .. } | UpdatePhase::Checking { .. } | UpdatePhase::Idle => {}
-        _ => notices::resolve(CAUSE, cx),
     }
 }
 
@@ -295,28 +360,80 @@ pub(crate) fn installer(cx: &App) -> impl FnOnce() -> ExitAction + Send + use<> 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Do {
     Check,
+    Again,
     Download,
     Cancel,
     Restart,
     /// Throws the fetched update away.
     Discard,
     Releases,
+    Quit,
+}
+
+impl Do {
+    /// The button's name and its label. The sentences about a failure take the label from here too.
+    fn names(self) -> (&'static str, SharedString) {
+        match self {
+            Do::Check => ("updates-check", t("updates-check")),
+            Do::Again => ("updates-again", t("updates-again")),
+            Do::Download => ("updates-download", t("updates-download")),
+            Do::Cancel => ("updates-cancel", t("updates-cancel")),
+            Do::Restart => ("updates-restart", t("updates-restart")),
+            Do::Discard => ("updates-discard", t("updates-discard")),
+            Do::Releases => ("updates-releases", t("about-releases")),
+            Do::Quit => ("updates-quit", t("updates-quit")),
+        }
+    }
+}
+
+impl From<Step> for Do {
+    fn from(step: Step) -> Self {
+        match step {
+            Step::Again => Do::Again,
+            Step::Check => Do::Check,
+            Step::Releases => Do::Releases,
+            Step::Quit => Do::Quit,
+        }
+    }
+}
+
+/// What the page can do after a failure.
+fn can(status: &UpdateStatus) -> Vec<Step> {
+    let UpdatePhase::Failed { work, .. } = &status.phase else {
+        return vec![];
+    };
+    let can = |step: &Step| match step {
+        Step::Again => status.can_install || *work == Work::Check,
+        Step::Check | Step::Quit => true,
+        Step::Releases => status.releases_page.is_some(),
+    };
+    Step::ALL.into_iter().filter(can).collect()
+}
+
+/// What went wrong, and what helps.
+fn why(error: &UpdateError, can: &[Step]) -> String {
+    let next = error.next().with(can).text(|step| Do::from(step).names().1.to_string());
+    format!("{} {next}", error.message())
 }
 
 /// The buttons for a state. The first one is the main one where something new is there.
 fn offers(status: &UpdateStatus) -> Vec<Do> {
     let mut all = match &status.phase {
-        UpdatePhase::Unavailable | UpdatePhase::Installing { .. } | UpdatePhase::InstallerRunning { .. } => vec![],
+        UpdatePhase::Unavailable => vec![Do::Releases],
+        UpdatePhase::Installing { .. } | UpdatePhase::InstallerRunning { .. } => vec![],
         UpdatePhase::Idle | UpdatePhase::UpToDate => vec![Do::Check],
         UpdatePhase::Checking { .. } | UpdatePhase::Downloading { .. } => vec![Do::Cancel],
         UpdatePhase::Available { .. } if status.can_install => vec![Do::Download],
         UpdatePhase::Available { .. } => vec![Do::Releases],
         UpdatePhase::Ready { .. } => vec![Do::Restart, Do::Discard],
-        UpdatePhase::Failed { error, info: Some(_) } if status.can_install && error.retry_download() => vec![Do::Download, Do::Check],
-        UpdatePhase::Failed { .. } => vec![Do::Check],
+        UpdatePhase::Failed { error, .. } => error.next().with(&can(status)).steps.iter().map(|step| (*step).into()).collect(),
     };
-    if !all.contains(&Do::Releases) && matches!(status.phase, UpdatePhase::Unavailable | UpdatePhase::Failed { .. }) {
-        all.push(Do::Releases);
+    if let UpdatePhase::Failed { work, .. } = &status.phase {
+        // Trying a check again is a check.
+        let looks = all.contains(&Do::Check) || (*work == Work::Check && all.contains(&Do::Again));
+        if !looks {
+            all.push(Do::Check);
+        }
     }
     all.retain(|d| *d != Do::Releases || status.releases_page.is_some());
     all
@@ -329,21 +446,19 @@ impl Part for Page {}
 impl Page {
     fn button(what: Do, main: bool, status: &UpdateStatus) -> Button {
         let kind = if main { Kind::Main } else { Kind::Ordinary };
-        let (id, label) = match what {
-            Do::Check => ("updates-check", t("updates-check")),
-            Do::Download if matches!(status.phase, UpdatePhase::Failed { .. }) => ("updates-download", t("updates-again")),
-            Do::Download => ("updates-download", t("updates-download")),
-            Do::Cancel => ("updates-cancel", t("updates-cancel")),
-            Do::Restart => ("updates-restart", t("updates-restart")),
-            Do::Discard => ("updates-discard", t("updates-discard")),
-            Do::Releases => ("updates-releases", t("about-releases")),
-        };
+        let (id, label) = what.names();
         let page = status.releases_page.clone();
         Button::new(id, kind, label).on_click(move |_, _, cx| match what {
             Do::Check => act(cx, Updates::start_check),
             Do::Download => act(cx, Updates::start_download),
-            Do::Cancel | Do::Discard => act(cx, Updates::cancel),
+            Do::Again => again(cx),
+            Do::Cancel | Do::Discard => {
+                let now = cx.global::<Running>().now.clone();
+                now.update(cx, |now, _| now.installs_again = None);
+                act(cx, Updates::cancel);
+            }
             Do::Restart => ending::end_as(Way::Update, cx, App::restart),
+            Do::Quit => ending::quit(cx),
             Do::Releases => {
                 if let Some(page) = &page {
                     cx.open_url(page);
@@ -365,8 +480,11 @@ impl Page {
             UpdatePhase::Ready { info, .. } => with(t("updates-ready"), &info.version),
             UpdatePhase::Installing { info } => with(t("updates-installing"), &info.version),
             UpdatePhase::InstallerRunning { version } => with(t("updates-elsewhere"), version),
-            UpdatePhase::Failed { info: Some(info), .. } => with(t("updates-failed"), &info.version),
-            UpdatePhase::Failed { info: None, .. } => t("updates-check-failed"),
+            UpdatePhase::Failed { work, .. } => match work {
+                Work::Check => t("updates-check-failed"),
+                Work::Download { version } => with(t("updates-download-failed"), version),
+                Work::Install { version } => with(t("updates-install-failed"), version),
+            },
         }
     }
 
@@ -428,7 +546,7 @@ impl Render for Page {
         let now = cx.global::<Running>().now.read(cx);
         let status = &now.status;
         let quiet = |id, text: SharedString| heard(id, text).text_size(look.text.label.size).text_color(look.colors.text_muted);
-        let bad = |id, e: &UpdateError| heard(id, format!("{} {}", e.message(), e.next_step())).text_color(look.colors.danger);
+        let bad = |id, e: &UpdateError, can: &[Step]| heard(id, why(e, can)).text_color(look.colors.danger);
         let new = matches!(status.phase, UpdatePhase::Available { .. } | UpdatePhase::Ready { .. });
         let buttons = offers(status)
             .into_iter()
@@ -468,13 +586,15 @@ impl Render for Page {
             .child(heard("updates-says", Self::says(status)))
             .when_some(info, |d, info| d.children(Self::notes(info, cx)))
             .map(|d| match (&status.phase, &now.job) {
-                (UpdatePhase::Failed { error, .. }, _) => {
-                    d.child(div().debug_selector(|| "updates-why".into()).child(bad("updates-error", error)))
-                }
+                (UpdatePhase::Failed { error, .. }, _) => d.child(div().debug_selector(|| "updates-why".into()).child(bad(
+                    "updates-error",
+                    error,
+                    &can(status),
+                ))),
                 (UpdatePhase::Downloading { .. }, Some(job)) => d.children(Self::progress(job, cx)),
                 _ => d,
             })
-            .children(now.refused.as_ref().map(|e| bad("updates-refused", e)))
+            .children(now.refused.as_ref().map(|e| bad("updates-refused", e, &[])))
             .children(on_quit)
             .children(
                 status
@@ -495,6 +615,8 @@ impl Render for Page {
 mod tests {
     use super::*;
     use paddock_jobs::JobId;
+    use paddock_updater::packaging::Packaging;
+    use paddock_updater::refusal::Refusal;
     use paddock_updater::{InstallInfo, InstallScope};
 
     fn status(phase: UpdatePhase, can_install: bool, page: bool) -> UpdateStatus {
@@ -531,6 +653,8 @@ mod tests {
             status: status(UpdatePhase::Idle, true, true),
             job: None,
             refused: None,
+            installs_again: None,
+            told: None,
         };
         let runs = || JobState::Running { phase: None };
         now.hear(job(1, 1, runs()));
@@ -552,9 +676,17 @@ mod tests {
             size: None,
         };
         let offline = UpdateError::Unreachable { detail: String::new() };
-        let failed = |info| UpdatePhase::Failed {
-            error: offline.clone(),
-            info,
+        let failed = |work, error: &UpdateError| UpdatePhase::Failed {
+            info: matches!(work, Work::Download { .. }).then(|| info.clone()),
+            work,
+            error: error.clone(),
+        };
+        let version = || String::from("2.0.0");
+        let (download, install) = (|| Work::Download { version: version() }, || Work::Install { version: version() });
+        let refused = |refusal| UpdateError::Refused {
+            refusal,
+            way: Packaging::Deb,
+            detail: String::new(),
         };
         let ready = UpdatePhase::Ready {
             info: info.clone(),
@@ -571,12 +703,35 @@ mod tests {
             (available.clone(), false, true, vec![Do::Releases]),
             (available, false, false, vec![]),
             (ready, true, true, vec![Do::Restart, Do::Discard]),
-            (failed(None), true, true, vec![Do::Check, Do::Releases]),
-            (failed(Some(info.clone())), true, false, vec![Do::Download, Do::Check]),
-            (failed(Some(info.clone())), false, false, vec![Do::Check]),
-            (UpdatePhase::Installing { info }, true, true, vec![]),
+            (failed(Work::Check, &offline), true, true, vec![Do::Again, Do::Releases]),
+            // Even a copy that can't install can look again.
+            (failed(Work::Check, &offline), false, false, vec![Do::Again]),
+            (failed(download(), &offline), true, false, vec![Do::Again, Do::Check]),
+            (failed(download(), &offline), false, true, vec![Do::Releases, Do::Check]),
+            (
+                failed(install(), &refused(Refusal::Declined)),
+                true,
+                true,
+                vec![Do::Again, Do::Check],
+            ),
+            (
+                failed(install(), &refused(Refusal::Replaced)),
+                true,
+                true,
+                vec![Do::Quit, Do::Check],
+            ),
+            (failed(install(), &refused(Refusal::WrongProduct)), true, true, vec![Do::Check]),
+            (UpdatePhase::Installing { info: info.clone() }, true, true, vec![]),
         ] {
-            assert_eq!(offers(&status(phase.clone(), can_install, page)), buttons, "{phase:?}");
+            let status = status(phase.clone(), can_install, page);
+            assert_eq!(offers(&status), buttons, "{phase:?}");
+            let UpdatePhase::Failed { error, .. } = &phase else { continue };
+            // The sentence names no button that the page doesn't have.
+            let said = why(error, &can(&status));
+            for step in Step::ALL {
+                let (step, label) = (Do::from(step), Do::from(step).names().1);
+                assert!(buttons.contains(&step) || !said.contains(&format!("\"{label}\"")), "{said}");
+            }
         }
     }
 }

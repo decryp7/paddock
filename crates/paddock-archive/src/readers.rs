@@ -2,13 +2,16 @@
 
 use crate::control::Control;
 use crate::error::{ArchiveError, Result, io};
+#[cfg(feature = "zip")]
 use crate::limits;
 use crate::options::Options;
 use crate::writer::{Cap, Kind, Report, Writer};
 use std::cell::Cell;
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::path::Path;
 use std::rc::Rc;
+#[cfg(feature = "xz")]
+use std::{io::Write, path::PathBuf};
 
 /// An archive format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +97,10 @@ impl Monotonic<'_> {
 }
 
 /// Unpacks `archive` (of `format`) into the existing, empty folder `root`; `tmp` is where a `.tar.xz` is expanded first.
+#[cfg_attr(
+    not(feature = "xz"),
+    expect(unused_variables, reason = "nothing is expanded first")
+)]
 pub(crate) fn read_into(
     archive: &Path,
     format: Format,
@@ -107,6 +114,7 @@ pub(crate) fn read_into(
         .len();
     let cap = Cap::new(opts, len);
     match format {
+        #[cfg(feature = "zip")]
         Format::Zip => zip_into(archive, root, opts, ctl, cap),
         Format::Tar => tar_into(
             std::fs::File::open(archive).map_err(io("open", archive))?,
@@ -126,6 +134,7 @@ pub(crate) fn read_into(
             cap,
             |f| Box::new(flate2::read::GzDecoder::new(f)),
         ),
+        #[cfg(feature = "xz")]
         Format::TarXz => {
             let expanded = unxz(archive, tmp, opts, ctl, cap)?;
             let _guard = RemoveOnDrop(expanded.clone());
@@ -142,11 +151,17 @@ pub(crate) fn read_into(
                 |f| Box::new(f),
             )
         }
+        #[cfg(not(all(feature = "xz", feature = "zip")))]
+        other => Err(ArchiveError::Unsupported(format!(
+            "this program does not read archives of the kind {other:?}"
+        ))),
     }
 }
 
+#[cfg(feature = "xz")]
 struct RemoveOnDrop(PathBuf);
 
+#[cfg(feature = "xz")]
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
         paddock_proc::cleanup::remove_file_warn(&self.0);
@@ -154,6 +169,7 @@ impl Drop for RemoveOnDrop {
 }
 
 /// A writer that stops at a size and checks for cancel, so a decompression bomb ends early.
+#[cfg(feature = "xz")]
 struct Limited<'a> {
     inner: std::fs::File,
     written: u64,
@@ -162,6 +178,7 @@ struct Limited<'a> {
     ctl: &'a dyn Control,
 }
 
+#[cfg(feature = "xz")]
 impl Write for Limited<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         // `unxz` asks `ctl` again and gives its answer.
@@ -181,6 +198,7 @@ impl Write for Limited<'_> {
     }
 }
 
+#[cfg(feature = "xz")]
 fn unxz(
     archive: &Path,
     tmp: &Path,
@@ -284,6 +302,7 @@ fn tar_into(
     Ok(report)
 }
 
+#[cfg(feature = "zip")]
 fn zip_into(
     archive: &Path,
     root: &Path,

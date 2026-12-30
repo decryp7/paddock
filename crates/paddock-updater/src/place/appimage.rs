@@ -1,15 +1,18 @@
 //! An AppImage: one file, wherever the user put it. The new file is checked beside it and then takes its name.
 
 use super::stage::{
-    Disk, Ours, RealDisk, Stage, Step, Tell, announced, failed, into_the_log, not_ready,
+    Disk, Ours, RealDisk, Stage, Step, Tell, announced, into_the_log, not_ready, refused,
 };
+use crate::UpdateError;
 use crate::packaging::Packaging;
+use crate::refusal::Refusal;
 use crate::rules::{App, Update, decide};
 use crate::updater::{Installer, Package};
-use crate::{UpdateError, UpdateError::InstallFailed};
 use paddock_env::file_identity::FileIdentity;
 use std::io;
 use std::path::{Path, PathBuf};
+
+const WAY: Packaging = Packaging::AppImage;
 
 /// Installs updates in the place of an AppImage.
 #[derive(Debug)]
@@ -48,18 +51,18 @@ impl InAppImage {
         disk: &dyn Disk,
         tell: Tell,
     ) -> Result<(), UpdateError> {
-        let announced = announced(package)?;
-        let not_ready = |why: io::Error| not_ready(&self.file, &[package.file], &why);
+        let announced = announced(WAY, package)?;
+        let not_ready = |why: io::Error| not_ready(WAY, &self.file, &[package.file], &why);
         let stage = Stage::beside(&self.file).map_err(not_ready)?;
         // From here on only this copy counts.
         let copy = stage.at("update.AppImage");
         disk.copy(package.file, &copy).map_err(not_ready)?;
         tell(Step::Copied);
-        let signed = self.ours.check(&copy, package.signature, &announced)?;
+        let signed = self.ours.check(WAY, &copy, package.signature, &announced)?;
         tell(Step::Checked);
         let app = App {
             product: &self.ours.product,
-            packaging: Packaging::AppImage,
+            packaging: WAY,
             known_as: self.ours.product.as_str(),
             installed: self.running.clone(),
         };
@@ -69,7 +72,7 @@ impl InAppImage {
             announced: &announced,
             inside: None,
         };
-        decide(&app, &update)?;
+        decide(&app, &update).map_err(|why| refused(WAY, why.clone().into(), why))?;
         // As the old file was, so that nobody gets a right or loses one.
         let rights = std::fs::metadata(&self.file)
             .and_then(|old| std::fs::set_permissions(&copy, old.permissions()));
@@ -78,12 +81,7 @@ impl InAppImage {
         disk.keep(&copy).map_err(not_ready)?;
         tell(Step::Opened);
         if !self.is_as_it_was()? {
-            return Err(InstallFailed {
-                detail: format!(
-                    "{} was replaced while it was running, so it stays as it is now. Start it again",
-                    self.file.display()
-                ),
-            });
+            return Err(refused(WAY, Refusal::Replaced, self.file.display()));
         }
         std::fs::rename(&copy, &self.file).map_err(not_ready)?;
         tell(Step::Placed);
@@ -92,8 +90,8 @@ impl InAppImage {
 
     /// Whether the file is still the one that this program was started from. The version of another one is not known.
     fn is_as_it_was(&self) -> Result<bool, UpdateError> {
-        let now = FileIdentity::of(&self.file)
-            .map_err(failed("the installed AppImage can't be looked at"))?;
+        let now =
+            FileIdentity::of(&self.file).map_err(|why| refused(WAY, Refusal::InstallDir, why))?;
         // Not `changed`: a new right or a mark of the desktop changes that too.
         let of = |file: &FileIdentity| (file.device, file.inode, file.len, file.modified);
         Ok(of(&now) == of(&self.started))

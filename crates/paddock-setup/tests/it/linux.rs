@@ -8,7 +8,7 @@ use paddock_updater::rules::Inside;
 use paddock_updater::signing::{SigningKey, comment};
 use paddock_updater::{Product, UpdateKey};
 use semver::Version;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 const PACKAGE: &str = "try-app";
@@ -43,12 +43,15 @@ impl Packages for System {
         (self.after_the_check)();
         Ok(self.inside.clone())
     }
-    fn install(&mut self, copy: &Path) -> Result<(), String> {
+    fn install(&mut self, copy: &Path) -> Result<(), Stopped> {
         for (path, mode) in [(copy, 0o644), (copy.parent().unwrap(), 0o755)] {
             assert_eq!(rights(path), mode, "{}", path.display());
         }
         self.got = Some(std::fs::read_to_string(copy).unwrap());
-        self.installed = self.install.clone()?;
+        self.installed = self.install.clone().map_err(|why| Stopped {
+            refusal: Refusal::PackagesBusy,
+            why,
+        })?;
         Ok(())
     }
 }
@@ -73,6 +76,7 @@ impl Try {
         let file = dir.path().join("download");
         std::fs::write(&file, "new").unwrap();
         let next = Version::new(1, 1, 0);
+        let caller = std::fs::metadata(&file).unwrap().uid();
         Try {
             system: System {
                 installed: Version::new(1, 0, 0),
@@ -89,6 +93,7 @@ impl Try {
                 signature: key.sign(b"new", &comment(NAME, "1.1.0")),
                 version: next,
                 size: Some(3),
+                caller,
             },
             dir,
             key,
@@ -197,28 +202,42 @@ fn the_same_or_an_older_version_is_refused() {
     }
 }
 
+/// Whoever asks for a file that isn't theirs gets the same answer whether it is there or not, and hears nothing of its size.
 #[test]
-fn a_link_is_refused() {
-    let mut new = Try::new();
-    let link = new.dir.path().join("link");
-    std::os::unix::fs::symlink(&new.handed.file, &link).unwrap();
-    new.handed.file = link;
-    new.refused(Refusal::SourceNotLocal);
-}
-
-#[test]
-fn a_file_with_a_second_name_a_folder_and_nothing_are_refused() {
-    let mut second = Try::new();
-    std::fs::hard_link(&second.handed.file, second.dir.path().join("second")).unwrap();
-    second.refused(Refusal::SourceNotLocal);
-
-    let mut folder = Try::new();
-    folder.handed.file = folder.dir.path().to_path_buf();
-    folder.refused(Refusal::SourceNotLocal);
-
-    let mut gone = Try::new();
-    gone.handed.file = gone.dir.path().join("gone");
-    gone.refused(Refusal::SourceNotLocal);
+fn what_is_no_file_of_the_callers_gets_one_and_the_same_answer() {
+    let answer = |change: &dyn Fn(&mut Try)| {
+        let mut new = Try::new();
+        change(&mut new);
+        new.refused(Refusal::SourceNotLocal);
+        let stopped = new.run().unwrap_err();
+        assert!(new.log().contains(&stopped.why), "{}", new.log());
+        stopped
+    };
+    let gone = answer(&|new| new.handed.file = new.dir.path().join("gone"));
+    let theirs = answer(&|new| {
+        new.handed.caller += 1;
+        new.handed.size = Some(2);
+    });
+    let link = answer(&|new| {
+        let link = new.dir.path().join("link");
+        std::os::unix::fs::symlink(&new.handed.file, &link).unwrap();
+        new.handed.file = link;
+    });
+    let second = answer(&|new| {
+        // conformance: not-a-program — a text file of the test
+        std::fs::hard_link(&new.handed.file, new.dir.path().join("second")).unwrap();
+    });
+    let folder = answer(&|new| new.handed.file = new.dir.path().to_path_buf());
+    // Nobody writes into the pipe: who opened it and waited would wait for ever.
+    let pipe = answer(&|new| {
+        let pipe = new.dir.path().join("pipe");
+        let made = paddock_proc::command("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        new.handed.file = pipe;
+    });
+    for other in [theirs, link, second, folder, pipe] {
+        assert_eq!(other, gone);
+    }
 }
 
 #[test]
@@ -277,14 +296,22 @@ fn a_folder_that_others_may_change_is_not_used() {
 #[test]
 fn a_failed_install_writes_its_cause() {
     let failed = [
-        (Err("E: it is broken".to_string()), "E: it is broken"),
-        (Ok(Version::new(1, 0, 0)), "version 1.0.0 is installed"),
+        (
+            Err("E: it is broken".to_string()),
+            "E: it is broken",
+            Refusal::PackagesBusy,
+        ),
+        (
+            Ok(Version::new(1, 0, 0)),
+            "version 1.0.0 is installed",
+            Refusal::InstallerEnded,
+        ),
     ];
-    for (install, says) in failed {
+    for (install, says, refusal) in failed {
         let mut new = Try::new();
         new.system.install = install;
         let stopped = new.run().unwrap_err();
-        assert_eq!(stopped.refusal, Refusal::InstallerEnded);
+        assert_eq!(stopped.refusal, refusal);
         assert!(stopped.why.contains(says), "{}", stopped.why);
         new.leaves_only_the_log();
         let log = new.log();

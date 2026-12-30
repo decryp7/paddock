@@ -4,6 +4,17 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Updates without Tauri on macOS and Linux (roadmap 1928)
+
+- `paddock-updater`: `place::installs` finds out how the running app was packaged and gives its installer: the app folder of macOS and the AppImage without an administrator, a
+  Debian package after the password question (`paddock_setup::ByPkexec`). One function, `rules::decide`, says for all of them whether a package may be installed.
+- `paddock-updater` (breaking): a refused update is `UpdateError::Refused` with a `refusal::Refusal`, one value for every reason on every system. Its `says` gives the sentence. The exit codes of
+  `paddock-setup` are its numbers, and `SetupContract::sentence` is gone.
+- `paddock-updater`: `UpdateError::next` gives what helps as steps of the window (try again, check, open releases, quit) and a sentence that names them with the window's own labels.
+- `paddock-updater` (breaking): `UpdatePhase::Failed` has `work`: the check, the download or the install failed. The generated types for the web part stay as they are.
+- A package that was checked and is still there is not fetched again after a failed install. It passes the signature check once more.
+- `paddock-archive`: the readers for `.tar.xz` and `.zip` are the features `xz` and `zip`, both on by default.
+
 ### Apps are packed from one `bundle.toml` (roadmap 1928)
 
 - `paddock-bundle` is new: it puts an app's folder for macOS together and compares it with `bundle.toml`. `paddock-codesign` is new: it seals the app and reads seals.

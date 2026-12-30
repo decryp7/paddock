@@ -67,7 +67,12 @@ impl Exit {
         ]
         .into_iter()
         .find(|e| e.code() == code)
-        .or_else(|| Refusal::from_code(code).map(Exit::Refused))
+        .or_else(|| {
+            (20..=39)
+                .contains(&code)
+                .then(|| Refusal::from_code(code).map(Exit::Refused))
+                .flatten()
+        })
     }
 
     /// A short, user-readable meaning for the installer's details and the app's Failed state.
@@ -86,7 +91,7 @@ impl Exit {
             Exit::NewerInstalled => "a newer version is installed",
             Exit::NotAsked => "nobody could be asked to delete the user's data",
             Exit::VersionMismatch => "paddock-setup.exe is not the version being installed",
-            Exit::Refused(r) => r.sentence(),
+            Exit::Refused(r) => crate::apply::sentence(r),
         }
     }
 }
@@ -127,7 +132,8 @@ mod tests {
             Exit::NewerInstalled,
             Exit::NotAsked,
         ];
-        v.extend(Refusal::ALL.into_iter().map(Exit::Refused));
+        let ours = Refusal::ALL.into_iter().filter(|r| r.code() < 40);
+        v.extend(ours.map(Exit::Refused));
         v
     }
 }

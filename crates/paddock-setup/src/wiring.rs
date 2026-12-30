@@ -1,7 +1,7 @@
 //! The app's side of the per-machine Windows install (family ADR 0053 section 4), for every app that adopts it: what the
 //! updater's hand-off to `$INSTDIR\paddock-setup.exe apply-update` needs to know of this crate. `paddock-updater` cannot depend
 //! on `paddock-setup` (this crate depends on the updater for the signature check), so the app wires these in: the
-//! [`SetupContract`] (which path `apply-update` accepts, the sentence of each exit code), the installer lock and the install
+//! [`SetupContract`] (which path `apply-update` accepts), the installer lock and the install
 //! folder. One implementation for every app (rule 55); the app adds only `paddock_updater::tauri`'s elevator and administrator
 //! check, which need the Tauri adapter this crate does not link.
 
@@ -70,33 +70,6 @@ impl SetupContract for SetupFacts {
         crate::localpath::LocalPath::parse(path).map_err(|e| e.to_string())?;
         reparse_above(path, &is_reparse_point)
     }
-
-    /// Only `apply-update`'s own codes: usage (4), failed (5) and its refusals ([`Refusal::ALL`](crate::apply::Refusal::ALL)). Other codes belong to other commands
-    /// of the same program or to the installer's error levels (2 to 5 overlap), so an `apply-update` that returns one of them
-    /// has an unknown outcome and the next start settles it.
-    fn sentence(&self, code: i32) -> Option<String> {
-        use crate::exit::Exit;
-        let exit = match code {
-            4 => Exit::Usage,
-            5 => Exit::Failed,
-            c => Exit::Refused(crate::apply::Refusal::from_code(c)?),
-        };
-        Some(as_sentence(exit.sentence()))
-    }
-}
-
-/// The program's fragment as a sentence: a capital first letter and a full stop.
-fn as_sentence(text: &str) -> String {
-    let mut chars = text.chars();
-    let first = chars
-        .next()
-        .map(|c| c.to_uppercase().collect::<String>())
-        .unwrap_or_default();
-    let mut s = format!("{first}{}", chars.as_str());
-    if !s.ends_with(['.', '!', '?']) {
-        s.push('.');
-    }
-    s
 }
 
 /// The per-machine hand-off for `dir`, the folder of the running program, when `contract` accepts it (the elevator and the contract
@@ -204,45 +177,6 @@ mod windows {
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_apply_update_refusal_has_a_sentence_for_the_failed_state() {
-        for code in 20..=32 {
-            let s = SetupFacts
-                .sentence(code)
-                .unwrap_or_else(|| panic!("no sentence for exit {code}"));
-            assert!(
-                s.ends_with('.') && s.chars().next().unwrap().is_uppercase(),
-                "{code}: {s}"
-            );
-        }
-        assert_eq!(
-            SetupFacts.sentence(26).as_deref(),
-            Some("The downloaded update did not pass the signature check. Download it again.")
-        );
-        assert_eq!(
-            SetupFacts.sentence(31).unwrap(),
-            crate::apply::Refusal::InstallerEnded.sentence()
-        );
-        assert_eq!(SetupFacts.sentence(0), None, "success needs no sentence");
-        assert_eq!(SetupFacts.sentence(99), None);
-    }
-
-    #[test]
-    fn only_apply_updates_own_codes_have_sentences_the_others_are_unknown() {
-        assert_eq!(
-            SetupFacts.sentence(4).unwrap(),
-            "The setup program was started with wrong arguments."
-        );
-        assert_eq!(
-            SetupFacts.sentence(5).unwrap(),
-            "The setup program failed; the reason is in setup.log."
-        );
-        // 2, 3, 11 and 12 belong to guard, check-dir, stop-all and check-version, and 2 to 5 are also the installer's error levels.
-        for code in [1, 2, 3, 6, 11, 12, 34, -1] {
-            assert_eq!(SetupFacts.sentence(code), None, "exit {code}");
-        }
-    }
-
     struct Facts {
         roots: Vec<String>,
         canonical: String,
@@ -335,9 +269,6 @@ mod tests {
         }
         fn check_download(&self, _path: &str) -> Result<(), String> {
             Ok(())
-        }
-        fn sentence(&self, _code: i32) -> Option<String> {
-            None
         }
     }
 

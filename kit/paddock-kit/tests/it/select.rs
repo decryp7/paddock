@@ -1,0 +1,137 @@
+//! Text that a person may select and copy. It is only where a part says so.
+
+use gpui::component::input;
+use gpui::select::selectable;
+use gpui::test_support::{Page, start};
+use gpui::theme::{Accent, Look};
+use gpui::{
+    App, AppContext, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext, Window,
+    WindowOptions, div, px,
+};
+use std::cell::Cell;
+use std::rc::Rc;
+
+const PATH: &str = "/var/log/system.log";
+const TWICE: &str = "Said twice";
+const NEXT: &str = "Another program has the file open.";
+
+/// Something like a table with chosen rows: it has the keyboard and copies them itself.
+struct Texts {
+    rows: FocusHandle,
+    copied: Rc<Cell<usize>>,
+}
+
+impl Render for Texts {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // As wide as its words.
+        let line = || div().h(px(40.0)).flex();
+        let rows = line()
+            .debug_selector(|| "rows".into())
+            .track_focus(&self.rows)
+            .on_action(cx.listener(|texts, _: &input::Copy, _, _| texts.copied.set(texts.copied.get() + 1)))
+            .child("Rows");
+        div()
+            .size_full()
+            .child(rows)
+            .child(line().debug_selector(|| "plain".into()).child("Read just now"))
+            // In one element and with one id, by mistake.
+            .child(
+                div()
+                    .child(line().child(selectable("path", PATH)))
+                    .child(line().child(selectable("path", NEXT))),
+            )
+            .child(line().child(selectable("path", TWICE)))
+            .child(line().child(selectable("path", TWICE)))
+    }
+}
+
+#[expect(clippy::disallowed_methods, reason = "a window in memory, below the crate that opens windows")]
+fn shown(cx: &TestAppContext) -> (Page, Rc<Cell<usize>>, TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let of_the_rows = Rc::new(Cell::new(0));
+    let copied = of_the_rows.clone();
+    let open = |cx: &mut App| {
+        gpui::open_window(WindowOptions::default(), cx, move |_, cx| {
+            cx.new(|cx| Texts {
+                rows: cx.focus_handle(),
+                copied,
+            })
+        })
+        .detach();
+    };
+    cx.clone().update(open);
+    cx.run_until_parked();
+    (Page::new("texts", cx.windows()[0], &cx), of_the_rows, cx)
+}
+
+fn copied(cx: &TestAppContext) -> Option<String> {
+    let text = cx.read_from_clipboard().and_then(|c| c.text());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+    text.filter(|t| !t.is_empty())
+}
+
+#[gpui::test]
+fn text_is_selected_only_where_switched_on(cx: &mut TestAppContext) {
+    let (page, _, cx) = shown(cx);
+    // Ordinary text of a window.
+    page.drag("plain", 200.0, 0.0).press("secondary-c");
+    assert_eq!(copied(&cx), None);
+    // From the middle to far beyond the end.
+    page.drag(PATH, 400.0, 0.0).press("secondary-c");
+    let half = copied(&cx).unwrap();
+    assert!(PATH.ends_with(&half) && half.len() < PATH.len(), "{half}");
+    // Into ordinary text: only what may be selected is.
+    page.drag(PATH, 0.0, -40.0).press("secondary-c");
+    let start = copied(&cx).unwrap();
+    assert!(PATH.contains(&start), "{start}");
+    // A click elsewhere ends it.
+    page.click("plain").press("secondary-c");
+    assert_eq!(copied(&cx), None);
+}
+
+/// A drag from one into the next selects the end of the one and the beginning of the other.
+#[gpui::test]
+fn a_selection_goes_on_in_the_next_text(cx: &mut TestAppContext) {
+    let (page, _, cx) = shown(cx);
+    page.drag(PATH, 0.0, 40.0).press("secondary-c");
+    let both = copied(&cx).unwrap();
+    let (end, begin) = both.split_once('\n').unwrap();
+    assert!(PATH.ends_with(end) && NEXT.starts_with(begin), "{both}");
+}
+
+/// The same words twice with one id: they share a selection, and the window comes to rest.
+#[gpui::test]
+fn one_id_for_two_texts_does_not_draw_the_window_without_end(cx: &mut TestAppContext) {
+    let (page, _, cx) = shown(cx);
+    // Down into the first, then into the second of the two.
+    for down in [80.0, 120.0] {
+        page.drag(PATH, 0.0, down).press("secondary-c");
+        assert!(copied(&cx).unwrap().contains(NEXT));
+    }
+}
+
+/// Copy acts on what the person selected last, not on the rows that had the keyboard before.
+#[gpui::test]
+fn copy_takes_the_text_and_not_the_rows_beside_it(cx: &mut TestAppContext) {
+    let (page, of_the_rows, cx) = shown(cx);
+    page.click("rows").press("secondary-c");
+    assert_eq!((copied(&cx), of_the_rows.get()), (None, 1));
+    page.drag(PATH, 400.0, 0.0).press("secondary-c");
+    assert!(copied(&cx).is_some());
+    assert_eq!(of_the_rows.get(), 1);
+}
+
+#[gpui::test]
+fn the_other_button_offers_copy(cx: &mut TestAppContext) {
+    let (page, _, cx) = shown(cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("From elsewhere".into()));
+    page.click_other(PATH);
+    // Nothing is selected yet: the entry is there and takes nothing away.
+    page.click("Copy");
+    assert_eq!(copied(&cx).as_deref(), Some("From elsewhere"));
+    page.press("escape");
+    page.drag(PATH, 400.0, 0.0);
+    page.click_other(PATH);
+    page.click("Copy");
+    assert!(PATH.ends_with(&copied(&cx).unwrap()));
+}

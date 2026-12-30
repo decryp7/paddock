@@ -10,15 +10,14 @@ use crate::apply::{Refusal, RunId, copy_limit};
 use crate::log::{Clock, SetupLog, Sink};
 use crate::logfs::{FileLog, SystemClock};
 use paddock_env::held_lock::{HeldLock, Mode};
-use paddock_env::{There, there};
 use paddock_proc::cleanup::remove_dir_all_warn;
 use paddock_updater::packaging::Packaging;
 use paddock_updater::rules::{App, Update, decide};
-use paddock_updater::signature::{VerifyError, verify};
+use paddock_updater::signature::verify;
 use paddock_updater::{Product, UpdateKey};
 use semver::Version;
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
-use std::io::{self, Read, Seek};
+use std::io::{self, ErrorKind, Read, Seek};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -36,6 +35,8 @@ pub struct Handed {
     pub version: Version,
     /// The size that was announced.
     pub size: Option<u64>,
+    /// The user who asked, as the system says it. Only a file of theirs is read.
+    pub caller: u32,
 }
 
 /// What was built into this program.
@@ -47,7 +48,7 @@ pub struct Built {
     pub key: UpdateKey,
 }
 
-/// Why nothing was installed: the kind, which has an exit code, and what was seen.
+/// Why nothing was installed: the kind, which has an exit code, and what was seen, which is only for the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stopped {
     /// The kind.
@@ -56,11 +57,19 @@ pub struct Stopped {
     pub why: String,
 }
 
-fn stopped<E: std::fmt::Display>(refusal: Refusal, what: &str) -> impl Fn(E) -> Stopped + '_ {
+pub(super) fn stopped<E: std::fmt::Display>(
+    refusal: Refusal,
+    what: &str,
+) -> impl Fn(E) -> Stopped + '_ {
     move |why| Stopped {
         refusal,
         why: format!("{what}: {why}"),
     }
+}
+
+/// A step with a file that the system refused.
+fn io(what: &str) -> impl Fn(io::Error) -> Stopped + '_ {
+    move |why| stopped((&why).into(), what)(why)
 }
 
 /// Says whether a folder and all above it belong to root and only root may change them.
@@ -72,19 +81,26 @@ pub struct Updates(PathBuf);
 
 impl Updates {
     /// `<state>/<package>/updates`, made if it isn't there.
-    fn of(state: &Path, package: &str, of_root: OfRoot) -> Result<Updates, String> {
-        of_root(state)?;
+    fn of(state: &Path, package: &str, of_root: OfRoot) -> Result<Updates, Stopped> {
+        let changeable = stopped(Refusal::UpdatesFolder, "the updates folder");
+        of_root(state).map_err(&changeable)?;
         let home = state.join(package);
         let updates = home.join("updates");
         for folder in [&home, &updates] {
             match DirBuilder::new().mode(0o755).create(folder) {
-                Err(why) if why.kind() != io::ErrorKind::AlreadyExists => {
-                    return Err(format!("{} can't be made: {why}", folder.display()));
+                Err(why) if why.kind() != ErrorKind::AlreadyExists => {
+                    let full = Refusal::from(&why) == Refusal::DiskFull;
+                    let refusal = if full {
+                        Refusal::DiskFull
+                    } else {
+                        Refusal::NoFolder
+                    };
+                    return Err(stopped(refusal, "the updates folder can't be made")(why));
                 }
                 _ => {}
             }
         }
-        of_root(&updates)?;
+        of_root(&updates).map_err(&changeable)?;
         Ok(Updates(updates))
     }
 
@@ -157,9 +173,8 @@ pub fn apply(
 ) -> Result<(), Stopped> {
     let package = packages
         .owner(program)
-        .map_err(stopped(Refusal::InstallDir, "the installed package"))?;
-    let updates = Updates::of(state, &package, of_root)
-        .map_err(stopped(Refusal::UpdatesFolder, "the updates folder"))?;
+        .map_err(stopped(Refusal::NoPackage, "the installed package"))?;
+    let updates = Updates::of(state, &package, of_root)?;
     let place = FileLog::new(updates.at("setup.log"));
     let mut log = SetupLog::in_updates(&updates, place, SystemClock);
     let phase = log.begin("apply-update");
@@ -182,22 +197,16 @@ fn locked(
     log: &mut dyn Sink,
 ) -> Result<(), Stopped> {
     let held = updates.lock()?;
-    let io = |what| stopped::<io::Error>(Refusal::Io, what);
     updates
         .sweep(&held)
         .map_err(io("earlier updates can't be removed"))?;
     let run = Run::new(updates).map_err(io("no folder could be made"))?;
     let copy = run.0.join("update.deb");
-    let mut file = copied(&handed.file, &copy, copy_limit(handed.size))?;
+    let mut file = copied(handed, &copy)?;
     log.line("apply-update", "copied");
 
-    let signed = verify(&built.key, &mut file, &handed.signature, None).map_err(|why| {
-        let refusal = match why {
-            VerifyError::Io(_) => Refusal::Io,
-            _ => Refusal::SignatureInvalid,
-        };
-        stopped(refusal, "the signature")(why.into_update_error())
-    })?;
+    let signed = verify(&built.key, &mut file, &handed.signature, None)
+        .map_err(|why| stopped((&why).into(), "the signature")(why.into_update_error()))?;
     let inside = packages
         .inside(&copy)
         .map_err(stopped(Refusal::WrongProduct, "the package"))?;
@@ -225,7 +234,7 @@ fn locked(
         .map_err(io("the copy can't be made ready"))?;
     log.line("apply-update", "apt-get starts");
     let refused = stopped(Refusal::InstallerEnded, "the system");
-    packages.install(&copy).map_err(&refused)?;
+    packages.install(&copy)?;
     log.line("apply-update", "apt-get ended");
     let now = packages.installed(package).map_err(&refused)?;
     if now != handed.version {
@@ -234,25 +243,45 @@ fn locked(
     Ok(())
 }
 
-/// Copies `from`, which must be a file and no link, to the new file `to`, which only this user can read. Gives the copy back, to read it from
-/// its start.
-fn copied(from: &Path, to: &Path, limit: u64) -> Result<File, Stopped> {
-    let strange = |why: String| stopped(Refusal::SourceNotLocal, "the download")(why);
-    // Not waiting: opening a pipe would.
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(from);
-    let source = match there(opened) {
-        There::Yes(file) => file,
-        There::No => return Err(strange("it is not there".into())),
-        There::NotKnown(why) => return Err(strange(why.to_string())),
+/// The same words for whatever isn't a file of the caller's: who asks for `/root/secret` must not learn whether it is there.
+const NOT_THEIRS: &str = "it is no file of the caller's";
+
+/// Opens the download, when it is a file of the caller's with one name, and no link.
+fn opened(handed: &Handed) -> io::Result<Option<File>> {
+    let theirs = |file: &File| {
+        let about = file.metadata()?;
+        io::Result::Ok(about.is_file() && about.nlink() == 1 && about.uid() == handed.caller)
     };
-    let about = source.metadata().map_err(|why| strange(why.to_string()))?;
-    if !about.is_file() || about.nlink() != 1 {
-        return Err(strange("it is no file of its own".into()));
+    let looked_at = |flags| {
+        let mut way = OpenOptions::new();
+        way.read(true).custom_flags(libc::O_NOFOLLOW | flags);
+        way.open(&handed.file)
+    };
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        // It is looked at before it is opened for reading: some devices do something when they are opened, and a pipe waits.
+        let found = looked_at(libc::O_PATH)?;
+        if !theirs(&found)? {
+            return Ok(None);
+        }
+        File::open(format!("/proc/self/fd/{}", found.as_raw_fd())).map(Some)
     }
-    let io = |what| stopped::<io::Error>(Refusal::Io, what);
+    // Only for the tests on a Mac. No program of a package runs there.
+    #[cfg(not(target_os = "linux"))]
+    {
+        let found = looked_at(libc::O_NONBLOCK)?;
+        Ok(theirs(&found)?.then_some(found))
+    }
+}
+
+/// Copies the download to the new file `to`, which only this user can read. Gives the copy back, to read it from its start.
+fn copied(handed: &Handed, to: &Path) -> Result<File, Stopped> {
+    let limit = copy_limit(handed.size);
+    // conformance: dropped-error — the reason would tell the caller about a file that they can't see
+    let Ok(Some(source)) = opened(handed) else {
+        return Err(stopped(Refusal::SourceNotLocal, "the download")(NOT_THEIRS));
+    };
     let mut copy = OpenOptions::new()
         .read(true)
         .write(true)

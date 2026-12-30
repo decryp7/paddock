@@ -89,6 +89,12 @@ fn io(log: &mut dyn Sink, what: &str, e: impl std::fmt::Display) -> Refusal {
     Refusal::Io
 }
 
+/// As [`io`], and a full disk is told apart.
+fn write_failed(log: &mut dyn Sink, what: &str, why: &std::io::Error) -> Refusal {
+    io(log, what, why);
+    why.into()
+}
+
 fn squat(log: &mut dyn Sink, what: &str, e: CreateError) -> Refusal {
     match e {
         CreateError::Squatted => {
@@ -337,13 +343,13 @@ impl UpdatePort for Real<'_> {
                 break Err(Refusal::TooLarge);
             }
             if let Err(e) = out.write_all(&buf[..n]) {
-                break Err(io(&mut self.log, "write the staged copy", e));
+                break Err(write_failed(&mut self.log, "write the staged copy", &e));
             }
         };
         let result = result.and_then(|n| {
             out.sync_all()
                 .map(|_| n)
-                .map_err(|e| io(&mut self.log, "flush the staged copy", e))
+                .map_err(|e| write_failed(&mut self.log, "flush the staged copy", &e))
         });
         drop(out);
         drop(src);

@@ -17,7 +17,7 @@ const STEP: Duration = Duration::from_millis(150);
 #[derive(Clone)]
 pub struct Work {
     parts: Arc<paddock_health::Health>,
-    registry: Arc<JobRegistry>,
+    pub(crate) registry: Arc<JobRegistry>,
     /// How the parts stand.
     pub health: Entity<Health>,
     /// The long work.

@@ -23,6 +23,7 @@ futures.workspace = true
 image.workspace = true
 jiff.workspace = true
 log.workspace = true
+paddock-diag.workspace = true
 paddock-dialogs.workspace = true
 paddock-download.workspace = true
 paddock-env.workspace = true
@@ -67,6 +68,7 @@ windows-sys.workspace = true
 
 [dev-dependencies]
 paddock-testkit.workspace = true
+zip.workspace = true
 
 [[test]]
 name = "it"

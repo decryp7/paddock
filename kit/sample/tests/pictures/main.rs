@@ -17,7 +17,7 @@ use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, FakeClock, FakeToaster, List, Program};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
-use paddock_desktop::{crash, login, removal, settings, updates, windows};
+use paddock_desktop::{crash, login, removal, report, settings, updates, windows};
 use paddock_sample::{Charts, Main, Page, Tables, Workbench, workbench};
 use serde_json::json;
 use std::cell::OnceCell;
@@ -41,6 +41,7 @@ fn main() {
             ("a_menu_of_a_table_looks_as_stored", a_menu_of_a_table_looks_as_stored),
             ("the_workbench_looks_as_stored", the_workbench_looks_as_stored),
             ("the_popover_looks_as_stored", the_popover_looks_as_stored),
+            ("the_report_of_a_problem_looks_as_stored", the_report_of_a_problem_looks_as_stored),
             ("the_window_with_pages_looks_as_stored", the_window_with_pages_looks_as_stored),
             ("the_settings_look_as_stored", the_settings_look_as_stored),
             ("the_pages_of_the_settings_look_as_stored", the_pages_of_the_settings_look_as_stored),
@@ -312,6 +313,22 @@ fn the_pages_of_the_settings_look_as_stored() -> Result<(), NotMeasured> {
             studio.picture(window)?;
             is_as_stored(&format!("settings-{name}{end}"), &studio.picture(window)?)?;
         }
+        let install = updates::Failed::Install { version: "1.4.0".into() };
+        let declined = updates::Error::Refused {
+            refusal: updates::refusal::Refusal::Declined,
+            way: updates::packaging::Packaging::Deb,
+            detail: String::new(),
+        };
+        for (name, work, error) in [
+            ("install", install, declined),
+            ("check", updates::Failed::Check, updates::Error::Offline),
+        ] {
+            let failed = updates::Phase::Failed { work, error, info: None };
+            studio.update(|cx| updates::pretend(failed, cx));
+            let window = studio.update(|cx| windows::get("settings", cx)).unwrap();
+            studio.picture(window)?;
+            is_as_stored(&format!("settings-{name}-failed{end}"), &studio.picture(window)?)?;
+        }
         studio.update(|cx| windows::close("settings", cx));
     }
     Ok(())
@@ -357,6 +374,55 @@ fn about_and_the_news_look_as_stored() -> Result<(), NotMeasured> {
         is_as_stored(&format!("news{end}"), &studio.picture(window)?)?;
         for name in ["about", "news"] {
             studio.update(|cx| windows::close(name, cx));
+        }
+    }
+    Ok(())
+}
+
+/// What would be in the report, how it was saved, and why it was not.
+fn the_report_of_a_problem_looks_as_stored() -> Result<(), NotMeasured> {
+    let file = |name: &str, bytes, summary: &str| report::PreviewFile {
+        name: name.into(),
+        kind: report::FileKind::App,
+        bytes,
+        summary: summary.into(),
+    };
+    let reply = || report::PreviewReply {
+        token: "1".into(),
+        preview: report::Preview {
+            files: vec![
+                file("manifest.json", 1_420, "What the report holds"),
+                file("description.txt", 38, "Your description (38 characters)"),
+                file("system.json", 812, "The system, the memory and the processor"),
+                file("settings.json", 2_310, "Your settings"),
+                file("logs/sample.log", 1_840_000, "The last 2 MB of the log"),
+            ],
+            total_bytes: 1_844_580,
+            redactions: report::RedactionCounts {
+                secrets: 1,
+                home_paths: 214,
+                user_names: 12,
+                ..report::RedactionCounts::default()
+            },
+            notes: vec!["The agent's older log can't be read.".into()],
+        },
+    };
+    let saved = report::SaveOutcome::Saved(report::Saved {
+        path: "/Users/ann/Desktop/sample-report-2026-12-31.zip".into(),
+        bytes: 184_200,
+        files: 5,
+    });
+    let failed = report::SaveOutcome::Failed {
+        message: "The disk is full. Free some space, or choose another folder.".into(),
+    };
+    for (end, look) in looks() {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        for (name, ended) in [("", None), ("-saved", Some(&saved)), ("-failed", Some(&failed))] {
+            studio.update(|cx| drop(report::pretend(reply(), ended.cloned(), cx)));
+            let window = studio.update(|cx| windows::get("report", cx)).unwrap();
+            studio.picture(window)?;
+            is_as_stored(&format!("report{name}{end}"), &studio.picture(window)?)?;
+            studio.update(|cx| windows::close("report", cx));
         }
     }
     Ok(())

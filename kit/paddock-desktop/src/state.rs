@@ -7,6 +7,7 @@ use gpui::button::{Button, Kind};
 use gpui::component::scroll::ScrollableElement;
 use gpui::component::{Icon, IconName};
 use gpui::number::Region;
+use gpui::select::selectable;
 use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::{
@@ -176,7 +177,9 @@ fn above(id: &'static str, at: DateTime, why: Option<&Trouble>, buttons: Vec<But
     let line = theme.text.body.line;
     // A long reason scrolls, so that the value below it stays in sight. Half a line says that there is more.
     let reason = reason.map(|reason| {
-        let text = div().debug_selector(move || format!("{id}-reason-text")).child(reason);
+        let text = div()
+            .debug_selector(move || format!("{id}-reason-text"))
+            .child(selectable(id, reason));
         div()
             .debug_selector(move || format!("{id}-reason"))
             .text_color(c.text_muted)
@@ -316,6 +319,11 @@ impl RenderOnce for Instead {
                     };
                     Icon::new(icon).size(px(20.0)).text_color(color)
                 });
+                // A person who asks for help can send the reason.
+                let more = match &icon {
+                    Some(_) => selectable(id, more).into_any_element(),
+                    None => more.into_any_element(),
+                };
                 // The margins let a text stand in the middle, and begin at the top when there is too much of it.
                 let words = div()
                     .m_auto()

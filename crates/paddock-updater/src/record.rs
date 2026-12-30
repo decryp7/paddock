@@ -5,6 +5,8 @@
 //! read is something else: nothing is known then, so it is not written over.
 
 use crate::error::UpdateError;
+use crate::packaging::Packaging;
+use crate::refusal::Refusal;
 use paddock_env::{There, there};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -61,32 +63,43 @@ pub struct Handoff {
 pub struct FailedInstall {
     pub version: String,
     pub detail: String,
-    /// `declined` or `notInstalled` for a per-machine hand-off (shown with their own texts); none for the rest.
+    /// For [`UpdateError::Refused`]: the refusal's number and the package's note. Its words are made anew when it is shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
+    pub refused: Option<(i32, String)>,
 }
 
 impl FailedInstall {
     pub fn of(version: &str, e: &UpdateError) -> FailedInstall {
-        let (kind, detail) = match e {
-            UpdateError::Declined => (Some("declined"), String::new()),
-            UpdateError::NotInstalled { reason } => (Some("notInstalled"), reason.clone()),
+        let (refused, detail) = match e {
+            UpdateError::Refused {
+                refusal,
+                way,
+                detail,
+            } => (
+                Some((refusal.code(), way.note().to_string())),
+                detail.clone(),
+            ),
             other => (None, other.detail().unwrap_or_else(|| other.message())),
         };
         FailedInstall {
             version: clip(version),
             detail: clip(&detail),
-            kind: kind.map(String::from),
+            refused,
         }
     }
 
     pub fn error(&self) -> UpdateError {
-        match self.kind.as_deref() {
-            Some("declined") => UpdateError::Declined,
-            Some("notInstalled") => UpdateError::NotInstalled {
-                reason: self.detail.clone(),
+        let refused = self
+            .refused
+            .as_ref()
+            .and_then(|(code, note)| Some((Refusal::from_code(*code)?, Packaging::of_note(note)?)));
+        match refused {
+            Some((refusal, way)) => UpdateError::Refused {
+                refusal,
+                way,
+                detail: self.detail.clone(),
             },
-            _ => UpdateError::InstallFailed {
+            None => UpdateError::InstallFailed {
                 detail: format!("version {}: {}", self.version, self.detail),
             },
         }

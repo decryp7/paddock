@@ -462,7 +462,7 @@ fn new_list(list: &LocalPath) -> Result<appfiles::AppFiles, String> {
 
 /// Prints a refusal for the caller (the updater reads the exit code and shows the sentence; a person running it sees it).
 fn refused(r: crate::apply::Refusal) -> Exit {
-    say(r.sentence());
+    say(crate::apply::sentence(r));
     Exit::Refused(r)
 }
 

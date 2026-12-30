@@ -6,10 +6,12 @@
 use crate::error::{DEFAULT_MAX_DOWNLOAD_BYTES, UpdateError};
 use crate::install::{InstallInfo, InstallScope, InstallerLock};
 use crate::manifest::{self, MAX_MANIFEST_BYTES, Manifest, Platform, Target};
+use crate::packaging::Packaging;
 use crate::record::{FailedInstall, Handoff, RecordStore};
+use crate::refusal::Refusal;
 use crate::rules::is_newer;
 use crate::signature::{self, Product, UpdateKey, VerifyError};
-use crate::state::{self, Event, UpdateInfo, UpdatePhase};
+use crate::state::{self, Event, UpdateInfo, UpdatePhase, Work};
 use paddock_download::{Downloader, Get, Integrity, Request};
 use paddock_env::{There, there};
 use paddock_jobs::{CancelReason, CancelToken, JobContext, JobError, Phase};
@@ -349,6 +351,9 @@ impl Updater {
         let phase = match (available, failed, pending) {
             (false, _, _) => UpdatePhase::Unavailable,
             (true, Some(f), _) => UpdatePhase::Failed {
+                work: Work::Install {
+                    version: f.version.clone(),
+                },
                 error: f.error(),
                 info: None,
             },
@@ -722,47 +727,73 @@ impl Updater {
             self.apply_for(ticket, Event::Cancel, |_| {});
             JobError::Cancelled(reason)
         };
-        let mut req = Request::new(&found.platform.url, &dest, Integrity::Unpinned)
-            .map_err(|e| fail(UpdateError::from_download(&e)))?
-            .max_bytes(self.config.max_download_bytes);
-        if let Some(size) = found.platform.size {
-            req = req.size(size);
-        }
-        let downloaded = match self.downloader.download(ctx, &req) {
-            Ok(d) => d,
-            Err(paddock_download::DownloadError::Cancelled(reason)) => {
-                return Err(cancelled(reason));
-            }
-            Err(e) => return Err(fail(UpdateError::from_download(&e))),
+        let check = |bytes| {
+            ctx.phase(Phase::bytes(
+                SIGNATURE_PHASE,
+                "Checking the signature",
+                Some(bytes),
+            ));
+            signature::verify_file(
+                &key,
+                &dest,
+                &found.platform.signature,
+                &self.config.product,
+                &found.manifest.version,
+                Some(ctx),
+            )
         };
-        ctx.phase(Phase::bytes(
-            SIGNATURE_PHASE,
-            "Checking the signature",
-            Some(downloaded.bytes),
-        ));
-        match signature::verify_file(
-            &key,
-            &downloaded.path,
-            &found.platform.signature,
-            &self.config.product,
-            &found.manifest.version,
-            Some(ctx),
-        ) {
+        // An install that failed leaves the package there. It has to pass the same check as one that was just fetched.
+        let kept = match there(dest.metadata()) {
+            There::Yes(about) if about.is_file() => match check(about.len()) {
+                kept @ (Ok(_) | Err(VerifyError::Cancelled)) => Some((about.len(), kept)),
+                Err(why) => {
+                    log::info!(Why = why.into_update_error().to_string().as_str(); "update.download: the package that is there is not the right one, so it is fetched");
+                    remove(&dest);
+                    None
+                }
+            },
+            There::Yes(_) | There::No => None,
+            There::NotKnown(why) => {
+                log::warn!(
+                    "update.download: whether the package is there is not known, so it is fetched: {why}"
+                );
+                None
+            }
+        };
+        let (bytes, checked) = if let Some(kept) = kept {
+            kept
+        } else {
+            let mut req = Request::new(&found.platform.url, &dest, Integrity::Unpinned)
+                .map_err(|e| fail(UpdateError::from_download(&e)))?
+                .max_bytes(self.config.max_download_bytes);
+            if let Some(size) = found.platform.size {
+                req = req.size(size);
+            }
+            let downloaded = match self.downloader.download(ctx, &req) {
+                Ok(d) => d,
+                Err(paddock_download::DownloadError::Cancelled(reason)) => {
+                    return Err(cancelled(reason));
+                }
+                Err(e) => return Err(fail(UpdateError::from_download(&e))),
+            };
+            (downloaded.bytes, check(downloaded.bytes))
+        };
+        match checked {
             Ok(_) => {
-                log::info!(Bytes = downloaded.bytes, Ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX); "update.download verified; ready to install");
+                log::info!(Bytes = bytes, Ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX); "update.download verified; ready to install");
                 self.apply_for(ticket, Event::Downloaded(Ok(())), |inner| {
-                    inner.ready = Some(downloaded.path.clone())
+                    inner.ready = Some(dest.clone())
                 });
                 Ok(())
             }
             Err(VerifyError::Cancelled) => {
-                remove(&downloaded.path);
+                remove(&dest);
                 Err(cancelled(
                     ctx.cancel_token().reason().unwrap_or(CancelReason::User),
                 ))
             }
             Err(e) => {
-                remove(&downloaded.path);
+                remove(&dest);
                 Err(fail(e.into_update_error()))
             }
         }
@@ -965,7 +996,9 @@ impl Updater {
             }
             // A per-machine hand-off is written first: if the app is gone before it can see the outcome, the next start knows
             // an installer may be running or may have stopped (ADR 0053 section 4.1 step 2).
-            let handoff = self.config.scope == InstallScope::PerMachine;
+            // Without a lock to look at, the next start couldn't tell which.
+            let handoff =
+                self.config.scope == InstallScope::PerMachine && self.installer_lock.is_some();
             if handoff {
                 let version = version.clone();
                 self.records.note(
@@ -1079,8 +1112,11 @@ impl Updater {
         if !gone {
             return false;
         }
-        let error = UpdateError::NotInstalled {
-            reason: crate::install::installer_stopped(self.config.install_dir.as_deref()),
+        let error = UpdateError::Refused {
+            refusal: Refusal::InstallerEnded,
+            way: Packaging::Setup,
+            detail: (self.config.install_dir.as_ref())
+                .map_or(String::new(), |dir| dir.display().to_string()),
         };
         self.records
             .note("the next start shows this again", |r| r.handoff = None);
