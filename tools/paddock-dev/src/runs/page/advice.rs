@@ -45,7 +45,7 @@ pub fn section(report: &Report) -> Html {
 fn tips_of(report: &Report, advice: &Advice, tips: &[Tip]) -> Html {
     let looked = looked("Logs looked at", advice.logs);
     if tips.is_empty() {
-        let nothing = "No build that could have been there before the run and no place on a machine would have saved a minute or more.";
+        let nothing = "Nothing was found that would have saved a minute or more: no build before the run, and no more jobs at a time on a machine with room.";
         // says-none: the next sentence says how many logs were read for it
         return paragraph(words(format!("{nothing} {looked}")));
     }
@@ -56,38 +56,42 @@ fn tips_of(report: &Report, advice: &Advice, tips: &[Tip]) -> Html {
             1 => said(&first),
             _ => words(of),
         };
-        let mut line: Html = match &t.what {
+        let how_much: Html = match &t.saves {
+            // Whether it is a tip at all is not known, and this is why
+            Err(why) if matches!(t.what, What::PlaceNotKnown(_)) => [not_known(why), words(".")].into(),
+            Ok(s) => words(format!("the run would have ended {}.", s.words())),
+            Err(why) => [words("how much earlier the run would have ended is "), not_known(why), words(".")].into(),
+        };
+        match &t.what {
             What::Before(work) => [
-                words("This could have been done before the run began: "),
+                words("Had "),
                 said(work),
-                words(". "),
+                words(" been over before the run began, "),
+                how_much,
+                words(" "),
                 who,
-                words(" did it or waited for it. "),
+                words(" did it or waited for it."),
             ]
             .into(),
             What::Place(machine) => [
-                words("One more job at a time on "),
+                words("With one more job at a time on "),
                 said(machine),
-                words(": "),
+                words(", "),
+                how_much,
+                words(" "),
                 who,
-                words(" waited for a place there while the machine had room. "),
+                words(" waited for a place there, and the machine had room all that time."),
             ]
             .into(),
             What::PlaceNotKnown(machine) => [
                 who,
                 words(" waited for a place on "),
                 said(machine),
-                words(". Whether it had room for one more job is "),
+                words(". Whether it had room for one more job all that time is "),
+                how_much,
             ]
             .into(),
-        };
-        line.push(match &t.saves {
-            // Whether it is a tip at all is not known, and this is why
-            Err(why) if matches!(t.what, What::PlaceNotKnown(_)) => [not_known(why), words(".")].into(),
-            Ok(s) => words(format!("The run would have ended {}.", s.words())),
-            Err(why) => [words("How much it saves is "), not_known(why), words(".")].into(),
-        });
-        line
+        }
     };
     let mut out = list(tips.iter().take(MOST).map(line));
     out.push(more(tips.len()));
@@ -186,8 +190,8 @@ mod tests {
     fn each_advice_says_what_who_and_how_much() {
         let expected = "To be faster next time\n\
             Each for itself, worked out from the times of this run.\n\
-            This could have been done before the run began: building a 08324d2e91. 2 jobs did it or waited for it. The run would have ended 2.0 min to 4.0 min earlier.\n\
-            One more job at a time on mac: two waited for a place there while the machine had room. How much it saves is not known: no record.\n\
+            Had building a 08324d2e91 been over before the run began, the run would have ended 2.0 min to 4.0 min earlier. 2 jobs did it or waited for it.\n\
+            With one more job at a time on mac, how much earlier the run would have ended is not known: no record. two waited for a place there, and the machine had room all that time.\n\
             Logs looked at: 2 of 3.\n\
             Done more than once\n\
             The same step or result, from the same input.\n\
@@ -199,17 +203,14 @@ mod tests {
     #[test]
     fn a_machine_of_which_nobody_knows_whether_it_had_room_is_no_tip() {
         let text = page(|a| a.faster.as_mut().unwrap().as_mut().unwrap()[1].what = What::PlaceNotKnown("mac".into()));
-        let expected = "two waited for a place on mac. Whether it had room for one more job is not known: no record.\n";
-        assert!(text.contains(expected) && !text.contains("One more job at a time"), "{text}");
+        let expected = "two waited for a place on mac. Whether it had room for one more job all that time is not known: no record.\n";
+        assert!(text.contains(expected) && !text.contains("one more job at a time"), "{text}");
     }
 
     #[test]
     fn nothing_found_says_what_was_looked_at_and_nothing_read_is_not_nothing_found() {
         let none = page(|a| (a.faster, a.again) = (Some(Ok(Vec::new())), Vec::new()));
-        assert!(
-            none.contains("would have saved a minute or more. Logs looked at: 2 of 3."),
-            "{none}"
-        );
+        assert!(none.contains("on a machine with room. Logs looked at: 2 of 3."), "{none}");
         assert!(none.contains("Nothing was found. Records compared: 2 of 2."), "{none}");
         for (of, why) in [
             (3, "none of the jobs' records could be read"),
