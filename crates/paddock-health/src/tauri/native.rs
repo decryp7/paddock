@@ -52,8 +52,8 @@ impl<R: Runtime> Toaster for PluginToaster<R> {
         let n = self.0.notification();
         let mut builder = n
             .builder()
-            .title(&toast.title)
-            .body(&toast.body)
+            .title(toast.title.shown())
+            .body(toast.body.shown())
             .extra(PAYLOAD_KEY, toast.notice.0);
         if let Some(kind) = action_type_of(toast) {
             let id = kind.id().to_string();

@@ -288,7 +288,7 @@ fn the_system_shows_a_message_only_to_who_does_not_look(cx: &mut TestAppContext)
     app.post(message("quiet", NoticeSeverity::Error, "Quiet").quiet());
     app.post(message("health:index", NoticeSeverity::Error, "The index stopped"));
     let shown = app.system.shown();
-    let titles: Vec<&str> = shown.iter().map(|t| t.title.as_str()).collect();
+    let titles: Vec<&str> = shown.iter().map(|t| t.title.shown()).collect();
     assert_eq!(titles, ["The report failed", "The index stopped"]);
     assert_eq!(
         shown[0].buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(),
@@ -379,7 +379,7 @@ fn messages_held_in_quiet_hours_are_told_afterwards(cx: &mut TestAppContext) {
     assert!(app.system.shown().is_empty());
     app.settings.set(hours(false));
     app.wait(60_000);
-    let titles: Vec<String> = app.system.shown().into_iter().map(|t| t.title).collect();
+    let titles: Vec<String> = app.system.shown().into_iter().map(|t| t.title.shown().to_owned()).collect();
     assert_eq!(titles, ["2 notifications held during quiet hours"]);
     app.wait(600_000);
     assert_eq!(app.system.shown().len(), 1);
@@ -488,7 +488,7 @@ fn in_a_narrow_window_a_title_is_whole_or_can_be_shown(cx: &mut TestAppContext) 
         .enumerate()
     {
         let mut new = report(title);
-        new.title = title.to_owned();
+        new.title = title.into();
         app.post(new);
         let shows = |part: &str| app.main().shows(&format!("notice-{part}-{}", n + 1));
         assert_eq!((shows("whole"), shows("primary")), (cut, !cut), "{title}");

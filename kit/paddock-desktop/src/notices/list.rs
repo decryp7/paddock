@@ -111,7 +111,7 @@ impl List {
         if window.last_input_was_keyboard() && focuses.iter().any(|f| f.is_focused(window)) {
             self.scroll.scroll_to_item(place);
         }
-        let said = [Some(title.as_ref()), Some(notice.body.as_str()), Some(when.as_ref())];
+        let said = [Some(title.as_ref()), Some(notice.body.shown()), Some(when.as_ref())];
         let said: Vec<&str> = said.into_iter().flatten().filter(|s| !s.is_empty()).collect();
         let new = if notice.read {
             String::new()
@@ -135,7 +135,7 @@ impl List {
                     .child(title.clone()),
             )
             .when(!notice.body.is_empty(), |d| {
-                d.child(div().text_color(c.text_muted).child(notice.body.clone()))
+                d.child(div().text_color(c.text_muted).child(notice.body.shown().to_owned()))
             })
             .child(
                 div()

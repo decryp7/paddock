@@ -4,8 +4,10 @@
 //!
 //! Wire contract: `ui/projects/paddock-ui/shell/generated/health.ts` (generated from these types).
 
+use super::Words;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::fmt;
 
 /// Window-scoped messages kept per window (and saved with its project).
 pub const PROJECT_CAP: usize = 200;
@@ -83,12 +85,21 @@ pub enum NoticeScope {
 /// What a message's button does: a `type` the UI maps to a feature (an app's notification kinds name their actions)
 /// and its arguments, flat on the wire: `{"type": "viewJob", "jobId": 3}`. The UI never runs anything the engine did not
 /// offer here. The shell's own are [`NoticeAction::repair_service`] and [`NoticeAction::open_settings`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoticeAction {
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(flatten)]
     pub args: Map<String, Value>,
+}
+
+/// Without the values of its arguments: one may be a path.
+impl fmt::Debug for NoticeAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let args: Vec<_> = self.args.keys().collect();
+        let mut out = f.debug_struct("NoticeAction");
+        out.field("kind", &self.kind).field("args", &args).finish()
+    }
 }
 
 impl NoticeAction {
@@ -136,7 +147,7 @@ impl NoticeAction {
 
 /// What a message refers to.
 #[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoticeLink {
     /// The window it was posted for.
@@ -150,6 +161,17 @@ pub struct NoticeLink {
     pub path: Option<String>,
 }
 
+/// Without the path.
+impl fmt::Debug for NoticeLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = f.debug_struct("NoticeLink");
+        out.field("window", &self.window)
+            .field("job_id", &self.job_id)
+            .field("has_path", &self.path.is_some())
+            .finish()
+    }
+}
+
 /// One message.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,8 +180,10 @@ pub struct Notice {
     pub id: NoticeId,
     pub source: NoticeSource,
     pub severity: NoticeSeverity,
-    pub title: String,
-    pub body: String,
+    #[cfg_attr(test, ts(type = "string"))]
+    pub title: Words,
+    #[cfg_attr(test, ts(type = "string"))]
+    pub body: Words,
     /// A stable id of the wording, for translation later.
     #[serde(default)]
     pub code: Option<String>,
@@ -192,8 +216,8 @@ pub struct Notice {
 pub struct NewNotice {
     pub source: NoticeSource,
     pub severity: NoticeSeverity,
-    pub title: String,
-    pub body: String,
+    pub title: Words,
+    pub body: Words,
     pub code: Option<String>,
     pub primary: Option<NoticeAction>,
     pub secondary: Option<NoticeAction>,
@@ -214,14 +238,14 @@ impl NewNotice {
         cause: impl Into<String>,
         source: impl Into<NoticeSource>,
         severity: NoticeSeverity,
-        title: impl Into<String>,
+        title: impl Into<Words>,
         scope: NoticeScope,
     ) -> NewNotice {
         NewNotice {
             source: source.into(),
             severity,
             title: title.into(),
-            body: String::new(),
+            body: Words::default(),
             code: None,
             primary: None,
             secondary: None,
@@ -246,7 +270,7 @@ impl NewNotice {
         self
     }
 
-    pub fn body(mut self, body: impl Into<String>) -> NewNotice {
+    pub fn body(mut self, body: impl Into<Words>) -> NewNotice {
         self.body = body.into();
         self
     }
@@ -344,8 +368,8 @@ impl Centre {
         } else {
             key
         };
-        let title = one_line(&new.title, MAX_TITLE);
-        let body = one_line(&new.body, MAX_BODY);
+        let title = Words::from(one_line(new.title.shown(), MAX_TITLE));
+        let body = Words::from(one_line(new.body.shown(), MAX_BODY));
         let code = new.code.map(|c| clean(&c, MAX_KEY));
         let (primary, secondary, tertiary) = (
             new.primary.map(NoticeAction::bounded),
@@ -692,8 +716,11 @@ mod tests {
             0,
         );
         assert_eq!(p.notice.title, "Plugin quarantined");
-        assert_eq!(p.notice.body.chars().count(), MAX_BODY);
-        assert!(p.notice.body.ends_with("x\u{2026}"), "a cut text says so");
+        assert_eq!(p.notice.body.shown().chars().count(), MAX_BODY);
+        assert!(
+            p.notice.body.shown().ends_with("x\u{2026}"),
+            "a cut text says so"
+        );
         assert_eq!(p.notice.cause, "plugin:p");
         assert_eq!(p.notice.code.as_deref(), Some("plugin.quarantined"));
         c.post(
@@ -867,13 +894,7 @@ mod tests {
         assert_eq!(c.notices().len(), 1);
         let n = &c.notices()[0];
         assert_eq!(
-            (
-                n.id,
-                n.title.as_str(),
-                n.severity,
-                n.count,
-                n.cause.as_str()
-            ),
+            (n.id, n.title.shown(), n.severity, n.count, n.cause.as_str()),
             (
                 NoticeId(1),
                 "Worse",

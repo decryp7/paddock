@@ -113,7 +113,7 @@ fn an_outage_becomes_one_toast_with_a_repair_button_and_the_repair_runs_from_the
     outage(&r);
     let toast = r.toaster.shown().remove(0);
     assert_eq!(
-        (toast.title.as_str(), toast.cause.as_str()),
+        (toast.title.shown(), toast.cause.as_str()),
         ("The engine stopped.", "health:engine")
     );
     assert_eq!(toast.buttons.len(), 1);

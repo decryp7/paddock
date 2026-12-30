@@ -31,6 +31,12 @@ Conventional Commits; one semver tag for the whole repo.
   one, or one more than the limit. `launch::real` says the same of each path that isn't there or can't be reached; `existing` gives the ones that are there, as text.
   The apps with a web page drop such an address as before, and the log says why.
 
+### The log can't take what a message says (roadmap 1928)
+
+- `paddock-health`: the title and the text of a message are `Words`, which can hold the name of a file. `shown()` gives them for the screen. There is no `Display`, and
+  `Debug` gives only the length; `Debug` of an action or a link leaves out its values and its path. `NewNotice::new` and `body` take text as before, and the stored
+  file and the wire stay as they were.
+
 ### A tray menu can hold entries with a tick (roadmap 1928)
 
 - `paddock-window`: `TrayEntry::Check` and the helper `check` are new, for something that is on or off. An exhaustive `match` over `TrayEntry` needs an arm for it.

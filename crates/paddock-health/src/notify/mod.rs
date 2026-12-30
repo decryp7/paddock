@@ -18,6 +18,7 @@ pub mod health;
 pub mod os;
 pub mod persist;
 pub mod window;
+mod words;
 mod writer;
 
 use crate::Clock;
@@ -31,6 +32,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use writer::Debounced;
+
+pub use words::Words;
 
 /// The event a window hears when its list changed; its payload is a [`NoticesEvent`].
 pub const NOTIFICATIONS_EVENT: &str = "paddock://notifications";

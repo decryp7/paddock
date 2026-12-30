@@ -843,7 +843,7 @@ fn every_news_is_told_right_after_every_other(cx: &mut TestAppContext) {
             assert_eq!(heard.len(), wanted.len(), "{is} after {was}: {heard:?}");
             for (toast, (title, why)) in heard.iter().zip(wanted) {
                 assert!(
-                    toast.title.contains(title) && toast.body.contains(why),
+                    toast.title.shown().contains(title) && toast.body.shown().contains(why),
                     "{is} after {was}: {toast:?}"
                 );
             }
