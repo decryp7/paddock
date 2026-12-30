@@ -14,7 +14,7 @@ crates/pitwall-loopback  HTTP client that can only reach 127.0.0.1 (used to talk
 crates/pitwall-server    the windowless server: engines, library, serving, auth, HTTP APIs, management API
 app/src-tauri            the app without its window: live feed, tray, popup, chat, jobs, quit (the web window is gone, roadmap 1706)
 app/src                  the Angular UI (standalone components, signals, SignalStores)
-scripts/                 verify scripts for an installed copy, ci/ checks (icons, privacy); commit lint, latest.json, publish and bundle verify are the shared kit
+scripts/                 verify scripts for an installed copy, ci/ checks (privacy); commit lint, latest.json, publish and bundle verify are the shared kit
 docs/adr/                architecture decisions (index in docs/adr/README.md)
 docs/diagrams/           draw.io sources (.drawio) and exported SVGs; see design.md
 docs/screenshots/        UI screenshots (light and dark), produced by the Playwright capture

@@ -570,7 +570,7 @@ fn graph_every_declared_smoke_set_names_real_packages_and_phases() {
         }
         checked += 1;
     }
-    assert!(checked >= 8, "only {checked} smoke sets checked");
+    assert!(checked >= 7, "only {checked} smoke sets checked");
     // Positive control: a package that does not exist is found.
     assert_eq!(missing("crates", "package(=paddock-no-such-crate)"), ["paddock-no-such-crate"]);
 }

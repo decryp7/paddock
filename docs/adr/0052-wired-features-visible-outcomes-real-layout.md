@@ -16,6 +16,9 @@
   items it covers, C83, C84, C86, C89 and WP-B1 to WP-B3 stay as written here and in the work package table. Earlier text is
   history. Built on `fix/adr0052-report-only`; the 19 `dyno-v*` rows of C102 got the same treatment (ADR 0072 amendment of the
   same date; each such row names its `app`, and that app's release run prints one warning per row).
+- Amendment proposed 2026-12-30 (roadmap 1706): check C85 is gone. It read the web pages and the list of steps of the
+  installer test, and both go. `apps/pitwall/features.toml` stays as the list of what the GPUI version has to do again. Nothing checks today that each
+  feature names its test; the first GPUI app decides what does (roadmap 1597).
 - Date: 2026-11-04
 - Related: ER-14 / rule 7 (tests never touch the user's machine), ER-17 to ER-19 / rules 10 to 12 (long work off the UI
   thread, live progress, no UI timeouts), ER-21 / rule 40 (recurring bugs mean a missing design rule), ER-22 / rules 42
