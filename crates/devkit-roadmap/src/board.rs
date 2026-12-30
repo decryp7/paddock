@@ -7,7 +7,7 @@ use crate::beside::{Beside, Main, MainState, Mask, Repository, Shelf};
 use crate::cards::{Card, Link, LongNote, Place};
 use crate::entry::{Entry, Kind, State};
 use crate::links::{Places, To, in_address, pieces};
-use crate::page::{Attribute, Frame, Html, folded, jump, list};
+use crate::page::{Attribute, Frame, Html, Script, folded, jump, list};
 use crate::roadmap::{Refusal, Roadmap, counts};
 use crate::settings::Settings;
 use crate::sight::{Seen, Sight, Text};
@@ -25,7 +25,10 @@ const FRAME: Frame = Frame {
     mark: BOARD_MARK,
     title: "Roadmap board",
     look: include_str!("board.css"),
-    script: None,
+    script: Some(Script {
+        text: include_str!("board.js"),
+        sha256: "uVG8u42bfZgl4ChPQxwQPSt6KBsyhbxrpoYUGZPPuZc=",
+    }),
 };
 
 /// Where the page says what it does not know.

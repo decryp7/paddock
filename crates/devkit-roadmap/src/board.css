@@ -6,7 +6,7 @@ h1 { display: inline; font-size: 13px; font-weight: 600; }
 .now .mark { margin: 0 4px 0 0; }
 .facts, .jump { font-size: 13px; }
 .jump a { display: inline-block; padding: 6px 10px 6px 0; }
-.facts { margin: 8px 0; }
+.facts { margin: 8px 0; color: var(--soft); }
 header ul:not(.now) { margin: 0; padding: 0 0 0 20px; }
 a { color: var(--focus); }
 main { display: grid; gap: 10px; padding: 8px 12px 12px; align-items: start; grid-template-columns: minmax(0, 1fr); }
@@ -38,3 +38,10 @@ footer { padding: 0 12px 12px; }
   .whole { grid-column: 1 / -1; }
   section > details > ol { max-height: 75vh; overflow-y: auto; }
 }
+[hidden] { display: none !important; }
+.tools { margin: 6px 0; font-size: 13px; }
+.tools input { width: 100%; max-width: 420px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: inherit; font-size: 16px; }
+.tools .said { margin: 0 8px; }
+.topics { margin-top: 6px; }
+.topics button { margin: 0 6px 6px 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: inherit; cursor: pointer; }
+.topics button[aria-pressed="true"] { background: var(--you); color: var(--on-you); }

@@ -459,6 +459,7 @@ fn main_is_green_only_when_somebody_said_so() {
             .unwrap()
             .0;
         let foot = html.split_once("<footer>").unwrap().1;
+        let foot = foot.split_once("</footer>").unwrap().0;
         (line.to_string(), foot.to_string())
     };
     let one = |main| {
@@ -997,10 +998,11 @@ fn no_text_becomes_part_of_the_page() {
     let whole = made(&map(all.clone()), &s, None, &beside);
     let tagged = made(&map(all), &s, Some(BAD), &beside);
     for html in [&whole, &tagged].map(Board::only_for_this_machine) {
-        for tag in ["<script", "<img", "</p></head>"] {
+        for tag in ["<script>document", "<img", "</p></head>"] {
             assert!(!html.contains(tag), "{tag} got into the page");
         }
         assert_eq!(html.matches("</head>").count(), 1);
+        assert_eq!(html.matches("<script").count(), 1, "the page's own");
         assert!(!html.contains("\" onfocus=") && !html.contains("href=\"javascript"));
     }
     // The control: the texts are there, as texts, one for each place.
@@ -1405,4 +1407,84 @@ fn a_page_that_would_be_too_large_leaves_out_its_largest_parts_and_says_so() {
         refused.why.contains("and may have 1000") && refused.next.contains("Its largest parts are"),
         "{refused}"
     );
+}
+
+/// The file of the script, as it is in the page.
+fn script(html: &str) -> (&str, &str) {
+    let (before, rest) = html.split_once("<script>").unwrap();
+    let allowed = before.split_once("script-src 'sha256-").unwrap().1;
+    (
+        rest.split_once("</script>").unwrap().0,
+        allowed.split_once('\'').unwrap().0,
+    )
+}
+
+/// The browser runs the script only when its text has the hash in the head, and then it is the only one.
+#[test]
+fn the_one_script_has_the_hash_that_the_page_allows() {
+    use base64::Engine;
+    use sha2::Digest;
+    let html = page(&busy(), &ann(), None);
+    let (text, allowed) = script(&html);
+    let real = sha2::Sha256::digest(text.as_bytes());
+    let real = base64::engine::general_purpose::STANDARD.encode(real);
+    assert_eq!(
+        allowed, real,
+        "src/board.js was changed: try search, topics and jumps by hand in a browser, for no test does that; then write this into board.rs"
+    );
+    assert_eq!(
+        (
+            html.matches("<script").count(),
+            html.matches("script-src").count()
+        ),
+        (1, 1)
+    );
+}
+
+/// The script loads nothing and writes no markup, and it can't end its own element.
+#[test]
+fn the_script_loads_nothing_and_writes_no_markup() {
+    let html = page(&busy(), &ann(), None);
+    let (text, _) = script(&html);
+    for word in [
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacent",
+        "document.write",
+        "eval",
+        "Function",
+        "import",
+        "fetch",
+        "XMLHttp",
+        "WebSocket",
+        "http",
+        "postMessage",
+        "storage",
+        "cookie",
+        "<!--",
+        "</",
+    ] {
+        assert!(!text.contains(word), "{word}");
+    }
+    assert!(text.is_ascii(), "it means the same in every encoding");
+}
+
+/// Without the script nothing is missing: every card, every jump and every number is in the page, nothing is hidden, and no part of the
+/// page waits for the script.
+#[test]
+fn the_page_is_complete_without_its_script() {
+    let html = page(&busy(), &ann(), None);
+    let (text, _) = script(&html);
+    let without = html.replace(text, "");
+    let body = without.split_once("<body>").unwrap().1;
+    for id in busy().all().map(|e| e.id) {
+        assert!(card(body, id).contains(&format!("entry {id}")));
+    }
+    for sign in [" hidden", "<input", "<button", "<noscript", "onclick"] {
+        assert!(!body.contains(sign), "{sign}");
+    }
+    // What the script looks for is there.
+    for part in ["<main>", "<p class=\"jump\">", "<ol tabindex=\"0\">"] {
+        assert!(body.contains(part), "{part}");
+    }
 }
