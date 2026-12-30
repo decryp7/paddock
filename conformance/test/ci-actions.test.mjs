@@ -1823,7 +1823,7 @@ test('only a tag run builds ./dev from source: never `inputs.release` (decision 
     assert.match(job.text, TAG_ONLY, `ci.yml:${job.id}: only a run for a tag builds the tool from source`);
     tagJobs += 1;
   }
-  assert.equal(tagJobs, 5, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: three that take a host slot, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); tools (`./dev ci run`) and conformance set it on their ./dev steps only (WP-3 review), the app legs on the steps that make ./dev');
+  assert.equal(tagJobs, 4, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: two that take a host slot, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); tools (`./dev ci run`) and conformance set it on their ./dev steps only (WP-3 review), the app legs and the kit on the steps that make ./dev');
   const root = join(PADDOCK, '.gitea');
   const texts = [...workflowTexts()].map(([f, t]) => [f, t]);
   for (const d of names) {
