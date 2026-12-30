@@ -3,7 +3,7 @@
 //! in `debrief-plugin-e2e`, which can build a plugin program).
 
 use super::commands::checks::{check_digest, check_id, permissions};
-use super::commands::{installed_dto, list};
+use super::commands::{installed_dto, list, remove_stopped};
 use super::dto::*;
 use super::trust_section::parse_keys;
 use super::{Installed, TrustSection};
@@ -48,6 +48,20 @@ fn arguments_are_checked() {
     let p = permissions(&[PermissionDto::Network, PermissionDto::Network, PermissionDto::RunPrograms]).unwrap();
     assert_eq!(p, [Permission::Network, Permission::RunPrograms]);
     assert!(permissions(&[PermissionDto::Network; 9]).is_err());
+}
+
+#[test]
+fn a_plugin_is_stopped_before_it_is_removed() {
+    for expected in [Ok(true), Ok(false), Err("the record can't be removed")] {
+        let taken = std::cell::RefCell::new(Vec::new());
+        let remove = || {
+            taken.borrow_mut().push("remove");
+            expected.map_err(crate::CmdError::failed)
+        };
+        let end = remove_stopped(|| taken.borrow_mut().push("stop"), remove);
+        assert_eq!(end.map_err(|e| e.message), expected.map_err(String::from));
+        assert_eq!(taken.into_inner(), ["stop", "remove"]);
+    }
 }
 
 #[test]

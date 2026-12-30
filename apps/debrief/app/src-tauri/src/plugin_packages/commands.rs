@@ -210,15 +210,23 @@ pub async fn plugin_package_install(
     ))
 }
 
+/// Ends the plugin's process and only then takes the plugin out: it must not go on running from files that are removed.
+pub(super) fn remove_stopped(stop: impl FnOnce(), remove: impl FnOnce() -> CmdResult<bool>) -> CmdResult<bool> {
+    stop();
+    remove()
+}
+
 /// Removes an installed plugin (its process stops; its files go at the next start). Returns whether it was
 /// installed.
 #[tauri::command]
 pub async fn plugin_package_remove(state: State<'_, AppState>, op: crate::activity::OpId, id: String) -> CmdResult<bool> {
     check_id(&id)?;
-    if let Some((_, Ok(p))) = state.installed.loaded.get(&id) {
-        p.shutdown();
-    }
-    let removed = dir(&state.installed)?.remove(&id).map_err(cmd_error)?;
+    let stop = || {
+        if let Some((_, Ok(p))) = state.installed.loaded.get(&id) {
+            p.shutdown();
+        }
+    };
+    let removed = remove_stopped(stop, || dir(&state.installed)?.remove(&id).map_err(cmd_error))?;
     if removed {
         update_store_worker(&state);
         log::info!(Plugin = id.as_str(); "Plugin removed");
