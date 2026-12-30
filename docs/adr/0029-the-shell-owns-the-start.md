@@ -1,6 +1,8 @@
 # 29. The shell owns the start: the tray and the main window open after every plugin is set up
 
 - Status: Accepted (2026-10-29), by the user, after independent review rounds 1–2
+- Remark of 30 December 2026, proposed: the check C50 named below went with Tauri (roadmap 1706); docs/gates.toml says what took its place. The decision
+  itself is unchanged here.
 - Date: 2026-10-29
 - Related: ER-11, ER-14, ER-21 (recurring bugs mean a missing design rule), rules 40, 42, 43; ADR 0012 (the app shell),
   ADR 0026 (the shared dialog API); lesson "a window built inside a plugin hook deadlocks the main thread" (2026-10-29)
