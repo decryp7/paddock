@@ -158,8 +158,11 @@ mod tests {
         assert_eq!(
             (named.data(), named.cache(), named.logs()),
             (
+                // conformance: abs-path — a path of another system as text; nothing here asks this system about it
                 Path::new("/named"),
+                // conformance: abs-path — a path of another system as text; nothing here asks this system about it
                 Path::new("/named/cache"),
+                // conformance: abs-path — a path of another system as text; nothing here asks this system about it
                 Path::new("/named/logs")
             )
         );
@@ -172,6 +175,7 @@ mod tests {
     fn the_apps_own_override_moves_it_too() {
         let moved = on(Os::Linux, &here().with("PITWALL_HOME", "/moved")).unwrap();
         assert_eq!(moved.source(), Source::Override);
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
         assert_eq!(moved.data(), Path::new("/moved/data/agent"));
     }
 
