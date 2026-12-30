@@ -9,7 +9,7 @@ use gpui::text::t;
 use gpui::{AnyWindowHandle, App, Entity, Global, Render, SharedString, Task, Window, WindowId, WindowOptions};
 use std::any::TypeId;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 /// A window that was opened.
@@ -69,6 +69,8 @@ struct Windows {
     named: HashMap<SharedString, Named>,
     /// What decides whether a window may close.
     asks: HashMap<WindowId, MayClose>,
+    /// Holds something while the program is ending.
+    ending: Weak<()>,
 }
 
 type MayClose = Rc<dyn Fn(&mut Window, &mut App) -> Option<Task<bool>>>;
@@ -227,8 +229,15 @@ pub(crate) fn finish_now(cx: &mut App) {
 
 /// Ends the program with `then`, once every window may close ([`before_close`]) every file that is being saved ([`crate::save`]) is
 /// there, and every change of a setting and of the layout is stored. When one window
-/// stays, or the person doesn't want to lose what can't be stored, nothing happens.
+/// stays, or the person doesn't want to lose what can't be stored, nothing happens. While one end is under way, another joins it: it does
+/// nothing of its own.
 pub fn end(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    let ending = &mut cx.default_global::<Windows>().ending;
+    if ending.upgrade().is_some() {
+        return log::info!("the program is ending already");
+    }
+    let under_way = Rc::new(());
+    *ending = Rc::downgrade(&under_way);
     let asks = asks(cx);
     cx.spawn(async move |cx| {
         for (window, may) in asks {
@@ -240,10 +249,17 @@ pub fn end(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
             }
         }
         cx.update(|cx| crate::settings::settled(cx)).await;
-        // A file that is saved notes its folder in the layout, so the layout is last.
-        if crate::save::may_end(cx).await && crate::layout::may_end(cx).await {
-            cx.update(then);
+        // A file that is saved notes its folder in the layout, so the layout is last. A new file may have begun by then.
+        loop {
+            if !crate::save::may_end(cx).await || !crate::layout::may_end(cx).await {
+                return;
+            }
+            if !cx.update(crate::save::is_running) {
+                break;
+            }
         }
+        drop(under_way);
+        cx.update(then);
     })
     .detach();
 }

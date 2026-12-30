@@ -33,14 +33,32 @@ struct OnItsWay {
     failed: Rc<Cell<bool>>,
 }
 
-/// Waits for the files that are being saved before the program ends. For one that takes long the person decides; false: the program stays.
+/// Whether a file is on its way.
+pub(crate) fn is_running(cx: &mut App) -> bool {
+    next(cx).is_some()
+}
+
+/// The first file that is on its way still. Only those that are done leave the list.
+fn next(cx: &mut App) -> Option<OnItsWay> {
+    let running = &mut cx.default_global::<Running>().0;
+    running.retain(|file| file.done.clone().now_or_never().is_none());
+    running.first().cloned()
+}
+
+/// Nobody waits for them any more.
+fn forget(cx: &mut App) {
+    cx.default_global::<Running>().0.clear();
+}
+
+/// Waits for the files that are being saved before the program ends, also for one that begins meanwhile. For one that takes long the person
+/// decides; false: the program stays.
 pub(crate) async fn may_end(cx: &mut AsyncApp) -> bool {
-    let running = cx.update(|cx| std::mem::take(&mut cx.default_global::<Running>().0));
-    for file in &running {
+    while let Some(file) = cx.update(next) {
         while let Either::Right(_) = select(file.done.clone(), cx.background_executor().timer(PATIENCE)).await {
             let nobody = cx.update(|cx| cx.windows().is_empty());
             if nobody {
                 log::error!("the program ends while a file is being saved, and there is no window to ask over");
+                cx.update(forget);
                 return true;
             }
             // Its own question is open already.
@@ -58,13 +76,10 @@ pub(crate) async fn may_end(cx: &mut AsyncApp) -> bool {
             match asked.await {
                 Ok(Some(_)) => {
                     log::warn!("the program ends while a file is being saved; the person wanted it");
+                    cx.update(forget);
                     return true;
                 }
-                Ok(None) if file.done.clone().now_or_never().is_none() => {
-                    // It is waited for at the next end too.
-                    cx.update(|cx| cx.default_global::<Running>().0.extend(running.iter().cloned()));
-                    return false;
-                }
+                Ok(None) if file.done.clone().now_or_never().is_none() => return false,
                 // It is there by now; or another dialog came first, and it is asked again.
                 Ok(None) | Err(_) => {}
             }
@@ -133,9 +148,7 @@ async fn run(
                     on_its_way = Some(done);
                     let (done, failed) = (ended.shared(), failed.clone());
                     cx.update(|cx| {
-                        let running = &mut cx.default_global::<Running>().0;
-                        running.retain(|file| file.done.clone().now_or_never().is_none());
-                        running.push(OnItsWay { done, failed });
+                        cx.default_global::<Running>().0.push(OnItsWay { done, failed });
                     });
                 }
                 let (to, make) = (place.clone(), make.take());
@@ -229,54 +242,99 @@ mod tests {
         assert_eq!(file_name(" .. "), "file");
         assert_eq!(file_name("Übersicht é.csv"), "Übersicht é.csv");
     }
-    struct Main;
 
-    impl gpui::Render for Main {
-        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-            crate::frame::Frame::new("Main")
+    #[cfg(feature = "test-support")]
+    mod at_the_end {
+        use super::*;
+
+        struct Main;
+
+        impl gpui::Render for Main {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+                crate::frame::Frame::new("Main")
+            }
         }
-    }
 
-    /// A file on a server that doesn't answer. A test can't hold up the real writing, so only its end is played here.
-    #[gpui::test]
-    fn the_person_decides_about_a_file_that_takes_long(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
-        let cx = gpui::test_support::start(cx, gpui::theme::Look::new(gpui::theme::Accent::GRAPHITE), |_| {});
-        let options = crate::frame::window_options();
-        cx.update(|cx| drop(crate::windows::show("main", options, cx, |_, cx| cx.new(|_| Main))));
-        cx.run_until_parked();
-        let Some(main) = cx.read(|cx| crate::windows::get("main", cx)) else {
-            panic!("no window")
-        };
-        let (writing, done) = oneshot::channel::<()>();
-        let file = OnItsWay {
-            done: done.shared(),
-            failed: Rc::default(),
-        };
-        cx.update(|cx| cx.default_global::<Running>().0.push(file));
-        let end = || {
-            let ended = Rc::<Cell<bool>>::default();
-            let tell = ended.clone();
-            cx.clone().update(|cx| crate::windows::end(cx, move |_| tell.set(true)));
-            cx.executor().advance_clock(PATIENCE);
+        /// A file on a server that doesn't answer. A test can't hold up the real writing, so only its end is played here.
+        #[gpui::test]
+        fn the_person_decides_about_a_file_that_takes_long(cx: &mut gpui::TestAppContext) {
+            use gpui::AppContext;
+            let cx = gpui::test_support::start(cx, gpui::theme::Look::new(gpui::theme::Accent::GRAPHITE), |_| {});
+            let options = crate::frame::window_options();
+            cx.update(|cx| drop(crate::windows::show("main", options, cx, |_, cx| cx.new(|_| Main))));
             cx.run_until_parked();
-            let question = cx.read(|cx| crate::dialogs::blocking(main.window_id(), cx));
-            (ended, question.map(|q| gpui::test_support::Page::new("question", q, &cx)))
-        };
-        // Escape: the program stays, and asks again the next time.
-        for (key, ends) in [("escape", false), ("quit", true)] {
-            let (ended, question) = end();
-            assert!(!ended.get());
-            let Some(question) = question else { panic!("nobody is asked") };
-            if ends {
-                question.click(key)
-            } else {
-                question.press(key)
+            let Some(main) = cx.read(|cx| crate::windows::get("main", cx)) else {
+                panic!("no window")
             };
-            cx.run_until_parked();
-            assert_eq!(ended.get(), ends);
+            let (writing, done) = oneshot::channel::<()>();
+            let file = OnItsWay {
+                done: done.shared(),
+                failed: Rc::default(),
+            };
+            cx.update(|cx| cx.default_global::<Running>().0.push(file));
+            let end = || {
+                let ended = Rc::<Cell<bool>>::default();
+                let tell = ended.clone();
+                cx.clone().update(|cx| crate::windows::end(cx, move |_| tell.set(true)));
+                cx.executor().advance_clock(PATIENCE);
+                cx.run_until_parked();
+                let question = cx.read(|cx| crate::dialogs::blocking(main.window_id(), cx));
+                (ended, question.map(|q| gpui::test_support::Page::new("question", q, &cx)))
+            };
+            // Escape: the program stays, and asks again the next time.
+            for (key, ends) in [("escape", false), ("quit", true)] {
+                let (ended, question) = end();
+                assert!(!ended.get());
+                let Some(question) = question else { panic!("nobody is asked") };
+                if ends {
+                    question.click(key)
+                } else {
+                    question.press(key)
+                };
+                cx.run_until_parked();
+                assert_eq!(ended.get(), ends);
+            }
+            drop(writing);
+            assert!(end().0.get(), "nothing is on its way any more");
         }
-        drop(writing);
-        assert!(end().0.get(), "nothing is on its way any more");
+
+        /// The person is impatient, and saves once more meanwhile.
+        #[gpui::test]
+        fn a_second_quit_joins_the_first(cx: &mut gpui::TestAppContext) {
+            use gpui::AppContext;
+            let cx = gpui::test_support::start(cx, gpui::theme::Look::new(gpui::theme::Accent::GRAPHITE), |_| {});
+            let options = crate::frame::window_options();
+            cx.update(|cx| drop(crate::windows::show("main", options, cx, |_, cx| cx.new(|_| Main))));
+            cx.run_until_parked();
+            let save = || {
+                let (writing, done) = oneshot::channel::<()>();
+                let file = OnItsWay {
+                    done: done.shared(),
+                    failed: Rc::default(),
+                };
+                cx.clone().update(|cx| cx.default_global::<Running>().0.push(file));
+                writing
+            };
+            let ended = Rc::<Cell<u32>>::default();
+            let end = || {
+                let tell = ended.clone();
+                cx.clone().update(|cx| crate::windows::end(cx, move |_| tell.set(tell.get() + 1)));
+                cx.run_until_parked();
+            };
+            let first = save();
+            end();
+            end();
+            assert_eq!(ended.get(), 0, "a file is being written");
+            let second = save();
+            drop(first);
+            cx.run_until_parked();
+            assert_eq!(ended.get(), 0, "one that began later is being written");
+            drop(second);
+            cx.run_until_parked();
+            assert_eq!(ended.get(), 1);
+            // The program that stayed can be asked again.
+            end();
+            assert_eq!(ended.get(), 2);
+        }
     }
 }

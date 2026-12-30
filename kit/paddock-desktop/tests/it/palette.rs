@@ -211,12 +211,36 @@ fn what_was_used_lately_stands_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn while_it_is_open_the_keys_of_the_commands_wait(cx: &mut TestAppContext) {
+fn a_command_from_elsewhere_closes_it_and_runs(cx: &mut TestAppContext) {
     let app = App::new(cx, false, None);
     app.page.press("secondary-shift-p secondary-d");
-    assert_eq!((app.ran(), app.page.shows("palette")), (vec![], true));
-    app.page.press("escape secondary-d");
-    assert_eq!(app.ran(), ["dark"]);
+    assert_eq!((app.ran(), app.page.shows("palette")), (vec!["dark"], false), "by its keys");
+    app.page.press("secondary-shift-p");
+    let action = app
+        .cx
+        .read(|cx| cx.get_menus())
+        .unwrap()
+        .into_iter()
+        .flat_map(|m| m.items)
+        .find_map(|item| match item {
+            gpui::OwnedMenuItem::Action { name, action, .. } if name == "Dark theme" => Some(action),
+            _ => None,
+        });
+    app.cx.update(|cx| cx.dispatch_action(&*action.unwrap()));
+    app.cx.run_until_parked();
+    assert_eq!(
+        (app.ran(), app.page.shows("palette")),
+        (vec!["dark"], false),
+        "by the system's menu bar"
+    );
+}
+
+#[gpui::test]
+fn a_long_text_stays_in_the_window(cx: &mut TestAppContext) {
+    let app = App::new(cx, false, None);
+    app.page.press("secondary-shift-p").type_text(&"zq ".repeat(1500));
+    assert!(app.page.bounds("palette-says").unwrap().size.height <= px(80.0));
+    assert!(app.page.bounds("palette").unwrap().bottom() <= px(600.0));
 }
 
 /// The person answers first. The palette stands in the window that waits, and a command would run behind the question.

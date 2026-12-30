@@ -130,11 +130,33 @@ fn find(things: &[Thing], asked: &str, lately: &[String]) -> Found {
             return Found::default();
         }
     };
-    Found {
+    let mut found = Found {
         guessed: !matches.is_empty() && matches.iter().all(|m| m.how == How::Typo),
         places: matches.iter().filter_map(|m| place(&m.id)).collect(),
         lately: 0,
+    };
+    // The search looks inside a word from three letters on. Some scripts put no space between words, and one letter can be a word there.
+    if !asked.is_ascii() {
+        let wanted = asked.to_lowercase();
+        let inside: Vec<_> = (0..things.len())
+            .filter(|i| things[*i].label.to_lowercase().contains(&wanted) && !found.places.contains(i))
+            .collect();
+        if found.guessed && !inside.is_empty() {
+            found = Found::default();
+        }
+        found.places.extend(inside);
+        found.places.truncate(MOST.1);
     }
+    found
+}
+
+/// What was typed, short enough to be said again.
+fn short(asked: &str) -> String {
+    let mut short: String = asked.chars().take(40).collect();
+    if short.len() < asked.len() {
+        short.push('…');
+    }
+    short
 }
 
 /// The parts of the label that were typed: at the start of a word, else inside one.
@@ -195,7 +217,14 @@ impl Palette {
         let pressed = keys::first(&input.focus_handle(cx), window, cx, Self::key);
         let lately = layout::get(KEPT, cx).and_then(|kept| {
             let ids = kept["lately"].as_array()?.iter();
-            Some(ids.filter_map(|id| Some(id.as_str()?.to_owned())).take(MOST.0).collect())
+            let mut lately: Vec<String> = Vec::new();
+            for id in ids.filter_map(|id| id.as_str()) {
+                if !lately.iter().any(|known| known == id) {
+                    lately.push(id.to_owned());
+                }
+            }
+            lately.truncate(MOST.0);
+            Some(lately)
         });
         Self {
             input,
@@ -443,7 +472,7 @@ impl Palette {
                 .px(look.space.s3)
                 .py(look.space.s2)
                 .text_color(c.text_muted)
-                .child(SharedString::from(says.replace("{asked}", &asked)))
+                .child(SharedString::from(says.replace("{asked}", &short(&asked))))
         });
         let list = div()
             .id("palette-list")
@@ -477,14 +506,17 @@ impl Palette {
             .border_color(c.border_strong)
             .bg(look.menu_fill())
             .shadow_lg()
+            .overflow_hidden()
+            .max_h(room.height - look.layout.title_bar_height - look.space.s4 * 2.0)
             .text_size(look.text.body.size)
             .line_height(look.text.body.line)
             .occlude()
-            // The keys of the other commands wait.
-            .on_action(cx.listener(|_, run: &menus::Run, _, cx| {
-                if OWN.contains(&run.id.as_str()) {
-                    cx.propagate();
+            // By its keys, or in the system's menu bar.
+            .on_action(cx.listener(|palette, run: &menus::Run, window, cx| {
+                if !OWN.contains(&run.id.as_str()) {
+                    palette.close(window, cx);
                 }
+                cx.propagate();
             }))
             .child(field)
             .children(says)
@@ -543,6 +575,7 @@ mod tests {
             thing("dark", Some("View"), "Dark theme"),
             thing("compact", Some("Density"), "Compact"),
             thing("overview", Some("Window"), "Overview"),
+            thing("open", None, "打开设置"),
         ]
     }
 
@@ -569,13 +602,17 @@ mod tests {
             assert_eq!((ids.first().map(String::as_str), guessed), (Some(first), false), "{asked}: {ids:?}");
         }
         assert_eq!(found("setings", &[]), (vec!["settings".into()], true));
+        // Without spaces between the words.
+        for asked in ["设置", "设", "打"] {
+            assert_eq!(found(asked, &[]), (vec!["open".into()], false), "{asked}");
+        }
         assert_eq!(found("something else", &[]), (vec![], false));
     }
 
     #[test]
     fn without_a_text_the_ones_used_lately_come_first() {
         let (ids, _) = found("", &["compact", "gone in this version", "report"]);
-        assert_eq!(ids, ["compact", "report", "settings", "dark", "overview"]);
+        assert_eq!(ids, ["compact", "report", "settings", "dark", "overview", "open"]);
         assert_eq!(find(&things(), "", &["dark".into()]).lately, 1);
     }
 
