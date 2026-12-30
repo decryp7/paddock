@@ -22,14 +22,13 @@ use gpui::{
 use paddock_env::{AppDirs, AppId};
 use paddock_log::{LogConfig, LogHandle, Logging};
 use paddock_startup::lifecycle::{InstanceScope, Lifecycle, Start};
-use paddock_window::launch::{LaunchArgs, existing, parse_args, parse_link, wants_single_instance};
+use paddock_window::launch::{DeepLink, LaunchArgs, parse_args, parse_file, parse_link, real, wants_single_instance};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 pub use paddock_startup::lifecycle;
 pub use paddock_startup::safe_mode::Mode;
-pub use paddock_window::launch::OpenRequest;
 
 /// How long a start waits for a program that is just starting or ending.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -52,10 +51,26 @@ pub struct Spec {
     pub schemes: &'static [&'static str],
 }
 
-/// Files and links to open.
+/// What to open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenRequest {
+    /// Every path is there and complete.
+    pub paths: Vec<PathBuf>,
+    /// Links of the program's own.
+    pub links: Vec<DeepLink>,
+}
+
+impl OpenRequest {
+    /// Whether there is nothing to open.
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty() && self.links.is_empty()
+    }
+}
+
+/// What a start asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Open {
-    /// What to open. Every path is there and complete.
+    /// The files and links.
     pub what: OpenRequest,
     /// In a window of its own.
     pub new_window: bool,
@@ -67,7 +82,7 @@ impl Open {
     fn of(args: LaunchArgs) -> Self {
         Self {
             what: OpenRequest {
-                paths: existing(&args.paths),
+                paths: real(&args.paths),
                 links: args.links,
             },
             new_window: args.new_window,
@@ -75,13 +90,19 @@ impl Open {
         }
     }
 
-    /// What macOS gives a running program: links of its own, and files as `file:` links.
+    /// What macOS gives a running program: links of its own, and files as addresses.
     fn of_urls(urls: &[String], schemes: &[&str]) -> Self {
-        let file = |url: &String| url::Url::parse(url).ok().filter(|u| u.scheme() == "file")?.to_file_path().ok();
+        let file = |url: &String| match parse_file(url)? {
+            Ok(path) => Some(path),
+            Err(why) => {
+                log::warn!("the address of a file is left out: {why}");
+                None
+            }
+        };
         let paths: Vec<PathBuf> = urls.iter().filter_map(file).collect();
         Self {
             what: OpenRequest {
-                paths: existing(&paths),
+                paths: real(&paths),
                 links: urls.iter().filter_map(|u| parse_link(u, schemes)).collect(),
             },
             ..Self::default()
@@ -522,7 +543,7 @@ mod tests {
             "no link".into(),
         ];
         let open = Open::of_urls(&urls, &["sample"]);
-        assert_eq!(open.what.paths, existing(&[file]));
+        assert_eq!(open.what.paths, real(&[file]));
         assert_eq!(open.what.paths.len(), 1);
         let links: Vec<_> = open.what.links.iter().map(|l| (l.host.as_str(), l.path.as_str())).collect();
         assert_eq!(links, [("open", "/llama")]);

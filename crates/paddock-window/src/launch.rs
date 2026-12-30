@@ -84,6 +84,37 @@ pub fn parse_link(text: &str, schemes: &[&str]) -> Option<DeepLink> {
     })
 }
 
+/// The path in the address of a file (`file:///home/x/my%20notes.md`), as file managers on Linux and macOS write it. `None`: the text is no
+/// such address. An error says why the address is refused; nothing is guessed. Bytes that are no UTF-8 stay as they are.
+pub fn parse_file(text: &str) -> Option<Result<PathBuf, &'static str>> {
+    let start = text.as_bytes().get(..6)?;
+    start
+        .eq_ignore_ascii_case(b"file:/")
+        .then(|| file_path(text))
+}
+
+fn file_path(text: &str) -> Result<PathBuf, &'static str> {
+    // `Url` would drop the first and read the second as `/`. An address writes both as `%..`.
+    if text.chars().any(|c| c.is_control() || c == '\\') {
+        return Err("it holds a character that an address can't have");
+    }
+    let url = url::Url::parse(text).map_err(|_| "it is damaged")?;
+    // `localhost` is gone by now.
+    if url.host().is_some() {
+        return Err("the file is on another computer");
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("it has more than a path");
+    }
+    let path = url
+        .to_file_path()
+        .map_err(|()| "it names no file of this computer")?;
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err("its path holds a zero byte");
+    }
+    Ok(path)
+}
+
 /// What a command line asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LaunchArgs {
@@ -102,17 +133,25 @@ impl LaunchArgs {
         if arg.is_empty() || arg.contains('\0') {
             return;
         }
+        let path = match parse_file(arg) {
+            Some(Ok(path)) => path,
+            Some(Err(why)) => {
+                log::warn!("The address of a file that the app was opened with is left out: {why}");
+                return;
+            }
+            None => resolve(arg, cwd),
+        };
         match parse_link(arg, schemes) {
             Some(link) if self.links.len() < MAX_LINKS => self.links.push(link),
             Some(_) => {}
-            None if self.paths.len() < MAX_PATHS => self.paths.push(resolve(arg, cwd)),
+            None if self.paths.len() < MAX_PATHS => self.paths.push(path),
             None => {}
         }
     }
 }
 
 /// Parses arguments (without the program name). Unknown flags are ignored; an argument that is a link for one of
-/// `schemes` is a link, every other one a path.
+/// `schemes` is a link, every other one a path or the address of a file ([`parse_file`]).
 pub fn parse_args<I: IntoIterator<Item = String>>(
     args: I,
     cwd: Option<&Path>,
@@ -154,7 +193,7 @@ pub fn wants_single_instance(args: &LaunchArgs, safe_mode_env: bool) -> bool {
     clippy::disallowed_methods,
     reason = "an existing path resolved at the edge between the OS and the app; paddock-window has no paddock-env dependency to use winpath, WP-P2 moves it (ADR 0021 amendment 2026-11-11)"
 )]
-pub fn existing(paths: &[PathBuf]) -> Vec<String> {
+pub fn real(paths: &[PathBuf]) -> Vec<PathBuf> {
     paths
         .iter()
         .filter_map(|p| match paddock_env::there(p.canonicalize()) {
@@ -165,6 +204,13 @@ pub fn existing(paths: &[PathBuf]) -> Vec<String> {
                 None
             }
         })
+        .collect()
+}
+
+/// [`real`] as text, for the wire. A name that is no UTF-8 isn't kept whole.
+pub fn existing(paths: &[PathBuf]) -> Vec<String> {
+    real(paths)
+        .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect()
 }
@@ -392,6 +438,74 @@ mod tests {
         let many: Vec<String> = (0..40).map(|i| format!("pitwall://x/{i}")).collect();
         let b = parse_args(many, None, SCHEMES);
         assert_eq!((b.links.len(), b.paths.len()), (MAX_LINKS, 0));
+    }
+
+    #[test]
+    fn the_address_of_a_file_is_its_path() {
+        let folder = std::env::temp_dir();
+        for name in ["my notes.md", "100%.md", "a#b?c.md", "\u{fc}ber.md"] {
+            let path = folder.join(name);
+            let address = url::Url::from_file_path(&path).unwrap().to_string();
+            assert_ne!(address, format!("file://{}", path.display()), "{name}");
+            let here = address.replace("file:///", "file://localhost/");
+            let one = address.replace("file:///", "FILE:/");
+            for text in [&address, &here, &one] {
+                assert_eq!(parse_file(text), Some(Ok(path.clone())), "{text}");
+                let args = parse_args(args(&[text]), Some(Path::new("/work")), SCHEMES);
+                assert_eq!(args.paths, [path.clone()], "{text}");
+            }
+        }
+        for no in [
+            "notes.md",
+            "/x/file:/y",
+            "file:notes.md",
+            "file",
+            "pitwall://file:/x",
+            "\u{fc}\u{fc}\u{fc}",
+        ] {
+            assert_eq!(parse_file(no), None, "{no}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_no_utf_8_keeps_its_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = parse_file("file:///x/caf%E9%5C.md").unwrap().unwrap();
+        assert_eq!(path.as_os_str().as_bytes(), b"/x/caf\xE9\\.md");
+    }
+
+    #[test]
+    fn an_address_that_names_no_file_here_is_refused_and_opens_nothing() {
+        let own = |rest: &str| {
+            let path = std::env::temp_dir().join("a");
+            format!("{}{rest}", url::Url::from_file_path(path).unwrap())
+        };
+        for (bad, why) in [
+            (
+                "file://server/x.md".to_owned(),
+                "the file is on another computer",
+            ),
+            ("file://[x".to_owned(), "it is damaged"),
+            (own("?b"), "it has more than a path"),
+            (own("#b"), "it has more than a path"),
+            (own("%00"), "its path holds a zero byte"),
+            (
+                own("\nb"),
+                "it holds a character that an address can't have",
+            ),
+            (
+                own("\\b"),
+                "it holds a character that an address can't have",
+            ),
+        ] {
+            assert_eq!(parse_file(&bad), Some(Err(why)), "{bad}");
+            assert_eq!(
+                parse_args(args(&[&bad]), None, SCHEMES),
+                LaunchArgs::default(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

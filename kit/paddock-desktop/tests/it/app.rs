@@ -116,6 +116,28 @@ fn a_second_start_hands_over_its_link(cx: &mut TestAppContext) {
     assert!(heard[0].what.paths[0].ends_with("notes.md"));
 }
 
+/// A file manager on Linux writes a file as an address: the desktop entry ends with `%U`.
+#[gpui::test]
+fn a_file_given_as_an_address_is_opened_at_the_first_start_and_later(cx: &mut TestAppContext) {
+    let home = paddock_testkit::tempdir();
+    let file = home.path().join("my 100% notes.md");
+    std::fs::write(&file, "").unwrap();
+    let address = url::Url::from_file_path(&file).unwrap().to_string();
+    assert!(address.starts_with("file:///") && address.ends_with("my%20100%25%20notes.md"));
+    let first = begin(&[&address], home.path()).unwrap().unwrap();
+    let same = |open: &Open| {
+        assert_eq!(open.what.paths.len(), 1);
+        assert!(open.what.paths[0].ends_with("my 100% notes.md"));
+    };
+    same(&first.open);
+    let (cx, heard) = run(cx, first);
+    assert!(begin(&[&address, "file://elsewhere/notes.md"], home.path()).unwrap().is_none());
+    cx.run_until_parked();
+    let heard = heard.borrow();
+    assert_eq!(heard.len(), 1);
+    same(&heard[0]);
+}
+
 #[gpui::test]
 fn a_main_window_that_vanished_opens_again_with_a_second_start(cx: &mut TestAppContext) {
     let home = paddock_testkit::tempdir();
