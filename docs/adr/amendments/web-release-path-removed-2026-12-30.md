@@ -26,6 +26,6 @@ The apps move from Angular and Tauri to GPUI. Their installers were built by `ta
 
 | What | Value |
 |---|---|
-| Removed | 6 workflows, 7 actions, 2 scripts, the `ui` job of ci.yml, 5 jobs of debrief.yml, the installer jobs of the nightly |
+| Removed | 6 workflows, 8 actions, 18 scripts, the `ui` job of ci.yml, 5 jobs of debrief.yml, the installer jobs of the nightly |
 | Added | one value in the contracts (`none`) and the refusal of a tag |
 | Later | the first GPUI release brings a release path and a rehearsal of its own |
