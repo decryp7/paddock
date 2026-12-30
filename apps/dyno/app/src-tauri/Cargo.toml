@@ -50,6 +50,10 @@ paddock-updater = { path = "../../../../crates/paddock-updater" }
 # (ADR 0053 section 4), wired up in `per_machine`.
 paddock-setup = { path = "../../../../crates/paddock-setup" }
 paddock-window = { path = "../../../../crates/paddock-window" }
+# The window: only these two know GPUI, at the versions of the kit's own lock file.
+paddock-kit = { path = "../../../../kit/paddock-kit" }
+paddock-desktop = { path = "../../../../kit/paddock-desktop" }
+futures = "0.3"
 log = { version = "0.4", features = ["kv"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -78,6 +82,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService"] }
 
 [dev-dependencies]
+paddock-kit = { path = "../../../../kit/paddock-kit", features = ["test-support"] }
+paddock-desktop = { path = "../../../../kit/paddock-desktop", features = ["test-support"] }
 paddock-service = { path = "../../../../crates/paddock-service", features = ["test-support"] }
 paddock-jobs = { path = "../../../../crates/paddock-jobs", features = ["test-support"] }
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }
