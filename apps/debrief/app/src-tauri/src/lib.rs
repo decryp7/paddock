@@ -728,7 +728,7 @@ fn setup(app: &mut tauri::App, launch: &instance::LaunchArgs, safe_mode: bool, s
     step("tray");
     menu::install(app.handle());
     step("menu");
-    let in_tray = start_minimized && tray::available(app.handle());
+    let in_tray = starts_hidden(start_minimized, tray::available(app.handle()));
     if let Some(main) = app.get_window(windows::MAIN) {
         if !in_tray {
             main.show()?;
@@ -749,6 +749,11 @@ fn setup(app: &mut tauri::App, launch: &instance::LaunchArgs, safe_mode: bool, s
     step("notices");
     startup_timings::mark(app, startup_timings::Mark::SetupDone);
     Ok(())
+}
+
+/// Whether the first window stays hidden. Without a tray icon it is shown, because there would be no way back to it.
+fn starts_hidden(start_minimized: bool, tray_available: bool) -> bool {
+    start_minimized && tray_available
 }
 
 /// A recovered crash and safe mode are app messages in the notification centre (the lifecycle banner
@@ -817,6 +822,25 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
             ..
         } => instance::open_files(app, Vec::new(), false),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    #[test]
+    fn a_hidden_start_without_a_tray_shows_the_window() {
+        for (start_minimized, tray, hidden) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+            (false, false, false),
+        ] {
+            assert_eq!(
+                super::starts_hidden(start_minimized, tray),
+                hidden,
+                "minimized {start_minimized}, tray {tray}"
+            );
+        }
     }
 }
 
