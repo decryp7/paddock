@@ -5,9 +5,10 @@ use gpui::{AppContext, Context, IntoElement, Render, Task, TestAppContext, Windo
 use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::save::{ask_where, save};
 use paddock_desktop::{dialogs, layout, windows};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 struct Main;
 
@@ -64,10 +65,14 @@ fn a_file_is_written_where_the_person_wants_it(cx: &mut TestAppContext) {
     let app = App::new(cx, None);
     let place = folder.path().join("week.md");
     std::fs::write(&place, "a longer text from before").unwrap();
+    // The old file itself is left as it was: a write that breaks off harms nothing.
+    let old = folder.path().join("old");
+    std::fs::hard_link(&place, &old).unwrap();
     let saved = app.save("new");
     app.choose(Some(&place));
     assert_eq!(saved.now_or_never(), Some(Some(place.clone())));
     assert_eq!(std::fs::read_to_string(&place).unwrap(), "new");
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), "a longer text from before");
     assert!(app.dialog().is_none());
 }
 
@@ -108,6 +113,67 @@ fn what_could_not_be_made_is_said_once(cx: &mut TestAppContext) {
     app.cx.run_until_parked();
     assert_eq!(saved.now_or_never(), Some(None));
     assert!(!folder.path().join("week.md").exists());
+}
+
+/// Two windows; saving over the first one fails.
+fn failing(app: &App, before: impl FnOnce()) -> Task<Option<PathBuf>> {
+    app.cx
+        .update(|cx| drop(windows::show("other", window_options(), cx, |_, cx| cx.new(|_| Main))));
+    let nowhere = paddock_testkit::tempdir().path().join("gone").join("week.md");
+    let make = move || Err(anyhow::anyhow!("nothing for {}", nowhere.display()));
+    let saved = app.cx.update(|cx| save(app.main.window(), "week.md", make, cx));
+    app.cx.run_until_parked();
+    before();
+    app.choose(Some(Path::new("week.md")));
+    saved
+}
+
+#[gpui::test]
+fn a_failure_is_said_over_the_dialog_that_is_open(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    let other = || dialogs::Question {
+        title: "Another question".into(),
+        message: "Yes?".into(),
+        choices: vec![],
+    };
+    let saved = failing(&app, || app.cx.update(|cx| dialogs::ask(app.main.window(), other(), cx).detach()));
+    let first = app.dialog().unwrap();
+    let said = app.cx.read(|cx| dialogs::blocking(first.window().window_id(), cx));
+    Page::new("failure", said.expect("it is said"), &app.cx).press("escape");
+    app.cx.run_until_parked();
+    assert_eq!(saved.now_or_never(), Some(None));
+    first.press("escape");
+}
+
+#[gpui::test]
+fn a_failure_is_said_when_its_window_is_closed(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    let saved = failing(&app, || app.cx.update(|cx| windows::close("main", cx)));
+    let other = app.cx.read(|cx| windows::get("other", cx)).unwrap();
+    let said = app.cx.read(|cx| dialogs::blocking(other.window_id(), cx));
+    Page::new("failure", said.expect("it is said"), &app.cx).press("escape");
+    app.cx.run_until_parked();
+    assert_eq!(saved.now_or_never(), Some(None));
+}
+
+#[gpui::test]
+fn the_end_waits_until_a_failure_is_known(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    let ended = Rc::<Cell<bool>>::default();
+    let _saved = failing(&app, || {});
+    let tell = ended.clone();
+    app.cx.update(|cx| windows::end(cx, move |_| tell.set(true)));
+    app.cx.executor().advance_clock(Duration::from_secs(60));
+    app.cx.run_until_parked();
+    assert!(!ended.get(), "the person doesn't know yet");
+    let dialog = app.dialog().expect("it is said");
+    assert!(
+        app.cx.read(|cx| dialogs::blocking(dialog.window().window_id(), cx)).is_none(),
+        "one question is enough"
+    );
+    dialog.press("escape");
+    app.cx.run_until_parked();
+    assert!(ended.get());
 }
 
 #[gpui::test]

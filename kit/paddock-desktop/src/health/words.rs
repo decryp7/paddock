@@ -107,7 +107,7 @@ mod tests {
             "the iPhone link",
             "the S3 bucket",
             "llama.cpp server",
-            "Dyno itself",
+            "Sample itself",
         ]
         .map(name);
         assert_eq!(
@@ -118,7 +118,7 @@ mod tests {
                 "iPhone link",
                 "S3 bucket",
                 "llama.cpp server",
-                "Dyno itself"
+                "Sample itself"
             ]
         );
         assert_eq!(repair(RepairAction::Restart, "the log store"), "Restart log store");

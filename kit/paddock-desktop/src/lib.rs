@@ -17,6 +17,7 @@ pub mod jobs;
 pub mod layout;
 pub mod menus;
 pub mod notices;
+pub mod palette;
 pub mod safe_mode;
 pub mod save;
 pub mod screens;

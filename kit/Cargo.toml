@@ -24,6 +24,7 @@ paddock-proc = { path = "../crates/paddock-proc" }
 paddock-settings = { path = "../crates/paddock-settings" }
 paddock-menu = { path = "../crates/paddock-menu" }
 paddock-dialogs = { path = "../crates/paddock-dialogs" }
+paddock-names = { path = "../crates/paddock-names" }
 paddock-panels = { path = "../crates/paddock-panels" }
 paddock-updater = { path = "../crates/paddock-updater" }
 paddock-workbench = { path = "../crates/paddock-workbench" }

@@ -119,8 +119,6 @@ fn the_panels_of_the_workbench_move(cx: &mut TestAppContext) {
     let main = started(cx);
     main.click("workbench").click("hidden-sample.hints");
     assert!(main.shows("flyout"));
-    main.click("float-sample.hints");
-    assert!(main.shows("floating-sample.hints"));
     main.click("pop-out-sample.hints");
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 2);

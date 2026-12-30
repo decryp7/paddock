@@ -123,6 +123,22 @@ pub fn ask(parent: AnyWindowHandle, question: Question, cx: &mut App) -> Task<Re
     cx.spawn(async move |_| Ok(asked.await?.map(|(id, _)| id)))
 }
 
+/// Asks over `window` when it is open, else over the one that the person works with; when that waits for a dialog, over the dialog. `None`: there
+/// is no window.
+pub(crate) fn ask_on_top(
+    window: Option<AnyWindowHandle>,
+    question: Question,
+    cx: &mut App,
+) -> Option<Task<Result<Option<&'static str>, NotAsked>>> {
+    let open = cx.windows();
+    let window = window.filter(|w| open.contains(w)).or_else(|| cx.active_window());
+    let mut window = window.or_else(|| open.first().copied())?;
+    while let Some(dialog) = blocking(window.window_id(), cx) {
+        window = dialog;
+    }
+    Some(ask(window, question, cx))
+}
+
 /// Shows a form with one button that confirms, and gives its view then, to read what was entered; `None` when the person cancels.
 pub fn form<V: Render>(
     parent: AnyWindowHandle,

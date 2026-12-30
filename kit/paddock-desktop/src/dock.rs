@@ -1,5 +1,5 @@
-//! The workbench: panels that the person arranges. GPUI Kit's dock holds them side by side and in tabs. Beside it a panel can float over the
-//! dock, hide at the side, or stand in a window of its own.
+//! The workbench: panels that the person arranges. GPUI Kit's dock holds them side by side and in tabs. Beside it a panel can hide at
+//! the side, or stand in a window of its own.
 //!
 //! A panel is one entity wherever it is, so what is in it stays. [`Dock::save`] gives the whole arrangement with it.
 
@@ -10,7 +10,7 @@ mod window;
 pub use panel::{Content, Kind, start};
 pub use tree::Area;
 
-use crate::{drag, layout, windows};
+use crate::{layout, windows};
 use gpui::button::IconButton;
 use gpui::component::IconName;
 use gpui::component::dock::{
@@ -20,8 +20,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::{Contrast, Theme};
 use gpui::{
-    AnyWindowHandle, App, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Size, Styled, Subscription, WeakEntity, Window, div, px,
+    AnyWindowHandle, App, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent,
+    ParentElement, Render, SharedString, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use paddock_panels::MAX_POPOUTS;
 use paddock_window::bounds::SavedBounds;
@@ -33,28 +33,18 @@ use tree::Anchor;
 
 /// The version of [`Saved`]. An arrangement of another one isn't used.
 const VERSION: u32 = 1;
-/// Where a panel floats at first, and how big it is.
-const FLOATS: Spot = Spot {
-    x: 160.0,
-    y: 80.0,
-    w: 420.0,
-    h: 260.0,
-};
-/// A floating panel is never smaller.
-const LEAST: (f32, f32) = (200.0, 120.0);
-/// The height of the title of a panel outside the dock. So much of it, and this much of its width, stays in reach.
+/// The height of the title of a hidden panel that is shown for a moment.
 const TITLE: f32 = 30.0;
-const IN_REACH: f32 = 80.0;
 /// The width of a hidden panel that is shown for a moment, when it had none of its own.
 const FLYOUT: f32 = 300.0;
+/// It is never narrower.
+const LEAST: f32 = 200.0;
 
 /// Where a panel is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
     /// In the dock.
     Docked,
-    /// Over the dock.
-    Floating,
     /// Behind its icon at the side.
     Hidden,
     /// In a window of its own.
@@ -76,49 +66,26 @@ pub struct Start {
     pub hidden: bool,
 }
 
-/// A place over the dock, from its corner.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-struct Spot {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-}
-
-impl Spot {
-    /// The place for a dock of this size: the title stays in reach, whatever was dragged, saved or made smaller.
-    fn within(self, dock: Size<Pixels>) -> Self {
-        let (width, height) = (f32::from(dock.width), f32::from(dock.height));
-        let known = |v: f32| if v.is_finite() { v } else { 0.0 };
-        Self {
-            x: known(self.x).clamp(0.0, (width - IN_REACH).max(0.0)),
-            y: known(self.y).clamp(0.0, (height - TITLE).max(0.0)),
-            w: known(self.w).max(LEAST.0).min(width.max(LEAST.0)),
-            h: known(self.h).max(LEAST.1).min(height.max(LEAST.1)),
-        }
-    }
-}
-
 /// Where a panel outside the dock is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 enum Away {
-    Floating {
-        spot: Spot,
-    },
     Hidden,
     PoppedOut {
         bounds: Option<SavedBounds>,
         display: Option<String>,
     },
+    /// A place of an older or a newer version. The panel goes into the dock.
+    #[serde(other, skip_serializing)]
+    Unknown,
 }
 
 impl Away {
     fn place(&self) -> Place {
         match self {
-            Self::Floating { .. } => Place::Floating,
             Self::Hidden => Place::Hidden,
             Self::PoppedOut { .. } => Place::PoppedOut,
+            Self::Unknown => Place::Docked,
         }
     }
 }
@@ -150,14 +117,6 @@ struct Out {
     window: Option<AnyWindowHandle>,
 }
 
-/// A floating panel that is moved or resized.
-struct Drag {
-    id: SharedString,
-    from: Point<Pixels>,
-    spot: Spot,
-    resize: bool,
-}
-
 /// The arrangement changed, or what is in a panel.
 pub struct Changed;
 
@@ -186,7 +145,6 @@ pub struct Dock {
     out: Vec<Out>,
     /// The hidden panel that is shown for a moment.
     flyout: Option<SharedString>,
-    drag: Option<Drag>,
     host: AnyWindowHandle,
     _changes: Subscription,
 }
@@ -211,7 +169,6 @@ fn go(dock: &WeakEntity<Dock>, id: &SharedString, to: Place, window: &mut Window
 fn label(to: Place) -> SharedString {
     match to {
         Place::Docked => t("dock-dock"),
-        Place::Floating => t("dock-float"),
         Place::Hidden => t("dock-hide"),
         Place::PoppedOut => t("dock-pop-out"),
         Place::Closed => t("dock-close"),
@@ -223,7 +180,6 @@ fn away_button(dock: &WeakEntity<Dock>, id: &SharedString, to: Place, icon: Icon
     let (dock, id) = (dock.clone(), id.clone());
     let name = match to {
         Place::Docked => "dock",
-        Place::Floating => "float",
         Place::Hidden => "hide",
         Place::PoppedOut => "pop-out",
         Place::Closed => "close",
@@ -266,7 +222,6 @@ impl Dock {
             start,
             out: Vec::new(),
             flyout: None,
-            drag: None,
             host: window.window_handle(),
             _changes: changes,
         };
@@ -309,7 +264,8 @@ impl Dock {
             let id = away.panel["id"].as_str().unwrap_or_default();
             if self.panel(id, cx).is_none() {
                 let panel = DockPanel::open(id, &away.panel["state"], window, cx);
-                if away.place.place() == Place::PoppedOut && self.is_full() {
+                let place = away.place.place();
+                if place == Place::Docked || (place == Place::PoppedOut && self.is_full()) {
                     self.adopt(&panel, cx);
                     self.dock(&panel, &away.anchor, window, cx);
                 } else {
@@ -468,14 +424,6 @@ impl Dock {
                 self.flyout = Some(id.to_owned().into());
                 self.focus(id, window, cx);
             }
-            Place::Floating => {
-                // The last one stands over the others.
-                if let Some(at) = self.out.iter().position(|o| o.panel.read(cx).id == id) {
-                    let out = self.out.remove(at);
-                    self.out.push(out);
-                }
-                self.focus(id, window, cx);
-            }
             Place::PoppedOut => {
                 if let Some(window) = self.window(id, cx) {
                     // One that closes just now docks its panel.
@@ -501,7 +449,6 @@ impl Dock {
         let Some((panel, anchor)) = self.take(id, window, cx) else { return };
         match to {
             Place::Docked => self.dock(&panel, &anchor, window, cx),
-            Place::Floating => self.put_out(panel, Away::Floating { spot: FLOATS }, anchor, window, cx),
             Place::Hidden => self.put_out(panel, Away::Hidden, anchor, window, cx),
             Place::PoppedOut => {
                 let place = Away::PoppedOut {
@@ -512,7 +459,7 @@ impl Dock {
             }
             Place::Closed => {}
         }
-        if matches!(to, Place::Docked | Place::Floating) {
+        if to == Place::Docked {
             self.focus(id, window, cx);
         }
         cx.emit(Changed);
@@ -623,48 +570,12 @@ impl Dock {
         });
     }
 
-    fn drag_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(drag) = &self.drag else { return };
-        let (dx, dy) = (f32::from(at.x - drag.from.x), f32::from(at.y - drag.from.y));
-        let spot = if drag.resize {
-            Spot {
-                w: drag.spot.w + dx,
-                h: drag.spot.h + dy,
-                ..drag.spot
-            }
-        } else {
-            Spot {
-                x: drag.spot.x + dx,
-                y: drag.spot.y + dy,
-                ..drag.spot
-            }
-        };
-        let spot = spot.within(self.area.read(cx).bounds().size);
-        let id = drag.id.clone();
-        if let Some(out) = self.out.iter_mut().find(|o| o.panel.read(cx).id == id) {
-            out.place = Away::Floating { spot };
-            cx.notify();
-        }
-    }
-
-    fn drop(&mut self, cx: &mut Context<Self>) {
-        if self.drag.take().is_none() {
-            return;
-        }
-        cx.emit(Changed);
-        cx.notify();
-    }
-
-    /// The title of a panel over the dock.
-    fn title(&self, panel: &Entity<DockPanel>, place: Place, cx: &Context<Self>) -> gpui::Div {
+    /// The title of a hidden panel that is shown for a moment.
+    fn title(&self, panel: &Entity<DockPanel>, cx: &Context<Self>) -> gpui::Div {
         let theme = Theme::get(cx);
         let panel = panel.read(cx);
         let (dock, id) = (cx.entity().downgrade(), panel.id.clone());
         let to = |to, icon, off| away_button(&dock, &id, to, icon, off);
-        let other = match place {
-            Place::Floating => to(Place::Hidden, IconName::PanelRight, false),
-            _ => to(Place::Floating, IconName::WindowRestore, false),
-        };
         let selector = format!("title-{id}");
         div()
             .debug_selector(move || selector)
@@ -679,72 +590,8 @@ impl Dock {
             .border_b_1()
             .border_color(theme.colors.hairline)
             .child(div().flex_1().min_w(px(0.0)).truncate().child(panel.name(cx)))
-            .child(other)
             .child(to(Place::PoppedOut, IconName::ExternalLink, self.is_full()))
             .child(to(Place::Docked, IconName::PanelLeft, false))
-    }
-
-    fn floating(&self, out: &Out, spot: Spot, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = Theme::get(cx);
-        let id = out.panel.read(cx).id.clone();
-        let spot = spot.within(self.area.read(cx).bounds().size);
-        let grab = |resize: bool| {
-            let id = id.clone();
-            cx.listener(move |dock: &mut Self, event: &MouseDownEvent, _, cx| {
-                dock.drag = Some(Drag {
-                    id: id.clone(),
-                    from: event.position,
-                    spot,
-                    resize,
-                });
-                cx.stop_propagation();
-                cx.notify();
-            })
-        };
-        let to_front = {
-            let id = id.clone();
-            cx.listener(move |dock: &mut Self, _: &MouseDownEvent, _, cx| {
-                if let Some(at) = dock.out.iter().position(|o| o.panel.read(cx).id == id) {
-                    let out = dock.out.remove(at);
-                    dock.out.push(out);
-                    cx.notify();
-                }
-            })
-        };
-        let (name, corner) = (format!("floating-{id}"), format!("resize-{id}"));
-        div()
-            .id(SharedString::from(name.clone()))
-            .debug_selector(move || name)
-            .absolute()
-            .left(px(spot.x))
-            .top(px(spot.y))
-            .w(px(spot.w))
-            .h(px(spot.h))
-            .flex()
-            .flex_col()
-            .occlude()
-            .overflow_hidden()
-            .border_1()
-            .border_color(theme.colors.border_strong)
-            .bg(theme.colors.surface_1)
-            .when(theme.look.contrast == Contrast::Standard, |d| d.shadow_lg())
-            .capture_any_mouse_down(to_front)
-            .child(
-                self.title(&out.panel, Place::Floating, cx)
-                    .cursor_move()
-                    .on_mouse_down(MouseButton::Left, grab(false)),
-            )
-            .child(div().flex_1().min_h(px(0.0)).child(out.panel.clone()))
-            .child(
-                div()
-                    .debug_selector(move || corner)
-                    .absolute()
-                    .right_0()
-                    .bottom_0()
-                    .size(px(14.0))
-                    .cursor_nwse_resize()
-                    .on_mouse_down(MouseButton::Left, grab(true)),
-            )
     }
 
     fn flyout(&self, out: &Out, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -761,7 +608,7 @@ impl Dock {
             .right_0()
             .top_0()
             .bottom_0()
-            .w(px(width.max(LEAST.0)))
+            .w(px(width.max(LEAST)))
             .max_w_full()
             .flex()
             .flex_col()
@@ -782,7 +629,7 @@ impl Dock {
                     away(dock, cx);
                 }
             }))
-            .child(self.title(&out.panel, Place::Hidden, cx))
+            .child(self.title(&out.panel, cx))
             .child(div().flex_1().min_h(px(0.0)).child(out.panel.clone()))
     }
 
@@ -822,16 +669,7 @@ impl Dock {
 
 impl Render for Dock {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let floating: Vec<_> = self
-            .out
-            .iter()
-            .filter_map(|out| match out.place {
-                Away::Floating { spot } => Some(self.floating(out, spot, cx)),
-                _ => None,
-            })
-            .collect();
         let flyout = self.flyout.as_ref().and_then(|id| self.out(id, cx)).map(|out| self.flyout(out, cx));
-        let drag = self.drag.is_some().then(|| drag::follow(cx.entity(), Self::drag_to, Self::drop));
         div()
             .relative()
             .flex()
@@ -844,10 +682,8 @@ impl Render for Dock {
                     .h_full()
                     .overflow_hidden()
                     .child(self.area.clone())
-                    .children(floating)
                     .children(flyout),
             )
             .children(self.side(cx))
-            .children(drag)
     }
 }
