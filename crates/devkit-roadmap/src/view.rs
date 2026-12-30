@@ -334,7 +334,7 @@ fn waits(
                     format!("question {}{whom}: {}  {says} {command}", e.id, e.title),
                 ));
             }
-            Stand::Parked | Stand::Judge => {}
+            Stand::Parked | Stand::Judge | Stand::WorkDropped => {}
             _ if own(e) => waiting.push((true, format!("{} {}", e.id, e.title))),
             _ => {}
         }
@@ -379,10 +379,9 @@ fn given_up(page: &mut Page, map: &Roadmap, open: &[&Entry]) {
         .iter()
         .filter(|e| map.stand(e) == Stand::WorkDropped)
         .map(|e| {
-            let mut commands = Stand::WorkDropped.commands(e.id);
-            commands.truncate(2);
+            let commands = Stand::WorkDropped.commands(e.id);
             let says = why_given_up(map, e);
-            format!("{} {}: {says}  {}", e.id, e.title, commands.join(" or "))
+            format!("{} {}: {says}  {}", e.id, e.title, commands.join(", "))
         })
         .collect();
     if !lines.is_empty() {

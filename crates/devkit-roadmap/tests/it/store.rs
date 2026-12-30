@@ -835,3 +835,36 @@ fn what_nobody_can_look_at_is_not_called_missing() {
     let why = store.read().unwrap_err().to_string();
     assert!(why.contains("cannot be looked at"), "{why}");
 }
+
+/// The long notes of all entries at once. One that can't be read is named with its reason and hides no other.
+#[test]
+fn the_long_notes_are_read_together_and_a_bad_one_hides_no_other() {
+    let (place, store) = Place::with_roadmap();
+    assert_eq!(
+        store.long_notes(),
+        Ok(Default::default()),
+        "no folder is no note"
+    );
+    let folder = place.file(devkit_roadmap::NOTES_FOLDER);
+    std::fs::create_dir(&folder).unwrap();
+    for (name, text) in [
+        ("7.md", &b"seven"[..]),
+        ("12.md", b"\xff\xfe"),
+        ("007.md", b"another file"),
+        ("plan.md", b"no entry's"),
+        ("8.txt", b"no note"),
+    ] {
+        std::fs::write(folder.join(name), text).unwrap();
+    }
+    std::fs::create_dir(folder.join("9.md")).unwrap();
+    let notes = store.long_notes().unwrap();
+    assert_eq!(notes.keys().copied().collect::<Vec<_>>(), [7, 9, 12]);
+    assert_eq!(notes[&7], Ok("seven".into()));
+    assert_eq!(notes[&12], Err("it is not UTF-8 text".into()));
+    assert!(notes[&9].is_err(), "a folder is no text");
+    // The folder itself can't be read: which entries have a note is not known then.
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::write(&folder, "a file in its place").unwrap();
+    let why = store.long_notes().unwrap_err();
+    assert!(why.contains("notes cannot be read"), "{why}");
+}

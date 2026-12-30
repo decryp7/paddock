@@ -3,7 +3,8 @@ use crate::land::{self, Ended};
 use crate::roadmap::{self as own, Machine};
 use crate::worktree::git::Repo;
 use devkit_roadmap::{
-    BOARD_MARK, Fields, Filter, Found, Landing, Now, Refusal, Roadmap, Settings, Sight, Snapshot, Store, Written, board, find, overview,
+    BOARD_MARK, Beside, Fields, Filter, Found, Landing, Mask, Now, Refusal, Roadmap, Settings, Sight, Snapshot, Store, Written, board, find,
+    overview,
 };
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
@@ -95,10 +96,18 @@ fn page(args: &Args) -> Result<Report, CliError> {
             &here.sight,
             &here.now,
             &filter,
-            &head,
-            broken.as_deref(),
+            &Beside {
+                long_notes: here.store.long_notes(),
+                texts: Ok(own::notes(&here.sight.repo, &here.store, &seen.settings)),
+                ..Beside::new(
+                    Mask::OnThisMachine,
+                    &head,
+                    broken.as_deref(),
+                    "`./dev roadmap --board` does not read it yet",
+                )
+            },
         );
-        write_page(&file, BOARD_MARK, &own::typed(&html))?;
+        write_page(&file, BOARD_MARK, &own::typed(html.on_this_machine()))?;
         return Ok(Report::new(
             serde_json::json!({"board": file}),
             format!("the board is in {}", file.display()),

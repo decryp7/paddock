@@ -4,6 +4,7 @@
 //! two writers in two processes take turns whatever they are. The last committed version is the good one: a broken hand edit or a file
 //! that was cut is judged against it, and a view then shows it.
 
+use crate::cards::LongNotes;
 use crate::entry::Entry;
 use crate::format::{Problem, parse, render};
 use crate::roadmap::{Refusal, Roadmap};
@@ -13,7 +14,7 @@ use crate::time::Now;
 use paddock_env::{There, there};
 use paddock_proc::waiting_lock::{LockWait, NamedLock, NotTaken};
 use paddock_proc::{Limits, Outcome, Output};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -404,6 +405,39 @@ impl Store {
         read_file(&self.folder.join(NOTES_FOLDER).join(format!("{id}.md")))
     }
 
+    /// The long notes of all entries.
+    pub fn long_notes(&self) -> LongNotes {
+        let folder = self.folder.join(NOTES_FOLDER);
+        let unread = |e: std::io::Error| format!("{} cannot be read: {e}", folder.display());
+        let items = match std::fs::read_dir(&folder) {
+            Ok(items) => items,
+            // No entry has a long note yet.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) => return Err(unread(e)),
+        };
+        let mut notes = BTreeMap::new();
+        for item in items {
+            let path = item.map_err(unread)?.path();
+            let id = path.file_name().and_then(|n| n.to_str()).and_then(note_of);
+            let Some(id) = id else { continue };
+            let text = match std::fs::metadata(&path).map(|m| m.len()) {
+                Ok(size) if size > LONGEST_NOTE => {
+                    Err(format!("it has over {} MB", LONGEST_NOTE >> 20))
+                }
+                // conformance: dropped-error — the file is read next, and that says why it cannot be
+                _ => match read_file(&path) {
+                    Ok(Some(text)) => Ok(text),
+                    Ok(None) => Err("it was there and is gone".into()),
+                    Err(Error::Failed(r) | Error::Refused(r)) => Err(r.why),
+                    Err(Error::Broken(p)) => Err(p.what),
+                    Err(Error::Busy(who)) => Err(who),
+                },
+            };
+            notes.insert(id, text);
+        }
+        Ok(notes)
+    }
+
     /// The texts to search beside the entries: the files `*.md` in the folder of the long notes and in each of `more` (from
     /// this folder, or a whole path), without the folders below them. Second, what was not read.
     pub fn notes(&self, more: &[PathBuf]) -> (Vec<Text>, Vec<String>) {
@@ -791,13 +825,23 @@ const MOST_IN_A_SUBJECT: usize = 80;
 
 /// Whether the tool commits this file of the folder: the two files, the settings and the long notes of an entry.
 fn is_own(name: &str) -> bool {
-    let note = |name: &str| {
-        name.strip_prefix(NOTES_FOLDER)
-            .and_then(|n| n.strip_prefix('/'))
-            .and_then(|n| n.strip_suffix(".md"))
-            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-    };
-    [OPEN_FILE, DONE_FILE, SETTINGS_FILE].contains(&name) || note(name)
+    let inside = name
+        .strip_prefix(NOTES_FOLDER)
+        .and_then(|n| n.strip_prefix('/'));
+    [OPEN_FILE, DONE_FILE, SETTINGS_FILE].contains(&name) || inside.and_then(digits_of).is_some()
+}
+
+/// The digits in the name of a file `<number>.md`.
+fn digits_of(name: &str) -> Option<&str> {
+    let digits = name.strip_suffix(".md")?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
+}
+
+/// The entry whose long note the file `name` of the notes folder is.
+fn note_of(name: &str) -> Option<u32> {
+    let id: u32 = digits_of(name)?.parse().ok()?;
+    // `007.md` is no file that anything reads.
+    (name == format!("{id}.md")).then_some(id)
 }
 
 /// Reads and judges the three texts together.

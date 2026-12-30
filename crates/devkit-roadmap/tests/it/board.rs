@@ -1,29 +1,92 @@
-//! The board: what stands in which column, that no text of an entry becomes part of the page, and that it can be read.
+//! The board: that every entry stands on it exactly once with all that is written about it, that no text of an entry becomes part of the
+//! page, that each thing it could not find out is said with its reason, and that it can be read.
 
-use crate::common::{MONDAY, at, decision, entry, map, now, with_branch};
-use devkit_roadmap::{BOARD_MARK, Blind, Filter, Kind, Roadmap, Settings, State, board};
+use crate::common::{MONDAY, Place as Folder, at, decision, entry, map, now, with_branch};
+use devkit_roadmap::{
+    BOARD_MARK, Beside, Blind, Board, Entry, Filter, Kind, LongNote, LongNotes, Main, MainState,
+    Mask, Place, Repository, Roadmap, Run, Seen, Settings, State, board,
+};
+use std::collections::BTreeMap;
 
-fn page(m: &Roadmap, settings: &Settings, tag: Option<&str>) -> String {
+const WHY: &str = "nobody asked";
+const HEAD: &str = "2 changes are not on the server";
+
+/// Everything is known, and there is nothing beside the entries.
+fn known() -> Beside<'static> {
+    let mut b = Beside::new(Mask::OnThisMachine, &[], None, WHY);
+    b.repositories = Ok(vec![Repository {
+        name: "site".into(),
+        main: Ok(green()),
+    }]);
+    b.long_notes = Ok(BTreeMap::new());
+    b.texts = Ok((Vec::new(), Vec::new()));
+    b
+}
+
+fn green() -> Main {
+    Main {
+        state: MainState::Green,
+        says: "the counting run".into(),
+        run: Some(Run {
+            name: "run 412".into(),
+            address: "https://ci.invalid/runs/412".into(),
+        }),
+        at: Some(i64::try_from(MONDAY).unwrap()),
+    }
+}
+
+fn made(m: &Roadmap, settings: &Settings, tag: Option<&str>, beside: &Beside<'_>) -> Board {
     let filter = Filter {
         tag: tag.map(String::from),
         adrs: false,
     };
-    let head = ["2 changes are not on the server".to_string()];
     let clock = at(MONDAY + 3 * 3600);
-    board(m, settings, &Blind, &clock, &filter, &head, None)
+    board(m, settings, &Blind, &clock, &filter, beside)
 }
 
-/// The text of the column `name`, up to the next one.
-fn column<'a>(html: &'a str, name: &str) -> &'a str {
-    let from = html
-        .split_once(&format!("aria-label=\"{name}\">"))
-        .unwrap_or_else(|| panic!("no column {name}"))
-        .1;
+fn page(m: &Roadmap, settings: &Settings, tag: Option<&str>) -> String {
+    let head = [HEAD.to_string()];
+    let beside = Beside {
+        head: &head,
+        ..known()
+    };
+    made(m, settings, tag, &beside).on_this_machine().into()
+}
+
+/// The list with this id.
+fn part<'a>(html: &'a str, id: &str) -> &'a str {
+    let from = html.split_once(&format!("<section id=\"{id}\""));
+    let from = from.unwrap_or_else(|| panic!("no list {id}")).1;
     from.split_once("</section>").unwrap().0
 }
 
-fn cards(column: &str) -> Vec<&str> {
-    column.split("<li>").skip(1).collect()
+/// The cards of a list, each by its number.
+fn ids(list: &str) -> Vec<u32> {
+    let id = |c: &str| c.split_once('"').unwrap().0.parse().unwrap();
+    list.split("<li id=\"e").skip(1).map(id).collect()
+}
+
+/// The card of the entry `id`.
+fn card(html: &str, id: u32) -> &str {
+    let from = html.split_once(&format!("<li id=\"e{id}\">"));
+    let from = from.unwrap_or_else(|| panic!("no card {id}")).1;
+    from.split_once("</li>").unwrap().0
+}
+
+/// What an open card says under `name`.
+fn field<'a>(card: &'a str, name: &str) -> &'a str {
+    let from = card.split_once(&format!("<dt>{name}</dt><dd>"));
+    let from = from.unwrap_or_else(|| panic!("no {name} in {card}")).1;
+    from.split_once("</dd>").unwrap().0
+}
+
+fn marks(card: &str) -> Vec<&str> {
+    let mark = |m: &'_ str| -> usize { m.find('<').unwrap() };
+    let marks = card.split("<span class=\"mark ").skip(1);
+    marks
+        .map(|m| m.split_once('>').unwrap().1)
+        .map(|m| &m[..mark(m)])
+        .collect()
 }
 
 fn ann() -> Settings {
@@ -89,71 +152,202 @@ fn busy() -> Roadmap {
     )
 }
 
+/// Every entry stands in one list and in no other, whatever its state, its kind and its owner are.
 #[test]
-fn every_entry_stands_in_its_column_with_its_marks() {
-    let html = page(&busy(), &ann(), None);
+fn every_entry_stands_exactly_once() {
+    let (mut open, mut finished, mut id) = (Vec::new(), Vec::new(), 0);
+    for state in State::ALL {
+        for kind in [Kind::Work, Kind::Decision, Kind::Question] {
+            for owner in [None, Some("ann"), Some("bob")] {
+                for branch in [false, true] {
+                    id += 1;
+                    let mut e = entry(id, state);
+                    if branch {
+                        e = with_branch(id, state);
+                    }
+                    e.kind = kind;
+                    e.owner = owner.map(String::from);
+                    let to = if state.finished() {
+                        &mut finished
+                    } else {
+                        &mut open
+                    };
+                    to.push(e);
+                }
+            }
+        }
+    }
+    let html = page(&Roadmap::new(open, finished), &ann(), None);
+    let mut seen = ids(&html);
+    seen.sort_unstable();
+    assert_eq!(seen, (1..=id).collect::<Vec<u32>>());
+    assert!(id == 144, "every state with every kind, owner and branch");
+}
+
+#[test]
+fn each_list_holds_its_entries_in_its_order() {
+    let m = busy();
+    let html = page(&m, &ann(), None);
     assert!(html.starts_with(BOARD_MARK));
-    // Should a text ever get through, the browser still loads and runs nothing.
-    assert!(html.contains("content=\"default-src 'none'; style-src 'unsafe-inline'\""));
-    let ids = |name: &str| -> Vec<String> {
-        let id = |c: &&str| {
-            let foot = c.split_once("class=\"foot\">").unwrap().1;
-            foot.split([' ', '<']).next().unwrap().to_string()
-        };
-        cards(column(&html, name)).iter().map(id).collect()
+    let of = |id: &str| ids(part(&html, id));
+    assert_eq!(of("for-you"), [1, 3]);
+    assert_eq!(of("building"), [4, 5, 6, 18]);
+    assert_eq!(of("review"), [7]);
+    assert_eq!(of("landing"), [8]);
+    assert_eq!(of("next"), [2, 11, 16, 19], "in the order of work");
+    assert_eq!(of("inbox"), [9]);
+    assert_eq!(of("decisions"), [17, 13, 10]);
+    assert_eq!(of("finished"), [12, 14], "the newest first");
+    assert_eq!(of("aside"), [15]);
+    let lists: Vec<usize> = html
+        .match_indices("<section id=")
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(lists.len(), Place::ALL.len());
+    let marked = |id: u32, want: &[&str]| assert_eq!(marks(card(&html, id)), want, "{id}");
+    marked(1, &["next"]);
+    marked(3, &["question", "next"]);
+    marked(2, &["waits for 1, 4"]);
+    marked(11, &[]);
+    marked(16, &["question"]);
+    marked(19, &["waits for 1"]);
+    marked(4, &[]);
+    marked(5, &["urgent: main is red", "not counted"]);
+    marked(6, &["ready for review"]);
+    marked(18, &["no branch, not counted"]);
+    marked(8, &["cleared"]);
+    marked(13, &["next", "all its work is done"]);
+    marked(15, &["parked"]);
+}
+
+/// The newest decision comes first by the day it was written down, the newest finished one by the moment it was finished.
+#[test]
+fn what_is_behind_us_begins_with_the_newest() {
+    let on = |id, day: &str| {
+        let mut e = decision(id);
+        e.added = day.parse().unwrap();
+        e
     };
-    assert_eq!(ids("inbox"), ["9"]);
-    assert_eq!(ids("waits for you"), ["1", "3"]);
-    assert_eq!(ids("next"), ["2", "11", "16", "19"]);
-    assert_eq!(ids("building"), ["4", "5", "6", "18"]);
-    assert_eq!(ids("review"), ["7"]);
-    assert_eq!(ids("landing"), ["8"]);
+    let done = |id, moved: Option<&str>| {
+        let mut e = entry(id, State::Done);
+        e.moved = moved.map(|m| m.parse().unwrap());
+        e
+    };
+    let m = Roadmap::new(
+        vec![
+            on(1, "2026-02-01"),
+            on(2, "2026-03-01"),
+            on(3, "2026-02-14"),
+        ],
+        vec![
+            done(4, Some("2026-03-01T10:00:00+08:00")),
+            done(5, Some("2026-03-01T03:00:00Z")),
+            done(6, None),
+        ],
+    );
+    let html = page(&m, &ann(), None);
+    assert_eq!(ids(part(&html, "decisions")), [2, 3, 1]);
+    // Without a moment the day it was written down counts, which is the second of March.
+    assert_eq!(ids(part(&html, "finished")), [6, 5, 4]);
+    assert!(
+        card(&html, 5).contains("5 \u{b7} 2026-03-01 11:00</span>"),
+        "by the clock of the page"
+    );
+}
+
+/// An open card shows every field, and says of one that a reader may miss that it is empty.
+#[test]
+fn an_open_card_says_everything_that_is_written_down() {
+    let mut e = with_branch(1, State::Landing);
+    e.hours = Some(4.5);
+    e.note = Some("ask bob".into());
+    e.source = Some("ann, on Monday".into());
+    e.serves = vec![2, 77];
+    e.needs = vec![3];
+    e.adr = vec!["site/0012".into()];
+    e.done_when = Some("the tide is right".into());
+    e.evidence = Some("run 412".into());
+    e.due = Some("2026-03-09".parse().unwrap());
+    e.cleared = Some(devkit_roadmap::Cleared {
+        head: "98ecb7f4f8".into(),
+        review: "r.md".into(),
+        at: now().at,
+    });
+    e.tags = vec!["docs".into()];
+    let mut gone = entry(4, State::Dropped);
+    gone.serves = vec![2];
+    let m = Roadmap::new(
+        vec![e, entry(2, State::Next), entry(3, State::Next)],
+        vec![gone],
+    );
+    let mut beside = known();
+    beside.long_notes = Ok(BTreeMap::from([(1, Ok("# Tides\n\n| a | b |".into()))]));
+    let html = made(&m, &ann(), None, &beside);
+    let html = html.on_this_machine();
+    let full = card(html, 1);
+    let line = |id: u32, state: &str| {
+        format!("<span class=\"line\"><a href=\"#e{id}\">{id} entry {id}</a>, {state}</span>")
+    };
+    for (name, says) in [
+        ("Note", "ask bob".to_string()),
+        ("Hours", "4.5 (estimate)".into()),
+        ("Source", "ann, on Monday".into()),
+        (
+            "Serves",
+            line(2, "next") + "<span class=\"line\">77: <b>not known</b>, there is no such entry</span>",
+        ),
+        ("Needs", line(3, "next")),
+        ("Branch", "work/1".into()),
+        ("Decision records", "site/0012".into()),
+        ("Cleared", "98ecb7f4f8 by r.md, 2026-03-02 09:00".into()),
+        ("Done when", "the tide is right".into()),
+        ("Proof", "run 412".into()),
+        (
+            "Goes on when",
+            "its branch lands; else `roadmap back 1`".into(),
+        ),
+        (
+            "Dates",
+            "written down 2026-03-02; begun 2026-03-02 09:00; moved here 2026-03-02 09:00; due 2026-03-09".into(),
+        ),
+        ("Long note", "<div class=\"long\"># Tides\n\n| a | b |</div>".into()),
+    ] {
+        assert_eq!(field(full, name), says, "{name}");
+    }
+    assert!(full.contains("<span class=\"mark topic\">docs</span>"));
+    assert!(
+        full.contains("1 \u{b7} 4.5 h \u{b7} for 3 h</span>"),
+        "{full}"
+    );
+    let bare = card(html, 3);
+    for (name, says) in [
+        ("Note", "none"),
+        ("Hours", "not estimated"),
+        ("Source", "no source"),
+    ] {
+        assert_eq!(field(bare, name), says, "{name}");
+    }
+    assert!(!bare.contains("Long note"));
     assert_eq!(
-        ids("done today"),
-        ["12"],
-        "not the one of the day before yesterday"
+        field(card(html, 2), "Work for it"),
+        "0 of 2 done, 1 dropped:".to_string() + &line(1, "landing") + &line(4, "dropped")
     );
-    // The columns are the page's order: what waits for the person first.
-    assert!(html.find("waits for you") < html.find("aria-label=\"inbox\""));
-    let foot = html.split_once("<footer>").unwrap().1;
+    assert_eq!(field(card(html, 4), "Dates"), "written down 2026-03-02");
+}
+
+/// The proof of a finished entry is what a reader looks for: without one the card says so.
+#[test]
+fn a_finished_entry_without_a_proof_says_so() {
+    let html = page(
+        &map(vec![entry(1, State::Done), entry(2, State::Dropped)]),
+        &ann(),
+        None,
+    );
+    assert_eq!(field(card(&html, 1), "Proof"), "none is written down");
     assert!(
-        foot.contains("3 decisions and headings are not cards: `roadmap find &lt;words&gt;`"),
-        "{foot}"
+        !card(&html, 2).contains("Proof"),
+        "nobody proves what was dropped"
     );
-    assert!(
-        foot.contains("The parts of 2 are all finished: `roadmap` names"),
-        "{foot}"
-    );
-    let has = |name: &str, n: usize, marks: &[&str]| {
-        let all = cards(column(&html, name));
-        let got: Vec<&str> = all[n]
-            .split("<span class=\"mark ")
-            .skip(1)
-            .map(|m| m.split_once('>').unwrap().1.split_once('<').unwrap().0)
-            .collect();
-        assert_eq!(got, marks, "{name} {n}");
-    };
-    has("waits for you", 0, &[]);
-    has("waits for you", 1, &["question"]);
-    has("next", 0, &["blocked by 1, 4"]);
-    has("next", 1, &[]);
-    has("next", 2, &["question"]);
-    has("next", 3, &["blocked by 1"]);
-    has("building", 0, &[]);
-    has("building", 1, &["urgent: main is red", "not counted"]);
-    has("building", 2, &["ready for review"]);
-    has("building", 3, &["no branch, not counted"]);
-    has("landing", 0, &["cleared"]);
-    assert!(
-        column(&html, "waits for you").contains("<p class=\"foot\">1 \u{b7} "),
-        "number, age, owner"
-    );
-    assert!(cards(column(&html, "waits for you"))[0].contains(" \u{b7} ann</p>"));
-    assert!(
-        html.contains("`roadmap` names what to close. Not measured: "),
-        "{html}"
-    );
-    assert!(html.contains("As of 2026-03-02 12:00; 2 changes are not on the server"));
 }
 
 /// What the page of a phone shows as "for you" is what the board shows there.
@@ -168,24 +362,176 @@ fn for_you_is_what_only_the_person_can_do_or_answer() {
 
 /// The count and the limit stand on top; over the limit is a word, not only a colour. The urgent one does not count.
 #[test]
-fn a_column_says_its_count_and_its_limit() {
+fn a_list_says_its_count_and_its_limit() {
     let html = page(&busy(), &ann(), None);
     let used = busy().holding(State::Building).len();
-    let head = column(&html, "building").split_once("</h2>").unwrap().0;
+    let head = |id: &str| part(&html, id).split_once("</h2>").unwrap().0;
+    let building = head("building");
     assert!(
-        head.contains(&format!("{used} of 1")) && head.contains("over the limit"),
-        "{head}"
+        building.contains(&format!("{used} of 1")) && building.contains("over the limit"),
+        "{building}"
     );
-    let head = column(&html, "review").split_once("</h2>").unwrap().0;
-    assert!(head.contains("1 of 1") && !head.contains("over"), "{head}");
-    assert!(column(&page(&map(vec![]), &ann(), None), "next").contains("nothing here"));
+    let review = head("review");
+    assert!(
+        review.contains("1 of 1") && !review.contains("over"),
+        "{review}"
+    );
+    assert!(html.contains(&format!("<a href=\"#building\">building {used} of 1</a>")));
+    assert!(html.contains("<a href=\"#finished\">finished 2</a>"));
+    assert!(part(&page(&map(vec![]), &ann(), None), "next").contains("nothing here"));
+}
+
+/// The first lines answer what matters most, before anything else of the page: is main good, what is being done, what comes next.
+#[test]
+fn the_first_lines_say_whether_main_is_green_what_is_built_and_what_is_next() {
+    let first = |html: &str| {
+        let (_, header) = html.split_once("<header>\n").unwrap();
+        assert!(header.starts_with("<ul class=\"now\">"), "{header}");
+        header.split_once("</ul>").unwrap().0.to_string()
+    };
+    let now = first(&page(&busy(), &ann(), None));
+    let lines: Vec<&str> = now.lines().collect();
+    assert_eq!(
+        lines[0],
+        "<ul class=\"now\"><li><b class=\"name\">site</b> <span class=\"mark good\">green</span>the counting run, \
+         <a href=\"https://ci.invalid/runs/412\">run 412</a>, 2026-03-02 09:00</li>"
+    );
+    assert!(
+        lines[1]
+            .contains("building</b>: <a href=\"#e4\">4 entry 4</a>; <a href=\"#e5\">5 entry 5</a>")
+    );
+    assert!(lines[2].contains("review</b>: <a href=\"#e7\">7 entry 7</a>"));
+    assert!(lines[3].contains("landing</b>: <a href=\"#e8\">8 entry 8</a>"));
+    assert!(
+        lines[4].contains("next</b>: <a href=\"#e11\">11 entry 11</a>"),
+        "{}",
+        lines[4]
+    );
+    let idle = first(&page(&map(vec![entry(1, State::Inbox)]), &ann(), None));
+    assert!(idle.contains("building</b>: nothing</li>"), "{idle}");
+    assert!(
+        idle.contains("next</b>: nothing that could begin now</li>"),
+        "{idle}"
+    );
+}
+
+/// Each answer about a main branch, and each way of having none.
+#[test]
+fn main_is_green_only_when_somebody_said_so() {
+    let first = |repositories| {
+        let beside = Beside {
+            repositories,
+            ..known()
+        };
+        let made = made(&map(vec![]), &ann(), None, &beside);
+        let html = made.on_this_machine();
+        let line = html
+            .split_once("<li>")
+            .unwrap()
+            .1
+            .split_once("</li>")
+            .unwrap()
+            .0;
+        let foot = html.split_once("<footer>").unwrap().1;
+        (line.to_string(), foot.to_string())
+    };
+    let one = |main| {
+        first(Ok(vec![Repository {
+            name: "site".into(),
+            main,
+        }]))
+    };
+    for (state, word) in [
+        (MainState::Green, "good\">green"),
+        (MainState::Red, "bad\">red"),
+        (MainState::Running, "you\">still running"),
+    ] {
+        let (line, foot) = one(Ok(Main { state, ..green() }));
+        assert!(
+            line.contains(word) && !foot.contains("main"),
+            "{line} {foot}"
+        );
+    }
+    let (line, _) = one(Ok(Main {
+        at: None,
+        run: None,
+        says: String::new(),
+        ..green()
+    }));
+    assert!(line.ends_with("green</span>when is not known"), "{line}");
+    for (answer, says) in [
+        (one(Err("401".into())), "401"),
+        (first(Err("no server".into())), "no server"),
+        (first(Ok(Vec::new())), "no repository was named"),
+    ] {
+        let (line, foot) = answer;
+        assert!(
+            line.contains(&format!("<b>not known</b>, because: {says}")),
+            "{line}"
+        );
+        assert!(
+            !line.contains("class=\"mark") && foot.contains(&format!("green ({says})")),
+            "{foot}"
+        );
+    }
+}
+
+/// Everything that could not be found out stands at the end with its reason, once, and the head counts it.
+#[test]
+fn what_is_not_known_is_said_with_its_reason_and_counted() {
+    let m = map(vec![
+        entry(1, State::Next),
+        entry(2, State::Next),
+        entry(3, State::Next),
+    ]);
+    let head = [];
+    let html = made(
+        &m,
+        &ann(),
+        None,
+        &Beside::new(Mask::OnThisMachine, &head, None, WHY),
+    );
+    let html = html.on_this_machine();
+    let foot = html.split_once("<footer>").unwrap().1;
+    for what in [
+        "whether main is green (nobody asked)",
+        "the long notes (nobody asked)",
+        "branches (not connected)",
+    ] {
+        assert_eq!(foot.matches(what).count(), 1, "{what}: {foot}");
+    }
+    let n = foot.matches("<li>").count();
+    assert!(html.contains(&format!(
+        "<a href=\"#not-known\">{n} things not known here</a>"
+    )));
+    assert!(html.contains("<h2 id=\"not-known\">"));
+    // A card doesn't say that it has no long note when nobody could look.
+    assert_eq!(
+        field(card(html, 1), "Long note"),
+        "<b>not known</b>, because: nobody asked"
+    );
+    let mut beside = known();
+    beside.long_notes = Ok(BTreeMap::from([(2, Err("it is not UTF-8 text".into()))]));
+    let one = made(&m, &ann(), None, &beside);
+    let one = one.on_this_machine();
+    assert_eq!(
+        field(card(one, 2), "Long note"),
+        "<b>not known</b>, because: it is not UTF-8 text"
+    );
+    assert!(!card(one, 3).contains("Long note"));
+    assert!(
+        one.split_once("<footer>")
+            .unwrap()
+            .1
+            .contains("the long note of 2 (it is not UTF-8 text)")
+    );
 }
 
 /// The page names its warnings itself, folded, and a text in one stays a text.
 #[test]
 fn the_warnings_stand_on_the_page_folded() {
     let none = page(&map(vec![entry(1, State::Next)]), &ann(), None);
-    assert!(!none.contains("<details>"));
+    assert!(!none.contains("warning"));
     let mut late = entry(1, State::Next);
     late.due = Some("2026-02-01".parse().unwrap());
     let mut twice = with_branch(2, State::Building);
@@ -195,123 +541,369 @@ fn the_warnings_stand_on_the_page_folded() {
         &ann(),
         None,
     );
-    let (_, folded) = html.split_once("<details><summary>").unwrap();
+    let (_, folded) = html
+        .split_once("<details><summary>2 warnings</summary>")
+        .unwrap();
     let folded = folded.split_once("</details>").unwrap().0;
     assert!(
         folded.contains("<li>date: 1 was due 2026-02-01") && folded.contains("--due &lt;day&gt;"),
         "{folded}"
     );
     assert!(
-        folded.contains("<li>limit: ") && !html.contains("<b>"),
+        folded.contains("<li>limit: ") && !html.contains("<b><"),
         "{folded}"
     );
 }
 
-/// Hundreds of cards: the first ones are open to see, the others one click away and in the page for the browser's search.
+/// Entries that only wait for a word of a person are named in the head: those whose work is done, and those whose work was dropped.
 #[test]
-fn a_long_column_shows_its_first_cards_and_folds_the_rest() {
-    let many = map((1..=412).map(|id| entry(id, State::Next)).collect());
-    let html = page(&many, &ann(), None);
-    let (open, folded) = column(&html, "next").split_once("<details>").unwrap();
-    assert_eq!((cards(open).len(), cards(folded).len()), (25, 387));
-    assert!(open.contains("412</span>") && folded.contains("<summary>387 more</summary>"));
-    assert!(cards(open)[0].contains("entry 1<"), "in the order of work");
+fn what_is_to_close_and_what_is_to_go_on_with_stands_in_the_head() {
+    let mut part = entry(3, State::Done);
+    part.serves = vec![1];
+    let mut gone = entry(4, State::Dropped);
+    gone.serves = vec![2];
+    let m = Roadmap::new(
+        vec![entry(1, State::Next), entry(2, State::Next)],
+        vec![part, gone],
+    );
+    let html = page(&m, &ann(), None);
+    let under = |head: &str| {
+        let (_, rest) = html
+            .split_once(&format!("<summary>{head}</summary>"))
+            .unwrap();
+        rest.split_once("</details>").unwrap().0.to_string()
+    };
+    let link = |id: u32| format!("<ul><li><a href=\"#e{id}\">{id} entry {id}</a></li></ul>");
+    assert_eq!(under("1 to close: all their work is done").trim(), link(1));
+    assert_eq!(
+        under("1 to go on with, to drop or to close: work of theirs was dropped").trim(),
+        link(2)
+    );
+    assert_eq!(
+        marks(card(&html, 2)),
+        ["4 served it and was dropped: go on, drop it, or is it done?"]
+    );
 }
 
 #[test]
 fn a_tag_shows_only_its_entries_and_the_limits_stay_whole() {
-    let mut m = busy();
     let mut tagged = entry(20, State::Next);
     tagged.tags = vec!["docs".into()];
-    let mut all = m.open().to_vec();
+    tagged.serves = vec![1];
+    let mut all = busy().open().to_vec();
     all.push(tagged);
-    m = Roadmap::new(all, vec![]);
-    let html = page(&m, &ann(), Some("docs"));
-    assert_eq!(cards(html.split_once("<main>").unwrap().1).len(), 1);
-    assert!(
-        html.contains("only entries tagged docs") && column(&html, "review").contains("1 of 1")
+    let html = page(&Roadmap::new(all, vec![]), &ann(), Some("docs"));
+    assert_eq!(ids(&html), [20]);
+    assert!(html.contains("only entries tagged docs") && part(&html, "review").contains("1 of 1"));
+    // An entry without a card here is named, and is no link into nothing.
+    assert_eq!(
+        field(card(&html, 20), "Serves"),
+        "<span class=\"line\">1 entry 1, next</span>"
     );
 }
 
-/// The texts of `m` with signs that mean something in HTML, in every place a board shows one.
-fn hostile() -> (Roadmap, Settings) {
-    let bad = "</p><script>document.title='x'</script><img src=x onerror=\"document.title='y'\">&amp; 'q'";
-    let mut e = with_branch(1, State::Building);
-    e.title = bad.into();
-    e.owner = Some(bad.into());
-    e.urgent = Some(bad.into());
-    let mut d = decision(2);
-    d.title = bad.into();
-    let mut s = Settings::default();
-    s.names
-        .insert(State::Next, "\" onfocus=\"x\"><script>x</script>".into());
-    (map(vec![e, d]), s)
-}
-
+/// The file with the finished entries is broken: the board shows the last committed ones and says so, and none is missing.
 #[test]
-fn no_text_of_an_entry_becomes_part_of_the_page() {
-    let (m, s) = hostile();
-    let broken = "<b>line 3</b>";
-    let filter = Filter {
-        tag: Some("<i>".into()),
-        adrs: false,
+fn a_broken_file_of_finished_entries_is_said_and_loses_nobody() {
+    let (place, store) = Folder::with_roadmap();
+    let mut quiet = |_: &str| {};
+    store
+        .write("two", &now(), &mut quiet, |m, _| {
+            m.add(crate::common::titled("one"), State::Next, &now())?;
+            m.add(crate::common::titled("two"), State::Next, &now())?;
+            m.done(1, "run 412", &now())?;
+            Ok(vec![])
+        })
+        .unwrap();
+    std::fs::write(
+        place.file(devkit_roadmap::DONE_FILE),
+        "format = 1\n\n[[entry]]\nid = ",
+    )
+    .unwrap();
+    let seen = store.read().unwrap();
+    let broken = seen.broken.unwrap().to_string();
+    let beside = Beside {
+        broken: Some(&broken),
+        ..known()
     };
-    let whole = board(
-        &m,
-        &s,
-        &Blind,
-        &now(),
-        &Filter::default(),
-        &["<u>".into()],
-        Some(broken),
+    let html = made(&seen.roadmap, &seen.settings, None, &beside);
+    let html = html.on_this_machine();
+    assert_eq!(ids(part(html, "finished")), [1]);
+    let (_, said) = html.split_once("broken file</span> ").unwrap();
+    assert!(
+        said.starts_with("roadmap-done.toml")
+            && said.contains("The board shows the last committed version."),
+        "{said}"
     );
-    let tagged = board(&m, &s, &Blind, &now(), &filter, &[], None);
-    for html in [&whole, &tagged] {
-        for tag in ["<script", "<img", "<b>", "<u>", "<i>"] {
-            assert!(!html.contains(tag), "{tag} got into the page");
+}
+
+/// Every text of an entry and of what stands beside it, each with a word of its own that no code of ours holds.
+fn all_texts() -> (Roadmap, Settings, Vec<&'static str>) {
+    let words = [
+        "\u{3a9}title",
+        "\u{3a9}owner",
+        "\u{3a9}urgent",
+        "\u{3a9}note",
+        "\u{3a9}source",
+        "\u{3a9}branch",
+        "\u{3a9}adr",
+        "\u{3a9}review",
+        "\u{3a9}when",
+        "\u{3a9}proof",
+        "\u{3a9}tag",
+        "\u{3a9}other",
+        "\u{3a9}state",
+    ];
+    let text = |n: usize| words[n].to_string();
+    let mut e = with_branch(1, State::Landing);
+    e.title = text(0);
+    e.owner = Some(text(1));
+    e.urgent = Some(text(2));
+    e.note = Some(text(3));
+    e.source = Some(text(4));
+    e.branch = vec![text(5)];
+    e.adr = vec![text(6)];
+    e.cleared = Some(devkit_roadmap::Cleared {
+        head: "98ecb7f4f8".into(),
+        review: text(7),
+        at: now().at,
+    });
+    e.done_when = Some(text(8));
+    e.evidence = Some(text(9));
+    e.tags = vec![text(10)];
+    e.serves = vec![2];
+    let mut other: Entry = entry(2, State::Next);
+    other.title = text(11);
+    let mut s = ann();
+    s.names.insert(State::Next, text(12));
+    (map(vec![e, other]), s, words.to_vec())
+}
+
+/// Every text goes through the caller's mask, and a board that was made without one can't be sent.
+#[test]
+fn every_text_is_masked_and_an_unmasked_board_is_not_sent() {
+    let (m, s, mut words) = all_texts();
+    let more = [
+        "\u{3a9}head",
+        "\u{3a9}broken",
+        "\u{3a9}long",
+        "\u{3a9}site",
+        "\u{3a9}says",
+        "\u{3a9}run",
+        "\u{3a9}why",
+    ];
+    words.extend(more);
+    let head = [more[0].to_string()];
+    let main = Main {
+        says: more[4].into(),
+        run: Some(Run {
+            name: more[5].into(),
+            address: "https://ci.invalid/1".into(),
+        }),
+        ..green()
+    };
+    let of = |mask| {
+        let main: Seen<Main> = Ok(main.clone());
+        let beside = Beside {
+            broken: Some(more[1]),
+            long_notes: Ok(BTreeMap::from([
+                (1, Ok(more[2].into())),
+                (2, Err(more[6].into())),
+            ])),
+            repositories: Ok(vec![Repository {
+                name: more[3].into(),
+                main,
+            }]),
+            ..Beside::new(mask, &head, None, more[6])
+        };
+        made(&m, &s, None, &beside)
+    };
+    let open = of(Mask::OnThisMachine);
+    for word in &words {
+        assert!(
+            open.on_this_machine().contains(word),
+            "the control: {word} is on the page"
+        );
+    }
+    let refused = open.to_send().unwrap_err();
+    assert!(
+        refused.why.contains("without a look for secrets"),
+        "{refused}"
+    );
+    assert!(
+        open.on_this_machine()
+            .contains("not searched for secrets, so this page stays on this machine")
+    );
+    let mask = |text: &str| text.replace('\u{3a9}', "*");
+    let masked = of(Mask::With(&mask));
+    let sent = masked.to_send().unwrap();
+    let left: Vec<&&str> = words.iter().filter(|w| sent.contains(**w)).collect();
+    assert!(left.is_empty() && !sent.contains('\u{3a9}'), "{left:?}");
+    assert!(sent.contains("*title") && !sent.contains("not searched for secrets"));
+}
+
+const BAD: &str = "</p></head><script>document.title='x'</script><img src=x onerror=\"document.title='y'\">&amp; 'q'";
+
+/// Every text of an entry and beside it holds signs that mean something in HTML.
+#[test]
+fn no_text_becomes_part_of_the_page() {
+    let (m, mut s, _) = all_texts();
+    let mut all = m.open().to_vec();
+    for e in &mut all {
+        e.title = BAD.into();
+        for text in [
+            &mut e.owner,
+            &mut e.urgent,
+            &mut e.note,
+            &mut e.source,
+            &mut e.done_when,
+            &mut e.evidence,
+        ] {
+            *text = Some(BAD.into());
+        }
+        for texts in [&mut e.branch, &mut e.adr, &mut e.tags] {
+            *texts = vec![BAD.into()];
         }
     }
-    assert!(
-        !whole.contains("\" onfocus="),
-        "a text got out of its attribute"
-    );
-    // The control: the texts are there, as texts.
-    assert!(
-        whole.contains("&lt;script&gt;document.title=&#39;x&#39;") && whole.contains("&amp;amp;")
-    );
-    assert!(whole.contains("&lt;b&gt;line 3&lt;/b&gt;") && tagged.contains("tagged &lt;i&gt;"));
+    s.names
+        .insert(State::Next, "\" onfocus=\"x\"><script>x</script>".into());
+    let head = [BAD.to_string()];
+    let beside = Beside {
+        broken: Some(BAD),
+        long_notes: Ok(BTreeMap::from([(1, Ok(BAD.into())), (2, Err(BAD.into()))])),
+        repositories: Ok(vec![
+            Repository {
+                name: BAD.into(),
+                main: Ok(Main {
+                    says: BAD.into(),
+                    run: Some(Run {
+                        name: BAD.into(),
+                        address: "javascript:alert(1)".into(),
+                    }),
+                    ..green()
+                }),
+            },
+            Repository {
+                name: BAD.into(),
+                main: Err(BAD.into()),
+            },
+        ]),
+        ..Beside::new(Mask::OnThisMachine, &head, None, BAD)
+    };
+    let whole = made(&map(all.clone()), &s, None, &beside);
+    let tagged = made(&map(all), &s, Some(BAD), &beside);
+    for html in [&whole, &tagged].map(Board::on_this_machine) {
+        for tag in ["<script", "<img", "</p></head>"] {
+            assert!(!html.contains(tag), "{tag} got into the page");
+        }
+        assert_eq!(html.matches("</head>").count(), 1);
+        assert!(!html.contains("\" onfocus=") && !html.contains("href=\"javascript"));
+    }
+    // The control: the texts are there, as texts, one for each place.
+    let shown = whole
+        .on_this_machine()
+        .matches("&lt;script&gt;document.title=&#39;x&#39;")
+        .count();
+    assert!(shown > 30, "{shown}");
 }
 
-/// The page is opened from the disk and is all there is: no script, no picture, no style or address from elsewhere.
+/// The page is opened from the disk and is all there is: no picture, no style or address from elsewhere, and its rule stands before
+/// everything that a browser could load.
 #[test]
 fn the_page_loads_nothing() {
     let html = page(&busy(), &ann(), None);
-    for sign in [
-        "<script", "<img", "<link", "<iframe", "src=", "href=", "url(", "@import", "://",
-    ] {
+    let rule = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'";
+    let (before, _) = html.split_once(rule).unwrap();
+    assert!(
+        before.ends_with("<head>\n<meta charset=\"utf-8\">\n"),
+        "{before}"
+    );
+    for sign in ["<img", "<link", "<iframe", "src=", "url(", "@import"] {
         assert!(!html.contains(sign), "{sign}");
+    }
+    // The links lead to a run or to a part of this page.
+    for address in html.split("href=\"").skip(1) {
+        assert!(
+            address.starts_with('#') || address.starts_with("https://ci.invalid/"),
+            "{address}"
+        );
     }
 }
 
-/// A long title takes six lines of its card; the whole of it is still in the page.
+/// Every jump on the page has a place to go to.
 #[test]
-fn a_long_title_is_cut_by_the_style_and_whole_in_the_page() {
+fn no_link_of_the_page_leads_into_nothing() {
+    let html = page(&busy(), &ann(), None);
+    let to: Vec<&str> = html
+        .split("href=\"#")
+        .skip(1)
+        .map(|a| a.split_once('"').unwrap().0)
+        .collect();
+    assert!(to.len() > 20);
+    for id in to {
+        assert_eq!(html.matches(&format!("id=\"{id}\"")).count(), 1, "{id}");
+    }
+}
+
+/// A long title takes six lines of a closed card; the open one shows all of it.
+#[test]
+fn a_long_title_is_cut_by_the_style_of_a_closed_card_and_whole_in_the_page() {
     let mut e = entry(1, State::Next);
     e.title = "long \"title\" ".repeat(60).trim().into();
     let html = page(&map(vec![e]), &ann(), None);
     let whole = "long &quot;title&quot; ".repeat(60);
-    let whole = whole.trim();
-    assert!(html.contains(&format!("<p class=\"title\" title=\"{whole}\">{whole}</p>")));
-    assert!(html.contains(".cut li .title {") && html.contains("-webkit-line-clamp: 6;"));
+    assert!(html.contains(&format!("<span class=\"title\">{}</span>", whole.trim())));
+    assert!(
+        html.contains(".cut li > details:not([open]) .title {")
+            && html.contains("-webkit-line-clamp: 6;")
+    );
     // What waits for the person is read whole: an exception at its end must not be missed.
-    let of = |name: &str| {
-        let before = html
-            .split_once(&format!("aria-label=\"{name}\""))
-            .unwrap()
-            .0;
-        before.rsplit_once("<section").unwrap().1.to_string()
+    let begins = |id: &str| part(&html, id).split_once('>').unwrap().0.to_string();
+    assert!(begins("next").contains("cut") && !begins("for-you").contains("cut"));
+}
+
+/// Whoever refuses a page that is too big can say what makes it big.
+#[test]
+fn a_board_names_its_largest_parts() {
+    let m = map((1..=30).map(|id| entry(id, State::Next)).collect());
+    let mut beside = known();
+    beside.long_notes = Ok(BTreeMap::from([(7, Ok("x".repeat(9_000)))]));
+    let made = made(&m, &ann(), None, &beside);
+    let names: Vec<&str> = made.parts.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names[..2], ["next", "entry 7"]);
+    assert!(made.parts[0].1 > made.parts[1].1 && made.parts[1].1 > 9_000);
+    assert!(made.parts[0].1 < made.on_this_machine().len());
+}
+
+/// The data behind the cards, without a page.
+#[test]
+fn a_card_knows_the_entries_around_it() {
+    let mut a = entry(1, State::Next);
+    a.needs = vec![2, 99];
+    let mut b = entry(2, State::Building);
+    b.serves = vec![1];
+    let m = map(vec![a, b]);
+    let notes: LongNotes = Ok(BTreeMap::from([
+        (1, Ok("text".into())),
+        (2, Err("no right".into())),
+    ]));
+    let cards = m.cards(&ann(), &Filter::default(), &notes);
+    let [work, wanted] = &cards[..] else {
+        panic!("{cards:?}")
     };
-    assert!(of("next").contains("class=\"cut\"") && !of("waits for you").contains("cut"));
+    assert_eq!((work.place, wanted.place), (Place::Building, Place::Next));
+    assert_eq!(wanted.waits_for, [2], "an unknown number holds nobody up");
+    let needs: Vec<(u32, bool)> = wanted
+        .needs
+        .iter()
+        .map(|l| (l.id, l.to.is_some()))
+        .collect();
+    assert_eq!(needs, [(2, true), (99, false)]);
+    assert_eq!(wanted.served_by[0].id, 2);
+    assert_eq!(
+        (wanted.long, work.long),
+        (LongNote::Text("text"), LongNote::NotKnown("no right"))
+    );
 }
 
 /// The colours of one look, by name.
@@ -366,6 +958,7 @@ fn every_text_can_be_read_in_the_light_and_in_the_dark_look() {
         for (text, grounds) in [
             ("text", &["bg", "column", "card", "plain"][..]),
             ("soft", &["bg", "column", "card"]),
+            ("focus", &["column"]),
             ("on-you", &["you"]),
             ("on-good", &["good"]),
             ("on-bad", &["bad"]),

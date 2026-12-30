@@ -100,9 +100,9 @@ impl Stand {
                 Some("all its work is finished:"),
             ),
             Stand::WorkDropped => row(
-                "someone goes on with it or drops it",
+                "someone goes on with it, drops it or says that it is done",
                 &["start {id}", "edit {id} --state dropped", DONE],
-                Some("go on, or drop it?"),
+                Some("go on, drop it, or is it done?"),
             ),
             Stand::Building => row(
                 "its worktree is dropped after a push",

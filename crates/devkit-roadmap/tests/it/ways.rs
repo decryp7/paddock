@@ -444,7 +444,7 @@ fn an_entry_is_to_close_only_when_all_that_serves_it_was_done() {
             .map(|(id, _)| id.to_string())
             .collect();
         let asks = format!(
-            "GO ON? (1)    1 entry 1: {} served it and was dropped: go on, or drop it?  `roadmap start 1` or `roadmap edit 1 --state dropped`",
+            "GO ON? (1)    1 entry 1: {} served it and was dropped: go on, drop it, or is it done?  `roadmap start 1`, `roadmap edit 1 --state dropped`, `roadmap done 1 --evidence <proof>`",
             dropped.join(", ")
         );
         assert_eq!(
@@ -452,6 +452,29 @@ fn an_entry_is_to_close_only_when_all_that_serves_it_was_done() {
             stand == Stand::WorkDropped,
             "{serving:?}: {text}"
         );
+    }
+}
+
+/// One's own entry whose work was done or dropped is asked about in its own block, and doesn't stand a second time without that reason.
+#[test]
+fn an_own_entry_whose_work_is_closed_stands_once_on_the_page() {
+    let mut settings = Settings::default();
+    settings.me = Some("ann".into());
+    for (state, block, yours) in [
+        (State::Done, "TO CLOSE (1)", 0),
+        (State::Dropped, "GO ON? (1)", 0),
+        (State::Next, "FOR YOU (1)", 1),
+    ] {
+        let (mut mine, mut part) = (entry(1, State::Next), entry(3, state));
+        mine.owner = Some("ann".into());
+        part.serves = vec![1];
+        let m = map(vec![mine, part]);
+        let none = Filter::default();
+        let text = overview(&m, &settings, &Blind, &now(), &none, &[], None).text;
+        assert!(text.contains(block), "{state:?}: {text}");
+        assert!(text.contains(&format!("FOR YOU ({yours})")), "{text}");
+        assert_eq!(text.matches("entry 1").count(), 1, "{state:?}: {text}");
+        assert_eq!(m.for_you(&settings).len(), yours, "{state:?}");
     }
 }
 
