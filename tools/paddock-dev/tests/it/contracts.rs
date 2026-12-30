@@ -231,7 +231,7 @@ fn release_signs(workflow: &str) -> Vec<String> {
 #[test]
 fn an_app_that_releases_nothing_has_no_workflow_that_builds_or_publishes_an_installer() {
     let tests = "on:\n  push:\n    branches: [main]\njobs:\n  rust-test:\n    name: rust tests\n    steps:\n      - run: cargo test\n";
-    assert_eq!(release_signs(tests), [String::new(); 0]);
+    assert_eq!(release_signs(tests), Vec::<String>::new());
     for (more, sign) in [
         (tests.replace("    branches: [main]\n", "    tags: [\"a-v*\"]\n"), "a tag starts it"),
         (format!("{tests}  bundle:\n    steps: []\n"), "the job bundle builds an installer"),
