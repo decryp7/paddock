@@ -40,11 +40,14 @@ pub mod about;
 pub mod error;
 pub mod install;
 pub mod manifest;
+#[cfg(windows)]
+mod native;
 pub mod notes;
 pub mod record;
 pub mod signature;
 pub mod state;
 pub mod updater;
+pub mod updates;
 
 pub use about::{About, AboutError, AboutInfo, LegalDocInfo};
 pub mod limits;
@@ -54,15 +57,19 @@ pub use install::{
     InstallScope, InstallerLock, SetupContract,
 };
 pub use manifest::{Manifest, Platform, Target};
+#[cfg(windows)]
+pub use native::{ShellElevator, is_administrator};
 pub use notes::{NotesGroup, ReleaseNotes, WhatsNew, WhatsNewDecision};
 pub use record::{Handoff, Record, RecordStore};
 pub use signature::UpdateKey;
 pub use state::{Event, UpdateInfo, UpdatePhase};
 pub use updater::{
     CHECK_PHASE, CancelOutcome, Channel, ChannelInfo, ExitAction, INSTALLER_WAIT_BOUND,
-    INSTALLER_WAIT_SLICE, Installer, Package, PreferenceStore, Preferences, SIGNATURE_PHASE,
-    STATUS_EVENT, ServiceHooks, ServicesOutcome, Ticket, UpdateStatus, Updater, UpdaterConfig,
+    INSTALLER_WAIT_SLICE, Installer, Installs, Package, PreferenceStore, Preferences,
+    SIGNATURE_PHASE, STATUS_EVENT, ServiceHooks, ServicesOutcome, Ticket, UpdateStatus, Updater,
+    UpdaterConfig,
 };
+pub use updates::Updates;
 
 paddock_commands::command_table! {
     /// The updater's and About's commands (`paddock_updater::tauri::handler` serves them). Queries may come from any

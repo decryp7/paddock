@@ -190,8 +190,8 @@ Sequential ramp (one hue, 6 steps, for heatmaps): from surface-2 to accent-500 i
 increases; light: dark increases). Count ramp (`--pd-count-1` to `-5`, fewest to most): five steps an app draws as
 area fills where neighbouring areas are often neighbouring steps (Dyno's connections map, 2026-11-04). Use the sequential
 ramp for a continuous value read along a legend gradient (a heatmap); use the count ramp when a few named bands must be told
-apart area by area. An accent defines it only with measured values (`count-dark`/`count-light` in `$accents`; Dyno has
-one). One hue family; lightness carries the order: L* >= 10 per step, lighter with the count in dark and darker in light,
+apart area by area. An accent defines it only with measured values; Dyno has
+one: dark #9C378A, #B05E9B, #D87AB4, #F4A8CE, #FFDAE0; light #DF59C8, #B747A0, #97356A, #6A2241, #3D0F1C. One hue family; lightness carries the order: L* >= 10 per step, lighter with the count in dark and darker in light,
 the darkest step at L* >= 12. In normal vision and under protanopia, deuteranopia and tritanopia, neighbours are CIEDE2000 >= 10
 and 1.3:1 in luminance apart (the last pair 1.4:1), and every step is CIEDE2000 >= 7 from the warning colour. Step 1 is
 3:1 on the page in normal vision only (under the simulations it is 2.6 to 3.5). Markers drawn on the fills use the text

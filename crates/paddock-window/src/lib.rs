@@ -9,6 +9,7 @@
 //! - [`launch`]: the command line (flags, paths, deep links of the app's schemes), single instance, and the plan for
 //!   files and links from outside.
 //! - [`bounds`]: remembered bounds, restored on the monitor they overlap most, scaled and kept inside its work area.
+//! - [`places`]: the file that keeps them, what a window's place is now, and where a new window goes.
 //! - [`exit`]: bounded teardown steps and the exit watchdog: a stuck shutdown never hangs Quit.
 //! - [`feel`]: the webview settings of an app window (no page zoom, no browser keys in release builds).
 //! - [`tray`]: the tray menu model and what a click does; [`popover`]: the tray popover's geometry, labels, material
@@ -42,6 +43,7 @@ pub mod close;
 pub mod exit;
 pub mod feel;
 pub mod launch;
+pub mod places;
 pub mod popover;
 pub mod tray;
 pub mod wire;
@@ -49,6 +51,7 @@ pub mod wire;
 pub use close::{Background, CloseChoice, CloseDecision, OnClose, OpenChoice};
 pub use feel::WebviewFeel;
 pub use launch::{DeepLink, LaunchArgs, OpenFilesIn, OpenRequest};
+pub use places::{Places, Sizes};
 pub use wire::{
     CLOSE_REQUESTED_EVENT, OPEN_ASK_EVENT, OPEN_EVENT, OpenAsk, WINDOWS_EVENT, WindowError,
     WindowErrorCode, WindowInfo,

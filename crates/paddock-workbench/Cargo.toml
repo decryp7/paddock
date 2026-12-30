@@ -23,6 +23,7 @@ tauri = [
   "paddock-panels/tauri",
   "paddock-assistant/tauri",
   "paddock-dialogs/tauri",
+  "dep:tauri-plugin",
 ]
 
 [dependencies]
@@ -39,7 +40,8 @@ tauri = { workspace = true, optional = true }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
 [build-dependencies]
-tauri-plugin = { version = "2.7", features = ["build"] }
+# Only with the feature `tauri`: a program without Tauri takes the layout store and gets no Tauri package.
+tauri-plugin = { version = "2.7", features = ["build"], optional = true }
 
 [dev-dependencies]
 paddock-commands = { workspace = true, features = ["test-support"] }

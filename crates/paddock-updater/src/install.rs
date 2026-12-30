@@ -4,7 +4,7 @@
 //!
 //! The core is pure: the elevated start, the check of the downloaded file's path, the sentences of `paddock-setup`'s exit codes
 //! and the installer lock are ports ([`Elevator`], [`SetupContract`], [`InstallerLock`]). The adapter's Windows implementation
-//! of the first is `tauri::native::ShellElevator`; the app supplies the other two from `paddock-setup`, which depends on this
+//! of the first is `crate::ShellElevator`; the app supplies the other two from `paddock-setup`, which depends on this
 //! crate (for the signature check) and so cannot be used here.
 
 use crate::error::UpdateError;
@@ -283,12 +283,7 @@ pub fn on_worker_thread<T: Send + 'static>(
 }
 
 fn log_line(line: String) {
-    // The core has no logger of its own: the line is logged when the adapter (the `tauri` feature, which has `log`) is built, and
-    // dropped otherwise.
-    #[cfg(feature = "tauri")]
     log::info!("{line}");
-    #[cfg(not(feature = "tauri"))]
-    let _ = line;
 }
 
 #[cfg(test)]
@@ -561,5 +556,44 @@ mod tests {
     fn a_panic_on_the_worker_is_a_failure_not_a_second_panic() {
         let e = on_worker_thread::<()>("paddock-elevate", || panic!("boom")).unwrap_err();
         assert!(e.contains("stopped"), "{e}");
+    }
+
+    /// Keeps the lines that this test's own thread logs.
+    struct Kept;
+    static KEPT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static ME: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
+    impl log::Log for Kept {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            if ME.get() == Some(&std::thread::current().id()) {
+                KEPT.lock().unwrap().push(record.args().to_string());
+            }
+        }
+        fn flush(&self) {}
+    }
+
+    #[test]
+    fn every_hand_off_with_raised_rights_is_in_the_log_with_its_outcome_in_every_build() {
+        ME.set(std::thread::current().id()).unwrap();
+        log::set_logger(&Kept).unwrap();
+        log::set_max_level(log::LevelFilter::Info);
+        let manifest = serde_json::json!({});
+        for (outcome, said) in [
+            (ElevatedOutcome::Exited(0), "exit 0"),
+            (ElevatedOutcome::Declined, "declined"),
+            (ElevatedOutcome::StillRunning, "still running"),
+            (ElevatedOutcome::Failed("error 5".into()), "error 5"),
+        ] {
+            KEPT.lock().unwrap().clear();
+            let (h, _) = handoff(outcome);
+            // Every outcome but the first is an error too, and other tests judge that.
+            drop(h.install(&package(Path::new(r"C:\u\a.exe"), &manifest), true));
+            let lines = KEPT.lock().unwrap().clone();
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            assert!(lines[0].contains("version 1.2.0"), "{lines:?}");
+            assert!(lines[1].contains(said), "{lines:?}");
+        }
     }
 }

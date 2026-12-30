@@ -79,8 +79,19 @@ fn updater(
     server: &Arc<FakeServer>,
     version: &str,
 ) -> Updater {
+    updater_that(Installs::OnlyTells, dir, records, server, version)
+}
+
+fn updater_that(
+    installs: Installs,
+    dir: &Path,
+    records: &Arc<RecordStore>,
+    server: &Arc<FakeServer>,
+    version: &str,
+) -> Updater {
     Updater::new(
         config(dir, version),
+        installs,
         downloader(server),
         records.clone(),
         Box::new(|_| {}),
@@ -103,7 +114,13 @@ fn ready(outcome: ElevatedOutcome) -> Rig {
     });
     let handoff =
         ElevatedHandoff::new(r"C:\Program Files\Dyno", elev.clone(), Arc::new(Contract)).unwrap();
-    let updater = updater(dir.path(), &records, &server, "1.0.0").with_installer(Arc::new(handoff));
+    let updater = updater_that(
+        Installs::With(Arc::new(handoff)),
+        dir.path(),
+        &records,
+        &server,
+        "1.0.0",
+    );
     let (reg, _sink) = jobs();
     let (_, t) = updater.begin_check().unwrap();
     let ctx = job(&reg);
@@ -340,6 +357,7 @@ fn a_per_user_copy_is_untouched_by_all_of_this() {
             vec![Channel::new("stable", "Stable", MANIFEST_URL)],
             dir.path(),
         ),
+        Installs::OnlyTells,
         downloader(&FakeServer::new()),
         records,
         Box::new(|_| {}),

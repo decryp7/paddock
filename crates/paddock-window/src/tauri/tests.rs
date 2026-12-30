@@ -2,7 +2,6 @@
 //! desktop, Quit and the process exit are hooks, and the tray is a fake backend. Ported from Debrief's
 //! `window_manager.rs`, `instance.rs`, `tray.rs` and `lifecycle.rs` tests, plus the guard on a real invoke path.
 
-use super::manager::{bounds_now, place_for};
 use super::popover::{effects, fitted, work_rect};
 use super::*;
 use crate::bounds::SavedBounds;
@@ -21,7 +20,6 @@ use ::tauri::{
     WindowEvent,
 };
 use paddock_commands::tauri::Guard;
-use paddock_dialogs::placement::{Monitor, Rect};
 use paddock_jobs::FakeClock;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -800,22 +798,27 @@ fn bounds_are_remembered_saved_and_restored() {
     {
         let app = app_with(windows(multi(), &calls()).bounds_file(&file).build());
         let ws = state(&app);
-        ws.remember("main", saved);
-        ws.remember("bad key", saved);
-        ws.remember(
+        ws.places().remember("main", saved);
+        ws.places().remember("bad key", saved);
+        ws.places().remember(
             "window",
             SavedBounds {
                 width: -1.0,
                 ..saved
             },
         );
-        ws.persist_bounds().unwrap();
+        ws.places().save().unwrap();
     }
-    let back = crate::bounds::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(back.keys().collect::<Vec<_>>(), ["main"]);
+    let back: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let kept: Vec<_> = back["windows"].as_object().unwrap().keys().collect();
+    assert_eq!(
+        (back["version"].as_u64(), kept),
+        (Some(1), vec![&"main".to_string()])
+    );
     // A new run reads them and the main window opens there (mock windows see no monitors: as remembered).
     let app = app_with(windows(multi(), &calls()).bounds_file(&file).build());
-    assert_eq!(state(&app).saved("main"), Some(saved));
+    assert_eq!(state(&app).places().saved("main"), Some(saved));
     let main = create_main(app.handle()).unwrap();
     // Moving and resizing are recorded (the mock reports a zero size, which is not remembered).
     let os = main.as_ref().window();
@@ -824,80 +827,127 @@ fn bounds_are_remembered_saved_and_restored() {
         &WindowEvent::Moved(::tauri::PhysicalPosition::new(1, 2)),
     );
     on_window_event(&os, &WindowEvent::Resized(::tauri::PhysicalSize::new(1, 2)));
-    assert_eq!(state(&app).saved("main"), Some(saved));
+    assert_eq!(state(&app).places().saved("main"), Some(saved));
     exit(app.handle());
     // Damaged, newer and unreadable files: no memory.
     for (name, text) in [("damaged.json", "{"), ("newer.json", r#"{ "version": 9 }"#)] {
         let f = dir.path().join(name);
         std::fs::write(&f, text).unwrap();
         let app = app_with(windows(multi(), &calls()).bounds_file(&f).build());
-        assert_eq!(state(&app).saved("main"), None, "{name}");
+        assert_eq!(state(&app).places().saved("main"), None, "{name}");
     }
     let app = app_with(windows(multi(), &calls()).bounds_file(dir.path()).build());
-    assert_eq!(state(&app).saved("main"), None, "a folder");
-    state(&app).remember("main", saved);
-    assert!(state(&app).persist_bounds().is_err());
+    assert_eq!(state(&app).places().saved("main"), None, "a folder");
+    state(&app).places().remember("main", saved);
+    assert!(state(&app).places().save().is_err());
     exit(app.handle());
     // Without a file, nothing is written.
     let app = app_with(windows(multi(), &calls()).build());
-    assert!(state(&app).persist_bounds().is_ok());
+    assert!(state(&app).places().save().is_ok());
+}
+
+/// The app with `file` as its bounds file, which then remembers a place and saves it: what the save says.
+fn saved_over(file: &std::path::Path) -> Result<(), String> {
+    let app = app_with(windows(multi(), &calls()).bounds_file(file).build());
+    assert_eq!(
+        state(&app).places().saved("main"),
+        None,
+        "{}",
+        file.display()
+    );
+    let place = SavedBounds {
+        x: 10.0,
+        y: 20.0,
+        width: 900.0,
+        height: 700.0,
+        scale: 1.0,
+        maximized: false,
+        fullscreen: false,
+    };
+    state(&app).places().remember("main", place);
+    state(&app).places().save()
 }
 
 #[test]
-fn a_window_place_cascades_restores_and_tracks_maximized() {
-    let config = multi();
-    let desk = [Monitor {
-        work: Rect {
-            x: 0.0,
-            y: 0.0,
-            width: 2560.0,
-            height: 1400.0,
-        },
-        scale: 1.0,
-    }];
-    let parent = Rect {
-        x: 100.0,
-        y: 100.0,
-        width: 1300.0,
-        height: 900.0,
+fn a_damaged_bounds_file_is_kept_beside_the_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("window-state.json");
+    std::fs::write(&file, "{ damaged").unwrap();
+    saved_over(&file).unwrap();
+    let texts: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    assert!(
+        texts.iter().any(|t| t == "{ damaged"),
+        "the damaged one is gone: {texts:?}"
+    );
+    assert!(
+        std::fs::read_to_string(&file).unwrap().contains("\"main\""),
+        "the new one is written"
+    );
+}
+
+#[test]
+fn a_bounds_file_that_is_newer_or_cannot_be_read_stays_as_it_is_and_the_save_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let newer = dir.path().join("newer.json");
+    let text = r#"{ "version": 9, "windows": { "main": { "somewhere": "else" } } }"#;
+    std::fs::write(&newer, text).unwrap();
+    let said = saved_over(&newer).unwrap_err();
+    assert!(said.contains("newer version"), "{said}");
+    assert_eq!(std::fs::read_to_string(&newer).unwrap(), text);
+    // Nobody can read a folder as a file, an administrator neither.
+    let folder = dir.path().join("folder.json");
+    std::fs::create_dir(&folder).unwrap();
+    let said = saved_over(&folder).unwrap_err();
+    assert!(said.contains("could not be read"), "{said}");
+    assert!(folder.metadata().unwrap().is_dir());
+}
+
+/// As the version before this one wrote it.
+#[test]
+fn a_bounds_file_as_it_is_written_today_reads_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("window-state.json");
+    let text = r#"{
+  "version": 1,
+  "windows": {
+    "main": { "x": -120.0, "y": 40.0, "width": 1280.0, "height": 800.0, "scale": 2.0, "maximized": true, "fullscreen": false },
+    "window": { "x": "damaged" }
+  }
+}"#;
+    std::fs::write(&file, text).unwrap();
+    let app = app_with(windows(multi(), &calls()).bounds_file(&file).build());
+    let main = SavedBounds {
+        x: -120.0,
+        y: 40.0,
+        width: 1280.0,
+        height: 800.0,
+        scale: 2.0,
+        maximized: true,
+        fullscreen: false,
     };
-    let r = place_for("w-2", None, Some(parent), &desk, &config).unwrap();
-    assert_eq!((r.x, r.y, r.width), (132.0, 132.0, 1280.0));
-    let saved = SavedBounds {
+    assert_eq!(state(&app).places().saved("main"), Some(main));
+    assert_eq!(
+        state(&app).places().saved("window"),
+        None,
+        "the damaged entry alone is left out"
+    );
+}
+
+#[test]
+fn a_place_that_was_maximized_and_full_screen_is_applied_to_a_window() {
+    let app = app_with(windows(multi(), &calls()).build());
+    let main = create_main(app.handle()).unwrap();
+    let both = SavedBounds {
         x: 9000.0,
         y: 10.0,
         width: 800.0,
         height: 600.0,
         scale: 1.0,
-        maximized: false,
-        fullscreen: false,
-    };
-    let r = place_for("main", Some(saved), Some(parent), &desk, &config).unwrap();
-    assert_eq!(
-        r.x,
-        2560.0 - 800.0,
-        "main never cascades; it comes back on screen"
-    );
-    assert_eq!(place_for("w-2", None, None, &desk, &config), None);
-    // Maximized or full screen: the last normal place is kept with the flag.
-    let now = bounds_now((1.0, 2.0), (300.0, 200.0), 2.0, false, false, None);
-    assert_eq!(now.sanitized().map(|b| b.scale), Some(2.0));
-    let zero = bounds_now((1.0, 2.0), (0.0, 0.0), 1.0, false, false, Some(saved));
-    assert_eq!(zero.sanitized(), None, "nonsense is not remembered");
-    let max = bounds_now((0.0, 0.0), (2560.0, 1400.0), 1.0, true, false, Some(saved));
-    assert_eq!((max.x, max.width, max.maximized), (9000.0, 800.0, true));
-    let first = bounds_now((0.0, 0.0), (1.0, 1.0), 1.0, false, true, None);
-    assert!(
-        first.fullscreen && first.width == 1.0,
-        "full screen at once: its size for now"
-    );
-    // Applying a place with both flags on a (mock) window.
-    let app = app_with(windows(multi(), &calls()).build());
-    let main = create_main(app.handle()).unwrap();
-    let both = SavedBounds {
         maximized: true,
         fullscreen: true,
-        ..saved
     };
     super::manager::apply_place(&main, &crate::bounds::restore(&both, &[], (1.0, 1.0)));
 }

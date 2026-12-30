@@ -131,6 +131,16 @@ pub trait Installer: Send + Sync {
     fn install(&self, package: &Package<'_>, relaunch: bool) -> Result<(), UpdateError>;
 }
 
+/// What a build does with an update that it found. [`Updater::new`] asks for it, so no app can leave it open: a build that
+/// downloads an update it can never install cannot be written by forgetting something.
+#[derive(Clone)]
+pub enum Installs {
+    /// Installs a verified update with this installer.
+    With(Arc<dyn Installer>),
+    /// Never installs: the status says `can_install: false`, nothing is downloaded, and the user is sent to the releases page.
+    OnlyTells,
+}
+
 /// The app's services across updates (rule 24). An app without background services needs none.
 pub trait ServiceHooks: Send + Sync {
     /// Before an install replaces the app: stop what runs from the app bundle. An error stops the install.
@@ -287,6 +297,7 @@ impl Updater {
     /// not a semantic version; an install that failed when the app last quit is shown as the first phase.
     pub fn new(
         config: UpdaterConfig,
+        installs: Installs,
         downloader: Arc<Downloader>,
         records: Arc<RecordStore>,
         emit: Emit,
@@ -337,7 +348,10 @@ impl Updater {
         Updater {
             current,
             downloader,
-            installer: None,
+            installer: match installs {
+                Installs::With(installer) => Some(installer),
+                Installs::OnlyTells => None,
+            },
             hooks: None,
             installer_lock: None,
             store: std::sync::OnceLock::new(),
@@ -361,12 +375,7 @@ impl Updater {
         }
     }
 
-    pub fn with_installer(mut self, installer: Arc<dyn Installer>) -> Updater {
-        self.installer = Some(installer);
-        self
-    }
-
-    /// Whether this build can install a downloaded update (an [`Installer`] is set).
+    /// Whether this build can install a downloaded update ([`Installs::With`]).
     pub fn can_install(&self) -> bool {
         self.installer.is_some()
     }
@@ -1176,6 +1185,7 @@ mod tests {
         );
         let u = Updater::new(
             config,
+            Installs::OnlyTells,
             Arc::new(Downloader::new(Arc::new(NoNetwork))),
             Arc::new(RecordStore::new(None)),
             Box::new(|_| {}),
