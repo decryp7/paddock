@@ -8,7 +8,7 @@ use crate::{
 use paddock_download::{Config, Downloader, Get, Headers, Response, Transport, TransportError};
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Condvar, Mutex};
 
 const MANIFEST: &str = "https://updates.test/latest.json";
@@ -66,6 +66,8 @@ impl paddock_jobs::EventSink for NoEvents {
 struct FakeInstaller {
     calls: Mutex<Vec<bool>>,
     works: bool,
+    /// As the installer of Windows does, on every system.
+    starts_itself: AtomicBool,
 }
 
 impl FakeInstaller {
@@ -73,6 +75,7 @@ impl FakeInstaller {
         Arc::new(FakeInstaller {
             calls: Mutex::new(Vec::new()),
             works,
+            starts_itself: AtomicBool::new(false),
         })
     }
 }
@@ -87,6 +90,10 @@ impl Installer for FakeInstaller {
                 detail: "the disk is full".into(),
             })
         }
+    }
+
+    fn starts_the_new_version(&self) -> bool {
+        self.starts_itself.load(Ordering::SeqCst)
     }
 }
 
@@ -217,6 +224,18 @@ fn the_exit_installs_a_verified_update_once_and_says_whether_the_app_starts_agai
     );
     assert_eq!(*installer.calls.lock().unwrap(), [true]);
 
+    // An installer that starts the new version itself: it must not start twice.
+    let installer = FakeInstaller::new(true);
+    installer.starts_itself.store(true, Ordering::SeqCst);
+    let r = plain(Installs::With(installer.clone()));
+    r.ready();
+    r.updates.updater.prepare_restart().unwrap();
+    assert_eq!(
+        r.updates.at_exit(),
+        ExitAction::Installed { relaunch: false }
+    );
+    assert_eq!(*installer.calls.lock().unwrap(), [true]);
+
     let failing = plain(Installs::With(FakeInstaller::new(false)));
     failing.ready();
     failing.updates.updater.install_on_quit(true).unwrap();
@@ -300,6 +319,46 @@ fn the_start_up_thread_registers_the_services_and_checks_by_itself_also_when_tha
     thread.thread().unpark();
     thread.join().unwrap();
     assert_eq!(*hooks.0.lock().unwrap(), [None]);
+}
+
+#[test]
+fn the_automatic_check_waits_until_the_failed_install_was_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = UpdateError::InstallFailed {
+        detail: "the disk is full".into(),
+    };
+    let ((), kept) = RecordStore::new(Some(dir.path()))
+        .update(|r| r.failed_install = Some(crate::record::FailedInstall::of("9.9.9", &error)));
+    kept.unwrap();
+    let mut r = rig_in(
+        dir,
+        Installs::With(FakeInstaller::new(true)),
+        |_, u| u,
+        |c| c.auto_check_delay_secs = 0,
+    );
+    // It is read when the thread has asked for the third time.
+    let (asked, server) = (Arc::new(AtomicUsize::new(0)), r.server.clone());
+    let count = asked.clone();
+    let updates = Arc::into_inner(r.updates).unwrap().with_unread(move || {
+        assert_eq!(server.0.load(Ordering::SeqCst), 0, "nothing is fetched");
+        count.fetch_add(1, Ordering::SeqCst) < 2
+    });
+    r.updates = Arc::new(updates);
+    let prefs = Preferences {
+        auto_check: true,
+        channel: "stable".into(),
+    };
+    r.updates.updater.set_preferences(prefs).unwrap();
+    let thread = background(r.updates.clone(), Duration::from_millis(5)).unwrap();
+    r.wait("the automatic check", |p| {
+        matches!(p, UpdatePhase::Available { .. })
+    });
+    r.updates.stop();
+    thread.thread().unpark();
+    thread.join().unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    assert!(!r.updates.waits_for_reader(), "only for a failed install");
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
 }
 
 #[test]

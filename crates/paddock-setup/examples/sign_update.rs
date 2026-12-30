@@ -6,9 +6,7 @@
 //!   9.9.9 under the product's installer name), `signature-9.9.8.txt` (for 9.9.8) and `signature-other.txt` (9.9.9 under another
 //!   product's installer name).
 
-mod signing;
-
-use signing::{SigningKey, comment, installer_name};
+use paddock_updater::signing::{SigningKey, comment, installer_name};
 use std::path::PathBuf;
 
 fn value(args: &[String], name: &str) -> Result<String, String> {

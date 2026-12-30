@@ -954,6 +954,7 @@ dependencies = [
  "serde",
  "serde_core",
  "serde_json",
+ "simd-adler32",
  "subtle",
  "syn 2.0.119",
  "syn 3.0.9",

@@ -250,7 +250,8 @@ fn a_file_that_the_old_script_wrote_is_read_and_its_signature_fits() {
             &product(),
             &m.version,
             None
-        ),
+        )
+        .map(drop),
         Ok(())
     );
 }
@@ -444,18 +445,6 @@ fn dates_and_notes_are_checked_and_bounded() {
 // ---- the signature ----
 
 #[test]
-fn the_trusted_comment_of_a_signature_is_readable_and_garbage_has_none() {
-    let comment = signature::trusted_comment(&signature("update.bin.sig")).expect("a comment");
-    assert_eq!(
-        comment,
-        "timestamp:1\tfile:Demo_9.9.9_amd64.deb\tversion:9.9.9"
-    );
-    assert_eq!(signature::trusted_comment("not base64!"), None);
-    assert_eq!(signature::trusted_comment(""), None);
-    assert_eq!(signature::trusted_comment("aGVsbG8="), None);
-}
-
-#[test]
 fn a_package_signed_for_the_announced_version_passes() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("p");
@@ -469,7 +458,8 @@ fn a_package_signed_for_the_announced_version_passes() {
             &product(),
             &v,
             None
-        ),
+        )
+        .map(drop),
         Ok(())
     );
     // With a job: the bytes are counted, and a cancel stops the check.
@@ -488,7 +478,8 @@ fn a_package_signed_for_the_announced_version_passes() {
             &product(),
             &v,
             Some(&ctx)
-        ),
+        )
+        .map(drop),
         Ok(())
     );
     assert_eq!(
@@ -645,84 +636,13 @@ fn a_validly_signed_package_of_another_app_is_refused() {
             &other,
             &v,
             None
-        ),
+        )
+        .map(drop),
         Ok(())
     );
 }
 
 /// The names stand in the signatures of the packages that were released until December 2026 (read from their `latest.json`).
-#[test]
-fn every_released_package_is_taken_for_its_own_app_and_for_no_other() {
-    let released = [
-        ("Debrief", "1.0.1", "Debrief.app.tar.gz"),
-        ("Debrief", "1.0.1", "Debrief_1.0.1_amd64.deb"),
-        ("Debrief", "1.0.1", "Debrief-1.0.1-1.x86_64.rpm"),
-        ("Debrief", "1.0.1", "Debrief_1.0.1_x64-setup.exe"),
-        ("Dyno", "1.1.0", "Dyno.app.tar.gz"),
-        ("Dyno", "1.1.0", "Dyno_1.1.0_amd64.AppImage"),
-        ("Dyno", "1.1.0", "Dyno_1.1.0_amd64.deb"),
-        ("Dyno", "1.1.0", "Dyno_1.1.0_x64-setup.exe"),
-        ("Pitcrew", "1.0.1", "Pitcrew.app.tar.gz"),
-        ("Pitcrew", "1.0.1", "Pitcrew_1.0.1_amd64.AppImage"),
-        ("Pitcrew", "1.0.1", "Pitcrew_1.0.1_x64-setup.exe"),
-        ("Pitwall", "1.0.3", "Pitwall.app.tar.gz"),
-        ("Pitwall", "1.0.3", "Pitwall_1.0.3_amd64.deb"),
-        ("Pitwall", "1.0.3", "Pitwall_1.0.3_x64-setup.exe"),
-    ];
-    let check = |product: &str, version: &str, file: &str| {
-        signature::check_signed_product(
-            &format!("timestamp:1\tfile:{file}\tversion:{version}"),
-            &Product::new(product).unwrap(),
-            &semver::Version::parse(version).unwrap(),
-        )
-    };
-    for (product, version, file) in released {
-        for app in ["Debrief", "Dyno", "Pitcrew", "Pitwall", "Spotter"] {
-            assert_eq!(
-                check(app, version, file).is_ok(),
-                app == product,
-                "{app}: {file}"
-            );
-        }
-    }
-    for file in [
-        "Dyno_Pro_1.1.0_x64-setup.exe",
-        "Dyno-Pro-1.1.0-1.x86_64.rpm",
-        "Dyno_Pro.app.tar.gz",
-        "Dyno_1.1.0",
-        "Dyno_1.1.0_",
-        "Dyno_1.0.0_x64-setup.exe",
-        "Dyno-1.1.0-1.x86_64.exe",
-        "Dyno_1.1.0_x/../Spotter.exe",
-        "dyno.app.tar.gz",
-        "",
-    ] {
-        assert!(check("Dyno", "1.1.0", file).is_err(), "{file}");
-    }
-    let nameless = signature::check_signed_product(
-        "timestamp:1\tversion:1.1.0",
-        &Product::new("Dyno").unwrap(),
-        &semver::Version::new(1, 1, 0),
-    );
-    assert!(nameless.unwrap_err().contains("does not name the package"));
-    for bad in ["", "  ", "a/b", "a\\b", "a\tb"] {
-        assert!(Product::new(bad).is_err(), "{bad:?}");
-    }
-}
-
-#[test]
-fn the_signed_version_is_compared_as_a_semantic_version() {
-    let v = semver::Version::new(1, 2, 3);
-    assert!(signature::check_signed_version("timestamp:1\tfile:a\tversion:v1.2.3", &v).is_ok());
-    assert!(signature::check_signed_version("timestamp:1\tversion:1.2.4", &v).is_err());
-    assert!(
-        signature::check_signed_version("version:latest", &v)
-            .unwrap_err()
-            .contains("made for version latest")
-    );
-    assert!(signature::check_signed_version("timestamp:1\tfile:app-version:2.zip", &v).is_err());
-}
-
 #[test]
 fn the_update_key_is_parsed_once_and_resolved_from_the_first_given() {
     assert!(UpdateKey::parse(&key_text()).is_ok());
@@ -789,6 +709,9 @@ fn the_happy_path_goes_through_every_phase() {
     assert_eq!(
         p.next(Event::InstallFailed(e.clone())).unwrap(),
         P::Failed {
+            work: Work::Install {
+                version: info().version
+            },
             error: e,
             info: Some(info())
         }
@@ -809,7 +732,11 @@ fn the_happy_path_goes_through_every_phase() {
         P::Checking { job: None }
             .next(Event::Checked(Err(UpdateError::Offline)))
             .unwrap(),
-        P::Failed { info: None, .. }
+        P::Failed {
+            work: Work::Check,
+            info: None,
+            ..
+        }
     ));
 }
 
@@ -825,6 +752,9 @@ fn steps_that_do_not_fit_are_refused_and_change_nothing() {
         install_on_quit: false,
     };
     let failed = |e: UpdateError| P::Failed {
+        work: Work::Download {
+            version: info().version,
+        },
         error: e,
         info: Some(info()),
     };
@@ -872,7 +802,11 @@ fn steps_that_do_not_fit_are_refused_and_change_nothing() {
     );
     assert!(matches!(
         downloading.next(Event::Downloaded(Err(UpdateError::Offline))),
-        Ok(P::Failed { info: Some(_), .. })
+        Ok(P::Failed {
+            work: Work::Download { .. },
+            info: Some(_),
+            ..
+        })
     ));
     for phase in [
         P::Idle,
@@ -930,6 +864,7 @@ fn the_wire_form_of_a_phase_is_tagged() {
     assert_eq!(json["installOnQuit"], true);
     assert_eq!(json["info"]["currentVersion"], "1.0.0");
     let failed = serde_json::to_value(UpdatePhase::Failed {
+        work: Work::Check,
         error: UpdateError::Offline,
         info: None,
     })

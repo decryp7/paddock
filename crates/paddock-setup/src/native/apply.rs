@@ -13,7 +13,7 @@ use crate::checkdir::{RUN_FOLDER_SDDL, STAGED_FILE_SDDL};
 use crate::handoff::{self, Admit};
 use crate::localpath::LocalPath;
 use crate::log::Sink;
-use paddock_updater::signature::{Product, UpdateKey, VerifyError, trusted_comment, verify_file};
+use paddock_updater::signature::{Product, Signed, UpdateKey, VerifyError, verify_file};
 use semver::Version;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -87,6 +87,12 @@ impl<'a> Real<'a> {
 fn io(log: &mut dyn Sink, what: &str, e: impl std::fmt::Display) -> Refusal {
     log.line("apply-update", &format!("{what} failed: {e}"));
     Refusal::Io
+}
+
+/// As [`io`], and a full disk is told apart.
+fn write_failed(log: &mut dyn Sink, what: &str, why: &std::io::Error) -> Refusal {
+    io(log, what, why);
+    why.into()
 }
 
 fn squat(log: &mut dyn Sink, what: &str, e: CreateError) -> Refusal {
@@ -337,13 +343,13 @@ impl UpdatePort for Real<'_> {
                 break Err(Refusal::TooLarge);
             }
             if let Err(e) = out.write_all(&buf[..n]) {
-                break Err(io(&mut self.log, "write the staged copy", e));
+                break Err(write_failed(&mut self.log, "write the staged copy", &e));
             }
         };
         let result = result.and_then(|n| {
             out.sync_all()
                 .map(|_| n)
-                .map_err(|e| io(&mut self.log, "flush the staged copy", e))
+                .map_err(|e| write_failed(&mut self.log, "flush the staged copy", &e))
         });
         drop(out);
         drop(src);
@@ -373,23 +379,15 @@ impl UpdatePort for Real<'_> {
         &mut self,
         dest: &str,
         signature: &str,
-        product: &str,
+        product: &Product,
         announced: &Version,
-    ) -> Result<String, Refusal> {
+    ) -> Result<Signed, Refusal> {
         let Some(key) = &self.key else {
             return Err(Refusal::NoKey);
         };
-        let product = match Product::new(product) {
-            Ok(product) => product,
-            Err(e) => {
-                self.log
-                    .line("apply-update", &format!("this build names no product: {e}"));
-                return Err(Refusal::WrongProduct);
-            }
-        };
         // The held handle denies every writer and deleter, so reading the copy by its path reads the bytes that will run.
-        match verify_file(key, Path::new(dest), signature, &product, announced, None) {
-            Ok(()) => trusted_comment(signature).ok_or(Refusal::SignatureInvalid),
+        match verify_file(key, Path::new(dest), signature, product, announced, None) {
+            Ok(signed) => Ok(signed),
             Err(VerifyError::Io(e)) => Err(io(&mut self.log, "verify the staged copy", e)),
             Err(VerifyError::OtherProduct(e)) => {
                 self.log.line(

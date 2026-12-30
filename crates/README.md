@@ -101,6 +101,8 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-repo-graph` | the project graph: Cargo and npm projects and edges (Tauri `frontendDist`, tsconfig, angular.json, ESLint config references), file to project, the affected closure, lockfile differences and a `History` port; git and `cargo metadata` adapters behind features (ADR 0022 §6) | yes (`paddock-dev`; Pacenotes later); built |
 | `paddock-ci-config` | the CI job model: ci.yml's jobs, matrices, `needs` and the projects each job runs for, built once from the workflow text (`jobs::model`, `jobs::render`); the one CI YAML reader (`yaml`) and expression evaluator (`expr`); a pure core with no file or process I/O (ADR 0123) | yes (`paddock-dev`); built |
 | `paddock-slots` | numbered slots over OS file locks the kernel releases when the holder dies, a holder protocol and a typed API: no stale reclaim, so no reclaim race (ADR 0022, the CI kit's job isolation) | yes (`paddock-dev ci slot`); built |
+| `paddock-bundle` | packs an app from its `bundle.toml`: puts the app's folder together, compares a finished package with `bundle.toml` and starts its side programs from it (roadmap 1928) | yes (every GPUI app); macOS, Windows and Linux built, the AppImage not packed yet |
+| `paddock-codesign` | the seal of an app for macOS: seals from the inside out with Apple's `codesign`, reads what a seal says (roadmap 1928) | yes (every GPUI app); without an identity so far |
 | `paddock-approvals` | approvals of exceptions as one pure core: a typed record of each approval kind (the gate register's `approved` fields, `[[register_growth]]`, docs/os-removals.toml), one verdict per thing that needs approval (approved, missing, mismatch, stale) and one stage policy (branch push, trial, landing) | yes (`paddock-dev`: the gates register row, the growth checks, C155); built |
 | `paddock-run` | runs one command and says what became of it: run log, end record, hang detector, record of its programs, secrets masked in everything written; and the front of `cargo`, `npm`, `npx`, `node`, `playwright`, `ng`, by the name the program is called as. Knows nothing of the project around it; its smallest program is `run` | yes (`./dev run`, the push gate, `./dev ci step`); built |
 | `paddock-siblings` | hand-off between the family's apps: the apps and what each accepts (`docs/ecosystem.md`), a typed `Handoff` (open, import files, show an item), discovery of an installed sibling per OS, starting it detached with paths or a deep link, plain "not installed" and "needs update" answers, the receiving side's parsers (plan X45; from Pitcrew's `debrief_link.rs` and `handoff.rs`) | yes (Pitcrew, Dyno, Debrief, Spotter); built |
@@ -511,13 +513,18 @@ Updates, About and What's New: `Updater::new(config, Installs::With(installer) |
 then `Updates::new` around it. `Updates` starts and cancels the jobs (`start_check`, `start_download`, `cancel`);
 `updates::background` does the work at the start and the automatic checks on a thread of its own, and `Updates::at_exit`
 stops it and installs what is ready. A build without a valid key says "Updates are not available in this build".
+`place::installs` picks the installer from the small file that each package carries (`packaging`): the app folder of macOS, the AppImage, or
+the Debian package through `paddock_setup::ByPkexec`. A copy whose way isn't known only tells of updates.
+
+**When it fails.** `UpdateError::next()` is what helps: the steps that a window can do (`next::Step`) and a sentence with their marks. Draw
+the buttons from `steps` and give the same labels to `Next::text`. `Next::with` takes the steps that this window can't do out of the sentence.
 
 **Per-machine Windows install (ADR 0053).** `Installer::install(&Package, relaunch)`; the app declares
 `UpdaterConfig { scope: InstallScope::PerMachine, install_dir, administrator, .. }`, gives `Installs::With` an
 `ElevatedHandoff::new(install_dir, Arc::new(ShellElevator), contract)?` (an `Err` means no hand-off: nothing is elevated from a
 folder that fails the contract) and calls `Updater::with_installer_lock(..)`. `SetupContract` and `InstallerLock` are implemented by the app over
 `paddock-setup` (which depends on this crate): `check_install_dir` (the `check-dir` rule), `check_download` (a plain local path, no
-link above it), `sentence` (`apply-update`'s own exit codes only; any other code is an unknown outcome). A per-machine copy
+link above it). What a refused update says, and what helps, is `refusal::Refusal::says` for every kind of package. A per-machine copy
 refuses install on quit, records a hand-off before it installs, never relaunches itself, and at the next start waits for a
 running installer (phase `InstallerRunning`, `settle_handoff`) and then shows "The installer stopped before it finished". Checks
 and downloads are jobs on the app's `paddock-jobs` registry and use the app's `paddock-download` downloader.
@@ -609,7 +616,7 @@ The format is recognised from the content. Defaults: 10 000 entries, 4 GiB per f
 (never below 64 MiB), 32 folders deep, 1024-character paths. Refused: `..`, absolute paths, drive letters, backslashes, control
 characters, Windows device names, names differing only in case, links when `Links::Refuse` (the default), links that leave the tree.
 Every extraction first removes what a crash left beside its destination more than a day ago; a folder that was moved aside stays while it is
-the only copy. Fuzz: `cargo +nightly fuzz run archive` in `crates/paddock-archive`. Zstd is not read
+the only copy. The readers for `.tar.xz` and `.zip` are the features `xz` and `zip`, both on by default. Fuzz: `cargo +nightly fuzz run archive` in `crates/paddock-archive`. Zstd is not read
 (no app needs it).
 
 ## `paddock-bench` (plan X26)
@@ -1839,3 +1846,25 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
   ci.yml declares `PADDOCK_APPROVAL_STAGE_FROM_REF: ${{ github.ref }}` once and `Stage::from_ref` maps it (a `trial/*` branch is
   a trial, `main`, a tag and anything else a landing); an explicit `PADDOCK_APPROVAL_STAGE` wins.
   The JavaScript copy of the growth reader stays in `conformance/src/util/baseline.mjs`; a parity test holds both to the same digest and answers.
+
+## `paddock-bundle` and `paddock-codesign` (roadmap 1928)
+
+`bundle.toml` lies beside an app's program crate and says what is in its package. Its fields stand in
+[paddock-bundle/src/manifest.rs](paddock-bundle/src/manifest.rs); an unknown one is refused.
+[kit/sample/bundle.toml](../kit/sample/bundle.toml) is the example.
+
+- `Source::open` reads it, `macos::items` says which files the app consists of, `stage::write` writes them into a new folder, `macos::seal`
+  seals it, `check::app` compares it again. A finding names the file and what is wrong with it.
+- `check::app` looks at: files that are missing, changed or that nobody named; each picture of the icon; the seal and who made it; libraries and run paths that
+  only the building machine has; the oldest system; and whether every program, the main one too, ends its `--self-test` well when it starts from the app.
+- `Hashes` go from one job to the next, so that a file changed on the way is found.
+- For Windows `windows::items` says which files the app's folder has, and `installer::make` packs it with NSIS 3.13. `paddock-setup` comes into the installer
+  and the .deb by itself, because an update needs an administrator there; `side_programs` never names it.
+- For Linux `deb` and `appimage` each have `items`, `pack` and `check`, both from `[linux]`. The C library that the .deb asks for is read from the
+  programs, and `glibc` in `bundle.toml` is the newest one that they may need. An AppImage brings no library of the building system; when the user's system
+  lacks one, the start names it.
+- `appimage::Tools` takes appimagetool, the runtime and the runtime's sources from a folder and refuses every other file by its SHA-256. Whoever gives an AppImage
+  to others gives the two source archives beside it too (LGPL-2.1).
+- The updater learns from a small file in the package how the app was packaged: `paddock_updater::packaging`.
+- `paddock-codesign` uses no identity, so it opens no keychain. The job that signs with one comes later and runs nothing else.
+- Until the command for it is there: `cargo run -p paddock-bundle --example app -- <bundle.toml> <version> <built programs> <new folder>`.

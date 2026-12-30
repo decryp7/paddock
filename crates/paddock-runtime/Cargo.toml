@@ -16,7 +16,7 @@ doctest = false # doctests are off (crates/README.md, "Doctests")
 test-support = []
 
 [dependencies]
-paddock-archive = { workspace = true }
+paddock-archive = { workspace = true, features = ["xz", "zip"] }
 paddock-download = { workspace = true }
 paddock-env = { workspace = true }
 paddock-proc = { workspace = true }

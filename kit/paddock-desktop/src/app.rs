@@ -13,11 +13,11 @@ use crate::windows::{self, Showing};
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui::button::{Button, Kind};
+use gpui::select::selectable;
 use gpui::text::t;
 use gpui::theme::{Accent, Look, Theme};
 use gpui::{
-    App, AppContext, AssetSource, AsyncApp, Context, Global, InteractiveElement, IntoElement, ParentElement, Render, Result, SharedString,
-    Styled, Window, div,
+    App, AppContext, AssetSource, AsyncApp, Context, Global, IntoElement, ParentElement, Render, Result, SharedString, Styled, Window, div,
 };
 use paddock_env::{AppDirs, AppId};
 use paddock_log::{LogConfig, LogHandle, Logging};
@@ -99,6 +99,18 @@ impl Open {
     }
 }
 
+/// Why no window can open here.
+#[derive(Debug)]
+struct NoDesktop(String);
+
+impl std::fmt::Display for NoDesktop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoDesktop {}
+
 /// The running program.
 pub struct Program {
     /// Its folders.
@@ -109,7 +121,7 @@ pub struct Program {
     pub life: Lifecycle,
     /// Its log. Only a program started with [`run`] has one.
     pub log: Option<LogHandle>,
-    /// The file that a restart starts, when it isn't the one that runs.
+    /// The file that a restart starts, when the system has to be told.
     pub restarts: Option<PathBuf>,
     first: Option<First>,
 }
@@ -139,8 +151,15 @@ impl Program {
         Self::get(cx).filter(|_| !Self::is_safe(cx)).map(|p| p.dirs.config())
     }
 
-    /// Begins a run with these folders. `None`: another one runs already and has taken over what this start was asked for.
-    pub fn begin(spec: &Spec, dirs: AppDirs, asked: &Asked, patience: Duration) -> Result<Option<Self>> {
+    /// Begins a run with these folders. `None`: another one runs already and has taken over what this start was asked for. `no_desktop` says
+    /// why no window can open, if so. It is asked before the run leaves its mark: a start that comes to nothing changes no record of a fault.
+    pub fn begin(
+        spec: &Spec,
+        dirs: AppDirs,
+        asked: &Asked,
+        patience: Duration,
+        no_desktop: impl FnOnce() -> Option<String>,
+    ) -> Result<Option<Self>> {
         dirs.ensure()?;
         let args = parse_args(asked.args.clone(), asked.folder.as_ref().map(Path::new), spec.schemes);
         let alone = wants_single_instance(&args, false);
@@ -152,6 +171,9 @@ impl Program {
         } else {
             None
         };
+        if let Some(why) = no_desktop() {
+            return Err(NoDesktop(why).into());
+        }
         let mode = if args.safe_mode { Mode::Safe } else { Mode::Normal };
         let life = begin_life(spec, &dirs, mode, alone);
         Ok(Some(Self {
@@ -323,6 +345,14 @@ pub fn run(
         Ok(Some(program)) => Ok(program),
         Err(e) => Err(e),
     };
+    #[cfg(target_os = "linux")]
+    if let Err(e) = &begun
+        && (e.is::<NoDesktop>() || gpui::seat::missing().is_some())
+    {
+        log::error!("no window can open: {e:#}");
+        eprintln!("{}: {e:#}", spec.name);
+        return ExitCode::FAILURE;
+    }
     let app = gpui::application().with_assets(assets);
     app.on_reopen(tray::reopen);
     let (tell, mut told) = unbounded();
@@ -380,7 +410,11 @@ fn begin(spec: &Spec) -> Result<Option<Program>> {
     let app = AppId::new(spec.id, spec.name)?;
     let dirs = AppDirs::for_app(&app)?;
     let log = start_log(spec, &app, &dirs)?;
-    let program = Program::begin(spec, dirs, &Asked::here(), PATIENCE)?;
+    #[cfg(target_os = "linux")]
+    let no_desktop = gpui::seat::missing;
+    #[cfg(not(target_os = "linux"))]
+    let no_desktop = || None;
+    let program = Program::begin(spec, dirs, &Asked::here(), PATIENCE, no_desktop)?;
     Ok(program.map(|p| Program { log: Some(log), ..p }))
 }
 
@@ -424,15 +458,74 @@ impl Render for Failed {
                 .flex_col()
                 .items_start()
                 .gap(t.space.s4)
-                .child(
-                    div()
-                        .debug_selector({
-                            let why = self.why.clone();
-                            move || why.to_string()
-                        })
-                        .child(self.why.clone()),
-                )
+                .child(selectable("why", self.why.clone()))
                 .child(close),
         )
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a test ends at its first fault")]
+mod tests {
+    use super::*;
+
+    /// Over ssh, for example. The next start at the screen must still ask how to go on after a fault.
+    #[test]
+    fn a_start_without_a_desktop_leaves_the_record_of_a_fault() {
+        let home = paddock_testkit::tempdir();
+        let spec = Spec {
+            id: "test",
+            name: "Test",
+            version: "1.0.0",
+            accent: Accent::GRAPHITE,
+            schemes: &[],
+        };
+        let app = AppId::new(spec.id, spec.name).unwrap();
+        let vars = paddock_env::MapVars::new().with("TEST_HOME", home.path());
+        let dirs = || AppDirs::resolve(&app, paddock_env::Os::current(), &vars, None, true).unwrap();
+        let begin = |why: Option<&str>| {
+            let why = why.map(str::to_owned);
+            Program::begin(&spec, dirs(), &Asked::default(), Duration::ZERO, || why)
+        };
+        dirs().ensure().unwrap();
+        let record = dirs().data().join("crash-app.json");
+        std::fs::write(&record, "{}").unwrap();
+        let files = || {
+            std::fs::read_dir(dirs().data())
+                .unwrap()
+                .map(|f| f.unwrap().file_name())
+                .collect::<Vec<_>>()
+        };
+        let failed = begin(Some("no screen")).err().unwrap();
+        assert!(failed.is::<NoDesktop>());
+        assert_eq!(failed.to_string(), "no screen");
+        assert!(record.exists());
+        assert!(!files().iter().any(|f| f == "running.json"), "{:?}", files());
+        // Nothing of it is in the way of a real start, which leaves its mark.
+        drop(begin(None).unwrap().unwrap());
+        assert!(files().iter().any(|f| f == "running.json"), "{:?}", files());
+    }
+
+    /// A file with a space in its name comes as `%20`. What isn't there, or belongs to another program, is left out.
+    #[test]
+    fn files_and_links_of_a_running_program_are_told_apart() {
+        let folder = paddock_testkit::tempdir();
+        let file = folder.path().join("my notes.md");
+        std::fs::write(&file, "").unwrap();
+        let [there, gone] = [&file, &folder.path().join("gone.md")].map(|p| url::Url::from_file_path(p).unwrap().to_string());
+        assert!(there.contains("my%20notes.md"));
+        let urls = [
+            there,
+            gone,
+            "sample://open/llama?q=1".into(),
+            "https://example.com".into(),
+            "no link".into(),
+        ];
+        let open = Open::of_urls(&urls, &["sample"]);
+        assert_eq!(open.what.paths, existing(&[file]));
+        assert_eq!(open.what.paths.len(), 1);
+        let links: Vec<_> = open.what.links.iter().map(|l| (l.host.as_str(), l.path.as_str())).collect();
+        assert_eq!(links, [("open", "/llama")]);
+        assert!(!open.new_window && !open.hidden);
     }
 }

@@ -1,0 +1,25 @@
+# What is in the package of Paddock Sample. The fields: crates/paddock-bundle/src/manifest.rs.
+name = "Paddock Sample"
+id = "net.decryptology.paddock.sample"
+program = "paddock-sample"
+publisher = "decryptology.net"
+summary = "Shows every part of the kit"
+category = "developer-tools"
+links = ["paddock-sample"]
+
+[macos]
+icon = "icons/icon.icns"
+least_system = "13.0"
+
+[windows]
+icon = "icons/icon.ico"
+
+[linux]
+package = "paddock-sample"
+section = "devel"
+icons = ["icons/32x32.png", "icons/128x128.png", "icons/256x256.png"]
+# The one of Ubuntu 22.04. Debian 12 has a newer one.
+glibc = "2.35"
+depends = ["libgcc-s1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0"]
+# GPUI loads these itself, so no check can see them. Every desktop has them, and without them `dpkg -i` still installs the app.
+recommends = ["libvulkan1", "mesa-vulkan-drivers", "libwayland-client0"]

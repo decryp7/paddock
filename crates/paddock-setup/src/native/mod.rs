@@ -8,26 +8,28 @@ pub mod fileversion;
 mod folders;
 mod handle;
 mod hold;
-mod logfs;
 pub mod mutex;
 mod registry;
 mod staging_fs;
+mod start;
 #[cfg(feature = "test-seams")]
 mod test_seams;
 mod wide;
 
 pub use mutex::{installer_probe, wait_for_installer};
 
+use crate::appfiles::{self, Listed};
 use crate::args::{self, Command};
 use crate::checkdir::{self, CheckedDir};
 use crate::exit::Exit;
+use crate::localpath::LocalPath;
 use crate::log::{Clock, NoLog, SetupLog, Sink};
-use crate::{BAKED, guard, runvalues, samefolder, selftest, staging, stop};
+use crate::logfs::{FileLog, SystemClock};
+use crate::{BAKED, guard, remove_data, runvalues, samefolder, selftest, staging, stop};
 use facts::Machine;
 pub use facts::RealDirs;
-use logfs::{FileLog, SystemClock};
 use registry::{Root, View};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 
 type FileSetupLog = SetupLog<Option<FileLog>, SystemClock>;
@@ -220,6 +222,17 @@ fn run(command: Command) -> Exit {
                 }
             };
             let t = c.log.begin("stop-all");
+            // An older version may have programs that this one doesn't have.
+            let mut images = images;
+            let listed = appfiles::read(&PathBuf::from(c.proof.path()).join(appfiles::LIST));
+            match listed {
+                Ok(Listed::Files(files)) => images.extend(files.programs()),
+                Ok(Listed::Nothing) => {}
+                Ok(Listed::Damaged(why)) | Err(why) => c.log.line(
+                    "stop-all",
+                    &format!("the programs of the installed version are not known: {why}"),
+                ),
+            }
             let (exit, still_running) =
                 stop::run(&mut StopAdapter, c.proof.path(), &images, &mut c.log);
             c.log.end("stop-all", t, exit.sentence());
@@ -275,6 +288,62 @@ fn run(command: Command) -> Exit {
             };
             finish(&mut c, exit)
         }
+        Command::NotOlder { installed, version } => {
+            match crate::versioncheck::may_replace(&installed, &version) {
+                Ok(true) => Exit::Ok,
+                Ok(false) => {
+                    say(&format!("{installed} is installed, and {version} is older"));
+                    Exit::NewerInstalled
+                }
+                Err(why) => {
+                    eprintln!("paddock-setup: the installed version can't be read: {why}");
+                    Exit::Failed
+                }
+            }
+        }
+        Command::StartAsUser { program } => match start::as_desktop_user(program.as_str(), "") {
+            Ok(_) => Exit::Ok,
+            Err(why) => {
+                eprintln!("paddock-setup: the app was not started: {why}");
+                Exit::Failed
+            }
+        },
+        Command::RemoveData { dir, folder } => {
+            let mut c = match folder_of(&dir) {
+                Ok(c) => c,
+                Err(exit) => return exit,
+            };
+            // The installed copy: nobody but an administrator may read the installer's own folder.
+            let program = format!(r"{}\paddock-setup.exe", c.proof.path());
+            let asked = format!("remove-my-data --folder \"{}\"", folder.as_str());
+            // Once it has run, a part of the data may be gone, however it ended.
+            let (exit, why) = match start::as_desktop_user(&program, &asked) {
+                Err(why) => (Exit::NotAsked, why),
+                Ok(started) => match started.ended() {
+                    Ok(0) => (Exit::Ok, "deleted".to_string()),
+                    Ok(code) => (Exit::Failed, format!("the program ended with {code}")),
+                    Err(why) => (Exit::Failed, why),
+                },
+            };
+            c.log
+                .line("remove-data", &format!("the user's data: {why}"));
+            say(&format!("the user's data: {why}"));
+            finish(&mut c, exit)
+        }
+        Command::RemoveMyData { folder } => {
+            // Where the app itself looks (`paddock_env::dirs`).
+            let local = std::env::var("LOCALAPPDATA").map_err(|e| e.to_string());
+            let removed = local
+                .and_then(|local| LocalPath::parse(&local).map_err(|e| e.to_string()))
+                .and_then(|local| remove_data::remove(Path::new(local.as_str()), &folder));
+            match removed {
+                Ok(_) => Exit::Ok,
+                Err(why) => {
+                    eprintln!("paddock-setup: the data stays: {why}");
+                    Exit::Failed
+                }
+            }
+        }
         Command::Note { dir, text } => {
             // Through the checked log only: a folder that fails `check-dir` gets no file (the include then has the message and
             // the exit level only).
@@ -284,6 +353,46 @@ fn run(command: Command) -> Exit {
             };
             c.log.line("refused", &text);
             finish(&mut c, Exit::Ok)
+        }
+        Command::CleanFiles { dir, keep } => {
+            let mut c = match folder_of(&dir) {
+                Ok(c) => c,
+                Err(exit) => return exit,
+            };
+            let keep = keep.map(|list| new_list(&list));
+            let exit = match keep.transpose() {
+                Err(why) => {
+                    let text =
+                        format!("nothing is removed, the new version's list is not known: {why}");
+                    c.log.line("clean-files", &text);
+                    Exit::Failed
+                }
+                Ok(keep) => {
+                    let folder = PathBuf::from(c.proof.path());
+                    match appfiles::clean(&folder, keep.as_ref(), &mut c.log) {
+                        true => Exit::Ok,
+                        false => Exit::Failed,
+                    }
+                }
+            };
+            finish(&mut c, exit)
+        }
+        Command::AddFiles { dir, list } => {
+            let mut c = match folder_of(&dir) {
+                Ok(c) => c,
+                Err(exit) => return exit,
+            };
+            let folder = PathBuf::from(c.proof.path());
+            let added = new_list(&list).and_then(|new| appfiles::add(&folder, &new, &mut c.log));
+            let exit = match added {
+                Ok(()) => Exit::Ok,
+                Err(why) => {
+                    let text = format!("the list of the installed files is not known: {why}");
+                    c.log.line("add-files", &text);
+                    Exit::Failed
+                }
+            };
+            finish(&mut c, exit)
         }
         Command::CleanStaging { dir, keep } => {
             let mut c = match folder_of(&dir) {
@@ -342,9 +451,18 @@ fn run(command: Command) -> Exit {
     }
 }
 
+/// The files of the version that is being installed.
+fn new_list(list: &LocalPath) -> Result<appfiles::AppFiles, String> {
+    match appfiles::read(Path::new(list.as_str()))? {
+        Listed::Files(files) => Ok(files),
+        Listed::Nothing => Err(format!("there is no {}", list.as_str())),
+        Listed::Damaged(why) => Err(why),
+    }
+}
+
 /// Prints a refusal for the caller (the updater reads the exit code and shows the sentence; a person running it sees it).
 fn refused(r: crate::apply::Refusal) -> Exit {
-    say(r.sentence());
+    say(crate::apply::sentence(r));
     Exit::Refused(r)
 }
 
@@ -400,13 +518,20 @@ fn apply_update(
             return refused(Refusal::NoKey);
         }
     };
+    let product = match paddock_updater::Product::new(product) {
+        Ok(product) => product,
+        Err(e) => {
+            log.line("apply-update", &format!("this build names no product: {e}"));
+            return refused(Refusal::WrongProduct);
+        }
+    };
     let started = SystemClock.unix_ms();
     let request = crate::apply::Request {
         file,
         signature,
         version,
         size,
-        product: product.to_string(),
+        product,
         run: crate::apply::RunId::new(std::process::id(), started),
     };
     let cell = std::cell::RefCell::new(log);

@@ -2,12 +2,13 @@
 //! Windows app the [`ElevatedHandoff`] installer, which runs `$INSTDIR\paddock-setup.exe apply-update` elevated through the
 //! UAC prompt and maps what that program answers to a sentence and a next step.
 //!
-//! The core is pure: the elevated start, the check of the downloaded file's path, the sentences of `paddock-setup`'s exit codes
-//! and the installer lock are ports ([`Elevator`], [`SetupContract`], [`InstallerLock`]). The adapter's Windows implementation
+//! The core is pure: the elevated start, the check of the downloaded file's path and the installer lock are ports ([`Elevator`], [`SetupContract`], [`InstallerLock`]). The adapter's Windows implementation
 //! of the first is `crate::ShellElevator`; the app supplies the other two from `paddock-setup`, which depends on this
 //! crate (for the signature check) and so cannot be used here.
 
 use crate::error::UpdateError;
+use crate::packaging::Packaging;
+use crate::refusal::Refusal;
 use crate::updater::{Installer, Package};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -41,19 +42,6 @@ pub const ADMINISTRATOR_NOTICE: &str = "An administrator must install this updat
 /// Why "Install when the app quits" is not offered for a per-machine copy.
 pub const PER_MACHINE_NO_QUIT_INSTALL: &str =
     "This copy is installed for all users, so updates are installed when you click Install.";
-/// The sentence for a declined UAC prompt (error 1223, `ERROR_CANCELLED`).
-pub const DECLINED: &str = "Windows permission was declined";
-/// The sentence when the installer ended before it finished.
-pub fn installer_stopped(install_dir: Option<&Path>) -> String {
-    match install_dir {
-        Some(dir) => format!(
-            "The installer stopped before it finished. The reason is in {} (setup.log).",
-            dir.join("updates").display()
-        ),
-        None => "The installer stopped before it finished. The reason is in setup.log in the install folder's updates folder.".into(),
-    }
-}
-
 impl InstallInfo {
     /// The info for `scope`; `administrator` is whether the account may approve the prompt itself (`None`: not known).
     pub fn of(scope: InstallScope, administrator: Option<bool>) -> InstallInfo {
@@ -93,9 +81,6 @@ pub trait SetupContract: Send + Sync {
     fn check_install_dir(&self, dir: &str) -> Result<(), String>;
     /// Whether `apply-update` accepts the downloaded file at `path` (a plain local drive-letter path); the reason if not.
     fn check_download(&self, path: &str) -> Result<(), String>;
-    /// The sentence for an exit code of `apply-update` itself (`None`: not one of its own codes, which makes the outcome
-    /// unknown: other commands of the same program and the installer have exit codes that overlap).
-    fn sentence(&self, code: i32) -> Option<String>;
 }
 
 /// The installer lock from the app's side (`paddock_setup::installer_probe` and `wait_for_installer`).
@@ -162,6 +147,7 @@ pub struct ElevatedHandoff {
     install_dir: PathBuf,
     elevator: Arc<dyn Elevator>,
     contract: Arc<dyn SetupContract>,
+    lock: Option<Arc<dyn InstallerLock>>,
     patience: Duration,
 }
 
@@ -179,8 +165,15 @@ impl ElevatedHandoff {
             install_dir,
             elevator,
             contract,
+            lock: None,
             patience: DEFAULT_PATIENCE,
         })
+    }
+
+    /// With the lock that every installer of this app holds.
+    pub fn with_lock(mut self, lock: Arc<dyn InstallerLock>) -> ElevatedHandoff {
+        self.lock = Some(lock);
+        self
     }
 
     /// Another patience (tests).
@@ -195,7 +188,24 @@ impl ElevatedHandoff {
     }
 }
 
+fn refused(refusal: Refusal, detail: &str) -> UpdateError {
+    UpdateError::Refused {
+        refusal,
+        way: Packaging::Setup,
+        detail: detail.into(),
+    }
+}
+
 impl Installer for ElevatedHandoff {
+    /// The installer is started with `/R`.
+    fn starts_the_new_version(&self) -> bool {
+        true
+    }
+
+    fn lock(&self) -> Option<Arc<dyn InstallerLock>> {
+        self.lock.clone()
+    }
+
     fn install(&self, package: &Package<'_>, _relaunch: bool) -> Result<(), UpdateError> {
         let began = std::time::Instant::now();
         if let Err(reason) = self
@@ -203,9 +213,7 @@ impl Installer for ElevatedHandoff {
             .check_download(&package.file.display().to_string())
         {
             log_line(format!("hand-off refused before the prompt: {reason}"));
-            return Err(UpdateError::NotInstalled {
-                reason: "The update must be on this PC's own disk.".into(),
-            });
+            return Err(refused(Refusal::SourceNotLocal, ""));
         }
         let args = apply_update_args(package);
         log_line(format!(
@@ -220,7 +228,7 @@ impl Installer for ElevatedHandoff {
                 log_line(format!(
                     "hand-off: the prompt was declined (error 1223) after {ms} ms"
                 ));
-                Err(UpdateError::Declined)
+                Err(refused(Refusal::Declined, ""))
             }
             ElevatedOutcome::Exited(0) => {
                 log_line(format!(
@@ -228,12 +236,12 @@ impl Installer for ElevatedHandoff {
                 ));
                 Ok(())
             }
-            ElevatedOutcome::Exited(code) => match self.contract.sentence(code) {
-                Some(reason) => {
+            ElevatedOutcome::Exited(code) => match Refusal::of_setup(code) {
+                Some(refusal) => {
                     log_line(format!(
-                        "hand-off: paddock-setup exit {code} after {ms} ms: {reason}"
+                        "hand-off: paddock-setup exit {code} after {ms} ms: {refusal:?}"
                     ));
-                    Err(UpdateError::NotInstalled { reason })
+                    Err(refused(refusal, ""))
                 }
                 // Not a code of apply-update: the outcome is unknown, so the record stays and the next start settles it.
                 None => {
@@ -253,9 +261,7 @@ impl Installer for ElevatedHandoff {
                 log_line(format!(
                     "hand-off: paddock-setup could not be started after {ms} ms: {detail}"
                 ));
-                Err(UpdateError::NotInstalled {
-                    reason: format!("Windows could not start the installer ({detail})."),
-                })
+                Err(refused(Refusal::NotStarted, &detail))
             }
         }
     }
@@ -329,12 +335,6 @@ mod tests {
                 Err("not local".into())
             }
         }
-        fn sentence(&self, code: i32) -> Option<String> {
-            (code == 26).then(|| {
-                "The downloaded update did not pass the signature check. Download it again."
-                    .to_string()
-            })
-        }
     }
 
     fn package<'a>(file: &'a Path, manifest: &'a serde_json::Value) -> Package<'a> {
@@ -396,31 +396,32 @@ mod tests {
     fn a_declined_prompt_is_the_windows_permission_sentence() {
         let (r, _) = run(ElevatedOutcome::Declined);
         let e = r.unwrap_err();
-        assert_eq!(e, UpdateError::Declined);
+        assert_eq!(e, refused(Refusal::Declined, ""));
         assert_eq!(
             e.message(),
             "Not installed: Windows permission was declined."
         );
-        assert!(e.next_step().contains("Install"));
+        assert!(e.next_step().contains("Try again"));
     }
 
     #[test]
     fn every_exit_code_has_a_sentence_and_a_next_step() {
+        for code in [4, 5].into_iter().chain(20..=35) {
+            let (r, _) = run(ElevatedOutcome::Exited(code));
+            let refusal = Refusal::of_setup(code).unwrap();
+            assert_eq!(r, Err(refused(refusal, "")), "{code}");
+        }
         let (r, _) = run(ElevatedOutcome::Exited(26));
-        let e = r.unwrap_err();
         assert_eq!(
-            e.message(),
-            "Not installed: The downloaded update did not pass the signature check. Download it again."
+            r.unwrap_err().message(),
+            "Not installed: The downloaded update did not pass the signature check."
         );
-        assert!(!e.next_step().is_empty());
-        // A code the program never returns still says where to look.
-        // (A code the program never returns is an unknown outcome, see below.)
     }
 
     #[test]
     fn a_code_apply_update_never_returns_is_an_unknown_outcome_not_a_failure() {
         // 0 is success; 2, 3, 11 and 12 belong to other commands and to the installer's own error levels, not to apply-update.
-        for code in [2, 3, 11, 12, 77] {
+        for code in [2, 3, 11, 12, 40, 45, 77] {
             let (r, _) = run(ElevatedOutcome::Exited(code));
             assert_eq!(
                 r,
@@ -482,7 +483,7 @@ mod tests {
         let err = h.install(&package(&file, &m), true).unwrap_err();
         assert_eq!(
             err.message(),
-            "Not installed: The update must be on this PC's own disk."
+            "Not installed: The update must be on this PC's own disk, with no link on the way to it."
         );
         assert!(
             e.seen.lock().unwrap().is_empty(),
@@ -530,13 +531,6 @@ mod tests {
                 .administrator_notice
                 .is_none()
         );
-    }
-
-    #[test]
-    fn the_stopped_installer_sentence_names_the_log_folder() {
-        let s = installer_stopped(Some(Path::new(r"C:\Program Files\Dyno")));
-        assert!(s.contains("updates") && s.contains("setup.log"), "{s}");
-        assert!(installer_stopped(None).contains("setup.log"));
     }
 
     #[test]

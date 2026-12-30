@@ -208,3 +208,21 @@ fn what_this_computer_does_not_have_is_not_tried_again(cx: &mut TestAppContext) 
     app.page.click("help");
     assert!(app.cx.read(|cx| app.reports.upgrade().unwrap().read(cx).helped));
 }
+
+/// Somebody who asks for help wants to send the words.
+#[gpui::test]
+fn a_reason_can_be_copied(cx: &mut TestAppContext) {
+    for old in [false, true] {
+        let app = Seen::new(cx);
+        let why = "The file is locked.";
+        app.change(|page| {
+            if old {
+                page.read.came("42", date(2026, 12, 30).at(14, 28, 0, 0));
+            }
+            page.read.troubled(Trouble::Failed(why.into()));
+        });
+        app.page.drag("page-reason-text", -600.0, 0.0).press("secondary-c");
+        let text = app.cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+        assert!(why.contains(&text) && !text.is_empty(), "old {old}: {text:?}");
+    }
+}

@@ -1981,6 +1981,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "filetime"
+version = "0.2.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5562,12 +5572,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "paddock-archive"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "log",
+ "paddock-env",
+ "paddock-jobs",
+ "paddock-limits",
+ "paddock-proc",
+ "paddock-workspace-hack",
+ "tar",
+]
+
+[[package]]
+name = "paddock-bundle"
+version = "0.1.0"
+dependencies = [
+ "paddock-codesign",
+ "paddock-proc",
+ "paddock-setup",
+ "paddock-updater",
+ "paddock-workspace-hack",
+ "plist",
+ "png",
+ "semver",
+ "serde",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
 name = "paddock-cli"
 version = "0.1.0"
 dependencies = [
  "jiff 0.2.46",
  "paddock-workspace-hack",
  "serde_json",
+]
+
+[[package]]
+name = "paddock-codesign"
+version = "0.1.0"
+dependencies = [
+ "paddock-proc",
+ "paddock-workspace-hack",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5608,6 +5659,7 @@ dependencies = [
  "paddock-proc",
  "paddock-service",
  "paddock-settings",
+ "paddock-setup",
  "paddock-startup",
  "paddock-testkit",
  "paddock-updater",
@@ -5754,7 +5806,9 @@ dependencies = [
  "serde_json",
  "sys-locale",
  "toml 0.9.12+spec-1.1.0",
+ "wayland-client",
  "windows-sys 0.61.2",
+ "x11rb",
 ]
 
 [[package]]
@@ -5833,6 +5887,7 @@ version = "0.1.0"
 dependencies = [
  "jiff 0.2.46",
  "log",
+ "paddock-bundle",
  "paddock-desktop",
  "paddock-env",
  "paddock-health",
@@ -5881,6 +5936,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "paddock-setup"
+version = "1.3.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "paddock-env",
+ "paddock-proc",
+ "paddock-service",
+ "paddock-updater",
+ "paddock-workspace-hack",
+ "semver",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "paddock-startup"
 version = "0.2.0"
 dependencies = [
@@ -5914,14 +5985,19 @@ dependencies = [
  "base64 0.22.1",
  "log",
  "minisign-verify",
+ "paddock-archive",
+ "paddock-codesign",
  "paddock-download",
  "paddock-env",
  "paddock-jobs",
  "paddock-limits",
+ "paddock-proc",
  "paddock-workspace-hack",
+ "plist",
  "semver",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
 
@@ -6000,6 +6076,7 @@ dependencies = [
  "serde",
  "serde_core",
  "serde_json",
+ "simd-adler32",
  "subtle",
  "syn 2.0.119",
  "syn 3.0.10",
@@ -6317,6 +6394,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "plist"
+version = "1.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "327a4cb2ad49dc48adfdc9da89e22c64d488b508c67a044d71ba729e4521a285"
+dependencies = [
+ "base64 0.23.1",
+ "indexmap",
+ "quick-xml 0.42.0",
+ "serde",
+ "time",
+]
+
+[[package]]
 name = "plotters"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6580,6 +6670,15 @@ name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "memchr",
 ]
@@ -8004,6 +8103,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
+ "libc",
+]
+
+[[package]]
 name = "target-features"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8136,6 +8245,7 @@ dependencies = [
  "powerfmt",
  "serde_core",
  "time-core",
+ "time-macros",
 ]
 
 [[package]]
@@ -8143,6 +8253,16 @@ name = "time-core"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109"
+
+[[package]]
+name = "time-macros"
+version = "0.2.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
+dependencies = [
+ "num-conv",
+ "time-core",
+]
 
 [[package]]
 name = "tiny-keccak"
@@ -8969,7 +9089,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "338e30461b3a2b67d70eb30a6d89f8e0c93a833e07d2ae89085cd070c4a00ac0"
 dependencies = [
  "proc-macro2",
- "quick-xml",
+ "quick-xml 0.41.0",
  "quote",
 ]
 
@@ -9859,7 +9979,7 @@ checksum = "a6c2ad15e0e922856ee89afe862b8992334bbe7953adad56cd1199358cb30566"
 dependencies = [
  "bitflags 2.13.2",
  "libc",
- "quick-xml",
+ "quick-xml 0.41.0",
  "x11",
 ]
 

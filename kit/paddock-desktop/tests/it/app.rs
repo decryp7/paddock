@@ -61,7 +61,7 @@ fn asked(args: &[&str], folder: &Path) -> Asked {
 
 /// What the start with these arguments comes to. The folders are below `home`.
 pub(crate) fn begin(args: &[&str], home: &Path) -> gpui::Result<Option<Program>> {
-    Program::begin(&SPEC, dirs(home).1, &asked(args, home), Duration::ZERO)
+    Program::begin(&SPEC, dirs(home).1, &asked(args, home), Duration::ZERO, || None)
 }
 
 pub(crate) fn dirs(home: &Path) -> (AppId, AppDirs) {
@@ -422,10 +422,15 @@ fn a_running_program_starts_again_in_safe_mode_and_back(cx: &mut TestAppContext)
         main.press("secondary-r");
         cx.run_until_parked();
         let (program, args) = again.try_recv().unwrap().unwrap();
-        assert_eq!(program, None, "the same program");
+        assert_eq!(program, own_file(), "the same program");
         given = args.into_iter().map(|a| a.into_string().unwrap()).collect();
         cx.quit();
     }
+}
+
+/// What a restart is told to start. On Linux it is the program's own file, as it was called at the start; elsewhere the system knows it.
+fn own_file() -> Option<std::path::PathBuf> {
+    cfg!(target_os = "linux").then(|| std::env::current_exe().unwrap())
 }
 
 /// An `AppImage` runs from a folder that goes when it ends.
@@ -433,7 +438,7 @@ fn a_running_program_starts_again_in_safe_mode_and_back(cx: &mut TestAppContext)
 fn a_restart_starts_the_file_that_the_program_came_from(cx: &mut TestAppContext) {
     let home = paddock_testkit::tempdir();
     let mut program = begin(&[], home.path()).unwrap().unwrap();
-    assert_eq!(program.restarts, None, "this test is no AppImage");
+    assert_eq!(program.restarts, own_file(), "this test is no AppImage");
     let image = home.path().join("Sample.AppImage");
     program.restarts = Some(image.clone());
     let (cx, _) = run(cx, program);

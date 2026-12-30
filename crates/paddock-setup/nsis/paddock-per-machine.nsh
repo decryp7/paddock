@@ -44,10 +44,17 @@
 ;   same-folder --a <dir> --b <dir>                             0 = same, 1 = not the same, 5 = not known
 ;   clean-run --dir <dir> --scope <machine|all>
 ;   clean-staging --dir <dir> --keep <the installer's own folder, $EXEDIR>   (what runs from there is never touched)
+;   add-files --dir <dir> --list <list>                         adds the files that are about to be written to the app's list in the folder
+;   clean-files --dir <dir> [--keep <list>]                     removes the files of an older version, which the app's list in the folder
+;                                                               names and <list> doesn't; 5 = a file stays. Our own template calls it
+;   remove-data --dir <dir> --folder <name>                     has the user at the desktop delete the app's data; 5 = not all of it is
+;                                                               gone, 14 = nobody could be asked. Our own template calls it
 ;   hold-installing                                             stays running until the installer exits
+;   not-older --installed <version> --version <version>         13 = the installed one is newer
+;   start-as-user --program <exe>                               for our own template, instead of the plug-in of Tauri
 ;   check-version --dir <dir> --expect <version>                12 = the installed paddock-setup.exe has another FileVersion (only reported)
 ; Any other non-zero code is a failure of the tool itself (the details and $INSTDIR\updates\setup.log say why). An install and an
-; update stop then; an uninstall never does: when stop-all cannot say what runs, it asks Restart Manager, says so and goes on, so that
+; update stop then. An uninstall goes on, except that our own template stops while a file of the app is still there: when stop-all cannot say what runs, it asks Restart Manager, says so and goes on, so that
 ; nobody is left with an app (and its service) that cannot be removed.
 ; The mechanism: stop-all ends every session's listed programs itself, by handle (graceful first in the caller's own session;
 ; Restart Manager's shutdown does nothing while another session holds a file, measured in S0). Its exit code 11 is the one
@@ -58,10 +65,20 @@
 
 !ifndef PADDOCK_PER_MACHINE_INCLUDED
 !define PADDOCK_PER_MACHINE_INCLUDED
-!define PADDOCK_INCLUDE_VERSION "12"
+!define PADDOCK_INCLUDE_VERSION "16"
 ; Readable in the built installer's version resource: the artifact gate (ADR 0039) compares it with this file.
-!ifndef PADDOCK_TEST_HARNESS ; Tauri's template sets VIProductVersion; the harness has none
+; A test build has none, so that it is never taken for a finished installer.
+!ifndef PADDOCK_TEST_HARNESS
   VIAddVersionKey "PaddockInclude" "${PADDOCK_INCLUDE_VERSION}"
+!endif
+; Where the installed app is registered. Only administrators write there; a test uses a key of its own user (UNINSTKEY names it).
+!ifndef PADDOCK_HIVE
+  !define PADDOCK_HIVE HKLM
+!endif
+!ifndef PADDOCK_TEST_HARNESS
+  !if "${PADDOCK_HIVE}" != "HKLM"
+    !error "PADDOCK_HIVE is only for tests: an installer that trusts a key of the user could be led to another folder"
+  !endif
 !endif
 ; makensis resolves a relative !include from its working folder, not from the including file: name everything by this file's folder.
 !define /redef PADDOCK_SETUP_DIR "${__FILEDIR__}"
@@ -74,8 +91,10 @@
 ; paddock-setup.exe has its own version (the crate's), not the app's, so its bytes do not change with an app release (Dyno 1.1.1 WP-7).
 ; check-version compares the installed copy with the version of the embedded one, read from the file at compile time (the test
 ; harness's stub has a version resource too).
-!getdllversion "${PADDOCK_SETUP_DIR}\paddock-setup.exe" PADDOCK_SV_
-!define PADDOCK_SETUP_VERSION "${PADDOCK_SV_1}.${PADDOCK_SV_2}.${PADDOCK_SV_3}"
+!ifndef PADDOCK_SETUP_VERSION ; our own bundler has read it already
+  !getdllversion "${PADDOCK_SETUP_DIR}\paddock-setup.exe" PADDOCK_SV_
+  !define PADDOCK_SETUP_VERSION "${PADDOCK_SV_1}.${PADDOCK_SV_2}.${PADDOCK_SV_3}"
+!endif
 
 !include LogicLib.nsh
 !include FileFunc.nsh
@@ -101,6 +120,12 @@
 !define PADDOCK_LEVEL_TOOL_MISSING 44
 ; An uninstaller started from a folder that is not the registered install folder ends here and runs and deletes nothing.
 !define PADDOCK_LEVEL_UNTRUSTED 45
+; An uninstaller that runs from the folder it should remove, and an installer that is older than the installed app.
+!define PADDOCK_LEVEL_IN_PLACE 46
+!define PADDOCK_LEVEL_OLDER 47
+; A file is in use or can't be written, so the app is not whole (or not gone); the app is installed in another folder. Our own template.
+!define PADDOCK_LEVEL_NOT_WHOLE 48
+!define PADDOCK_LEVEL_ELSEWHERE 49
 
 !define PADDOCK_SETUP "$PLUGINSDIR\paddock-setup.exe"
 !define PADDOCK_REMOVED_INSTALLED_MSG "${PRODUCTNAME} is installed, but Windows Security removed paddock-setup.exe, a part of ${PRODUCTNAME}, as a false detection. Open Windows Security > Protection history, restore it or allow it, then run the installer again."
@@ -132,9 +157,35 @@ Var PaddockTrusted
   !endif
 !macroend
 
+; The only place that starts paddock-setup.exe and waits for it (a test reads this text). _HOW is ExecToLog, or ExecToStack for a caller
+; that wants its words in $1. _CODE is the register for the exit code; "error" means that Windows did not start it.
+; Whoever uses this answers every code. PADDOCK_ABORT can't use _PADDOCK_RUN, which itself ends in PADDOCK_ABORT.
+!macro _PADDOCK_CALL _HOW _ARGS _CODE
+  DetailPrint 'paddock-setup ${_ARGS}'
+  nsExec::${_HOW} '"${PADDOCK_SETUP}" ${_ARGS}'
+  Pop ${_CODE}
+  !if "${_HOW}" == "ExecToStack"
+    Pop $1
+  !endif
+  DetailPrint "paddock-setup exit code: ${_CODE}"
+!macroend
+
+; Writes a line into $INSTDIR\updates\setup.log, through the tool's checked log. Uses $R5, $R7 and $R9.
+!macro _PADDOCK_NOTE _TEXT
+  !insertmacro _PADDOCK_ARG $R5 "$INSTDIR"
+  !insertmacro _PADDOCK_CALL ExecToLog 'note --dir "$R5" --text "${_TEXT}"' $R7
+  ${If} $R7 == 0
+    DetailPrint "The reason is also in $INSTDIR\updates\setup.log"
+  ${Else}
+    DetailPrint "NOTE the reason could not be written to $INSTDIR\updates\setup.log (code $R7)"
+  ${EndIf}
+!macroend
+
 ; Runs paddock-setup.exe with the arguments and leaves its exit code in $0 (the details show the line and the code); with the
 ; folders as $R5 ($INSTDIR) and $R4 ($EXEDIR), already safe inside quotes. Without the program, $0 is "nosetup" and nothing runs.
-!macro _PADDOCK_RUN _ARGS
+; _OTHERWISE says what a code other than 0 means, because nobody may take it for a success. Either it is a sentence: the run goes on, and
+; the sentence stands in the details and in a test's log. The tool itself writes its reason into setup.log. Or it is ANSWERED_BELOW: the lines below the call have a branch for every code, `$0 != 0` among them.
+!macro _PADDOCK_RUN _ARGS _OTHERWISE
   !insertmacro _PADDOCK_ARG $R5 "$INSTDIR"
   !insertmacro _PADDOCK_ARG $R4 "$EXEDIR"
   ${If} $PaddockHaveSetup == 1
@@ -142,10 +193,7 @@ Var PaddockTrusted
     !insertmacro _PADDOCK_TOOL_GONE "before a call"
   ${EndIf}
   ${If} $PaddockHaveSetup == 1
-    DetailPrint 'paddock-setup ${_ARGS}'
-    nsExec::ExecToLog '"${PADDOCK_SETUP}" ${_ARGS}'
-    Pop $0
-    DetailPrint "paddock-setup exit code: $0"
+    !insertmacro _PADDOCK_CALL ExecToLog '${_ARGS}' $0
     ; Removed while it ran (or at start): a failure code with the file gone is the removal, not a failure of the tool.
     ${If} $0 != 0
     ${AndIfNot} ${FileExists} "${PADDOCK_SETUP}"
@@ -155,6 +203,12 @@ Var PaddockTrusted
   ${If} $PaddockHaveSetup != 1
     StrCpy $0 "nosetup"
   ${EndIf}
+  !if "${_OTHERWISE}" != "ANSWERED_BELOW"
+    ${If} $0 != 0
+      DetailPrint "NOTE ${_OTHERWISE} (code $0)"
+      !insertmacro _PADDOCK_TEST_LOG "NOTE ${_OTHERWISE} (code $0)"
+    ${EndIf}
+  !endif
 !macroend
 
 ; Registers "$INSTDIR\<image>" for every comma-separated name (at compile time) with the Restart Manager session $R8.
@@ -230,7 +284,7 @@ Var PaddockTrusted
     StrCpy $R9 $R9 -1
   ${EndIf}
   ; The registered folder.
-  ReadRegStr $R7 HKLM "${UNINSTKEY}" "UninstallString"
+  ReadRegStr $R7 ${PADDOCK_HIVE} "${UNINSTKEY}" "UninstallString"
   StrCpy $R8 $R7 1
   ${If} $R8 == '"'
     StrCpy $R7 $R7 "" 1
@@ -279,13 +333,17 @@ Var PaddockTrusted
     ${EndIf}
   !endif
   ${If} $PaddockHaveSetup == 1
+    ClearErrors
     Exec '"${PADDOCK_SETUP}" hold-installing'
+    ${If} ${Errors}
+      DetailPrint "NOTE the app can't see that this installer runs: paddock-setup.exe hold-installing did not start"
+    ${EndIf}
   ${EndIf}
 !macroend
 
 ; Refuses a folder outside Program Files (ADR 2.2). First check of PREINSTALL, after PADDOCK_INSTALLING.
 !macro PADDOCK_CHECK_DIR
-  !insertmacro _PADDOCK_RUN 'check-dir --dir "$R5"'
+  !insertmacro _PADDOCK_RUN 'check-dir --dir "$R5"' ANSWERED_BELOW
   ${If} $0 == 6
     !insertmacro PADDOCK_ABORT "${PRODUCTNAME} was not installed. The folder $INSTDIR\updates could not be made safe. Restart Windows and run this installer again. If that does not help, delete that folder and run it once more." ${PADDOCK_LEVEL_BAD_DIR} ""
   ${ElseIf} $0 != 0
@@ -310,11 +368,15 @@ Var PaddockTrusted
 ; is run then), any other value when refused. For an app step that must not run a program of
 ; the install folder unless the folder is accepted, in a place that cannot abort (the uninstaller). PREINSTALL has PADDOCK_CHECK_DIR.
 !macro PADDOCK_DIR_ACCEPTED
-  !insertmacro _PADDOCK_RUN 'check-dir --dir "$R5"'
+  !insertmacro _PADDOCK_RUN 'check-dir --dir "$R5"' ANSWERED_BELOW
   ; 6: the install folder passed and only its updates folder did not. Nothing is written there then, and the programs of the install
   ; folder may run: an uninstall that skipped them would leave the app's service behind.
   ${If} $0 == 6
+    DetailPrint "NOTE $INSTDIR is protected, but its updates folder isn't"
     StrCpy $0 0
+  ${ElseIf} $0 != 0
+    DetailPrint "NOTE it is not known that $INSTDIR is protected, or it isn't (code $0)"
+    !insertmacro _PADDOCK_TEST_LOG "NOTE the install folder is not known to be protected (code $0)"
   ${EndIf}
 !macroend
 
@@ -323,7 +385,7 @@ Var PaddockTrusted
   !ifdef __UNINSTALL__
     !error "PADDOCK_GUARD_PER_USER belongs in NSIS_HOOK_PREINSTALL"
   !endif
-  ReadRegStr $0 HKLM "${UNINSTKEY}" "UninstallString"
+  ReadRegStr $0 ${PADDOCK_HIVE} "${UNINSTKEY}" "UninstallString"
   ${If} $0 == ""
     StrCpy $2 ""
     ${If} $UpdateMode = 1
@@ -339,11 +401,7 @@ Var PaddockTrusted
       !insertmacro _PADDOCK_TOOL_GONE "before guard"
     ${EndIf}
     !insertmacro _PADDOCK_ARG $R5 "$INSTDIR"
-    DetailPrint "paddock-setup guard"
-    nsExec::ExecToStack '"${PADDOCK_SETUP}" guard --product "${PRODUCTNAME}" --main "${MAINBINARYNAME}.exe" --dir "$R5"$2'
-    Pop $0
-    Pop $1
-    DetailPrint "paddock-setup exit code: $0"
+    !insertmacro _PADDOCK_CALL ExecToStack 'guard --product "${PRODUCTNAME}" --main "${MAINBINARYNAME}.exe" --dir "$R5"$2' $0
     ${If} $0 != 0
     ${AndIfNot} ${FileExists} "${PADDOCK_SETUP}"
       !insertmacro _PADDOCK_TOOL_GONE "after a call"
@@ -418,7 +476,7 @@ Var PaddockTrusted
 
 !macro PADDOCK_STOP_ALL
   ${If} $PaddockHaveSetup == 1
-    !insertmacro _PADDOCK_RUN 'stop-all --dir "$R5" --images "${PADDOCK_STOP_IMAGES}"'
+    !insertmacro _PADDOCK_RUN 'stop-all --dir "$R5" --images "${PADDOCK_STOP_IMAGES}"' ANSWERED_BELOW
     ${If} $0 == "nosetup"
       ; The tool vanished before the call (uninstaller only; the installer ended in _PADDOCK_RUN).
       !insertmacro _PADDOCK_STOP_FALLBACK "paddock-setup.exe is missing"
@@ -452,13 +510,43 @@ Var PaddockTrusted
   ${EndIf}
 !macroend
 
+; For our own template (paddock-bundle), instead of PADDOCK_REINSTALL_AS_UPDATE and right after PADDOCK_INSTALLING: an uninstaller that
+; runs from the folder it should remove (started with `_?=`) can't remove itself and would leave half an app. Nobody of ours starts it so. A
+; normal start copies it into the user's temporary folder first. Nothing is removed. The folder is a trusted one here, so its spelling is known.
+!macro PADDOCK_REFUSE_IN_PLACE
+  ; The tool knows the folder by its short name too. When it has no answer, the names decide.
+  !insertmacro _PADDOCK_RUN 'same-folder --a "$R4" --b "$R5"' ANSWERED_BELOW
+  ${If} $0 == 0
+  ${OrIf} $EXEDIR == $INSTDIR
+    !insertmacro PADDOCK_ABORT "${PRODUCTNAME} was not uninstalled. Use Settings > Apps to uninstall it." ${PADDOCK_LEVEL_IN_PLACE} ""
+  ${ElseIf} $0 != 0
+  ${AndIf} $0 != 1
+    DetailPrint "NOTE the tool does not know whether this runs from $INSTDIR (code $0). The names differ, so the uninstall goes on."
+  ${EndIf}
+!macroend
+
+; An older version over a newer one brings its repaired faults back, and may not read the newer one's data. For our own template, after
+; PADDOCK_CHECK_DIR. When the installed version can't be read, the install goes on: it repairs a damaged one.
+!macro PADDOCK_NOT_OLDER _VERSION
+  ReadRegStr $1 ${PADDOCK_HIVE} "${UNINSTKEY}" "DisplayVersion"
+  ${If} $1 != ""
+    !insertmacro _PADDOCK_ARG $2 $1
+    !insertmacro _PADDOCK_RUN 'not-older --installed "$2" --version "${_VERSION}"' ANSWERED_BELOW
+    ${If} $0 == 13
+      !insertmacro PADDOCK_ABORT "${PRODUCTNAME} $1 is installed, and this is the older version ${_VERSION}. To go back to it, uninstall ${PRODUCTNAME} first." ${PADDOCK_LEVEL_OLDER} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${ElseIf} $0 != 0
+      DetailPrint "NOTE it is not known which version is installed (code $0); the install goes on"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 ; A manual upgrade or a same-version "Uninstall" runs the old uninstaller in place (_?=): that is a reinstall, not an
 ; uninstall (ADR 2.4). First check of PREUNINSTALL after PADDOCK_INSTALLING; the template reads $UpdateMode after the hook.
 ; Without paddock-setup.exe, or when it does not know, the two folders are compared here (the same answer for the common case; NSIS
 ; compares without case).
 !macro PADDOCK_REINSTALL_AS_UPDATE
   ${If} $PaddockHaveSetup == 1
-    !insertmacro _PADDOCK_RUN 'same-folder --a "$R4" --b "$R5"'
+    !insertmacro _PADDOCK_RUN 'same-folder --a "$R4" --b "$R5"' ANSWERED_BELOW
     ${If} $0 == 0
       StrCpy $UpdateMode 1
       DetailPrint "reinstall: treated as an update"
@@ -484,17 +572,14 @@ Var PaddockTrusted
 !macro PADDOCK_CLEAN_RUN_VALUES
   ${If} $PaddockHaveSetup == 1
     !ifndef __UNINSTALL__
-      !insertmacro _PADDOCK_RUN 'clean-run --dir "$R5" --scope machine'
+      !insertmacro _PADDOCK_RUN 'clean-run --dir "$R5" --scope machine' "start-at-login values could not all be cleaned"
     !else
       ${If} $UpdateMode = 1
-        !insertmacro _PADDOCK_RUN 'clean-run --dir "$R5" --scope machine'
+        !insertmacro _PADDOCK_RUN 'clean-run --dir "$R5" --scope machine' "start-at-login values could not all be cleaned"
       ${Else}
-        !insertmacro _PADDOCK_RUN 'clean-run --dir "$R5" --scope all'
+        !insertmacro _PADDOCK_RUN 'clean-run --dir "$R5" --scope all' "start-at-login values could not all be cleaned"
       ${EndIf}
     !endif
-    ${If} $0 != 0
-      DetailPrint "start-at-login values could not be cleaned (code $0); the install continues"
-    ${EndIf}
   ${Else}
     DetailPrint "NOTE paddock-setup.exe is missing: start-at-login values were not cleaned"
   ${EndIf}
@@ -515,7 +600,13 @@ Var PaddockTrusted
 
 ; Starts a program unelevated as the desktop user (the template's own call). The test harness has no Tauri plug-in.
 !macro _PADDOCK_START_AS_USER _EXE
-  !ifdef PADDOCK_TEST_HARNESS
+  !ifdef PADDOCK_BUNDLER
+    ; Our own program, because the plug-in belongs to Tauri.
+    !insertmacro _PADDOCK_CALL ExecToLog 'start-as-user --program "${_EXE}"' $R7
+    ${If} $R7 != 0
+      !insertmacro _PADDOCK_NOTE "the app was not started for the user (code $R7). Start it from the Start menu"
+    ${EndIf}
+  !else ifdef PADDOCK_TEST_HARNESS
     !insertmacro _PADDOCK_TEST_LOG "RunAsUser ${_EXE}"
   !else
     nsis_tauri_utils::RunAsUser "${_EXE}" ""
@@ -534,20 +625,22 @@ Var PaddockTrusted
   !if ${_LEVEL} != ${PADDOCK_LEVEL_BAD_DIR}
   !if ${_LEVEL} != ${PADDOCK_LEVEL_TOOL_MISSING}
     ${If} $PaddockHaveSetup == 1
-      !insertmacro _PADDOCK_ARG $R5 "$INSTDIR"
       !if ${_LEVEL} == ${PADDOCK_LEVEL_PER_USER}
-        nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "refused (level ${_LEVEL}): an older per-user copy blocks the install"'
+        !insertmacro _PADDOCK_NOTE "refused (level ${_LEVEL}): an older per-user copy blocks the install"
       !else if ${_LEVEL} == ${PADDOCK_LEVEL_STILL_RUNNING}
-        nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "refused (level ${_LEVEL}): a listed program still runs"'
+        !insertmacro _PADDOCK_NOTE "refused (level ${_LEVEL}): a listed program still runs"
+      !else if ${_LEVEL} == ${PADDOCK_LEVEL_IN_PLACE}
+        !insertmacro _PADDOCK_NOTE "refused (level ${_LEVEL}): the uninstaller was started in place"
+      !else if ${_LEVEL} == ${PADDOCK_LEVEL_OLDER}
+        !insertmacro _PADDOCK_NOTE "refused (level ${_LEVEL}): a newer version is installed"
+      !else if ${_LEVEL} == ${PADDOCK_LEVEL_NOT_WHOLE}
+        ; The template puts the file's path into $R0.
+        !insertmacro _PADDOCK_NOTE "stopped (level ${_LEVEL}): $R0 is in use or could not be written. Restart Windows and do it again"
+      !else if ${_LEVEL} == ${PADDOCK_LEVEL_ELSEWHERE}
+        !insertmacro _PADDOCK_NOTE "refused (level ${_LEVEL}): the app is installed here, and another folder was asked for"
       !else
-        nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "refused (level ${_LEVEL}): the tool failed"'
+        !insertmacro _PADDOCK_NOTE "refused (level ${_LEVEL}): the tool failed"
       !endif
-      Pop $R7
-      ${If} $R7 == 0
-        DetailPrint "The reason is also in $INSTDIR\updates\setup.log"
-      ${Else}
-        DetailPrint "NOTE the reason could not be written to $INSTDIR\updates\setup.log (code $R7)"
-      ${EndIf}
     ${EndIf}
   !endif
   !endif
@@ -555,7 +648,7 @@ Var PaddockTrusted
   !ifndef __UNINSTALL__
     ; A refusal during a fresh install removes the empty folder (not recursive; the setup.log stays on purpose).
     SetOutPath "$PLUGINSDIR"
-    ReadRegStr $R9 HKLM "${UNINSTKEY}" "UninstallString"
+    ReadRegStr $R9 ${PADDOCK_HIVE} "${UNINSTKEY}" "UninstallString"
     ${If} $R9 == ""
       RMDir "$INSTDIR"
     ${EndIf}
@@ -588,12 +681,14 @@ Var PaddockTrusted
 
 ; POSTINSTALL: the installed copy of paddock-setup.exe (the updater's elevated hand-off and the uninstaller use it).
 !macro PADDOCK_INSTALL_SETUP
+  ; A file with the read-only mark would never be replaced.
+  SetFileAttributes "$INSTDIR\paddock-setup.exe" NORMAL
   File "/oname=$INSTDIR\paddock-setup.exe" "${PADDOCK_SETUP_DIR}\paddock-setup.exe"
   ; The file copy silently fails to overwrite a paddock-setup.exe that is still running (the `apply-update` that handed over). The
   ; build gives it its own FileVersion (PADDOCK_SETUP_VERSION, read from the embedded file), so the new copy compares the installed one: a mismatch is
   ; printed in the details and written to setup.log by the tool (exit 12), and never fails the install.
   !ifdef PADDOCK_SETUP_VERSION
-    !insertmacro _PADDOCK_RUN 'check-version --dir "$R5" --expect ${PADDOCK_SETUP_VERSION}'
+    !insertmacro _PADDOCK_RUN 'check-version --dir "$R5" --expect ${PADDOCK_SETUP_VERSION}' "it is not known whether paddock-setup.exe was replaced, or it wasn't"
     ${If} $0 == 12
       DetailPrint "NOTE paddock-setup.exe was not replaced; run the installer again to fix it (see setup.log)"
       !insertmacro _PADDOCK_TEST_LOG "NOTE paddock-setup.exe version mismatch"
@@ -603,7 +698,7 @@ Var PaddockTrusted
 
 ; Last in POSTINSTALL: delete the staged update that is not in use (the next apply-update removes the rest).
 !macro PADDOCK_FINISH_INSTALL
-  !insertmacro _PADDOCK_RUN 'clean-staging --dir "$R5" --keep "$R4"'
+  !insertmacro _PADDOCK_RUN 'clean-staging --dir "$R5" --keep "$R4"' "an update that was fetched earlier may be left in $INSTDIR\updates"
   !insertmacro _PADDOCK_CHECK_INSTALLED
 !macroend
 
@@ -659,6 +754,7 @@ Var PaddockTrusted
           !insertmacro RestartManager_EndSession $R8
           StrCpy $R1 "rm-holders-$1 pid-$6 $7"
         ${EndIf}
+        !insertmacro _PADDOCK_TEST_LOG "NOTE uninstall.exe is held"
       ${EndIf}
       IntOp $R4 $R4 + 1
       ${If} $R4 >= 50
@@ -673,9 +769,7 @@ Var PaddockTrusted
       ; uninstall.exe of a reinstall made before it, and the flag would ask the user to restart. The tool writes why into
       ; $INSTDIR\updates\setup.log (the folder stays, so the log has a place); a reinstall over it overwrites the file.
       ${If} $PaddockHaveSetup == 1
-        !insertmacro _PADDOCK_ARG $R5 "$INSTDIR"
-        nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "uninstall.exe could not be removed after $R4 tries ($2 ms, $R0, $R1): left in place"'
-        Pop $0
+        !insertmacro _PADDOCK_NOTE "uninstall.exe could not be removed after $R4 tries ($2 ms, $R0, $R1): left in place"
       ${EndIf}
       StrCpy $R2 "left-in-place"
     ${Else}
@@ -697,10 +791,27 @@ Var PaddockTrusted
 
 ; Last in PREUNINSTALL: the template's RMDir "$INSTDIR" is not recursive, so what the include added goes first. A reinstall
 ; keeps updates\ (its setup.log).
+; Everything in updates\ goes only when the tool says just before that the folder is safe. This runs as an administrator and NSIS follows
+; links, so in a folder that a user can change it could be led to somebody else's files. Otherwise the folder stays, and that is told.
 !macro PADDOCK_REMOVE_PROGRAM_FILES
-  Delete "$INSTDIR\paddock-setup.exe"
+  !ifndef PADDOCK_BUNDLER ; our own template waits for it, as for every file of the app
+    Delete "$INSTDIR\paddock-setup.exe"
+  !endif
   ${If} $UpdateMode <> 1
-    RMDir /r "$INSTDIR\updates"
+  ${AndIf} ${FileExists} "$INSTDIR\updates\*.*"
+    !insertmacro _PADDOCK_RUN 'check-dir --dir "$R5"' ANSWERED_BELOW
+    ${If} $0 != 0
+      RMDir "$INSTDIR\updates"
+    ${Else}
+      RMDir /r "$INSTDIR\updates"
+    ${EndIf}
+    ${If} ${FileExists} "$INSTDIR\updates\*.*"
+      DetailPrint "NOTE $INSTDIR\updates stays (code $0)"
+      !insertmacro _PADDOCK_TEST_LOG "NOTE updates stays (code $0)"
+      ${IfNot} ${Silent}
+        MessageBox MB_ICONEXCLAMATION|MB_OK "${PRODUCTNAME} is removed, but the folder $INSTDIR\updates stays: it is in use, or it is not known whether it is safe to delete. Restart Windows and delete the folder $INSTDIR."
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
 !macroend
 

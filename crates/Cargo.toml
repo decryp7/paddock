@@ -15,9 +15,11 @@ members = [
     "paddock-assistant",
     "paddock-bench",
     "paddock-cli",
+    "paddock-bundle",
     "paddock-channels",
     "paddock-chromium",
     "paddock-ci-config",
+    "paddock-codesign",
     "paddock-commands",
     "paddock-dialogs",
     "paddock-diag",
@@ -95,12 +97,14 @@ cargo-paddock-plugin = { path = "cargo-paddock-plugin", version = "0.1.0", regis
 devkit-build-sweep = { path = "devkit-build-sweep", version = "0.1.0", registry = "decryp7" }
 devkit-next = { path = "devkit-next", version = "0.1.0", registry = "decryp7" }
 devkit-roadmap = { path = "devkit-roadmap", version = "0.1.0", registry = "decryp7" }
-paddock-archive = { path = "paddock-archive", version = "0.1.0", registry = "decryp7" }
+paddock-archive = { path = "paddock-archive", version = "0.1.0", registry = "decryp7", default-features = false }
 paddock-assistant = { path = "paddock-assistant", version = "0.1.0", registry = "decryp7" }
 paddock-bench = { path = "paddock-bench", version = "0.1.0", registry = "decryp7" }
 paddock-cli = { path = "paddock-cli", version = "0.1.0", registry = "decryp7" }
+paddock-bundle = { path = "paddock-bundle", version = "0.1.0", registry = "decryp7" }
 paddock-channels = { path = "paddock-channels", version = "0.1.0", registry = "decryp7" }
 paddock-chromium = { path = "paddock-chromium", version = "0.1.0", registry = "decryp7" }
+paddock-codesign = { path = "paddock-codesign", version = "0.1.0", registry = "decryp7" }
 paddock-commands = { path = "paddock-commands", version = "0.2.0", registry = "decryp7" }
 paddock-dialogs = { path = "paddock-dialogs", version = "0.2.0", registry = "decryp7" }
 paddock-diag = { path = "paddock-diag", version = "0.1.0", registry = "decryp7" }
@@ -137,7 +141,7 @@ paddock-run = { path = "paddock-run", version = "0.1.0", registry = "decryp7" }
 paddock-runtime = { path = "paddock-runtime", version = "0.1.0", registry = "decryp7" }
 paddock-secrets = { path = "paddock-secrets", version = "0.1.0", registry = "decryp7" }
 paddock-service = { path = "paddock-service", version = "0.1.0", registry = "decryp7" }
-paddock-setup = { path = "paddock-setup", version = "1.2.0", registry = "decryp7" }
+paddock-setup = { path = "paddock-setup", version = "1.3.0", registry = "decryp7" }
 paddock-settings = { path = "paddock-settings", version = "0.2.0", registry = "decryp7" }
 paddock-shell = { path = "paddock-shell", version = "0.3.0", registry = "decryp7" }
 paddock-storage = { path = "paddock-storage", version = "0.1.0", registry = "decryp7" }

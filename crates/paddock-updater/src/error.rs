@@ -2,6 +2,9 @@
 //! network are classified once, here ([`UpdateError::from_download`], [`UpdateError::from_transport`]); everything after
 //! works with [`UpdateError`].
 
+use crate::next::{AGAIN_OR_BY_HAND, FREE_SPACE, Next, Step, again, only};
+use crate::packaging::Packaging;
+use crate::refusal::Refusal;
 use paddock_download::{DownloadError, TransportError, TransportErrorKind, human_bytes};
 use serde::Serialize;
 
@@ -49,12 +52,13 @@ pub enum UpdateError {
     InstallFailed {
         detail: String,
     },
-    /// The per-machine hand-off ended without installing: the sentence of `paddock-setup`'s exit code (ADR 0053 section 4.1).
-    NotInstalled {
-        reason: String,
+    /// The installer refused the update, or the user or the system did. What the user reads is [`Refusal::says`].
+    Refused {
+        refusal: Refusal,
+        way: Packaging,
+        /// What was seen; may be empty.
+        detail: String,
     },
-    /// The Windows permission prompt (UAC) of a per-machine update was declined.
-    Declined,
     /// "Install when the app quits" asked for a copy installed for all users.
     PerMachine,
     /// The request does not fit what the updater is doing now (e.g. downloading twice).
@@ -114,8 +118,12 @@ impl UpdateError {
             UpdateError::DiskFull { .. } => K::DiskFull,
             UpdateError::Storage { .. } => K::Storage,
             UpdateError::InstallFailed { .. } => K::InstallFailed,
-            UpdateError::NotInstalled { .. } => K::NotInstalled,
-            UpdateError::Declined => K::Declined,
+            UpdateError::Refused { refusal, .. } => match refusal {
+                Refusal::SignatureInvalid | Refusal::WrongProduct => K::SignatureInvalid,
+                Refusal::DiskFull => K::DiskFull,
+                Refusal::Declined => K::Declined,
+                _ => K::NotInstalled,
+            },
             UpdateError::PerMachine => K::PerMachine,
             UpdateError::Busy { .. } => K::Busy,
             UpdateError::Invalid { .. } => K::Invalid,
@@ -146,52 +154,75 @@ impl UpdateError {
             UpdateError::DiskFull { .. } => "There is not enough disk space for the update.".into(),
             UpdateError::Storage { .. } => "The update could not be saved.".into(),
             UpdateError::InstallFailed { .. } => "The update could not be installed.".into(),
-            UpdateError::NotInstalled { reason } => format!("Not installed: {reason}"),
-            UpdateError::Declined => format!("Not installed: {}.", crate::install::DECLINED),
+            UpdateError::Refused {
+                refusal,
+                way,
+                detail,
+            } => {
+                let says = refusal.says(*way);
+                let mut text = format!("Not installed: {}", says.what);
+                if !detail.is_empty() {
+                    text = format!("{} ({detail}).", text.trim_end_matches('.'));
+                }
+                match says.log {
+                    Some(log) => format!("{text} {log}"),
+                    None => text,
+                }
+            }
             UpdateError::PerMachine => crate::install::PER_MACHINE_NO_QUIT_INSTALL.into(),
             UpdateError::Busy { detail } | UpdateError::Invalid { detail } => detail.clone(),
         }
     }
 
-    pub fn next_step(&self) -> &'static str {
+    /// What helps, and what of it the window can do.
+    pub fn next(&self) -> Next {
+        const LATER: &[Step] = &[Step::Again, Step::Releases];
+        const LOOK: &[Step] = &[Step::Releases];
         match self {
-            UpdateError::NotAvailable => {
-                "This build was made without an update signing key, so it cannot verify updates. Download new versions from the releases page."
+            UpdateError::NotAvailable => Next::new(
+                LOOK,
+                "This build was made without an update signing key, so it cannot verify updates. Download new versions from the releases page.",
+            ),
+            UpdateError::Offline => {
+                again("Check your internet connection or proxy, then click {again}.")
             }
-            UpdateError::Offline => "Check your internet connection or proxy, then try again.",
-            UpdateError::Unreachable { .. } => {
-                "Try again later. If it keeps failing, download the new version from the releases page."
-            }
-            UpdateError::NoRelease => {
-                "There may be no published release yet. Try again later or look at the releases page."
-            }
-            UpdateError::NoPlatform { .. } => {
-                "Download the installer for your system from the releases page."
-            }
+            UpdateError::Unreachable { .. } => Next::new(
+                LATER,
+                "Click {again} later. If it keeps failing, download the new version from the releases page.",
+            ),
+            UpdateError::NoRelease => Next::new(
+                LATER,
+                "There may be no published release yet. Click {again} later, or look at the releases page.",
+            ),
+            UpdateError::NoPlatform { .. } => Next::new(
+                LOOK,
+                "Download the installer for your system from the releases page.",
+            ),
             UpdateError::InvalidManifest { .. } => {
-                "Try again later; if it persists, report it to the maintainers."
+                again("Click {again} later. If this happens again, report it to the maintainers.")
             }
-            UpdateError::SignatureInvalid { .. } => {
-                "The download was deleted. Do not install it by hand; check for updates again, and report this to the maintainers if it repeats."
+            UpdateError::SignatureInvalid { .. } => Next::new(
+                &[Step::Check],
+                "The download was deleted. Don't install it by hand. Click {check}, and report this to the maintainers if it happens again.",
+            ),
+            UpdateError::TooLarge { .. } => {
+                Next::new(LOOK, "Download the installer from the releases page.")
             }
-            UpdateError::TooLarge { .. } => "Download the installer from the releases page.",
-            UpdateError::DiskFull { .. } => "Free some disk space, then try again.",
+            UpdateError::DiskFull { .. } => FREE_SPACE,
             UpdateError::Storage { .. } => {
-                "Check that the app's data folder is writable, then try again."
+                again("Check that the app's data folder can be written, then click {again}.")
             }
-            UpdateError::InstallFailed { .. } => {
-                "Try again, or install the new version from the releases page."
-            }
-            UpdateError::NotInstalled { .. } => {
-                "Click Install again. If it keeps failing, install the new version from the releases page."
-            }
-            UpdateError::Declined => {
-                "Click Install again and choose Yes in the Windows prompt. A standard user needs an administrator's name and password."
-            }
-            UpdateError::PerMachine => "Click Install when the update is ready.",
-            UpdateError::Busy { .. } => "Wait for the current step to finish.",
-            UpdateError::Invalid { .. } => "Choose one of the options offered.",
+            UpdateError::InstallFailed { .. } => AGAIN_OR_BY_HAND,
+            UpdateError::Refused { refusal, way, .. } => refusal.says(*way).next,
+            UpdateError::PerMachine => only("Install the update when it is ready."),
+            UpdateError::Busy { .. } => only("Wait for the current step to finish."),
+            UpdateError::Invalid { .. } => only("Choose one of the options offered."),
         }
+    }
+
+    /// [`next`](Self::next) as text, for a surface without labels of its own.
+    pub fn next_step(&self) -> String {
+        self.next().text(|step| step.label().into())
     }
 
     pub fn detail(&self) -> Option<String> {
@@ -210,10 +241,10 @@ impl UpdateError {
     /// A download can simply be tried again (not after a refused signature or a size over the limit: check again first).
     pub fn retry_download(&self) -> bool {
         !matches!(
-            self,
-            UpdateError::SignatureInvalid { .. }
-                | UpdateError::TooLarge { .. }
-                | UpdateError::NotAvailable
+            self.kind(),
+            UpdateErrorKind::SignatureInvalid
+                | UpdateErrorKind::TooLarge
+                | UpdateErrorKind::NotAvailable
         )
     }
 
@@ -221,7 +252,7 @@ impl UpdateError {
         UpdateErrorDto {
             kind: self.kind(),
             message: self.message(),
-            next_step: self.next_step().into(),
+            next_step: self.next_step(),
             detail: self.detail(),
         }
     }
@@ -301,19 +332,25 @@ mod per_machine_tests {
 
     #[test]
     fn the_hand_off_errors_have_kinds_texts_and_next_steps_that_name_the_button() {
-        let declined = UpdateError::Declined;
+        let refused = |refusal, detail: &str| UpdateError::Refused {
+            refusal,
+            way: Packaging::Setup,
+            detail: detail.into(),
+        };
+        let declined = refused(Refusal::Declined, "");
         assert_eq!(declined.kind(), UpdateErrorKind::Declined);
         assert_eq!(
             declined.message(),
             "Not installed: Windows permission was declined."
         );
-        assert!(declined.next_step().contains("Install again"));
-        let refused = UpdateError::NotInstalled {
-            reason: "No.".into(),
-        };
+        assert!(declined.next_step().contains("Try again"));
+        let refused = refused(Refusal::NotStarted, "error 2");
         assert_eq!(refused.kind(), UpdateErrorKind::NotInstalled);
-        assert_eq!(refused.message(), "Not installed: No.");
-        assert!(refused.next_step().contains("Install again"));
+        assert_eq!(
+            refused.message(),
+            "Not installed: The setup program could not be started (error 2)."
+        );
+        assert!(refused.next_step().contains("Try again"));
         let quit = UpdateError::PerMachine;
         assert_eq!(quit.kind(), UpdateErrorKind::PerMachine);
         assert!(quit.message().contains("click Install"));

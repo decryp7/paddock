@@ -205,6 +205,43 @@ mod tests {
         assert_eq!(exit, Exit::Failed);
     }
 
+    #[cfg(has_proc_installed)]
+    #[test]
+    fn what_was_done_to_each_program_is_in_the_record() {
+        use paddock_proc::installed::{Action, Outcome, StopReport as Raw};
+        let me = paddock_proc::ProcessId::of(std::process::id()).unwrap();
+        let action = |id, outcome| Action {
+            image: "app.exe".into(),
+            id,
+            session: Some(2),
+            outcome,
+            graceful: false,
+        };
+        let report = StopReport::of(&Raw {
+            actions: vec![
+                action(Some(me), Outcome::Ended),
+                action(None, Outcome::Skipped("it is this one".into())),
+                action(None, Outcome::Failed("error 5".into())),
+            ],
+            still_running: s(&["app.exe"]),
+            ..Raw::default()
+        })
+        .unwrap();
+        let said: Vec<_> = report
+            .processes
+            .iter()
+            .map(|p| p.outcome.as_str())
+            .collect();
+        assert_eq!(
+            said,
+            ["ended", "skipped: it is this one", "failed: error 5"]
+        );
+        let first = &report.processes[0];
+        assert_eq!((first.pid, first.session), (Some(me.pid()), Some(2)));
+        assert_eq!(first.started_ms, Some(me.started().as_micros() / 1000));
+        assert_eq!(report.still_running, ["app.exe"]);
+    }
+
     #[test]
     fn image_list_adds_self_once() {
         assert_eq!(

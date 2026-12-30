@@ -370,7 +370,7 @@ fn refusals_have_their_own_exit_levels_and_note_into_the_protected_log() {
         );
     }
     assert!(
-        t.contains(" note --dir "),
+        t.contains("'note --dir "),
         "the reason goes through paddock-setup note"
     );
     // The only FileOpen is the test harness's log line (compiled only with PADDOCK_TEST_HARNESS).
@@ -484,9 +484,18 @@ fn the_uninstaller_decides_trust_before_it_copies_anything_of_its_folder() {
         .expect("the decision macro exists");
     let decision = &t[start..start + t[start..].find("!macroend").unwrap()];
     assert!(
-        decision.contains(r#"ReadRegStr $R7 HKLM "${UNINSTKEY}" "UninstallString""#),
-        "HKLM, written by administrators only"
+        decision.contains(r#"ReadRegStr $R7 ${PADDOCK_HIVE} "${UNINSTKEY}" "UninstallString""#),
+        "the registered folder"
     );
+    // HKLM, written by administrators only. The include refuses every other one outside a test.
+    let hive = &t[t.find("!ifndef PADDOCK_HIVE").unwrap()..start];
+    let refuses = r#"!ifndef PADDOCK_HIVE
+  !define PADDOCK_HIVE HKLM
+!endif
+!ifndef PADDOCK_TEST_HARNESS
+  !if "${PADDOCK_HIVE}" != "HKLM"
+    !error"#;
+    assert!(hive.replace("\r\n", "\n").starts_with(refuses), "{hive}");
     assert!(
         decision.contains("_PADDOCK_PF_CHILD"),
         "directly under Program Files (the shared spelling test)"
@@ -602,10 +611,10 @@ fn a_removed_paddock_setup_ends_the_install_with_guidance_never_a_success() {
         "_PADDOCK_RUN checks before and after the call"
     );
     assert!(
-        run.find(check).unwrap() < run.find("nsExec::ExecToLog").unwrap(),
+        run.find(check).unwrap() < run.find("_PADDOCK_CALL").unwrap(),
         "the first check is before the call"
     );
-    // The guard calls nsExec itself, and the extraction is checked once.
+    // The guard makes its call itself, and the extraction is checked once.
     assert!(
         body_of("PADDOCK_GUARD_PER_USER").contains("${FileExists} \"${PADDOCK_SETUP}\""),
         "the guard checks too"
@@ -641,10 +650,10 @@ fn a_removed_paddock_setup_ends_the_install_with_guidance_never_a_success() {
             && installed.contains("PADDOCK_REMOVED_INSTALLED_MSG")
     );
     assert!(t.contains("is installed, but Windows Security removed paddock-setup.exe"));
-    // The guard checks after its own nsExec as well (level 44, not 43).
+    // The guard checks after its own call as well (level 44, not 43).
     let guard = body_of("PADDOCK_GUARD_PER_USER");
     assert!(
-        guard.find("nsExec").unwrap() < guard.rfind("${AndIfNot} ${FileExists}").unwrap(),
+        guard.find("_PADDOCK_CALL").unwrap() < guard.rfind("${AndIfNot} ${FileExists}").unwrap(),
         "the guard checks after the call"
     );
     // A vanished tool in the uninstaller: the reinstall check falls back to the folder compare, stop-all to Restart Manager.

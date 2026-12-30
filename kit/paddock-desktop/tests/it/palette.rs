@@ -133,6 +133,7 @@ fn the_arrows_choose_and_go_round(cx: &mut TestAppContext) {
         ("enter", "report"),
         ("up enter", "dark"),
         ("pagedown enter", "dark"),
+        ("pagedown pageup enter", "report"),
         ("down down down enter", "report"),
     ] {
         // The order of the menus, whatever was used before.

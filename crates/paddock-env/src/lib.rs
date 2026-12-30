@@ -43,6 +43,7 @@
 mod address;
 mod app;
 mod append;
+pub mod appimage;
 mod atomic;
 pub mod cachedir;
 pub mod cargo_layout;
@@ -52,6 +53,8 @@ pub mod dev_override;
 mod dirs;
 mod duration;
 mod error;
+#[cfg(target_os = "macos")]
+pub mod exchange;
 pub mod file_identity;
 pub mod file_time;
 mod folder;

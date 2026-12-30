@@ -5,6 +5,8 @@
   1.1 ships**: no app keeps hand-written NSIS install, service or uninstall steps; each per-machine app declares what it has
   in `windows/per-machine.json`, the shared include generates every step from that declaration, the shared harness proves
   the generated steps once on a Windows VM with a stub service, and each app gets a static check.
+- Amendment 2026-12-31 (Proposed): the GPUI apps have an installer of our own:
+  [amendments/0053-0059-installer-of-our-own-2026-12-31.md](amendments/0053-0059-installer-of-our-own-2026-12-31.md).
 - Revision 2 (2026-11-08): answers the independent review of `8491ea588` ("changes needed"). P1-1: declared texts are an
   allowlist that needs no escaping, and no declared text reaches a command line (§1, I10, case C2r). P1-2: a missing program
   has a defined outcome per hook (§2.3) and harness cases S9, S10. P2: every app program runs through `paddock-setup run`

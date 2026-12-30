@@ -4,6 +4,7 @@
 
 extern crate paddock_kit as gpui;
 
+mod bundle;
 mod keyboard;
 
 use gpui::number::Region;
@@ -282,7 +283,7 @@ fn the_built_program_tests_itself_and_leaves_nothing() {
         let id = AppId::new(paddock_sample::SPEC.id, paddock_sample::SPEC.name).unwrap();
         let vars = MapVars::new().with("PADDOCK_SAMPLE_HOME", home);
         let dirs = AppDirs::resolve(&id, Os::current(), &vars, None, true).unwrap();
-        paddock_desktop::app::Program::begin(&paddock_sample::SPEC, dirs, &Asked::default(), Duration::ZERO).unwrap()
+        paddock_desktop::app::Program::begin(&paddock_sample::SPEC, dirs, &Asked::default(), Duration::ZERO, || None).unwrap()
     };
     let mut check = || {
         let before = everything(&folder);
@@ -310,4 +311,58 @@ fn everything(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
     }
     all.sort();
     all
+}
+
+/// A start without a desktop, on one that isn't there, and on one without a keyboard and a mouse. None may leave the mark of a crash.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_seat_is_said_in_words() {
+    use paddock_env::{AppDirs, AppId, MapVars, Os};
+    let start = |name: &str, value: &str, folder: &std::path::Path| {
+        let mut program = paddock_testkit::TestCommand::new(env!("CARGO_BIN_EXE_paddock-sample"));
+        let home = program.private_dir().join("sample");
+        program.env("PADDOCK_SAMPLE_HOME", &home).env("XDG_RUNTIME_DIR", folder);
+        // An earlier run stopped because of a fault. The next start at the screen has to ask how to go on.
+        let id = AppId::new(paddock_sample::SPEC.id, paddock_sample::SPEC.name).unwrap();
+        let vars = MapVars::new().with("PADDOCK_SAMPLE_HOME", &home);
+        let dirs = AppDirs::resolve(&id, Os::current(), &vars, None, true).unwrap();
+        dirs.ensure().unwrap();
+        let record = dirs.data().join("crash-app.json");
+        std::fs::write(&record, "{}").unwrap();
+        program.env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY").env(name, value);
+        let done = program.output().unwrap();
+        let said = String::from_utf8(done.stderr).unwrap();
+        assert_eq!(done.status.code(), Some(1), "{said}");
+        assert!(!said.contains("panicked"), "{said}");
+        let left = everything(&home);
+        assert!(!left.iter().any(|f| f.ends_with("running.json")), "{left:?}");
+        assert!(record.exists(), "{left:?}");
+        said
+    };
+    let folder = paddock_testkit::tempdir();
+    let said = start("DISPLAY", "", folder.path());
+    assert!(said.contains("There is no desktop to open a window on"), "{said}");
+    for name in ["WAYLAND_DISPLAY", "DISPLAY"] {
+        let said = start(name, ":987", folder.path());
+        assert!(said.contains("The desktop can't be reached"), "{name}: {said}");
+    }
+    let desktop = std::os::unix::net::UnixListener::bind(folder.path().join("empty")).unwrap();
+    let answers = std::thread::spawn(move || offers_nothing(&desktop));
+    let said = start("WAYLAND_DISPLAY", "empty", folder.path());
+    assert!(said.contains("This desktop has no keyboard and no mouse"), "{said}");
+    answers.join().unwrap();
+}
+
+/// A Wayland desktop that has nothing to offer. A program asks for the list (12 bytes, with the number it gives the list) and whether the
+/// list is complete (12 bytes, with the number of the answer).
+#[cfg(target_os = "linux")]
+fn offers_nothing(desktop: &std::os::unix::net::UnixListener) {
+    use std::io::{Read, Write};
+    let (mut program, _) = desktop.accept().unwrap();
+    let mut asked = [0; 24];
+    program.read_exact(&mut asked).unwrap();
+    let answer = u32::from_ne_bytes(asked[20..].try_into().unwrap());
+    // Of the answer: its first event, 12 bytes long, with a number that means nothing here.
+    let done: Vec<u8> = [answer, 12 << 16, 0].iter().flat_map(|word| word.to_ne_bytes()).collect();
+    program.write_all(&done).unwrap();
 }

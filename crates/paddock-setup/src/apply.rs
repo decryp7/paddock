@@ -2,7 +2,7 @@
 //! [`UpdatePort`]; the Win32 calls are the glue's (`native::apply`).
 //!
 //! Trust anchor: the minisign key compiled into the program, which sits in `$INSTDIR`. The key is the family's, so the
-//! signed file name is bound to the product ([`bind_product`]): another family app's validly signed installer is refused.
+//! signed file name is bound to the product ([`paddock_updater::rules`]): another family app's validly signed installer is refused.
 //! Untrusted: the download, the signature text, the version and every other argument; paths are parsed into
 //! [`LocalPath`] before anything is opened. Steps, in order, holding `Global\<identifier>.setup`:
 //!
@@ -25,6 +25,10 @@
 use crate::checkdir::{components, is_within};
 use crate::localpath::LocalPath;
 use crate::log::Sink;
+use paddock_updater::Product;
+use paddock_updater::packaging::Packaging;
+use paddock_updater::rules::{App, Update, decide};
+use paddock_updater::signature::Signed;
 use semver::Version;
 
 /// The largest update accepted whatever `latest.json` says (1 GiB).
@@ -33,137 +37,12 @@ pub const MAX_UPDATE_BYTES: u64 = 1 << 30;
 pub const MAX_SIGNATURE_TEXT: usize = 1024;
 /// The installer's fixed arguments: passive, update, restart. Nothing from the caller reaches the installer.
 pub const INSTALLER_ARGS: [&str; 3] = ["/P", "/UPDATE", "/R"];
-/// Tauri's NSIS installer file name ends like this (`<productName>_<version>_<arch>-setup.exe`).
-pub const INSTALLER_SUFFIX: &str = "-setup.exe";
 
-/// Why `apply-update` refused. Each has an exit code and a sentence the app shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum Refusal {
-    /// The build has no update key.
-    #[error("no update key in this build")]
-    NoKey,
-    /// An installer of the app already runs (the mutex is held by an administrator's process).
-    #[error("another install is running")]
-    Busy,
-    /// `$INSTDIR` is not an allowed folder.
-    #[error("the install folder is not allowed")]
-    InstallDir,
-    /// The download is not a regular file on this PC's own disk.
-    #[error("the update is not a regular local file")]
-    SourceNotLocal,
-    /// Larger than announced or than 1 GiB.
-    #[error("the update is larger than announced")]
-    TooLarge,
-    /// A read, write or system call failed (the log says which).
-    #[error("a file operation failed")]
-    Io,
-    /// Wrong key, damaged file, legacy signature or the wrong signed version.
-    #[error("the signature check failed")]
-    SignatureInvalid,
-    /// The signed version is older than the installed one.
-    #[error("not newer than the installed version")]
-    NotNewer,
-    /// `CreateProcessW` failed.
-    #[error("the installer could not be started")]
-    StartFailed,
-    /// Validly signed, but for another product of the family.
-    #[error("the update is signed for another product")]
-    WrongProduct,
-    /// The lock could not be made safely (its private namespace or mutex failed).
-    #[error("the installer lock could not be made safely")]
-    Squatted,
-    /// The installer was started but ended before its `hold-installing` held the lock: it stopped early.
-    #[error("the installer stopped before it finished")]
-    InstallerEnded,
-    /// `updates\` or this run's folder in it could not be made safe.
-    #[error("the updates folder could not be made safe")]
-    UpdatesFolder,
-    /// The installer lock or the hand-over could not be looked at.
-    #[error("not known whether another install is running")]
-    LockUnknown,
-}
+pub use paddock_updater::refusal::Refusal;
 
-impl Refusal {
-    /// Every refusal.
-    pub const ALL: [Refusal; 14] = [
-        Refusal::NoKey,
-        Refusal::Busy,
-        Refusal::InstallDir,
-        Refusal::SourceNotLocal,
-        Refusal::TooLarge,
-        Refusal::Io,
-        Refusal::SignatureInvalid,
-        Refusal::NotNewer,
-        Refusal::StartFailed,
-        Refusal::WrongProduct,
-        Refusal::Squatted,
-        Refusal::InstallerEnded,
-        Refusal::UpdatesFolder,
-        Refusal::LockUnknown,
-    ];
-
-    /// The exit code (20 and up).
-    pub fn code(self) -> i32 {
-        match self {
-            Refusal::NoKey => 20,
-            Refusal::Busy => 21,
-            Refusal::InstallDir => 22,
-            Refusal::SourceNotLocal => 23,
-            Refusal::TooLarge => 24,
-            Refusal::Io => 25,
-            Refusal::SignatureInvalid => 26,
-            Refusal::NotNewer => 27,
-            Refusal::StartFailed => 28,
-            Refusal::WrongProduct => 29,
-            Refusal::Squatted => 30,
-            Refusal::InstallerEnded => 31,
-            Refusal::UpdatesFolder => 32,
-            Refusal::LockUnknown => 33,
-        }
-    }
-
-    /// The refusal for an exit code.
-    pub fn from_code(code: i32) -> Option<Refusal> {
-        Refusal::ALL.into_iter().find(|r| r.code() == code)
-    }
-
-    /// The sentence the app shows after "Not installed:".
-    pub fn sentence(self) -> &'static str {
-        match self {
-            Refusal::NoKey => "Updates are not available in this build.",
-            Refusal::Busy => "Another install of this app is already running.",
-            Refusal::InstallDir => {
-                "This copy is not installed in a protected Program Files folder."
-            }
-            Refusal::SourceNotLocal => "The update must be on this PC's own disk.",
-            Refusal::TooLarge => {
-                "The downloaded update is larger than announced. Download it again."
-            }
-            Refusal::Io => {
-                "The update could not be copied. The reason is in setup.log in the install folder's updates folder."
-            }
-            Refusal::SignatureInvalid => {
-                "The downloaded update did not pass the signature check. Download it again."
-            }
-            Refusal::NotNewer => "The update is not newer than the installed version.",
-            Refusal::StartFailed => {
-                "The installer could not be started. The reason is in setup.log in the install folder's updates folder."
-            }
-            Refusal::WrongProduct => "The downloaded update is for another app. Download it again.",
-            Refusal::Squatted => {
-                "The installer lock could not be made safely. An administrator can restart the PC and try again."
-            }
-            Refusal::UpdatesFolder => {
-                "The updates folder in the install folder could not be made safe. Restart the PC and try again. If that does not help, an administrator can delete that folder."
-            }
-            Refusal::LockUnknown => {
-                "It is not known whether another install of this app is running. Restart the PC and try again."
-            }
-            Refusal::InstallerEnded => {
-                "The installer stopped before it finished. The reason is in setup.log in the install folder's updates folder."
-            }
-        }
-    }
+/// What a refusal says in the log and to a person who started the program.
+pub(crate) fn sentence(refusal: Refusal) -> &'static str {
+    refusal.says(Packaging::Setup).what
 }
 
 /// What the glue found out about the opened download.
@@ -215,43 +94,6 @@ pub fn check_source(facts: &SourceFacts, limit: u64) -> Result<(), Refusal> {
         return Err(Refusal::TooLarge);
     }
     Ok(())
-}
-
-/// The signed trusted comment must carry `file:<product>_<version>_...-setup.exe`: the update key is the family's, so without this a
-/// validly signed installer of another app would be accepted for this one. Tauri signs
-/// `timestamp:<unix>\tfile:<name of the signed file>`; the NSIS installer is named `<productName>_<version>_<arch>-setup.exe`.
-pub fn bind_product(
-    trusted_comment: &str,
-    product: &str,
-    version: &Version,
-) -> Result<(), Refusal> {
-    let file = trusted_comment
-        .split('\t')
-        .find_map(|f| f.strip_prefix("file:"))
-        .ok_or(Refusal::WrongProduct)?;
-    // `<product>_<signed version>_`: the version comes from the same signed comment `verify_file` checked against the
-    // announced one, so product `Dyno` does not match the installer of a product called `Dyno_Pro`
-    // (`Dyno_Pro_1.0.0_x64-setup.exe`), and the file name cannot name another version than the one that is installed.
-    let prefix = format!("{product}_{version}_");
-    if !product.is_empty()
-        && file.starts_with(&prefix)
-        && file.len() > prefix.len() + INSTALLER_SUFFIX.len()
-        && file.ends_with(INSTALLER_SUFFIX)
-        && !file.contains(['\\', '/'])
-    {
-        Ok(())
-    } else {
-        Err(Refusal::WrongProduct)
-    }
-}
-
-/// Whether `announced` is **not newer** than `installed` (ADR 0053 sections 4.2 and 7: the same version is refused too).
-/// The installed side is the main binary's version resource, which holds only `major.minor.patch`, so an installed
-/// prerelease cannot be told from its release: an announced version with the **same numbers is refused whatever its
-/// prerelease part** (a user on `1.2.0-rc.1` gets `1.2.0` only by installing it by hand). Build metadata never counts.
-pub fn is_not_newer(installed: &Version, announced: &Version) -> bool {
-    let key = |v: &Version| (v.major, v.minor, v.patch);
-    key(announced) <= key(installed)
 }
 
 /// A name for one run's folder, unique without a clock comparison: process id and the time the run started.
@@ -361,14 +203,14 @@ pub trait UpdatePort {
     /// Reopens `dest` read-only with read-only sharing and keeps the handle until [`UpdatePort::release`].
     fn hold_copy(&mut self, dest: &str) -> Result<(), Refusal>;
     /// Verifies the held copy against the key (`verify_file`), requiring it to be signed as a package of `product` for `announced`;
-    /// returns the signed trusted comment.
+    /// returns what was signed.
     fn verify(
         &mut self,
         dest: &str,
         signature: &str,
-        product: &str,
+        product: &Product,
         announced: &Version,
-    ) -> Result<String, Refusal>;
+    ) -> Result<Signed, Refusal>;
     /// Starts `dest` with [`INSTALLER_ARGS`] and `TEMP`/`TMP` set to `run.tmp`.
     fn start(&mut self, dest: &str, run: &RunPaths) -> Result<(), Refusal>;
     /// Releases the mutex to the started installer and waits until it holds it or its process has ended.
@@ -391,7 +233,7 @@ pub struct Request {
     /// The announced size.
     pub size: Option<u64>,
     /// This build's product name (baked in).
-    pub product: String,
+    pub product: Product,
     /// This run's folder name.
     pub run: RunId,
 }
@@ -405,7 +247,7 @@ pub fn run(
     log: &mut dyn Sink,
 ) -> Result<(), Refusal> {
     let refuse = |log: &mut dyn Sink, r: Refusal| {
-        log.line("apply-update", &format!("refused: {}", r.sentence()));
+        log.line("apply-update", &format!("refused: {}", sentence(r)));
         Err(r)
     };
     if !port.has_key() {
@@ -466,14 +308,26 @@ fn locked(
         &format!("copied {copied} bytes into the protected folder"),
     );
     port.hold_copy(&dest)?;
-    let comment = port.verify(&dest, &req.signature, &req.product, &req.version)?;
+    let signed = port.verify(&dest, &req.signature, &req.product, &req.version)?;
     log.line(
         "apply-update",
         "signature and signed version verified on the held copy",
     );
-    bind_product(&comment, &req.product, &req.version)?;
-    if is_not_newer(&installed, &req.version) {
-        return Err(Refusal::NotNewer);
+    let app = App {
+        product: &req.product,
+        packaging: Packaging::Setup,
+        // An installer is a program: it can't be asked without starting it, and Windows doesn't know its name.
+        known_as: req.product.as_str(),
+        installed,
+    };
+    let update = Update {
+        signed: &signed,
+        announced: &req.version,
+        inside: None,
+    };
+    if let Err(misfit) = decide(&app, &update) {
+        log.line("apply-update", &misfit.to_string());
+        return Err(misfit.into());
     }
     port.start(&dest, paths)?;
     Ok(())
@@ -497,32 +351,7 @@ mod tests {
             links: 1,
         }
     }
-    const COMMENT: &str = "timestamp:1\tfile:Dyno_1.2.0_x64-setup.exe";
-
-    #[test]
-    fn refusal_codes_round_trip_and_have_sentences() {
-        let mut seen = BTreeSet::new();
-        for r in Refusal::ALL {
-            assert_eq!(Refusal::from_code(r.code()), Some(r));
-            assert!(r.code() >= 20 && seen.insert(r.code()));
-            assert!(r.sentence().ends_with('.'));
-        }
-        assert_eq!(Refusal::from_code(1), None);
-        assert_eq!(
-            Refusal::SignatureInvalid.sentence(),
-            "The downloaded update did not pass the signature check. Download it again."
-        );
-        assert_eq!(
-            Refusal::SourceNotLocal.sentence(),
-            "The update must be on this PC's own disk."
-        );
-        assert_eq!(
-            Refusal::NoKey.sentence(),
-            "Updates are not available in this build."
-        );
-        assert_eq!(Refusal::WrongProduct.code(), 29);
-        assert_eq!(Refusal::Squatted.code(), 30);
-    }
+    const COMMENT: &str = "timestamp:1\tfile:Dyno_1.2.0_x64-setup.exe\tversion:1.2.0";
 
     #[test]
     fn volume_roots() {
@@ -588,97 +417,6 @@ mod tests {
         let mut f = good_source();
         f.size = 1001;
         assert_eq!(check_source(&f, 1000), Err(Refusal::TooLarge));
-    }
-
-    fn v120() -> Version {
-        Version::new(1, 2, 0)
-    }
-
-    #[test]
-    fn the_signed_file_name_must_belong_to_the_product() {
-        assert_eq!(bind_product(COMMENT, "Dyno", &v120()), Ok(()));
-        assert_eq!(
-            bind_product(
-                "timestamp:1\tfile:Dyno_1.2.0_x64-setup.exe\tversion:1.2.0",
-                "Dyno",
-                &v120()
-            ),
-            Ok(())
-        );
-        assert_eq!(
-            bind_product("file:Dyno_1.2.0_arm64-setup.exe", "Dyno", &v120()),
-            Ok(())
-        );
-        for (comment, why) in [
-            (
-                "timestamp:1\tfile:Spotter_1.2.0_x64-setup.exe",
-                "another app",
-            ),
-            (
-                "timestamp:1\tfile:DynoHelper_1.2.0_x64-setup.exe",
-                "a longer product name",
-            ),
-            ("timestamp:1\tfile:dyno_1.2.0_x64-setup.exe", "case differs"),
-            (
-                "timestamp:1\tfile:Dyno_1.2.0_x64.msi",
-                "not the NSIS installer",
-            ),
-            ("timestamp:1\tfile:Dyno_-setup.exe", "no version or arch"),
-            (
-                "timestamp:1\tfile:Dyno_1.2.0_x64-setup.exe.bin",
-                "other suffix",
-            ),
-            ("timestamp:1\tfile:Dyno_..\\evil-setup.exe", "a path"),
-            (
-                "timestamp:1\tfile:Dyno_Pro_1.0.0_x64-setup.exe",
-                "a product called Dyno_Pro",
-            ),
-            (
-                "timestamp:1\tfile:Dyno_1.3.0_x64-setup.exe",
-                "another version than the signed one",
-            ),
-            ("timestamp:1", "no file field"),
-            ("", "empty"),
-            ("timestamp:1\tfile:", "empty name"),
-        ] {
-            assert_eq!(
-                bind_product(comment, "Dyno", &v120()),
-                Err(Refusal::WrongProduct),
-                "{why}"
-            );
-        }
-        assert_eq!(
-            bind_product(COMMENT, "", &v120()),
-            Err(Refusal::WrongProduct)
-        );
-    }
-
-    #[test]
-    fn the_same_or_an_older_version_is_not_newer_whatever_the_prerelease() {
-        let v = |s: &str| Version::parse(s).unwrap();
-        for (installed, announced) in [
-            ("1.2.0", "1.1.9"),
-            ("2.0.0", "1.9.9"),
-            ("1.2.0", "1.2.0"),
-            ("1.2.0", "1.2.0-rc.1"),
-            ("1.2.0", "1.2.0+build.7"),
-            ("1.2.0+build.9", "1.2.0+build.1"),
-        ] {
-            assert!(
-                is_not_newer(&v(installed), &v(announced)),
-                "{installed} {announced}"
-            );
-        }
-        for (installed, announced) in [
-            ("1.2.0", "1.2.1"),
-            ("1.2.0", "1.3.0-rc.1"),
-            ("1.2.0", "2.0.0"),
-        ] {
-            assert!(
-                !is_not_newer(&v(installed), &v(announced)),
-                "{installed} {announced}"
-            );
-        }
     }
 
     #[test]
@@ -837,12 +575,13 @@ mod tests {
             &mut self,
             _dest: &str,
             signature: &str,
-            _product: &str,
+            _product: &Product,
             announced: &Version,
-        ) -> Result<String, Refusal> {
+        ) -> Result<Signed, Refusal> {
             self.ev(&format!("verify {announced} {signature}"));
             assert!(self.held, "verified without the held handle");
-            self.verify.map_or(Ok(self.comment.clone()), Err)
+            self.verify
+                .map_or(Ok(Signed::pretend(&self.comment).unwrap()), Err)
         }
         fn start(&mut self, dest: &str, run: &RunPaths) -> Result<(), Refusal> {
             self.ev("start");
@@ -884,7 +623,7 @@ mod tests {
             signature: "c2ln".into(),
             version: Version::new(1, 2, 0),
             size: Some(1000),
-            product: "Dyno".into(),
+            product: Product::new("Dyno").unwrap(),
             run: RunId::new(10, 0x20),
         }
     }
@@ -1065,7 +804,7 @@ mod tests {
     #[test]
     fn an_installer_signed_for_another_product_is_refused_and_leaves_nothing() {
         let mut p = Fake::ok();
-        p.comment = "timestamp:1\tfile:Spotter_1.2.0_x64-setup.exe".into();
+        p.comment = "timestamp:1\tfile:Spotter_1.2.0_x64-setup.exe\tversion:1.2.0".into();
         assert_eq!(go(&mut p).0, Err(Refusal::WrongProduct));
         assert_nothing_left(&p);
     }
@@ -1087,7 +826,8 @@ mod tests {
     #[test]
     fn a_prerelease_with_the_installed_numbers_is_not_newer() {
         let mut p = Fake::ok();
-        p.comment = "timestamp:1\tfile:Dyno_1.2.0-beta.1_x64-setup.exe".into();
+        p.comment =
+            "timestamp:1\tfile:Dyno_1.2.0-beta.1_x64-setup.exe\tversion:1.2.0-beta.1".into();
         p.installed = Some(Version::new(1, 2, 0));
         let mut log = Lines::default();
         let r = Request {
@@ -1159,7 +899,7 @@ mod tests {
             log.iter().any(|l| l
                 == &format!(
                     "apply-update: refused: {}",
-                    Refusal::SignatureInvalid.sentence()
+                    sentence(Refusal::SignatureInvalid)
                 )),
             "{log:?}"
         );

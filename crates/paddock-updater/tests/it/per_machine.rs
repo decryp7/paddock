@@ -3,7 +3,9 @@
 
 use crate::support::*;
 
+use paddock_updater::packaging::Packaging;
 use paddock_updater::record::FailedInstall;
+use paddock_updater::refusal::Refusal;
 use paddock_updater::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,10 +32,13 @@ impl SetupContract for Contract {
     fn check_download(&self, _path: &str) -> Result<(), String> {
         Ok(())
     }
-    fn sentence(&self, code: i32) -> Option<String> {
-        (code == 26).then(|| {
-            "The downloaded update did not pass the signature check. Download it again.".into()
-        })
+}
+
+fn refused(refusal: Refusal) -> UpdateError {
+    UpdateError::Refused {
+        refusal,
+        way: Packaging::Setup,
+        detail: String::new(),
     }
 }
 
@@ -101,6 +106,16 @@ fn updater_that(
 
 /// A per-machine updater with a verified 9.9.9 download, installing through an `ElevatedHandoff` over `outcome`.
 fn ready(outcome: ElevatedOutcome) -> Rig {
+    let lock = Lock {
+        installing: AtomicBool::new(false),
+        ends_in_wait: true,
+        waited: Mutex::new(Vec::new()),
+    };
+    ready_with(outcome, Some(Arc::new(lock)))
+}
+
+/// As [`ready`]. Without `lock` nobody can say later whether the installer still runs, as on Linux.
+fn ready_with(outcome: ElevatedOutcome, lock: Option<Arc<dyn InstallerLock>>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let server = FakeServer::new();
     server.json(
@@ -115,6 +130,10 @@ fn ready(outcome: ElevatedOutcome) -> Rig {
     });
     let handoff =
         ElevatedHandoff::new(r"C:\Program Files\Dyno", elev.clone(), Arc::new(Contract)).unwrap();
+    let handoff = match lock {
+        Some(lock) => handoff.with_lock(lock),
+        None => handoff,
+    };
     let updater = updater_that(
         Installs::With(Arc::new(handoff)),
         dir.path(),
@@ -204,6 +223,20 @@ fn install_hands_the_download_and_the_signature_text_to_the_elevated_program_and
     assert!(rec.failed_install.is_none());
 }
 
+/// Otherwise the next start would say that the installer stopped, although it had installed.
+#[test]
+fn a_hand_off_is_not_kept_when_no_lock_can_say_how_it_ended() {
+    let r = ready_with(ElevatedOutcome::Exited(0), None);
+    r.updater.prepare_restart().unwrap();
+    assert_eq!(
+        r.updater.install_at_exit(),
+        ExitAction::Installed { relaunch: false }
+    );
+    assert!(r.records.load().handoff.is_none());
+    let again = updater(r.dir.path(), &r.records, &FakeServer::new(), "1.0.0");
+    assert!(!matches!(again.status().phase, UpdatePhase::Failed { .. }));
+}
+
 #[test]
 fn a_declined_prompt_starts_the_old_version_and_shows_the_permission_text_at_the_next_start() {
     let r = ready(ElevatedOutcome::Declined);
@@ -220,7 +253,7 @@ fn a_declined_prompt_starts_the_old_version_and_shows_the_permission_text_at_the
     let again = updater(r.dir.path(), &r.records, &FakeServer::new(), "1.0.0");
     match again.status().phase {
         UpdatePhase::Failed { error, .. } => {
-            assert_eq!(error, UpdateError::Declined);
+            assert_eq!(error, refused(Refusal::Declined));
             assert_eq!(
                 error.message(),
                 "Not installed: Windows permission was declined."
@@ -245,7 +278,7 @@ fn a_refused_signature_is_shown_with_its_sentence_at_the_next_start() {
     };
     assert_eq!(
         error.message(),
-        "Not installed: The downloaded update did not pass the signature check. Download it again."
+        "Not installed: The downloaded update did not pass the signature check."
     );
 }
 
@@ -304,16 +337,16 @@ fn the_old_version_waits_while_the_installer_runs_then_shows_that_it_stopped() {
         [Duration::from_secs(7)],
         "a wait with the required bound"
     );
-    let UpdatePhase::Failed { error, info } = old.status().phase else {
+    let UpdatePhase::Failed { error, info, .. } = old.status().phase else {
         panic!("expected Failed")
     };
     assert!(info.is_none());
     let m = error.message();
     assert!(
-        m.starts_with("Not installed: The installer stopped before it finished."),
+        m.starts_with("Not installed: The installer stopped before it finished ("),
         "{m}"
     );
-    assert!(m.contains("setup.log"), "{m}");
+    assert!(m.contains("setup.log") && m.contains("Dyno"), "{m}");
     assert!(r.records.load().handoff.is_none(), "the record is cleared");
     assert!(old.begin_check().is_ok(), "Install again is possible");
 }
@@ -398,14 +431,17 @@ fn a_failure_that_names_no_readable_version_is_still_shown() {
         r.failed_install = Some(FailedInstall {
             version: "not-a-version".into(),
             detail: "x".into(),
-            kind: Some("declined".into()),
+            refused: Some((Refusal::Declined.code(), "setup\n".into())),
         })
     });
     let u = updater(dir.path(), &records, &FakeServer::new(), "1.0.0");
     assert!(matches!(
         u.status().phase,
         UpdatePhase::Failed {
-            error: UpdateError::Declined,
+            error: UpdateError::Refused {
+                refusal: Refusal::Declined,
+                ..
+            },
             ..
         }
     ));

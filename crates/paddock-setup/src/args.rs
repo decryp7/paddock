@@ -3,6 +3,7 @@
 
 use crate::apply::MAX_SIGNATURE_TEXT;
 use crate::localpath::LocalPath;
+use crate::remove_data::FolderName;
 use semver::Version;
 
 /// The longest argument accepted (a path is at most 32 767 UTF-16 units; this is a generous byte bound).
@@ -71,6 +72,22 @@ pub enum Command {
         /// A folder (or a path inside one) below `updates\` that stays.
         keep: Option<String>,
     },
+    /// `clean-files --dir <install folder> [--keep <list>]`: removes the files of an older version that the list `keep` doesn't name;
+    /// without it (an uninstall) all that are left.
+    CleanFiles {
+        /// `$INSTDIR`.
+        dir: String,
+        /// The list of the version that is being installed.
+        keep: Option<LocalPath>,
+    },
+    /// `add-files --dir <install folder> --list <list>`: adds the files of the version that is about to be installed to the list in the
+    /// folder. When the install stops half way, the next one and an uninstall still know what it had written.
+    AddFiles {
+        /// `$INSTDIR`.
+        dir: String,
+        /// The list of the version that is being installed.
+        list: LocalPath,
+    },
     /// `note --dir <install folder> --text <text>`: appends one line to `setup.log` (the installer include writes why it refused,
     /// through the same checked, protected log as every other step, never to a path the elevated installer could be steered to).
     Note {
@@ -104,6 +121,32 @@ pub enum Command {
         dir: String,
         /// The version expected.
         expect: Version,
+    },
+    /// `not-older --installed <version> --version <version>`: exit 13 when the installed app is newer than the one being installed.
+    NotOlder {
+        /// What the registry says about the installed app; perhaps no version.
+        installed: String,
+        /// The version being installed.
+        version: Version,
+    },
+    /// `start-as-user --program <exe>`: starts the app as the user at the desktop. The installer runs as an administrator, who may be
+    /// another person.
+    StartAsUser {
+        /// The program.
+        program: LocalPath,
+    },
+    /// `remove-data --dir <install folder> --folder <name>`: starts the installed program as the user at the desktop with `remove-my-data`,
+    /// and waits for it.
+    RemoveData {
+        /// `$INSTDIR`.
+        dir: String,
+        /// The app's folder in that user's `%LOCALAPPDATA%`.
+        folder: FolderName,
+    },
+    /// `remove-my-data --folder <name>`: deletes the app's folder in the own `%LOCALAPPDATA%`.
+    RemoveMyData {
+        /// The app's folder.
+        folder: FolderName,
     },
     /// `self-test`: prints the baked identifier, product and the update key's fingerprint (the ADR 0039 gate).
     SelfTest,
@@ -141,13 +184,13 @@ pub enum UsageError {
 }
 
 /// The options of one command: each is taken once by name; what is left at the end is an error.
-struct Options {
+pub(crate) struct Options {
     items: Vec<(String, Option<String>)>,
 }
 
 impl Options {
     /// Splits `--name value` pairs and bare `--flag`s. A token that does not start with `--` after a flag is its value.
-    fn collect(rest: &[String]) -> Result<Options, UsageError> {
+    pub(crate) fn collect(rest: &[String]) -> Result<Options, UsageError> {
         for a in rest {
             if a.len() > MAX_ARG {
                 return Err(UsageError::Invalid {
@@ -174,12 +217,31 @@ impl Options {
         Ok(Options { items })
     }
 
+    fn folder_name(&mut self) -> Result<FolderName, UsageError> {
+        let text = self.required("--folder")?;
+        FolderName::parse(&text).ok_or(UsageError::Invalid {
+            option: "--folder",
+            reason: "expected the name of one folder",
+        })
+    }
+
     fn take(&mut self, name: &str) -> Option<Option<String>> {
         let at = self.items.iter().position(|(n, _)| n == name)?;
         Some(self.items.remove(at).1)
     }
 
-    fn required(&mut self, name: &'static str) -> Result<String, UsageError> {
+    fn version(&mut self, name: &'static str) -> Result<Version, UsageError> {
+        Version::parse(&self.required(name)?).map_err(|_| UsageError::Invalid {
+            option: name,
+            reason: "not a semantic version",
+        })
+    }
+
+    fn local_path(&mut self, name: &'static str) -> Result<LocalPath, UsageError> {
+        local_path(name, &self.required(name)?)
+    }
+
+    pub(crate) fn required(&mut self, name: &'static str) -> Result<String, UsageError> {
         match self.take(name) {
             None => Err(UsageError::Missing(name)),
             Some(None) => Err(UsageError::NoValue(name.to_string())),
@@ -200,12 +262,53 @@ impl Options {
         matches!(self.take(name), Some(None))
     }
 
-    fn finish(self) -> Result<(), UsageError> {
+    /// What was announced of an update: its signature, version and size.
+    pub(crate) fn announced(&mut self) -> Result<(String, Version, Option<u64>), UsageError> {
+        let o = self;
+        let signature = o.required("--signature")?;
+        if signature.len() > MAX_SIGNATURE_TEXT
+            || !signature
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        {
+            return Err(UsageError::Invalid {
+                option: "--signature",
+                reason: "expected the base64 text of the signature (at most 1 KiB), not a path",
+            });
+        }
+        let version = o.version("--version")?;
+        let size = match o.optional("--size")? {
+            None => None,
+            Some(s) => Some(s.parse::<u64>().map_err(|_| UsageError::Invalid {
+                option: "--size",
+                reason: "not a number of bytes",
+            })?),
+        };
+        if !o.flag("--restart") {
+            return Err(UsageError::Missing("--restart"));
+        }
+        Ok((signature, version, size))
+    }
+
+    pub(crate) fn finish(self) -> Result<(), UsageError> {
         match self.items.into_iter().next() {
             None => Ok(()),
             Some((name, _)) => Err(UsageError::Unexpected(name)),
         }
     }
+}
+
+fn local_path(option: &'static str, path: &str) -> Result<LocalPath, UsageError> {
+    use crate::localpath::PathError;
+    LocalPath::parse(path).map_err(|e| UsageError::Invalid {
+        option,
+        reason: match e {
+            PathError::Namespace => "a network, device or namespace path is not accepted",
+            PathError::NotAbsolute => "an absolute drive-letter path is required",
+            PathError::Device => "a device name is not accepted",
+            _ => "not a plain local path",
+        },
+    })
 }
 
 /// Parses `args` (without the program name).
@@ -275,47 +378,20 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
             dir: o.required("--dir")?,
             keep: o.optional("--keep")?,
         },
+        "clean-files" => Command::CleanFiles {
+            dir: o.required("--dir")?,
+            keep: o
+                .optional("--keep")?
+                .map(|path| local_path("--keep", &path))
+                .transpose()?,
+        },
+        "add-files" => Command::AddFiles {
+            dir: o.required("--dir")?,
+            list: o.local_path("--list")?,
+        },
         "apply-update" => {
-            let file =
-                LocalPath::parse(&o.required("--file")?).map_err(|e| UsageError::Invalid {
-                    option: "--file",
-                    reason: match e {
-                        crate::localpath::PathError::Namespace => {
-                            "a network, device or namespace path is not accepted"
-                        }
-                        crate::localpath::PathError::NotAbsolute => {
-                            "an absolute drive-letter path is required"
-                        }
-                        crate::localpath::PathError::Device => "a device name is not accepted",
-                        _ => "not a plain local path",
-                    },
-                })?;
-            let signature = o.required("--signature")?;
-            if signature.len() > MAX_SIGNATURE_TEXT
-                || !signature
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
-            {
-                return Err(UsageError::Invalid {
-                    option: "--signature",
-                    reason: "expected the base64 text of the signature (at most 1 KiB), not a path",
-                });
-            }
-            let version =
-                Version::parse(&o.required("--version")?).map_err(|_| UsageError::Invalid {
-                    option: "--version",
-                    reason: "not a semantic version",
-                })?;
-            let size = match o.optional("--size")? {
-                None => None,
-                Some(s) => Some(s.parse::<u64>().map_err(|_| UsageError::Invalid {
-                    option: "--size",
-                    reason: "not a number of bytes",
-                })?),
-            };
-            if !o.flag("--restart") {
-                return Err(UsageError::Missing("--restart"));
-            }
+            let file = o.local_path("--file")?;
+            let (signature, version, size) = o.announced()?;
             Command::ApplyUpdate {
                 file,
                 signature,
@@ -328,10 +404,21 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
         },
         "check-version" => Command::CheckVersion {
             dir: o.required("--dir")?,
-            expect: Version::parse(&o.required("--expect")?).map_err(|_| UsageError::Invalid {
-                option: "--expect",
-                reason: "not a semantic version",
-            })?,
+            expect: o.version("--expect")?,
+        },
+        "not-older" => Command::NotOlder {
+            installed: o.required("--installed")?,
+            version: o.version("--version")?,
+        },
+        "start-as-user" => Command::StartAsUser {
+            program: o.local_path("--program")?,
+        },
+        "remove-data" => Command::RemoveData {
+            dir: o.required("--dir")?,
+            folder: o.folder_name()?,
+        },
+        "remove-my-data" => Command::RemoveMyData {
+            folder: o.folder_name()?,
         },
         "self-test" => Command::SelfTest,
         other => return Err(UsageError::UnknownCommand(other.to_string())),
@@ -351,6 +438,78 @@ mod tests {
             .map(String::from)
             .collect();
         parse(&v)
+    }
+
+    #[test]
+    fn the_commands_of_our_own_template_are_read() {
+        let version = Version::new(1, 2, 0);
+        for installed in ["1.3.0", "no version"] {
+            assert_eq!(
+                p(&format!(
+                    "not-older|--installed|{installed}|--version|1.2.0"
+                )),
+                Ok(Command::NotOlder {
+                    installed: installed.into(),
+                    version: version.clone()
+                })
+            );
+        }
+        assert!(p("not-older|--installed|1.0.0|--version|new").is_err());
+        assert!(p("not-older|--version|1.2.0").is_err());
+        let program = r"C:\Program Files\Dyno\dyno.exe";
+        let list = r"C:\t\installed-files.txt";
+        for (more, keep) in [
+            ("", None),
+            ("|--keep|", Some(LocalPath::parse(list).unwrap())),
+        ] {
+            let list = if keep.is_some() { list } else { "" };
+            let dir = "D".to_string();
+            let asked = p(&format!("clean-files|--dir|D{more}{list}"));
+            assert_eq!(asked, Ok(Command::CleanFiles { dir, keep }));
+        }
+        assert!(p("clean-files|--dir|D|--keep|list").is_err());
+        assert_eq!(
+            p(&format!("add-files|--dir|D|--list|{list}")),
+            Ok(Command::AddFiles {
+                dir: "D".into(),
+                list: LocalPath::parse(list).unwrap()
+            })
+        );
+        assert!(p("add-files|--dir|D").is_err());
+        assert_eq!(
+            p(&format!("start-as-user|--program|{program}")),
+            Ok(Command::StartAsUser {
+                program: LocalPath::parse(program).unwrap()
+            })
+        );
+        assert!(p(r"start-as-user|--program|\\server\share\dyno.exe").is_err());
+        // The app gets nothing on its command line.
+        assert!(p(&format!("start-as-user|--program|{program}|/ARGS|x")).is_err());
+    }
+
+    #[test]
+    fn the_data_folder_is_one_name() {
+        let folder = FolderName::parse("Try App").unwrap();
+        assert_eq!(
+            p("remove-my-data|--folder|Try App"),
+            Ok(Command::RemoveMyData {
+                folder: folder.clone()
+            })
+        );
+        assert_eq!(
+            p("remove-data|--dir|D|--folder|Try App"),
+            Ok(Command::RemoveData {
+                dir: "D".into(),
+                folder
+            })
+        );
+        for bad in [r"..\x", "..", r"C:\Users"] {
+            assert!(
+                p(&format!("remove-my-data|--folder|{bad}")).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(p("remove-data|--folder|Try App").is_err());
     }
 
     #[test]

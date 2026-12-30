@@ -23,6 +23,13 @@ fn the_include_can_call_every_command() {
         r"apply-update --file C:\t\u.exe --signature c2ln --version 1.2.3 --size 10 --restart",
         "hold-installing",
         "hold-installing --dir D",
+        "clean-files --dir D",
+        r"add-files --dir D --list C:\t\installed-files.txt",
+        "remove-data --dir D --folder Dyno",
+        "remove-my-data --folder Dyno",
+        r"clean-files --dir D --keep C:\t\installed-files.txt",
+        "not-older --installed 1.3.0 --version 1.2.0",
+        r"start-as-user --program C:\Program-Files\Dyno\dyno.exe",
         "self-test",
     ] {
         assert!(parse(&words(line)).is_ok(), "{line}");
@@ -41,7 +48,7 @@ fn the_apply_update_command_keeps_its_version_as_a_semver() {
 
 #[test]
 fn every_exit_code_the_app_may_see_has_a_sentence() {
-    for r in Refusal::ALL {
+    for r in Refusal::ALL.into_iter().filter(|r| r.code() < 40) {
         let exit = Exit::from_code(r.code()).expect("known code");
         assert_eq!(exit, Exit::Refused(r));
         assert!(!exit.sentence().is_empty());
@@ -59,6 +66,9 @@ fn documented_codes_never_change() {
         (Exit::Failed, 5),
         (Exit::UpdatesUnsafe, 6),
         (Exit::StillRunning, 11),
+        (Exit::VersionMismatch, 12),
+        (Exit::NewerInstalled, 13),
+        (Exit::NotAsked, 14),
         (Exit::Refused(Refusal::NoKey), 20),
         (Exit::Refused(Refusal::Busy), 21),
         (Exit::Refused(Refusal::InstallDir), 22),
@@ -73,6 +83,10 @@ fn documented_codes_never_change() {
         (Exit::Refused(Refusal::InstallerEnded), 31),
         (Exit::Refused(Refusal::UpdatesFolder), 32),
         (Exit::Refused(Refusal::LockUnknown), 33),
+        (Exit::Refused(Refusal::DiskFull), 34),
+        (Exit::Refused(Refusal::PackagesBusy), 35),
+        (Exit::Refused(Refusal::NoPackage), 36),
+        (Exit::Refused(Refusal::NoFolder), 37),
     ];
     for (exit, code) in table {
         assert_eq!(exit.code(), code, "{exit:?}");
@@ -130,7 +144,11 @@ fn position(lines: &[String], start: &str) -> usize {
 fn an_unsafe_updates_folder_does_not_keep_an_uninstall_from_removing_the_service() {
     let lines = include_macro("PADDOCK_DIR_ACCEPTED");
     let at = position(&lines, "${If} $0 == 6");
-    assert_eq!(lines[at + 1..], ["StrCpy $0 0", "${EndIf}"]);
+    let branch: Vec<&str> = lines[at + 1..at + 4].iter().map(|l| &**l).collect();
+    assert!(branch[0].starts_with("DetailPrint "), "{lines:#?}");
+    assert_eq!(branch[1..], ["StrCpy $0 0", "${ElseIf} $0 != 0"]);
+    let other = lines[at + 4..].iter().find(|l| l.starts_with("StrCpy"));
+    assert_eq!(other, None, "no other code is turned into a yes");
 }
 
 /// An install, unlike an uninstall, stops when its updates folder could not be made safe.

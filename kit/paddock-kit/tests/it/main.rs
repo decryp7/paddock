@@ -14,6 +14,7 @@ mod glob;
 mod menu;
 mod page;
 mod parts;
+mod select;
 mod table;
 mod theme;
 

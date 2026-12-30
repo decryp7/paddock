@@ -32,7 +32,7 @@ pub trait InstallFacts {
     fn machine_key_exists(&self) -> Result<bool, String>;
     /// SID of the account running the installer.
     fn installer_account(&self) -> Option<String>;
-    /// SID of the desktop user (owner of the shell process of the installer's session), `None` when no shell runs there. An error never
+    /// SID of the user whose session the installer runs in, `None` when nobody is signed in there. An error never
     /// stops the install.
     fn desktop_user(&self) -> Result<Option<String>, String>;
     /// The names of the subkeys of `HKU`.
@@ -45,6 +45,24 @@ pub trait InstallFacts {
     fn file_exists(&self, path: &str) -> Result<bool, String>;
     /// The account's display name, for the message only (never logged).
     fn account_name(&self, sid: &str) -> Option<String>;
+}
+
+/// Whose desktop this is: from the domain and the name that Windows has for the session, and `sid`, which finds the account of
+/// `DOMAIN\name`. `Ok(None)` when nobody is signed in there.
+///
+/// # Errors
+/// It is not known. That is never taken for "nobody".
+pub fn desktop_user_of(
+    session: Result<(String, String), String>,
+    sid: impl FnOnce(&str) -> Option<String>,
+) -> Result<Option<String>, String> {
+    let (domain, user) = session?;
+    if user.is_empty() {
+        return Ok(None);
+    }
+    let sid = sid(&format!(r"{domain}\{user}"));
+    sid.map(Some)
+        .ok_or_else(|| "the account of the user at the desktop was not found".into())
 }
 
 /// The result of the guard.
@@ -167,8 +185,7 @@ pub fn decide(
     let installer = facts.installer_account();
     let desktop = match facts.desktop_user() {
         Ok(Some(desktop)) => Some(desktop),
-        // Never a reason to stop: reading another user's shell needs a right the installer may not have, and this guard only keeps a second
-        // copy out.
+        // Never a reason to stop: this guard only keeps a second copy out.
         Err(why) => {
             log.line(
                 "guard",
@@ -179,7 +196,7 @@ pub fn decide(
         Ok(None) => {
             log.line(
                 "guard",
-                "no desktop user (no shell runs in this session); the installer's account is looked at",
+                "no desktop user (nobody is signed in to this session); the installer's account is looked at",
             );
             None
         }
@@ -588,6 +605,34 @@ mod tests {
                 !log.iter().any(|l| l.contains("no desktop user")),
                 "{log:?}"
             );
+        }
+    }
+
+    #[test]
+    fn without_anybody_signed_in_the_installers_account_is_still_looked_at() {
+        let mut f = base();
+        f.desktop = None;
+        f.keys
+            .insert(INSTALLER.into(), entry(r"C:\Users\inst\AppData\Local\Dyno"));
+        let (d, log) = run(&f, false, false);
+        assert!(matches!(d, Decision::Blocked { .. }), "{d:?}");
+        assert!(log.iter().any(|l| l.contains("no desktop user")), "{log:?}");
+    }
+
+    #[test]
+    fn not_known_whose_desktop_it_is_is_not_nobody() {
+        let session = |domain: &str, user: &str| Ok((domain.to_string(), user.to_string()));
+        let sid = |account: &str| (account == r"PC\desk").then(|| DESKTOP.to_string());
+        for (session, expected) in [
+            (session("PC", "desk"), Ok(Some(DESKTOP.to_string()))),
+            (session("", ""), Ok(None)),
+            (
+                session("PC", "gone"),
+                Err("the account of the user at the desktop was not found".to_string()),
+            ),
+            (Err("error 5".to_string()), Err("error 5".to_string())),
+        ] {
+            assert_eq!(desktop_user_of(session, sid), expected);
         }
     }
 

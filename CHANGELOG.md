@@ -4,6 +4,25 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Updates without Tauri on macOS and Linux (roadmap 1928)
+
+- `paddock-updater`: `place::installs` finds out how the running app was packaged and gives its installer: the app folder of macOS and the AppImage without an administrator, a
+  Debian package after the password question (`paddock_setup::ByPkexec`). One function, `rules::decide`, says for all of them whether a package may be installed.
+- `paddock-updater` (breaking): a refused update is `UpdateError::Refused` with a `refusal::Refusal`, one value for every reason on every system. Its `says` gives the sentence. The exit codes of
+  `paddock-setup` are its numbers, and `SetupContract::sentence` is gone.
+- `paddock-updater`: `UpdateError::next` gives what helps as steps of the window (try again, check, open releases, quit) and a sentence that names them with the window's own labels.
+- `paddock-updater` (breaking): `UpdatePhase::Failed` has `work`: the check, the download or the install failed. The generated types for the web part stay as they are.
+- A package that was checked and is still there is not fetched again after a failed install. It passes the signature check once more.
+- `paddock-archive`: the readers for `.tar.xz` and `.zip` are the features `xz` and `zip`, both on by default.
+
+### Apps are packed from one `bundle.toml` (roadmap 1928)
+
+- `paddock-bundle` is new: it puts an app's folder for macOS together and compares it with `bundle.toml`. `paddock-codesign` is new: it seals the app and reads seals.
+- For Windows it makes an installer with NSIS and compares the finished one with `bundle.toml`. No installer has run on Windows yet.
+- `paddock-setup` comes into the Windows installer and the `.deb` by itself. A `bundle.toml` that names it is refused.
+- For Linux it makes a `.deb` and an AppImage and compares each finished one with `bundle.toml`: files, owners and rights, scripts, services, libraries and the C library that the programs need.
+- `paddock-updater`: `packaging` is new. A small file in each package says how it was packaged, and the updater reads it there.
+
 ### A tray menu can hold entries with a tick (roadmap 1928)
 
 - `paddock-window`: `TrayEntry::Check` and the helper `check` are new, for something that is on or off. An exhaustive `match` over `TrayEntry` needs an arm for it.

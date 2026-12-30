@@ -5,7 +5,7 @@ use crate::Page;
 use crate::app::{DARK, SPEC, begin};
 use gpui::test_support::start;
 use gpui::theme::{Accent, Look};
-use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, Window};
+use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, VisualTestContext, Window};
 use paddock_desktop::about::{About, RecordStore};
 use paddock_desktop::menus::{self, Entry, Menu};
 use paddock_desktop::notices::{self, FakeToaster, SharedOsSettings, SystemClock};
@@ -14,8 +14,12 @@ use paddock_desktop::updates::{self, Channel, Installer, Installs, Product, Upda
 use paddock_desktop::windows::LastWork;
 use paddock_desktop::{about, app, dialogs, save, settings, system, windows};
 use paddock_download::{Config, Downloader, Get, HttpConfig, HttpTransport, ProxyMode, Response, Transport, TransportError};
+use paddock_updater::packaging::Packaging;
+use paddock_updater::record::FailedInstall;
+use paddock_updater::refusal::Refusal;
 use paddock_updater::{Package, UpdateError};
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -100,6 +104,8 @@ struct Notes {
     /// The mark that a program runs, and whether it was there when the installer began.
     mark: Mutex<Option<(PathBuf, bool)>>,
     fails: AtomicBool,
+    /// The new version is started by the installer.
+    starts: AtomicBool,
 }
 
 impl Installer for Notes {
@@ -110,9 +116,17 @@ impl Installer for Notes {
             *seen = mark.exists();
         }
         if self.fails.load(Ordering::SeqCst) {
-            return Err(UpdateError::InstallFailed { detail: "no right".into() });
+            return Err(UpdateError::Refused {
+                refusal: Refusal::Declined,
+                way: Packaging::Deb,
+                detail: String::new(),
+            });
         }
         Ok(())
+    }
+
+    fn starts_the_new_version(&self) -> bool {
+        self.starts.load(Ordering::SeqCst)
     }
 }
 
@@ -134,8 +148,11 @@ struct App {
     page: Page,
     restarted: Rc<Cell<bool>>,
     folder: Folder,
+    /// What the system would show.
+    toaster: Arc<FakeToaster>,
 }
 
+/// Waits until this page shows it. The work is on threads of its own, and one window can be ahead of another.
 fn until(page: &Page, name: &str) {
     while !page.shows(name) {
         std::thread::park_timeout(Duration::from_millis(5));
@@ -177,6 +194,8 @@ impl App {
             Installs::OnlyTells
         };
         let records = Arc::new(RecordStore::new(Some((*folder).as_ref())));
+        let toaster = Arc::<FakeToaster>::default();
+        let system = toaster.clone();
         let cx = start(cx, Look::new(Accent::GRAPHITE), move |cx| {
             let all = Settings::in_memory();
             all.register(Arc::new(section)).unwrap();
@@ -190,6 +209,15 @@ impl App {
             all.register(Arc::new(SettingsSection::new("work", "Work", SectionOwner::Shell).field(threads)))
                 .unwrap();
             settings::start(Arc::new(all), |_| {}, cx);
+            let program = notices::Program {
+                show: Box::new(|_| {}),
+                actions: vec![updates::action()],
+                settings: SharedOsSettings::default(),
+                list: None,
+                file: None,
+                clock: Arc::new(SystemClock),
+            };
+            notices::start(program, system, cx);
             let about = About::new("Demo", "1.0.0", records.clone());
             updates::start(config, how, downloader, records, about, cx).unwrap();
             drop(windows::show("main", paddock_desktop::frame::window_options(), cx, |_, cx| {
@@ -208,6 +236,7 @@ impl App {
             page,
             restarted,
             folder,
+            toaster,
         }
     }
 
@@ -221,9 +250,18 @@ impl App {
         *self.shelf.release.lock().unwrap() = Some(release);
     }
 
-    /// Waits until the page shows this. The work is on threads of its own.
     fn until(&self, name: &str) {
         until(&self.page, name);
+    }
+
+    /// The main window, in front of the settings. It has the messages.
+    fn main(&self) -> Page {
+        let main = self.cx.read(|cx| windows::get("main", cx)).unwrap();
+        let main = Page::new("main", main, &self.cx);
+        main.resize(900.0, 700.0);
+        self.cx.clone().update(|cx| windows::to_front("main", cx));
+        self.cx.run_until_parked();
+        main
     }
 
     fn ready(&self) {
@@ -258,6 +296,31 @@ fn an_update_is_found_fetched_and_installed_last(cx: &mut TestAppContext) {
     );
     app.page.click("updates-restart");
     assert_eq!(app.installed(), [("9.9.9".to_owned(), true)]);
+}
+
+/// On every system: the installer says whether it starts the new version. Two would run otherwise, or none.
+#[gpui::test]
+fn the_new_version_is_started_once(cx: &mut TestAppContext) {
+    for by_the_installer in [false, true] {
+        let app = App::new(cx, true);
+        app.installer.starts.store(by_the_installer, Ordering::SeqCst);
+        app.ready();
+        let mut again = app.cx.expect_restart();
+        app.page.click("updates-restart");
+        let wanted = [("9.9.9".to_owned(), true)];
+        assert_eq!(app.installed(), wanted);
+        // It has ended once an end can begin again.
+        let ended = Rc::<Cell<bool>>::default();
+        while !ended.get() {
+            app.cx.run_until_parked();
+            let ended = ended.clone();
+            app.cx.clone().update(|cx| windows::end(cx, move |_| ended.set(true)));
+            std::thread::park_timeout(Duration::from_millis(5));
+        }
+        let restarts = again.try_recv().is_ok_and(|asked| asked.is_some());
+        assert_eq!(restarts, !by_the_installer);
+        app.cx.quit();
+    }
 }
 
 #[gpui::test]
@@ -305,8 +368,8 @@ fn it_is_installed_at_the_next_quit_when_the_person_wants_that(cx: &mut TestAppC
     }
 }
 
-#[gpui::test]
-fn why_it_could_not_be_installed_stands_there_at_the_next_start(cx: &mut TestAppContext) {
+/// The person cancelled the question for the password, and the old version started again.
+fn cancelled(cx: &TestAppContext) -> App {
     let app = App::new(cx, true);
     app.ready();
     app.installer.fails.store(true, Ordering::SeqCst);
@@ -314,9 +377,137 @@ fn why_it_could_not_be_installed_stands_there_at_the_next_start(cx: &mut TestApp
     assert_eq!(app.installed().len(), 1);
     app.cx.run_until_parked();
     app.cx.quit();
-    let app = App::in_folder(cx, true, app.folder);
+    App::in_folder(cx, true, app.folder)
+}
+
+#[gpui::test]
+fn an_install_that_failed_is_told_once_and_is_tried_again_without_a_new_download(cx: &mut TestAppContext) {
+    let app = cancelled(cx);
     app.until("updates-why");
-    assert!(app.page.shows("updates-check"));
+    assert!(app.page.shows("Version 9.9.9 could not be installed."));
+    assert!(!app.page.shows("The check for a new version failed."));
+    assert!(
+        app.page.shows(
+            "Not installed: No password was given, so nothing was changed. Click \"Try again\", and give an administrator's password."
+        )
+    );
+    // It can be copied, for somebody who can help.
+    let why = "Not installed: No password was given, so nothing was changed. Click \"Try again\", and give an administrator's password.";
+    app.page.drag(why, -60.0, 0.0).press("secondary-c");
+    let copied = app.cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(!copied.is_empty() && why.contains(copied.trim()), "{copied}");
+    app.release("9.9.9", "update.bin.sig");
+    // A package that has to be fetched would never come.
+    app.shelf.holds.store(true, Ordering::SeqCst);
+    app.page.click("updates-again");
+    assert_eq!(app.installed(), [("9.9.9".to_owned(), true)]);
+    app.cx.quit();
+    let app = App::in_folder(cx, true, app.folder);
+    assert!(!app.page.shows("updates-why"), "it is told once");
+}
+
+/// What the check finds takes the message away. Somebody who comes back after an hour must still see that the install failed.
+#[gpui::test]
+fn no_automatic_check_runs_before_the_failed_install_was_read(cx: &mut TestAppContext) {
+    let app = cancelled(cx);
+    let main = app.main();
+    assert!(main.shows("Version 9.9.9 could not be installed."));
+    assert!(app.cx.read(updates::waits_for_reader));
+    main.click("notice-dismiss-1");
+    app.cx.run_until_parked();
+    assert!(!main.shows("Version 9.9.9 could not be installed."));
+    assert!(
+        !app.cx.read(updates::waits_for_reader),
+        "a program that stays open for weeks goes on checking"
+    );
+}
+
+/// The list of the messages is kept in a file.
+#[gpui::test]
+fn news_takes_the_news_of_an_earlier_run_away(cx: &mut TestAppContext) {
+    use notices::{NewNotice, NoticeScope, NoticeSeverity};
+    let app = App::new(cx, true);
+    let main = app.main();
+    let old = |cause: &str, title: &str| NewNotice::new(cause, "updates", NoticeSeverity::Error, title, NoticeScope::App);
+    app.cx.clone().update(|cx| {
+        notices::post(old("pd.update.install.2.0.0.refused", "Version 2.0.0 could not be installed."), cx);
+        notices::post(old("pd.updates-of-another-kind", "Something else"), cx);
+    });
+    app.cx.run_until_parked();
+    assert!(main.shows("Version 2.0.0 could not be installed."));
+    app.release("9.9.9", "update.bin.sig");
+    app.page.click("updates-check");
+    until(&main, "Version 9.9.9 is available.");
+    assert!(!main.shows("Version 2.0.0 could not be installed."));
+    assert!(main.shows("Something else"));
+}
+
+/// Nothing restarts the program for a version that nobody asked for.
+#[gpui::test]
+fn trying_again_only_offers_a_newer_version_than_the_one_that_failed(cx: &mut TestAppContext) {
+    let app = cancelled(cx);
+    app.release("9.9.10", "update.bin.sig");
+    app.page.click("updates-again");
+    while !app.page.shows("updates-download") {
+        assert!(!app.page.shows("updates-why"), "it went on with the newer version by itself");
+        assert_eq!(*app.installer.installed.lock().unwrap(), []);
+        std::thread::park_timeout(Duration::from_millis(5));
+    }
+    app.cx.run_until_parked();
+    assert!(app.page.shows("Version 9.9.10 is available."));
+    assert_eq!(*app.installer.installed.lock().unwrap(), []);
+    // A click on what is offered installs nothing by itself either.
+    app.page.click("updates-download");
+    app.until("updates-why");
+    assert_eq!(*app.installer.installed.lock().unwrap(), []);
+}
+
+/// Does what each sentence says: the buttons that it names are there, and those after "start the app again" are there after a new start.
+#[gpui::test]
+fn every_refusal_names_buttons_that_are_there_when_the_person_gets_to_them(cx: &mut TestAppContext) {
+    let named = |text: &str| -> Vec<String> { text.split('"').skip(1).step_by(2).map(Into::into).collect() };
+    let mut seen = HashSet::new();
+    let mut started_again = 0;
+    for way in Packaging::ALL {
+        for refusal in Refusal::ALL {
+            let error = UpdateError::Refused {
+                refusal,
+                way,
+                detail: String::new(),
+            };
+            let next = error.next_step();
+            if !seen.insert(next.clone()) {
+                continue;
+            }
+            let folder = Rc::new(paddock_testkit::tempdir());
+            let records = RecordStore::new(Some((*folder).as_ref()));
+            let ((), kept) = records.update(|record| record.failed_install = Some(FailedInstall::of("9.9.9", &error)));
+            kept.unwrap();
+            let app = App::in_folder(cx, true, folder);
+            assert!(app.page.shows(&format!("{} {next}", error.message())), "{next}");
+            let (now, then) = next.split_once("start the app again").unwrap_or((&next, ""));
+            for button in named(now) {
+                assert!(app.page.shows(&button), "{button} at once: {next}");
+            }
+            app.cx.quit();
+            if !named(then).is_empty() {
+                let app = App::in_folder(cx, true, app.folder);
+                started_again += 1;
+                for button in named(then) {
+                    assert!(app.page.shows(&button), "{button} after the start: {next}");
+                }
+                app.cx.quit();
+            }
+        }
+    }
+    assert!(seen.len() > 10 && started_again > 2, "{seen:?}");
+}
+
+/// The main window has the message, because nobody has the settings open at a start.
+#[gpui::test]
+fn the_next_start_tells_of_the_failed_install_before_anybody_asks(cx: &mut TestAppContext) {
+    let app = cancelled(cx);
+    until(&app.main(), "Version 9.9.9 could not be installed.");
 }
 
 #[gpui::test]
@@ -334,7 +525,7 @@ fn no_release_and_the_newest_version_are_said_apart(cx: &mut TestAppContext) {
     app.page.click("updates-check");
     app.until("updates-why");
     app.release("1.0.0", "update.bin.sig");
-    app.page.click("updates-check");
+    app.page.click("updates-again");
     app.until("This is the newest version.");
 }
 
@@ -551,7 +742,7 @@ fn the_menu_shows_the_page_while_the_person_searches(cx: &mut TestAppContext) {
     assert!(!app.page.shows("updates-check"));
     choose_check(&app);
     // It looks already, or has found nothing.
-    let page = ["updates-cancel", "updates-check"].map(|id| app.page.shows(id));
+    let page = ["updates-cancel", "updates-again"].map(|id| app.page.shows(id));
     assert!(page.contains(&true), "what the search found stands in its place");
 }
 
@@ -570,29 +761,76 @@ fn a_restart_starts_the_new_version(cx: &mut TestAppContext) {
     assert_eq!(*app.installer.installed.lock().unwrap(), [("9.9.9".to_owned(), true)]);
 }
 
+/// The states change on another thread, so the window can hear of one and not of those between it and the last. The person hears of each: in
+/// the main window, and from the system while they work with another program.
+#[gpui::test]
+fn every_news_is_told_right_after_every_other(cx: &mut TestAppContext) {
+    use updates::{Error, Failed, Phase};
+    let info = |version: &str| updates::Info {
+        version: version.into(),
+        current_version: "1.0.0".into(),
+        notes: String::new(),
+        pub_date: None,
+        size: None,
+    };
+    let declined = Error::Refused {
+        refusal: Refusal::Declined,
+        way: Packaging::Deb,
+        detail: String::new(),
+    };
+    let foreign = Error::SignatureInvalid { detail: String::new() };
+    let download = |error| Phase::Failed {
+        work: Failed::Download { version: "2.0.0".into() },
+        error,
+        info: Some(info("2.0.0")),
+    };
+    let install = Phase::Failed {
+        work: Failed::Install { version: "2.0.0".into() },
+        error: declined,
+        info: None,
+    };
+    let all = [
+        (Phase::Available { info: info("2.0.0") }, "Version 2.0.0 is available.", ""),
+        (Phase::Available { info: info("3.0.0") }, "Version 3.0.0 is available.", ""),
+        (download(Error::Offline), "Version 2.0.0 could not be downloaded.", "network"),
+        (download(foreign), "Version 2.0.0 could not be downloaded.", "signature"),
+        (install, "Version 2.0.0 could not be installed.", "No password"),
+    ];
+    for (first, was, about) in &all {
+        for (second, is, why) in &all {
+            let app = App::new(cx, true);
+            let main = app.main();
+            VisualTestContext::from_window(main.window(), &app.cx).deactivate_window();
+            for phase in [first, second] {
+                app.cx.clone().update(|cx| updates::pretend_news(phase.clone(), cx));
+                app.cx.run_until_parked();
+            }
+            assert!(main.shows(is), "{is} after {was}");
+            assert!(is == was || !main.shows(was), "{was} is over: {is}");
+            // The system says only what went wrong, and the same news isn't told twice.
+            let mut wanted: Vec<_> = [(was, about), (is, why)].into_iter().filter(|(_, why)| !why.is_empty()).collect();
+            wanted.dedup();
+            let heard = app.toaster.shown();
+            assert_eq!(heard.len(), wanted.len(), "{is} after {was}: {heard:?}");
+            for (toast, (title, why)) in heard.iter().zip(wanted) {
+                assert!(
+                    toast.title.contains(title) && toast.body.contains(why),
+                    "{is} after {was}: {toast:?}"
+                );
+            }
+        }
+    }
+}
+
 #[gpui::test]
 fn a_download_that_fails_behind_another_window_is_told(cx: &mut TestAppContext) {
     let app = App::new(cx, true);
-    app.cx.clone().update(|cx| {
-        let program = notices::Program {
-            show: Box::new(|_| {}),
-            actions: vec![updates::action()],
-            settings: SharedOsSettings::default(),
-            list: None,
-            file: None,
-            clock: Arc::new(SystemClock),
-        };
-        notices::start(program, Arc::<FakeToaster>::default(), cx);
-    });
-    let main = Page::new("main", app.cx.read(|cx| windows::get("main", cx)).unwrap(), &app.cx);
-    main.resize(900.0, 700.0);
-    app.cx.clone().update(|cx| windows::to_front("main", cx));
-    app.cx.run_until_parked();
+    let main = app.main();
     app.release("9.9.9", "other-key.sig");
     app.page.click("updates-check");
     app.until("updates-download");
     // The page asks the updater itself, so it can be ahead of the messages.
     until(&main, "Version 9.9.9 is available.");
     app.page.click("updates-download");
-    until(&main, "Version 9.9.9 could not be downloaded or installed.");
+    until(&main, "Version 9.9.9 could not be downloaded.");
 }

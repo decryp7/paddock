@@ -25,7 +25,11 @@ paddock-widgets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[build-dependencies]
+paddock-bundle.workspace = true
+
 [dev-dependencies]
+paddock-bundle.workspace = true
 paddock-env.workspace = true
 paddock-testkit.workspace = true
 

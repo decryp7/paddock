@@ -13,6 +13,7 @@
 //!   one exception to "never re-read a just-downloaded file", and it is what the installer is then handed.)
 
 use crate::error::UpdateError;
+use crate::rules::{Misfit, signed_for};
 use base64::Engine;
 use minisign_verify::{PublicKey, Signature};
 use paddock_jobs::JobContext;
@@ -86,18 +87,70 @@ impl Product {
     }
 }
 
-/// Checks `file` against `signature` (base64 of a minisign signature file) and requires it to be signed for `announced` and to be a
-/// package of `product`.
-/// With `ctx`, the bytes read are added to its current phase and a cancel stops the check (`Err(Busy)` is never returned
-/// for a cancel: the caller looks at the token).
-pub fn verify_file(
+/// What the update key has signed: the package's file name and version. Only [`verify`] makes one, so nobody judges a text that wasn't checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signed {
+    file: String,
+    version: semver::Version,
+}
+
+impl Signed {
+    /// Reads the trusted comment of a signature: `timestamp:1\tfile:Dyno_1.2.3_amd64.deb\tversion:1.2.3`.
+    fn read(trusted_comment: &str) -> Result<Signed, String> {
+        let field = |name: &str| {
+            trusted_comment
+                .split('\t')
+                .find_map(|field| field.strip_prefix(name))
+        };
+        let version =
+            field("version:").ok_or("the signature does not name the version it was made for")?;
+        let version =
+            semver::Version::parse(version.trim().trim_start_matches('v')).map_err(|_| {
+                format!(
+                    "the signature was made for version {}, which is not a version",
+                    version.chars().take(40).collect::<String>()
+                )
+            })?;
+        let file =
+            field("file:").ok_or("the signature does not name the package it was made for")?;
+        Ok(Signed {
+            file: file.into(),
+            version,
+        })
+    }
+
+    /// As [`verify`] would give it back for this trusted comment, for tests of what comes after the check.
+    ///
+    /// # Errors
+    /// The version or the file's name is missing.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pretend(trusted_comment: &str) -> Result<Signed, String> {
+        Signed::read(trusted_comment)
+    }
+
+    /// The name of the file that was signed.
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+
+    /// The version that it was signed as.
+    pub fn version(&self) -> &semver::Version {
+        &self.version
+    }
+}
+
+/// Checks what `package` gives to read against `signature` (base64 of a minisign signature file). Whoever goes on to use the package has to
+/// read it from the same open file: a path may lead to something else by then.
+/// With `ctx`, the bytes read are added to its current phase and a cancel stops the check.
+///
+/// # Errors
+/// The signature isn't one of `key` for these bytes, or they could not be read.
+pub fn verify(
     key: &UpdateKey,
-    file: &Path,
+    package: impl std::io::Read,
     signature: &str,
-    product: &Product,
-    announced: &semver::Version,
     ctx: Option<&JobContext>,
-) -> Result<(), VerifyError> {
+) -> Result<Signed, VerifyError> {
     let invalid = |detail: String| VerifyError::Invalid(UpdateError::SignatureInvalid { detail });
     let text = decode_text(signature, "the signature").map_err(invalid)?;
     let sig = Signature::decode(&text)
@@ -115,9 +168,11 @@ pub fn verify_file(
         verifier: &mut verifier,
         ctx,
     };
-    let copied = std::fs::File::open(file)
-        .and_then(|f| std::io::copy(&mut std::io::BufReader::with_capacity(CHUNK, f), &mut feed))
-        .and_then(|_| std::io::Write::flush(&mut feed));
+    let copied = std::io::copy(
+        &mut std::io::BufReader::with_capacity(CHUNK, package),
+        &mut feed,
+    )
+    .and_then(|_| std::io::Write::flush(&mut feed));
     if let Err(e) = copied {
         let cancelled = ctx.is_some_and(|c| c.check().is_err());
         return Err(if cancelled {
@@ -130,9 +185,32 @@ pub fn verify_file(
         .finalize()
         .map_err(|_| invalid("the file does not match its signature".into()))?;
     // Only now is the trusted comment trustworthy: the global signature checked above covers it.
-    check_signed_version(sig.trusted_comment(), announced).map_err(invalid)?;
-    check_signed_product(sig.trusted_comment(), product, announced)
-        .map_err(VerifyError::OtherProduct)
+    Signed::read(sig.trusted_comment()).map_err(invalid)
+}
+
+/// [`verify`] for the file at this path, which also has to be signed as a package of `product` in the version `announced`.
+///
+/// # Errors
+/// As [`verify`], or it is a package of another version or another app.
+pub fn verify_file(
+    key: &UpdateKey,
+    file: &Path,
+    signature: &str,
+    product: &Product,
+    announced: &semver::Version,
+    ctx: Option<&JobContext>,
+) -> Result<Signed, VerifyError> {
+    let opened = std::fs::File::open(file).map_err(|e| VerifyError::Io(e.to_string()))?;
+    let signed = verify(key, opened, signature, ctx)?;
+    match signed_for(&signed, product, announced) {
+        Ok(_) => Ok(signed),
+        Err(wrong @ Misfit::OtherVersion { .. }) => {
+            Err(VerifyError::Invalid(UpdateError::SignatureInvalid {
+                detail: wrong.to_string(),
+            }))
+        }
+        Err(wrong) => Err(VerifyError::OtherProduct(wrong.to_string())),
+    }
 }
 
 /// Checks `bytes` against `signature` (base64 of a minisign signature file) with the key, and returns the signed trusted
@@ -205,66 +283,6 @@ impl VerifyError {
             },
         }
     }
-}
-
-/// The trusted comment of a signature (base64 of the minisign signature file). It is **authentic only after
-/// [`verify_file`] has passed** for that signature: the global signature it checks covers the comment. A caller that binds an
-/// update to a product through the signed `file:` field (paddock-setup's `apply-update`) reads it after the check.
-pub fn trusted_comment(signature: &str) -> Option<String> {
-    // conformance: dropped-error — after the check has passed it can be read; for any other text the caller refuses on `None`
-    let text = decode_text(signature, "the signature").ok()?;
-    Signature::decode(&text)
-        // conformance: dropped-error — as above
-        .ok()
-        .map(|s| s.trusted_comment().to_string())
-}
-
-/// The `version:` field of a Tauri trusted comment (`timestamp:1\tfile:app.tar.gz\tversion:1.2.3`) must name `announced`
-/// (compared as semantic versions, so `v1.2.3` matches).
-pub fn check_signed_version(
-    trusted_comment: &str,
-    announced: &semver::Version,
-) -> Result<(), String> {
-    let signed = trusted_comment
-        .split('\t')
-        .find_map(|field| field.strip_prefix("version:"))
-        .ok_or("the signature does not name the version it was made for")?;
-    match semver::Version::parse(signed.trim().trim_start_matches('v')) {
-        Ok(v) if v == *announced => Ok(()),
-        _ => Err(format!(
-            "the signature was made for version {}, but the release information announces {announced}",
-            signed.chars().take(40).collect::<String>()
-        )),
-    }
-}
-
-/// The `file:` field of a Tauri trusted comment must name a package of `product` for `version`, in one of the forms our installers have:
-/// `Dyno.app.tar.gz` (macOS, without a version), `Dyno_1.1.0_x64-setup.exe`, `Dyno_1.1.0_amd64.deb` or `.AppImage`, and
-/// `Debrief-1.0.1-1.x86_64.rpm`. The character behind the version belongs to the form, so `Dyno` never takes a package of `Dyno_Pro`.
-pub fn check_signed_product(
-    trusted_comment: &str,
-    product: &Product,
-    version: &semver::Version,
-) -> Result<(), String> {
-    let file = trusted_comment
-        .split('\t')
-        .find_map(|field| field.strip_prefix("file:"))
-        .ok_or("the signature does not name the package it was made for")?;
-    let name = product.as_str();
-    let of_version = |separator: char| {
-        file.strip_prefix(&format!("{name}{separator}{version}{separator}"))
-            .is_some_and(|rest| !rest.is_empty())
-    };
-    let ours = file == format!("{name}.app.tar.gz")
-        || of_version('_')
-        || (of_version('-') && file.ends_with(".rpm"));
-    if ours && !file.contains(['/', '\\']) {
-        return Ok(());
-    }
-    Err(format!(
-        "the signature was made for the package {}, which is not one of {name} {version}",
-        file.chars().take(80).collect::<String>()
-    ))
 }
 
 fn decode_text(b64: &str, what: &str) -> Result<String, String> {
