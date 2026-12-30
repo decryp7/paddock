@@ -9,8 +9,8 @@ use crate::roadmap::{self as own, CiSight};
 use crate::secrets::{Found, in_texts};
 use crate::worktree::git::git_at;
 use devkit_roadmap::{
-    Beside, Board, Change, DONE_FILE, Filter, Links, LongNotes, Mask, NOTES_FOLDER, Now, OPEN_FILE, Repository, Roadmap, SETTINGS_FILE,
-    Seen, Settings, Shelf, Store, Text, board,
+    Beside, Board, Change, DONE_FILE, Filter, Links, LongNotes, MERGES_FILE, Mask, Merge, NOTES_FOLDER, Now, OPEN_FILE, Repository,
+    Roadmap, SETTINGS_FILE, Seen, Settings, Shelf, Store, Text, board,
 };
 use paddock_cli::{CliError, Exit};
 use paddock_run::mask::Secrets;
@@ -32,12 +32,13 @@ pub struct Texts {
     /// Of each only what the page shows: its title.
     others: (Vec<Text>, Vec<String>),
     changes: Seen<Vec<Change>>,
+    merges: Seen<Vec<Merge>>,
     /// The files that hold the entries, as they are.
     files: Vec<(String, String)>,
 }
 
 impl Texts {
-    /// Reads the roadmap in `store` and writes nothing. `repo` is the project.
+    /// Reads the roadmap in `store` and writes nothing.
     pub fn read(store: &Store) -> Result<Texts, CliError> {
         let seen = store.read().map_err(own::told)?;
         if let Some(broken) = seen.broken {
@@ -45,9 +46,9 @@ impl Texts {
             return Err(CliError::failure(format!("no board: {broken}")).with_hint("Repair the file and push it."));
         }
         let mut files = Vec::new();
-        for name in [OPEN_FILE, DONE_FILE, SETTINGS_FILE] {
+        for name in [OPEN_FILE, DONE_FILE, SETTINGS_FILE, MERGES_FILE] {
             let path = store.folder().join(name);
-            // per-item: the three files of the entries.
+            // per-item: the files of the entries, a handful.
             match std::fs::read_to_string(&path) {
                 Ok(text) => files.push((name.to_string(), text)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -63,6 +64,7 @@ impl Texts {
             others: (others.into_iter().map(only_its_title).collect(), unread),
             settings: seen.settings,
             changes: changes(store.folder()),
+            merges: store.merges(),
             files,
         })
     }
@@ -131,7 +133,8 @@ impl Cleared {
             changes: of.changes,
             links,
             repositories: Ok(repositories),
-            ..Beside::new(Mask::With(&hide), &[], None, "nobody writes it down yet")
+            merges: of.merges,
+            ..Beside::new(Mask::With(&hide), &[], None, "not read")
         };
         board(&of.map, &of.settings, sight, now, &Filter::default(), &beside)
     }

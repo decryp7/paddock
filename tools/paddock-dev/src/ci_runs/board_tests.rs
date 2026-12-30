@@ -104,8 +104,15 @@ fn found(file: &str, line: u64) -> Found {
 #[test]
 fn the_search_gets_what_the_page_shows() {
     let (_dir, at) = lamps();
+    let landed = format!(
+        "format = 1\n\n[[merge]]\nbranch = \"lamp-{}\"\ncommit = \"0123456789\"\nconflicts = [\"wick.md\"]\n",
+        planted()
+    );
+    std::fs::write(at.join(MERGES_FILE), landed).unwrap();
+    let texts = texts(&at);
+    assert_eq!(texts.merges.as_ref().unwrap()[0].conflicts, Ok(vec!["wick.md".to_string()]));
     let mut given = Vec::new();
-    texts(&at)
+    texts
         .after(|all| {
             given = all.to_vec();
             Ok(Vec::new())
@@ -113,7 +120,7 @@ fn the_search_gets_what_the_page_shows() {
         .unwrap();
     let holds = |(name, text): &(String, String)| text.contains(&planted()).then(|| name.clone());
     let names: Vec<String> = given.iter().filter_map(holds).collect();
-    assert_eq!(names, ["roadmap.toml", "notes/1.md", "review.md", SUBJECTS]);
+    assert_eq!(names, ["roadmap.toml", MERGES_FILE, "notes/1.md", "review.md", SUBJECTS]);
     let review = &given.iter().find(|(name, _)| name == "review.md").unwrap().1;
     assert_eq!(*review, format!("\n\n# Review {}", planted()), "the title, in its own line");
     assert!(given.iter().any(|(name, _)| name == "settings.toml"));
