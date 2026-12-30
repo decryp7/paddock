@@ -116,6 +116,34 @@ pub trait Sink: Send + Sync {
     fn app_updated(&self, _updated: bool) {}
 }
 
+/// The agent as whoever asks it something sees it. [`AgentLink`] is the real one.
+pub trait Agent: Send + Sync {
+    /// Sends one request and waits for the answer.
+    ///
+    /// # Errors
+    /// Why there is no answer, with the next step.
+    fn call(&self, request: Request) -> Result<Reply, CommandError>;
+    /// The same with a wait of at most `limit`.
+    ///
+    /// # Errors
+    /// As [`Agent::call`].
+    fn call_within(&self, request: Request, limit: Duration) -> Result<Reply, CommandError>;
+    /// Whether the agent answers now.
+    fn connected(&self) -> bool;
+}
+
+impl Agent for AgentLink {
+    fn call(&self, request: Request) -> Result<Reply, CommandError> {
+        AgentLink::call(self, request)
+    }
+    fn call_within(&self, request: Request, limit: Duration) -> Result<Reply, CommandError> {
+        AgentLink::call_within(self, request, limit)
+    }
+    fn connected(&self) -> bool {
+        AgentLink::connected(self)
+    }
+}
+
 /// Tells the build key of the agent file the app would start now (cached by the file's stamp, so a call costs a `stat` unless
 /// the file changed).
 pub type WantedKey = Arc<dyn Fn() -> String + Send + Sync>;
@@ -583,6 +611,12 @@ impl AgentLink {
         if let Err(e) = spawned {
             logging::warn(&format!("the detail thread could not be started: {e}"));
         }
+    }
+
+    /// What the windows and the menu bar want together.
+    #[cfg(test)]
+    pub(crate) fn wanted_detail(&self) -> LiveDetail {
+        lock(&self.votes).effective()
     }
 
     /// Brings the agent's subscription up to what the windows want. Syncs are serialised (one request at a time, so two

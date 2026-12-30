@@ -1,0 +1,296 @@
+//! What several modules' tests share: a link to an agent that runs in this process over the fake platform, a start-at-login that touches
+//! nothing, and a scripted agent. Only test builds have it.
+
+use crate::dto::{AgentStatus, CommandError, ErrorCode};
+use crate::link::{AgentLink, Child, Launcher, ServiceProbe, ServiceState, Sink};
+use crate::login::{AgentService, Autostart, LoginSystem};
+use crate::service_ops::OpCancel;
+use dyno_agent::paths::Dirs;
+use dyno_agent::Running;
+use dyno_core::activity::ActivityEntry;
+use dyno_core::alerts::Alert;
+use dyno_core::protocol::{LiveUpdate, Reply, Request};
+use dyno_platform::fake::{process, Fake};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub(crate) type Log = Arc<Mutex<Vec<String>>>;
+
+pub(crate) fn note(log: &Log, what: impl Into<String>) {
+    log.lock().unwrap().push(what.into());
+}
+
+/// What `log` holds.
+pub(crate) fn noted(log: &Log) -> Vec<String> {
+    log.lock().unwrap().clone()
+}
+
+/// Starts an agent in this process over the fake platform.
+#[derive(Clone)]
+pub(crate) struct InProcess {
+    dirs: Dirs,
+    running: Arc<Mutex<Option<Running>>>,
+    pub log: Log,
+}
+
+impl InProcess {
+    pub(crate) fn new(dirs: Dirs, log: Log) -> InProcess {
+        InProcess {
+            dirs,
+            running: Arc::default(),
+            log,
+        }
+    }
+
+    pub(crate) fn runs(&self) -> bool {
+        self.running.lock().unwrap().as_ref().is_some_and(|r| !r.stopped())
+    }
+}
+
+impl Launcher for InProcess {
+    fn launch(&self) -> Result<(), String> {
+        if self.runs() {
+            return Ok(());
+        }
+        note(&self.log, "agent launched");
+        let fake = Fake::new();
+        fake.add_process(process(100, "busy", 60.0));
+        let running = Running::start(self.dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(())))?;
+        *self.running.lock().unwrap() = Some(running);
+        Ok(())
+    }
+    fn child(&self) -> Child {
+        if self.runs() {
+            Child::Running { pid: std::process::id() }
+        } else {
+            Child::None
+        }
+    }
+    fn finish(&self, _: Duration) {
+        if let Some(r) = self.running.lock().unwrap().take() {
+            r.stop();
+        }
+    }
+}
+
+/// Hears everything and keeps nothing.
+struct Deaf;
+
+impl Sink for Deaf {
+    fn live(&self, _: LiveUpdate) {}
+    fn alert(&self, _: Alert) {}
+    fn activity(&self, _: ActivityEntry) {}
+    fn agent(&self, _: AgentStatus) {}
+}
+
+/// A link and its agent.
+pub(crate) struct Rig {
+    pub link: Arc<AgentLink>,
+    agent: InProcess,
+    tmp: paddock_testkit::PrivateTemp,
+}
+
+impl Rig {
+    pub(crate) fn dir(&self) -> &Path {
+        self.tmp.path()
+    }
+    pub(crate) fn agent_runs(&self) -> bool {
+        self.agent.runs()
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.link.quit();
+    }
+}
+
+/// A link that nobody listens to, connected to its agent.
+pub(crate) fn connected() -> Rig {
+    connected_to(Arc::new(Deaf))
+}
+
+/// A link that tells `sink`, connected to its agent.
+pub(crate) fn connected_to(sink: Arc<dyn Sink>) -> Rig {
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let dirs = Dirs::at(tmp.path().join("data"));
+    let agent = InProcess::new(dirs.clone(), Log::default());
+    let link = AgentLink::new(dirs, env!("CARGO_PKG_VERSION"), sink, Box::new(agent.clone()));
+    link.spawn().unwrap();
+    paddock_testkit::wait::wait_until("the link is connected", || link.connected());
+    Rig { link, agent, tmp }
+}
+
+/// A link that was never started: it has the folders and answers no request.
+pub(crate) fn idle_link(dir: &Path) -> Arc<AgentLink> {
+    let dirs = Dirs::at(dir.join("data"));
+    let agent = InProcess::new(dirs.clone(), Log::default());
+    AgentLink::new(dirs, env!("CARGO_PKG_VERSION"), Arc::new(Deaf), Box::new(agent))
+}
+
+/// A start-at-login that writes down what it was asked and touches no real registration.
+#[derive(Clone)]
+pub(crate) struct FakeLogin {
+    pub log: Log,
+    pub state: Arc<Mutex<Result<ServiceState, String>>>,
+    /// Why nothing may be registered from here, if so.
+    pub refused: Option<String>,
+    /// The next registration fails with this.
+    pub fails: Arc<Mutex<Option<String>>>,
+    /// A registration waits until it is cancelled.
+    pub waits: bool,
+    pub marker: Option<PathBuf>,
+    pub files: paddock_service::testing::FakeSystem,
+}
+
+impl FakeLogin {
+    pub(crate) fn new(dir: &Path) -> FakeLogin {
+        FakeLogin {
+            log: Log::default(),
+            state: Arc::new(Mutex::new(Ok(ServiceState::default()))),
+            refused: None,
+            fails: Arc::default(),
+            waits: false,
+            marker: Some(dir.join("first-run")),
+            files: paddock_service::testing::FakeSystem::default(),
+        }
+    }
+
+    /// The service is `installed` and runs the agent, or not.
+    pub(crate) fn with_state(self, installed: bool, supervises: bool) -> FakeLogin {
+        *self.state.lock().unwrap() = Ok(ServiceState {
+            installed,
+            supervises,
+            pending: false,
+        });
+        self
+    }
+
+    fn one(&self, kind: &'static str, cancel: Option<OpCancel>) -> Item {
+        Item {
+            login: self.clone(),
+            kind,
+            cancel,
+        }
+    }
+}
+
+/// One registration of a [`FakeLogin`].
+struct Item {
+    login: FakeLogin,
+    kind: &'static str,
+    cancel: Option<OpCancel>,
+}
+
+impl Item {
+    fn did(&self, what: &str) {
+        note(&self.login.log, format!("{} {what}", self.kind));
+    }
+}
+
+impl paddock_service::login::LoginService for Item {
+    fn install(&mut self) -> Result<(), String> {
+        self.did("install");
+        if self.login.waits {
+            let cancel = self.cancel.clone().unwrap();
+            paddock_testkit::wait::wait_until("the registration is cancelled", || cancel.is_cancelled());
+            return Err("cancelled".into());
+        }
+        self.login.fails.lock().unwrap().take().map_or(Ok(()), Err)
+    }
+    fn uninstall(&mut self) -> Result<(), String> {
+        self.did("uninstall");
+        self.login.fails.lock().unwrap().take().map_or(Ok(()), Err)
+    }
+}
+
+impl AgentService for Item {
+    fn state(&mut self) -> Result<ServiceState, String> {
+        self.login.state.lock().unwrap().clone()
+    }
+    fn repair(&mut self, _: crate::login::AnswerFn) -> Result<bool, String> {
+        self.did("repair");
+        Ok(true)
+    }
+    fn resume(&mut self) -> Result<bool, String> {
+        self.did("resume");
+        Ok(true)
+    }
+}
+
+impl Autostart for Item {
+    fn set(&mut self, on: bool) -> Result<(), String> {
+        self.did(&format!("{on}"));
+        Ok(())
+    }
+}
+
+impl LoginSystem for FakeLogin {
+    fn service(&self, cancel: OpCancel) -> Box<dyn AgentService> {
+        Box::new(self.one("service", Some(cancel)))
+    }
+    fn first_run_service(&self, cancel: OpCancel) -> Box<dyn AgentService> {
+        Box::new(self.one("first-run service", Some(cancel)))
+    }
+    fn autostart(&self) -> Box<dyn Autostart> {
+        Box::new(self.one("app item", None))
+    }
+    fn location(&self) -> Result<(), String> {
+        self.refused.clone().map_or(Ok(()), Err)
+    }
+    fn first_run_marker(&self) -> Option<PathBuf> {
+        self.marker.clone()
+    }
+    fn system(&self, _: Option<Duration>) -> Box<dyn paddock_service::System> {
+        Box::new(self.files.clone())
+    }
+    fn probe(&self) -> ServiceProbe {
+        let me = self.clone();
+        Arc::new(move || {
+            note(&me.log, "probe");
+            me.state.lock().unwrap().clone().map_err(|_| crate::link::ServiceNotKnown)
+        })
+    }
+    fn migrate_legacy(&self) {
+        note(&self.log, "migrate legacy");
+    }
+}
+
+/// What a [`Scripted`] agent answers; `None` is no answer.
+type Answer = Box<dyn Fn(&Request) -> Option<Reply> + Send + Sync>;
+
+/// An agent whose answers a test names. It writes down every request.
+pub(crate) struct Scripted {
+    pub connected: bool,
+    pub asked: Mutex<Vec<Request>>,
+    answer: Answer,
+}
+
+impl Scripted {
+    pub(crate) fn new(answer: impl Fn(&Request) -> Option<Reply> + Send + Sync + 'static) -> Arc<Scripted> {
+        Arc::new(Scripted {
+            connected: true,
+            asked: Mutex::default(),
+            answer: Box::new(answer),
+        })
+    }
+
+    pub(crate) fn asked(&self) -> Vec<Request> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl crate::link::Agent for Scripted {
+    fn call(&self, request: Request) -> Result<Reply, CommandError> {
+        let answer = (self.answer)(&request);
+        self.asked.lock().unwrap().push(request);
+        answer.ok_or_else(|| CommandError::new(ErrorCode::Timeout, "The script has no answer."))
+    }
+    fn call_within(&self, request: Request, _: Duration) -> Result<Reply, CommandError> {
+        self.call(request)
+    }
+    fn connected(&self) -> bool {
+        self.connected
+    }
+}

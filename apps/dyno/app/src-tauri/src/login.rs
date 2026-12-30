@@ -373,29 +373,28 @@ pub fn apply_first_run_once(
 /// The first run for the installed app, the one place both callers use (the link's start, and the first sight of the settings
 /// for an app that registered nothing yet): the real service, login item and marker, once per process. `handover` is true when
 /// an agent of the app may already run, so the link is told to look at the service again.
-pub fn run_first_run<R: tauri::Runtime>(app: &tauri::AppHandle<R>, link: &crate::link::AgentLink, handover: bool) {
-    use tauri::Manager;
-    let Ok(data) = app.path().app_data_dir() else {
+pub fn run_first_run(system: &dyn LoginSystem, ops: &crate::service_ops::ServiceOps, link: &crate::link::AgentLink, handover: bool) {
+    let Some(marker_file) = system.first_run_marker() else {
         crate::logging::info("first run: no data folder, start at login not applied");
         return;
     };
-    let ops = app.state::<crate::service_ops::ServiceOps>();
     let Some(cancel) = ops.begin() else {
         crate::logging::info("first run: the app is quitting, start at login is not applied");
         return;
     };
-    let mut service = first_run_service(cancel);
-    let mut autostart = platform_autostart(app);
-    let marker = paddock_service::login::FirstRunMarker::new(data.join(FIRST_RUN_MARKER));
-    FIRST_RUN_MARKER_PATH.set(data.join(FIRST_RUN_MARKER)).ok();
-    let mut sys = paddock_service::RealSystem::new();
+    let mut service = system.first_run_service(cancel);
+    let mut autostart = system.autostart();
+    let marker = paddock_service::login::FirstRunMarker::new(marker_file.clone());
+    // A second call in this process names the same file.
+    FIRST_RUN_MARKER_PATH.set(marker_file).ok();
+    let mut sys = system.system(None);
     let began = std::time::Instant::now();
     match apply_first_run_once(
         ops.first_run_attempt(),
         &link.dirs.settings(),
         &marker,
-        &mut sys,
-        current_location(),
+        sys.as_mut(),
+        system.location(),
         service.as_mut(),
         autostart.as_mut(),
     ) {
@@ -915,12 +914,71 @@ fn known_or_said(
 
 /// The app's own login item ([`APP_ITEM`]): `SMAppService.mainApp` on macOS, the per-user `Run` value on Windows (never
 /// written while elevated) and an XDG autostart file on Linux, each starting the app hidden in the tray.
-pub fn platform_autostart<R: tauri::Runtime>(_app: &tauri::AppHandle<R>) -> Box<dyn Autostart> {
+pub fn platform_autostart() -> Box<dyn Autostart> {
     APP_ITEM.for_this_os(
         std::env::current_exe(),
         &|key| std::env::var_os(key),
         Box::new(paddock_service::RealSystem::new()),
     )
+}
+
+/// Start at login as the system does it: the agent's service, the app's own login item, and what decides whether they may be registered.
+/// [`ThisSystem`] is the real one; a test has its own, which touches nothing.
+pub trait LoginSystem: Send + Sync {
+    /// The agent's service, for one operation that `cancel` stops.
+    fn service(&self, cancel: crate::service_ops::OpCancel) -> Box<dyn AgentService>;
+    /// The agent's service for the first run, which nobody asked for.
+    fn first_run_service(&self, cancel: crate::service_ops::OpCancel) -> Box<dyn AgentService>;
+    /// The app's own login item.
+    fn autostart(&self) -> Box<dyn Autostart>;
+    /// Whether the app may be registered from where it is.
+    ///
+    /// # Errors
+    /// It may not, with what to do.
+    fn location(&self) -> Result<(), String>;
+    /// The file that says that the first run was done; `None` when there is no folder for it.
+    fn first_run_marker(&self) -> Option<PathBuf>;
+    /// The files and commands that the first run's marker and a stop work through. With a `limit` each command ends after it.
+    fn system(&self, limit: Option<std::time::Duration>) -> Box<dyn paddock_service::System>;
+    /// Whether a service runs the agent, asked by the link before it starts one.
+    fn probe(&self) -> crate::link::ServiceProbe;
+    /// Moves a login item of an older Dyno to today's (macOS; nothing elsewhere).
+    fn migrate_legacy(&self);
+}
+
+/// The real [`LoginSystem`] of the computer that Dyno runs on.
+pub struct ThisSystem;
+
+impl LoginSystem for ThisSystem {
+    fn service(&self, cancel: crate::service_ops::OpCancel) -> Box<dyn AgentService> {
+        platform_service(cancel)
+    }
+    fn first_run_service(&self, cancel: crate::service_ops::OpCancel) -> Box<dyn AgentService> {
+        first_run_service(cancel)
+    }
+    fn autostart(&self) -> Box<dyn Autostart> {
+        platform_autostart()
+    }
+    fn location(&self) -> Result<(), String> {
+        current_location()
+    }
+    fn first_run_marker(&self) -> Option<PathBuf> {
+        crate::window_data_dir().map(|d| d.join(FIRST_RUN_MARKER))
+    }
+    fn system(&self, limit: Option<std::time::Duration>) -> Box<dyn paddock_service::System> {
+        let system = paddock_service::RealSystem::new();
+        Box::new(match limit {
+            Some(limit) => system.with_timeout(limit),
+            None => system,
+        })
+    }
+    fn probe(&self) -> crate::link::ServiceProbe {
+        service_probe()
+    }
+    fn migrate_legacy(&self) {
+        #[cfg(target_os = "macos")]
+        migrate_legacy_login_at_start();
+    }
 }
 
 #[cfg(test)]

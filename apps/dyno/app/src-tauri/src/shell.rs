@@ -1,11 +1,13 @@
-//! The shell's glue between the agent link and the OS: pushed data becomes Tauri events and tray pixels, and saved
-//! settings drive the tray style and the start-at-login registrations.
+//! The shell's glue between the agent link and the OS: what the agent pushes reaches the windows ([`Front`]) and the tray's pixels, and
+//! saved settings drive the tray style and the start-at-login registrations.
 
+use crate::background;
 use crate::dto::AgentStatus;
+use crate::front::{Front, Push};
 use crate::health::Hub;
-use crate::link::{AgentLink, LiveVotes, Sink};
+use crate::link::{Agent, AgentLink, LiveVotes, Sink};
 use crate::logging;
-use crate::login;
+use crate::login::{self, LoginSystem};
 use crate::popover::{Ask, PopoverModel};
 use crate::tray_model::{items_from_settings, parse_items, Throttle, TrayItems};
 use dyno_core::activity::ActivityEntry;
@@ -20,39 +22,6 @@ use paddock_widgets::Placement;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, Runtime, Wry};
-
-/// The push channels of `tauri-backend.ts`.
-pub mod events {
-    /// `LiveUpdate`.
-    pub const LIVE: &str = "dyno://live";
-    /// `Alert`.
-    pub const ALERT: &str = "dyno://alert";
-    /// `ActivityEntry`.
-    pub const ACTIVITY: &str = "dyno://activity";
-    /// `AgentStatus`.
-    pub const AGENT: &str = "dyno://agent";
-    /// `AlarmChange`.
-    pub const ALARM: &str = "dyno://alarm";
-    /// `DiskScanStatus`.
-    pub const DISK_SCAN: &str = "dyno://disk-scan";
-    /// `Vec<Volume>`.
-    pub const DISK_VOLUMES: &str = "dyno://disk-volumes";
-    /// `SurfaceValues`: the tray popup's widget values, sent only while the popup is visible.
-    pub const POPOVER_VALUES: &str = "dyno://popover-values";
-    /// `DynoSurface`: a layout was edited; windows read it again.
-    pub const WIDGET_LAYOUT: &str = "dyno://widget-layout";
-    /// `Navigate`: a widget's button asks the main window to open a page or a Settings section.
-    pub const NAVIGATE: &str = "dyno://navigate";
-    /// `PowerView`: the keep-awake state changed.
-    pub const POWER: &str = "dyno://power";
-    /// `WolView`: the Wake-on-LAN list changed.
-    pub const WOL: &str = "dyno://wol";
-    /// `WakesView`: the scheduled wakes changed.
-    pub const WAKES: &str = "dyno://wakes";
-    /// `TrayAvailability`: the desktop started or stopped showing the tray icons.
-    pub const TRAY: &str = "dyno://tray";
-}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -111,86 +80,54 @@ pub fn initial_items(placements: &[Placement<MenuBarItem>]) -> Vec<crate::tray_m
     }
 }
 
-/// What the shell draws in the tray: the native icons in the app ([`NativePixels`]), nothing in a test ([`NoPixels`]).
-pub trait TrayPixels<R: Runtime>: Send + Sync {
-    /// The tray items changed.
-    fn sync_items(
-        &self,
-        app: &AppHandle<R>,
-        specs: &[crate::tray_model::ItemSpec],
-        initial: &[(String, crate::tray_model::Frame)],
-    ) -> Result<(), String>;
+/// What the shell draws in the tray: the system's icons in the app, nothing in a test ([`NoPixels`]). Every function may be called from
+/// any thread; whoever draws brings the work to the thread the system asks for.
+pub trait TrayPixels: Send + Sync {
+    /// The tray items changed. `initial` is what each new icon shows until its first reading.
+    ///
+    /// # Errors
+    /// The icons could not be made, and why.
+    fn sync_items(&self, specs: &[crate::tray_model::ItemSpec], initial: &[(String, crate::tray_model::Frame)]) -> Result<(), String>;
     /// Draws one item's frame.
-    fn paint(&self, app: &AppHandle<R>, item: &str, frame: &crate::tray_model::Frame);
+    fn paint(&self, item: &str, frame: &crate::tray_model::Frame);
     /// Shows that the agent is not connected.
-    fn show_disconnected(&self, app: &AppHandle<R>, frames: &[(String, crate::tray_model::Frame)]);
+    fn show_disconnected(&self, frames: &[(String, crate::tray_model::Frame)]);
     /// The tray menu's Keep awake entries follow `menu` (`None`: the menu has none).
-    fn set_power_menu(&self, app: &AppHandle<R>, menu: Option<&crate::power_menu::Menu>);
+    fn set_power_menu(&self, menu: Option<&crate::power_menu::Menu>);
     /// The tray menu's Wake submenu follows `menu` (`None`: the menu has none).
-    fn set_wol_menu(&self, app: &AppHandle<R>, menu: Option<&crate::wol_menu::Menu>);
+    fn set_wol_menu(&self, menu: Option<&crate::wol_menu::Menu>);
     /// The tray menus' Quit says whether the agent keeps measuring after it.
-    fn set_keeps_measuring(&self, app: &AppHandle<R>, keeps: bool);
-}
-
-/// The tray icons of the menu bar or notification area.
-pub struct NativePixels;
-
-impl TrayPixels<Wry> for NativePixels {
-    fn sync_items(
-        &self,
-        app: &AppHandle<Wry>,
-        specs: &[crate::tray_model::ItemSpec],
-        initial: &[(String, crate::tray_model::Frame)],
-    ) -> Result<(), String> {
-        crate::tray::sync_items(app, specs, initial).map_err(|e| e.to_string())
-    }
-    fn paint(&self, app: &AppHandle<Wry>, item: &str, frame: &crate::tray_model::Frame) {
-        crate::tray::paint(app, item, frame);
-    }
-    fn show_disconnected(&self, app: &AppHandle<Wry>, frames: &[(String, crate::tray_model::Frame)]) {
-        crate::tray::show_disconnected(app, frames);
-    }
-    fn set_power_menu(&self, app: &AppHandle<Wry>, menu: Option<&crate::power_menu::Menu>) {
-        crate::tray::set_power_menu(app, menu);
-    }
-    fn set_wol_menu(&self, app: &AppHandle<Wry>, menu: Option<&crate::wol_menu::Menu>) {
-        crate::tray::set_wol_menu(app, menu);
-    }
-    fn set_keeps_measuring(&self, app: &AppHandle<Wry>, keeps: bool) {
-        crate::tray::set_keeps_measuring(app, keeps);
-    }
+    fn set_keeps_measuring(&self, keeps: bool);
 }
 
 /// Draws nothing (a test: no icon reaches the desktop).
 pub struct NoPixels;
 
-impl<R: Runtime> TrayPixels<R> for NoPixels {
-    fn sync_items(
-        &self,
-        _: &AppHandle<R>,
-        _: &[crate::tray_model::ItemSpec],
-        _: &[(String, crate::tray_model::Frame)],
-    ) -> Result<(), String> {
+impl TrayPixels for NoPixels {
+    fn sync_items(&self, _: &[crate::tray_model::ItemSpec], _: &[(String, crate::tray_model::Frame)]) -> Result<(), String> {
         Ok(())
     }
-    fn paint(&self, _: &AppHandle<R>, _: &str, _: &crate::tray_model::Frame) {}
-    fn show_disconnected(&self, _: &AppHandle<R>, _: &[(String, crate::tray_model::Frame)]) {}
-    fn set_power_menu(&self, _: &AppHandle<R>, _: Option<&crate::power_menu::Menu>) {}
-    fn set_wol_menu(&self, _: &AppHandle<R>, _: Option<&crate::wol_menu::Menu>) {}
-    fn set_keeps_measuring(&self, _: &AppHandle<R>, _: bool) {}
+    fn paint(&self, _: &str, _: &crate::tray_model::Frame) {}
+    fn show_disconnected(&self, _: &[(String, crate::tray_model::Frame)]) {}
+    fn set_power_menu(&self, _: Option<&crate::power_menu::Menu>) {}
+    fn set_wol_menu(&self, _: Option<&crate::wol_menu::Menu>) {}
+    fn set_keeps_measuring(&self, _: bool) {}
 }
-
-/// The installed app's shell glue (the commands' state).
-pub type Shell = ShellOf<Wry>;
 
 /// The first id of the app's own jobs (the Start-at-login switch). The agent's jobs, which the Jobs view lists with them,
 /// count from 1, so the two never share an id.
-const APP_JOB_ID_BASE: u64 = 0x4c4f_4749_4e00;
+pub(crate) const APP_JOB_ID_BASE: u64 = 0x4c4f_4749_4e00;
 
 /// The shell's state shared by the link, the commands and the tray.
-pub struct ShellOf<R: Runtime> {
-    app: AppHandle<R>,
-    pixels: Arc<dyn TrayPixels<R>>,
+pub struct Shell {
+    front: Arc<dyn Front>,
+    pixels: Arc<dyn TrayPixels>,
+    /// The app's own jobs (the Start-at-login switch).
+    jobs: Arc<paddock_jobs::JobRegistry>,
+    /// The service operations that Quit stops.
+    ops: Arc<crate::service_ops::ServiceOps>,
+    /// Start at login, as this system does it.
+    login: Arc<dyn LoginSystem>,
     tray: Mutex<TrayItems>,
     throttle: Mutex<Throttle>,
     /// Updates received since the shell started.
@@ -204,17 +141,17 @@ pub struct ShellOf<R: Runtime> {
     /// `notifications` as last read from the settings (desktop notifications for new alarms).
     notifications: std::sync::atomic::AtomicBool,
     /// The service health of the agent link (the status bar chip).
-    hub: Hub<R>,
+    hub: Hub,
     /// The tray popup's values (family ADR 0035 §5).
     popover: Mutex<PopoverModel>,
-    /// The connection, for the requests the shell itself makes (layouts, popup values).
-    link: Mutex<Option<Arc<AgentLink>>>,
+    /// The agent, for the requests the shell itself makes (layouts, popup values, the tray menu).
+    agent: Mutex<Option<Arc<dyn Agent>>>,
     /// Where the menu bar's live-detail wish goes (the link once connected).
     votes: Mutex<Option<Arc<dyn LiveVotes>>>,
     /// A `PopoverValues` request is out (one at a time).
     asking: AtomicBool,
     /// This shell, for the threads that answer later.
-    me: Weak<ShellOf<R>>,
+    me: Weak<Shell>,
     /// The newest live update, whatever the connection (the dashboard's and the previews' readings).
     last_live: Mutex<Option<LiveUpdate>>,
     /// When `last_live` arrived, on `clock` (milliseconds); `u64::MAX` before the first.
@@ -224,8 +161,6 @@ pub struct ShellOf<R: Runtime> {
     /// A page or Settings section the main window was asked to open and has not taken yet (a window that is still being
     /// created misses the event, so it asks for this when it starts).
     navigation: Mutex<Option<Navigate>>,
-    /// Whether the popup is visible, when not read from the shell's popover state (tests).
-    popover_gate: Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
     /// Connection to first live update, for the login-start log.
     first_data: crate::first_data::FirstData,
     /// The open alarms that name a metric, by alarm id: a tray item whose metric an alarm rule covers shows its alert exactly
@@ -263,21 +198,46 @@ pub fn fresh_live(connected: bool, last: Option<LiveUpdate>, age_ms: Option<u64>
     }
 }
 
-impl<R: Runtime> ShellOf<R> {
-    /// The shell for `app`; `hub` reports the agent link to the shell's service health; `pixels` draws the tray.
-    pub fn new(
-        app: AppHandle<R>,
-        hub: Hub<R>,
-        pixels: Arc<dyn TrayPixels<R>>,
-        items: Vec<crate::tray_model::ItemSpec>,
-        clock: Arc<dyn paddock_jobs::Clock>,
-    ) -> Arc<ShellOf<R>> {
-        if let Some(jobs) = app.try_state::<paddock_jobs::tauri::Jobs>() {
-            jobs.registry().start_ids_at(APP_JOB_ID_BASE);
-        }
-        Arc::new_cyclic(|me| ShellOf {
-            app,
+/// What the shell works with.
+pub struct Parts {
+    /// The windows.
+    pub front: Arc<dyn Front>,
+    /// Draws the tray.
+    pub pixels: Arc<dyn TrayPixels>,
+    /// Where the agent link's state is shown (the status bar chip).
+    pub hub: Hub,
+    /// The app's own jobs, which the Jobs view lists with the agent's.
+    pub jobs: Arc<paddock_jobs::JobRegistry>,
+    /// The service operations that Quit stops.
+    pub ops: Arc<crate::service_ops::ServiceOps>,
+    /// Start at login, as this system does it.
+    pub login: Arc<dyn LoginSystem>,
+    /// What the tray shows from the first moment ([`saved_items`]).
+    pub items: Vec<crate::tray_model::ItemSpec>,
+    /// The time.
+    pub clock: Arc<dyn paddock_jobs::Clock>,
+}
+
+impl Shell {
+    /// The shell over its parts.
+    pub fn new(parts: Parts) -> Arc<Shell> {
+        let Parts {
+            front,
             pixels,
+            hub,
+            jobs,
+            ops,
+            login,
+            items,
+            clock,
+        } = parts;
+        jobs.start_ids_at(APP_JOB_ID_BASE);
+        Arc::new_cyclic(|me| Shell {
+            front,
+            pixels,
+            jobs,
+            ops,
+            login,
             tray: Mutex::new(TrayItems::new(items, crate::tray_model::Env::native())),
             open_alarms: Mutex::new(Default::default()),
             away: crate::tray_away::AwayTimer::new(clock.clone()),
@@ -291,13 +251,12 @@ impl<R: Runtime> ShellOf<R> {
             notifications: std::sync::atomic::AtomicBool::new(true),
             hub,
             popover: Mutex::new(PopoverModel::default()),
-            link: Mutex::new(None),
+            agent: Mutex::new(None),
             votes: Mutex::new(None),
             asking: AtomicBool::new(false),
             me: me.clone(),
             last_live: Mutex::new(None),
             navigation: Mutex::new(None),
-            popover_gate: Mutex::new(None),
             first_data: crate::first_data::FirstData::default(),
             power: Mutex::new(None),
             power_tray: AtomicBool::new(false),
@@ -305,6 +264,11 @@ impl<R: Runtime> ShellOf<R> {
             power_keep: Mutex::new(Default::default()),
             power_drawn_at: std::sync::atomic::AtomicI64::new(0),
         })
+    }
+
+    /// Whom the shell asks from now on (the link at connect; a scripted agent in tests).
+    pub fn use_agent(&self, agent: Arc<dyn Agent>) {
+        *lock(&self.agent) = Some(agent);
     }
 
     /// Where the menu bar's live-detail wish goes from now on (the link at connect; a fake in tests).
@@ -329,7 +293,7 @@ impl<R: Runtime> ShellOf<R> {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .unavailable_frames(crate::tray::dark_taskbar());
-            if let Err(e) = self.pixels.sync_items(&self.app, &specs, &initial) {
+            if let Err(e) = self.pixels.sync_items(&specs, &initial) {
                 logging::warn(&format!("could not update the tray items: {e}"));
             }
         }
@@ -351,7 +315,7 @@ impl<R: Runtime> ShellOf<R> {
             m.header = None;
             m.countdown_header.is_some().then_some(m)
         });
-        self.pixels.set_power_menu(&self.app, menu.as_ref());
+        self.pixels.set_power_menu(menu.as_ref());
     }
 
     /// The busiest programs in the newest live update (root process of each app), for the "until a program quits" entries.
@@ -369,7 +333,7 @@ impl<R: Runtime> ShellOf<R> {
 
     /// Asks the agent for an MCP tool: its answer, or the words to give the client.
     pub fn call_agent(&self, request: Request) -> Result<Reply, String> {
-        let Some(link) = lock(&self.link).clone().filter(|l| l.connected()) else {
+        let Some(link) = lock(&self.agent).clone().filter(|l| l.connected()) else {
             return Err("Dyno is not connected to its agent; try again in a moment.".into());
         };
         // Inside the MCP server's own call limit, so a slow agent ends this call before the server abandons it.
@@ -379,7 +343,7 @@ impl<R: Runtime> ShellOf<R> {
     /// The newest live update the agent pushed, for an MCP reading tool (the same values the window and the tray draw), or the
     /// words for the client when the agent is not connected or has sent none yet.
     pub fn newest_live(&self) -> Result<LiveUpdate, String> {
-        let connected = lock(&self.link).as_ref().is_some_and(|l| l.connected());
+        let connected = lock(&self.agent).as_ref().is_some_and(|l| l.connected());
         let at = self.last_live_at.load(Ordering::SeqCst);
         let age_ms = (at != u64::MAX).then(|| self.clock.now_ms().saturating_sub(at));
         fresh_live(connected, lock(&self.last_live).clone(), age_ms)
@@ -397,11 +361,11 @@ impl<R: Runtime> ShellOf<R> {
             }
             crate::wol_menu::Action::Wake(device) => device,
         };
-        let Some(link) = lock(&self.link).clone() else {
+        let Some(link) = lock(&self.agent).clone() else {
             logging::info("wake from the tray: the agent is not connected");
             return;
         };
-        let _ = std::thread::Builder::new().name("dyno-wol-menu".into()).spawn(move || {
+        background::run("dyno-wol-menu", move || {
             match link.call(Request::WolWake { id: device, test: false }) {
                 Ok(_) => logging::info(&format!("wake from the tray: device {device} started")),
                 Err(e) => logging::warn(&format!("wake from the tray: device {device} failed: {}", e.message)),
@@ -411,7 +375,7 @@ impl<R: Runtime> ShellOf<R> {
 
     /// Whether the agent keeps measuring after a plain Quit changed: the tray menus' Quit says so.
     pub fn set_keeps_measuring(&self, keeps: bool) {
-        self.pixels.set_keeps_measuring(&self.app, keeps);
+        self.pixels.set_keeps_measuring(keeps);
     }
 
     /// A Keep awake entry of the tray menu was chosen: ask the agent (it answers with the new view, which is pushed back).
@@ -425,7 +389,7 @@ impl<R: Runtime> ShellOf<R> {
             self.draw_power_menu();
             return;
         }
-        let Some(link) = lock(&self.link).clone() else {
+        let Some(link) = lock(&self.agent).clone() else {
             logging::info("keep awake from the tray: the agent is not connected");
             return;
         };
@@ -437,12 +401,10 @@ impl<R: Runtime> ShellOf<R> {
             crate::power_menu::Action::SnoozeIdle => Request::PowerIdleSnooze { minutes: 30 },
         };
         let id = id.to_string();
-        let _ = std::thread::Builder::new()
-            .name("dyno-power-menu".into())
-            .spawn(move || match link.call(request) {
-                Ok(_) => logging::info(&format!("keep awake from the tray: {id} done")),
-                Err(e) => logging::warn(&format!("keep awake from the tray: {id} failed: {}", e.message)),
-            });
+        background::run("dyno-power-menu", move || match link.call(request) {
+            Ok(_) => logging::info(&format!("keep awake from the tray: {id} done")),
+            Err(e) => logging::warn(&format!("keep awake from the tray: {id} failed: {}", e.message)),
+        });
     }
 
     /// How many live updates arrived (for the log and tests).
@@ -453,7 +415,7 @@ impl<R: Runtime> ShellOf<R> {
     /// The agent's settings are known (at connect, and after every save): the tray follows them, and a changed
     /// `launchAtLogin` registers or removes the login items. The first sight only records the value: Dyno never
     /// registers itself unasked.
-    pub fn settings_changed(&self, settings: &Settings, link: &AgentLink) -> Result<(), String> {
+    pub fn settings_changed(&self, settings: &Settings, link: &Arc<AgentLink>) -> Result<(), String> {
         self.set_items(initial_items(&settings.menu_bar.layout().placements));
         self.tray
             .lock()
@@ -476,8 +438,8 @@ impl<R: Runtime> ShellOf<R> {
                 // Windows, once per start: the entry Dyno 1.0.0 left in place of the app's own is repaired with the switch.
                 #[cfg(windows)]
                 {
-                    let mut service = login::platform_service(crate::service_ops::OpCancel::default());
-                    let mut autostart = login::platform_autostart(&self.app);
+                    let mut service = self.login.service(crate::service_ops::OpCancel::default());
+                    let mut autostart = self.login.autostart();
                     match login::ensure_app_entry(wanted, autostart.as_mut()) {
                         Ok(_) => {}
                         Err(e) => {
@@ -501,12 +463,12 @@ impl<R: Runtime> ShellOf<R> {
                 }
                 // The app's own login item does not outlive a switch that is off (an interrupted change, or an earlier build).
                 #[cfg(not(windows))]
-                if let Err(e) = login::remove_stale_app_item(wanted, login::platform_autostart(&self.app).as_mut()) {
+                if let Err(e) = login::remove_stale_app_item(wanted, self.login.autostart().as_mut()) {
                     log::warn!(target: "dyno", Error = e.as_str(); "Start at login is off but the app's own login item could not be removed. Turn Start at login on and off in Settings.")
                 }
                 // Start at login is on by default: the first run registers it once. The start already tried it before the
                 // agent started; this is the same function, once per process, so a failed try is not repeated here.
-                login::run_first_run(&self.app, link, true);
+                login::run_first_run(self.login.as_ref(), &self.ops, link, true);
                 Ok(())
             }
             Some(p) if p == wanted => Ok(()),
@@ -515,33 +477,28 @@ impl<R: Runtime> ShellOf<R> {
                 // (a second save sees it, and it decides what a quit does), then the agent is handed over to the service just
                 // registered, or taken back from the one just removed; a change that fails or is cancelled puts the old value back,
                 // and a death in between is put right at the next start (`wanted`).
-                let (app, value) = (self.app.clone(), self.launch_at_login.clone());
+                let (login, link, value) = (self.login.clone(), link.clone(), self.launch_at_login.clone());
                 *lock(&value) = Some(wanted);
-                // The shell plugin manages the app's jobs; its Jobs view lists this one and its Cancel stops it.
-                let jobs = self.app.state::<paddock_jobs::tauri::Jobs>().registry().clone();
+                // The Jobs view lists this job with the agent's, and its Cancel stops it.
+                let jobs = self.jobs.clone();
                 let register = move || jobs.register("start-at-login", "Start Dyno at login", None);
                 let on_done = value.clone();
-                let started = self
-                    .login_switch
-                    .start(&self.app.state::<crate::service_ops::ServiceOps>(), register, move |cancel| {
-                        let mut service = login::platform_service(cancel.clone());
-                        let mut plain = login::platform_autostart(&app);
-                        let result = login::apply_switch_change(
-                            wanted,
-                            login::current_location(),
-                            service.as_mut(),
-                            plain.as_mut(),
-                            cancel,
-                            &on_done,
-                            previous,
-                        );
-                        // The link is the one the app manages (the save command holds only a reference to it).
-                        if let Some(link) = app.try_state::<Arc<crate::link::AgentLink>>() {
-                            login::tell_link(&link, service.as_mut());
-                            link.refresh_service();
-                        }
-                        result
-                    });
+                let started = self.login_switch.start(&self.ops, register, move |cancel| {
+                    let mut service = login.service(cancel.clone());
+                    let mut plain = login.autostart();
+                    let result = login::apply_switch_change(
+                        wanted,
+                        login.location(),
+                        service.as_mut(),
+                        plain.as_mut(),
+                        cancel,
+                        &on_done,
+                        previous,
+                    );
+                    login::tell_link(&link, service.as_mut());
+                    link.refresh_service();
+                    result
+                });
                 login::undo_if_refused(started, &value, wanted, previous)
             }
         }
@@ -550,28 +507,13 @@ impl<R: Runtime> ShellOf<R> {
     /// Pushes the current agent status again. A window that opens later (the tray dropdown, a reopened main window)
     /// never saw the push that announced it, so a slow beat repeats it while any window is open.
     pub fn replay_status(&self) {
-        if self.app.webview_windows().is_empty() {
+        if !self.front.window_open() {
             return;
         }
         let status = self.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(s) = status {
-            self.emit(events::AGENT, s);
+            self.front.tell(Push::Agent(s));
         }
-    }
-
-    /// Whether the popup is visible: the shell's popover state, or the gate a test set.
-    fn popover_visible(&self) -> bool {
-        if let Some(gate) = lock(&self.popover_gate).as_ref() {
-            return gate();
-        }
-        self.app
-            .try_state::<paddock_window::tauri::Popovers>()
-            .is_some_and(|p| p.is_open(paddock_window::popover::label_for(None).unwrap_or_default().as_str()))
-    }
-
-    /// Replaces how the shell learns that the popup is visible (a test has no popover window).
-    pub fn set_popover_gate(&self, gate: Arc<dyn Fn() -> bool + Send + Sync>) {
-        *lock(&self.popover_gate) = Some(gate);
     }
 
     /// The popup's values now, for a popup that asks for its first paint.
@@ -603,7 +545,7 @@ impl<R: Runtime> ShellOf<R> {
     /// never marked visible and nothing is broadcast. Blocking (it waits for the agent): call it off the async runtime.
     pub fn popover_preview(&self) -> PopoverSurfaceValues {
         let ask = lock(&self.popover).preview_ask();
-        let link = lock(&self.link).clone();
+        let link = lock(&self.agent).clone();
         if let (Some(ask), Some(link)) = (ask, link) {
             match link.call(Request::PopoverValues { placements: ask.ids }) {
                 Ok(Reply::PopoverValues(values)) => {
@@ -627,13 +569,10 @@ impl<R: Runtime> ShellOf<R> {
     }
 
     /// Asks the main window to open a page or a Settings section. It is kept until the window takes it
-    /// ([`ShellOf::take_navigation`]), because a window that is being created does not see the event; the event goes to the
-    /// main window only.
+    /// ([`Shell::take_navigation`]), because a window that is being made does not see it; no other window is told.
     pub fn navigate(&self, to: Navigate) {
         *lock(&self.navigation) = Some(to);
-        if let Err(e) = self.app.emit_to(paddock_commands::labels::MAIN_LABEL, events::NAVIGATE, to) {
-            logging::warn(&format!("could not emit {}: {e}", events::NAVIGATE));
-        }
+        self.front.tell(Push::Navigate(to));
     }
 
     /// The navigation waiting for the main window, once.
@@ -650,7 +589,7 @@ impl<R: Runtime> ShellOf<R> {
     fn emit_popover(&self, now: Timestamp) {
         let values = lock(&self.popover).emission(now, &dyno_platform::zone::SystemZone);
         if let Some(values) = values {
-            self.emit(events::POPOVER_VALUES, values);
+            self.front.tell(Push::PopoverValues(Box::new(values)));
         }
     }
 
@@ -658,7 +597,7 @@ impl<R: Runtime> ShellOf<R> {
     /// and send the values.
     fn popover_tick(&self, update: &LiveUpdate) {
         let now = update.system.at;
-        let visible = self.popover_visible();
+        let visible = self.front.popover_open();
         let ask = {
             let mut m = lock(&self.popover);
             m.on_live(update);
@@ -674,7 +613,7 @@ impl<R: Runtime> ShellOf<R> {
     /// Asks the agent for the slow kinds on a thread of its own (a request must never block the link's reader), then
     /// applies and sends the answer. One request at a time: when one is out, the next tick asks again.
     fn ask_slow(&self, ask: Ask) {
-        let (Some(link), Some(me)) = (lock(&self.link).clone(), self.me.upgrade()) else {
+        let (Some(link), Some(me)) = (lock(&self.agent).clone(), self.me.upgrade()) else {
             // Nobody to ask yet: keep the wish, so the on-change kinds are asked once there is a link.
             lock(&self.popover).force_refresh();
             return;
@@ -683,7 +622,7 @@ impl<R: Runtime> ShellOf<R> {
             lock(&self.popover).force_refresh();
             return;
         }
-        let spawned = std::thread::Builder::new().name("dyno-popover".into()).spawn(move || {
+        let started = background::run("dyno-popover", move || {
             let answer = link.call(Request::PopoverValues { placements: ask.ids });
             me.asking.store(false, Ordering::SeqCst);
             match answer {
@@ -695,7 +634,7 @@ impl<R: Runtime> ShellOf<R> {
                 }
             }
         });
-        if spawned.is_err() {
+        if !started {
             self.asking.store(false, Ordering::SeqCst);
         }
     }
@@ -709,19 +648,17 @@ impl<R: Runtime> ShellOf<R> {
     /// A surface's layout changed in the agent (an edit from any window): the app reads what it draws itself (the menu bar
     /// items, the popup's layout) and tells the windows to read the rest.
     fn layout_changed(&self, surface: DynoSurface) {
-        self.emit(events::WIDGET_LAYOUT, surface);
+        self.front.tell(Push::WidgetLayout(surface));
         if surface == DynoSurface::Dashboard {
             return;
         }
-        let Some(link) = lock(&self.link).clone() else { return };
+        let Some(link) = lock(&self.agent).clone() else { return };
         let Some(me) = self.me.upgrade() else { return };
-        let _ = std::thread::Builder::new()
-            .name("dyno-layout".into())
-            .spawn(move || match link.call(Request::WidgetLayout { surface }) {
-                Ok(Reply::WidgetLayout(view)) => me.layout_read(*view),
-                Ok(_) => {}
-                Err(e) => logging::warn(&format!("could not read the {surface:?} layout: {}", e.message)),
-            });
+        background::run("dyno-layout", move || match link.call(Request::WidgetLayout { surface }) {
+            Ok(Reply::WidgetLayout(view)) => me.layout_read(*view),
+            Ok(_) => {}
+            Err(e) => logging::warn(&format!("could not read the {surface:?} layout: {}", e.message)),
+        });
     }
 
     fn layout_read(&self, view: SurfaceView) {
@@ -750,14 +687,8 @@ impl<R: Runtime> ShellOf<R> {
                 crate::tray_away::AWAY_DELAY.as_secs(),
                 frames.len()
             ));
-            shell.pixels.show_disconnected(&shell.app, &frames);
+            shell.pixels.show_disconnected(&frames);
         });
-    }
-
-    fn emit<S: serde::Serialize + Clone>(&self, event: &str, payload: S) {
-        if let Err(e) = self.app.emit(event, payload) {
-            logging::warn(&format!("could not emit {event}: {e}"));
-        }
     }
 }
 
@@ -766,7 +697,7 @@ fn rereads(lost: &dyno_core::protocol::LostEvents) -> (bool, bool) {
     (lost.activity > 0, lost.alerts > 0)
 }
 
-impl<R: Runtime> Sink for ShellOf<R> {
+impl Sink for Shell {
     fn live(&self, update: LiveUpdate) {
         // The tray's "N min left" is drawn again after a minute while a hold with an end runs.
         let (counting, holding) = lock(&self.power).as_ref().map_or((false, false), |v| {
@@ -802,24 +733,24 @@ impl<R: Runtime> Sink for ShellOf<R> {
             let frames = tray.frames(&update, crate::tray::dark_taskbar());
             drop(tray);
             for (id, frame) in frames {
-                self.pixels.paint(&self.app, &id, &frame);
+                self.pixels.paint(&id, &frame);
             }
         }
         *lock(&self.last_live) = Some(update.clone());
         self.last_live_at.store(self.clock.now_ms(), Ordering::SeqCst);
         self.popover_tick(&update);
-        // With no window open nothing listens: skip serialising a (large) update for nobody.
-        if !self.app.webview_windows().is_empty() {
-            self.emit(events::LIVE, update);
+        // With no window open nobody reads a (large) update.
+        if self.front.window_open() {
+            self.front.tell(Push::Live(Box::new(update)));
         }
     }
 
     fn alert(&self, alert: Alert) {
-        self.emit(events::ALERT, alert);
+        self.front.tell(Push::Alert(Box::new(alert)));
     }
 
     fn activity(&self, entry: ActivityEntry) {
-        self.emit(events::ACTIVITY, entry);
+        self.front.tell(Push::Activity(Box::new(entry)));
     }
 
     fn alarm(&self, change: dyno_core::alarms::AlarmChange) {
@@ -832,17 +763,16 @@ impl<R: Runtime> Sink for ShellOf<R> {
         if change.notify {
             // The shell's notification centre: one message per alarm, updated in place while it repeats (an in-app toast
             // when a window is open, the list in the centre otherwise).
-            let _ = paddock_health::tauri::post(&self.app, None, alarm_notice(&change.alarm), false);
+            self.front.post(alarm_notice(&change.alarm));
             if self.notifications.load(Ordering::Relaxed) {
-                use tauri_plugin_notification::NotificationExt;
                 let a = &change.alarm;
-                if let Err(e) = self.app.notification().builder().title(&a.title).body(&a.detail).show() {
+                if let Err(e) = self.front.notify(&a.title, &a.detail) {
                     logging::warn(&format!("could not show a notification: {e}"));
                 }
             }
         }
         self.popover_changed();
-        self.emit(events::ALARM, change);
+        self.front.tell(Push::Alarm(Box::new(change)));
     }
 
     fn events_lost(&self, lost: dyno_core::protocol::LostEvents) {
@@ -851,42 +781,35 @@ impl<R: Runtime> Sink for ShellOf<R> {
             lost.activity, lost.alerts, lost.alarms
         ));
         let (activity, alerts) = rereads(&lost);
-        let Some(link) = lock(&self.link).clone() else { return };
-        let app = self.app.clone();
+        let Some(link) = lock(&self.agent).clone() else { return };
+        let front = self.front.clone();
         // On its own thread: this runs on the link's push thread, which a request would wait on.
-        let spawned = std::thread::Builder::new().name("dyno-events-resync".into()).spawn(move || {
+        background::run("dyno-events-resync", move || {
             // Both lists are merged by id on the page, so showing a row again changes nothing.
             if activity {
                 match link.call(Request::Activity { limit: 100 }) {
-                    Ok(Reply::Activities(rows)) => rows.into_iter().rev().for_each(|row| {
-                        let _ = app.emit(events::ACTIVITY, row);
-                    }),
+                    Ok(Reply::Activities(rows)) => rows.into_iter().rev().for_each(|row| front.tell(Push::Activity(Box::new(row)))),
                     Ok(_) => {}
                     Err(e) => logging::warn(&format!("could not read the activity log again: {}", e.message)),
                 }
             }
             if alerts {
                 match link.call(Request::Alerts { limit: 100 }) {
-                    Ok(Reply::Alerts(alerts)) => alerts.into_iter().rev().for_each(|alert| {
-                        let _ = app.emit(events::ALERT, alert);
-                    }),
+                    Ok(Reply::Alerts(alerts)) => alerts.into_iter().rev().for_each(|alert| front.tell(Push::Alert(Box::new(alert)))),
                     Ok(_) => {}
                     Err(e) => logging::warn(&format!("could not read the alerts again: {}", e.message)),
                 }
             }
         });
-        if let Err(e) = spawned {
-            logging::warn(&format!("could not start the re-read of the lost events: {e}"));
-        }
     }
 
     fn wakes_changed(&self, view: dyno_core::power::schedule::WakesView) {
-        self.emit(events::WAKES, view);
+        self.front.tell(Push::Wakes(Box::new(view)));
     }
 
     fn wol_changed(&self, view: dyno_core::wol::WolView) {
-        self.pixels.set_wol_menu(&self.app, crate::wol_menu::menu(&view).as_ref());
-        self.emit(events::WOL, view);
+        self.pixels.set_wol_menu(crate::wol_menu::menu(&view).as_ref());
+        self.front.tell(Push::Wol(Box::new(view)));
     }
 
     fn power_changed(&self, view: dyno_core::power::PowerView) {
@@ -895,39 +818,31 @@ impl<R: Runtime> Sink for ShellOf<R> {
             .is_some_and(|v| matches!(v.idle, dyno_core::power::idle::IdleView::Countdown { .. }));
         if let (false, dyno_core::power::idle::IdleView::Countdown { action, deadline, .. }) = (was_counting, &view.idle) {
             // The warning before anything happens: what, how long, and where to cancel.
-            use tauri_plugin_notification::NotificationExt;
             let secs = (deadline.since(Timestamp(now_millis())) / 1000).max(0);
             let verb = action.verb();
             let body = format!("Dyno will {verb} this computer in {secs} seconds. Open Dyno's menu and choose Cancel {verb} to stop it.");
-            if let Err(e) = self
-                .app
-                .notification()
-                .builder()
-                .title(format!("Dyno is about to {verb}"))
-                .body(body)
-                .show()
-            {
+            if let Err(e) = self.front.notify(&format!("Dyno is about to {verb}"), &body) {
                 logging::warn(&format!("could not show the countdown notification: {e}"));
             }
         }
         *lock(&self.power) = Some(view.clone());
         self.draw_power_menu();
-        self.emit(events::POWER, view);
+        self.front.tell(Push::Power(Box::new(view)));
     }
 
     fn disk_scan(&self, status: dyno_core::disk::scan::DiskScanStatus) {
-        self.emit(events::DISK_SCAN, status);
+        self.front.tell(Push::DiskScan(Box::new(status)));
     }
 
     fn job(&self, status: paddock_jobs::wire::WireSnapshot) {
         self.popover_changed();
         // The shell's job event: its Jobs view, status item and notices read `paddock://jobs`.
-        self.emit(paddock_jobs::EVENT_NAME, paddock_jobs::JobSnapshot::from(status));
+        self.front.tell(Push::Job(Box::new(paddock_jobs::JobSnapshot::from(status))));
     }
 
     fn disk_volumes(&self, volumes: Vec<dyno_core::disk::volume::Volume>) {
         self.popover_changed();
-        self.emit(events::DISK_VOLUMES, volumes);
+        self.front.tell(Push::DiskVolumes(volumes));
     }
 
     fn agent(&self, status: AgentStatus) {
@@ -946,7 +861,7 @@ impl<R: Runtime> Sink for ShellOf<R> {
             lock(&self.popover).agent_lost(Timestamp(now_millis()));
             self.emit_popover(Timestamp(now_millis()));
         }
-        self.emit(events::AGENT, status);
+        self.front.tell(Push::Agent(status));
     }
 
     fn stalled(&self, stall: Option<crate::link::Stall>) {
@@ -966,7 +881,7 @@ impl<R: Runtime> Sink for ShellOf<R> {
     }
 
     fn connected(&self, link: &Arc<AgentLink>) {
-        *lock(&self.link) = Some(link.clone());
+        self.use_agent(link.clone());
         self.use_votes(link.clone());
         match link.call(Request::PowerState) {
             Ok(Reply::Power(v)) => self.power_changed(*v),
@@ -981,7 +896,9 @@ impl<R: Runtime> Sink for ShellOf<R> {
         // Read what the shell itself needs: the tray's metrics and style, and whether launching at login is on.
         match link.call(Request::Settings) {
             Ok(Reply::Settings(s)) => {
-                let _ = self.settings_changed(&s, link);
+                if let Err(e) = self.settings_changed(&s, link) {
+                    logging::warn(&format!("the settings were read, but start at login could not follow them: {e}"));
+                }
             }
             Ok(_) => {}
             Err(e) => logging::warn(&format!("could not read the settings: {}", e.message)),
