@@ -1,5 +1,5 @@
 import type { BusyNow, AwakeSpec, EnergyReport, IdleView, PowerSettings, PowerView, TimedAction } from './api.types';
-import wire from './power.wire.json';
+import wire from '../../../../contract/power.wire.json';
 
 /**
  * The wire contract of the power views. `power.wire.json` is written by the Rust test `tests/wire/power.rs` from the engine's

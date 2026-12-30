@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! The `via` wire contract (Dyno helper-wiring plan section 3.3). Every reply type that carries a reading the helper can give
-//! says where the reading came from (`ReadVia`). The Rust types serialise into `app/src/app/core/read-via.wire.json`;
+//! says where the reading came from (`ReadVia`). The Rust types serialise into `contract/read-via.wire.json`;
 //! `read-via.contract.spec.ts` holds the same values as TypeScript literals typed by `api.types.ts` and checks they equal this file.
 //! To update the file after a deliberate change, run this test with `DYNO_UPDATE_WIRE_FIXTURE=1` and commit it with the TypeScript.
 //!
@@ -176,7 +176,7 @@ fn sample() -> Value {
 }
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app/src/app/core/read-via.wire.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contract/read-via.wire.json")
 }
 
 #[test]

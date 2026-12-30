@@ -1,5 +1,5 @@
 import type { CounterHistory, CounterHit, CounterObject, CounterObjectList, CounterReading } from './api.types';
-import wire from './counters.wire.json';
+import wire from '../../../../contract/counters.wire.json';
 
 /**
  * The wire contract of the performance counters browser. `counters.wire.json` is written by the Rust test

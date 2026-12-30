@@ -31,7 +31,6 @@ impl TrayPlatform {
 
 /// What this platform draws of a number item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct NumberSupport {
     /// The formats the tray draws; the others are shown but cannot be chosen.
@@ -171,26 +170,24 @@ mod tests {
         );
     }
 
-    /// The mock's imitation of this function is checked against these values (`number-support-golden.spec.ts`): the file is
-    /// checked on every test run and `PADDOCK_WRITE_TS=1` rewrites it.
+    /// What each system offers, as a file of its own (`contract/number-support.json`), so a change of the choices or their words shows in a
+    /// diff. `DYNO_UPDATE_WIRE_FIXTURE=1` writes it again.
     #[test]
-    fn the_generated_golden_values_are_current() {
-        use paddock_commands::testing::{self, WriteMode};
-        use std::path::Path;
-        let case = |name: &str, platform, px| {
-            format!(
-                "  {name}: {},\n",
-                serde_json::to_string(&number_support(platform, px)).expect("json")
-            )
-        };
-        let body = format!(
-            "// Generated from `number_support` (dyno-core). Do not edit: PADDOCK_WRITE_TS=1 cargo test -p dyno-core --lib widgets::number_support.\n\nexport const NUMBER_SUPPORT_GOLDEN = {{\n{}{}{}{}}} as const;\n",
-            case("mac", TrayPlatform::Mac, 18),
-            case("win16", TrayPlatform::Windows, 16),
-            case("win20", TrayPlatform::Windows, 20),
-            case("win24", TrayPlatform::Windows, 24),
+    fn the_choices_are_the_recorded_ones() {
+        let now = serde_json::json!({
+            "mac": number_support(TrayPlatform::Mac, 18),
+            "win16": number_support(TrayPlatform::Windows, 16),
+            "win20": number_support(TrayPlatform::Windows, 20),
+            "win24": number_support(TrayPlatform::Windows, 24),
+        });
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contract/number-support.json");
+        if std::env::var_os("DYNO_UPDATE_WIRE_FIXTURE").is_some() {
+            std::fs::write(&path, serde_json::to_string_pretty(&now).unwrap() + "\n").unwrap();
+        }
+        let recorded: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("the recorded choices")).unwrap();
+        assert_eq!(
+            recorded, now,
+            "if the change is meant, run this test with DYNO_UPDATE_WIRE_FIXTURE=1"
         );
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/src/app/core/generated/number-support-golden.ts");
-        testing::sync_generated(&path, &body, WriteMode::from_env()).unwrap_or_else(|e| panic!("{e}"));
     }
 }

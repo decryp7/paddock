@@ -1,5 +1,5 @@
 import type { DiskChildren, DiskRings, DiskSettings, NotSaved, RingNode, DiskScanStatus, DiskTarget, ScanPhase, Volume } from './api.types';
-import wire from './disk-map.wire.json';
+import wire from '../../../../contract/disk-map.wire.json';
 
 /**
  * The wire contract of the disk map. `disk-map.wire.json` is written by the Rust test `tests/wire/disk.rs` from the engine's

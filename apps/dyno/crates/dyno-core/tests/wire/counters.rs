@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! The performance counters' wire contract with the UI (ADR 0029 WP-6): the Rust types serialise into
-//! `app/src/app/core/counters.wire.json`; `counters.contract.spec.ts` holds the same values as TypeScript literals typed by
+//! `contract/counters.wire.json`; `counters.contract.spec.ts` holds the same values as TypeScript literals typed by
 //! `api.types.ts` and checks they equal this file. To update the file after a deliberate change, run this test with
 //! `DYNO_UPDATE_WIRE_FIXTURE=1` and commit the result together with the TypeScript.
 
@@ -105,7 +105,7 @@ fn sample() -> Value {
 }
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app/src/app/core/counters.wire.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contract/counters.wire.json")
 }
 
 #[test]

@@ -1,7 +1,7 @@
 import type { SuJobSnapshot } from '@decryp7/paddock-ui';
 import { parseJobSnapshot } from '@decryp7/paddock-ui/shell/jobs';
 import type { DiskSettings, JobSettings, JobSpec } from './api.types';
-import wire from './jobs.wire.json';
+import wire from '../../../../contract/jobs.wire.json';
 import { TauriBackend, type InvokeFn, type ListenFn } from './tauri-backend';
 
 /**

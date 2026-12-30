@@ -1,0 +1,852 @@
+//! What the shell does with what the agent tells it and with what the person chooses, each seen from outside: the windows are a
+//! [`FakeFront`], the tray writes down what it was asked to draw, the agent is a script or runs in this process.
+
+use crate::dto::{AgentState, AgentStatus, CommandError};
+use crate::front::fake::FakeFront;
+use crate::front::Push;
+use crate::health::Hub;
+use crate::link::{LiveVotes, Sink};
+use crate::service_ops::ServiceOps;
+use crate::shell::*;
+use crate::testrig::{connected_to, note, noted, FakeLogin, Log, Scripted};
+use crate::tray_model::{Frame, Glyph, ItemSpec};
+use dyno_core::alarms::{Alarm, AlarmChange, AlarmState, ChangeKind};
+use dyno_core::health::Severity;
+use dyno_core::power::idle::{IdleAction, IdleView};
+use dyno_core::power::PowerView;
+use dyno_core::protocol::{LiveDetail, LiveUpdate, LostEvents, Reply, Request};
+use dyno_core::settings::Settings;
+use dyno_core::time::Timestamp;
+use dyno_core::widgets::popover_values::{Navigate, Page};
+use dyno_core::widgets::{DynoSurface, JsonOnLink, Metric, ReadingQuery, Thresholds};
+use dyno_core::wol::WolView;
+use paddock_jobs::FakeClock;
+use paddock_testkit::wait::wait_until;
+use std::sync::{Arc, Mutex};
+
+/// A tray that writes down what it was asked.
+#[derive(Default)]
+struct Pixels(Log);
+
+impl TrayPixels for Pixels {
+    fn sync_items(&self, specs: &[ItemSpec], _: &[(String, Frame)]) -> Result<(), String> {
+        note(&self.0, format!("sync {}", specs.len()));
+        Ok(())
+    }
+    fn paint(&self, item: &str, frame: &Frame) {
+        note(&self.0, format!("paint {item}: {}", frame.tooltip));
+    }
+    fn show_disconnected(&self, frames: &[(String, Frame)]) {
+        note(&self.0, format!("away {}", frames.len()));
+    }
+    fn set_power_menu(&self, menu: Option<&crate::power_menu::Menu>) {
+        let shown = match menu {
+            None => "none",
+            Some(m) if m.entries.is_empty() => "countdown only",
+            Some(_) => "keep awake",
+        };
+        note(&self.0, format!("power menu: {shown}"));
+    }
+    fn set_wol_menu(&self, menu: Option<&crate::wol_menu::Menu>) {
+        note(&self.0, format!("wake menu: {}", menu.is_some()));
+    }
+    fn set_keeps_measuring(&self, keeps: bool) {
+        note(&self.0, format!("keeps measuring: {keeps}"));
+    }
+}
+
+/// A shell with everything around it from the test.
+pub(crate) struct Stage {
+    pub(crate) shell: Arc<Shell>,
+    pub(crate) front: Arc<FakeFront>,
+    pub(crate) drawn: Log,
+    pub(crate) jobs: Arc<paddock_jobs::JobRegistry>,
+    pub(crate) ops: Arc<ServiceOps>,
+    pub(crate) login: FakeLogin,
+    pub(crate) clock: Arc<FakeClock>,
+    pub(crate) hub: Hub,
+    pub(crate) tmp: paddock_testkit::PrivateTemp,
+}
+
+pub(crate) fn stage() -> Stage {
+    stage_with(|login| login)
+}
+
+fn stage_with(login: impl FnOnce(FakeLogin) -> FakeLogin) -> Stage {
+    struct Quiet;
+    impl paddock_jobs::EventSink for Quiet {
+        fn emit(&self, _: &paddock_jobs::JobSnapshot) {}
+    }
+    let tmp = paddock_testkit::private_tempdir().unwrap();
+    let login = login(FakeLogin::new(tmp.path()));
+    let clock = Arc::new(FakeClock::new());
+    let jobs = Arc::new(paddock_jobs::JobRegistry::with_clock(Arc::new(Quiet), clock.clone(), 0));
+    let (front, pixels) = (Arc::new(FakeFront::default()), Arc::new(Pixels::default()));
+    let (ops, hub) = (Arc::new(ServiceOps::default()), Hub::default());
+    let shell = Shell::new(Parts {
+        front: front.clone(),
+        pixels: pixels.clone(),
+        hub: hub.clone(),
+        jobs: jobs.clone(),
+        ops: ops.clone(),
+        login: Arc::new(login.clone()),
+        items: initial_items(&Settings::default().menu_bar.layout().placements),
+        clock: clock.clone(),
+    });
+    Stage {
+        shell,
+        front,
+        drawn: pixels.0.clone(),
+        jobs,
+        ops,
+        login,
+        clock,
+        hub,
+        tmp,
+    }
+}
+
+impl Stage {
+    /// The shell asks `answer` from now on.
+    pub(crate) fn asks(&self, answer: impl Fn(&Request) -> Option<Reply> + Send + Sync + 'static) -> Arc<Scripted> {
+        let agent = Scripted::new(answer);
+        self.shell.use_agent(agent.clone());
+        agent
+    }
+    /// What the tray was asked since the last call.
+    fn drew(&self) -> Vec<String> {
+        std::mem::take(&mut *self.drawn.lock().unwrap())
+    }
+    /// Has the settings `wanted` for start at login, over a link that is not used.
+    fn saves(&self, launch_at_login: bool) -> Result<(), String> {
+        let link = crate::testrig::idle_link(self.tmp.path());
+        self.shell.settings_changed(
+            &Settings {
+                launch_at_login,
+                ..Settings::default()
+            },
+            &link,
+        )
+    }
+}
+
+fn update(cpu: f32) -> LiveUpdate {
+    let mut system = dyno_platform::fake::quiet_sample(Timestamp(1_000));
+    system.cpu.total = cpu;
+    LiveUpdate {
+        system,
+        pressure: dyno_core::metrics::MemoryPressure::Normal,
+        top_cpu: vec![],
+        top_memory: vec![],
+        overhead: Default::default(),
+        processes: None,
+        groups: None,
+        other_users: None,
+        via: Default::default(),
+    }
+}
+
+fn alarm(notify: bool, state: AlarmState) -> AlarmChange {
+    AlarmChange {
+        kind: ChangeKind::Raised,
+        alarm: Alarm {
+            id: 7,
+            rule: "cpu".into(),
+            key: "cpu:total".into(),
+            severity: Severity::Critical,
+            state,
+            title: "CPU is busy".into(),
+            detail: "95% for 5 minutes".into(),
+            first_seen: Timestamp(1),
+            last_seen: Timestamp(1),
+            repeat_count: 1,
+            current_value: Some(95.0),
+            metric: Some(Metric::CpuTotal),
+            notes: vec![],
+            acknowledged_at: None,
+            cleared_at: None,
+            shelved: None,
+            muted: false,
+            chattering: false,
+            expires_at: None,
+        },
+        notify,
+        at: Timestamp(1),
+        ticket: 0,
+    }
+}
+
+fn countdown() -> PowerView {
+    PowerView {
+        idle: IdleView::Countdown {
+            action: IdleAction::Sleep,
+            deadline: Timestamp(i64::MAX / 2),
+            cause: dyno_core::power::idle::Cause::Idle,
+        },
+        ..PowerView::default()
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------- the menu bar
+
+/// Records the menu bar's wishes for live detail instead of asking an agent.
+#[derive(Default)]
+struct Votes(Mutex<Vec<(String, Option<LiveDetail>)>>);
+
+impl LiveVotes for Votes {
+    fn set_vote(&self, voter: &str, detail: Option<LiveDetail>) -> Result<(), CommandError> {
+        self.0.lock().unwrap().push((voter.to_string(), detail));
+        Ok(())
+    }
+}
+
+/// With no window open the link asks for the tray level; an item that shows one app needs the top lists at the user's pace, so the
+/// menu bar votes for the summary while it has such an item, and withdraws the vote after.
+#[test]
+fn a_menu_bar_item_that_shows_one_app_votes_for_the_summary() {
+    let s = stage();
+    let votes = Arc::new(Votes::default());
+    s.shell.use_votes(votes.clone());
+    s.shell
+        .set_items(vec![ItemSpec::new("p", Metric::Process("chrome".into()), Glyph::Number)]);
+    s.shell.set_items(vec![ItemSpec::new("c", Metric::CpuTotal, Glyph::Number)]);
+    let voter = MENU_BAR_VOTER.to_string();
+    assert_eq!(
+        *votes.0.lock().unwrap(),
+        vec![(voter.clone(), Some(LiveDetail::Summary)), (voter, None)]
+    );
+    assert_eq!(s.drew(), ["sync 1", "sync 1"]);
+}
+
+#[test]
+fn a_reading_is_painted_and_the_windows_get_it_only_when_one_is_open() {
+    let s = stage();
+    s.shell.live(update(11.0));
+    assert!(s.drew().iter().any(|d| d.starts_with("paint ")));
+    assert!(s.front.take().is_empty(), "nobody is there to read it");
+    s.front.show_window(true);
+    s.shell.live(update(12.0));
+    assert!(matches!(&s.front.take()[..], [Push::Live(u)] if u.system.cpu.total == 12.0));
+    assert_eq!(s.shell.updates(), 2);
+}
+
+/// The icons show that the agent is away only after a while, and not when it came back in between.
+#[test]
+fn the_icons_show_that_the_agent_is_away_only_when_it_stays_away() {
+    let s = stage();
+    let away = |s: &Stage| s.drew().iter().any(|d| d.starts_with("away "));
+    let is = |state| AgentStatus::new(state, None);
+    s.shell.agent(is(AgentState::Restarting));
+    wait_until("the wait began", || s.clock.waiters() == 1);
+    s.shell.agent(is(AgentState::Running));
+    wait_until("the wait ended", || s.clock.waiters() == 0);
+    assert!(!away(&s), "it came back");
+    s.shell.agent(is(AgentState::Restarting));
+    wait_until("the wait began", || s.clock.waiters() == 1);
+    s.clock.advance(crate::tray_away::AWAY_DELAY);
+    wait_until("the icons say so", || away(&s));
+}
+
+#[test]
+fn the_state_of_the_agent_reaches_the_windows_and_the_status_bar() {
+    let s = stage();
+    let health = paddock_health::Health::new(s.hub.services(), Box::new(|_, _| ())).unwrap();
+    s.hub.attach_health(health.clone());
+    s.shell.agent(AgentStatus::new(AgentState::Failed, Some("no program".into())));
+    assert!(health.is_in_outage(crate::health::AGENT));
+    let told = s.front.take();
+    assert!(told
+        .iter()
+        .any(|p| matches!(p, Push::Agent(a) if a.message.as_deref() == Some("no program"))));
+    // A window that opens later is told again, and only while it is open.
+    s.shell.replay_status();
+    assert!(s.front.take().is_empty());
+    s.front.show_window(true);
+    s.shell.replay_status();
+    assert!(matches!(&s.front.take()[..], [Push::Agent(a)] if a.state == AgentState::Failed));
+    s.shell.app_updated(true);
+    assert!(health.is_in_outage(crate::health::UPDATE));
+    s.shell.agent(AgentStatus::new(AgentState::Running, None));
+    assert!(!health.is_in_outage(crate::health::AGENT));
+    s.shell.stalled(Some(crate::link::Stall::OtherAgentHolds));
+    assert!(health.is_in_outage(crate::health::AGENT));
+}
+
+// ------------------------------------------------------------------------------------------------------- the tray popup
+
+fn values(front: &FakeFront) -> Vec<serde_json::Value> {
+    front
+        .take()
+        .into_iter()
+        .filter_map(|p| match p {
+            Push::PopoverValues(v) => Some(serde_json::to_value(*v).unwrap()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The popup's values are sent only while the popup is visible.
+#[test]
+fn the_popups_values_are_sent_only_while_it_is_open() {
+    let s = stage();
+    s.shell.live(update(11.0));
+    assert!(values(&s.front).is_empty());
+    s.front.show_popover(true);
+    s.shell.live(update(77.0));
+    let sent = values(&s.front);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].to_string().contains(r#""cpuPercent":77.0"#), "{}", sent[0]);
+    s.front.show_popover(false);
+    s.shell.live(update(12.0));
+    assert!(values(&s.front).is_empty());
+}
+
+/// An open popup counts as visible at once and gets what is known; it does not wait for the next tick.
+#[test]
+fn opening_the_popup_returns_the_values_known_now() {
+    let s = stage();
+    s.shell.live(update(42.0));
+    let v = s.shell.popover_opened();
+    assert!(v.notice.is_none());
+    assert!(v.placements.iter().any(|p| p.id.as_str() == "cpu-memory"), "{v:?}");
+}
+
+#[test]
+fn a_snapshot_or_a_preview_never_opens_the_popup() {
+    let s = stage();
+    let agent = s.asks(|_| Some(Reply::PopoverValues(JsonOnLink(vec![]))));
+    s.shell.live(update(5.0));
+    let _ = s.shell.popover_snapshot();
+    assert!(!s.shell.popover_wants_values());
+    let v = s.shell.popover_preview();
+    assert!(!s.shell.popover_wants_values(), "a preview is not the popup");
+    assert!(v.placements.iter().any(|p| p.id.as_str() == "cpu-memory"), "{v:?}");
+    assert!(
+        matches!(&agent.asked()[..], [Request::PopoverValues { .. }]),
+        "the slow widgets are asked for"
+    );
+    let _ = s.shell.popover_opened();
+    assert!(s.shell.popover_wants_values());
+}
+
+/// The slow widgets are asked for on a thread of their own, and the answer is sent as soon as it is there.
+#[test]
+fn opening_the_popup_asks_for_the_slow_widgets_and_sends_the_answer() {
+    let s = stage();
+    let agent = s.asks(|_| Some(Reply::PopoverValues(JsonOnLink(vec![]))));
+    s.shell.live(update(5.0));
+    let _ = s.shell.popover_opened();
+    wait_until("the agent was asked", || !agent.asked().is_empty());
+    wait_until("the answer was sent", || !values(&s.front).is_empty());
+    assert!(!s.shell.popover_refresh_wanted());
+}
+
+/// With nobody to ask, or without an answer, the wish stays and the next tick asks again.
+#[test]
+fn a_question_without_an_answer_is_asked_again() {
+    let s = stage();
+    s.shell.live(update(5.0));
+    let _ = s.shell.popover_opened();
+    assert!(s.shell.popover_refresh_wanted(), "there is no agent yet");
+    let agent = s.asks(|_| None);
+    s.front.show_popover(true);
+    s.shell.live(update(6.0));
+    wait_until("the agent was asked", || agent.asked().len() == 1);
+    wait_until("the wish is back", || s.shell.popover_refresh_wanted());
+    s.shell.live(update(7.0));
+    wait_until("and it is asked again", || agent.asked().len() == 2);
+}
+
+// ------------------------------------------------------------------------------------------------------- pages and readings
+
+/// A navigation waits for the main window, once: a window that is still being made misses the push and asks when it starts.
+#[test]
+fn a_navigation_is_told_and_kept_until_the_main_window_takes_it() {
+    let s = stage();
+    s.shell.navigate(Navigate::Page(Page::Alarms));
+    assert!(matches!(s.front.take()[..], [Push::Navigate(Navigate::Page(Page::Alarms))]));
+    assert_eq!(s.shell.take_navigation(), Some(Navigate::Page(Page::Alarms)));
+    assert_eq!(s.shell.take_navigation(), None);
+}
+
+/// The readings of the dashboard and the previews come from the newest live update, with tones from their thresholds.
+#[test]
+fn readings_follow_the_newest_live_update() {
+    let s = stage();
+    let q = vec![ReadingQuery {
+        metric: Metric::CpuTotal,
+        thresholds: Thresholds {
+            warning: Some(70.0),
+            critical: Some(90.0),
+        },
+    }];
+    let read = || s.shell.metric_readings(&q).remove(0);
+    assert_eq!(read().reason.as_deref(), Some("Waiting for the first reading."));
+    s.shell.live(update(95.0));
+    assert_eq!(
+        (read().value, read().tone),
+        (Some(95.0), dyno_core::widgets::dashboard::ValueTone::Bad)
+    );
+    s.shell.live(update(10.0));
+    assert_eq!(read().value, Some(10.0));
+}
+
+/// An AI client gets a reading only while the agent is connected and the reading is young; its requests go through the same link.
+#[test]
+fn an_ai_client_never_gets_an_old_reading_as_the_current_one() {
+    use crate::mcp::AgentCalls;
+    let s = stage();
+    Sink::live(s.shell.as_ref(), update(5.0));
+    assert!(
+        AgentCalls::live(s.shell.as_ref()).is_err() && s.shell.call(Request::WhySlow).is_err(),
+        "there is no agent"
+    );
+    let agent = s.asks(|_| Some(Reply::Ok));
+    assert_eq!(AgentCalls::live(s.shell.as_ref()).unwrap().system.cpu.total, 5.0);
+    s.clock.advance(std::time::Duration::from_millis(MAX_LIVE_AGE_MS + 1));
+    assert!(AgentCalls::live(s.shell.as_ref()).unwrap_err().contains("not shown as current"));
+    s.shell.call(Request::WhySlow).unwrap();
+    assert_eq!(agent.asked(), [Request::WhySlow]);
+}
+
+// ------------------------------------------------------------------------------------------------------- what the agent pushes
+
+#[test]
+fn an_alarm_is_posted_and_notified_and_the_window_is_told() {
+    let s = stage();
+    s.shell.alarm(alarm(true, AlarmState::Active));
+    assert_eq!(s.front.posted.lock().unwrap()[0].title, "CPU is busy");
+    assert_eq!(
+        *s.front.notified.lock().unwrap(),
+        [("CPU is busy".to_string(), "95% for 5 minutes".to_string())]
+    );
+    assert!(s.front.take().iter().any(|p| matches!(p, Push::Alarm(c) if c.alarm.id == 7)));
+    // A change that isn't to be announced only reaches the list of the windows.
+    s.shell.alarm(alarm(false, AlarmState::Active));
+    assert_eq!(
+        (s.front.posted.lock().unwrap().len(), s.front.notified.lock().unwrap().len()),
+        (1, 1)
+    );
+    assert_eq!(s.front.take().len(), 1);
+}
+
+/// "Notifications" off keeps the system quiet; the app's own list still has the alarm.
+#[test]
+fn with_notifications_off_an_alarm_is_only_in_dynos_own_list() {
+    let s = stage();
+    let link = crate::testrig::idle_link(s.tmp.path());
+    let quiet = Settings {
+        notifications: false,
+        ..Settings::default()
+    };
+    s.shell.settings_changed(&quiet, &link).unwrap();
+    s.shell.alarm(alarm(true, AlarmState::Active));
+    assert_eq!(
+        (s.front.posted.lock().unwrap().len(), s.front.notified.lock().unwrap().len()),
+        (1, 0)
+    );
+}
+
+/// The warning before the computer sleeps comes once, when the countdown begins, and the menu shows how to stop it.
+#[test]
+fn a_countdown_is_announced_once_and_stands_in_the_menu() {
+    let s = stage();
+    s.shell.power_changed(countdown());
+    s.shell.power_changed(countdown());
+    let said = s.front.notified.lock().unwrap().clone();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].0.starts_with("Dyno is about to") && said[0].1.contains("choose Cancel"),
+        "{said:?}"
+    );
+    assert_eq!(s.drew(), ["power menu: countdown only", "power menu: countdown only"]);
+    assert_eq!(s.front.take().iter().filter(|p| matches!(p, Push::Power(_))).count(), 2);
+    s.shell.power_changed(PowerView::default());
+    assert_eq!(s.drew(), ["power menu: none"]);
+}
+
+#[test]
+fn the_other_pushes_reach_the_windows_and_the_menu() {
+    let s = stage();
+    s.shell.wol_changed(WolView {
+        enabled: true,
+        devices: vec![],
+        can_send: dyno_core::power::Capability::Known,
+    });
+    assert!(s.drew()[0].starts_with("wake menu"));
+    s.shell.wakes_changed(dyno_core::power::schedule::WakesView {
+        rows: vec![],
+        route: dyno_core::power::schedule::WakeRouteState::HelperReady,
+    });
+    s.shell.disk_volumes(vec![]);
+    s.shell.alert(alert("a"));
+    let told = s.front.take();
+    assert!(
+        matches!(told[..], [Push::Wol(_), Push::Wakes(_), Push::DiskVolumes(_), Push::Alert(_)]),
+        "{told:?}"
+    );
+}
+
+/// The agent gave up events that this app was too slow to take: the lists that lost something are read again, oldest first.
+#[test]
+fn lost_events_are_read_again() {
+    let s = stage();
+    let row = |id: &str| dyno_core::activity::ActivityEntry {
+        id: id.into(),
+        at: Timestamp(1),
+        kind: dyno_core::activity::ActivityKind::System,
+        title: String::new(),
+        detail: String::new(),
+    };
+    let agent = s.asks(move |r| match r {
+        Request::Activity { .. } => Some(Reply::Activities(vec![row("new"), row("old")])),
+        _ => None,
+    });
+    s.shell.events_lost(LostEvents {
+        activity: 2,
+        alerts: 0,
+        alarms: 0,
+    });
+    wait_until("both rows came", || s.front.told.lock().unwrap().len() == 2);
+    let ids: Vec<String> = s
+        .front
+        .take()
+        .into_iter()
+        .map(|p| match p {
+            Push::Activity(e) => e.id,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(ids, ["old", "new"]);
+    assert_eq!(agent.asked().len(), 1, "the alerts lost nothing");
+}
+
+/// The lists that lost something are read again; a lost alarm change is only logged.
+#[test]
+fn lost_alerts_are_read_again() {
+    let s = stage();
+    let agent = s.asks(|_| Some(Reply::Alerts(vec![alert("new"), alert("old")])));
+    s.shell.events_lost(LostEvents {
+        activity: 0,
+        alerts: 2,
+        alarms: 9,
+    });
+    wait_until("both alerts came", || s.front.told.lock().unwrap().len() == 2);
+    assert!(matches!(&s.front.take()[..], [Push::Alert(a), Push::Alert(b)] if a.id == "old" && b.id == "new"));
+    assert_eq!(agent.asked(), [Request::Alerts { limit: 100 }]);
+}
+
+fn alert(id: &str) -> dyno_core::alerts::Alert {
+    dyno_core::alerts::Alert {
+        id: id.into(),
+        at: Timestamp(1),
+        kind: dyno_core::alerts::AlertKind::LowDisk,
+        severity: Severity::Warning,
+        title: String::new(),
+        detail: String::new(),
+    }
+}
+
+/// An alarm, a job and a disk that came or went may change what the slow widgets show: they are asked for again.
+#[test]
+fn what_the_slow_widgets_show_is_asked_for_again_after_a_push() {
+    let wire = || paddock_jobs::wire::WireSnapshot {
+        id: 3,
+        kind: "scan".into(),
+        title: "Scan".into(),
+        subject: None,
+        state: paddock_jobs::wire::WireState::Done,
+        seq: 1,
+        elapsed_ms: 0,
+        eta_ms: None,
+        cancellable: true,
+        not_cancellable_reason: None,
+    };
+    type Told = fn(&Shell, paddock_jobs::wire::WireSnapshot);
+    let pushes: [(&str, Told); 3] = [
+        ("an alarm", |s, _| s.alarm(alarm(false, AlarmState::Active))),
+        ("a job", |s, job| s.job(job)),
+        ("the disks", |s, _| s.disk_volumes(vec![])),
+    ];
+    for (what, push) in pushes {
+        let s = stage();
+        s.asks(|_| Some(Reply::PopoverValues(JsonOnLink(vec![]))));
+        s.shell.live(update(5.0));
+        let _ = s.shell.popover_opened();
+        wait_until("the first answer is there", || {
+            s.front.told.lock().unwrap().iter().any(|p| matches!(p, Push::PopoverValues(_)))
+        });
+        assert!(!s.shell.popover_refresh_wanted());
+        push(&s.shell, wire());
+        assert!(s.shell.popover_refresh_wanted(), "after {what}");
+    }
+}
+
+/// An icon says "alert" while an alarm of the user's own rule for its metric holds, and not for a rule that raised none.
+#[test]
+fn an_icon_follows_the_users_rules_and_their_alarms() {
+    use dyno_core::alarms::custom::{CustomAlertRule, CustomMetric, CustomOp};
+    let s = stage();
+    let ruled = Settings {
+        custom_alerts: vec![CustomAlertRule {
+            id: "busy".into(),
+            name: "Busy".into(),
+            metric: CustomMetric::CpuTotal,
+            op: CustomOp::Above,
+            limit: 40.0,
+            for_secs: 0,
+            severity: Severity::Warning,
+            enabled: true,
+        }],
+        ..Settings::default()
+    };
+    s.shell.settings_changed(&ruled, &crate::testrig::idle_link(s.tmp.path())).unwrap();
+    s.shell.live(update(50.0));
+    let drawn = s.drew();
+    assert!(
+        drawn.iter().any(|d| d.starts_with("paint ")) && !drawn.iter().any(|d| d.contains("alert")),
+        "{drawn:?}"
+    );
+    s.shell.alarm(alarm(false, AlarmState::Active));
+    // The tray draws at most twice a second, so the next pictures may take a moment.
+    wait_until("the icon says alert", || {
+        s.shell.live(update(50.0));
+        s.drew().iter().any(|d| d.starts_with("paint ") && d.contains("alert"))
+    });
+}
+
+/// "Keep awake" is in the tray menu while its setting is on.
+#[test]
+fn the_menu_has_keep_awake_while_its_setting_is_on() {
+    let s = stage();
+    s.shell.power_changed(PowerView::default());
+    assert_eq!(s.drew(), ["power menu: none"]);
+    let mut on = Settings::default();
+    (on.power.keep_awake.enabled, on.power.keep_awake.tray_item) = (true, true);
+    let link = crate::testrig::idle_link(s.tmp.path());
+    s.shell.settings_changed(&on, &link).unwrap();
+    assert_eq!(s.drew().last().unwrap(), "power menu: keep awake");
+    on.power.keep_awake.tray_item = false;
+    s.shell.settings_changed(&on, &link).unwrap();
+    assert_eq!(s.drew().last().unwrap(), "power menu: none");
+}
+
+/// A saved layout and an edited one both change what the popup shows.
+#[test]
+fn the_popup_follows_its_layout() {
+    use dyno_core::widgets::{edit_layout, SurfaceEdit};
+    let shows = |s: &Stage| s.shell.popover_snapshot().placements.iter().any(|p| p.id.as_str() == "cpu-memory");
+    let mut without = Settings::default();
+    let remove = paddock_widgets::Edit::Remove {
+        id: paddock_widgets::PlacementId::new("cpu-memory").unwrap(),
+    };
+    let view = edit_layout(&mut without, SurfaceEdit::Popover(remove), None).unwrap();
+    let s = stage();
+    s.shell.live(update(5.0));
+    assert!(shows(&s));
+    let link = crate::testrig::idle_link(s.tmp.path());
+    s.shell.settings_changed(&without, &link).unwrap();
+    assert!(!shows(&s), "the settings");
+    let s = stage();
+    s.asks(move |_| Some(Reply::WidgetLayout(Box::new(view.clone()))));
+    s.shell.live(update(5.0));
+    s.shell.widget_layout_changed(DynoSurface::Popover);
+    wait_until("the popup follows the edit", || !shows(&s));
+}
+
+/// An edited layout is told to the windows, and the shell reads what it draws itself.
+#[test]
+fn an_edited_layout_of_the_menu_bar_is_read_and_drawn() {
+    use dyno_core::widgets::{edit_layout, SurfaceEdit};
+    let mut settings = Settings::default();
+    let remove = paddock_widgets::Edit::Remove {
+        id: paddock_widgets::PlacementId::new("number-2").unwrap(),
+    };
+    let view = edit_layout(&mut settings, SurfaceEdit::MenuBar(remove), None).unwrap();
+    let s = stage();
+    let agent = s.asks(move |_| Some(Reply::WidgetLayout(Box::new(view.clone()))));
+    s.shell.widget_layout_changed(DynoSurface::MenuBar);
+    wait_until("the icons follow", || noted(&s.drawn).contains(&"sync 3".to_string()));
+    assert!(matches!(s.front.take()[..], [Push::WidgetLayout(DynoSurface::MenuBar)]));
+    s.shell.widget_layout_changed(DynoSurface::Dashboard);
+    assert!(matches!(s.front.take()[..], [Push::WidgetLayout(DynoSurface::Dashboard)]));
+    assert_eq!(agent.asked().len(), 1, "the shell draws nothing of the dashboard");
+}
+
+// ------------------------------------------------------------------------------------------------------- the tray menu
+
+#[test]
+fn an_entry_of_the_tray_menu_reaches_the_agent() {
+    use crate::tray_menu::{chosen, Act};
+    let s = stage();
+    // Nobody to ask: nothing happens, and the app goes on.
+    assert_eq!(chosen("dy.awake.stop", &s.shell), None);
+    let agent = s.asks(|_| Some(Reply::Ok));
+    for id in [
+        crate::power_menu::STOP,
+        crate::power_menu::CANCEL_IDLE,
+        crate::power_menu::SNOOZE_IDLE,
+    ] {
+        assert_eq!(chosen(id, &s.shell), None);
+    }
+    chosen(&format!("{}5", crate::wol_menu::PREFIX), &s.shell);
+    wait_until("all four were asked", || agent.asked().len() == 4);
+    for want in [
+        Request::PowerStopKeepAwake,
+        Request::PowerIdleCancel,
+        Request::PowerIdleSnooze { minutes: 30 },
+        Request::WolWake { id: 5, test: false },
+    ] {
+        assert!(agent.asked().contains(&want), "{want:?}");
+    }
+    chosen(crate::wol_menu::MANAGE, &s.shell);
+    assert!(matches!(s.front.take()[..], [Push::Navigate(Navigate::Page(Page::Power))]));
+    assert_eq!(chosen(paddock_window::tray::SHOW_ID, &s.shell), Some(Act::Open));
+    assert_eq!(chosen(paddock_window::tray::QUIT_ID, &s.shell), Some(Act::Quit));
+    assert_eq!(chosen(crate::quit::QUIT_STOP_ID, &s.shell), Some(Act::QuitAndStop));
+    assert_eq!(agent.asked().len(), 4);
+}
+
+/// "Keep the display on" is only a choice for the next start: the menu is drawn again and the agent isn't asked.
+#[test]
+fn the_display_tick_changes_the_menu_and_the_next_request() {
+    use dyno_core::power::awake::{AwakeScope, AwakeSpec};
+    let s = stage();
+    let agent = s.asks(|_| Some(Reply::Ok));
+    s.shell.power_menu_chosen(crate::power_menu::DISPLAY);
+    assert_eq!(s.drew(), ["power menu: none"]);
+    s.shell.power_menu_chosen("dy.awake.busy.cpu");
+    wait_until("the agent was asked", || agent.asked().len() == 1);
+    assert!(
+        matches!(
+            agent.asked()[0],
+            Request::PowerKeepAwake {
+                spec: AwakeSpec {
+                    scope: AwakeScope::SystemAndDisplay,
+                    ..
+                }
+            }
+        ),
+        "{:?}",
+        agent.asked()
+    );
+}
+
+// ------------------------------------------------------------------------------------------------------- start at login
+
+/// The first settings register the service once; the same settings again change nothing.
+#[test]
+fn the_first_settings_run_the_first_registration_once() {
+    let s = stage();
+    s.saves(true).unwrap();
+    let log = noted(&s.login.log);
+    assert_eq!(log.iter().filter(|l| l.contains("install")).count(), 1, "{log:?}");
+    s.saves(true).unwrap();
+    assert_eq!(noted(&s.login.log), log);
+}
+
+/// With the switch off, a login item that an interrupted change left behind goes at the start (Windows has its own repair).
+#[cfg(not(windows))]
+#[test]
+fn a_login_item_that_outlived_the_switch_goes() {
+    let s = stage();
+    s.saves(false).unwrap();
+    assert!(
+        noted(&s.login.log).contains(&"app item false".to_string()),
+        "{:?}",
+        noted(&s.login.log)
+    );
+}
+
+/// A changed switch is a job in the Jobs view, and the save returns before it is done.
+#[test]
+fn a_changed_switch_is_a_job_and_ends_as_one() {
+    let s = stage();
+    s.saves(true).unwrap();
+    s.saves(false).unwrap();
+    wait_until("the service was removed", || {
+        noted(&s.login.log).contains(&"service uninstall".to_string())
+    });
+    wait_until("the job ended", || s.jobs.snapshots().iter().all(|j| j.state.is_terminal()));
+    let ids: Vec<u64> = s.jobs.snapshots().iter().map(|j| j.id.0).collect();
+    assert_eq!(ids, [APP_JOB_ID_BASE], "never the id of one of the agent's jobs");
+    // The value held: the same save again starts no second job.
+    s.saves(false).unwrap();
+    assert_eq!(s.jobs.snapshots().len(), 1);
+}
+
+/// A change that failed puts the old value back, so the same save tries it again.
+#[test]
+fn a_switch_that_failed_can_be_saved_again() {
+    let s = stage();
+    s.saves(true).unwrap();
+    *s.login.fails.lock().unwrap() = Some("launchd said no".into());
+    s.saves(false).unwrap();
+    wait_until("the first try ended", || {
+        s.jobs
+            .snapshots()
+            .iter()
+            .any(|j| matches!(j.state, paddock_jobs::JobState::Failed { .. }))
+    });
+    s.saves(false).unwrap();
+    wait_until("the second try ran", || s.jobs.snapshots().len() == 2);
+}
+
+/// Cancel in the Jobs view ends the registration that hangs, and Quit does too.
+#[test]
+fn a_switch_that_hangs_ends_with_cancel_and_with_quit() {
+    for quit in [false, true] {
+        // Without a marker there is no first run, which would wait too.
+        let s = stage_with(|login| FakeLogin {
+            waits: true,
+            marker: None,
+            ..login
+        });
+        s.saves(false).unwrap();
+        s.saves(true).unwrap();
+        wait_until("the registration hangs", || {
+            noted(&s.login.log).contains(&"service install".to_string())
+        });
+        if quit {
+            s.ops.quit();
+        } else {
+            let id = s.jobs.snapshots()[0].id;
+            s.jobs.cancel(id);
+        }
+        wait_until("the job ended", || s.jobs.snapshots().iter().all(|j| j.state.is_terminal()));
+    }
+}
+
+/// After Quit has begun a switch is refused, the person is told, and nothing was registered.
+#[test]
+fn a_switch_after_quit_is_refused() {
+    let s = stage();
+    s.saves(true).unwrap();
+    let before = noted(&s.login.log);
+    s.ops.quit();
+    assert!(s.saves(false).is_err());
+    assert_eq!(noted(&s.login.log), before);
+}
+
+// ------------------------------------------------------------------------------------------------------- the connection
+
+/// At each connection the shell reads what it draws itself: the power state, the computers to wake and the settings.
+#[test]
+fn a_new_connection_reads_what_the_shell_draws() {
+    let s = stage();
+    let rig = connected_to(s.shell.clone());
+    wait_until("the settings were read", || !noted(&s.login.log).is_empty());
+    let drawn = s.drew();
+    assert!(drawn.iter().any(|d| d.starts_with("power menu")), "{drawn:?}");
+    assert!(drawn.iter().any(|d| d.starts_with("wake menu")), "{drawn:?}");
+    let told = s.front.take();
+    assert!(told.iter().any(|p| matches!(p, Push::Power(_))) && told.iter().any(|p| matches!(p, Push::Wol(_))));
+    assert!(
+        s.shell.call_agent(Request::Settings).is_ok(),
+        "the shell asks this link from now on"
+    );
+    // The votes go to the link too: an item that shows an app raises what the link asks for.
+    s.shell
+        .set_items(vec![ItemSpec::new("p", Metric::Process("busy".into()), Glyph::Number)]);
+    assert_eq!(rig.link.wanted_detail(), LiveDetail::Summary);
+}

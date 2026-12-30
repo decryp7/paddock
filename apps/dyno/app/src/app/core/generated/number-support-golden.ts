@@ -1,4 +1,4 @@
-// Generated from `number_support` (dyno-core). Do not edit: PADDOCK_WRITE_TS=1 cargo test -p dyno-core --lib widgets::number_support.
+// Frozen: written from dyno-core until 30 December 2026. Nothing writes it any more; it goes with the page (roadmap 1706).
 
 export const NUMBER_SUPPORT_GOLDEN = {
   mac: {"formats":["stacked","line"],"labelInIcon":true,"fixed":null,"note":null},

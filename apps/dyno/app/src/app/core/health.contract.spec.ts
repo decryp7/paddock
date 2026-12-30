@@ -1,5 +1,5 @@
 import type { HealthReport } from './api.types';
-import wire from './health.wire.json';
+import wire from '../../../../contract/health.wire.json';
 
 /**
  * The wire contract of `HealthReport.notChecked`. `health.wire.json` is written by the Rust test `tests/wire/health.rs` from the

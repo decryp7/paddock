@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! The wire contract of the tray's availability with the UI. The Rust values serialise into
-//! `app/src/app/core/tray-host.wire.json`; `tray-host.contract.spec.ts` holds the same values as TypeScript literals typed by
+//! `contract/tray-host.wire.json`; `tray-host.contract.spec.ts` holds the same values as TypeScript literals typed by
 //! `api.types.ts` and checks they equal this file. To update it after a deliberate change, run this test with
 //! `DYNO_UPDATE_WIRE_FIXTURE=1` and commit the result together with the TypeScript.
 
@@ -20,7 +20,7 @@ fn sample() -> Value {
 }
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app/src/app/core/tray-host.wire.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contract/tray-host.wire.json")
 }
 
 #[test]

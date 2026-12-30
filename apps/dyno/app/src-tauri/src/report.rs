@@ -3,6 +3,7 @@
 //! Every section reads through a small port (the agent link, a tool runner, a folder) so the tests run on temporary folders and
 //! scripted tools (ER-14); the OS commands run as the standard user, with a timeout, and their output is redacted with the rest.
 
+use crate::front::{Desk, SaveAs};
 use dyno_core::diagnostics::DiagnosticsFiles;
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_paths::{LINUX_UNIT, MAC_LABEL, WINDOWS_SERVICE};
@@ -10,6 +11,7 @@ use dyno_core::helper_wire::HelperStatus;
 use dyno_platform::runner::{tool, Tool, ToolRunner};
 use paddock_diag::{Content, Context, Section, SectionFile, SectionOutput};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,36 +52,37 @@ impl AgentPort for crate::link::AgentLink {
     }
 }
 
-/// The agent link, looked up when a report is made (the link is created after the report's setup, and may be absent in a test place).
-pub struct LazyAgent<R: tauri::Runtime>(pub tauri::AppHandle<R>);
-
-impl<R: tauri::Runtime> LazyAgent<R> {
-    fn link(&self) -> Result<Arc<crate::link::AgentLink>, String> {
-        use tauri::Manager;
-        self.0
-            .try_state::<Arc<crate::link::AgentLink>>()
-            .map(|s| s.inner().clone())
-            .ok_or_else(|| "the agent link is not running".to_string())
-    }
-}
-
-impl<R: tauri::Runtime> AgentPort for LazyAgent<R> {
+/// The link of the running app, looked up when a report is made: a report may be asked for before there is one.
+impl AgentPort for crate::health::Hub {
     fn files(&self) -> Result<DiagnosticsFiles, String> {
-        self.link()?.files()
+        self.link().ok_or(NO_LINK)?.files()
     }
 
     fn helper_status(&self) -> Result<HelperStatus, String> {
-        self.link()?.helper_status()
+        self.link().ok_or(NO_LINK)?.helper_status()
     }
 }
 
-/// The sections of this machine, for the installed app: the agent's files, the helper, the start at login and the install.
-pub fn sections<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Vec<Arc<dyn Section>> {
-    disk_sections(Arc::new(LazyAgent(app.clone())))
+/// Why the agent has no part in a report that is made too early.
+const NO_LINK: &str = "the agent link is not running";
+
+/// Dyno's sections of Report a problem, for this machine: the crash reports of the system, the agent's files, the helper, the start at
+/// login and the install. `paddock_diag`'s own sections come beside them.
+pub fn sections(agent: Arc<dyn AgentPort>) -> Vec<Arc<dyn Section>> {
+    let crashes = crate::crash_reports::CrashReports::new(crate::crash_reports::default_folders());
+    std::iter::once(Arc::new(crashes) as Arc<dyn Section>)
+        .chain(disk_sections(agent))
+        .collect()
 }
 
-fn sections_of<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Vec<Arc<dyn Section>> {
-    sections(app)
+/// This build, as a report names it.
+pub fn app_info() -> paddock_diag::AppInfo {
+    paddock_diag::AppInfo::new(crate::APP_ID, crate::APP_NAME, crate::VERSION, crate::BUILD_COMMIT.unwrap_or(""))
+}
+
+/// The earliest that the question "Dyno does not answer" may come after a window began to load.
+pub fn first_question_after(config: &paddock_startup::Config) -> Duration {
+    config.ready_timeout + config.ask_timeout
 }
 
 /// The numeric id of the account running Dyno (macOS `gui/<uid>` domains), from the owner of the home folder; 0 when unknown.
@@ -184,76 +187,68 @@ pub fn export_cli(args: &[String], app: &paddock_diag::AppInfo) -> Option<i32> {
 
 /// Only one report from the question is written at a time, and the question is not answered again while it is: the save dialog is
 /// modal to nobody, so a second click would open a second dialog.
-static SAVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SAVING: AtomicBool = AtomicBool::new(false);
 
-/// Holds the one save slot; dropping it (also while unwinding from a panic in the report hook) frees the slot.
-struct SavingSlot;
+/// Holds the one save slot; dropping it (also while unwinding from a panic in the report) frees the slot.
+struct SavingSlot<'a>(&'a AtomicBool);
 
-impl Drop for SavingSlot {
+impl Drop for SavingSlot<'_> {
     fn drop(&mut self) {
-        SAVING.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
-impl SavingSlot {
+impl SavingSlot<'_> {
     /// The slot, or `None` when a save is under way.
-    fn take() -> Option<SavingSlot> {
-        if SAVING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            None
-        } else {
-            Some(SavingSlot)
-        }
+    fn take(saving: &AtomicBool) -> Option<SavingSlot<'_>> {
+        (!saving.swap(true, Ordering::SeqCst)).then_some(SavingSlot(saving))
     }
 }
 
-/// Tells the person in a native message that the report could not be saved (the question's own flow has no other place to say it).
-fn tell_failed<R: tauri::Runtime>(app: &tauri::AppHandle<R>, why: &str) {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
-    app.dialog()
-        .message(format!(
-            "The problem report could not be saved.\n\n{why}\n\nChoose a different folder, or try again."
-        ))
-        .title("Dyno could not save the report")
-        .kind(MessageDialogKind::Error)
-        .blocking_show();
+/// "Save a problem report..." of the question that comes when the window doesn't answer: the system's save dialog, on a thread of its own
+/// and never on the stuck window's, then the report as `--export-diagnostics` writes it, with the agent's files when the agent answers.
+///
+/// # Errors
+/// The report could not be written. The person has been told already.
+pub fn save_report_from_question(desk: &dyn Desk, agent: Arc<dyn AgentPort>) -> Result<(), String> {
+    let app = app_info();
+    save_once(&SAVING, desk, &app, |dest, now| {
+        let id = paddock_env::AppId::new(&app.id, &app.name).map_err(|e| e.to_string())?;
+        let dirs = paddock_env::AppDirs::for_app(&id).map_err(|e| e.to_string())?;
+        let mut sections = paddock_diag::builtin::all();
+        sections.extend(disk_sections(agent));
+        // A report the user reads and saves on this machine: private network addresses stay (paddock_diag::Redactor).
+        let redactor = paddock_diag::Redactor::for_machine(&paddock_env::ProcessVars).keep_local_addresses();
+        paddock_diag::export::write(&app, &dirs, &sections, &redactor, dest, now).map(|_| ())
+    })
 }
 
-/// The watchdog question's Save a problem report…: a native save dialog (its own thread, never the stuck window), then the report
-/// as `--export-diagnostics` writes it, plus the agent's files when the agent answers.
-pub fn save_report_from_question<R: tauri::Runtime>(app: &tauri::AppHandle<R>, app_info: &paddock_diag::AppInfo) -> Result<(), String> {
-    let Some(slot) = SavingSlot::take() else {
+fn save_once(
+    saving: &AtomicBool,
+    desk: &dyn Desk,
+    app: &paddock_diag::AppInfo,
+    write: impl FnOnce(&Path, jiff::Timestamp) -> Result<(), String>,
+) -> Result<(), String> {
+    let Some(slot) = SavingSlot::take(saving) else {
         log::info!("A problem report is already being saved; the second request was ignored");
         return Ok(());
     };
-    let outcome = save_report_inner(app, app_info);
+    let now = jiff::Timestamp::now();
+    let chosen = desk.save_as(&SaveAs {
+        title: "Save a problem report".into(),
+        name: paddock_diag::suggested_name(app, now),
+        kind: "Zip archive".into(),
+        extension: "zip".into(),
+    });
+    let outcome = chosen.map_or(Ok(()), |dest| write(&dest, now));
     drop(slot);
     if let Err(why) = &outcome {
-        tell_failed(app, why);
+        desk.tell_error(
+            "Dyno could not save the report",
+            &format!("The problem report could not be saved.\n\n{why}\n\nChoose a different folder, or try again."),
+        );
     }
     outcome
-}
-
-fn save_report_inner<R: tauri::Runtime>(app: &tauri::AppHandle<R>, app_info: &paddock_diag::AppInfo) -> Result<(), String> {
-    use tauri_plugin_dialog::DialogExt;
-    let now = jiff::Timestamp::now();
-    let Some(chosen) = app
-        .dialog()
-        .file()
-        .set_title("Save a problem report")
-        .set_file_name(paddock_diag::suggested_name(app_info, now))
-        .add_filter("Zip archive", &["zip"])
-        .blocking_save_file()
-    else {
-        return Ok(());
-    };
-    let dest = chosen.into_path().map_err(|e| format!("that location cannot be used ({e})"))?;
-    let id = paddock_env::AppId::new(&app_info.id, &app_info.name).map_err(|e| e.to_string())?;
-    let dirs = paddock_env::AppDirs::for_app(&id).map_err(|e| e.to_string())?;
-    let mut sections = paddock_diag::builtin::all();
-    sections.extend(sections_of(app));
-    // A report the user reads and saves on this machine: private network addresses stay (paddock_diag::Redactor).
-    let redactor = paddock_diag::Redactor::for_machine(&paddock_env::ProcessVars).keep_local_addresses();
-    paddock_diag::export::write(app_info, &dirs, &sections, &redactor, &dest, now).map(|_| ())
 }
 
 /// `text` as a report file: JSON when it parses (so the field rules apply key by key), else text.
@@ -583,6 +578,7 @@ impl Section for InstallReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::front::fake::FakeDesk;
     use dyno_core::diagnostics::DiagnosticsFile;
     use dyno_core::helper_wire::HelperState;
     use paddock_diag::{AppInfo, Collected, Redactor};
@@ -693,15 +689,71 @@ mod tests {
 
     #[test]
     fn a_panic_in_the_save_does_not_leave_the_slot_taken() {
-        let first = SavingSlot::take().expect("free at first");
-        assert!(SavingSlot::take().is_none(), "one save at a time");
-        drop(first);
-        let panicked = std::panic::catch_unwind(|| {
-            let _slot = SavingSlot::take().expect("free again");
-            panic!("the report hook panicked");
-        });
+        let saving = AtomicBool::new(false);
+        let desk = FakeDesk::picking("report.zip");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            save_once(&saving, &desk, &app_info(), |_, _| panic!("the report panicked"))
+        }));
         assert!(panicked.is_err());
-        assert!(SavingSlot::take().is_some(), "the slot is free after the panic");
+        assert!(SavingSlot::take(&saving).is_some(), "the slot is free after the panic");
+    }
+
+    #[test]
+    fn the_questions_report_goes_where_the_person_said_and_a_failure_is_told() {
+        let (saving, app) = (AtomicBool::new(false), app_info());
+        let written = std::cell::RefCell::new(Vec::new());
+        let save = |desk: &FakeDesk, answer: Result<(), String>| {
+            save_once(&saving, desk, &app, |dest, _| {
+                written.borrow_mut().push(dest.to_path_buf());
+                answer
+            })
+        };
+        let desk = FakeDesk::picking("report.zip");
+        save(&desk, Ok(())).unwrap();
+        assert_eq!(*written.borrow(), [PathBuf::from("report.zip")]);
+        assert_eq!(desk.take().len(), 1, "only the save dialog");
+        assert_eq!(save(&desk, Err("the disk is full".into())).unwrap_err(), "the disk is full");
+        let did = desk.take();
+        assert!(
+            did[1].starts_with("error: Dyno could not save the report") && did[1].contains("the disk is full"),
+            "{did:?}"
+        );
+        // Cancelled: nothing is written and nothing is said.
+        let desk = FakeDesk::default();
+        save(&desk, Err("never asked".into())).unwrap();
+        assert_eq!((desk.take().len(), written.borrow().len()), (1, 2));
+    }
+
+    #[test]
+    fn a_second_report_is_not_begun_while_one_is_being_saved() {
+        let saving = AtomicBool::new(false);
+        let (outer, inner) = (FakeDesk::picking("a.zip"), FakeDesk::picking("b.zip"));
+        save_once(&saving, &outer, &app_info(), |_, _| {
+            save_once(&saving, &inner, &app_info(), |_, _| panic!("a second report"))
+        })
+        .unwrap();
+        assert!(inner.take().is_empty(), "not even a dialog");
+    }
+
+    #[test]
+    fn a_report_before_there_is_a_link_says_so() {
+        let hub = crate::health::Hub::default();
+        assert_eq!(hub.files().unwrap_err(), NO_LINK);
+        assert_eq!(hub.helper_status().unwrap_err(), NO_LINK);
+        let rig = crate::testrig::connected();
+        hub.attach_link(rig.link.clone());
+        assert!(!hub.files().unwrap().files.is_empty(), "now the agent is asked");
+        assert!(hub.helper_status().is_ok());
+    }
+
+    #[test]
+    fn the_question_never_comes_within_seventy_seconds() {
+        let config = paddock_startup::Config::default();
+        assert!(first_question_after(&config) >= Duration::from_secs(70));
+        assert!(
+            config.pause_gap >= Duration::from_secs(3),
+            "a paused app restarts the clocks instead of asking"
+        );
     }
 
     #[test]

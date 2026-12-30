@@ -1,0 +1,202 @@
+{
+  "linux": {
+    "addedNote": null,
+    "fixed": [
+      {
+        "drawn": "Rate with an arrow",
+        "icon": "network",
+        "metric": "networkUp",
+        "summary": "One picture in every style",
+        "title": "Upload"
+      },
+      {
+        "drawn": "Rate with an arrow",
+        "icon": "network",
+        "metric": "networkDown",
+        "summary": "One picture in every style",
+        "title": "Download"
+      },
+      {
+        "drawn": "Both rates with arrows",
+        "icon": "network",
+        "metric": "networkBoth",
+        "summary": "One picture in every style",
+        "title": "Network"
+      },
+      {
+        "drawn": "Degrees",
+        "icon": "temperature",
+        "metric": "temperature",
+        "summary": "One picture in every style",
+        "title": "Temperature"
+      }
+    ],
+    "styles": [
+      {
+        "format": null,
+        "kind": "lineGraph",
+        "label": "Line graph"
+      },
+      {
+        "format": null,
+        "kind": "verticalBars",
+        "label": "Bars"
+      },
+      {
+        "format": null,
+        "kind": "horizontalMeter",
+        "label": "Meter"
+      },
+      {
+        "format": null,
+        "kind": "ring",
+        "label": "Ring"
+      },
+      {
+        "format": null,
+        "kind": "number",
+        "label": "Number"
+      },
+      {
+        "format": null,
+        "kind": "graphAndNumber",
+        "label": "Graph and number"
+      }
+    ]
+  },
+  "macos": {
+    "addedNote": null,
+    "fixed": [
+      {
+        "drawn": "Rate with an arrow",
+        "icon": "network",
+        "metric": "networkUp",
+        "summary": "One picture in every style",
+        "title": "Upload"
+      },
+      {
+        "drawn": "Rate with an arrow",
+        "icon": "network",
+        "metric": "networkDown",
+        "summary": "One picture in every style",
+        "title": "Download"
+      },
+      {
+        "drawn": "Both rates with arrows",
+        "icon": "network",
+        "metric": "networkBoth",
+        "summary": "One picture in every style",
+        "title": "Network"
+      },
+      {
+        "drawn": "Degrees",
+        "icon": "temperature",
+        "metric": "temperature",
+        "summary": "One picture in every style",
+        "title": "Temperature"
+      }
+    ],
+    "styles": [
+      {
+        "format": null,
+        "kind": "lineGraph",
+        "label": "Line graph"
+      },
+      {
+        "format": null,
+        "kind": "verticalBars",
+        "label": "Bars"
+      },
+      {
+        "format": null,
+        "kind": "horizontalMeter",
+        "label": "Meter"
+      },
+      {
+        "format": null,
+        "kind": "ring",
+        "label": "Ring"
+      },
+      {
+        "format": "stacked",
+        "kind": "number",
+        "label": "Number"
+      },
+      {
+        "format": "line",
+        "kind": "number",
+        "label": "Number, one line"
+      },
+      {
+        "format": null,
+        "kind": "graphAndNumber",
+        "label": "Graph and number"
+      }
+    ]
+  },
+  "windows": {
+    "addedNote": "Windows puts a new icon in the overflow: open it with the ^ (Show hidden icons) on the taskbar. To keep the icon on the taskbar, turn it on in Settings > Personalization > Taskbar > Other system tray icons, or drag it from the overflow onto the taskbar.",
+    "fixed": [
+      {
+        "drawn": "Rate with an arrow",
+        "icon": "network",
+        "metric": "networkUp",
+        "summary": "One picture in every style",
+        "title": "Upload"
+      },
+      {
+        "drawn": "Rate with an arrow",
+        "icon": "network",
+        "metric": "networkDown",
+        "summary": "One picture in every style",
+        "title": "Download"
+      },
+      {
+        "drawn": "Both rates with arrows",
+        "icon": "network",
+        "metric": "networkBoth",
+        "summary": "One picture in every style",
+        "title": "Network"
+      },
+      {
+        "drawn": "Degrees",
+        "icon": "temperature",
+        "metric": "temperature",
+        "summary": "One picture in every style",
+        "title": "Temperature"
+      }
+    ],
+    "styles": [
+      {
+        "format": null,
+        "kind": "lineGraph",
+        "label": "Line graph"
+      },
+      {
+        "format": null,
+        "kind": "verticalBars",
+        "label": "Bars"
+      },
+      {
+        "format": null,
+        "kind": "horizontalMeter",
+        "label": "Meter"
+      },
+      {
+        "format": null,
+        "kind": "ring",
+        "label": "Ring"
+      },
+      {
+        "format": null,
+        "kind": "number",
+        "label": "Number"
+      },
+      {
+        "format": null,
+        "kind": "graphAndNumber",
+        "label": "Graph and number"
+      }
+    ]
+  }
+}

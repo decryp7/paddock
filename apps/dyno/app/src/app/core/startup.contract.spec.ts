@@ -1,5 +1,5 @@
 import type { StartupOverview } from './api.types';
-import wire from './startup.wire.json';
+import wire from '../../../../contract/startup.wire.json';
 
 /**
  * The wire contract of `StartupOverview.signerRead` and `.coverage` and of the appended `StartupLocation` values. `startup.wire.json`

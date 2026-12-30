@@ -20,23 +20,17 @@ paddock-jobs = { path = "../../../../crates/paddock-jobs" }
 # Median, spread and CV of the benchmark repetitions: one implementation, tested once (ER-22).
 paddock-bench = { path = "../../../../crates/paddock-bench" }
 # Widget layouts (family ADR 0035): the closed catalogues of the popup, the dashboard and the menu bar live here.
-paddock-widgets = { path = "../../../../crates/paddock-widgets", features = ["ts"] }
+paddock-widgets = { path = "../../../../crates/paddock-widgets" }
 # Pixels of the tray and menu-bar items (pure Rust, no system libraries).
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
-# TypeScript for the catalogue types (generated into the UI's core/generated/widgets.ts).
-ts-rs = { version = "11.1", optional = true }
 
 [features]
-ts = ["dep:ts-rs"]
 # The in-memory Wake-on-LAN doubles (`wol::fake`). Enable it in [dev-dependencies] only (ADR 0033): a build without test targets then cannot name them.
 test-support = []
 
 [dev-dependencies]
 paddock-limits = { path = "../../../../crates/paddock-limits" }
 postcard.workspace = true
-ts-rs = "11.1"
-# `testing::sync_generated`, the stale-file check of the generated TypeScript.
-paddock-commands = { path = "../../../../crates/paddock-commands", features = ["test-support"] }
 proptest = "1"
 # examples/tray_sheets.rs: PNG output of the design sheets.
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
@@ -55,9 +49,9 @@ workspace = true
 [package.metadata.paddock]
 # What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
 # repository root; `[]` says the blind reads touch no repository file.
-# `tests/wire/main.rs` reads the wire fixtures of the app's core folder.
+# `tests/wire/main.rs` reads the wire fixtures; the golden tests of the widgets read theirs beside them.
 # Root rules (ADR 0116 §6), read site by site: also paths taken from the environment (`HOME`, `XDG_*`, `OUT_DIR`, `CARGO_*`, tool
 # and runtime folders, folders a test passes). None is a repository file outside the globs.
 test-reads = [
-    "apps/dyno/app/src/app/core/*.wire.json",
+    "apps/dyno/contract/*.json",
 ]

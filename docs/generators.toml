@@ -260,18 +260,6 @@ outputs = ["apps/debrief/app/src/app/whats-new/changelog.generated.ts"]
 cost = "fast"
 
 [[generator]]
-id = "ts-dyno-widgets"
-what = "Dyno's widget wire types and golden tables for the UI, generated from dyno-core"
-check = ["cargo", "test", "-p", "dyno-core", "--lib", "widgets::"]
-build = ["cargo", "test", "--no-run", "-p", "dyno-core", "--lib"]
-regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run -p dyno-core --lib widgets::   # in apps/dyno"
-cwd = "apps/dyno"
-paths = ["apps/dyno/crates/dyno-core/**", "apps/dyno/Cargo.lock", "crates/paddock-widgets/**"]
-outputs = ["apps/dyno/app/src/app/core/generated/*.ts"]
-cost = "heavy"
-drift_marker = ["test result: FAILED"]
-
-[[generator]]
 id = "ts-pitwall-widgets"
 what = "Pitwall's widget wire types for the UI, generated from pitwall-core"
 check = ["cargo", "test", "-p", "pitwall-core", "--lib", "widgets::generated"]

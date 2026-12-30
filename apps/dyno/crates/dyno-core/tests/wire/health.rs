@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! The wire shape of `HealthReport` (protocol 8: it gained `not_checked`). Three checks:
-//! - the JSON the webview gets equals `app/src/app/core/health.wire.json`, which `health.contract.spec.ts` checks against
+//! - the JSON the webview gets equals `contract/health.wire.json`, which `health.contract.spec.ts` checks against
 //!   `api.types.ts` (update with `DYNO_UPDATE_WIRE_FIXTURE=1`, and the spec with it);
 //! - the postcard bytes are pinned, so a later field reorder is caught (a deliberate change is a new `PROTOCOL_VERSION`);
 //! - a report written by a protocol-7 peer (no `not_checked`) is refused by the protocol-8 types instead of read wrongly.
@@ -41,7 +41,7 @@ fn report() -> HealthReport {
 #[test]
 fn the_json_fixture_matches_the_rust_type() {
     let now = serde_json::to_value(report()).unwrap();
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app/src/app/core/health.wire.json");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contract/health.wire.json");
     if std::env::var_os("DYNO_UPDATE_WIRE_FIXTURE").is_some() {
         std::fs::write(&path, serde_json::to_string_pretty(&now).unwrap() + "\n").unwrap();
     }

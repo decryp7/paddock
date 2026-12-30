@@ -178,7 +178,8 @@ impl Default for OnceFlag {
     }
 }
 
-static STOP_BEGUN: OnceFlag = OnceFlag::new();
+/// The stop on request of this process ([`quit_and_stop`]).
+pub static STOP_BEGUN: OnceFlag = OnceFlag::new();
 
 /// What the start did about a stop on request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -371,48 +372,109 @@ fn after_the_stop(result: Result<StopReport, String>, took: Duration) -> Option<
     }
 }
 
-/// "Quit and stop measuring", off the UI thread (ER-17): the link stops first (nothing may start another agent), then the service
-/// job and any agent still answering are stopped and read back, then the app quits. A stop that cannot be confirmed says so
-/// with the next step in a message and the app still quits (as a plain Quit would).
-pub fn quit_and_stop<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    use tauri::Manager;
-    if !STOP_BEGUN.claim() {
+/// How long the stop waits for a repair of the service that is running.
+const REPAIR_END_WAIT: Duration = Duration::from_secs(10);
+/// How long one command of the service manager may take during the stop.
+const STOP_COMMAND_LIMIT: Duration = Duration::from_secs(10);
+
+/// What "Quit and stop measuring" does, one step per function, in the order in which [`quit_and_stop`] calls them.
+/// [`ThisDyno`] is the real one.
+pub trait StopSteps {
+    /// The data folder, where the marker is written.
+    fn root(&self) -> std::path::PathBuf;
+    /// How the service's agent is stopped (`None`: no service runs it), or why that is not known.
+    ///
+    /// # Errors
+    /// The service manager could not be asked.
+    fn mechanism(&mut self) -> Result<Option<StopMechanism>, String>;
+    /// Ends the repairs and changes of the service that are running and lets no new one start: the agent must not come back after the
+    /// stop. `false` when one of them did not end in time.
+    fn end_service_work(&mut self) -> bool;
+    /// The link starts no agent from now on, and ends the one that it started itself.
+    fn quit_link(&mut self);
+    /// Stops the agent and looks whether it is gone.
+    ///
+    /// # Errors
+    /// It could not be confirmed, with the next step.
+    fn stop_agent(&mut self, service: Result<Option<StopMechanism>, String>) -> Result<StopReport, String>;
+}
+
+/// [`StopSteps`] for the running app.
+pub struct ThisDyno {
+    /// The link to the agent.
+    pub link: std::sync::Arc<crate::link::AgentLink>,
+    /// The service operations of the app.
+    pub ops: std::sync::Arc<crate::service_ops::ServiceOps>,
+    /// Start at login, as this system does it.
+    pub login: std::sync::Arc<dyn crate::login::LoginSystem>,
+}
+
+impl StopSteps for ThisDyno {
+    fn root(&self) -> std::path::PathBuf {
+        self.link.dirs.root().to_path_buf()
+    }
+    fn mechanism(&mut self) -> Result<Option<StopMechanism>, String> {
+        self.login.service(crate::service_ops::OpCancel::default()).stop_mechanism()
+    }
+    fn end_service_work(&mut self) -> bool {
+        self.ops.quit();
+        self.ops.join_repair(REPAIR_END_WAIT)
+    }
+    fn quit_link(&mut self) {
+        self.link.quit();
+    }
+    fn stop_agent(&mut self, service: Result<Option<StopMechanism>, String>) -> Result<StopReport, String> {
+        let mut sys = self.login.system(Some(STOP_COMMAND_LIMIT));
+        stop_measuring(
+            sys.as_mut(),
+            service,
+            &mut LiveAgent::new(self.link.dirs.clone()),
+            StopTimings::default(),
+        )
+    }
+}
+
+/// "Quit and stop measuring", on a thread of its own (ER-17). First nothing may start another agent (the running service work ends, then
+/// the link), then the service's job and any agent that still answers are stopped and looked at again, then `quit` ends the app. When the
+/// stop can't be confirmed, `tell` shows the message with the next step first and waits until it is read; the app still quits, as with a
+/// plain Quit. Without a link yet (`steps` is `None`) there is nothing to stop and the app just quits.
+///
+/// Only the first call with `begun` ([`STOP_BEGUN`]) does this: a second click, or the menu and the tray together, starts one stop.
+pub fn quit_and_stop<S: StopSteps + Send + 'static>(
+    begun: &OnceFlag,
+    steps: Option<S>,
+    tell: impl FnOnce(&str) + Send + 'static,
+    quit: impl FnOnce() + Send + 'static,
+) {
+    if !begun.claim() {
         log::info!("Quit and stop measuring: already under way");
         return;
     }
-    let app = app.clone();
     let spawned = std::thread::Builder::new().name("dyno-quit-stop".into()).spawn(move || {
-        let Some(link) = app.try_state::<std::sync::Arc<crate::link::AgentLink>>().map(|l| l.inner().clone()) else {
-            paddock_window::tauri::quit(&app);
-            return;
-        };
-        let root = link.dirs.root().to_path_buf();
-        let mechanism = crate::login::platform_service(crate::service_ops::OpCancel::default()).stop_mechanism();
-        log::info!(Service = format!("{mechanism:?}").as_str(); "Quit and stop measuring: begin");
-        // A repair or a switch that is running stops at its next step: the agent must not come back after this stop.
-        let ops = tauri::Manager::state::<crate::service_ops::ServiceOps>(&app);
-        ops.quit();
-        if !ops.join_repair(Duration::from_secs(10)) {
-            log::warn!("The start repair of the service did not stop within 10 s; the stop goes on");
+        if let Some(message) = steps.and_then(|mut steps| stop_all(&mut steps)) {
+            tell(&message);
         }
-        let message = stop_on_request(&root, crate::link::ports::now_ms(), || {
-            link.quit();
-            let mut sys = paddock_service::RealSystem::new().with_timeout(Duration::from_secs(10));
-            stop_measuring(&mut sys, mechanism, &mut LiveAgent::new(link.dirs.clone()), StopTimings::default())
-        });
-        if let Some(message) = message {
-            use tauri_plugin_dialog::DialogExt;
-            app.dialog()
-                .message(message)
-                .title("Quit and stop measuring")
-                .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
-                .blocking_show();
-        }
-        paddock_window::tauri::quit(&app);
+        quit();
     });
     if let Err(e) = spawned {
         log::error!(Error = e.to_string().as_str(); "Quit and stop measuring: the worker could not start");
     }
+}
+
+/// The steps in their order. The answer is the message for the user when the stop is not confirmed.
+fn stop_all(steps: &mut dyn StopSteps) -> Option<String> {
+    let mechanism = steps.mechanism();
+    log::info!(Service = format!("{mechanism:?}").as_str(); "Quit and stop measuring: begin");
+    if !steps.end_service_work() {
+        log::warn!(
+            "The start repair of the service did not stop within {} s; the stop goes on",
+            REPAIR_END_WAIT.as_secs()
+        );
+    }
+    stop_on_request(&steps.root(), crate::link::ports::now_ms(), || {
+        steps.quit_link();
+        steps.stop_agent(mechanism)
+    })
 }
 
 #[cfg(test)]
@@ -995,22 +1057,6 @@ mod tests {
         assert!(live.gone());
     }
 
-    /// The menu bar's entry is wired: the manifest the UI is checked against names its command and the menu, and the Rust side
-    /// registers an action for exactly that id.
-    #[test]
-    fn quit_and_stop_is_in_the_manifest_and_the_shell_knows_its_id() {
-        let manifest: serde_json::Value = serde_json::from_str(crate::MANIFEST).unwrap();
-        let has = |list: &str, key: &str| manifest[list].as_array().unwrap().iter().any(|e| e[key] == QUIT_STOP_COMMAND);
-        assert!(has("commands", "id"), "the command is contributed");
-        assert!(has("menus", "command"), "the command has a menu entry");
-        let lib = include_str!("lib.rs");
-        assert!(
-            lib.contains(".menu_action_without_window(quit::QUIT_STOP_COMMAND"),
-            "the shell runs it with no window open"
-        );
-        assert!(lib.contains("id == quit::QUIT_STOP_ID"), "the tray menu runs it");
-    }
-
     #[test]
     fn an_agent_that_is_already_exiting_is_waited_for_before_the_hidden_agent_error() {
         let dir = temp();
@@ -1050,5 +1096,139 @@ mod tests {
             .ask_to_exit()
             .unwrap_err();
         assert!(e.contains("could not be looked at"), "{e}");
+    }
+
+    /// Steps that write down what was asked of them, and whether the marker was there by then.
+    struct Scripted {
+        root: std::path::PathBuf,
+        did: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        ends_in_time: bool,
+        answer: Result<StopReport, String>,
+    }
+
+    impl Scripted {
+        fn note(&self, what: &str) {
+            let marker = if peek_marker(&self.root).is_some() { "marker" } else { "no marker" };
+            self.did.lock().unwrap().push(format!("{what} ({marker})"));
+        }
+    }
+
+    impl StopSteps for Scripted {
+        fn root(&self) -> std::path::PathBuf {
+            self.root.clone()
+        }
+        fn mechanism(&mut self) -> Result<Option<StopMechanism>, String> {
+            self.note("how the service stops");
+            Err("asked".into())
+        }
+        fn end_service_work(&mut self) -> bool {
+            self.note("end service work");
+            self.ends_in_time
+        }
+        fn quit_link(&mut self) {
+            self.note("quit link");
+        }
+        fn stop_agent(&mut self, service: Result<Option<StopMechanism>, String>) -> Result<StopReport, String> {
+            self.note(&format!("stop agent, service {service:?}"));
+            self.answer.clone()
+        }
+    }
+
+    /// One whole stop over [`Scripted`]; the answer is everything that happened, in order, the message and the quit among it.
+    fn whole_stop(ends_in_time: bool, answer: Result<StopReport, String>) -> Vec<String> {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let did = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let steps = Scripted {
+            root: tmp.path().join("data"),
+            did: did.clone(),
+            ends_in_time,
+            answer,
+        };
+        let (told, (tx, rx)) = (did.clone(), std::sync::mpsc::channel());
+        let begun = OnceFlag::new();
+        quit_and_stop(
+            &begun,
+            Some(steps),
+            move |m| told.lock().unwrap().push(format!("tell {m}")),
+            move || tx.send(()).unwrap(),
+        );
+        paddock_testkit::wait::recv("the app quits", &rx);
+        let did = did.lock().unwrap().clone();
+        did
+    }
+
+    const STOPPED: StopReport = StopReport {
+        service: None,
+        asked: true,
+    };
+
+    const IN_ORDER: [&str; 4] = [
+        "how the service stops (no marker)",
+        "end service work (no marker)",
+        "quit link (marker)",
+        "stop agent, service Err(\"asked\") (marker)",
+    ];
+
+    #[test]
+    fn the_whole_stop_ends_what_could_start_an_agent_then_writes_the_marker_then_stops_and_then_quits() {
+        assert_eq!(whole_stop(true, Ok(STOPPED)), IN_ORDER, "and there is nothing to tell");
+    }
+
+    #[test]
+    fn a_stop_that_is_not_confirmed_or_a_repair_that_goes_on_still_quits_and_the_first_says_why() {
+        let not_confirmed = whole_stop(true, Err("End dyno-agent yourself.".into()));
+        assert_eq!(not_confirmed[..4], IN_ORDER);
+        assert_eq!(
+            not_confirmed[4],
+            "tell Dyno could not confirm that the agent stopped. End dyno-agent yourself."
+        );
+        assert_eq!(
+            whole_stop(false, Ok(STOPPED)),
+            IN_ORDER,
+            "a repair that does not end holds nothing up"
+        );
+    }
+
+    #[test]
+    fn a_second_click_starts_no_second_stop_and_without_a_link_the_app_just_quits() {
+        let begun = OnceFlag::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let quit = |tx: std::sync::mpsc::Sender<()>| move || tx.send(()).unwrap();
+        quit_and_stop(&begun, None::<Scripted>, |m| panic!("nothing to tell: {m}"), quit(tx.clone()));
+        paddock_testkit::wait::recv("the app quits", &rx);
+        quit_and_stop(&begun, None::<Scripted>, |m| panic!("nothing to tell: {m}"), quit(tx));
+        assert!(rx.recv().is_err(), "the second call dropped its quit without using it");
+    }
+
+    /// The real steps: Quit refuses new service work and waits for what runs, and the link ends the agent that this app started.
+    #[test]
+    fn the_real_steps_end_the_service_work_the_link_and_the_agent() {
+        let rig = crate::testrig::connected();
+        let ops = std::sync::Arc::new(crate::service_ops::ServiceOps::default());
+        let mut steps = ThisDyno {
+            link: rig.link.clone(),
+            ops: ops.clone(),
+            login: std::sync::Arc::new(crate::testrig::FakeLogin::new(rig.dir())),
+        };
+        assert_eq!(steps.root(), rig.link.dirs.root());
+        assert_eq!(steps.mechanism(), Ok(None), "the fake's service has no job");
+        let running = ops.begin().unwrap();
+        assert!(steps.end_service_work());
+        assert!(
+            running.is_cancelled() && ops.begin().is_none(),
+            "the running work ends and no new work begins"
+        );
+        steps.quit_link();
+        assert!(!rig.link.connected() && !rig.agent_runs());
+        let nobody = StopReport {
+            service: None,
+            asked: false,
+        };
+        assert_eq!(steps.stop_agent(Ok(None)), Ok(nobody));
+        assert_eq!(
+            steps.stop_agent(Err("not known".into())),
+            Err("not known".into()),
+            "the service's answer counts"
+        );
     }
 }

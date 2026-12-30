@@ -44,7 +44,6 @@ pub type MenuBarView = LayoutView<DynoSurface, MenuBarItem, Span, MenuBarKind>;
 
 /// One surface's layout view.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum SurfaceView {
     /// The tray popup.
@@ -57,7 +56,6 @@ pub enum SurfaceView {
 
 /// An edit of one surface's layout (the variant names the surface).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum SurfaceEdit {
     /// Edit the tray popup.

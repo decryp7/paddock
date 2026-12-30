@@ -5,6 +5,8 @@
 //! ([`Verdict::NamesUnreadable`]) the test cannot say and the caller falls back to the status item's own window (visible, not
 //! occluded, sized). Pure: the windows are read elsewhere (`tray_platform`), so the judgement is testable on any OS.
 
+use crate::tray::Shown;
+
 /// One on-screen window as the window server lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Window {
@@ -49,6 +51,50 @@ pub fn judge(windows: &[Window], control_center_pid: i32, autosave_name: &str) -
     Verdict::NotShown {
         control_center_windows: cc.len(),
     }
+}
+
+/// Whether the item `autosave_name` is on screen: the window list decides, and where it can't say, `own` does (the look at the status
+/// item's own window).
+pub fn item_shown(
+    control_center_pid: Option<i32>,
+    windows: Result<Vec<Window>, String>,
+    autosave_name: &str,
+    own: impl FnOnce() -> Shown,
+) -> Shown {
+    let Some(cc) = control_center_pid else {
+        return Shown::No("ControlCenter is not running".to_string());
+    };
+    let windows = match windows {
+        Ok(windows) => windows,
+        Err(e) => return Shown::No(format!("the window list could not be read: {e}")),
+    };
+    match judge(&windows, cc, autosave_name) {
+        Verdict::Shown => Shown::Yes,
+        Verdict::NotShown { control_center_windows } => Shown::No(format!(
+            "no on-screen Control Center window is named {autosave_name} ({control_center_windows} Control Center window(s); {} on screen)",
+            owners_summary(&windows)
+        )),
+        Verdict::NamesUnreadable => own(),
+    }
+}
+
+/// Facts about the item `autosave_name` for the log: what the window list says, and what the item's `own` window says.
+pub fn item_detail(control_center_pid: Option<i32>, windows: Result<Vec<Window>, String>, autosave_name: &str, own: &Shown) -> String {
+    let window = match own {
+        Shown::Yes => "its own window is visible".to_string(),
+        Shown::No(why) => format!("its own window: {why}"),
+    };
+    let named = windows.map_or_else(
+        |e| format!("window list unreadable ({e})"),
+        |w| match judge(&w, control_center_pid.unwrap_or(-1), autosave_name) {
+            Verdict::Shown => "on-screen Control Center window named after it: yes".to_string(),
+            Verdict::NotShown { control_center_windows } => {
+                format!("on-screen Control Center window named after it: no ({control_center_windows} Control Center windows)")
+            }
+            Verdict::NamesUnreadable => "Control Center's window names are not readable".to_string(),
+        },
+    );
+    format!("{named}; {window}")
 }
 
 /// Whether the window server lists a menu bar at all: a session can be without one (a guest at the login screen, a display asleep),
@@ -161,5 +207,40 @@ mod tests {
     fn unnamed_control_center_windows_cannot_say() {
         assert_eq!(judge(&[win(CC, None, 40.0)], CC, "x"), Verdict::NamesUnreadable);
         assert_eq!(judge(&[], CC, "x"), Verdict::NotShown { control_center_windows: 0 });
+    }
+
+    #[test]
+    fn the_window_list_decides_whether_an_item_is_shown_and_its_own_window_only_when_the_names_cannot_be_read() {
+        let window = |name: Option<&str>| Window {
+            owner_pid: 7,
+            name: name.map(str::to_string),
+            layer: 25,
+            width: 20.0,
+            height: 24.0,
+        };
+        let shown = |pid, windows, own: Shown| item_shown(pid, windows, "dyno-cpu", || own);
+        let never = || Shown::No("not asked".into());
+        assert_eq!(shown(Some(7), Ok(vec![window(Some("dyno-cpu"))]), never()), Shown::Yes);
+        let reason = |s: Shown| match s {
+            Shown::No(why) => why,
+            Shown::Yes => panic!("shown"),
+        };
+        assert!(reason(shown(Some(7), Ok(vec![window(Some("other"))]), Shown::Yes)).contains("is named dyno-cpu"));
+        assert!(reason(shown(None, Ok(vec![]), Shown::Yes)).contains("not running"));
+        assert!(reason(shown(Some(7), Err("refused".into()), Shown::Yes)).contains("refused"));
+        assert_eq!(shown(Some(7), Ok(vec![window(None)]), Shown::Yes), Shown::Yes);
+        assert_eq!(reason(shown(Some(7), Ok(vec![window(None)]), never())), "not asked");
+    }
+
+    #[test]
+    fn the_log_gets_what_the_list_and_the_items_own_window_say() {
+        let own = Shown::No("occluded".into());
+        let text = |windows| item_detail(Some(7), windows, "dyno-cpu", &own);
+        assert_eq!(
+            text(Ok(vec![])),
+            "on-screen Control Center window named after it: no (0 Control Center windows); its own window: occluded"
+        );
+        assert!(text(Err("refused".into())).starts_with("window list unreadable (refused)"));
+        assert!(item_detail(None, Ok(vec![]), "dyno-cpu", &Shown::Yes).ends_with("its own window is visible"));
     }
 }
