@@ -130,6 +130,7 @@ disallowed-methods = [
 # allow-invalid: Clippy does not report a path into a crate that is not in the graph (measured 2026-11-08), and once keyring
 # is back in the graph the path resolves and the ban bites.
 disallowed-types = [
+    { path = "gpui_component::button::Button", reason = "every page has the one button of the design guide: gpui::button::Button" },
     { path = "keyring::Entry", reason = "the macOS Keychain: no shipped process uses it; keep secrets in an owner-only file through paddock-secrets (ADR 0057, rule 72)" },
     { path = "keyring_core::Entry", reason = "the macOS Keychain: no shipped process uses it; keep secrets in an owner-only file through paddock-secrets (ADR 0057, rule 72)" },
     { path = "security_framework::os::macos::keychain::SecKeychain", allow-invalid = true, reason = "the macOS Keychain: no shipped process uses it; keep secrets in an owner-only file through paddock-secrets (ADR 0057, rule 72); allow-invalid: security-framework is empty off Apple targets, so the path does not resolve on the Linux and Windows legs (it resolves on macOS, measured 2026-11-08)" },

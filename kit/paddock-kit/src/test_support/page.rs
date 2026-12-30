@@ -1,4 +1,7 @@
-use gpui::{AnyWindowHandle, Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
+use gpui::{
+    AnyWindowHandle, Bounds, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext,
+};
 use gpui::{point, px, size};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt, TestWindowExt};
 
@@ -117,9 +120,17 @@ impl Page {
         self
     }
 
-    /// Presses keys, one after the other: `"cmd-a backspace"`.
+    /// Presses keys and lets them go, one after the other: `"cmd-a backspace"`.
     pub fn press(&self, keys: &str) -> &Self {
-        self.drawn().simulate_keystrokes(keys);
+        // GPUI wants keys that live as long as the program, as with the names in `bounds`.
+        for key in String::from(keys).leak().split_whitespace() {
+            self.drawn().simulate_keystrokes(key);
+            // A key may close its window, and then nobody hears it go up.
+            if self.cx.windows().contains(&self.window) {
+                let keystroke = Keystroke::parse(key).unwrap_or_else(|e| panic!("{key:?} is no key: {e}"));
+                self.visual().simulate_event(KeyUpEvent { keystroke });
+            }
+        }
         self
     }
 

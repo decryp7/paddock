@@ -1,6 +1,7 @@
 //! Every text can be read, every mark is seen, and the series of a chart are told apart, also by people who see fewer colours. The limits
 //! are the design guide's (section 4), which are WCAG 2's; the formulas are WCAG 2, CIE 1976 and Machado, Oliveira and Fernandes (2009).
 
+use gpui::button::{Face, Kind, State};
 use gpui::theme::{Accent, Look, Scheme, Theme};
 use gpui::{Hsla, Rgba, rgb};
 
@@ -165,6 +166,53 @@ fn marks_and_edges_are_seen() {
         }
         is(1.2, c.skeleton_raised, c.surface_2, "a raised placeholder");
         is(1.05, c.skeleton_raised, c.skeleton_raised_shine, "the shine of a placeholder");
+    }
+}
+
+#[test]
+fn a_button_shows_what_it_is() {
+    let kinds = [Kind::Main, Kind::Ordinary, Kind::Quiet, Kind::Danger];
+    for (scheme, t) in both() {
+        let c = t.colors;
+        for back in [c.bg, c.surface_1, c.surface_2] {
+            // How strong a colour of the button is, seen on its fill, on this surface.
+            let on_fill = |face: Face, front: Hsla| {
+                let fill = back.blend(face.fill);
+                contrast(on(front, fill), plain(fill))
+            };
+            let fill = |face: Face| contrast(on(face.fill, back), plain(back));
+            let ordinary = Face::of(Kind::Ordinary, State::On, &t);
+            for kind in kinds {
+                let works = Face::of(kind, State::On, &t);
+                at_least(4.5, on_fill(works, works.text), &format!("the text of {kind:?}"), scheme);
+                // One that is off never stands out more than one that works.
+                let off = Face::of(kind, State::Off, &t);
+                assert!(fill(off) <= fill(ordinary), "{scheme:?}: the fill of {kind:?} that is off");
+                assert!(
+                    on_fill(off, off.text) < on_fill(works, works.text),
+                    "{scheme:?}: the text of {kind:?} that is off"
+                );
+            }
+            let chosen = Face::of(Kind::Ordinary, State::Chosen, &t);
+            at_least(4.5, on_fill(chosen, chosen.text), "the text of the chosen one", scheme);
+            at_least(3.0, contrast(plain(chosen.edge), plain(back)), "the ring of the chosen one", scheme);
+            at_least(
+                3.0,
+                contrast(plain(chosen.edge), plain(ordinary.fill)),
+                "the ring against the others",
+                scheme,
+            );
+            assert!(chosen.weight > ordinary.weight);
+        }
+        let off = Face::of(Kind::Main, State::Off, &t);
+        for back in [c.surface_1, c.surface_2] {
+            at_least(
+                3.0,
+                contrast(on(off.text, back), plain(back)),
+                "the text of a main button that is off",
+                scheme,
+            );
+        }
     }
 }
 

@@ -15,7 +15,7 @@ test-reads = ["kit/**", "apps/*/paddock.ci.json", "docs/repo-graph.toml"]
 
 [features]
 # Page objects for tests of windows in memory. Never in a shipped program.
-test-support = ["dep:futures", "dep:image", "gpui/test-support", "gpui_platform/test-support", "gpui-kit/test-support"]
+test-support = ["dep:futures", "dep:image", "dep:paddock-env", "dep:paddock-testkit", "gpui/test-support", "gpui_platform/test-support", "gpui-kit/test-support"]
 # GPUI's own count of what stays in memory. Without it the leak tests would see nothing.
 leak-detection = ["test-support", "gpui/leak-detection"]
 
@@ -31,9 +31,17 @@ icu_locale_core.workspace = true
 image = { workspace = true, optional = true }
 jiff.workspace = true
 log.workspace = true
+paddock-env = { workspace = true, optional = true }
+paddock-testkit = { workspace = true, optional = true }
 serde.workspace = true
 sys-locale.workspace = true
 toml.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
 
 [dev-dependencies]
 futures.workspace = true

@@ -5473,9 +5473,13 @@ dependencies = [
  "image",
  "jiff 0.2.46",
  "log",
+ "objc2-foundation 0.3.2",
+ "paddock-env",
+ "paddock-testkit",
  "serde",
  "sys-locale",
  "toml 0.9.12+spec-1.1.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

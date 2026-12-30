@@ -4,15 +4,18 @@
 extern crate paddock_kit as gpui;
 
 use gpui::font::{MONO, SANS};
-use gpui::test_support::pictures::{Studio, run};
+use gpui::test_support::pictures::{NotMeasured, Studio, run};
 use gpui::theme::{Accent, Look};
 use gpui::{Font, FontStyle, FontWeight, font};
 
 fn main() {
-    run(&[("every_weight_is_a_file_of_its_own", every_weight_is_a_file_of_its_own)]);
+    run(
+        env!("CARGO_PKG_NAME"),
+        &[("every_weight_is_a_file_of_its_own", every_weight_is_a_file_of_its_own)],
+    );
 }
 
-fn every_weight_is_a_file_of_its_own() {
+fn every_weight_is_a_file_of_its_own() -> Result<(), NotMeasured> {
     let mut studio = Studio::new(Look::new(Accent::GRAPHITE), ());
     studio.update(|cx| {
         let of = |font: Font| cx.text_system().resolve_font(&font);
@@ -35,4 +38,5 @@ fn every_weight_is_a_file_of_its_own() {
         // The test can see a weight without a file: there is none for the thinnest, so it takes the nearest.
         assert_eq!(sans(FontWeight::THIN), faces[0]);
     });
+    Ok(())
 }

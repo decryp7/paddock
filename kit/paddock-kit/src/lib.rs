@@ -8,8 +8,10 @@ pub use gpui_kit::*;
 #[doc(hidden)]
 pub use crate as gpui;
 
+pub mod button;
 pub mod font;
 pub mod number;
+pub mod path;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub mod text;

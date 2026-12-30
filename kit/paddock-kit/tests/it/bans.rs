@@ -41,3 +41,6 @@ fn headless() {
 fn current_platform() {
     drop(gpui::platform::current_platform(true));
 }
+
+#[expect(clippy::disallowed_types, reason = "shows that the ban holds")]
+fn kit_button(_: gpui::component::button::Button) {}

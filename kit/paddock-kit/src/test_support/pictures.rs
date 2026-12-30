@@ -8,8 +8,9 @@ use gpui::{
 };
 use gpui_kit::test::TestWindowExt;
 use image::RgbaImage;
+use paddock_env::not_measured::{GROUP_VAR, Record, append, path_from_env};
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// A program that draws off the screen.
@@ -45,7 +46,13 @@ impl Studio {
         width: f32,
         height: f32,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
-    ) -> RgbaImage {
+    ) -> Result<RgbaImage, NotMeasured> {
+        let next = "run it where GPUI can draw off the screen";
+        match gpui_platform::current_headless_renderer() {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(NotMeasured::new("GPUI draws no window off the screen on this system", next)),
+            Err(e) => return Err(NotMeasured::new(format!("no graphics driver can draw: {e:#}"), next)),
+        }
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(height)));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -58,7 +65,7 @@ impl Studio {
             .expect("a window in memory opens at once")
             .expect("the window opens");
         self.cx.simulate_window_scale_factor_change(window, 2.0);
-        self.draw(window)
+        Ok(self.draw(window))
     }
 
     #[expect(clippy::expect_used, reason = "a test ends at its first fault")]
@@ -82,41 +89,115 @@ pub fn difference(a: &RgbaImage, b: &RgbaImage) -> usize {
     a.pixels().zip(b.pixels()).filter(|(x, y)| x != y).count()
 }
 
-/// Compares a picture with `<folder>/<system>/<name>.png`. With `UPDATE_PICTURES=1` it stores the picture instead. A picture that differs
-/// goes to `out`, the folder `CARGO_TARGET_TMPDIR` of the test program.
-///
-/// `None` when this system has no stored pictures: then nothing was compared.
+/// What [`compare`] found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Found {
+    /// The picture is the stored one.
+    Same,
+    /// It was stored now, as `UPDATE_PICTURES` asked.
+    Stored,
+    /// So many pixels differ. The new picture lies there.
+    Differs(usize, PathBuf),
+    /// It has only so many colours: nobody drew the window.
+    NotDrawn(usize),
+    /// This picture isn't stored, or can't be read.
+    Unreadable(String),
+    /// This system has no stored pictures at all.
+    NoPictures,
+}
+
+impl Found {
+    /// Ends the test when the picture is wrong. Without stored pictures nothing was compared, and the test says so.
+    pub fn check(self, name: &str) -> Result<(), NotMeasured> {
+        match self {
+            Self::Same | Self::Stored => Ok(()),
+            Self::NoPictures => Err(NotMeasured::new(
+                "this system has no stored pictures",
+                "store them with UPDATE_PICTURES=1 and look at them",
+            )),
+            wrong => panic!("{name}: {wrong:?}. UPDATE_PICTURES=1 stores the new one; look at it then"),
+        }
+    }
+}
+
+/// Compares a picture with `<folder>/<system>/<name>.png`, or stores it there. A picture that differs goes to `out`, the folder
+/// `CARGO_TARGET_TMPDIR` of the test program.
 #[expect(clippy::expect_used, reason = "a test ends at its first fault")]
 #[must_use]
-pub fn compare(folder: &Path, out: &Path, name: &str, now: &RgbaImage) -> Option<()> {
+pub fn compare(folder: &Path, out: &Path, name: &str, now: &RgbaImage, store: bool) -> Found {
     let colors = now.pixels().map(|p| p.0).collect::<HashSet<_>>().len();
-    assert!(colors > 64, "{name} has only {colors} colours: the window was not drawn");
+    if colors <= 64 {
+        return Found::NotDrawn(colors);
+    }
     let folder = folder.join(std::env::consts::OS);
     let stored = folder.join(format!("{name}.png"));
-    if std::env::var_os("UPDATE_PICTURES").is_some() {
+    if store {
         std::fs::create_dir_all(&folder).expect("the folder for pictures can be made");
         now.save(&stored).expect("the picture can be stored");
         println!("{}: stored", stored.display());
-        return Some(());
+        return Found::Stored;
     }
     if !folder.exists() {
-        return None;
+        return Found::NoPictures;
     }
-    let old = image::open(&stored)
-        .unwrap_or_else(|e| panic!("{}: {e}; UPDATE_PICTURES=1 stores it", stored.display()))
-        .into_rgba8();
-    let differs = difference(&old, now);
-    if differs > 0 {
-        let at = out.join(format!("{name}-now.png"));
-        now.save(&at).expect("the picture can be stored");
-        panic!("{name}: {differs} pixels differ; stored {}, now {}", stored.display(), at.display());
+    let old = match image::open(&stored) {
+        Ok(old) => old.into_rgba8(),
+        Err(e) => return Found::Unreadable(format!("{}: {e}", stored.display())),
+    };
+    match difference(&old, now) {
+        0 => Found::Same,
+        differs => {
+            let at = out.join(format!("{name}-now.png"));
+            now.save(&at).expect("the picture can be stored");
+            Found::Differs(differs, at)
+        }
     }
-    Some(())
 }
 
+/// Whether the person asked to store the pictures, with `UPDATE_PICTURES=1`.
+pub fn storing() -> bool {
+    std::env::var_os("UPDATE_PICTURES").is_some()
+}
+
+/// Why a test could not look, and what to do.
+#[derive(Debug)]
+pub struct NotMeasured {
+    why: String,
+    next: String,
+}
+
+impl NotMeasured {
+    /// With the reason and the next step.
+    pub fn new(why: impl Into<String>, next: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            next: next.into(),
+        }
+    }
+
+    /// Notes it for the gate. `paddock_testkit::not_measured!` takes the name of the test from its thread, and these run on the main one.
+    #[expect(clippy::expect_used, reason = "a gate that can't be told must not count the test as passed")]
+    fn record(self, package: &str, test: &str) {
+        let record = Record {
+            test: test.into(),
+            package: package.into(),
+            reason: self.why,
+            next: self.next,
+            group: std::env::var(GROUP_VAR).unwrap_or_default(),
+        };
+        println!("{}", paddock_testkit::not_measured::line(&record));
+        if let Some(file) = path_from_env() {
+            append(&file, &record).expect("the file that the gate reads can be written");
+        }
+    }
+}
+
+/// One test for [`run`].
+pub type Test = fn() -> Result<(), NotMeasured>;
+
 /// The `main` of a test program that needs the main thread. It answers cargo-nextest and `cargo test` as Rust's own does: `--list` names the
-/// tests, a name runs those that hold it, with `--exact` only that one.
-pub fn run(tests: &[(&str, fn())]) {
+/// tests, a name runs those that hold it, with `--exact` only that one. `package` is the caller's `CARGO_PKG_NAME`.
+pub fn run(package: &str, tests: &[(&str, Test)]) {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
     if has("--list") {
@@ -129,7 +210,46 @@ pub fn run(tests: &[(&str, fn())]) {
     let wanted = args.iter().find(|a| !a.starts_with('-'));
     let chosen = |name: &str| wanted.is_none_or(|w| if has("--exact") { name == w } else { name.contains(w.as_str()) });
     for (name, test) in tests.iter().filter(|(name, _)| chosen(name)) {
-        test();
-        println!("test {name} ... ok");
+        match test() {
+            Ok(()) => println!("test {name} ... ok"),
+            Err(why) => why.record(package, name),
+        }
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a test ends at its first fault")]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    /// Every way that a picture can be wrong, through [`compare`] itself.
+    #[test]
+    fn a_wrong_picture_is_never_the_same() {
+        let (stored, out) = (
+            paddock_testkit::scratch::canonical_tempdir(),
+            paddock_testkit::scratch::canonical_tempdir(),
+        );
+        let compare = |name, picture: &RgbaImage, store| compare(stored.path(), out.path(), name, picture, store);
+        let drawn = RgbaImage::from_fn(20, 20, |x, y| Rgba([x as u8, y as u8, 0, 255]));
+        assert_eq!(compare("page", &drawn, false), Found::NoPictures);
+        assert!(Found::NoPictures.check("page").is_err());
+        assert_eq!(compare("page", &drawn, true), Found::Stored);
+        assert_eq!(compare("page", &drawn, false), Found::Same);
+
+        let mut changed = drawn.clone();
+        changed.put_pixel(3, 4, Rgba([3, 4, 1, 255]));
+        let at = out.path().join("page-now.png");
+        assert_eq!(compare("page", &changed, false), Found::Differs(1, at.clone()));
+        assert_eq!(image::open(at).unwrap().into_rgba8(), changed);
+        let empty = RgbaImage::new(20, 20);
+        assert_eq!(compare("page", &empty, false), Found::NotDrawn(1));
+        assert!(matches!(compare("other", &drawn, false), Found::Unreadable(_)));
+    }
+
+    #[test]
+    #[should_panic(expected = "page: Differs")]
+    fn a_picture_that_differs_ends_the_test() {
+        drop(Found::Differs(1, PathBuf::new()).check("page"));
     }
 }

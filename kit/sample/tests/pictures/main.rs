@@ -5,29 +5,26 @@ extern crate paddock_kit as gpui;
 
 use gpui::AppContext;
 use gpui::test_support::image::RgbaImage;
-use gpui::test_support::pictures::{Studio, compare, difference, run};
+use gpui::test_support::pictures::{NotMeasured, Studio, compare, difference, run, storing};
 use gpui::theme::{Accent, Density, Look, Scheme, Shade};
 use paddock_sample::Page;
 use std::path::Path;
 
 fn main() {
-    if cfg!(windows) && !std::env::args().any(|a| a == "--list") {
-        paddock_testkit::not_measured!(
-            "GPUI draws no window off the screen on Windows",
-            "look at the pictures of macOS and Linux"
-        );
-    }
-    run(&[
-        ("the_first_page_looks_as_stored", the_first_page_looks_as_stored),
-        ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
-    ]);
+    run(
+        env!("CARGO_PKG_NAME"),
+        &[
+            ("the_first_page_looks_as_stored", the_first_page_looks_as_stored),
+            ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
+        ],
+    );
 }
 
-fn first_page(look: Look) -> RgbaImage {
+fn first_page(look: Look) -> Result<RgbaImage, NotMeasured> {
     Studio::new(look, gpui::assets::Assets).shoot(1200.0, 940.0, |window, cx| cx.new(|cx| Page::new(window, cx)))
 }
 
-fn the_first_page_looks_as_stored() {
+fn the_first_page_looks_as_stored() -> Result<(), NotMeasured> {
     let look = Look::new(Accent::GRAPHITE);
     let looks = [
         ("first-page-dark", look),
@@ -47,19 +44,16 @@ fn the_first_page_looks_as_stored() {
         ),
     ];
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pictures");
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR"));
     for (name, look) in looks {
-        if compare(&folder, Path::new(env!("CARGO_TARGET_TMPDIR")), name, &first_page(look)).is_none() {
-            paddock_testkit::not_measured!(
-                "this system has no stored pictures",
-                "store them with UPDATE_PICTURES=1 and look at them"
-            );
-        }
+        compare(&folder, out, name, &first_page(look)?, storing()).check(name)?;
     }
+    Ok(())
 }
 
-fn a_planted_colour_turns_the_picture_red() {
+fn a_planted_colour_turns_the_picture_red() -> Result<(), NotMeasured> {
     let look = Look::new(Accent::GRAPHITE);
-    let (once, again) = (first_page(look), first_page(look));
+    let (once, again) = (first_page(look)?, first_page(look)?);
     assert_eq!(difference(&once, &again), 0, "the same look gives two pictures");
     // One step of blue in the accent.
     let accent = Accent {
@@ -70,7 +64,8 @@ fn a_planted_colour_turns_the_picture_red() {
         ..Accent::GRAPHITE
     };
     assert!(
-        difference(&once, &first_page(Look { accent, ..look })) > 0,
+        difference(&once, &first_page(Look { accent, ..look })?) > 0,
         "another colour was not seen"
     );
+    Ok(())
 }

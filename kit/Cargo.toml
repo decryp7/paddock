@@ -14,6 +14,7 @@ publish = false
 paddock-desktop = { path = "paddock-desktop" }
 paddock-kit = { path = "paddock-kit" }
 # The shared crates, without their `tauri` feature.
+paddock-env = { path = "../crates/paddock-env" }
 paddock-testkit = { path = "../crates/paddock-testkit" }
 paddock-dialogs = { path = "../crates/paddock-dialogs" }
 # GPUI and GPUI Kit: only `paddock-kit` may name them, everybody else gets them from it. All three move together, in a commit of their own.
@@ -33,10 +34,12 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 futures = "0.3"
 log = { version = "0.4", features = ["std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSLocale", "NSString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAnimation", "NSResponder", "NSView", "NSWindow"] }
 raw-window-handle = "0.6"
 sys-locale = "0.3"
 serde = { version = "1", features = ["derive"] }
+windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
 
 [workspace.lints.rust]

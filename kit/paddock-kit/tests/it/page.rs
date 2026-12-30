@@ -1,5 +1,5 @@
 use futures::FutureExt;
-use gpui::component::button::Button;
+use gpui::button::{Button, Kind};
 use gpui::component::input::{Input, InputState};
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
@@ -20,7 +20,7 @@ impl Render for Form {
         div()
             .size_full()
             .child(Input::new(&self.name))
-            .child(Button::new("save").label("Save it").on_click(cx.listener(|form, _, _, cx| {
+            .child(Button::new("save", Kind::Main, "Save it").on_click(cx.listener(|form, _, _, cx| {
                 form.saved += 1;
                 cx.notify();
             })))
@@ -33,7 +33,7 @@ impl Render for Form {
             )
             .children(
                 self.twice
-                    .then(|| [Button::new("one").label("Same"), Button::new("two").label("Same")])
+                    .then(|| ["one", "two"].map(|id| Button::new(id, Kind::Ordinary, "Same")))
                     .into_iter()
                     .flatten(),
             )

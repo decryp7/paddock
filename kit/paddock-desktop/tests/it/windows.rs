@@ -86,6 +86,27 @@ fn a_window_closes_also_while_it_opens(cx: &mut TestAppContext) {
     assert_eq!(cx.windows(), [cx.read(|cx| windows::get("main", cx)).unwrap()]);
 }
 
+/// Nobody holds the answer of `show`, and the window is closed after each number of steps while it opens.
+#[gpui::test(iterations = 20)]
+fn a_window_closed_while_it_opens_never_stays(cx: &mut TestAppContext) {
+    let cx = app(cx);
+    for steps in 0..10 {
+        drop(cx.update(show));
+        for _ in 0..steps {
+            cx.executor().tick();
+        }
+        cx.update(|cx| windows::close("main", cx));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 0, "after {steps} steps");
+    }
+}
+
+#[test]
+fn a_failure_keeps_its_cause() {
+    let failed = OpenError::Failed(std::sync::Arc::new(anyhow::anyhow!("no display")));
+    assert_eq!(std::error::Error::source(&failed).unwrap().to_string(), "no display");
+}
+
 #[gpui::test(iterations = 20)]
 fn a_name_belongs_to_one_type_of_view(cx: &mut TestAppContext) {
     struct Other;

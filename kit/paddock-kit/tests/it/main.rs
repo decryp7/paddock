@@ -10,4 +10,5 @@ mod contrast;
 mod folder;
 mod glob;
 mod page;
+mod parts;
 mod theme;

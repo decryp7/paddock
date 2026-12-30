@@ -1,4 +1,4 @@
-//! Numbers, sizes and dates as the user's region writes them.
+//! Numbers, sizes and dates as the system's setting for formats asks.
 
 use gpui::{App, Global};
 use icu_datetime::fieldsets::{T, YMD, YMDT};
@@ -8,6 +8,9 @@ use icu_decimal::DecimalFormatter;
 use icu_decimal::input::Decimal;
 use icu_locale_core::Locale;
 use jiff::civil;
+use system::Formats;
+
+mod system;
 
 /// Which thousand a size counts in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,8 +21,9 @@ pub enum Thousand {
     Memory,
 }
 
-/// How a region writes numbers, sizes and dates.
+/// How the user's region writes numbers, sizes and dates.
 pub struct Region {
+    /// The region of the dates.
     name: String,
     number: DecimalFormatter,
     date: DateTimeFormatter<YMD>,
@@ -44,11 +48,17 @@ impl std::error::Error for UnknownRegion {}
 impl Region {
     /// The region with this name, such as `en-GB`.
     pub fn new(name: &str) -> Result<Self, UnknownRegion> {
-        let unknown = |_| UnknownRegion(name.to_owned());
-        let locale: Locale = name.parse().map_err(|_| UnknownRegion(name.to_owned()))?;
+        Self::of(name, name)
+    }
+
+    /// Numbers of one region and dates of another: Linux has a setting for each.
+    fn of(numbers: &str, dates: &str) -> Result<Self, UnknownRegion> {
+        let read = |name: &str| name.parse::<Locale>().map_err(|_| UnknownRegion(name.to_owned()));
+        let (number, locale) = (read(numbers)?, read(dates)?);
+        let unknown = |_| UnknownRegion(dates.to_owned());
         Ok(Self {
             name: locale.to_string(),
-            number: DecimalFormatter::try_new((&locale).into(), Default::default()).map_err(|_| UnknownRegion(name.to_owned()))?,
+            number: DecimalFormatter::try_new((&number).into(), Default::default()).map_err(|_| UnknownRegion(numbers.to_owned()))?,
             date: DateTimeFormatter::try_new((&locale).into(), YMD::medium()).map_err(unknown)?,
             time: NoCalendarFormatter::try_new((&locale).into(), T::hm()).map_err(unknown)?,
             date_time: DateTimeFormatter::try_new((&locale).into(), YMD::medium().with_time_hm()).map_err(unknown)?,
@@ -60,15 +70,26 @@ impl Region {
         cx.global()
     }
 
-    /// The system's region, or British English with a line in the log when the system names none that can be used.
+    /// The region of the system's setting for formats, which is not its language. A line in the log says when that isn't known.
     pub(crate) fn of_system() -> Self {
-        let system = sys_locale::get_locale();
-        match system.as_deref().map(Region::new) {
-            Some(Ok(region)) => return region,
-            Some(Err(e)) => log::warn!("{e}; en-GB is used"),
-            None => log::warn!("the system names no region; en-GB is used"),
+        let (region, unknown) = Self::choose(&system::formats(), sys_locale::get_locale());
+        if let Some(why) = unknown {
+            log::warn!("{why}");
         }
-        Self::british()
+        region
+    }
+
+    /// The region for what the system answers. When a format isn't known, the language stands in, and then British English; the second value
+    /// says so.
+    fn choose(formats: &Formats, language: Option<String>) -> (Self, Option<String>) {
+        let usable = |answer: &Option<String>| answer.as_deref().and_then(system::name).filter(|n| Self::new(n).is_ok());
+        let [numbers, dates] = [&formats.numbers, &formats.dates].map(usable);
+        let known = numbers.is_some() && dates.is_some();
+        let instead = usable(&language).unwrap_or_else(|| "en-GB".into());
+        let why = (!known).then(|| format!("the system's formats are not known ({formats:?}); {instead} is used"));
+        let [numbers, dates] = [numbers, dates].map(|n| n.unwrap_or_else(|| instead.clone()));
+        // Each name was tried above.
+        (Self::of(&numbers, &dates).unwrap_or_else(|_| Self::british()), why)
     }
 
     #[expect(
@@ -87,7 +108,12 @@ impl Region {
     /// A number with this many digits behind the decimal sign; `–` when it is no number.
     pub fn number(&self, value: f64, digits: usize) -> String {
         // The text of a finite number is always read.
-        let read = |v: f64| format!("{v:.digits$}").parse::<Decimal>().ok();
+        let read = |v: f64| {
+            let text = format!("{v:.digits$}");
+            // -0.004 with two digits is 0.00, without a sign.
+            let zero = !text.contains(|c: char| ('1'..='9').contains(&c));
+            text.trim_start_matches(if zero { "-" } else { "" }).parse::<Decimal>().ok()
+        };
         let Some(value) = value.is_finite().then_some(value).and_then(read) else {
             return "–".into();
         };
@@ -164,6 +190,47 @@ fn clock(time: civil::Time) -> Time {
 #[allow(clippy::unwrap_used, reason = "a test ends at its first fault")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_and_dates_follow_the_formats_and_not_the_language() {
+        let at = date(2026, 12, 30).at(15, 4, 0, 0);
+        let of = |numbers: &str, dates: &str, language: &str| {
+            let some = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+            let formats = Formats {
+                numbers: some(numbers),
+                dates: some(dates),
+            };
+            let (r, why) = Region::choose(&formats, some(language));
+            (r.number(1234.5, 1), r.date(at.date()), why.is_none())
+        };
+        let (german, british) = (("1.234,5", "30.12.2026"), ("1,234.5", "30 Dec 2026"));
+        let table = [
+            // Windows, macOS and Linux; the last with one setting for each.
+            (("de-DE", "de-DE", "en-US"), german, true),
+            (("de_DE", "de_DE", "en-US"), german, true),
+            (("de_DE.UTF-8", "en_GB.UTF-8", "en-US"), ("1.234,5", "30 Dec 2026"), true),
+            // English as the language and Germany as the region, as macOS writes it in two ways.
+            (("en_DE", "en_DE", "en-US"), ("1.234,5", "30 Dec 2026"), true),
+            (("en_US@rg=dezzzz", "en_US@rg=dezzzz", "en-US"), ("1.234,5", "30 Dec 2026"), true),
+            (("en_GB@calendar=gregorian", "en_GB@calendar=gregorian", "de"), british, true),
+            // Not known: the language, then British English.
+            (("", "", "de-DE"), german, false),
+            (("C", "C.UTF-8", "de-DE"), german, false),
+            (("de_DE", "POSIX", "en-GB"), ("1.234,5", "30 Dec 2026"), false),
+            (("not a region", "", ""), british, false),
+        ];
+        for ((numbers, dates, language), (number, day), known) in table {
+            let want = (number.to_owned(), day.to_owned(), known);
+            assert_eq!(of(numbers, dates, language), want, "{numbers:?}, {dates:?}, {language:?}");
+        }
+    }
+
+    #[test]
+    fn zero_has_no_sign() {
+        let r = Region::british();
+        let of = [(-0.004, 2), (-0.0, 0), (-0.4, 0), (-0.006, 2)].map(|(v, digits)| r.number(v, digits));
+        assert_eq!(of, ["0.00", "0", "0", "-0.01"]);
+    }
     use jiff::civil::date;
 
     #[test]

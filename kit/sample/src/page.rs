@@ -1,14 +1,15 @@
 //! The first page: text, buttons, fields, states, numbers and colours, in both schemes and three densities.
 
 use crate::card::{card, column, hero, row, status, text};
-use gpui::component::button::{Button, ButtonVariants};
+use gpui::button::{Button, Kind};
 use gpui::component::checkbox::Checkbox;
 use gpui::component::input::{Input, InputState};
 use gpui::component::scroll::ScrollableElement;
 use gpui::component::switch::Switch;
-use gpui::component::{Disableable, Icon, IconName, Selectable};
+use gpui::component::{Icon, IconName};
 use gpui::font::MONO;
 use gpui::number::{Region, Thousand};
+use gpui::path::path;
 use gpui::theme::{Density, Look, Scheme, TextSize, Theme, apply};
 use gpui::{
     App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div,
@@ -65,16 +66,10 @@ impl Render for Page {
     }
 }
 
-/// A button in the height of the density.
-fn button(id: &'static str, label: &'static str, cx: &App) -> Button {
-    Button::new(id).label(label).h(Theme::get(cx).density.button_height)
-}
-
 /// A button that puts another look into use.
-fn choice(id: &'static str, label: &'static str, now: Look, then: Look, cx: &App) -> impl IntoElement {
-    button(id, label, cx)
-        .outline()
-        .selected(now == then)
+fn choice(id: &'static str, label: &'static str, now: Look, then: Look) -> impl IntoElement {
+    Button::new(id, Kind::Ordinary, label)
+        .chosen(now == then)
         .on_click(move |_, _, cx| apply(then, cx))
 }
 
@@ -95,14 +90,14 @@ fn header(cx: &App) -> impl IntoElement {
         .child(title)
         .child(
             row(t.space.s1)
-                .child(choice("dark", "Dark", now, scheme(Scheme::Dark), cx))
-                .child(choice("light", "Light", now, scheme(Scheme::Light), cx)),
+                .child(choice("dark", "Dark", now, scheme(Scheme::Dark)))
+                .child(choice("light", "Light", now, scheme(Scheme::Light))),
         )
         .child(
             row(t.space.s1)
-                .child(choice("comfortable", "Comfortable", now, density(Density::Comfortable), cx))
-                .child(choice("standard", "Standard", now, density(Density::Standard), cx))
-                .child(choice("compact", "Compact", now, density(Density::Compact), cx)),
+                .child(choice("comfortable", "Comfortable", now, density(Density::Comfortable)))
+                .child(choice("standard", "Standard", now, density(Density::Standard)))
+                .child(choice("compact", "Compact", now, density(Density::Compact))),
         )
 }
 
@@ -140,11 +135,11 @@ impl Page {
         let t = *Theme::get(cx);
         let buttons = row(t.space.s2)
             .flex_wrap()
-            .child(button("save", "Save changes", cx).primary())
-            .child(button("export", "Export", cx))
-            .child(button("cancel", "Cancel", cx).ghost())
-            .child(button("delete", "Delete", cx).danger())
-            .child(button("off", "Not now", cx).disabled(true));
+            .child(Button::new("save", Kind::Main, "Save changes"))
+            .child(Button::new("export", Kind::Ordinary, "Export"))
+            .child(Button::new("cancel", Kind::Quiet, "Cancel"))
+            .child(Button::new("delete", Kind::Danger, "Delete"))
+            .child(Button::new("off", Kind::Ordinary, "Not now").off(true));
         let switches = row(t.space.s6)
             .child(
                 Checkbox::new("remember")
@@ -202,7 +197,7 @@ impl Page {
             0 => "The server did not answer.".into(),
             n => format!("The server did not answer. Tried again: {n}"),
         };
-        let retry = button("retry", "Try again", cx).on_click(cx.listener(|page, _, _, cx| {
+        let retry = Button::new("retry", Kind::Ordinary, "Try again").on_click(cx.listener(|page, _, _, cx| {
             page.tries += 1;
             cx.notify();
         }));
@@ -264,7 +259,7 @@ fn table(cx: &App) -> impl IntoElement {
             .h(t.density.row_height)
             .border_t_1()
             .border_color(t.colors.hairline)
-            .child(name.flex_1().min_w(px(0.0)).truncate())
+            .child(name.flex_1().min_w(px(0.0)))
             .child(div().w(px(80.0)).flex().justify_end().child(size))
             .child(div().w(px(96.0)).flex().justify_end().child(day))
     };
@@ -281,9 +276,9 @@ fn table(cx: &App) -> impl IntoElement {
         ("traces/startup.bin", 640_000_000, 28),
         ("notes.md", 912, 24),
     ];
-    let lines = files.map(|(path, bytes, day)| {
+    let lines = files.map(|(name, bytes, day)| {
         line(
-            div().font_family(MONO).text_size(t.text.label.size).child(path),
+            div().text_size(t.text.label.size).child(path(name, name)),
             r.size(bytes, Thousand::Storage),
             r.date(date(2026, 12, day)),
         )
