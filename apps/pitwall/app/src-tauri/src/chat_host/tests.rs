@@ -1068,6 +1068,35 @@ async fn the_window_reads_stops_and_deletes_its_conversations_through_the_chat()
 }
 
 #[tokio::test]
+async fn an_answer_that_runs_refuses_a_second_question_and_stops_when_the_user_says_so() {
+    let dyno = fake_dyno();
+    let h = host(&dyno, vec![calls("dyno_top_processes"), answer("not reached")]);
+    let chat = chat_of(&h, no_secrets());
+    let id = commands::chat_send(&chat, ask("What is slow?", None), h.sink.clone())
+        .await
+        .unwrap()
+        .conversation_id;
+    until(&h.rx, |e| matches!(e, AssistantEvent::ApprovalNeeded { .. }));
+    let e = commands::chat_send(&chat, ask("And now?", Some(id.clone())), h.sink.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, pitwall_core::mgmt::ErrorCode::Busy);
+    assert!(commands::chat_stop(&chat, &id));
+    let seen = until(&h.rx, ended);
+    let end = seen.last();
+    assert!(
+        matches!(
+            end,
+            Some(AssistantEvent::Done {
+                end: paddock_assistant::EndReason::Cancelled,
+                ..
+            })
+        ),
+        "{end:?}"
+    );
+}
+
+#[tokio::test]
 async fn an_attached_text_file_is_kept_as_its_text() {
     use base64::Engine as _;
     let dyno = fake_dyno();

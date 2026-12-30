@@ -584,10 +584,12 @@ mod tests {
         let d = planted(root.path());
         let moved = root.path().join("moved");
         write(&moved.join("logs/pitwall-server.2026-11-08.log"), "{}\n");
+        write(&d.config().join("shell-settings.json"), "{}");
         let setup = setup_in(d.clone(), d.data().to_path_buf(), moved.to_str(), Arc::new(Scripted));
         let preview = paddock_diag::Diagnostics::new(setup, None).preview(None, "").preview;
         let names: Vec<&str> = preview.files.iter().map(|f| f.name.as_str()).collect();
         for want in [
+            "shell-settings.json",
             "pitwall/settings.toml",
             "pitwall/inventory.json",
             "pitwall/server.json",
