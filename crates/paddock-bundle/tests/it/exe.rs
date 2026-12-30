@@ -41,7 +41,7 @@ fn block(name: &str, text: Option<&str>, value: &[u8], inner: &[Vec<u8>]) -> Vec
     made
 }
 
-/// A program that asks for `now` at its start and for `later` afterwards, and says `texts` in its version resource.
+/// A program that asks for `now` at its start and for `later` afterwards, and says `texts` in its version resource. With texts it has an icon too.
 /// Its numbers are those of [`NUMBERS`].
 pub fn program(now: &[&str], later: &[&str], texts: &[(&str, &str)]) -> Vec<u8> {
     numbered(now, later, texts, NUMBERS)
@@ -95,7 +95,7 @@ pub fn numbered(
         // Kind, name and language, each a folder with one entry; the kind stands behind another one.
         let start = 0x1000;
         for (at, entries) in [
-            (0, vec![(3, 0x40), (16, 0x30)]),
+            (0, vec![(3, 0x40), (14, 0x40), (16, 0x30)]),
             (0x30, vec![(1, 0x50)]),
             (0x50, vec![(1033, 0)]),
         ] {
@@ -147,6 +147,7 @@ fn a_program_says_its_libraries_and_its_version() {
         .collect();
     assert_eq!(texts, VERSION);
     assert_eq!(said.numbers, Some(semver::Version::new(1, 2, 3)));
+    assert!(said.icon);
     assert_eq!(read(&program(&[], &[], &[])), Ok(Exe::default()));
 }
 

@@ -1,7 +1,7 @@
 //! The folder that goes into Program Files. Nothing here needs Windows: the programs are only read.
 
 use crate::exe::{NUMBERS, numbered, program};
-use crate::support::{MANIFEST, Try};
+use crate::support::{MANIFEST, Try, drawing, ico};
 #[cfg(windows)]
 use crate::support::{Place, broken_in_every_way, without_self_test};
 use paddock_bundle::check::Fault;
@@ -9,9 +9,9 @@ use paddock_bundle::check::Fault;
 use paddock_bundle::check::Finding;
 #[cfg(windows)]
 use paddock_bundle::windows::start;
-use paddock_bundle::windows::{folder, items};
+use paddock_bundle::windows::{build_lines, folder, items};
 use paddock_bundle::{BundleError, Manifest, stage};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const PART: &str = "[windows]\nicon = \"icon.ico\"\n";
 const SAYS: [(&str, &str); 1] = [("ProductVersion", "1.2.3")];
@@ -20,6 +20,7 @@ const SAYS: [(&str, &str); 1] = [("ProductVersion", "1.2.3")];
 fn staged(change: impl FnOnce(&Try)) -> (Try, PathBuf) {
     let app = Try::new();
     app.put("bundle.toml", format!("{MANIFEST}{PART}"));
+    app.put("icon.ico", ico(&[&drawing(0..32), &drawing(2..30)]));
     for name in ["try", "try-agent", "paddock-setup"] {
         let version: &[_] = if name == "try" { &SAYS } else { &[] };
         let made = program(&["kernel32.dll"], &[], version);
@@ -66,7 +67,8 @@ fn a_package_of_another_version_is_red() {
         (&[], NUMBERS, 2),
     ] {
         let made = numbered(&[], &[], texts, numbers);
-        let found = faults(|app| std::fs::write(app.built("try"), made).unwrap());
+        let mut found = faults(|app| std::fs::write(app.built("try"), made).unwrap());
+        found.retain(|(fault, _)| *fault != Fault::Icon);
         let expected = vec![(Fault::Version, "try.exe".to_string()); count];
         assert_eq!(found, expected, "{texts:?} {numbers:?}");
     }
@@ -124,6 +126,104 @@ fn a_program_cannot_have_the_name_of_one_of_the_installer() {
     assert!(Manifest::parse(&text).is_err());
 }
 
+#[test]
+fn a_program_without_an_icon_and_an_icon_that_nobody_can_see_are_red() {
+    let red = |change: &dyn Fn(&Try)| {
+        let (app, to) = staged(change);
+        let found = folder(&to, &app.source()).unwrap();
+        assert!(found.iter().all(|f| f.fault == Fault::Icon), "{found:?}");
+        found.into_iter().map(|f| f.to_string()).collect::<Vec<_>>()
+    };
+    let without = red(&|app| {
+        // The number of the kind "icon" in the list of its resources.
+        let mut made = std::fs::read(app.built("try")).unwrap();
+        let kinds = made
+            .windows(8)
+            .position(|part| part == [14, 0, 0, 0, 0x40, 0, 0, 0x80]);
+        made[kinds.unwrap()] = 15;
+        std::fs::write(app.built("try"), made).unwrap();
+    });
+    assert!(
+        without.len() == 1 && without[0].contains("try.exe: has no icon"),
+        "{without:?}"
+    );
+    let small = red(&|app| app.put("icon.ico", ico(&[&drawing(0..32), &drawing(0..10)])));
+    assert!(
+        small.len() == 2 && small[0].contains("covers 31 %"),
+        "{small:?}"
+    );
+    let good = ico(&[&drawing(0..32)]);
+    let mut none = good.clone();
+    none[4] = 0;
+    for broken in [
+        &good[..20],
+        &good[..good.len() - 1],
+        b"no icon",
+        &none,
+        &ico(&[b"no picture"]),
+    ] {
+        assert_eq!(red(&|app| app.put("icon.ico", broken)).len(), 1);
+    }
+}
+
+/// The entries of a `.res` file: the kind and the number of each, and what it holds.
+fn entries(mut file: &[u8]) -> Vec<(u16, u16, &[u8])> {
+    let mut found = Vec::new();
+    while !file.is_empty() {
+        let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+        let id = |at: usize| u16::from_le_bytes([file[at], file[at + 1]]);
+        let (size, head) = (word(0), word(4));
+        found.push((id(10), id(14), &file[head..head + size]));
+        file = &file[(head + size).next_multiple_of(4)..];
+    }
+    found
+}
+
+/// That the linker takes it, and Windows reads it, is shown with the kit's sample.
+#[test]
+fn a_build_script_gives_the_program_its_version_and_icon() {
+    let (app, _) = staged(|_| {});
+    let bundle = app.programs().with_file_name("bundle.toml");
+    let out = app.programs();
+    let lines = |system: &str, missing: &str| {
+        build_lines(&bundle, |name| {
+            let value = match name {
+                "CARGO_CFG_TARGET_OS" => system.into(),
+                "CARGO_PKG_VERSION" => "1.2.3".into(),
+                "OUT_DIR" => out.clone().into_os_string(),
+                other => panic!("asked for {other}"),
+            };
+            (name != missing).then_some(value)
+        })
+    };
+    assert_eq!(lines("macos", "").unwrap().len(), 1);
+    let resource = out.join("app.res");
+    assert!(!resource.try_exists().unwrap());
+    let said = lines("windows", "").unwrap();
+    assert_eq!(
+        said[2],
+        format!("rustc-link-arg-bins={}", resource.display())
+    );
+
+    let made = std::fs::read(&resource).unwrap();
+    let entries = entries(&made);
+    let kinds: Vec<_> = entries.iter().map(|(kind, id, _)| (*kind, *id)).collect();
+    assert_eq!(kinds, [(0, 0), (16, 1), (3, 1), (3, 2), (14, 1)]);
+    assert_eq!(entries[2].2, drawing(0..32));
+    let list = entries[4].2;
+    assert_eq!(list.len(), 6 + 2 * 14);
+    assert_eq!(
+        (&list[..8], &list[18..20], &list[32..]),
+        (&[0, 0, 1, 0, 2, 0, 32, 32][..], &[1, 0][..], &[2, 0][..])
+    );
+
+    for missing in ["CARGO_CFG_TARGET_OS", "CARGO_PKG_VERSION", "OUT_DIR"] {
+        let why = lines("windows", missing).unwrap_err().to_string();
+        assert!(why.contains(missing), "{why}");
+    }
+    assert!(build_lines(Path::new("none.toml"), |_| Some("windows".into())).is_err());
+}
+
 /// With programs that start, which have no version of the app.
 #[cfg(windows)]
 fn started(change: impl FnOnce(&Try)) -> (Try, PathBuf) {
@@ -138,7 +238,7 @@ fn started(change: impl FnOnce(&Try)) -> (Try, PathBuf) {
 #[cfg(windows)]
 fn check((app, to): &(Try, PathBuf)) -> Vec<Finding> {
     let mut found = start(to, &app.source()).unwrap();
-    found.retain(|f| f.fault != Fault::Version);
+    found.retain(|f| !matches!(f.fault, Fault::Version | Fault::Icon));
     found
 }
 

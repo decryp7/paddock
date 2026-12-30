@@ -11,7 +11,9 @@ const MOST: usize = 1024;
 /// The longest name of a library.
 const MAX_NAME: usize = 260;
 /// The kind of resource that holds the version.
-const VERSION: u32 = 16;
+const VERSION: usize = 16;
+/// The kind that holds an icon.
+const ICON: usize = 14;
 
 /// What one program or library says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -22,6 +24,8 @@ pub struct Exe {
     pub version: BTreeMap<String, String>,
     /// The numbers beside them. `paddock-setup` takes these for the version, not the texts.
     pub numbers: Option<Version>,
+    /// Whether it has an icon. Without one Windows shows an empty window in its place.
+    pub icon: bool,
 }
 
 /// Reads an `.exe` or `.dll`.
@@ -38,11 +42,10 @@ pub fn read(bytes: &[u8]) -> Result<Exe, String> {
         .libraries(13, 32, 4)
         .ok_or("its list of libraries for later is damaged")?;
     libraries.extend(later);
-    let (version, numbers) = file.version().ok_or("its version resource is damaged")?;
+    let resources = file.resources().ok_or("its version resource is damaged")?;
     Ok(Exe {
         libraries,
-        version,
-        numbers,
+        ..resources
     })
 }
 
@@ -237,11 +240,11 @@ impl<'a> File<'a> {
         None
     }
 
-    /// The texts of the version resource and its numbers.
-    fn version(&self) -> Option<(BTreeMap<String, String>, Option<Version>)> {
-        let mut texts = BTreeMap::new();
+    /// What the resources say: the texts of the version and its numbers, and whether there is an icon.
+    fn resources(&self) -> Option<Exe> {
+        let mut said = Exe::default();
         let Some(place) = self.part(2)? else {
-            return Some((texts, None));
+            return Some(said);
         };
         let all = self.at(place)?;
         // Three levels: the kind, the name, the language. The first of each is ours.
@@ -255,17 +258,19 @@ impl<'a> File<'a> {
         };
         const FOLDER: usize = 0x8000_0000;
         let kinds = entries(0)?;
-        let Some((_, names)) = kinds.iter().find(|(kind, _)| *kind == VERSION as usize) else {
-            return Some((texts, None));
+        said.icon = kinds.iter().any(|(kind, _)| *kind == ICON);
+        let Some((_, names)) = kinds.iter().find(|(kind, _)| *kind == VERSION) else {
+            return Some(said);
         };
         let (_, languages) = *entries(names & !FOLDER)?.first()?;
         let (_, data) = *entries(languages & !FOLDER)?.first()?;
         let size = u32_at(all, data + 4)?;
         let block = self.at(u32_at(all, data)?)?.get(..size)?;
-        blocks(block, 0, &mut texts)?;
+        blocks(block, 0, &mut said.version)?;
         let value = wide(block, 6)?.1.next_multiple_of(4);
         let numbers = block.get(value..value + u16_at(block, 2)?)?;
-        Some((texts, fixed_version(numbers)))
+        said.numbers = fixed_version(numbers);
+        Some(said)
     }
 }
 

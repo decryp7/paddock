@@ -184,3 +184,43 @@ fn packed(side: u32, data: &[u8], opacity: Option<&[u8]>) -> Result<Picture, Str
         points: (0..points).map(point).collect(),
     })
 }
+
+/// One picture of an `.ico` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IcoPicture<'a> {
+    /// What the file says about it, in the form that a program's resources have too: its size, colours and length.
+    pub head: [u8; 12],
+    /// The picture, a PNG file.
+    pub data: &'a [u8],
+}
+
+/// The pictures of an `.ico` file, one for each size that Windows shows.
+///
+/// # Errors
+/// It is damaged, or a picture in it is no PNG.
+pub fn ico(bytes: &[u8]) -> Result<Vec<IcoPicture<'_>>, String> {
+    let (count, body) = bytes
+        .strip_prefix(&[0, 0, 1, 0])
+        .and_then(|rest| rest.split_first_chunk::<2>())
+        .ok_or("it is no .ico file")?;
+    let count = usize::from(u16::from_le_bytes(*count));
+    if !(1..=PICTURES).contains(&count) {
+        return Err(format!("it holds {count} pictures, not 1 to {PICTURES}"));
+    }
+    let (list, _) = body.as_chunks::<16>();
+    let list = list.get(..count).ok_or("it is cut short")?;
+    let picture = |entry: &[u8; 16]| {
+        let (words, _) = entry.as_chunks::<4>();
+        let [.., size, start] = [words[2], words[3]].map(|word| u32::from_le_bytes(word) as usize);
+        let end = start.checked_add(size).ok_or("it is cut short")?;
+        let data = bytes.get(start..end).ok_or("it is cut short")?;
+        if !data.starts_with(b"\x89PNG") {
+            return Err("a picture in it is no PNG");
+        }
+        let mut head = [0; 12];
+        head.copy_from_slice(&entry[..12]);
+        Ok(IcoPicture { head, data })
+    };
+    let pictures = list.iter().map(picture).collect::<Result<_, _>>()?;
+    Ok(pictures)
+}

@@ -124,6 +124,22 @@ pub fn icns_of(entries: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     [b"icns", &size(body.len())[..], &body].concat()
 }
 
+/// An `.ico` file with these pictures.
+pub fn ico(pictures: &[&[u8]]) -> Vec<u8> {
+    let count = u8::try_from(pictures.len()).unwrap();
+    let (mut file, mut data) = (vec![0, 0, 1, 0, count, 0], Vec::new());
+    for picture in pictures {
+        let start = 6 + 16 * pictures.len() + data.len();
+        file.extend([32, 32, 0, 0, 1, 0, 32, 0]);
+        for number in [picture.len(), start] {
+            file.extend(u32::try_from(number).unwrap().to_le_bytes());
+        }
+        data.extend_from_slice(picture);
+    }
+    file.extend(data);
+    file
+}
+
 /// Ways to break a finished package, the same on every system: what was done, the fault that has to be found, and how it is done to a
 /// program in the package.
 type Break = (&'static str, Fault, fn(&Path));

@@ -2,12 +2,15 @@
 
 use crate::check::{Fault, Finding, start_all, tree};
 use crate::exe;
+use crate::icon::{IcoPicture, Picture, ico, problems};
 use crate::manifest::{inside, wrong};
-use crate::stage::{BundleError, Content, Item, Source, files, unread};
+use crate::stage::{BundleError, Content, Item, Source, files, unread, unwritten};
 use paddock_setup::versioncheck::{VersionCheck, compare};
+use paddock_setup::versionres::{VersionInfo, resource, version_res};
 use paddock_updater::packaging::{NOTE, Packaging};
 use serde::Deserialize;
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 /// Our own program that does what an installer can't do safely (ADR 0053).
 pub const SETUP: &str = "paddock-setup";
@@ -83,6 +86,7 @@ pub fn program(name: &str) -> String {
 /// There is no such folder, or a file in it can't be read. Then it is not known whether the package is good.
 pub fn folder(package: &Path, source: &Source) -> Result<Vec<Finding>, BundleError> {
     let mut found = tree(package, &items(source)?)?;
+    found.extend(icon_problems(source)?);
     let there = files(package)?;
     let names = there.keys().map(String::as_str);
     for (place, path) in &there {
@@ -103,6 +107,10 @@ pub fn folder(package: &Path, source: &Source) -> Result<Vec<Finding>, BundleErr
         // `paddock-setup` asks the main program for the installed version. Its own is that of the tool.
         if *place == program(&source.manifest.program) {
             found.extend(version(&exe, place, source));
+            if !exe.icon {
+                let what = "has no icon. Give it the app's resource in its build.rs: paddock_bundle::windows::build";
+                found.push(Finding::new(Fault::Icon, place, what));
+            }
         }
     }
     Ok(found)
@@ -147,4 +155,106 @@ pub(crate) fn version(exe: &exe::Exe, place: &str, source: &Source) -> Vec<Findi
     }
     let finding = |what| Finding::new(Fault::Version, place, what);
     wrong.into_iter().map(finding).collect()
+}
+
+/// What is wrong with the pictures of the app's icon.
+fn icon_problems(source: &Source) -> Result<Vec<Finding>, BundleError> {
+    let place = &part(source)?.icon;
+    let bytes = source.read(place)?;
+    let finding = |what| Finding::new(Fault::Icon, place, what);
+    let pictures = match ico(&bytes) {
+        Ok(pictures) => pictures,
+        Err(why) => return Ok(vec![finding(why)]),
+    };
+    let wrong = pictures.iter().flat_map(|picture| {
+        let size = picture.head[0];
+        let wrong = match Picture::png(picture.data) {
+            Ok(picture) => problems(&picture),
+            Err(why) => vec![why],
+        };
+        wrong
+            .into_iter()
+            .map(move |what| format!("the picture of {size} points: {what}"))
+    });
+    Ok(wrong.map(finding).collect())
+}
+
+/// Gives a program its version and its icon, in its `build.rs`:
+///
+/// ```text
+/// fn main() -> Result<(), Box<dyn std::error::Error>> {
+///     Ok(paddock_bundle::windows::build("bundle.toml")?)
+/// }
+/// ```
+///
+/// `paddock-setup` reads the version there, and Windows shows the icon. The manifest of the program comes from GPUI. For other systems this
+/// does nothing.
+///
+/// # Errors
+/// `bundle.toml` or the icon is wrong, or cargo didn't start this.
+pub fn build(bundle: &str) -> Result<(), BundleError> {
+    for line in build_lines(Path::new(bundle), |name| std::env::var_os(name))? {
+        println!("cargo:{line}");
+    }
+    Ok(())
+}
+
+/// [`build`] with the environment that cargo gives a build script: what it has to say to cargo.
+///
+/// # Errors
+/// As [`build`].
+pub fn build_lines(
+    bundle: &Path,
+    env: impl Fn(&str) -> Option<OsString>,
+) -> Result<Vec<String>, BundleError> {
+    let asked = |name: &str| {
+        let value = env(name).and_then(|value| value.into_string().ok());
+        value.ok_or_else(|| {
+            BundleError::Refused(format!(
+                "Cargo has set no {name}. Only a build.rs can call this."
+            ))
+        })
+    };
+    let mut lines = vec![format!("rerun-if-changed={}", bundle.display())];
+    if asked("CARGO_CFG_TARGET_OS")? != "windows" {
+        return Ok(lines);
+    }
+    let version = asked("CARGO_PKG_VERSION")?;
+    let version = version
+        .parse()
+        .map_err(|e| BundleError::Refused(format!("{version} is no version: {e}")))?;
+    let source = Source::open(bundle, version)?;
+    let icon = source.folder.join(&part(&source)?.icon);
+    lines.push(format!("rerun-if-changed={}", icon.display()));
+    let made = PathBuf::from(asked("OUT_DIR")?).join("app.res");
+    std::fs::write(&made, app_resource(&source)?).map_err(unwritten(&made))?;
+    lines.push(format!("rustc-link-arg-bins={}", made.display()));
+    Ok(lines)
+}
+
+/// The version and the icon of the main program, as the linker takes them.
+fn app_resource(source: &Source) -> Result<Vec<u8>, BundleError> {
+    let manifest = &source.manifest;
+    let place = &part(source)?.icon;
+    let bytes = source.read(place)?;
+    let pictures = ico(&bytes).map_err(|why| BundleError::Refused(format!("{place}: {why}")))?;
+    let mut made = version_res(&VersionInfo {
+        description: manifest.name.clone(),
+        product: manifest.name.clone(),
+        version: source.version.to_string(),
+        company: manifest.publisher.clone(),
+        internal_name: manifest.program.clone(),
+        original_filename: program(&manifest.program),
+        copyright: manifest.publisher.clone(),
+    });
+    // The list of the pictures has the form of the `.ico` file, with the number of each picture instead of its place. GPUI looks for the
+    // list by the number 1.
+    let mut list = [&[0, 0, 1, 0], &(pictures.len() as u16).to_le_bytes()[..]].concat();
+    for (number, IcoPicture { head, data }) in (1u16..).zip(&pictures) {
+        made.extend(resource(3, number, 0x1010, data.to_vec()));
+        list.extend(head);
+        list.extend(number.to_le_bytes());
+    }
+    made.extend(resource(14, 1, 0x1030, list));
+    Ok(made)
 }
