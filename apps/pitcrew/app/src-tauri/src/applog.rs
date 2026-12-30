@@ -11,7 +11,11 @@ pub const MAX_BYTES: u64 = 512 * 1024;
 /// Where the log lives: `~/Library/Logs/Pitcrew/app.log` on macOS, `%LOCALAPPDATA%\\Pitcrew\\logs\\app.log` on
 /// Windows, `$XDG_STATE_HOME/Pitcrew/app.log` (or `~/.local/state/Pitcrew/app.log`) on Linux.
 pub fn path() -> Option<PathBuf> {
-    let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    path_with(|k| std::env::var_os(k).map(PathBuf::from))
+}
+
+/// [`path`] from the variables that `env` gives.
+pub(crate) fn path_with(env: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         env("HOME").map(|h| h.join("Library").join("Logs").join("Pitcrew").join("app.log"))
     } else if cfg!(windows) {

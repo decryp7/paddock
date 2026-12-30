@@ -18,6 +18,12 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev packages publish` has the flags `--publish`, `--offline` and `--versions`. `--pack` and `--skip-build` are gone, and the table has no column `kind`. The publisher no longer asks that `paddock-shell` carries the tag's version.
 - `conformance/ci/check-tag.mjs` is gone: only the tag request used it, and compares the versions itself now.
 
+### Spotter's window is gone (roadmap 1706)
+
+- The program of the web version is deleted: `main.rs`, the Tauri commands, tray, popup, updater plugin and configuration. `spotter-app` is a library with what the window didn't decide by itself:
+  `lifecycle::start`, the tray's icon, texts, menu and clicks, the notifications' buttons, the operations with their jobs, and the guard in front of opening a location. The GPUI version starts from it.
+- `Cargo.lock` of Spotter loses 234 packages.
+
 ### The two demo apps are gone (roadmap 1706)
 
 - `apps/shell-demo`, `apps/workbench-demo` and `scripts/new-app.mjs`, which made a new app from them, are deleted. A new app starts from the GPUI kit. The pages of the demos in `ui/projects` stay until the web part goes.

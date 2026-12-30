@@ -38,16 +38,12 @@ hours) through the OS.
 
 ## Platforms
 
-Windows (NSIS installer), macOS (`.dmg`) and Linux (`.deb`, AppImage). Built with a Rust core, Tauri 2 and an Angular UI.
+Windows, macOS and Linux. The core is Rust. The web window is gone; until the GPUI version there is no app to install or start from this source, only the engine and its tests.
 
 ## Build and run
 
 ```sh
-cd app && npm ci
-npm start                              # UI with the mock backend in the browser (http://localhost:4200)
-npx tauri dev                          # the desktop app with hot reload
-cargo test --workspace                 # engine tests
-PW_PORT=4370 npx playwright test --workers=1   # browser flows (Spotter uses port 4370, not the default)
+cargo nextest run --workspace          # the tests
 ```
 
 Use a build folder of your own (`--config build.target-dir=...`) on a shared machine (no job count: cargo's own default). Full instructions, quality gates and

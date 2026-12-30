@@ -727,7 +727,9 @@ fn a_slow_agent_start_is_waited_for_and_never_doubled() {
     let handle = link.spawn().unwrap();
     // The wait is measured in observations, not in seconds (ER-12): the old link gave up after 50 looks and started a
     // second agent, so well over twice that many observations with the gate shut must still show exactly one launch.
-    wait_state(&link, "the slow start is noted", |s| s.stall.is_some());
+    wait_state(&link, "the slow start is noted", |s| {
+        s.stall.is_some_and(|(_, k)| k == Stall::AgentNotAnswering)
+    });
     let_it_look(&link, 100);
     assert_eq!(
         launcher.launches.load(Ordering::SeqCst),
@@ -1254,14 +1256,36 @@ fn a_stale_discovery_file_beside_a_slow_lock_holder_is_not_ready_and_launches_no
     holder.stop();
 }
 
+/// Starts the link and waits until it says that the agent it launched does not answer.
+///
+/// The first look is held until the link has said that the system does not answer: on a busy machine that note comes before the
+/// launch, and a test that takes it for the agent's presses Retry while there is nothing to end (CI runs 12727 and 14015, Windows).
+fn spawn_and_wait_for_the_silent_agent(r: &StubRig) -> std::thread::JoinHandle<()> {
+    let answers = Arc::new(Mutex::new(()));
+    let held = lock(&answers);
+    let probe = answers.clone();
+    r.link.set_service_probe(Arc::new(move || {
+        drop(lock(&probe));
+        Ok(ServiceState::default())
+    }));
+    let handle = r.link.spawn().unwrap();
+    wait_state(&r.link, "a stall for a system that does not answer", |s| {
+        s.stall.is_some_and(|(_, k)| k == Stall::ServiceNotAnswering)
+    });
+    assert_eq!(r.launcher.launches(), 0, "launched before the first look was answered");
+    drop(held);
+    wait_state(&r.link, "a stall for an agent that never wrote its discovery file", |s| {
+        s.stall.is_some_and(|(_, k)| k == Stall::AgentNotAnswering)
+    });
+    // The wait counts from the moment the launch is asked for, so the note can come before the launcher has run.
+    assert!(until(HANG_GUARD, || r.launcher.launches() == 1), "the agent was not launched");
+    handle
+}
+
 #[test]
 fn an_agent_that_never_answers_is_reported_with_retry_and_retry_ends_that_process_and_launches_again() {
     let r = stub_rig(Child::Running { pid: held_pid() });
-    let handle = r.link.spawn().unwrap();
-    let s = wait_state(&r.link, "a stall for an agent that never wrote its discovery file", |s| {
-        s.stall.is_some()
-    });
-    assert_eq!(s.stall.map(|(_, k)| k), Some(Stall::AgentNotAnswering));
+    let handle = spawn_and_wait_for_the_silent_agent(&r);
     assert_eq!(r.launcher.launches(), 1, "it keeps waiting, it does not start another");
     assert_eq!(r.launcher.finished.load(Ordering::SeqCst), 0);
     // Retry: the held process is ended through its handle, then launched again.
@@ -1286,10 +1310,7 @@ fn an_agent_that_never_answers_is_reported_with_retry_and_retry_ends_that_proces
 #[test]
 fn a_look_between_retry_asking_for_a_launch_and_the_launch_does_not_judge_the_new_agent_by_the_old_ones_exit() {
     let r = stub_rig(Child::Running { pid: 4242 });
-    let handle = r.link.spawn().unwrap();
-    wait_state(&r.link, "a stall for an agent that never wrote its discovery file", |s| {
-        s.stall.is_some()
-    });
+    let handle = spawn_and_wait_for_the_silent_agent(&r);
     // The second launch is held back: the machine has asked for it, the process does not exist yet.
     let hold = lock(&r.launcher.gate);
     r.link.retry();
