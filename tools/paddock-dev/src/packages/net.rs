@@ -1,15 +1,13 @@
 //! The network half of `./dev packages publish`: the port the publisher asks the registries and Gitea through (so a test drives it with
-//! a fake), its curl adapter, the registry version reads, the package links and the release. Secrets travel in the curl config on
+//! a fake), its curl adapter, asks the registry and Gitea, the package links and the release. Secrets travel in the curl config on
 //! standard input, never in an argument, and every message passes through [`mask`].
 
 use super::rules::{
-    CARGO_INDEX, CrateInfo, GITEA_API, LINK_REPO, NPM_REGISTRY, NpmPackage, Published, REGISTRY_NAME, Row, index_path, index_versions,
-    link_auth, link_url, mask,
+    CARGO_INDEX, CrateInfo, GITEA_API, LINK_REPO, Published, REGISTRY_NAME, Row, index_path, index_versions, link_auth, link_url, mask,
 };
 use crate::curl_config;
 use paddock_env::Vars;
 use paddock_secrets::Secret;
-use serde_json::Value;
 use std::collections::BTreeSet;
 use std::io::Write;
 
@@ -132,42 +130,28 @@ impl Net for CurlNet {
     }
 }
 
-/// Versions each registry already has. A name the registry could not answer for is left out of the map (a warning says so, or, when
+/// Versions the registry already has. A name the registry could not answer for is left out of the map (a warning says so, or, when
 /// `required` (a real publish and the version check before a tag), the whole read fails).
-pub fn registry_versions(
-    net: &mut dyn Net,
-    crates: &[CrateInfo],
-    packages: &[NpmPackage],
-    required: bool,
-    warn: &mut dyn FnMut(&str),
-) -> Result<Published, String> {
+pub fn registry_versions(net: &mut dyn Net, crates: &[CrateInfo], required: bool, warn: &mut dyn FnMut(&str)) -> Result<Published, String> {
     let mut out = Published::new();
-    let mut ask = |name: &str, url: String, parse: &dyn Fn(&str) -> Result<BTreeSet<String>, String>| -> Result<(), String> {
+    // per-item: a sparse index has one file for each crate and no call for many
+    for c in crates {
+        let name = &c.name;
+        let url = format!("{CARGO_INDEX}{}", index_path(name)?);
         let answer = net.get(&url, None).map_err(String::from).and_then(|r| match r.status {
             404 => Ok(BTreeSet::new()),
-            200..=299 => parse(&r.body),
+            200..=299 => index_versions(&r.body),
             s => Err(format!("HTTP {s}")),
         });
         match answer {
             Ok(v) => {
-                out.insert(name.to_string(), v);
+                out.insert(name.clone(), v);
             }
             Err(e) if required => return Err(format!("cannot ask the registry about {name}: {e}")),
             Err(e) => warn(&format!(
                 "warning: cannot ask the registry about {name} ({e}); assuming it is not published"
             )),
         }
-        Ok(())
-    };
-    for c in crates {
-        ask(&c.name, format!("{CARGO_INDEX}{}", index_path(&c.name)?), &index_versions)?;
-    }
-    for p in packages {
-        let parse = |t: &str| -> Result<BTreeSet<String>, String> {
-            let v: Value = serde_json::from_str(t).map_err(|e| e.to_string())?;
-            Ok(v["versions"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default())
-        };
-        ask(&p.name, format!("{NPM_REGISTRY}{}", p.name.replace('/', "%2f")), &parse)?;
     }
     Ok(out)
 }
@@ -184,7 +168,7 @@ pub struct Linked {
 }
 
 /// Links each published package to the `paddock` repository. 201 and 204 are fine, and so is an answer that says the package is already
-/// linked (the call is idempotent). Anything else, or a network error, is a warning: the packages are already in the registry, so a missing
+/// linked (the call is idempotent). Anything else, or a network error, is a warning: the crates are already in the registry, so a missing
 /// link never fails the release.
 pub fn link_packages(
     net: &mut dyn Net,
@@ -201,10 +185,10 @@ pub fn link_packages(
     let secret_refs: Vec<&Secret> = secrets.iter().collect();
     let mut out = Vec::new();
     for r in rows {
-        let label = format!("{} {}", if r.kind == "crate" { "crate" } else { "npm" }, r.name);
+        let label = format!("crate {}", r.name);
         let result: Result<(bool, String), String> = (|| {
             let a = auth.as_ref().ok_or("no PACKAGE_AUTH, PACKAGE_TOKEN or GITEA_TOKEN")?;
-            let reply = net.post(&link_url(r.kind, &r.name, LINK_REPO)?, Some(a), None)?;
+            let reply = net.post(&link_url(&r.name, LINK_REPO), Some(a), None)?;
             let created = reply.status == 201 || reply.status == 204;
             let ok = created || ((400..500).contains(&reply.status) && reply.body.to_lowercase().contains("already"));
             let message = if ok {
@@ -262,14 +246,14 @@ pub fn create_release(
     } else {
         published
             .iter()
-            .map(|r| format!("- {} `{}` {}", if r.kind == "crate" { "crate" } else { "npm" }, r.name, r.version))
+            .map(|r| format!("- crate `{}` {}", r.name, r.version))
             .collect::<Vec<_>>()
             .join("\n")
     };
     let body = serde_json::json!({
         "tag_name": tag,
         "name": tag,
-        "body": format!("Published to the Gitea registries (cargo `{REGISTRY_NAME}`: {CARGO_INDEX}, npm: {NPM_REGISTRY}):\n\n{list}\n\nSee CHANGELOG.md."),
+        "body": format!("Published to the Gitea registry (cargo `{REGISTRY_NAME}`: {CARGO_INDEX}):\n\n{list}\n\nSee CHANGELOG.md."),
     });
     let reply = net.post(&format!("{GITEA_API}/releases"), auth.as_ref(), Some(&body.to_string()))?;
     if !(200..300).contains(&reply.status) {

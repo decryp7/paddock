@@ -35,8 +35,8 @@ Rules for a crate here:
   the conformance tests, so every push runs it).
 - Published to the Gitea cargo registry by the tag workflow only (`.gitea/workflows/publish.yml`, rule 9). One repo tag
   `vX.Y.Z` releases everything; each crate bumps its own `version` only when it changes, and a version the registry
-  already has is skipped. `./dev packages publish` is the local dry run (lists every crate and npm package with what a
-  tag would publish).
+  already has is skipped. The tag's own version stands in `Cargo.toml` under `[workspace.metadata.paddock]`.
+  `./dev packages publish` is the local dry run (lists every crate with what a tag would publish).
 
 ## Consuming the crates
 
@@ -822,8 +822,7 @@ The shell as one Tauri plugin (ADR 0012 §3, decision D2): `paddock_shell::Build
   tables, and with the app's `paddock-manifest.json` (`manifest::check`): menus and keys (`paddock_menu::manifest`), every
   command a dialog declares served and open to dialogs, contracts and manifest dialogs the same set, UI health services
   equal to the Rust services, every app settings section with a page and every generic-form page with a section.
-- `shell_version` answers `{ shell, app }`; the crate's version is `@decryp7/paddock-ui`'s (a test reads `package.json`,
-  `./dev packages publish` refuses a difference), and the UI logs a plain error when the plugin differs
+- `shell_version` answers `{ shell, app }`; the crate's version is `@decryp7/paddock-ui`'s (a test reads `package.json`), and the UI logs a plain error when the plugin differs
   (`checkShellVersion`).
 - Tests on Tauri's mock runtime: every command reaches its handler from a window of a class it is open to, each permission
   set opens exactly the table's classes, a dialog reaches only its contract, window notices reach every window, the update

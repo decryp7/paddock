@@ -19,7 +19,7 @@ Commands:
   coverage-gate      The line-coverage gate over an lcov file: `coverage-gate <lcov.info> [minimum percent]` (default 90); the security code's 99% target is report-only
   svg-drift          The SVG drift check (ER-40): re-exports every tracked `.drawio` with the pinned draw.io and fails when a committed SVG differs by more than the host's fonts
   gates              C100 and the gate register (ADR 0060): is every check run somewhere?
-  packages           The Paddock packages (ADR 0123 section 6): `publish` is the dry run of the crates and npm packages a `v*` tag publishes, and the publish itself in CI
+  packages           The shared crates as packages (ADR 0123 section 6): `publish` is the dry run of what a `v*` tag publishes, and the publish itself in CI
   audit              Advisory audits (cargo deny, npm audit): `nightly` on main, `compare` judges only what a change adds
   mutants            Mutation-testing of the diff (cargo-mutants `--in-diff`), mutants.yml (after a landing): a function whose every mutation passes the tests is a finding. Report-only for now (warnings, exit 0)
   locks              Lockfiles: are they all current, and regenerate them with cargo, cargo-hakari and npm (never by hand)
@@ -1687,24 +1687,24 @@ Options:
   -h, --help                       Print help
 
 === packages
-The Paddock packages (ADR 0123 section 6): `publish` is the dry run of the crates and npm packages a `v*` tag publishes, and the publish itself in CI
+The shared crates as packages (ADR 0123 section 6): `publish` is the dry run of what a `v*` tag publishes, and the publish itself in CI
 
 Usage: dev packages [OPTIONS] <COMMAND>
 
 Commands:
-  publish  Publish the crates and npm packages, then create the release of the tag; a dry run unless `--publish` is given (CI on a `v*` tag only)
+  publish  Publish the shared crates, then create the release of the tag; a dry run unless `--publish` is given (CI on a `v*` tag only)
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
   -h, --help  Print help
 
 === packages publish
-Publish the crates and npm packages, then create the release of the tag; a dry run unless `--publish` is given (CI on a `v*` tag only)
+Publish the shared crates, then create the release of the tag; a dry run unless `--publish` is given (CI on a `v*` tag only)
 
 Usage: dev packages publish [OPTIONS] [FLAGS]...
 
 Arguments:
-  [FLAGS]...  `--publish`, `--skip-build`, `--offline`, `--pack` or `--versions` (the script's own flags; anything else is refused, as the script did)
+  [FLAGS]...  `--publish`, `--offline` or `--versions`; anything else is refused
 
 Options:
       --json         Write exactly one JSON object to standard output (errors included)

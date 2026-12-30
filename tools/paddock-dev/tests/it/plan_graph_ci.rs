@@ -32,11 +32,11 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
     let ci = root.join(".gitea/workflows/ci.yml");
     std::fs::write(&ci, app_job_reads_any_app(&std::fs::read_to_string(&ci).unwrap())).unwrap();
     // A declared input owned by another project (user decision 161, 2026-11-29): the icons project owns `icons/tools/publish/`, and the
-    // input marks ui's job (as tools/paddock-dev/src/packages/** marks ui's publish dry run).
+    // input marks ui's job.
     let inputs = root.join("docs/repo-graph.toml");
     let mut text = std::fs::read_to_string(&inputs).unwrap();
     text.push_str(
-        "\n[[input]]\nname = \"ui-publish-dry-run\"\nfiles = [\"icons/tools/publish/**\"]\nreaches = [\"project:ui\"]\nadds = true\n",
+        "\n[[input]]\nname = \"another-projects-input\"\nfiles = [\"icons/tools/publish/**\"]\nreaches = [\"project:ui\"]\nadds = true\n",
     );
     std::fs::write(&inputs, text).unwrap();
     std::fs::create_dir_all(root.join("apps/x/app/src")).unwrap();
@@ -233,24 +233,4 @@ fn plain_plan(file: &str) -> Value {
 fn the_plain_plan_marks_the_job_of_a_declared_input_owned_by_another_project() {
     assert_eq!(plain_plan("icons/tools/publish/x.mjs")["ui"], true);
     assert_eq!(plain_plan("icons/tools/make.mjs")["ui"], false);
-}
-
-/// The real tree's declaration (user decision 161, 2026-11-29): the publisher (`./dev packages publish`, `src/packages/`) is an input of
-/// ui's publish dry run, read through the inputs accessor (ER-42). The positive control is another file of paddock-dev, which is not.
-#[test]
-fn the_real_tree_declares_the_publisher_as_an_input_of_uis_publish_dry_run() {
-    use paddock_repo_graph::model::inputs::Target;
-    let root = crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let inputs = paddock_dev::repo_inputs::load(&root).unwrap();
-    let reaches_ui = |f: &str| {
-        inputs
-            .inputs_of(f)
-            .iter()
-            .any(|i| i.reaches.iter().any(|t| *t == Target::Project("ui".to_string())))
-    };
-    assert!(reaches_ui("tools/paddock-dev/src/packages/x.rs"));
-    assert!(
-        !reaches_ui("tools/paddock-dev/src/plan.rs"),
-        "a control: another file of paddock-dev is not an input of ui"
-    );
 }

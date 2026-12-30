@@ -17,7 +17,6 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { isMain } from '../src/util/is-main.mjs';
 import { parseYaml } from '../src/util/workflows.mjs';
-import { checkTag } from './check-tag.mjs';
 
 export const TAG_RE = /^(?:([a-z0-9]+(?:-[a-z0-9]+)*)-)?v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$/;
 export const SHA_RE = /^[0-9a-f]{40}$/;
@@ -35,25 +34,28 @@ export function checkNotSkipCi(message, sha) {
   if (SKIP_CI.test(message)) throw new Error(`commit ${sha.slice(0, 10)} carries a skip-ci marker, so no CI run built it or will build the tag; tag a commit CI has built`);
 }
 
-/** Throws unless the app's single version source says the tag's version. `read(path)` returns the file's text or null. */
+/** The version of the tag, or throws when the version source, `where`, says another one: a release's name must not lie. */
+function sameVersion(tag, have, where) {
+  const want = parseTag(tag).version;
+  if (have !== want) throw new Error(`the tag ${tag} says ${want}, ${where} says ${have ?? 'nothing'}: bump the version first, then request the tag`);
+  return want;
+}
+
+/** Throws unless the single version source of the app, or of the shared crates (`app` null), says the tag's version. `read(path)` returns the file's text or null. */
 export function checkVersion(app, tag, read) {
-  const conf = app && `apps/${app}/app/src-tauri/tauri.conf.json`;
-  const cargo = app && `apps/${app}/src-tauri/Cargo.toml`;
   if (!app) {
-    const pkg = 'ui/projects/paddock-ui/package.json';
-    const text = read(pkg);
-    if (text == null) throw new Error(`${pkg} is missing at this commit, so the version of ${tag} cannot be read`);
-    return checkTag(tag, '', JSON.parse(text));
+    // `./dev packages publish` reads the same line through cargo metadata.
+    const shared = 'crates/Cargo.toml';
+    const text = read(shared);
+    if (text == null) throw new Error(`${shared} is missing at this commit, so the version of ${tag} cannot be read`);
+    return sameVersion(tag, /^\[workspace\.metadata\.paddock\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(text)?.[1], shared);
   }
+  const conf = `apps/${app}/app/src-tauri/tauri.conf.json`;
+  const cargo = `apps/${app}/src-tauri/Cargo.toml`;
   const confText = read(conf);
-  if (confText != null) return checkTag(tag, `${app}-`, JSON.parse(confText));
+  if (confText != null) return sameVersion(tag, JSON.parse(confText).version, 'tauri.conf.json');
   const cargoText = read(cargo);
-  if (cargoText != null) {
-    const have = /^\[package\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(cargoText)?.[1];
-    const want = parseTag(tag).version;
-    if (have !== want) throw new Error(`the tag ${tag} says ${want}, ${cargo} says ${have ?? 'nothing'}: bump the version first, then request the tag`);
-    return want;
-  }
+  if (cargoText != null) return sameVersion(tag, /^\[package\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(cargoText)?.[1], cargo);
   throw new Error(`no version source for "${app}" (neither ${conf} nor ${cargo}); is "${app}" an app of this repository?`);
 }
 
@@ -109,8 +111,7 @@ export function canPublish(doc, job) {
  * shared cache (actions/cache, actions/cache/restore) in a job that can publish ([canPublish]). Throws when something cannot be read: a file that
  * is missing at this commit, YAML the reader does not know, a workflow or action of another repository's making that a path names, an action that
  * is not `composite`, whose program this does not read.
- * Not seen: what a `run:` line unpacks (tar, unzip, curl), and a cache restored in a job without a secret whose result is then published: publish.yml's
- * `gates` makes the npm packages with a `./dev` that may come from the shared cache, until release builds leave that cache.
+ * Not seen: what a `run:` line unpacks (tar, unzip, curl), and a cache restored in a job without a secret whose result is then published.
  */
 export function unpackingSteps(workflow, read) {
   const found = [];

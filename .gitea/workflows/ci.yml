@@ -7,7 +7,7 @@
 # branches run by dispatch.
 # nightly.yml runs everything every night (the safety net for a wrong filter). There are no browser tests (decision 938 of
 # 2026-12-23): no job starts a browser to test a page; git keeps the specs at fec45d056d.
-# Publishing is not here: a v* tag runs publish.yml (gates, then the cargo and npm registries and the Gitea release). This
+# Publishing is not here: a v* tag runs publish.yml (gates, then the cargo registry and the Gitea release). This
 # workflow runs no publish dry run; the `publish-dry-run` generator check (docs/generators.toml, `./dev gen check`) runs it
 # locally when a package's files changed.
 #

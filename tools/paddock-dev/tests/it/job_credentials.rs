@@ -40,7 +40,7 @@ const TAG_RULE: &str = "${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
 /// The jobs known to run package code; each must be judged, or the check no longer sees them (ER-33).
-const EXPECTED: [&str; 11] = [
+const EXPECTED: [&str; 10] = [
     "app-release.yml bundle",
     "ci.yml app",
     "ci.yml conformance",
@@ -51,7 +51,6 @@ const EXPECTED: [&str; 11] = [
     "debrief.yml tauri-smoke",
     "nightly.yml dialog-window-probe",
     "nightly.yml generators",
-    "publish.yml gates",
 ];
 
 /// Findings that are known, `<what closes it> | <file> <job>: <finding>` a line. A line that matches nothing fails, and a finding the merge base's
@@ -229,13 +228,11 @@ fn program(word: &str) -> &str {
     [".cmd", ".exe", ".ps1"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(name)
 }
 
-/// Whether a `./dev` command in `code` starts npm or programs of its packages: an install, what makes a worktree ready, the generators, the dry run
-/// and the pack of a publish, and a project's commands when its contract has any. A project that is not written out may be any of them.
+/// Whether a `./dev` command in `code` starts npm or programs of its packages: an install, what makes a worktree ready, the generators,
+/// and a project's commands when its contract has any. A project that is not written out may be any of them.
 fn dev_starts_npm(code: &str, contracts: &BTreeMap<String, String>, brought: bool) -> bool {
     let starts = |rest: &[&str]| match rest {
         ["deps", "install" | "ui", ..] | ["gen", "check", ..] | ["worktree", "ready" | "add", ..] => true,
-        // `--versions` only reads the registry, and `--publish` takes packed files and runs no script of theirs.
-        ["packages", "publish", flags @ ..] => !flags.iter().any(|f| ["--versions", "--publish"].contains(f)),
         ["ci", "run", project, ..] => contracts.get(*project).is_none_or(|c| installs(&code_of(c), brought)),
         _ => false,
     };
@@ -925,9 +922,7 @@ fn the_commands_that_start_package_code_are_known() {
         ("./dev ci run crates tests", false, false),
         ("./dev ci run tools tests", false, true),
         ("./dev ci run \"$APP\" checks", true, true),
-        ("./dev packages publish --pack", true, true),
-        ("./dev packages publish", true, true),
-        ("./dev packages publish --root x --versions", false, false),
+        ("./dev packages publish", false, false),
         ("./dev gen check --all", true, true),
         ("./dev worktree ready --needs node-modules", true, true),
         ("./dev deps ui", true, true),

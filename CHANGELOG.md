@@ -4,6 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The shared crates are released without npm (roadmap 1706)
+
+- A `v*` tag publishes the crates and nothing else. `@decryp7/paddock-ui` stays in the npm registry at 0.3.0 and gets no newer version. `publish.yml` needs no Node.
+- The version of the next `v*` tag stands in `crates/Cargo.toml`, as `version` under `[workspace.metadata.paddock]`, no longer in `ui/projects/paddock-ui/package.json`. The tag request
+  and `./dev packages publish` read it there; without the line both refuse and say where it belongs.
+- `./dev packages publish` has the flags `--publish`, `--offline` and `--versions`. `--pack` and `--skip-build` are gone, and the table has no column `kind`. `paddock-shell` no longer has to carry the tag's version.
+- `conformance/ci/check-tag.mjs` is gone: only the tag request used it, and compares the versions itself now.
+
 ### A conformance run names the new files that it left out (roadmap 1892)
 
 - `./dev conformance`, `./dev check run` and `paddock-conformance` read what git tracks. When there are new files that git doesn't track yet, one line at the end names them (20 at most) and says

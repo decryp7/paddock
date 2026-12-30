@@ -18,8 +18,7 @@
     "workbench-demo:build": "npm run build:css && ng build workbench-demo",
     "test:scripts": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test ../scripts/*.test.mjs scripts/*.test.mjs projects/paddock-ui/bin/*.test.mjs",
     "i18n": "node projects/paddock-ui/bin/paddock-i18n.mjs build",
-    "i18n:check": "node projects/paddock-ui/bin/paddock-i18n.mjs build --check",
-    "release": "../dev packages publish"
+    "i18n:check": "node projects/paddock-ui/bin/paddock-i18n.mjs build --check"
   },
   "dependencies": {
     "@angular/cdk": "^22.2.4",
