@@ -743,24 +743,24 @@ fn an_older_copy_of_one_user_stops_it_and_runs_on() {
     }
 }
 
-/// H, K3 and M4: an uninstall goes on when `paddock-setup` can't say what runs, and even without it.
+/// H, K3, L2, M4 and Q: an uninstall goes on whatever `paddock-setup` answers, and even without it.
 #[test]
 fn an_uninstall_ends_well_without_an_answer() {
     let Some(mut pc) = pc() else { return };
     let fallback = "it is not known what runs (code 5): Restart Manager fallback";
     let missing = "paddock-setup.exe is missing";
+    let all = &[
+        "same-folder",
+        "check-dir",
+        "stop-all",
+        "clean-files",
+        "clean-run",
+    ][..];
     for (choice, says, calls) in [
-        (
-            Some(("EXIT_STOP_ALL", "5")),
-            fallback,
-            &[
-                "same-folder",
-                "check-dir",
-                "stop-all",
-                "clean-files",
-                "clean-run",
-            ][..],
-        ),
+        (Some(("EXIT_STOP_ALL", "5")), fallback, all),
+        // The folder, or only its `updates`, is not protected any more.
+        (Some(("EXIT_CHECK_DIR", "3")), "--scope all", all),
+        (Some(("EXIT_CHECK_DIR", "6")), "--scope all", all),
         (
             Some(("GONE_AFTER", "stop-all")),
             missing,
