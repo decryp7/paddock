@@ -43,7 +43,10 @@ fn set(cx: &mut App) -> Result<()> {
             windows::ask_to_close(window, cx);
         }
     });
+    let pages = Command::new("view.pages", "Window with pages", crate::pages::show);
     let view = [
+        pages.into(),
+        Entry::Separator,
         dark.checked(now.scheme == Scheme::Dark).into(),
         Entry::Separator,
         Entry::Submenu("Density".into(), densities),

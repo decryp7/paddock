@@ -14,6 +14,7 @@ mod notices;
 mod past;
 mod screens;
 mod settings;
+mod sidebar;
 mod tray;
 mod windows;
 

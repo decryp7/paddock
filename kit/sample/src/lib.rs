@@ -11,6 +11,7 @@ mod icons;
 pub mod notices;
 mod opened;
 mod page;
+pub mod pages;
 pub mod settings;
 mod shell;
 mod tables;

@@ -36,6 +36,7 @@ fn main() {
             ("a_menu_of_a_table_looks_as_stored", a_menu_of_a_table_looks_as_stored),
             ("the_workbench_looks_as_stored", the_workbench_looks_as_stored),
             ("the_popover_looks_as_stored", the_popover_looks_as_stored),
+            ("the_window_with_pages_looks_as_stored", the_window_with_pages_looks_as_stored),
             ("the_settings_look_as_stored", the_settings_look_as_stored),
             (
                 "the_question_after_a_crash_looks_as_stored",
@@ -314,6 +315,32 @@ fn about_and_the_news_look_as_stored() -> Result<(), NotMeasured> {
         for name in ["about", "news"] {
             studio.update(|cx| windows::close(name, cx));
         }
+    }
+    Ok(())
+}
+
+/// The pages with their names, as icons, and over the page of a narrow window.
+fn the_window_with_pages_looks_as_stored() -> Result<(), NotMeasured> {
+    let dark = Look::new(Accent::GRAPHITE);
+    let light = Look {
+        scheme: Scheme::Light,
+        ..dark
+    };
+    for (end, look) in [("", dark), ("-light", light)] {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        studio.update(paddock_sample::pages::show);
+        let window = studio.update(|cx| windows::get("pages", cx)).unwrap();
+        for (name, width) in [("pages", 960.0), ("pages-icons", 600.0), ("pages-over", 380.0)] {
+            studio
+                .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(width), px(440.0)))))
+                .unwrap();
+            studio.picture(window)?;
+            if name == "pages-over" {
+                studio.click(window, if cfg!(target_os = "macos") { 92.0 } else { 24.0 }, 18.0);
+            }
+            is_as_stored(&format!("{name}{end}"), &studio.picture(window)?)?;
+        }
+        studio.update(|cx| windows::close("pages", cx));
     }
     Ok(())
 }

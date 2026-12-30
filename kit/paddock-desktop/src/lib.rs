@@ -16,6 +16,7 @@ pub mod menus;
 pub mod notices;
 pub mod screens;
 pub mod settings;
+pub mod sidebar;
 pub mod system;
 pub mod tray;
 pub mod windows;
