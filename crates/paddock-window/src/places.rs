@@ -153,6 +153,10 @@ mod tests {
                 ..place(10.0)
             },
         );
+        assert_eq!(
+            (places.saved("bad key"), places.saved("window")),
+            (None, None)
+        );
         places.save().unwrap();
         let next = Places::open(Some(file));
         assert_eq!(next.saved("main"), Some(place(10.0)));
