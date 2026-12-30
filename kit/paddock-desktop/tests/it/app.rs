@@ -1,4 +1,3 @@
-use futures::FutureExt;
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Theme};
 use gpui::{App, AppContext, Context, IntoElement, OwnedMenuItem, Render, Task, TestAppContext, Window, div};
@@ -453,7 +452,7 @@ fn a_restart_starts_the_file_that_the_program_came_from(cx: &mut TestAppContext)
 /// the system may not wait.
 #[gpui::test]
 fn a_quit_that_hangs_leaves_no_running_marker(cx: &mut TestAppContext) {
-    let never = |cx: &App| cx.background_spawn(std::future::pending()).shared();
+    let never = |cx: &App| cx.background_spawn(std::future::pending());
     for hangs in ["last work", "settings", "layout"] {
         for by_the_system in [false, true] {
             let home = paddock_testkit::tempdir();

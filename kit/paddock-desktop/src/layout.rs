@@ -149,8 +149,8 @@ pub(crate) fn settled(cx: &mut App) -> Shared<Task<()>> {
 
 /// From now on nothing is stored before this has ended.
 #[cfg(feature = "test-support")]
-pub fn hold(until: Shared<Task<()>>, cx: &mut App) {
-    cx.default_global::<Layout>().last = Some(until);
+pub fn hold(until: Task<()>, cx: &mut App) {
+    cx.default_global::<Layout>().last = Some(until.shared());
 }
 
 /// Why something isn't stored, once [`settled`] has ended.
@@ -165,18 +165,18 @@ pub(crate) async fn may_end(given_up: &mut bool, cx: &mut AsyncApp) -> bool {
     loop {
         let all = cx.update(|cx| join(settings::settled(cx), settled(cx)));
         let over = cx.background_executor().timer(PATIENCE[usize::from(*given_up)]);
-        let why = match select(all, over).await {
-            Either::Left(_) => cx.update(|cx| unsaved(cx)),
+        let message = match select(all, over).await {
+            Either::Left(_) => cx.update(|cx| unsaved(cx)).map(|why| because(t("layout-lost"), &why)),
             Either::Right(_) => {
                 log::error!("what changed isn't stored yet, and the disk doesn't answer");
-                Some(t("layout-late").to_string())
+                Some(t("layout-late"))
             }
         };
-        let Some(why) = why.filter(|_| !*given_up) else {
+        let Some(message) = message.filter(|_| !*given_up) else {
             return true;
         };
         let choices = vec![again(), Choice::new("quit", t("layout-quit")).destroys()];
-        let answer = match cx.update(|cx| ask(t("layout-quit-title"), t("layout-lost"), &why, choices, cx)) {
+        let answer = match cx.update(|cx| ask(t("layout-quit-title"), message, choices, cx)) {
             Some(asked) => asked.await,
             // Without a window there is nobody to ask, and an end that nobody sees refused would look like a fault.
             None => return true,
@@ -206,12 +206,13 @@ fn again() -> Choice {
     Choice::new("again", t("layout-again"))
 }
 
-fn ask(title: SharedString, text: SharedString, why: &str, choices: Vec<Choice>, cx: &mut App) -> Option<Asked> {
-    let question = Question {
-        title,
-        message: text.replace("{why}", why).into(),
-        choices,
-    };
+/// This text, with the reason in it.
+fn because(text: SharedString, why: &str) -> SharedString {
+    text.replace("{why}", why).into()
+}
+
+fn ask(title: SharedString, message: SharedString, choices: Vec<Choice>, cx: &mut App) -> Option<Asked> {
+    let question = Question { title, message, choices };
     dialogs::ask_on_top(None, question, cx)
 }
 
@@ -235,7 +236,7 @@ fn look(cx: &mut App) -> Option<Duration> {
         return Some(AGAIN);
     }
     // Without a window it is said at a later try.
-    if let Some(asked) = ask(t("layout-unsaved-title"), t("layout-unsaved"), &why, vec![again()], cx) {
+    if let Some(asked) = ask(t("layout-unsaved-title"), because(t("layout-unsaved"), &why), vec![again()], cx) {
         tell(true, cx);
         cx.spawn(async move |cx| match asked.await {
             Ok(Some(_)) => cx.update(|cx| drop(settled(cx))),
