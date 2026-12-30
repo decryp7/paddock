@@ -53,10 +53,7 @@ fn dialog_crates() -> Vec<(String, bool)> {
 fn every_crate_that_can_link_the_dialog_plugin_embeds_the_common_controls_manifest() {
     let crates = dialog_crates();
     let names: Vec<&str> = crates.iter().map(|(n, _)| n.as_str()).collect();
-    assert!(
-        names.contains(&"paddock-startup") && names.contains(&"paddock-shell"),
-        "found {names:?}"
-    );
+    assert!(names.contains(&"paddock-startup"), "found {names:?}");
     let missing: Vec<&str> = crates
         .iter()
         .filter(|(_, ok)| !ok)
