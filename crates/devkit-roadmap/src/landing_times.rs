@@ -47,9 +47,12 @@ pub(crate) fn landed<'a>(
     let told = told_since(changes);
     let (mut all, mut without) = (Vec::new(), Vec::new());
     for entry in map.all().filter(|e| e.state == State::Done) {
-        let Some((branch, commit)) = entry.evidence.as_deref().and_then(landed_as) else {
+        let mut landings: Vec<_> = landed_as(entry.evidence.as_deref().unwrap_or("")).collect();
+        let Some(&(branch, commit)) = landings.last() else {
             continue;
         };
+        landings.sort_unstable();
+        landings.dedup();
         let when = |at: &Option<_>| at.as_ref().and_then(|at| seconds(at, now.offset));
         let Some(at) = when(&entry.moved) else {
             without.push(entry.id);
@@ -68,8 +71,12 @@ pub(crate) fn landed<'a>(
             if told.clone()? > began {
                 return Err("it began before its steps were written down".into());
             }
+            // What was reviewed again after the first of them, no commit says.
+            if landings.len() > 1 {
+                return Err(format!("it landed in {} parts", landings.len()));
+            }
             let changes = changes.as_ref().map_err(Clone::clone)?;
-            steps(entry, began, at, changes)
+            steps((entry, branch), began, at, changes)
         });
         all.push(Landed {
             entry,
@@ -97,6 +104,9 @@ fn conflicts(merges: &Seen<Vec<Merge>>, branch: &str, commit: &str) -> Seen<usiz
 /// What the commits begin with that a command of the roadmap makes.
 const BY_COMMAND: &str = "chore(roadmap): ";
 
+/// What it says when a landing closed an entry.
+const CLOSED_BY_LANDING: [&str; 2] = ["the end of a landing", "close what landed"];
+
 /// The first moment that the commits tell about: what landed or happened before it may be missing.
 pub(crate) fn told_since(changes: &Seen<Vec<Change>>) -> Seen<i64> {
     let changes = changes.as_ref().map_err(Clone::clone)?;
@@ -115,11 +125,22 @@ enum Step {
     Cleared,
     Back,
     PutBack,
+    /// Into a state that nobody works in.
+    Aside,
+    /// A change that doesn't say whether it did that: the commits of an older command.
+    PerhapsAside,
 }
 
-/// The step of `entry` in the first line of a commit, when it is one.
-fn step_of(subject: &str, entry: &Entry) -> Option<Step> {
+/// The step of `entry` in the first line of a commit, when it is one. Its landing took `branch` out of it.
+fn step_of(subject: &str, (entry, branch): (&Entry, &str)) -> Option<Step> {
     let said = subject.strip_prefix(BY_COMMAND)?;
+    if let Some(of) = said.strip_prefix("edit ") {
+        let (of, step) = match of.split_once(" to ") {
+            Some((of, _)) => (of, Step::Aside),
+            None => (of, Step::PerhapsAside),
+        };
+        return (of.trim() == entry.id.to_string()).then_some(step);
+    }
     let (step, of) = [
         ("start ", Step::Start),
         ("hand back ", Step::HandBack),
@@ -129,7 +150,7 @@ fn step_of(subject: &str, entry: &Entry) -> Option<Step> {
     ]
     .into_iter()
     .find_map(|(word, step)| Some((step, said.strip_prefix(word)?.trim())))?;
-    let own = of == entry.id.to_string() || entry.branch.iter().any(|b| b == of);
+    let own = of == entry.id.to_string() || of == branch || entry.branch.iter().any(|b| b == of);
     own.then_some(step)
 }
 
@@ -141,7 +162,7 @@ enum Phase {
     Landing,
 }
 
-fn steps(entry: &Entry, began: i64, ended: i64, changes: &[Change]) -> Seen<Steps> {
+fn steps(of: (&Entry, &str), began: i64, ended: i64, changes: &[Change]) -> Seen<Steps> {
     let mut all = Steps::default();
     let (mut phase, mut since) = (Phase::Building, began);
     let mut close = |phase: Phase, since: i64, at: i64| {
@@ -154,9 +175,18 @@ fn steps(entry: &Entry, began: i64, ended: i64, changes: &[Change]) -> Seen<Step
         *of += at - since;
     };
     let mut rounds = 0;
+    // A command that refuses work set aside shows that it was not. A start doesn't, nor does putting back what a start did.
+    let mut unsure = false;
+    let unsaid = || Err("its commits don't say whether it was set aside in between".into());
     let between = changes.iter().filter(|c| (began..=ended).contains(&c.at));
-    for (at, step) in between.filter_map(|c| Some((c.at, step_of(&c.subject, entry)?))) {
+    for (at, step) in between.filter_map(|c| Some((c.at, step_of(&c.subject, of)?))) {
+        if step == Step::Start && unsure {
+            return unsaid();
+        }
+        unsure = step == Step::PerhapsAside || unsure && step == Step::PutBack;
         let to = match (phase, step) {
+            (_, Step::PerhapsAside) => phase,
+            (_, Step::Aside) => return Err("it was set aside in between".into()),
             (Phase::Building | Phase::Repairs, Step::Start)
             | (Phase::Building, Step::PutBack)
             | (Phase::Landing, Step::Cleared) => phase,
@@ -176,6 +206,15 @@ fn steps(entry: &Entry, began: i64, ended: i64, changes: &[Change]) -> Seen<Step
     }
     if phase != Phase::Landing {
         return Err("no clearance before its landing was written down".into());
+    }
+    // The commit that closed it. A landing closes only what somebody works on, so nothing was set aside then.
+    let closed = changes.iter().find(|c| c.at >= ended);
+    let by_landing = |c: &Change| {
+        let said = c.subject.strip_prefix(BY_COMMAND);
+        said.is_some_and(|said| CLOSED_BY_LANDING.contains(&said))
+    };
+    if unsure && !closed.is_some_and(by_landing) {
+        return unsaid();
     }
     close(phase, since, ended);
     all.rounds = rounds;
@@ -207,11 +246,10 @@ mod tests {
         Now::in_zone(&clock, jiff::tz::TimeZone::UTC).unwrap()
     }
 
-    /// The entry 7 of `work/7`, begun at the hour `began` and landed at `ended`.
+    /// The entry 7, begun at the hour `began` and landed from `work/7` at `ended`. Its landing took the branch out of it.
     fn done(began: Option<i64>, ended: Option<i64>) -> Entry {
         let at = |h: i64| now(h).at;
         let mut e = Entry::new(7, "seven", State::Done, now(0).today);
-        e.branch = vec!["work/7".into()];
         e.evidence = Some("work/7 landed as 98ecb7f4f8, run 412".into());
         e.started = began.map(at);
         e.moved = ended.map(at);
@@ -227,7 +265,11 @@ mod tests {
 
     fn of(entry: Entry, changes: &[(i64, &str)]) -> Seen<Steps> {
         let map = Roadmap::new(vec![], vec![entry]);
-        let mut all = vec![change(0, "add something")];
+        let person = Change {
+            subject: "docs: a person wrote this".into(),
+            ..change(-9, "")
+        };
+        let mut all = vec![person, change(0, "add something")];
         all.extend(changes.iter().map(|(h, s)| change(*h, s)));
         let (landed, without) = landed(&map, &Ok(all), &Ok(vec![]), &now(100));
         assert_eq!((landed.len(), without.len()), (1, 0));
@@ -293,6 +335,39 @@ mod tests {
                 ],
                 hours([8, 3, 0, 17], 1),
             ),
+            (
+                "steps of an earlier time in building",
+                vec![(1, "hand back 7"), (10, "hand back 7"), (13, "cleared 7")],
+                hours([8, 3, 0, 17], 1),
+            ),
+            (
+                // These commands refuse work that is set aside, so none of the edits did that.
+                "changes that a step follows",
+                vec![
+                    (3, "edit 7"),
+                    (10, "hand back 7"),
+                    (11, "edit 7"),
+                    (12, "back 7"),
+                    (13, "edit 70 to parked"),
+                    (15, "hand back 7"),
+                    (15, "edit 7"),
+                    (16, "cleared 7"),
+                    (17, "edit 7"),
+                    (30, "the end of a landing"),
+                ],
+                hours([8, 3, 3, 14], 2),
+            ),
+            (
+                "a change that kept the state, before a start",
+                vec![
+                    (10, "hand back 7"),
+                    (11, "edit 7, state kept"),
+                    (13, "start work/7"),
+                    (16, "hand back 7"),
+                    (17, "cleared 7"),
+                ],
+                hours([8, 4, 3, 13], 2),
+            ),
         ] {
             assert_eq!(of(item(), &changes), want, "{name}");
         }
@@ -345,6 +420,52 @@ mod tests {
                 done(Some(31), Some(30)),
                 vec![],
                 "it began after it landed, by its own entry",
+            ),
+            (
+                "set aside",
+                item(),
+                vec![
+                    (4, "edit 7 to parked"),
+                    (9, "start 7"),
+                    (10, "hand back 7"),
+                    (13, "cleared 7"),
+                ],
+                "it was set aside in between",
+            ),
+            (
+                "perhaps set aside",
+                item(),
+                vec![
+                    (3, "edit 7"),
+                    (4, "put back 7"),
+                    (5, "start work/7"),
+                    (16, "hand back 7"),
+                    (17, "cleared 7"),
+                ],
+                "its commits don't say whether it was set aside in between",
+            ),
+            (
+                "perhaps set aside before its end",
+                item(),
+                vec![
+                    (10, "hand back 7"),
+                    (13, "cleared 7"),
+                    (14, "edit 7"),
+                    (30, "done 7"),
+                    (31, "the end of a landing"),
+                ],
+                "its commits don't say whether it was set aside in between",
+            ),
+            (
+                "in two parts",
+                Entry {
+                    evidence: Some(
+                        "work/7 landed as 98ecb7f4f8; work/7b landed as 98ecb7f4f9, run 412".into(),
+                    ),
+                    ..item()
+                },
+                vec![(10, "hand back 7"), (13, "cleared 7")],
+                "it landed in 2 parts",
             ),
             (
                 "older than the history",
@@ -430,6 +551,20 @@ mod tests {
         assert_eq!(of("work/8", "98ecb7f4f8", Ok(vec![])), other);
         assert_eq!(of("work/7", "98ecb7f5", Ok(vec![])), other);
         assert_eq!(of("work/7", "", Ok(vec![])), other);
+    }
+
+    #[test]
+    fn a_time_under_a_minute_is_said() {
+        for (secs, says) in [
+            (0, "under a minute, or none"),
+            (59, "under a minute"),
+            (60, "1 min"),
+            (3_600, "1 h"),
+            (3_660, "1 h 1 min"),
+            (90_000, "1 d 1 h"),
+        ] {
+            assert_eq!(crate::time::spent(secs), says);
+        }
     }
 
     #[test]

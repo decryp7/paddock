@@ -1429,8 +1429,8 @@ fn a_page_over_its_limit_shows_fewer_days_of_finished_entries() {
     let whole = sent(&of(8_000_000));
     assert_eq!(cards(&whole), 60);
     let mut size = whole.len();
-    // Exactly at the limit it still fits; a byte less gives the next half.
-    assert_eq!(sent(&of(size)), whole);
+    // The page holds the line that it is large; with room for that too it stays as it is.
+    assert_eq!(cards(&sent(&of(size + 600))), 60);
     for days in [30, 15, 7, 0] {
         let html = sent(&of(size - 1));
         assert_eq!(cards(&html), days);
@@ -1575,6 +1575,14 @@ fn the_times_of_what_landed_stand_on_the_page() {
         ),
         landed(2, None, "2026-03-02T10:00:00+08:00"),
         entry(3, State::Next),
+        // In the week before, and before that one.
+        landed(4, None, "2026-02-20T10:00:00+08:00"),
+        landed(5, None, "2026-02-16T10:00:00+08:00"),
+        // Its landing left no moment.
+        Entry {
+            moved: None,
+            ..landed(6, None, "2026-02-20T10:00:00+08:00")
+        },
     ]);
     let mut beside = known();
     beside.changes = Ok(vec![
@@ -1604,21 +1612,24 @@ fn the_times_of_what_landed_stand_on_the_page() {
             .replace("</td>", "|")
     };
     for (name, says) in [
-        ("Landed", "2|nothing landed|"),
-        ("From start to main", "1 d (known of 1)|nothing landed|"),
-        ("Building", "4 h (known of 1)|nothing landed|"),
+        ("Landed", "2|1|"),
+        (
+            "From start to main",
+            "1 d (known of 1)|<b>not known</b> of any|",
+        ),
+        ("Building", "4 h (known of 1)|<b>not known</b> of any|"),
         (
             "Review, with the wait for it",
-            "7 h (known of 1)|nothing landed|",
+            "7 h (known of 1)|<b>not known</b> of any|",
         ),
-        ("Repairs", "1 h (known of 1)|nothing landed|"),
-        ("Landing", "12 h (known of 1)|nothing landed|"),
-        ("Rounds of review", "2 for 1|nothing landed|"),
+        ("Repairs", "1 h (known of 1)|<b>not known</b> of any|"),
+        ("Landing", "12 h (known of 1)|<b>not known</b> of any|"),
+        ("Rounds of review", "2 in 1 item|<b>not known</b> of any|"),
     ] {
         assert_eq!(row(name), says, "{name}");
     }
     let items: Vec<&str> = list.split("<li><details>").skip(1).collect();
-    assert_eq!(items.len(), 2);
+    assert_eq!(items.len(), 4);
     assert!(items[0].contains("2 entry 2") && items[0].contains("2026-03-02 10:00 \u{b7} how long it took is <b>not known</b>, because: nobody wrote down when it began"));
     assert_eq!(
         field(items[0], "Steps"),
@@ -1641,10 +1652,30 @@ fn the_times_of_what_landed_stand_on_the_page() {
     let foot = html.split_once("<footer>").unwrap().1;
     assert!(
         foot.contains(
-            "of 2: how long the steps of its work took (nobody wrote down when it began)"
+            "of 2, 4, 5: how long the steps of its work took (nobody wrote down when it began)"
         ),
         "{foot}"
     );
+
+    assert!(
+        foot.contains("of 6: when it landed (its `moved` is no moment, or missing)"),
+        "{foot}"
+    );
+
+    // Work without repairs. It is known of one of two, and says so.
+    beside.changes = Ok(vec![
+        change(-24 * 14, "add x"),
+        change(-20, "hand back 1"),
+        change(-12, "cleared 1"),
+    ]);
+    let calm = made(&m, &ann(), None, &beside);
+    let list = part(calm.only_for_this_machine(), "times");
+    assert!(
+        list.contains("<tr><th>Repairs</th><td>under a minute, or none (known of 1)</td>"),
+        "{list}"
+    );
+    let item = list.split("<li><details>").nth(2).unwrap();
+    assert_eq!(field(item, "Repairs"), "none");
 
     // Nobody read the commits: the count stays known, the steps are not.
     beside.changes = Err("no history".into());
@@ -1652,24 +1683,52 @@ fn the_times_of_what_landed_stand_on_the_page() {
     let html = blind.only_for_this_machine();
     let list = part(html, "times");
     assert!(
-        list.contains(
-            "<tr><th>Building</th><td><b>not known</b> of any</td><td><b>not known</b></td></tr>"
-        ),
+        list.contains("<tr><th>Building</th><td><b>not known</b> of any</td></tr>"),
         "{list}"
     );
     assert!(html.contains("of 1: how long the steps of its work took (no history)"));
     assert!(html.contains("since when landings and steps are written down (no history)"));
-    // The commands began to write it down within the week before: that nothing stands there says nothing about it.
-    beside.changes = Ok(vec![change(-24 * 9, "add x")]);
-    let young = made(&m, &ann(), None, &beside);
-    let list = part(young.only_for_this_machine(), "times");
-    assert!(
-        list.contains("<tr><th>Landed</th><td>2</td><td><b>not known</b></td></tr>"),
-        "{list}"
+    // The commands began to write it down within the week before. What stands there is a part of that week, so nothing is compared with it.
+    let head = |hours: i64| {
+        let beside = Beside {
+            changes: Ok(vec![change(hours, "add x")]),
+            ..known()
+        };
+        let one = made(&m, &ann(), None, &beside);
+        let list = part(one.only_for_this_machine(), "times");
+        let row = |from: &str| {
+            let row = list.split_once(from).unwrap().1;
+            row.split_once("</tr>").unwrap().0.to_string()
+        };
+        (
+            row("<table><tr><td></td>"),
+            row("<th>Landed</th>"),
+            list.contains(
+                "The 7 days before are not compared: only a part of them is written down.",
+            ),
+        )
+    };
+    let both = "<th>last 7 days</th><th>7 days before</th>".to_string();
+    // The page is made three hours after MONDAY.
+    assert_eq!(
+        head(3 - 24 * 14),
+        (both, "<td>2</td><td>1</td>".into(), false)
     );
-    assert!(
-        list.contains("are written down since 2026-02-21 09:00."),
-        "{list}"
+    assert_eq!(
+        head(4 - 24 * 14),
+        ("<th>last 7 days</th>".into(), "<td>2</td>".into(), true)
+    );
+    assert_eq!(
+        head(3 - 24 * 7),
+        ("<th>last 7 days</th>".into(), "<td>2</td>".into(), true)
+    );
+    assert_eq!(
+        head(4 - 24 * 7),
+        (
+            "<th>since 2026-02-23 13:00</th>".into(),
+            "<td>2</td>".into(),
+            true
+        )
     );
     // And a roadmap in which nothing landed.
     let none = made(&map(vec![]), &ann(), None, &known());
@@ -1710,4 +1769,40 @@ fn many_items_with_the_same_gap_are_one_line() {
         foot.contains("5, 4 and 3 more: whether its merge had conflicts (no merges)"),
         "{foot}"
     );
+}
+
+/// From three quarters of its limit on the page says how large it is, what takes the room and what helps. The refusal surprises nobody then.
+#[test]
+fn a_page_near_its_limit_says_what_helps() {
+    let mut all = vec![entry(1, State::Next), entry(2, State::Inbox)];
+    all[0].note = Some("tide ".repeat(2_000));
+    let m = map(all);
+    let of = |most: usize| {
+        let beside = Beside { most, ..known() };
+        made(&m, &ann(), None, &beside)
+            .only_for_this_machine()
+            .to_string()
+    };
+    let plain = of(8_000_000);
+    let says = "<p><span class=\"mark\">large page</span> ";
+    assert!(!plain.contains(says));
+    // Three quarters of a limit are 1.5 times its half.
+    let limit = plain.len() * 4 / 3;
+    assert_eq!(of(limit + 4), plain);
+    let near = of(limit - 4);
+    let line = near
+        .split_once(says)
+        .unwrap()
+        .1
+        .split_once("</p>")
+        .unwrap()
+        .0;
+    let size = format!(
+        "It has {} KB and may have {} KB. The largest parts are next (",
+        plain.len() / 1_000,
+        (limit - 4) / 1_000
+    );
+    assert!(line.starts_with(&size), "{line}");
+    assert!(line.ends_with("What helps: close open entries, or join several into one. Over the limit the page is not sent."), "{line}");
+    assert!(near.find(says) < near.find("<main"));
 }

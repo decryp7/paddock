@@ -93,10 +93,13 @@ A number never disappears: an entry nobody wants gets the state `dropped`.
 
 ## What the board reads
 
-- **The commits.** A command commits its change as `chore(roadmap): <what>`. The board reads five of them to say how long the steps of
+- **The commits.** A command commits its change as `chore(roadmap): <what>`. The board reads them to say how long the steps of
   landed work took: `start <number or branch>`, `hand back <number>`, `cleared <number>`, `back <number>` and `put back <number>`. When one
-  is missing, the steps of that entry are "not known". Whoever changes these words changes `landing_times.rs` with them.
+  is missing, the steps of that entry are "not known". `edit <number> to <state>` says that work was set aside: then its steps are "not known"
+  too. `edit <number>, state kept` says that it was not. Older commits say only `edit <number>`: such a commit in front of a start or of `done`
+  leaves the steps "not known". `the end of a landing` and `close what landed` close an entry that somebody works on. Whoever changes these
+  words changes `landing_times.rs` with them.
 - **The proof.** `<branch> landed as <commit>[, run <run>]` in `evidence` makes an entry one that landed. Other proofs may stand before and
-  behind it, with `; ` between them.
+  behind it, with `; ` between them. Two landings make the steps "not known".
 - **Finished entries.** For 60 days after its end an entry is a card, then it is one line with a link to its file. When the page would be over
   its limit the days become fewer, by halves, and the page says so. An open entry always stands there whole.

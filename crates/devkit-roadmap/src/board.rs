@@ -88,8 +88,6 @@ impl Board {
             ));
         }
         if self.html.len() > self.most {
-            let parts = self.parts.iter().take(3);
-            let parts: Vec<String> = parts.map(|(n, size)| format!("{n} ({size})")).collect();
             return Err(Refusal::new(
                 format!(
                     "The board has {} bytes, although every finished entry is one line, and may have {}",
@@ -98,11 +96,31 @@ impl Board {
                 ),
                 format!(
                     "Send boards of one tag each (`Filter::tag`), or allow more bytes (`Beside::most`). The largest parts are {}.",
-                    parts.join(", ")
+                    self.largest()
                 ),
             ));
         }
         Ok(&self.html)
+    }
+
+    /// The three largest parts, with their bytes.
+    fn largest(&self) -> String {
+        let parts = self.parts.iter().take(3);
+        let parts: Vec<String> = parts.map(|(n, size)| format!("{n} ({size})")).collect();
+        parts.join(", ")
+    }
+
+    /// From three quarters of the limit on: how large the page is, and what helps.
+    fn large(&self) -> Option<String> {
+        (self.html.len() >= self.most / 4 * 3).then(|| {
+            format!(
+                "It has {} KB and may have {} KB. The largest parts are {}. What helps: close open entries, or join several into one. \
+                 Over the limit the page is not sent.",
+                self.html.len() / 1_000,
+                self.most / 1_000,
+                self.largest()
+            )
+        })
     }
 }
 
@@ -165,6 +183,8 @@ struct Page<'a> {
     shown: &'a BTreeSet<u32>,
     /// A finished entry is a card for so many days, then it is one line.
     days: i64,
+    /// What to say when the page is near its limit.
+    large: Option<&'a str>,
     /// What is not known, each with its reason.
     unknown: Vec<String>,
 }
@@ -183,7 +203,7 @@ pub fn board(
     let cards = map.cards(settings, filter, &beside.long_notes);
     let shown: BTreeSet<u32> = cards.iter().map(|c| c.entry.id).collect();
     let mut days = RECENT_DAYS;
-    loop {
+    let draw = |days: i64, large: Option<&str>| {
         let page = Page {
             map,
             settings,
@@ -195,9 +215,16 @@ pub fn board(
             say: Say { mask: beside.mask },
             shown: &shown,
             days,
+            large,
             unknown: Vec::new(),
         };
-        let board = page.draw(&cards);
+        page.draw(&cards)
+    };
+    loop {
+        let mut board = draw(days, None);
+        if let Some(large) = board.large() {
+            board = draw(days, Some(&large));
+        }
         if board.html.len() <= beside.most || days == 0 {
             return board;
         }
@@ -296,6 +323,13 @@ impl Page<'_> {
             let lines = found.iter();
             let lines = lines.map(|w| self.say.text(&format!("{}: {}", w.rule, w.text)));
             header.push(folded(some(found.len(), "warning"), list(lines)));
+        }
+        if let Some(large) = self.large {
+            header.push([
+                Html::fixed("<p><span class=\"mark\">large page</span> "),
+                self.say.text(large),
+                Html::fixed("</p>\n"),
+            ]);
         }
         header.push(self.to_close(cards));
         let main: Html = lists.into_iter().map(|l| l.html).collect();
@@ -748,25 +782,30 @@ impl Page<'_> {
         )
     }
 
-    /// The last 7 days beside the 7 before.
+    /// The last 7 days beside the 7 before. A week of which only a part is written down is compared with nothing.
     fn weeks(&self, all: &[Landed<'_>]) -> Html {
         let told = told_since(&self.beside.changes);
-        // An empty week says something only when it was written down from its first day on.
-        let empty = |from: i64| match &told {
-            Ok(told) if *told <= self.now.secs - from - 7 * DAY => Html::fixed("nothing landed"),
-            _ => Html::fixed("<b>not known</b>"),
+        let whole = |days: i64| matches!(&told, Ok(told) if self.now.secs - *told >= days * DAY);
+        let mut weeks = vec![0];
+        if whole(14) {
+            weeks.push(7);
+        }
+        let empty = match &told {
+            Ok(_) => Html::fixed("nothing landed"),
+            Err(_) => Html::fixed("<b>not known</b>"),
         };
-        let week = |from: i64| -> Vec<&Landed<'_>> {
-            let age = |l: &Landed<'_>| self.now.secs - l.at;
-            let within = all
-                .iter()
-                .filter(|l| (from..from + 7 * DAY).contains(&age(l)));
-            within.collect()
-        };
-        let weeks = [(week(0), empty(0)), (week(7 * DAY), empty(7 * DAY))];
         let row = |name: &'static str, of: &dyn Fn(&[&Landed<'_>]) -> Html| {
-            let cells = weeks.iter().map(|(w, empty)| {
-                let of = if w.is_empty() { empty.clone() } else { of(w) };
+            let cells = weeks.iter().map(|from| {
+                let days = from * DAY..(from + 7) * DAY;
+                let within = all
+                    .iter()
+                    .filter(|l| days.contains(&(self.now.secs - l.at)));
+                let within: Vec<&Landed<'_>> = within.collect();
+                let of = if within.is_empty() {
+                    empty.clone()
+                } else {
+                    of(&within)
+                };
                 Html::element("td", &[], of)
             });
             let name = Html::element("th", &[], Html::fixed(name));
@@ -777,8 +816,6 @@ impl Page<'_> {
             let (n, all) = (known.len(), w.len());
             match median(known) {
                 None => Html::fixed("<b>not known</b> of any"),
-                // Repairs: most items needed none. Of any other step it is under a minute.
-                Some(0) => Html::fixed("none, or next to none"),
                 Some(time) if n == all => self.say.text(&spent(time)),
                 Some(time) => self.say.text(&format!("{} (known of {n})", spent(time))),
             }
@@ -795,10 +832,18 @@ impl Page<'_> {
             let n = known.len();
             match known.iter().sum::<usize>() {
                 _ if n == 0 => Html::fixed("<b>not known</b> of any"),
-                sum => self.say.text(&format!("{sum} for {n}")),
+                sum => self.say.text(&format!("{sum} in {}", some(n, "item"))),
             }
         };
-        let head = Html::fixed("<tr><td></td><th>last 7 days</th><th>7 days before</th></tr>");
+        let first = match &told {
+            Ok(told) if !whole(7) => self.say.text(&format!("since {}", self.now.minute(*told))),
+            _ => Html::fixed("last 7 days"),
+        };
+        let mut head = Html::element("th", &[], first);
+        if whole(14) {
+            head.push(Html::fixed("<th>7 days before</th>"));
+        }
+        let head = Html::element("tr", &[], [Html::fixed("<td></td>"), head]);
         let rows = [
             head,
             row("Landed", &|w| self.say.text(&w.len().to_string())),
@@ -815,9 +860,13 @@ impl Page<'_> {
         ];
         let table = Html::element("table", &[], rows);
         let says = Html::fixed("Times are the middle one of all, pauses included. ");
+        let part = match whole(14) {
+            true => "",
+            false => " The 7 days before are not compared: only a part of them is written down.",
+        };
         let since = match &told {
             Ok(told) => self.say.text(&format!(
-                "Landings and steps are written down since {}.",
+                "Landings and steps are written down since {}.{part}",
                 self.now.minute(*told)
             )),
             Err(why) => [

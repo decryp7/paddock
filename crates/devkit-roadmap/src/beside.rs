@@ -32,7 +32,7 @@ impl fmt::Debug for Mask<'_> {
 pub struct Beside<'a> {
     /// What happens to every text.
     pub mask: Mask<'a>,
-    /// The most bytes the page may have. A larger one leaves out its largest parts, says which, and links to them.
+    /// The most bytes the page may have. A larger one shows fewer days of finished entries as cards.
     pub most: usize,
     /// What the store knows, as for [`crate::overview`]: changes that are not on the server, files that are not committed.
     pub head: &'a [String],

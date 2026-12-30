@@ -703,9 +703,9 @@ fn proof(landing: &Landing) -> String {
     format!("{} landed as {}{run}", landing.branch, landing.commit)
 }
 
-/// The branch and the commit of the last landing in `evidence`, as [`proof`] writes it.
-pub(crate) fn landed_as(evidence: &str) -> Option<(&str, &str)> {
-    evidence.rsplit("; ").find_map(|part| {
+/// The branch and the commit of each landing in `evidence`, as [`proof`] writes them.
+pub(crate) fn landed_as(evidence: &str) -> impl Iterator<Item = (&str, &str)> {
+    evidence.split("; ").filter_map(|part| {
         let (branch, rest) = part.trim().split_once(" landed as ")?;
         let commit = rest.split(", ").next()?.trim();
         let is_branch = !branch.is_empty() && !branch.contains(char::is_whitespace);

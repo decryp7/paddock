@@ -117,9 +117,13 @@ pub fn length(secs: i64) -> String {
     }
 }
 
-/// A length of time with its smaller part too: `45 min`, `3 h 20 min`, `2 d 4 h`.
+/// A length of time with its smaller part too: `45 min`, `3 h 20 min`, `2 d 4 h`. Nothing at all can also be two commands at one moment.
 pub(crate) fn spent(secs: i64) -> String {
     let secs = secs.max(0);
+    if secs < 60 {
+        let none = if secs == 0 { ", or none" } else { "" };
+        return format!("under a minute{none}");
+    }
     let (days, hours, minutes) = (secs / DAY, secs % DAY / 3_600, secs % 3_600 / 60);
     match (days, hours, minutes) {
         (0, 0, m) => format!("{m} min"),
