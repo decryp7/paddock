@@ -116,6 +116,14 @@ mod tests {
         SecretFile::new(file).write(&paddock_secrets::Secret::new(key).unwrap()).unwrap();
     }
 
+    /// A folder that only its user can write, as the server's data folder: a CI runner's temporary folder lets others in, and the store
+    /// refuses that.
+    fn data_folder() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        paddock_secrets::make_folder_private(d.path()).unwrap();
+        d
+    }
+
     #[test]
     fn keys_are_checked_before_use() {
         assert_eq!(parse_key("  pw_abc123\n").as_deref(), Some("pw_abc123"));
@@ -128,7 +136,7 @@ mod tests {
 
     #[test]
     fn the_file_is_the_only_source_and_a_refresh_reads_it_again() {
-        let d = tempfile::tempdir().unwrap();
+        let d = data_folder();
         let file = d.path().join("admin.key");
         let keys = StoredAdminKey::new(file.clone());
         assert_eq!(keys.current(), None, "no server has run yet");
@@ -145,7 +153,7 @@ mod tests {
 
     #[test]
     fn a_damaged_key_file_is_ignored() {
-        let d = tempfile::tempdir().unwrap();
+        let d = data_folder();
         let file = d.path().join("admin.key");
         server_writes(&file, "bad key with spaces");
         let keys = StoredAdminKey::new(file.clone());
@@ -162,7 +170,7 @@ mod tests {
     #[test]
     fn a_key_file_others_can_read_or_a_link_is_refused() {
         use std::os::unix::fs::PermissionsExt;
-        let d = tempfile::tempdir().unwrap();
+        let d = data_folder();
         let file = d.path().join("admin.key");
         server_writes(&file, "pw_key");
         let keys = StoredAdminKey::new(file.clone());

@@ -477,6 +477,32 @@ mod tests {
         );
     }
 
+    /// The first look does not wait for the first beat, which comes after a minute.
+    #[test]
+    fn the_words_of_quit_are_right_from_the_start() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let login = FakeLogin::new(tmp.path()).with_state(true, true);
+        let pixels = Arc::new(Words::default());
+        let (parts, _agent) = parts(tmp.path(), &login, &Arc::default(), &pixels);
+        let words = Duration::from_secs(3600);
+        let paces = Paces { words, ..SOON };
+        let started = start(Parts { paces, ..parts }).unwrap();
+        wait_until("Quit keeps measuring", || *pixels.0.lock().unwrap() == [true]);
+        started.link.quit();
+    }
+
+    /// The link compares an agent with the build that this start names, not with the version it was compiled with.
+    #[test]
+    fn the_link_is_given_the_build_that_an_agent_is_compared_with() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let login = FakeLogin::new(tmp.path());
+        let (parts, _agent) = parts(tmp.path(), &login, &Arc::default(), &Arc::default());
+        let wanted: crate::link::WantedKey = Arc::new(|| "9.9.9".to_string());
+        let started = start(Parts { wanted, ..parts }).unwrap();
+        started.link.quit();
+        assert_eq!(started.link.wanted_key(), "9.9.9");
+    }
+
     #[test]
     fn a_window_that_opens_late_is_told_how_the_agent_is() {
         let rig = started_with(|_| (), |l| l);
@@ -488,21 +514,26 @@ mod tests {
         });
     }
 
+    /// Once per start on every system. On Windows the one look comes from the first settings ([`Shell::settings_changed`]) and the start
+    /// makes none; elsewhere it is the start's own.
     #[test]
     fn the_services_registration_is_looked_at_once_and_an_old_login_item_moves_on_macos() {
         let rig = started_with(|_| (), |l| l);
         let count = |what: &str| noted(&rig.login.log).iter().filter(|l| *l == what).count();
-        if cfg!(windows) {
-            wait_until("the link is connected", || rig.started.link.connected());
+        // On Windows the app's own entry is written three times: by the first run, by the first settings, and again by them after the
+        // look, which is the last thing they do with the registration.
+        let (last, times) = if cfg!(windows) {
+            ("app item true", 3)
         } else {
-            // conformance: ordered — join_repair is a wait of its own, with its own end
-            wait_until("the registration was looked at", || count("service repair") == 1);
-            assert!(
-                rig.started.ops.join_repair(Duration::from_secs(30)),
-                "and Quit has nothing to wait for"
-            );
-        }
-        assert_eq!(count("service repair"), usize::from(!cfg!(windows)));
+            ("service repair", 1)
+        };
+        // conformance: ordered — join_repair is a wait of its own, with its own end
+        wait_until("the registration was looked at", || count(last) == times);
+        assert!(
+            rig.started.ops.join_repair(Duration::from_secs(30)),
+            "and Quit has nothing to wait for"
+        );
+        assert_eq!(count("service repair"), 1, "{:?}", noted(&rig.login.log));
         if cfg!(target_os = "macos") {
             wait_until("the old item was moved", || count("migrate legacy") == 1);
         } else {
@@ -521,6 +552,7 @@ mod tests {
             Arc::new(login.clone()),
             Duration::ZERO,
         );
+        assert_eq!(ops.tracked(), 1, "Quit knows of the repair before its thread has begun");
         assert!(ops.join_repair(Duration::from_secs(30)));
         assert!(noted(&login.log).is_empty());
     }
@@ -541,6 +573,8 @@ mod tests {
         hub.attach_health(health.clone());
         let started = start(parts).unwrap();
         assert_eq!(health.is_in_outage(crate::health::SETUP), cfg!(windows));
+        // Named itself: the repeated status ends the outage below too.
+        assert!(hub.link().is_some_and(|l| Arc::ptr_eq(&l, &started.link)));
         wait_until("the link is connected", || started.link.connected());
         health.down(
             crate::health::AGENT,
