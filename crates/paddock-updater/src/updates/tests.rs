@@ -244,6 +244,12 @@ fn the_exit_installs_a_verified_update_once_and_says_whether_the_app_starts_agai
             .any(|l| l == "Installing the update failed; it is shown at the next start"),
         "{lines:?}"
     );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("update.install failed: ") && l.contains("the disk is full")),
+        "the log says why: {lines:?}"
+    );
 }
 
 #[test]
