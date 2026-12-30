@@ -17,8 +17,9 @@ The apps move from Angular and Tauri to GPUI. Their installers were built by `ta
 - An app that has a workflow of its own (Debrief) says in its contract that it releases nothing: `"releaseProof": {"none": "<why>"}`. Rule 54 and the landing read it there. The other apps are legs of ci.yml and
   have no release workflow. A tag request for any app is refused before anything is asked, because no app has the file that describes an installer.
 - Deleted: the five release paths, the tag rehearsal, and the actions and scripts that only they used.
-- Kept until the next release path is built: the scripts that sign, notarise and check (`conformance/ci/tauri-bundle.sh`, `tauri-tools.mjs`, `updater-key.sh`, `tag-node-caches.sh`, `rehearse-release.mjs`,
-  `conformance/release/*`), with their tests. They hold what earlier faults taught us.
+- Deleted too, with their tests: the scripts that signed, notarised and checked (`conformance/ci/tauri-bundle.sh`, `tauri-tools.mjs`, `updater-key.sh`, `tag-node-caches.sh`, `rehearse-release.mjs`,
+  `conformance/release/*`). They hold what earlier faults taught us, so whoever builds the next release path reads them first: `git show 83564d5af6:<path>`. The list of what each one checked belongs to
+  roadmap 1597.
 - What stays forbidden without a release workflow: a signing key or the release token in a job that does not publish (C141, `job_credentials.rs`, `write_jobs.rs`).
 
 ## Cost

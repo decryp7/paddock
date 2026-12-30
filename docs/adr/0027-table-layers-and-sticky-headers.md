@@ -5,6 +5,7 @@
   rebuild", knowing that Material's sticky header sits inside the virtual-scroll content) and built as its own change
   (`feat/pd-table-mat-table`); the independent review measured that header leaving the top on fast scrolls, so the header
   is Material's table too, but a header-only one above the viewport (decision 5)
+- Remark of 30 December 2026, proposed: its table and check C43 went with the web part; what stays is in [the table](amendments/web-part-and-tauri-gone-2026-12-30.md) (roadmap 1706).
 - Date: 2026-10-28
 - Related: rule 40 (recurring bugs mean a missing design rule), rules 39, 42, 43; ADR 0012 (app shell); plan X21 (`pd-table`)
 
