@@ -68,6 +68,8 @@ impl App {
                 }),
             };
             tray::start(&view("Idle"), program, cx, make);
+            // The same on each system, and no test asks for the real desktop.
+            tray::like("macos", || None, cx);
             show("main", cx);
         });
         Self { cx, icon, acted, ended }
@@ -321,7 +323,7 @@ fn without_a_place_a_click_shows_the_main_window(cx: &mut TestAppContext) {
 fn the_taskbar_may_take_the_focus_of_a_new_popover(cx: &mut TestAppContext) {
     let app = App::with_popover(cx, false);
     let active = || app.cx.update(|cx| cx.active_window());
-    app.cx.update(|cx| tray::like_windows(|| Some("Shell_TrayWnd".into()), cx));
+    app.cx.update(|cx| tray::like("windows", || Some("Shell_TrayWnd".into()), cx));
     let popover = app.opened().window();
     app.go_elsewhere();
     assert!(app.popover().is_some() && active() != Some(popover));
@@ -332,7 +334,7 @@ fn the_taskbar_may_take_the_focus_of_a_new_popover(cx: &mut TestAppContext) {
     assert!(app.popover().is_none());
     app.wait();
     // And at once, when another program has it.
-    app.cx.update(|cx| tray::like_windows(|| Some("Notepad".into()), cx));
+    app.cx.update(|cx| tray::like("windows", || Some("Notepad".into()), cx));
     app.opened();
     app.go_elsewhere();
     app.wait();

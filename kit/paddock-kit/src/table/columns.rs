@@ -4,7 +4,7 @@ use gpui::SharedString;
 
 /// The free room at each side of a cell's content, in pixels.
 pub const PAD: f32 = 6.0;
-/// The least width of a column that is always shown.
+/// The least width of a sharing column that is always shown.
 const ALWAYS_LEAST: f32 = 128.0;
 /// Its share of a table that is too narrow for that.
 const ALWAYS_PART: f32 = 0.4;
@@ -119,10 +119,10 @@ impl Column {
     fn least(&self, room: f32) -> f32 {
         let least = match self.width {
             Width::Fixed(width) => width,
-            Width::Share { least, .. } => least,
+            Width::Share { least, .. } if self.optional => least,
+            Width::Share { least, .. } => least.max(ALWAYS_LEAST.min(room * ALWAYS_PART)),
         };
-        let floor = if self.optional { 0.0 } else { ALWAYS_LEAST.min(room * ALWAYS_PART) };
-        least.max(floor) + 2.0 * PAD
+        least + 2.0 * PAD
     }
 }
 

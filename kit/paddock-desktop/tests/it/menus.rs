@@ -53,12 +53,12 @@ fn taken(ran: &Ran) -> Vec<&'static str> {
 #[gpui::test(iterations = 20)]
 fn a_command_runs_from_its_keys_and_from_the_menu(cx: &mut TestAppContext) {
     let (cx, main, ran) = program(cx);
-    set(&cx, [command("open", &ran).keys("Mod+Shift+O"), command("close", &ran)]).unwrap();
+    set(&cx, [command("open", &ran).keys("Mod+Shift+O"), command("shut", &ran)]).unwrap();
     main.press("secondary-shift-o");
     assert_eq!(taken(&ran), ["open"]);
     main.click("File");
-    main.click("close");
-    assert_eq!(taken(&ran), ["close"]);
+    main.click("shut");
+    assert_eq!(taken(&ran), ["shut"]);
 }
 
 #[gpui::test]

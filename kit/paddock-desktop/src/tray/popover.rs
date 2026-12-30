@@ -238,10 +238,11 @@ impl Render for Body {
     }
 }
 
-/// Plays Windows in a test: the system may take the focus back just after the popover opened. `foreground` is the class of the window that has it.
+/// Plays the system `os` in a test, whichever runs it. Windows may take the focus back just after the popover opened; `foreground` is the
+/// class of the window that has it.
 #[cfg(feature = "test-support")]
-pub fn like_windows(foreground: fn() -> Option<String>, cx: &mut App) {
+pub fn like(os: &str, foreground: fn() -> Option<String>, cx: &mut App) {
     let state = &mut cx.global_mut::<Tray>().popover;
-    state.grace = blur_grace_for("windows");
+    state.grace = blur_grace_for(os);
     state.foreground = foreground;
 }

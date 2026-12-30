@@ -12,14 +12,14 @@ use ksni::menu::{MenuItem, StandardItem, SubMenu};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread::Thread;
+use std::thread::JoinHandle;
 
 /// The icon of the desktop's panel.
 pub struct Native {
     pictures: Pictures,
     events: Events,
     seen: Arc<AtomicBool>,
-    talks: RefCell<Option<(Thread, Next)>>,
+    talks: RefCell<Option<(JoinHandle<()>, Next)>>,
 }
 
 /// What the thread does next. A newer order takes the place of one that it hasn't seen.
@@ -56,7 +56,8 @@ impl Icon for Native {
     fn show(&self, view: &TrayView, _: bool) -> Result<()> {
         let order = Order::Show(view.clone(), self.picture(&view.icon)?);
         let mut talks = self.talks.borrow_mut();
-        if let Some(thread) = talks.as_ref() {
+        // One that couldn't show the icon has ended; a new one tries again.
+        if let Some(thread) = talks.as_ref().filter(|t| !t.0.is_finished()) {
             tell(thread, order);
             return Ok(());
         }
@@ -66,7 +67,7 @@ impl Icon for Native {
         let thread = std::thread::Builder::new()
             .name("tray".into())
             .spawn(move || talk(id, &orders, &events, &seen))?;
-        *talks = Some((thread.thread().clone(), next));
+        *talks = Some((thread, next));
         Ok(())
     }
 
@@ -86,9 +87,9 @@ impl Icon for Native {
     }
 }
 
-fn tell((thread, next): &(Thread, Next), order: Order) {
+fn tell((thread, next): &(JoinHandle<()>, Next), order: Order) {
     *next.lock().unwrap_or_else(PoisonError::into_inner) = Some(order);
-    thread.unpark();
+    thread.thread().unpark();
 }
 
 /// The thread: does one order after the other, until the icon is removed or can't be shown.
@@ -120,7 +121,8 @@ fn talk(id: &'static str, next: &Next, events: &Events, seen: &Arc<AtomicBool>) 
                 };
                 // Before, because the panel may go while it answers.
                 seen.store(true, Ordering::Relaxed);
-                match shown.spawn() {
+                // A program that starts with the session is often there before the panel. Then `ksni` says that it is offline, and waits.
+                match shown.assume_sni_available(true).spawn() {
                     Ok(shown) => handle = Some(shown),
                     Err(e) => return gone(e, events, seen),
                 }
@@ -215,5 +217,33 @@ fn item(entry: &TrayEntry) -> MenuItem<Shown> {
             ..Default::default()
         }
         .into(),
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a test ends at its first fault")]
+mod tests {
+    use super::*;
+    use futures::{StreamExt, channel::mpsc::unbounded, executor::block_on};
+
+    /// Without a desktop there is no panel. The program hears of it each time, because a later try may meet one.
+    #[test]
+    fn an_icon_that_could_not_be_shown_is_tried_again() {
+        let set = |name| std::env::var_os(name).is_some();
+        if set("DBUS_SESSION_BUS_ADDRESS") || set("XDG_RUNTIME_DIR") || std::path::Path::new("/run/user").exists() {
+            paddock_testkit::not_measured!("here is a desktop, and it would show the icon", "run it in the CI image");
+        }
+        let (events, mut heard) = unbounded();
+        let picture = |_: &str| include_bytes!("../../../../sample/assets/tray.png").as_slice();
+        let icon = Native::new(Pictures { id: "test", picture }, events);
+        for _ in 0..2 {
+            icon.show(&TrayView::new("", vec![], ""), false).unwrap();
+            assert_eq!(block_on(heard.next()), Some(Event::Gone));
+            assert!(!icon.is_shown());
+            // It ends after it said so.
+            while !icon.talks.borrow().as_ref().unwrap().0.is_finished() {
+                std::thread::yield_now();
+            }
+        }
     }
 }

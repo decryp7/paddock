@@ -13,7 +13,7 @@ pub use native::{Native, Pictures};
 pub use paddock_window::popover::Rect;
 pub use paddock_window::tray::{QUIT_ID, SHOW_ID, TrayEntry, TrayView, disabled, item, submenu};
 #[cfg(feature = "test-support")]
-pub use popover::like_windows;
+pub use popover::like;
 pub use popover::{Popover, close_popover};
 
 use crate::windows;

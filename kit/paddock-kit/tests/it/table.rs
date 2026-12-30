@@ -86,6 +86,12 @@ fn columns_fit_the_room() {
     assert_eq!(shown(290.0), [("name", 193.0), ("user", 97.0)]);
     assert_eq!(shown(150.0), [("name", 150.0)]);
     assert_eq!(shown(50.0), [("name", 50.0)]);
+    // A width in pixels is that width, for one that is always shown too.
+    let narrow = [
+        Column::new("row", "Row").always().width(Width::Fixed(60.0)),
+        Column::new("name", "Name"),
+    ];
+    assert_eq!(fit(&narrow, |_| true, 600.0), [(0, 72.0), (1, 528.0)]);
     for room in 1..1200 {
         let sum: f32 = fit(&columns, wanted, room as f32).iter().map(|c| c.1).sum();
         assert!((sum - room as f32).abs() < 0.01, "{sum} in {room}");
@@ -132,6 +138,10 @@ impl Rows for Numbers {
         self.down = by.order == Order::Down;
     }
     fn menu(&self, key: &u64, menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>) -> PopupMenu {
+        // One row without a menu.
+        if *key == 9 {
+            return menu;
+        }
         let (key, acted) = (*key, self.acted.clone());
         let entry = PopupMenuItem::element(move |_, _| div().h(px(20.0)).debug_selector(move || format!("menu-of-{key}")));
         menu.item(entry.on_click(move |_, _, _| acted.borrow_mut().push(key)))
@@ -262,6 +272,7 @@ fn selected_rows_are_copied_as_they_show_and_not_too_many(cx: &mut TestAppContex
     assert_eq!(copied().as_deref(), Some("a  b c\ta  b c"));
     s.page.press("secondary-a").press("secondary-c");
     assert_eq!(s.read(Table::range), Some(0..=MANY - 1));
+    assert_eq!(s.said.borrow().last(), Some(&Event::Selected(MANY - 1)));
     assert!(s.page.shows("table-said"), "it has to say that nothing was copied");
     assert_eq!(copied().as_deref(), Some("a  b c\ta  b c"));
     // It goes with the next thing the person does.
@@ -346,6 +357,28 @@ fn a_menu_acts_on_the_row_it_was_opened_for(cx: &mut TestAppContext) {
     assert_eq!(s.read(|t| t.rows().acted.borrow().clone()), [5]);
 }
 
+/// Its menu would take the keyboard and show nothing.
+#[gpui::test]
+fn a_row_with_an_empty_menu_opens_none(cx: &mut TestAppContext) {
+    let s = show(cx, 100, |t| t);
+    s.page.click("row-9").press("shift-f10").press("down");
+    assert_eq!(s.selected(), Some(10));
+}
+
+/// Without a selection a page key counts from what is in view, and the scroll bar selects nothing.
+#[gpui::test]
+fn a_page_key_goes_on_from_the_view(cx: &mut TestAppContext) {
+    let s = show(cx, MANY, |t| t);
+    s.page.click("table-bar");
+    assert_eq!(s.selected(), None);
+    s.page.press("pagedown");
+    let first = s.selected().unwrap();
+    assert!(first.abs_diff(MANY / 2) < 20, "row {first}");
+    s.update(|t, cx| t.select(None, cx));
+    s.page.press("pageup");
+    assert!(s.selected().unwrap().abs_diff(MANY / 2) < 20);
+}
+
 #[gpui::test]
 fn the_button_of_a_row_keeps_the_selected_rows(cx: &mut TestAppContext) {
     let s = show(cx, 100, Table::ranges);
@@ -402,6 +435,13 @@ fn without_rows_it_says_why(cx: &mut TestAppContext) {
     s.update(|t, cx| t.set_state(State::Failed("The service doesn't answer.".into()), cx));
     s.page.click("table-retry");
     assert_eq!(s.said.borrow().last(), Some(&Event::Retry));
+    // A key does nothing, until there are rows.
+    s.update(|t, cx| t.set_state(State::Ready, cx));
+    s.page.click("table-message").press("down");
+    assert_eq!(s.selected(), None);
+    s.update(|t, cx| t.change(cx, |r| r.count = 5));
+    s.page.press("down");
+    assert_eq!(s.selected(), Some(0));
 }
 
 #[gpui::test]

@@ -54,9 +54,9 @@ impl Page {
         let mut cx = self.drawn();
         let kit = cx.update(|w, _| {
             let all: Vec<_> = w.elements().into_iter().filter(|e| e.visible()).collect();
-            let by_id = |e: &ElementSnapshot| e.path().last().is_some_and(|id| id.to_string() == name);
-            self.only_one(name, &all, by_id)
-                .or_else(|| self.only_one(name, &all, |e| e.label() == Some(name)))
+            // An id of one and the label of another are two as well: on Windows the title bar has a button with the id "close".
+            let named = |e: &ElementSnapshot| e.label() == Some(name) || e.path().last().is_some_and(|id| id.to_string() == name);
+            self.only_one(name, &all, named)
         });
         // GPUI wants a name that lives as long as the program; a test has a few dozen.
         kit.or_else(|| cx.debug_bounds(String::from(name).leak()))

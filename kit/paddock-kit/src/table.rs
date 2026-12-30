@@ -320,6 +320,8 @@ impl<R: Rows> Table<R> {
         let last = self.rows.count() - 1;
         let page = ((self.scroll.view / self.scroll.row) as u64).saturating_sub(1).max(1);
         let now = self.selected().and_then(|k| self.rows.place(k));
+        // Without a selection a key counts from what is in view.
+        let first = self.scroll.visible().start;
         let branch = now.and_then(|p| self.rows.branch(p));
         let (key, held) = (e.keystroke.key.as_str(), e.keystroke.modifiers);
         let command = held.secondary(cx);
@@ -327,13 +329,17 @@ impl<R: Rows> Table<R> {
             ("c", _) if command => return self.copy(cx),
             ("a", _) if command && self.ranges => {
                 self.selected = self.rows.key(0).zip(self.rows.key(last));
+                self.said = None;
+                if let Some(key) = self.rows.key(last) {
+                    cx.emit(Event::Selected(key));
+                }
                 return cx.notify();
             }
             _ if command || held.alt => return,
-            ("down", now) => now.map_or(self.scroll.visible().start, |p| p + 1),
-            ("up", now) => now.map_or(self.scroll.visible().start, |p| p.saturating_sub(1)),
-            ("pagedown", now) => now.unwrap_or(0) + page,
-            ("pageup", now) => now.unwrap_or(0).saturating_sub(page),
+            ("down", now) => now.map_or(first, |p| p + 1),
+            ("up", now) => now.map_or(first, |p| p.saturating_sub(1)),
+            ("pagedown", now) => now.unwrap_or(first) + page,
+            ("pageup", now) => now.unwrap_or(first).saturating_sub(page),
             ("home", _) => 0,
             ("end", _) => last,
             ("enter", Some(place)) => {
@@ -825,7 +831,8 @@ impl<R: Rows> Table<R> {
                 .w(px(BAR))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|table, e: &MouseDownEvent, _, cx| {
+                    cx.listener(|table, e: &MouseDownEvent, window, cx| {
+                        table.focus.focus(window, cx);
                         let y = f64::from(f32::from(e.position.y - table.bounds.get().top()) - HEAD);
                         let (top, high) = table.scroll.thumb().unwrap_or_default();
                         // On the thumb it is held where it was taken; beside it the thumb comes under the pointer.
