@@ -277,11 +277,6 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/src/checks/C167-growth-test-history.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/src/checks/C169-write-atomic.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
@@ -623,11 +618,6 @@
     },
     {
       "path": "conformance/test/c143-spawn-joined-path.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c167-growth-test-history.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },

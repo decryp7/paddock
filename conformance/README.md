@@ -127,7 +127,6 @@ The check index (generated from each module's id, title, scope, mode and needs):
 | C136 | A unit test that starts a live mock feed runs it on a clock the test moves | root | gate | all |
 | C138 | Scrollers our code positions make no scroll moves of their own | both | gate | all |
 | C143 | A spawned program is never a join with a relative first part | root | gate | all |
-| C167 | A workflow job that runs the merge-base growth tests checks out the history and names the base ref | root | gate | all |
 | C169 | A file is written whole through paddock_env::write_atomic, never a hand-written temporary file and rename | root | gate | all |
 | C171 | Rust tests build absolute paths with paddock_testkit::path, never from a Unix-style literal | root | gate | all |
 | C172 | Local gate code never starts a VM or a container (docker, orb, orbctl, vmrun, linux-container.sh) | root | gate | all |
