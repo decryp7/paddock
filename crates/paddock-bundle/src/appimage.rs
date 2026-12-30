@@ -255,8 +255,9 @@ pub fn pack(
         let to = output.join(from.file_name().unwrap_or_default());
         std::fs::copy(from, &to).map_err(unwritten(&to))?;
     }
-    let own = output.join(".unpacked");
-    let mut asked = unpacked(&tools.tool, &own)?;
+    // On every other way out it is deleted too.
+    let own = tempfile::tempdir_in(output).map_err(unwritten(output))?;
+    let mut asked = unpacked(&tools.tool, own.path())?;
     // Without the runtime's own file it would fetch one from the net. A `VERSION` of the building machine would go into the entry.
     asked
         .args(["--no-appstream", "--runtime-file"])
@@ -264,8 +265,7 @@ pub fn pack(
         .env("ARCH", "x86_64")
         .env_remove("VERSION");
     run(asked, "appimagetool could not make the AppImage")?;
-    // It is empty again: the runtime deletes what it unpacked.
-    std::fs::remove_dir(&own).map_err(unwritten(&own))?;
+    own.close().map_err(unwritten(output))?;
     Ok(image)
 }
 
@@ -328,7 +328,9 @@ pub fn check(
     found.extend(folder(&into.join("squashfs-root"), source)?);
     // Only now is it known that the program knows a self-test and opens no window.
     if found.is_empty() {
-        let asked = unpacked(image, &into.join("started"))?;
+        let own = into.join("started");
+        std::fs::create_dir(&own).map_err(unwritten(&own))?;
+        let asked = unpacked(image, &own)?;
         found.extend(own_start(asked, &name)?);
     }
     Ok(found)
@@ -343,10 +345,13 @@ fn is_runtime(mut start: Vec<u8>, digest: Range<usize>, runtime: &Pinned) -> boo
     runtime.is(&start)
 }
 
-/// A start of `image` that needs no FUSE. It is unpacked into `own`, a new folder: the runtime names the folder in it after what the
-/// `image` holds and deletes it at the end, so two starts in one place would take each other's files away.
+/// A start of `image` that needs no FUSE: the runtime unpacks it into `own`, an empty folder that nobody else uses.
+///
+/// By itself the runtime takes the system's folder for temporary files, and there one name for every start of the same file. It takes a
+/// file that is there already when only the size fits, whoever put it there, and two starts at once write over a program that runs ("Text
+/// file busy", run 14498). It also never deletes what it unpacked and doesn't say so (run 14550; runtime.c:973): its call of
+/// `nftw` allows no open file, and musl does nothing then. So whoever gives `own` deletes it.
 fn unpacked(image: &Path, own: &Path) -> Result<Command, BundleError> {
-    std::fs::create_dir(own).map_err(unwritten(own))?;
     let own = std::path::absolute(own).map_err(unread(own))?;
     let mut asked = command(image);
     asked.env(UNPACKED, "1").env("TMPDIR", own);

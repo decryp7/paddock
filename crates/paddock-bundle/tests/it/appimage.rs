@@ -293,7 +293,7 @@ fn a_program_that_fails_only_inside_the_appimage_is_found() {
     assert!(has(&found, Fault::Start, "Try App_1.2.0_amd64.AppImage"));
 }
 
-/// Every start of the same file unpacks it into a folder of the same name, and the first that ends deletes it.
+/// By itself the runtime unpacks every start of the same file into one folder that everybody can write to, and leaves it there.
 #[test]
 fn several_are_made_and_looked_at_at_the_same_time() {
     let tools = tools!();
@@ -310,4 +310,13 @@ fn several_are_made_and_looked_at_at_the_same_time() {
             });
         }
     });
+    let shared = std::fs::read_dir(std::env::temp_dir()).unwrap();
+    let left: Vec<_> = shared
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with("appimage_extracted_"))
+        .collect();
+    assert!(
+        left.is_empty(),
+        "everybody could have written there: {left:?}"
+    );
 }
