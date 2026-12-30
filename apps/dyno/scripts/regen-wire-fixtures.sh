@@ -1,13 +1,13 @@
 #!/bin/sh
 # Regenerates every wire fixture (apps/dyno/contract) from the Rust types (crates/dyno-core/tests/wire), then fails when any file
-# changed, so the change is committed together with its *.contract.spec.ts. Run it after a change to protocol.rs or a wire type
+# changed, so a change of the shape is seen and committed. Run it after a change to protocol.rs or a wire type
 # (the pre-push hook runs it for such a push). Run from anywhere.
 set -eu
 cd "$(dirname "$0")/.."
 DYNO_UPDATE_WIRE_FIXTURE=1 cargo test --locked -p dyno-core --test wire --quiet
 if ! git diff --quiet -- 'contract/*.json'; then
   echo "::error::wire fixtures were stale: $(git diff --name-only -- 'contract/*.json' | tr '\n' ' ')" >&2
-  echo "Next step: update the matching *.contract.spec.ts (the same values as TypeScript), then commit the regenerated *.wire.json with it." >&2
+  echo "Next step: look at the difference, and commit the regenerated files if the change is deliberate." >&2
   exit 1
 fi
 echo "wire fixtures are current"

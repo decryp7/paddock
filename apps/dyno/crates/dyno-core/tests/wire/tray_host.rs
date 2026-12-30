@@ -1,9 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! The wire contract of the tray's availability with the UI. The Rust values serialise into
-//! `contract/tray-host.wire.json`; `tray-host.contract.spec.ts` holds the same values as TypeScript literals typed by
-//! `api.types.ts` and checks they equal this file. To update it after a deliberate change, run this test with
-//! `DYNO_UPDATE_WIRE_FIXTURE=1` and commit the result together with the TypeScript.
+//! The JSON shape of the tray's availability: the Rust types serialise into `contract/tray-host.wire.json`.
+//! To update the file after a deliberate change, run this test with
+//! `DYNO_UPDATE_WIRE_FIXTURE=1` and commit the result.
 
 use dyno_core::tray_host::{availability, HostProbe, TrayAvailability};
 use serde_json::{json, to_value, Value};
@@ -33,6 +32,6 @@ fn the_wire_fixture_matches_the_rust_types() {
     let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("the fixture exists")).unwrap();
     assert_eq!(
         on_disk, now,
-        "run with DYNO_UPDATE_WIRE_FIXTURE=1 and update tray-host.contract.spec.ts to match"
+        "run with DYNO_UPDATE_WIRE_FIXTURE=1 and commit the file if the change is deliberate"
     );
 }

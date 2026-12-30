@@ -18,7 +18,7 @@ pub struct HostName {
 }
 
 /// Parses the addresses the page wants names for: at most [`MAX_RESOLVE`], each a literal IP address, de-duplicated,
-/// in order. Anything else is refused with what to fix (the webview is not trusted).
+/// in order. Anything else is refused with what to fix (a window is not trusted).
 pub fn parse_addresses(addresses: &[String]) -> Result<Vec<IpAddr>, String> {
     if addresses.len() > MAX_RESOLVE {
         return Err(format!("Resolve at most {MAX_RESOLVE} addresses at a time."));

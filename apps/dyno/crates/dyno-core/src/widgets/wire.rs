@@ -8,7 +8,7 @@ use paddock_widgets::{view, Cells, Edit, LayoutView, Span, WidgetError};
 use serde::{Deserialize, Serialize};
 
 /// A value that postcard cannot carry by itself (it holds an internally tagged enum, which needs a self-describing format):
-/// on the binary link it travels as one JSON string, everywhere else (the webview, tests) as the value itself.
+/// on the binary link it travels as one JSON string, everywhere else (JSON) as the value itself.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JsonOnLink<T>(pub T);
 
@@ -167,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn a_state_envelope_crosses_the_binary_link_as_json_and_the_webview_as_itself() {
+    fn a_state_envelope_crosses_the_binary_link_as_one_string_and_is_itself_in_json() {
         use crate::widgets::popover_values::{PopoverState, PopoverValue};
         let states: Vec<PopoverState> = vec![paddock_widgets::PlacementState {
             id: PlacementId::new("top-apps").unwrap(),

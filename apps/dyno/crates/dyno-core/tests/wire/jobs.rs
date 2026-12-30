@@ -1,9 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! The jobs' wire contract with the UI. The Rust types serialise into `contract/jobs.wire.json`; the UI's spec
-//! (`jobs.contract.spec.ts`) holds the same values as TypeScript literals typed by `api.types.ts` and the shell's parser and checks
-//! they equal this file, so a change on one side without the other fails a test on both. To update the file after a deliberate
-//! change, run this test with `DYNO_UPDATE_WIRE_FIXTURE=1` and commit the result together with the TypeScript.
+//! The JSON shape of the jobs: the Rust types serialise into `contract/jobs.wire.json`.
+//! To update the file after a deliberate change, run this test with
+//! `DYNO_UPDATE_WIRE_FIXTURE=1` and commit the result.
 
 use dyno_core::extras::files::{FinderMode, FinderQuery};
 use dyno_core::issues::IssuesQuery;
@@ -104,6 +103,6 @@ fn the_wire_fixture_matches_the_rust_types() {
     let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("the fixture exists")).unwrap();
     assert_eq!(
         on_disk, now,
-        "run with DYNO_UPDATE_WIRE_FIXTURE=1 and update jobs.contract.spec.ts to match"
+        "run with DYNO_UPDATE_WIRE_FIXTURE=1 and commit the file if the change is deliberate"
     );
 }

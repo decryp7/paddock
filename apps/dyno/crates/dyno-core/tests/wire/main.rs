@@ -1,12 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! Every wire fixture of the UI contract, compared in one test target: `cargo test -p dyno-core --test wire`.
+//! Every recorded JSON shape, compared in one test target: `cargo test -p dyno-core --test wire`.
 //!
-//! Each `*.wire.json` in `apps/dyno/contract/` is the JSON the Rust types serialise to, and its `*.contract.spec.ts` holds the
-//! same values as TypeScript. A fixture went stale twice because a wire type changed and only some of the comparisons ran;
-//! now they are modules of this one target, so a run of `wire` is a run of all of them, and
+//! Each `*.wire.json` in `apps/dyno/contract/` is the JSON the Rust types serialise to. A fixture went stale twice because a
+//! wire type changed and only some of the comparisons ran; now they are modules of this one target, so a run of `wire` is a run of all of them, and
 //! [`every_wire_fixture_has_a_comparison`] fails for a fixture no module reads. After a deliberate change to a wire type or to
-//! `protocol.rs`, regenerate them all with `scripts/regen-wire-fixtures.sh` (the pre-push hook runs it) and update the specs.
+//! `protocol.rs`, regenerate them all with `scripts/regen-wire-fixtures.sh` (the pre-push hook runs it).
 
 mod counters;
 mod disk;

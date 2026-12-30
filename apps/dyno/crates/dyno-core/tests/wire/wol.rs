@@ -1,9 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! The Wake-on-LAN wire contract with the UI (ADR 0032 section 7). The Rust types serialise into `contract/wol.wire.json`;
-//! `wol.contract.spec.ts` holds the same values as TypeScript literals typed by `api.types.ts` and checks they equal this file.
-//! To update the file after a deliberate change, run this test with `DYNO_UPDATE_WIRE_FIXTURE=1` and commit the result together
-//! with the TypeScript. The devices and addresses are invented (documentation ranges, a locally administered hardware address).
+//! The JSON shape of Wake-on-LAN (ADR 0032 section 7): the Rust types serialise into `contract/wol.wire.json`.
+//! To update the file after a deliberate change, run this test with
+//! `DYNO_UPDATE_WIRE_FIXTURE=1` and commit the result.
+//! The devices and addresses are invented (documentation ranges, a locally administered hardware address).
 
 use dyno_core::jobs::{JobOutput, JobSpec};
 use dyno_core::power::Capability;
@@ -137,6 +137,6 @@ fn the_wire_fixture_matches_the_rust_types() {
     let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("the fixture exists")).unwrap();
     assert_eq!(
         on_disk, now,
-        "run with DYNO_UPDATE_WIRE_FIXTURE=1 and update wol.contract.spec.ts to match"
+        "run with DYNO_UPDATE_WIRE_FIXTURE=1 and commit the file if the change is deliberate"
     );
 }

@@ -2,8 +2,8 @@
 
 //! The wire shape of `StartupOverview` and `StartupLocation` after ADR 0033, WP-4 (still protocol 8): `signer_read` and `coverage` were
 //! added to the overview, and `UserRunOnceKey`, `MachineRunOnceKey` and `PackagedApp` were appended after `LoginItem`. Two checks:
-//! - the JSON the webview gets equals `contract/startup.wire.json`, which `startup.contract.spec.ts` checks against
-//!   `api.types.ts` (update with `DYNO_UPDATE_WIRE_FIXTURE=1`, and the spec with it);
+//! - the JSON equals `contract/startup.wire.json`, after a deliberate change updated with
+//!   `DYNO_UPDATE_WIRE_FIXTURE=1`;
 //! - the postcard bytes are pinned, so a later reorder is caught (a deliberate change is a new `PROTOCOL_VERSION`).
 
 use dyno_core::protocol::Reply;
@@ -56,7 +56,7 @@ fn the_json_fixture_matches_the_rust_type() {
     let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("the fixture exists")).unwrap();
     assert_eq!(
         on_disk, now,
-        "run with DYNO_UPDATE_WIRE_FIXTURE=1 and update startup.contract.spec.ts to match"
+        "run with DYNO_UPDATE_WIRE_FIXTURE=1 and commit the file if the change is deliberate"
     );
 }
 

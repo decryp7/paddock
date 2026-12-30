@@ -412,7 +412,7 @@ fn a_wake_is_refused_for_an_unknown_computer_and_when_the_feature_is_off() {
         .contains("turned off in Settings"));
     assert!(!wol(ask(&c, Request::WolDevices).unwrap()).enabled);
     assert!(h.udp.sent().is_empty());
-    // Starting the job directly is refused too: the job checks again, because the agent does not trust the webview.
+    // Starting the job directly is refused too: the job checks again, because the agent does not trust a window.
     let (_w, _l, jobs) = h.watcher();
     let Reply::Job(j) = ask(
         &c,
