@@ -212,6 +212,18 @@ fn an_agent_that_sends_nothing_at_all_is_told(cx: &mut TestAppContext) {
     assert!(page.shows("used-again") && !page.shows("used-waiting"));
 }
 
+/// While no page watched, the agent had nothing to send.
+#[gpui::test]
+fn a_page_opened_after_a_pause_has_its_whole_time(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.main().click("processes");
+    shut(&stage);
+    pass(&stage, 60);
+    let page = probe(&stage);
+    pass(&stage, 1);
+    assert!(page.shows("used-waiting") && !page.shows("used-again"));
+}
+
 #[gpui::test]
 fn a_slower_agent_is_not_taken_for_a_silent_one(cx: &mut TestAppContext) {
     let stage = Stage::new(cx);
