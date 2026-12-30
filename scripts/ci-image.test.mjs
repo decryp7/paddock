@@ -56,12 +56,11 @@ describe('pins', () => {
     assert.equal(arg('NODE_MAJOR'), nvmrc);
   });
 
-  test('Playwright is the version the root workspace locks, in both stages', () => {
-    const lock = JSON.parse(read('package-lock.json'));
-    const locked = lock.packages['node_modules/playwright-core'].version;
+  // No package of the workspace needs Playwright any more (roadmap 1706), so no lock file names its version.
+  test('Playwright is one version in both stages', () => {
     const all = [...dockerfile.matchAll(/^ARG PLAYWRIGHT_VERSION=(\S+)$/gm)].map((m) => m[1]);
     assert.ok(all.length >= 2);
-    for (const v of all) assert.equal(v, locked);
+    assert.equal(new Set(all).size, 1, `the stages name different versions: ${all}`);
     assert.match(arg('CHROME_VERSION'), /^\d+\.\d+\.\d+\.\d+$/);
   });
 
