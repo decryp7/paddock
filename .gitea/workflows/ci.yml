@@ -707,7 +707,7 @@ jobs:
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/')) }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
         # A test that could not look is no pass here either.
-        run: ../dev ci step --name "Coverage (each library >= 90 % lines)" --kind test --must-look -- ../dev ci run kit coverage --kind test
+        run: ../dev ci step --name "Coverage (each library >= 90 % lines)" --kind test --must-look -- bash ../dev ci run kit coverage --kind test
 
       # The bundler's tests and the packages of the sample, with the real tools that make packages; `./dev bundle tools` fetches those, each
       # known by its hash. Nothing is signed with a key, published or installed for everybody. Not on macOS: that runner is a computer that
@@ -728,14 +728,17 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/kit
         env:
           ACTIONS_RUNTIME_TOKEN: ''
-        run: ../dev ci step --name "Tests of the bundler" --kind test --must-look -- cargo nextest run --manifest-path ../crates/Cargo.toml --profile ci --locked -p paddock-bundle --all-features --no-fail-fast --no-tests=fail -E 'binary(it) & test(/^(appimage|installer|packages)::/)'
+        # The report of the kit's own tests is kept first, because every run of nextest writes the same file.
+        run: |
+          ../dev ci test-results keep --label kit
+          ../dev ci step --name "Tests of the bundler" --kind test --must-look -- cargo nextest run --manifest-path ../crates/Cargo.toml --profile ci --locked -p paddock-bundle --all-features --no-fail-fast --no-tests=fail -E 'binary(it) & test(/^(appimage|installer|packages)::/)'
 
       - name: Packages of the sample
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.tools.conclusion != 'skipped' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
         env:
           ACTIONS_RUNTIME_TOKEN: ''
-        run: ./dev ci step --name "Packages of the sample" --kind installer -- ./dev bundle make kit/sample "$RUNNER_TEMP/packages"
+        run: ./dev bundle make kit/sample "$RUNNER_TEMP/packages"
 
       # Licences, known holes and sources (kit/deny.toml); the image has cargo-deny.
       - name: Deny
