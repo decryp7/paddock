@@ -249,7 +249,10 @@ fn go_on(cx: &mut App) {
     }
     match now.read(cx).status.phase {
         UpdatePhase::Checking { .. } | UpdatePhase::Downloading { .. } => return,
-        UpdatePhase::Available { .. } => return act(cx, Updates::start_download),
+        UpdatePhase::Available { .. } => {
+            act(cx, Updates::start_download);
+            return now.update(cx, |now, _| now.installs_again = now.refused.is_none());
+        }
         _ => now.update(cx, |now, _| now.installs_again = false),
     }
     if matches!(now.read(cx).status.phase, UpdatePhase::Ready { .. }) {
@@ -267,8 +270,9 @@ fn again(cx: &mut App) {
         Work::Check => act(cx, Updates::start_check),
         Work::Download { .. } => act(cx, Updates::start_download),
         Work::Install { .. } => {
-            now.update(cx, |now, _| now.installs_again = true);
             act(cx, Updates::start_check);
+            // What could not begin must not make a later check install something.
+            now.update(cx, |now, _| now.installs_again = now.refused.is_none());
         }
     }
 }
