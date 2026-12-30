@@ -304,7 +304,7 @@ fn the_title_bars_own_button_asks_too(cx: &mut TestAppContext) {
     let page = app.scan();
     write(&page, "scan.threads", "99");
     // With the system's own title bar there is no such button.
-    let mut bar = VisualTestContext::from_window(page.window(), &app.cx);
+    let bar = VisualTestContext::from_window(page.window(), &app.cx);
     let tiling = gpui::Tiling::default();
     bar.simulate_window_decorations_change(page.window(), gpui::Decorations::Client { tiling });
     page.click("close");
