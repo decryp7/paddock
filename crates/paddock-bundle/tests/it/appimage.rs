@@ -241,9 +241,12 @@ fn an_appimage_is_one_file_that_anybody_can_start_with_its_sources_beside_it() {
         image.metadata().unwrap().permissions().mode() & 0o111,
         0o111
     );
+    let own = app.new_folder();
+    std::fs::create_dir(&own).unwrap();
     let out = command(&image)
         .arg("--self-test")
         .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+        .env("TMPDIR", &own)
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -271,5 +274,49 @@ fn a_program_that_does_not_make_its_self_test_is_named_and_the_appimage_is_not_s
     assert!(
         has(&found, Fault::Start, &format!("{HOME}/try: ")),
         "{found:?}"
+    );
+}
+
+/// Its unpacked files are right and start, so only a start of the finished file shows it.
+#[test]
+fn a_program_that_fails_only_inside_the_appimage_is_found() {
+    let tools = tools!();
+    let app = App::new().with("program = \"try\"", "program = \"try-loose\"");
+    std::fs::copy(app.built("try"), app.built("try-loose")).unwrap();
+    let image = made(&app, &tools);
+    let found = faults(&image, &app);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        has(&found, Fault::Start, "it only works outside an AppImage"),
+        "{found:?}"
+    );
+    assert!(has(&found, Fault::Start, "Try App_1.2.0_amd64.AppImage"));
+}
+
+/// By itself the runtime unpacks every start of the same file into one folder that everybody can write to, and leaves it there.
+#[test]
+fn several_are_made_and_looked_at_at_the_same_time() {
+    let tools = tools!();
+    let apps: Vec<App> = (0..8).map(|_| App::new()).collect();
+    let together = std::sync::Barrier::new(apps.len());
+    std::thread::scope(|threads| {
+        for app in &apps {
+            threads.spawn(|| {
+                together.wait();
+                let image = made(app, &tools);
+                assert_eq!(faults(&image, app), []);
+                let beside = std::fs::read_dir(image.parent().unwrap()).unwrap();
+                assert_eq!(beside.count(), 3, "the AppImage and its two sources");
+            });
+        }
+    });
+    let shared = std::fs::read_dir(std::env::temp_dir()).unwrap();
+    let left: Vec<_> = shared
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with("appimage_extracted_"))
+        .collect();
+    assert!(
+        left.is_empty(),
+        "everybody could have written there: {left:?}"
     );
 }

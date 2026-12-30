@@ -1380,7 +1380,7 @@ pub fn install_from(bin: &Path, base: &str, target: &str, ext: &str, sha256: &st
             &mut std::io::stderr(),
         )
         .map_err(|e| match e {
-            crate::download::Failed::Tries { how, stderr, tries } => {
+            crate::download::Failed::Tries { how, stderr, tries, .. } => {
                 format!(
                     "download of {url} failed ({how}, after {tries} {}): {}",
                     if tries == 1 { "try" } else { "tries" },

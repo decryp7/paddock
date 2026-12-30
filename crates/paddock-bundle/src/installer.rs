@@ -235,6 +235,7 @@ fn definitions(
     let list = AppFiles::parse(&list).map_err(BundleError::Refused)?;
     text.push_str("!macro APP_FILES\n");
     for file in &files {
+        // NSIS on Windows finds nothing behind a forward slash.
         let to = file.replace('/', "\\");
         let above = to.rsplit_once('\\').map_or("", |(above, _)| above);
         let above = format!("$INSTDIR\\{}", inner(above));
@@ -242,10 +243,10 @@ fn definitions(
         line(
             &mut text,
             format_args!(
-                "  !insertmacro PUT \"{}\" \"{}\" \"files/{}\"",
+                "  !insertmacro PUT \"{}\" \"{}\" \"files\\{}\"",
                 above.trim_end_matches('\\'),
                 inner(name),
-                inner(file)
+                inner(&to)
             ),
         );
         let above = to.match_indices('\\').map(|(at, _)| to[..at].to_string());

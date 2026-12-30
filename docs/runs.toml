@@ -53,7 +53,7 @@ spin_cpu_min = 15
 compile = ["cargo", "cargo-clippy", "cargo-xwin", "clippy-driver", "ng", "rustc", "sccache", "tsc"]
 setup = ["npm", "rustup"]
 test = ["cargo-nextest", "playwright"]
-installer = ["dpkg-deb", "hdiutil", "linuxdeploy", "makensis"]
+installer = ["appimagetool", "codesign", "dpkg-deb", "hdiutil", "linuxdeploy", "makensis"]
 tool = ["bash", "cargo-deny", "git", "node", "npx", "pwsh", "run"]
 
 # What `./dev runs why` needs to know of the CI.

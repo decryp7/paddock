@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// appimagetool 1.9.1.
 const TOOL: Pinned = Pinned {
@@ -109,6 +110,13 @@ impl Pinned {
             .collect::<String>()
             == self.sha256
     }
+}
+
+/// The names and hashes of the four files.
+#[cfg(test)]
+pub(crate) fn files() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let all = [&TOOL, &RUNTIME].into_iter().chain(&SOURCES);
+    all.map(|file| (file.name, file.sha256))
 }
 
 /// The four files of the AppImage project, each looked at.
@@ -254,15 +262,17 @@ pub fn pack(
         let to = output.join(from.file_name().unwrap_or_default());
         std::fs::copy(from, &to).map_err(unwritten(&to))?;
     }
-    let mut asked = command(&tools.tool);
+    // On every other way out it is deleted too.
+    let own = tempfile::tempdir_in(output).map_err(unwritten(output))?;
+    let mut asked = unpacked(&tools.tool, own.path())?;
     // Without the runtime's own file it would fetch one from the net. A `VERSION` of the building machine would go into the entry.
     asked
         .args(["--no-appstream", "--runtime-file"])
         .args([&tools.runtime, folder, &image])
         .env("ARCH", "x86_64")
-        .env(UNPACKED, "1")
         .env_remove("VERSION");
     run(asked, "appimagetool could not make the AppImage")?;
+    own.close().map_err(unwritten(output))?;
     Ok(image)
 }
 
@@ -325,7 +335,10 @@ pub fn check(
     found.extend(folder(&into.join("squashfs-root"), source)?);
     // Only now is it known that the program knows a self-test and opens no window.
     if found.is_empty() {
-        found.extend(own_start(image, &name)?);
+        let own = into.join("started");
+        std::fs::create_dir(&own).map_err(unwritten(&own))?;
+        let asked = unpacked(image, &own)?;
+        found.extend(own_start(asked, &name)?);
     }
     Ok(found)
 }
@@ -339,10 +352,22 @@ fn is_runtime(mut start: Vec<u8>, digest: Range<usize>, runtime: &Pinned) -> boo
     runtime.is(&start)
 }
 
-/// Starts the finished `image` for its self-test.
-fn own_start(image: &Path, name: &str) -> Result<Option<Finding>, BundleError> {
+/// A start of `image` that needs no FUSE: the runtime unpacks it into `own`, an empty folder that nobody else uses.
+///
+/// By itself the runtime takes the system's folder for temporary files, and there one name for every start of the same file. It takes a
+/// file that is there already when only the size fits, whoever put it there, and two starts at once write over a program that runs ("Text
+/// file busy", run 14498). It also never deletes what it unpacked and doesn't say so (run 14550; runtime.c:973): its call of
+/// `nftw` allows no open file, and musl does nothing then. So whoever gives `own` deletes it.
+fn unpacked(image: &Path, own: &Path) -> Result<Command, BundleError> {
+    let own = std::path::absolute(own).map_err(unread(own))?;
     let mut asked = command(image);
-    asked.arg(self_test::FLAG).env(UNPACKED, "1");
+    asked.env(UNPACKED, "1").env("TMPDIR", own);
+    Ok(asked)
+}
+
+/// Makes the self-test of the program that `asked` starts.
+fn own_start(mut asked: Command, name: &str) -> Result<Option<Finding>, BundleError> {
+    asked.arg(self_test::FLAG);
     let out = run_bounded(asked, Limits::hang_guarded())
         .map_err(|e| BundleError::Refused(format!("The AppImage could not be started: {e}")))?;
     let made = made_self_test(&out, |line| line == "ok executable");
@@ -394,12 +419,12 @@ pub fn folder(folder: &Path, source: &Source) -> Result<Vec<Finding>, BundleErro
     // The runtime starts this one. The programs were started without it.
     let start = folder.join(START);
     if found.is_empty() {
-        found.extend(own_start(&start, START)?);
+        found.extend(own_start(command(&start), START)?);
     }
     Ok(found)
 }
 
-fn run(asked: std::process::Command, what: &str) -> Result<(), BundleError> {
+fn run(asked: Command, what: &str) -> Result<(), BundleError> {
     let refused = |why: String| BundleError::Refused(format!("{what}: {why}"));
     let out = run_bounded(asked, Limits::hang_guarded()).map_err(|e| refused(e.to_string()))?;
     match out.outcome {
