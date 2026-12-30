@@ -386,6 +386,14 @@ fn a_missing_conformance_install_is_environment_not_ready_never_a_failure_or_pas
         "{planned:?}"
     );
     assert!(!ids(&planned).contains(&"conformance-tests".to_string()), "it does not run");
+    // With every check in the Rust host the checks run without the install; the package's own tests still need it.
+    f.conformance = Some(Ok(None));
+    let planned = plan_gates(&plan(), &change(&["conformance/a.mjs"]), &f);
+    let run = ids(&planned);
+    assert!(
+        run.contains(&"conformance".to_string()) && !run.contains(&"conformance-tests".to_string()),
+        "{planned:?}"
+    );
 }
 
 mod base_choice;

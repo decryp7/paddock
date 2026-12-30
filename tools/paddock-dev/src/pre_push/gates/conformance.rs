@@ -31,7 +31,9 @@ pub(super) fn approval_stage_env(facts: &Facts) -> Vec<(String, String)> {
 /// conformance on every plan too (`conformance always runs`); this gate does not depend on that.
 pub(super) fn conformance(facts: &Facts) -> Planned {
     let id = "conformance".to_string();
-    if let Some(p) = conformance_not_ready(&id, facts) {
+    // With every check in the Rust host the row starts no Node. The tests of the package (`conformance-tests`) still do.
+    let needs_npm = !matches!(facts.conformance, Some(Ok(None)));
+    if needs_npm && let Some(p) = conformance_not_ready(&id, facts) {
         return p;
     }
     match &facts.conformance {

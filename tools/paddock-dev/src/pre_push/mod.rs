@@ -733,9 +733,8 @@ fn command_in(
     let mut facts = read_facts(&work, &plan, &env, given.unwrap_or(&real));
     facts.inactive = inactive_apps(&work, &graph.apps, args.all_apps);
     notes.extend(inactive_note(&facts.inactive, args.all_apps, &graph.configs));
-    // A dry run lists and runs nothing, so it needs no install, and neither does a tree whose checks all run in the Rust host; a real run in
-    // a throw-away tree on Windows has no node_modules.
-    facts.conformance_env = if args.dry_run || matches!(facts.conformance, Some(Ok(None))) {
+    // A dry run lists and runs nothing, so it needs no install; a real run in a throw-away tree on Windows has no node_modules.
+    facts.conformance_env = if args.dry_run {
         None
     } else {
         node_env_problem(stacks::this_os() == stacks::Os::Windows && work != root, &|p| {
