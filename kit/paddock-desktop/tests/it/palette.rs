@@ -104,6 +104,28 @@ fn a_command_is_found_and_runs(cx: &mut TestAppContext) {
     assert_eq!(app.ran(), ["report"]);
 }
 
+/// Such as "Select all": it acts on what the person was at before.
+#[gpui::test]
+fn a_command_finds_the_keyboard_back_in_its_place(cx: &mut TestAppContext) {
+    let app = App::new(cx, false, None);
+    let window = app.page.window();
+    let focus = app
+        .cx
+        .update(|cx| window.update(cx, |_, window, cx| window.focused(cx)).unwrap().unwrap());
+    let seen = Rc::<RefCell<Vec<bool>>>::default();
+    let says = seen.clone();
+    let look = Command::new("look", "Look", move |cx| {
+        let back = window.update(cx, |_, window, _| focus.is_focused(window)).unwrap();
+        says.borrow_mut().push(back);
+    });
+    let [all, _] = palette::commands();
+    let menus = vec![Menu::new("view", "View", [all, look].map(Entry::from))];
+    app.cx.update(|cx| menus::set("Sample", menus, cx)).unwrap();
+    app.page.press("secondary-shift-p").press("enter");
+    app.page.press("secondary-shift-p").click("palette-look");
+    assert_eq!(*seen.borrow(), [true, true], "by the keyboard, and with the pointer");
+}
+
 #[gpui::test]
 fn the_arrows_choose_and_go_round(cx: &mut TestAppContext) {
     let app = App::new(cx, false, None);

@@ -2,11 +2,11 @@
 
 use crate::card::{card, column, hero, row, status, text};
 use gpui::button::{Button, Kind};
+use gpui::component::IconName;
 use gpui::component::checkbox::Checkbox;
 use gpui::component::input::{Input, InputState};
 use gpui::component::scroll::ScrollableElement;
 use gpui::component::switch::Switch;
-use gpui::component::{Icon, IconName};
 use gpui::font::MONO;
 use gpui::number::{Region, Thousand};
 use gpui::path::path;
@@ -16,6 +16,7 @@ use gpui::{
     px,
 };
 use jiff::civil::{DateTime, date};
+use paddock_desktop::state::Instead;
 
 const NOW: DateTime = date(2026, 12, 30).at(15, 4, 0, 0);
 
@@ -166,33 +167,7 @@ impl Page {
 
     fn empty_and_error(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *Theme::get(cx);
-        let state = |icon, color, title: &'static str, what: String| {
-            row(t.space.s3)
-                .p(t.space.s3)
-                .rounded(t.radius.control)
-                .bg(t.colors.surface_2)
-                .child(Icon::new(icon).size(px(20.0)).text_color(color))
-                .child(
-                    column(px(0.0))
-                        .flex_1()
-                        .child(text(t.text.body).font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(text(t.text.label).text_color(t.colors.text_muted).child(what)),
-                )
-        };
-        let bar = |width: f32| {
-            div()
-                .h(px(12.0))
-                .w(gpui::relative(width))
-                .rounded(t.radius.tag)
-                .bg(t.colors.skeleton_raised)
-        };
-        let loading = column(t.space.s2)
-            .p(t.space.s3)
-            .rounded(t.radius.control)
-            .bg(t.colors.surface_2)
-            .child(bar(0.4))
-            .child(bar(0.9))
-            .child(bar(0.7));
+        let place = |high: f32| div().h(px(high)).rounded(t.radius.control).bg(t.colors.surface_2);
         let tried = match self.tries {
             0 => "The server did not answer.".into(),
             n => format!("The server did not answer. Tried again: {n}"),
@@ -202,14 +177,18 @@ impl Page {
             cx.notify();
         }));
         card("Loading, empty, failed", cx)
-            .child(loading)
-            .child(state(
-                IconName::Inbox,
-                t.colors.text_muted,
-                "No reports yet",
-                "A report appears here after the first run.".into(),
-            ))
-            .child(state(IconName::TriangleAlert, t.colors.danger, "The list could not be loaded", tried).child(retry))
+            .child(
+                div()
+                    .flex()
+                    .gap(t.space.s3)
+                    .child(place(112.0).flex_1().child(Instead::waiting("loading")))
+                    .child(
+                        place(112.0)
+                            .flex_1()
+                            .child(Instead::nothing("empty", "No reports yet", "One appears after the first run.")),
+                    ),
+            )
+            .child(place(156.0).child(Instead::failed("failed", "The list could not be loaded", tried).button(retry)))
     }
 }
 

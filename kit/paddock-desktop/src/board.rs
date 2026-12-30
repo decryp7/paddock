@@ -16,6 +16,7 @@ mod words;
 
 pub use keeper::Keeper;
 
+use crate::state::Instead;
 use crate::{drag, layout};
 use gpui::button::{Button, Kind};
 use gpui::component::IconName;
@@ -715,21 +716,19 @@ impl<T: Tiles> Render for Board<T> {
             }
             (Some(view), _) => {
                 let title = words::with(&t("board-empty"), &view.catalogue.surface.noun);
-                self.nothing(
-                    "board-empty",
-                    title,
-                    t("board-empty-hint"),
-                    (!self.editing).then(|| self.add_button(cx)),
-                    cx,
-                )
+                Instead::nothing("board-empty", title, t("board-empty-hint"))
+                    .button((!self.editing).then(|| self.add_button(cx)))
+                    .into_any_element()
             }
             (None, Some(why)) => {
-                let again = Button::new("board-again", Kind::Ordinary, t("board-again")).on_click(cx.listener(|board, _, _, cx| {
+                let again = Button::new("board-again", Kind::Ordinary, t("state-again")).on_click(cx.listener(|board, _, _, cx| {
                     board.trouble = None;
                     board.reload(cx);
                     cx.notify();
                 }));
-                self.nothing("board-trouble", t("board-trouble"), why.clone(), Some(again), cx)
+                Instead::failed("board-trouble", t("board-trouble"), why.clone())
+                    .button(again)
+                    .into_any_element()
             }
             (None, None) => self.waiting(cx),
         };

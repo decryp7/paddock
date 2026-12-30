@@ -6,7 +6,7 @@ use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::{Either, Shared, select};
 use gpui::text::t;
-use gpui::{AnyWindowHandle, App, AsyncApp, Global, Result, Task};
+use gpui::{AnyWindowHandle, App, AsyncApp, Global, PathPromptOptions, Result, Task};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -120,6 +120,21 @@ pub fn ask_where(name: &str, cx: &mut App) -> Task<Result<Option<PathBuf>>> {
             cx.update(|cx| layout::store(KEPT, json!({ "folder": folder }), cx));
         }
         Ok(place)
+    })
+}
+
+/// Asks for a folder. `None`: the person chose none. Whoever needs its name as text says so when it has none ([`Path::to_str`]).
+pub fn ask_folder(cx: &mut App) -> Task<Result<Option<PathBuf>>> {
+    let asked = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: None,
+    });
+    cx.spawn(async move |_| {
+        // Nobody answers when the program ends.
+        let Ok(answer) = asked.await else { return Ok(None) };
+        Ok(answer?.and_then(|folders| folders.into_iter().next()))
     })
 }
 

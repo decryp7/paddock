@@ -213,26 +213,6 @@ impl<T: Tiles> Board<T> {
         div().flex().flex_col().gap(theme.space.s2).child(block(0.4)).child(block(0.8))
     }
 
-    /// In place of all widgets: there are none, or the arrangement can't be read.
-    pub(super) fn nothing(&self, id: &'static str, title: SharedString, more: SharedString, act: Option<Button>, cx: &App) -> AnyElement {
-        let theme = Theme::get(cx);
-        div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .role(Role::Status)
-            .aria_label(format!("{title}. {more}"))
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(theme.space.s2)
-            .child(div().text_center().child(title))
-            .child(div().text_center().text_color(theme.colors.text_muted).child(more))
-            .children(act)
-            .into_any_element()
-    }
-
     /// Before the arrangement is known.
     pub(super) fn waiting(&self, cx: &App) -> AnyElement {
         let theme = Theme::get(cx);

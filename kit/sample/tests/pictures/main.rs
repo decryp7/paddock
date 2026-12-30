@@ -4,6 +4,7 @@
 extern crate paddock_kit as gpui;
 
 mod health;
+mod state;
 
 use gpui::test_support::image::RgbaImage;
 use gpui::test_support::pictures::{NotMeasured, Studio, compare, difference, run, storing};
@@ -52,6 +53,7 @@ fn main() {
             ("the_past_messages_look_as_stored", the_past_messages_look_as_stored),
             ("the_charts_look_as_stored", the_charts_look_as_stored),
             ("the_board_looks_as_stored", board::the_board_looks_as_stored),
+            ("the_states_look_as_stored", state::the_states_look_as_stored),
             ("health_and_jobs_look_as_stored", health::health_and_jobs_look_as_stored),
             ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
         ],
