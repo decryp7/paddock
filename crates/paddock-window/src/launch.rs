@@ -568,7 +568,7 @@ mod tests {
                     Some(Ok(path.clone())),
                     "{text}"
                 );
-                let args = parse_args(args(&[text]), Some(Path::new("/work")), SCHEMES);
+                let args = parse_args(args(&[text]), Some(folder.path()), SCHEMES);
                 assert_eq!(args.paths, std::slice::from_ref(&path), "{text}");
             }
         }
