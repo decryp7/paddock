@@ -86,17 +86,20 @@ fn cargo_cli_reads_a_workspace_and_reports_failures() {
     )
     .unwrap();
     std::fs::write(d.path().join("m/src/lib.rs"), "").unwrap();
+    let ask = |cli: &CargoCli, manifest: &str| {
+        let mut answers = cli.metadata(&[manifest.to_string()]);
+        assert_eq!(answers.len(), 1);
+        answers.remove(0)
+    };
     let cli = CargoCli::new(d.path());
-    let json = cli.metadata("Cargo.toml").unwrap();
+    let json = ask(&cli, "Cargo.toml").unwrap();
     assert!(json.contains("\"name\":\"m\""));
     std::fs::write(d.path().join("m/Cargo.toml"), "[package\n").unwrap();
-    let err = cli.metadata("Cargo.toml").unwrap_err();
+    let err = ask(&cli, "Cargo.toml").unwrap_err();
     assert!(matches!(err, GraphError::Metadata { .. }));
-    let err = CargoCli::new(d.path())
-        .with_program("paddock-no-such-cargo")
-        .metadata("Cargo.toml")
-        .unwrap_err();
+    let none = CargoCli::new(d.path()).with_program("paddock-no-such-cargo");
+    let err = ask(&none, "Cargo.toml").unwrap_err();
     assert!(err.to_string().contains("not available"));
-    let err = cli.metadata("nope/Cargo.toml").unwrap_err();
+    let err = ask(&cli, "nope/Cargo.toml").unwrap_err();
     assert!(matches!(err, GraphError::Metadata { .. }));
 }

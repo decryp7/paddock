@@ -183,16 +183,22 @@ fn graph_root(resolved: &Path, os: paddock_env::Os) -> Result<(PathBuf, String),
     Ok((PathBuf::from(&text), text))
 }
 
-/// The `cargo metadata` port with the cost-class charge in front of every run (ADR 0121).
+/// The `cargo metadata` port with the cost-class charge in front of the runs, one for each (ADR 0121).
 struct Charged<'a>(&'a dyn paddock_repo_graph::CargoMetadata);
 
 impl paddock_repo_graph::CargoMetadata for Charged<'_> {
-    fn metadata(&self, manifest: &str) -> Result<String, GraphError> {
-        crate::test_cost::charge(crate::test_cost::Class::Graph, "plan::read_graph").map_err(|reason| GraphError::Metadata {
-            manifest: manifest.to_string(),
-            reason,
-        })?;
-        self.0.metadata(manifest)
+    fn metadata(&self, manifests: &[String]) -> Vec<Result<String, GraphError>> {
+        let charge = |_: &String| crate::test_cost::charge(crate::test_cost::Class::Graph, "plan::read_graph");
+        match manifests.iter().try_for_each(charge) {
+            Ok(()) => self.0.metadata(manifests),
+            Err(reason) => {
+                let refused = |manifest: &String| GraphError::Metadata {
+                    manifest: manifest.clone(),
+                    reason: reason.clone(),
+                };
+                manifests.iter().map(|m| Err(refused(m))).collect()
+            }
+        }
     }
 }
 

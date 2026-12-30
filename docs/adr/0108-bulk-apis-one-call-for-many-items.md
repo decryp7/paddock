@@ -3,6 +3,8 @@
 - Status: Accepted 2026-11-18 (user, relayed by the coordinator): the recommended set (45.25 agent-days); each release is
   gated on its before-release work packages, in the release order; the guard A + C + D; the recommended option on every
   sub-decision. Growth of more than 20% goes back to the user (ER-37).
+  Amendment of 30 December 2026, decision 1919: D-TD2 stores nothing, cargo is asked about all workspaces at the same time:
+  [0108-cargo-is-asked-about-all-workspaces-at-once-2026-12-30](amendments/0108-cargo-is-asked-about-all-workspaces-at-once-2026-12-30.md).
 - Date: 2026-11-18
 - Related: engineering-playbook PRINCIPLES "Bulk APIs" and ER-20 (commit 7fcacee, 2026-11-18); ER-21 / rule 40 (a recurring
   class gets a redesign); ER-22 / rule 42 (share first); ER-33 (positive controls); ER-37 / rule 76 (common practice and

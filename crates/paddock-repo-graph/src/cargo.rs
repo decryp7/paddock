@@ -1,12 +1,12 @@
 use crate::{FileSource, Graph, GraphError, Node, dirname, relative};
 use serde_json::Value;
 
-/// The port to `cargo metadata --no-deps` of one workspace. The adapter runs cargo; Pacenotes never does (cargo reads
+/// The port to `cargo metadata --no-deps` of the workspaces. The adapter runs cargo; Pacenotes never does (cargo reads
 /// the repository's `.cargo/config.toml`, which can name programs to run).
 pub trait CargoMetadata {
-    /// The JSON text for the workspace whose manifest is `manifest` (repository-relative), and the absolute repository
-    /// root the paths in it start with.
-    fn metadata(&self, manifest: &str) -> Result<String, GraphError>;
+    /// For each of `manifests` (repository-relative) the JSON text of its workspace or its own error, in the order asked. One question for all, so
+    /// that an adapter which starts a program can ask them at the same time.
+    fn metadata(&self, manifests: &[String]) -> Vec<Result<String, GraphError>>;
 }
 
 /// Adds the crates of one `cargo metadata --no-deps` JSON text. `root` is the absolute repository root and `workspace` the
@@ -197,14 +197,17 @@ pub fn parse_targets(json: &str, root: &str) -> Result<Vec<CargoTarget>, GraphEr
 pub struct RecordedMetadata(pub std::collections::BTreeMap<String, String>);
 
 impl CargoMetadata for RecordedMetadata {
-    fn metadata(&self, manifest: &str) -> Result<String, GraphError> {
-        self.0
-            .get(manifest)
-            .cloned()
-            .ok_or_else(|| GraphError::Metadata {
-                manifest: manifest.to_string(),
-                reason: "not recorded in this run".to_string(),
-            })
+    fn metadata(&self, manifests: &[String]) -> Vec<Result<String, GraphError>> {
+        let recorded = |manifest: &String| {
+            self.0
+                .get(manifest)
+                .cloned()
+                .ok_or_else(|| GraphError::Metadata {
+                    manifest: manifest.clone(),
+                    reason: "not recorded in this run".to_string(),
+                })
+        };
+        manifests.iter().map(recorded).collect()
     }
 }
 
@@ -226,36 +229,53 @@ impl<'a> Recording<'a> {
 }
 
 impl CargoMetadata for Recording<'_> {
-    fn metadata(&self, manifest: &str) -> Result<String, GraphError> {
-        let t = self.inner.metadata(manifest)?;
-        self.texts
-            .borrow_mut()
-            .insert(manifest.to_string(), t.clone());
-        Ok(t)
+    fn metadata(&self, manifests: &[String]) -> Vec<Result<String, GraphError>> {
+        let answers = self.inner.metadata(manifests);
+        let mut texts = self.texts.borrow_mut();
+        for (manifest, answer) in manifests.iter().zip(&answers) {
+            // conformance: dropped-error — the caller gets the error itself, only an answer can be recorded
+            if let Ok(text) = answer {
+                texts.insert(manifest.clone(), text.clone());
+            }
+        }
+        answers
     }
 }
 
 /// The Cargo graph of every workspace among `files`: a `Cargo.toml` with a `[workspace]` line is a root.
+///
+/// # Errors
+///
+/// A manifest that can't be read, or every workspace that cargo gave no answer for ([`GraphError::of_all`]).
 pub fn cargo_graph(
     files: &[String],
     source: &dyn FileSource,
     metadata: &dyn CargoMetadata,
     root: &str,
 ) -> Result<Graph, GraphError> {
-    let mut g = Graph::new();
+    let mut roots = Vec::new();
     for m in files.iter().filter(|f| f.ends_with("Cargo.toml")) {
-        if !source
-            .read_to_string(m)?
-            .lines()
-            .any(|l| l == "[workspace]")
-        {
-            continue;
+        let text = source.read_to_string(m)?;
+        if text.lines().any(|l| l == "[workspace]") {
+            roots.push(m.clone());
         }
-        let json = metadata.metadata(m)?;
-        let dir = dirname(m);
-        parse_metadata(&mut g, &json, root, if dir == "." { "" } else { &dir })?;
     }
-    Ok(g)
+    let answers = metadata.metadata(&roots);
+    if answers.len() != roots.len() {
+        return Err(GraphError::Metadata {
+            manifest: "Cargo.toml".to_string(),
+            reason: format!("{} answers for {} workspaces", answers.len(), roots.len()),
+        });
+    }
+    let mut g = Graph::new();
+    let mut failed = Vec::new();
+    for (m, answer) in roots.iter().zip(answers) {
+        let dir = dirname(m);
+        let read =
+            |json: String| parse_metadata(&mut g, &json, root, if dir == "." { "" } else { &dir });
+        failed.extend(answer.and_then(read).err());
+    }
+    GraphError::of_all(failed).map_or(Ok(g), Err)
 }
 
 /// `cargo metadata --no-deps --offline` through `paddock-proc`, run inside the workspace folder (cargo reads
@@ -297,14 +317,58 @@ impl CargoCli {
     }
 }
 
+/// How many cargos run at the same time: 23 workspaces take 0.09 s with 8 and 0.58 s one by one (docs/benchmarks.md, "cargo metadata of
+/// all workspaces at once").
+#[cfg(feature = "cargo-metadata")]
+const AT_ONCE: usize = 8;
+
+/// `ask` for each of `items`, at most `at_once` at the same time; the answers in the order of the items.
+#[cfg(feature = "cargo-metadata")]
+fn each_at_once<T: Send, R: Send>(
+    items: Vec<T>,
+    at_once: usize,
+    ask: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
+    use std::sync::{Mutex, PoisonError};
+    let threads = at_once.min(items.len());
+    let queue = Mutex::new(items.into_iter().enumerate());
+    let next = || {
+        let mut queue = queue.lock().unwrap_or_else(PoisonError::into_inner);
+        queue.next()
+    };
+    let work = || {
+        std::iter::from_fn(next)
+            .map(|(i, item)| (i, ask(item)))
+            .collect()
+    };
+    let mut all: Vec<(usize, R)> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+        let ended = threads.into_iter().map(|t| {
+            let answers: Vec<_> = t
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            answers
+        });
+        ended.flatten().collect()
+    });
+    all.sort_by_key(|(i, _)| *i);
+    all.into_iter().map(|(_, answer)| answer).collect()
+}
+
 #[cfg(feature = "cargo-metadata")]
 impl CargoMetadata for CargoCli {
-    fn metadata(&self, manifest: &str) -> Result<String, GraphError> {
+    fn metadata(&self, manifests: &[String]) -> Vec<Result<String, GraphError>> {
+        // Each command is made on this thread, whose counter sees it (`paddock_env::starts`).
+        let calls = manifests.iter().map(|m| (m, self.command(m))).collect();
+        each_at_once(calls, AT_ONCE, |(manifest, cmd)| self.ask(manifest, cmd))
+    }
+}
+
+#[cfg(feature = "cargo-metadata")]
+impl CargoCli {
+    /// The question about one workspace.
+    fn command(&self, manifest: &str) -> std::process::Command {
         let path = self.root.join(manifest);
-        let fail = |reason: String| GraphError::Metadata {
-            manifest: manifest.to_string(),
-            reason,
-        };
         let mut cmd = paddock_proc::command(&self.program);
         cmd.args([
             "metadata",
@@ -316,6 +380,15 @@ impl CargoMetadata for CargoCli {
         ])
         .arg(&path);
         cmd.current_dir(path.parent().unwrap_or(&self.root));
+        cmd
+    }
+
+    /// The answer of `cmd`, the question about `manifest`.
+    fn ask(&self, manifest: &str, cmd: std::process::Command) -> Result<String, GraphError> {
+        let fail = |reason: String| GraphError::Metadata {
+            manifest: manifest.to_string(),
+            reason,
+        };
         let out = paddock_proc::run_bounded(cmd, self.limits.max_output(1 << 28))
             .map_err(|e| fail(e.to_string()))?;
         if !out.success() {
@@ -335,15 +408,18 @@ mod tests {
     struct Canned(Vec<(&'static str, String)>);
 
     impl CargoMetadata for Canned {
-        fn metadata(&self, manifest: &str) -> Result<String, GraphError> {
-            self.0
-                .iter()
-                .find(|(m, _)| *m == manifest)
-                .map(|(_, j)| j.clone())
-                .ok_or_else(|| GraphError::Metadata {
-                    manifest: manifest.into(),
-                    reason: "no".into(),
-                })
+        fn metadata(&self, manifests: &[String]) -> Vec<Result<String, GraphError>> {
+            let canned = |manifest: &String| {
+                self.0
+                    .iter()
+                    .find(|(m, _)| m == manifest)
+                    .map(|(_, j)| j.clone())
+                    .ok_or_else(|| GraphError::Metadata {
+                        manifest: manifest.clone(),
+                        reason: "no".into(),
+                    })
+            };
+            manifests.iter().map(canned).collect()
         }
     }
 
@@ -453,8 +529,85 @@ mod tests {
         // clock: expires — the program that cargo left behind holds the output longer than this
         let limit = std::time::Duration::from_secs(1);
         let cli = CargoCli::new(t.path()).stall(limit).with_program(&cargo);
-        let why = cli.metadata("Cargo.toml").unwrap_err().to_string();
+        let mut answers = cli.metadata(&["Cargo.toml".to_string()]);
+        let why = answers.remove(0).unwrap_err().to_string();
         assert!(why.contains("left behind"), "{why}");
+    }
+
+    /// Every call waits until all are in, so it ends well only when they run at the same time.
+    #[cfg(all(unix, feature = "cargo-metadata"))]
+    #[test]
+    fn all_workspaces_are_asked_at_the_same_time_and_answer_in_the_order_asked() {
+        let t = tempfile::tempdir().unwrap();
+        let cargo = t.path().join("cargo");
+        // The last word is the manifest: a mark for it, then a wait for the marks of all three.
+        let script = "#!/bin/sh\nfor m; do :; done\n: > \"$m.in\"\nd=$(dirname \"$(dirname \"$m\")\")\ni=0\n\
+                      while [ $(ls \"$d\"/*/Cargo.toml.in | wc -l) -lt 3 ]; do\n\
+                      i=$((i+1)); [ $i -gt 600 ] && { echo alone >&2; exit 1; }; sleep 0.05\ndone\n\
+                      case $m in *b/*) echo broken >&2; exit 1;; esac\nprintf %s \"$m\"\n";
+        paddock_testkit::exe::write_program(&cargo, script).unwrap();
+        let asked = ["c", "b", "a"].map(|w| format!("{w}/Cargo.toml"));
+        for m in &asked {
+            std::fs::create_dir_all(t.path().join(m).parent().unwrap()).unwrap();
+        }
+        let cli = CargoCli::new(t.path()).with_program(&cargo);
+        let answers = paddock_proc::starts::assert_starts(3, || cli.metadata(&asked));
+        let said: Vec<String> = answers
+            .into_iter()
+            .map(|a| a.unwrap_or_else(|e| e.to_string()))
+            .collect();
+        assert!(said[0].ends_with("c/Cargo.toml"), "{said:?}");
+        assert!(said[1].contains("b/Cargo.toml: broken"), "{said:?}");
+        assert!(said[2].ends_with("a/Cargo.toml"), "{said:?}");
+    }
+
+    #[cfg(feature = "cargo-metadata")]
+    #[test]
+    fn never_more_run_at_the_same_time_than_the_limit_and_every_answer_has_its_place() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let items: Vec<usize> = (0..50).collect();
+        let doubled = each_at_once(items.clone(), 3, |i| {
+            most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::yield_now();
+            now.fetch_sub(1, Ordering::SeqCst);
+            i * 2
+        });
+        assert_eq!(doubled, items.iter().map(|i| i * 2).collect::<Vec<_>>());
+        assert!(most.into_inner() <= 3);
+        assert!(each_at_once(Vec::new(), 3, |i: usize| i).is_empty());
+    }
+
+    #[test]
+    fn every_workspace_without_an_answer_is_named() {
+        let m = MemoryFiles::new()
+            .with("a/Cargo.toml", "[workspace]\n")
+            .with("b/Cargo.toml", "[workspace]\n")
+            .with("c/Cargo.toml", "[workspace]\n");
+        let canned = Canned(vec![
+            ("b/Cargo.toml", meta(&[])),
+            ("c/Cargo.toml", "{".to_string()),
+        ]);
+        let err = cargo_graph(&m.paths(), &m, &canned, "/r").unwrap_err();
+        let said = err.to_string();
+        assert!(
+            said.contains("a/Cargo.toml") && said.contains("c/Cargo.toml"),
+            "{said}"
+        );
+        assert!(!said.contains("b/Cargo.toml"), "{said}");
+    }
+
+    #[test]
+    fn an_adapter_that_leaves_an_answer_out_gives_no_graph() {
+        struct Short;
+        impl CargoMetadata for Short {
+            fn metadata(&self, _: &[String]) -> Vec<Result<String, GraphError>> {
+                Vec::new()
+            }
+        }
+        let m = MemoryFiles::new().with("w/Cargo.toml", "[workspace]\n");
+        let said = cargo_graph(&m.paths(), &m, &Short, "/r").unwrap_err();
+        assert!(said.to_string().contains("0 answers for 1 workspaces"));
     }
 
     #[test]

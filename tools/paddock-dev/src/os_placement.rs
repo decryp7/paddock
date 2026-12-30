@@ -189,7 +189,6 @@ pub fn workspaces(files: &[String]) -> Vec<(String, String)> {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/own_tests.rs"]
 mod own_tests;
 
 #[cfg(test)]

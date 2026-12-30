@@ -5724,3 +5724,18 @@ other job ran on Windows; each run started after the one before it had ended.
 
 - **Is somebody at work there?** Nobody can know for certain: in 186 looks at an install that had begun its folder, no file was open.
 - **Chosen:** going around. It costs 0.8 GB, only where it happens.
+
+### 2026-12-30: cargo metadata of all workspaces at once (roadmap 1919)
+
+- **Question:** what does reading the Cargo graph cost when the 23 workspaces are asked at the same time and not one after the other?
+- **Where:** the Mac (Apple M4 Pro, 14 processors, load 23 to 55), the whole of `cargo_graph` on this repository, a release build, 11 readings a run. The two
+  programs ran in turn. The middle of each run:
+
+| How cargo was found | One after the other | 8 at the same time |
+| --- | --- | --- |
+| through the front on `PATH`, as each step does | 0.50 to 0.54 s (5 runs); 0.97 and 1.14 s when others built | 0.09 s (5 runs); 0.11 and 0.14 s when others built |
+| cargo itself | 0.25 to 0.26 s (3 runs) | 0.05 s (3 runs) |
+
+- An earlier measurement the same day, with cargo alone and not the whole reading: 0.58 s and 0.09 s.
+- **All 23 at the same time,** measured in turn with 8 while others built: 0.08 to 0.13 s against 0.11 to 0.14 s.
+- **Not measured:** Linux and Windows.

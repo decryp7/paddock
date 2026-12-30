@@ -10,7 +10,7 @@ use paddock_dev::os_placement::{DiskBulk, RustcLex, derive, workspaces};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-#[path = "../support/own_tests.rs"]
+#[path = "../../src/os_placement/own_tests.rs"]
 mod own_tests;
 
 fn root() -> PathBuf {
