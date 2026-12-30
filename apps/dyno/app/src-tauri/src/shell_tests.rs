@@ -5,6 +5,7 @@ use crate::dto::{AgentState, AgentStatus, CommandError};
 use crate::front::fake::FakeFront;
 use crate::front::Push;
 use crate::health::Hub;
+use crate::link::AgentLink;
 use crate::link::{LiveVotes, Sink};
 use crate::service_ops::ServiceOps;
 use crate::shell::*;
@@ -119,13 +120,16 @@ impl Stage {
     }
     /// Has the settings `wanted` for start at login, over a link that is not used.
     fn saves(&self, launch_at_login: bool) -> Result<(), String> {
-        let link = crate::testrig::idle_link(self.tmp.path());
+        self.saves_over(&crate::testrig::idle_link(self.tmp.path()), launch_at_login)
+    }
+    /// The same over `link`, which hears of the change.
+    fn saves_over(&self, link: &Arc<AgentLink>, launch_at_login: bool) -> Result<(), String> {
         self.shell.settings_changed(
             &Settings {
                 launch_at_login,
                 ..Settings::default()
             },
-            &link,
+            link,
         )
     }
 }
@@ -908,6 +912,64 @@ fn a_switch_that_hangs_ends_with_cancel_and_with_quit() {
         }
         wait_until("the job ended", || s.jobs.snapshots().iter().all(|j| j.state.is_terminal()));
     }
+}
+
+/// What was asked is recorded before the change is done, so the opposite switch in between is not taken for "nothing changed".
+#[test]
+fn a_switch_turned_back_while_the_first_change_hangs_is_done_next() {
+    let s = stage_with(|login| FakeLogin {
+        waits: true,
+        marker: None,
+        ..login
+    });
+    s.saves(false).unwrap();
+    s.saves(true).unwrap();
+    wait_until("the registration hangs", || {
+        noted(&s.login.log).contains(&"service install".to_string())
+    });
+    s.saves(false).unwrap();
+    s.jobs.cancel(s.jobs.snapshots()[0].id);
+    wait_until("the service was removed", || {
+        noted(&s.login.log).contains(&"service uninstall".to_string())
+    });
+}
+
+/// Turned on: the link is asked to look again, and hands its own agent over to the service that now runs one.
+#[test]
+fn a_switch_turned_on_hands_the_agent_over_to_the_service() {
+    let (s, rig) = (stage(), crate::testrig::connected());
+    rig.link.set_service_probe(crate::login::LoginSystem::probe(&s.login));
+    // The look that belongs to the connection is over (the newest look wins), so only the switch can bring the next one.
+    rig.link.refresh_service();
+    let now = || rig.link.transitions().current();
+    wait_until("the link knows that there is no service", || now().changes_answered == 1);
+    assert!(rig.link.started_by_this_app());
+    s.saves_over(&rig.link, false).unwrap();
+    *s.login.state.lock().unwrap() = Ok(crate::link::ServiceState {
+        installed: true,
+        supervises: true,
+        pending: false,
+    });
+    s.saves_over(&rig.link, true).unwrap();
+    wait_until("the link's own agent makes room", || !rig.link.started_by_this_app());
+}
+
+/// The link hears that a service is installed now, even when the system does not answer its own look: Quit then leaves the agent running.
+#[test]
+fn a_switch_turned_on_makes_quit_leave_the_agent_running() {
+    let (s, rig) = (stage(), crate::testrig::connected());
+    rig.link.set_service_probe(Arc::new(|| Err(crate::link::ServiceNotKnown)));
+    s.saves_over(&rig.link, false).unwrap();
+    *s.login.state.lock().unwrap() = Ok(crate::link::ServiceState {
+        installed: true,
+        ..Default::default()
+    });
+    s.saves_over(&rig.link, true).unwrap();
+    wait_until("the job ended", || {
+        let jobs = s.jobs.snapshots();
+        !jobs.is_empty() && jobs.iter().all(|j| j.state.is_terminal())
+    });
+    assert!(!rig.link.quit(), "the agent was stopped");
 }
 
 /// After Quit has begun a switch is refused, the person is told, and nothing was registered.

@@ -406,6 +406,7 @@ mod tests {
     use super::*;
     use crate::front::fake::FakeDesk;
     use crate::front::Push;
+    use crate::link::machine::Phase;
     use crate::shell_tests::{stage, Stage};
     use crate::testrig::{connected_to, noted, Rig, Scripted};
     use dyno_core::disk::scan::DiskTarget;
@@ -729,6 +730,22 @@ mod tests {
             .run_widget_action(&WidgetActionId::Retry(paddock_widgets::PlacementId::new("cpu-memory").unwrap()))
             .unwrap();
         assert!(d.stage.shell.popover_refresh_wanted());
+    }
+
+    /// "Restart agent" acts on a wait that never ends by itself: another agent holds the folder and does not answer.
+    #[test]
+    fn restart_on_a_widget_starts_an_agent_beside_one_that_does_not_answer() {
+        let stage = stage();
+        let link = crate::testrig::idle_link(stage.tmp.path());
+        let _held = dyno_agent::instance::InstanceLock::acquire(&link.dirs).unwrap();
+        let commands = Commands::new(link.clone(), stage.shell.clone(), Arc::new(FakeDesk::default()));
+        link.spawn().unwrap();
+        let now = || link.transitions().current();
+        wait_until("the link waits for the other agent", || now().phase == Phase::WaitingForHolder);
+        assert_eq!(now().child, None);
+        commands.run_widget_action(&WidgetActionId::RestartAgent).unwrap();
+        wait_until("an agent is started", || now().child.is_some());
+        link.quit();
     }
 
     /// A window that shows readings raises what the agent sends, and the last one that closes lowers it again.
