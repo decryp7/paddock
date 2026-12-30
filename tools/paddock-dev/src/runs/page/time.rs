@@ -26,10 +26,12 @@ fn drawn(time: &Time) -> Html {
         let waits = matches!(part.kind, Kind::WaitedForMachine | Kind::WaitedForJob | Kind::EarlierTry);
         let class = if waits { "bar w" } else { "bar" };
         let bar = Html::element("i", &[(Attribute::Class, class), (Attribute::Style, &wide)], Html::new());
-        let longest = part
-            .longest_step
-            .as_ref()
-            .map(|s| -> Html { with("small", look::QUIET, [words("longest step: "), step(s)]) });
+        let longest = part.longest_step.as_ref().map(|s| -> Html {
+            // The page of an older version has no such time; the name says enough then.
+            let took = part.longest_took.as_ref().ok().copied().flatten();
+            let took = took.map(|t| format!(", {}", length(t))).unwrap_or_default();
+            with("small", look::QUIET, [words("longest step: "), step(s), words(took)])
+        });
         let name = Html::element("span", &[], [kind(&part.kind), longest.unwrap_or_default()]);
         let took = with("span", "r", words(length(part.took)));
         let share = with(
@@ -95,7 +97,7 @@ fn kind(of: &Kind) -> Html {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::report::Outcome;
+    use super::super::super::report::{Outcome, TimePart};
     use super::super::sample::{drawn, job, read, report};
     use super::*;
 
@@ -115,6 +117,28 @@ mod tests {
         assert!(of(Outcome::Open).contains("The run is not over yet, so this can"));
         assert!(!of(Outcome::Open).contains("not known"));
         assert!(of(Outcome::Passed).contains("What the time went into is not known: "));
+    }
+
+    #[test]
+    fn the_longest_step_stands_with_its_own_time_and_not_with_that_of_the_part() {
+        let of = |took| {
+            let mut r = report(vec![job("one", Outcome::Passed)]);
+            r.time = Ok(Time {
+                length: 288_000_000,
+                parts: vec![TimePart {
+                    kind: Kind::Work("compile".into()),
+                    took: 288_000_000,
+                    longest_step: Some("Clippy".into()),
+                    longest_took: took,
+                }],
+            });
+            read(&section(&r))
+        };
+        let page = of(Ok(Some(150_000_000)));
+        assert!(page.contains("longest step: Clippy, 2.5 min") && page.contains("4.8 min"), "{page}");
+        // A page of before this was written.
+        let page = of(Err("not in this report".into()));
+        assert!(page.contains("longest step: Clippy") && !page.contains("Clippy,"), "{page}");
     }
 
     #[test]

@@ -63,6 +63,7 @@ fn green() -> Report {
             kind: Kind::Work("test".into()),
             took: 600 * S,
             longest_step: None,
+            longest_took: Ok(None),
         }],
     });
     r

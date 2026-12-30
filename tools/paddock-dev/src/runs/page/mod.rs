@@ -3,6 +3,7 @@
 //! What is not known stands in its own place with its reason, through [`not_known`] only. A text from outside is a
 //! [`Shown`] and gets onto the page through [`said`] only.
 
+mod advice;
 mod chain;
 pub mod failure;
 mod head;
@@ -14,6 +15,7 @@ pub(super) mod sample;
 pub mod summary;
 mod time;
 mod timeline;
+mod usual;
 
 pub use head::sentence;
 
@@ -46,10 +48,18 @@ const FRAME: Frame = Frame {
 
 /// The whole file. Each block is a file of its own; another one is another line here.
 pub fn page(report: &Report, clock: Clock) -> String {
-    let above: Html = [failure::section(report, clock), chain::section(report), time::section(report)].into();
+    let above: Html = [
+        failure::section(report, clock),
+        chain::section(report),
+        time::section(report),
+        usual::section(report),
+    ]
+    .into();
     let left = not_measured::section(report);
     // Only what is about the ending, the time and the failures; the rest says it in its own place.
     let not_known = above.count(NOT_KNOWN) + left.count(NOT_KNOWN);
+    // An advice whose saving is not known is no gap in what the run did, so it does not count above.
+    let above: Html = [above, advice::section(report)].into();
     let under: Html = [load::warnings(report), repeat::section(report), left].into();
     // The others have limits of their own, and the timeline takes what they leave.
     let room = MOST.saturating_sub(AROUND + above.len() + under.len());

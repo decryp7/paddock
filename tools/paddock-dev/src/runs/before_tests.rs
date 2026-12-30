@@ -199,3 +199,49 @@ fn the_parts_of_a_job_are_one_job() {
         assert_eq!(whole(name), want, "{name}");
     }
 }
+
+/// Which earlier green runs of the same file are the measure, by what started the run and on which ref.
+#[test]
+fn a_run_has_the_measure_of_its_kind_and_never_a_run_of_a_branch() {
+    let run = |file: &str, on: &str, event: &str, title: &str| RunInfo {
+        id: 1,
+        path: format!("{file}@refs/{on}"),
+        event: event.into(),
+        status: "completed".into(),
+        conclusion: "success".into(),
+        head_sha: "a".repeat(40),
+        head_branch: String::new(),
+        created_at: String::new(),
+        completed_at: String::new(),
+        run_attempt: 1,
+        title: title.into(),
+    };
+    const LANDING: &str = "ci [dispatch 0123456789abcdef.full.landing]";
+    let earlier = |file: &str| {
+        [
+            ("landing", run(file, "heads/feat/x", "workflow_dispatch", LANDING)),
+            ("push to main", run(file, "heads/main", "push", "a commit")),
+            ("by hand on main", run(file, "heads/main", "workflow_dispatch", "a commit")),
+            ("scheduled", run(file, "heads/main", "schedule", "a commit")),
+            ("branch", run(file, "heads/feat/x", "push", "a commit")),
+            ("trial", run(file, "heads/trial/feat/x", "workflow_dispatch", "a commit")),
+            ("tag", run(file, "tags/v1", "push", "a commit")),
+        ]
+    };
+    let of_main = ["push to main", "by hand on main", "scheduled"];
+    for (file, own, want) in [
+        ("ci.yml", "landing", vec!["landing"]),
+        ("ci.yml", "trial", vec!["landing"]),
+        ("ci.yml", "push to main", vec!["landing"]),
+        ("nightly.yml", "scheduled", vec!["scheduled"]),
+        ("debrief.yml", "scheduled", vec!["scheduled"]),
+        ("debrief.yml", "push to main", of_main.to_vec()),
+        ("debrief.yml", "branch", of_main.to_vec()),
+        ("debrief.yml", "tag", of_main.to_vec()),
+    ] {
+        let all = earlier(file);
+        let own_run = &all.iter().find(|(name, _)| *name == own).unwrap().1;
+        let found: Vec<&str> = all.iter().filter(|(_, r)| measures(own_run, r)).map(|(name, _)| *name).collect();
+        assert_eq!(found, want, "{file} {own}");
+    }
+}

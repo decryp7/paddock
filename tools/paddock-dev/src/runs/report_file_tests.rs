@@ -84,6 +84,7 @@ fn everything() -> Report {
         kind,
         took: 4,
         longest_step: None,
+        longest_took: Ok(None),
     };
     all.time = Ok(Time {
         length: 24,
@@ -123,6 +124,26 @@ fn everything() -> Report {
         ToDo::Machine,
         ToDo::NotKnown,
     ];
+    let tip = |what, saves| Tip {
+        what,
+        jobs: vec![JobAt(1)],
+        saves,
+    };
+    let twice = |cost| Again {
+        what: "Install".into(),
+        jobs: vec!["one".into(), "two".into()],
+        cost,
+    };
+    all.advice = Ok(Advice {
+        faster: Some(Ok(vec![
+            tip(What::Before("building a".into()), Ok(Saving { least: 0, most: 5 })),
+            tip(What::Place("box".into()), Err("no record".into())),
+            tip(What::PlaceNotKnown("box".into()), Err("no record".into())),
+        ])),
+        logs: Share { read: 1, of: 2 },
+        again: vec![twice(Ok(3)), twice(Err("not told".into()))],
+        records: Share { read: 0, of: 2 },
+    });
     let lost = MachineFault {
         what: "the runner is gone".into(),
         next: "start it again".into(),
