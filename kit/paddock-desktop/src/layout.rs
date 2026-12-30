@@ -182,18 +182,13 @@ fn again() -> Choice {
     Choice::new("again", t("layout-again"))
 }
 
-/// Asks over the window that the person works with, or over the dialog that it waits for. `None`: there is no window.
 fn ask(title: SharedString, text: SharedString, why: &str, choices: Vec<Choice>, cx: &mut App) -> Option<Asked> {
-    let mut window = cx.active_window().or_else(|| cx.windows().first().copied())?;
-    while let Some(dialog) = dialogs::blocking(window.window_id(), cx) {
-        window = dialog;
-    }
     let question = Question {
         title,
         message: text.replace("{why}", why).into(),
         choices,
     };
-    Some(dialogs::ask(window, question, cx))
+    dialogs::ask_on_top(None, question, cx)
 }
 
 /// Notes whether the person knows that something isn't stored.
