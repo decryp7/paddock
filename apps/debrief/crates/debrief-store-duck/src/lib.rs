@@ -897,7 +897,7 @@ pub(crate) fn invalid(e: anyhow::Error) -> StoreError {
 
 impl DuckStore {
     /// A new, empty store in `dir` (an existing database there is replaced) reading with `profile`
-    /// and the plugins in `registry`. A folder whose store is still open is refused.
+    /// and the plugins in `registry`. A folder whose store is still open in this process is refused.
     pub fn create(dir: &Path, profile: Profile, registry: PluginRegistry) -> StoreResult<DuckStore> {
         Self::create_with(dir, profile, registry, StoreOptions::default())
     }

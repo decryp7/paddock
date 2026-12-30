@@ -24,7 +24,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -176,26 +176,19 @@ impl Worker {
             .ok_or_else(|| StoreError::NotFound(format!("store {handle} is not open in this worker")))
     }
 
-    /// Takes the stores of `which` off the list. The caller drops them, which closes them: that can take a while, and with the list locked
-    /// every call for another store would wait for it.
-    #[must_use = "dropping them closes them"]
-    fn let_go(&self, which: impl Fn(u64, &Path) -> bool) -> Vec<(u64, (PathBuf, DuckStore))> {
-        lock(&self.stores).extract_if(|handle, (dir, _)| which(*handle, dir)).collect()
-    }
-
     fn open_store(&self, req: OpenStore) -> StoreResult<Handle> {
         if req.create {
             std::fs::create_dir_all(&req.dir)?;
         }
         let dir = std::fs::canonicalize(&req.dir).map_err(|e| StoreError::Io(format!("{}: {e}", req.dir.display())))?;
-        // A folder is open once per worker: a second open gets the same store; a create replaces it.
-        if req.create {
-            drop(self.let_go(|_, open| *open == dir));
-        } else if let Some((h, _)) = lock(&self.stores).iter().find(|(_, (d, _))| *d == dir) {
-            return Ok(Handle {
-                store: *h,
-                wire: protocol::WIRE_VERSION,
-            });
+        // A folder is open once per worker: a second open gets the same store, a create is refused (`DuckStore::create_with`).
+        if !req.create {
+            if let Some((h, _)) = lock(&self.stores).iter().find(|(_, (d, _))| *d == dir) {
+                return Ok(Handle {
+                    store: *h,
+                    wire: protocol::WIRE_VERSION,
+                });
+            }
         }
         let opts = self.options(req.limits);
         let registry = self.registry(&req.disabled_plugins, req.safe_mode, &req.third_party);
@@ -226,10 +219,11 @@ impl Worker {
             store.configure(self.options(req.limits))?;
         }
         let dir = std::fs::canonicalize(store.dir()).map_err(|e| StoreError::Io(format!("{}: {e}", store.dir().display())))?;
-        let replaced = self.let_go(|_, open| *open == dir);
+        let mut stores = lock(&self.stores);
+        // One that was open there is `store` itself: this closes nothing.
+        stores.retain(|_, (d, _)| *d != dir);
         let h = self.next.fetch_add(1, Ordering::SeqCst) + 1;
-        lock(&self.stores).insert(h, (dir.clone(), store));
-        drop(replaced);
+        stores.insert(h, (dir.clone(), store));
         Ok(OpenedProject { store: h, dir, manifest })
     }
 
@@ -270,7 +264,9 @@ impl Worker {
                 reply(&())
             }
             StoreRequest::CloseStore { store } => {
-                drop(self.let_go(|handle, _| handle == store));
+                // Off the list first, then closed: with the list locked, every call for another store would wait for it.
+                let closed = lock(&self.stores).remove(&store);
+                drop(closed);
                 reply(&())
             }
             StoreRequest::Status => reply(&WorkerStatus {
@@ -750,6 +746,65 @@ mod tests {
             "it is the store of the call"
         );
         drop(in_a_call);
+        let refused = w
+            .open_store(
+                serde_json::from_value(
+                    serde_json::json!({ "dir": dir, "profile": debrief_core::Profile::default_profile(), "create": true }),
+                )
+                .unwrap(),
+            )
+            .map(drop)
+            .unwrap_err();
+        assert!(matches!(refused, StoreError::Busy(_)), "{refused}");
+        assert_eq!(
+            w.store(again).unwrap().active_profile().unwrap().name,
+            "first",
+            "the open one stays"
+        );
+    }
+
+    /// Closing can take a while, and every call of every window needs the list.
+    #[test]
+    fn a_store_is_closed_while_the_list_of_the_stores_is_free() {
+        struct NotesItsEnd {
+            worker: std::sync::Weak<Worker>,
+            list_was_free: Arc<Mutex<Vec<bool>>>,
+        }
+        impl debrief_core::plugin::WorkspaceHook for NotesItsEnd {}
+        impl Drop for NotesItsEnd {
+            fn drop(&mut self) {
+                let worker = self.worker.upgrade().unwrap();
+                let free = worker.stores.try_lock().is_ok();
+                lock(&self.list_was_free).push(free);
+            }
+        }
+        struct Source {
+            worker: std::sync::Weak<Worker>,
+            list_was_free: Arc<Mutex<Vec<bool>>>,
+        }
+        impl PluginSource for Source {
+            fn registry(&self, _: &PluginChoice<'_>) -> PluginRegistry {
+                let mut registry = PluginRegistry::new();
+                registry.add_hook(Arc::new(NotesItsEnd {
+                    worker: self.worker.clone(),
+                    list_was_free: self.list_was_free.clone(),
+                }));
+                registry
+            }
+        }
+        let list_was_free = Arc::new(Mutex::new(Vec::new()));
+        let w = Arc::new_cyclic(|worker| {
+            Worker::new(Arc::new(Source {
+                worker: worker.clone(),
+                list_was_free: list_was_free.clone(),
+            }))
+        });
+        let dir = debrief_ipc::testing::scratch_dir("worker-closes");
+        let open = serde_json::json!({ "dir": dir, "profile": debrief_core::Profile::default_profile(), "create": true });
+        let store = w.open_store(serde_json::from_value(open).unwrap()).unwrap().store;
+        assert!(lock(&list_was_free).is_empty(), "it is open");
+        w.handle(StoreRequest::CloseStore { store }, None, &mut none).unwrap();
+        assert_eq!(*lock(&list_was_free), [true]);
     }
 
     #[test]

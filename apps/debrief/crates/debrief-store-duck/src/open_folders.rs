@@ -55,6 +55,8 @@ pub(crate) fn take(dir: &Path, longest: Duration) -> StoreResult<Folder> {
                 "Debrief is still closing these logs. Wait a moment, then open them again.".into(),
             ));
         };
+        #[cfg(test)]
+        tests::WAITING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         open = GIVEN_BACK.wait_timeout(open, left).unwrap_or_else(PoisonError::into_inner).0;
     }
 }
@@ -79,6 +81,10 @@ mod tests {
     use super::*;
     use crate::DuckStore;
     use debrief_core::{PluginRegistry, Profile};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The opens that have begun to wait: whoever sees one and then gets the list knows that it waits.
+    pub(super) static WAITING: AtomicUsize = AtomicUsize::new(0);
 
     fn free(dir: &Path, longest: Duration) -> StoreResult<Claim> {
         match take(dir, longest)? {
@@ -103,11 +109,14 @@ mod tests {
             matches!(&refused, StoreError::Busy(why) if why.contains("still closing")),
             "{refused}"
         );
-        std::thread::scope(|threads| {
-            let opened = threads.spawn(|| DuckStore::open(tmp.path(), Profile::default_profile(), PluginRegistry::new()).map(drop));
-            drop(closing);
-            opened.join().unwrap().unwrap();
-        });
+        // Its own time is far longer than this test's wait: only the end of the closing can wake it.
+        let dir = tmp.path().to_path_buf();
+        let waits = std::thread::spawn(move || take(&dir, LONGEST_CLOSING * 60).map(drop));
+        paddock_testkit::wait_until("the open to wait", || WAITING.load(Ordering::SeqCst) > 0);
+        drop(closing);
+        paddock_testkit::wait_until("the open to go on when the closing has ended", || waits.is_finished());
+        waits.join().unwrap().unwrap();
+        DuckStore::open(tmp.path(), Profile::default_profile(), PluginRegistry::new()).unwrap();
     }
 
     #[test]
