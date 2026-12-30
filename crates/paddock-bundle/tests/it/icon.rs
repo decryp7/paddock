@@ -64,6 +64,11 @@ fn a_picture_that_cannot_be_read_is_never_passed_over() {
         ),
         ("a damaged PNG", icns(&good[..60])),
         ("cut short", whole[..whole.len() - 1].to_vec()),
+        ("another size than it says", {
+            let mut other = whole.clone();
+            other[7] ^= 1;
+            other
+        }),
         ("equal colours cut short", run(255)),
         ("plain colours cut short", run(5)),
         (
