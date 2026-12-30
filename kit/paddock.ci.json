@@ -1,11 +1,19 @@
 {
-  "$comment": "The CI contract of the GPUI kit (ADR 0038 section 1). The job `kit` of ci.yml, `./dev ci run-test` and the push check read it.",
+  "$comment": "The CI contract of the GPUI kit (ADR 0038 section 1). The job `kit` of ci.yml, `./dev ci run-test` and the push check read it. Coverage, as for the crates: no library below 90 % of its lines (ADR 0050); the sample is a program and only shown.",
   "nextestArgs": [
     "--all-features"
   ],
   "fmt": [
     "cd kit",
     "cargo fmt --all --check"
+  ],
+  "coverage": [
+    "cd kit",
+    "cargo llvm-cov clean --workspace",
+    "cargo llvm-cov nextest --profile ci --workspace --all-features --no-report",
+    "../dev coverage-profiles target/llvm-cov-target",
+    "cargo llvm-cov report --failure-mode all --lcov --output-path lcov.info",
+    "../dev coverage-gate lcov.info 90 --library paddock-kit --library paddock-desktop"
   ],
   "deny": [
     "cd kit",

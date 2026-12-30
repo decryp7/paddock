@@ -1531,8 +1531,9 @@ Arguments:
   [MINIMUM]  The lowest line coverage in percent that passes (default 90)
 
 Options:
-      --json  Write exactly one JSON object to standard output (errors included)
-  -h, --help  Print help
+      --json            Write exactly one JSON object to standard output (errors included)
+      --library <NAME>  A library that has to reach the minimum itself; repeat it for each. Then no minimum holds for the whole
+  -h, --help            Print help
 
 === svg-drift
 The SVG drift check (ER-40): re-exports every tracked `.drawio` with the pinned draw.io and fails when a committed SVG differs by more than the host's fonts
