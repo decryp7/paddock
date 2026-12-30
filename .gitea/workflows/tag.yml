@@ -61,7 +61,6 @@ jobs:
     name: run page
     needs: [check, push]
     if: always()
-    continue-on-error: true
     permissions:
       contents: read
       actions: read

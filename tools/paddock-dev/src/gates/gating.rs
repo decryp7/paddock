@@ -1115,31 +1115,42 @@ mod tests {
             assert!(found.gated.is_empty() && found.report_only == branch, "{action}: {found:?}");
         }
         // The same with the job in a workflow of its own, which the last job of the run calls.
-        let calls = |last: &str| {
+        let calls = |last: &str, file: &str| {
             let ci = format!(
-                "on:\n  pull_request:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n  last:\n    needs: [a]\n{last}    uses: ./.gitea/workflows/page.yml\n"
+                "on:\n  pull_request:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n  last:\n    needs: [a]\n{last}    uses: ./.gitea/workflows/{file}\n"
             );
-            let page = "on:\n  workflow_call:\njobs:\n  page:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.gitea/actions/page\n      - run: node conformance/test/b.test.mjs\n";
+            // The real run-page.yml says inside that its job may fail.
+            let may_fail = if file == "run-page.yml" {
+                "    continue-on-error: true\n"
+            } else {
+                ""
+            };
+            let page = format!(
+                "on:\n  workflow_call:\njobs:\n  page:\n    runs-on: ubuntu-latest\n{may_fail}    steps:\n      - uses: ./.gitea/actions/page\n      - run: node conformance/test/b.test.mjs\n"
+            );
             world(
                 &[
                     (".gitea/workflows/ci.yml", &ci),
-                    (".gitea/workflows/page.yml", page),
+                    (&format!(".gitea/workflows/{file}"), &page),
                     (".gitea/actions/page/action.yml", &check_it),
                 ],
                 &[],
                 &[("conformance/test/a.test.mjs", ""), ("conformance/test/b.test.mjs", "")],
             )
         };
-        let page = calls("    continue-on-error: true\n");
-        for used in [".gitea/actions/page", ".gitea/workflows/page.yml"] {
-            assert!(page.model.reporting.contains(used), "{used}");
+        // The caller says that it may fail, or it calls the workflow of a run's page, whose job says it: Gitea 29 takes no such line at a caller.
+        for (says, name) in [("    continue-on-error: true\n", "page.yml"), ("", "run-page.yml")] {
+            let page = calls(says, name);
+            for used in [".gitea/actions/page", &format!(".gitea/workflows/{name}")] {
+                assert!(page.model.reporting.contains(used), "{used}");
+            }
+            assert!(page.model.actions.is_empty() && page.model.called.is_empty());
+            for file in ["conformance/test/a.test.mjs", "conformance/test/b.test.mjs"] {
+                let found = ask(&page, &check(Kind::Script, file));
+                assert!(found.gated.is_empty() && found.report_only == branch, "{name}, {file}: {found:?}");
+            }
         }
-        assert!(page.model.actions.is_empty() && page.model.called.is_empty());
-        for file in ["conformance/test/a.test.mjs", "conformance/test/b.test.mjs"] {
-            let found = ask(&page, &check(Kind::Script, file));
-            assert!(found.gated.is_empty() && found.report_only == branch, "{file}: {found:?}");
-        }
-        let fatal = calls("");
+        let fatal = calls("", "page.yml");
         assert!(fatal.model.reporting.is_empty());
         let mut called = check(Kind::Workflow, "workflow:page.yml");
         called.file = Some(".gitea/workflows/page.yml".into());

@@ -40,7 +40,7 @@ This list says which parts of older records have lost their subject. It changes 
 | [0032](../0032-windows-binaries-link-the-c-runtime-statically.md) | Tauri's `staticVCRuntime`, the check of the finished installers (`windows-crt-imports.mjs`) | `+crt-static` for every Windows program in `.cargo/config.toml`; the check of the finished program comes back with the bundler (roadmap 1597) |
 | [0035](../0035-widget-layouts-are-shared.md) | the widgets' parts in the web package, their generated TypeScript | layouts in `paddock-widgets`; the kit's board |
 | [0036](../0036-logging-for-root-cause.md) | the lines a page wrote, the log at a Tauri command | one log per process, typed events, the cause chain |
-| [0037](../0037-app-composition-contract.md) | the whole contract as written: `compose` over Tauri, commands with their state, page calls checked against a contract, check C50 | what a part needs is known when the app is put together. In Rust without a page the compiler sees most of it; the kit's design names the rest |
+| [0037](../0037-app-composition-contract.md) | the whole contract as written: `compose` over Tauri, commands with their state, page calls checked against a contract, check C50 | what a part needs is known when the app is put together |
 | [0038](../0038-ci-parity-before-push.md) | the browser and Angular rows of the push check | the rows for Rust |
 | [0039](../0039-release-gates-inspect-the-artifacts.md) | the checks of finished installers | see [no app releases until its GPUI version](web-release-path-removed-2026-12-30.md) |
 | [0041](../0041-deterministic-timing-in-tests.md) | the test kits for Vitest and Playwright | no waiting on real time in tests; the clocks of `paddock-testkit` |
@@ -48,13 +48,13 @@ This list says which parts of older records have lost their subject. It changes 
 | [0044](../0044-widget-grid-free-size-and-arrangement.md) | the widget grid's parts in the web package | the grid's rules in `paddock-widgets`; the kit's board |
 | [0051](../0051-paddock-tools-external-tool-manager.md) | the Tauri adapter and `pd-tool-card`; not built before | one manager for outside tools |
 | [0052](../0052-wired-features-visible-outcomes-real-layout.md) | check C85, tests of the layout in a browser (C86 to C88 were never built) | a feature counts when it works against the real engine and the user sees how it ended |
-| [0053](../0053-per-machine-windows-installs.md) | check C91, Tauri's NSIS settings and updater | installs for all users; the parts in `paddock-setup`; the bundler uses them itself |
+| [0053](../0053-per-machine-windows-installs.md) | check C91, Tauri's NSIS settings and updater | installs for all users; the parts in `paddock-setup` |
 | [0057](../0057-no-blocking-keychain-on-macos.md) | what C99 reads of a page (`.ts` files, Tauri's rights): the check still looks and finds none | no blocking call to the keychain; C99 over the Rust code |
 | [0058](../0058-failed-reads-retry.md) | the stores of the web package (`withRequestStatus`) and check C98 | a failed read is tried again unless it says why not; the kit's data parts have to keep this |
 | [0059](../0059-installer-glue-as-declarations.md) | Tauri's configuration as the source of the installed names, C91's part | installer steps as data in `per-machine.json` |
 | [0060](../0060-every-check-runs-somewhere.md) | its rows for removed checks | every check runs somewhere (`docs/gates.toml`) |
 | [0061](../0061-jobs-carry-the-instance-that-runs-them.md) | the page's store of jobs, the TypeScript side of the job id | a job carries the instance that runs it |
-| [0062](../0062-no-release-depends-on-a-live-download.md) | the inventory of Tauri's own downloads (AppImage, NSIS), of Playwright and tauri-driver | no release depends on a live download; the bundler starts from this list |
+| [0062](../0062-no-release-depends-on-a-live-download.md) | the inventory of Tauri's own downloads (AppImage, NSIS), of Playwright and tauri-driver | no release depends on a live download |
 | [0071](../0071-ready-or-exit-never-a-fixed-start-budget.md) | the page's handshake and the shared waits in `paddock-e2e` | ready or exit, never a fixed time for a start |
 | [0073](../0073-no-test-doubles-in-a-shipped-build.md) | the mock backends of the pages, Tauri's configuration as the list of what ships | no stand-in for tests in a shipped build; the scan `./dev check test-features` (C170) runs and blocks |
 | [0076](../0076-owned-background-work.md) | the rows for Tauri's own tasks | every piece of background work has an owner |

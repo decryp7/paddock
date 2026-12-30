@@ -17,14 +17,29 @@ fn ci_text() -> String {
 }
 
 fn declared() -> Declared {
-    Declared {
-        projects: paddock_dev::repo_inputs::load_ci_jobs(&root()).unwrap(),
-        ..Declared::default()
-    }
+    paddock_dev::repo_inputs::load_job_model_declared(&root()).unwrap()
 }
 
 fn real_model() -> JobModel {
     model(&ci_text(), &declared()).unwrap_or_else(|p| panic!("ci.yml models: {p:#?}"))
+}
+
+/// The real ci.yml with a job for a workspace that this tool has never heard of: one `[[project]]` is enough to read it.
+#[test]
+fn a_new_workspace_needs_a_declaration_and_no_new_tool() {
+    // The page of the run needs every job.
+    let needs = "needs: [plan, paddock-dev,";
+    let real = ci_text();
+    assert_eq!(real.matches(needs).count(), 1, "the place that this test changes");
+    let ci = real.replace(needs, "needs: [plan, new-place, paddock-dev,")
+        + "\n  new-place:\n    needs: [plan]\n    if: ${{ needs.plan.outputs.new_place == 'true' }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./dev ci run new-place fmt\n";
+    let inputs = std::fs::read_to_string(root().join("docs/repo-graph.toml")).unwrap();
+    let with = format!("{inputs}\n[[project]]\nid = \"new-place\"\nfolder = \"new-place\"\n");
+    let model = paddock_dev::run_scope::load_model_from(&ci, &with).unwrap();
+    let projects: Vec<&str> = model.job("new-place").unwrap().projects.iter().map(String::as_str).collect();
+    assert_eq!(projects, ["new-place"]);
+    let undeclared = paddock_dev::run_scope::load_model_from(&ci, &inputs).unwrap_err();
+    assert!(undeclared.contains("`new_place`"), "{undeclared}");
 }
 
 /// The bridge to ADR 0117 D12: while `CI_JOBS` exists, the model's projects of every job equal it, and both name the same jobs.

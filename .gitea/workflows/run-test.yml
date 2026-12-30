@@ -82,7 +82,6 @@ jobs:
     name: run page
     needs: [run-test]
     if: always()
-    continue-on-error: true
     permissions:
       contents: read
       actions: read
