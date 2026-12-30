@@ -50,8 +50,6 @@ const HISTORY: &str = r"(?x)
 
 /// Files that have to name one, and why. Each still names it, or its line goes.
 const NAMED: &[(&str, &str)] = &[
-    ("apps/dyno/scripts/wp0/launch-held.ps1", "a finished measurement in a test machine"),
-    ("apps/dyno/scripts/wp0/wp0-run.sh", "the same"),
     (
         "apps/pitcrew/scripts/windows-retire-legacy-runner.ps1",
         "started by the user by hand; no job runs it",

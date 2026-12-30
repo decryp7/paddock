@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Dyno shows readings and runs only the power actions its owner sets up: nothing it shows may promise tuning, cleanup or another change to the computer (ER-21: the class is checked, not each string).
-// Scans the user-visible text of the Rust core and helper (string literals), the Angular app (templates and TS strings),
-// the Tauri bundle descriptions and the Cargo descriptions for change vocabulary, minus an explicit allow-list.
+// Scans the user-visible text of the Rust core, helper, agent and app (string literals), the page (templates and TS strings, until it goes)
+// and the Cargo descriptions for change vocabulary, minus an explicit allow-list.
 //
 //   node scripts/check-wording.mjs [apps/dyno]
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -45,6 +45,8 @@ export const ALLOW = [
   { file: 'app/src/app/features/lists/lists-page.ts', text: 'applyDedupe', reason: 'removes duplicate entries from the person\'s own list, which is Dyno\'s data, not the computer' },
   { file: 'crates/dyno-agent/src/tool_own_copy.rs', text: 'quarantine', reason: 'the macOS download flag of Dyno\'s own extracted copy of the tool (its own folder, removed with it)' },
   { file: 'crates/dyno-plugin-host/Cargo.toml', text: 'quarantine', reason: 'the plugin host stops a crashing plugin (a state of the plugin, not a change to the computer)' },
+  { file: 'app/src-tauri/src/login.rs', text: 'login-default-applied', reason: 'the name of a file of Dyno\'s own: start at login was switched on once' },
+  { file: 'app/src-tauri/src/login.rs', text: 'first run: ', reason: 'a log line about Dyno\'s own start at login, not a text of a window' },
 ];
 
 const SKIP_DIRS = new Set(['node_modules', 'target', 'dist', '.angular', 'docs', 'diagrams', 'e2e', '.serena']);
@@ -108,10 +110,6 @@ export function visibleLines(path, text) {
       const text = pieces.join(' ').replace(/\bname="[\w-]+"/g, '');
       if (text.trim()) out.push([i + 1, text]);
     }
-  } else if (path.endsWith('tauri.conf.json')) {
-    lines.forEach((l, i) => {
-      if (/"(shortDescription|longDescription)"/.test(l)) out.push([i + 1, l]);
-    });
   } else if (path.endsWith('Cargo.toml')) {
     lines.forEach((l, i) => {
       if (/^description\s*=/.test(l)) out.push([i + 1, l]);
@@ -126,9 +124,8 @@ export function findOffences(root, allow = ALLOW) {
   for (const abs of walk(root)) {
     const rel = relative(root, abs);
     const wanted =
-      (rel.startsWith('crates/dyno-core/src/') || rel.startsWith('crates/dyno-helper/src/') || rel.startsWith('crates/dyno-agent/src/')) && rel.endsWith('.rs') ||
+      (rel.startsWith('crates/dyno-core/src/') || rel.startsWith('crates/dyno-helper/src/') || rel.startsWith('crates/dyno-agent/src/') || rel.startsWith('app/src-tauri/src/')) && rel.endsWith('.rs') ||
       (rel.startsWith('app/src/app/') && rel.endsWith('.ts')) ||
-      rel === 'app/src-tauri/tauri.conf.json' ||
       /(^|\/)Cargo\.toml$/.test(rel) && !rel.startsWith('plugins/');
     if (!wanted || isTest(rel)) continue;
     for (const [line, text] of visibleLines(rel, readFileSync(abs, 'utf8'))) {
