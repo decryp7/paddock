@@ -106,6 +106,16 @@ fn updater_that(
 
 /// A per-machine updater with a verified 9.9.9 download, installing through an `ElevatedHandoff` over `outcome`.
 fn ready(outcome: ElevatedOutcome) -> Rig {
+    let lock = Lock {
+        installing: AtomicBool::new(false),
+        ends_in_wait: true,
+        waited: Mutex::new(Vec::new()),
+    };
+    ready_with(outcome, Some(Arc::new(lock)))
+}
+
+/// As [`ready`]. Without `lock` nobody can say later whether the installer still runs, as on Linux.
+fn ready_with(outcome: ElevatedOutcome, lock: Option<Arc<dyn InstallerLock>>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let server = FakeServer::new();
     server.json(
@@ -120,11 +130,10 @@ fn ready(outcome: ElevatedOutcome) -> Rig {
     });
     let handoff =
         ElevatedHandoff::new(r"C:\Program Files\Dyno", elev.clone(), Arc::new(Contract)).unwrap();
-    let handoff = handoff.with_lock(Arc::new(Lock {
-        installing: AtomicBool::new(false),
-        ends_in_wait: true,
-        waited: Mutex::new(Vec::new()),
-    }));
+    let handoff = match lock {
+        Some(lock) => handoff.with_lock(lock),
+        None => handoff,
+    };
     let updater = updater_that(
         Installs::With(Arc::new(handoff)),
         dir.path(),
@@ -212,6 +221,20 @@ fn install_hands_the_download_and_the_signature_text_to_the_elevated_program_and
         Some("9.9.9")
     );
     assert!(rec.failed_install.is_none());
+}
+
+/// Otherwise the next start would say that the installer stopped, although it had installed.
+#[test]
+fn a_hand_off_is_not_kept_when_no_lock_can_say_how_it_ended() {
+    let r = ready_with(ElevatedOutcome::Exited(0), None);
+    r.updater.prepare_restart().unwrap();
+    assert_eq!(
+        r.updater.install_at_exit(),
+        ExitAction::Installed { relaunch: false }
+    );
+    assert!(r.records.load().handoff.is_none());
+    let again = updater(r.dir.path(), &r.records, &FakeServer::new(), "1.0.0");
+    assert!(!matches!(again.status().phase, UpdatePhase::Failed { .. }));
 }
 
 #[test]
