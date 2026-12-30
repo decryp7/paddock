@@ -2,7 +2,13 @@
 
 use crate::exe::program;
 use crate::support::{MANIFEST, Try};
+#[cfg(windows)]
+use crate::support::{Place, broken_in_every_way, without_self_test};
 use paddock_bundle::check::Fault;
+#[cfg(windows)]
+use paddock_bundle::check::Finding;
+#[cfg(windows)]
+use paddock_bundle::windows::start;
 use paddock_bundle::windows::{folder, items};
 use paddock_bundle::{BundleError, Manifest, stage};
 use std::path::PathBuf;
@@ -110,4 +116,43 @@ fn a_program_cannot_have_the_name_of_one_of_the_installer() {
     }
     let text = format!("{MANIFEST}{PART}").replace("icon.ico", "../icon.ico");
     assert!(Manifest::parse(&text).is_err());
+}
+
+/// With programs that start, which have no version of the app.
+#[cfg(windows)]
+fn started(change: impl FnOnce(&Try)) -> (Try, PathBuf) {
+    staged(|app| {
+        for name in ["try", "try-agent", "paddock-setup"] {
+            app.program(name);
+        }
+        change(app);
+    })
+}
+
+#[cfg(windows)]
+fn check((app, to): &(Try, PathBuf)) -> Vec<Finding> {
+    let mut found = folder(to, &app.source()).unwrap();
+    found.retain(|f| f.fault != Fault::Version);
+    found.extend(start(to, &app.source()).unwrap());
+    found
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_broken_in_any_way_is_red() {
+    let finished = || {
+        let made = started(|_| {});
+        let to = made.1.clone();
+        let place = move |name: &str| to.join(format!("{name}.exe"));
+        (made, Box::new(place) as Place)
+    };
+    broken_in_every_way(finished, check);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_program_without_a_self_test_is_red() {
+    let found = check(&started(|app| without_self_test(&app.built("try"))));
+    let found: Vec<_> = found.iter().map(|f| (f.fault, f.place.as_str())).collect();
+    assert_eq!(found, [(Fault::Start, "try.exe")]);
 }

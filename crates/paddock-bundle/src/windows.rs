@@ -1,6 +1,6 @@
 //! The folder that the installer for Windows puts into Program Files.
 
-use crate::check::{Fault, Finding, tree};
+use crate::check::{Fault, Finding, starts, tree};
 use crate::exe;
 use crate::manifest::{inside, wrong};
 use crate::stage::{BundleError, Content, Item, Source, files, unread};
@@ -105,6 +105,19 @@ pub fn folder(folder: &Path, source: &Source) -> Result<Vec<Finding>, BundleErro
         }
     }
     Ok(found)
+}
+
+/// Starts the app's programs in `folder` with `--self-test`, on Windows. A missing one is found by [`folder`], and `paddock-setup` has a
+/// self-test of its own.
+///
+/// # Errors
+/// There is no such folder, or a program in it can't be read.
+pub fn start(folder: &Path, source: &Source) -> Result<Vec<Finding>, BundleError> {
+    let there = files(folder)?;
+    let programs = source.manifest.programs().map(program);
+    // per-item: each program answers for itself.
+    let found = programs.filter_map(|place| starts(there.get(&place)?, &place).transpose());
+    found.collect()
 }
 
 /// Whether a program says the app's version.
