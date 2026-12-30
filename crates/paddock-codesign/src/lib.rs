@@ -1,0 +1,158 @@
+//! The seal of an app for macOS. "To seal" means Apple's `codesign`: it writes into the app what every file in it has to be, and macOS
+//! refuses to start one that was changed afterwards.
+//!
+//! - [`seal`] seals the programs inside first and the app last, because the app's seal covers theirs.
+//! - [`verify`] asks macOS whether the seal holds, [`look`] reads who made it and how.
+//!
+//! Only the seal without an identity is there ([`seal`] opens no keychain). It never turns the hardened runtime on: without a real identity
+//! macOS would then refuse the libraries of other makers (rule 23).
+//!
+//! It stands in a crate of its own with few others below it, because the job that will hold the real identity runs nothing else.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
+use paddock_proc::{Limits, Outcome, RunError, command, run_bounded};
+use std::path::{Path, PathBuf};
+
+/// Apple's program, by its whole path: a program of the same name on the `PATH` isn't it.
+const CODESIGN: &str = "/usr/bin/codesign";
+
+/// A program or library inside the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    /// Where it is.
+    pub path: PathBuf,
+    /// The name that macOS knows it by, such as `net.example.app.worker`.
+    pub identifier: String,
+}
+
+/// Why nothing could be sealed or read.
+#[derive(Debug, thiserror::Error)]
+pub enum SealError {
+    /// `codesign` said no.
+    #[error("codesign refused {}: {said}", .path.display())]
+    Refused {
+        /// What it was asked about.
+        path: PathBuf,
+        /// Its words.
+        said: String,
+    },
+    /// `codesign` could not be run.
+    #[error("{0} The seal can only be made and read on a Mac.")]
+    NotRun(#[from] RunError),
+    /// Its answer has not the form that we know.
+    #[error("codesign says nothing about the {0} of the seal. Look at `codesign -dvvv <file>`")]
+    Unreadable(&'static str),
+}
+
+/// Who made a seal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Maker {
+    /// Only the linker, when it built the program. macOS calls a downloaded app like this damaged and registers no service of it.
+    Linker,
+    /// `codesign` without an identity.
+    Nobody,
+    /// Somebody with an identity.
+    Identity {
+        /// Apple's id of the team, when it has one.
+        team: Option<String>,
+    },
+}
+
+/// What a seal says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seal {
+    /// The name that macOS knows the program or app by.
+    pub identifier: String,
+    /// Who made it.
+    pub maker: Maker,
+    /// The hardened runtime is on.
+    pub hardened: bool,
+}
+
+/// Seals `parts` in the order given, then `app` with the name `identifier`, all without an identity. An older seal is replaced.
+///
+/// # Errors
+/// The first one that `codesign` refused. The app is then not sealed: make it again.
+pub fn seal(app: &Path, identifier: &str, parts: &[Part]) -> Result<(), SealError> {
+    let inside = parts
+        .iter()
+        .map(|p| (p.path.as_path(), p.identifier.as_str()));
+    // per-item: `codesign` takes one identifier for all files of a call, and every program has its own.
+    for (path, identifier) in inside.chain([(app, identifier)]) {
+        let how = ["--force", "--sign", "-", "--timestamp=none", "--identifier"];
+        codesign(&[&how[..], &[identifier]].concat(), path)?;
+    }
+    Ok(())
+}
+
+/// Asks macOS whether the seal of `app` and of everything in it holds.
+///
+/// # Errors
+/// It doesn't, or that could not be asked.
+pub fn verify(app: &Path) -> Result<(), SealError> {
+    codesign(&["--verify", "--deep", "--strict"], app).map(drop)
+}
+
+/// Reads the seal of a program or app.
+///
+/// # Errors
+/// It has none, or it could not be read.
+pub fn look(path: &Path) -> Result<Seal, SealError> {
+    read(&codesign(&["--display", "-vvv"], path)?)
+}
+
+/// Runs `codesign` on `path` and returns what it printed, all of which it writes to its error output.
+fn codesign(args: &[&str], path: &Path) -> Result<String, SealError> {
+    let mut asked = command(CODESIGN);
+    // Its words are read, so they have to be the English ones.
+    asked.args(args).arg(path).env("LC_ALL", "C");
+    let out = run_bounded(asked, Limits::hang_guarded())?;
+    let refused = |said: String| SealError::Refused {
+        path: path.to_path_buf(),
+        said,
+    };
+    match out.outcome {
+        Outcome::Exited(status) if status.success() => {
+            out.stderr().text().map_err(|cut| refused(cut.into()))
+        }
+        _ => Err(refused(out.stderr().last_words().trim().to_string())),
+    }
+}
+
+/// Reads what `codesign --display -vvv` printed.
+///
+/// # Errors
+/// A line that we need is missing.
+pub fn read(printed: &str) -> Result<Seal, SealError> {
+    let field = |name: &str| printed.lines().find_map(|line| line.strip_prefix(name));
+    let flags = printed
+        .lines()
+        .filter(|line| line.starts_with("CodeDirectory "))
+        .find_map(|line| line.split_once(" flags=")?.1.split_whitespace().next())
+        .ok_or(SealError::Unreadable("flags"))?;
+    // `0x20002(adhoc,linker-signed)`, and `0x0(none)` with an identity.
+    let named = flags
+        .split_once('(')
+        .and_then(|(_, names)| names.strip_suffix(')'))
+        .ok_or(SealError::Unreadable("flags"))?;
+    let has = |flag: &str| named.split(',').any(|name| name == flag);
+    let maker = if has("linker-signed") {
+        Maker::Linker
+    } else if has("adhoc") {
+        Maker::Nobody
+    } else if field("Authority=").is_some() {
+        let team = field("TeamIdentifier=").filter(|team| *team != "not set");
+        Maker::Identity {
+            team: team.map(str::to_string),
+        }
+    } else {
+        return Err(SealError::Unreadable("maker"));
+    };
+    Ok(Seal {
+        identifier: field("Identifier=")
+            .ok_or(SealError::Unreadable("name"))?
+            .to_string(),
+        maker,
+        hardened: has("runtime"),
+    })
+}

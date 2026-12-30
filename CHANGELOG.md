@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Apps are packed from one `bundle.toml` (roadmap 1928)
+
+- `paddock-bundle` is new: it puts an app's folder for macOS together and compares it with `bundle.toml`. `paddock-codesign` is new: it seals the app and reads seals.
+- `paddock-updater`: `packaging` is new. A small file in each package says how it was packaged, and the updater will read it there.
+
 ### A tray menu can hold entries with a tick (roadmap 1928)
 
 - `paddock-window`: `TrayEntry::Check` and the helper `check` are new, for something that is on or off. An exhaustive `match` over `TrayEntry` needs an arm for it.

@@ -43,6 +43,7 @@ semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["alloc", "derive"] }
 serde_core = { version = "1", default-features = false, features = ["alloc", "result", "std"] }
 serde_json = { version = "1", features = ["alloc", "float_roundtrip"] }
+simd-adler32 = { version = "0.3" }
 subtle = { version = "2" }
 sysinfo = { version = "0.40", default-features = false, features = ["disk", "system"] }
 thiserror = { version = "2" }

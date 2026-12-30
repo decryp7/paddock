@@ -4,6 +4,7 @@
 
 extern crate paddock_kit as gpui;
 
+mod bundle;
 mod keyboard;
 
 use gpui::number::Region;

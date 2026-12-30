@@ -2324,6 +2324,7 @@ dependencies = [
  "serde",
  "serde_core",
  "serde_json",
+ "simd-adler32",
  "slab",
  "smallvec",
  "socket2",

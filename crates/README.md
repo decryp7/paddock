@@ -142,6 +142,8 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-repo-graph` | the project graph: Cargo and npm projects and edges (Tauri `frontendDist`, tsconfig, angular.json, ESLint config references), file to project, the affected closure, lockfile differences and a `History` port; git and `cargo metadata` adapters behind features (ADR 0022 §6) | yes (`paddock-dev`; Pacenotes later); built |
 | `paddock-ci-config` | the CI job model: ci.yml's jobs, matrices, `needs` and the projects each job runs for, built once from the workflow text (`jobs::model`, `jobs::render`); the one CI YAML reader (`yaml`) and expression evaluator (`expr`); a pure core with no file or process I/O (ADR 0123) | yes (`paddock-dev`); built |
 | `paddock-slots` | numbered slots over OS file locks the kernel releases when the holder dies, a holder protocol and a typed API: no stale reclaim, so no reclaim race (ADR 0022, the CI kit's job isolation) | yes (`paddock-dev ci slot`); built |
+| `paddock-bundle` | packs an app from its `bundle.toml`: puts the app's folder together, compares a finished package with `bundle.toml` and starts its side programs from it (roadmap 1928) | yes (every GPUI app); macOS built |
+| `paddock-codesign` | the seal of an app for macOS: seals from the inside out with Apple's `codesign`, reads what a seal says (roadmap 1928) | yes (every GPUI app); without an identity so far |
 | `paddock-approvals` | approvals of exceptions as one pure core: a typed record of each approval kind (the gate register's `approved` fields, `[[register_growth]]`, docs/os-removals.toml), one verdict per thing that needs approval (approved, missing, mismatch, stale) and one stage policy (branch push, trial, landing) | yes (`paddock-dev`: the gates register row, the growth checks, C155); built |
 | `paddock-run` | runs one command and says what became of it: run log, end record, hang detector, record of its programs, secrets masked in everything written; and the front of `cargo`, `npm`, `npx`, `node`, `playwright`, `ng`, by the name the program is called as. Knows nothing of the project around it; its smallest program is `run` | yes (`./dev run`, the push gate, `./dev ci step`); built |
 | `paddock-siblings` | hand-off between the family's apps: the apps and what each accepts (`docs/ecosystem.md`), a typed `Handoff` (open, import files, show an item), discovery of an installed sibling per OS, starting it detached with paths or a deep link, plain "not installed" and "needs update" answers, the receiving side's parsers (plan X45; from Pitcrew's `debrief_link.rs` and `handoff.rs`) | yes (Pitcrew, Dyno, Debrief, Spotter); built |
@@ -2212,3 +2214,18 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
   ci.yml declares `PADDOCK_APPROVAL_STAGE_FROM_REF: ${{ github.ref }}` once and `Stage::from_ref` maps it (a `trial/*` branch is
   a trial, `main`, a tag and anything else a landing); an explicit `PADDOCK_APPROVAL_STAGE` wins.
   The JavaScript copy of the growth reader stays in `conformance/src/util/baseline.mjs`; a parity test holds both to the same digest and answers.
+
+## `paddock-bundle` and `paddock-codesign` (roadmap 1928)
+
+`bundle.toml` lies beside an app's program crate and says what is in its package. Its fields stand in
+[paddock-bundle/src/manifest.rs](paddock-bundle/src/manifest.rs); an unknown one is refused.
+[kit/sample/bundle.toml](../kit/sample/bundle.toml) is the example.
+
+- `Source::open` reads it, `macos::items` says which files the app consists of, `stage::write` writes them into a new folder, `macos::seal`
+  seals it, `check::app` compares it again. A finding names the file and what is wrong with it.
+- `check::app` looks at: files that are missing, changed or that nobody named; each picture of the icon; the seal and who made it; libraries and run paths that
+  only the building machine has; the oldest system; and whether each side program ends its `--self-test` well when it starts from the app.
+- `Hashes` go from one job to the next, so that a file changed on the way is found.
+- The updater learns from a small file in the package how the app was packaged: `paddock_updater::packaging`.
+- `paddock-codesign` uses no identity, so it opens no keychain. The job that signs with one comes later and runs nothing else.
+- Until `./dev bundle` is there: `cargo run -p paddock-bundle --example app -- <bundle.toml> <version> <built programs> <new folder>`.
