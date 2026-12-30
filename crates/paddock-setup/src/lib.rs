@@ -34,6 +34,7 @@ pub mod localpath;
 pub mod log;
 mod logfs;
 pub mod principals;
+pub mod remove_data;
 pub mod runvalues;
 pub mod samefolder;
 #[cfg(any(test, feature = "test-seams"))]

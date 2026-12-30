@@ -785,6 +785,33 @@ fn an_uninstall_ends_well_without_an_answer() {
     }
 }
 
+/// The data of the user goes only when he ticked the box, and an answer that isn't "done" is told. The other tests uninstall without it.
+#[test]
+fn the_data_goes_only_when_somebody_asks_for_it() {
+    let Some(mut pc) = pc() else { return };
+    for (code, stays) in [(0, false), (5, true)] {
+        pc.chosen = not_the_same();
+        assert_eq!(pc.install(""), 0);
+        pc.choose("DELETE_DATA", "1");
+        pc.ends("remove-data", code);
+        pc.uninstall();
+        // While the app is closed and its folder still has the tool that the user starts.
+        let calls = [
+            "same-folder",
+            "check-dir",
+            "stop-all",
+            "remove-data",
+            "clean-files",
+            "clean-run",
+        ];
+        assert_eq!(pc.calls(), calls);
+        let folder = pc.folder().display().to_string();
+        assert!(pc.said(&format!("remove-data --dir {folder} --folder Try App")));
+        assert_eq!(pc.said("NOTE the data stays"), stays, "{:?}", pc.log());
+        pc.is_gone();
+    }
+}
+
 /// M1 to M3: Windows Security takes the tool away. That is never a success.
 #[test]
 fn a_tool_that_disappears_is_no_success() {

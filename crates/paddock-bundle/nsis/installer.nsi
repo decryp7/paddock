@@ -44,6 +44,10 @@ Var ProgramFolder
 Var InstalledIn
 ; How often this run waited 100 ms for a file that is in use, for all files together.
 Var Waited
+; 1: the folder with the app's settings and data goes too.
+Var DeleteData
+Var DataStays
+Var DataBox
 !include "paddock-per-machine.nsh"
 
 Name "${PRODUCTNAME}"
@@ -83,8 +87,7 @@ VIAddVersionKey "LegalCopyright" "${PUBLISHER}"
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "Put a shortcut on the desktop"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION DesktopShortcut
 !insertmacro MUI_PAGE_FINISH
-!define MUI_PAGE_CUSTOMFUNCTION_PRE un.NotWhenPassive
-!insertmacro MUI_UNPAGE_CONFIRM
+UninstPage custom un.Ask un.Asked
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
@@ -135,6 +138,12 @@ Function un.onInit
   !insertmacro BEGIN
   ; Only a new installer updates, never the old uninstaller.
   StrCpy $UpdateMode 0
+  ; Only a person who sees the box can say so.
+  StrCpy $DeleteData 0
+  StrCpy $DataStays 0
+  !ifdef PADDOCK_TEST_HARNESS
+    ReadEnvStr $DeleteData PADDOCK_STUB_DELETE_DATA
+  !endif
 FunctionEnd
 
 Function NotWhenPassive
@@ -143,10 +152,26 @@ Function NotWhenPassive
   ${EndIf}
 FunctionEnd
 
-Function un.NotWhenPassive
+Function un.Ask
   ${If} $PassiveMode = 1
     Abort
   ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "Uninstall ${PRODUCTNAME}" "The app is removed for everybody who uses this PC."
+  nsDialogs::Create 1018
+  Pop $0
+  ${NSD_CreateLabel} 0 0 100% 20u "If ${PRODUCTNAME} is running, it is closed first."
+  Pop $0
+  ${NSD_CreateCheckbox} 0 28u 100% 12u "&Delete my data too"
+  Pop $DataBox
+  ${NSD_CreateLabel} 12u 42u -12u 40u "Everything in AppData\Local\${PRODUCTNAME}: settings, what the app has saved, and its logs. It can't be brought back. Without the tick it stays for the next install. The data of other users of this PC always stays."
+  Pop $0
+  GetDlgItem $0 $HWNDPARENT 1
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^UninstallBtn)"
+  nsDialogs::Show
+FunctionEnd
+
+Function un.Asked
+  ${NSD_GetState} $DataBox $DeleteData
 FunctionEnd
 
 ; ---- Files ----
@@ -361,6 +386,14 @@ Section Uninstall
   ${EndIf}
   !insertmacro PADDOCK_STOP_ALL
 
+  ; While the installed tool is there: the user at the desktop runs it.
+  ${If} $DeleteData = 1
+    !insertmacro _PADDOCK_RUN 'remove-data --dir "$R5" --folder "${PRODUCTNAME}"'
+    ${If} $0 != 0
+      StrCpy $DataStays 1
+    ${EndIf}
+  ${EndIf}
+
   !insertmacro APP_FILES_GONE
   ; What stayed at an update, because a program held it.
   !insertmacro _PADDOCK_RUN 'clean-files --dir "$R5"'
@@ -376,4 +409,8 @@ Section Uninstall
   SetOutPath "$TEMP"
   RMDir "$INSTDIR"
   !insertmacro PADDOCK_FINISH_UNINSTALL
+  ${If} $DataStays = 1
+    !insertmacro _PADDOCK_TEST_LOG "NOTE the data stays"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "${PRODUCTNAME} is uninstalled, but not all of your data could be deleted. Another program may have a file of it open. To delete the rest, press Windows+R, enter %LOCALAPPDATA% and delete the folder ${PRODUCTNAME} there." /SD IDOK
+  ${EndIf}
 SectionEnd

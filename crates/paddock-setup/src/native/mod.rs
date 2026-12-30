@@ -22,9 +22,10 @@ use crate::appfiles::{self, Listed};
 use crate::args::{self, Command};
 use crate::checkdir::{self, CheckedDir};
 use crate::exit::Exit;
+use crate::localpath::LocalPath;
 use crate::log::{Clock, NoLog, SetupLog, Sink};
 use crate::logfs::{FileLog, SystemClock};
-use crate::{BAKED, guard, runvalues, samefolder, selftest, staging, stop};
+use crate::{BAKED, guard, remove_data, runvalues, samefolder, selftest, staging, stop};
 use facts::Machine;
 pub use facts::RealDirs;
 use registry::{Root, View};
@@ -300,13 +301,51 @@ fn run(command: Command) -> Exit {
                 }
             }
         }
-        Command::StartAsUser { program } => match start::as_desktop_user(program.as_str()) {
-            Ok(()) => Exit::Ok,
+        Command::StartAsUser { program } => match start::as_desktop_user(program.as_str(), "") {
+            Ok(_) => Exit::Ok,
             Err(why) => {
                 eprintln!("paddock-setup: the app was not started: {why}");
                 Exit::Failed
             }
         },
+        Command::RemoveData { dir, folder } => {
+            let mut c = match folder_of(&dir) {
+                Ok(c) => c,
+                Err(exit) => return exit,
+            };
+            // The installed copy: nobody but an administrator may read the installer's own folder.
+            let program = format!(r"{}\paddock-setup.exe", c.proof.path());
+            let asked = format!("remove-my-data --folder \"{}\"", folder.as_str());
+            let ended = start::as_desktop_user(&program, &asked).and_then(|p| p.ended());
+            let exit = match ended {
+                Ok(0) => Exit::Ok,
+                Ok(code) => {
+                    let text = format!("the user's data stays: the program ended with {code}");
+                    c.log.line("remove-data", &text);
+                    Exit::Failed
+                }
+                Err(why) => {
+                    let text = format!("the user's data stays: {why}");
+                    c.log.line("remove-data", &text);
+                    Exit::Failed
+                }
+            };
+            finish(&mut c, exit)
+        }
+        Command::RemoveMyData { folder } => {
+            // Where the app itself looks (`paddock_env::dirs`).
+            let local = std::env::var("LOCALAPPDATA").map_err(|e| e.to_string());
+            let removed = local
+                .and_then(|local| LocalPath::parse(&local).map_err(|e| e.to_string()))
+                .and_then(|local| remove_data::remove(Path::new(local.as_str()), &folder));
+            match removed {
+                Ok(_) => Exit::Ok,
+                Err(why) => {
+                    eprintln!("paddock-setup: the data stays: {why}");
+                    Exit::Failed
+                }
+            }
+        }
         Command::Note { dir, text } => {
             // Through the checked log only: a folder that fails `check-dir` gets no file (the include then has the message and
             // the exit level only).

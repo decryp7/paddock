@@ -3,6 +3,7 @@
 
 use crate::apply::MAX_SIGNATURE_TEXT;
 use crate::localpath::LocalPath;
+use crate::remove_data::FolderName;
 use semver::Version;
 
 /// The longest argument accepted (a path is at most 32 767 UTF-16 units; this is a generous byte bound).
@@ -126,6 +127,19 @@ pub enum Command {
         /// The program.
         program: LocalPath,
     },
+    /// `remove-data --dir <install folder> --folder <name>`: starts the installed program as the user at the desktop with `remove-my-data`,
+    /// and waits for it.
+    RemoveData {
+        /// `$INSTDIR`.
+        dir: String,
+        /// The app's folder in that user's `%LOCALAPPDATA%`.
+        folder: FolderName,
+    },
+    /// `remove-my-data --folder <name>`: deletes the app's folder in the own `%LOCALAPPDATA%`.
+    RemoveMyData {
+        /// The app's folder.
+        folder: FolderName,
+    },
     /// `self-test`: prints the baked identifier, product and the update key's fingerprint (the ADR 0039 gate).
     SelfTest,
 }
@@ -193,6 +207,14 @@ impl Options {
             items.push((token.clone(), value));
         }
         Ok(Options { items })
+    }
+
+    fn folder_name(&mut self) -> Result<FolderName, UsageError> {
+        let text = self.required("--folder")?;
+        FolderName::parse(&text).ok_or(UsageError::Invalid {
+            option: "--folder",
+            reason: "expected the name of one folder",
+        })
     }
 
     fn take(&mut self, name: &str) -> Option<Option<String>> {
@@ -379,6 +401,13 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
         "start-as-user" => Command::StartAsUser {
             program: o.local_path("--program")?,
         },
+        "remove-data" => Command::RemoveData {
+            dir: o.required("--dir")?,
+            folder: o.folder_name()?,
+        },
+        "remove-my-data" => Command::RemoveMyData {
+            folder: o.folder_name()?,
+        },
         "self-test" => Command::SelfTest,
         other => return Err(UsageError::UnknownCommand(other.to_string())),
     };
@@ -436,6 +465,31 @@ mod tests {
         assert!(p(r"start-as-user|--program|\\server\share\dyno.exe").is_err());
         // The app gets nothing on its command line.
         assert!(p(&format!("start-as-user|--program|{program}|/ARGS|x")).is_err());
+    }
+
+    #[test]
+    fn the_data_folder_is_one_name() {
+        let folder = FolderName::parse("Try App").unwrap();
+        assert_eq!(
+            p("remove-my-data|--folder|Try App"),
+            Ok(Command::RemoveMyData {
+                folder: folder.clone()
+            })
+        );
+        assert_eq!(
+            p("remove-data|--dir|D|--folder|Try App"),
+            Ok(Command::RemoveData {
+                dir: "D".into(),
+                folder
+            })
+        );
+        for bad in [r"..\x", "..", r"C:\Users"] {
+            assert!(
+                p(&format!("remove-my-data|--folder|{bad}")).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(p("remove-data|--folder|Try App").is_err());
     }
 
     #[test]

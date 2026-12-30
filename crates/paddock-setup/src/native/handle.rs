@@ -9,8 +9,8 @@ use windows_sys::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, LookupAccountSidW, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    GetTokenInformation, LookupAccountNameW, LookupAccountSidW, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
@@ -142,6 +142,31 @@ pub fn current_account() -> Option<String> {
         return None;
     }
     token_user_sid(&Owned(token))
+}
+
+/// The SID of `DOMAIN\name`.
+pub fn account_sid(account: &str) -> Option<String> {
+    let name = to_wide(account);
+    // The longest SID has 68 bytes. As numbers, because Windows wants it at an even address.
+    let mut sid = [0u32; 17];
+    let mut domain = [0u16; 256];
+    let (mut sl, mut dl) = (std::mem::size_of_val(&sid) as u32, domain.len() as u32);
+    let mut kind = 0;
+    // SAFETY: `name` is NUL-terminated; buffers and lengths agree.
+    let ok = unsafe {
+        LookupAccountNameW(
+            std::ptr::null(),
+            name.as_ptr(),
+            sid.as_mut_ptr().cast(),
+            &mut sl,
+            domain.as_mut_ptr(),
+            &mut dl,
+            &mut kind,
+        )
+    };
+    (ok != 0)
+        .then(|| sid_string(sid.as_mut_ptr().cast()))
+        .flatten()
 }
 
 /// `DOMAIN\name` of a SID (for the message only).
