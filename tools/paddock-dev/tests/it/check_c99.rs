@@ -1335,7 +1335,8 @@ fn graph_c99_with_a_real_cargo_a_keyring_feature_enabled_off_macos_is_only_in_th
 /// hosts answer reads them: a crate reviewed in one alone would be found by the other.
 #[test]
 fn c99_graph_the_reviewed_crates_are_the_same_in_both_hosts() {
-    if !crate::check::repo_root().join("conformance/src/util/keychain-graph.mjs").exists() {
+    let module = crate::check::repo_root().join("conformance/src/util/keychain-graph.mjs");
+    if matches!(paddock_env::there(module.metadata()), paddock_env::There::No) {
         return;
     }
     if !crate::check::has_node() {
