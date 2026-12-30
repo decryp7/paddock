@@ -97,7 +97,7 @@ impl Icon for Native {
     }
 
     fn is_shown(&self) -> bool {
-        self.shown.borrow().is_some()
+        self.shown.borrow().as_ref().is_some_and(|(icon, _)| has_place(icon))
     }
 }
 
@@ -131,6 +131,18 @@ fn item(entry: &TrayEntry) -> Result<Box<dyn muda::IsMenuItem>> {
 #[cfg(target_os = "macos")]
 fn has_taskbar() -> bool {
     true
+}
+
+/// macOS always makes the icon, but the person or the notch may hide it, and nothing says so. A click in the Dock is the way back then.
+#[cfg(target_os = "macos")]
+fn has_place(_: &TrayIcon) -> bool {
+    true
+}
+
+/// Windows is asked, because `tray-icon` keeps it to itself when the taskbar refuses the icon.
+#[cfg(windows)]
+fn has_place(icon: &TrayIcon) -> bool {
+    icon.rect().is_some()
 }
 
 /// A session without a desktop, as a service has it, has none.

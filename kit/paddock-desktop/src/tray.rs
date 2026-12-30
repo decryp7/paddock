@@ -128,6 +128,13 @@ pub fn set(view: &TrayView, cx: &App) -> Result<()> {
     tray.icon.show(view, click == Click::Menu)
 }
 
+/// The way back to a program without a window whose icon can't be seen: macOS calls it when the person clicks the program in the Dock.
+pub fn reopen(cx: &mut App) {
+    if let Some(program) = cx.try_global::<Tray>().map(|t| t.program.clone()) {
+        (program.show)(cx);
+    }
+}
+
 /// Whether the person can see the icon. The program can be without a window then.
 pub fn is_shown(cx: &App) -> bool {
     cx.try_global::<Tray>().is_some_and(|t| t.icon.is_shown())

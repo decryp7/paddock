@@ -1,6 +1,8 @@
 //! Linux, with the crate `ksni`: the desktop's panel asks us over D-Bus what to show.
 //!
 //! Many desktops show no icons, plain GNOME among them, and one can stop doing so at any time. `ksni` says both.
+//!
+//! `ksni` waits for the panel's answers, and a panel that hangs gives none. So a thread of its own talks to it, never the window's.
 
 use super::Pictures;
 use crate::tray::{Event, Events, Icon, Place, TrayEntry, TrayView};
@@ -8,15 +10,24 @@ use gpui::Result;
 use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::{MenuItem, StandardItem, SubMenu};
 use std::cell::RefCell;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::Thread;
 
 /// The icon of the desktop's panel.
 pub struct Native {
     pictures: Pictures,
     events: Events,
     seen: Arc<AtomicBool>,
-    handle: RefCell<Option<Handle<Shown>>>,
+    talks: RefCell<Option<(Thread, Next)>>,
+}
+
+/// What the thread does next. A newer order takes the place of one that it hasn't seen.
+type Next = Arc<Mutex<Option<Order>>>;
+
+enum Order {
+    Show(TrayView, ksni::Icon),
+    Remove,
 }
 
 impl Native {
@@ -26,7 +37,7 @@ impl Native {
             pictures,
             events,
             seen: Arc::default(),
-            handle: RefCell::default(),
+            talks: RefCell::default(),
         }
     }
 
@@ -43,25 +54,19 @@ impl Native {
 impl Icon for Native {
     // The panel decides which click opens the menu.
     fn show(&self, view: &TrayView, _: bool) -> Result<()> {
-        let picture = self.picture(&view.icon)?;
-        let mut handle = self.handle.borrow_mut();
-        if let Some(handle) = handle.as_ref() {
-            let changed = handle.update(|shown| {
-                shown.picture = picture;
-                shown.view = view.clone();
-            });
-            return changed.ok_or_else(|| anyhow::anyhow!("the connection to the panel has ended"));
+        let order = Order::Show(view.clone(), self.picture(&view.icon)?);
+        let mut talks = self.talks.borrow_mut();
+        if let Some(thread) = talks.as_ref() {
+            tell(thread, order);
+            return Ok(());
         }
-        let shown = Shown {
-            id: self.pictures.id,
-            view: view.clone(),
-            picture,
-            events: self.events.clone(),
-            seen: self.seen.clone(),
-        };
-        // Fails when the desktop has no place for icons.
-        *handle = Some(shown.spawn()?);
-        self.seen.store(true, Ordering::Relaxed);
+        let next: Next = Arc::new(Mutex::new(Some(order)));
+        let (orders, id) = (next.clone(), self.pictures.id);
+        let (events, seen) = (self.events.clone(), self.seen.clone());
+        let thread = std::thread::Builder::new()
+            .name("tray".into())
+            .spawn(move || talk(id, &orders, &events, &seen))?;
+        *talks = Some((thread.thread().clone(), next));
         Ok(())
     }
 
@@ -71,14 +76,64 @@ impl Icon for Native {
 
     fn remove(&self) {
         self.seen.store(false, Ordering::Relaxed);
-        if let Some(handle) = self.handle.borrow_mut().take() {
-            handle.shutdown().wait();
+        if let Some(thread) = self.talks.borrow_mut().take() {
+            tell(&thread, Order::Remove);
         }
     }
 
     fn is_shown(&self) -> bool {
-        self.seen.load(Ordering::Relaxed) && self.handle.borrow().as_ref().is_some_and(|h| !h.is_closed())
+        self.seen.load(Ordering::Relaxed)
     }
+}
+
+fn tell((thread, next): &(Thread, Next), order: Order) {
+    *next.lock().unwrap_or_else(PoisonError::into_inner) = Some(order);
+    thread.unpark();
+}
+
+/// The thread: does one order after the other, until the icon is removed or can't be shown.
+fn talk(id: &'static str, next: &Next, events: &Events, seen: &Arc<AtomicBool>) {
+    let mut handle: Option<Handle<Shown>> = None;
+    loop {
+        let order = next.lock().unwrap_or_else(PoisonError::into_inner).take();
+        match (order, &handle) {
+            (None, _) => std::thread::park(),
+            (Some(Order::Remove), handle) => {
+                if let Some(handle) = handle {
+                    handle.shutdown().wait();
+                }
+                return;
+            }
+            (Some(Order::Show(view, picture)), Some(handle)) => {
+                let changed = handle.update(|shown| (shown.view, shown.picture) = (view, picture));
+                if changed.is_none() {
+                    return gone("the connection to the panel has ended", events, seen);
+                }
+            }
+            (Some(Order::Show(view, picture)), None) => {
+                let shown = Shown {
+                    id,
+                    view,
+                    picture,
+                    events: events.clone(),
+                    seen: seen.clone(),
+                };
+                // Before, because the panel may go while it answers.
+                seen.store(true, Ordering::Relaxed);
+                match shown.spawn() {
+                    Ok(shown) => handle = Some(shown),
+                    Err(e) => return gone(e, events, seen),
+                }
+            }
+        }
+    }
+}
+
+fn gone(why: impl std::fmt::Display, events: &Events, seen: &AtomicBool) {
+    log::warn!("there is no tray icon: {why}");
+    seen.store(false, Ordering::Relaxed);
+    // A program that ends hears nothing more.
+    let _ = events.unbounded_send(Event::Gone);
 }
 
 struct Shown {

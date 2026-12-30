@@ -1,6 +1,6 @@
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
-use gpui::{AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, div, px};
+use gpui::{AnyView, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, div, px};
 use paddock_desktop::frame::window_options;
 use paddock_desktop::tray::{self, Event, Memory, Place, Popover, Program, Rect, SHOW_ID, TrayEntry, TrayView, item};
 use paddock_desktop::windows;
@@ -10,9 +10,20 @@ use std::time::Duration;
 
 struct Content;
 
+/// Higher than any display.
+struct Tall;
+
 impl Render for Content {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().h(px(100.0)).debug_selector(|| "content".into()).child("content")
+    }
+}
+
+impl Render for Tall {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .child(div().h(px(3000.0)))
+            .child(div().h(px(20.0)).debug_selector(|| "last".into()))
     }
 }
 
@@ -39,6 +50,10 @@ struct App {
 
 impl App {
     fn new(cx: &TestAppContext, icon: Rc<Memory>, popover: bool) -> Self {
+        Self::make(cx, icon, popover.then_some(|cx| cx.new(|_| Content).into()))
+    }
+
+    fn make(cx: &TestAppContext, icon: Rc<Memory>, content: Option<fn(&mut gpui::App) -> AnyView>) -> Self {
         let (acted, ended) = (Rc::<RefCell<Vec<String>>>::default(), Rc::new(Cell::new(false)));
         let (told, end) = (acted.clone(), ended.clone());
         let make = icon.give();
@@ -47,9 +62,9 @@ impl App {
                 show: Box::new(|cx| show("main", cx)),
                 quit: Box::new(move |_| end.set(true)),
                 act: Box::new(move |id, _| told.borrow_mut().push(id.into())),
-                popover: popover.then(|| Popover {
+                popover: content.map(|content| Popover {
                     width: 300.0,
-                    build: Box::new(|_, cx| cx.new(|_| Content).into()),
+                    build: Box::new(move |_, cx| content(cx)),
                 }),
             };
             tray::start(&view("Idle"), program, cx, make);
@@ -60,7 +75,11 @@ impl App {
 
     /// With a popover, and the icon at the upper or lower edge of the display.
     fn with_popover(cx: &TestAppContext, at_the_top: bool) -> Self {
-        let app = Self::new(cx, Rc::default(), true);
+        Self::new(cx, Rc::default(), true).at_the_edge(at_the_top)
+    }
+
+    fn at_the_edge(self, at_the_top: bool) -> Self {
+        let app = self;
         let display = app.cx.read(|cx| cx.primary_display()).unwrap();
         let bottom = f64::from(f32::from(display.bounds().size.height));
         app.icon.place.set(Some(Place {
@@ -170,6 +189,15 @@ fn an_app_without_a_window_shows_one_when_the_icon_goes(cx: &mut TestAppContext)
     assert!(app.window("main").is_some());
 }
 
+/// macOS doesn't say whether the person or the notch hides the icon.
+#[gpui::test]
+fn a_click_in_the_dock_leads_back(cx: &mut TestAppContext) {
+    let app = App::new(cx, Rc::default(), false);
+    app.close("main");
+    app.cx.update(tray::reopen);
+    assert!(app.window("main").is_some());
+}
+
 #[gpui::test]
 fn the_menu_acts_and_quits_and_the_icon_goes(cx: &mut TestAppContext) {
     let app = App::new(cx, Rc::default(), false);
@@ -212,12 +240,15 @@ fn a_click_opens_the_popover_and_the_next_one_closes_it(cx: &mut TestAppContext)
 fn a_popover_that_still_opens_is_closed_by_the_next_click(cx: &mut TestAppContext) {
     for steps in 0..10 {
         let app = App::with_popover(cx, true);
+        app.close("main");
         app.icon.send(Event::Click);
         for _ in 0..steps {
             app.cx.executor().tick();
         }
         app.icon.send(Event::Click);
         assert!(app.popover().is_none(), "after {steps} steps");
+        // The person closed it. That is no failure, and nothing takes its place.
+        assert!(app.window("main").is_none(), "after {steps} steps");
     }
 }
 
@@ -262,6 +293,18 @@ fn the_popover_stands_at_the_icon(cx: &mut TestAppContext) {
         };
         assert!((gap - 6.0).abs() < 0.5, "{gap}, at the top: {at_the_top}");
         assert_eq!(window.center().x, px(515.0));
+    }
+}
+
+#[gpui::test]
+fn high_content_scrolls_in_the_popover(cx: &mut TestAppContext) {
+    for at_the_top in [true, false] {
+        let app = App::make(cx, Rc::default(), Some(|cx| cx.new(|_| Tall).into())).at_the_edge(at_the_top);
+        let popover = app.opened();
+        let (window, card) = (popover.frame(), popover.bounds("popover").unwrap());
+        assert_eq!(card.size.height, window.size.height);
+        popover.scroll("popover", 0.0, -5000.0);
+        assert!(popover.bounds("last").unwrap().bottom() <= card.bottom());
     }
 }
 

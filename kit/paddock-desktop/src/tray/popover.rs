@@ -143,8 +143,6 @@ struct Body {
     content: Option<AnyView>,
     below: bool,
     focus: FocusHandle,
-    /// It had the focus once. Some systems give it only after a while.
-    active: bool,
     /// Runs until it is clear who took the focus.
     waits: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
@@ -171,7 +169,6 @@ impl Body {
             content,
             below,
             focus,
-            active: false,
             waits: None,
             _subscriptions: [focused, gone],
         }
@@ -179,11 +176,10 @@ impl Body {
 
     fn focus_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.is_window_active() {
-            self.active = true;
             return;
         }
         let state = &cx.global::<Tray>().popover;
-        let (Some(shown), true) = (state.shown, self.active) else { return };
+        let Some(shown) = state.shown else { return };
         let (since, grace, foreground) = (now(cx).saturating_duration_since(shown), state.grace, state.foreground);
         match blur_action(since, grace) {
             BlurAction::Close => close_popover(cx),
@@ -211,10 +207,11 @@ impl Render for Body {
         let theme = *Theme::get(cx);
         let card = div()
             .debug_selector(|| "popover".into())
+            .id("popover")
             .w_full()
             .max_h_full()
             .occlude()
-            .overflow_hidden()
+            .overflow_y_scroll()
             .rounded(theme.radius.popover)
             .border_1()
             .border_color(theme.colors.border_strong)

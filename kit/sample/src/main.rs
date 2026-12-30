@@ -25,7 +25,6 @@ fn end(why: &anyhow::Error, cx: &mut App) {
     cx.quit();
 }
 
-#[expect(clippy::disallowed_methods, reason = "this is the program")]
 fn main() {
-    gpui::application().with_assets(gpui::assets::Assets).run(start);
+    paddock_desktop::app::run(gpui::assets::Assets, start);
 }
