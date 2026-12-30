@@ -127,7 +127,8 @@ mod tests {
         let home = MapVars::new()
             .with("HOME", tmp.path())
             .with("LOCALAPPDATA", tmp.path())
-            .with("APPDATA", tmp.path());
+            .with("APPDATA", tmp.path())
+            .with("USERPROFILE", tmp.path());
         let own = AppDirs::resolve(&id, Os::current(), &home, None, true).unwrap();
         assert!(refusal_may_be_logged(Ok(&own)));
     }
