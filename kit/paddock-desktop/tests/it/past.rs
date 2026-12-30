@@ -2,7 +2,10 @@
 
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
-use gpui::{AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window, div};
+use gpui::{
+    AppContext, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, PlatformInput, Render, Styled,
+    TestAppContext, VisualTestContext, Window, div,
+};
 use jiff::tz::TimeZone;
 use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::notices::{
@@ -271,4 +274,69 @@ fn after_a_removal_the_keyboard_stands_on_the_next_message_never_on_remove_all(c
     // The last one has nothing below it.
     app.page.press("enter").press("enter");
     assert!(app.listed().is_empty());
+}
+
+#[gpui::test]
+fn what_the_person_sees_when_the_program_ends_is_read(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let file = Some(folder.path().join("messages.json"));
+    let app = App::new(cx, file.clone());
+    app.come();
+    app.say("a");
+    app.cx.quit();
+    app.cx.run_until_parked();
+    let app = App::new(cx, file);
+    app.come();
+    assert_eq!((app.listed(), app.new_ones()), (vec![1], vec![]));
+}
+
+#[gpui::test]
+fn remove_all_leaves_what_came_after_the_list_was_drawn(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.come();
+    app.say("a");
+    let at = app.page.bounds("list-clear").unwrap().center();
+    let (down, up) = (
+        MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        },
+        MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        },
+    );
+    VisualTestContext::from_window(app.page.window(), &app.cx).update(|window, cx| {
+        // All before the next picture.
+        notices::post(message("b"), cx);
+        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    });
+    app.cx.run_until_parked();
+    assert_eq!(app.listed(), [2]);
+}
+
+#[gpui::test]
+fn a_time_that_no_calendar_has_is_not_known(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.clock.advance_ms(i64::MAX as u64 / 4);
+    app.come();
+    app.say("a");
+    assert!(app.page.shows("Time not known"));
+}
+
+#[gpui::test]
+fn a_screen_reader_hears_the_limit_and_that_there_is_nothing(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.come();
+    let mut seen = VisualTestContext::from_window(app.page.window(), &app.cx);
+    seen.simulate_accessibility_activation();
+    app.page.shows("list-empty");
+    let told = seen.update(|w, _| w.debug_a11y_tree_json()).unwrap();
+    assert!(told.contains("No messages"), "{told}");
+    assert!(told.contains("Up to 100 messages are kept"), "{told}");
 }

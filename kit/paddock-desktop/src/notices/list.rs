@@ -7,7 +7,7 @@ use gpui::number::Region;
 use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::{
-    Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
+    App, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Window, accesskit::Role, div, prelude::FluentBuilder, px,
 };
 use jiff::Timestamp;
@@ -29,20 +29,30 @@ pub struct List {
 impl List {
     /// The list, with its times in the time zone of this computer.
     pub fn new(cx: &mut Context<Self>) -> Self {
-        cx.on_release(|list, cx| {
-            let Some(notices) = cx.try_global::<Notices>() else { return };
-            for (id, count) in &list.seen {
-                // One that came again meanwhile is news.
-                if notices.centre.find(*id).is_some_and(|n| n.count == *count) {
-                    notices.centre.mark_read("", *id);
-                }
+        cx.on_release(|list, cx| list.seen_is_read(cx)).detach();
+        cx.on_app_quit(|list, cx| {
+            list.seen_is_read(cx);
+            // The file was written before.
+            if let Some(notices) = cx.try_global::<Notices>() {
+                notices.centre.flush();
             }
+            async {}
         })
         .detach();
         Self {
             zone: TimeZone::system(),
             scroll: ScrollHandle::new(),
             seen: Vec::new(),
+        }
+    }
+
+    fn seen_is_read(&self, cx: &App) {
+        let Some(notices) = cx.try_global::<Notices>() else { return };
+        for (id, count) in &self.seen {
+            // One that came again meanwhile is news.
+            if notices.centre.find(*id).is_some_and(|n| n.count == *count) {
+                notices.centre.mark_read("", *id);
+            }
         }
     }
 
@@ -84,7 +94,7 @@ impl List {
         let mut buttons = Vec::new();
         for (slot, label) in cx.global::<Notices>().program.clone().buttons(notice) {
             let focus = focus(name(slot.id()), window, cx);
-            let act = move |_: &_, _: &mut Window, cx: &mut gpui::App| {
+            let act = move |_: &_, _: &mut Window, cx: &mut App| {
                 act(id, slot, cx);
             };
             buttons.push(Button::new(name(slot.id()), Kind::Quiet, label).track_focus(&focus).on_click(act));
@@ -203,7 +213,14 @@ impl Render for List {
                 .items_center()
                 .justify_center()
                 .text_color(c.text_muted)
-                .child(div().debug_selector(|| "list-empty".into()).child(t("notice-list-empty")))
+                .child(
+                    div()
+                        .id("list-empty")
+                        .debug_selector(|| "list-empty".into())
+                        .role(Role::Status)
+                        .aria_label(t("notice-list-empty"))
+                        .child(t("notice-list-empty")),
+                )
                 .into_any_element()
         } else {
             div()
@@ -232,7 +249,15 @@ impl Render for List {
                     .items_center()
                     .justify_between()
                     .min_h(theme.density.button_height)
-                    .child(div().text_size(text.label.size).text_color(c.text_muted).child(limit))
+                    .child(
+                        div()
+                            .id("list-limit")
+                            .role(Role::Label)
+                            .aria_label(limit.clone())
+                            .text_size(text.label.size)
+                            .text_color(c.text_muted)
+                            .child(limit),
+                    )
                     .children(clear),
             )
             .child(div().flex_1().min_h(px(0.0)).child(body))
