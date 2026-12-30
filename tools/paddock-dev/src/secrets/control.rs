@@ -105,7 +105,10 @@ pub fn control(root: &Path, env: &HashMap<String, String>) -> Result<String, Str
         root,
         &get,
     );
-    if let Some(kept) = crate::log_text::or_warn(kept, "secrets: where this machine keeps its programs is not known") {
+    if let Some(kept) = crate::log_text::or_warn(
+        kept,
+        "where this machine keeps its programs is not known, so the control of the search for secrets looks for gitleaks elsewhere",
+    ) {
         env.insert(crate::places::DEV_TARGETS_ENV.into(), kept.display().to_string());
     }
     // To the exit code, on the path of the command: a search that finds and a command that ends well would be a green job with a secret.

@@ -954,6 +954,13 @@ impl<'a> Client<'a> {
         self.retry(|c| c.http.get_bytes(&url, &c.token, max_bytes))
     }
 
+    /// The file `name` that a job of `run` sent as it is ([`super::artifact_upload`]), at most `most` bytes; `Ok(None)` when the run has none.
+    pub fn run_file(&mut self, run: u64, name: &str, most: u64) -> Result<Option<Vec<u8>>, String> {
+        let server = self.server.trim_end_matches('/');
+        let url = format!("{server}/{}/actions/runs/{run}/artifacts/{}", self.repo, encode_path(name));
+        self.retry(|c| c.http.get_bytes(&url, &c.token, most))
+    }
+
     /// The jobs of a run's last attempt, all of them or an error; `Ok(None)` when the server has no job list (404), which is not the same as a
     /// run without a job.
     pub fn all_jobs(&mut self, run: u64) -> Result<Option<Vec<TimedJob>>, String> {

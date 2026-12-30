@@ -311,7 +311,7 @@ fn records(c: &mut Client<'_>, run: u64, sent: &Sent, jobs: &[&TimedJob], logs: 
                 .ok_or("its record is gone from the server")?;
             let programs = programs::of_zip(&zip)?;
             if programs == JobPrograms::default() {
-                return Err("no step of it ran through the launcher".into());
+                return Err(programs::NO_STEP.into());
             }
             Ok(programs)
         })

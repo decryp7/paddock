@@ -1,6 +1,7 @@
 // ci-runs-reader: takes the client's types; it asks no server and gives no verdict on a commit
 //! The [`Report`] of one run from what was read of it ([`Raw`]). Pure: it asks nothing and reads no clock.
 
+use super::before::{self, Earlier};
 use super::dev_waits::{self, Did, On, Waited};
 use super::load;
 use super::log::{Ending, RedRun, stamped};
@@ -11,9 +12,9 @@ use super::page;
 use super::programs::JobPrograms;
 use super::repeat;
 use super::report::{
-    Asked, Blind, BusyShare, CacheUse, Cause, Chain, Counted, Curve, Failure, Gap, Here, Holder, Job, JobAt, JobLoad, Kind, LastLine,
-    LeftOut, Link, Load, Machine, NotMeasured, OtherWork, Outcome, Program, Quiet, Repeat, Report, Run, Share, Step, Time, TimePart, Used,
-    Wait, WaitedFor, Warned,
+    Asked, Blind, BlindTest, BusyShare, CacheUse, Cause, Chain, Counted, Curve, Failure, Gap, Here, Holder, Job, JobAt, JobLoad, Kind,
+    LastLine, LeftOut, Link, Load, Machine, NotMeasured, OtherWork, Outcome, Program, Quiet, Repeat, Report, Run, Share, Step, Time,
+    TimePart, Used, Wait, WaitedFor, Warned,
 };
 use super::schedule;
 use super::step_begin;
@@ -56,6 +57,8 @@ pub(super) struct Raw {
     pub machines: Result<Vec<Vec<AtRed>>, String>,
     /// The record of each job that ran, or why it was not read, for the job or for all.
     pub records: Result<BTreeMap<u64, Result<JobPrograms, String>>, String>,
+    /// The runs before it that say whether its tests could look there.
+    pub earlier: Result<Vec<Earlier>, String>,
     /// Words of a warning about a helper that should work, in lower case.
     pub helpers: Vec<String>,
     /// What its plan chose; `None` when it kept none.
@@ -204,6 +207,15 @@ pub(super) fn report(raw: &Raw) -> Report {
         Err(why) => (Err(why.clone()), Err(why)),
     };
     report
+}
+
+/// The tests of the run that could not look.
+pub(super) fn could_not_look(raw: &Raw) -> Vec<before::Asked> {
+    let f = Facts::of(raw);
+    // conformance: dropped-error — a log that can't be read names no test, and "Not measured" counts it
+    let blinds = |i: usize| f.of_log(i).ok().flatten().map(|d| &d.blinds.tests[..]).unwrap_or_default();
+    let all = (0..raw.jobs.len()).flat_map(|i| blinds(i).iter().map(move |b| (i, b)));
+    all.map(|(i, b)| f.asked_of(i, b)).collect()
 }
 
 /// Whether something of the report asks for the jobs of other runs: a job of the chain waited for a place on its machine, or a job for a work
@@ -798,6 +810,7 @@ impl<'a> Facts<'a> {
                 .map(|w| Warned {
                     text: self.safe(&w.text),
                     times: w.times,
+                    differs: w.differs,
                     jobs: at(&w.jobs),
                     helper: w.helper,
                 })
@@ -810,13 +823,8 @@ impl<'a> Facts<'a> {
     fn did(&self, record: &JobPrograms) -> Used {
         let of = load::did(record);
         Used {
-            busy: self.measured(of.busy, |b| {
-                b.map(|b| BusyShare {
-                    own: b.own,
-                    all: b.all,
-                    seen: b.seen,
-                })
-            }),
+            own: self.measured(of.own, |own| own),
+            busy: self.measured(of.busy, |b| b.map(|b| BusyShare { all: b.all, seen: b.seen })),
             least_free: self.measured(of.least_free, |b| b),
             quiet: self.measured(of.quiet, |q| {
                 q.map(|(long, step)| Quiet {
@@ -832,11 +840,15 @@ impl<'a> Facts<'a> {
                 };
                 all.into_iter().map(one).collect()
             }),
-            cache: record.cache.map(|c| CacheUse {
-                hits: c.hits,
-                misses: c.misses,
-                refused: c.refused,
-            }),
+            cache: match record.cache {
+                Some(c) => Ok(Some(CacheUse {
+                    hits: c.hits,
+                    misses: c.misses,
+                    refused: c.refused,
+                })),
+                None if load::used_the_cache(record) => Err("the job kept no numbers of it".into()),
+                None => Ok(None),
+            },
             killed: record.out_of_memory.as_deref().map(|k| self.safe(k)),
         }
     }
@@ -883,6 +895,15 @@ impl<'a> Facts<'a> {
         Ok(of.into_iter().filter_map(curve).collect())
     }
 
+    /// The question whether this test of the job `i` could look before.
+    fn asked_of(&self, i: usize, test: &crate::ci_runs::step::looks::Blind) -> before::Asked {
+        before::Asked {
+            test: self.safe(&test.test),
+            job: self.safe(&self.raw.jobs[i].times.name),
+            labels: self.raw.jobs[i].timed.labels.iter().map(|l| self.safe(l)).collect(),
+        }
+    }
+
     fn not_measured(&self) -> NotMeasured {
         let mut out = NotMeasured {
             blind: Vec::new(),
@@ -897,9 +918,10 @@ impl<'a> Facts<'a> {
             // conformance: dropped-error — it is counted, and the job itself has the reason
             let Ok(Some(d)) = self.of_log(i) else { continue };
             out.logs.read += 1;
-            let test = |b: &crate::ci_runs::step::looks::Blind| Gap {
+            let test = |b: &crate::ci_runs::step::looks::Blind| BlindTest {
                 what: self.safe(&b.test),
                 why: log_text(&self.raw.secrets, &b.why),
+                before: self.known(before::of(&self.asked_of(i, b), &self.raw.earlier)),
             };
             if d.blinds != Blinds::default() {
                 out.blind.push(Blind {

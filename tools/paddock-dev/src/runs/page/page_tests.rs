@@ -168,25 +168,49 @@ fn a_landing_counts_from_its_first_step_until_main_moved() {
 }
 
 #[test]
-fn a_run_with_tests_that_could_not_look_has_the_sign_of_a_warning() {
-    let mut r = green();
-    let test = Gap {
-        what: "a_test".into(),
-        why: "no server".into(),
+fn a_run_has_the_sign_of_a_warning_only_for_tests_that_are_news() {
+    let page_of = |all: &[Known<Before>]| {
+        let mut r = green();
+        let test = |before: &Known<Before>| BlindTest {
+            what: "a_test".into(),
+            why: "no server".into(),
+            before: before.clone(),
+        };
+        r.not_measured.as_mut().unwrap().blind.push(Blind {
+            job: JobAt(1),
+            tests: all.iter().map(test).collect(),
+            maybe_more: Vec::new(),
+        });
+        let body = whole(&r);
+        assert!(body.contains("no server"), "each is named below: {body}");
+        let warns = body.contains("class=\"big c-notmeasured\"");
+        assert_ne!(warns, body.contains("big c-passed"), "{body}");
+        (warns, read(&head::section(&r, 0)))
     };
-    r.not_measured.as_mut().unwrap().blind.push(Blind {
-        job: JobAt(1),
-        tests: vec![test],
-        maybe_more: Vec::new(),
-    });
-    let body = whole(&r);
-    assert!(
-        body.contains("Finished in 10.0 min. Passed, 1 test could not check what it is for. tests decided the end."),
-        "{body}"
+    let (also, new) = (|| Ok(Before::Also(6)), || Ok(Before::NotNamed(6)));
+    let unknown = || Err("no earlier run has a page yet".into());
+    let passed = "Finished in 10.0 min. Passed. tests decided the end.".to_string();
+    assert_eq!(page_of(&[also(), also()]), (false, passed));
+    let head = "Finished in 10.0 min. Passed, ";
+    let of = "could not check what they are for. tests decided the end.";
+    assert_eq!(
+        page_of(&[also(), new()]),
+        (
+            true,
+            format!(
+                "{head}1 test could not check what it is for. tests decided the end.\nIn run 6, 1 of these tests could, or it did not run there."
+            )
+        )
     );
-    assert!(
-        body.contains("class=\"big c-notmeasured\"") && !body.contains("big c-passed"),
-        "{body}"
+    assert_eq!(
+        page_of(&[new(), unknown(), unknown(), unknown()]),
+        (
+            true,
+            format!(
+                "{head}4 tests {of}\nIn run 6, 1 of these tests could, or it did not run there.\n\
+                 Whether 3 of these tests could before is not known: no earlier run has a page yet"
+            )
+        )
     );
 }
 
@@ -652,15 +676,16 @@ fn the_page_shows_how_busy_the_machines_were_and_what_the_jobs_did() {
         jobs: vec![JobLoad {
             job: JobAt(1),
             did: Ok(Used {
+                own: Ok(None),
                 busy: Ok(None),
                 least_free: Ok(None),
                 quiet: Ok(None),
                 programs: Ok(Vec::new()),
-                cache: Some(CacheUse {
+                cache: Ok(Some(CacheUse {
                     hits: 3,
                     misses: 1,
                     refused: Some(0),
-                }),
+                })),
                 killed: None,
             }),
         }],
@@ -668,6 +693,7 @@ fn the_page_shows_how_busy_the_machines_were_and_what_the_jobs_did() {
             text: "old image".into(),
             times: 1,
             jobs: vec![JobAt(1)],
+            differs: false,
             helper: false,
         }],
         in_code: 0,

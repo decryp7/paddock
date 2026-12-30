@@ -1,13 +1,14 @@
 //! The head of the page: how the run ended, in a sentence, and its numbers.
 
 use super::super::model::Micros;
-use super::super::report::{Asked, Here, Job, LandingEnd, Outcome, Report, RunOutcome, look};
+use super::super::report::{Asked, Before, Here, Job, LandingEnd, NotMeasured, Outcome, Report, RunOutcome, look};
 use super::timeline::{begin, used_again};
 use super::{Clock, icon, known, not_known, paragraph, with, words};
 use crate::ci_runs::role::Role;
 use crate::shown::{Known, Shown, count, length, number, safe, said};
 use devkit_roadmap::Html;
 use paddock_run::mask::Secrets;
+use std::collections::BTreeMap;
 
 /// A job's name as people know it. That of a job which never became its variants still has the workflow's own words for them in it.
 pub fn name_of(job: &Job) -> Shown {
@@ -41,6 +42,15 @@ pub fn sentence(report: &Report) -> Shown {
         None => after("Finished", "in"),
     };
     let ended_so = match &outcome {
+        // "All" would hide the tests that never can check what they are for; "Not measured" names them.
+        RunOutcome::Passed
+            if report
+                .not_measured
+                .as_ref()
+                .is_ok_and(|n| n.blind.iter().any(|b| !b.tests.is_empty())) =>
+        {
+            format!("{ended}. Passed.")
+        }
         RunOutcome::Passed => format!("{ended}, all passed."),
         RunOutcome::PassedBut { .. } => format!("{ended}. {}.", outcome.words()),
         RunOutcome::Other(Outcome::Failed) => after("Failed", "after") + ".",
@@ -100,14 +110,40 @@ fn landed(report: &Report) -> Option<Micros> {
     }
 }
 
+/// What is known of the time before about the tests that make a passed run no good one.
+fn news(report: &Report) -> Html {
+    let mut runs: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut unknown: BTreeMap<&str, (usize, &Shown)> = BTreeMap::new();
+    // A section that is not there has its reason in the sentence
+    for test in report.not_measured.iter().flat_map(NotMeasured::news) {
+        match &test.before {
+            Ok(Before::Also(run) | Before::NotNamed(run)) => *runs.entry(*run).or_default() += 1,
+            Err(why) => unknown.entry(why.as_str()).or_insert((0, why)).0 += 1,
+        }
+    }
+    let could = |(run, n): (u64, usize)| {
+        let they = if n == 1 { "it" } else { "they" };
+        let of = count(n, "of these tests", "of these tests");
+        paragraph(words(format!("In run {run}, {of} could, or {they} did not run there.")))
+    };
+    let not = |(n, why): (usize, &Shown)| {
+        let what = format!("Whether {} could before is ", count(n, "of these tests", "of these tests"));
+        paragraph([words(what), not_known(why)])
+    };
+    runs.into_iter().map(could).chain(unknown.into_values().map(not)).collect()
+}
+
 /// The colour and the sentence, and how many answers of the page are `missing`.
 pub fn section(report: &Report, missing: usize) -> Html {
     let outcome = report.outcome();
     let mut out = Html::element("h1", &[], said(&sentence(report)));
     match &outcome {
         RunOutcome::Other(Outcome::NotKnown(why)) => out.push(paragraph([words("How it ended is "), not_known(why)])),
-        RunOutcome::PassedBut { maybe_more: Some(why), .. } => {
-            out.push(paragraph([words("There may be more of these tests: "), said(why)]));
+        RunOutcome::PassedBut { maybe_more, .. } => {
+            out.push(news(report));
+            if let Some(why) = maybe_more {
+                out.push(paragraph([words("There may be more of these tests: "), said(why)]));
+            }
         }
         _ => {}
     }

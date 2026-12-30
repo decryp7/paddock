@@ -151,7 +151,13 @@ fn everything() -> Report {
     all.not_measured = Ok(NotMeasured {
         blind: vec![Blind {
             job: JobAt(0),
-            tests: vec![gap()],
+            tests: [Ok(Before::Also(7)), Ok(Before::NotNamed(7)), Err("no page".into())]
+                .map(|before| BlindTest {
+                    what: "a test".into(),
+                    why: "no display".into(),
+                    before,
+                })
+                .into(),
             maybe_more: vec!["cut".into()],
         }],
         left_out: known(counted).map(left_out).into(),
@@ -267,4 +273,30 @@ fn a_text_of_the_file_is_made_fit_for_a_page_again() {
     let mut all: Value = serde_json::from_str(&write(&everything())).unwrap();
     all["run"]["title"] = json!("a\u{1b}[31m\u{202e}b\nc");
     assert_eq!(read(&all.to_string()).unwrap().run.title, Ok(log_text(&Secrets::default(), "ab c")));
+}
+
+/// Another run reads only what could not look, and that also from a file whose other parts it does not know.
+#[test]
+fn what_could_not_look_is_read_from_a_file_with_other_parts() {
+    let text = write(&everything());
+    let whole = ran(&text).unwrap();
+    assert_eq!(
+        (whole.jobs[0].blind.len(), whole.jobs[0].maybe_more, whole.every_log),
+        (3, true, false)
+    );
+    let mut other: Value = serde_json::from_str(&text).unwrap();
+    for key in ["run", "load", "chain", "time", "failures", "here", "repeat"] {
+        other[key] = "of a later version".into();
+    }
+    assert!(read(&other.to_string()).is_err(), "control");
+    assert_eq!(ran(&other.to_string()), Ok(whole));
+    for (key, value) in [
+        ("notMeasured", serde_json::json!({"notKnown": "why"})),
+        ("jobs", Value::Null),
+        ("form", 2.into()),
+    ] {
+        let mut torn = other.clone();
+        torn[key] = value;
+        assert!(ran(&torn.to_string()).is_err(), "{key}");
+    }
 }

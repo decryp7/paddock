@@ -845,9 +845,9 @@ fn a_run_says_how_busy_its_machines_were() {
     let of_job = |name| load.jobs.iter().find(|l| r.jobs[l.job.0].name.as_str() == name).unwrap();
     let did = of_job("crate (ubuntu-latest, 1/3)").did.as_ref().unwrap();
     let busy = did.busy.as_ref().unwrap().as_ref().unwrap();
-    assert_eq!((busy.own, busy.all, busy.seen / S), (213, 3099, 163));
+    assert_eq!((&did.own, busy.all, busy.seen / S), (&Ok(Some(206)), 3099, 163));
     assert_eq!(did.least_free, Ok(Some(30_149_705_728)));
-    let cache = did.cache.as_ref().unwrap();
+    let cache = did.cache.as_ref().unwrap().as_ref().unwrap();
     assert_eq!((cache.hits, cache.misses, cache.refused), (1761, 0, Some(684)));
     let quiet = did.quiet.as_ref().unwrap().as_ref().unwrap();
     assert_eq!((quiet.long / S, quiet.step.as_str()), (1, "Clippy (workspace, every feature)"));
@@ -864,6 +864,66 @@ fn a_run_says_how_busy_its_machines_were() {
     let load = r.load.as_ref().unwrap();
     assert_eq!(load.machines, Ok(Vec::new()));
     assert!(!load.jobs.is_empty() && load.jobs.iter().all(|j| j.did.is_err()), "{:?}", load.jobs);
+}
+
+/// The compile cache ran in the job, and the numbers that it kept at its end are gone.
+#[test]
+fn a_job_whose_cache_numbers_are_lost_does_not_read_as_one_without_a_cache() {
+    use crate::ci_runs::artifact::{unzip_one, zip_names};
+    use crate::ci_runs::{job_record::RECORD_FILE, testutil::zip_of_all};
+    let name = "crate (ubuntu-latest, 1/3)";
+    let cache_of = |keep: bool| {
+        let mut f = server(PASSED, |_| {});
+        if !keep {
+            let hex = std::fs::read_to_string(folder(PASSED).join("artifact-124825.zip.hex")).unwrap();
+            let zip = crate::ci_runs::record::unhex(&hex).unwrap();
+            let names = zip_names(&zip).unwrap();
+            let read = |n: &String| (n.clone(), unzip_one(&zip, n, 64 << 20).unwrap());
+            let left: Vec<_> = names.iter().filter(|n| *n != RECORD_FILE).map(read).collect();
+            assert_eq!(left.len() + 1, names.len());
+            let left: Vec<_> = left.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+            f.zip(&format!("{API}/actions/artifacts/124825/zip"), zip_of_all(&left, true));
+        }
+        let r = ask(&mut f, PASSED);
+        let load = r.load.as_ref().unwrap();
+        let of = load.jobs.iter().find(|l| r.jobs[l.job.0].name.as_str() == name).unwrap();
+        of.did.as_ref().unwrap().cache.clone().map(|c| c.is_some())
+    };
+    assert_eq!(cache_of(true), Ok(true), "control");
+    assert_eq!(cache_of(false), Err("the job kept no numbers of it".into()));
+}
+
+/// While a job still runs, its machine's curve goes on until now.
+#[test]
+fn the_curve_of_an_open_run_ends_now() {
+    let r = with_last(|j| {
+        j["status"] = json!("in_progress");
+        j["conclusion"] = Value::Null;
+        j["completed_at"] = Value::Null;
+    });
+    let curves = r.load.as_ref().unwrap().machines.as_ref().unwrap();
+    assert!(!curves.is_empty() && curves.iter().all(|c| c.to == 1_798_550_000 * S), "{curves:?}");
+}
+
+/// The warning about tests that could not look is left out only where the page names these tests. Here it stands before any test ran, so nobody
+/// could read them from it.
+#[test]
+fn a_warning_about_tests_stays_where_the_tests_are_not_named() {
+    let read = |id: u64| std::fs::read_to_string(folder(PASSED).join(format!("log-{id}.txt"))).unwrap();
+    let theirs = read(94595);
+    let line = theirs.lines().find(|l| l.contains("::warning::not measured: ")).unwrap();
+    let mut f = server(PASSED, |_| {});
+    f.log(94593, &format!("{line}\n{}", read(94593)));
+    let r = ask(&mut f, PASSED);
+    let said: Vec<_> = r
+        .load
+        .as_ref()
+        .unwrap()
+        .warnings
+        .iter()
+        .map(|w| (w.text.as_str(), r.jobs[w.jobs[0].0].id))
+        .collect();
+    assert_eq!(said, [(line.split_once("::warning::").unwrap().1, 94593)]);
 }
 
 /// A warning keeps its words and its job, and one about a helper of the settings is told apart.
@@ -890,4 +950,90 @@ fn the_warnings_of_the_logs_are_in_the_report() {
         said,
         [("the image is old", 1, false, vec![94593]), (gone.as_str(), 2, true, vec![94593])]
     );
+}
+
+/// A landing is compared with the newest earlier landing whose page tells: the usual tests that can't look leave it a good run.
+#[test]
+fn the_sign_of_a_landing_changes_only_with_its_tests() {
+    use super::report::Before;
+    let own: Value = serde_json::from_str(&std::fs::read_to_string(folder(PASSED).join(format!("run-{PASSED}.json"))).unwrap()).unwrap();
+    let landing = own["display_title"].as_str().unwrap();
+    assert!(landing.ends_with(".landing]"), "control: {landing}");
+    let file = |run: u64| format!("{SERVER}/example/paddock/actions/runs/{run}/artifacts/run-page.json");
+    let green = format!("{API}/actions/workflows/ci.yml/runs?status=success&limit=50&page=1");
+    let listed = |runs: &[(u64, &str)]| {
+        let mut f = server(PASSED, |_| {});
+        let one = |(id, title): &(u64, &str)| {
+            let mut run = own.clone();
+            (run["id"], run["display_title"]) = (json!(id), json!(title));
+            run
+        };
+        let all: Vec<Value> = runs.iter().map(one).collect();
+        f.json(&green, json!({"total_count": all.len(), "workflow_runs": all}));
+        f
+    };
+    let before = |r: &Report| {
+        let all = r.not_measured.as_ref().unwrap().blind.iter().flat_map(|b| &b.tests);
+        all.map(|t| t.before.clone()).collect::<Vec<_>>()
+    };
+    let runs = [
+        (PASSED + 9, landing),
+        (PASSED - 1, "a push"),
+        (PASSED - 2, landing),
+        (PASSED - 3, landing),
+    ];
+    let mut f = listed(&runs);
+    let first = ask(&mut f, PASSED);
+    assert_eq!(before(&first), vec![Err("no earlier run has a page yet".into()); 3]);
+    assert!(matches!(first.outcome(), RunOutcome::PassedBut { blind: 3, .. }));
+
+    let mut f = listed(&runs);
+    f.zip(&file(PASSED - 2), super::report_file::write(&first).into_bytes());
+    let second = ask(&mut f, PASSED);
+    assert_eq!(before(&second), vec![Ok(Before::Also(PASSED - 2)); 3]);
+    assert_eq!(second.outcome(), RunOutcome::Passed);
+    let asked: Vec<&String> = f.requested().iter().filter(|u| u.ends_with("run-page.json")).collect();
+    assert_eq!(asked, [&file(PASSED - 2)], "only landings before it, and no more than are needed");
+
+    // One of the three is not named there.
+    let mut fewer = first;
+    let of = fewer.not_measured.as_mut().unwrap();
+    of.blind.iter_mut().find(|b| b.tests.len() == 2).unwrap().tests.pop();
+    let mut f = listed(&runs);
+    f.zip(&file(PASSED - 2), super::report_file::write(&fewer).into_bytes());
+    let third = ask(&mut f, PASSED);
+    assert_eq!(before(&third).iter().filter(|b| **b == Ok(Before::NotNamed(PASSED - 2))).count(), 1);
+    assert!(matches!(third.outcome(), RunOutcome::PassedBut { blind: 1, .. }));
+
+    let mut f = server(PASSED, |_| {});
+    f.error(&green, "HTTP 502");
+    let why = before(&ask(&mut f, PASSED));
+    assert_eq!(why, vec![Err("the earlier runs can't be read: HTTP 502".into()); 3]);
+
+    // A nightly is one of main, and is looked at beside the last nightly, however many landings were between them.
+    let mut f = Fake::default();
+    let of = |id: u64, event: &str| {
+        let mut run = own.clone();
+        (run["id"], run["event"]) = (json!(id), json!(event));
+        run
+    };
+    let mut all = vec![of(8, "workflow_dispatch")];
+    all.extend((1..8).rev().map(|id| of(id, "schedule")));
+    f.json(&green, json!({"total_count": all.len(), "workflow_runs": all}));
+    let nightly = {
+        let mut one = Fake::default();
+        one.json(&format!("{API}/actions/runs/9"), of(9, "schedule"));
+        Client::new(&mut one, SERVER, "example/paddock", "t").run(9).unwrap().unwrap()
+    };
+    let test = super::before::Asked {
+        test: "t".into(),
+        job: "setup".into(),
+        labels: Vec::new(),
+    };
+    let read = |f: &mut Fake, of: &[_]| super::before::read(&mut Client::new(f, SERVER, "example/paddock", "t"), &nightly, of).unwrap();
+    let seen = read(&mut f, &[test]);
+    assert_eq!(seen.iter().map(|e| e.run).collect::<Vec<_>>(), [7, 6, 5, 4, 3]);
+    let mut f = Fake::default();
+    assert_eq!(read(&mut f, &[]), [], "nothing to ask about");
+    assert!(f.requested().is_empty(), "so nobody is asked");
 }

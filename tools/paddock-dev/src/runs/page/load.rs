@@ -1,9 +1,10 @@
 //! How busy the machines were, what the programs of a job did, and what the jobs warned of.
 
-use super::super::report::{Curve, JobAt, JobLoad, Load, Program, Report, Used, Warned, look};
+use super::super::report::{CacheUse, Curve, JobAt, JobLoad, Load, Program, Report, Used, Warned, look};
 use super::head::name_of;
 use super::{folded, list, not_known, paragraph, with, words};
-use crate::shown::{count, length, number, said};
+use crate::runs::warnings::OTHERS;
+use crate::shown::{Known, Shown, count, length, number, said};
 use devkit_roadmap::{Attribute, Html};
 
 /// A time without any movement that is shorter than this is not worth a line.
@@ -58,13 +59,18 @@ pub fn most(of: &Curve) -> Html {
 pub fn lines(of: &JobLoad) -> Vec<Html> {
     match &of.did {
         Ok(did) => did_lines(did),
-        Err(why) => vec![[words("What its programs did is "), not_known(why)].into()],
+        Err(why) => vec![nothing(why)],
     }
+}
+
+fn nothing(why: &Shown) -> Html {
+    [words("What its programs did is "), not_known(why)].into()
 }
 
 fn did_lines(did: &Used) -> Vec<Html> {
     // Without `..`: a new field does not compile until it is shown here.
     let Used {
+        own,
         busy,
         least_free,
         quiet,
@@ -74,15 +80,27 @@ fn did_lines(did: &Used) -> Vec<Html> {
     } = did;
     let mut out: Vec<Html> = Vec::new();
     out.extend(killed.iter().map(said));
+    if let (Err(why), Err(b), Err(l), Err(q), Err(p)) = (own, busy, least_free, quiet, programs)
+        && [b, l, q, p].iter().all(|other| *other == why)
+    {
+        // One reason for all of them stands once.
+        out.push(nothing(why));
+        out.extend(cached(cache));
+        return out;
+    }
+    match own {
+        Ok(Some(own)) => out.push(words(format!("Its programs used {} processors on average.", processors(*own)))),
+        Ok(None) => {}
+        Err(why) => out.push([words("How many processors it used is "), not_known(why)].into()),
+    }
     match busy {
         Ok(Some(b)) => out.push(words(format!(
-            "Its programs used {} processors on average; the whole machine had {} busy. This was looked at for {}.",
-            processors(b.own),
+            "With everything on it, the machine had {} busy. This was looked at for {}.",
             processors(b.all),
             length(b.seen)
         ))),
         Ok(None) => out.push(words("Its steps were too short to look how busy the machine was.")),
-        Err(why) => out.push([words("How many processors it used is "), not_known(why)].into()),
+        Err(why) => out.push([words("How busy the machine was is "), not_known(why)].into()),
     }
     match least_free {
         Ok(Some(bytes)) => out.push(words(format!(
@@ -136,31 +154,34 @@ fn did_lines(did: &Used) -> Vec<Html> {
         }
         Err(why) => out.push([words("Which programs took the most processor time is "), not_known(why)].into()),
     }
-    if let Some(c) = cache {
-        let n = |n: u64| number(usize::try_from(n).unwrap_or(usize::MAX));
-        let more = match c.refused {
-            Some(0) => String::new(),
-            Some(more) => format!(" {} more can't be kept in a cache.", n(more)),
-            None => " How many can't be kept in a cache was not counted.".into(),
-        };
-        match (c.hits + c.misses, c.refused) {
-            // Then it was not asked for anything
-            (0, Some(0)) => {}
-            (0, None) => out.push(words(
-                "Nothing came from the compile cache. How often it was asked was not counted.",
-            )),
-            (0, Some(asked)) => out.push(words(format!(
-                "The compile cache was asked {} times, always for something that it can't keep.",
-                n(asked)
-            ))),
-            (all, _) => out.push(words(format!(
-                "{} of {} compiler results came from the cache.{more}",
-                n(c.hits),
-                n(all)
-            ))),
-        }
-    }
+    out.extend(cached(cache));
     out
+}
+
+fn cached(cache: &Known<Option<CacheUse>>) -> Option<Html> {
+    match cache {
+        Ok(cache) => cache.as_ref().and_then(cache_line),
+        Err(why) => Some([words("What came from the compile cache is "), not_known(why)].into()),
+    }
+}
+
+/// What the compile cache gave; nothing when it was not asked for anything.
+fn cache_line(c: &CacheUse) -> Option<Html> {
+    let n = |n: u64| number(usize::try_from(n).unwrap_or(usize::MAX));
+    let more = match c.refused {
+        Some(0) => String::new(),
+        Some(more) => format!(" {} more can't be kept in a cache.", n(more)),
+        None => " How many can't be kept in a cache was not counted.".into(),
+    };
+    Some(words(match (c.hits + c.misses, c.refused) {
+        (0, Some(0)) => return None,
+        (0, None) => "Nothing came from the compile cache. How often it was asked was not counted.".into(),
+        (0, Some(asked)) => format!(
+            "The compile cache was asked {} times, always for something that it can't keep.",
+            n(asked)
+        ),
+        (all, _) => format!("{} of {} compiler results came from the cache.{more}", n(c.hits), n(all)),
+    }))
 }
 
 fn name(of: &Program) -> Html {
@@ -178,13 +199,19 @@ fn count_of(n: u64, one: &str, more: &str) -> String {
 pub fn reused(report: &Report) -> Option<(Html, Html)> {
     // Without the section there is no number either, and `warnings` gives the reason
     let load = report.load.as_ref().ok()?;
-    let caches = load.jobs.iter().filter_map(|j| j.did.as_ref().ok()?.cache.as_ref());
+    // conformance: dropped-error — the jobs of which it is not known are counted in the same sentence
+    let caches = load.jobs.iter().filter_map(|j| j.did.as_ref().ok()?.cache.as_ref().ok()?.as_ref());
     let asked: Vec<(u64, u64)> = caches.map(|c| (c.hits, c.hits + c.misses)).filter(|(_, all)| *all > 0).collect();
     let (hits, all) = asked.iter().fold((0, 0), |(h, a), (hits, all)| (h + hits, a + all));
     // Rounded down, so a miss never reads 100 %
     let share = (hits * 100).checked_div(all)?;
+    let unread = |j: &&JobLoad| j.did.as_ref().map_or(true, |d| d.cache.is_err());
+    let rest = match load.jobs.iter().filter(unread).count() {
+        0 => String::new(),
+        n => format!("; of {} it is not known", count(n, "job", "jobs")),
+    };
     let of = format!(
-        "of what {} could take from the compile cache came from it",
+        "of what {} could take from the compile cache came from it{rest}",
         count(asked.len(), "job", "jobs")
     );
     Some((words(format!("{share} %")), words(of)))
@@ -220,10 +247,10 @@ fn logs(report: &Report, jobs: &[JobAt]) -> Html {
 fn all_warnings(report: &Report, load: &Load) -> Html {
     let (helpers, others): (Vec<&Warned>, Vec<&Warned>) = load.warnings.iter().partition(|w| w.helper);
     let line = |w: &&Warned| -> Html {
-        let times = if w.times > 1 {
-            format!(" ({} times)", number(w.times))
-        } else {
-            String::new()
+        let times = match (w.times, w.differs) {
+            (..=1, _) => String::new(),
+            (n, false) => format!(" ({} times)", number(n)),
+            (n, true) => format!(" ({} times, {OTHERS})", number(n)),
         };
         let jobs = logs(report, &w.jobs);
         [said(&w.text), with("span", look::QUIET, [words(format!("{times} · ")), jobs])].into()
@@ -248,10 +275,11 @@ fn all_warnings(report: &Report, load: &Load) -> Html {
         ))));
     }
     if load.in_code > 0 {
-        let places = count(load.in_code, "place", "places");
+        // Several checks can name one place.
+        let given = count(load.in_code, "warning", "warnings");
         out.push(paragraph([
             words(format!(
-                "Our checks of the source code also name {places} to improve. The list is in the log of "
+                "Our checks of the source code also gave {given} about places in it. The list is in the log of "
             )),
             logs(report, &load.in_code_by),
             words("."),

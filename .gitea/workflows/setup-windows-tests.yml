@@ -120,20 +120,17 @@ jobs:
         run: ./dev ci setup-windows-tests prepare
 
       # All 26 tests of tests/vm, one at a time (they start programs). They need no administrator: the program is built with the test seams (S1 a private registry root, S2 a test user
-      # playing Administrators; docs/plans/setup-vm-tests-unelevated.md) and each test proves the seam on its first use. A test that cannot look records it in the file below
-      # (G4, G5 and G8 by design; G5 is "stop-all (any session): not measured without SeDebugPrivilege": the whole of stop-all); the next step reads it, so a not-measured test is never a silent pass. G1 to G9 are not proved and `prepare` says so.
+      # playing Administrators; docs/plans/setup-vm-tests-unelevated.md) and each test proves the seam on its first use. A test that cannot look says so, and the step names it. Three may:
+      # an unelevated token can't show what they check (G4, G5 and G8; G5 is "stop-all (any session): not measured without SeDebugPrivilege": the whole of stop-all). With any other
+      # one, or when nobody can read what they said, the step ends "not measured" (exit 6) and the job fails. G1 to G9 are not proved and `prepare` says so.
       - name: Run the ignored tests of tests/vm
         working-directory: crates
-        env:
-          PADDOCK_NOT_MEASURED_FILE: ${{ runner.temp }}/setup-windows-tests-not-measured.txt
-        run: ../dev ci step --name "The ignored tests of tests/vm" --kind test -- cargo nextest run --profile ci -p paddock-setup --features test-seams --test vm --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail
-
-      # What was not measured: `not measured: <n> tests (<names>)` as a warning (rule 111, 113); a test that is not one of the three by design, or a file nobody can read, fails the job.
-      - name: Say what was not measured
-        if: always()
-        env:
-          PADDOCK_NOT_MEASURED_FILE: ${{ runner.temp }}/setup-windows-tests-not-measured.txt
-        run: ./dev ci setup-windows-tests report
+        run: >-
+          ../dev ci step --name "The ignored tests of tests/vm" --kind test
+          --may-not-look "windows::stop_all_ends_a_listed_program_from_the_folder_and_leaves_a_namesake_alone=G5: it needs SeDebugPrivilege"
+          --may-not-look "windows::apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_announced=G4: a file symlink needs the symlink privilege or Developer Mode"
+          --may-not-look "windows::guard_blocks_on_the_installer_accounts_uninstall_key_only=G8: it needs a second account"
+          -- cargo nextest run --profile ci -p paddock-setup --features test-seams --test vm --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail
 
       # The compiled positive control of the release gate: the program under test is the seam build, and conformance/release/check-per-machine-installer.mjs must refuse its `self-test`.
       - uses: ./.gitea/actions/setup-node
