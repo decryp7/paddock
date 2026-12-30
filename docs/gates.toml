@@ -32,13 +32,6 @@ owner = "ADR 0060 WP-6"
 since = 2026-11-08
 approved = "coordinator"
 
-[[not_gated]]
-id = "action:conformance"
-reason = "no workflow reaches this action (its only callers are the unreachable reusable workflows or nobody)"
-owner = "ADR 0060 WP-7"
-since = 2026-11-08
-approved = "coordinator"
-
 [[ignored]]
 path = "apps/debrief/app/src-tauri/src/browser/live.rs"
 tests = ["live_search_every_engine_gives_results_or_a_recognised_hand_off"]
