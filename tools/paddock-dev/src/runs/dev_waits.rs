@@ -185,6 +185,11 @@ pub fn may_be_told(waited: &Waited) -> bool {
     matches!(&waited.on, On::Work(on) if on.starts_with("building "))
 }
 
+/// Whether it is something that could have been there before the run began: a build or an install, and not the use of a thing.
+pub fn may_be_there_before(work: &str) -> bool {
+    ["building ", "installing "].iter().any(|w| work.starts_with(w))
+}
+
 /// Whether `did` is what held up `waited`: the same work, and it went on when the wait began. The two clocks are one machine's, and the line
 /// about the work is written a moment after it.
 pub fn held(waited: &Waited, did: &Did) -> bool {

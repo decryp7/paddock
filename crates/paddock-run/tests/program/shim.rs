@@ -1256,6 +1256,23 @@ fn a_typed_command_is_recorded_with_a_masked_line_and_no_output() {
     }
 }
 
+/// A question runs as it was typed and leaves no record; the same words without what makes them a question leave one.
+#[test]
+fn a_command_that_only_asks_leaves_no_record() {
+    let r = rig();
+    let env = [("DEVKIT_RECORD", "1"), ("STAND_EXIT", "3")];
+    let (code, out, _) = r.run(&["metadata", "--no-deps"], &env);
+    assert_eq!(code, 3);
+    assert!(out.contains("real-cargo"), "{out}");
+    // The later one's record is there, so one of the question would be too.
+    r.run(&["metadata", "--offline"], &env);
+    assert_eq!(ends(&r, 1), [3]);
+    wait_until("no helper writes any more", || {
+        leaked_in(r.w.dir.path()).is_empty()
+    });
+    assert_eq!(typed(&r), ["cargo metadata --offline"]);
+}
+
 /// Of git only the subcommand is kept.
 #[test]
 fn of_git_only_the_subcommand_is_recorded() {

@@ -317,50 +317,23 @@ impl CargoCli {
     }
 }
 
-/// How many cargos run at the same time: 23 workspaces take 0.09 s with 8 and 0.58 s one by one (docs/benchmarks.md, "cargo metadata of
-/// all workspaces at once").
-#[cfg(feature = "cargo-metadata")]
-const AT_ONCE: usize = 8;
-
-/// `ask` for each of `items`, at most `at_once` at the same time; the answers in the order of the items.
-#[cfg(feature = "cargo-metadata")]
-fn each_at_once<T: Send, R: Send>(
-    items: Vec<T>,
-    at_once: usize,
-    ask: impl Fn(T) -> R + Sync,
-) -> Vec<R> {
-    use std::sync::{Mutex, PoisonError};
-    let threads = at_once.min(items.len());
-    let queue = Mutex::new(items.into_iter().enumerate());
-    let next = || {
-        let mut queue = queue.lock().unwrap_or_else(PoisonError::into_inner);
-        queue.next()
-    };
-    let work = || {
-        std::iter::from_fn(next)
-            .map(|(i, item)| (i, ask(item)))
-            .collect()
-    };
-    let mut all: Vec<(usize, R)> = std::thread::scope(|s| {
-        let threads: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
-        let ended = threads.into_iter().map(|t| {
-            let answers: Vec<_> = t
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            answers
-        });
-        ended.flatten().collect()
-    });
-    all.sort_by_key(|(i, _)| *i);
-    all.into_iter().map(|(_, answer)| answer).collect()
-}
-
 #[cfg(feature = "cargo-metadata")]
 impl CargoMetadata for CargoCli {
     fn metadata(&self, manifests: &[String]) -> Vec<Result<String, GraphError>> {
         // Each command is made on this thread, whose counter sees it (`paddock_env::starts`).
-        let calls = manifests.iter().map(|m| (m, self.command(m))).collect();
-        each_at_once(calls, AT_ONCE, |(manifest, cmd)| self.ask(manifest, cmd))
+        let calls: Vec<_> = manifests.iter().map(|m| (m, self.command(m))).collect();
+        // One thread for each (decisions 606 and 652): their number is that of the workspaces, and 8 at a time were no quicker
+        // (docs/benchmarks.md, "cargo metadata of all workspaces at once").
+        std::thread::scope(|s| {
+            let running: Vec<_> = calls
+                .into_iter()
+                .map(|(manifest, cmd)| s.spawn(move || self.ask(manifest, cmd)))
+                .collect();
+            let ended = running.into_iter().map(|t| t.join());
+            ended
+                .map(|t| t.unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+                .collect()
+        })
     }
 }
 
@@ -380,6 +353,8 @@ impl CargoCli {
         ])
         .arg(&path);
         cmd.current_dir(path.parent().unwrap_or(&self.root));
+        // Several of them that install a missing toolchain at the same time get in each other's way, and all fail.
+        paddock_env::command::no_prompts(&mut cmd);
         cmd
     }
 
@@ -563,19 +538,36 @@ mod tests {
 
     #[cfg(feature = "cargo-metadata")]
     #[test]
-    fn never_more_run_at_the_same_time_than_the_limit_and_every_answer_has_its_place() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        let items: Vec<usize> = (0..50).collect();
-        let doubled = each_at_once(items.clone(), 3, |i| {
-            most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-            std::thread::yield_now();
-            now.fetch_sub(1, Ordering::SeqCst);
-            i * 2
-        });
-        assert_eq!(doubled, items.iter().map(|i| i * 2).collect::<Vec<_>>());
-        assert!(most.into_inner() <= 3);
-        assert!(each_at_once(Vec::new(), 3, |i: usize| i).is_empty());
+    fn no_question_installs_a_toolchain() {
+        let cmd = CargoCli::new("/r").command("w/Cargo.toml");
+        let mut set = cmd.get_envs();
+        assert!(
+            set.any(|(k, v)| k == "RUSTUP_AUTO_INSTALL" && v.is_some_and(|v| v == "0")),
+            "{cmd:?}"
+        );
+    }
+
+    #[cfg(all(unix, feature = "cargo-metadata"))]
+    #[test]
+    fn a_cargo_that_hangs_is_ended_and_named_and_the_others_answer() {
+        let t = tempfile::tempdir().unwrap();
+        let cargo = t.path().join("cargo");
+        let script = "#!/bin/sh\nfor m; do :; done\ncase $m in *b/*) exec sleep 45;; esac\nprintf %s \"$m\"\n";
+        paddock_testkit::exe::write_program(&cargo, script).unwrap();
+        let asked = ["a", "b", "c"].map(|w| format!("{w}/Cargo.toml"));
+        for m in &asked {
+            std::fs::create_dir_all(t.path().join(m).parent().unwrap()).unwrap();
+        }
+        // clock: expires — the cargo that hangs says nothing for longer than this
+        let limit = std::time::Duration::from_secs(2);
+        let cli = CargoCli::new(t.path()).stall(limit).with_program(&cargo);
+        let mut answers = cli.metadata(&asked);
+        let hung = answers.remove(1).unwrap_err().to_string();
+        assert!(
+            hung.contains("cargo metadata failed for b/Cargo.toml"),
+            "{hung}"
+        );
+        assert!(answers.iter().all(Result::is_ok), "{answers:?}");
     }
 
     #[test]

@@ -96,6 +96,17 @@ fn a_run_that_passed_says_where_its_time_went() {
     assert_eq!(chain.ran_on, 0);
     let time = r.time.as_ref().unwrap();
     assert_eq!(time.length, 1321 * S, "from 10:55:24 to 11:17:25");
+    let compile = time.parts.iter().find(|p| p.kind == Kind::Work("compile".into())).unwrap();
+    assert_eq!(
+        (compile.longest_step.clone(), compile.longest_took.clone()),
+        (Some("Clippy".into()), Ok(Some(153_486_000))),
+        "its own time, not the 306 s of all that was compiled"
+    );
+    for part in &time.parts {
+        let took = part.longest_took.clone().unwrap();
+        assert_eq!(took.is_some(), part.longest_step.is_some(), "{part:?}");
+        assert!(took.is_none_or(|t| t > 0 && t <= part.took), "{part:?}");
+    }
     assert_eq!(
         parts(&r),
         named(&[
@@ -425,8 +436,48 @@ fn a_log_that_was_cut_says_so() {
     f.log(94593, before);
     let found = cut(&mut f);
     assert_eq!(found.len(), 1, "{found:?}");
+    // The sums that stand before the cut are not all of its tests.
+    let r = ask(&mut f, PASSED);
+    let of_cut = r.jobs.iter().find(|j| j.id == 94593).unwrap();
+    assert_eq!(of_cut.tests.as_ref().unwrap_err().as_str(), found[0].1);
     assert_eq!(found[0].0, "paddock-dev (windows-latest)");
     assert!(!found[0].1.is_empty());
+}
+
+/// From the server to the page: the waits of the run and of its jobs stand beside those of earlier runs.
+#[test]
+fn a_run_stands_beside_the_pages_of_earlier_ones_with_its_waits() {
+    let mut f = server(PASSED, |_| {});
+    let own: Value = serde_json::from_str(&std::fs::read_to_string(folder(PASSED).join(format!("run-{PASSED}.json"))).unwrap()).unwrap();
+    let first = ask(&mut f, PASSED);
+    let before = [1, 2, 3].map(|n| {
+        let mut run = own.clone();
+        run["id"] = json!(PASSED - n);
+        run
+    });
+    f.json(
+        &format!("{API}/actions/workflows/ci.yml/runs?status=success&limit=50&page=1"),
+        json!({"total_count": 3, "workflow_runs": before}),
+    );
+    for n in 1..=3 {
+        let mut page = first.clone();
+        page.run.id = PASSED - n;
+        let at = format!("{SERVER}/example/paddock/actions/runs/{}/artifacts/run-page.json", PASSED - n);
+        f.zip(&at, super::report_file::write(&page).into_bytes());
+    }
+    let r = ask(&mut f, PASSED);
+    let c = r.beside.as_ref().unwrap();
+    let waits = r.time.as_ref().unwrap().parts.iter().filter(|p| p.kind == Kind::WaitedForMachine);
+    let waited = c.run.as_ref().unwrap().waited.as_ref().unwrap();
+    assert_eq!(waited.here, waits.map(|p| p.took).sum::<Micros>());
+    assert_eq!((waited.middle, waited.of), (waited.here, 3));
+
+    let ui = r.jobs.iter().find(|j| j.name.as_str().starts_with("ui")).unwrap();
+    let (made, ready) = (ui.created.clone().unwrap(), r.ready(ui).unwrap());
+    assert!(ready > made, "control: the plan had to end first");
+    let held = &c.jobs.iter().find(|p| p.job == ui.name).unwrap().held;
+    let began = ui.started.clone().unwrap().unwrap();
+    assert_eq!(held.waited.as_ref().unwrap().here, began - ready);
 }
 
 /// The tool that the last job waited for was built by a job of another run, which stands only in the server's list of all jobs.
@@ -993,7 +1044,10 @@ fn the_sign_of_a_landing_changes_only_with_its_tests() {
     assert_eq!(before(&second), vec![Ok(Before::Also(PASSED - 2)); 3]);
     assert_eq!(second.outcome(), RunOutcome::Passed);
     let asked: Vec<&String> = f.requested().iter().filter(|u| u.ends_with("run-page.json")).collect();
-    assert_eq!(asked, [&file(PASSED - 2)], "only landings before it, and no more than are needed");
+    // The sign asks for landings before it and stops at the first that tells; the comparison of the times asks for the others, for none twice.
+    assert_eq!(asked, [2, 1, 3].map(|n| file(PASSED - n)).iter().collect::<Vec<_>>());
+    let says = second.beside.as_ref().unwrap_err().as_str();
+    assert!(says.starts_with("only 1 earlier run of the whole work kept a page"), "{says}");
 
     // The job of one of them did not run in the newest: the one before that is asked for it too.
     let mut without = first.clone();
@@ -1048,7 +1102,15 @@ fn the_sign_of_a_landing_changes_only_with_its_tests() {
         places: super::report::Places { looked: 0, blind: 1 },
         unread: false,
     };
-    let read = |f: &mut Fake, of: &[_]| super::before::read(&mut Client::new(f, SERVER, "example/paddock", "t"), &nightly, of).unwrap();
+    let read = |f: &mut Fake, of: &[_]| {
+        super::before::read(
+            &mut Client::new(f, SERVER, "example/paddock", "t"),
+            &nightly,
+            &mut super::earlier_pages::EarlierPages::of(&nightly),
+            of,
+        )
+        .unwrap()
+    };
     let seen = read(&mut f, &[test]);
     assert_eq!(seen.iter().map(|e| e.run).collect::<Vec<_>>(), [7, 6, 5, 4, 3]);
     let mut f = Fake::default();
@@ -1064,6 +1126,8 @@ fn a_test_that_looks_nowhere_any_more_is_news_although_one_place_never_could() {
     const LEAK: &str = "leak::a_killed_test_leaves_no_run_and_no_command_behind";
     const AS_ROOT: u64 = 94595;
     const AS_USER: u64 = 94582;
+    // On another system it can look, and that says nothing of this one.
+    const MAC: u64 = 94583;
     // Stands for the job whose log the server lost.
     const NO_LOG: u64 = 0;
     // What nextest writes, and with `blind` what the step writes behind it.
@@ -1082,8 +1146,9 @@ fn a_test_that_looks_nowhere_any_more_is_news_although_one_place_never_could() {
     let page = |job: u64, as_user: Option<bool>, earlier: Option<&Report>| {
         let mut f = server(PASSED, |_| {});
         // The recording has no line of a test that passed, so the one as root gets its line back.
-        let more: Vec<(u64, String)> = [(AS_ROOT, run(false))].into_iter().chain(as_user.map(|b| (job, run(b)))).collect();
-        for id in [AS_ROOT, if job == NO_LOG { AS_USER } else { job }] {
+        let always = [(AS_ROOT, run(false)), (MAC, run(false))];
+        let more: Vec<(u64, String)> = always.into_iter().chain(as_user.map(|b| (job, run(b)))).collect();
+        for id in [AS_ROOT, MAC, if job == NO_LOG { AS_USER } else { job }] {
             let log = std::fs::read_to_string(folder(PASSED).join(format!("log-{id}.txt"))).unwrap();
             let at = log.split(' ').next().unwrap();
             let own = more.iter().filter(|(of, _)| *of == id).flat_map(|(_, m)| m.lines());
@@ -1128,4 +1193,214 @@ fn a_test_that_looks_nowhere_any_more_is_news_although_one_place_never_could() {
         assert_eq!(leaks(&blind), [((0, 2), better()), ((0, 2), better())], "{job}");
         assert!(matches!(blind.outcome(), RunOutcome::PassedBut { blind: 2, .. }));
     }
+}
+
+/// The advice of the recorded run: its last job waited 217 s for our tool, and the plan before it built it for 104 s.
+#[test]
+fn a_run_says_what_would_have_made_it_shorter_from_its_own_logs() {
+    use super::advice::{Advice, Saving, What};
+    const LAST: u64 = 94593;
+    let advice = |change: &dyn Fn(&mut Fake)| -> (Report, Advice) {
+        let mut f = server(PASSED, |_| {});
+        change(&mut f);
+        let r = ask(&mut f, PASSED);
+        let a = r.advice.clone().unwrap();
+        (r, a)
+    };
+    let changed = |edit: &dyn Fn(&str, &str) -> String| {
+        let log = std::fs::read_to_string(folder(PASSED).join(format!("log-{LAST}.txt"))).unwrap();
+        let lines = log.lines().map(|l| match l.split_once(' ') {
+            Some((at, rest)) => edit(at, rest) + "\n",
+            None => format!("{l}\n"),
+        });
+        let text: String = lines.collect();
+        advice(&|f| f.log(LAST, &text))
+    };
+    let tool = "building paddock-dev 08324d2e91";
+    let of = |(r, a): &(Report, Advice)| -> Vec<(What, usize, Saving)> {
+        let tips = a.faster.as_ref().unwrap().as_ref().unwrap();
+        let last = |t: &super::advice::Tip| t.jobs.iter().filter(|j| r.jobs[j.0].id == LAST).count();
+        let told = tips
+            .iter()
+            .map(|t| (t.what.clone(), t.jobs.len() - last(t), t.saves.clone().unwrap()));
+        told.collect()
+    };
+    let whole = advice(&|_| ());
+    let jobs = whole.1.faster.as_ref().unwrap().as_ref().unwrap()[0].jobs.len();
+    let tips = of(&whole);
+    assert_eq!((tips.len(), &tips[0].0, tips[0].1, jobs), (1, &What::Before(tool.into()), 4, 5));
+    // 104 s + 217 s, and what the schedule itself is off.
+    assert!((318 * S..=323 * S).contains(&tips[0].2.most), "{:?}", tips[0].2);
+    assert_eq!((whole.1.logs.read, whole.1.logs.of), (19, 19));
+    assert_eq!((whole.1.records.read, whole.1.records.of), (18, 18));
+
+    // Waiting for a thing that is only used there is nothing that could have been done before.
+    let cargo = "    Blocking waiting for file lock on package cache";
+    let other = changed(&|at, rest| match rest.starts_with("dev: another run is building") {
+        true => format!("{at} {cargo}"),
+        false => format!("{at} {rest}"),
+    });
+    let wait = other.0.jobs.iter().find(|j| j.id == LAST).unwrap().waits.as_ref().unwrap();
+    assert!(
+        wait.iter().any(|w| w.to.as_ref().is_ok_and(|to| to - w.from >= 60 * S)),
+        "control: {wait:?}"
+    );
+    let tips = of(&other);
+    assert_eq!((tips.len(), &tips[0].0, tips[0].1), (1, &What::Before(tool.into()), 4));
+    assert!(tips[0].2.most < 150 * S, "{:?}", tips[0].2);
+
+    // The times of a machine whose clock is off are no times.
+    let off = changed(&|at, rest| {
+        let at: jiff::Timestamp = at.parse().unwrap();
+        format!("{} {rest}", at - jiff::SignedDuration::from_mins(5))
+    });
+    assert_eq!((off.1.logs.read, off.1.logs.of), (18, 19));
+    assert!(of(&off)[0].2.most < 150 * S);
+
+    // Without the needs of the jobs nobody can say what would have begun earlier.
+    let sha = "7b7cbd21cb97933aca86a3e71c07f7cb584596bc";
+    let (_, blind) = advice(&|f| f.remove_json(&format!("{API}/raw/.gitea/workflows/ci.yml?ref={sha}")));
+    assert!(blind.faster.unwrap().unwrap_err().as_str().contains("no such file"));
+
+    // A red run is to become green first.
+    let red = ask(&mut server(FAILED, |_| {}), FAILED).advice.unwrap();
+    assert_eq!(red.faster, None);
+    assert_eq!(red.logs.read, red.logs.of);
+}
+
+/// The recorded run where its last job needs nobody, stands on `runner-3` from 11:14:14 to 11:25:26, was listed at `since`, and got its place from the job that
+/// `left` says. That machine had room from 11:12:04 to 11:14:24, and none right before and after.
+fn waited_on_runner_3(since: &str, left: &str, change: impl Fn(&mut Fake)) -> Report {
+    let at = |t: &str| json!(format!("2026-12-29T{t}Z"));
+    let edit = |jobs: &mut Vec<Value>| {
+        let mut of = |name: &str, field: &str, t: &str| jobs.iter_mut().find(|j| j["name"] == name).unwrap()[field] = at(t);
+        of("crate (windows-latest)", "created_at", since);
+        of("crate (windows-latest)", "started_at", "11:14:14");
+        of("crate (windows-latest)", "completed_at", "11:25:26");
+        of("dev-tool-prebuild (windows-latest)", "completed_at", left);
+    };
+    let mut f = server(PASSED, edit);
+    let file = std::fs::read_to_string(folder(PASSED).join("workflow.yml")).unwrap();
+    let (before, own) = file.split_once("\n  crate:\n").unwrap();
+    let own = own.replacen("    needs: [plan]\n", "", 1);
+    let sha = "7b7cbd21cb97933aca86a3e71c07f7cb584596bc";
+    f.file(
+        &format!("{API}/raw/.gitea/workflows/ci.yml?ref={sha}"),
+        &format!("{before}\n  crate:\n{own}"),
+    );
+    change(&mut f);
+    ask(&mut f, PASSED)
+}
+
+/// Its records can't be fetched.
+fn without_records(f: &mut Fake) {
+    f.error(&format!("{API}/actions/runs/{PASSED}/artifacts?limit=50&page=1"), "HTTP 500");
+}
+
+/// The tips about a place that `r` gives: the machine, or why its room is not known, and the jobs.
+fn places(r: &Report) -> Vec<(super::advice::What, Result<i64, String>, Vec<&str>)> {
+    use super::advice::What;
+    let tips = r.advice.as_ref().unwrap().faster.as_ref().unwrap().as_ref().unwrap();
+    let of_place = tips.iter().filter(|t| !matches!(t.what, What::Before(_)));
+    let one = |t: &super::advice::Tip| {
+        let saves = t.saves.as_ref().map(|s| s.most / S).map_err(|why| why.as_str().to_string());
+        (t.what.clone(), saves, t.jobs.iter().map(|j| job_name(r, j)).collect())
+    };
+    of_place.map(one).collect()
+}
+
+/// A job that waited for a place: whether its machine had room is read from the run's own records, for just that time.
+#[test]
+fn a_wait_for_a_machine_is_advice_only_when_its_curve_shows_room_in_just_that_time() {
+    use super::advice::What;
+    let (last, holder) = ("crate (windows-latest)", "11:14:14");
+    let machine = || "runner-3".into();
+    let room = waited_on_runner_3("11:12:14", holder, |_| ());
+    assert_eq!(
+        chain(&room).last().unwrap(),
+        &(last, "120 s for a place: dev-tool-prebuild (windows-latest)".to_string())
+    );
+    assert_eq!(places(&room), [(What::Place(machine()), Ok(115), vec![last])]);
+    // Ten seconds more, and the machine was full when the wait began.
+    let full = waited_on_runner_3("11:12:00", holder, |_| ());
+    assert_eq!(places(&full), []);
+    // Without its records the machine has no curve, and that is not one without work.
+    let blind = waited_on_runner_3("11:12:14", holder, without_records);
+    let why = "none of its jobs has a record that says it".to_string();
+    assert_eq!(places(&blind), [(What::PlaceNotKnown(machine()), Err(why), vec![last])]);
+}
+
+/// Nobody that was read left the place: then the run played again ends too early, and "nothing would have helped" is no answer.
+#[test]
+fn a_wait_that_no_job_explains_is_not_said_to_be_nothing() {
+    let no_logs = |f: &mut Fake| {
+        let all = std::fs::read_to_string(folder(PASSED).join(format!("jobs-{PASSED}.json"))).unwrap();
+        let all: Value = serde_json::from_str(&all).unwrap();
+        for j in all["jobs"].as_array().unwrap() {
+            f.forget_log(j["id"].as_u64().unwrap());
+        }
+    };
+    let r = waited_on_runner_3("11:12:14", "11:05:47", no_logs);
+    let (_, why) = chain(&r).pop().unwrap();
+    assert_eq!(why, "120 s for a place: no job that was read left the machine then");
+    let advice = r.advice.as_ref().unwrap();
+    let why = "worked out again, this run ends 2.0 min from its real end";
+    assert_eq!(advice.faster, Some(Err(why.into())));
+    // The job that left the place is known here, and the wait was a real one: the machine was full.
+    let r = waited_on_runner_3("11:12:00", "11:14:14", no_logs);
+    assert_eq!(r.advice.as_ref().unwrap().faster, Some(Ok(Vec::new())), "control");
+}
+
+/// Of a job that ran nobody can say what it would have done earlier when its start or its machine is not known.
+#[test]
+fn without_the_start_or_the_machine_of_one_job_there_is_no_advice() {
+    let name = "crate (macos-latest)";
+    for field in ["started_at", "runner_name"] {
+        let r = with_job(PASSED, name, |j| j[field] = Value::Null);
+        assert!(r.chain.is_ok(), "control: {field}");
+        let why = r.advice.unwrap().faster.unwrap().unwrap_err();
+        assert!(why.as_str().starts_with(&format!("{name}: ")), "{field}: {why:?}");
+    }
+}
+
+/// The recorded run where the record of the job "crate (ubuntu-latest, 2/3)" also holds the files of the first part, as `change` leaves them.
+fn with_the_first_parts_record(change: impl Fn(&str, Vec<u8>) -> Vec<u8>) -> Report {
+    use crate::ci_runs::artifact::{unzip_one, zip_names};
+    use crate::ci_runs::{job_record::RECORD_FILE, testutil::zip_of_all};
+    let files = |id: u64| -> Vec<(String, Vec<u8>)> {
+        let hex = std::fs::read_to_string(folder(PASSED).join(format!("artifact-{id}.zip.hex"))).unwrap();
+        let zip = crate::ci_runs::record::unhex(&hex).unwrap();
+        let read = |n: String| (n.clone(), unzip_one(&zip, &n, 64 << 20).unwrap());
+        zip_names(&zip).unwrap().into_iter().map(read).collect()
+    };
+    let (first, second) = (124_825, 124_823);
+    let more = files(first).into_iter().filter(|(n, _)| n != RECORD_FILE);
+    let all: Vec<_> = files(second)
+        .into_iter()
+        .chain(more.map(|(n, b)| (n.clone(), change(&n, b))))
+        .collect();
+    let all: Vec<_> = all.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+    let mut f = server(PASSED, |_| {});
+    f.zip(&format!("{API}/actions/artifacts/{second}/zip"), zip_of_all(&all, true));
+    ask(&mut f, PASSED)
+}
+
+/// Two jobs with the same steps and the same input did them twice, and a record that is not whole is not counted as compared.
+#[test]
+fn work_that_two_jobs_did_with_one_input_is_named_from_their_records() {
+    let of = |r: &Report| {
+        let a = r.advice.clone().unwrap();
+        let again = a.again.iter().map(|a| a.what.as_str().to_string());
+        (again.collect::<Vec<_>>(), (a.records.read, a.records.of))
+    };
+    let none = ask(&mut server(PASSED, |_| {}), PASSED);
+    assert_eq!(of(&none), (Vec::new(), (18, 18)), "control");
+    let twice = with_the_first_parts_record(|_, b| b);
+    let (again, share) = of(&twice);
+    assert!(!again.is_empty() && share == (18, 18), "{again:?} {share:?}");
+    let cut = with_the_first_parts_record(|n, b| match n.contains("/programs-1976-") {
+        true => b[..b.len() / 2].to_vec(),
+        false => b,
+    });
+    assert_eq!(of(&cut).1, (17, 18));
 }
