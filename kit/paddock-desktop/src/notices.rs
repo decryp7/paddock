@@ -286,9 +286,8 @@ fn clicked(click: Click, cx: &mut App) {
     let there = notices.centre.find(click.notice);
     let acts = match (click.target, &there) {
         (Target::Button(slot), Some(_)) => act(click.notice, slot, cx),
-        // The held ones are in the list, and this one has said all it had to.
+        // The held ones are in the list.
         (Target::Toast, Some(notice)) if notice.cause == DIGEST_CAUSE && notices.program.list.is_some() => {
-            notices.centre.dismiss("", notice.id);
             let program = notices.program.clone();
             program.list.iter().for_each(|show| show(cx));
             true

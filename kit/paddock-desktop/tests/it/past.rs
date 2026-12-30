@@ -24,10 +24,13 @@ const ALWAYS: Duration = Duration::from_secs(60);
 /// A window with the list, while the person is there.
 struct Main {
     list: Option<Entity<List>>,
+    /// How often it was drawn.
+    drawn: Rc<Cell<u32>>,
 }
 
 impl Render for Main {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.drawn.set(self.drawn.get() + 1);
         Frame::new("Test").child(div().size_full().children(self.list.clone()))
     }
 }
@@ -67,7 +70,10 @@ impl App {
         let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
             notices::start(program, toaster, cx);
             drop(windows::show("main", window_options(), cx, move |_, cx| {
-                let main = cx.new(|_| Main { list: None });
+                let main = cx.new(|_| Main {
+                    list: None,
+                    drawn: Rc::default(),
+                });
                 made.set(Some(main.clone()));
                 main
             }));
@@ -112,6 +118,14 @@ impl App {
 
     fn say(&self, cause: &str) {
         self.post(message(cause));
+    }
+
+    /// Does it, and tells whether the window was drawn for it.
+    fn draws(&self, does: impl FnOnce()) -> bool {
+        let drawn = self.cx.read(|cx| self.main.read(cx).drawn.clone());
+        let before = drawn.get();
+        does();
+        drawn.get() > before
     }
 
     /// The numbers of the messages in the list, from the top.
@@ -172,7 +186,7 @@ fn a_message_can_be_acted_on_and_removed_alone_or_with_all(cx: &mut TestAppConte
     assert_eq!(app.listed(), [3, 1]);
     assert!(!app.page.shows("notice-card-2"), "it leaves the corner too");
     // A quiet one is only here.
-    app.post(message("quiet").quiet());
+    assert!(app.draws(|| app.post(message("quiet").quiet())), "an open list shows it at once");
     assert_eq!(app.listed(), [4, 3, 1]);
     app.page.click("list-clear");
     assert!(app.listed().is_empty() && app.page.shows("list-empty") && !app.page.shows("notices"));
@@ -208,8 +222,11 @@ fn what_was_held_back_leads_to_the_list(cx: &mut TestAppContext) {
         app.say(cause);
     }
     app.settings.set(OsSettings::default());
-    app.cx.executor().advance_clock(ALWAYS);
-    app.cx.run_until_parked();
+    let ends = || {
+        app.cx.executor().advance_clock(ALWAYS);
+        app.cx.run_until_parked();
+    };
+    assert!(app.draws(ends));
     let shown = app.system.shown();
     assert_eq!(shown[0].title, "2 notifications held during quiet hours");
     app.come();

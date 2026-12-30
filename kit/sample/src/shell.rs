@@ -49,17 +49,14 @@ impl Main {
         })
         .detach();
         cx.observe_global::<ShowPast>(Self::show_past).detach();
-        let mut main = Self {
+        Self {
             page: cx.new(|cx| Page::new(window, cx)),
             tables: cx.new(Tables::new),
             charts: cx.new(Charts::new),
             past: None,
             place: Place::Parts,
             said: Opened::text(cx),
-        };
-        // This window may have opened for it.
-        main.show_past(cx);
-        main
+        }
     }
 
     fn show_past(&mut self, cx: &mut Context<Self>) {
