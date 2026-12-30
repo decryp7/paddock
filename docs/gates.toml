@@ -555,6 +555,11 @@ id = "C91"
 commit = "c8b512db61"
 moved_to = "the bundler of the GPUI apps, the only way to make an installer: it uses the shared installer parts itself (roadmap 1597)"
 
+[[retired]]
+id = "C135"
+commit = "this branch (refactor/web-out-ui, roadmap 1706)"
+moved_to = "nothing: it read calls of installLeakDetector (@decryp7/paddock-ui/testing) in the page specs, and both are gone"
+
 [[report_only]]
 id = "C174"
 reason = "Report-only until 2027-01-06 (decision 932 of 2026-12-23; the end date is the marker at `mode` in tools/paddock-dev/src/check/c174.rs, which the nightly files as a fix item when it passes): 62 findings in 30 files, each fixture moves to git_fixture::template or the check is deleted. A fn in test code (a tests folder, tests.rs, testutil*.rs or a cfg(test) item) with six or more git starts (Command::new(\"git\") or a git, run_git, git_ok, git_in, git_out call) that does not use paddock_testkit::git_fixture is a per-test repository builder (rule 102). No baseline file (ER-46); a baseline needs the user's approval. Positive control in the check and tests/it/check_c174.rs"

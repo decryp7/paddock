@@ -82,7 +82,6 @@ test('allow list: a whole float count is its integer, as the Rust host reads it'
  */
 const SAMPLE = {
   C30: ['crates/a/tests/t.rs', '#[test]\nfn t() {\n    let s = std::time::Instant::now();\n    assert!(s.elapsed() < std::time::Duration::from_secs(1));\n}\n'],
-  C135: ['apps/a/src/x.spec.ts', "installLeakDetector({ mode: 'off' });\n"],
 };
 const users = checks.filter((c) => c.allowList);
 
@@ -99,9 +98,9 @@ test('allow list: the reader reads and parses the file once, and a file it could
   assert.deepEqual(l.warnings().map((f) => f.message), ['stale allow entry (a/b.rs: needle) matches no site', 'stale allow entry (a/gone.rs: needle) matches no site']);
 });
 
-test('allow list: every check that reads one has a sample here, and C30 and C135 read one (C131 is Rust-only since pair P3)', () => {
+test('allow list: every check that reads one has a sample here, and C30 reads one (C131 is Rust-only since pair P3)', () => {
   assert.deepEqual(users.map((c) => c.id).filter((id) => !SAMPLE[id]), []);
-  assert.deepEqual(users.map((c) => c.id), ['C30', 'C135']);
+  assert.deepEqual(users.map((c) => c.id), ['C30']);
 });
 
 test('allow list: a broken allow file is one unwaivable check-broken finding and nothing else, for every check that reads one', async () => {
@@ -128,80 +127,83 @@ test('allow list: a file the check cannot read is a not-measured error at that f
   }
 });
 
-// ---- the list only shrinks: every entry, counted `count` times, against the merge base (the reader's own growth rule, driven here through C135, the one check left on the JavaScript host that reads a list) ----
+// ---- the list only shrinks: every entry, counted `count` times, against the merge base (the reader's own growth rule, driven here through C30, the one check left on the JavaScript host that reads a list) ----
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 
+const SITE = 'assert!(started.elapsed() < Duration::from_millis(5));';
+/** A Rust test file with `n` wall-clock assertions. */
+const rustTest = (n) => `#[test]\nfn t() {\n${`    ${SITE}\n`.repeat(n)}}\n`;
 const allowJson = (entries) => JSON.stringify({ allow: entries });
 const sh = (root, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: root, stdio: 'ignore' });
 /** A repository whose merge base (`main`) has the allow list `base` and whose `topic` commit has `now`. */
 function growthRepo(base, now) {
-  const SHELL = "installLeakDetector({ mode: 'off' });\n";
-  const root = makeApp({ 'conformance/c135-allow.json': allowJson(base), 'apps/a/src/ok.spec.ts': SHELL.repeat(3) });
+  const root = makeApp({ 'conformance/c30-allow.json': allowJson(base), 'apps/a/tests/ok.rs': rustTest(3) });
   sh(root, 'init', '-q', '-b', 'main');
   sh(root, 'add', '.');
   sh(root, 'commit', '-q', '-m', 'base');
   sh(root, 'checkout', '-q', '-b', 'topic');
-  writeFileSync(join(root, 'conformance/c135-allow.json'), allowJson(now));
+  writeFileSync(join(root, 'conformance/c30-allow.json'), allowJson(now));
   sh(root, 'commit', '-q', '-a', '--allow-empty', '-m', 'topic');
   return root;
 }
-const ok = (count) => ({ path: 'apps/a/src/ok.spec.ts', site: "mode: 'off'", reason: 'baseline: opt-outs that were there before the list', count });
-const grew = async (root) => (await findingsOf('C135', root, { options: { baseRef: 'main' } })).filter((f) => /allow list (grew|.s shrink-only)/.test(f.message));
+const ok = (count) => ({ path: 'apps/a/tests/ok.rs', site: SITE, reason: 'baseline: assertions that were there before the list', count });
+const grew = async (root) => (await findingsOf('C30', root, { options: { baseRef: 'main' } })).filter((f) => /allow list (grew|.s shrink-only)/.test(f.message));
 
 test('allow list growth: an unchanged or shrunk list says nothing, a raised count or a new entry is one unwaivable finding at the allow file', async () => {
   assert.deepEqual(await grew(growthRepo([ok(3)], [ok(3)])), []);
   assert.deepEqual(await grew(growthRepo([ok(3)], [ok(2)])), [], 'a lowered count is shrinking');
   const raised = await grew(growthRepo([ok(2)], [ok(3)]));
-  assert.deepEqual(raised.map((f) => [f.file, f.line, f.unwaivable]), [['conformance/c135-allow.json', 1, true]]);
-  assert.match(raised[0].message, /the allow list grew: 1 entry is \(counting each `count`\) not in conformance\/c135-allow\.json at the merge base [0-9a-f]{9}; it may only shrink/);
-  const added = await grew(growthRepo([ok(1)], [ok(1), { ...ok(2), site: 'skip:' }]));
+  assert.deepEqual(raised.map((f) => [f.file, f.line, f.unwaivable]), [['conformance/c30-allow.json', 1, true]]);
+  assert.match(raised[0].message, /the allow list grew: 1 entry is \(counting each `count`\) not in conformance\/c30-allow\.json at the merge base [0-9a-f]{9}; it may only shrink/);
+  const added = await grew(growthRepo([ok(1)], [ok(1), { ...ok(2), site: 'assert!(another());' }]));
   assert.match(added[0].message, /grew: 2 entries are/);
   assert.match(added[0].fix, /user's approval/);
 });
 
-/** `growthRepo`'s listed file moved by `git mv` to apps/a/src/moved.spec.ts on the topic commit, whose allow list is `now` (a function of the entry). */
-function movedRepo(now, extraLine = '') {
+/** `growthRepo`'s listed file moved by `git mv` to apps/a/tests/moved.rs on the topic commit, whose allow list is `now` (a function of the entry). */
+function movedRepo(now, sites = 3) {
   const root = growthRepo([ok(3)], [ok(3)]);
-  sh(root, 'mv', 'apps/a/src/ok.spec.ts', 'apps/a/src/moved.spec.ts');
-  writeFileSync(join(root, 'conformance/c135-allow.json'), allowJson(now));
-  if (extraLine) writeFileSync(join(root, 'apps/a/src/moved.spec.ts'), `installLeakDetector({ mode: 'off' });\n`.repeat(3) + extraLine);
+  sh(root, 'mv', 'apps/a/tests/ok.rs', 'apps/a/tests/moved.rs');
+  writeFileSync(join(root, 'conformance/c30-allow.json'), allowJson(now));
+  if (sites !== 3) writeFileSync(join(root, 'apps/a/tests/moved.rs'), rustTest(sites));
   sh(root, 'commit', '-q', '-a', '-m', 'move');
   return root;
 }
-const errorsOf = async (root) => (await findingsOf('C135', root, { options: { baseRef: 'main' } })).filter((f) => f.severity === 'error');
-const moved = (e) => ({ ...e, path: 'apps/a/src/moved.spec.ts' });
+/** The sites no entry covers and the list's growth; C30 reports both as warnings until it blocks. */
+const openOf = async (root) => (await findingsOf('C30', root, { options: { baseRef: 'main' } })).filter((f) => /asserts on the wall clock|allow list grew/.test(f.message));
+const moved = (e) => ({ ...e, path: 'apps/a/tests/moved.rs' });
 
 test('allow list rename: an entry follows its file when git sees a pure move, whether or not it was rewritten; a rewrite is not growth (ER-21)', async () => {
   const unrewritten = movedRepo([ok(3)]);
-  assert.deepEqual(await errorsOf(unrewritten), [], 'the old path still counts for the new file');
-  const said = (await findingsOf('C135', unrewritten, { options: { baseRef: 'main' } })).map((f) => f.message);
-  assert.ok(said.some((m) => /follows its file, which moved to apps\/a\/src\/moved\.spec\.ts/.test(m)), 'and the warning asks for the rewrite');
-  assert.deepEqual(await errorsOf(movedRepo([moved(ok(3))])), [], 'a rewritten entry is not growth');
+  assert.deepEqual(await openOf(unrewritten), [], 'the old path still counts for the new file');
+  const said = (await findingsOf('C30', unrewritten, { options: { baseRef: 'main' } })).map((f) => f.message);
+  assert.ok(said.some((m) => /follows its file, which moved to apps\/a\/tests\/moved\.rs/.test(m)), 'and the warning asks for the rewrite');
+  assert.deepEqual(await openOf(movedRepo([moved(ok(3))])), [], 'a rewritten entry is not growth');
 });
 
 test('allow list rename: a moved file that gains an offending line still fails, and a new entry is still growth', async () => {
-  const more = await errorsOf(movedRepo([moved(ok(3))], "installLeakDetector({ mode: 'off' });\n"));
-  assert.equal(more.length, 1, 'the fourth opt-out is beyond the entry count');
-  const added = await errorsOf(movedRepo([moved(ok(3)), { ...moved(ok(1)), site: 'skip:' }]));
-  assert.ok(added.some((f) => /the list grew: `skip:`/.test(f.message)), 'a new entry needs the user even beside a move');
+  const more = await openOf(movedRepo([moved(ok(3))], 4));
+  assert.equal(more.length, 1, 'the fourth site is beyond the entry count');
+  const added = await openOf(movedRepo([moved(ok(3)), { ...moved(ok(1)), site: 'assert!(another());' }]));
+  assert.ok(added.some((f) => /the allow list grew: 1 entry is/.test(f.message)), 'a new entry needs the user even beside a move');
 });
 
 test('allow list growth: a list new at the merge base is an empty base, so its entries are growth (ER-46); a fixture folder without .git and an unmeasurable base are not', async () => {
-  const first = makeApp({ 'apps/a/src/ok.spec.ts': 'x\n', 'conformance/.keep': '' });
+  const first = makeApp({ 'apps/a/tests/ok.rs': 'x\n', 'conformance/.keep': '' });
   sh(first, 'init', '-q', '-b', 'main');
   sh(first, 'add', '.');
   sh(first, 'commit', '-q', '-m', 'main: no list');
   sh(first, 'checkout', '-q', '-b', 'topic');
-  writeFileSync(join(first, 'conformance/c135-allow.json'), allowJson([ok(3)]));
+  writeFileSync(join(first, 'conformance/c30-allow.json'), allowJson([ok(3)]));
   sh(first, 'add', '.');
   sh(first, 'commit', '-q', '-m', 'topic: the list appears with 3 entries');
   const intro = await grew(first);
   assert.equal(intro.length, 1, 'a new list is growth');
   assert.match(intro[0].message, /the allow list grew: 3 entries are/);
-  assert.deepEqual(await grew(makeApp({ 'conformance/c135-allow.json': allowJson([ok(3)]) })), [], 'no .git: nothing to compare, nothing said');
+  assert.deepEqual(await grew(makeApp({ 'conformance/c30-allow.json': allowJson([ok(3)]) })), [], 'no .git: nothing to compare, nothing said');
   const none = growthRepo([ok(1)], [ok(1)]);
-  const w = (await findingsOf('C135', none, { options: { baseRef: 'no-such-ref' } })).filter((f) => /allow list's shrink-only rule is not enforced/.test(f.message));
+  const w = (await findingsOf('C30', none, { options: { baseRef: 'no-such-ref' } })).filter((f) => /allow list's shrink-only rule is not enforced/.test(f.message));
   assert.equal(w.length, 1, 'a checkout where git cannot give a base says so, never silence');
 });
 
@@ -211,19 +213,19 @@ import { hasTheLastWord, isCi, targetRef } from '../src/util/baseline.mjs';
 
 /** main has the list `base`; `train` (off main) has `trainList`; `member` (off train) has `memberList`. */
 function trainRepo(base, trainList, memberList) {
-  const root = makeApp({ 'conformance/c135-allow.json': allowJson(base), 'apps/a/src/ok.spec.ts': "installLeakDetector({ mode: 'off' });\n".repeat(4) });
+  const root = makeApp({ 'conformance/c30-allow.json': allowJson(base), 'apps/a/tests/ok.rs': rustTest(4) });
   sh(root, 'init', '-q', '-b', 'main');
   sh(root, 'add', '.');
   sh(root, 'commit', '-q', '-m', 'main');
   sh(root, 'checkout', '-q', '-b', 'train');
-  writeFileSync(join(root, 'conformance/c135-allow.json'), allowJson(trainList));
+  writeFileSync(join(root, 'conformance/c30-allow.json'), allowJson(trainList));
   sh(root, 'commit', '-q', '-a', '-m', 'train member 1');
   sh(root, 'checkout', '-q', '-b', 'member');
-  writeFileSync(join(root, 'conformance/c135-allow.json'), allowJson(memberList));
+  writeFileSync(join(root, 'conformance/c30-allow.json'), allowJson(memberList));
   sh(root, 'commit', '-q', '-a', '--allow-empty', '-m', 'member');
   return root;
 }
-const growthOn = async (root, baseRef) => (await findingsOf('C135', root, { options: { baseRef } })).filter((f) => /allow list grew/.test(f.message));
+const growthOn = async (root, baseRef) => (await findingsOf('C30', root, { options: { baseRef } })).filter((f) => /allow list grew/.test(f.message));
 
 test('target ref: the train\'s own entries are not growth of a member branch measured against the train, but are against main', async () => {
   const root = trainRepo([ok(1)], [ok(3)], [ok(3)]);
@@ -282,7 +284,7 @@ test('target ref: an empty PADDOCK_BASE_REF or run ref is unset', () => {
 
 test('allow list growth: a target ref that cannot be seen is a warning locally and a not-measured error in CI (ADR 0089)', async () => {
   const root = growthRepo([ok(1)], [ok(1)]);
-  const said = async (ci) => (await findingsOf('C135', root, { options: { baseRef: 'no-such-ref', ci } })).filter((f) => /allow list's shrink-only rule/.test(f.message));
+  const said = async (ci) => (await findingsOf('C30', root, { options: { baseRef: 'no-such-ref', ci } })).filter((f) => /allow list's shrink-only rule/.test(f.message));
   const local = await said(false);
   assert.deepEqual(local.map((f) => [f.severity, f.unwaivable ?? false]), [['warn', false]]);
   const ci = await said(true);
@@ -316,14 +318,14 @@ test('allow list growth: a target ref that cannot be seen is a warning locally a
 });
 
 test('allow list growth: a base in another form says why, with its own fix', async () => {
-  const root = makeApp({ 'conformance/c135-allow.json': JSON.stringify({ allow: [{ path: 'apps/a/src/ok.spec.ts', reason: 'an older entry without a site' }] }), 'apps/a/src/ok.spec.ts': 'x\n' });
+  const root = makeApp({ 'conformance/c30-allow.json': JSON.stringify({ allow: [{ path: 'apps/a/tests/ok.rs', reason: 'an older entry without a site' }] }), 'apps/a/tests/ok.rs': 'x\n' });
   sh(root, 'init', '-q', '-b', 'main');
   sh(root, 'add', '.');
   sh(root, 'commit', '-q', '-m', 'old');
   sh(root, 'checkout', '-q', '-b', 'topic');
-  writeFileSync(join(root, 'conformance/c135-allow.json'), allowJson([ok(1)]));
+  writeFileSync(join(root, 'conformance/c30-allow.json'), allowJson([ok(1)]));
   sh(root, 'commit', '-q', '-a', '-m', 'new');
-  const w = (await findingsOf('C135', root, { options: { baseRef: 'main' } })).filter((f) => /allow list's shrink-only rule is not enforced/.test(f.message));
+  const w = (await findingsOf('C30', root, { options: { baseRef: 'main' } })).filter((f) => /allow list's shrink-only rule is not enforced/.test(f.message));
   assert.equal(w.length, 1);
   assert.match(w[0].message, /cannot be parsed: .*every entry needs a path, a site/);
   assert.match(w[0].fix, /Compare the two by hand/);

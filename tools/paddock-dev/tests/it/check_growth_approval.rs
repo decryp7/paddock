@@ -325,7 +325,7 @@ fn a_digest_of_other_additions_a_wrong_count_a_line_that_is_not_the_users_or_ano
     }
 }
 
-/// The JavaScript host (`conformance/src/util/baseline.mjs`, which still blocks C71, C104, C115, C135 and its C139 in CI's conformance
+/// The JavaScript host (`conformance/src/util/baseline.mjs`, which still blocks C71, C104, C115 and its C139 in CI's conformance
 /// line) reads the same `[[register_growth]]` entries with the same digest: for each case both readers agree on whether the user's entry
 /// approves the additions, and on the digest itself (keys with a NUL, and an astral and a BMP character whose byte order differs from
 /// their UTF-16 order).

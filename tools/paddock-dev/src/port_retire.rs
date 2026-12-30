@@ -66,7 +66,7 @@ pub fn tooling_files(t: &dyn Tree, olds: &[String], apply: bool) -> Result<Vec<F
     drop_allow(t, TOOLING, "tooling-files", olds, apply, 2)
 }
 
-/// Every `conformance/c<n>-allow.json` (c186, c131, c135, c140, c30...): the same shape, the same rule.
+/// Every `conformance/c<n>-allow.json` (c186, c131, c140, c30...): the same shape, the same rule.
 pub fn allow_lists(t: &dyn Tree, olds: &[String], apply: bool) -> Result<Vec<Finding>, CliError> {
     let mut out = vec![];
     for f in t

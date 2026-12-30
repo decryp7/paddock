@@ -116,7 +116,6 @@ The check index (generated from each module's id, title, scope, mode and needs):
 | C116 | Every generated or pinned file is covered by the generator registry | root | gate | all |
 | C117 | steps that run after a failure also stop when the job setup failed | root | gate | all |
 | C128 | Tests take a recorded pid's identity through the kit, never ProcessId::of | root | gate | all |
-| C135 | The test leak detector is switched off only where listed | root | gate | all |
 | C143 | A spawned program is never a join with a relative first part | root | gate | all |
 | C169 | A file is written whole through paddock_env::write_atomic, never a hand-written temporary file and rename | root | gate | all |
 | C171 | Rust tests build absolute paths with paddock_testkit::path, never from a Unix-style literal | root | gate | all |

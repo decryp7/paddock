@@ -18,7 +18,6 @@ import C115 from './C115-scoped-cleanup.mjs';
 import C116 from './C116-generator-registry.mjs';
 import C117 from './C117-job-abort-guard.mjs';
 import C128 from './C128-recorded-pid.mjs';
-import C135 from './C135-leak-detector-opt-outs.mjs';
 import C143 from './C143-spawn-joined-path.mjs';
 import C169 from './C169-write-atomic.mjs';
 import C171 from './C171-abs-path-literals.mjs';
