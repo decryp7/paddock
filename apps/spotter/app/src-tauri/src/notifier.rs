@@ -289,7 +289,7 @@ mod tests {
             toasts,
             opened,
             Http::new("test").unwrap(),
-            PathBuf::from("/nonexistent-default"),
+            PathBuf::from("no-such-default"),
         )
     }
 
@@ -333,7 +333,7 @@ mod tests {
     #[tokio::test]
     async fn the_download_folder_falls_back_to_the_default() {
         let n = notifier(Arc::new(Opened::default()), Arc::new(Toasts::default()));
-        assert_eq!(n.folder_for("  "), PathBuf::from("/nonexistent-default"));
+        assert_eq!(n.folder_for("  "), PathBuf::from("no-such-default"));
         assert_eq!(n.folder_for("/data/in"), PathBuf::from("/data/in"));
     }
 
