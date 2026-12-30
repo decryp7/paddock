@@ -6,7 +6,7 @@ extern crate paddock_kit as gpui;
 use gpui::test_support::image::RgbaImage;
 use gpui::test_support::pictures::{NotMeasured, Studio, compare, difference, run, storing};
 use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Shade, Theme};
-use gpui::{AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div};
+use gpui::{AppContext, Context, IntoElement, MouseButton, ParentElement, Render, Styled, Window, div};
 use paddock_desktop::dialogs::{Choice, Question, ask, blocking};
 use paddock_desktop::dock::{self, Dock};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
@@ -29,6 +29,7 @@ fn main() {
             ),
             ("the_menu_bar_in_a_window_looks_as_stored", the_menu_bar_in_a_window_looks_as_stored),
             ("the_tables_look_as_stored", the_tables_look_as_stored),
+            ("a_menu_of_a_table_looks_as_stored", a_menu_of_a_table_looks_as_stored),
             ("the_workbench_looks_as_stored", the_workbench_looks_as_stored),
             ("the_popover_looks_as_stored", the_popover_looks_as_stored),
             ("the_settings_look_as_stored", the_settings_look_as_stored),
@@ -128,6 +129,30 @@ fn the_menu_bar_in_a_window_looks_as_stored() -> Result<(), NotMeasured> {
     is_as_stored("menu", &studio.picture(window)?)
 }
 
+/// The four looks, and how a picture of each is called.
+fn looks() -> [(&'static str, Look); 4] {
+    let dark = Look::new(Accent::GRAPHITE);
+    let of = |scheme, contrast| Look { scheme, contrast, ..dark };
+    [
+        ("", dark),
+        ("-light", of(Scheme::Light, Contrast::Standard)),
+        ("-contrast", of(Scheme::Dark, Contrast::More)),
+        ("-contrast-light", of(Scheme::Light, Contrast::More)),
+    ]
+}
+
+/// The menu of the columns, with ticks.
+fn a_menu_of_a_table_looks_as_stored() -> Result<(), NotMeasured> {
+    for (end, look) in looks() {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        let window = studio.open(1000.0, 420.0, |_, cx| cx.new(Tables::new));
+        studio.picture(window)?;
+        studio.click_with(MouseButton::Right, window, 300.0, 73.0);
+        is_as_stored(&format!("table-menu{end}"), &studio.picture(window)?)?;
+    }
+    Ok(())
+}
+
 fn the_tables_look_as_stored() -> Result<(), NotMeasured> {
     let dark = Look::new(Accent::GRAPHITE);
     let light = Look {
@@ -207,10 +232,21 @@ fn the_workbench_looks_as_stored() -> Result<(), NotMeasured> {
 
 /// With a value that is refused, one that needs a new start, and one that is back at its default.
 fn the_settings_look_as_stored() -> Result<(), NotMeasured> {
-    for (end, theme) in [("", "dark"), ("-light", "light")] {
+    for (end, theme, contrast) in [
+        ("", "dark", "standard"),
+        ("-light", "light", "standard"),
+        ("-contrast", "dark", "more"),
+        ("-contrast-light", "light", "more"),
+    ] {
         let mut studio = Studio::new(Look::new(Accent::GRAPHITE), gpui::assets::Assets);
         studio.update(paddock_sample::settings::start).unwrap();
-        studio.update(|cx| drop(settings::change("pd.appearance", json!({ "theme": theme }), cx)));
+        studio.update(|cx| {
+            drop(settings::change(
+                "pd.appearance",
+                json!({ "theme": theme, "contrast": contrast }),
+                cx,
+            ))
+        });
         studio.update(|cx| drop(settings::change("measuring", json!({ "readers": 8, "disks": true }), cx)));
         studio.update(|cx| drop(settings::show(cx)));
         let window = studio.update(|cx| windows::get("settings", cx)).unwrap();

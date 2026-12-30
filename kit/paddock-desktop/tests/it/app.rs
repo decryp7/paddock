@@ -1,5 +1,5 @@
 use gpui::test_support::{Page, start};
-use gpui::theme::{Accent, Density, Look, Theme};
+use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Theme};
 use gpui::{App, AppContext, Context, IntoElement, Render, TestAppContext, Window, div};
 use paddock_desktop::app::lifecycle::PreviousRun;
 use paddock_desktop::app::{self, Open, Program, Spec};
@@ -7,6 +7,7 @@ use paddock_desktop::frame::window_options;
 use paddock_desktop::instance::{Asked, InstanceError};
 use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::settings;
+use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Memory, QUIT_ID, TrayView, item};
 use paddock_desktop::windows::{self, Showing};
 use paddock_env::{AppDirs, AppId, MapVars, Os};
@@ -22,6 +23,12 @@ const SPEC: Spec = Spec {
     version: "1.2.3",
     accent: Accent::GRAPHITE,
     schemes: &["kit-test"],
+};
+
+/// The system that the programs of these tests ask.
+const DARK: Seen = Seen {
+    scheme: Scheme::Dark,
+    contrast: Contrast::More,
 };
 
 struct Content;
@@ -67,8 +74,10 @@ fn run_with(
     let heard = Heard::default();
     let hear = heard.clone();
     let cx = start(cx, Look::new(SPEC.accent), |cx| {
+        let system = system::pretended(DARK, cx);
         let started = program.go_on(
             SPEC,
+            system,
             begin,
             move |open, cx| {
                 hear.borrow_mut().push(open);
@@ -141,6 +150,8 @@ fn a_program_in_safe_mode_leaves_the_layout_and_the_settings_alone(cx: &mut Test
             settings::start(Arc::new(settings), |_| {}, cx);
             Ok(Some(layout::show_window("main", sizes, cx, |_, cx| cx.new(|_| Content))))
         });
+        let look = cx.read(|cx| Theme::get(cx).look);
+        assert_eq!((look.scheme, look.contrast), (DARK.scheme, DARK.contrast), "as the system says");
         let main = cx.read(|cx| windows::get("main", cx)).unwrap();
         Page::new("main", main, &cx).resize(700.0, 500.0);
         cx.update(|cx| {

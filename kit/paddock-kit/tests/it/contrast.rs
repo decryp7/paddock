@@ -115,6 +115,22 @@ fn the_formulas_give_the_published_values() {
     );
 }
 
+/// A menu is told from the card under it, and what it says can be read. In more contrast ours have an edge too, and GPUI Kit's own another fill.
+#[test]
+fn a_menu_is_told_from_the_card_in_more_contrast() {
+    for (scheme, t) in all().filter(|((_, contrast), _)| *contrast == Contrast::More) {
+        let (c, menu) = (t.colors, t.menu_fill());
+        let card = plain(c.surface_1);
+        // Opaque, so it is as strong on everything.
+        at_least(3.0, contrast(plain(c.hairline), card), "a thin line", scheme);
+        at_least(3.0, contrast(plain(c.border_strong), card), "the edge of a menu", scheme);
+        at_least(1.2, contrast(plain(menu), card), "the fill of a menu", scheme);
+        for (limit, front, what) in [(7.0, c.text, "text"), (4.5, c.text_muted, "keys"), (4.5, c.danger, "deletes")] {
+            at_least(limit, contrast(on(front, menu), plain(menu)), what, scheme);
+        }
+    }
+}
+
 #[test]
 fn text_can_be_read() {
     for (scheme, t) in all() {

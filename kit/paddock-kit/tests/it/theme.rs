@@ -66,7 +66,7 @@ fn more_contrast_makes_edges_and_quiet_text_stronger() {
         };
         let (usual, more) = (of(Contrast::Standard).colors, of(Contrast::More).colors);
         let want = Colors {
-            hairline: usual.border_strong,
+            hairline: usual.border_control,
             border_strong: usual.border_control,
             surface_3: usual.surface_1,
             text_subtle: usual.text_muted,

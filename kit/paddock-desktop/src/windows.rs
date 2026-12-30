@@ -84,8 +84,9 @@ pub fn open<V: Render>(
 ) -> Task<Result<Opened<V>, OpenError>> {
     let opening = gpui::open_window(options, cx, move |window, cx| {
         without_animation(window);
-        crate::settings::follow_system(window);
-        build(window, cx)
+        let view = build(window, cx);
+        crate::settings::follow_system(&view, window, cx);
+        view
     });
     cx.spawn(async move |_| match opening.await {
         Ok((window, view)) => Ok(Opened { window, view }),

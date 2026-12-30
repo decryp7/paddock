@@ -14,7 +14,7 @@ use futures::future::Shared;
 use futures::{FutureExt, StreamExt};
 use gpui::text::t;
 use gpui::theme::{Contrast, Density, Look, Scheme, Theme, apply};
-use gpui::{App, AppContext, Global, SharedString, Size, Task, Window, WindowBounds, px, size};
+use gpui::{App, AppContext, Entity, Global, SharedString, Size, Task, Window, WindowBounds, px, size};
 use paddock_settings::shell::APPEARANCE;
 use paddock_settings::{ChangeSink, SetResult, Settings, SettingsChanged, SettingsError, SettingsOverview, SettingsSection};
 use serde_json::{Value, json};
@@ -142,19 +142,13 @@ pub(crate) fn settled(cx: &App) -> Shared<Task<()>> {
 }
 
 /// Stores in the section "Appearance" what this look has other than the windows now; they follow it. What stays the same isn't stored, so a
-/// theme that follows the system still does after a change of the density. The accent is the program's, and no setting.
+/// theme that follows the system still does after a change of the density. The accent is the program's, and no setting. The contrast is changed
+/// in the settings window only.
 pub fn change_look(look: Look, cx: &mut App) {
     let now = Theme::get(cx).look;
     let mut values = serde_json::Map::new();
     if look.scheme != now.scheme {
         values.insert("theme".into(), json!(look.scheme));
-    }
-    if look.contrast != now.contrast {
-        let name = match look.contrast {
-            Contrast::Standard => "standard",
-            Contrast::More => "more",
-        };
-        values.insert("contrast".into(), json!(name));
     }
     if look.density != now.density {
         values.insert("density".into(), json!(look.density));
@@ -223,7 +217,11 @@ pub(crate) fn follow_appearance(cx: &mut App) {
     }
 }
 
-/// For every window: the system may turn light or dark, or ask for more contrast, at any time.
-pub(crate) fn follow_system(window: &Window) {
+/// For every window: the system may turn light or dark, or ask for more contrast, at any time. Windows tells GPUI only of light and dark. So the
+/// system is asked again when the person comes back to the window from its settings.
+pub(crate) fn follow_system<V: 'static>(view: &Entity<V>, window: &mut Window, cx: &mut App) {
     window.observe_window_appearance(|_, cx| follow_appearance(cx)).detach();
+    view.update(cx, |_, cx| {
+        cx.observe_window_activation(window, |_, _, cx| follow_appearance(cx)).detach();
+    });
 }

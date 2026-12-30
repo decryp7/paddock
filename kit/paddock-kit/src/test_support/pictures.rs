@@ -75,9 +75,14 @@ impl Studio {
     }
 
     /// Clicks a place in a window that was drawn.
-    #[expect(clippy::expect_used, reason = "a test ends at its first fault")]
     pub fn click(&mut self, window: AnyWindowHandle, x: f32, y: f32) {
-        let (position, button, modifiers) = (point(px(x), px(y)), MouseButton::Left, Modifiers::default());
+        self.click_with(MouseButton::Left, window, x, y);
+    }
+
+    /// As [`Self::click`], with this button.
+    #[expect(clippy::expect_used, reason = "a test ends at its first fault")]
+    pub fn click_with(&mut self, button: MouseButton, window: AnyWindowHandle, x: f32, y: f32) {
+        let (position, modifiers) = (point(px(x), px(y)), Modifiers::default());
         let down = MouseDownEvent {
             position,
             button,

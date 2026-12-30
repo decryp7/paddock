@@ -1,6 +1,6 @@
-use gpui::TestAppContext;
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Theme};
+use gpui::{TestAppContext, VisualTestContext};
 use paddock_desktop::settings::store::{ApplyError, EnumOption, FieldKind, SectionOwner, SettingField, Settings, SettingsSection, section};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::{dialogs, settings, windows};
@@ -300,7 +300,7 @@ fn the_title_bars_own_button_asks_too(cx: &mut TestAppContext) {
     let page = app.scan();
     write(&page, "scan.threads", "99");
     // With the system's own title bar there is no such button.
-    let mut bar = gpui::VisualTestContext::from_window(page.window(), &app.cx);
+    let mut bar = VisualTestContext::from_window(page.window(), &app.cx);
     let tiling = gpui::Tiling::default();
     bar.simulate_window_decorations_change(page.window(), gpui::Decorations::Client { tiling });
     page.click("close");
@@ -346,6 +346,25 @@ fn the_contrast_follows_the_system_unless_it_is_chosen(cx: &mut TestAppContext) 
         app.cx.run_until_parked();
         assert_eq!(contrast(), want, "{chosen}");
     }
+}
+
+/// The person comes back from the system's settings. Windows tells a program only of light and dark.
+#[gpui::test]
+fn a_window_that_gets_the_focus_has_the_look_of_now(cx: &mut TestAppContext) {
+    let app = App::in_memory(cx);
+    let page = app.shown();
+    VisualTestContext::from_window(page.window(), &app.cx).deactivate_window();
+    let more = Seen {
+        scheme: Scheme::Dark,
+        contrast: Contrast::More,
+    };
+    app.cx.update(|cx| system::pretend(more, cx));
+    app.cx.update(|cx| page.window().update(cx, |_, w, _| w.activate_window())).unwrap();
+    app.cx.run_until_parked();
+    assert_eq!(
+        (app.look().0, app.cx.read(|cx| Theme::get(cx).look.contrast)),
+        (Scheme::Dark, Contrast::More)
+    );
 }
 
 /// Whoever observes may itself make a change.

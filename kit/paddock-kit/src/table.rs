@@ -10,7 +10,7 @@ pub use scroll::{Scroll, THUMB};
 use crate::button::{Button, Kind, focus_ring};
 use crate::number::Region;
 use crate::text::t;
-use crate::theme::{TextSize, Theme};
+use crate::theme::{Contrast, TextSize, Theme};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClipboardItem, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable,
@@ -637,6 +637,9 @@ impl<R: Rows> Table<R> {
                 .px(px(2.0 * PAD))
                 .py(theme.space.s1)
                 .bg(theme.colors.surface_3)
+                .when(theme.look.contrast == Contrast::More, |d| {
+                    d.border_t_1().border_color(theme.colors.border_strong)
+                })
                 .text_color(theme.colors.text)
                 .child(said)
         });
@@ -931,7 +934,7 @@ impl<R: Rows> Render for Table<R> {
             let menu = anchored()
                 .position(*at)
                 .snap_to_window_with_margin(theme.space.s2)
-                .child(menu.clone());
+                .child(framed(menu.clone(), &theme));
             deferred(menu).with_priority(1)
         });
         text(theme.text.body)
@@ -960,4 +963,15 @@ impl<R: Rows> Render for Table<R> {
             )
             .children(menu)
     }
+}
+
+/// GPUI Kit draws a faint edge around a menu. In more contrast this one stands around it.
+fn framed(menu: Entity<PopupMenu>, theme: &Theme) -> Div {
+    let more = theme.look.contrast == Contrast::More;
+    div()
+        .debug_selector(|| "menu-frame".into())
+        .when(more, |d| {
+            d.border_1().border_color(theme.colors.border_strong).rounded(theme.radius.control)
+        })
+        .child(menu)
 }

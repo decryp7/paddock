@@ -5,7 +5,7 @@
 
 use crate::frame::{Frame, window_options};
 use crate::instance::{Asked, Claim, First, claim};
-use crate::system;
+use crate::system::{self, System};
 use crate::tray;
 use crate::windows::{self, Showing};
 use futures::StreamExt;
@@ -149,15 +149,17 @@ impl Program {
         Self::get(cx).is_some_and(|p| p.open.hidden) && tray::is_shown(cx)
     }
 
-    /// Makes this the running program: `start` shows its first window, and `open` hears what later starts were asked for. When `start` fails,
+    /// Makes this the running program, which looks as `system` says ([`system::real`]): `start` shows its first window, and `open` hears what later starts were asked for. When `start` fails,
     /// its error comes back, and a later start shows the reason again.
     pub fn go_on(
         mut self,
         spec: Spec,
+        system: System,
         start: impl FnOnce(&mut App) -> Result<Option<Showing>>,
         open: impl Fn(Open, &mut App) + 'static,
         cx: &mut App,
     ) -> Result<Option<Showing>> {
+        system::start(system, cx);
         let first = self.first.take();
         cx.set_global(self);
         let (told, mut held) = first.map(|First { told, held }| (told, held)).unzip();
@@ -213,8 +215,7 @@ pub fn run(
         let _ = tell.unbounded_send(urls);
     });
     app.run(move |cx| {
-        system::start(cx);
-        let started = begun.and_then(|program| program.go_on(spec, start, open.clone(), cx));
+        let started = begun.and_then(|program| program.go_on(spec, system::real(), start, open.clone(), cx));
         let showing = match started {
             Ok(showing) => showing,
             Err(e) => {

@@ -214,7 +214,7 @@ impl Colors {
     /// The same scheme with stronger edges, and with nothing that shines through (design guide, section 4).
     fn with_more_contrast(self) -> Self {
         Self {
-            hairline: self.border_strong,
+            hairline: self.border_control,
             border_strong: self.border_control,
             surface_3: self.surface_1,
             text_subtle: self.text_muted,
@@ -423,6 +423,23 @@ impl Theme {
             motion: t.motion,
         }
     }
+
+    /// The fill of a menu. In more contrast it differs from the card under it, because the edge that GPUI Kit draws is faint; it still lets
+    /// every text on it be read.
+    pub fn menu_fill(&self) -> Hsla {
+        match self.look.contrast {
+            Contrast::Standard => self.colors.surface_3,
+            Contrast::More => self.colors.surface_1.blend(self.colors.border_control.opacity(0.16)),
+        }
+    }
+
+    /// The row of a menu under the pointer.
+    fn menu_hover(&self) -> Hsla {
+        match self.look.contrast {
+            Contrast::Standard => self.colors.surface_2,
+            Contrast::More => self.colors.surface_1,
+        }
+    }
 }
 
 /// Puts a look into use, in every open window: for our own views and for GPUI Kit's parts.
@@ -453,7 +470,7 @@ pub fn apply(look: Look, cx: &mut App) {
         (c.secondary_active, c.secondary_foreground) = (p.surface_3, p.text);
         (c.button_secondary, c.button_secondary_hover) = (p.surface_2, p.surface_3);
         (c.button_secondary_active, c.button_secondary_foreground) = (p.surface_3, p.text);
-        (c.popover, c.popover_foreground, c.accent, c.accent_foreground) = (p.surface_3, p.text, p.surface_2, p.text);
+        (c.popover, c.popover_foreground, c.accent, c.accent_foreground) = (t.menu_fill(), p.text, t.menu_hover(), p.text);
         (c.title_bar, c.title_bar_border, c.status_bar, c.status_bar_border) = (p.surface_1, p.hairline, p.surface_1, p.hairline);
         (c.tab_bar, c.tab, c.tab_active) = (p.surface_1, p.surface_1, p.surface_2);
         (c.tab_foreground, c.tab_active_foreground) = (p.text_muted, p.text);

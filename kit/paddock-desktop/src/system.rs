@@ -14,13 +14,17 @@ pub struct Seen {
 
 /// Asks the system. Without one, in a test, only GPUI is asked, and no person's settings change what the test sees.
 #[derive(Clone, Copy)]
-pub(crate) struct System(pub(crate) fn(&App) -> Seen);
+pub struct System {
+    seen: fn(&App) -> Seen,
+    /// Begins to listen where the system tells of a change by itself.
+    follow: fn(&App),
+}
 
 impl Global for System {}
 
-/// From now on the real system is asked.
-pub(crate) fn start(cx: &mut App) {
-    cx.set_global(System(|cx| Seen {
+/// The real system.
+pub fn real() -> System {
+    let seen = |cx: &App| Seen {
         scheme: native::scheme().unwrap_or_else(|| by_gpui(cx)),
         contrast: match native::more_contrast(cx) {
             Ok(true) => Contrast::More,
@@ -30,9 +34,20 @@ pub(crate) fn start(cx: &mut App) {
                 Contrast::Standard
             }
         },
-    }));
-    #[cfg(target_os = "linux")]
-    native::follow(cx);
+    };
+    System {
+        seen,
+        #[cfg(target_os = "linux")]
+        follow: native::follow,
+        #[cfg(not(target_os = "linux"))]
+        follow: |_| (),
+    }
+}
+
+/// From now on this one is asked.
+pub(crate) fn start(system: System, cx: &mut App) {
+    cx.set_global(system);
+    (system.follow)(cx);
 }
 
 pub(crate) fn seen(cx: &App) -> Seen {
@@ -40,7 +55,7 @@ pub(crate) fn seen(cx: &App) -> Seen {
         scheme: by_gpui(cx),
         contrast: Contrast::Standard,
     };
-    cx.try_global::<System>().map_or_else(|| gpui(cx), |system| (system.0)(cx))
+    cx.try_global::<System>().map_or_else(|| gpui(cx), |system| (system.seen)(cx))
 }
 
 fn by_gpui(cx: &App) -> Scheme {
@@ -53,10 +68,19 @@ fn by_gpui(cx: &App) -> Scheme {
 /// For a test: the system looks like this.
 #[cfg(any(test, feature = "test-support"))]
 pub fn pretend(seen: Seen, cx: &mut App) {
+    start(pretended(seen, cx), cx);
+}
+
+/// For a test: a system that looks like this.
+#[cfg(any(test, feature = "test-support"))]
+pub fn pretended(seen: Seen, cx: &mut App) -> System {
     struct Pretended(Seen);
     impl Global for Pretended {}
     cx.set_global(Pretended(seen));
-    cx.set_global(System(|cx| cx.global::<Pretended>().0));
+    System {
+        seen: |cx| cx.global::<Pretended>().0,
+        follow: |_| (),
+    }
 }
 
 #[cfg(target_os = "macos")]
