@@ -924,6 +924,25 @@ pub(crate) mod test_support {
         static SCRATCH: std::cell::RefCell<Vec<tempfile::TempDir>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
+    /// Two names of the one `folder` in `t`, as they meet in the app. On Windows without and with the `\\?\` that resolving a path
+    /// puts in front; elsewhere directly and through a link.
+    pub fn both_names(t: &TempDir, folder: &std::path::Path) -> [PathBuf; 2] {
+        #[cfg(windows)]
+        let names = {
+            assert!(folder.starts_with(&t.0));
+            let real = std::fs::canonicalize(folder).unwrap();
+            [crate::paths::plain(real.clone()), real]
+        };
+        #[cfg(not(windows))]
+        let names = {
+            let link = t.0.join("link");
+            std::os::unix::fs::symlink(folder, &link).unwrap();
+            [folder.to_path_buf(), link]
+        };
+        assert_ne!(names[0], names[1]);
+        names
+    }
+
     /// A fresh empty folder named `debrief-<prefix>-...` in the OS temp folder, removed when the calling (test) thread
     /// ends, also after a panic: for folders a helper hands out without a guard the test could keep (a test app's
     /// scratch stores). CI fails on `debrief-*` folders left behind (docs/testing/temp-leaks.md).
