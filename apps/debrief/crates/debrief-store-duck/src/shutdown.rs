@@ -654,6 +654,35 @@ mod tests {
         );
     }
 
+    /// MEASUREMENT: can a store thread start and join other threads while the hook waits in a thread's end?
+    #[test]
+    fn rv_a_thread_starts_and_ends_while_the_hook_waits() {
+        let (say, heard) = std::sync::mpsc::channel();
+        let (up, ready) = std::sync::mpsc::channel();
+        let ending = std::thread::spawn(move || {
+            super::stop_at_thread_end(super::Patience::UntilGone);
+            let slow = super::register_thread("debrief-rv", std::sync::Arc::new(|| {}));
+            std::thread::spawn(move || {
+                up.send(()).unwrap();
+                paddock_testkit::wait_until("the hook to wait", || super::NAMED.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+                for n in 0..5 {
+                    std::thread::spawn(|| ()).join().unwrap();
+                    say.send(n).unwrap();
+                }
+                drop(slow);
+            });
+            ready.recv().unwrap();
+        });
+        for n in 0..5 {
+            if heard.recv_timeout(std::time::Duration::from_secs(30)).is_err() {
+                eprintln!("RV BLOCKED: thread {n} did not start and end within 30 s while the hook waits");
+                std::process::abort();
+            }
+        }
+        ending.join().unwrap();
+        assert!(super::NAMED.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    }
+
     const SLOW_CHILD: &str = "DEBRIEF_SLOW_THREAD_CHILD";
     const NEVER_CHILD: &str = "DEBRIEF_NEVER_ENDING_THREAD_CHILD";
 
