@@ -521,6 +521,17 @@ fn the_board_of_a_job_says_no_word_of_an_entry_to_somebody_who_may_not_read_it()
     let token = ["glpat", "-abcdefghijklmnopqrst"].concat();
     let entry = format!("format = 1\n\n[[entry]]\nid = 1\ntitle = \"a lamp\"\nstate = \"{token}\"\n");
     std::fs::write(folder.join("roadmap.toml"), entry).unwrap();
+    // Only a committed file is read, and only then the answer holds the wrong value.
+    git(&dir, &["add", "lamps"], "");
+    let who = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "core.hooksPath=no-hooks",
+    ];
+    git(&dir, &[&who[..], &["commit", "-q", "-m", "lamps"]].concat(), "");
     // A server of the test's own, which calls the repository of every run public.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let server = format!("http://{}", listener.local_addr().unwrap());
@@ -538,7 +549,8 @@ fn the_board_of_a_job_says_no_word_of_an_entry_to_somebody_who_may_not_read_it()
         dev_with(&dir, &[&args, more].concat(), &[("GITEA_TOKEN", "t"), ("GITHUB_RUN_ID", "9")])
     };
     let said = board(&["--to", "page.html"]);
-    assert!(said.code == 1 && said.out.contains("roadmap.toml"), "{} {}", said.code, said.out);
+    let hidden = "roadmap.toml:6: unknown variant `***`";
+    assert!(said.code == 1 && said.out.contains(hidden), "{} {}", said.code, said.out);
     assert!(!said.out.contains(&token), "{}", said.out);
     let said = board(&[]);
     assert!(said.code == 4 && said.out.contains("is public"), "{} {}", said.code, said.out);
