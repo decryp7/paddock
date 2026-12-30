@@ -96,6 +96,12 @@ fn a_run_that_passed_says_where_its_time_went() {
     assert_eq!(chain.ran_on, 0);
     let time = r.time.as_ref().unwrap();
     assert_eq!(time.length, 1321 * S, "from 10:55:24 to 11:17:25");
+    let compile = time.parts.iter().find(|p| p.kind == Kind::Work("compile".into())).unwrap();
+    assert_eq!(
+        (compile.longest_step.clone(), compile.longest_took.clone()),
+        (Some("Clippy".into()), Ok(Some(153_486_000))),
+        "its own time, not the 306 s of all that was compiled"
+    );
     for part in &time.parts {
         let took = part.longest_took.clone().unwrap();
         assert_eq!(took.is_some(), part.longest_step.is_some(), "{part:?}");
