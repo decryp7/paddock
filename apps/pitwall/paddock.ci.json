@@ -1,5 +1,5 @@
 {
-  "$comment": "Pitwall's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (the app's own checks, then fmt, clippy, tests, doc tests, deny) and, for the code that differs there (the server with its Windows service and macOS launch agent code), the Rust gates on Windows and macOS. It releases nothing until its GPUI version (roadmap 1706).",
+  "$comment": "Pitwall's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (the app's own checks, then fmt, clippy, tests, doc tests, deny) and, for the code that differs there (the server with its Windows service and macOS launch agent code), the Rust gates on Windows and macOS. `rustChecks` (Linux) and `hostRustChecks` (Windows, macOS) also check the app's programs without the tests' dependencies, which switch features on for everything (Clippy and nextest never build that). It releases nothing until its GPUI version (roadmap 1706).",
   "cargo": ".",
   "os": ["ubuntu-latest", "windows-latest", "macos-latest"],
   "notices": {
@@ -19,11 +19,20 @@
   ],
   "rustChecks": [
     "cd apps/pitwall",
+    "cargo check --locked --lib --bins -p pitwall-app",
+    "cargo check --locked --lib --bins -p pitwall-server",
+    "cargo check --locked --lib --bins -p pitwall-cli",
     "cargo llvm-cov clean --workspace",
     "cargo llvm-cov nextest -p pitwall-core --profile ci --no-report",
     "../../dev coverage-profiles target/llvm-cov-target",
     "cargo llvm-cov report -p pitwall-core --failure-mode all --summary-only --fail-under-lines 99",
     "TZ=Pacific/Auckland cargo nextest run -p pitwall-core -p pitwall-server --profile ci"
+  ],
+  "hostRustChecks": [
+    "cd apps/pitwall",
+    "cargo check --locked --lib --bins -p pitwall-app",
+    "cargo check --locked --lib --bins -p pitwall-server",
+    "cargo check --locked --lib --bins -p pitwall-cli"
   ],
   "graph": {
     "tests": {

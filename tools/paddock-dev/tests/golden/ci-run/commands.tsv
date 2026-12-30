@@ -6,11 +6,23 @@
 # here as added and removed rows in the same commit. Regenerate:
 #   PADDOCK_UPDATE_GOLDEN=1 cargo nextest run --lib --no-capture ci_run::tests::tree_the_contracts_run_exactly_the_commands_in_the_golden   # in tools/paddock-dev
 # kind<TAB>job or app<TAB>os<TAB>folder<TAB>command
-app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper
+app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-agent
+app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-app
+app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-bench
+app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-bench-gpu
+app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-cli
+app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-helper
+app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform
 app	dyno	ubuntu-latest		echo "Open files for the tests (ulimit -n, ER-27; CI run 7763): soft $(ulimit -Sn), hard $(ulimit -Hn)"
 app	dyno	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app dyno --root apps/dyno --only C13 --paddock .
 app	dyno	ubuntu-latest		tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper
+app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-agent
+app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-app
+app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-bench
+app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-bench-gpu
+app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-cli
+app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-helper
+app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform
 app	dyno	ubuntu-latest	apps/dyno	cargo fetch --locked --target aarch64-apple-darwin
 app	dyno	ubuntu-latest	apps/dyno	cargo fetch --locked --target x86_64-apple-darwin
 app	dyno	ubuntu-latest	apps/dyno	cargo fetch --locked --target x86_64-pc-windows-msvc
@@ -20,18 +32,42 @@ app	dyno	ubuntu-latest	apps/dyno	node --test scripts/check-shipped.test.mjs
 app	dyno	ubuntu-latest	apps/dyno	node --test scripts/check-wording.test.mjs
 app	dyno	ubuntu-latest	apps/dyno	node scripts/check-shipped.mjs
 app	dyno	ubuntu-latest	apps/dyno	node scripts/check-wording.mjs
-app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper
+app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-agent
+app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-app
+app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-bench
+app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-bench-gpu
+app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-cli
+app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-helper
+app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform
+app	pitcrew	macos-latest	apps/pitcrew	cargo check --locked --lib --bins -p pitcrew-app
+app	pitcrew	macos-latest	apps/pitcrew	cargo check --locked --lib --bins -p pitcrew-service
 app	pitcrew	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app pitcrew --root apps/pitcrew --only C13 --paddock .
+app	pitcrew	ubuntu-latest	apps/pitcrew	cargo check --locked --lib --bins -p pitcrew-app
+app	pitcrew	ubuntu-latest	apps/pitcrew	cargo check --locked --lib --bins -p pitcrew-service
+app	pitcrew	windows-latest	apps/pitcrew	cargo check --locked --lib --bins -p pitcrew-app
+app	pitcrew	windows-latest	apps/pitcrew	cargo check --locked --lib --bins -p pitcrew-service
+app	pitwall	macos-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-app
+app	pitwall	macos-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-cli
+app	pitwall	macos-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-server
 app	pitwall	ubuntu-latest		git fetch --no-tags --depth=1 origin '+refs/tags/pitwall-v*:refs/tags/pitwall-v*'
 app	pitwall	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app pitwall --root apps/pitwall --only C13 --paddock .
 app	pitwall	ubuntu-latest	apps/pitwall	../../dev coverage-profiles target/llvm-cov-target
 app	pitwall	ubuntu-latest	apps/pitwall	TZ=Pacific/Auckland cargo nextest run -p pitwall-core -p pitwall-server --profile ci
 app	pitwall	ubuntu-latest	apps/pitwall	bash scripts/ci/privacy-check.sh
+app	pitwall	ubuntu-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-app
+app	pitwall	ubuntu-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-cli
+app	pitwall	ubuntu-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-server
 app	pitwall	ubuntu-latest	apps/pitwall	cargo llvm-cov clean --workspace
 app	pitwall	ubuntu-latest	apps/pitwall	cargo llvm-cov nextest -p pitwall-core --profile ci --no-report
 app	pitwall	ubuntu-latest	apps/pitwall	cargo llvm-cov report -p pitwall-core --failure-mode all --summary-only --fail-under-lines 99
 app	pitwall	ubuntu-latest	apps/pitwall	node --test scripts/ci/*.test.mjs
+app	pitwall	windows-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-app
+app	pitwall	windows-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-cli
+app	pitwall	windows-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-server
+app	spotter	macos-latest	apps/spotter	cargo check --locked --lib --bins -p spotter-app
 app	spotter	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app spotter --root apps/spotter --only C13 --paddock .
+app	spotter	ubuntu-latest	apps/spotter	cargo check --locked --lib --bins -p spotter-app
+app	spotter	windows-latest	apps/spotter	cargo check --locked --lib --bins -p spotter-app
 job	conformance			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db ""
 job	conformance			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "conformance (checks, release scripts)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
 job	conformance			"${DEVCMD[@]}" start-check --needs "own-network"
