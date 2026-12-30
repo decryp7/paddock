@@ -3,7 +3,7 @@
 
 use crate::{
     About, CancelOutcome, ExitAction, INSTALLER_WAIT_BOUND, INSTALLER_WAIT_SLICE, ServicesOutcome,
-    UpdateError, UpdateStatus, Updater,
+    UpdateError, UpdatePhase, UpdateStatus, Updater, Work,
 };
 use paddock_jobs::{JobId, JobPool, JobRegistry, Workers};
 use std::sync::Arc;
@@ -20,6 +20,8 @@ pub struct Updates {
     jobs: Arc<JobRegistry>,
     pub(crate) pool: Arc<JobPool>,
     stopped: Arc<AtomicBool>,
+    /// Whether the message about a failed install still waits for its reader.
+    unread: Box<dyn Fn() -> bool + Send + Sync>,
     /// Test seam: runs right after a job is spawned, so a test can let the job finish before the command replies.
     #[cfg(test)]
     after_spawn: std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -34,9 +36,30 @@ impl Updates {
             jobs,
             pool: Arc::new(JobPool::new(Workers::new(2))),
             stopped: Arc::new(AtomicBool::new(false)),
+            unread: Box::new(|| false),
             #[cfg(test)]
             after_spawn: std::sync::Mutex::new(None),
         }
+    }
+
+    /// For an app that shows a message about a failed install: `unread` says whether it still waits for its reader. Until then the
+    /// automatic check waits too, because what it finds would take the message away.
+    pub fn with_unread(mut self, unread: impl Fn() -> bool + Send + Sync + 'static) -> Updates {
+        self.unread = Box::new(unread);
+        self
+    }
+
+    /// Whether the automatic check waits until the person has read that an install failed.
+    pub fn waits_for_reader(&self) -> bool {
+        let phase = self.updater.status().phase;
+        let failed = matches!(
+            phase,
+            UpdatePhase::Failed {
+                work: Work::Install { .. },
+                ..
+            }
+        );
+        failed && (self.unread)()
     }
 
     /// The app's last step at its exit: ends the background thread and installs a pending update. The caller starts the app again
@@ -177,7 +200,7 @@ pub fn background(updates: Arc<Updates>, poll: Duration) -> Option<std::thread::
                 }
                 continue;
             }
-            if updates.updater.auto_check_due() {
+            if updates.updater.auto_check_due() && !updates.waits_for_reader() {
                 // Refused when a check of the user began in this moment, and then that one answers.
                 if let Err(e) = updates.start_check() {
                     log::info!(Why = e.to_string().as_str(); "The automatic update check did not start; the next one is asked for again");
