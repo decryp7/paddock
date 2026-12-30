@@ -115,7 +115,7 @@ fn graph_docs_mark_only_the_link_check() {
 }
 
 #[test]
-fn graph_an_apps_rust_source_can_emit_a_cause_code_so_it_marks_ui_and_the_storage_cases_mark_dynos_rust_half() {
+fn graph_an_apps_rust_source_can_emit_a_cause_code_so_it_marks_ui() {
     let r = run(&["apps/dyno/app/src-tauri/src/health.rs"]);
     assert_eq!(r["ui"], true);
     assert!(list(&r["apps"]).contains(&"dyno") && list(&r["kinds"]["dyno"]).contains(&"rust"));
@@ -139,8 +139,6 @@ fn graph_an_apps_rust_source_can_emit_a_cause_code_so_it_marks_ui_and_the_storag
     ] {
         assert_ne!(run(&[f])["ui"], true, "{f}");
     }
-    let s = run(&["ui/projects/paddock-ui/format/src/storage-cases.json"]);
-    assert!(list(&s["apps"]).contains(&"dyno") && s["ui"] == true && list(&s["kinds"]["dyno"]).contains(&"rust"));
 }
 
 // ----------------------------------------------------------------------------------------------- matrix on real apps

@@ -1,4 +1,4 @@
-// Generated from Dyno's widget wire types and paddock-widgets (ts-rs). Do not edit: PADDOCK_WRITE_TS=1 cargo test -p dyno-core --lib widgets::generated.
+// Frozen: written from dyno-core until 30 December 2026. Nothing writes it any more; it goes with the page (roadmap 1706).
 
 export type PlacementId = string;
 

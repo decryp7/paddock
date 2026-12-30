@@ -1,5 +1,5 @@
 import type { Neighbour, ThisPcWol, WolDevice, WolDeviceInput, WolOutcome, WolView } from './api.types';
-import wire from './wol.wire.json';
+import wire from '../../../../contract/wol.wire.json';
 
 /**
  * The wire contract of Wake-on-LAN. `wol.wire.json` is written by the Rust test `tests/wire/wol.rs` from the engine's own types;

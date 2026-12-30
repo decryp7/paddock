@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! The Wake-on-LAN wire contract with the UI (ADR 0032 section 7). The Rust types serialise into `app/src/app/core/wol.wire.json`;
+//! The Wake-on-LAN wire contract with the UI (ADR 0032 section 7). The Rust types serialise into `contract/wol.wire.json`;
 //! `wol.contract.spec.ts` holds the same values as TypeScript literals typed by `api.types.ts` and checks they equal this file.
 //! To update the file after a deliberate change, run this test with `DYNO_UPDATE_WIRE_FIXTURE=1` and commit the result together
 //! with the TypeScript. The devices and addresses are invented (documentation ranges, a locally administered hardware address).
@@ -124,7 +124,7 @@ fn sample() -> Value {
 }
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app/src/app/core/wol.wire.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contract/wol.wire.json")
 }
 
 #[test]

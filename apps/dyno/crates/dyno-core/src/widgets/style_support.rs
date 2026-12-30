@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 
 /// One entry of the style picker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct StyleChoice {
     /// The style (the item's kind).
@@ -25,7 +24,6 @@ pub struct StyleChoice {
 
 /// A metric whose item draws one picture whatever its style, and how its row is named.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct FixedStyle {
     /// The metric.
@@ -42,7 +40,6 @@ pub struct FixedStyle {
 
 /// What this platform's tray offers and draws of the menu-bar styles.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct StyleSupport {
     /// The style picker's entries, in the catalogue's order (a number's formats in [`NumberFormat`] order).
@@ -180,20 +177,23 @@ mod tests {
         assert_eq!(style_support(TrayPlatform::Linux).added_note, None);
     }
 
-    /// The mock's imitation of this function is checked against these values (`style-support-golden.spec.ts`): the file is
-    /// checked on every test run and `PADDOCK_WRITE_TS=1` rewrites it.
+    /// What each system offers, as a file of its own (`contract/style-support.json`), so a change of the choices or their words shows in a
+    /// diff. `DYNO_UPDATE_WIRE_FIXTURE=1` writes it again.
     #[test]
-    fn the_generated_golden_values_are_current() {
-        use paddock_commands::testing::{self, WriteMode};
-        use std::path::Path;
-        let case = |name: &str, platform| format!("  {name}: {},\n", serde_json::to_string(&style_support(platform)).expect("json"));
-        let body = format!(
-            "// Generated from `style_support` (dyno-core). Do not edit: PADDOCK_WRITE_TS=1 cargo test -p dyno-core --lib widgets::style_support.\n\nexport const STYLE_SUPPORT_GOLDEN = {{\n{}{}{}}} as const;\n",
-            case("macos", TrayPlatform::Mac),
-            case("windows", TrayPlatform::Windows),
-            case("linux", TrayPlatform::Linux),
+    fn the_choices_are_the_recorded_ones() {
+        let now = serde_json::json!({
+            "macos": style_support(TrayPlatform::Mac),
+            "windows": style_support(TrayPlatform::Windows),
+            "linux": style_support(TrayPlatform::Linux),
+        });
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contract/style-support.json");
+        if std::env::var_os("DYNO_UPDATE_WIRE_FIXTURE").is_some() {
+            std::fs::write(&path, serde_json::to_string_pretty(&now).unwrap() + "\n").unwrap();
+        }
+        let recorded: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("the recorded choices")).unwrap();
+        assert_eq!(
+            recorded, now,
+            "if the change is meant, run this test with DYNO_UPDATE_WIRE_FIXTURE=1"
         );
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/src/app/core/generated/style-support-golden.ts");
-        testing::sync_generated(&path, &body, WriteMode::from_env()).unwrap_or_else(|e| panic!("{e}"));
     }
 }

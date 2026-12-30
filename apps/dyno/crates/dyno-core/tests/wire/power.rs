@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! The power wire contract with the UI (ADR 0032 section 7). The Rust types serialise into `app/src/app/core/power.wire.json`;
+//! The power wire contract with the UI (ADR 0032 section 7). The Rust types serialise into `contract/power.wire.json`;
 //! the UI's spec (`power.contract.spec.ts`) holds the same values as TypeScript literals typed by `api.types.ts` and checks they
 //! equal this file, so a change on one side without the other fails a test on both. To update the file after a deliberate change,
 //! run this test with `DYNO_UPDATE_WIRE_FIXTURE=1` and commit the result together with the TypeScript.
@@ -130,7 +130,7 @@ fn sample() -> Value {
 }
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app/src/app/core/power.wire.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contract/power.wire.json")
 }
 
 #[test]

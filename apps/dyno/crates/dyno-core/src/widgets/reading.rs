@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 
 /// One metric read from one live update.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MetricReading {
     /// The number: a percentage for percent metrics, bytes per second for rates, degrees Celsius, rpm; none when the PC
@@ -31,7 +30,6 @@ pub struct MetricReading {
 
 /// One metric to read with the thresholds of the widget that shows it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ReadingQuery {
     /// What to read.

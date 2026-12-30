@@ -1,5 +1,5 @@
 import type { SavedInventory, SoftwareInventory } from './api.types';
-import wire from './extras.wire.json';
+import wire from '../../../../contract/extras.wire.json';
 
 /**
  * The wire contract of the installed-software list and the inventory report. `extras.wire.json` is written by the Rust test
