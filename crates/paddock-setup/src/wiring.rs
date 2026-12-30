@@ -101,7 +101,7 @@ fn as_sentence(text: &str) -> String {
 
 /// The per-machine hand-off for `dir`, the folder of the running program, when `contract` accepts it (the elevator and the contract
 /// are injected, so the decision is tested without a Windows machine). The reason if there is none: the updater then only offers
-/// updates (`UpdatesBuilder::no_install`), and the app logs why.
+/// updates (`Installs::OnlyTells`), and the app logs why.
 pub fn handoff_for(
     dir: Option<PathBuf>,
     elevator: Arc<dyn Elevator>,

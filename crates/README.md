@@ -514,9 +514,9 @@ then `Updates::new` around it. `Updates` starts and cancels the jobs (`start_che
 stops it and installs what is ready. A build without a valid key says "Updates are not available in this build".
 
 **Per-machine Windows install (ADR 0053).** `Installer::install(&Package, relaunch)`; the app declares
-`UpdatesBuilder::install_scope(InstallScope::PerMachine, Some(install_dir), Some(is_administrator))`, sets the installer to
+`UpdaterConfig { scope: InstallScope::PerMachine, install_dir, administrator, .. }`, gives `Installs::With` an
 `ElevatedHandoff::new(install_dir, Arc::new(ShellElevator), contract)?` (an `Err` means no hand-off: nothing is elevated from a
-folder that fails the contract) and `installer_lock(..)`. `SetupContract` and `InstallerLock` are implemented by the app over
+folder that fails the contract) and calls `Updater::with_installer_lock(..)`. `SetupContract` and `InstallerLock` are implemented by the app over
 `paddock-setup` (which depends on this crate): `check_install_dir` (the `check-dir` rule), `check_download` (a plain local path, no
 link above it), `sentence` (`apply-update`'s own exit codes only; any other code is an unknown outcome). A per-machine copy
 refuses install on quit, records a hand-off before it installs, never relaunches itself, and at the next start waits for a
@@ -1671,13 +1671,10 @@ The receiving app reads the same call back: `Handoff::from_paths(&args.paths, sp
 `paddock_window::launch::parse_args`. The contract per app is `FAMILY` (Debrief: any file; Spotter: `.json`; Pitcrew: `machine` items;
 every app can be opened). Replaces Pitcrew's `crates/pitcrew-core/src/debrief_link.rs` and `app/src-tauri/src/handoff.rs` (the
 log-extract logic stays in Pitcrew; only the finding and starting moves).
-## `paddock-build` and `paddock_proc::self_test` (plan X34)
 
-`paddock-build` is a build-dependency; no app uses it since Tauri went (roadmap 1706). It embeds the one Windows application manifest
-(Common Controls v6) into every binary of the crate, test binaries included; it creates an empty `binaries/<name>-<target>[.exe]`
-for each sidecar that is not built yet (a real file is never overwritten) and deletes the empty copies older builds left
-(`paddock_build::sidecars`). `Build::apply` does it and says what it did.
-App extras (Debrief's commit id) stay in the app's build.rs before the call. `paddock_proc::self_test::handle(name, version, &checks)` is
+## `paddock_proc::self_test` (plan X34)
+
+`paddock_proc::self_test::handle(name, version, &checks)` is
 the first call in a sidecar's `main`: with `--self-test` it runs the checks, prints one line each and exits 0 or 1 (rule 23; C34 checks
 that every sidecar has it, and `paddock-sidecar self-test` starts them from the built bundle).
 

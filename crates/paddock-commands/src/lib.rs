@@ -1,4 +1,4 @@
-//! The command table for the Paddock apps: one macro for the kind, window classes, request size limit and and the guard hook.
+//! The command table for the Paddock apps: one macro for the kind, window classes and request size limit, and the guard.
 //!
 //! ADR 0012 §3; plan S1. Taken from Debrief's `command_table!` and `commands.rs` (Debrief ADR 0016), without Debrief's
 //! commands, window labels or error type.

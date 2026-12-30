@@ -826,7 +826,7 @@ fn graph_a_generated_ui_file_marks_every_crate_when_none_checks_it() {
     assert_eq!(run(&["ui/projects/paddock-ui/shell/generated/dialogs.ts"])["ui"], true);
     let unknown = run(&["ui/projects/paddock-ui/shell/generated/no-such-file.json"]);
     assert_eq!(unknown["crates"], true);
-    assert!(unknown["packages"]["crates"].as_array().unwrap().len() > 5);
+    assert_eq!(unknown["packages"]["crates"], serde_json::json!([]), "no list: the whole workspace");
     // The graph treats every file of a `generated` folder as a crate test's output, the hand-written ones too (wider than the retired
     // rule tables, which exempted `public-api.ts` and `ng-package.json`).
     assert_eq!(run(&["ui/projects/paddock-ui/shell/src/public-api.ts"])["crates"], false);

@@ -15,7 +15,6 @@ members = [
     "paddock-assistant",
     "paddock-bench",
     "paddock-cli",
-    "paddock-build",
     "paddock-channels",
     "paddock-chromium",
     "paddock-ci-config",
@@ -100,7 +99,6 @@ paddock-archive = { path = "paddock-archive", version = "0.1.0", registry = "dec
 paddock-assistant = { path = "paddock-assistant", version = "0.1.0", registry = "decryp7" }
 paddock-bench = { path = "paddock-bench", version = "0.1.0", registry = "decryp7" }
 paddock-cli = { path = "paddock-cli", version = "0.1.0", registry = "decryp7" }
-paddock-build = { path = "paddock-build", version = "0.1.0", registry = "decryp7" }
 paddock-channels = { path = "paddock-channels", version = "0.1.0", registry = "decryp7" }
 paddock-chromium = { path = "paddock-chromium", version = "0.1.0", registry = "decryp7" }
 paddock-commands = { path = "paddock-commands", version = "0.2.0", registry = "decryp7" }

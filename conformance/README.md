@@ -250,8 +250,7 @@ paddock-sidecar self-test --dir "$APP/Contents/MacOS" --sidecar pitcrew-service
 `--sidecar name[=package[:bin]]` (repeat). Honours `TAURI_ENV_TARGET_TRIPLE`, `CARGO_TARGET_DIR` and `PADDOCK_CARGO_PROFILE`; `--dev`
 builds the debug profile, `universal-apple-darwin` builds both halves and joins them with `lipo`, an empty built file is an error. An
 app with extras (Debrief's libduckdb) imports `buildSidecars` from `@decryp7/paddock-conformance/sidecar` and adds them. The Rust
-side: `paddock_build::Build` (build.rs: the Windows manifest in every binary, empty placeholders, rerun triggers) and
-`paddock_proc::self_test::handle` (the sidecar's `--self-test`).
+side is `paddock_proc::self_test::handle` (the sidecar's `--self-test`).
 
 ## Hardening workflows (plan X41)
 
