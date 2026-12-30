@@ -416,6 +416,10 @@ impl<'a> Facts<'a> {
                     cut: d.cut.as_ref().map(|why| log_text(&self.raw.secrets, why)),
                 })
             }),
+            tests: self.of_log(i).and_then(|d| match d {
+                Some(Digest { cut: Some(why), .. }) => Err(log_text(&self.raw.secrets, why)),
+                d => Ok(d.and_then(|d| d.tests)),
+            }),
             outcome,
         }
     }

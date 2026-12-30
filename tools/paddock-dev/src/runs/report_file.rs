@@ -252,6 +252,7 @@ object!(Job {
     steps = "steps",
     waits = "waits",
     last_line = "lastLine",
+    tests = "tests",
 });
 object!(LastLine { at = "at", text = "text", cut = "cut" });
 object!(Machine { name = "name", labels = "labels" });

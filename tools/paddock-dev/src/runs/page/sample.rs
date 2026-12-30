@@ -22,6 +22,7 @@ pub fn job(name: &'static str, outcome: Outcome) -> Job {
         steps: Vec::new(),
         waits: Ok(Vec::new()),
         last_line: Ok(None),
+        tests: Ok(None),
     }
 }
 

@@ -314,6 +314,8 @@ pub struct Job {
     pub waits: Known<Vec<Wait>>,
     /// The last line of its log, which says how far it came when it was cut; `None` when it did not run.
     pub last_line: Known<Option<LastLine>>,
+    /// How many tests it ran and left out, by the sums of its test runs; `None` when no test run has one.
+    pub tests: Known<Option<Counted>>,
 }
 
 /// The last line of a log.
@@ -906,6 +908,7 @@ mod tests {
             steps: Vec::new(),
             waits: Ok(Vec::new()),
             last_line: Ok(None),
+            tests: Ok(None),
         }
     }
 
