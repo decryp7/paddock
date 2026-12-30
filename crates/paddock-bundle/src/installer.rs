@@ -187,7 +187,7 @@ fn define(into: &mut String, name: &str, value: &str) {
 }
 
 fn line(into: &mut String, line: std::fmt::Arguments<'_>) {
-    // Writing into a `String` can't fail.
+    // conformance: dropped-error — writing into a `String` can't fail
     into.write_fmt(line).unwrap_or_default();
     into.push('\n');
 }
