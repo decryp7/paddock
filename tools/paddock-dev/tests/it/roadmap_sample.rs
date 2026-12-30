@@ -176,6 +176,13 @@ fn a_library_without_a_server_goes_the_whole_way() {
     assert!(!lists.contains("Neap tides") && !lists.contains("Tables for 2027"), "{lists}");
     assert_eq!(dev(&at, &["roadmap", "--board", "tides.py"]).code, 4);
     assert!(std::fs::read_to_string(at.join("tides.py")).unwrap().contains("def high_water"));
+    // What a landing wrote down about its conflicts stands at its entry.
+    ok(&at, &["roadmap", "done", "2", "--evidence", "neap landed as 0123456789"]);
+    let merges = "format = 1\n\n[[merge]]\nbranch = \"neap\"\ncommit = \"0123456789\"\nconflicts = [\"a\", \"b\", \"c\"]\n";
+    std::fs::write(at.join("roadmap/roadmap-landings.toml"), merges).unwrap();
+    ok(&at, &["roadmap", "--board", "board.html"]);
+    let html = std::fs::read_to_string(at.join("board.html")).unwrap();
+    assert!(html.contains("<dt>Files with conflicts</dt><dd>3</dd>"));
     // Nobody has checked the branch out, and that is all there is to say.
     assert!(
         page.contains("WARNINGS (1)  worktree  2 is in building") && page.contains("neap"),

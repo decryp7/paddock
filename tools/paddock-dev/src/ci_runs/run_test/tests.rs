@@ -39,7 +39,7 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
     assert_eq!(r.git_ref, "fix/x");
     assert_eq!(r.workspace, "tools/paddock-dev");
     assert_eq!(r.max, Duration::from_secs(7200));
-    let inputs = r.inputs(&Tool::Mains("ab12".into()), &may_run_of(&r));
+    let inputs = r.inputs(&Tool::Mains("ab12".into()), &may_run_of(&r)).unwrap();
     assert_eq!(inputs.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), INPUTS);
     assert_eq!(
         inputs,
@@ -63,7 +63,7 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
 fn a_run_on_the_mac_is_sent_the_list_with_its_commit() {
     let mac = parse(&args(Os::Macos, "ws", "test(=a)", 1, "fix/x", "1h")).unwrap();
     let list = may_run_of(&mac);
-    let inputs = mac.inputs(&Tool::Mains("ab12".into()), &list);
+    let inputs = mac.inputs(&Tool::Mains("ab12".into()), &list).unwrap();
     let value = |name: &str| inputs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()).unwrap();
     assert_eq!((value("may_run"), value("may_run_at")), (list.input(), list.at()));
     assert!(!list.input().is_empty() && list.at().len() >= 40, "{}", list.at());
@@ -222,6 +222,7 @@ fn a_rehearsal_is_sent_and_a_branch_whose_workflow_does_not_know_it_is_refused()
     let req = parse(&a).unwrap();
     assert!(
         req.inputs(&Tool::Own("why".into()), &may_run_of(&req))
+            .unwrap()
             .contains(&("rehearsal".to_string(), "true".to_string()))
     );
     let read = |wf: &'static str| {
