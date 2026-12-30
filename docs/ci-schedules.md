@@ -43,7 +43,7 @@ or narrowed tests) and what a push to main does for the same tree (`need`), both
 ci.yml, `./dev ci scope` for debrief.yml and the shared plan action). `./dev ci verdict` counts a run only when `ran` covers `need`
 and the run is not a rerun; `ci reuse` asks it, so nothing else decides. A dispatch with `app` is one app only, a member run is
 narrowed, a reused or skipped run ran nothing: none is complete. The reason is printed ("it did not cover what a push to main does:
-apps ..."). No job tests in a browser any more (decision 938 of 2026-12-23), so the line's `engines` is empty; runs before that
+apps ..."). No app has browser tests of its pages any more (decision 938 of 2026-12-23), so the line's `engines` is empty; runs before that
 name theirs, and the reader still compares them. A landing's full dispatch is therefore complete, which lets a
 landed branch's push to main reuse the landing's run (ER-49). `./dev ci verdict`'s hint
 of the last fully tested commit asks the same reader about each of main's newest commits, so a push that reused a landing run

@@ -412,7 +412,7 @@ fn leg_id(leg: &Value) -> String {
 }
 
 /// The scope of a ci.yml plan: the project jobs it switched on (and each per-runner job of the model on each runner), the app legs,
-/// no browser engine (no job tests in a browser since decision 938; the line keeps the key, because its readers ask for it), and whether every test ran whole. Every job id comes from `model`: a job
+/// no browser engine (no app has browser tests of its pages since decision 938; the line keeps the key, because its readers ask for it), and whether every test ran whole. Every job id comes from `model`: a job
 /// with planned per-runner legs (`crate_legs`, `paddock_dev_legs`) runs on each of `os_legs` when its project's flag is set.
 pub fn scope_of(model: &JobModel, plan: &Value, legs: &[Value], os_legs: &[String], package_filters: &[&str]) -> Scope {
     use paddock_ci_config::jobs::{Legs, PROJECT_OUTPUTS};

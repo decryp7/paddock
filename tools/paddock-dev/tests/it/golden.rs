@@ -649,7 +649,7 @@ fn ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main(
     assert_eq!(dispatch(&[]).complete(), Ok(()), "a landing's full dispatch");
     let tag = declared_scope(&[("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/tags/v1.0.0")]).0;
     assert_eq!(tag.complete(), Ok(()));
-    // No browser engine (decision 938): no job tests in one.
+    // No browser engine: no app has browser tests of its pages (decision 938).
     assert!(tag.ran.engines.is_empty(), "{}", tag.line());
     // One app (and its legs) missing: a dispatch with `app` is that app only.
     let app_only = dispatch(&[("PLAN_APP", "x")]);
