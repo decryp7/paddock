@@ -52,7 +52,7 @@ pub fn key_line(key: Option<&str>) -> Result<String, String> {
 /// feature `test-seams`, user decision 313) are compiled in; the release gate requires `seams=absent`.
 pub fn report(b: &crate::Baked, stop_all: bool, seams: bool) -> Vec<String> {
     let or_none = |v: Option<&str>| v.unwrap_or("none").to_string();
-    // conformance: dropped-error — `invalid` says it, and whoever reads the report refuses it
+    // `invalid` says it, and whoever reads the report refuses it.
     let key = key_line(b.update_key).unwrap_or_else(|_| format!("{KEY}invalid"));
     vec![
         format!("setup_version={SETUP_VERSION}"),
