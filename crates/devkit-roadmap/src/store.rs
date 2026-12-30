@@ -4,13 +4,15 @@
 //! two writers in two processes take turns whatever they are. The last committed version is the good one: a broken hand edit or a file
 //! that was cut is judged against it, and a view then shows it.
 
+use crate::beside::Merge;
 use crate::cards::LongNotes;
 use crate::entry::Entry;
 use crate::format::{Problem, parse, render};
 use crate::landing_times::{BY_COMMAND, HAND_EDIT};
+use crate::merges;
 use crate::roadmap::{Refusal, Roadmap};
 use crate::settings::Settings;
-use crate::sight::Text;
+use crate::sight::{Seen, Text};
 use crate::time::Now;
 use paddock_env::{There, there};
 use paddock_proc::waiting_lock::{LockWait, NamedLock, NotTaken};
@@ -28,6 +30,8 @@ pub const OPEN_FILE: &str = "roadmap.toml";
 pub const DONE_FILE: &str = "roadmap-done.toml";
 /// The settings; it may be missing.
 pub const SETTINGS_FILE: &str = "settings.toml";
+/// The merges that landings made; it may be missing.
+pub const MERGES_FILE: &str = "roadmap-landings.toml";
 /// The folder of the long texts, one `<number>.md` for an entry.
 pub const NOTES_FOLDER: &str = "notes";
 
@@ -272,7 +276,10 @@ impl Store {
                 "Use it, or name another folder.",
             )));
         }
-        self.replace(&Roadmap::default(), &Texts::default(), "start the roadmap")
+        self.replace(
+            &entries(&Texts::default(), &Roadmap::default()),
+            "start the roadmap",
+        )
     }
 
     /// The roadmap as it is. Changes nothing. Files that look broken are read once more under the lock: another command may stand
@@ -349,6 +356,23 @@ impl Store {
         tell: &mut dyn FnMut(&str),
         change: impl FnOnce(&mut Roadmap, &Settings) -> Result<Vec<String>, Refusal>,
     ) -> Result<Written, Error> {
+        self.write_landing(what, now, tell, &[], change)
+    }
+
+    /// As [`Store::write`], and writes the merges of a landing down in the same commit, also when no entry changes. A file of merges that
+    /// can't be read stays as it is, and [`Written::said`] tells it: no landing fails over it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::write`].
+    pub fn write_landing(
+        &self,
+        what: &str,
+        now: &Now,
+        tell: &mut dyn FnMut(&str),
+        merges: &[Merge],
+        change: impl FnOnce(&mut Roadmap, &Settings) -> Result<Vec<String>, Refusal>,
+    ) -> Result<Written, Error> {
         self.need_roadmap()?;
         let _lock = self.lock()?;
         let mut status = self.status()?;
@@ -375,14 +399,24 @@ impl Store {
                 fault.next,
             )));
         }
+        let mut files = Vec::new();
         if roadmap != before {
+            files.extend(entries(&texts, &roadmap));
+        }
+        match self.with_merges(merges) {
+            Ok(new) => files.extend(new),
+            Err(why) => said.push(format!(
+                "how the merges of this landing went is not written down: {why}"
+            )),
+        }
+        if !files.is_empty() {
             // An editor takes no lock: what it saved since the first look must not be written over.
             if self.working()? != texts {
                 return Err(Error::Busy(
                     "Someone saved the files by hand at this moment".into(),
                 ));
             }
-            self.replace(&roadmap, &texts, what)?;
+            self.replace(&files, what)?;
             committed = true;
         }
         Ok(Written {
@@ -712,33 +746,57 @@ impl Store {
             }
         }
         if parts.is_empty() {
-            parts.push("no entry changed (order, settings or notes)".into());
+            parts.push("no entry changed (order, settings, notes or landings)".into());
         }
         Ok(parts.join(", "))
     }
 
-    /// Replaces the two files and commits them. When that fails, what this command wrote is taken back; a file that someone saved by hand
-    /// meanwhile stays as he saved it.
-    fn replace(&self, map: &Roadmap, before: &Texts, what: &str) -> Result<(), Error> {
-        let (open, done) = (render(map.open()), render(map.finished()));
-        // The finished ones first: if the machine stops between the two, an entry is there twice, which the next command names, and
-        // never gone.
-        let made = self
-            .swap(DONE_FILE, before.done.as_deref(), Some(&done))
-            .and_then(|()| self.swap(OPEN_FILE, before.open.as_deref(), Some(&open)))
-            .and_then(|()| self.commit(&[OPEN_FILE.into(), DONE_FILE.into()], what, false));
+    /// The file of the merges with `new` in it, as it was and as it will be; `None` when nothing is new.
+    fn with_merges(&self, new: &[Merge]) -> Result<Option<Change>, String> {
+        if new.is_empty() {
+            return Ok(None);
+        }
+        if let Some(fault) = new.iter().find_map(merges::fault) {
+            return Err(fault);
+        }
+        let (old, all) = self.read_merges()?;
+        let text = merges::render(&merges::with(all, new));
+        Ok((old.as_ref() != Some(&text)).then_some((MERGES_FILE, old, text)))
+    }
+
+    fn read_merges(&self) -> Result<(Option<String>, Vec<Merge>), String> {
+        let text = read_file(&self.folder.join(MERGES_FILE)).map_err(|e| match e {
+            Error::Broken(problem) => problem.to_string(),
+            other => other.to_string(),
+        })?;
+        let all = text.as_deref().map(merges::parse).transpose();
+        let all = all.map_err(|problem| problem.to_string())?;
+        Ok((text, all.unwrap_or_default()))
+    }
+
+    /// The merges that landings made, the oldest first. No file is none; one that can't be read is "not known", with the file and the line.
+    pub fn merges(&self) -> Seen<Vec<Merge>> {
+        self.read_merges().map(|(_, all)| all)
+    }
+
+    /// Replaces the files in their order and commits them. When that fails, what this command wrote is taken back; a file that someone
+    /// saved by hand meanwhile stays as he saved it.
+    fn replace(&self, files: &[Change], what: &str) -> Result<(), Error> {
+        let names: Vec<String> = files.iter().map(|(name, ..)| name.to_string()).collect();
+        let made = files
+            .iter()
+            .try_for_each(|(name, old, new)| self.swap(name, old.as_deref(), Some(new)))
+            .and_then(|()| self.commit(&names, what, false));
         let Err(why) = made else { return Ok(()) };
         let mut kept = Vec::new();
-        for (name, old, new) in [
-            (DONE_FILE, before.done.as_deref(), done.as_str()),
-            (OPEN_FILE, before.open.as_deref(), open.as_str()),
-        ] {
+        for (name, old, new) in files {
+            let old = old.as_deref();
             match self.swap(name, Some(new), old) {
                 Ok(()) => {}
                 // It was not reached, or someone saved it: then his text is the newer one.
                 Err(Error::Busy(_)) => {
                     if read_file(&self.folder.join(name))?.as_deref() != old {
-                        kept.push(name);
+                        kept.push(*name);
                     }
                 }
                 Err(e) => {
@@ -746,7 +804,7 @@ impl Store {
                         format!(
                             "The change was not committed, and {name} could not be put back ({e})"
                         ),
-                        "Take both files back with git.",
+                        "Take the files back with git.",
                     ));
                 }
             }
@@ -824,12 +882,25 @@ impl Store {
 /// The most characters of a commit's text after its prefix.
 pub(crate) const MOST_IN_A_SUBJECT: usize = 80;
 
-/// Whether the tool commits this file of the folder: the two files, the settings and the long notes of an entry.
+/// A file of the folder: its name, its text before and its text now.
+type Change = (&'static str, Option<String>, String);
+
+/// The two files of the entries as they were and as `map` makes them. The finished ones first: if the machine stops between the two, an
+/// entry is there twice, which the next command names, and never gone.
+fn entries(before: &Texts, map: &Roadmap) -> [Change; 2] {
+    [
+        (DONE_FILE, before.done.clone(), render(map.finished())),
+        (OPEN_FILE, before.open.clone(), render(map.open())),
+    ]
+}
+
+/// Whether the tool commits this file of the folder: the two files, the settings, the merges and the long notes of an entry.
 fn is_own(name: &str) -> bool {
     let inside = name
         .strip_prefix(NOTES_FOLDER)
         .and_then(|n| n.strip_prefix('/'));
-    [OPEN_FILE, DONE_FILE, SETTINGS_FILE].contains(&name) || inside.and_then(digits_of).is_some()
+    [OPEN_FILE, DONE_FILE, SETTINGS_FILE, MERGES_FILE].contains(&name)
+        || inside.and_then(digits_of).is_some()
 }
 
 /// The digits in the name of a file `<number>.md`.

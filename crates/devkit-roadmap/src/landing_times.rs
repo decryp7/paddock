@@ -649,7 +649,7 @@ mod tests {
             ("hand edit: 7 (note)", None),
             ("hand edit: 70 (state), 5 (state)", None),
             (
-                "hand edit: no entry changed (order, settings or notes)",
+                "hand edit: no entry changed (order, settings, notes or landings)",
                 None,
             ),
             (

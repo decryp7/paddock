@@ -2,7 +2,8 @@
 
 use crate::common::{MONDAY, Place, at, git, now, quiet_git, titled};
 use devkit_roadmap::{
-    Clearance, DONE_FILE, Error, Limits, OPEN_FILE, Push, StartAs, State, Store, Written,
+    Clearance, DONE_FILE, Error, Limits, MERGES_FILE, Merge, OPEN_FILE, Push, StartAs, State,
+    Store, Written,
 };
 use paddock_env::held_lock::{HeldLock, Mode};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -871,4 +872,68 @@ fn the_long_notes_are_read_together_and_a_bad_one_hides_no_other() {
     std::fs::write(&folder, "a file in its place").unwrap();
     let why = store.long_notes().unwrap_err();
     assert!(why.contains("notes cannot be read"), "{why}");
+}
+
+/// The merges of a landing go into the commit of its entries, and into one of their own when no entry changes.
+#[test]
+fn a_landing_writes_its_merges_down() {
+    let (place, store) = Place::with_roadmap();
+    assert_eq!(store.merges(), Ok(vec![]), "no file is none");
+    let merge = |branch: &str, commit: &str, files: &[&str]| Merge {
+        branch: branch.into(),
+        commit: commit.into(),
+        conflicts: Ok(files.iter().map(|f| f.to_string()).collect()),
+    };
+    let first = merge("work/7", "98ecb7f4f8", &["a.rs", "b.rs"]);
+    let second = merge("work/8", "98ecb7f4f9", &[]);
+    let before = place.commits();
+    let land = |merges: &[Merge], title: Option<&str>| {
+        store
+            .write_landing(
+                "the end of a landing",
+                &now(),
+                &mut |_| {},
+                merges,
+                |m, _| {
+                    if let Some(title) = title {
+                        m.add(titled(title), State::Next, &now())?;
+                    }
+                    Ok(vec![])
+                },
+            )
+            .unwrap()
+    };
+    assert!(land(std::slice::from_ref(&first), Some("one")).changed);
+    assert_eq!(place.commits(), before + 1, "one commit for both");
+    assert!(land(std::slice::from_ref(&second), None).changed);
+    assert_eq!(place.commits(), before + 2);
+    // The same landing again changes nothing.
+    assert!(!land(&[first.clone(), second.clone()], None).changed);
+    assert!(place.commits() == before + 2 && place.is_clean());
+    assert_eq!(store.merges(), Ok(vec![first, second.clone()]));
+
+    // One without its commit is refused, with the reason.
+    let landed = land(&[merge("work/9", "main", &[])], None);
+    assert!(
+        landed.said[0].contains("`main` is no commit"),
+        "{:?}",
+        landed.said
+    );
+    assert!(!landed.changed && store.merges().unwrap().len() == 2);
+
+    // A broken file: the entries are written, the file stays as it is, and both that and its line are said.
+    let broken = "format = 1\n\n[[merge]]\nbranch = 7\n";
+    std::fs::write(place.file(MERGES_FILE), broken).unwrap();
+    let why = store.merges().unwrap_err();
+    assert!(why.starts_with("roadmap-landings.toml:4: "), "{why}");
+    let landed = land(&[second], Some("two"));
+    assert!(
+        landed.said[0].starts_with(
+            "how the merges of this landing went is not written down: roadmap-landings.toml:4: "
+        ),
+        "{:?}",
+        landed.said
+    );
+    assert_eq!(place.text(MERGES_FILE), broken);
+    assert_eq!(store.read().unwrap().roadmap.open().len(), 2);
 }

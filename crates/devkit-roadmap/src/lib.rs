@@ -28,6 +28,7 @@ mod find;
 mod format;
 mod landing_times;
 mod links;
+mod merges;
 mod page;
 mod roadmap;
 mod settings;
@@ -53,7 +54,8 @@ pub use settings::{Dates, Days, Limits, Settings};
 pub use sight::{Blind, Branch, Line, Record, Seen, Sight, Text};
 pub use still::idle;
 pub use store::{
-    DONE_FILE, Error, NOTES_FOLDER, OPEN_FILE, Push, SETTINGS_FILE, Snapshot, Store, Written,
+    DONE_FILE, Error, MERGES_FILE, NOTES_FOLDER, OPEN_FILE, Push, SETTINGS_FILE, Snapshot, Store,
+    Written,
 };
 pub use time::{Now, length, moment};
 /// A date or a moment as the files hold it.

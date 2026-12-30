@@ -103,3 +103,9 @@ A number never disappears: an entry nobody wants gets the state `dropped`.
   behind it, with `; ` between them. Two landings make the steps "not known".
 - **Finished entries.** For 60 days after its end an entry is a card, then it is one line with a link to its file. When the page would be over
   its limit the days become fewer, by halves, and the page says so. An open entry always stands there whole.
+
+## The merges of the landings
+
+`roadmap-landings.toml` stands beside the entries; it may be missing. A landing adds one `[[merge]]` with `branch`, `commit` (7 to 64 hex
+digits) and `conflicts`, the list of the files in which both sides had changed the same lines, or `not_known`, why nobody knows them. The
+oldest stands first, the newest 500 stay. A fault in this file stops no command: the board and the landing say it, with its line.
