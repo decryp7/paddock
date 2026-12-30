@@ -87,8 +87,8 @@ zip.workspace = true
 # Error snapshots (ADR 0034): bound and re-encode the native webview capture off the UI thread. Already in the
 # tree through tauri (same version and codecs); no new crates.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
-# Awaits the webview's capture callback with a timeout (`window_capture`), on the runtime tauri already runs.
-tokio = { workspace = true, features = ["sync", "time"] }
+# Awaits the webview's capture callback with a timeout (`window_capture`), and runs the background work (`runtime`).
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
 debrief-store-client = { path = "../../crates/debrief-store-client", features = ["test-support"] }

@@ -4,7 +4,7 @@
 
 use paddock_service::{Kind, ProcessType, ServiceSpec};
 
-/// The launchd label; the bundled agent's plist is `<label>.plist` (`bundle.macOS.files` in `tauri.macos.conf.json`).
+/// The launchd label; the bundled agent's plist is `<label>.plist` (it goes into the app's `Contents/Library/LaunchAgents`).
 pub const LABEL: &str = "net.decryptology.pitwall.service";
 /// What the service is called in messages and, on Windows, the name in the Service Control Manager.
 pub const NAME: &str = "Pitwall";

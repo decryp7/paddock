@@ -145,7 +145,11 @@ impl NotificationCentre {
         clock: Arc<dyn Clock>,
         caps: Caps,
     ) -> NotificationCentre {
-        let saved = file.as_deref().map(persist::load_file).unwrap_or_default();
+        let store = file.as_deref().map(persist::AppFile::new);
+        let saved = store
+            .as_ref()
+            .map(persist::AppFile::load)
+            .unwrap_or_default();
         let app = Centre::with(caps.app, saved);
         NotificationCentre {
             next: AtomicU64::new(app.max_id() + 1),
@@ -153,9 +157,9 @@ impl NotificationCentre {
             app: Mutex::new(app),
             projects: Mutex::new(HashMap::new()),
             caps,
-            writer: file.clone().map(|path| {
+            writer: store.map(|store| {
                 Debounced::on_clock(clock.clone(), SAVE_DELAY, move |notices: Vec<Notice>| {
-                    if let Err(e) = persist::save_file(&path, &notices) {
+                    if let Err(e) = store.save(&notices) {
                         log::warn!(target: "paddock_health", "The notifications could not be saved: {e}");
                     }
                 })

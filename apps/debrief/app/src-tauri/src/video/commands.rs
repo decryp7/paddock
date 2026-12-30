@@ -410,6 +410,15 @@ pub async fn video_include<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, re
     )
 }
 
+/// Drops the workspace source of a video with `forget` and only then removes its folder, so that no source is left without its files:
+/// when the source stays, the folder stays too. A record that can't be read names no source; its folder can still be removed.
+pub(super) fn remove_with_source(folder: &VideoFolder, key: &str, forget: impl FnOnce(&VideoRecord) -> CmdResult<()>) -> CmdResult<()> {
+    if let Ok(r) = folder.load(key) {
+        forget(&r)?;
+    }
+    folder.remove(key).map_err(cmd)
+}
+
 /// Removes a video from the project: its source, frames, notes, descriptions and any included copy. The original
 /// file is never touched. The UI asks first.
 #[tauri::command]
@@ -420,12 +429,7 @@ pub async fn video_remove<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, key
         let st = state(&h)?;
         let folder = folder_of(&w)?;
         let key = key_of_request(&key)?;
-        st.edit(|| -> CmdResult<()> {
-            if let Ok(r) = folder.load(key) {
-                super::source::forget(&w, &r)?;
-            }
-            folder.remove(key).map_err(cmd)
-        })
+        st.edit(|| remove_with_source(&folder, key, |r| super::source::forget(&w, r)))
     })
     .await
 }

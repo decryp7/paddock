@@ -42,9 +42,27 @@ pub fn webview_data_dir(root: &Path) -> PathBuf {
     root.join("local")
 }
 
+/// The override root (`DEBRIEF_DATA_DIR`), if one is set.
+#[cfg(not(test))]
+fn root_of<R: Runtime, M: Manager<R>>(_app: &M) -> tauri::Result<Option<PathBuf>> {
+    Ok(crate::dev_overrides::current().data_dir.clone())
+}
+
+/// In a unit test: the app's own root. An app without one has no folders, because Tauri would name those of the person who runs
+/// the test.
+#[cfg(test)]
+fn root_of<R: Runtime, M: Manager<R>>(app: &M) -> tauri::Result<Option<PathBuf>> {
+    let root = app.try_state::<TestRoot>().ok_or(tauri::Error::UnknownPath)?;
+    Ok(Some(root.0.clone()))
+}
+
+/// The root of a mock app's folders ([`crate::test_support::mock_app`]).
+#[cfg(test)]
+pub(crate) struct TestRoot(pub PathBuf);
+
 /// Resolves a folder: the override root's when one is set, else Tauri's.
 pub fn resolve<R: Runtime, M: Manager<R>>(app: &M, dir: AppDir) -> tauri::Result<PathBuf> {
-    resolve_with(app, dir, crate::dev_overrides::current().data_dir.as_deref())
+    resolve_with(app, dir, root_of(app)?.as_deref())
 }
 
 fn resolve_with<R: Runtime, M: Manager<R>>(app: &M, dir: AppDir, root: Option<&Path>) -> tauri::Result<PathBuf> {
@@ -62,7 +80,7 @@ fn resolve_with<R: Runtime, M: Manager<R>>(app: &M, dir: AppDir, root: Option<&P
 /// The webview's user data folder (its caches live inside): `<root>/local` under an override root, else
 /// Tauri's `app_local_data_dir`, which Tauri gives WebView2 and WebKitGTK when no folder is set.
 pub fn webview_data<R: Runtime, M: Manager<R>>(app: &M) -> tauri::Result<PathBuf> {
-    webview_data_with(app, crate::dev_overrides::current().data_dir.as_deref())
+    webview_data_with(app, root_of(app)?.as_deref())
 }
 
 fn webview_data_with<R: Runtime, M: Manager<R>>(app: &M, root: Option<&Path>) -> tauri::Result<PathBuf> {
@@ -333,10 +351,38 @@ mod tests {
         assert_eq!(resolve_with(&app, AppDir::Data, None).ok(), p.app_data_dir().ok());
         assert_eq!(resolve_with(&app, AppDir::Config, None).ok(), p.app_config_dir().ok());
         assert_eq!(resolve_with(&app, AppDir::Log, None).ok(), p.app_log_dir().ok());
-        // Unit tests never call `dev_overrides::init`.
-        assert_eq!(data(&app).ok(), p.app_data_dir().ok());
-        assert_eq!(config(&app).ok(), p.app_config_dir().ok());
-        assert_eq!(log(&app).ok(), p.app_log_dir().ok());
-        assert_eq!(webview_data(&app).ok(), p.app_local_data_dir().ok());
+        assert_eq!(webview_data_with(&app, None).ok(), p.app_local_data_dir().ok());
+    }
+
+    /// A test writes nothing into the folders of the person who runs it (Tauri names those also for a mock app), and two tests
+    /// don't meet in one folder.
+    #[test]
+    fn every_mock_app_has_folders_of_its_own() {
+        use crate::test_support::{mock_app, test_app, test_app_safe_mode, test_app_with_commands};
+        let folders = |app: &tauri::App<tauri::test::MockRuntime>| {
+            [data(app), config(app), log(app), webview_data(app)].map(|folder| folder.expect("a mock app has every folder"))
+        };
+        let apps = [
+            mock_app(tauri::test::mock_builder()),
+            test_app(None),
+            test_app_with_commands(None),
+            test_app_safe_mode(),
+        ];
+        let temp = tempfile::env::temp_dir();
+        let mut seen = std::collections::HashSet::new();
+        for app in &apps {
+            for folder in folders(app) {
+                assert!(folder.starts_with(&temp), "{} is not in {}", folder.display(), temp.display());
+                assert!(seen.insert(folder.clone()), "two folders at {}", folder.display());
+            }
+        }
+        assert_eq!(seen.len(), 4 * apps.len());
+    }
+
+    /// Whoever builds a mock app past the helper gets no folder, not the real one.
+    #[test]
+    fn a_mock_app_made_another_way_has_no_folder() {
+        let app = tauri::test::mock_app();
+        assert!(data(&app).is_err() && config(&app).is_err() && log(&app).is_err() && webview_data(&app).is_err());
     }
 }

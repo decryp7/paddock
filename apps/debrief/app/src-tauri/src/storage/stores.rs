@@ -102,8 +102,8 @@ impl StoragePolicy {
 pub struct Needs<'a> {
     /// The stores folder.
     pub root: &'a Path,
-    /// Store folders windows have open.
-    pub open: &'a [PathBuf],
+    /// Store folders windows have open; `None` when that is not known, and then no folder may go.
+    pub open: Option<&'a [PathBuf]>,
     /// Store folders autosaved sessions reopen; an error when a session cannot be read, and then no folder may go.
     pub kept: Result<&'a NeededStores, &'a SessionUnread>,
     /// Whether a Debrief process with this id is running.
@@ -123,7 +123,8 @@ fn state_of(needs: &Needs, dir: &Path) -> Result<StoreState, String> {
         }
         Ok(false)
     };
-    if holds_one_of(needs.open)? {
+    let open = needs.open.ok_or("which stores the windows have open is not known")?;
+    if holds_one_of(open)? {
         return Ok(StoreState::Open);
     }
     let by_session = needs.kept.map_err(ToString::to_string).and_then(|kept| holds_one_of(kept));
@@ -342,7 +343,7 @@ mod tests {
     fn needs<'a>(root: &'a Path, open: &'a [PathBuf], kept: &'a NeededStores, alive: &'a dyn Fn(u32) -> bool) -> Needs<'a> {
         Needs {
             root,
-            open,
+            open: Some(open),
             kept: Ok(kept),
             alive,
         }
@@ -412,6 +413,29 @@ mod tests {
         assert!(reasons["w-777-1"].contains("another Debrief"));
         for bad in ["../escape", "a/b", "", ".."] {
             assert_eq!(reasons[bad], "not a store folder name", "{bad:?}");
+        }
+    }
+
+    /// Nobody could say what the windows have open: a click and the automatic clean-up keep every store, and the click says why.
+    #[test]
+    fn without_knowing_the_open_stores_every_store_stays() {
+        let d = TempDir::new("stores-open-unknown");
+        let dir = make(&d.0, "w-3-4", 10);
+        let kept = Vec::new().into();
+        for (open, removed) in [(None, 0), (Some(&[] as &[PathBuf]), 1)] {
+            let needs = Needs {
+                open,
+                ..needs(&d.0, &[], &kept, &no_one)
+            };
+            if open.is_none() {
+                clear_unused_for(&needs, 0, i64::MAX, &AtomicBool::new(false));
+                assert!(dir.try_exists().unwrap(), "the automatic clean-up");
+            }
+            let r = clear(&needs, &["w-3-4".into()], &AtomicBool::new(false));
+            assert_eq!((r.removed.len(), dir.try_exists().unwrap()), (removed, removed == 0));
+            if open.is_none() {
+                assert!(r.skipped[0].reason.contains("not known"), "{r:?}");
+            }
         }
     }
 

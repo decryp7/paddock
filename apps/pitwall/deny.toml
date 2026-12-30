@@ -36,8 +36,7 @@ allow = [
 ]
 
 [bans]
-# Duplicate versions are reported, not fatal: most come from the Tauri stack (wry, tao, gtk-rs on Linux), which pins
-# older releases. Look at a new duplicate in the change that introduces it.
+# Duplicate versions are reported, not fatal. Look at a new duplicate in the change that introduces it.
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true

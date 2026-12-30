@@ -588,7 +588,7 @@ async fn show<R: Runtime>(app: &AppHandle<R>, window: &tauri::Window<R>, request
         PickKind::OpenFiles => dialog.pick_files(many),
         PickKind::OpenFolders => dialog.pick_folders(many),
     }
-    let chosen = tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or_default())
+    let chosen = crate::runtime::spawn_blocking(move || rx.recv().unwrap_or_default())
         .await
         .map_err(err)?;
     Ok(chosen.into_iter().filter_map(|p| p.into_path().ok()).collect())

@@ -193,7 +193,7 @@ async fn read<T: Send + 'static>(
     f: impl FnOnce(&DumpDocs) -> debrief_dump::Result<T> + Send + 'static,
 ) -> CmdResult<T> {
     let docs = win.dumps.docs.clone();
-    tauri::async_runtime::spawn_blocking(move || f(&crate::sync::read(&docs)).map_err(cmd_error))
+    crate::runtime::spawn_blocking(move || f(&crate::sync::read(&docs)).map_err(cmd_error))
         .await
         .map_err(join_error)?
 }
@@ -231,7 +231,7 @@ pub async fn dumps_sniff(state: CurrentWindow, grants: WindowGrants, paths: Vec<
             format!("at most {MAX_SNIFF_PATHS} files can be checked at once"),
         ));
     }
-    let heads = tauri::async_runtime::spawn_blocking(move || paths.into_iter().map(|p| (read_head(&grants, &p), p)).collect::<Vec<_>>())
+    let heads = crate::runtime::spawn_blocking(move || paths.into_iter().map(|p| (read_head(&grants, &p), p)).collect::<Vec<_>>())
         .await
         .map_err(join_error)?;
     read(&state, move |d| {
@@ -454,7 +454,7 @@ pub async fn dumps_list(state: CurrentWindow) -> CmdResult<Vec<DumpDocSummary>> 
 #[tauri::command]
 pub async fn dumps_close(state: CurrentWindow, id: u32) -> CmdResult<bool> {
     let docs = state.dumps.docs.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::sync::write(&docs).close(id))
+    crate::runtime::spawn_blocking(move || crate::sync::write(&docs).close(id))
         .await
         .map_err(join_error)
 }

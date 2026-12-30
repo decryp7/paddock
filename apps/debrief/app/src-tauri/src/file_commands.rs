@@ -79,7 +79,7 @@ pub(crate) async fn open_source_file(state: CurrentWindow, request: OpenFileRequ
     let sources = crate::workspace_commands::summary_of(&state).await?.sources;
     let target = resolve(&sources, &request).map_err(|e| e.to_string())?;
     crate::error::lift(
-        tauri::async_runtime::spawn_blocking(move || open(request.action, &target))
+        crate::runtime::spawn_blocking(move || open(request.action, &target))
             .await
             .map_err(|e| e.to_string())?,
     )

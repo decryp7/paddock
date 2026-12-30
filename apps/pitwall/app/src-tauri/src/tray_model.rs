@@ -1,6 +1,6 @@
 //! What the tray / menu bar shows, as a pure model fed by the live feed: loaded models, memory, queue, tokens per
 //! second and whether serving is paused. [`TrayModel::view`] turns it into the icon state, the tooltip and the menu
-//! entries; `tray.rs` only draws them. Nothing here touches Tauri.
+//! entries; `tray.rs` only draws them. Nothing here draws.
 
 use pitwall_core::mgmt::{LiveUpdate, Overview, ServingState};
 

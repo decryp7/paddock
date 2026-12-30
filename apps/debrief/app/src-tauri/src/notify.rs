@@ -176,8 +176,7 @@ pub(crate) mod tests {
 
     #[test]
     fn notify_respects_the_setting_and_the_limit() {
-        use tauri::test::{mock_builder, mock_context, noop_assets};
-        let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+        let app = crate::test_support::mock_app(tauri::test::mock_builder());
         let h = app.handle();
         SHOWN.with(|s| s.borrow_mut().clear());
         // Without state nothing is shown (and nothing fails).

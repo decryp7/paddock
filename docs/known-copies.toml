@@ -68,20 +68,6 @@ paths = ["crates/paddock-service/src/login.rs", "crates/paddock-service/src/logi
 status = "built"
 adr = "0034"
 
-  [[mechanism.copy]]
-  paths = ["apps/pitwall/app/src-tauri/src/lib.rs", "apps/pitwall/app/src-tauri/src/start_at_login.rs"]
-  symbols = ["text:tauri_plugin_autostart"]
-  kind = "wiring"
-  owner = "pitwall"
-  delete_by = "pitwall-v1.2.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src-tauri/src/lib.rs", "apps/pitcrew/app/src-tauri/src/commands.rs"]
-  symbols = ["text:tauri_plugin_autostart"]
-  kind = "wiring"
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
-
 # =====================================================================================================================
 # IPC and the plugin platform (ADR 0001)
 # =====================================================================================================================
@@ -309,13 +295,6 @@ adr = "0012"
   delete_by = "pitwall-v1.2.0"
   note = "Its own menu-entry and view types beside paddock-window's TrayEntry and TrayView; Pitwall 1.1 keeps them."
 
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src-tauri/src/tray.rs"]
-  symbols = ["item:build_menu", "item:create", "item:update"]
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
-  note = "Builds the tray by hand with TrayIconBuilder; Pitcrew 1.1 builds it through paddock-window and drops these items."
-
 [[mechanism]]
 id = "tray-popover"
 title = "The popover window opened from the tray icon: position, height, toggle"
@@ -467,9 +446,10 @@ adr = "0012"
 
   [[mechanism.copy]]
   paths = ["apps/pitcrew/app/src-tauri/src/updater.rs"]
+  symbols = ["item:resolve_pubkey", "item:looks_like_public_key"]
   owner = "pitcrew"
   delete_by = "pitcrew-v1.1.0"
-  note = "Pitcrew 1.1 deletes it."
+  note = "The key of the build. Pitcrew's GPUI version takes the shared updater's UpdateKey."
 
 [[mechanism]]
 id = "model-download"
@@ -996,14 +976,6 @@ status = "planned"
   owner = "dyno"
   delete_by = "dyno-v1.2.0"
   note = "paddock-updater's tauri adapter cannot depend on paddock-setup (paddock-setup depends on the updater for the signature check), so each app wires it in itself; what can be shared is (paddock_setup::wiring: the contract, the lock, the folder and handoff_for, which builds the hand-off), and what is left of the copy is the adapter lines: install_with's builder calls (ShellElevator, is_administrator, install_scope, installer_lock) and adopt_handoff. Follow-up: a builder step in paddock-setup behind a feature that links the adapter, so an app calls one function; Pitcrew is the third member and takes that route, not a third copy."
-
-  [[mechanism.copy]]
-  paths = ["apps/pitwall/app/src-tauri/src/lib.rs"]
-  symbols = ["item:install_with", "item:adopt_handoff"]
-  kind = "wiring"
-  owner = "pitwall"
-  delete_by = "pitwall-v1.2.0"
-  note = "The same wiring as Dyno's (B6b). Follow-up as in Dyno's note."
 
 # =====================================================================================================================
 # CI kit: job isolation (ADR 0025, ADR 0022 R1; Rust tooling plan RT-1)

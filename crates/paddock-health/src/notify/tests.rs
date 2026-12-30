@@ -65,7 +65,7 @@ fn app_and_project_lists_are_kept_apart_and_saved_where_they_belong() {
     assert_eq!(c.snapshot("w-2").notices.len(), 3);
     // App messages are in the data file; project ones are not.
     assert!(c.flush());
-    let saved = persist::load_file(&file);
+    let saved = persist::AppFile::new(&file).load();
     assert_eq!(saved.len(), 2);
     assert!(saved.iter().all(|n| n.scope == NoticeScope::App));
     assert!(
@@ -76,7 +76,7 @@ fn app_and_project_lists_are_kept_apart_and_saved_where_they_belong() {
     assert_eq!(c.mark_all_read("main"), 2);
     assert_eq!(c.mark_all_read("main"), 0);
     assert!(c.flush());
-    assert!(persist::load_file(&file).iter().all(|n| n.read));
+    assert!(persist::AppFile::new(&file).load().iter().all(|n| n.read));
     assert!(c.dismiss("w-2", update.notice.id));
     assert!(!c.dismiss("w-2", update.notice.id));
     assert!(!c.mark_read("main", NoticeId(999)));
@@ -354,4 +354,90 @@ fn dismissals_survive_a_restart_and_dismiss_all_is_app_wide_for_the_window() {
         restarted.snapshot("main").notices.is_empty(),
         "the app list stays empty after a restart"
     );
+}
+
+/// A centre on `file`, which then gets a message and saves it. What the logs said is in [`crate::tests::logged`].
+fn saved_over(file: &std::path::Path) {
+    crate::tests::capture_logs();
+    let c = NotificationCentre::new(Some(file.to_path_buf()), Arc::new(FakeClock::default()));
+    assert!(
+        c.snapshot("main").notices.is_empty(),
+        "{} can't be used",
+        file.display()
+    );
+    c.post(
+        None,
+        NewNotice::new(
+            "session:crash",
+            "session",
+            NoticeSeverity::Warning,
+            "The app did not close properly",
+            NoticeScope::App,
+        ),
+    );
+    assert!(c.flush());
+}
+
+#[test]
+fn a_damaged_messages_file_is_kept_beside_the_new_one() {
+    for damaged in ["{ damaged".to_string(), " ".repeat(4 * 1024 * 1024 + 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notifications.json");
+        std::fs::write(&file, &damaged).unwrap();
+        saved_over(&file);
+        let texts: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        assert!(
+            texts.contains(&damaged),
+            "the damaged one ({} bytes) is gone, {} files are left",
+            damaged.len(),
+            texts.len()
+        );
+        let new = std::fs::read_to_string(&file).unwrap();
+        assert!(new.contains("session:crash"), "the new one is written");
+    }
+}
+
+#[test]
+fn a_messages_file_that_is_newer_or_cannot_be_read_stays_as_it_is_and_the_save_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let newer = dir.path().join("newer.json");
+    let text = r#"{"version":9,"notices":[{"written":"another way"}]}"#;
+    std::fs::write(&newer, text).unwrap();
+    saved_over(&newer);
+    assert_eq!(std::fs::read_to_string(&newer).unwrap(), text);
+    assert!(crate::tests::logged(
+        log::Level::Warn,
+        "newer.json was written by a newer version of the app"
+    ));
+    // Nobody can read a folder as a file, an administrator neither.
+    let folder = dir.path().join("folder.json");
+    std::fs::create_dir(&folder).unwrap();
+    saved_over(&folder);
+    assert!(folder.metadata().unwrap().is_dir());
+    assert!(crate::tests::logged(
+        log::Level::Warn,
+        "it could not be read (it is not a file)"
+    ));
+}
+
+/// As the version before this one wrote it, in one line, with one damaged message.
+#[test]
+fn a_messages_file_as_it_is_written_today_reads_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("notifications.json");
+    let text = r#"{"version":1,"notices":[{"id":7,"source":"update","severity":"info","title":"Version 1.2 is available","body":"","code":null,"at":5,"firstAt":5,"count":1,"read":true,"primary":{"type":"installUpdate"},"secondary":null,"tertiary":null,"link":{"window":null,"jobId":null,"path":null},"cause":"update:1.2","scope":"app"},{"id":8}]}"#;
+    std::fs::write(&file, text).unwrap();
+    let c = NotificationCentre::new(Some(file), Arc::new(FakeClock::default()));
+    let list = c.snapshot("main").notices;
+    assert_eq!(list.len(), 1, "the damaged one alone is left out");
+    let n = &list[0];
+    assert_eq!((n.id, n.at, n.count, n.read), (NoticeId(7), 5, 1, true));
+    assert_eq!(
+        (n.title.as_str(), n.cause.as_str()),
+        ("Version 1.2 is available", "update:1.2")
+    );
+    assert_eq!(n.primary, Some(NoticeAction::new("installUpdate")));
 }

@@ -530,8 +530,7 @@ pub async fn real_harness(dir: tempfile::TempDir) -> Harness {
 /// The freshly built `pitwall-fake-engine` (ADR 0073: a test-only bin of this package, built through the self
 /// dev-dependency), for tests that launch an engine as a real child process.
 ///
-/// Building the Tauri shell (`pitwall-app`) overwrites `target/debug/pitwall-server` with an empty placeholder sidecar;
-/// the fake engine is a different file and is not touched by it, but the size check stays to name any such cause.
+/// The size check names a program that something replaced by an empty placeholder.
 ///
 /// The binary is started once (`--version`) and waited for here, before any test step that has a time budget: macOS
 /// checks a freshly linked program on its first start, and while other jobs on the machine start fresh binaries too

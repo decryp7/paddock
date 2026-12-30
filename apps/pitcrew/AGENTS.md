@@ -1,8 +1,9 @@
 # Pitcrew — engineering rules for coding agents and contributors
 
 Pitcrew is a runner manager for Gitea and Forgejo: a Rust core (`crates/pitcrew-core`), a background service
-(`crates/pitcrew-service`), a Tauri 2 shell (`app/src-tauri`) and an Angular UI (`app/src`). See README.md for what it
-does and `docs/adr/` for why it is built this way.
+(`crates/pitcrew-service`) and the part of the app that is not its window (`app/src-tauri`: the feed from the service, tray, repair at
+start, credentials, hand-off to Debrief). The web window is gone (roadmap 1706): until the GPUI version there is no app to start, and
+`app/src` is deleted with the other web folders. See README.md for what it does and `docs/adr/` for why it is built this way.
 
 <!-- paddock:block rules rev=569efc79 -->
 ## Paddock rules (binding)
@@ -884,7 +885,7 @@ the time limits of about 100 program calls and answers a class that came back ag
 
 Pitcrew runs privileged (a Windows service as LocalSystem), downloads executables and runs them:
 
-- Never trust the webview, and never trust the app from the service: validate every IPC field in Rust, in the
+- Never trust the app from the service: validate every IPC field in Rust, in the
   service, even if the app validated it already. The protocol is local only (named pipe / Unix socket), bounded
   (`MAX_FRAME`) and versioned.
 - Never handle passwords. Elevation is the OS's own prompt (UAC, macOS authorization / `SMAppService` approval).
@@ -894,8 +895,6 @@ Pitcrew runs privileged (a Windows service as LocalSystem), downloads executable
 - Never install a binary that is not verified: HTTPS only, SHA-256 from the publisher (two hosts when the publisher
   offers no signature), signatures where they exist (ADR 0002).
 - Never kill a running job for an update or a stall. Updates wait for idle runners and postpone otherwise.
-- Tauri capabilities stay least-privilege: only the plugins and permissions the UI uses, no `fs`/`shell` wildcards, no
-  remote content. Keep the CSP free of `unsafe-eval` and remote origins. Never bind log text with `[innerHTML]`.
 - Parsers never panic on any input and enforce limits (`MAX_LINE_LEN`, `MAX_CONFIG_BYTES`, `MAX_CHECKSUM_FILE`,
   `MAX_RELEASE_BODY`, label and runner counts). Log search is plain text, never a user pattern.
 - No `unwrap()`/`expect()` on user data or I/O outside tests (clippy warns on both). Library errors are typed; the
@@ -907,7 +906,7 @@ Pitcrew runs privileged (a Windows service as LocalSystem), downloads executable
 
 ## Languages
 
-- All code that ships inside Pitcrew is Rust (core, service, Tauri shell) plus the Angular UI. Don't add C#, C++,
+- All code that ships inside Pitcrew is Rust. Don't add C#, C++,
   Python, PowerShell or other runtimes to the product. (The PowerShell scripts Pitcrew replaces are not part of it.)
 - `unsafe` is denied workspace-wide. The OS integrations that need FFI (Windows session APIs, console control
   events) get one small module each with a comment explaining every `unsafe` block, and tests on the platform's CI
@@ -960,9 +959,8 @@ Pitcrew runs privileged (a Windows service as LocalSystem), downloads executable
 
 ## Contracts
 
-- The UI ↔ app wire contract is `app/src/app/core/api.types.ts` (camelCase JSON), mirrored by
-  `app/src-tauri/src/dto.rs`. The app ↔ service contract is `pitcrew_core::protocol` (with `PROTOCOL_VERSION`).
-  Change both sides of a contract in the same commit.
+- The types that a window gets are in `app/src-tauri/src/dto.rs`. The app ↔ service contract is `pitcrew_core::protocol` (with
+  `PROTOCOL_VERSION`). Change both sides of a contract in the same commit.
 - The configuration schema is `pitcrew_core::config` (with `SCHEMA_VERSION`). New keys are optional with defaults; a
   breaking change bumps the version and adds a migration with a test.
 

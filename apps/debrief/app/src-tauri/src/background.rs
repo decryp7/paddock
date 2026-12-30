@@ -215,7 +215,7 @@ pub async fn background_tasks(tasks: tauri::State<'_, BackgroundTasks>) -> crate
 #[tauri::command]
 pub async fn stop_background_task<R: tauri::Runtime>(app: tauri::AppHandle<R>, id: String) -> crate::CmdResult<()> {
     crate::error::lift(
-        tauri::async_runtime::spawn_blocking(move || {
+        crate::runtime::spawn_blocking(move || {
             let tasks = tauri::Manager::try_state::<BackgroundTasks>(&app).ok_or("Debrief is not ready yet")?;
             tasks.stop(&id).map_err(crate::err)
         })

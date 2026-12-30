@@ -78,15 +78,16 @@ use crate::sync::lock;
 impl NotificationCentre {
     /// Loads the app's messages from `file` (missing or damaged: none).
     pub fn new(file: Option<PathBuf>, clock: Arc<dyn Clock>) -> NotificationCentre {
-        let saved = file.as_deref().map(persist::load_file).unwrap_or_default();
+        let store = file.as_deref().map(persist::AppFile::new);
+        let saved = store.as_ref().map(persist::AppFile::load).unwrap_or_default();
         let app = Centre::with(APP_CAP, saved);
         NotificationCentre {
             next: AtomicU64::new(app.max_id() + 1),
             app: Mutex::new(app),
             projects: Mutex::new(HashMap::new()),
-            writer: file.map(|path| {
+            writer: store.map(|store| {
                 crate::config_store::Debounced::new(SAVE_DELAY, move |notices: Vec<Notice>| {
-                    if let Err(e) = persist::save_file(&path, &notices) {
+                    if let Err(e) = store.save(&notices) {
                         log::warn!("The notifications could not be saved: {e}");
                     }
                 })
@@ -471,14 +472,14 @@ mod tests {
         assert_eq!(c.snapshot("w-2").notices.len(), 3);
         // App messages are in the data file; project ones are not.
         c.flush();
-        let saved = persist::load_file(&file);
+        let saved = persist::AppFile::new(&file).load();
         assert_eq!(saved.len(), 2);
         assert!(saved.iter().all(|n| n.scope == NoticeScope::App));
         assert!(c.mark_read("main", update.notice.id), "app messages are reachable from any window");
         assert_eq!(c.snapshot("w-2").unread, 2);
         assert_eq!(c.mark_all_read("main"), 2);
         c.flush();
-        assert!(persist::load_file(&file).iter().all(|n| n.read));
+        assert!(persist::AppFile::new(&file).load().iter().all(|n| n.read));
         assert!(c.dismiss("w-2", update.notice.id));
         assert!(!c.dismiss("w-2", update.notice.id));
         assert!(!c.mark_read("main", NoticeId(999)));
@@ -580,9 +581,7 @@ mod tests {
         on_focus(app.handle(), "main");
         assert!(lock(&opened).is_some());
         // Without the centre, producers are not affected.
-        let bare = tauri::test::mock_builder()
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
-            .unwrap();
+        let bare = crate::test_support::mock_app(tauri::test::mock_builder());
         assert!(post(bare.handle(), Some("main"), failed(), None).is_none());
         on_focus(bare.handle(), "main");
         forget_window(bare.handle(), "main");
@@ -601,5 +600,78 @@ mod tests {
             .notices
             .iter()
             .all(|n| n.scope == NoticeScope::App && n.source == NoticeSource::Session));
+    }
+
+    /// A centre on `file`, which then gets a message and saves it.
+    fn saved_over(file: &std::path::Path) {
+        let c = NotificationCentre::new(Some(file.to_path_buf()), Arc::new(ManualClock::default()));
+        assert!(c.snapshot("main").notices.is_empty(), "{} can't be used", file.display());
+        let crash = "Debrief did not close properly";
+        c.post(
+            None,
+            NewNotice::new(
+                "session:crash",
+                NoticeSource::Session,
+                NoticeSeverity::Warning,
+                crash,
+                NoticeScope::App,
+            ),
+        );
+        c.flush();
+    }
+
+    #[test]
+    fn a_damaged_messages_file_is_kept_beside_the_new_one() {
+        for damaged in ["{ damaged".to_string(), " ".repeat(4 * 1024 * 1024 + 1)] {
+            let dir = TempDir::new("messages-damaged");
+            let file = dir.0.join("notifications.json");
+            std::fs::write(&file, &damaged).unwrap();
+            saved_over(&file);
+            let texts: Vec<String> = std::fs::read_dir(&dir.0)
+                .unwrap()
+                .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+                .collect();
+            assert!(
+                texts.contains(&damaged),
+                "the damaged one ({} bytes) is gone, {} files are left",
+                damaged.len(),
+                texts.len()
+            );
+            assert!(
+                std::fs::read_to_string(&file).unwrap().contains("session:crash"),
+                "the new one is written"
+            );
+        }
+    }
+
+    #[test]
+    fn a_messages_file_that_is_newer_or_cannot_be_read_stays_as_it_is() {
+        let dir = TempDir::new("messages-newer");
+        let newer = dir.0.join("newer.json");
+        let text = r#"{"version":9,"notices":[{"written":"another way"}]}"#;
+        std::fs::write(&newer, text).unwrap();
+        saved_over(&newer);
+        assert_eq!(std::fs::read_to_string(&newer).unwrap(), text);
+        // Nobody can read a folder as a file, an administrator neither.
+        let folder = dir.0.join("folder.json");
+        std::fs::create_dir(&folder).unwrap();
+        saved_over(&folder);
+        assert!(folder.metadata().unwrap().is_dir());
+    }
+
+    /// As the version before this one wrote it, in one line, with one damaged message.
+    #[test]
+    fn a_messages_file_as_it_is_written_today_reads_as_before() {
+        let dir = TempDir::new("messages-today");
+        let file = dir.0.join("notifications.json");
+        let text = r#"{"version":1,"notices":[{"id":7,"source":"update","severity":"info","title":"Debrief 1.2 is available","body":"","at":5,"firstAt":5,"count":1,"read":true,"primary":{"type":"installUpdate"},"secondary":null,"tertiary":null,"link":{"window":null,"jobId":null,"recordId":null,"pluginId":null,"path":null},"cause":"update:1.2","scope":"app"},{"id":8}]}"#;
+        std::fs::write(&file, text).unwrap();
+        let c = NotificationCentre::new(Some(file), Arc::new(ManualClock::default()));
+        let list = c.snapshot("main").notices;
+        assert_eq!(list.len(), 1, "the damaged one alone is left out");
+        let n = &list[0];
+        assert_eq!((n.id, n.at, n.count, n.read), (NoticeId(7), 5, 1, true));
+        assert_eq!((n.title.as_str(), n.cause.as_str()), ("Debrief 1.2 is available", "update:1.2"));
+        assert_eq!(n.primary, Some(NoticeAction::InstallUpdate));
     }
 }

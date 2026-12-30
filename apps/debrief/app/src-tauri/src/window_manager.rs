@@ -64,6 +64,46 @@ pub fn decide_close(pref: OnClose, other_visible: usize, tray_available: bool, a
     }
 }
 
+/// What the user's answer to the question does: without a tray icon there is nothing to keep running in.
+fn answered(choice: CloseChoice, tray_available: bool) -> CloseDecision {
+    match choice {
+        CloseChoice::Tray if tray_available => CloseDecision::Hide,
+        CloseChoice::Tray | CloseChoice::Quit => CloseDecision::Quit,
+    }
+}
+
+/// How many Debrief windows the user sees besides `closing`. `windows` are all of them with whether they are visible; the panels and
+/// dialogs of a window do not count, so closing the last window is noticed while one of them is open.
+fn other_visible(windows: impl IntoIterator<Item = (String, bool)>, closing: &str) -> usize {
+    windows
+        .into_iter()
+        .filter(|(label, visible)| *visible && label != closing && !is_auxiliary(label))
+        .count()
+}
+
+/// What a window's end sets off, once its panels, dialogs and browser are gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterClose {
+    /// Its live tail, plugins and workspace.
+    FreeWorkspace,
+    /// What the features keep for it.
+    FreeFeatures,
+    /// Its saved session: a closed window is not restored.
+    ForgetSession,
+    /// The other windows and the tray learn it.
+    TellOthers,
+}
+
+/// The steps after a window closed, in order. While Debrief quits, the session stays: the next start can restore it.
+fn after_close(exiting: bool) -> &'static [AfterClose] {
+    use AfterClose::*;
+    if exiting {
+        &[FreeWorkspace, FreeFeatures]
+    } else {
+        &[FreeWorkspace, FreeFeatures, ForgetSession, TellOthers]
+    }
+}
+
 /// A window title from the UI: one line, at most 200 characters, never empty.
 pub fn clean_title(title: &str) -> String {
     let t: String = title.chars().filter(|c| !c.is_control()).take(MAX_TITLE).collect();
@@ -339,11 +379,8 @@ pub fn close_requested<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) -> Cl
     if windows.exiting() || is_auxiliary(label) {
         return CloseDecision::Close;
     }
-    let other_visible = app
-        .windows()
-        .iter()
-        .filter(|(l, w)| l.as_str() != label && !is_auxiliary(l) && w.is_visible().unwrap_or(false))
-        .count();
+    let seen = app.windows().into_iter().map(|(l, w)| (l, w.is_visible().unwrap_or(false)));
+    let other_visible = other_visible(seen, label);
     let pref = app.try_state::<SharedPrefs>().map(|p| p.get().on_close).unwrap_or_default();
     let state = windows.get(label);
     let asked = state.as_ref().is_some_and(|s| s.close_asked.load(Ordering::SeqCst));
@@ -387,19 +424,24 @@ pub fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
     crate::dialog_windows::close_all_of(app, label);
     crate::browser::owner_destroyed(app, label);
     let Some(windows) = app.try_state::<Windows>() else { return };
-    let exiting = windows.exiting();
-    // Off the main thread and bounded (see `lifecycle::teardown_step`): dropping the state stops its live
-    // tail, deactivates its plugins and frees the workspace; the registries notify the tray and windows.
-    use crate::lifecycle::{teardown_step, TEARDOWN_STEP_LIMIT};
-    let state = windows.remove(label);
-    teardown_step("window state", TEARDOWN_STEP_LIMIT, move || drop(state));
-    // Every feature that keeps state per window (see `window_scoped`).
-    crate::window_scoped::destroyed(app, label);
-    if !exiting {
-        if let Some(life) = app.try_state::<crate::lifecycle::Lifecycle>() {
-            life.forget_session(label);
+    for step in after_close(windows.exiting()) {
+        match step {
+            AfterClose::FreeWorkspace => {
+                // Off the main thread and bounded (see `lifecycle::teardown_step`): dropping the state stops its live
+                // tail, deactivates its plugins and frees the workspace; the registries notify the tray and windows.
+                use crate::lifecycle::{teardown_step, TEARDOWN_STEP_LIMIT};
+                let state = windows.remove(label);
+                teardown_step("window state", TEARDOWN_STEP_LIMIT, move || drop(state));
+            }
+            // See `window_scoped`.
+            AfterClose::FreeFeatures => crate::window_scoped::destroyed(app, label),
+            AfterClose::ForgetSession => {
+                if let Some(life) = app.try_state::<crate::lifecycle::Lifecycle>() {
+                    life.forget_session(label);
+                }
+            }
+            AfterClose::TellOthers => changed(app),
         }
-        changed(app);
     }
 }
 
@@ -480,15 +522,12 @@ pub async fn resolve_close<R: Runtime>(
             Err(e) => log::warn!("the close choice could not be remembered: {e}"),
         }
     }
-    match choice {
-        CloseChoice::Quit => quit(&app),
-        CloseChoice::Tray if crate::tray::available(&app) => {
-            window.hide().map_err(err)?;
-            panel_windows::set_visible(&app, window.label(), false);
-            changed(&app);
-        }
-        // Nothing to keep running in.
-        CloseChoice::Tray => quit(&app),
+    if answered(choice, crate::tray::available(&app)) == CloseDecision::Hide {
+        window.hide().map_err(err)?;
+        panel_windows::set_visible(&app, window.label(), false);
+        changed(&app);
+    } else {
+        quit(&app);
     }
     Ok(())
 }
@@ -567,6 +606,65 @@ mod tests {
     }
 
     #[test]
+    fn the_answer_to_the_question_quits_when_there_is_no_tray() {
+        let table = [
+            (CloseChoice::Quit, true, CloseDecision::Quit),
+            (CloseChoice::Quit, false, CloseDecision::Quit),
+            (CloseChoice::Tray, true, CloseDecision::Hide),
+            (CloseChoice::Tray, false, CloseDecision::Quit),
+        ];
+        for (choice, tray, expected) in table {
+            assert_eq!(answered(choice, tray), expected, "{choice:?}, tray {tray}");
+        }
+    }
+
+    #[test]
+    fn a_window_is_the_last_one_when_only_its_panels_and_dialogs_are_left() {
+        let panel = panel_windows::popout_label(MAIN, 1);
+        let ghost = crate::drag_ghost::GHOST_LABEL;
+        let table = [
+            (vec![(MAIN, true)], 0),
+            (vec![(MAIN, true), (panel.as_str(), true), (ghost, true)], 0),
+            (vec![(MAIN, true), ("w-2", false)], 0),
+            (vec![(MAIN, true), ("w-2", true)], 1),
+            (vec![(MAIN, true), ("w-2", true), ("w-3", true), ("w-4", false)], 2),
+        ];
+        for (windows, expected) in table {
+            let all = windows.iter().map(|(label, visible)| (label.to_string(), *visible));
+            assert_eq!(other_visible(all, MAIN), expected, "{windows:?}");
+        }
+    }
+
+    #[test]
+    fn a_closed_window_is_forgotten_unless_debrief_quits() {
+        use AfterClose::*;
+        assert_eq!(after_close(false), [FreeWorkspace, FreeFeatures, ForgetSession, TellOthers]);
+        assert_eq!(after_close(true), [FreeWorkspace, FreeFeatures]);
+    }
+
+    /// The rule at the place that deletes: the file of the saved session is there or gone.
+    #[test]
+    fn a_window_that_closes_while_debrief_quits_keeps_its_saved_session() {
+        for quits in [true, false] {
+            let d = crate::test_support::TempDir::new("window-session");
+            let project = debrief_core::project::ProjectFile {
+                version: 1,
+                name: "saved".into(),
+                ..Default::default()
+            };
+            let app = test_app(None);
+            app.manage(crate::lifecycle::Lifecycle::begin(Some(d.0.clone()), false));
+            let saved = crate::lifecycle::SessionStore::new(d.0.clone()).save("w-2", &project).unwrap();
+            window(&app, "w-2");
+            if quits {
+                begin_quit(app.handle());
+            }
+            destroyed(app.handle(), "w-2");
+            assert_eq!(saved.try_exists().unwrap(), quits, "quits: {quits}");
+        }
+    }
+
+    #[test]
     fn titles_are_cleaned() {
         assert_eq!(clean_title("  Incident\n — Debrief "), "Incident — Debrief");
         assert_eq!(clean_title("\u{7}"), DEFAULT_TITLE);
@@ -585,7 +683,7 @@ mod tests {
         let label = open_new(&h, vec!["/x".into()]).unwrap();
         assert_eq!(label, "w-2");
         assert_eq!(CurrentWindow::of(&h, &label).unwrap().take_pending(), ["/x"]);
-        let info = tauri::async_runtime::block_on(new_window(h.clone())).unwrap();
+        let info = crate::runtime::block_on(new_window(h.clone())).unwrap();
         assert_eq!(info.label, "w-3");
         assert_eq!(info.title, DEFAULT_TITLE);
         let labels: Vec<String> = list_windows(h.clone()).now().into_iter().map(|w| w.label).collect();
@@ -653,14 +751,14 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_str(&asked.lock().unwrap()[0]).unwrap();
         assert_eq!(payload, serde_json::json!({ "count": 2, "names": ["a.log", "b"] }));
         // "This window": the paths are queued here.
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
         assert_eq!(main_window(&app).take_pending(), ["/logs/a.log", "/logs/b"]);
         // Nothing waiting: nothing happens.
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
         assert_eq!(list(&h).len(), 1);
         // "New window": they go to a new window.
         ask_open(&h, MAIN, vec!["/logs/c".into()]);
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
         assert_eq!(CurrentWindow::of(&h, "w-2").unwrap().take_pending(), ["/logs/c"]);
         ask_open(&h, "gone", vec![]);
     }
@@ -671,15 +769,15 @@ mod tests {
         let h = app.handle().clone();
         window(&app, MAIN);
         ask_open(&h, MAIN, vec!["/logs/a.log".into()]);
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Cancel)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Cancel)).unwrap();
         // A later answer (a stale dialog, a second click) opens nothing.
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
         assert!(main_window(&app).take_pending().is_empty());
         assert_eq!(list(&h).len(), 1, "no new window");
         // A new ask after a cancel works as usual.
         ask_open(&h, MAIN, vec!["/logs/b".into()]);
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
         assert_eq!(main_window(&app).take_pending(), ["/logs/b"]);
     }
 

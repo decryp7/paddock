@@ -12,7 +12,7 @@ fn id_of(p: &PopupState, kind: PopoverWidget) -> paddock_widgets::PlacementId {
     p.view().layout.placements.iter().find(|x| x.widget == kind).unwrap().id.clone()
 }
 
-fn overview() -> Overview {
+pub(crate) fn overview() -> Overview {
     serde_json::from_value(json!({
         "server": {"version": "1.1.0", "apiVersion": 1, "pid": 1, "port": 11435, "startedAt": 0, "serving": "serving",
                    "lan": {"enabled": false, "url": null, "certFingerprint": null}},
@@ -205,7 +205,7 @@ fn the_push_has_the_three_keys_the_ui_reads() {
     assert_eq!(keys, ["header", "values", "view"]);
 }
 
-mod reads {
+pub(crate) mod reads {
     use super::*;
     use crate::server_client::fake::{FakeServer, Reply};
     use paddock_widgets::WidgetState;
@@ -234,12 +234,12 @@ mod reads {
         p
     }
 
-    fn notice() -> serde_json::Value {
+    pub(crate) fn notice() -> serde_json::Value {
         json!({"id": "m#betterQuant", "modelId": "m", "repo": "a/b", "kind": "betterQuant", "file": "m-Q6.gguf", "quant": "Q6_K", "sizeBytes": 5,
                "installedFile": "m-Q4.gguf", "installedQuant": "Q4_K_M", "summary": "A better quantisation of m is available.", "foundAt": 1, "targetSha256": null})
     }
 
-    fn status(last_checked: Option<i64>) -> serde_json::Value {
+    pub(crate) fn status(last_checked: Option<i64>) -> serde_json::Value {
         json!({"settings": {"enabled": true, "schedule": "weekly"}, "lastCheckedAt": last_checked, "lastAttemptAt": null, "lastMessage": null,
                "nextCheckAt": null, "running": false, "notices": 1, "host": "huggingface.co", "maxRepos": 50})
     }

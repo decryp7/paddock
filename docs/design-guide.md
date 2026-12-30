@@ -207,7 +207,7 @@ requirement above for deuteranopia/protanopia: delta-E >= 20
 under protanopia, deuteranopia and tritanopia for every **order-adjacent** pair and every **ring-adjacent** pair (a donut closes on
 itself: `ringOrder` picks the slot order), and slot 6 is >= 20 from every other slot under protanopia and deuteranopia (slots 1/4 and 2/5 stay weak in any 8-colour palette). A chart with **4 or
 more** coloured series must also be keyed without colour (direct labels, or hover isolation with the name in the tooltip), and
-series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and slot 6 under tritanopia is 11.7 (both blues; rare, and outside the slot 6 rule, which is protan/deutan). `ui/test/tokens` enforced it until roadmap 1706; the GPUI kit's `contrast.rs` does so for the series of a chart, not yet for a ring.
+series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and slot 6 under tritanopia is 11.7 (both blues; rare, and outside the slot 6 rule, which is protan/deutan). `ui/test/tokens` enforced it until roadmap 1706; the GPUI kit's `contrast.rs` will do so when the kit is on main, for the series of a chart, not yet for a ring.
 
 ### Values that stood only in `_tokens.scss`
 Taken from `ui/projects/paddock-ui/scss/_tokens.scss` at 819e46a765 before the web part goes (roadmap 1706). One value stands for both schemes.

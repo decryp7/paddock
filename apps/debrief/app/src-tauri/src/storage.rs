@@ -50,9 +50,8 @@ fn folders<R: Runtime>(app: &AppHandle<R>) -> Folders {
         active_log: log.as_deref().map(crate::logging::active_log_file),
         log,
         session_start: session_start(),
-        main_instance: app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0),
-        // Without the lifecycle (tests) assume the worst: keep the previous run's sessions.
-        previous_crash: app.try_state::<Lifecycle>().is_none_or(|l| l.previous_crash),
+        main_instance: app.try_state::<crate::instance::SingleInstance>().map(|s| s.0),
+        previous_crash: app.try_state::<Lifecycle>().map(|l| l.previous_crash),
         bundle_sources: needed_sources(app.try_state::<Lifecycle>().as_deref()),
     }
 }
@@ -136,7 +135,7 @@ impl<R: Runtime> Drop for Job<R> {
 #[tauri::command]
 pub async fn storage_usage<R: Runtime>(app: AppHandle<R>) -> CmdResult<StorageUsage> {
     crate::error::lift(
-        tauri::async_runtime::spawn_blocking(move || {
+        crate::runtime::spawn_blocking(move || {
             let folders = folders(&app);
             usage_of(&plan::categories(&folders), &mut Budget::standard())
         })
@@ -206,7 +205,7 @@ fn cleared_line(freed: u64, skipped: u64) -> String {
 #[tauri::command]
 pub async fn storage_reveal<R: Runtime>(app: AppHandle<R>, id: String) -> CmdResult<String> {
     let id = CategoryId::parse(&id).ok_or_else(|| "unknown storage category".to_string())?;
-    let dir = tauri::async_runtime::spawn_blocking(move || {
+    let dir = crate::runtime::spawn_blocking(move || {
         let folders = folders(&app);
         plan::categories(&folders).into_iter().find(|c| c.id == id).and_then(|c| c.shown)
     })
@@ -243,17 +242,11 @@ fn process_alive(pid: u32) -> bool {
     pid == std::process::id() || paddock_proc::presence(pid).may_be_alive()
 }
 
-/// Store folders the windows have open.
-fn open_stores<R: Runtime>(app: &AppHandle<R>) -> Vec<PathBuf> {
-    app.try_state::<crate::windows::Windows>()
-        .map(|w| {
-            w.all()
-                .iter()
-                .filter_map(|win| win.engine.opened())
-                .map(|s| s.store_dir())
-                .collect()
-        })
-        .unwrap_or_default()
+/// Store folders the windows have open; `None` when there is nobody to ask, which is not "none".
+fn open_stores<R: Runtime>(app: &AppHandle<R>) -> Option<Vec<PathBuf>> {
+    let windows = app.try_state::<crate::windows::Windows>()?;
+    let open = windows.all();
+    Some(open.iter().filter_map(|win| win.engine.opened()).map(|s| s.store_dir()).collect())
 }
 
 /// Store folders autosaved sessions reopen.
@@ -275,7 +268,7 @@ pub async fn storage_stores<R: Runtime>(app: AppHandle<R>) -> CmdResult<stores::
     crate::sync::blocking("listing the stores", move || {
         let needs = stores::Needs {
             root: &root,
-            open: &open,
+            open: open.as_deref(),
             kept: kept.as_ref(),
             alive: &process_alive,
         };
@@ -301,7 +294,7 @@ pub async fn storage_stores_clear<R: Runtime>(app: AppHandle<R>, op: OpId, ids: 
     let result = crate::sync::blocking("removing the stores", move || {
         let needs = stores::Needs {
             root: &root,
-            open: &open,
+            open: open.as_deref(),
             kept: kept.as_ref(),
             alive: &process_alive,
         };
@@ -372,7 +365,8 @@ fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path, kept: &Nee
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let needs = stores::Needs {
         root,
-        open: &[],
+        // A store that a window opens meanwhile has the number of this process in its name, so it stays.
+        open: Some(&[]),
         kept: Ok(kept),
         alive: &process_alive,
     };

@@ -12,5 +12,8 @@ belongs to no app. `other-key.sig` comes from a second key of the same run, whos
 | `no-version.sig` | names no version |
 | `other-key.sig` | `Demo_9.9.9_amd64.deb`, version 9.9.9, with the second key |
 
+`latest.json` is the update feed that the last version of `latest-json.mjs` wrote on 30 December 2026. Its `signature` is the text of `update.bin.sig`: when that file is
+made again, put the new text there too, or the test of the feed is red.
+
 To make them again: `SigningKey::generate()`, `public_text()` for `key.pub`, `sign(update.bin, comment(<file>, <version>))` for each signature, all in one run. The text of the good
 signature stands in `tests/it/pure.rs`.

@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -28,7 +28,7 @@ pub enum Problem {
     Damaged {
         /// What was wrong.
         reason: String,
-        /// Where the damaged file was kept (None when it could not be moved).
+        /// Where the damaged file was kept (None when it could not be moved: it then stays where it is, and saving is refused until it can be).
         kept_as: Option<PathBuf>,
         /// The `.bak` copy was valid and is in use.
         recovered_from_backup: bool,
@@ -69,7 +69,9 @@ impl std::fmt::Display for Problem {
                 })?;
                 match kept_as.as_ref().and_then(|p| p.file_name()) {
                     Some(n) => write!(f, "; the damaged file was kept as {}.", n.to_string_lossy()),
-                    None => f.write_str("."),
+                    None => {
+                        f.write_str(". The damaged file could not be set aside and stays as it is.")
+                    }
                 }
             }
             Self::Newer { found, supported } => write!(
@@ -102,11 +104,6 @@ pub struct Loaded<T> {
     pub migrated_from: Option<u32>,
 }
 
-enum ReadOnly {
-    Newer(u32),
-    Other(String),
-}
-
 enum Fail {
     Damaged(String),
     Newer(u32),
@@ -127,13 +124,14 @@ impl std::fmt::Display for Fail {
 ///
 /// - **Missing** gives defaults. **Damaged** (not JSON, not an object, wrong shape, too large, a migration failing) gives
 ///   defaults, or the `.bak` copy when that is valid, and the damaged file is kept as `<name>.corrupt-<time>` (the newest
-///   few are kept) with a [`Problem`].
+///   few are kept) with a [`Problem`]. One that can't be moved stays as it is, and nothing is written over it.
 /// - **Newer** than this build gives defaults and a [`Problem`]; the file is not touched and [`save`](Self::save) is
 ///   refused until the app is updated, so a downgrade never destroys data.
 /// - **Older** goes through the migration chain (`with_migration(from, step)`, one step per version) in memory; the result
 ///   is written back once, and the old file is kept as `<name>.v<from>.bak`.
 /// - **Saves** are atomic with a backup: the previous good file becomes `<name>.bak` (a damaged one never replaces a
-///   good backup), then the new content is written beside it, flushed and renamed over the file.
+///   good backup), then the new content is written beside it, flushed and renamed over the file. A save never writes over
+///   what this app could not use: see [`save`](Self::save).
 ///
 /// `T` is deserialized from the object without its `version` field, so it needs no such field.
 pub struct VersionedFile<T> {
@@ -145,7 +143,8 @@ pub struct VersionedFile<T> {
     private: bool,
     restore: bool,
     clock: fn() -> u64,
-    read_only: Mutex<Option<ReadOnly>>,
+    /// The last load didn't give this file's content and left the file in its place.
+    left_unused: AtomicBool,
     _value: PhantomData<fn() -> T>,
 }
 
@@ -161,7 +160,7 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
             private: false,
             restore: true,
             clock: unix_seconds,
-            read_only: Mutex::new(None),
+            left_unused: AtomicBool::new(false),
             _value: PhantomData,
         }
     }
@@ -223,7 +222,17 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
 
     /// Reads the file. Never fails: every problem gives a value and a [`Problem`] (see the type's rules).
     pub fn load(&self) -> Loaded<T> {
-        *self.lock() = None;
+        let loaded = self.look();
+        let left = match &loaded.problem {
+            None => false,
+            Some(Problem::Damaged { kept_as, .. }) => kept_as.is_none(),
+            Some(_) => true,
+        };
+        self.left_unused.store(left, Ordering::SeqCst);
+        loaded
+    }
+
+    fn look(&self) -> Loaded<T> {
         let bytes = match self.read(&self.path) {
             Ok(None) => {
                 return Loaded {
@@ -237,7 +246,6 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
                 return self.damaged(self.too_large());
             }
             Err(Read::Io(reason)) => {
-                *self.lock() = Some(ReadOnly::Other(format!("it could not be read ({reason})")));
                 return self.defaults(Problem::Unreadable { reason });
             }
         };
@@ -252,62 +260,84 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
                     migrated_from: from,
                 }
             }
-            Err(Fail::Newer(found)) => {
-                *self.lock() = Some(ReadOnly::Newer(found));
-                self.defaults(Problem::Newer {
-                    found,
-                    supported: self.current,
-                })
-            }
-            Err(Fail::MissingMigration(from)) => {
-                *self.lock() = Some(ReadOnly::Other(format!("no step converts format {from}")));
-                self.defaults(Problem::MissingMigration { from })
-            }
+            Err(Fail::Newer(found)) => self.defaults(Problem::Newer {
+                found,
+                supported: self.current,
+            }),
+            Err(Fail::MissingMigration(from)) => self.defaults(Problem::MissingMigration { from }),
             Err(Fail::Damaged(reason)) => self.damaged(reason),
         }
     }
 
-    /// Writes `value` atomically (see the type's rules). Refused with [`EnvError::NewerVersion`] or
-    /// [`EnvError::ReadOnly`] when the last [`load`](Self::load) left the file untouched on purpose.
+    /// Writes `value` atomically. It looks at the file each time and decides by what lies there now:
+    ///
+    /// - nothing: written;
+    /// - good: it becomes the backup, then written. Refused when the last [`load`](Self::load) of this object could not use the file and
+    ///   left it there: `value` then rests on defaults, not on what the file holds. An object that never loaded replaces it;
+    /// - damaged: moved to `<name>.corrupt-<time>`, then written; refused when it can't be moved;
+    /// - newer, without a conversion step, or not readable: refused.
+    ///
+    /// A refusal is [`EnvError::NewerVersion`] or [`EnvError::ReadOnly`]; it names the file and the next step and changes nothing.
+    ///
+    /// When the write itself fails after a damaged file was set aside, that copy and the backup are what is left.
+    ///
+    /// There is no lock against other programs. What is moved or copied is the file as it was at the look, or for a move at the move, so
+    /// nothing that this save saw is lost. What another program writes after the look and before the new content is in place is replaced
+    /// without a copy. A reader sees the old file, no file for a moment while a damaged one is replaced, or the new one, never half of one.
     pub fn save(&self, value: &T) -> Result<()> {
-        match &*self.lock() {
-            Some(ReadOnly::Newer(found)) => {
-                return Err(EnvError::NewerVersion {
-                    path: self.path.clone(),
-                    found: *found,
-                    supported: self.current,
-                });
-            }
-            Some(ReadOnly::Other(reason)) => {
-                return Err(EnvError::ReadOnly {
-                    path: self.path.clone(),
-                    reason: reason.clone(),
-                });
-            }
-            None => {}
-        }
         let bytes = self.encode(value)?;
-        // Keep the previous file as the backup only when it is itself good, so a damaged file never replaces a good one.
         match self.read(&self.path) {
-            Ok(Some(old)) if self.parse(&old).is_ok() => {
-                write_atomic(&self.backup_path(), &old, self.private)?;
-            }
-            Ok(_) | Err(Read::Large) => {}
-            // Nobody knows what would be written over.
-            Err(Read::Io(reason)) => {
-                return Err(EnvError::ReadOnly {
-                    path: self.path.clone(),
-                    reason: format!("it could not be read ({reason})"),
-                });
+            Ok(None) => {}
+            Ok(Some(old)) => match self.parse(&old) {
+                Ok(_) if self.left_unused.load(Ordering::SeqCst) => {
+                    return Err(self.refused(
+                        "it holds content that the app could not use when it last read it. Restart the app to use it, or move the file \
+                         away to start fresh"
+                            .into(),
+                    ));
+                }
+                Ok(_) => write_atomic(&self.backup_path(), &old, self.private)?,
+                Err(Fail::Damaged(why)) => self.make_way(&why)?,
+                Err(Fail::Newer(found)) => {
+                    return Err(EnvError::NewerVersion {
+                        path: self.path.clone(),
+                        found,
+                        supported: self.current,
+                    });
+                }
+                Err(Fail::MissingMigration(from)) => {
+                    return Err(self.refused(format!(
+                        "no step converts format {from}; update the app, or move the file away to start fresh"
+                    )));
+                }
+            },
+            Err(Read::Large) => self.make_way(&self.too_large())?,
+            Err(Read::Io(why)) => {
+                return Err(self.refused(format!(
+                    "it could not be read ({why}). Check its permissions or move it away, then try again"
+                )));
             }
         }
-        write_atomic(&self.path, &bytes, self.private)
+        write_atomic(&self.path, &bytes, self.private)?;
+        self.left_unused.store(false, Ordering::SeqCst);
+        Ok(())
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<ReadOnly>> {
-        self.read_only
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn refused(&self, reason: String) -> EnvError {
+        EnvError::ReadOnly {
+            path: self.path.clone(),
+            reason,
+        }
+    }
+
+    /// Sets a damaged file aside for a save, or refuses the save.
+    fn make_way(&self, why: &str) -> Result<()> {
+        self.keep_aside().map(drop).map_err(|e| {
+            self.refused(format!(
+                "it is damaged ({why}) and could not be set aside ({e}). Close other programs that have it open and check that you may write \
+                 in its folder, then try again"
+            ))
+        })
     }
 
     fn defaults(&self, problem: Problem) -> Loaded<T> {
@@ -437,7 +467,17 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
     }
 
     fn damaged(&self, reason: String) -> Loaded<T> {
-        let kept_as = self.keep_aside();
+        let kept_as = match self.keep_aside() {
+            Ok(kept) => Some(kept),
+            Err(e) => {
+                log::warn!(
+                    "could not keep the damaged {} aside: {e}",
+                    self.path.display()
+                );
+                None
+            }
+        };
+        let moved = kept_as.is_some();
         let (backup, reason) = match self.read_backup() {
             Ok(backup) => (backup, reason),
             Err(why) => (
@@ -452,14 +492,16 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
         };
         match backup {
             Some(value) => {
-                let written = self
-                    .encode(&value)
-                    .and_then(|bytes| write_atomic(&self.path, &bytes, self.private));
-                if let Err(e) = written {
-                    log::warn!(
-                        "could not restore {} from its backup: {e}",
-                        self.path.display()
-                    );
+                if moved {
+                    let written = self
+                        .encode(&value)
+                        .and_then(|bytes| write_atomic(&self.path, &bytes, self.private));
+                    if let Err(e) = written {
+                        log::warn!(
+                            "could not restore {} from its backup: {e}",
+                            self.path.display()
+                        );
+                    }
                 }
                 Loaded {
                     value,
@@ -476,7 +518,7 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
     }
 
     /// Moves the damaged file to `<name>.corrupt-<time>[-n]` and prunes the oldest beyond `keep_corrupt`.
-    fn keep_aside(&self) -> Option<PathBuf> {
+    fn keep_aside(&self) -> std::io::Result<PathBuf> {
         let stamp = (self.clock)();
         // The next free number for this stamp is above every existing one, so a pruned slot is never reused.
         let n = match self.corrupt_copies() {
@@ -499,13 +541,7 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
             |n| format!(".corrupt-{stamp}-{}", n.max(1)),
         );
         let target = sibling(&self.path, &suffix);
-        if let Err(e) = std::fs::rename(&self.path, &target) {
-            log::warn!(
-                "could not keep the damaged {} aside: {e}",
-                self.path.display()
-            );
-            return None;
-        }
+        std::fs::rename(&self.path, &target)?;
         match self.corrupt_copies() {
             Ok(copies) => {
                 let excess = copies.len().saturating_sub(self.keep_corrupt);
@@ -520,7 +556,7 @@ impl<T: Serialize + DeserializeOwned + Default> VersionedFile<T> {
                 self.path.display()
             ),
         }
-        Some(target)
+        Ok(target)
     }
 
     /// The kept damaged copies, oldest first (by stamp, then by the collision number).

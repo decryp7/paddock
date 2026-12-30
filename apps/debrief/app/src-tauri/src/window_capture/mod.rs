@@ -128,7 +128,7 @@ async fn capture<R: tauri::Runtime>(webview: &tauri::Webview<R>) -> Result<Bound
         Ok(None) => return Err(CaptureError::NoAnswer),
         Ok(Some(reply)) => reply?,
     };
-    tauri::async_runtime::spawn_blocking(move || bound::bound(raw))
+    crate::runtime::spawn_blocking(move || bound::bound(raw))
         .await
         .map_err(|e| CaptureError::Encode(e.to_string()))?
 }

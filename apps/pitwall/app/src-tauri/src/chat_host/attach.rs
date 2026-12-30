@@ -1,5 +1,5 @@
 //! What the chat's composer may attach and how a file is checked (ADR 0023 Decision 4, WP-4b): text and code files, UTF-8
-//! only, up to [`MAX_TEXT_BYTES`] each. The bytes come from the webview and are judged here, never there: the UI may look at
+//! only, up to [`MAX_TEXT_BYTES`] each. The bytes come from the window and are judged here, never there: the UI may look at
 //! [`AttachRules`] to refuse an obvious misfit before reading it, and this module checks everything again.
 //!
 //! Pictures (WP-5) are told apart by their magic bytes and prepared by [`super::images`]; [`take`] routes a file to the one or the
@@ -83,7 +83,7 @@ impl std::fmt::Display for Refused {
     }
 }
 
-/// The shown name of a file the webview named: its last path part, control characters removed, at most
+/// The shown name of a file the window named: its last path part, control characters removed, at most
 /// [`MAX_NAME_CHARS`] characters (the end, with its extension, is kept); "file" when nothing is left.
 pub fn clean_name(raw: &str) -> String {
     let last = raw.rsplit(['/', '\\']).next().unwrap_or(raw);

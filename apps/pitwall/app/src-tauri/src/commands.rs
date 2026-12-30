@@ -1,5 +1,4 @@
-//! The Tauri commands: one per management method (names and argument shapes are pinned by `tauri-backend.ts`), plus
-//! the app's own (service, autostart, updates). Commands are thin: they validate every argument, forward to the
+//! What the window may ask the server: one function per management method. They are thin: they validate every argument, forward to the
 //! [`ServerClient`] with a per-method timeout and return the server's JSON. They never touch HTTP or the file system.
 //!
 //! Errors are `pitwall_core::mgmt::CommandError`. When the server is not running every command answers
@@ -15,8 +14,6 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::ipc::Channel;
-use tauri::State;
 
 /// The client the commands share.
 pub type SharedClient = Arc<dyn ServerClient>;
@@ -43,7 +40,7 @@ pub fn timeout_for(method: &str) -> Duration {
     })
 }
 
-/// Checks one argument before it is forwarded. The server validates again; this keeps hostile or buggy webview input
+/// Checks one argument before it is forwarded. The server validates again; this keeps hostile or buggy input
 /// from being relayed at all.
 pub trait Validate {
     /// `Err` names the field.
@@ -179,10 +176,9 @@ pub async fn forward(client: &dyn ServerClient, method: &str, args: Value) -> Re
 macro_rules! rpc {
     ($(#[$doc:meta])* $name:ident => $method:literal $(, $arg:ident : $ty:ty = $wire:literal)* $(,)?) => {
         $(#[$doc])*
-        #[tauri::command]
-        pub async fn $name(client: State<'_, SharedClient> $(, $arg: $ty)*) -> Result<Value, CommandError> {
+        pub async fn $name(client: &dyn ServerClient $(, $arg: $ty)*) -> Result<Value, CommandError> {
             $( Validate::validate(&$arg, $wire)?; )*
-            forward(client.as_ref(), $method, json!({ $( $wire: $arg ),* })).await
+            forward(client, $method, json!({ $( $wire: $arg ),* })).await
         }
     };
 }
@@ -372,11 +368,11 @@ rpc!(
 #[derive(Default)]
 pub struct Streams {
     next: AtomicU64,
-    tasks: Mutex<HashMap<String, tauri::async_runtime::JoinHandle<()>>>,
+    tasks: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
 }
 
 impl Streams {
-    fn register(&self, task: impl FnOnce(String) -> tauri::async_runtime::JoinHandle<()>) -> String {
+    fn register(&self, task: impl FnOnce(String) -> tokio::task::JoinHandle<()>) -> String {
         let id = format!("chat-{}", self.next.fetch_add(1, Ordering::SeqCst) + 1);
         // The table stays locked from spawning to inserting: a task that ends at once blocks in `finish` until its
         // handle is in, so `finish` always removes it and no finished stream is left behind.
@@ -419,7 +415,7 @@ pub async fn start_chat(
     let mut stream = client.open_stream("/mgmt/v1/chat", Some(body), Duration::from_secs(30)).await?;
     let s2 = streams.clone();
     Ok(streams.register(move |id| {
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             loop {
                 match stream.next_frame().await {
                     Ok(Some(frame)) => {
@@ -439,31 +435,11 @@ pub async fn start_chat(
     }))
 }
 
-/// Streams a playground chat into `onEvent`; returns the stream id for `chat_cancel`.
-#[tauri::command]
-pub async fn chat(
-    client: State<'_, SharedClient>,
-    streams: State<'_, Arc<Streams>>,
-    request: PlaygroundRequest,
-    on_event: Channel<Value>,
-) -> Result<String, CommandError> {
-    let sink: EventSink = Arc::new(move |v| {
-        let _ = on_event.send(v);
-    });
-    start_chat(client.inner().clone(), streams.inner().clone(), request, sink).await
-}
-
-/// Cancels a playground stream.
-#[tauri::command]
-pub async fn chat_cancel(streams: State<'_, Arc<Streams>>, id: String) -> Result<(), CommandError> {
-    cancel_chat(streams.inner().clone(), id).await
-}
-
-/// [`chat_cancel`] without Tauri state. It is async and takes the stream table on a blocking thread, so a cancel is
+/// Cancels a playground stream. It is async and takes the stream table on a blocking thread, so a cancel is
 /// never queued behind a chat on the main thread or a busy async worker.
 pub async fn cancel_chat(streams: Arc<Streams>, id: String) -> Result<(), CommandError> {
     id.validate("id")?;
-    tauri::async_runtime::spawn_blocking(move || streams.cancel(&id))
+    tokio::task::spawn_blocking(move || streams.cancel(&id))
         .await
         .map_err(|e| CommandError::new(ErrorCode::Internal, format!("cancelling the chat stopped unexpectedly: {e}")))
 }
@@ -613,6 +589,39 @@ mod tests {
         assert!(timeout_for("anything_else") > Duration::ZERO);
     }
 
+    /// The argument names are the server's, whatever the function calls them.
+    #[tokio::test]
+    async fn each_function_asks_for_its_method_with_the_servers_names() {
+        let f = FakeServer::new();
+        usage_series(&f, UsageRange::Day, Some("a".into())).await.unwrap();
+        app_detail(&f, "a".into()).await.unwrap();
+        dismiss_update(&f, "u".into(), Some(7)).await.unwrap();
+        set_model_idle(&f, "m".into(), None).await.unwrap();
+        remove_build(&f, "b".into(), "t".into()).await.unwrap();
+        set_model_pin(&f, "m".into(), Some("b".into())).await.unwrap();
+        revoke_key(&f, "a".into(), "k".into()).await.unwrap();
+        set_serving(&f, true).await.unwrap();
+        let expected = [
+            ("usage_series", json!({ "range": "24h", "appId": "a" })),
+            ("app_detail", json!({ "appId": "a" })),
+            ("dismiss_update", json!({ "id": "u", "snoozeDays": 7 })),
+            ("set_model_idle", json!({ "id": "m", "idleSecs": null })),
+            ("remove_build", json!({ "buildId": "b", "tag": "t" })),
+            ("set_model_pin", json!({ "modelId": "m", "buildId": "b" })),
+            ("revoke_key", json!({ "appId": "a", "keyId": "k" })),
+            ("set_serving", json!({ "paused": true })),
+        ];
+        assert_eq!(f.calls(), expected.map(|(m, a)| (m.to_string(), a)));
+    }
+
+    #[tokio::test]
+    async fn a_refused_argument_never_reaches_the_server() {
+        let f = FakeServer::new();
+        assert!(delete_model(&f, "a\u{0}b".into()).await.is_err());
+        assert!(revoke_key(&f, "a".into(), "x".repeat(100_000)).await.is_err());
+        assert!(f.calls().is_empty(), "{:?}", f.calls());
+    }
+
     #[tokio::test]
     async fn forward_passes_arguments_and_results_through() {
         let f = FakeServer::new();
@@ -673,10 +682,12 @@ mod tests {
 
     #[test]
     fn a_task_that_ends_before_it_is_registered_is_not_left_in_the_table() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).build().unwrap();
+        let _entered = runtime.enter();
         let streams = Arc::new(Streams::default());
         for _ in 0..500 {
             let s = streams.clone();
-            streams.register(move |id| tauri::async_runtime::spawn(async move { s.finish(&id) }));
+            streams.register(move |id| tokio::spawn(async move { s.finish(&id) }));
         }
         let limit = std::time::Instant::now() + Duration::from_secs(60);
         while streams.running() != 0 {
@@ -796,7 +807,8 @@ mod tests {
         assert_eq!(streams.running(), 0);
     }
 
-    #[tokio::test]
+    /// The app's runtime has several threads; on one thread nothing could answer beside the hog.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_chat_can_be_cancelled_while_its_stream_hogs_a_runtime_thread() {
         use std::sync::atomic::{AtomicBool, Ordering};
         struct Hog(Arc<AtomicBool>);
