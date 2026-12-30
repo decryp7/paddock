@@ -6,6 +6,7 @@
 //! - A field or a word is written here by hand and not taken from its Rust name, so that a new name in the code never changes the file.
 //! - A new section needs no new [`FORM`]; a changed one does.
 
+use super::advice::{Advice, Again, Saving, Tip, What};
 use super::report::{
     Asked, Before, Blind, BlindTest, BusyShare, CacheUse, Cause, Chain, Counted, Curve, Error, FailedTest, Failure, Gap, Here, Holder, Job,
     JobAt, JobLoad, Kind, LandingEnd, LastLine, LeftOut, Link, Load, Machine, MachineFault, Moment, NotMeasured, OtherWork, Outcome,
@@ -302,6 +303,28 @@ object!(Report {
     load = "load",
     here = "here",
     repeat = "repeat",
+    advice = "advice",
+});
+object!(Advice {
+    faster = "faster",
+    logs = "logs",
+    again = "again",
+    records = "records",
+});
+object!(Tip {
+    what = "what",
+    jobs = "jobs",
+    saves = "savesMicros",
+});
+choice!(What {} { Before(Shown) = "before", Place(Shown) = "place" });
+object!(Saving {
+    least = "least",
+    most = "most",
+});
+object!(Again {
+    what = "what",
+    jobs = "jobs",
+    cost = "costMicros",
 });
 choice!(Asked { Whole = "whole", Part = "part" } { FailedOf(u64) = "failedOf" });
 object!(Run {
