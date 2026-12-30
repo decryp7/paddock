@@ -148,7 +148,7 @@ to allow it under **System Settings > General > Login Items & Extensions**. No a
 To adopt an existing registered runner folder (for example `~/gitea-runner`, with the binary next to `config.yaml`),
 choose "An existing runner folder" in the Register wizard: the folder is used as it is and the token is not sent.
 Stop whatever supervised that folder before (a launchd job: `launchctl bootout gui/$(id -u)/<label>`; a leftover
-supervisor script: kill it). The full walk-through, permissions and a verification script are in
+supervisor script: kill it). The full walk-through, permissions and the commands to verify it are in
 [docs/macos.md](docs/macos.md).
 
 ### Linux (systemd, x86-64 or ARM64)
@@ -158,7 +158,7 @@ Turn on**: Pitcrew installs a systemd **user** service (`~/.config/systemd/user/
 keep the runners going when nobody is logged in, run `loginctl enable-linger $USER` once (your decision; Pitcrew never
 runs it). Jobs get your login shell's `PATH` (so `node`, `cargo`... are found), and a runner can set its own variables in
 `pitcrew.toml` (`[runners.env]`). The tray needs a status-notifier host (GNOME: the AppIndicator extension). Build,
-verification script and details: [docs/linux.md](docs/linux.md).
+the commands to verify it and details: [docs/linux.md](docs/linux.md).
 
 ## Status
 

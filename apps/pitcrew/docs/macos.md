@@ -13,7 +13,7 @@ The steps below take about 15 minutes on a Mac with Xcode, Rust and Node install
 
 ```sh
 git clone https://dev.decryptology.net/decryp7/Pitcrew.git && cd Pitcrew
-cd app && npm ci && npx tauri build --bundles app,dmg   # the released web version only
+cd app && npm ci && CI=true npx tauri build --bundles app,dmg -- --profile dist   # the released web version only
 ```
 
 It needs macOS 13+, the Xcode command line tools, Rust and Node 24. `Pitcrew.app` and the `.dmg` are in

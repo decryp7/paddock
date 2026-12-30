@@ -12,7 +12,7 @@ AppIndicator extension; KDE, XFCE and others work out of the box).
 
 ```sh
 git clone https://dev.decryptology.net/decryp7/Pitcrew.git && cd Pitcrew
-cd app && npm ci && npx tauri build --bundles deb,appimage   # the released web version only
+cd app && npm ci && npx tauri build --bundles deb,appimage -- --profile dist   # the released web version only
 ```
 
 It needs Rust, Node 24 (`app/.nvmrc`) and the development packages below. The `.deb` and the AppImage are in
