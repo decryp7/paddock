@@ -272,10 +272,12 @@ fn go(event: Event, way: Way, cx: &mut App) -> Step {
     let ending = ending(cx);
     let (step, all, install) = next(ending.at, event, way, waits);
     ending.at = (step, all);
-    if event == Event::Quits {
-        (ending.begun, ending.installing) = (None, None);
+    let mut begun = None;
+    if event == Event::Quits && step == Step::Asks || step == Step::Runs {
+        // What belongs to the end before is no answer for the next one.
+        (begun, ending.installing) = (ending.begun.take(), None);
     }
-    let begun = if step == Step::Runs { ending.begun.take() } else { None };
+    let begun = begun.filter(|_| step == Step::Runs);
     log::info!("the end of the program: {event:?}, so {step:?}");
     if let Some(Install::Later(why)) = install {
         log::warn!("the update that is ready isn't installed at this end: {why}. It is offered again");
@@ -531,6 +533,19 @@ mod tests {
             let all = [(true, true), (false, true), (true, false), (false, false)];
             assert_eq!(all.map(|(ended, waits)| install(way, ended, waits)), becomes, "{way:?}");
         }
+    }
+
+    /// The program stayed, because the installer failed. The next end installs, and doesn't wait for the one before.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn an_end_that_failed_leaves_nothing_for_the_next(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let (_, installed) = oneshot::channel::<()>();
+            let ending = ending(cx);
+            (ending.at, ending.installing) = ((Installs, true), Some(installed.shared()));
+            assert_eq!(go(Event::Stays, Way::Update, cx), Runs);
+            assert!(super::ending(cx).installing.is_none());
+        });
     }
 
     /// Half an install is worse than a late end.
