@@ -290,9 +290,12 @@ mod tests {
         }
 
         fn rig(mode: Mode, tabs: usize) -> Rig {
+            rig_with(Arc::new(Renderers::default()), mode, tabs)
+        }
+
+        fn rig_with(renderers: Arc<Renderers>, mode: Mode, tabs: usize) -> Rig {
             let dir = tempfile::tempdir().unwrap();
             let fake = FakeBrowser::install(dir.path(), "browser::renderer::tests::fake_browser_process", mode, tabs).unwrap();
-            let renderers = Arc::new(Renderers::default());
             // Throwaway profiles go below the test's own folder, as they go below Debrief's local folder in the app.
             renderers.set_throwaway_base(Some(dir.path().join("browser-profiles")));
             renderers.set_sources(Sources {
@@ -479,6 +482,21 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10), "bounded");
             assert!(gone(pid), "killed");
             assert!(!dir.exists());
+        }
+
+        #[test]
+        fn removing_the_downloaded_browser_ends_the_running_one() {
+            let app = crate::test_support::test_app(None);
+            let r = rig_with(crate::browser::renderers(app.handle()).unwrap(), Mode::Obey, 1);
+            let (_, pid) = research_step(&r);
+            let data = crate::app_dirs::resolve(app.handle(), crate::app_dirs::AppDir::Data).unwrap();
+            let folder = data.join("chromium");
+            std::fs::create_dir_all(&folder).unwrap();
+            let win = crate::test_support::main_window(&app);
+            crate::test_support::block(crate::browser::runtime::browser_runtime_remove(app.handle().clone(), win)).unwrap();
+            assert!(r.renderers.current("main").is_none(), "it still runs from a folder that is gone");
+            assert!(gone(pid));
+            assert!(!folder.try_exists().unwrap());
         }
 
         #[test]

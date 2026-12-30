@@ -3,7 +3,7 @@
 //! in `debrief-plugin-e2e`, which can build a plugin program).
 
 use super::commands::checks::{check_digest, check_id, permissions};
-use super::commands::{installed_dto, list, remove_stopped};
+use super::commands::{installed_dto, list, plugin_package_remove, remove_stopped};
 use super::dto::*;
 use super::trust_section::parse_keys;
 use super::{Installed, TrustSection};
@@ -62,6 +62,38 @@ fn a_plugin_is_stopped_before_it_is_removed() {
         assert_eq!(end.map_err(|e| e.message), expected.map_err(String::from));
         assert_eq!(taken.into_inner(), ["stop", "remove"]);
     }
+}
+
+/// Through the command, with a bundled plugin's process in the place of an installed one's.
+#[test]
+fn removing_a_plugin_ends_its_running_process() {
+    use tauri::Manager;
+    let t = crate::test_support::TempDir::new("plugin-packages-remove");
+    let id = "com.example.kv";
+    std::fs::create_dir_all(t.0.join(id)).unwrap();
+    std::fs::write(t.0.join(id).join(RECORD_FILE), serde_json::to_vec(&record(id)).unwrap()).unwrap();
+    let running = crate::test_support::test_app(None);
+    let (plugins, stores) = {
+        let s = running.state::<crate::AppState>();
+        (s.plugins.clone(), s.stores.clone())
+    };
+    let process = plugins.processes()[0].clone();
+    process.warm_up();
+    let pid = process.status().pid.expect("it runs");
+    let mut state = crate::AppState::with(None, false, plugins, stores, t.0.join("stores"));
+    state.installed = Arc::new(Installed {
+        dir: Some(PluginsDir::new(t.0.as_path())),
+        loaded: [(id.to_string(), (record(id), Ok(process.clone())))].into(),
+        ..Installed::none()
+    });
+    let app = crate::test_support::mock_app(tauri::test::mock_builder());
+    app.manage(state);
+    let remove = plugin_package_remove(app.state(), crate::activity::OpId(None), id.into());
+    assert!(crate::test_support::block(remove).unwrap(), "it was installed");
+    assert_eq!(process.status().pid, None, "it still runs from files that are gone");
+    paddock_testkit::wait_until("the plugin's process to end", || {
+        paddock_proc::presence(pid) == paddock_proc::Presence::Gone
+    });
 }
 
 #[test]

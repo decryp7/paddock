@@ -1289,6 +1289,10 @@ mod tests {
         std::fs::write(&log, "2026-10-14 10:00:00 INFO first\n").unwrap();
         let app = test_app_with_commands(None);
         let _main = window(&app, "main");
+        // Its marker says that Debrief runs. It is still there at the next start only after a crash.
+        let data = dir.0.join("data");
+        app.manage(Lifecycle::begin(Some(data.clone()), false));
+        assert!(data.join(MARKER).try_exists().unwrap());
         crate::paths::allow_under(app.handle(), "main", &dir.0);
         let state = CurrentWindow::of(app.handle(), "main").unwrap();
         crate::test_support::finished(
@@ -1332,6 +1336,7 @@ mod tests {
             took < TEARDOWN_STEP_LIMIT * 2 + std::time::Duration::from_secs(5),
             "quitting took {took:?}"
         );
+        assert!(!data.join(MARKER).try_exists().unwrap(), "the next start would report a crash");
     }
 
     #[test]
