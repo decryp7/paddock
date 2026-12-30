@@ -37,6 +37,7 @@ fn what_the_installer_knows_about_the_app() {
     let text = text.strip_prefix('\u{feff}').unwrap();
     let mut size = 2 * program(&[], &[], &[]).len() + setup().len();
     size += 2 * "All licences\n".len() + Packaging::Setup.note().len();
+    size += include_str!("../../licences/nsis.txt").len();
     let expected = r#"!define PADDOCK_BUNDLER "1"
 !define PRODUCTNAME "Try App"
 !define MAINBINARYNAME "try"
@@ -53,6 +54,7 @@ fn what_the_installer_knows_about_the_app() {
 !macro APP_FILES
   !insertmacro PUT "$INSTDIR\data\more" "a.txt" "files\data\more\a.txt"
   !insertmacro PUT "$INSTDIR\legal" "NOTICES.md" "files\legal\NOTICES.md"
+  !insertmacro PUT "$INSTDIR" "nsis.txt" "files\nsis.txt"
   !insertmacro PUT "$INSTDIR" "packaged-as" "files\packaged-as"
   !insertmacro PUT "$INSTDIR" "try-agent.exe" "files\try-agent.exe"
   !insertmacro PUT "$INSTDIR" "try.exe" "files\try.exe"
@@ -60,6 +62,7 @@ fn what_the_installer_knows_about_the_app() {
 !macro APP_FILES_GONE
   !insertmacro TAKE "$INSTDIR\data\more\a.txt"
   !insertmacro TAKE "$INSTDIR\legal\NOTICES.md"
+  !insertmacro TAKE "$INSTDIR\nsis.txt"
   !insertmacro TAKE "$INSTDIR\packaged-as"
   !insertmacro TAKE "$INSTDIR\try-agent.exe"
   !insertmacro TAKE "$INSTDIR\try.exe"
@@ -81,7 +84,7 @@ fn what_the_installer_knows_about_the_app() {
     let list = std::fs::read_to_string(work.join("installed-files.txt")).unwrap();
     assert_eq!(
         list,
-        "data/more/a.txt\nlegal/NOTICES.md\npackaged-as\ntry-agent.exe\ntry.exe\n"
+        "data/more/a.txt\nlegal/NOTICES.md\nnsis.txt\npackaged-as\ntry-agent.exe\ntry.exe\n"
     );
     for file in [
         "installer.nsi",
