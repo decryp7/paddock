@@ -6,8 +6,8 @@ use paddock_service::privileged::trust::{right, Ace, Security, Style, SID_USERS}
 use paddock_service::privileged::trust_fake::*;
 use std::sync::{Arc, Mutex};
 
-const DATA: &str = "C:\\ProgramData\\Dyno\\Helper";
-const STAGING: &str = "C:\\ProgramData\\Dyno\\Helper\\staging";
+const DATA: &str = "C:\\ProgramData\\Paddock Dyno\\Helper";
+const STAGING: &str = "C:\\ProgramData\\Paddock Dyno\\Helper\\staging";
 
 /// The fake machine shared between the guard and the test.
 #[derive(Clone)]
@@ -294,8 +294,8 @@ fn a_foreign_entry_in_the_vendor_folder_is_refused_at_start_and_moved_aside_by_a
         if let Security::Windows(d) = &mut evil.security {
             d.owner = user.into();
         }
-        m.put("C:\\ProgramData\\Dyno\\Evil", evil.clone());
-        m.put("C:\\ProgramData\\Dyno\\Evil\\deep", evil);
+        m.put("C:\\ProgramData\\Paddock Dyno\\Evil", evil.clone());
+        m.put("C:\\ProgramData\\Paddock Dyno\\Evil\\deep", evil);
         m
     };
     let (g, machine) = guard(make(), HelperHost::Windows, None);
@@ -337,8 +337,8 @@ fn a_planted_file_and_a_junction_in_the_vendor_folder_are_removed_by_name_and_th
         }
         let mut junction = locked();
         junction.kind = paddock_service::privileged::files::FileKind::Symlink;
-        m.put("C:\\ProgramData\\Dyno\\planted.txt", planted);
-        m.put("C:\\ProgramData\\Dyno\\junction", junction);
+        m.put("C:\\ProgramData\\Paddock Dyno\\planted.txt", planted);
+        m.put("C:\\ProgramData\\Paddock Dyno\\junction", junction);
         // What a junction points at is not under Dyno and must never be touched.
         m.put("C:\\Users\\Eve\\target", locked());
         m
@@ -368,7 +368,7 @@ fn a_planted_file_and_a_junction_in_the_vendor_folder_are_removed_by_name_and_th
 fn user_made_tree() -> FakePort {
     let user = "S-1-5-21-111-222-333-1001";
     let mut m = windows_machine(|_| locked());
-    for d in [DATA, TOOLS, "C:\\ProgramData\\Dyno\\Helper\\tools\\smartmontools-7.5"] {
+    for d in [DATA, TOOLS, "C:\\ProgramData\\Paddock Dyno\\Helper\\tools\\smartmontools-7.5"] {
         let mut n = inherited_from_program_data();
         if let Security::Windows(sd) = &mut n.security {
             sd.owner = user.into();
@@ -506,7 +506,7 @@ fn a_user_owned_entry_deep_in_a_locked_tools_folder_makes_the_folder_untrusted()
     if let Security::Windows(d) = &mut bin.security {
         d.owner = user.into();
     }
-    m.put("C:\\ProgramData\\Dyno\\Helper\\tools\\smartmontools-7.5\\bin", bin);
+    m.put("C:\\ProgramData\\Paddock Dyno\\Helper\\tools\\smartmontools-7.5\\bin", bin);
     let (g, machine) = guard(m, HelperHost::Windows, None);
     let e = g.ensure_root(Path::new(TOOLS), OnUntrusted::Refuse).unwrap_err().to_string();
     assert!(e.contains("bin") && e.contains("owner"), "{e}");
@@ -579,16 +579,16 @@ fn unix_machine(owner: u32, mode: u32) -> FakePort {
             write_acl: false,
         },
     };
-    for d in ["/", "/var", "/var/lib", "/var/lib/dyno-helper"] {
+    for d in ["/", "/var", "/var/lib", "/var/lib/paddock-dyno-helper"] {
         p.put(d, dir(0, 0o755));
     }
-    p.put("/var/lib/dyno-helper/tools", dir(owner, mode));
+    p.put("/var/lib/paddock-dyno-helper/tools", dir(owner, mode));
     p
 }
 
 #[test]
 fn unix_folders_are_root_owned_0755_and_one_loose_or_somebody_elses_is_emptied() {
-    let tools = "/var/lib/dyno-helper/tools";
+    let tools = "/var/lib/paddock-dyno-helper/tools";
     let (g, machine) = guard(unix_machine(0, 0o755), HelperHost::Linux, None);
     g.ensure_root(Path::new(tools), OnUntrusted::Purge).unwrap();
     assert!(calls(&machine).contains(&format!("lock_dir {tools}")));
@@ -609,10 +609,14 @@ fn on_unix_a_program_behind_a_link_is_refused_except_the_os_s_own() {
     let (g, _m) = guard(
         unix_machine(0, 0o755),
         HelperHost::Macos,
-        Some("/private/var/lib/dyno-helper/tools/smartctl"),
+        Some("/private/var/lib/paddock-dyno-helper/tools/smartctl"),
     );
     let e = g
-        .open_checked("/var/lib/dyno-helper/tools/smartctl", Some(Path::new("/var/lib/dyno-helper/tools")))
+        .open_checked(
+            "/var/lib/paddock-dyno-helper/tools/smartctl",
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+            Some(Path::new("/var/lib/paddock-dyno-helper/tools")),
+        )
         .err()
         .unwrap();
     assert!(e.to_string().contains("leads somewhere else"), "{e}");

@@ -7,8 +7,8 @@ use crate::config::HelperConfig;
 use crate::elevate::{helper_paths, this_host};
 use crate::paths::HelperPaths;
 use crate::serve::os_of;
-use dyno_core::edition::HELPER;
 use dyno_core::helper_wire::HelperUser;
+use dyno_core::names::HELPER;
 use dyno_helper_service::source_check::FamilyKey;
 use dyno_helper_service::{install_in_place, install_roots, uninstall_in_place, uninstall_self_in_place};
 use paddock_env::Os;
@@ -586,7 +586,10 @@ mod tests {
             (r"C:\Users\Pat O'Neil\x.exe: denied", r"C:\Users\…\x.exe: denied"),
             ("'/Users/ann' is there", "'/Users/…' is there"),
             ("'/Users/ann'", "'/Users/…'"),
-            (r"C:\Program Files\Dyno Helper: é", r"C:\Program Files\Dyno Helper: é"),
+            (
+                r"C:\Program Files\Paddock Dyno Helper: é",
+                r"C:\Program Files\Paddock Dyno Helper: é",
+            ),
         ] {
             assert_eq!(for_the_os_log(text), noted);
         }
@@ -627,9 +630,9 @@ mod tests {
         let dir = paddock_testkit::private_tempdir().unwrap();
         let mut paths = paths_in(dir.path());
         // The macOS layout: /Library/Application Support/Dyno/Helper (private) beside Dyno/helper-lifecycle.log (public).
-        paths.data_dir = dir.path().join("Dyno").join("Helper");
+        paths.data_dir = dir.path().join(HELPER.folder).join("Helper");
         paths.config = paths.data_dir.join("config.json");
-        paths.lifecycle = Some(dir.path().join("Dyno").join("helper-lifecycle.log"));
+        paths.lifecycle = Some(dir.path().join(HELPER.folder).join("helper-lifecycle.log"));
         write_config(&paths, &HelperConfig::new(HelperUser::Uid(501), "1.1.0"), &mut RealFiles).unwrap();
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&paths.data_dir), 0o700, "the helper's own folder stays private");
@@ -663,12 +666,12 @@ mod tests {
     fn the_logs_folder_the_unit_made_goes_with_the_lifecycle_file_but_not_with_another_file() {
         let dir = paddock_testkit::private_tempdir().unwrap();
         let mut paths = paths_in(dir.path());
-        let logs = dir.path().join("var-log").join("dyno-helper");
+        let logs = dir.path().join("var-log").join("paddock-dyno-helper");
         std::fs::create_dir_all(&logs).unwrap();
         paths.lifecycle = Some(logs.join("lifecycle.log"));
         std::fs::write(logs.join("lifecycle.log"), "t=1 stopped pid=1 version=1\n").unwrap();
         remove_data_folder_with(&paths, &|| {}).unwrap();
-        assert!(!logs.exists(), "an empty dyno-helper logs folder is removed");
+        assert!(!logs.exists(), "an empty paddock-dyno-helper logs folder is removed");
         std::fs::create_dir_all(&logs).unwrap();
         std::fs::write(logs.join("lifecycle.log"), "x").unwrap();
         std::fs::write(logs.join("someone-elses.log"), "keep").unwrap();
@@ -820,7 +823,8 @@ mod tests {
 
     #[test]
     fn a_folder_that_cannot_be_listed_is_not_called_empty_and_an_empty_one_names_systemd() {
-        let dir = Path::new("/var/lib/dyno-helper");
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        let dir = Path::new("/var/lib/paddock-dyno-helper");
         let err = std::io::Error::from_raw_os_error(30);
         let unlisted = left_in_place_note(dir, &err, Err(std::io::Error::from_raw_os_error(13)));
         assert!(
@@ -889,15 +893,18 @@ mod tests {
     fn the_empty_dyno_parent_folder_goes_with_the_data_but_never_something_in_it() {
         let dir = paddock_testkit::private_tempdir().unwrap();
         let mut paths = paths_in(dir.path());
-        paths.data_dir = dir.path().join("Dyno").join("Helper");
+        paths.data_dir = dir.path().join(HELPER.folder).join("Helper");
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         std::fs::write(paths.data_dir.join("config.json"), b"x").unwrap();
         assert_eq!(remove_data_folder(&paths).unwrap(), "removed");
-        assert!(!dir.path().join("Dyno").exists(), "the empty parent went too");
+        assert!(!dir.path().join(HELPER.folder).exists(), "the empty parent went too");
         std::fs::create_dir_all(&paths.data_dir).unwrap();
-        std::fs::write(dir.path().join("Dyno").join("Other app"), b"y").unwrap();
+        std::fs::write(dir.path().join(HELPER.folder).join("Other app"), b"y").unwrap();
         assert_eq!(remove_data_folder(&paths).unwrap(), "removed");
-        assert!(dir.path().join("Dyno").join("Other app").exists(), "what else lives there stays");
+        assert!(
+            dir.path().join(HELPER.folder).join("Other app").exists(),
+            "what else lives there stays"
+        );
     }
 
     #[cfg(unix)]
@@ -905,7 +912,7 @@ mod tests {
     fn a_stale_socket_and_its_empty_folder_are_removed_but_a_file_that_is_not_a_socket_is_not() {
         let dir = paddock_testkit::private_tempdir().unwrap();
         let mut paths = paths_in(dir.path());
-        let run = dir.path().join("run").join("dyno-helper");
+        let run = dir.path().join("run").join("paddock-dyno-helper");
         std::fs::create_dir_all(&run).unwrap();
         paths.endpoint = run.join("helper.sock").to_string_lossy().into_owned();
         paths.endpoint_dir = Some(run.clone());

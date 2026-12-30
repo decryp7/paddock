@@ -8,11 +8,11 @@ fi
 
 case "$1" in
     remove | deconfigure)
-        systemctl disable --now dyno-helper.service 2>/dev/null || true
+        systemctl disable --now paddock-dyno-helper.service 2>/dev/null || true
         ;;
     upgrade)
         # The new package's postinst starts it again (a restart, not a try-restart) when it is enabled.
-        systemctl stop dyno-helper.service 2>/dev/null || true
+        systemctl stop paddock-dyno-helper.service 2>/dev/null || true
         ;;
 esac
 

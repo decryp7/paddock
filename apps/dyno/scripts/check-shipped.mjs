@@ -12,6 +12,8 @@ import { join, relative } from 'node:path';
 
 /** The package of the app itself. Until the GPUI version it is a library without a program (roadmap 1706). */
 export const APP_PACKAGE = 'dyno-app';
+/** The app's program. */
+export const APP_PROGRAM = 'paddock-dyno';
 /** The list of the installed programs, from the folder `apps/dyno`. */
 export const INSTALLED = 'app/src-tauri/windows/per-machine.json';
 /** The programs that stay in the repository, each with its reason. */
@@ -33,7 +35,7 @@ export const TEST_SUPPORT_FEATURE = 'test-support';
 export function shippedPrograms(metadata, installed, notShipped = NOT_SHIPPED) {
   const byBin = new Map();
   for (const p of metadata.packages) for (const t of p.targets) if (t.kind.includes('bin')) byBin.set(t.name, p.name);
-  if (metadata.packages.some((p) => p.name === APP_PACKAGE)) byBin.set(APP_PACKAGE, APP_PACKAGE);
+  if (metadata.packages.some((p) => p.name === APP_PACKAGE)) byBin.set(APP_PROGRAM, APP_PACKAGE);
   for (const bin of [...installed, ...Object.keys(notShipped)]) if (!byBin.has(bin)) throw new Error(`no package of the workspace builds ${bin}, which a list names`);
   for (const bin of byBin.keys()) {
     if (installed.includes(bin) === Object.hasOwn(notShipped, bin)) {
@@ -153,11 +155,11 @@ export function elevationOffences(root, dirs) {
   return found;
 }
 
-/** The executables `dyno-agent` starts by name: the one list `BENCHMARKS` in `crates/dyno-core/src/edition.rs` (ADR 0030 B0). */
+/** The executables `dyno-agent` starts by name: the one list `BENCHMARKS` in `crates/dyno-core/src/names.rs` (ADR 0030 B0). */
 export function startedByAgent(root) {
-  const text = readFileSync(join(root, 'crates/dyno-core/src/edition.rs'), 'utf8');
+  const text = readFileSync(join(root, 'crates/dyno-core/src/names.rs'), 'utf8');
   const list = /pub const BENCHMARKS: \[&str; \d+\] = \[([^\]]*)\];/.exec(text);
-  if (!list) throw new Error('crates/dyno-core/src/edition.rs declares no BENCHMARKS list');
+  if (!list) throw new Error('crates/dyno-core/src/names.rs declares no BENCHMARKS list');
   return [...list[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
 }
 

@@ -187,10 +187,12 @@ mod tests {
     #[test]
     fn the_location_is_the_bundle_on_macos_and_the_folder_on_windows() {
         assert_eq!(
-            app_location(Path::new("/Applications/Dyno.app/Contents/MacOS/dyno-helper")),
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+            app_location(Path::new("/Applications/Dyno.app/Contents/MacOS/paddock-dyno-helper")),
             Some(PathBuf::from("/Applications/Dyno.app"))
         );
-        assert_eq!(app_location(Path::new("/usr/bin/dyno-helper")).is_some(), cfg!(windows));
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        assert_eq!(app_location(Path::new("/usr/bin/paddock-dyno-helper")).is_some(), cfg!(windows));
     }
 
     fn watch(present: Arc<AtomicBool>, removed: Arc<AtomicUsize>, clock: Arc<FakeClock>) -> Watch {

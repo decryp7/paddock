@@ -5,7 +5,7 @@
 //! both its name and its InvocationID match what the agent recorded (rule 53: never by a name alone, a reused name could be
 //! someone else's unit).
 
-use crate::edition::BENCHMARK_UNIT;
+use crate::names::BENCHMARK_UNIT;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -196,23 +196,24 @@ mod tests {
 
     #[test]
     fn the_unit_name_is_the_prefix_and_a_safe_run_id() {
-        assert_eq!(unit_name("1762190000000-1"), "dyno-bench-1762190000000-1");
-        assert_eq!(unit_name("a b/c.d"), "dyno-bench-a-b-c-d");
+        assert_eq!(unit_name("1762190000000-1"), "paddock-dyno-bench-1762190000000-1");
+        assert_eq!(unit_name("a b/c.d"), "paddock-dyno-bench-a-b-c-d");
         assert_eq!(unit_name(&"x".repeat(500)).len(), BENCHMARK_UNIT.len() + 64);
-        assert_eq!(unit_name(""), "dyno-bench-");
+        assert_eq!(unit_name(""), "paddock-dyno-bench-");
     }
 
     #[test]
     fn the_run_command_is_the_documented_one() {
         let c = run_command(
-            "dyno-bench-7",
-            Path::new("/opt/dyno/dyno-bench"),
+            "paddock-dyno-bench-7",
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+            Path::new("/opt/dyno/paddock-dyno-bench"),
             &["cpu".into(), "--reps".into(), "5".into()],
         );
         assert_eq!(c.program, "systemd-run");
         assert_eq!(
             c.display(),
-            "systemd-run --user --unit=dyno-bench-7 --collect --wait --pipe --service-type=exec -- /opt/dyno/dyno-bench cpu --reps 5"
+            "systemd-run --user --unit=paddock-dyno-bench-7 --collect --wait --pipe --service-type=exec -- /opt/dyno/paddock-dyno-bench cpu --reps 5"
         );
         // Nice 0 and no memory limit: no property is set.
         assert!(!c.args.iter().any(|a| a.contains("Nice") || a.contains("Memory") || a == "-p"));
@@ -220,12 +221,15 @@ mod tests {
 
     #[test]
     fn stop_show_and_list_commands() {
-        assert_eq!(stop_command("dyno-bench-7").display(), "systemctl --user stop dyno-bench-7.service");
         assert_eq!(
-            invocation_command("dyno-bench-7").display(),
-            "systemctl --user show -p InvocationID --value dyno-bench-7.service"
+            stop_command("paddock-dyno-bench-7").display(),
+            "systemctl --user stop paddock-dyno-bench-7.service"
         );
-        assert!(list_command().display().ends_with("dyno-bench-*.service"));
+        assert_eq!(
+            invocation_command("paddock-dyno-bench-7").display(),
+            "systemctl --user show -p InvocationID --value paddock-dyno-bench-7.service"
+        );
+        assert!(list_command().display().ends_with("paddock-dyno-bench-*.service"));
         assert_eq!(manager_state_command().display(), "systemctl --user is-system-running");
     }
 
@@ -236,40 +240,40 @@ mod tests {
         assert_eq!(parse_invocation_id("0123"), None);
         assert_eq!(parse_invocation_id(&"g".repeat(32)), None);
         assert_eq!(parse_invocation_id(""), None);
-        let list = "dyno-bench-7.service loaded active running Dyno\nother.service loaded active running X\n\ndyno-bench-.service x\ndyno-bench-9.service not-found inactive dead\n";
-        assert_eq!(parse_unit_list(list), vec!["dyno-bench-7", "dyno-bench-9"]);
+        let list = "paddock-dyno-bench-7.service loaded active running Dyno\nother.service loaded active running X\n\npaddock-dyno-bench-.service x\ndyno-bench-8.service loaded active running X\npaddock-dyno-bench-9.service not-found inactive dead\n";
+        assert_eq!(parse_unit_list(list), vec!["paddock-dyno-bench-7", "paddock-dyno-bench-9"]);
     }
 
     #[test]
     fn restart_cleanup_stops_only_a_unit_whose_name_and_invocation_id_match() {
         let other = "ffffffffffffffffffffffffffffffff";
         let records = vec![UnitRecord {
-            unit: "dyno-bench-7".into(),
+            unit: "paddock-dyno-bench-7".into(),
             invocation_id: ID.into(),
         }];
         let live = vec![
             LiveUnit {
-                unit: "dyno-bench-7".into(),
+                unit: "paddock-dyno-bench-7".into(),
                 invocation_id: Some(ID.into()),
             },
             // A reused name with another invocation: someone else's.
             LiveUnit {
-                unit: "dyno-bench-7".into(),
+                unit: "paddock-dyno-bench-7".into(),
                 invocation_id: Some(other.into()),
             },
             // Unreadable id: not proven ours.
             LiveUnit {
-                unit: "dyno-bench-7".into(),
+                unit: "paddock-dyno-bench-7".into(),
                 invocation_id: None,
             },
             // No record.
             LiveUnit {
-                unit: "dyno-bench-8".into(),
+                unit: "paddock-dyno-bench-8".into(),
                 invocation_id: Some(ID.into()),
             },
         ];
         let c = cleanup(&records, &live);
-        assert_eq!(c.stop, vec!["dyno-bench-7"]);
+        assert_eq!(c.stop, vec!["paddock-dyno-bench-7"]);
         assert_eq!(c.left_alone.len(), 3);
         assert_eq!(cleanup(&[], &live).stop, Vec::<String>::new());
         assert_eq!(cleanup(&records, &[]), Cleanup::default());
@@ -278,7 +282,7 @@ mod tests {
     #[test]
     fn records_round_trip() {
         let r = UnitRecord {
-            unit: "dyno-bench-1".into(),
+            unit: "paddock-dyno-bench-1".into(),
             invocation_id: ID.into(),
         };
         let json = serde_json::to_string(&vec![r.clone()]).unwrap();

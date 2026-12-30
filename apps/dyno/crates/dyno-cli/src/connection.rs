@@ -1,6 +1,6 @@
 //! Finding and talking to the running agent: the same `agent.json`, token and protocol as the app (ADR 0014).
 
-use dyno_core::edition::{AGENT_FOLDER, RELEASE};
+use dyno_core::names::{self, AGENT_FOLDER};
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Reply, Request, MAX_FRAME, PROTOCOL_VERSION, WIRE_MAJOR};
 use paddock_ipc::{BodyOptions, BodyPeer, Client, FrameLimit, IpcError, ProtocolVersion, Token};
 use serde::Deserialize;
@@ -29,8 +29,8 @@ impl Env {
     }
 
     fn of(look: impl FnOnce(&paddock_env::Part<'_>) -> Result<paddock_env::AppDirs, paddock_env::EnvError>) -> Result<Env, String> {
-        let variable = RELEASE.data_variable;
-        let places = paddock_env::AppId::new(RELEASE.short, RELEASE.name)
+        let variable = names::DATA_VARIABLE;
+        let places = paddock_env::AppId::new(names::SHORT, names::NAME)
             .and_then(|app| {
                 look(&paddock_env::Part {
                     app: &app,
@@ -85,7 +85,7 @@ impl Discovery {
             paddock_env::private::check_named_folder(&env.data_dir).map_err(|e| {
                 format!(
                     "{e}. Run dyno as the account that runs Dyno, or set {} to a folder you own",
-                    RELEASE.data_variable
+                    names::DATA_VARIABLE
                 )
             })?;
         }
@@ -123,7 +123,7 @@ impl Problem {
     /// The sentence shown to the user, saying what to do.
     pub fn message(&self) -> String {
         match self {
-            Problem::NotRunning => "Dyno is not running. Open Dyno, or start its agent with: dyno-agent run".into(),
+            Problem::NotRunning => "Dyno is not running. Open Dyno, or start its agent with: paddock-dyno-agent run".into(),
             Problem::VersionMismatch { agent, ours, agent_build } if agent > ours => format!(
                 "The running Dyno ({agent_build}) speaks a newer protocol ({agent}) than this dyno command ({ours}). Update the dyno command to the same release as Dyno."
             ),
@@ -327,10 +327,10 @@ mod tests {
         let none = paddock_env::MapVars::new();
         match Env::of(|part| part.resolve(&none, None, true, tmp.path())) {
             Ok(env) => {
-                assert_ne!(env.data_dir, tmp.path().join(RELEASE.name));
+                assert_ne!(env.data_dir, tmp.path().join(names::NAME));
                 assert_eq!(paddock_env::check_own_folder(&env.data_dir, paddock_env::Links::Follow), Ok(()));
             }
-            Err(why) => assert!(cfg!(windows) && why.contains(RELEASE.data_variable), "{why}"),
+            Err(why) => assert!(cfg!(windows) && why.contains(names::DATA_VARIABLE), "{why}"),
         }
     }
 
@@ -360,7 +360,7 @@ mod tests {
                 supplied: true,
             };
             let why = Discovery::read_checked(&foreign).unwrap_err();
-            assert!(why.contains("not by this account") && why.contains(RELEASE.data_variable), "{why}");
+            assert!(why.contains("not by this account") && why.contains(names::DATA_VARIABLE), "{why}");
             assert!(matches!(IpcAgent::connect(&foreign), Err(Problem::Failed(_))));
         }
     }
@@ -394,17 +394,19 @@ mod tests {
             supplied: true,
         })
         .unwrap_err();
-        assert!(why.contains(RELEASE.data_variable), "{why}");
+        assert!(why.contains(names::DATA_VARIABLE), "{why}");
     }
 
     #[test]
     fn the_command_looks_where_the_agent_writes() {
         // The folder below the app's, and the one that the variable names without anything added.
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
         let of = |vars: paddock_env::MapVars| Env::of(|part| part.resolve(&vars, None, true, std::path::Path::new("/none"))).unwrap();
         let home = || paddock_env::MapVars::new().with("HOME", "/u").with("USERPROFILE", "C:\\u");
         let env = of(home());
         assert!(env.data_dir.ends_with(AGENT_FOLDER) && !env.supplied, "{env:?}");
-        let named = of(home().with(RELEASE.data_variable, "/named"));
+        let named = of(home().with(names::DATA_VARIABLE, "/named"));
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
         assert!(named.data_dir == std::path::Path::new("/named") && named.supplied);
         assert!(env.discovery().ends_with("agent.json"));
     }

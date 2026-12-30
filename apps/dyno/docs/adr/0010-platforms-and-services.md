@@ -147,4 +147,27 @@ says about the start of the app needs a new place:
 
 The GPUI version is an app of its own beside the installed Dyno (decision 1694). So it changes nothing that the old one registered: the
 one-time removal of `Dyno.plist` (section 12), the repair of the start entry of version 1.0.0 on Windows and the removal of its file
-`service-registered-version` are gone from the code. The old Dyno's own uninstaller takes its entries away.
+`service-registered-version` are gone from the code. The old Dyno's entries stay its own matter: on
+Windows and Linux its uninstaller takes them away. macOS has no uninstaller; there the old Dyno takes its own entries back when
+"Launch at login" is turned off in it, and Dyno 1.1.0 removes the leftover of 1.0 when it starts.
+
+**Start at login is off** in the new Dyno (decided 2026-12-31), also when there is no settings file and when the takeover from the old
+Dyno fails. The person turns it on, or the takeover does when it was on there. Two Dynos that start at login would both measure.
+
+**The names** stand in one place, `crates/dyno-core/src/names.rs`. A test there compares them with those of the Dyno that is installed
+today:
+
+| | Installed today | New Dyno |
+|---|---|---|
+| Name, folder on macOS and Windows | `Dyno` | `Paddock Dyno` |
+| Id | `net.decryptology.dyno` | `net.decryptology.paddock.dyno` |
+| Folder on Linux | `dyno` | `paddock-dyno` |
+| Window's program | `dyno-app` | `paddock-dyno` |
+| Agent's program | `dyno-agent` | `paddock-dyno-agent` |
+| Variable for the agent's folder | `DYNO_DATA_DIR` | `PADDOCK_DYNO_DATA_DIR` |
+| Helper | `dyno-helper` | `paddock-dyno-helper` |
+| Command | `dyno` | `dyno` |
+
+The agent writes in a folder `agent` below the app's own, so that it and the window never write one file. Until somebody takes the old Dyno
+off the computer both may run at the same time, each with its helper: neither cancels a wake, a start entry or a service of the other, and
+"keep awake" of the old one keeps the new one's idle rules from putting the computer to sleep. Older records name today's Dyno.

@@ -495,18 +495,19 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
         assert!(kinds.len() >= 8);
     }
 
-    const SERVICE_EVENT: &str = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Service Control Manager'/><EventID Qualifiers='16384'>7034</EventID><Level>2</Level><TimeCreated SystemTime='2026-11-05T09:00:01.123Z'/></System><EventData><Data>DynoHelper</Data><Data>1</Data></EventData><RenderingInfo><Message>The DynoHelper service terminated unexpectedly.\n It has done this 1 time(s).</Message></RenderingInfo></Event>";
+    const SERVICE_EVENT: &str = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Service Control Manager'/><EventID Qualifiers='16384'>7034</EventID><Level>2</Level><TimeCreated SystemTime='2026-11-05T09:00:01.123Z'/></System><EventData><Data>PaddockDynoHelper</Data><Data>1</Data></EventData><RenderingInfo><Message>The PaddockDynoHelper service terminated unexpectedly.\n It has done this 1 time(s).</Message></RenderingInfo></Event>";
 
     #[test]
     fn a_sources_entries_are_asked_by_a_plain_name_only_and_rendered_one_line_each() {
-        assert!(source_queries("DynoHelper", 1000).is_some_and(|q| q.len() == 2 && q[0].1.contains("@Name='DynoHelper'")));
+        assert!(source_queries("PaddockDynoHelper", 1000).is_some_and(|q| q.len() == 2 && q[0].1.contains("@Name='PaddockDynoHelper'")));
         for bad in ["", "a'b", "x] or [y", "a b"] {
             assert!(source_queries(bad, 1).is_none(), "{bad}");
         }
         let lines = render_source_events(SERVICE_EVENT);
         assert_eq!(lines.len(), 1);
         assert!(
-            lines[0].starts_with("2026-11-05T09:00:01.123Z id 7034 Service Control Manager Error: The DynoHelper service terminated"),
+            lines[0]
+                .starts_with("2026-11-05T09:00:01.123Z id 7034 Service Control Manager Error: The PaddockDynoHelper service terminated"),
             "{lines:?}"
         );
         assert!(!lines[0].contains('\n'));
@@ -526,7 +527,7 @@ Faulting module name: ntdll.dll &lt;x&gt;</Message></RenderingInfo></Event>"#;
                 self.0.run_tool(t, d)
             }
         }
-        let lines = source_events(&Shared(calls.clone()), "DynoHelper", 48, 50);
+        let lines = source_events(&Shared(calls.clone()), "PaddockDynoHelper", 48, 50);
         assert_eq!(calls.calls.lock().unwrap().len(), 2, "Application and System are both asked");
         assert!(lines[0].contains("id 7034"), "{lines:?}");
         assert!(lines.iter().any(|l| l.starts_with("(System: could not be read")), "{lines:?}");

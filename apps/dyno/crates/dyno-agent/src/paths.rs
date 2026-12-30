@@ -1,7 +1,7 @@
 //! Where the agent keeps its files: the folder `agent` in each of the app's own (data, cache, logs), so that the window and the agent
-//! never write one file. The variable of its edition names another folder, which is how tests stay out of the real profile.
+//! never write one file. A variable names another folder, which is how tests stay out of the real profile.
 
-use dyno_core::edition::{Edition, AGENT_FOLDER, RELEASE};
+use dyno_core::names::{self, AGENT_FOLDER};
 use paddock_env::{AppDirs, AppId, Part, Source, Vars};
 use std::path::{Path, PathBuf};
 
@@ -19,17 +19,35 @@ use std::path::{Path, PathBuf};
 /// # Errors
 /// The text to show: the cause, the next step, and that nothing was started or changed.
 pub fn check_root(dirs: &Dirs) -> Result<(), String> {
+    // The window writes its log in the app's own folders, which a variable for the agent alone doesn't move. When nobody knows where they
+    // are (no home folder), the window can't write there either.
+    check_places(dirs, AppDirs::for_app(dirs.places.app()).ok().as_ref())
+}
+
+/// [`check_root`] with the app's own folders passed in.
+fn check_places(dirs: &Dirs, app: Option<&AppDirs>) -> Result<(), String> {
+    let refused = |e: paddock_env::private::PrivateError| refusal_text(&e.to_string());
     let supplied = dirs.places.source().is_supplied();
+    let windows: Vec<&Path> = app
+        .filter(|app| app.source().is_supplied())
+        .map(|app| vec![app.data(), app.logs()])
+        .unwrap_or_default();
+    for folder in &windows {
+        paddock_env::private::check_named_folder(folder).map_err(refused)?;
+    }
     let beside = [dirs.places.cache(), dirs.places.logs()];
     if supplied {
         for folder in std::iter::once(dirs.root()).chain(beside) {
-            paddock_env::private::check_named_folder(folder).map_err(|e| refusal_text(dirs.edition, &e.to_string()))?;
+            paddock_env::private::check_named_folder(folder).map_err(refused)?;
         }
     }
-    check_root_with(dirs.edition, dirs.root(), supplied)?;
+    check_root_with(dirs.root(), supplied)?;
+    for folder in windows {
+        check_root_with(folder, true)?;
+    }
     for folder in beside {
         if supplied {
-            check_root_with(dirs.edition, folder, supplied)?;
+            check_root_with(folder, supplied)?;
         } else if let Err(e) = paddock_env::create_private_dir_all(folder) {
             log::warn!("The folder for the cache or the logs could not be made ({e}); it is tried again when something is written there");
         }
@@ -41,7 +59,7 @@ pub fn check_root(dirs: &Dirs) -> Result<(), String> {
 ///
 /// # Errors
 /// See [`check_root`].
-pub fn check_root_with(edition: &Edition, root: &Path, supplied: bool) -> Result<(), String> {
+pub fn check_root_with(root: &Path, supplied: bool) -> Result<(), String> {
     let failed = |why: String| {
         log::error!(
             "The data folder is not usable ({}); Dyno does not start",
@@ -51,7 +69,7 @@ pub fn check_root_with(edition: &Edition, root: &Path, supplied: bool) -> Result
                 "the default folder"
             }
         );
-        refusal_text(edition, &why)
+        refusal_text(&why)
     };
     if supplied {
         // Checked first, from what exists, so a refused folder (and a refused parent) is left as it is: nothing is made inside it.
@@ -80,16 +98,16 @@ pub fn refusal_class(dirs: &Dirs) -> (&'static str, &'static str) {
     ("a folder the user named", class)
 }
 
-fn refusal_text(edition: &Edition, why: &str) -> String {
+fn refusal_text(why: &str) -> String {
     format!(
         "Dyno did not start: {why}. Nothing was started or changed. Fix the folder, or start Dyno with {} set to a folder of your own.",
-        edition.data_variable
+        names::DATA_VARIABLE
     )
 }
 
 /// What to do when no data folder can be used.
-fn next_step(edition: &Edition) -> String {
-    format!("Set HOME or {} to a folder you own", edition.data_variable)
+fn next_step() -> String {
+    format!("Set HOME or {} to a folder you own", names::DATA_VARIABLE)
 }
 
 /// The reason an error gives, without the path (ER-27: no user paths in logs beyond what is already shown).
@@ -103,40 +121,36 @@ pub fn why(e: &paddock_env::EnvError) -> &'static str {
 }
 
 /// Whose folders these are.
-#[expect(
-    clippy::expect_used,
-    reason = "the names are constants, and a test turns those of each edition into an id"
-)]
-pub fn app_id(edition: &Edition) -> AppId {
-    AppId::new(edition.short, edition.name).expect("the names of an edition are valid folder names")
+#[expect(clippy::expect_used, reason = "the names are constants, and a test turns them into an id")]
+pub fn app_id() -> AppId {
+    AppId::new(names::SHORT, names::NAME).expect("the names are valid folder names")
 }
 
-/// The rule for the agent's folders, filled in for `edition`.
-fn part<'a>(edition: &'a Edition, app: &'a AppId) -> Part<'a> {
+/// The rule for the agent's folders.
+fn part(app: &AppId) -> Part<'_> {
     Part {
         app,
         name: AGENT_FOLDER,
-        variable: edition.data_variable,
+        variable: names::DATA_VARIABLE,
     }
 }
 
 /// The agent's files.
 #[derive(Debug, Clone)]
 pub struct Dirs {
-    edition: &'static Edition,
     places: AppDirs,
 }
 
 impl Dirs {
-    /// The folders for the current user: `agent` below the app's own ([`AppDirs`] has the table), or the one folder that the edition's
+    /// The folders for the current user: `agent` below the app's own ([`AppDirs`] has the table), or the one folder that its
     /// variable names. When no home folder is known it is a private per-user one (see [`paddock_env::private_fallback_dir`]); a shared
     /// fixed path is never used.
     ///
     /// A program with no usable folder cannot work, so this stops it with a message that says what to fix (exit code 78).
     /// Use [`Dirs::try_current`] to handle the error instead.
-    pub fn current(edition: &'static Edition) -> Dirs {
-        Dirs::try_current(edition).unwrap_or_else(|e| {
-            eprintln!("dyno: {e}. {}", next_step(edition));
+    pub fn current() -> Dirs {
+        Dirs::try_current().unwrap_or_else(|e| {
+            eprintln!("dyno: {e}. {}", next_step());
             log::error!(Why = why(&e); "No usable data folder; stopping");
             std::process::exit(78)
         })
@@ -146,19 +160,19 @@ impl Dirs {
     ///
     /// # Errors
     /// No per-user folder is known and the private fallback cannot be made or is not safe to use.
-    pub fn try_current(edition: &'static Edition) -> Result<Dirs, paddock_env::EnvError> {
-        Dirs::chosen(edition, part(edition, &app_id(edition)).current())
+    pub fn try_current() -> Result<Dirs, paddock_env::EnvError> {
+        Dirs::chosen(part(&app_id()).current())
     }
 
     /// The same choice from an injected environment and temp folder (tests).
     ///
     /// # Errors
     /// See [`Dirs::try_current`].
-    pub fn resolve(edition: &'static Edition, vars: &dyn Vars, temp: &Path) -> Result<Dirs, paddock_env::EnvError> {
-        Dirs::chosen(edition, part(edition, &app_id(edition)).resolve(vars, None, true, temp))
+    pub fn resolve(vars: &dyn Vars, temp: &Path) -> Result<Dirs, paddock_env::EnvError> {
+        Dirs::chosen(part(&app_id()).resolve(vars, None, true, temp))
     }
 
-    fn chosen(edition: &'static Edition, places: Result<AppDirs, paddock_env::EnvError>) -> Result<Dirs, paddock_env::EnvError> {
+    fn chosen(places: Result<AppDirs, paddock_env::EnvError>) -> Result<Dirs, paddock_env::EnvError> {
         match &places {
             Ok(places) if places.source() == Source::Fallback => {
                 log::warn!("No home folder is known; using the private per-user fallback data folder")
@@ -166,25 +180,14 @@ impl Dirs {
             Ok(_) => {}
             Err(e) => log::error!(Why = why(e); "The data folder is not known"),
         }
-        Ok(Dirs { edition, places: places? })
+        Ok(Dirs { places: places? })
     }
 
     /// A folder chosen by the caller.
     pub fn at(root: impl Into<PathBuf>) -> Dirs {
-        Dirs::of(&RELEASE, root)
-    }
-
-    /// [`Dirs::at`] for the Dyno of `edition`.
-    pub fn of(edition: &'static Edition, root: impl Into<PathBuf>) -> Dirs {
         Dirs {
-            edition,
-            places: AppDirs::named(&app_id(edition), root),
+            places: AppDirs::named(&app_id(), root),
         }
-    }
-
-    /// Which Dyno these folders belong to.
-    pub fn edition(&self) -> &'static Edition {
-        self.edition
     }
 
     /// The folders by their kind.
@@ -279,8 +282,7 @@ impl Dirs {
         self.root().join("plugins")
     }
 
-    /// Whether this is the user's own data folder, not one that somebody chose for this run. Only an agent on it uses this computer's helper
-    /// and runs the background checks; a test's or a development agent's folder is not it (ER-14).
+    /// Whether this is the user's own data folder, not one that somebody chose for this run.
     pub fn is_users_own(&self) -> bool {
         match self.places.source() {
             Source::Os | Source::Portable | Source::Fallback => true,
@@ -323,7 +325,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let scratch = paddock_testkit::Scratch::new(); // folders in the caller's own group, whatever TMPDIR's disk gives
         let tmp = scratch.work();
-        let d = Dirs::resolve(&RELEASE, &MapVars::new(), &tmp).unwrap();
+        let d = Dirs::resolve(&MapVars::new(), &tmp).unwrap();
         assert_ne!(d.root(), tmp.join("Dyno"));
         assert!(d.root().starts_with(&tmp));
         assert_eq!(std::fs::metadata(d.root()).unwrap().permissions().mode() & 0o777, 0o700);
@@ -335,13 +337,13 @@ mod tests {
     fn a_planted_fallback_folder_is_refused_not_used() {
         let scratch = paddock_testkit::Scratch::new(); // folders in the caller's own group, whatever TMPDIR's disk gives
         let tmp = scratch.work();
-        let first = Dirs::resolve(&RELEASE, &MapVars::new(), &tmp).unwrap();
+        let first = Dirs::resolve(&MapVars::new(), &tmp).unwrap();
         let name = first.root().file_name().unwrap().to_owned();
         std::fs::remove_dir(first.root()).unwrap();
         let attacker = tmp.join("attacker");
         std::fs::create_dir(&attacker).unwrap();
         std::os::unix::fs::symlink(&attacker, tmp.join(name)).unwrap();
-        assert!(Dirs::resolve(&RELEASE, &MapVars::new(), &tmp).is_err());
+        assert!(Dirs::resolve(&MapVars::new(), &tmp).is_err());
         assert_eq!(std::fs::read_dir(&attacker).unwrap().count(), 0, "nothing was written there");
     }
 
@@ -354,14 +356,14 @@ mod tests {
         let root = tmp.join("data");
         std::fs::create_dir(&root).unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o777)).unwrap();
-        check_root_with(&RELEASE, &root, false).unwrap();
+        check_root_with(&root, false).unwrap();
         assert_eq!(
             std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
             0o777,
             "an existing default folder is not changed"
         );
         let made = tmp.join("a").join("new");
-        check_root_with(&RELEASE, &made, false).unwrap();
+        check_root_with(&made, false).unwrap();
         assert_eq!(std::fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o700);
     }
 
@@ -373,9 +375,9 @@ mod tests {
         let root = tmp.path().join("data");
         std::fs::create_dir(&root).unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o777)).unwrap();
-        let e = check_root_with(&RELEASE, &root, true).unwrap_err();
+        let e = check_root_with(&root, true).unwrap_err();
         assert!(
-            e.contains("did not start") && e.contains("chmod go-w") && e.contains(dyno_core::edition::RELEASE.data_variable),
+            e.contains("did not start") && e.contains("chmod go-w") && e.contains(names::DATA_VARIABLE),
             "cause and next step: {e}"
         );
         assert_eq!(
@@ -385,9 +387,9 @@ mod tests {
         );
         // A missing one is made owner-only; one under a parent others can change is refused.
         let made = tmp.path().join("new");
-        check_root_with(&RELEASE, &made, true).unwrap();
+        check_root_with(&made, true).unwrap();
         assert_eq!(std::fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o700);
-        assert!(check_root_with(&RELEASE, &root.join("inner"), true).is_err());
+        assert!(check_root_with(&root.join("inner"), true).is_err());
     }
 
     /// Windows: a folder the user named under a place Everyone may write (the root of `C:\` is one) is refused; the default is not.
@@ -408,15 +410,15 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success());
-        assert!(check_root_with(&RELEASE, &root, true).unwrap_err().contains("did not start"));
-        check_root_with(&RELEASE, &root, false).unwrap();
+        assert!(check_root_with(&root, true).unwrap_err().contains("did not start"));
+        check_root_with(&root, false).unwrap();
     }
 
     /// Dyno with all its folders moved to `home`.
     #[cfg(unix)]
     fn moved_to(home: &Path, tmp: &paddock_testkit::PrivateTemp) -> Dirs {
-        let vars = MapVars::new().with(&app_id(&RELEASE).home_var(), home);
-        Dirs::resolve(&RELEASE, &vars, tmp.path()).unwrap()
+        let vars = MapVars::new().with(&app_id().home_var(), home);
+        Dirs::resolve(&vars, tmp.path()).unwrap()
     }
 
     #[cfg(unix)]
@@ -432,7 +434,7 @@ mod tests {
             e.contains("did not start") && e.contains("chmod go-w"),
             "logs, crash marker and run marker: {e}"
         );
-        let os_own = Dirs::resolve(&RELEASE, &MapVars::new().with("HOME", root), tmp.path()).unwrap();
+        let os_own = Dirs::resolve(&MapVars::new().with("HOME", root), tmp.path()).unwrap();
         assert_eq!(check_root(&os_own), Ok(()), "the OS's own places are not checked");
     }
 
@@ -444,8 +446,8 @@ mod tests {
         for window_first in [true, false] {
             let tmp = paddock_testkit::private_tempdir().unwrap();
             let vars = MapVars::new().with("HOME", tmp.path());
-            let window = AppDirs::resolve(&app_id(&RELEASE), paddock_env::Os::current(), &vars, None, true).unwrap();
-            let agent = Dirs::resolve(&RELEASE, &vars, tmp.path()).unwrap();
+            let window = AppDirs::resolve(&app_id(), paddock_env::Os::current(), &vars, None, true).unwrap();
+            let agent = Dirs::resolve(&vars, tmp.path()).unwrap();
             if window_first {
                 window.ensure().unwrap();
             }
@@ -474,7 +476,7 @@ mod tests {
         std::fs::create_dir(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o777)).unwrap();
         // The folder itself is missing under one others can write: refused, and not made.
-        assert!(check_root_with(&RELEASE, &home.join("data"), true).is_err());
+        assert!(check_root_with(&home.join("data"), true).is_err());
         assert!(!home.join("data").exists());
         // `<ID>_HOME` open to others: none of its folders is created before the refusal.
         assert!(check_root(&moved_to(&home, &tmp)).is_err());
@@ -492,28 +494,29 @@ mod tests {
         let scratch = paddock_testkit::Scratch::new(); // folders in the caller's own group, whatever TMPDIR's disk gives
         let tmp = scratch.work();
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o777)).unwrap();
-        let e = Dirs::resolve(&RELEASE, &MapVars::new(), &tmp).unwrap_err();
+        let e = Dirs::resolve(&MapVars::new(), &tmp).unwrap_err();
         assert!(e.to_string().contains("use folder"), "{e}");
         assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "nothing was made there");
     }
 
     #[test]
     fn a_refusal_names_the_variable_that_is_read() {
-        let words = next_step(&RELEASE);
-        assert!(words.contains("HOME") && words.contains(RELEASE.data_variable));
+        let words = next_step();
+        assert!(words.contains("HOME") && words.contains(names::DATA_VARIABLE));
         assert_eq!(why(&paddock_env::EnvError::NoHome("x")), "no home folder is known");
     }
 
     #[test]
     fn only_a_folder_that_nobody_chose_is_the_users_own() {
         let home = MapVars::new().with("HOME", "/u").with("USERPROFILE", "C:\\u");
-        let of = |vars: &MapVars| Dirs::resolve(&RELEASE, vars, Path::new("/none")).unwrap();
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        let of = |vars: &MapVars| Dirs::resolve(vars, Path::new("/none")).unwrap();
         assert!(of(&home).is_users_own());
         // Moved for a test or a development agent, also when it is moved to where it would be anyway (ER-14).
-        let same = home.clone().with(RELEASE.data_variable, of(&home).root());
+        let same = home.clone().with(names::DATA_VARIABLE, of(&home).root());
         assert_eq!(of(&same).root(), of(&home).root());
         assert!(!of(&same).is_users_own() && !Dirs::at("/x").is_users_own());
-        let moved = app_id(&RELEASE).home_var();
+        let moved = app_id().home_var();
         assert!(!of(&home.with(&moved, "/moved")).is_users_own());
     }
 
@@ -526,13 +529,10 @@ mod tests {
             Path::new("/x/dyno/cache/intel/___etc"),
             "an id never leaves the folder"
         );
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
         assert_eq!(d.cache_db(), Path::new("/x/dyno/cache/cache.db"));
-        let d = Dirs::resolve(
-            &RELEASE,
-            &MapVars::new().with("HOME", "/u").with("USERPROFILE", "C:\\u"),
-            Path::new("/none"),
-        )
-        .unwrap();
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        let d = Dirs::resolve(&MapVars::new().with("HOME", "/u").with("USERPROFILE", "C:\\u"), Path::new("/none")).unwrap();
         assert!(!d.cache_db().starts_with(d.root()), "never inside the data folder");
         assert!(!d.intel_cache("a").starts_with(d.root()), "never inside the data folder");
         assert!(
@@ -544,7 +544,54 @@ mod tests {
 
     #[test]
     fn the_current_user_gets_a_named_folder() {
-        let d = Dirs::current(&RELEASE);
+        let d = Dirs::current();
         assert!(d.root().to_string_lossy().to_lowercase().contains("dyno"));
+    }
+
+    /// Both Dynos read the same environment, and this one writes in no folder of the one that was installed before it.
+    #[test]
+    fn nothing_is_written_in_a_folder_of_the_installed_dyno() {
+        let old_folder = "/old";
+        let home = MapVars::new()
+            .with("HOME", "/home/u")
+            .with("USERPROFILE", "/home/u")
+            .with("APPDATA", "/home/u/roaming")
+            .with("LOCALAPPDATA", "/home/u/local")
+            .with("DYNO_DATA_DIR", old_folder);
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        let d = Dirs::resolve(&home, Path::new("/none")).unwrap();
+        for one in [d.root().to_path_buf(), d.cache_folder(), d.logs()] {
+            assert!(
+                !one.starts_with(old_folder),
+                "the installed Dyno's variable moves nothing here: {one:?}"
+            );
+            for part in one.components() {
+                let part = part.as_os_str().to_string_lossy().to_ascii_lowercase();
+                assert!(part != "dyno" && part != "net.decryptology.dyno", "{one:?}");
+            }
+        }
+    }
+
+    /// The window writes its log into the app's own folders even when a variable names a private folder for the agent. When other accounts
+    /// can change those, nothing starts, and the named folder isn't made either.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_data_folder_is_not_made_when_a_supplied_app_home_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = paddock_testkit::Scratch::new();
+        let tmp = scratch.work();
+        let home = tmp.join("home");
+        std::fs::create_dir(&home).unwrap();
+        let id = app_id();
+        let vars = MapVars::new().with(&id.home_var(), home.clone().into_os_string());
+        let app = AppDirs::resolve(&id, paddock_env::Os::current(), &vars, None, true).unwrap();
+        let named = tmp.join("named");
+        let dirs = Dirs::at(&named);
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(check_places(&dirs, Some(&app)).unwrap_err().contains("did not start"));
+        assert!(!named.exists() && !home.join("logs").exists());
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        check_places(&dirs, Some(&app)).unwrap();
+        assert!(named.is_dir() && app.logs().is_dir());
     }
 }

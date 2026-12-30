@@ -149,7 +149,7 @@ mod tests {
     use super::*;
 
     const CC: i32 = 449;
-    const NAME: &str = "net.decryptology.dyno.menubar.cpu-0";
+    const NAME: &str = "net.decryptology.paddock.dyno.menubar.cpu-0";
 
     fn win(pid: i32, name: Option<&str>, w: f64) -> Window {
         Window {

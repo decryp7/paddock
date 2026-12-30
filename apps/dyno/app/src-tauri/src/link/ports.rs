@@ -11,6 +11,7 @@ use super::machine::{Generation, HintSeen, LockSeen, Look, Seq};
 use super::{plan, Plan, ServiceProbe, Sink};
 use dyno_agent::discovery::Discovery;
 use dyno_agent::paths::Dirs;
+use dyno_core::names;
 use dyno_core::protocol::{Message, PROTOCOL_VERSION};
 use paddock_ipc::{BodyOptions, BodyPeer};
 use paddock_proc::{liveness_of, tree_cpu, Cpu, Liveness, ProcessId};
@@ -213,7 +214,7 @@ pub fn launch_route(os: &str) -> LaunchRoute {
     }
 }
 
-/// The agent program to start: `DYNO_AGENT_BIN` when set and valid (development), else `dyno-agent` next to the app
+/// The agent program to start: `DYNO_AGENT_BIN` when set and valid (development), else the edition's agent next to the app
 /// (where the installers put it). An empty file is a placeholder of a build and counts as missing.
 pub fn agent_exe(app_exe: &std::path::Path, env_override: Option<&std::ffi::OsStr>) -> Result<std::path::PathBuf, String> {
     let usable = |p: &std::path::Path| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
@@ -224,14 +225,15 @@ pub fn agent_exe(app_exe: &std::path::Path, env_override: Option<&std::ffi::OsSt
             Err(format!("DYNO_AGENT_BIN ({}) is not a program.", p.display()))
         };
     }
-    let name = dyno_core::edition::file_name(dyno_core::edition::RELEASE.agent);
+    let name = dyno_core::names::file_name(names::AGENT);
     let p = app_exe.parent().map(|d| d.join(&name)).unwrap_or_else(|| name.into());
     if usable(&p) {
         Ok(p)
     } else {
         Err(format!(
-            "{} is missing; reinstall Dyno (development builds: build dyno-agent and copy it there).",
-            p.display()
+            "{} is missing; reinstall {} (development builds: build that program and copy it there).",
+            p.display(),
+            names::NAME
         ))
     }
 }

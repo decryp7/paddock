@@ -317,7 +317,7 @@ pub fn dispatcher(host: HelperHost, readers: Readers, dir: &std::path::Path) -> 
             version: dyno_core::helper_wire::MIN_HELPER_VERSION.into(),
             api: HELPER_API,
             host,
-            agent_exe: "/x/dyno-agent".into(),
+            agent_exe: "/x/paddock-dyno-agent".into(),
         },
         traffic: Box::new(Traffic {
             counters: readers.traffic,

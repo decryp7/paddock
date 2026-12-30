@@ -319,7 +319,7 @@ impl KindResult {
     /// the runner may be present now, so the stored advice would be wrong. Other reasons are untouched.
     fn restate_legacy_reason(&mut self) {
         if let BenchStatus::Unavailable { reason } = &mut self.status {
-            if reason.contains("dyno-bench") && reason.contains("missing") {
+            if reason.contains("paddock-dyno-bench") && reason.contains("missing") {
                 *reason = LEGACY_RUNNER_MISSING.to_string();
             }
         }
@@ -1111,7 +1111,7 @@ mod tests {
     fn a_1_0_runner_missing_reason_is_kept_as_a_past_fact_without_reinstall_advice() {
         let v1 = r#"{"version":1,"runs":[{"id":"1","startedAt":5,"label":"Benchmark","group":null,"phase":null,
             "load":{"cpuPercent":3.0,"memoryPercent":40.0,"onBattery":null},"machine":"m",
-            "results":[{"kind":"cpu","millis":0,"status":{"state":"unavailable","reason":"The benchmark runner (dyno-bench) is missing from the installation; reinstall Dyno."}},
+            "results":[{"kind":"cpu","millis":0,"status":{"state":"unavailable","reason":"The benchmark runner (paddock-dyno-bench) is missing from the installation; reinstall Dyno."}},
             {"kind":"disk","millis":0,"status":{"state":"unavailable","reason":"No volume to test."}}]}]}"#;
         let (h, _) = BenchHistory::parse(v1);
         let reasons: Vec<String> = h.runs[0]

@@ -12,9 +12,9 @@
 //! Registration goes through `paddock-service` (rule 55): this crate only says what Dyno's helper is ([`spec`]) and
 //! where Dyno keeps it ([`windows_roots`], [`install_roots`]).
 
-use dyno_core::edition::HELPER;
 use dyno_core::helper_paths::WindowsRoots;
 use dyno_core::helper_wire::{HelperAction, HelperUser, HELPER_API};
+use dyno_core::names::HELPER;
 use paddock_env::Os;
 use paddock_service::hardening::{Hardening, Sandbox};
 use paddock_service::privileged::trust::TrustPort;
@@ -45,7 +45,7 @@ pub const UNINSTALL_VERB: &str = "uninstall";
 /// ADR 0027 §1 (no network, only `/proc`, root-only files, SMART pass-through and `nft`).
 ///
 /// # Panics
-/// Never: the names in [`dyno_core::edition`] are valid (a test builds it).
+/// Never: the names in [`dyno_core::names`] are valid (a test builds it).
 pub fn spec() -> ServiceSpec {
     let hardening = Hardening::new()
         .windows_privileges(["SeChangeNotifyPrivilege"])

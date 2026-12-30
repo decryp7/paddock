@@ -7,7 +7,7 @@
 //! next step. What this cannot stop (a replaced helper and a replaced signature plus key before the password prompt) is the
 //! accepted risk of ADR 0027's code-signing amendment.
 
-use dyno_core::edition::HELPER;
+use dyno_core::names::HELPER;
 use paddock_service::privileged::SourceVerifier;
 use paddock_updater::signature::{verify_bytes, UpdateKey, VerifyError};
 use std::path::{Path, PathBuf};

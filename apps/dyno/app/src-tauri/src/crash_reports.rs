@@ -10,12 +10,10 @@
 //! claim.
 
 use crate::logging;
-use dyno_core::edition::{HELPER, RELEASE};
+use dyno_core::names;
 use paddock_diag::{Content, Context, Section, SectionFile, SectionOutput};
 use std::path::{Path, PathBuf};
 
-/// The programs whose reports are listed (a report's file name starts with the program's name).
-pub const PROGRAMS: [&str; 4] = [RELEASE.window, RELEASE.agent, HELPER.program, RELEASE.name];
 /// File extensions of crash reports (`.diag` is a resource report, not a crash, and holds the host name).
 const EXTENSIONS: [&str; 3] = ["ips", "crash", "dmp"];
 /// At most this many reports are listed per folder, newest first, and at most this many folder entries are looked at.
@@ -25,7 +23,7 @@ const MAX_ENTRIES: usize = 5000;
 /// One report: the program, the timestamp from its name (or from its modification time) and when it was written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
-    /// The program (`dyno-app`, `AppCrash_dyno-app.exe`), never a host name.
+    /// The program (`paddock-dyno`, `AppCrash_paddock-dyno.exe`), never a host name.
     pub program: String,
     /// `YYYY-MM-DD-HHMMSS` from the name when it has one, else the modification time in the same shape.
     pub stamp: String,
@@ -55,8 +53,7 @@ pub fn describe(name: &str, modified: i64) -> Option<(String, String)> {
     if let Some(rest) = name.strip_prefix("AppCrash_") {
         let program = rest.split('_').next().unwrap_or("");
         let base = program.strip_suffix(".exe").unwrap_or(program);
-        return PROGRAMS
-            .iter()
+        return names::programs()
             .any(|p| base.eq_ignore_ascii_case(p))
             .then(|| (format!("AppCrash_{program}"), stamp_of(modified)));
     }
@@ -64,7 +61,9 @@ pub fn describe(name: &str, modified: i64) -> Option<(String, String)> {
     if !EXTENSIONS.contains(&ext) {
         return None;
     }
-    let program = PROGRAMS.iter().find(|p| stem.starts_with(**p) && boundary_after(stem, p.len()))?;
+    let program = names::programs()
+        .chain([names::NAME])
+        .find(|p| stem.starts_with(*p) && ends_after(stem, p.len()))?;
     let after = &stem[program.len()..];
     // `<program>-<YYYY-MM-DD-HHMMSS>` (.ips) or `<program>_<YYYY-MM-DD-HHMMSS>_<host>` (.crash): keep the timestamp, drop the rest.
     let stamp = after
@@ -76,14 +75,20 @@ pub fn describe(name: &str, modified: i64) -> Option<(String, String)> {
     let shown = if ext == "dmp" && after.starts_with(".exe") {
         format!("{program}.exe")
     } else {
-        (*program).to_string()
+        program.to_string()
     };
     Some((shown, stamp))
 }
 
-/// The character after a program name is a separator (`-`, `_`, `.`) or the end: `dyno-appx` is not `dyno-app`.
-fn boundary_after(stem: &str, at: usize) -> bool {
-    stem[at..].chars().next().is_none_or(|c| matches!(c, '-' | '_' | '.'))
+/// Whether the program's name ends at `at`: what follows is nothing, a `.`, or `-` or `_` with the date. So a report of
+/// `paddock-dyno-agent` or of `paddock-dyno-preview` is not one of `paddock-dyno`.
+fn ends_after(stem: &str, at: usize) -> bool {
+    let mut rest = stem[at..].chars();
+    match rest.next() {
+        None | Some('.') => true,
+        Some('-' | '_') => rest.next().is_some_and(|c| c.is_ascii_digit()),
+        Some(_) => false,
+    }
 }
 
 /// `YYYY-MM-DD-HHMMSS`.
@@ -212,7 +217,7 @@ pub struct CrashReports {
 }
 
 impl CrashReports {
-    /// The section over `folders` (none: the platform has no such folder).
+    /// The section about Dyno's programs over `folders` (none: the platform has no such folder).
     pub fn new(folders: Vec<Folder>) -> Self {
         CrashReports { folders }
     }
@@ -296,22 +301,22 @@ mod tests {
     #[test]
     fn only_dynos_crash_reports_are_listed_newest_first_with_the_host_name_cut_off() {
         let list = select(&[
-            e("dyno-app-2026-11-05-101500.ips", 100),
+            e("paddock-dyno-2026-11-05-101500.ips", 100),
             e("Other-2026-11-05-101500.ips", 300),
-            e("dyno-app-2026-11-05-111500.ips", 200),
-            e("dyno-app-notes.txt", 400),
-            e("Dyno_2026-11-04-090000_Janes-MacBook-Pro.crash", 50),
-            e("Dyno_2026-11-04-090000_Janes-MacBook-Pro.cpu_resource.diag", 60),
-            e("dyno-helper-2026-11-03-010203.ips", 10),
+            e("paddock-dyno-2026-11-05-111500.ips", 200),
+            e("paddock-dyno-notes.txt", 400),
+            e("Paddock Dyno_2026-11-04-090000_Janes-MacBook-Pro.crash", 50),
+            e("Paddock Dyno_2026-11-04-090000_Janes-MacBook-Pro.cpu_resource.diag", 60),
+            e("paddock-dyno-helper-2026-11-03-010203.ips", 10),
         ]);
         let shown: Vec<(&str, &str)> = list.iter().map(|r| (r.program.as_str(), r.stamp.as_str())).collect();
         assert_eq!(
             shown,
             [
-                ("dyno-app", "2026-11-05-111500"),
-                ("dyno-app", "2026-11-05-101500"),
-                ("Dyno", "2026-11-04-090000"),
-                ("dyno-helper", "2026-11-03-010203"),
+                ("paddock-dyno", "2026-11-05-111500"),
+                ("paddock-dyno", "2026-11-05-101500"),
+                ("Paddock Dyno", "2026-11-04-090000"),
+                ("paddock-dyno-helper", "2026-11-03-010203"),
             ]
         );
         let text = render("f", &list, 1_000_000);
@@ -326,36 +331,50 @@ mod tests {
         // The shapes macOS writes: `<process>-<date>-<time>.ips` (macOS 12+), `<process>_<date>-<time>_<host>.crash` (older),
         // `<process>_<date>-<time>_<host>.<kind>.diag` (resource reports, not crashes). Invented host.
         assert_eq!(
-            describe("dyno-app-2026-11-05-101500.ips", 0),
-            Some(("dyno-app".to_string(), "2026-11-05-101500".to_string()))
+            describe("paddock-dyno-2026-11-05-101500.ips", 0),
+            Some(("paddock-dyno".to_string(), "2026-11-05-101500".to_string()))
         );
         assert_eq!(
-            describe("Dyno_2026-11-05-101500_example-host.crash", 0),
-            Some(("Dyno".to_string(), "2026-11-05-101500".to_string()))
+            describe("Paddock Dyno_2026-11-05-101500_example-host.crash", 0),
+            Some(("Paddock Dyno".to_string(), "2026-11-05-101500".to_string()))
         );
-        assert_eq!(describe("Dyno_2026-11-05-101500_example-host.cpu_resource.diag", 0), None);
+        assert_eq!(describe("Paddock Dyno_2026-11-05-101500_example-host.cpu_resource.diag", 0), None);
         assert_eq!(
-            describe("dyno-appx-2026-11-05-101500.ips", 0),
+            describe("paddock-dynox-2026-11-05-101500.ips", 0),
             None,
             "a program that merely starts alike"
         );
     }
 
     #[test]
+    fn a_report_is_of_the_one_program_whose_whole_name_it_carries() {
+        let of = |name: &str| describe(name, 0).map(|(program, _)| program);
+        let agent = "paddock-dyno-agent-2026-11-05-101500.ips";
+        assert_eq!(of(agent).as_deref(), Some("paddock-dyno-agent"));
+        // The installed Dyno's window and agent, and a program that only begins alike.
+        for other in ["dyno-app", "dyno-agent", "Dyno", "paddock-dyno-trial"] {
+            assert_eq!(of(&format!("{other}-2026-11-05-101500.ips")), None, "{other}");
+        }
+    }
+
+    #[test]
     fn windows_error_reporting_folders_and_minidumps_are_matched_by_program_and_time() {
-        let (program, stamp) = describe("AppCrash_dyno-app.exe_8f3a2b1c_cab_0a1b2c3d", 1_793_836_000).unwrap();
-        assert_eq!((program.as_str(), stamp.as_str()), ("AppCrash_dyno-app.exe", "2026-11-04-234640"));
-        let (program, stamp) = describe("dyno-app.exe.4242.dmp", 1_793_836_000).unwrap();
-        assert_eq!((program.as_str(), stamp.as_str()), ("dyno-app.exe", "2026-11-04-234640"));
+        let (program, stamp) = describe("AppCrash_paddock-dyno.exe_8f3a2b1c_cab_0a1b2c3d", 1_793_836_000).unwrap();
+        assert_eq!(
+            (program.as_str(), stamp.as_str()),
+            ("AppCrash_paddock-dyno.exe", "2026-11-04-234640")
+        );
+        let (program, stamp) = describe("paddock-dyno.exe.4242.dmp", 1_793_836_000).unwrap();
+        assert_eq!((program.as_str(), stamp.as_str()), ("paddock-dyno.exe", "2026-11-04-234640"));
         assert_eq!(describe("AppCrash_other.exe_1_2", 1), None);
     }
 
     #[test]
     fn the_list_is_capped_and_nothing_else_is_statted_by_name_alone() {
-        let many: Vec<_> = (0..100).map(|i| e(&format!("dyno-app-2026-11-05-{i:06}.ips"), i)).collect();
+        let many: Vec<_> = (0..100).map(|i| e(&format!("paddock-dyno-2026-11-05-{i:06}.ips"), i)).collect();
         assert_eq!(select(&many).len(), MAX_REPORTS);
         assert_eq!(select(&many)[0].modified, 99);
-        assert!(!is_candidate("unrelated.log") && !is_candidate("dyno-app.txt") && is_candidate("dyno-app-2026-11-05-101500.ips"));
+        assert!(!is_candidate("unrelated.log") && !is_candidate("paddock-dyno.txt") && is_candidate("paddock-dyno-2026-11-05-101500.ips"));
     }
 
     #[test]
@@ -367,19 +386,19 @@ mod tests {
         let text = render(
             "f",
             &[Report {
-                program: "dyno-app".into(),
+                program: "paddock-dyno".into(),
                 stamp: "2026-11-04-234640".into(),
                 modified: 1_793_836_000,
             }],
             1_793_836_090,
         );
-        assert_eq!(text, "dyno-app\t2026-11-04-234640\t90 s ago\n");
+        assert_eq!(text, "paddock-dyno\t2026-11-04-234640\t90 s ago\n");
     }
 
     #[test]
     fn the_folder_is_read_without_statting_unrelated_files_and_a_missing_folder_is_an_error() {
         let dir = paddock_testkit::private_tempdir().unwrap();
-        std::fs::write(dir.path().join("dyno-app-2026-11-05-101500.ips"), "secret path /Users/x").unwrap();
+        std::fs::write(dir.path().join("paddock-dyno-2026-11-05-101500.ips"), "secret path /Users/x").unwrap();
         std::fs::write(dir.path().join("other.txt"), "x").unwrap();
         let entries = read_entries(dir.path()).unwrap();
         assert_eq!(entries.len(), 1, "other.txt is dropped by name before any metadata call");
@@ -410,7 +429,7 @@ mod tests {
     fn the_start_logs_program_and_time_without_content_or_file_names_and_names_empty_folders() {
         let _ = crate::logging::testlog::lines(); // installs the capture before anything is logged
         let dir = paddock_testkit::private_tempdir().unwrap();
-        std::fs::write(dir.path().join("dyno-app-2026-11-05-101500.ips"), "secret path /Users/x").unwrap();
+        std::fs::write(dir.path().join("paddock-dyno-2026-11-05-101500.ips"), "secret path /Users/x").unwrap();
         let empty = paddock_testkit::private_tempdir().unwrap();
         let folders = vec![
             Folder {
@@ -429,7 +448,7 @@ mod tests {
             .find(|l| l.contains("start-probe-with-report"))
             .expect("the report is on record");
         assert!(
-            line.contains("dyno-app at 2026-11-05-101500") && !line.contains("secret") && !line.contains(".ips"),
+            line.contains("paddock-dyno at 2026-11-05-101500") && !line.contains("secret") && !line.contains(".ips"),
             "{line}"
         );
         assert!(

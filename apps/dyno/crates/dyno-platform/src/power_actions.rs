@@ -7,9 +7,9 @@ use crate::extras::sleep_report;
 use crate::issues::OsRunner;
 #[cfg(any(not(windows), test))]
 use crate::issues::ToolRunner;
-use dyno_core::edition::Edition;
 use dyno_core::extras::sleep::{Prevents, SleepReport};
 use dyno_core::metrics::Reading;
+use dyno_core::names;
 use dyno_core::ports::{IdleSignals, IdleSignalsReading, PlatformError, PowerActions};
 use dyno_core::power::idle::IdleAction;
 #[cfg(any(not(windows), test))]
@@ -49,8 +49,8 @@ fn is_system_noise(name: &str, reason: &str) -> bool {
 }
 
 /// The signals a sleep report gives: audio playing and the other programs that asked the computer to stay awake. Dyno's own
-/// hold (by pid, or named Dyno) is left out. Whatever the report could not read is "cannot tell" with its reason.
-pub fn signals_from_report(edition: &Edition, report: &SleepReport, own_pid: u32) -> (Reading<bool>, Reading<Vec<String>>) {
+/// hold (by pid or by its names) is left out; `Dyno` is the hold of the one that was installed before, and its wish counts. Whatever the report could not read is "cannot tell" with its reason.
+pub fn signals_from_report(report: &SleepReport, own_pid: u32) -> (Reading<bool>, Reading<Vec<String>>) {
     if let Some(why) = &report.blockers_unavailable {
         return (Reading::Unavailable(why.clone()), Reading::Unavailable(why.clone()));
     }
@@ -58,8 +58,8 @@ pub fn signals_from_report(edition: &Edition, report: &SleepReport, own_pid: u32
     let mut others: Vec<String> = Vec::new();
     for b in &report.blockers {
         if b.pid == Some(own_pid)
-            || b.name.eq_ignore_ascii_case(edition.name)
-            || edition.is_own_program(&b.name)
+            || b.name.eq_ignore_ascii_case(names::NAME)
+            || (names::is_own_program(&b.name) && !b.name.eq_ignore_ascii_case(names::COMMAND))
             || is_system_noise(&b.name, &b.reason)
         {
             continue;
@@ -105,12 +105,12 @@ impl PowerActions for OsPowerActions {
 }
 
 /// Reads the real OS's exceptions.
-pub struct OsIdleSignals(pub &'static Edition);
+pub struct OsIdleSignals;
 
 impl IdleSignals for OsIdleSignals {
     fn read(&self) -> IdleSignalsReading {
         let report = sleep_report(&OsRunner, std::env::consts::OS);
-        let (from_report, stay_awake) = signals_from_report(self.0, &report, std::process::id());
+        let (from_report, stay_awake) = signals_from_report(&report, std::process::id());
         #[cfg(windows)]
         let (audio, full_screen) = {
             // Audio needs no administrator on Windows (WASAPI); the stay-awake list does, and stays "cannot tell" without the helper.
@@ -270,7 +270,7 @@ mod tests {
                 blocker("Zoom", Some(12), Prevents::DisplaySleep, "call"),
                 blocker("Zoom", Some(12), Prevents::Sleep, "call"),
                 blocker("Dyno", Some(99), Prevents::Sleep, "keeping awake for 1 h, you asked"),
-                blocker("dyno-agent", Some(5), Prevents::Sleep, "x"),
+                blocker("paddock-dyno-agent", Some(5), Prevents::Sleep, "x"),
                 blocker("someone", Some(99), Prevents::Sleep, "own pid"),
                 blocker("Firefox", Some(13), Prevents::Sleep, "Playing audio"),
                 blocker("Backup", None, Prevents::Other, "network"),
@@ -284,11 +284,24 @@ mod tests {
             ],
             ..Default::default()
         };
-        let (audio, others) = signals_from_report(&dyno_core::edition::RELEASE, &report, 99);
+        let (audio, others) = signals_from_report(&report, 99);
         assert_eq!(audio, Reading::Available(true));
         assert_eq!(others, Reading::Available(vec!["Zoom".to_string()]));
-        let quiet = signals_from_report(&dyno_core::edition::RELEASE, &SleepReport::default(), 1);
+        let quiet = signals_from_report(&SleepReport::default(), 1);
         assert_eq!(quiet, (Reading::Available(false), Reading::Available(vec![])));
+    }
+
+    /// Both Dynos may run at the same time. When the older one keeps the computer awake, the idle rules of this one let it.
+    #[test]
+    fn the_installed_dyno_keeping_the_computer_awake_is_another_program() {
+        let report = SleepReport {
+            blockers: ["Dyno", "dyno-agent", "paddock-dyno-agent"]
+                .map(|name| blocker(name, Some(5), Prevents::Sleep, "keeping awake for 1 h, you asked"))
+                .into(),
+            ..Default::default()
+        };
+        let (_, others) = signals_from_report(&report, 99);
+        assert_eq!(others, Reading::Available(vec!["Dyno".to_string(), "dyno-agent".to_string()]));
     }
 
     #[test]
@@ -297,7 +310,7 @@ mod tests {
             blockers_unavailable: Some("Windows only lets an administrator list what keeps it awake".into()),
             ..Default::default()
         };
-        let (audio, stay) = signals_from_report(&dyno_core::edition::RELEASE, &report, 1);
+        let (audio, stay) = signals_from_report(&report, 1);
         assert!(matches!(audio, Reading::Unavailable(ref r) if r.contains("administrator")));
         assert!(matches!(stay, Reading::Unavailable(ref r) if r.contains("administrator")));
     }

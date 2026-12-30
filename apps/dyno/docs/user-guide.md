@@ -7,7 +7,7 @@ marked *placeholder* are described in [features.md](features.md) and [roadmap.md
 
 | Term | Meaning |
 | --- | --- |
-| Agent | `dyno-agent`, the background program that measures and keeps your history, also when the window is closed |
+| Agent | `paddock-dyno-agent`, the background program that measures and keeps your history, also when the window is closed |
 | App | The Dyno window and tray icon |
 | Application (group) | All processes of one program (Chrome and its 40 helpers) shown as one |
 | Own data | What Dyno writes: history, settings, alarm notes |
@@ -16,8 +16,8 @@ marked *placeholder* are described in [features.md](features.md) and [roadmap.md
 
 Per OS in the [README](../README.md#quick-start); macOS in [macos.md](macos.md), Linux in [linux.md](linux.md). After
 installing, open Dyno. The window starts with a short splash and then the dashboard. If no agent is running, the app starts
-one; **Start Dyno at login** is on by default: the first time Dyno runs it registers itself (on macOS it registers the agent with
-`SMAppService`, on Linux a systemd user unit; on Windows a per-user Run value `Dyno` starts the app, which starts the agent), starts in the tray at login and keeps measuring. Turn it off under **Settings > Start Dyno at login**; Dyno never turns it on again.
+one; **Start Dyno at login** is off until you turn it on under **Settings > Start Dyno at login**: then Dyno registers itself (on macOS it registers the agent with
+`SMAppService`, on Linux a systemd user unit; on Windows a per-user Run value `Paddock Dyno` starts the app, which starts the agent), starts in the tray at login and keeps measuring.
 
 ## First run
 
@@ -152,7 +152,7 @@ The **Power** page and the tray menu hold these. Each starts only when you use i
 | Setting | Meaning |
 | --- | --- |
 | Theme | System, dark or light |
-| Launch at login | On by default (registered at the first run); start the app in the tray and register the agent with the OS |
+| Launch at login | Off until you turn it on; start the app in the tray and register the agent with the OS |
 | Tray metric and style | What the tray icon shows |
 | Sampling | System and process intervals (Dyno slows itself down when nobody is watching or on battery) |
 | History retention | How long raw points and each rollup tier are kept |
@@ -208,15 +208,15 @@ There is no network access to this: nothing outside this computer can connect.
 
 ## Command line
 
-`dyno-agent` ships with the app (next to it, or in `Dyno.app/Contents/MacOS` on macOS):
+`paddock-dyno-agent` ships with the app (next to it, or in `Paddock Dyno.app/Contents/MacOS` on macOS):
 
 ```sh
-dyno-agent status                      # is an agent running? prints pid, version, protocol
-dyno-agent stop                        # ask the running agent to exit
-dyno-agent once                        # one measurement as JSON; changes nothing
-dyno-agent bench 25 processes          # Dyno's own CPU and memory for 25 s: none | summary | processes
-dyno-agent service install|uninstall|status|ensure   # register it to start at login
-dyno-agent run                         # run in the foreground (what the service starts)
+paddock-dyno-agent status                      # is an agent running? prints pid, version, protocol
+paddock-dyno-agent stop                        # ask the running agent to exit
+paddock-dyno-agent once                        # one measurement as JSON; changes nothing
+paddock-dyno-agent bench 25 processes          # Dyno's own CPU and memory for 25 s: none | summary | processes
+paddock-dyno-agent service install|uninstall|status|ensure   # register it to start at login
+paddock-dyno-agent run                         # run in the foreground (what the service starts)
 ```
 
 `dyno` reads Dyno's status from a terminal or a script (full reference: [cli.md](cli.md)):
@@ -237,10 +237,10 @@ disappeared shows *Unavailable* with the reason. Rates (per second) need two rea
 
 ## Files and logs
 
-- Data folder: `%LOCALAPPDATA%\Dyno`, `~/Library/Application Support/Dyno` or `~/.local/share/dyno`: `dyno.db` (history),
+- Data folder: `%LOCALAPPDATA%\Paddock Dyno\agent`, `~/Library/Application Support/Paddock Dyno/agent` or `~/.local/share/paddock-dyno/agent`: `dyno.db` (history),
   `settings.json`, `agent.json`, `logs/`.
 - Logs: the app's `logs/app.log` (small, rotating); the agent writes to its standard error, which the service keeps:
-  `~/Library/Logs/Dyno/agent.log` on macOS, `journalctl --user -u dyno-agent` on Linux. Logs never contain file contents or
+  `~/Library/Logs/Paddock Dyno/agent/agent.log` on macOS, `journalctl --user -u paddock-dyno-agent` on Linux. Logs never contain file contents or
   command lines.
 - Deleting `dyno.db` is safe: history starts again.
 
@@ -291,11 +291,11 @@ The card lists these readings (each on the systems named above; a test compares 
 
 | Symptom | What to do |
 | --- | --- |
-| The window shows an error with **Retry** | The agent did not answer in 15 s. Retry; if it persists run `dyno-agent status`, then `dyno-agent run` in a terminal to see why |
+| The window shows an error with **Retry** | The agent did not answer in 15 s. Retry; if it persists run `paddock-dyno-agent status`, then `paddock-dyno-agent run` in a terminal to see why |
 | No history after a reboot | The agent was not registered to start at login: turn on Launch at login |
 | A tile or column says "Unavailable" | Read the reason: the OS or hardware does not provide it (no battery, no sensor), or shows it only to administrators or to the owner of a process. |
-| macOS: the agent does not start after an update | Dyno registers it again by itself; or `dyno-agent service ensure`; see macos.md |
+| macOS: the agent does not start after an update | Dyno registers it again by itself; or `paddock-dyno-agent service ensure`; see macos.md |
 | Linux: no tray icon | Install a status-notifier host (GNOME: the AppIndicator extension) |
 | `dyno` says "the data folder is not safe to use" or cannot find the agent after `sudo` | Dyno trusts a data folder only when it belongs to the account that runs it and nobody else can change it. Run `dyno` as that account, not with `sudo`; if the folder is writable by others, run `chmod go-w` on it |
-| macOS: the data folder is on a disk where "Ignore ownership on this volume" is on | Every file there shows an owner (uid 99) that is not you, so Dyno refuses the folder. Keep the data folder on a disk that keeps ownership, or turn that option off; `DYNO_DATA_DIR` can name another folder |
+| macOS: the data folder is on a disk where "Ignore ownership on this volume" is on | Every file there shows an owner (uid 99) that is not you, so Dyno refuses the folder. Keep the data folder on a disk that keeps ownership, or turn that option off; `PADDOCK_DYNO_DATA_DIR` can name another folder |
 | Windows: details, locks and startup are empty | Those adapters are not built yet (roadmap G8) |

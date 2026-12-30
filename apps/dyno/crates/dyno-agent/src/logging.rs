@@ -4,7 +4,7 @@
 //! only (the logging rules): no paths of the user's files, no content.
 
 use crate::paths::{app_id, Dirs};
-use dyno_core::edition::AGENT_FOLDER;
+use dyno_core::names::AGENT_FOLDER;
 use paddock_env::AppDirs;
 use paddock_log::{CrashMarker, LogConfig, LogHandle, Logging};
 
@@ -15,7 +15,7 @@ pub const PROCESS: &str = "agent";
 /// refused: the agent then runs without a file log (and says so on standard error).
 pub fn install(dirs: &Dirs) -> Option<LogHandle> {
     let _ = elapsed_ms();
-    let config = LogConfig::new(&app_id(dirs.edition()), PROCESS, env!("CARGO_PKG_VERSION"))
+    let config = LogConfig::new(&app_id(), PROCESS, env!("CARGO_PKG_VERSION"))
         .with_log_dir(&dirs.logs())
         .with_crash_marker(&CrashMarker::path_for(dirs.root(), PROCESS));
     match Logging::new(config).install() {
@@ -34,7 +34,7 @@ pub fn install(dirs: &Dirs) -> Option<LogHandle> {
 /// inside the refused folder's tree or the other way round (a variable that names the default folder or its parent): the text
 /// then stays on standard error ([`log_refusal_in`] is the part that writes).
 pub fn log_refusal(dirs: &Dirs) {
-    match AppDirs::for_app(&app_id(dirs.edition())) {
+    match AppDirs::for_app(&app_id()) {
         Ok(app_dirs) if app_dirs.source() == paddock_env::Source::Os => {
             log_refusal_in(dirs, app_dirs.below(AGENT_FOLDER).logs(), crate::paths::refusal_class(dirs));
         }
@@ -60,9 +60,9 @@ fn log_refusal_in(dirs: &Dirs, log_dir: &std::path::Path, (kind, class): (&str, 
     // The full text, with the folder, is on standard error and in the app's dialog.
     let next = format!(
         "set {} to a folder only your account can write, or remove the other accounts' entries on it",
-        dirs.edition().data_variable
+        dyno_core::names::DATA_VARIABLE
     );
-    let config = LogConfig::new(&app_id(dirs.edition()), PROCESS, env!("CARGO_PKG_VERSION")).with_log_dir(log_dir);
+    let config = LogConfig::new(&app_id(), PROCESS, env!("CARGO_PKG_VERSION")).with_log_dir(log_dir);
     match Logging::new(config).install() {
         Ok(_handle) => {
             log::error!(

@@ -14,7 +14,7 @@
 pub mod linux;
 pub mod spec;
 
-use dyno_core::edition::{LOGIN, RELEASE};
+use dyno_core::names::{self, AGENT_FOLDER, LOGIN};
 use dyno_platform::process::{command, run_with_timeout};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -110,7 +110,7 @@ pub fn refuse_inside_app_bundle(os: Os, exe: &Path) -> Result<(), String> {
         .any(|w| w[0].len() > 4 && w[0].ends_with(".app") && w[1] == "Contents" && w[2] == "MacOS" && !w[3].is_empty());
     if in_bundle {
         return Err(
-            "this dyno-agent is part of the Dyno app, which registers it with macOS itself under the same label \
+            "this paddock-dyno-agent is part of the Dyno app, which registers it with macOS itself under the same label \
              (System Settings > General > Login Items, or Dyno's Settings > Launch at login); `service` commands would \
              conflict with that registration, so they are not available here"
                 .into(),
@@ -164,7 +164,7 @@ impl Service {
     pub fn install(&mut self) -> Result<(), String> {
         match self.os {
             Os::Mac => {
-                let log = self.home.join("Library").join("Logs").join(RELEASE.name);
+                let log = self.home.join("Library").join("Logs").join(names::NAME).join(AGENT_FOLDER);
                 std::fs::create_dir_all(&log).map_err(|e| format!("Could not create {}: {e}", log.display()))?;
                 write(&self.plist_path(), &spec::launch_agent_plist(&self.exe, &log))?;
                 // Re-register from scratch: after an app update launchd may hold the old definition, or fail to
@@ -277,7 +277,7 @@ impl Service {
             }
             Status::NotKnown(why) => Err(format!(
                 "Dyno's background service was left as it is, because its state is not known: {why}. Try again. If that does not help, \
-                 `dyno-agent service install` registers it again."
+                 `paddock-dyno-agent service install` registers it again."
             )),
             _ => Ok(false),
         }

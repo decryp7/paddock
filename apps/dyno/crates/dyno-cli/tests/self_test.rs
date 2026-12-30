@@ -6,7 +6,7 @@ fn the_self_test_is_made_and_writes_nothing() {
     let home = paddock_testkit::private_tempdir().unwrap();
     let out = paddock_testkit::TestCommand::new(env!("CARGO_BIN_EXE_dyno"))
         .arg("--self-test")
-        .env(dyno_core::edition::RELEASE.data_variable, home.path())
+        .env(dyno_core::names::DATA_VARIABLE, home.path())
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stdout);

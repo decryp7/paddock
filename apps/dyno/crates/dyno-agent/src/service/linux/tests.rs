@@ -9,7 +9,7 @@ use paddock_service::testing::FakeSystem;
 use std::sync::atomic::AtomicBool;
 
 const HOME: &str = "/home/ana";
-const EXE: &str = "/opt/dyno/dyno-agent";
+const EXE: &str = "/opt/dyno/paddock-dyno-agent";
 
 struct Rig {
     sys: FakeSystem,
@@ -25,7 +25,7 @@ impl Rig {
         let unit = unit_path(&vars).unwrap();
         let sys = FakeSystem::new();
         sys.put_program(EXE);
-        let ctl = FakeSystemd::new(&sys, "dyno-agent.service", &unit);
+        let ctl = FakeSystemd::new(&sys, "paddock-dyno-agent.service", &unit);
         Rig {
             sys,
             ctl,
@@ -54,10 +54,11 @@ impl Rig {
 #[test]
 fn the_unit_is_where_systemd_reads_user_units_and_says_what_it_starts() {
     let rig = Rig::new().installed();
-    assert_eq!(rig.unit, PathBuf::from("/home/ana/.config/systemd/user/dyno-agent.service"));
+    // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+    assert_eq!(rig.unit, PathBuf::from("/home/ana/.config/systemd/user/paddock-dyno-agent.service"));
     let text = rig.unit_text().unwrap();
     for line in [
-        "ExecStart=\"/opt/dyno/dyno-agent\" \"run\"",
+        "ExecStart=\"/opt/dyno/paddock-dyno-agent\" \"run\"",
         "Restart=always",
         "RestartSec=5",
         "Nice=10",
@@ -65,7 +66,7 @@ fn the_unit_is_where_systemd_reads_user_units_and_says_what_it_starts() {
         "MemoryHigh=256M",
         "WantedBy=default.target",
         "Documentation=https://dev.decryptology.net/decryp7/dyno",
-        "SyslogIdentifier=dyno-agent",
+        "SyslogIdentifier=paddock-dyno-agent",
         "IOSchedulingClass=best-effort",
         "IOSchedulingPriority=7",
     ] {
@@ -78,7 +79,8 @@ fn the_unit_is_where_systemd_reads_user_units_and_says_what_it_starts() {
     let absolute = MapVars::new().with("HOME", HOME).with("XDG_CONFIG_HOME", "/home/ana/cfg");
     assert_eq!(
         unit_path(&absolute).unwrap(),
-        PathBuf::from("/home/ana/cfg/systemd/user/dyno-agent.service")
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        PathBuf::from("/home/ana/cfg/systemd/user/paddock-dyno-agent.service")
     );
     assert!(unit_path(&MapVars::new()).is_err(), "no home folder: nothing to register in");
 }
@@ -88,12 +90,15 @@ fn a_program_path_with_a_space_is_quoted_in_the_unit() {
     let rig = Rig::new();
     let sys = rig.sys.clone();
     let factory: SystemFactory = Box::new(move || Box::new(sys.clone()));
-    let exe = Path::new("/opt/Dyno App/dyno-agent");
+    // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+    let exe = Path::new("/opt/Dyno App/paddock-dyno-agent");
     rig.sys.put_program(exe);
     let mut m = manager(exe, &rig.vars, rig.data.path(), "1.1.0", &factory, install_timings()).unwrap();
     install(&mut m, &AtomicBool::new(false)).unwrap();
     assert!(
-        rig.unit_text().unwrap().contains("ExecStart=\"/opt/Dyno App/dyno-agent\" \"run\""),
+        rig.unit_text()
+            .unwrap()
+            .contains("ExecStart=\"/opt/Dyno App/paddock-dyno-agent\" \"run\""),
         "{:?}",
         rig.unit_text()
     );
@@ -133,7 +138,7 @@ fn install_over_a_unit_the_user_disabled_says_what_to_run_instead_of_switching_i
     let rig = Rig::new().installed();
     rig.ctl.user_disables();
     let e = install(&mut rig.manager("1.1.0", install_timings()), &AtomicBool::new(false)).unwrap_err();
-    assert!(e.contains("systemctl --user enable --now dyno-agent.service"), "{e}");
+    assert!(e.contains("systemctl --user enable --now paddock-dyno-agent.service"), "{e}");
     assert!(!rig.ctl.enabled());
 }
 
@@ -160,28 +165,31 @@ fn ensure_registers_a_stale_unit_again_and_leaves_a_current_one_a_missing_one_an
         .all(|c| !c.starts_with("systemctl --user enable") && !c.starts_with("systemctl --user disable")));
 
     // Another executable: registered again for this one.
-    rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/dyno-agent run\n");
+    rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/paddock-dyno-agent run\n");
     assert_eq!(
         ensure(&mut rig.manager("1.1.0", install_timings()), false, &AtomicBool::new(false)),
         Ok(true)
     );
-    assert!(rig.unit_text().unwrap().contains("ExecStart=\"/opt/dyno/dyno-agent\" \"run\""));
+    assert!(rig
+        .unit_text()
+        .unwrap()
+        .contains("ExecStart=\"/opt/dyno/paddock-dyno-agent\" \"run\""));
 
     // What the user disabled stays disabled.
     rig.ctl.user_disables();
-    rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/dyno-agent run\n");
+    rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/paddock-dyno-agent run\n");
     assert_eq!(
         ensure(&mut rig.manager("1.1.0", install_timings()), false, &AtomicBool::new(false)),
         Ok(false)
     );
-    assert!(rig.unit_text().unwrap().contains("/old/dyno-agent"));
+    assert!(rig.unit_text().unwrap().contains("/old/paddock-dyno-agent"));
 }
 
 #[test]
 fn ensure_after_an_update_writes_the_new_text_of_the_unit_once() {
     let rig = Rig::new().installed();
     rig.sys
-        .put_file(&rig.unit, "[Service]\nExecStart=/opt/dyno/dyno-agent run\nRestart=always\n");
+        .put_file(&rig.unit, "[Service]\nExecStart=/opt/dyno/paddock-dyno-agent run\nRestart=always\n");
     assert_eq!(
         ensure(&mut rig.manager("1.2.0", install_timings()), false, &AtomicBool::new(false)),
         Ok(true)
@@ -213,7 +221,7 @@ fn status_says_what_the_verb_always_said() {
     assert_eq!(status_line(&mut rig.manager("1.1.0", install_timings())), "installed, running");
     rig.ctl.user_stops();
     assert_eq!(status_line(&mut rig.manager("1.1.0", install_timings())), "installed, not running");
-    rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/dyno-agent run\n");
+    rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/paddock-dyno-agent run\n");
     assert_eq!(
         status_line(&mut rig.manager("1.1.0", install_timings())),
         "installed, not running, registered for another executable"
@@ -244,7 +252,7 @@ fn the_verbs_print_and_fail_as_they_always_did() {
     assert_eq!(run_verb("ensure", &mut unit).unwrap(), "nothing to do");
     assert_eq!(run_verb("install", &mut unit).unwrap(), "installed and started");
     assert_eq!(run_verb("status", &mut unit).unwrap(), "installed, running");
-    rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/dyno-agent run\n");
+    rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/paddock-dyno-agent run\n");
     assert_eq!(run_verb("ensure", &mut unit).unwrap(), "registered again");
     assert_eq!(run_verb("uninstall", &mut unit).unwrap(), "removed");
     assert_eq!(run_verb("uninstall", &mut unit).unwrap(), "removed");

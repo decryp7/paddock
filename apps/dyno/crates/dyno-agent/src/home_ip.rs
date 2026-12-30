@@ -64,7 +64,7 @@ pub fn policy() -> Policy {
         .max_body(MAX_BODY)
         .timeout(Duration::from_secs(10))
         .allow_hosts(&["1.1.1.1", "api.ipify.org"]);
-    p.user_agent = format!("{}/{}", dyno_core::edition::USER_AGENT, env!("CARGO_PKG_VERSION"));
+    p.user_agent = format!("{}/{}", dyno_core::names::USER_AGENT, env!("CARGO_PKG_VERSION"));
     p
 }
 

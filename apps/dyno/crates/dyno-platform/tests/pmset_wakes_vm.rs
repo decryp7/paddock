@@ -37,14 +37,14 @@ fn dynos_wake_is_the_only_one_listed_and_cancelled() {
     wakes.schedule(&tag, dyno_at).unwrap();
     let text = sched();
     println!("--- after schedule ---\n{text}");
-    assert!(text.contains("net.decryptology.dyno.dyno-1"), "Dyno's event is set");
+    assert!(text.contains("net.decryptology.paddock.dyno.wake.dyno-1"), "Dyno's event is set");
     let listed = wakes.list().unwrap();
     assert_eq!(listed.len(), 1, "only Dyno's event is listed: {listed:?}");
     assert_eq!((listed[0].tag.as_str(), listed[0].at_utc), ("dyno-1", dyno_at));
     assert!(wakes.cancel(&tag).unwrap());
     let text = sched();
     println!("--- after cancel ---\n{text}");
-    assert!(!text.contains("net.decryptology.dyno"), "Dyno's event is gone");
+    assert!(!text.contains("net.decryptology.paddock.dyno"), "Dyno's event is gone");
     assert!(
         text.contains(&pmset_date(foreign_at, offset(foreign_at))[9..]),
         "the event Dyno did not make is still there"

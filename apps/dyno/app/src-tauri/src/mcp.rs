@@ -109,7 +109,7 @@ fn find_device(v: &WolView, wanted: &str) -> Result<u64, ToolError> {
 /// revised 2026-11-12). The OS's own per-user config folder is made owner-only when missing and otherwise used as it is (the OS keeps
 /// other accounts out of the profile). A folder the user supplied is where others can plausibly write: portable mode (data beside
 /// the executable, possibly on a shared volume) or `<ID>_HOME`; it is made owner-only if missing and refused when other accounts can
-/// change it, or its parent. `DYNO_DATA_DIR` does not move this folder.
+/// change it, or its parent. `PADDOCK_DYNO_DATA_DIR` does not move this folder.
 ///
 /// # Errors
 /// The refusal text, with the cause and the next step.

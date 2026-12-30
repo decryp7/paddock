@@ -13,7 +13,7 @@
 //! real launch agent, unit or registry key.
 
 use crate::link::ServiceState;
-use dyno_core::edition::{LOGIN, RELEASE};
+use dyno_core::names::{self, LOGIN};
 use std::path::PathBuf;
 
 /// Whether the agent answers now, asked from another thread.
@@ -72,7 +72,7 @@ fn words() -> paddock_service::login::LoginWords {
     paddock_service::login::LoginWords {
         saved: "Your settings are saved".into(),
         service: "the background agent".into(),
-        app: RELEASE.name.into(),
+        app: names::NAME.into(),
     }
 }
 
@@ -96,8 +96,8 @@ pub use paddock_service::login::FirstRun;
 /// keep the name the plugin used (the app name), so an upgrade rewrites them instead of adding a second entry; a login start
 /// passes `--hidden` (Linux and Windows; macOS says so in the open event instead).
 pub const APP_ITEM: paddock_service::login::AppItem<'static> = paddock_service::login::AppItem {
-    name: RELEASE.name,
-    file_stem: RELEASE.name,
+    name: names::NAME,
+    file_stem: names::NAME,
     run_value: LOGIN.window_value,
     args: &[paddock_window::launch::HIDDEN_FLAG],
 };
@@ -367,7 +367,7 @@ pub fn apply_first_run_once(
 /// an agent of the app may already run, so the link is told to look at the service again.
 pub fn run_first_run(system: &dyn LoginSystem, ops: &crate::service_ops::ServiceOps, link: &crate::link::AgentLink, handover: bool) {
     let Some(marker_file) = system.first_run_marker() else {
-        crate::logging::info("first run: no data folder, start at login not applied");
+        crate::logging::info("first run: start at login is not applied (this Dyno has none, or there is no folder for its marker)");
         return;
     };
     let Some(cancel) = ops.begin() else {
@@ -429,7 +429,7 @@ pub fn current_location() -> Result<(), String> {
 
 /// [`current_location`] for the executable at `exe`.
 fn current_location_for(exe: &str) -> Result<(), String> {
-    paddock_service::launch::refuse_unstable_location(std::path::Path::new(exe), RELEASE.name)
+    paddock_service::launch::refuse_unstable_location(std::path::Path::new(exe), names::NAME)
 }
 
 /// The agent program next to the app (or `DYNO_AGENT_BIN` in a development build).
@@ -462,7 +462,7 @@ impl LinuxService {
                 // The app's own decisions are inputs to the plan, as on macOS (ADR 0056): the user's switch, the first run, the place
                 // the app runs from.
                 Ok(manager.with_app_state(
-                    || wanted_setting(&dyno_agent::paths::Dirs::current(&dyno_core::edition::RELEASE).settings()),
+                    || wanted_setting(&dyno_agent::paths::Dirs::current().settings()),
                     first_run_done,
                     || current_location().is_ok(),
                 ))
@@ -633,7 +633,7 @@ pub use mac::SmService;
 
 #[cfg(target_os = "macos")]
 mod mac {
-    //! The bundled launch agent through the shared service manager: `Contents/Library/LaunchAgents/net.decryptology.dyno.agent.plist`
+    //! The bundled launch agent through the shared service manager: `Contents/Library/LaunchAgents/net.decryptology.paddock.dyno.agent.plist`
     //! in the bundle (the bundler puts it there) with `BundleProgram` pointing at the bundled agent, registered
     //! with `SMAppService` by `paddock_service::backend::LaunchdBundled`. Registration, the re-registration after an update,
     //! stop and resume are `paddock_service::Manager`'s; this file names Dyno's service and maps the results to Dyno's messages.
@@ -666,7 +666,7 @@ mod mac {
     /// The service of the agent: its spec, the real `SMAppService` and `launchctl` (5 s per call), Dyno's data folder.
     /// `agent_answers` says whether the agent answers; `timings` are the waits of a repair.
     fn manager(agent_answers: AnswerFn, timings: Timings) -> Result<Manager, String> {
-        let spec = ServiceSpec::builder(LOGIN.service, RELEASE.name, RELEASE.agent)
+        let spec = ServiceSpec::builder(LOGIN.service, names::SHORT, names::AGENT)
             .build()
             .map_err(|e| format!("the agent's service definition is wrong: {e}"))?;
         let uid = paddock_service::native::current_uid();
@@ -678,9 +678,9 @@ mod mac {
             Box::new(paddock_service::native::SmAppService::new(&spec)),
             Box::new(system()),
         );
-        let dirs = dyno_agent::paths::Dirs::current(&dyno_core::edition::RELEASE);
+        let dirs = dyno_agent::paths::Dirs::current();
         let manager = Manager::new(
-            RELEASE.name,
+            names::NAME,
             Box::new(backend),
             dirs.root(),
             LOGIN.service,
@@ -691,7 +691,7 @@ mod mac {
         )
         .with_cover(move || agent_answers())
         .with_app_state(
-            || super::wanted_setting(&dyno_agent::paths::Dirs::current(&dyno_core::edition::RELEASE).settings()),
+            || super::wanted_setting(&dyno_agent::paths::Dirs::current().settings()),
             super::first_run_done,
             || super::current_location().is_ok(),
         )
@@ -754,7 +754,7 @@ mod mac {
             repair_result(started)
         }
 
-        /// The launchd job `gui/<uid>/net.decryptology.dyno.agent`, while launchd holds it. The `SMAppService` registration is
+        /// The launchd job `gui/<uid>/net.decryptology.paddock.dyno.agent`, while launchd holds it. The `SMAppService` registration is
         /// not touched: `launchctl bootout` takes the job out of launchd (so `KeepAlive` cannot restart it) and the registration
         /// loads it again at the next login.
         fn stop_mechanism(&mut self) -> Result<Option<paddock_service::stop::StopMechanism>, String> {
@@ -1149,10 +1149,10 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_as_the_service_manager_reads_it_missing_is_on_damaged_is_unknown() {
+    fn the_switch_as_the_service_manager_reads_it_missing_is_off_damaged_is_unknown() {
         let dir = paddock_testkit::canonical_tempdir();
         let file = dir.join("settings.json");
-        assert_eq!(wanted_setting(&file), Some(true), "a fresh install: the default");
+        assert_eq!(wanted_setting(&file), Some(false), "a fresh install: the default");
         std::fs::write(&file, "{ not json").unwrap();
         assert_eq!(wanted_setting(&file), None, "unreadable: nothing is registered unattended");
     }
@@ -1217,7 +1217,7 @@ mod tests {
         use paddock_service::testing::FakeSystem;
         use paddock_service::Timings;
 
-        const EXE: &str = "/opt/dyno/dyno-agent";
+        const EXE: &str = "/opt/dyno/paddock-dyno-agent";
 
         struct Rig {
             sys: FakeSystem,
@@ -1232,7 +1232,7 @@ mod tests {
                 let unit = linux::unit_path(&vars).unwrap();
                 let sys = FakeSystem::new();
                 sys.put_program(EXE);
-                let ctl = FakeSystemd::new(&sys, "dyno-agent.service", &unit);
+                let ctl = FakeSystemd::new(&sys, "paddock-dyno-agent.service", &unit);
                 Rig {
                     sys,
                     ctl,
@@ -1288,6 +1288,23 @@ mod tests {
             assert_eq!(s.state(), Ok(ServiceState::default()));
         }
 
+        /// The unit of the installed Dyno stands in the same folder, and neither switching on nor off says a word about it.
+        #[test]
+        fn the_unit_of_the_installed_dyno_is_never_touched() {
+            let rig = Rig::new();
+            let theirs = rig.unit.with_file_name("dyno-agent.service");
+            rig.sys.put_file(&theirs, "the installed Dyno's");
+            let mut s = rig.service();
+            s.install().unwrap();
+            s.uninstall().unwrap();
+            assert_eq!(rig.sys.file(&theirs).as_deref(), Some("the installed Dyno's"));
+            let commands = rig.sys.commands();
+            assert!(commands.iter().any(|c| c.contains("paddock-dyno-agent.service")), "{commands:?}");
+            for command in commands {
+                assert!(!command.replace("paddock-dyno-agent", "").contains("dyno-agent"), "{command}");
+            }
+        }
+
         #[test]
         fn a_manager_that_cannot_be_made_or_asked_is_not_known_and_never_no_service() {
             let mut unmade = LinuxService::with(Box::new(|_| Err("no agent program".into())), OpCancel::default());
@@ -1307,7 +1324,7 @@ mod tests {
             s.install().unwrap();
             assert!(!s.state().unwrap().pending, "the unit is up: nothing to wait for");
             rig.ctl.user_stops();
-            let record = RecordFile::new(rig.data.path(), dyno_core::edition::LOGIN.service);
+            let record = RecordFile::new(rig.data.path(), dyno_core::names::LOGIN.service);
             let awaiting = |attempts| Recorded {
                 state: State::Attempting {
                     version: "1.1.0".into(),
@@ -1336,11 +1353,11 @@ mod tests {
             assert_eq!(s.repair(answers.clone()), Ok(false), "never installed unasked");
             assert!(rig.sys.file(&rig.unit).is_none());
             s.install().unwrap();
-            rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/dyno-agent run\n");
+            rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/paddock-dyno-agent run\n");
             assert_eq!(s.repair(answers.clone()), Ok(true));
             assert!(rig.sys.file(&rig.unit).unwrap().contains(EXE));
             rig.ctl.user_disables();
-            rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/dyno-agent run\n");
+            rig.sys.put_file(&rig.unit, "[Service]\nExecStart=/old/paddock-dyno-agent run\n");
             assert_eq!(s.repair(answers), Ok(false), "the user's disable is theirs");
             assert!(
                 !s.state().unwrap().supervises,
@@ -1358,7 +1375,7 @@ mod tests {
             assert_eq!(
                 how,
                 paddock_service::stop::StopMechanism::SystemdUser {
-                    unit: "dyno-agent.service".into()
+                    unit: "paddock-dyno-agent.service".into()
                 }
             );
             let mut sys = rig.sys.clone();
@@ -1508,8 +1525,8 @@ mod tests {
 
     /// Bug 7538-1: the registration runs before the link starts an agent, from the settings file (no agent to ask yet).
     #[test]
-    fn the_first_run_before_any_agent_registers_on_a_fresh_install() {
-        let (r, log, set) = at_start(None);
+    fn the_first_run_before_any_agent_registers_what_the_settings_ask_for() {
+        let (r, log, set) = at_start(Some(r#"{"launchAtLogin":true}"#));
         assert_eq!(r, Ok(FirstRun::Applied));
         assert_eq!(log, vec!["service install".to_string(), "autostart true".to_string()]);
         assert!(set);
@@ -1523,12 +1540,22 @@ mod tests {
         assert!(set, "recorded, so the later first sight of the settings is not a first run");
     }
 
+    /// Two Dynos that start at login would both measure, so a new one waits until somebody turns it on.
+    #[test]
+    fn a_fresh_install_registers_nothing() {
+        let (r, log, set) = at_start(None);
+        assert_eq!(r, Ok(FirstRun::Skipped));
+        assert!(log.is_empty(), "{log:?}");
+        assert!(set);
+    }
+
     /// A failed start-time attempt is not repeated by the first sight of the settings in the same run (bug 7538-1, review P2-2):
     /// each repeat opens Login Items on macOS, and a later success would hand the running agent over again.
     #[test]
     fn a_failed_first_run_is_not_tried_again_in_the_same_run() {
         let dir = paddock_testkit::private_tempdir().unwrap();
         let file = dir.path().join("settings.json");
+        std::fs::write(&file, r#"{"launchAtLogin":true}"#).unwrap();
         let sys = paddock_service::testing::FakeSystem::new();
         let m = marker();
         let attempt = FirstRunAttempt::new();
@@ -1593,7 +1620,7 @@ mod tests {
         assert_eq!(log.len(), 2, "autostart is still attempted");
         let m = r.unwrap_err();
         assert!(
-            m.starts_with("Your settings are saved, but the background agent could not be registered: no; and Dyno could not be added to the login items: denied"),
+            m.starts_with("Your settings are saved, but the background agent could not be registered: no; and Paddock Dyno could not be added to the login items: denied"),
             "{m}"
         );
         let calls = Calls::default();
@@ -1617,43 +1644,48 @@ mod tests {
 
     #[test]
     fn the_location_check_names_dyno() {
-        let m = current_location_for("/Volumes/Dyno/Dyno.app/Contents/MacOS/dyno-app").unwrap_err();
-        assert!(m.starts_with("Dyno is running from a temporary location"), "{m}");
-        assert!(current_location_for("/Applications/Dyno.app/Contents/MacOS/dyno-app").is_ok());
+        let m = current_location_for("/Volumes/Dyno/Dyno.app/Contents/MacOS/paddock-dyno").unwrap_err();
+        assert!(m.starts_with("Paddock Dyno is running from a temporary location"), "{m}");
+        assert!(current_location_for("/Applications/Dyno.app/Contents/MacOS/paddock-dyno").is_ok());
     }
 
-    /// Pins the app's own login item as Dyno 1.1 writes it (the names the plugin used, started hidden), so the move into
-    /// `paddock_service::login::AppItem` changes nothing a user has registered.
+    /// Pins the app's own login item: a name change would leave the old entry behind.
     #[test]
     fn the_apps_own_login_item_keeps_its_names_and_starts_hidden() {
         let sys = paddock_service::testing::FakeSystem::new();
         let xdg = APP_ITEM
             .xdg(
                 Some("/home/u/.config".into()),
-                Ok("/opt/dyno/dyno-app".into()),
+                Ok("/opt/dyno/paddock-dyno".into()),
                 Box::new(sys.clone()),
             )
             .unwrap();
         assert_eq!(
             xdg.definition(),
-            "[Desktop Entry]\nType=Application\nName=Dyno\nExec=\"/opt/dyno/dyno-app\" \"--hidden\"\nTerminal=false\n\
+            "[Desktop Entry]\nType=Application\nName=Paddock Dyno\nExec=\"/opt/dyno/paddock-dyno\" \"--hidden\"\nTerminal=false\n\
              X-GNOME-Autostart-enabled=true\n"
         );
         let mut xdg = xdg;
         xdg.set(true).unwrap();
-        assert!(sys.file(std::path::Path::new("/home/u/.config/autostart/Dyno.desktop")).is_some());
+        assert!(sys
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+            .file(std::path::Path::new("/home/u/.config/autostart/Paddock Dyno.desktop"))
+            .is_some());
 
         let run = APP_ITEM
             .windows_run(
-                Ok(r"C:\Program Files\Dyno\dyno-app.exe".into()),
+                Ok(r"C:\Program Files\Paddock Dyno\paddock-dyno.exe".into()),
                 Box::new(sys.clone()),
                 Box::new(paddock_service::login::ProcessElevation),
             )
             .unwrap();
-        assert_eq!(run.command(), r#""C:\Program Files\Dyno\dyno-app.exe" --hidden"#);
-        assert_eq!(APP_ITEM.run_value, "Dyno");
+        assert_eq!(run.command(), r#""C:\Program Files\Paddock Dyno\paddock-dyno.exe" --hidden"#);
+        assert_eq!(APP_ITEM.run_value, "Paddock Dyno");
         assert_eq!(
-            APP_ITEM.xdg(None, Ok("/opt/dyno/dyno-app".into()), Box::new(sys)).err().as_deref(),
+            APP_ITEM
+                .xdg(None, Ok("/opt/dyno/paddock-dyno".into()), Box::new(sys))
+                .err()
+                .as_deref(),
             Some("the home folder or the app's folder cannot be found")
         );
     }

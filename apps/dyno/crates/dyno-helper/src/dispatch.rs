@@ -475,7 +475,7 @@ mod tests {
                 version: "1.0.0".into(),
                 api: 1,
                 host,
-                agent_exe: "/x/dyno-agent".into(),
+                agent_exe: "/x/paddock-dyno-agent".into(),
             },
             traffic: Box::new(Traffic(traffic)),
             audit: AuditLog::new(dir.path().join("audit.jsonl")),

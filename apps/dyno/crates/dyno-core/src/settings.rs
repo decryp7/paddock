@@ -79,7 +79,8 @@ impl Default for WebApi {
 pub struct Settings {
     /// Schema version.
     pub version: u32,
-    /// Start Dyno at login (on by default, in the tray).
+    /// Start Dyno at login, in the tray. Off until the person turns it on or the takeover from the older Dyno finds it on there: two
+    /// Dynos that start at login would both measure.
     pub launch_at_login: bool,
     /// Sampling.
     pub sampling: Sampling,
@@ -161,7 +162,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             version: SCHEMA_VERSION,
-            launch_at_login: true,
+            launch_at_login: false,
             sampling: Sampling::default(),
             retention: Retention::default(),
             alerts: AlertSettings::default(),
@@ -275,10 +276,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn start_at_login_is_on_by_default_and_an_explicit_off_is_kept() {
-        assert!(Settings::default().launch_at_login);
-        assert!(parse("{}").0.launch_at_login, "a file without the key means the default");
-        assert!(!parse(r#"{"launchAtLogin":false}"#).0.launch_at_login);
+    fn start_at_login_is_off_until_somebody_turns_it_on() {
+        assert!(!Settings::default().launch_at_login);
+        assert!(!parse("{}").0.launch_at_login, "a file without the key means the default");
+        assert!(parse(r#"{"launchAtLogin":true}"#).0.launch_at_login);
     }
 
     #[test]

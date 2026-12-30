@@ -178,7 +178,7 @@ The scripts went with the web page (30 December 2026); commit `968897dd93` still
 The macOS helper that the one password prompt copies into `/Library/PrivilegedHelperTools` is verified by the elevated install
 against a minisign signature made with the family update key (security review of the helper install; ADR 0027 amendment).
 
-- `app/src-tauri/scripts/sidecar.mjs` signs the final, ad-hoc sealed helper under the file name `dyno-helper-<version>-<target
+- `app/src-tauri/scripts/sidecar.mjs` signs the final, ad-hoc sealed helper under the file name `paddock-dyno-helper-<version>-<target
   triple>`; the signature's trusted comment carries that name, and the helper accepts only its own version and architecture. The
   signature is bundled as `Contents/Resources/dyno-helper.minisig`; the hash it covers goes to `binaries/dyno-helper.sha256`.
 - `scripts/check-bundle.sh` fails the build when the helper in the .app is not the file that was signed, and fails a tag build (or

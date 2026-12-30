@@ -66,7 +66,7 @@ mod tests {
         let asked = pre.find("PADDOCK_DIR_ACCEPTED").expect("PREUNINSTALL asks the include");
         let stop = pre.find("_DYNO_GRACEFUL_STOP").expect("the graceful stop is called");
         assert!(asked < stop, "the question comes before the first program is run: {pre}");
-        let helper = pre.find("dyno-helper.exe").expect("the helper's uninstall");
+        let helper = pre.find("paddock-dyno-helper.exe").expect("the helper's uninstall");
         assert!(
             asked < helper && pre[..helper].rfind("$DynoDirOk == 1").is_some(),
             "the helper's uninstall is guarded: {pre}"
@@ -74,19 +74,22 @@ mod tests {
         let graceful = macro_body(hooks, "_DYNO_GRACEFUL_STOP");
         let (un, installer) = graceful.split_once("!else").expect("an uninstaller branch and an installer branch");
         let at_guard = un.find("$DynoDirOk == 1").expect("guarded in the uninstaller");
-        assert!(at_guard < un.find("dyno-agent.exe").unwrap(), "{un}");
+        assert!(at_guard < un.find("paddock-dyno-agent.exe").unwrap(), "{un}");
         assert!(
             !installer.contains("DynoDirOk"),
             "the installer's PREINSTALL has passed PADDOCK_CHECK_DIR: {installer}"
         );
-        assert!(!pre.contains("dyno-agent.exe"), "no direct run of the agent in PREUNINSTALL: {pre}");
+        assert!(
+            !pre.contains("paddock-dyno-agent.exe"),
+            "no direct run of the agent in PREUNINSTALL: {pre}"
+        );
         // Trusted folder, tool missing: the helper's service goes with sc.exe, only on a real uninstall, and the user is told.
         let (_, fallback) = pre
             .split_once("${ElseIf} $PaddockTrusted == 1")
             .expect("a fallback for a missing tool");
         assert!(fallback.contains("$PaddockHaveSetup == 0"), "{fallback}");
         assert!(
-            fallback.contains("sc.exe\" stop DynoHelper") && fallback.contains("sc.exe\" delete DynoHelper"),
+            fallback.contains("sc.exe\" stop PaddockDynoHelper") && fallback.contains("sc.exe\" delete PaddockDynoHelper"),
             "{fallback}"
         );
         assert!(fallback.contains("MessageBox") && fallback.contains("${Silent}"), "{fallback}");

@@ -61,7 +61,7 @@ mod tests {
         std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
         let text = StartGate::open(&dyno_agent::paths::Dirs::at(&open)).err().expect("refused");
         assert!(
-            text.contains("did not start") && text.contains("chmod go-w") && text.contains(dyno_core::edition::RELEASE.data_variable),
+            text.contains("did not start") && text.contains("chmod go-w") && text.contains(dyno_core::names::DATA_VARIABLE),
             "{text}"
         );
         assert_eq!(

@@ -4,7 +4,7 @@
 //! signed app that LaunchServices started; the same program started by launchd sees every socket. So [`LaunchdLauncher`]
 //! writes a small job definition into Dyno's data folder (not `~/Library/LaunchAgents`: nothing starts it at the next login)
 //! and loads it with `launchctl bootstrap gui/<uid>`; launchd starts the agent once (`RunAtLoad`, no `KeepAlive`). The job's
-//! label is not the login service's ([`dyno_core::edition::LOGIN.service`]), so the service probe, its repair and the hand-over never
+//! label is not the login service's ([`dyno_core::names::LOGIN.service`]), so the service probe, its repair and the hand-over never
 //! mistake one for the other, and it names a folder that somebody chose ([`label_for`]), so two Dyno instances on two folders never take
 //! each other's job.
 //!
@@ -21,6 +21,7 @@
 
 use super::ports::{running_or_stopped, Child, Launcher};
 use dyno_agent::paths::Dirs;
+use dyno_core::names;
 use paddock_env::Source;
 use paddock_jobs::time::{Clock, Deadline};
 use paddock_jobs::CancelToken;
@@ -54,7 +55,7 @@ pub fn agent_env(dirs: &Dirs, var: impl Fn(&str) -> Option<String>) -> Vec<(Stri
     match dirs.places().source() {
         // Both programs find the usual folder, and the one beside a portable copy, by themselves.
         Source::Os | Source::Portable => Vec::new(),
-        Source::Named | Source::Fallback => vec![(dirs.edition().data_variable.to_string(), dirs.root().to_string_lossy().into_owned())],
+        Source::Named | Source::Fallback => vec![(names::DATA_VARIABLE.to_string(), dirs.root().to_string_lossy().into_owned())],
         Source::Override => {
             let home = dirs.places().app().home_var();
             var(&home).map(|folder| (home, folder)).into_iter().collect()
@@ -66,7 +67,7 @@ pub fn agent_env(dirs: &Dirs, var: impl Fn(&str) -> Option<String>) -> Vec<(Stri
 /// tool, a test) never sees, waits for or ends the job of the user's own Dyno. It is never the login service's: the two must not be taken
 /// for each other. The hash is FNV-1a over the folder's bytes: stable across runs and builds.
 pub fn label_for(dirs: &Dirs) -> String {
-    let job = dirs.edition().agent_job;
+    let job = names::AGENT_JOB;
     if dirs.places().source() == Source::Os {
         return job.to_string();
     }
@@ -144,14 +145,12 @@ pub struct LaunchdLauncher {
 
 /// The parts of a [`LaunchdLauncher`] besides its program.
 pub struct Setup {
-    /// The agent's folders: they name the job ([`label_for`]), and its definition is written there ([`PLIST_FILE`]).
+    /// The agent's folders: they name the job ([`label_for`]) and say what of the environment it gets ([`agent_env`]), and its definition is written there ([`PLIST_FILE`]).
     pub dirs: Dirs,
     /// The user whose GUI domain loads the job.
     pub uid: u32,
     /// The job's `ExitTimeOut`: the grace a bootout gives the agent.
     pub grace: Duration,
-    /// The agent's environment ([`agent_env`]).
-    pub env: Vec<(String, String)>,
     /// How launchctl is run.
     pub sys: Box<dyn System>,
     /// What every wait and deadline is measured on.
@@ -165,7 +164,6 @@ impl LaunchdLauncher {
             dirs,
             uid,
             grace,
-            env,
             sys,
             clock,
         } = setup;
@@ -178,7 +176,7 @@ impl LaunchdLauncher {
             label,
             domain,
             grace,
-            env,
+            env: agent_env(&dirs, |name| std::env::var(name).ok()),
             sys: Mutex::new(sys),
             clock,
             slot: Mutex::new(Slot::default()),
@@ -419,18 +417,20 @@ pub(crate) mod fake {
     //! own, so the pid it reports names a live process.
 
     use super::*;
-    use dyno_core::edition::RELEASE;
+    use dyno_core::names;
     use paddock_env::MapVars;
     use paddock_service::port::Output;
     use paddock_service::testing::FakeSystem;
     use std::sync::Arc;
 
     /// The job of the usual folder.
-    pub const LABEL: &str = RELEASE.agent_job;
+    pub const LABEL: &str = names::AGENT_JOB;
 
     /// The usual folders, of somebody whose home is `/home/u`.
     pub fn usual() -> Dirs {
-        Dirs::resolve(&RELEASE, &MapVars::new().with("HOME", "/home/u"), Path::new("/none")).unwrap()
+        let home = MapVars::new().with("HOME", "/home/u").with("USERPROFILE", "/home/u");
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        Dirs::resolve(&home, Path::new("/none")).unwrap()
     }
 
     /// The uid of the fake's domain.
@@ -573,7 +573,6 @@ pub(crate) mod fake {
                     dirs: usual(),
                     uid: UID,
                     grace: Duration::from_secs(3),
-                    env: Vec::new(),
                     sys: Box::new(self.sys.clone()),
                     clock: self.clock.clone(),
                 },
@@ -612,11 +611,12 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::{usual, Launchd, LABEL, UID};
     use super::*;
-    use dyno_core::edition::RELEASE;
+    use dyno_core::names;
     use paddock_env::MapVars;
 
     fn agent() -> PathBuf {
-        PathBuf::from("/Applications/Dyno.app/Contents/MacOS/dyno-agent")
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        PathBuf::from("/Applications/Dyno.app/Contents/MacOS/paddock-dyno-agent")
     }
 
     /// The bug (Dyno 1.0.0 on macOS 27.2, ADR 0026 amendment): the app's own agent was its child and saw only its own sockets.
@@ -645,12 +645,13 @@ mod tests {
     fn the_job_definition_starts_the_agent_once_and_is_not_the_login_services() {
         let text = job_plist(
             LABEL,
-            Path::new("/A & B/<Dyno>.app/Contents/MacOS/dyno-agent"),
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+            Path::new("/A & B/<Dyno>.app/Contents/MacOS/paddock-dyno-agent"),
             Duration::from_secs(3),
             &[],
         );
         assert!(
-            text.contains("<string>/A &amp; B/&lt;Dyno&gt;.app/Contents/MacOS/dyno-agent</string>\n\t\t<string>run</string>"),
+            text.contains("<string>/A &amp; B/&lt;Dyno&gt;.app/Contents/MacOS/paddock-dyno-agent</string>\n\t\t<string>run</string>"),
             "{text}"
         );
         assert!(
@@ -663,7 +664,7 @@ mod tests {
             !text.contains("AssociatedBundleIdentifiers") && !text.contains("BundleProgram"),
             "{text}"
         );
-        assert_ne!(LABEL, dyno_core::edition::LOGIN.service);
+        assert_ne!(LABEL, dyno_core::names::LOGIN.service);
         assert_eq!(
             job_plist(LABEL, Path::new("/x"), Duration::ZERO, &[])
                 .matches("<integer>1</integer>")
@@ -680,7 +681,7 @@ mod tests {
         assert!(!job_plist(LABEL, Path::new("/x"), Duration::from_secs(3), &[]).contains("EnvironmentVariables"));
         let leak = |_: &str| Some("/elsewhere".to_string());
         assert!(agent_env(&usual(), leak).is_empty());
-        let variable = RELEASE.data_variable;
+        let variable = names::DATA_VARIABLE;
         let env = agent_env(&Dirs::at("/tmp/dyno <test> & data"), leak);
         assert_eq!(env, [(variable.to_string(), "/tmp/dyno <test> & data".to_string())]);
         let text = job_plist(LABEL, Path::new("/x"), Duration::from_secs(3), &env);
@@ -691,8 +692,9 @@ mod tests {
             "{text}"
         );
         // Whoever moves the whole app moves its agent with it.
-        let home = dyno_agent::paths::app_id(&RELEASE).home_var();
-        let moved = Dirs::resolve(&RELEASE, &MapVars::new().with(&home, "/elsewhere"), Path::new("/none")).unwrap();
+        let home = dyno_agent::paths::app_id().home_var();
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        let moved = Dirs::resolve(&MapVars::new().with(&home, "/elsewhere"), Path::new("/none")).unwrap();
         assert_eq!(agent_env(&moved, leak), [(home, "/elsewhere".to_string())]);
     }
 
@@ -795,13 +797,18 @@ mod tests {
                 dirs: a,
                 uid: UID,
                 grace: Duration::from_secs(3),
-                env: Vec::new(),
                 sys: Box::new(fake.sys.clone()),
                 clock: fake.clock.clone(),
             },
         );
         assert_eq!(l.label(), label);
         let _ = l.launch();
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        let job = fake.sys.file(&Path::new("/tmp/a").join(PLIST_FILE)).unwrap();
+        assert!(
+            job.contains(&format!("<key>{}</key>", names::DATA_VARIABLE)),
+            "the agent is led to the same folder: {job}"
+        );
         assert!(
             fake.sys.commands().iter().any(|c| c.ends_with(&format!("print gui/{UID}/{label}"))),
             "{:?}",

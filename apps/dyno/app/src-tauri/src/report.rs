@@ -6,9 +6,9 @@
 use crate::front::{Desk, SaveAs};
 use dyno_agent::paths::Dirs;
 use dyno_core::diagnostics::DiagnosticsFiles;
-use dyno_core::edition::{HELPER, LOGIN, RELEASE};
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_wire::HelperStatus;
+use dyno_core::names::{self, HELPER, LOGIN};
 use dyno_platform::runner::{tool, Tool, ToolRunner};
 use paddock_diag::{Content, Context, Section, SectionFile, SectionOutput};
 use std::path::{Path, PathBuf};
@@ -80,7 +80,7 @@ pub fn sections(dirs: &Dirs, agent: Arc<dyn AgentPort>) -> Vec<Arc<dyn Section>>
 
 /// This build, as a report names it.
 pub fn app_info() -> paddock_diag::AppInfo {
-    paddock_diag::AppInfo::new(crate::APP_ID, crate::APP_NAME, crate::VERSION, crate::BUILD_COMMIT.unwrap_or(""))
+    paddock_diag::AppInfo::new(names::SHORT, names::NAME, crate::VERSION, crate::BUILD_COMMIT.unwrap_or(""))
 }
 
 /// The earliest that the question "Dyno does not answer" may come after a window began to load.
@@ -126,18 +126,14 @@ fn disk_sections(dirs: &Dirs, agent: Arc<dyn AgentPort>) -> Vec<Arc<dyn Section>
     let host = dyno_agent::helper_os::host();
     let exe = std::env::current_exe().unwrap_or_default();
     let home = home_dir();
+    let lifecycle = dyno_agent::helper_os::helper_paths().lifecycle;
     vec![
         Arc::new(InTheAgentsFolder::new(dirs, paddock_diag::builtin::Logs::new())),
         Arc::new(InTheAgentsFolder::new(dirs, paddock_diag::builtin::Crash::default())),
         Arc::new(AgentFiles::new(agent.clone())),
-        Arc::new(HelperReport::new(
-            agent,
-            runner.clone(),
-            host,
-            dyno_agent::helper_os::helper_paths().lifecycle,
-        )),
-        Arc::new(StartupReport::new(runner, host, owner_id(home.as_deref()), exe.clone())),
         Arc::new(InstallReport::new(exe.parent().map(Path::to_path_buf))),
+        Arc::new(HelperReport::new(agent, runner.clone(), host, lifecycle)),
+        Arc::new(StartupReport::new(runner, host, owner_id(home.as_deref()), exe)),
     ]
 }
 
@@ -157,8 +153,9 @@ fn default_dirs() -> Vec<PathBuf> {
 
 /// `dyno-app --export-diagnostics [<path.zip>] [--force]`: the report without a window, for a window that failed to start. `None` when
 /// the arguments do not ask for it; else the exit code (0, or 1 with the reason printed and logged).
-pub fn export_cli(args: &[String], app: &paddock_diag::AppInfo) -> Option<i32> {
+pub fn export_cli(args: &[String]) -> Option<i32> {
     let parsed = paddock_diag::export::parse(args)?;
+    let app = &app_info();
     // A release build on Windows has no console: started from a terminal it would print nothing (shared with `dyno-agent`).
     paddock_proc::console::attach_parent_console();
     let outcome = parsed.and_then(|a| {
@@ -168,7 +165,7 @@ pub fn export_cli(args: &[String], app: &paddock_diag::AppInfo) -> Option<i32> {
         let cwd = std::env::current_dir().unwrap_or_default();
         let dest = paddock_diag::export::resolve(&a, app, &cwd, &default_dirs(), now)?;
         let mut sections = paddock_diag::builtin::all();
-        let agents = Dirs::try_current(&RELEASE).map_err(|e| e.to_string())?;
+        let agents = Dirs::try_current().map_err(|e| e.to_string())?;
         sections.extend(disk_sections(&agents, Arc::new(NoAgent)));
         // A report the user reads and saves on this machine: private network addresses stay (paddock_diag::Redactor).
         let redactor = paddock_diag::Redactor::for_machine(&paddock_env::ProcessVars).keep_local_addresses();
@@ -222,7 +219,7 @@ pub fn save_report_from_question(desk: &dyn Desk, agent: Arc<dyn AgentPort>) -> 
         let id = paddock_env::AppId::new(&app.id, &app.name).map_err(|e| e.to_string())?;
         let dirs = paddock_env::AppDirs::for_app(&id).map_err(|e| e.to_string())?;
         let mut sections = paddock_diag::builtin::all();
-        let agents = Dirs::try_current(&RELEASE).map_err(|e| e.to_string())?;
+        let agents = Dirs::try_current().map_err(|e| e.to_string())?;
         sections.extend(disk_sections(&agents, agent));
         // A report the user reads and saves on this machine: private network addresses stay (paddock_diag::Redactor).
         let redactor = paddock_diag::Redactor::for_machine(&paddock_env::ProcessVars).keep_local_addresses();
@@ -701,10 +698,9 @@ mod tests {
     /// Only the command that asks for a report ends the start; one without a file name says so and ends with 1.
     #[test]
     fn a_start_without_the_export_command_goes_on() {
-        let app = AppInfo::new("dyno-test", "Dyno", "1.0.0", "");
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(export_cli(&args(&["--hidden"]), &app), None);
-        assert_eq!(export_cli(&args(&["--export-diagnostics="]), &app), Some(1));
+        assert_eq!(export_cli(&args(&["--hidden"])), None);
+        assert_eq!(export_cli(&args(&["--export-diagnostics="])), Some(1));
     }
 
     #[test]
@@ -735,7 +731,7 @@ mod tests {
         let st = file_text(&c, "helper/status.json").expect("status.json");
         assert!(st.contains("notRunning") && st.contains("connection refused"), "{st}");
         let os = file_text(&c, "helper/os-state.txt").unwrap();
-        assert!(os.contains("$ sc.exe queryex DynoHelper") && os.contains("STOPPED"), "{os}");
+        assert!(os.contains("$ sc.exe queryex PaddockDynoHelper") && os.contains("STOPPED"), "{os}");
         assert!(file_text(&c, "helper/lifecycle.txt").unwrap().contains("refused:NotProtected"));
         let ev = file_text(&c, "helper/event-log.txt").unwrap();
         assert!(ev.contains("Application") && ev.contains("System"), "{ev}");
@@ -868,7 +864,10 @@ mod tests {
         );
         assert!(notes.contains("agent did not answer"), "{notes}");
         let os = file_text(&c, "helper/os-state.txt").unwrap();
-        assert!(os.contains("could not run: ") && os.contains("systemctl show dyno-helper"), "{os}");
+        assert!(
+            os.contains("could not run: ") && os.contains("systemctl show paddock-dyno-helper"),
+            "{os}"
+        );
     }
 
     #[test]
@@ -940,7 +939,7 @@ mod tests {
     fn a_report_holds_the_logs_and_crashes_of_the_window_and_of_the_agent() {
         let root = paddock_testkit::private_tempdir().unwrap();
         let window = dirs(root.path());
-        let agent = Dirs::of(&RELEASE, root.path().join("agent"));
+        let agent = Dirs::at(root.path().join("agent"));
         let mark = r#"{"version":1,"process":"agent","pid":9,"time":"2026-11-05T08:00:00Z","thread":"poller","message":"boom","location":"src/y.rs:2"}"#;
         let asked = || -> Vec<Arc<dyn Section>> {
             let mut all = paddock_diag::builtin::all();
