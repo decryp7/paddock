@@ -1098,6 +1098,6 @@ async fn the_window_hears_of_a_saved_app_once_the_chat_has_started() {
     commands::start(&chat, move |views| {
         let _ = tx.lock().unwrap().send(views[0].clone());
     });
-    let told = rx.recv_timeout(Duration::from_secs(30)).expect("nobody told the window");
+    let told = paddock_testkit::wait::recv("the news of the saved app", &rx);
     assert_eq!((told.id.as_str(), told.key_saved, told.connected), ("dyno", true, false));
 }
