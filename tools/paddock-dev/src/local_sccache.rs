@@ -36,7 +36,7 @@ use paddock_ci_config::settings::declared::{
     PADDOCK_SCCACHE_S3_BUCKET, PADDOCK_SCCACHE_S3_ENDPOINT, PADDOCK_SCCACHE_S3_PREFIX, PADDOCK_SCCACHE_S3_REGION, PADDOCK_SCCACHE_S3_SSL,
 };
 use paddock_ci_config::settings::sccache::{
-    CI_KEY_ENV, CLIENT_ENV, basedir_vars, ci_prefix, multilevel_settings, s3_endpoint, survival_vars,
+    CI_KEY_ENV, CLIENT_ENV, IdleEnd, basedir_vars, ci_prefix, multilevel_settings, s3_endpoint, survival_vars,
 };
 use paddock_ci_config::settings::{EnvMap, Layered, Settings};
 use paddock_ci_config::settings::{PADDOCK_SCCACHE, PADDOCK_SCCACHE_BACKEND, PADDOCK_SCCACHE_ENV_FILE, PADDOCK_SCCACHE_RELEASES};
@@ -668,6 +668,7 @@ impl Server<'_> {
             c,
             &[self.backend.vars(), self.basedirs.clone()].concat(),
             matches!(self.backend, Backend::S3(_) | Backend::Tiered { .. }),
+            IdleEnd::Never,
             creds,
         )
     }
@@ -684,15 +685,15 @@ impl Server<'_> {
 
 /// The one place a sccache server gets its environment (ER-22, rule 55: the agents' local server and CI's setup-rust both start
 /// through it): `settings` (what the server runs with), [`survival_vars`], and the credentials in `creds`, which only the server gets
-/// and the logged command masks. `s3` turns the metadata lookup off.
-pub(crate) fn server_env(mut c: ToolCall, settings: &[(String, String)], s3: bool, creds: &[(String, String)]) -> ToolCall {
+/// and the logged command masks. `s3` turns the metadata lookup off, `end` says when it ends without work.
+pub(crate) fn server_env(mut c: ToolCall, settings: &[(String, String)], s3: bool, end: IdleEnd, creds: &[(String, String)]) -> ToolCall {
     for (k, v) in CLIENT_ENV {
         c = c.env(k, v);
     }
     for (k, v) in settings {
         c = c.env(k.as_str(), v.as_str());
     }
-    for (k, v) in survival_vars(s3) {
+    for (k, v) in survival_vars(s3, end) {
         c = c.env(k.as_str(), v.as_str());
     }
     for (k, v) in creds {
@@ -703,6 +704,7 @@ pub(crate) fn server_env(mut c: ToolCall, settings: &[(String, String)], s3: boo
 
 /// Starts the server, on this machine and in CI: the only way this tool does. It is called before a step and never by one, so the server
 /// stands in no step's group or job, and a [`ToolCall`] hands on no mark of who started it: a step's end needs no list of what to spare.
+/// CI hands on one mark, the runner's: a job's own server ends with its job.
 /// The server outlives its starter and would hold a pipe of it open, so what the start prints goes to `log`, which is gone afterwards.
 /// `call` gives the program with [`server_env`] and one argument; `run` runs it.
 pub fn start_server(
@@ -1317,7 +1319,8 @@ fn ready_vars(bin: &Path, backend: &Backend, basedirs: &[(String, String)]) -> V
     vars.extend(backend.build_vars());
     vars.extend(basedirs.iter().cloned());
     vars.extend(CLIENT_ENV.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())));
-    vars.extend(survival_vars(matches!(backend, Backend::S3(_) | Backend::Tiered { .. })));
+    let s3 = matches!(backend, Backend::S3(_) | Backend::Tiered { .. });
+    vars.extend(survival_vars(s3, IdleEnd::Never));
     vars
 }
 

@@ -283,7 +283,8 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
   `sccache.log`; short because macOS caps socket paths at 104 bytes), never in a job's or an agent's scratch folder, which a job deletes. It
   never exits on its own (`SCCACHE_IDLE_TIMEOUT=0`; stop it with `sccache --stop-server`), so a build that finds none cannot replace it
   with one that has the build's environment. It is started before a step (the gates, `./dev run`, in CI setup-rust) and carries no mark of
-  who started it, so the end of a step does not reach it, and nothing keeps a list of programs to spare. The shim asks for it before
+  who started it, so the end of a step does not reach it, and nothing keeps a list of programs to spare. In CI a job has a server of its
+  own, which ends with the job: it carries the runner's mark (`RUNNER_TRACKING_ID`), and 3.5 hours after its last request it ends by itself. The shim asks for it before
   every compile, a C compile too, also in a build script and in a gate's row, where `RUSTC_WRAPPER` names the shim already. With none up it
   starts one, and when that fails it says once why and runs the compiler itself. When it comes up read-only (sccache 0.19.0 keeps a failed startup write check for the
   server's whole life: no compile is stored) the tool stops it, starts it once more, and if it is still read-only turns the wrapper off
