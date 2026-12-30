@@ -600,6 +600,8 @@ impl<R: Rows> Table<R> {
             .pl(px(PAD))
             .pr(px(BAR))
             .bg(c.surface_2)
+            // Inside the frame around a table, which doesn't cut its corners.
+            .rounded_t(theme.radius.card - px(1.0))
             .border_b_1()
             .border_color(c.hairline)
             .text_color(c.text_muted)

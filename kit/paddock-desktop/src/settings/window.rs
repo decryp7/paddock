@@ -21,6 +21,7 @@ use gpui::{
 use paddock_settings::{FieldKind, SectionView, SettingField, SettingsError, SettingsOverview};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 /// A setting: its section and its key.
 type Name = (String, String);
@@ -365,30 +366,32 @@ impl View {
         let places = self.places().into_iter().map(|s| {
             let id = s.section.id.clone();
             let waits = unsaved.iter().any(|((section, _), _)| *section == id);
-            let (dot, to) = (format!("unsaved-{id}"), id.clone());
+            let (mark, to) = (format!("unsaved-{id}"), id.clone());
             div()
-                .relative()
+                .flex()
+                .items_center()
+                .gap(t.space.s2)
                 .child(
-                    Button::new(SharedString::from(id.clone()), Kind::Quiet, s.section.title.clone())
-                        .chosen(!searching && id == self.section)
-                        .wide()
-                        .when_some(self.focus.get(&id), |b, focus| b.track_focus(focus))
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.search.update(cx, |s, cx| s.set_value("", window, cx));
-                            view.go(to.clone(), cx);
-                        })),
+                    div().flex_1().min_w(px(0.0)).child(
+                        Button::new(SharedString::from(id.clone()), Kind::Quiet, s.section.title.clone())
+                            .chosen(!searching && id == self.section)
+                            .wide()
+                            .when_some(self.focus.get(&id), |b, focus| b.track_focus(focus))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.search.update(cx, |s, cx| s.set_value("", window, cx));
+                                view.go(to.clone(), cx);
+                            })),
+                    ),
                 )
                 .when(waits, |d| {
-                    let dot = div()
-                        .debug_selector(move || dot.clone())
-                        .absolute()
-                        .right(t.space.s2)
-                        .top_0()
-                        .bottom_0();
                     d.child(
-                        dot.flex()
-                            .items_center()
-                            .child(div().size(px(6.0)).rounded(t.radius.pill).bg(t.colors.warning)),
+                        div()
+                            .text_size(t.text.caption.size)
+                            .line_height(t.text.caption.line)
+                            .debug_selector(move || mark.clone())
+                            .flex_none()
+                            .text_color(t.colors.warning)
+                            .child(gpui::text::t("settings-not-saved")),
                     )
                 })
         });
@@ -599,33 +602,31 @@ impl View {
         });
         let name = name.clone();
         cx.spawn_in(window, async move |view, cx| {
-            let chosen = match asked.await {
-                Ok(Ok(chosen)) => chosen,
-                Ok(Err(e)) => {
-                    log::error!("the system's window for a path did not open: {e:#}");
-                    // The window may be closed by now, and nobody else asked.
-                    let _ = view.update(cx, |view, cx| {
-                        view.failed = Some(format!("{e:#}").into());
-                        cx.notify();
-                    });
-                    return;
-                }
-                // The program ends.
-                Err(_) => return,
-            };
-            let Some(path) = chosen.and_then(|paths| paths.into_iter().next()) else {
-                return;
-            };
+            // An error means that the program ends.
+            let Ok(chosen) = asked.await else { return };
             // The window may be closed by now, and then the person doesn't want the change any more.
-            let _ = view.update_in(cx, |view, window, cx| match path.to_str() {
-                Some(path) => view.store(&name, json!(path), window, cx).detach(),
-                None => {
-                    view.failed = Some(gpui::text::t("settings-odd-path"));
-                    cx.notify();
-                }
-            });
+            let _ = view.update_in(cx, |view, window, cx| view.chosen(&name, chosen, window, cx));
         })
         .detach();
+    }
+
+    /// What the system's window for a path came to. `None`: the person chose nothing.
+    fn chosen(&mut self, name: &Name, chosen: gpui::Result<Option<Vec<PathBuf>>>, window: &mut Window, cx: &mut Context<Self>) {
+        match chosen.map(|paths| paths.and_then(|p| p.into_iter().next())) {
+            Ok(None) => {}
+            Ok(Some(path)) => match path.to_str() {
+                Some(path) => self.store(name, json!(path), window, cx).detach(),
+                None => {
+                    self.failed = Some(t("settings-odd-path"));
+                    cx.notify();
+                }
+            },
+            Err(e) => {
+                log::error!("the system's window for a path did not open: {e:#}");
+                self.failed = Some(format!("{e:#}").into());
+                cx.notify();
+            }
+        }
     }
 
     /// What is wrong, and what waits for a new start, over the page.
@@ -715,5 +716,41 @@ impl Render for View {
                     .child(self.navigation(!asked.is_empty(), cx))
                     .child(content),
             )
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+#[expect(clippy::unwrap_used, reason = "a test ends at its first fault")]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use gpui::test_support::{Page, start};
+    use gpui::theme::{Accent, Look};
+    use std::sync::Arc;
+
+    /// GPUI's system in memory has no window that fails, so its answer is given here.
+    #[gpui::test]
+    fn a_path_window_that_fails_says_so(cx: &mut TestAppContext) {
+        let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
+            let settings = Arc::new(crate::settings::store::Settings::in_memory());
+            settings.register(Arc::new(crate::settings::appearance())).unwrap();
+            crate::settings::start(settings, |_| {}, cx);
+            drop(crate::windows::show(
+                "settings",
+                crate::frame::window_options(),
+                cx,
+                |window, cx| {
+                    let view = cx.new(|cx| View::new(window, cx));
+                    view.update(cx, |view, cx| {
+                        let failed = Err(anyhow::anyhow!("no portal"));
+                        view.chosen(&("scan".into(), "folder".into()), failed, window, cx);
+                    });
+                    view
+                },
+            ));
+        });
+        cx.run_until_parked();
+        let window = cx.read(|cx| crate::windows::get("settings", cx)).unwrap();
+        assert!(Page::new("settings", window, &cx).shows("failed"));
     }
 }
