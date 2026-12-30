@@ -717,6 +717,34 @@ mod tests {
         assert_eq!(reply.unwrap_err(), StoreError::Cancelled);
     }
 
+    /// A call that still runs holds the store that its window closed: the next open of the folder waits for nothing and opens nothing twice.
+    #[test]
+    fn a_store_that_is_opened_while_a_call_still_uses_it_is_the_same_one() {
+        use debrief_core::ports::Profiles as _;
+        let dir = debrief_ipc::testing::scratch_dir("worker-same-store");
+        let w = Worker::default();
+        let open = |create: bool, name: &str| {
+            let profile = debrief_core::Profile {
+                name: name.into(),
+                ..debrief_core::Profile::default_profile()
+            };
+            w.open_store(serde_json::from_value(serde_json::json!({ "dir": dir, "profile": profile, "create": create })).unwrap())
+                .unwrap()
+                .store
+        };
+        let first = open(true, "first");
+        let in_a_call = w.store(first).unwrap();
+        w.handle(StoreRequest::CloseStore { store: first }, None, &mut none).unwrap();
+        let again = open(false, "second");
+        assert_ne!(first, again, "the closed one stays closed");
+        assert_eq!(
+            w.store(again).unwrap().active_profile().unwrap().name,
+            "first",
+            "it is the store of the call"
+        );
+        drop(in_a_call);
+    }
+
     #[test]
     fn calls_are_dispatched_and_failures_are_typed() {
         let w = Worker::default();
