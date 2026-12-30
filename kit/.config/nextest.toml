@@ -1,0 +1,15 @@
+# cargo-nextest settings for the kit's workspace. Locally: `cargo nextest run --all-features`; CI: `--profile ci`.
+[profile.default]
+# The one hang guard of every test (user decisions 693 and 707; ER-12): SLOW after 60 s, stopped after 15 minutes. It is no speed limit.
+slow-timeout = { period = "60s", terminate-after = 15 }
+
+[profile.ci]
+# ADR 0103 (D2): a child that still holds a test's output 500 ms after its end is reported as LEAK.
+leak-timeout = { period = "500ms", result = "pass" }
+fail-fast = false
+retries = 1
+flaky-result = "fail"
+failure-output = "immediate-final"
+
+[profile.ci.junit]
+path = "junit.xml"

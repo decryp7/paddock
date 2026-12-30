@@ -1,0 +1,6 @@
+//! Windows opened, shown and closed in memory.
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at its first fault")]
+
+extern crate paddock_kit as gpui;
+
+mod windows;

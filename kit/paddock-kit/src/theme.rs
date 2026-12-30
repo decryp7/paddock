@@ -1,0 +1,515 @@
+//! Paddock's look: colours in dark and light, the program's accent, sizes, and three densities. The values stand in `tokens.toml`; a view
+//! asks [`Theme::get`] and never writes a colour or a distance of its own.
+
+use gpui::{App, Global, Hsla, Pixels, Rgba, px};
+use gpui_kit::component::theme::{Theme as KitTheme, ThemeMode};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+/// The font of every text.
+pub const SANS: &str = "IBM Plex Sans";
+/// The font of code, paths and logs.
+pub const MONO: &str = "JetBrains Mono";
+
+/// Dark or light.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Scheme {
+    /// Light text on dark surfaces.
+    #[default]
+    Dark,
+    /// Dark text on light surfaces.
+    Light,
+}
+
+/// How close rows and controls stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Density {
+    /// The most room.
+    Comfortable,
+    /// The usual one.
+    #[default]
+    Standard,
+    /// The most rows.
+    Compact,
+}
+
+/// A program's accent colour in one scheme, each colour as `0xRRGGBB`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shade {
+    /// Text, links and icons on a surface.
+    pub text: u32,
+    /// The background of the main button.
+    pub fill: u32,
+    /// Text on that background.
+    pub on_fill: u32,
+}
+
+/// A program's accent colour. The kit knows no program, so each brings its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Accent {
+    /// In the dark scheme.
+    pub dark: Shade,
+    /// In the light scheme.
+    pub light: Shade,
+}
+
+impl Accent {
+    /// The neutral accent, of no program.
+    pub const GRAPHITE: Accent = Accent {
+        dark: Shade {
+            text: 0xa6a8ad,
+            fill: 0xa6a8ad,
+            on_fill: 0x16181c,
+        },
+        light: Shade {
+            text: 0x4f5764,
+            fill: 0x4f5764,
+            on_fill: 0xffffff,
+        },
+    };
+}
+
+/// What the user and the program choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Look {
+    /// Dark or light.
+    pub scheme: Scheme,
+    /// How close rows and controls stand.
+    pub density: Density,
+    /// The program's accent colour.
+    pub accent: Accent,
+}
+
+impl Look {
+    /// The look at the first start: dark, standard density.
+    pub fn new(accent: Accent) -> Self {
+        Self {
+            scheme: Scheme::default(),
+            density: Density::default(),
+            accent,
+        }
+    }
+}
+
+/// The colours of one scheme.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[expect(missing_docs, reason = "each name is the design guide's, section 4")]
+pub struct Colors {
+    #[serde(deserialize_with = "color")]
+    pub bg: Hsla,
+    #[serde(rename = "surface-1", deserialize_with = "color")]
+    pub surface_1: Hsla,
+    #[serde(rename = "surface-2", deserialize_with = "color")]
+    pub surface_2: Hsla,
+    #[serde(rename = "surface-3", deserialize_with = "color")]
+    pub surface_3: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub surface_code: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub hairline: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub border_strong: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub border_control: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub text: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub text_muted: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub text_subtle: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub hover: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub pressed: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub scrim: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub on_danger: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub danger_fill: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub success: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub warning: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub danger: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub info: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub neutral: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub success_tint: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub warning_tint: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub danger_tint: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub info_tint: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub neutral_tint: Hsla,
+    #[serde(rename = "chart-1", deserialize_with = "color")]
+    pub chart_1: Hsla,
+    #[serde(rename = "chart-2", deserialize_with = "color")]
+    pub chart_2: Hsla,
+    #[serde(rename = "chart-3", deserialize_with = "color")]
+    pub chart_3: Hsla,
+    #[serde(rename = "chart-4", deserialize_with = "color")]
+    pub chart_4: Hsla,
+    #[serde(rename = "chart-5", deserialize_with = "color")]
+    pub chart_5: Hsla,
+    #[serde(rename = "chart-6", deserialize_with = "color")]
+    pub chart_6: Hsla,
+    #[serde(rename = "chart-7", deserialize_with = "color")]
+    pub chart_7: Hsla,
+    #[serde(rename = "chart-8", deserialize_with = "color")]
+    pub chart_8: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub diverging_mid: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub chart_neutral_bar: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub meter_neutral: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub chart_grid: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub skeleton: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub skeleton_shine: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub skeleton_raised: Hsla,
+    #[serde(deserialize_with = "color")]
+    pub skeleton_raised_shine: Hsla,
+}
+
+impl Colors {
+    /// The colours of a chart's series, in their order.
+    pub fn chart(&self) -> [Hsla; 8] {
+        [
+            self.chart_1,
+            self.chart_2,
+            self.chart_3,
+            self.chart_4,
+            self.chart_5,
+            self.chart_6,
+            self.chart_7,
+            self.chart_8,
+        ]
+    }
+}
+
+/// The accent in the scheme in use.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AccentColors {
+    /// Text, links, icons and the mark of the selected item.
+    pub text: Hsla,
+    /// The background of the main button.
+    pub fill: Hsla,
+    /// That background under the pointer.
+    pub fill_hover: Hsla,
+    /// Text on that background.
+    pub on_fill: Hsla,
+    /// The background of a selected item.
+    pub tint: Hsla,
+}
+
+impl AccentColors {
+    fn of(shade: Shade) -> Self {
+        let text: Hsla = gpui::rgb(shade.text).into();
+        let fill = gpui::rgb(shade.fill);
+        // The design system mixes 12 % black into it.
+        let part = |v: f32| v * 0.88;
+        Self {
+            text,
+            fill: fill.into(),
+            fill_hover: Rgba {
+                r: part(fill.r),
+                g: part(fill.g),
+                b: part(fill.b),
+                a: 1.0,
+            }
+            .into(),
+            on_fill: gpui::rgb(shade.on_fill).into(),
+            tint: text.opacity(0.14),
+        }
+    }
+}
+
+/// The size of a text and the height of its line.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextSize {
+    /// The size of the letters.
+    #[serde(deserialize_with = "pixels")]
+    pub size: Pixels,
+    /// The height of a line.
+    #[serde(deserialize_with = "pixels")]
+    pub line: Pixels,
+}
+
+/// The sizes of text.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[expect(missing_docs, reason = "each name is the design guide's, section 3")]
+pub struct TypeScale {
+    pub caption: TextSize,
+    pub label: TextSize,
+    pub body: TextSize,
+    pub body_lg: TextSize,
+    pub subtitle: TextSize,
+    pub title: TextSize,
+    pub display: TextSize,
+    pub hero: TextSize,
+}
+
+macro_rules! lengths {
+    ($(#[$doc:meta])* $name:ident { $($key:literal $field:ident),* $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[expect(missing_docs, reason = "each name is the design guide's, sections 1 and 2")]
+        pub struct $name { $(#[serde(rename = $key, deserialize_with = "pixels")] pub $field: Pixels,)* }
+    };
+}
+
+lengths! {
+    /// Distances on the 4 pixel grid: `s3` is 3 steps, 12 pixels; `s0` is half a step.
+    Space { "0" s0, "1" s1, "2" s2, "3" s3, "4" s4, "6" s6, "8" s8, "12" s12 }
+}
+lengths! {
+    /// Rounded corners.
+    Radius { "tag" tag, "control" control, "input" input, "card" card, "popover" popover, "dialog" dialog, "pill" pill }
+}
+lengths! {
+    /// The sizes of a window's fixed parts.
+    Layout {
+        "sidebar-width" sidebar_width, "sidebar-collapsed" sidebar_collapsed, "toolbar-height" toolbar_height, "tree-indent" tree_indent,
+        "statusbar-height" statusbar_height, "page-footer-safe" page_footer_safe, "tray-width" tray_width, "tray-max-height" tray_max_height,
+        "content-max" content_max, "form-max" form_max, "chart-lane" chart_lane, "hit-min" hit_min, "widget-row" widget_row,
+        "widget-grip-clear" widget_grip_clear, "title-bar-height" title_bar_height, "activity-bar-width" activity_bar_width,
+    }
+}
+lengths! {
+    /// The distances that follow the density.
+    Distances {
+        "row-height" row_height, "card-padding" card_padding, "card-gap" card_gap, "control-height" control_height,
+        "button-height" button_height,
+    }
+}
+
+/// How long a fade takes.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Motion {
+    /// A change of state.
+    #[serde(deserialize_with = "milliseconds")]
+    pub micro: Duration,
+    /// Something appears.
+    #[serde(deserialize_with = "milliseconds")]
+    pub normal: Duration,
+    /// Something large appears.
+    #[serde(deserialize_with = "milliseconds")]
+    pub large: Duration,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Densities {
+    comfortable: Distances,
+    standard: Distances,
+    compact: Distances,
+}
+
+/// The whole file `tokens.toml`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tokens {
+    dark: Colors,
+    light: Colors,
+    r#type: TypeScale,
+    space: Space,
+    radius: Radius,
+    layout: Layout,
+    density: Densities,
+    motion: Motion,
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "the file is part of the program and the tests read it: a fault in it is a fault in the program"
+)]
+static TOKENS: LazyLock<Tokens> = LazyLock::new(|| toml::from_str(include_str!("tokens.toml")).expect("tokens.toml is readable"));
+
+/// The look in use.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Theme {
+    /// What was chosen.
+    pub look: Look,
+    /// The colours.
+    pub colors: Colors,
+    /// The program's accent.
+    pub accent: AccentColors,
+    /// The sizes of text.
+    pub text: TypeScale,
+    /// Distances.
+    pub space: Space,
+    /// Rounded corners.
+    pub radius: Radius,
+    /// The sizes of a window's fixed parts.
+    pub layout: Layout,
+    /// Rows, cards and controls in the density in use.
+    pub density: Distances,
+    /// How long a fade takes.
+    pub motion: Motion,
+}
+
+impl Global for Theme {}
+
+impl Theme {
+    /// The look in use. [`crate::init`] sets the first one.
+    pub fn get(cx: &App) -> &Theme {
+        cx.global()
+    }
+
+    /// The values of a look.
+    pub fn of(look: Look) -> Theme {
+        let t = &*TOKENS;
+        let (colors, shade) = match look.scheme {
+            Scheme::Dark => (t.dark, look.accent.dark),
+            Scheme::Light => (t.light, look.accent.light),
+        };
+        Theme {
+            look,
+            colors,
+            accent: AccentColors::of(shade),
+            text: t.r#type,
+            space: t.space,
+            radius: t.radius,
+            layout: t.layout,
+            density: match look.density {
+                Density::Comfortable => t.density.comfortable,
+                Density::Standard => t.density.standard,
+                Density::Compact => t.density.compact,
+            },
+            motion: t.motion,
+        }
+    }
+}
+
+/// Puts a look into use, in every open window: for our own views and for GPUI Kit's parts.
+pub fn apply(look: Look, cx: &mut App) {
+    let t = Theme::of(look);
+    cx.set_global(t);
+    let mode = match look.scheme {
+        Scheme::Dark => ThemeMode::Dark,
+        Scheme::Light => ThemeMode::Light,
+    };
+    KitTheme::change(mode, None, cx);
+    KitTheme::update(cx, |k| {
+        k.font_family = SANS.into();
+        k.mono_font_family = MONO.into();
+        k.font_size = t.text.body.size;
+        k.mono_font_size = t.text.label.size;
+        k.radius = t.radius.control;
+        k.radius_lg = t.radius.card;
+        k.shadow = false;
+        let (p, a, c) = (&t.colors, &t.accent, &mut k.colors);
+        (c.background, c.foreground, c.border, c.ring) = (p.surface_1, p.text, p.hairline, a.text);
+        (c.muted, c.muted_foreground, c.input, c.caret) = (p.surface_2, p.text_muted, p.border_control, p.text);
+        (c.primary, c.primary_hover, c.primary_active, c.primary_foreground) = (a.fill, a.fill_hover, a.fill_hover, a.on_fill);
+        (c.button_primary, c.button_primary_hover) = (a.fill, a.fill_hover);
+        (c.button_primary_active, c.button_primary_foreground) = (a.fill_hover, a.on_fill);
+        (c.button, c.button_hover, c.button_active, c.button_foreground) = (p.surface_2, p.surface_3, p.surface_3, p.text);
+        (c.secondary, c.secondary_hover) = (p.surface_2, p.surface_3);
+        (c.secondary_active, c.secondary_foreground) = (p.surface_3, p.text);
+        (c.button_secondary, c.button_secondary_hover) = (p.surface_2, p.surface_3);
+        (c.button_secondary_active, c.button_secondary_foreground) = (p.surface_3, p.text);
+        (c.popover, c.popover_foreground, c.accent, c.accent_foreground) = (p.surface_3, p.text, p.surface_2, p.text);
+        (c.title_bar, c.title_bar_border, c.status_bar, c.status_bar_border) = (p.surface_1, p.hairline, p.surface_1, p.hairline);
+        (c.tab_bar, c.tab, c.tab_active) = (p.surface_1, p.surface_1, p.surface_2);
+        (c.tab_foreground, c.tab_active_foreground) = (p.text_muted, p.text);
+        (c.danger, c.danger_foreground, c.link) = (p.danger_fill, p.on_danger, a.text);
+        (c.drag_border, c.drop_target, c.overlay) = (a.text, a.text.opacity(0.18), p.scrim);
+        (c.scrollbar_thumb, c.scrollbar_thumb_hover) = (p.text_subtle.opacity(0.45), p.text_subtle);
+        c.selection = a.text.opacity(0.3);
+    });
+    cx.refresh_windows();
+}
+
+fn pixels<'de, D: Deserializer<'de>>(d: D) -> Result<Pixels, D::Error> {
+    Ok(px(f32::from(u16::deserialize(d)?)))
+}
+
+fn milliseconds<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+    Ok(Duration::from_millis(u16::deserialize(d)?.into()))
+}
+
+fn color<'de, D: Deserializer<'de>>(d: D) -> Result<Hsla, D::Error> {
+    let text = String::deserialize(d)?;
+    parse(&text).ok_or_else(|| D::Error::custom(format!("{text} is not a colour: write #rrggbb or rgb(r g b / alpha)")))
+}
+
+/// `#rrggbb`, or `rgb(r g b / alpha)` with parts from 0 to 255 and an alpha from 0 to 1.
+fn parse(text: &str) -> Option<Hsla> {
+    if let Some(hex) = text.strip_prefix('#') {
+        let digits = hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+        return digits
+            .then(|| u32::from_str_radix(hex, 16).ok())
+            .flatten()
+            .map(|v| gpui::rgb(v).into());
+    }
+    let (parts, alpha) = text.strip_prefix("rgb(")?.strip_suffix(')')?.split_once(" / ")?;
+    let parts: Vec<u8> = parts.split(' ').map(|v| v.parse().ok()).collect::<Option<_>>()?;
+    let [r, g, b] = parts.try_into().ok()?;
+    let a: f32 = alpha.parse().ok()?;
+    let part = |v: u8| f32::from(v) / 255.0;
+    (0.0..=1.0).contains(&a).then(|| {
+        Rgba {
+            r: part(r),
+            g: part(g),
+            b: part(b),
+            a,
+        }
+        .into()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_color_is_read_in_two_forms_and_in_no_other() {
+        let white: Hsla = gpui::rgb(0xffffff).into();
+        assert_eq!(parse("#ffffff"), Some(white));
+        assert_eq!(parse("rgb(255 255 255 / 0.08)"), Some(white.opacity(0.08)));
+        for wrong in [
+            "",
+            "#",
+            "#fff",
+            "#+fffff",
+            "#ffffff80",
+            "red",
+            "rgb(1 2 3)",
+            "rgb(256 0 0 / 1)",
+            "rgb(1 2 / 1)",
+            "rgb(1 2 3 / 1.1)",
+            "rgb(1 2 3 / NaN)",
+        ] {
+            assert_eq!(parse(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_missing_or_unknown_is_named() {
+        let file = include_str!("tokens.toml");
+        let why = |text: String| toml::from_str::<Tokens>(&text).err().map(|e| e.to_string()).unwrap_or_default();
+        assert_eq!(why(file.into()), "");
+        assert!(why(file.replacen("surface-2 = \"#1b1e23\"\n", "", 1)).contains("surface-2"));
+        assert!(why(file.replacen("[light]\n", "[light]\nmauve = \"#ffffff\"\n", 1)).contains("mauve"));
+    }
+}

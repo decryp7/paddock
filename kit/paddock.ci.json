@@ -1,0 +1,14 @@
+{
+  "$comment": "The CI contract of the GPUI kit (ADR 0038 section 1). ci.yml has no job for it yet (roadmap 1928, after 1706): only `./dev ci run-test` and the push check read it.",
+  "nextestArgs": [
+    "--all-features"
+  ],
+  "fmt": [
+    "cd kit",
+    "cargo fmt --all --check"
+  ],
+  "deny": [
+    "cd kit",
+    "cargo deny check ${GITHUB_WORKSPACE:+$(\"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}\" ci deny-flags)}"
+  ]
+}

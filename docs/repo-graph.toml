@@ -38,6 +38,10 @@ id = "crates"
 folder = "crates"
 
 [[project]]
+id = "kit"
+folder = "kit"
+
+[[project]]
 id = "ui"
 folder = "ui"
 

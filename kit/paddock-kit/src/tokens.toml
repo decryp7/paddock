@@ -1,0 +1,167 @@
+# The one place with Paddock's colours, sizes and distances (docs/design-guide.md, sections 2 to 7).
+# Taken from ui/projects/paddock-ui/scss/_tokens.scss at 2844d08895. A colour is written as it stands there: `#rrggbb` or `rgb(r g b / alpha)`.
+
+[dark]
+bg = "#0e0f12"
+surface-1 = "#15171b"
+surface-2 = "#1b1e23"
+surface-3 = "#22262c"
+surface-code = "#22262c"
+hairline = "rgb(255 255 255 / 0.08)"
+border-strong = "rgb(255 255 255 / 0.16)"
+border-control = "#838b98"
+text = "#eceef1"
+text-muted = "#a0a7b2"
+text-subtle = "#8b93a0"
+hover = "rgb(255 255 255 / 0.05)"
+pressed = "rgb(255 255 255 / 0.09)"
+scrim = "rgb(0 0 0 / 0.55)"
+on-danger = "#ffffff"
+danger-fill = "#c42b2b"
+success = "#3dd68c"
+warning = "#f2b84b"
+danger = "#ff6b6b"
+info = "#7db2e8"
+neutral = "#a0a7b2"
+success-tint = "rgb(61 214 140 / 0.14)"
+warning-tint = "rgb(242 184 75 / 0.14)"
+danger-tint = "rgb(255 107 107 / 0.14)"
+info-tint = "rgb(125 178 232 / 0.14)"
+neutral-tint = "#1b1e23"
+chart-1 = "#60aeeb"
+chart-2 = "#f3aa25"
+chart-3 = "#3dd39d"
+chart-4 = "#d68cc2"
+chart-5 = "#f07d3a"
+chart-6 = "#7a70ff"
+chart-7 = "#e8dc5a"
+chart-8 = "#a2acb1"
+diverging-mid = "#22262c"
+chart-neutral-bar = "#5e6775"
+meter-neutral = "#7c8593"
+chart-grid = "rgb(255 255 255 / 0.08)"
+skeleton = "#1b1e23"
+skeleton-shine = "#262a31"
+skeleton-raised = "#2c3037"
+skeleton-raised-shine = "#363b44"
+
+[light]
+bg = "#f4f5f7"
+surface-1 = "#ffffff"
+surface-2 = "#f0f2f5"
+surface-3 = "#ffffff"
+surface-code = "#eceff3"
+hairline = "rgb(15 20 30 / 0.1)"
+border-strong = "rgb(15 20 30 / 0.22)"
+border-control = "#6b7380"
+text = "#14171c"
+text-muted = "#4f5764"
+text-subtle = "#5f6775"
+hover = "rgb(15 20 30 / 0.05)"
+pressed = "rgb(15 20 30 / 0.09)"
+scrim = "rgb(15 20 30 / 0.32)"
+on-danger = "#ffffff"
+danger-fill = "#c42b2b"
+success = "#187a46"
+warning = "#8f5f00"
+danger = "#c42b2b"
+info = "#1f5fa8"
+neutral = "#4f5764"
+success-tint = "#e3f5eb"
+warning-tint = "#fbf0d6"
+danger-tint = "#fce6e6"
+info-tint = "#e4eef9"
+neutral-tint = "#f0f2f5"
+chart-1 = "#0c6dbe"
+chart-2 = "#c47600"
+chart-3 = "#087d51"
+chart-4 = "#b04c95"
+chart-5 = "#be3108"
+chart-6 = "#494fdb"
+chart-7 = "#816a1d"
+chart-8 = "#6f737d"
+diverging-mid = "#f0f2f5"
+chart-neutral-bar = "#868f9d"
+meter-neutral = "#6b7381"
+chart-grid = "rgb(15 20 30 / 0.1)"
+skeleton = "#e8ebef"
+skeleton-shine = "#f6f7f9"
+skeleton-raised = "#dadde2"
+skeleton-raised-shine = "#e6e8ec"
+
+# Pixels, here and below.
+[type]
+caption = { size = 11, line = 16 }
+label = { size = 12, line = 16 }
+body = { size = 13, line = 20 }
+body-lg = { size = 14, line = 20 }
+subtitle = { size = 15, line = 22 }
+title = { size = 18, line = 26 }
+display = { size = 28, line = 32 }
+hero = { size = 40, line = 44 }
+
+# The names are the multiples of the 4 pixel grid; 0 is the half step.
+[space]
+0 = 2
+1 = 4
+2 = 8
+3 = 12
+4 = 16
+6 = 24
+8 = 32
+12 = 48
+
+[radius]
+tag = 4
+control = 6
+input = 6
+card = 10
+popover = 10
+dialog = 14
+pill = 999
+
+[layout]
+sidebar-width = 216
+sidebar-collapsed = 56
+toolbar-height = 44
+tree-indent = 20
+statusbar-height = 24
+page-footer-safe = 56
+tray-width = 360
+tray-max-height = 520
+content-max = 1440
+form-max = 880
+chart-lane = 14
+hit-min = 24
+widget-row = 24
+widget-grip-clear = 16
+# These two are the GPUI trial's (app/src/theme.rs, 3aae552e18), not the design guide's: the design of 24 December takes its title bar.
+title-bar-height = 36
+activity-bar-width = 48
+
+[density.comfortable]
+row-height = 36
+card-padding = 20
+card-gap = 16
+control-height = 32
+button-height = 32
+
+[density.standard]
+row-height = 32
+card-padding = 16
+card-gap = 16
+control-height = 28
+button-height = 32
+
+[density.compact]
+row-height = 24
+card-padding = 12
+card-gap = 12
+control-height = 24
+button-height = 28
+
+# Milliseconds.
+[motion]
+micro = 100
+normal = 180
+large = 260

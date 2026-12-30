@@ -20,6 +20,7 @@ apps/workbench-demo/.* @decryp7
 
 # Shared code.
 crates/.* @decryp7
+kit/.* @decryp7
 ui/.* @decryp7
 conformance/.* @decryp7
 tsconfig/.* @decryp7

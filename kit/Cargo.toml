@@ -1,0 +1,48 @@
+# Paddock's own GPUI kit: `paddock-kit` (the look, parts and test support), `paddock-desktop` (windows and what a desktop program needs) and
+# the sample program. A workspace of its own, so that the jobs of the shared crates don't compile GPUI.
+[workspace]
+resolver = "3"
+members = ["paddock-desktop", "paddock-kit", "sample"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+paddock-desktop = { path = "paddock-desktop" }
+paddock-kit = { path = "paddock-kit" }
+# The shared crates, without their `tauri` feature.
+paddock-dialogs = { path = "../crates/paddock-dialogs" }
+# GPUI and GPUI Kit: only `paddock-kit` may name them, everybody else gets them from it. All three move together, in a commit of their own.
+gpui = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
+# runtime_shaders: macOS compiles the shaders at start, so that no Metal tools have to be installed.
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+anyhow = "1"
+futures = "0.3"
+log = { version = "0.4", features = ["std"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAnimation", "NSResponder", "NSView", "NSWindow"] }
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+
+# Dependencies optimised, our own code quick to build again.
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

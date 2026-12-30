@@ -1,0 +1,54 @@
+use gpui::component::theme::Theme as KitTheme;
+use gpui::test_support::start;
+use gpui::theme::{Accent, Density, Look, Scheme, Theme, apply};
+use gpui::{Hsla, TestAppContext, px, rgb};
+
+fn color(hex: u32) -> Hsla {
+    rgb(hex).into()
+}
+
+#[gpui::test]
+fn a_look_reaches_our_views_and_the_parts_of_gpui_kit(cx: &mut TestAppContext) {
+    let look = Look::new(Accent::GRAPHITE);
+    let cx = start(cx, look, |_| {});
+    let seen = |cx: &TestAppContext| cx.read(|cx| (Theme::get(cx).colors.bg, KitTheme::global(cx).colors.background));
+    assert_eq!(seen(&cx), (color(0x0e0f12), color(0x15171b)));
+    cx.update(|cx| {
+        let light = Look {
+            scheme: Scheme::Light,
+            ..look
+        };
+        apply(light, cx);
+    });
+    assert_eq!(seen(&cx), (color(0xf4f5f7), color(0xffffff)));
+}
+
+#[test]
+fn the_density_changes_rows_and_controls_and_nothing_else() {
+    let of = |density| {
+        Theme::of(Look {
+            density,
+            ..Look::new(Accent::GRAPHITE)
+        })
+    };
+    let rows = [Density::Comfortable, Density::Standard, Density::Compact].map(|d| of(d).density.row_height);
+    assert_eq!(rows, [px(36.0), px(32.0), px(24.0)]);
+    let (standard, compact) = (of(Density::Standard), of(Density::Compact));
+    assert_eq!(
+        (standard.colors, standard.text, standard.layout),
+        (compact.colors, compact.text, compact.layout)
+    );
+}
+
+#[test]
+fn the_accent_follows_the_scheme() {
+    let of = |scheme| {
+        let a = Theme::of(Look {
+            scheme,
+            ..Look::new(Accent::GRAPHITE)
+        });
+        (a.accent.text, a.accent.fill, a.accent.on_fill)
+    };
+    assert_eq!(of(Scheme::Dark), (color(0xa6a8ad), color(0xa6a8ad), color(0x16181c)));
+    assert_eq!(of(Scheme::Light), (color(0x4f5764), color(0x4f5764), color(0xffffff)));
+}

@@ -1,0 +1,191 @@
+//! The only way to open a window; `clippy.toml` refuses the others.
+//!
+//! [`open`] is for windows that may stand beside others of their kind, such as a dialog. [`show`] is for a window that there is once, such as
+//! the main window: it has a name, and showing it again brings it to the front.
+
+use futures::FutureExt;
+use futures::future::Shared;
+use gpui::{AnyWindowHandle, App, Entity, Global, Render, SharedString, Task, Window, WindowOptions};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// A window that was opened.
+pub struct Opened<V> {
+    /// Its handle.
+    pub window: AnyWindowHandle,
+    /// What it shows.
+    pub view: Entity<V>,
+}
+
+/// Why a window didn't open.
+#[derive(Debug, Clone)]
+pub struct OpenError(Arc<anyhow::Error>);
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the window did not open: {:#}", self.0)
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+/// The end of [`show`]: the window, once it is open. It may be dropped; the window opens all the same.
+pub type Showing = Shared<Task<Result<AnyWindowHandle, OpenError>>>;
+
+struct Named {
+    /// Tells this window from a later one of the same name.
+    serial: u64,
+    showing: Showing,
+    /// `None` until it is open.
+    window: Option<AnyWindowHandle>,
+}
+
+#[derive(Default)]
+struct Windows {
+    next: u64,
+    named: HashMap<SharedString, Named>,
+}
+
+impl Global for Windows {}
+
+/// Opens a window. When the task is dropped before its end, no window opens.
+#[expect(clippy::disallowed_methods, reason = "this is the one place that opens windows")]
+pub fn open<V: Render>(
+    options: WindowOptions,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Task<Result<Opened<V>, OpenError>> {
+    let opening = gpui::open_window(options, cx, move |window, cx| {
+        without_animation(window);
+        build(window, cx)
+    });
+    cx.spawn(async move |_| match opening.await {
+        Ok((window, view)) => Ok(Opened { window, view }),
+        Err(e) => Err(OpenError(Arc::new(e))),
+    })
+}
+
+/// Shows the window with this name: brings it to the front, or opens it when it isn't there, also when it went without the program closing it.
+/// With `focus: false` in the options it neither takes the focus nor comes to the front.
+pub fn show<V: Render>(
+    name: impl Into<SharedString>,
+    options: WindowOptions,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Showing {
+    let name = name.into();
+    forget_gone(cx);
+    if let Some(known) = cx.default_global::<Windows>().named.get(&name) {
+        let (showing, window) = (known.showing.clone(), known.window);
+        if let Some(window) = window
+            && options.focus
+        {
+            to_front(window, cx);
+        }
+        return showing;
+    }
+    let windows = cx.default_global::<Windows>();
+    windows.next += 1;
+    let serial = windows.next;
+    let opening = open(options, cx, build);
+    let key = name.clone();
+    let task = cx.spawn(async move |cx| {
+        let result = opening.await;
+        cx.update(|cx| opened(&key, serial, result.map(|o| o.window), cx))
+    });
+    let showing = task.shared();
+    // One of its own, so that the window opens and is noted whoever drops the others.
+    let kept = showing.clone();
+    cx.spawn(async move |_| {
+        // A failure is in the log already (`opened`), and whoever asked for the window has it too.
+        let _ = kept.await;
+    })
+    .detach();
+    let named = Named {
+        serial,
+        showing: showing.clone(),
+        window: None,
+    };
+    cx.default_global::<Windows>().named.insert(name, named);
+    showing
+}
+
+/// The open window with this name.
+pub fn get(name: &str, cx: &App) -> Option<AnyWindowHandle> {
+    let window = cx.try_global::<Windows>()?.named.get(name)?.window?;
+    cx.windows().contains(&window).then_some(window)
+}
+
+/// Closes the window with this name, also one that is still opening. Nothing happens when there is none.
+pub fn close(name: &str, cx: &mut App) {
+    if let Some(Named { window: Some(window), .. }) = cx.default_global::<Windows>().named.remove(name) {
+        close_window(window, cx);
+    }
+}
+
+/// Closes a window, without asking it. It may be called from the window itself: it closes after the present step.
+pub fn close_window(window: AnyWindowHandle, cx: &mut App) {
+    cx.default_global::<Windows>().named.retain(|_, n| n.window != Some(window));
+    cx.defer(move |cx| {
+        // The only failure is that the window is closed already.
+        let _ = window.update(cx, |_, w, _| w.remove_window());
+    });
+}
+
+/// Notes how the opening of a named window ended.
+fn opened(name: &str, serial: u64, result: Result<AnyWindowHandle, OpenError>, cx: &mut App) -> Result<AnyWindowHandle, OpenError> {
+    let named = &mut cx.default_global::<Windows>().named;
+    let mine = named.get_mut(name).filter(|n| n.serial == serial);
+    match (&result, mine) {
+        (Ok(window), Some(mine)) => mine.window = Some(*window),
+        // It was closed while it opened.
+        (Ok(window), None) => close_window(*window, cx),
+        (Err(e), mine) => {
+            log::error!("{name}: {e}");
+            if mine.is_some() {
+                named.remove(name);
+            }
+        }
+    }
+    result
+}
+
+/// Forgets the windows that are closed. A window can go without us: the person closes it, or the system ends it.
+fn forget_gone(cx: &mut App) {
+    let open = cx.windows();
+    let gone = |n: &Named| n.window.is_some_and(|w| !open.contains(&w));
+    cx.default_global::<Windows>().named.retain(|_, n| !gone(n));
+}
+
+fn to_front(window: AnyWindowHandle, cx: &mut App) {
+    cx.activate(true);
+    cx.defer(move |cx| {
+        // The only failure is that the window closed since.
+        let _ = window.update(cx, |_, w, _| w.activate_window());
+    });
+}
+
+/// Opens and closes without the system's animation.
+///
+/// AppKit runs that animation on a thread of the pool that GPUI's timers use. While the screen is off or locked it doesn't end, so each window
+/// opened and closed keeps one thread. After about 64 no timer runs any more, and the program stands still (measured in the GPUI trial).
+#[cfg(target_os = "macos")]
+fn without_animation(window: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    // A window in memory has no window of the system.
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
+    #[expect(
+        unsafe_code,
+        reason = "the handle is this live window's NSView, and GPUI's windows live on the main thread"
+    )]
+    let view: &objc2_app_kit::NSView = unsafe { handle.ns_view.cast().as_ref() };
+    if let Some(window) = view.window() {
+        window.setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn without_animation(_: &Window) {}
