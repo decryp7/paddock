@@ -65,7 +65,7 @@ pub fn resume_after_stop(marker_present: bool, service: ServiceState) -> Resume 
 /// The service's record in Dyno's data folder: the "stopped on request" marker is part of it (ADR 0056), so it is written
 /// atomically with the rest, and a resume clears it only when the resume is done.
 fn record(root: &Path) -> paddock_service::record::RecordFile {
-    paddock_service::record::RecordFile::new(root, dyno_agent::service::LABEL)
+    paddock_service::record::RecordFile::new(root, dyno_core::edition::LOGIN.service)
 }
 
 /// Writes the marker (before anything is stopped, so a crash in between still tells the truth). It waits for the repair lock a

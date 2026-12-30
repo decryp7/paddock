@@ -23,6 +23,7 @@ use dyno_core::bench::{
     BenchHistory, BenchKind, BenchMetric, BenchOverview, BenchPhase, BenchProgress, BenchRun, BenchStatus, KindResult, LoadAtRun, RunPlan,
     HISTORY_VERSION,
 };
+use dyno_core::edition::{self, BENCHMARKS};
 use dyno_core::protocol::{AgentError, ErrorCode};
 use paddock_bench::{Clock, SystemClock};
 use paddock_jobs::{CancelReason, JobContext, JobError, Phase};
@@ -33,10 +34,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::bench_disk_target as disk_target;
-
-/// The executables the agent starts by name for benchmarks, declared once: each must ship
-/// (`scripts/check-shipped.test.mjs` reads this list and fails when one is not among the installed programs, ADR 0030 B0).
-pub const RUNNER_NAMES: &[&str] = &["dyno-bench", "dyno-bench-gpu"];
 
 /// What the person sees when the runner is not in the installation (an older install, or a damaged one).
 pub const RUNNER_MISSING: &str =
@@ -248,11 +245,6 @@ impl ProcessLauncher {
     /// The launcher for the executable beside the running agent; `history` is the benchmark history file, beside which the unit
     /// records are kept.
     pub fn beside_agent(history: &Path) -> ProcessLauncher {
-        let name = if cfg!(windows) {
-            format!("{}.exe", RUNNER_NAMES[0])
-        } else {
-            RUNNER_NAMES[0].to_string()
-        };
         let dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf))
@@ -269,7 +261,7 @@ impl ProcessLauncher {
             );
         }
         ProcessLauncher {
-            exe: dir.join(name),
+            exe: dir.join(edition::file_name(BENCHMARKS[0])),
             units,
             records: bench_child::units_file(history),
         }
@@ -298,12 +290,7 @@ impl ProcessLauncher {
         if kind != BenchKind::Gpu {
             return self.exe.clone();
         }
-        let name = if cfg!(windows) {
-            format!("{}.exe", RUNNER_NAMES[1])
-        } else {
-            RUNNER_NAMES[1].to_string()
-        };
-        self.exe.with_file_name(name)
+        self.exe.with_file_name(edition::file_name(BENCHMARKS[1]))
     }
 
     /// The command line for a kind (the runner's own arguments).
@@ -375,7 +362,7 @@ impl BenchLauncher for ProcessLauncher {
                     cmd,
                     format!(
                         "{} {}",
-                        exe.file_name().map_or_else(|| RUNNER_NAMES[0].into(), |n| n.to_string_lossy()),
+                        exe.file_name().map_or_else(|| BENCHMARKS[0].into(), |n| n.to_string_lossy()),
                         args.join(" ")
                     ),
                 )
@@ -383,10 +370,7 @@ impl BenchLauncher for ProcessLauncher {
         };
         // Neither the program's folder nor the scratch folder goes into the log (they may be under the user's home).
         let shown = shown
-            .replace(
-                exe.to_string_lossy().as_ref(),
-                RUNNER_NAMES[usize::from(req.kind == BenchKind::Gpu)],
-            )
+            .replace(exe.to_string_lossy().as_ref(), BENCHMARKS[usize::from(req.kind == BenchKind::Gpu)])
             .replace(req.scratch.to_string_lossy().as_ref(), "<scratch>");
         log::info!("dyno-agent: run {} {}: starting `{shown}`", req.run_id, req.kind.name());
         let handle = unit_name.as_ref().map(|name| {

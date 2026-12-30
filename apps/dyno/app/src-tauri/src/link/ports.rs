@@ -224,8 +224,8 @@ pub fn agent_exe(app_exe: &std::path::Path, env_override: Option<&std::ffi::OsSt
             Err(format!("DYNO_AGENT_BIN ({}) is not a program.", p.display()))
         };
     }
-    let name = if cfg!(windows) { "dyno-agent.exe" } else { "dyno-agent" };
-    let p = app_exe.parent().map(|d| d.join(name)).unwrap_or_else(|| name.into());
+    let name = dyno_core::edition::file_name(dyno_core::edition::RELEASE.agent);
+    let p = app_exe.parent().map(|d| d.join(&name)).unwrap_or_else(|| name.into());
     if usable(&p) {
         Ok(p)
     } else {

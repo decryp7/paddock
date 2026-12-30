@@ -153,11 +153,11 @@ export function elevationOffences(root, dirs) {
   return found;
 }
 
-/** The executables `dyno-agent` starts by name: the one list `RUNNER_NAMES` in `crates/dyno-agent/src/bench.rs` (ADR 0030 B0). */
+/** The executables `dyno-agent` starts by name: the one list `BENCHMARKS` in `crates/dyno-core/src/edition.rs` (ADR 0030 B0). */
 export function startedByAgent(root) {
-  const text = readFileSync(join(root, 'crates/dyno-agent/src/bench.rs'), 'utf8');
-  const list = /pub const RUNNER_NAMES: &\[&str\] = &\[([^\]]*)\];/.exec(text);
-  if (!list) throw new Error('crates/dyno-agent/src/bench.rs declares no RUNNER_NAMES list');
+  const text = readFileSync(join(root, 'crates/dyno-core/src/edition.rs'), 'utf8');
+  const list = /pub const BENCHMARKS: \[&str; \d+\] = \[([^\]]*)\];/.exec(text);
+  if (!list) throw new Error('crates/dyno-core/src/edition.rs declares no BENCHMARKS list');
   return [...list[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
 }
 

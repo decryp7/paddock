@@ -1,5 +1,6 @@
 //! The text of the service definitions (pure).
 
+use dyno_core::edition::LOGIN;
 use std::path::Path;
 
 /// The Windows per-user Run key.
@@ -28,18 +29,11 @@ pub fn launch_agent_plist(exe: &Path, log_dir: &Path) -> String {
 \t<key>StandardErrorPath</key>\n\t<string>{log}</string>\n\
 \t<key>StandardOutPath</key>\n\t<string>{log}</string>\n\
 </dict>\n</plist>\n",
-        label = super::LABEL,
+        label = LOGIN.service,
         exe = xml(&exe.to_string_lossy()),
         log = xml(&log)
     )
 }
-
-/// The name of the agent's own Run value on Windows. The app's autostart plugin writes `Dyno` (the product name), and the
-/// agent used `Dyno` too, so each overwrote the other: in 1.0.0 the app's `repair()` replaced `Dyno = dyno-app.exe --hidden` with
-/// `Dyno = dyno-agent.exe run` five seconds after every start, and the next logon started only the agent.
-pub const WINDOWS_AGENT_VALUE: &str = "Dyno agent";
-/// The app's own Run value (the autostart plugin's, named after the product).
-pub const WINDOWS_APP_VALUE: &str = "Dyno";
 
 /// Whether the output of `reg query ... /v Dyno` shows a value that starts the agent (the 1.0.0 entry that replaced the app's),
 /// not the app.

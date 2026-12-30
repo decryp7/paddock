@@ -47,7 +47,9 @@ pub fn run_mcp(args: &[String], env_key: Option<String>, err: &mut dyn Write) ->
         let _ = writeln!(err, "dyno mcp: set {MCP_KEY_VAR} to a key issued in Dyno's Settings > AI access");
         return 2;
     };
-    let dirs = match paddock_env::AppId::new("dyno", "Dyno").and_then(|id| paddock_env::AppDirs::for_app(&id)) {
+    let dirs = match paddock_env::AppId::new(dyno_core::edition::RELEASE.short, dyno_core::edition::RELEASE.name)
+        .and_then(|id| paddock_env::AppDirs::for_app(&id))
+    {
         Ok(d) => d,
         Err(e) => {
             let _ = writeln!(err, "dyno mcp: cannot find Dyno's folders ({e})");

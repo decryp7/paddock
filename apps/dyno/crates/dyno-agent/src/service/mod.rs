@@ -14,12 +14,10 @@
 pub mod linux;
 pub mod spec;
 
+use dyno_core::edition::{LOGIN, RELEASE};
 use dyno_platform::process::{command, run_with_timeout};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-/// launchd label, systemd unit and Run value name.
-pub const LABEL: &str = "net.decryptology.dyno.agent";
 
 /// What the OS says about the service.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,7 +150,10 @@ impl Service {
     }
 
     fn plist_path(&self) -> PathBuf {
-        self.home.join("Library").join("LaunchAgents").join(format!("{LABEL}.plist"))
+        self.home
+            .join("Library")
+            .join("LaunchAgents")
+            .join(format!("{}.plist", LOGIN.service))
     }
 
     fn domain(&self) -> String {
@@ -163,13 +164,13 @@ impl Service {
     pub fn install(&mut self) -> Result<(), String> {
         match self.os {
             Os::Mac => {
-                let log = self.home.join("Library").join("Logs").join("Dyno");
+                let log = self.home.join("Library").join("Logs").join(RELEASE.name);
                 std::fs::create_dir_all(&log).map_err(|e| format!("Could not create {}: {e}", log.display()))?;
                 write(&self.plist_path(), &spec::launch_agent_plist(&self.exe, &log))?;
                 // Re-register from scratch: after an app update launchd may hold the old definition, or fail to
                 // spawn the new binary until it is bootstrapped again. Bootstrapping over a job launchd still holds
                 // does nothing, so wait (bounded) until it has dropped it (Paddock rule 24).
-                let target = format!("{}/{LABEL}", self.domain());
+                let target = format!("{}/{}", self.domain(), LOGIN.service);
                 self.tolerated("/bin/launchctl", &["bootout", &target]);
                 let mut waited = Duration::ZERO;
                 while self.job_loaded(&target) && waited < GONE_WAIT {
@@ -186,7 +187,7 @@ impl Service {
                     "add",
                     spec::WINDOWS_RUN_KEY,
                     "/v",
-                    spec::WINDOWS_AGENT_VALUE,
+                    LOGIN.agent_value,
                     "/t",
                     "REG_SZ",
                     "/d",
@@ -211,13 +212,13 @@ impl Service {
     pub fn uninstall(&mut self) -> Result<(), String> {
         match self.os {
             Os::Mac => {
-                let target = format!("{}/{LABEL}", self.domain());
+                let target = format!("{}/{}", self.domain(), LOGIN.service);
                 self.tolerated("/bin/launchctl", &["bootout", &target]);
                 remove(&self.plist_path())
             }
             Os::Linux => Err(LINUX_IS_THE_MANAGERS.into()),
             Os::Windows => {
-                self.tolerated("reg", &["delete", spec::WINDOWS_RUN_KEY, "/v", spec::WINDOWS_AGENT_VALUE, "/f"]);
+                self.tolerated("reg", &["delete", spec::WINDOWS_RUN_KEY, "/v", LOGIN.agent_value, "/f"]);
                 self.clear_stale_run_entry().map(|_| ())
             }
         }
@@ -231,7 +232,9 @@ impl Service {
                     return Status::NotInstalled;
                 };
                 let current = text.contains(&*self.exe.to_string_lossy());
-                let asked = self.runner.run("/bin/launchctl", &["print", &format!("{}/{LABEL}", self.domain())]);
+                let asked = self
+                    .runner
+                    .run("/bin/launchctl", &["print", &format!("{}/{}", self.domain(), LOGIN.service)]);
                 match asked {
                     Ok((ok, out)) => Status::Installed {
                         running: ok && out.contains("state = running"),
@@ -241,10 +244,7 @@ impl Service {
                 }
             }
             Os::Linux => Status::NotInstalled,
-            Os::Windows => match self
-                .runner
-                .run("reg", &["query", spec::WINDOWS_RUN_KEY, "/v", spec::WINDOWS_AGENT_VALUE])
-            {
+            Os::Windows => match self.runner.run("reg", &["query", spec::WINDOWS_RUN_KEY, "/v", LOGIN.agent_value]) {
                 Ok((true, out)) => Status::Installed {
                     running: true,
                     current: out.contains(&*self.exe.to_string_lossy()),
@@ -267,12 +267,9 @@ impl Service {
         if self.os != Os::Windows {
             return Ok(false);
         }
-        match self
-            .runner
-            .run("reg", &["query", spec::WINDOWS_RUN_KEY, "/v", spec::WINDOWS_APP_VALUE])
-        {
+        match self.runner.run("reg", &["query", spec::WINDOWS_RUN_KEY, "/v", LOGIN.window_value]) {
             Ok((true, out)) if spec::is_agent_run_value(&out) => {
-                self.check("reg", &["delete", spec::WINDOWS_RUN_KEY, "/v", spec::WINDOWS_APP_VALUE, "/f"])?;
+                self.check("reg", &["delete", spec::WINDOWS_RUN_KEY, "/v", LOGIN.window_value, "/f"])?;
                 Ok(true)
             }
             Ok(_) => Ok(false),

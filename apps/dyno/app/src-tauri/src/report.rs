@@ -5,7 +5,7 @@
 
 use crate::front::{Desk, SaveAs};
 use dyno_core::diagnostics::DiagnosticsFiles;
-use dyno_core::edition::HELPER;
+use dyno_core::edition::{HELPER, LOGIN};
 use dyno_core::helper::HelperHost;
 use dyno_core::helper_wire::HelperStatus;
 use dyno_platform::runner::{tool, Tool, ToolRunner};
@@ -465,10 +465,10 @@ pub fn startup_tools(host: HelperHost, uid: u32) -> Vec<(&'static str, Tool)> {
             ),
             (
                 "login items (agent job)",
-                tool("/bin/launchctl", &["print", &format!("gui/{uid}/net.decryptology.dyno.agent")]),
+                tool("/bin/launchctl", &["print", &format!("gui/{uid}/{}", LOGIN.service)]),
             ),
         ],
-        HelperHost::Linux => vec![("systemd user unit", tool("systemctl", &["--user", "is-enabled", "dyno-agent"]))],
+        HelperHost::Linux => vec![("systemd user unit", tool("systemctl", &["--user", "is-enabled", LOGIN.unit]))],
     }
 }
 

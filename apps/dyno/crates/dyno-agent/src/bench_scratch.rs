@@ -4,12 +4,10 @@
 //! record's identity still matches what is on disk (rule 53: never by name alone, a name can be reused by someone else).
 //! The scratch file inside is the runner's business and cannot outlive the child ([`dyno_bench::disk::scratch`]).
 
+use dyno_core::edition::BENCHMARK_FOLDER;
 use paddock_proc::Leftover;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-
-/// Prefix of every folder this module makes, so cleanup refuses anything else.
-pub const FOLDER_PREFIX: &str = ".dyno-bench-";
 
 /// A folder the agent made and has not yet removed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,7 +64,7 @@ fn write_records(file: &Path, records: &[ScratchRecord]) -> std::io::Result<()> 
 /// Where the scratch folder of a drive goes: the system drive uses `scratch_root` (the temp folder: the volume the system
 /// itself writes to; a Mac's root is read-only), any other drive its own hidden folder at its top.
 pub fn folder_path(mount: &Path, is_system: bool, scratch_root: &Path, run_id: &str) -> PathBuf {
-    let name = format!("{FOLDER_PREFIX}{run_id}");
+    let name = format!("{BENCHMARK_FOLDER}{run_id}");
     if is_system {
         scratch_root.join(name)
     } else {
@@ -153,7 +151,7 @@ fn cleanup_with(records: &Path, remove: impl Fn(&Path) -> std::io::Result<()>) -
     let mut stay = Vec::new();
     for r in read_records(records) {
         let p = Path::new(&r.path);
-        let ours = p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(FOLDER_PREFIX))
+        let ours = p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(BENCHMARK_FOLDER))
             && identity_of(p).as_deref() == Some(r.identity.as_str());
         if ours {
             match remove(p) {
@@ -230,7 +228,7 @@ mod tests {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
         let folder = |n: &str| {
-            let p = d.path().join(format!("{FOLDER_PREFIX}{n}"));
+            let p = d.path().join(format!("{BENCHMARK_FOLDER}{n}"));
             std::mem::forget(ScratchFolder::create(&p, &rec).unwrap());
             p
         };

@@ -1,5 +1,6 @@
 //! Finding and talking to the running agent: the same `agent.json`, token and protocol as the app (ADR 0014).
 
+use dyno_core::edition::RELEASE;
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Reply, Request, MAX_FRAME, PROTOCOL_VERSION, WIRE_MAJOR};
 use paddock_ipc::{BodyOptions, BodyPeer, Client, FrameLimit, IpcError, ProtocolVersion, Token};
 use serde::Deserialize;
@@ -39,22 +40,22 @@ impl Env {
     /// # Errors
     /// See [`Env::from_process`].
     pub fn resolve(env: &dyn Fn(&str) -> Option<PathBuf>, temp: &std::path::Path) -> Result<Env, String> {
-        let supplied = env("DYNO_DATA_DIR").is_some();
-        let data_dir = match env("DYNO_DATA_DIR") {
+        let supplied = env(RELEASE.data_variable).is_some();
+        let data_dir = match env(RELEASE.data_variable) {
             Some(d) => d,
             None => {
                 let found = if cfg!(windows) {
-                    env("LOCALAPPDATA").map(|d| d.join("Dyno"))
+                    env("LOCALAPPDATA").map(|d| d.join(RELEASE.name))
                 } else if cfg!(target_os = "macos") {
-                    env("HOME").map(|h| h.join("Library").join("Application Support").join("Dyno"))
+                    env("HOME").map(|h| h.join("Library").join("Application Support").join(RELEASE.name))
                 } else {
                     env("XDG_DATA_HOME")
-                        .map(|d| d.join("dyno"))
-                        .or_else(|| env("HOME").map(|h| h.join(".local").join("share").join("dyno")))
+                        .map(|d| d.join(RELEASE.short))
+                        .or_else(|| env("HOME").map(|h| h.join(".local").join("share").join(RELEASE.short)))
                 };
                 match found {
                     Some(d) => d,
-                    None => paddock_env::private_fallback_dir(temp, "Dyno")
+                    None => paddock_env::private_fallback_dir(temp, RELEASE.name)
                         .map_err(|e| format!("no data folder for this user ({e}). Set HOME or DYNO_DATA_DIR to a folder you own"))?,
                 }
             }

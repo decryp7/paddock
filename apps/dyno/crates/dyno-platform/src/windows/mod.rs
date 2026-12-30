@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 const NO_LOCKS: &str = "Dyno does not read which programs hold a file on Windows yet.";
 
 /// The ports for Windows.
-pub fn platform(secrets_dir: &std::path::Path) -> Platform {
+pub fn platform(edition: &'static dyno_core::edition::Edition, secrets_dir: &std::path::Path) -> Platform {
     Platform {
         // The ports without a Windows reader yet say so; they are never a fake (ADR 0033). WP-6 replaces the locks one.
         locks: Box::new(NotReadHere::new("File locks", NO_LOCKS)),
@@ -41,8 +41,8 @@ pub fn platform(secrets_dir: &std::path::Path) -> Platform {
         counters: std::sync::Arc::new(crate::counters::OsCounters),
         network: crate::NetworkPorts::os(),
         hardware: crate::HardwareReaders::os(),
-        power: crate::PowerPorts::os(),
-        wol: crate::wol::WolPorts::os(secrets_dir),
+        power: crate::PowerPorts::os(edition),
+        wol: crate::wol::WolPorts::os(edition, secrets_dir),
         memory: Box::new(crate::inventory::OsMemory),
     }
 }
@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn the_windows_platform_wires_no_fake() {
         let dir = paddock_testkit::private_tempdir().unwrap();
-        let wired = platform(dir.path());
+        let wired = platform(&dyno_core::edition::RELEASE, dir.path());
         let found = crate::wiring::fakes_in(&wired.adapters());
         assert!(found.is_empty(), "the Windows platform wires test doubles: {found:?}");
         assert!(

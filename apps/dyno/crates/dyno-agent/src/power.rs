@@ -21,8 +21,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-/// The program name the OS lists the hold under.
-const WHO: &str = "Dyno";
 /// How often an active hold looks at its conditions (the sampler's values, no new polling).
 const ACTIVE_TICK: Duration = Duration::from_secs(2);
 /// How long the thread sleeps when nothing is held (a request or an OS event wakes it earlier).
@@ -41,6 +39,7 @@ struct Inner {
 
 /// The agent's keep-awake service.
 pub struct PowerCentre {
+    name: &'static str,
     inner: Mutex<Inner>,
     marker: PathBuf,
     events: Arc<dyn SleepWakeSource>,
@@ -69,8 +68,9 @@ fn scope(s: AwakeScope) -> Scope {
 }
 
 impl PowerCentre {
-    /// A service over `os` and `events`. A marker left by an agent that did not stop cleanly becomes the "Dyno restarted" notice.
+    /// A service over `os` and `events`; the OS lists its hold under `name`. A marker left by an agent that did not stop cleanly becomes the "Dyno restarted" notice.
     pub fn new(
+        name: &'static str,
         os: Arc<dyn PowerOs>,
         events: Arc<dyn SleepWakeSource>,
         actions: Arc<dyn PowerActions>,
@@ -86,6 +86,7 @@ impl PowerCentre {
             }
         }
         PowerCentre {
+            name,
             inner: Mutex::new(Inner {
                 machine,
                 keep: KeepAwake::new(os),
@@ -221,7 +222,7 @@ impl PowerCentre {
                         inner.keep.release();
                     }
                     Effect::Acquire { scope: s, reason } => {
-                        let request = HoldRequest::new(scope(s), WHO, &reason);
+                        let request = HoldRequest::new(scope(s), self.name, &reason);
                         match inner.keep.hold(&request) {
                             Ok(info) => {
                                 inner.unavailable = None;

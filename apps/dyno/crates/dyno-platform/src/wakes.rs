@@ -8,10 +8,9 @@
 )]
 
 use crate::runner::{tool, Tool, ToolRunner};
+use dyno_core::edition::HELPER;
 use dyno_core::ports::PlatformError;
-use dyno_core::wake::{
-    utc_civil, utc_seconds, IfName, WakeEntry, WakeScheduler, WakeTag, WolMode, WolReader, WolReply, LINUX_UNIT_PREFIX, MAC_OWNER_PREFIX,
-};
+use dyno_core::wake::{utc_civil, utc_seconds, IfName, WakeEntry, WakeScheduler, WakeTag, WolMode, WolReader, WolReply};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -33,7 +32,7 @@ pub fn systemd_schedule(tag: &WakeTag, at_utc: i64) -> Tool {
     tool(
         SYSTEMD_RUN,
         &[
-            &format!("--unit={LINUX_UNIT_PREFIX}{}", tag.as_str()),
+            &format!("--unit={}{}", HELPER.wake_unit, tag.as_str()),
             &format!("--on-calendar={}", calendar_utc(at_utc)),
             "--timer-property=WakeSystem=true",
             "--timer-property=RemainAfterElapse=no",
@@ -44,7 +43,7 @@ pub fn systemd_schedule(tag: &WakeTag, at_utc: i64) -> Tool {
 
 /// The command that cancels a wake.
 pub fn systemd_cancel(tag: &WakeTag) -> Tool {
-    tool(SYSTEMCTL, &["stop", &format!("{LINUX_UNIT_PREFIX}{}.timer", tag.as_str())])
+    tool(SYSTEMCTL, &["stop", &format!("{}{}.timer", HELPER.wake_unit, tag.as_str())])
 }
 
 /// Dyno's timers in `systemctl list-timers --all --output=json`: only units named `dyno-wake-<tag>.timer`, the next elapse in
@@ -60,7 +59,7 @@ pub fn parse_list_timers(json: &str) -> Vec<WakeEntry> {
         .take(4096)
         .filter_map(|t| {
             let unit = t["unit"].as_str()?;
-            let tag = unit.strip_prefix(LINUX_UNIT_PREFIX)?.strip_suffix(".timer")?;
+            let tag = unit.strip_prefix(HELPER.wake_unit)?.strip_suffix(".timer")?;
             let next = t["next"].as_i64().filter(|n| *n > 0)?;
             Some(WakeEntry {
                 tag: WakeTag::parse(tag).ok()?,
@@ -109,7 +108,13 @@ impl WakeScheduler for SystemdWakes {
         let out = self.0.run_tool(
             &tool(
                 SYSTEMCTL,
-                &["list-timers", "--all", "--no-pager", "--output=json", "dyno-wake-*.timer"],
+                &[
+                    "list-timers",
+                    "--all",
+                    "--no-pager",
+                    "--output=json",
+                    &format!("{}*.timer", HELPER.wake_unit),
+                ],
             ),
             TIMEOUT,
         )?;
@@ -182,7 +187,7 @@ pub fn pmset_schedule(tag: &WakeTag, at_utc: i64, local_offset_secs: i64) -> Too
             "schedule",
             "wake",
             &pmset_date(at_utc, local_offset_secs),
-            &format!("{MAC_OWNER_PREFIX}{}", tag.as_str()),
+            &format!("{}{}", HELPER.wake_owner, tag.as_str()),
         ],
     )
 }
@@ -196,7 +201,7 @@ pub fn pmset_cancel(tag: &WakeTag, at_utc: i64, local_offset_secs: i64) -> Tool 
             "cancel",
             "wake",
             &pmset_date(at_utc, local_offset_secs),
-            &format!("{MAC_OWNER_PREFIX}{}", tag.as_str()),
+            &format!("{}{}", HELPER.wake_owner, tag.as_str()),
         ],
     )
 }
@@ -210,7 +215,7 @@ pub fn parse_pmset_sched(text: &str, offset_at: &dyn Fn(i64) -> i64) -> Vec<Wake
         .filter_map(|line| {
             let rest = line.split_once("wake at ")?.1;
             let (when, owner) = rest.split_once(" by ")?;
-            let tag = owner.trim().trim_matches('\'').strip_prefix(MAC_OWNER_PREFIX)?;
+            let tag = owner.trim().trim_matches('\'').strip_prefix(HELPER.wake_owner)?;
             let (date, time) = when.trim().split_once(' ')?;
             let mut d = date.split('/').map(|x| x.parse::<i64>().ok());
             let (mo, day, y) = (d.next()??, d.next()??, d.next()??);

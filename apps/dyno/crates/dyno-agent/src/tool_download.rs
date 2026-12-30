@@ -94,7 +94,7 @@ pub fn policy(pin: &ToolPin) -> Policy {
         .max_body(pin.size)
         .timeout(Duration::from_secs(120))
         .allow_hosts(&hosts);
-    p.user_agent = format!("Dyno/{}", env!("CARGO_PKG_VERSION"));
+    p.user_agent = format!("{}/{}", dyno_core::edition::USER_AGENT, env!("CARGO_PKG_VERSION"));
     p
 }
 

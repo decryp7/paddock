@@ -214,11 +214,11 @@ pub struct PowerPorts {
 
 impl PowerPorts {
     /// This machine's own adapters. Only the real wiring of each OS uses it, never a test (ER-14).
-    pub fn os() -> PowerPorts {
+    pub fn os(edition: &'static dyno_core::edition::Edition) -> PowerPorts {
         PowerPorts {
             os: std::sync::Arc::from(paddock_power::system_power()),
             actions: std::sync::Arc::new(power_actions::OsPowerActions),
-            signals: std::sync::Arc::new(power_actions::OsIdleSignals),
+            signals: std::sync::Arc::new(power_actions::OsIdleSignals(edition)),
             events: std::sync::Arc::from(paddock_power::system_events()),
         }
     }
@@ -267,22 +267,23 @@ impl HardwareReaders {
 }
 
 /// The ports for the current OS. `secrets_dir` is where the macOS build keeps Wake-on-LAN passwords (see [`wol::os_store`]).
-pub fn platform(secrets_dir: &std::path::Path) -> Platform {
+/// `edition` is the Dyno that asks: its passwords and its own programs go by its names.
+pub fn platform(edition: &'static dyno_core::edition::Edition, secrets_dir: &std::path::Path) -> Platform {
     #[cfg(windows)]
     {
-        windows::platform(secrets_dir)
+        windows::platform(edition, secrets_dir)
     }
     #[cfg(target_os = "macos")]
     {
-        macos::platform(secrets_dir)
+        macos::platform(edition, secrets_dir)
     }
     #[cfg(target_os = "linux")]
     {
-        linux::platform(secrets_dir)
+        linux::platform(edition, secrets_dir)
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
-        other::platform(secrets_dir)
+        other::platform(edition, secrets_dir)
     }
 }
 

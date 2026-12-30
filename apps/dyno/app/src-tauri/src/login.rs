@@ -13,6 +13,7 @@
 //! real launch agent, unit or registry key.
 
 use crate::link::ServiceState;
+use dyno_core::edition::{LOGIN, RELEASE};
 use std::path::PathBuf;
 
 /// Whether the agent answers now, asked from another thread.
@@ -71,7 +72,7 @@ fn words() -> paddock_service::login::LoginWords {
     paddock_service::login::LoginWords {
         saved: "Your settings are saved".into(),
         service: "the background agent".into(),
-        app: "Dyno".into(),
+        app: RELEASE.name.into(),
     }
 }
 
@@ -95,9 +96,9 @@ pub use paddock_service::login::FirstRun;
 /// keep the name the plugin used (the app name), so an upgrade rewrites them instead of adding a second entry; a login start
 /// passes `--hidden` (Linux and Windows; macOS says so in the open event instead).
 pub const APP_ITEM: paddock_service::login::AppItem<'static> = paddock_service::login::AppItem {
-    name: "Dyno",
-    file_stem: "Dyno",
-    run_value: dyno_agent::service::spec::WINDOWS_APP_VALUE,
+    name: RELEASE.name,
+    file_stem: RELEASE.name,
+    run_value: LOGIN.window_value,
     args: &[paddock_window::launch::HIDDEN_FLAG],
 };
 
@@ -437,7 +438,7 @@ pub fn current_location() -> Result<(), String> {
 
 /// [`current_location`] for the executable at `exe`.
 fn current_location_for(exe: &str) -> Result<(), String> {
-    paddock_service::launch::refuse_unstable_location(std::path::Path::new(exe), "Dyno")
+    paddock_service::launch::refuse_unstable_location(std::path::Path::new(exe), RELEASE.name)
 }
 
 /// The agent program next to the app (or `DYNO_AGENT_BIN` in a development build).
@@ -470,7 +471,7 @@ impl LinuxService {
                 // The app's own decisions are inputs to the plan, as on macOS (ADR 0056): the user's switch, the first run, the place
                 // the app runs from.
                 Ok(manager.with_app_state(
-                    || wanted_setting(&dyno_agent::paths::Dirs::current().settings()),
+                    || wanted_setting(&dyno_agent::paths::Dirs::current(&dyno_core::edition::RELEASE).settings()),
                     first_run_done,
                     || current_location().is_ok(),
                 ))
@@ -671,7 +672,6 @@ mod mac {
     //! stop and resume are `paddock_service::Manager`'s; this file names Dyno's service and maps the results to Dyno's messages.
 
     use super::*;
-    use dyno_agent::service::LABEL;
     use paddock_service::login::{LoginService, MainAppItem};
     use paddock_service::manager::Started;
     use paddock_service::repair::Timings;
@@ -709,7 +709,7 @@ mod mac {
     /// The service of the agent: its spec, the real `SMAppService` and `launchctl` (5 s per call), Dyno's data folder.
     /// `agent_answers` says whether the agent answers; `timings` are the waits of a repair.
     fn manager(agent_answers: AnswerFn, timings: Timings) -> Result<Manager, String> {
-        let spec = ServiceSpec::builder(LABEL, "Dyno", "dyno-agent")
+        let spec = ServiceSpec::builder(LOGIN.service, RELEASE.name, RELEASE.agent)
             .build()
             .map_err(|e| format!("the agent's service definition is wrong: {e}"))?;
         let uid = paddock_service::native::current_uid();
@@ -721,12 +721,12 @@ mod mac {
             Box::new(paddock_service::native::SmAppService::new(&spec)),
             Box::new(system()),
         );
-        let dirs = dyno_agent::paths::Dirs::current();
+        let dirs = dyno_agent::paths::Dirs::current(&dyno_core::edition::RELEASE);
         let manager = Manager::new(
-            "Dyno",
+            RELEASE.name,
             Box::new(backend),
             dirs.root(),
-            LABEL,
+            LOGIN.service,
             env!("CARGO_PKG_VERSION"),
             // The service's own signal only: launchd running the job. The app's own agent, which the link may have started
             // meanwhile, is `cover`: it keeps a refused job from being replaced, but never settles a registration.
@@ -734,7 +734,7 @@ mod mac {
         )
         .with_cover(move || agent_answers())
         .with_app_state(
-            || super::wanted_setting(&dyno_agent::paths::Dirs::current().settings()),
+            || super::wanted_setting(&dyno_agent::paths::Dirs::current(&dyno_core::edition::RELEASE).settings()),
             super::first_run_done,
             || super::current_location().is_ok(),
         )
@@ -802,7 +802,7 @@ mod mac {
             // From a disk image or a translocated path the bundle cannot register the agent: replacing would remove a job
             // that runs and fail to put it back.
             super::current_location()?;
-            forget_old_version_file(dyno_agent::paths::Dirs::current().root());
+            forget_old_version_file(dyno_agent::paths::Dirs::current(&dyno_core::edition::RELEASE).root());
             let mut m = manager(agent_answers, Timings::default())?;
             // Another registration or repair (the first run, a second copy) may hold the lock: wait for it a while.
             let started = m.on_start_patient(self.cancel.flag(), 6, std::time::Duration::from_secs(5));
@@ -1371,7 +1371,7 @@ mod tests {
             s.install().unwrap();
             assert!(!s.state().unwrap().pending, "the unit is up: nothing to wait for");
             rig.ctl.user_stops();
-            let record = RecordFile::new(rig.data.path(), dyno_agent::service::LABEL);
+            let record = RecordFile::new(rig.data.path(), dyno_core::edition::LOGIN.service);
             let awaiting = |attempts| Recorded {
                 state: State::Attempting {
                     version: "1.1.0".into(),

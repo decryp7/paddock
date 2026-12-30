@@ -10,7 +10,7 @@ use std::path::Path;
 const NOT_YET: &str = "Not supported on this OS yet.";
 
 /// The ports for this OS.
-pub fn platform(secrets_dir: &std::path::Path) -> Platform {
+pub fn platform(edition: &'static dyno_core::edition::Edition, secrets_dir: &std::path::Path) -> Platform {
     Platform {
         sensors: Box::new(SysinfoSensors::new(Box::new(NoProbe))),
         processes: Box::new(SysinfoProcesses::new(Box::new(NoDetails))),
@@ -25,8 +25,8 @@ pub fn platform(secrets_dir: &std::path::Path) -> Platform {
         counters: std::sync::Arc::new(crate::counters::OsCounters),
         network: crate::NetworkPorts::os(),
         hardware: crate::HardwareReaders::os(),
-        power: crate::PowerPorts::os(),
-        wol: crate::wol::WolPorts::os(secrets_dir),
+        power: crate::PowerPorts::os(edition),
+        wol: crate::wol::WolPorts::os(edition, secrets_dir),
         memory: Box::new(crate::inventory::OsMemory),
     }
 }

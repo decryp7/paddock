@@ -10,11 +10,12 @@
 //! claim.
 
 use crate::logging;
+use dyno_core::edition::{HELPER, RELEASE};
 use paddock_diag::{Content, Context, Section, SectionFile, SectionOutput};
 use std::path::{Path, PathBuf};
 
 /// The programs whose reports are listed (a report's file name starts with the program's name).
-pub const PROGRAMS: [&str; 4] = ["dyno-app", "dyno-agent", "dyno-helper", "Dyno"];
+pub const PROGRAMS: [&str; 4] = [RELEASE.window, RELEASE.agent, HELPER.program, RELEASE.name];
 /// File extensions of crash reports (`.diag` is a resource report, not a crash, and holds the host name).
 const EXTENSIONS: [&str; 3] = ["ips", "crash", "dmp"];
 /// At most this many reports are listed per folder, newest first, and at most this many folder entries are looked at.

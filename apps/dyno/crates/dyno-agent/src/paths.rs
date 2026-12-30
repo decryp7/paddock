@@ -1,6 +1,7 @@
 //! Where the agent keeps its files: one folder per user (`DYNO_DATA_DIR` overrides it, which is how tests stay out of
 //! the real profile).
 
+use dyno_core::edition::{Edition, RELEASE};
 use std::path::{Path, PathBuf};
 
 /// The one check of the data folder before anything is opened or written in it (ADR 0092, revised 2026-11-12): the agent's `run`,
@@ -19,7 +20,7 @@ pub fn check_root(dirs: &Dirs) -> Result<(), String> {
     check_places(
         dirs.root(),
         !dirs.is_users_own(),
-        &paddock_env::AppId::new(crate::logging::APP_ID, crate::logging::APP_NAME)
+        &paddock_env::AppId::new(dirs.edition().short, dirs.edition().name)
             .and_then(|id| paddock_env::AppDirs::for_app(&id))
             .ok(),
     )
@@ -110,16 +111,16 @@ pub fn why(e: &paddock_env::EnvError) -> &'static str {
 
 /// The data folder that `env` names, by the rule of [`Dirs::current`]; `None` when no home folder is known. It makes nothing:
 /// [`Dirs::resolve`] makes a private folder then.
-pub fn data_folder(env: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
-    env("DYNO_DATA_DIR").or_else(|| {
+pub fn data_folder(edition: &Edition, env: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    env(edition.data_variable).or_else(|| {
         if cfg!(windows) {
-            env("LOCALAPPDATA").map(|d| d.join("Dyno"))
+            env("LOCALAPPDATA").map(|d| d.join(edition.name))
         } else if cfg!(target_os = "macos") {
-            env("HOME").map(|h| h.join("Library").join("Application Support").join("Dyno"))
+            env("HOME").map(|h| h.join("Library").join("Application Support").join(edition.name))
         } else {
             env("XDG_DATA_HOME")
-                .map(|d| d.join("dyno"))
-                .or_else(|| env("HOME").map(|h| h.join(".local").join("share").join("dyno")))
+                .map(|d| d.join(edition.short))
+                .or_else(|| env("HOME").map(|h| h.join(".local").join("share").join(edition.short)))
         }
     })
 }
@@ -127,6 +128,7 @@ pub fn data_folder(env: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
 /// The agent's files.
 #[derive(Debug, Clone)]
 pub struct Dirs {
+    edition: &'static Edition,
     root: PathBuf,
     /// Where the dated logs are when that is not `<root>/logs` (the app's log folder in an install).
     log_folder: Option<PathBuf>,
@@ -141,8 +143,8 @@ impl Dirs {
     ///
     /// A program with no usable folder cannot work, so this stops it with a message that says what to fix (exit code 78).
     /// Use [`Dirs::try_current`] to handle the error instead.
-    pub fn current() -> Dirs {
-        Dirs::try_current().unwrap_or_else(|e| {
+    pub fn current(edition: &'static Edition) -> Dirs {
+        Dirs::try_current(edition).unwrap_or_else(|e| {
             eprintln!("dyno: {e}. {NEXT_STEP}");
             log::error!(Why = why(&e); "No usable data folder; stopping");
             std::process::exit(78)
@@ -157,8 +159,9 @@ impl Dirs {
         clippy::disallowed_methods,
         reason = "the temp folder is only the base `paddock_env::private_fallback_dir` makes a private per-user folder under; a shared fixed path is never used"
     )]
-    pub fn try_current() -> Result<Dirs, paddock_env::EnvError> {
+    pub fn try_current(edition: &'static Edition) -> Result<Dirs, paddock_env::EnvError> {
         Dirs::resolve(
+            edition,
             &|k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from),
             &std::env::temp_dir(),
         )
@@ -168,22 +171,22 @@ impl Dirs {
     ///
     /// # Errors
     /// See [`Dirs::try_current`].
-    pub fn resolve(env: &dyn Fn(&str) -> Option<PathBuf>, temp: &Path) -> Result<Dirs, paddock_env::EnvError> {
-        let cache_folder = if env("DYNO_DATA_DIR").is_some() {
+    pub fn resolve(edition: &'static Edition, env: &dyn Fn(&str) -> Option<PathBuf>, temp: &Path) -> Result<Dirs, paddock_env::EnvError> {
+        let cache_folder = if env(edition.data_variable).is_some() {
             None
         } else if cfg!(windows) {
-            env("LOCALAPPDATA").map(|d| d.join("Dyno").join("Cache"))
+            env("LOCALAPPDATA").map(|d| d.join(edition.name).join("Cache"))
         } else if cfg!(target_os = "macos") {
-            env("HOME").map(|h| h.join("Library").join("Caches").join("Dyno"))
+            env("HOME").map(|h| h.join("Library").join("Caches").join(edition.name))
         } else {
             env("XDG_CACHE_HOME")
-                .map(|d| d.join("dyno"))
-                .or_else(|| env("HOME").map(|h| h.join(".cache").join("dyno")))
+                .map(|d| d.join(edition.short))
+                .or_else(|| env("HOME").map(|h| h.join(".cache").join(edition.short)))
         };
-        let root = match data_folder(env) {
+        let root = match data_folder(edition, env) {
             Some(r) => r,
             None => {
-                let r = paddock_env::private_fallback_dir(temp, "Dyno");
+                let r = paddock_env::private_fallback_dir(temp, edition.name);
                 match &r {
                     Ok(_) => log::warn!("No home folder is known; using the private per-user fallback data folder"),
                     Err(e) => {
@@ -194,6 +197,7 @@ impl Dirs {
             }
         };
         Ok(Dirs {
+            edition,
             root,
             log_folder: None,
             cache_folder,
@@ -203,10 +207,16 @@ impl Dirs {
     /// A folder chosen by the caller.
     pub fn at(root: impl Into<PathBuf>) -> Dirs {
         Dirs {
+            edition: &RELEASE,
             root: root.into(),
             log_folder: None,
             cache_folder: None,
         }
+    }
+
+    /// Which Dyno these folders belong to.
+    pub fn edition(&self) -> &'static Edition {
+        self.edition
     }
 
     /// The data folder.
@@ -313,8 +323,8 @@ impl Dirs {
     /// Whether this is the user's own data folder: the one this process would use, not moved by `DYNO_DATA_DIR`. Only an agent
     /// on it uses this computer's helper and runs the background checks; a test's or a development agent's folder is not it (ER-14).
     pub fn is_users_own(&self) -> bool {
-        let overridden = std::env::var_os("DYNO_DATA_DIR").is_some_and(|v| !v.is_empty());
-        users_own(&self.root, overridden, Dirs::current().root())
+        let overridden = std::env::var_os(self.edition.data_variable).is_some_and(|v| !v.is_empty());
+        users_own(&self.root, overridden, Dirs::current(self.edition).root())
     }
 
     /// Which kind of folder this is, for the logs (never the user's path): every launch path of an installed agent
@@ -324,9 +334,9 @@ impl Dirs {
         reason = "compared with the data folder to tell the logs whether it is the last-resort scratch folder"
     )]
     pub fn kind(&self) -> &'static str {
-        let overridden = std::env::var_os("DYNO_DATA_DIR").is_some_and(|v| !v.is_empty());
+        let overridden = std::env::var_os(self.edition.data_variable).is_some_and(|v| !v.is_empty());
         // A label for the logs must never end the process: a folder that cannot be chosen is none of the known kinds.
-        let current = Dirs::try_current().ok();
+        let current = Dirs::try_current(self.edition).ok();
         folder_kind(
             &self.root,
             overridden,
@@ -380,7 +390,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let scratch = paddock_testkit::Scratch::new(); // folders in the caller's own group, whatever TMPDIR's disk gives
         let tmp = scratch.work();
-        let d = Dirs::resolve(&no_env, &tmp).unwrap();
+        let d = Dirs::resolve(&RELEASE, &no_env, &tmp).unwrap();
         assert_ne!(d.root(), tmp.join("Dyno"));
         assert!(d.root().starts_with(&tmp));
         assert_eq!(std::fs::metadata(d.root()).unwrap().permissions().mode() & 0o777, 0o700);
@@ -392,13 +402,13 @@ mod tests {
     fn a_planted_fallback_folder_is_refused_not_used() {
         let scratch = paddock_testkit::Scratch::new(); // folders in the caller's own group, whatever TMPDIR's disk gives
         let tmp = scratch.work();
-        let first = Dirs::resolve(&no_env, &tmp).unwrap();
+        let first = Dirs::resolve(&RELEASE, &no_env, &tmp).unwrap();
         let name = first.root().file_name().unwrap().to_owned();
         std::fs::remove_dir(first.root()).unwrap();
         let attacker = tmp.join("attacker");
         std::fs::create_dir(&attacker).unwrap();
         std::os::unix::fs::symlink(&attacker, tmp.join(name)).unwrap();
-        assert!(Dirs::resolve(&no_env, &tmp).is_err());
+        assert!(Dirs::resolve(&RELEASE, &no_env, &tmp).is_err());
         assert_eq!(std::fs::read_dir(&attacker).unwrap().count(), 0, "nothing was written there");
     }
 
@@ -547,7 +557,7 @@ mod tests {
         let scratch = paddock_testkit::Scratch::new(); // folders in the caller's own group, whatever TMPDIR's disk gives
         let tmp = scratch.work();
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o777)).unwrap();
-        let e = Dirs::resolve(&no_env, &tmp).unwrap_err();
+        let e = Dirs::resolve(&RELEASE, &no_env, &tmp).unwrap_err();
         assert!(e.to_string().contains("use folder"), "{e}");
         assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "nothing was made there");
     }
@@ -564,7 +574,7 @@ mod tests {
         let tmp = scratch.work();
         let home = tmp.join("home");
         let env = |k: &str| (k == "DYNO_DATA_DIR").then(|| home.clone());
-        assert_eq!(Dirs::resolve(&env, &tmp).unwrap().root(), home);
+        assert_eq!(Dirs::resolve(&RELEASE, &env, &tmp).unwrap().root(), home);
     }
 
     #[test]
@@ -620,7 +630,7 @@ mod tests {
 
     #[test]
     fn the_current_user_gets_a_named_folder() {
-        let d = Dirs::current();
+        let d = Dirs::current(&RELEASE);
         assert!(d.root().to_string_lossy().to_lowercase().contains("dyno"));
     }
 }

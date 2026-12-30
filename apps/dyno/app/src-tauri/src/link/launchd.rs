@@ -4,7 +4,7 @@
 //! signed app that LaunchServices started; the same program started by launchd sees every socket. So [`LaunchdLauncher`]
 //! writes a small job definition into Dyno's data folder (not `~/Library/LaunchAgents`: nothing starts it at the next login)
 //! and loads it with `launchctl bootstrap gui/<uid>`; launchd starts the agent once (`RunAtLoad`, no `KeepAlive`). The job's
-//! label is not the login service's ([`dyno_agent::service::LABEL`]), so the service probe, its repair and the hand-over never
+//! label is not the login service's ([`dyno_core::edition::LOGIN.service`]), so the service probe, its repair and the hand-over never
 //! mistake one for the other, and it names the data folder ([`label_for`]), so two Dyno instances on two folders never take
 //! each other's job.
 //!
@@ -34,7 +34,7 @@ use std::time::Duration;
 
 /// The label of the job the app loads for its default data folder. Not the login service's label: the two must never be
 /// taken for each other.
-pub const LABEL: &str = "net.decryptology.dyno.agent.ondemand";
+pub const LABEL: &str = dyno_core::edition::RELEASE.agent_job;
 
 /// The job definition's file name, in Dyno's data folder.
 pub const PLIST_FILE: &str = "agent-ondemand.plist";
@@ -649,7 +649,7 @@ mod tests {
             !text.contains("AssociatedBundleIdentifiers") && !text.contains("BundleProgram"),
             "{text}"
         );
-        assert_ne!(LABEL, dyno_agent::service::LABEL);
+        assert_ne!(LABEL, dyno_core::edition::LOGIN.service);
         assert_eq!(
             job_plist(LABEL, Path::new("/x"), Duration::ZERO, &[])
                 .matches("<integer>1</integer>")

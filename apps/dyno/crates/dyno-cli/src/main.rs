@@ -1,6 +1,6 @@
 //! The `dyno` program.
 fn main() {
-    if let Some(code) = paddock_proc::self_test::handle("dyno", env!("CARGO_PKG_VERSION"), &[]) {
+    if let Some(code) = paddock_proc::self_test::handle(dyno_core::edition::COMMAND, env!("CARGO_PKG_VERSION"), &[]) {
         std::process::exit(code);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -28,7 +28,7 @@ fn main() {
 /// output, but a console program that starts it and waits does.
 fn run_agent(args: &[String]) -> i32 {
     let exe = match std::env::current_exe() {
-        Ok(p) => p.with_file_name(if cfg!(windows) { "dyno-agent.exe" } else { "dyno-agent" }),
+        Ok(p) => p.with_file_name(dyno_core::edition::file_name(dyno_core::edition::RELEASE.agent)),
         Err(e) => {
             eprintln!("dyno: cannot find the agent program ({e})");
             return 1;

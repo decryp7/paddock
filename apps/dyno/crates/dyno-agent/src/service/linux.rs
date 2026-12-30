@@ -6,16 +6,14 @@
 //! Everything here is pure over the [`System`] port and an environment table, so it is tested on every OS against the
 //! fake systemd of `paddock_service::fake_systemd` and never touches a real unit (ER-14).
 
-use super::{Verbs, LABEL};
+use super::Verbs;
+use dyno_core::edition::{LOGIN, RELEASE};
 use paddock_env::Vars;
 use paddock_service::backend::{Systemd, Target};
 use paddock_service::{Manager, Plan, Reason, RepairOutcome, ServiceError, ServiceSpec, Started, System, Timings};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-
-/// The unit's name without `.service`.
-pub const UNIT: &str = "dyno-agent";
 
 /// How many more looks a registration waits for another registration or repair that holds the lock, and how far apart.
 pub const PATIENCE: (u32, Duration) = (6, Duration::from_secs(5));
@@ -28,8 +26,8 @@ pub type ManagerFactory = Box<dyn Fn(Timings) -> Result<Manager, String> + Send 
 
 /// What the agent's unit says about Dyno: starting `dyno-agent run`, low priority, a soft memory limit.
 pub fn spec() -> Result<ServiceSpec, String> {
-    ServiceSpec::builder(LABEL, "Dyno", UNIT)
-        .unit(UNIT)
+    ServiceSpec::builder(LOGIN.service, RELEASE.name, LOGIN.unit)
+        .unit(LOGIN.unit)
         .display_name("Dyno agent (measures and keeps your computer's history)")
         .docs_url("https://dev.decryptology.net/decryp7/dyno")
         .args(["run"])
@@ -64,13 +62,15 @@ pub fn manager(
     );
     let mut probe = system();
     let unit = spec.unit_file_name();
-    Ok(Manager::new("Dyno", Box::new(backend), data_dir, LABEL, version, move || {
-        probe
-            .run("systemctl", &["--user", "is-active", &unit])
-            .is_ok_and(|o| o.stdout.trim() == "active")
-    })
-    .with_program(&exe.to_string_lossy())
-    .with_timings(timings))
+    Ok(
+        Manager::new(RELEASE.name, Box::new(backend), data_dir, LOGIN.service, version, move || {
+            probe
+                .run("systemctl", &["--user", "is-active", &unit])
+                .is_ok_and(|o| o.stdout.trim() == "active")
+        })
+        .with_program(&exe.to_string_lossy())
+        .with_timings(timings),
+    )
 }
 
 /// The real system for one call: `systemctl` with a bounded wait.
@@ -83,7 +83,7 @@ pub fn real_manager(exe: &Path, version: &str, timings: Timings) -> Result<Manag
     manager(
         exe,
         &paddock_env::ProcessVars,
-        crate::paths::Dirs::current().root(),
+        crate::paths::Dirs::current(&RELEASE).root(),
         version,
         &real_system(),
         timings,
@@ -100,9 +100,11 @@ pub fn install_timings() -> Timings {
 pub fn words(e: &ServiceError) -> String {
     match e {
         ServiceError::SwitchedOff => format!(
-            "The agent's unit is switched off ({UNIT}.service is disabled). Dyno never switches it back on for you: run \
-             `systemctl --user enable --now {UNIT}.service`, or turn Launch at login off and on in Settings after removing it with \
-             `dyno-agent service uninstall`"
+            "The agent's unit is switched off ({unit}.service is disabled). Dyno never switches it back on for you: run \
+             `systemctl --user enable --now {unit}.service`, or turn Launch at login off and on in Settings after removing it with \
+             `{} service uninstall`",
+            RELEASE.agent,
+            unit = LOGIN.unit,
         ),
         other => other.to_string(),
     }

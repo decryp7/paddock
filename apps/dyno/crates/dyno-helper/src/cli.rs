@@ -8,6 +8,7 @@
 //!   than this program, install this program in its place, keeping the recorded owner, the policy, the data and whether it is switched on.
 //! - `uninstall`: removes the helper (elevated, for when the daemon cannot be asked).
 
+use dyno_core::edition::HELPER;
 use dyno_core::helper_wire::HelperUser;
 use dyno_helper_service::{LEAVE_FLAG, OWNER_FLAG, TURN_ON_FLAG};
 use paddock_service::Switch;
@@ -36,8 +37,11 @@ pub enum Command {
     SelfTest,
 }
 
-const USAGE: &str =
-    "usage: dyno-helper serve | service | install --for <uid:N|sid:S-1-…> --turn-on|--leave | refresh | uninstall | --self-test | --version";
+const USAGE: &str = "serve | service | install --for <uid:N|sid:S-1-…> --turn-on|--leave | refresh | uninstall | --self-test | --version";
+
+fn usage() -> String {
+    format!("usage: {} {USAGE}", HELPER.program)
+}
 
 /// Parses the arguments after the program name.
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -59,10 +63,11 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 switch: Switch::Leave,
             }),
             _ => Err(format!(
-                "install needs --for <owner> and then --turn-on (switch the helper on) or --leave (leave it as it is). Quit Dyno, open it again and try once more. {USAGE}"
+                "install needs --for <owner> and then --turn-on (switch the helper on) or --leave (leave it as it is). Quit Dyno, open it again and try once more. {}",
+                usage()
             )),
         },
-        _ => Err(USAGE.to_string()),
+        _ => Err(usage()),
     }
 }
 
@@ -114,7 +119,7 @@ fn exit_status_of(result: Result<u32, paddock_service::ServiceMainError>) -> i32
     match result {
         Ok(code) => paddock_service::service_main::exit_status(code),
         Err(e) => {
-            eprintln!("dyno-helper: {e}");
+            eprintln!("{}: {e}", HELPER.program);
             1
         }
     }
@@ -143,7 +148,7 @@ fn ended(result: Result<(), String>, failed: i32, note: &dyn Fn(&str)) -> i32 {
     match result {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("dyno-helper: {e}");
+            eprintln!("{}: {e}", HELPER.program);
             note(&e);
             failed
         }
@@ -155,7 +160,7 @@ fn refreshed(result: &Result<paddock_service::privileged::Report, crate::setup::
     match result {
         Ok(r) => report("refresh", r),
         Err(e) => {
-            println!("dyno-helper: {e}");
+            println!("{}: {e}", HELPER.program);
             note(&e.to_string());
         }
     }
@@ -166,12 +171,12 @@ fn refreshed(result: &Result<paddock_service::privileged::Report, crate::setup::
 pub fn run(command: Command) -> i32 {
     let result = match command {
         Command::Version => {
-            println!("dyno-helper {}", crate::VERSION);
+            println!("{} {}", HELPER.program, crate::VERSION);
             Ok(())
         }
         Command::SelfTest => {
             let checks = [paddock_proc::self_test::Check::new("helper", self_test)];
-            return paddock_proc::self_test::run("dyno-helper", crate::VERSION, &checks, &mut std::io::stdout());
+            return paddock_proc::self_test::run(HELPER.program, crate::VERSION, &checks, &mut std::io::stdout());
         }
         Command::Serve => return serve(paddock_service::Hosting::Foreground),
         Command::Service => return serve(paddock_service::Hosting::ServiceManager),

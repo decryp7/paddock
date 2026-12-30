@@ -128,13 +128,17 @@ pub fn helper_layout(os: Os, roots: &Roots) -> Result<Layout, ServiceError> {
 }
 
 /// What to tell the user before the OS prompt (ADR 0027 R1: the prompt does not always name Dyno).
-pub fn prompt_notice(os: Os) -> &'static str {
+pub fn prompt_notice(os: Os) -> String {
     match os {
-        Os::MacOs => "macOS will ask for your password for osascript, on behalf of Dyno. It installs Dyno's helper once.",
-        Os::Windows => {
-            "Windows will ask you to allow dyno-helper.exe (publisher: Unknown) to make changes. It installs Dyno's helper once."
-        }
-        Os::Linux => "Your desktop will ask you to authenticate to run /usr/bin/dyno-helper. It starts Dyno's helper once.",
+        Os::MacOs => "macOS will ask for your password for osascript, on behalf of Dyno. It installs Dyno's helper once.".into(),
+        Os::Windows => format!(
+            "Windows will ask you to allow {}.exe (publisher: Unknown) to make changes. It installs Dyno's helper once.",
+            HELPER.program
+        ),
+        Os::Linux => format!(
+            "Your desktop will ask you to authenticate to run {}. It starts Dyno's helper once.",
+            HELPER.linux_program().display()
+        ),
     }
 }
 

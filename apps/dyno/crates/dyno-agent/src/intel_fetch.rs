@@ -155,7 +155,7 @@ pub fn policy() -> Policy {
         .max_redirects(3)
         .max_body(MAX_BYTES)
         .timeout(Duration::from_secs(120));
-    p.user_agent = format!("Dyno/{}", env!("CARGO_PKG_VERSION"));
+    p.user_agent = format!("{}/{}", dyno_core::edition::USER_AGENT, env!("CARGO_PKG_VERSION"));
     p
 }
 

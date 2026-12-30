@@ -6,6 +6,7 @@
 //! them changes a setting of the machine. The request arguments and their caps are in `helper_requests`.
 
 use crate::btm::LoginItemsReply;
+use crate::edition::HELPER;
 use crate::firewall::FirewallSource;
 use crate::helper::HelperHost;
 use crate::helper_policy::{RequestKind, Visibility};
@@ -470,10 +471,10 @@ pub fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
 /// What the OS asks for on `host`, in words.
 pub fn prompt_text(host: HelperHost, verb: &str) -> String {
     match host {
-        HelperHost::Windows => {
-            "Windows will ask whether to let an app from an unknown publisher (dyno-helper.exe) make changes to your device. That is expected: Dyno's helper is not signed. Choose Yes."
-                .to_string()
-        }
+        HelperHost::Windows => format!(
+            "Windows will ask whether to let an app from an unknown publisher ({}.exe) make changes to your device. That is expected: Dyno's helper is not signed. Choose Yes.",
+            HELPER.program
+        ),
         HelperHost::Macos => format!("macOS asks for your account password, in a window titled by osascript, to let Dyno {verb} its helper."),
         HelperHost::Linux => format!("Your desktop asks you to authenticate (polkit) so Dyno can {verb} its helper."),
     }
@@ -699,13 +700,20 @@ impl StartFailure {
     /// Plain words with the next step.
     pub fn words(self) -> &'static str {
         match self {
-            StartFailure::Other => "the helper could not start (see the DynoHelper entries in the Windows Event Log)",
+            StartFailure::Other => &COULD_NOT_START,
             StartFailure::NotProtected => "a folder or file of the helper is not protected; Repair puts it right",
             StartFailure::BadConfig => "the helper's configuration is missing or damaged; Repair writes it again",
             StartFailure::Endpoint => "the helper could not open its endpoint; another program may hold it, Repair takes it back",
         }
     }
 }
+
+static COULD_NOT_START: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "the helper could not start (see the {} entries in the Windows Event Log)",
+        HELPER.service
+    )
+});
 
 /// [`StartFailure::words`] for a service-specific exit code the agent read from the Service Control Manager.
 pub fn start_exit_words(code: u32) -> Option<&'static str> {

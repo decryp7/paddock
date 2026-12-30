@@ -260,7 +260,7 @@ fn inside_a_mac_app_bundle_the_service_commands_are_refused_with_the_way_to_mana
 
 #[test]
 fn the_agents_windows_entry_never_shares_the_apps_value_name() {
-    assert_ne!(spec::WINDOWS_AGENT_VALUE, spec::WINDOWS_APP_VALUE);
+    assert_ne!(dyno_core::edition::LOGIN.agent_value, dyno_core::edition::LOGIN.window_value);
     let dir = paddock_testkit::private_tempdir().unwrap();
     let s = Script::default();
     let mut svc = Service::with(

@@ -8,6 +8,7 @@ use crate::discovery::Discovery;
 use crate::paths::Dirs;
 use crate::wire;
 use crate::{Running, StartError};
+use dyno_core::edition::Edition;
 use dyno_core::protocol::{LiveDetail, Message, Reply, Request};
 use paddock_ipc::{BodyOptions, BodyPeer};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -114,13 +115,13 @@ pub const EXIT_ALREADY_RUNNING: i32 = 3;
 pub const EXIT_DATA_FOLDER_REFUSED: i32 = 78;
 
 /// Runs the command line; returns the exit code.
-pub fn main(args: Vec<String>) -> i32 {
+pub fn main(edition: &'static Edition, args: Vec<String>) -> i32 {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = match args.as_slice() {
-        ["run"] => return run_exit_code(run()),
-        ["status"] => status(),
-        ["stop"] => stop(),
-        ["once"] => once(),
+        ["run"] => return run_exit_code(run(edition)),
+        ["status"] => status(edition),
+        ["stop"] => stop(edition),
+        ["once"] => once(edition),
         ["view"] => view(),
         ["bench"] => bench(60, "processes"),
         ["bench", n] => n
@@ -236,10 +237,10 @@ fn reveal() -> crate::agent::Reveal {
 /// The OS ports, and a second process source for on-demand details.
 fn platforms(dirs: &Dirs) -> (dyno_platform::Platform, Box<dyn dyno_core::ports::ProcessSource>) {
     let secrets = dirs.secrets_folder();
-    let platform = dyno_platform::platform(&secrets);
+    let platform = dyno_platform::platform(dirs.edition(), &secrets);
     // What the support bundle needs to tell a real reader from a gap: the adapter behind every port (ADR 0033, ER-27).
     log::info!(Ports = platform.wired_line().as_str(); "Platform wired");
-    let details = dyno_platform::platform(&secrets).processes;
+    let details = dyno_platform::platform(dirs.edition(), &secrets).processes;
     (platform, details)
 }
 
@@ -263,8 +264,8 @@ fn run_exit_code(out: Result<(), StartError>) -> i32 {
     }
 }
 
-fn run() -> Result<(), StartError> {
-    let dirs = Dirs::current();
+fn run(edition: &'static Edition) -> Result<(), StartError> {
+    let dirs = Dirs::current(edition);
     // Before the log, the lock and the markers: each of them writes into the data folder, and a refused one is never written to.
     if let Err(text) = crate::paths::check_root(&dirs) {
         // Not in the refused folder: the OS's own logs folder, so a start that leaves nothing else still leaves its reason (ER-27).
@@ -311,15 +312,15 @@ fn run() -> Result<(), StartError> {
     Ok(())
 }
 
-fn status() -> Result<(), String> {
-    let (peer, d) = connect(&Dirs::current())?;
+fn status(edition: &'static Edition) -> Result<(), String> {
+    let (peer, d) = connect(&Dirs::current(edition))?;
     ask(&peer, Request::Settings)?;
     println!("running: pid {}, version {}, protocol {}", d.pid, d.version, d.protocol);
     Ok(())
 }
 
-fn stop() -> Result<(), String> {
-    let dirs = Dirs::current();
+fn stop(edition: &'static Edition) -> Result<(), String> {
+    let dirs = Dirs::current(edition);
     let (peer, d) = connect(&dirs)?;
     ask(&peer, Request::Shutdown)?;
     for _ in 0..50 {
@@ -371,8 +372,8 @@ fn view() -> Result<(), String> {
     clippy::disallowed_methods,
     reason = "`dyno-agent once` is a diagnostic command: its platform is rooted at a scratch folder"
 )]
-fn once() -> Result<(), String> {
-    let mut p = dyno_platform::platform(&std::env::temp_dir());
+fn once(edition: &'static Edition) -> Result<(), String> {
+    let mut p = dyno_platform::platform(edition, &std::env::temp_dir());
     let t = crate::agent::now();
     p.sensors.sample(t);
     std::thread::sleep(Duration::from_millis(1_000));

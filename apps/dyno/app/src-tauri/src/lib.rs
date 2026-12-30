@@ -51,15 +51,15 @@ pub mod tray_text;
 pub mod wol_menu;
 
 /// The app's id: its folders and its log target.
-pub const APP_ID: &str = dyno_agent::logging::APP_ID;
+pub const APP_ID: &str = dyno_core::edition::RELEASE.short;
 /// The product name.
-pub const APP_NAME: &str = dyno_agent::logging::APP_NAME;
+pub const APP_NAME: &str = dyno_core::edition::RELEASE.name;
 /// The app's version: the workspace's.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The commit of this build, when the build said it.
 pub const BUILD_COMMIT: Option<&str> = option_env!("PADDOCK_BUILD_COMMIT");
 /// The identifier that the system knows the app by. The bundle, the login item and a few old files carry it.
-pub const IDENTIFIER: &str = "net.decryptology.dyno";
+pub const IDENTIFIER: &str = dyno_core::edition::RELEASE.id;
 /// Where the source and the project are.
 pub const HOMEPAGE: &str = "https://dev.decryptology.net/decryp7/paddock";
 /// Where the releases are.

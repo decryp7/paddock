@@ -5,11 +5,10 @@
 //! both its name and its InvocationID match what the agent recorded (rule 53: never by a name alone, a reused name could be
 //! someone else's unit).
 
+use crate::edition::BENCHMARK_UNIT;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// Every benchmark unit's name starts with this.
-pub const UNIT_PREFIX: &str = "dyno-bench-";
 /// What a run records when there is no user manager and the child runs inside the agent's cgroup.
 pub const LIMITED_NOTE: &str = "This computer has no systemd user session, so the test ran at a lower priority with a 256 MiB memory cap and its numbers are less certain. Sign in to a normal desktop session, or turn on systemd user services, and run again for full-confidence numbers.";
 /// The longest run id used in a unit name.
@@ -47,7 +46,7 @@ pub fn unit_name(run_id: &str) -> String {
         })
         .take(MAX_ID)
         .collect();
-    format!("{UNIT_PREFIX}{id}")
+    format!("{BENCHMARK_UNIT}{id}")
 }
 
 fn service(unit: &str) -> String {
@@ -108,7 +107,7 @@ pub fn list_command() -> UnitCommand {
             "--plain".into(),
             "--no-legend".into(),
             "--no-pager".into(),
-            format!("{UNIT_PREFIX}*.service"),
+            format!("{BENCHMARK_UNIT}*.service"),
         ],
     }
 }
@@ -138,7 +137,7 @@ pub fn parse_unit_list(output: &str) -> Vec<String> {
         .lines()
         .filter_map(|l| l.split_whitespace().next())
         .filter_map(|u| u.strip_suffix(".service"))
-        .filter(|u| u.starts_with(UNIT_PREFIX) && u.len() > UNIT_PREFIX.len())
+        .filter(|u| u.starts_with(BENCHMARK_UNIT) && u.len() > BENCHMARK_UNIT.len())
         .map(str::to_string)
         .collect()
 }
@@ -199,7 +198,7 @@ mod tests {
     fn the_unit_name_is_the_prefix_and_a_safe_run_id() {
         assert_eq!(unit_name("1762190000000-1"), "dyno-bench-1762190000000-1");
         assert_eq!(unit_name("a b/c.d"), "dyno-bench-a-b-c-d");
-        assert_eq!(unit_name(&"x".repeat(500)).len(), UNIT_PREFIX.len() + 64);
+        assert_eq!(unit_name(&"x".repeat(500)).len(), BENCHMARK_UNIT.len() + 64);
         assert_eq!(unit_name(""), "dyno-bench-");
     }
 

@@ -8,12 +8,18 @@ use paddock_env::{AppDirs, AppId};
 use paddock_log::{CrashMarker, LogConfig, LogHandle, Logging};
 use std::path::PathBuf;
 
-/// The app's id (its folder and log names); the app crate takes it from here, so the two never differ.
-pub const APP_ID: &str = "dyno";
-/// The app's display name.
-pub const APP_NAME: &str = "Dyno";
 /// The process name of the agent in log file names and crash markers.
 pub const PROCESS: &str = "agent";
+
+/// Whose folders and log files these are.
+fn app_of(dirs: &Dirs) -> Option<AppId> {
+    AppId::new(dirs.edition().short, dirs.edition().name).ok()
+}
+
+/// Whether the variable names another folder than the usual one.
+fn is_moved(dirs: &Dirs) -> bool {
+    std::env::var_os(dirs.edition().data_variable).is_some_and(|v| !v.is_empty())
+}
 
 /// Where the agent's log and crash marker go: the app's folders ([`AppDirs`]: the folder the bundle reads), or the data folder
 /// itself when `DYNO_DATA_DIR` moved it (tests and tools stay in their folder).
@@ -27,19 +33,17 @@ pub fn log_places(dirs: &Dirs, data_dir_overridden: bool, app_dirs: Option<&AppD
 /// The folder the agent's and the app's dated logs are in: the app's log folder, or the data folder's own `logs` when
 /// `DYNO_DATA_DIR` moved it (the same rule the install uses).
 pub fn log_dir(dirs: &Dirs) -> PathBuf {
-    let overridden = std::env::var_os("DYNO_DATA_DIR").is_some_and(|v| !v.is_empty());
-    let app_dirs = AppId::new(APP_ID, APP_NAME).ok().and_then(|app| AppDirs::for_app(&app).ok());
-    log_places(dirs, overridden, app_dirs.as_ref()).0
+    let app_dirs = app_of(dirs).and_then(|app| AppDirs::for_app(&app).ok());
+    log_places(dirs, is_moved(dirs), app_dirs.as_ref()).0
 }
 
 /// Installs the agent's log as the first thing `dyno-agent run` does. `None` when a log is installed already or the id is
 /// refused: the agent then runs without a file log (and says so on standard error).
 pub fn install(dirs: &Dirs) -> Option<LogHandle> {
     let _ = elapsed_ms();
-    let app = AppId::new(APP_ID, APP_NAME).ok()?;
-    let overridden = std::env::var_os("DYNO_DATA_DIR").is_some_and(|v| !v.is_empty());
+    let app = app_of(dirs)?;
     let app_dirs = AppDirs::for_app(&app).ok();
-    let (log_dir, marker) = log_places(dirs, overridden, app_dirs.as_ref());
+    let (log_dir, marker) = log_places(dirs, is_moved(dirs), app_dirs.as_ref());
     let config = LogConfig::new(&app, PROCESS, env!("CARGO_PKG_VERSION"))
         .with_log_dir(&log_dir)
         .with_crash_marker(&marker);
@@ -63,7 +67,7 @@ pub const REFUSAL_NEXT_STEP: &str =
 /// inside the refused folder's tree or the other way round (a `DYNO_DATA_DIR` that names the default folder or its parent): the text
 /// then stays on standard error ([`log_refusal_in`] is the part that writes).
 pub fn log_refusal(dirs: &Dirs) {
-    let Ok(app) = AppId::new(APP_ID, APP_NAME) else { return };
+    let Some(app) = app_of(dirs) else { return };
     match AppDirs::for_app(&app) {
         Ok(app_dirs) if app_dirs.source() == paddock_env::Source::Os => {
             let (kind, class) = crate::paths::refusal_class(dirs);
@@ -114,7 +118,7 @@ mod refusal_tests {
         let data = tmp.path().join("Dyno");
         let logs = data.join("logs");
         std::fs::create_dir_all(&logs).unwrap();
-        let app = AppId::new(APP_ID, APP_NAME).unwrap();
+        let app = app_of(&Dirs::at("/x")).unwrap();
         // DYNO_DATA_DIR names the default folder (the logs are inside it) or its parent (it holds the logs folder).
         for root in [&data, tmp.path()] {
             assert!(!log_refusal_in(&app, &logs, root, "a folder the user named", "x"), "{root:?}");
@@ -190,7 +194,7 @@ mod tests {
     #[test]
     fn the_log_and_the_crash_marker_go_where_the_bundle_reads_them() {
         let dirs = Dirs::at(std::path::PathBuf::from("/tmp/dyno-test-data"));
-        let app = AppId::new(APP_ID, APP_NAME).unwrap();
+        let app = app_of(&Dirs::at("/x")).unwrap();
         let a = AppDirs::for_app(&app).unwrap();
         // Normal: the app's log folder and the data folder the diagnostics' crash section reads (`AppDirs::data`).
         let (log, marker) = log_places(&dirs, false, Some(&a));
