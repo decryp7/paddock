@@ -13,16 +13,14 @@ test('Dyno promises no change to the computer anywhere people read it', () => {
 test('the check itself finds change vocabulary in each kind of file and honours the allow-list', () => {
   const root = mkdtempSync(join(tmpdir(), 'dyno-wording-'));
   mkdirSync(join(root, 'crates/dyno-core/src'), { recursive: true });
-  mkdirSync(join(root, 'app/src/app'), { recursive: true });
-  mkdirSync(join(root, 'app/src-tauri'), { recursive: true });
+  mkdirSync(join(root, 'app/src-tauri/src'), { recursive: true });
   writeFileSync(join(root, 'crates/dyno-core/src/a.rs'), 'const T: &str = "You can undo this";\n// undo in a comment is fine\n#[cfg(test)]\nmod t { const X: &str = "undo"; }\n');
-  writeFileSync(join(root, 'app/src/app/a.ts'), "template: `<p>Quarantine it</p>`;\n// apply in a comment\n");
-  writeFileSync(join(root, 'app/src-tauri/tauri.conf.json'), '{\n "shortDescription": "Tunes your PC"\n}\n');
+  writeFileSync(join(root, 'app/src-tauri/src/tray_menu.rs'), 'const T: &str = "Tunes your PC";\n');
   writeFileSync(join(root, 'Cargo.toml'), 'description = "applies fixes"\n');
   const hits = findOffences(root, []).map((o) => `${o.file}:${o.word.toLowerCase()}`).sort();
-  assert.deepEqual(hits, ['Cargo.toml:applies', 'app/src-tauri/tauri.conf.json:tunes', 'app/src/app/a.ts:quarantine', 'crates/dyno-core/src/a.rs:undo']);
-  const allowed = findOffences(root, [{ file: 'a.ts', text: 'Quarantine it', reason: 'test' }]).map((o) => o.file);
-  assert.ok(!allowed.includes('app/src/app/a.ts'));
+  assert.deepEqual(hits, ['Cargo.toml:applies', 'app/src-tauri/src/tray_menu.rs:tunes', 'crates/dyno-core/src/a.rs:undo']);
+  const allowed = findOffences(root, [{ file: 'a.rs', text: 'You can undo this', reason: 'test' }]).map((o) => o.file);
+  assert.ok(!allowed.includes('crates/dyno-core/src/a.rs'));
 });
 
 test('every allow-list entry names a reason, and the vocabulary covers the words the review named', () => {

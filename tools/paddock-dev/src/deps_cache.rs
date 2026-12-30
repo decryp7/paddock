@@ -1,17 +1,12 @@
-//! The shared, content-keyed cache for `npm ci` and the `ui/dist` build: `./dev deps install` and `./dev deps ui`.
+//! The shared, content-keyed cache for `npm ci`: `./dev deps install`.
 //!
-//! Every worktree and train used to reinstall `node_modules` and rebuild `ui/dist` from nothing. Here each result is built once
-//! per key and every later worktree gets a fast copy-on-write clone of it (APFS `clonefile`, a reflink where the file system has
-//! one, else a plain copy). A clone is a real folder of its own: never a symlink into the cache and never a shared mutable
-//! folder, so Angular, Vitest and anything that resolves real paths see an ordinary install, and nothing one worktree does reaches
-//! another.
+//! Every worktree used to reinstall `node_modules` from nothing. Here each result is built once per key and every later worktree gets
+//! a fast copy-on-write clone of it (APFS `clonefile`, a reflink where the file system has one, else a plain copy). A clone is a real
+//! folder of its own: never a symlink into the cache and never a shared mutable folder, so anything that resolves real paths sees an
+//! ordinary install, and nothing one worktree does reaches another.
 //!
-//! Keys (the content of the inputs, never a time):
-//!  - `node_modules`: the hash of `package-lock.json`, the Node version and the platform (OS and architecture), because the
-//!    installed native binaries (esbuild, rollup) depend on both ([`node_modules_key`]);
-//!  - `ui/dist` and the generated css: the content hashes of `ui/scripts/source-hash.ts` (`sourceHash`, asked from Node, not
-//!    re-implemented here: ER-22), the `node_modules` key and
-//!    the hash of the other files a build reads ([`ui_key`]).
+//! The key is the content of the inputs, never a time: the hash of `package-lock.json`, the Node version and the platform (OS and
+//! architecture), because installed native binaries depend on both ([`node_modules_key`]).
 //!
 //! The cache is `<dev-targets>/cache/npm/` (ER-51):
 //!  - owner: this tool; `owner.json` there says so, with the cap and the eviction rule;
@@ -44,8 +39,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The size cap of the cache in GiB. Measured 2026-11-26 (docs/benchmarks.md, "Shared npm and ui/dist cache"): one `node_modules`
-/// entry and one `ui/dist` entry are each well under 1 GiB, and a lockfile or ui change makes a new pair, so 10 GiB holds
-/// about a week of changes before the least recently used go.
+/// entry was well under 1 GiB then, and a lockfile change makes a new one.
 pub const DEFAULT_CAP_GIB: u64 = 10;
 /// The variable that overrides [`DEFAULT_CAP_GIB`].
 pub const CAP_ENV: &str = PADDOCK_DEPS_CACHE_MAX_GIB.name;
@@ -62,16 +56,6 @@ pub fn node_modules_key(lock: &[u8], node_version: &str, os: &str, arch: &str) -
     h.update(lock);
     h.update(format!("\0node={node_version}\0os={os}\0arch={arch}\0"));
     format!("node-modules-{}", &hex(&h.finalize())[..32])
-}
-
-/// The entry name of the `ui/dist` and css build: the two source hashes of the build guard, the `node_modules` entry it was built
-/// with and the hash of the other files the build reads. Pure. An entry of the older name holds the stamps too, so it is not used.
-pub fn ui_key(dist_hash: &str, css_hash: &str, deps_name: &str, other_inputs: &str) -> String {
-    let mut h = Sha256::new();
-    h.update(format!(
-        "ui-dist without stamps\0{dist_hash}\0{css_hash}\0{deps_name}\0{other_inputs}\0"
-    ));
-    format!("ui-dist-{}", &hex(&h.finalize())[..32])
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -140,7 +124,7 @@ impl Cache {
         if matches!(there(owner.metadata()), There::No) {
             let text = json!({
                 "owner": "./dev deps (tools/paddock-dev/src/deps_cache.rs)",
-                "what": "content-keyed copies of node_modules and ui/dist; worktrees get copy-on-write clones",
+                "what": "content-keyed copies of node_modules; worktrees get copy-on-write clones",
                 "cap_bytes": self.cap_bytes,
                 "eviction": "least recently used entry first (folder modification time); never the entry just used or one whose lock is held",
             });
@@ -270,11 +254,9 @@ impl Cache {
     fn clone_out(&self, name: &str, roots: &[String], tree: &Path) -> Result<(), String> {
         let payload = self.entry_dir(name).join("payload");
         for rel in roots {
-            // per-item: one clone per folder of the entry (at most a handful: the root and workspace node_modules, or ui/dist and css).
+            // per-item: one clone per folder of the entry (at most a handful: the root and workspace node_modules).
             let dest = tree.join(rel);
-            if dest.symlink_metadata().is_ok() {
-                remove_entry(tree, &dest)?;
-            }
+            remove_entry(tree, &dest)?;
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("cannot make {}: {e}", parent.display()))?;
             }
@@ -325,21 +307,23 @@ impl Cache {
     }
 
     /// Removes the least recently used entries until the cache is within its cap; never `keep` and never an entry whose lock
-    /// another run holds. Staging folders older than a day (a killed run's) go too. One that cannot be removed is said and passed by.
+    /// another run holds. Staging folders older than a day (a killed run's) go too. One that cannot be deleted is said and passed by; its bytes still count.
     pub fn evict(&self, keep: &str) -> Result<(), String> {
         let mut entries: Vec<(SystemTime, u64, String)> = Vec::new();
         let read = std::fs::read_dir(&self.root).map_err(|e| format!("cannot read {}: {e}", self.root.display()))?;
         for e in read.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             let Ok(meta) = e.metadata() else { continue };
-            if name.starts_with(".staging-") {
+            if name.starts_with(".staging-") || name.ends_with(crate::safe_remove::GOING) {
                 let old = meta
                     .modified()
                     .ok()
                     .and_then(|m| m.elapsed().ok())
                     .is_some_and(|age| age > Duration::from_secs(24 * 3600));
-                if old {
-                    let _ = remove_entry(&self.root, &e.path());
+                if old && let Err(why) = remove_entry(&self.root, &e.path()) {
+                    eprintln!(
+                        "::warning::deps: {name}, the rest of a run that was stopped, stays: {why}. Next: delete that folder by hand"
+                    );
                 }
             } else if meta.is_dir() {
                 let bytes = std::fs::read_to_string(e.path().join("entry.json"))
@@ -372,7 +356,9 @@ impl Cache {
                 continue; // someone is using it: not now
             };
             if let Err(why) = remove_entry(&self.root, &self.entry_dir(&name)) {
-                eprintln!("::warning::deps: the entry {name} is due for eviction and stays: {why}. Next: delete that folder by hand");
+                eprintln!(
+                    "::warning::deps: the entry {name} is due for eviction and could not be deleted: {why}. Next: delete that folder by hand"
+                );
                 continue;
             }
             // The lock file stays, empty: whoever waits for it has it open, and a new one could be locked beside it.
@@ -478,25 +464,14 @@ mod tests;
 
 /// A file that a complete `npm ci` always leaves (npm's hidden lockfile).
 const NODE_MARKERS: Markers<'static> = &["node_modules/.package-lock.json"];
-/// Files a complete `ui` build always leaves, besides its stamps.
-const UI_MARKERS: Markers<'static> = &["ui/dist/paddock-ui/package.json", "ui/projects/paddock-ui/css/tokens.css"];
-/// The sources that `ui/dist` and the css were built from (`source-hash.ts` writes both). They say that the build is whole, so an entry of
-/// the cache has none, and a tree gets them after everything else: a copy that is stopped half way has no stamp.
-const UI_STAMPS: [&str; 2] = ["ui/dist/.source-hash", "ui/projects/paddock-ui/css/.source-hash"];
-/// What docs/prerequisites.toml calls the two things made here.
+/// What docs/prerequisites.toml calls what is made here.
 const NODE_ID: &str = "node-modules";
-const UI_ID: &str = "ui-dist";
-/// The folders a `ui` build makes.
-const UI_ROOTS: [&str; 2] = ["ui/dist", "ui/projects/paddock-ui/css"];
 
 /// `./dev deps ...`
 #[derive(Subcommand)]
 pub enum DepsCommand {
     /// `node_modules` for this lockfile, Node and platform: a copy-on-write clone from the shared cache, or `npm ci` once (then stored).
     Install(TreeArgs),
-    /// `ui/dist` and the generated css for these sources: `install` first, then a clone from the shared cache, or `npm run build -w ui`
-    /// once (then stored).
-    Ui(TreeArgs),
 }
 
 /// The tree to work in.
@@ -509,10 +484,7 @@ pub struct TreeArgs {
 
 /// `./dev deps ...`
 pub fn command(c: DepsCommand) -> Result<Report, CliError> {
-    let (ui, args) = match c {
-        DepsCommand::Install(a) => (false, a),
-        DepsCommand::Ui(a) => (true, a),
-    };
+    let DepsCommand::Install(args) = c;
     let root = match args.root {
         Some(r) => r,
         None => top_level(&std::env::current_dir().map_err(|e| CliError::failure(format!("cannot read the current folder: {e}.")))?)?,
@@ -520,35 +492,27 @@ pub fn command(c: DepsCommand) -> Result<Report, CliError> {
     let cache = cache_for(&root)?;
     let started = Instant::now();
     let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let mut lines = Vec::new();
-    let mut data = serde_json::Map::new();
-    let mut step = |what: &str, r: Result<(Fetched, String), String>| -> Result<(), CliError> {
-        let (how, name) = r.map_err(|e| CliError::failure(format!("{what}: {e}")))?;
-        let said = match how {
-            Fetched::Hit => "cloned from the shared cache",
-            Fetched::Built => "built, then stored in the shared cache",
-            Fetched::BuiltOnly => "built and not stored: the shared cache's entry could not be looked at",
-        };
-        eprintln!("deps: {what} {said} ({name}, {:.1} s)", started.elapsed().as_secs_f64());
-        // The entry's name ends with the hash of its inputs.
-        if let Some((kind, key)) = name.rsplit_once('-') {
-            let answer = match how {
-                Fetched::Hit => Ok(None),
-                Fetched::Built => Err(MissReason::NoRecord),
-                Fetched::BuiltOnly => Err(MissReason::Unread),
-            };
-            crate::facts::tell(crate::facts::reuse(kind, key, answer));
-        }
-        lines.push(format!("{what}: {said} ({name})"));
-        data.insert(what.to_string(), json!({"name": name, "hit": how == Fetched::Hit}));
-        Ok(())
+    let (how, name) = install(&root, &cache, &env).map_err(|e| CliError::failure(format!("node_modules: {e}")))?;
+    let seconds = started.elapsed().as_secs_f64();
+    let said = match how {
+        Fetched::Hit => "cloned from the shared cache",
+        Fetched::Built => "built, then stored in the shared cache",
+        Fetched::BuiltOnly => "built and not stored: the shared cache's entry could not be looked at",
     };
-    step("node_modules", install(&root, &cache, &env))?;
-    if ui {
-        step("ui", build_ui(&root, &cache, &env))?;
+    eprintln!("deps: node_modules {said} ({name}, {seconds:.1} s)");
+    // The entry's name ends with the hash of its inputs.
+    if let Some((kind, key)) = name.rsplit_once('-') {
+        let answer = match how {
+            Fetched::Hit => Ok(None),
+            Fetched::Built => Err(MissReason::NoRecord),
+            Fetched::BuiltOnly => Err(MissReason::Unread),
+        };
+        crate::facts::tell(crate::facts::reuse(kind, key, answer));
     }
-    data.insert("seconds".into(), json!(started.elapsed().as_secs_f64()));
-    Ok(Report::new(Value::Object(data), lines.join("\n")))
+    Ok(Report::new(
+        json!({"node_modules": {"name": name, "hit": how == Fetched::Hit}, "seconds": seconds}),
+        format!("node_modules: {said} ({name})"),
+    ))
 }
 
 fn top_level(from: &Path) -> Result<PathBuf, CliError> {
@@ -565,7 +529,9 @@ fn top_level(from: &Path) -> Result<PathBuf, CliError> {
 
 /// The cache of this machine: `<dev-targets>/cache/npm`, with the cap from [`CAP_ENV`] or [`DEFAULT_CAP_GIB`].
 fn cache_for(root: &Path) -> Result<Cache, CliError> {
-    let targets = crate::places::dev_targets(root, &|k| std::env::var(k).ok())?;
+    let targets = crate::places::dev_targets(crate::kept_names::For::Kept(crate::kept_names::Kept::DepsCache), root, &|k| {
+        std::env::var(k).ok()
+    })?;
     let cap = std::env::var(CAP_ENV)
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
@@ -575,7 +541,7 @@ fn cache_for(root: &Path) -> Result<Cache, CliError> {
 }
 
 /// The environment variables an npm run keeps besides the restricting ones (as `./dev worktree add`'s install does).
-const PASS: &[&str] = &["npm_config_*", "NPM_CONFIG_*", "NODE_*", "NG_*"];
+const PASS: &[&str] = &["npm_config_*", "NPM_CONFIG_*", "NODE_*"];
 
 fn tool(program: &str, root: &Path) -> ToolCall {
     ToolCall::new(program)
@@ -693,108 +659,4 @@ pub fn install(root: &Path, cache: &Cache, env: &HashMap<String, String>) -> Res
         Ok(node_roots(root))
     })?;
     Ok((how, name))
-}
-
-/// The two content hashes of the ui build (dist, css), asked from Node so the one definition stays in `ui/scripts/source-hash.ts`.
-fn source_hashes(root: &Path, env: &HashMap<String, String>) -> Result<(String, String), String> {
-    const CODE: &str = "import { sourceHash } from './ui/scripts/source-hash.ts'; \
-                        console.log(sourceHash('ui', 'dist')); console.log(sourceHash('ui', 'css'));";
-    let ran = tool("node", root)
-        .args(["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--input-type=module", "-e", CODE])
-        .run(env, &mut std::io::sink())?;
-    let printed = ran.stdout?;
-    let out = printed.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>();
-    match (ran.success, out.as_slice()) {
-        (true, [d, c]) => Ok(((*d).to_string(), (*c).to_string())),
-        _ => Err(format!(
-            "the ui source hashes were not read ({}): {}",
-            ran.how,
-            crate::ci_tool::tail(&ran.stderr, 3).trim()
-        )),
-    }
-}
-
-/// The hash of the files, besides `projects/paddock-ui`, that the ui build reads.
-fn other_inputs(root: &Path) -> String {
-    let mut files: Vec<PathBuf> = ["ui/angular.json", "ui/package.json", "ui/tsconfig.json"]
-        .iter()
-        .map(|f| root.join(f))
-        .collect();
-    for dir in ["ui/scripts", "tsconfig"] {
-        if let Ok(read) = std::fs::read_dir(root.join(dir)) {
-            files.extend(
-                read.flatten()
-                    .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-                    .map(|e| e.path()),
-            );
-        }
-    }
-    files.sort();
-    let mut h = Sha256::new();
-    for f in files {
-        h.update(f.strip_prefix(root).unwrap_or(&f).to_string_lossy().as_bytes());
-        h.update([0]);
-        h.update(std::fs::read(&f).unwrap_or_default());
-        h.update([0]);
-    }
-    hex(&h.finalize())
-}
-
-/// `ui/dist` and the css: a hit clones them, a miss runs `npm run build -w ui` in `root` and stores the result. A tree whose
-/// stamps already equal the sources' is left alone.
-pub fn build_ui(root: &Path, cache: &Cache, env: &HashMap<String, String>) -> Result<(Fetched, String), String> {
-    let deps = npm_name(root, env)?;
-    let (dist, css) = source_hashes(root, env)?;
-    let name = ui_key(&dist, &css, &deps, &other_inputs(root));
-    if stamp_is(root, UI_STAMPS[0], &dist)
-        && stamp_is(root, UI_STAMPS[1], &css)
-        // One that cannot be looked at is not taken as built: it is fetched or built again.
-        && matches!(there(root.join("ui/projects/paddock-ui/css/tokens.css").metadata()), There::Yes(m) if m.is_file())
-    {
-        return Ok((Fetched::Hit, name));
-    }
-    crate::prerequisites::forget(root, UI_ID)?;
-    // A build or a copy that ends half way leaves files that no stamp describes, not even the old one.
-    remove_stamps(root).map_err(|why| format!("the ui build was not started: {why}"))?;
-    let how = cache.fetch(&name, UI_MARKERS, root, || {
-        eprintln!("deps: no cached ui build for {name}: running npm run build -w ui (once; the next worktree clones it)");
-        let ran = tool("npm", root)
-            .builds()
-            .args(["run", "build", "-w", "ui"])
-            .output(Output::Stream)
-            .run(env, &mut std::io::stderr())?;
-        if !ran.success {
-            return Err(format!(
-                "the ui build failed ({}). Next: run `npm run build -w ui` in {} and read its output",
-                ran.how,
-                root.display()
-            ));
-        }
-        if !(stamp_is(root, UI_STAMPS[0], &dist) && stamp_is(root, UI_STAMPS[1], &css)) {
-            return Err(
-                "the ui build left no stamp of the sources it was started for, so it is not stored. Did they change meanwhile? Next: run it again"
-                    .into(),
-            );
-        }
-        remove_stamps(root)?;
-        Ok(UI_ROOTS.iter().map(|r| (*r).to_string()).collect())
-    })?;
-    for (stamp, hash) in UI_STAMPS.into_iter().zip([&dist, &css]) {
-        std::fs::write(root.join(stamp), hash).map_err(|e| format!("the ui build is there, and {stamp} cannot be written: {e}"))?;
-    }
-    Ok((how, name))
-}
-
-fn remove_stamps(root: &Path) -> Result<(), String> {
-    for stamp in UI_STAMPS {
-        match std::fs::remove_file(root.join(stamp)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{stamp} cannot be removed: {e}")),
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn stamp_is(root: &Path, rel: &str, hash: &str) -> bool {
-    std::fs::read_to_string(root.join(rel)).is_ok_and(|t| t == hash)
 }

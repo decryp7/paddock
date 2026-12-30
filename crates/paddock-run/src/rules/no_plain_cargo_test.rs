@@ -23,7 +23,7 @@ const SEEN: &str =
     "Plain `cargo test` has no limit for a test that hangs, and one process for all tests.";
 
 /// cargo's options that take the next word as their value when written apart (`-C dir`, `--config k=v`, `-Z flag`, `--color auto`).
-const VALUED: &[&str] = &[
+pub(crate) const VALUED: &[&str] = &[
     "-C",
     "--config",
     "-Z",
@@ -56,7 +56,12 @@ pub fn runs_plain_cargo_test(command: &str) -> Result<bool, LexError> {
         starters: &[],
         var: &|_| None,
     };
-    Ok(plain_cargo_test(&walk(&Script::parse(command)?, &start)?))
+    for script in Script::readings(command)? {
+        if plain_cargo_test(&walk(&script, &start)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `words` follow a `cargo` word: a `+toolchain`, cargo's own options, then the subcommand and its arguments.
@@ -86,6 +91,15 @@ fn runs_plain_tests(words: &[Word]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The check of the CI files asks what each shell would run, as the hook does.
+    #[test]
+    fn a_line_that_the_shells_read_differently_is_asked_in_every_reading() {
+        for line in ["für=test; cargo $für", "f='test '; cargo $fü"] {
+            assert_eq!(runs_plain_cargo_test(line), Ok(true), "{line}");
+        }
+        assert_eq!(runs_plain_cargo_test("für=build; cargo $für"), Ok(false));
+    }
 
     fn denies(cmd: &str) -> bool {
         crate::rules::try_out::verdict(&NoPlainCargoTest, cmd).is_some()

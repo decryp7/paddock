@@ -3,7 +3,7 @@
 use super::budget::Timing;
 use super::build_folders::BuildsIn;
 use super::exec::{Done, Exec, Kind, Limits, Row, RunOpts, run_all_timed, run_all_with, test_subject};
-use super::gates::{AUDIT_PROFILE, Change, Facts, Gate, Need, Planned, Rule54Fact, audit_dev_filter, plan_gates, windows_skip_reason};
+use super::gates::{AUDIT_PROFILE, Change, Facts, Gate, Need, Planned, audit_dev_filter, plan_gates, windows_skip_reason};
 use super::{accept_not_measured, parse_refs, render, render_timed};
 use crate::run_step::QUEUE_STALL;
 use paddock_cli::Exit;
@@ -19,6 +19,9 @@ mod planning;
 mod shape_and_rows;
 mod static_first;
 mod worktrees;
+
+/// What stands between a folder and the one in it.
+const SEP: char = std::path::MAIN_SEPARATOR;
 
 fn plan() -> serde_json::Value {
     json!({
@@ -36,25 +39,24 @@ fn plan() -> serde_json::Value {
 
 fn facts() -> Facts {
     Facts {
-        conformance: Some(Ok(["conformance/bin/paddock-conformance.mjs", "--app", "paddock", "--only", "C06"]
-            .map(String::from)
-            .to_vec())),
+        conformance: Some(Ok(Some(
+            ["conformance/bin/paddock-conformance.mjs", "--app", "paddock", "--only", "C06"]
+                .map(String::from)
+                .to_vec(),
+        ))),
         conformance_env: None,
         windows_clippy: BTreeSet::from(["apps/dyno".to_string(), "apps/pitwall".to_string()]),
-        member_gate: true,
+        landing: false,
+        is_mains_tool: false,
         builds: BuildsIn::Checkout,
-        pitwall_tests: vec!["scripts/ci/a.test.mjs".into()],
         dev_exe: Ok("/x/dev".into()),
         tree_exe: None,
         target_dir: Some("/t/".into()),
         inactive: Ok(BTreeSet::new()),
         test_filters: Default::default(),
         flaky_reach: Err("not read in this test".into()),
-        nextest_config: Default::default(),
         reached: Default::default(),
         goldens: Ok(Vec::new()),
-        overlap: Default::default(),
-        rule54: Default::default(),
         repo_inputs: crate::repo_inputs::load(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").as_path()),
     }
 }
@@ -136,7 +138,6 @@ fn a_crates_change_reaches_every_gate_of_ci_er_9() {
         "commit-lint",
         "fmt apps/dyno",
         "clippy-windows apps/dyno",
-        "pitwall-scripts",
         "pitwall-deny",
     ] {
         assert!(
@@ -179,19 +180,15 @@ fn a_crates_change_reaches_every_gate_of_ci_er_9() {
     );
     assert!(by("clippy-windows crates").env.is_empty());
     assert_eq!(by("clippy-windows crates").need, Need::Tool("cargo-xwin".into()));
-    assert!(
-        by("clippy-windows crates")
-            .next
-            .contains("rustup target add x86_64-pc-windows-msvc --toolchain")
-    );
+    let next = by("clippy-windows crates").next;
+    assert!(next.contains("rustup target add x86_64-pc-windows-msvc --toolchain"));
+    // rustup adds no target to a toolchain that is used by its path.
+    assert!(next.contains("a toolchain of its own") && next.contains("rustup toolchain uninstall <the channel>"));
     assert_eq!(
         (by("conformance").program.as_str(), by("conformance").args.join(" ")),
         ("/x/dev", "ci run conformance paddock".to_string())
     );
-    assert_eq!(
-        by("commit-lint").args.join(" "),
-        "conformance/bin/paddock-conformance.mjs commit-lint --range abc..HEAD"
-    );
+    assert_eq!(by("commit-lint").args.join(" "), "conformance commit-lint --range abc..HEAD");
 }
 
 /// The registry of the real tree (`docs/generators.toml`): the golden row's inputs are declared there once, so a test of the row reads
@@ -213,6 +210,9 @@ fn plan_with_text_audit() -> serde_json::Value {
     p
 }
 
+/// A gate and what it was told in its environment.
+type Told = (String, Vec<(String, String)>);
+
 #[derive(Default)]
 struct Fake {
     no_tools: Vec<String>,
@@ -229,6 +229,8 @@ struct Fake {
     dev_program: Option<String>,
     /// The limits every gate was started with.
     limits: Mutex<Vec<(String, Limits)>>,
+    /// What each gate that ran was told in its environment.
+    told: Mutex<Vec<Told>>,
     /// Decision 356: the entry's readiness step answers through this executor when set: the ids it reports as not ready. Each call
     /// records how many rows had run before it.
     not_ready: Option<Vec<String>>,
@@ -271,6 +273,7 @@ impl Exec for Fake {
     }
     fn run(&self, g: &Gate, limits: Limits) -> Result<Done, String> {
         self.limits.lock().unwrap().push((g.id.clone(), limits));
+        self.told.lock().unwrap().push((g.id.clone(), g.env.clone()));
         self.ran.lock().unwrap().push(g.id.clone());
         assert!(!self.panics.contains(&g.id), "a runner bug");
         if self.unstartable.contains(&g.id) {
@@ -382,6 +385,14 @@ fn a_missing_conformance_install_is_environment_not_ready_never_a_failure_or_pas
         "{planned:?}"
     );
     assert!(!ids(&planned).contains(&"conformance-tests".to_string()), "it does not run");
+    // With every check in the Rust host the checks run without the install; the package's own tests still need it.
+    f.conformance = Some(Ok(None));
+    let planned = plan_gates(&plan(), &change(&["conformance/a.mjs"]), &f);
+    let run = ids(&planned);
+    assert!(
+        run.contains(&"conformance".to_string()) && !run.contains(&"conformance-tests".to_string()),
+        "{planned:?}"
+    );
 }
 
 mod base_choice;
@@ -553,7 +564,6 @@ fn heavy_gate(id: &str, rank: u8) -> Planned {
         child_builds: false,
         reads_not_measured: false,
         flaky: None,
-        remote: None,
     })
 }
 
@@ -726,40 +736,12 @@ mod xwin_row;
 
 mod only_selection;
 
-/// The active apps (docs/ci-active-apps.toml, user 2026-11-24): the push and member gate run the foundation's rows and the active
+/// The active apps (docs/ci-active-apps.toml, user 2026-11-24): the push check runs the foundation's rows and the active
 /// apps' rows; an inactive app's own build checks are named as inactive, never run and never a pass.
 mod active_apps;
 
-/// The member gate runs the full nextest `ci` profile of every Cargo workspace the member touches, on this host and in the Linux CI
-/// container, and the orphan guardian's acting tests as uid 65534 when the guardian changed (user, 2026-11-25: six members passed their
-/// own checks and then failed on another OS in CI; the report-only other-OS row never ran). Windows stays CI's.
+/// The host tests of the workspaces that a change touches.
 mod member_tests;
-
-fn with_overlap(o: super::overlap::Overlap) -> Facts {
-    Facts { overlap: o, ..facts() }
-}
-
-fn overlap_of(ws: &str, names: &[&str]) -> super::overlap::Overlap {
-    super::overlap::Overlap::Packages(std::collections::BTreeMap::from([(
-        ws.to_string(),
-        crate::plan::Members::Named(names.iter().map(|n| n.to_string()).collect()),
-    )]))
-}
-
-fn named(n: &str) -> crate::plan::Members {
-    crate::plan::Members::Named([n.to_string()].into())
-}
-
-fn overlap_rows(planned: &[Planned]) -> Vec<&Planned> {
-    planned.iter().filter(|p| id_of(p).starts_with("overlap-tests")).collect()
-}
-
-fn id_of(p: &Planned) -> &str {
-    match p {
-        Planned::Run(g) => &g.id,
-        Planned::Skip { id, .. } | Planned::NotMeasured { id, .. } | Planned::Broken { id, .. } => id,
-    }
-}
 
 /// Decision 221 (2026-12-02; ER-33): a plan that names no reach never ends in "Safe to push", in any shape of run.
 mod no_reach_is_never_safe;

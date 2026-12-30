@@ -289,7 +289,7 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
             }
         }
         let path = entry.path();
-        // The pid in the folder's name decides, and only a pid seen gone loses its folder (rule 53; ADR NEW-owned-records P9):
+        // The pid in the folder's name decides, and only a pid seen gone loses its folder (rule 53; ADR 0136 P9):
         // the folder is disposable, but a marker's start time that moved (a stepped clock) must not read a live process as a
         // reused pid. A reused pid keeps a small folder until it is free.
         let live = pid != own_pid && probe(pid) != Look::Gone;
@@ -308,7 +308,6 @@ pub fn prune_instances(data: &Path, own_pid: u32, probe: Probe<'_>) -> usize {
 }
 
 /// What the panic that ended the last run left behind (no panic message: it may name data).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CrashInfo {
@@ -323,7 +322,6 @@ pub struct CrashInfo {
 }
 
 /// What the notice may offer.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Offers {
@@ -350,7 +348,6 @@ pub fn offers(
 }
 
 /// The previous run ended badly and the user has not decided yet.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UncleanShutdown {
@@ -362,8 +359,7 @@ pub struct UncleanShutdown {
     pub offers: Offers,
 }
 
-/// How this run started: the answer to the UI's `recovery_status`.
-#[cfg_attr(test, derive(ts_rs::TS))]
+/// How this run started, for the UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartReport {
@@ -374,14 +370,12 @@ pub struct StartReport {
 }
 
 /// What a restore gives back.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestorePlan {
     /// The windows of the session, in label order (the app reopens the ones it knows).
     pub windows: Vec<String>,
     /// The asking window's own UI state, if the session had one.
-    #[cfg_attr(test, ts(type = "unknown"))]
     pub ui: Option<Value>,
 }
 
@@ -585,6 +579,15 @@ impl Lifecycle {
         }
     }
 
+    /// [`Lifecycle::report`] for window `label`. The notice is the `main` window's: another window hears about safe mode only.
+    pub fn report_for(&self, label: &str, safe_mode_available: bool) -> StartReport {
+        let mut report = self.report(safe_mode_available);
+        if label != "main" {
+            report.unclean = None;
+        }
+        report
+    }
+
     /// The user chose Restore: the previous session, with window `label`'s own state. The notice does not return.
     pub fn restore(&self, label: &str) -> RestorePlan {
         self.decided(Decision::Restore);
@@ -604,6 +607,20 @@ impl Lifecycle {
     /// The user chose Safe mode and the app is restarting in it: the notice does not return.
     pub fn chose_safe_mode(&self) {
         self.decided(Decision::SafeMode);
+    }
+
+    /// The user chose Safe mode in window `label`: `restart` runs, and only when it worked is the notice settled, so that after a
+    /// failure the user can choose again.
+    pub fn restart_in_safe_mode(
+        &self,
+        label: &str,
+        restart: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        restart().inspect_err(|why| {
+            log::error!(Window = label; "Could not restart in Safe Mode: {why}");
+        })?;
+        self.chose_safe_mode();
+        Ok(())
     }
 
     /// The answer so far, if the user gave one.
@@ -685,6 +702,21 @@ impl Lifecycle {
             }
         }
     }
+}
+
+/// Restarts the whole app because window `label` asked for it: every checkpoint so far is written to the session first, then
+/// `restart` runs. When it fails, the app keeps running and the caller is told why. An app without a [`Lifecycle`] has no session
+/// to write.
+pub fn restart_app(
+    life: Option<&Lifecycle>,
+    label: &str,
+    restart: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if let Some(life) = life {
+        life.flush();
+    }
+    log::info!(Window = label; "Restarting the app on request");
+    restart().inspect_err(|why| log::error!(Window = label; "Could not restart the app: {why}"))
 }
 
 fn instance_dir(data: &Path, pid: u32) -> PathBuf {

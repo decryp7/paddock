@@ -13,7 +13,7 @@
 //! its text on the next line, with no blank line, so that is not flagged. An absent file on a whole-tree run is a not-measured error.
 //! The merge check (`./dev merge check`) does not flag it at merge time: it diffs a merge against its parents for stale reverts, and
 //! the defect is only visible in the merged text, which this check reads on the combined tree in the conformance job that every
-//! train member's gate and the train run (ER-8, ER-41).
+//! landing runs (ER-8, ER-41).
 //!
 //! **Errors, blocking (mode gate) since its first green run on the real tree, ci.yml run 8869 (cdd4c3d10, 2026-11-24; ER-41).**
 

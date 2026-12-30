@@ -7,13 +7,16 @@
 //!   "no flakes" (ER-33).
 //! - `ci verdict --workflow <file> --sha <sha>`: is there a full green run of the workflow on the commit ([`verdict`]; exit 0, 5
 //!   red or partial only, 6 not measured). The one reader of the runs for a pass/fail answer; the tag workflow asks it.
-//! - `ci schedule-skip`: whether a scheduled run ends early because a train is in CI ([`schedule_skip`]; the job token in
+//! - `ci schedule-skip`: whether a scheduled run ends early because a landing is in CI ([`schedule_skip`]; the job token in
 //!   `PLAN_TOKEN` or `GITEA_TOKEN`, and it never fails the run).
 //!
 //! The API client ([`client`]) reuses the planner's [`Http`](crate::http::Http) and [`GiteaRuns`](crate::plan_since::GiteaRuns).
 //! The token is read from `GITEA_TOKEN`, travels in a header only and is printed nowhere.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod artifact;
+pub mod artifact_upload;
+pub mod board;
 pub mod cache_audit;
 pub mod cancel;
 pub mod client;
@@ -22,25 +25,18 @@ pub mod dispatch_guards;
 pub mod dispatch_queue;
 pub mod fix_items;
 pub mod flakes;
-pub mod gate_config;
-pub mod gate_job;
 pub mod green;
+pub mod held_dispatch;
 pub mod infra;
 pub mod job_record;
 pub mod landing;
 pub mod logfind;
-pub mod members;
+pub mod main_state;
 pub mod nightly_hold;
 pub mod record;
-pub mod remote_driver;
-pub mod remote_driver_real;
-pub mod remote_log;
-pub mod remote_rows;
-pub mod remote_split;
 #[cfg(test)]
 pub(crate) mod replay;
 pub mod report_only;
-pub mod reservation;
 pub mod results;
 pub mod results_adapt;
 pub mod results_find;
@@ -49,13 +45,13 @@ pub mod role;
 pub mod rule54;
 pub mod run_test;
 pub mod schedule_skip;
-pub mod slow_record;
 pub mod step;
 pub mod step_log;
 pub mod tested;
 #[cfg(test)]
 pub(crate) mod testutil;
 pub mod time;
+pub mod tool_clone;
 pub mod trace;
 pub mod triage;
 pub mod trial;
@@ -100,7 +96,9 @@ pub fn trial_report(t: &verdict::Trial, branch: &str) -> Report {
         Trial::NoRun => (
             "no-run",
             None,
-            format!("trial of {branch}: no trial run of this head (run `./dev merge sync-member <train>` after merging the train)"),
+            format!(
+                "trial of {branch}: no trial run of this head (dispatch it: `./dev ci dispatch ci.yml --trial {branch} --onto origin/main --max 2h`)"
+            ),
             Exit::NotMeasured,
         ),
         Trial::NotMeasured(why) => (
@@ -125,14 +123,14 @@ pub fn trial_report(t: &verdict::Trial, branch: &str) -> Report {
             "no-run",
             None,
             format!(
-                "trial of {branch}: not measured: {apps} has no ci.yml leg and no {workflow} trial of this head is listed (`./dev merge ready-check` dispatches it, or `./dev ci dispatch {workflow} --trial {branch} --onto origin/main --activate {} --max 2h`)",
+                "trial of {branch}: not measured: {apps} has no ci.yml leg and no {workflow} trial of this head is listed (start it: `./dev ci dispatch {workflow} --trial {branch} --onto origin/main --activate {} --max 2h`)",
                 apps.replace(", ", ",")
             ),
             Exit::NotMeasured,
         ),
     };
     let mut data = serde_json::json!({"state": state, "run": run, "branch": branch});
-    // The reason a trial was not measured travels in the JSON too: a caller that reads only the wire (`merge ready-check`) must not be left
+    // The reason a trial was not measured travels in the JSON too: a caller that reads only the wire must not be left
     // with a bare `not-measured` and no cause (train bk: the token was not set).
     if let Trial::NotMeasured(why) = t {
         data["why"] = serde_json::json!(why);
@@ -155,7 +153,7 @@ pub(crate) fn append(path: &str, text: &str) -> Result<(), CliError> {
 /// never green.
 pub fn landing_verdict(server: &str, repo: &str, workflow: &str, sha: &str, root: &std::path::Path) -> verdict::Verdict {
     match token() {
-        Err(_) => verdict::Verdict::NotMeasured("GITEA_TOKEN is not set, so the runs cannot be read".into()),
+        Err(e) => verdict::Verdict::NotMeasured(no_token(&e)),
         Ok(token) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, server, repo, &token);
@@ -167,27 +165,41 @@ pub fn landing_verdict(server: &str, repo: &str, workflow: &str, sha: &str, root
 /// The apps run `run` of `workflow` tested (its declared scope's `app <app> (...)` legs), for the landing's rule 54 reading (user decision 382).
 /// Without a token or a readable scope it is empty: nothing is assumed tested (ER-33), so a gates-off record is then not held.
 pub fn tested_apps(server: &str, repo: &str, workflow: &str, run: u64) -> std::collections::BTreeSet<String> {
-    let Ok(token) = token() else {
-        return std::collections::BTreeSet::new();
-    };
-    let mut http = CurlHttp;
-    let mut client = Client::new(&mut http, server, repo, &token);
-    verdict::apps_tested_by(&mut client, workflow, run).unwrap_or_default()
+    let tested = token().map_err(|e| no_token(&e)).and_then(|token| {
+        let mut http = CurlHttp;
+        let mut client = Client::new(&mut http, server, repo, &token);
+        verdict::apps_tested_by(&mut client, workflow, run)
+    });
+    crate::log_text::or_warn(
+        tested,
+        &format!("which apps run {run} tested is not known, so none counts as tested"),
+    )
+    .unwrap_or_default()
 }
 
 /// The nightly hold of a landing ([`nightly_hold`], user decision 359) from `server`'s `repo`, with the fix branches recorded in `root`'s
 /// state folder and the rule's presence read from `root`'s history; without `GITEA_TOKEN` it is not measured, never clear.
 pub fn landing_nightly_hold(server: &str, repo: &str, root: &std::path::Path) -> nightly_hold::Hold {
-    let latest = match (token(), dispatch_guards::apps_on_main(root)) {
-        (Err(_), _) => Err(nightly_hold::Unread::of("GITEA_TOKEN is not set, so the runs cannot be read")),
+    nightly_hold_through(&mut CurlHttp, server, repo, token().map_err(|e| no_token(&e)), root)
+}
+
+/// [`landing_nightly_hold`] through `http`, with this token or why there is none.
+pub fn nightly_hold_through(
+    http: &mut dyn crate::http::Http,
+    server: &str,
+    repo: &str,
+    token: Result<String, String>,
+    root: &std::path::Path,
+) -> nightly_hold::Hold {
+    let latest = match (token, dispatch_guards::apps_on_main(root)) {
+        (Err(why), _) => Err(nightly_hold::Unread::of(why)),
         (_, Err(why)) => Err(nightly_hold::Unread::of(&why)),
         (Ok(token), Ok(apps)) => {
-            let mut http = CurlHttp;
-            let mut client = Client::new(&mut http, server, repo, &token);
+            let mut client = Client::new(http, server, repo, &token);
             nightly_hold::latest_for_hold(&mut client, &apps, (time::now_secs() as u64) * 1000)
         }
     };
-    let state = crate::git::state_dir(root);
+    let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root);
     nightly_hold::judge(
         latest,
         &mut |sha| nightly_hold::has_rule(root, sha),
@@ -197,20 +209,23 @@ pub fn landing_nightly_hold(server: &str, repo: &str, root: &std::path::Path) ->
     )
 }
 
-/// Cancels run `id` of the family's server (the pre-push slow set calls this when a slow row fails): the line to print, or why not.
-pub fn cancel_by_id(id: u64) -> Result<String, String> {
-    let token = token().map_err(|e| e.to_string())?;
-    let mut http = CurlHttp;
-    cancel::cancel_run(&mut http, SERVER, crate::ci_server::REPO, &token, id).map(|d| d.line())
+/// The answer of a reader of runs that has no token.
+pub(crate) fn no_token(e: &CliError) -> String {
+    format!("{}, so the runs cannot be read", e.message.trim_end_matches('.'))
 }
 
 pub(crate) fn token() -> Result<String, CliError> {
-    token_from(std::env::var("GITEA_TOKEN").ok())
+    token_from(crate::process_env::var("GITEA_TOKEN"))
 }
 
 pub(crate) fn token_from(value: Option<String>) -> Result<String, CliError> {
+    token_that_can(value, "read the Gitea API")
+}
+
+/// [`token_from`] for a command that needs more than reading: `what` says in the hint what the token has to be able to do.
+pub(crate) fn token_that_can(value: Option<String>, what: &str) -> Result<String, CliError> {
     value.filter(|t| !t.is_empty()).ok_or_else(|| {
-        CliError::usage("GITEA_TOKEN is not set.").with_hint("Run `source ~/.zshenv`, or export a read token for the Gitea API.")
+        CliError::usage("GITEA_TOKEN is not set.").with_hint(format!("Run `source ~/.zshenv`, or export a token that can {what}."))
     })
 }
 
@@ -219,11 +234,16 @@ pub(crate) fn find_root(start: &std::path::Path) -> Option<PathBuf> {
     crate::ci_run::find_root(start)
 }
 
+/// The folder containing `.git`, from the current folder upwards.
+pub(crate) fn root_here() -> Option<PathBuf> {
+    crate::log_text::or_warn(std::env::current_dir(), "the current folder is not known").and_then(|d| find_root(&d))
+}
+
 /// The verdict of `workflow` on `sha` from the family's server: the one reader (`ci verdict` and the pre-push shortcut). Without a
 /// token it is NotMeasured, never green.
 pub fn ci_verdict(workflow: &str, sha: &str) -> verdict::Verdict {
     match token() {
-        Err(_) => verdict::Verdict::NotMeasured("GITEA_TOKEN is not set, so the runs cannot be read".into()),
+        Err(e) => verdict::Verdict::NotMeasured(no_token(&e)),
         Ok(token) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, SERVER, crate::ci_server::REPO, &token);
@@ -261,6 +281,8 @@ mod tests {
             e.text()
         );
         assert!(token_from(Some(String::new())).is_err());
+        let e = token_that_can(None, "write Actions").unwrap_err();
+        assert!(e.text().ends_with("or export a token that can write Actions."), "{e}");
         assert_eq!(token_from(Some("t".into())).unwrap(), "t");
     }
 

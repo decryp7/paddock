@@ -70,8 +70,8 @@ export function indexText(mods) {
 
 /**
  * conformance/paddock.ci.json with `conformance.only` rewritten: every module's id in id order, less `conformance.skip`'s keys.
- * Throws when `skip` is missing, names a check that has no module, or gives no reason, and when `strict` names a check that
- * does not run.
+ * Throws when `skip` is missing or gives no reason, and when `strict` names a check that does not run. A skipped check with no
+ * module may be one that only the Rust host has: `./dev check lists` knows both hosts and takes out an id that neither has.
  */
 export function contractText(text, mods) {
   const json = parseContract(CONTRACT_PATH, text);
@@ -81,9 +81,7 @@ export function contractText(text, mods) {
   if (!skip || typeof skip !== 'object' || Array.isArray(skip)) {
     throw new Error(`${CONTRACT_PATH}: \`conformance.skip\` must be an object of check id to the reason Paddock does not run it`);
   }
-  const ids = new Set(mods.map((m) => m.id));
   for (const [id, why] of Object.entries(skip)) {
-    if (!ids.has(id)) throw new Error(`${CONTRACT_PATH}: \`conformance.skip\` names ${id}, which has no module in conformance/src/checks: remove the entry`);
     if (typeof why !== 'string' || !why.trim()) throw new Error(`${CONTRACT_PATH}: \`conformance.skip.${id}\` needs the reason Paddock does not run it`);
   }
   const only = mods.map((m) => m.id).filter((id) => !(id in skip));

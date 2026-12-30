@@ -24,6 +24,7 @@
 //! Differences from the script, kept on purpose: a bad argument is clap's usage error (exit 2, its own wording); a failed `git
 //! ls-files` or an unreadable file is one `::error::` line and exit 1 (the script threw, exit 1); the old `--write` of the generators'
 //! test fixture never existed in the script and is not added.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 use crate::js_value::js_show;
 use clap::Args;
 use paddock_cli::{CliError, Exit, Report};
@@ -57,7 +58,7 @@ const EXPORT_ARGS: [&str; 8] = [
 /// folder that keeps its SVGs elsewhere.
 pub const EXPORT_DIRS: [(&str, &str); 2] = [
     ("apps/sighter/docs/diagrams", "apps/sighter/docs/images/diagrams/svg"), // its export script is run with out-dir docs/images/diagrams
-    ("docs/images/src/drawio", "docs/images"),                               // integrations.mjs copies the two family drawings out
+    ("docs/images/src/drawio", "docs/images"),                               // the two family drawings
 ];
 
 /// Folders whose `.drawio` files are sources only and have no committed export on purpose.
@@ -324,7 +325,9 @@ pub fn regenerate(drawio: &str, files: &BTreeSet<String>) -> String {
     let dir = dir_of(drawio);
     let name = stem_of(drawio);
     if dir == "docs/images/src/drawio" {
-        return "node docs/images/src/integrations.mjs".to_string();
+        return format!(
+            r#"out=$(mktemp -d) && diagrams/scripts/export-diagrams.sh "$PWD/{dir}" "$out" {name} && cp "$out/svg/{name}.svg" docs/images/{name}.svg"#
+        );
     }
     if let Some(rest) = dir.strip_prefix("apps/")
         && let Some((app, inner)) = rest.split_once('/')
@@ -389,7 +392,17 @@ impl Runtime for Real {
     fn has_xvfb(&self) -> bool {
         let mut cmd = proc_command("sh");
         cmd.args(["-c", "command -v xvfb-run"]);
-        run_bounded(cmd, Limits::hang_guarded()).is_ok_and(|o| o.success())
+        let asked = run_bounded(cmd, Limits::hang_guarded());
+        // It either ended by itself, or there is no answer.
+        let asked = asked.map_err(|e| e.to_string()).and_then(|o| match o.outcome {
+            Outcome::Exited(s) => Ok(s.success()),
+            other => Err(format!("the question did not end by itself ({other:?})")),
+        });
+        crate::log_text::or_warn(
+            asked,
+            "svg-drift: whether xvfb-run is installed is not known, so draw.io starts without it",
+        )
+        .unwrap_or(false)
     }
 
     fn run(&self, program: &str, args: &[String]) -> Ran {
@@ -620,13 +633,24 @@ pub fn check(rt: &dyn Runtime, s: &Settings, out: &mut dyn FnMut(&str)) -> Exit 
             ));
             return Exit::Failure;
         }
-        let made: BTreeSet<String> = std::fs::read_dir(&target)
-            .map(|d| {
-                d.filter_map(|e| e.ok())
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let made: BTreeSet<String> = match crate::look::listing(&target) {
+            Ok(all) => all.iter().map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
+            Err(e) => {
+                out(&err_line(
+                    dir,
+                    &format!(
+                        "svg-drift: what draw.io wrote for {dir} is not known: {} cannot be read: {e}. Fix: {}.",
+                        target.display(),
+                        match &s.keep {
+                            Some(_) => "make the folder of --keep readable, or name another one",
+                            // The scratch folder is gone when this is read.
+                            None => "set SVG_DRIFT_TMP to another folder and run it again",
+                        }
+                    ),
+                ));
+                return Exit::Failure;
+            }
+        };
         for (src, svg) in checked.iter().filter(|(src, _)| dir_of(src) == *dir) {
             let name = format!("{}.svg", stem_of(src));
             if !made.contains(&name) {
@@ -695,18 +719,24 @@ pub fn command(a: &SvgDriftArgs) -> Result<Report, CliError> {
     let drawio = a
         .drawio
         .clone()
-        .or_else(|| std::env::var("DRAWIO").ok().filter(|v| !v.is_empty()))
+        .or_else(|| crate::process_env::var("DRAWIO").filter(|v| !v.is_empty()))
         .unwrap_or_else(|| "drawio".to_string());
-    let tmp = std::env::var("SVG_DRIFT_TMP")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| crate::git::state_dir(&root).join("svg-drift"), PathBuf::from);
+    let tmp = crate::process_env::var("SVG_DRIFT_TMP").filter(|v| !v.is_empty()).map_or_else(
+        || {
+            crate::git::state_dir(
+                crate::kept_names::For::NothingKept("one tempfile folder per run, removed on every exit; `SVG_DRIFT_TMP` replaces it"),
+                &root,
+            )
+            .join("svg-drift")
+        },
+        PathBuf::from,
+    );
     let settings = Settings {
         root,
         drawio,
         list: a.list,
         keep: a.keep.clone(),
-        display: std::env::var("DISPLAY").is_ok_and(|d| !d.is_empty()),
+        display: crate::process_env::var("DISPLAY").is_some_and(|d| !d.is_empty()),
         tmp,
     };
     let exit = check(&Real, &settings, &mut |l| println!("{l}"));

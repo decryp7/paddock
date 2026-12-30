@@ -90,6 +90,7 @@ pub fn lock_life(w: &WorktreeInfo, now: u64) -> Option<Life> {
     let head_age = if lock_age.is_none() && w.folder == Folder::There {
         git_at(std::path::Path::new(&w.path))
             .text(&["log", "-1", "--format=%ct", "HEAD"])
+            // conformance: dropped-error — without an age the lock holds, and `Life::describe` says that its age is not known
             .ok()
             .and_then(|t| t.trim().parse::<u64>().ok())
             .map(|c| now.saturating_sub(c))
@@ -100,8 +101,8 @@ pub fn lock_life(w: &WorktreeInfo, now: u64) -> Option<Life> {
 }
 
 /// Why nothing that belongs to the worktree at `dir` may go: a lock that still holds, an agent's claim, or a process in it (`open`: the
-/// paths the processes have open). `None` when it is gone or nobody holds it. What cannot be read is a reason (ER-33). A `land` or
-/// `merge ready-check` run holds a worktree through its lane ([`crate::kept_folders::lanes::hold`]), which the caller takes.
+/// paths the processes have open). `None` when it is gone or nobody holds it. What cannot be read is a reason (ER-33). A `land`
+/// run holds a worktree through its slot ([`crate::kept_folders::land_slots::hold`]), which the caller takes.
 pub fn held_reason(dir: &std::path::Path, open: &[std::path::PathBuf]) -> Option<String> {
     match dir.try_exists() {
         Ok(false) => return None,
@@ -249,6 +250,18 @@ mod tests {
         // Not measured is never gone (ER-33).
         assert_eq!(life(Some(&n), Some(5), None, &|_| Presence::Unknown), Life::Alive);
         assert!(Life::Gone.releasable() && !Life::Alive.releasable());
+    }
+
+    /// Nobody can look at the worktree (a name with a zero byte), or git can't say whose it is: what belongs to it stays. One that is gone
+    /// holds nothing.
+    #[test]
+    fn a_worktree_of_which_nobody_can_say_whether_it_is_held_holds() {
+        let d = tempfile::tempdir().unwrap();
+        let why = held_reason(std::path::Path::new("a\0b"), &[]).unwrap();
+        assert!(why.contains("whether its worktree is there is not known"), "{why}");
+        let why = held_reason(d.path(), &[]).unwrap();
+        assert!(why.contains("its worktree's repository cannot be read"), "{why}");
+        assert_eq!(held_reason(&d.path().join("gone"), &[]), None);
     }
 
     #[test]

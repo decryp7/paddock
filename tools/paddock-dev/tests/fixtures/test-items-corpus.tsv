@@ -14,3 +14,4 @@ a comment that mentions it	// #[cfg(test)]\nfn prod_r() {}\n	prod_r
 spaces inside the attribute	#[ cfg ( test ) ]\nfn hid_s() {}\nfn prod_t() {}\n	prod_t	hid_s
 two test items, code between and after	#[cfg(test)]\nmod hid_u {}\nfn prod_v() {}\n#[cfg(all(test, unix))]\nfn hid_w() {}\nfn prod_x() {}\n	prod_v,prod_x	hid_u,hid_w
 an astral character before a test item keeps the offsets (UTF-16 against code points)	fn prod_y() {} \u{1F600}\n#[cfg(test)]\nmod hid_z {}\nfn prod_z() {}\n	prod_y,prod_z	hid_z
+a letter of two bytes in names before a test item and in it	fn \u{E9}\u{E9}() {} use prod_1;#[cfg(test)]\nmod \u{E9} { use hid_1;}\nfn prod_2() {}\n	prod_1,prod_2	hid_1

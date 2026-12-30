@@ -9,7 +9,6 @@
 //! - [`contract`]: the run-time contracts built from the tables ([`Contracts::from_tables`]), the kind table
 //!   ([`Kind::policy`]), and [`Grant`], the [`paddock_commands::DialogGrant`] the command guard asks for every call
 //!   from a dialog window.
-//! - [`ts`]: the generated TypeScript (the kind table, and each owner's `dialog-contracts.ts`).
 //! - [`placement`]: where a dialog opens, as pure geometry in physical px: on the parent's monitor (never the primary
 //!   display as such), a remembered offset from the parent only when the whole dialog stays on that monitor's work
 //!   area, shrunk to fit, mixed DPI and negative coordinates included.
@@ -18,9 +17,6 @@
 //!   per OS ([`show_mechanism`]) and the fit rules (`plan_fit`: the cap, the minimum content, a viewer only grows).
 //! - [`registry`]: [`Dialogs`], the open dialog windows by label (`d-<host>-<n>`), with the close-request rules
 //!   (forwarded as Close/Cancel, a required choice kept unless its page does not answer).
-//!
-//! The core is pure Rust with no Tauri dependency; the adapter (`tauri`: window creation, the four commands, the window
-//! events) lives behind the `tauri` feature.
 //!
 //! ```text
 //! use paddock_commands::DialogGrant;
@@ -45,12 +41,10 @@
 
 pub mod contract;
 pub mod edge;
-pub mod expect;
 pub mod placement;
 pub mod registry;
 pub mod size;
 pub mod table;
-pub mod ts;
 pub mod window;
 
 pub use contract::{
@@ -62,34 +56,6 @@ pub use placement::{Bounds, Monitor, Placement, Rect, Remembered, ScreenPosition
 pub use registry::{CloseDecision, Dialogs, OpenDialog, SHOW_DEADLINE, Scheduler, ThreadScheduler};
 pub use table::{DialogTable, Entry, Shape, Width};
 pub use window::{
-    CLOSE_REQUESTED_EVENT, CLOSED_EVENT, DialogClosed, DialogError, DialogErrorCode, DialogInfo,
-    DialogReadyWire, DialogRemeasureEvent, DialogRequest, DialogResult, DialogShown,
-    DialogSizeModeEvent, DialogStart, INPUTS_EVENT, Measure, Parenting, REMEASURE_EVENT,
-    RESULT_EVENT, SHOWN_EVENT, SIZE_MODE_EVENT, ShowMechanism, SizeModeName, Theme, WindowConfig,
-    show_mechanism,
+    DialogError, DialogErrorCode, DialogInfo, DialogRequest, DialogStart, Measure, Parenting,
+    ShowMechanism, Theme, WindowConfig, show_mechanism,
 };
-
-#[cfg(feature = "probe")]
-#[allow(clippy::let_underscore_must_use, reason = "only tests run this")]
-pub mod probe;
-#[cfg(feature = "tauri")]
-pub mod tauri;
-
-paddock_commands::command_table! {
-    /// The dialog layer's commands (`paddock_dialogs::tauri::invoke_handler` serves them; the shell plugin folds them
-    /// into its table). [`BASE_COMMANDS`] are the ones every dialog contract includes.
-    pub static COMMANDS;
-    /// Opens a dialog window for the calling window (a dialog may open a dialog of its own).
-    Mutation [MAIN | DIALOG] limit 9 * paddock_commands::MIB => tauri::dialog_open,
-    /// The calling dialog's start data.
-    Query [DIALOG] => tauri::dialog_take_input,
-    /// Closes the calling dialog with its result.
-    Mutation [DIALOG] limit 2 * paddock_commands::MIB => tauri::dialog_close,
-    /// The calling dialog's page measured itself: sizes its window, makes the minimum content the OS minimum, shows it.
-    Quiet [DIALOG] => tauri::dialog_ready,
-    /// Refits the calling dialog to a new measure.
-    Quiet [DIALOG] => tauri::dialog_measure,
-}
-
-#[cfg(test)]
-mod generated;

@@ -1,5 +1,5 @@
 //! The test-run guard reads only what a test run carries (ER-14, ER-33). Throttle and the shim once gave every command they run its share of
-//! the cores, `RUST_TEST_THREADS` included (they set none now, but a caller may); a `./dev merge ready-check` run under them was
+//! the cores, `RUST_TEST_THREADS` included (they set none now, but a caller may); a real `./dev merge` command run under them was
 //! then taken for a test and refused the real CI server ("a test reached the real CI server", 8 branches not measured after train bl).
 //! The guard is read here from an integration test, where the library is not a `cfg(test)` build, so the environment alone decides.
 #![allow(clippy::unwrap_used, clippy::expect_used)]

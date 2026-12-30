@@ -12,7 +12,7 @@ pub(crate) struct Args {
     /// The commits, as `<base>..<tip>`.
     #[arg(long)]
     range: Option<String>,
-    /// Every file in the folder, too, ignored build output included: for a clean checkout, as CI's job has one.
+    /// Every file of the commit that is checked out, too. What is not committed is not searched.
     #[arg(long)]
     tree: bool,
     /// First show, on a planted value, that the search can find one.
@@ -29,7 +29,7 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     if let Err(e) = &done
         && e.exit == Exit::NotMeasured
     {
-        let _ = writeln!(io.err, "::error::{}", e.message);
+        paddock_cli::note(io.err, &format!("::error::{}", e.message));
     }
     Flow::Report(done)
 }

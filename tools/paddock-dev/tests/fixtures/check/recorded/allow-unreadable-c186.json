@@ -3,7 +3,7 @@
   {
    "check": "C186",
    "severity": "error",
-   "rule": 62,
+   "rule": 0,
    "file": "x/bad.rs",
    "line": 1,
    "message": "names a development machine (a disk); a new or moved machine must work by configuration alone (ER-62)",
@@ -12,7 +12,7 @@
   {
    "check": "C186",
    "severity": "error",
-   "rule": 62,
+   "rule": 0,
    "file": "x/bad.rs",
    "line": 2,
    "message": "names a development machine (an address); a new or moved machine must work by configuration alone (ER-62)",
@@ -21,7 +21,7 @@
   {
    "check": "C186",
    "severity": "error",
-   "rule": 62,
+   "rule": 0,
    "file": "x/bad.yml",
    "line": 1,
    "message": "not measured: x/bad.yml could not be read, so a machine or server name in it cannot be seen",

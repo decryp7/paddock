@@ -447,8 +447,8 @@ D1a is not taken. The wording below keeps the options as they were put to the us
 - Rule 50 (i) gets its mechanism; ER-12 breaches in five Playwright configs are fixed on the way.
 - Rule 54 is amended (D13 accepted): `docs/rules.md` rule 54 (c).
 - ADR 0060's gate register gains `inputs` and `where` per check; the planner reads them.
-- ADR 0025 §8 ("one job per Linux host") is superseded for Linux by ADR 0074 WP-B3 and, if D4's spike passes, the cache
-  service.
+- ADR 0025 §8 ("one job per Linux host") does not hold for Linux: several jobs run at once. ADR 0074 WP-B3, named here first, is withdrawn
+  (decision 917). What holds: ADR 0111 (no writable folder is shared between jobs that run at the same time) and the shared compile cache on S3 ([amendment to 0014](amendments/0014-rustfs-s3-default-sccache-2026-11-22.md)).
 - `docs/benchmarks.md` carries the CI baseline and each phase's results; `./dev ci timings` replaces ad hoc scripts.
 
 ## 12. Alternatives considered

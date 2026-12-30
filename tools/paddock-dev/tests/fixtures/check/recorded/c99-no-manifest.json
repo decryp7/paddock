@@ -1,0 +1,22 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C99"
+ ],
+ "findings": [
+  {
+   "check": "C99",
+   "severity": "error",
+   "rule": 72,
+   "file": ".",
+   "line": 1,
+   "message": "not measured: no Cargo.toml was found, so the manifest scan read nothing",
+   "fix": "Run the check from the app or repository root, or state \"no Rust\" by leaving `cargo` out of paddock.ci.json.",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

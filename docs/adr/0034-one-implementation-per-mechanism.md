@@ -5,10 +5,10 @@
   the entry guard, the wiring kind and register fixes; round 2 added the copies found in `ui/`, the narrowed tray
   entries, the approver on date moves and the exact commands.
 - Amended 2026-11-11 (user): see rule 55(d) in `docs/rules.md`: a reached delete-by is a warning and no longer refuses a tag.
-- Amended (accepted 2026-11-09 by the user): [ADR 0075](0075-copy-waivers-are-data-bound-to-the-landing-unit.md)
-  replaces the `Copies-waived:`, `Copies-removed:` and `Copies-date:` trailers of §3 with records in
-  `docs/known-copies.d/`, bound to the unit (the commits a branch brings to the line it lands on) instead of the commit,
-  and amends mode b and the entry guard accordingly. §3's trailers keep applying until ADR 0075's cutover (§5).
+- The trailers of §3 are gone (user, 2026-11-12): rule 55 in `docs/rules.md` says what holds, and the register is a to-do list. [ADR 0075](0075-copy-waivers-are-data-bound-to-the-landing-unit.md)
+  was to replace them with records; it is withdrawn (decision 917), and `docs/known-copies.d/` was never made.
+- State on 28 December 2026: C58 is built and checks the register itself (`tools/paddock-dev/src/check/c58.rs`). The check of a change in §3, that one
+  touched copy brings the others, was never built (decision 299); the reviewer looks for it (rule 55 (e)).
 - Date: 2026-10-31
 - Related: rule 40 / ER-21 (recurring bugs mean a missing design rule), rules 39, 42 and 43 / ER-22 (share first, shared
   behaviour tested once), rule 1 (one release at a time, the shared-code freeze), rule 50 (CI runs only what a change

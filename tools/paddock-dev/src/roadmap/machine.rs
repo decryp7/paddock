@@ -1,4 +1,5 @@
-//! What this machine sees of a repository without the landing's own code.
+//! What this machine sees of a repository. One answer is the landing's own ([`Merges`]): whoever makes a [`Machine`] hands it in, because this
+//! module stands below the landing (`layers.toml`).
 //!
 //! **Cost (rule 85).** One `for-each-ref` for all branches, one `git grep` for all files, one `git log` for a decision record; texts come
 //! from the shared object reader. Only the comparison by content costs one `git cherry` for a branch, and the roadmap asks it for the few
@@ -13,22 +14,50 @@ use devkit_roadmap::{Branch, Line, Record, Seen, Sight, Text};
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
+/// Whether the branch is only at a pure merge of main into its cleared commit: `land::real::merges_cleared`.
+pub type Merges = fn(&Repo, Cleared<'_>) -> Seen<bool>;
+
+/// What [`Merges`] is asked.
+#[derive(Debug, Clone, Copy)]
+pub struct Cleared<'a> {
+    /// The branch.
+    pub branch: &'a str,
+    /// The commit that a review cleared.
+    pub cleared: &'a str,
+    /// The commit the branch is at now.
+    pub at: &'a str,
+    /// The commit of the main branch.
+    pub main: &'a str,
+}
+
+/// What this machine last saw of the server.
+struct Server {
+    /// The commit of its main branch; `None`: it has none here.
+    main: Seen<Option<String>>,
+    /// How many minutes ago it was read.
+    read: Seen<u64>,
+}
+
 /// The eyes of the roadmap on this machine.
 pub struct Machine {
     /// The repository.
     pub repo: Repo,
     git: Git<'static>,
+    merges: Merges,
     main: OnceCell<Seen<String>>,
+    server: OnceCell<Server>,
     lost: OnceCell<Seen<BTreeMap<String, (Listed, bool)>>>,
 }
 
 impl Machine {
     /// The eyes on `repo`; nothing is read yet.
-    pub fn new(repo: Repo) -> Machine {
+    pub fn new(repo: Repo, merges: Merges) -> Machine {
         Machine {
             git: repo.git(),
             repo,
+            merges,
             main: OnceCell::new(),
+            server: OnceCell::new(),
             lost: OnceCell::new(),
         }
     }
@@ -47,6 +76,17 @@ impl Machine {
             })
             .as_deref()
             .map_err(Clone::clone)
+    }
+
+    fn server(&self) -> &Server {
+        self.server.get_or_init(|| Server {
+            main: self.git.commit_id(REMOTE_MAIN),
+            read: self.repo.last_read().map(|at| {
+                let now = paddock_env::clock::SystemClock.system_time();
+                // A clock that was set back shows a moment that is still to come: that is just now.
+                now.duration_since(at).unwrap_or_default().as_secs() / 60
+            }),
+        })
     }
 
     /// The branches with commits that are not on main, by name; of one that is here and on the server the newer, with whether the
@@ -105,6 +145,26 @@ impl Sight for Machine {
         }
     }
 
+    /// The same answer `./dev land` gives: the branch is at the cleared commit, or at a pure merge of main into it.
+    fn holds(&self, branch: &str, head: &str) -> Seen<bool> {
+        let git = &self.git;
+        let read = |what: &str| git.commit_id(what)?.ok_or_else(|| format!("{what} is not known here"));
+        let at = read(&format!("refs/remotes/origin/{branch}"))?;
+        if at.starts_with(head) {
+            return Ok(true);
+        }
+        let main = read(REMOTE_MAIN)?;
+        (self.merges)(
+            &self.repo,
+            Cleared {
+                branch,
+                cleared: head,
+                at: &at,
+                main: &main,
+            },
+        )
+    }
+
     fn branches(&self) -> Seen<Vec<Branch>> {
         let of = |(b, pushed): &(Listed, bool)| Branch {
             name: b.name.clone(),
@@ -151,8 +211,7 @@ impl Sight for Machine {
         args.extend(left_out.iter().map(String::as_str));
         // Exit 1 is git's "no such line".
         let found = self.git.bytes_or_none(&args).map_err(|e| e.to_string())?;
-        let found = String::from_utf8_lossy(&found);
-        Ok(found.lines().filter_map(|l| read_line(l, main)).collect())
+        lines_in(&String::from_utf8_lossy(&found), main)
     }
 
     fn records(&self, places: &[String]) -> (Vec<Text>, Vec<String>) {
@@ -219,33 +278,44 @@ impl Sight for Machine {
     }
 
     fn facts(&self) -> Vec<String> {
-        let mut facts = Vec::new();
-        match self.git.commit_id(REMOTE_MAIN) {
-            Ok(Some(main)) => facts.push(format!("main {}", main.get(..10).unwrap_or(&main))),
-            Ok(None) => {}
-            Err(why) => facts.push(format!("main is not known: {why}")),
-        }
-        let clock = paddock_env::clock::SystemClock;
-        facts.push(
-            match self
-                .repo
-                .last_read()
-                .map(|at| clock.system_time().duration_since(at).unwrap_or_default().as_secs() / 60)
-            {
-                Ok(minutes @ 0..=119) => format!("server last read {minutes} min ago"),
-                Ok(minutes) => format!("server last read {} h ago", minutes / 60),
-                Err(why) => format!("when the server was last read is not known: {why}"),
-            },
-        );
-        facts
+        let server = self.server();
+        // What failed stands in `unread`.
+        let main = server
+            .main
+            .iter()
+            .flatten()
+            .map(|main| format!("main {}", main.get(..10).unwrap_or(main)));
+        let read = server.read.iter().map(|minutes| match minutes {
+            0..=119 => format!("server last read {minutes} min ago"),
+            _ => format!("server last read {} h ago", minutes / 60),
+        });
+        main.chain(read).collect()
     }
 
     fn unread(&self) -> Vec<String> {
-        vec!["CI".into()]
+        let server = self.server();
+        let mut unread = vec!["CI (this command does not ask the server for its runs)".to_string()];
+        unread.extend(server.main.as_ref().err().map(|why| format!("the main branch ({why})")));
+        unread.extend(
+            server
+                .read
+                .as_ref()
+                .err()
+                .map(|why| format!("when the server was last read ({why})")),
+        );
+        unread
     }
 }
 
-/// One line of `git grep -nz <rev>`: `<rev>:<file>`, the number and the text, each behind a NUL.
+/// The lines of a `git grep`. One that cannot be read is no line less: the search would say "not written anywhere".
+fn lines_in(answer: &str, rev: &str) -> Seen<Vec<Line>> {
+    answer
+        .lines()
+        .map(|l| read_line(l, rev).ok_or_else(|| format!("git grep answered {l:?}, which is not a file, a number and a line")))
+        .collect()
+}
+
+/// One line of `git grep -nIiFz <rev>`: `<rev>:<file>`, the number and the text, with a zero byte between them.
 fn read_line(line: &str, rev: &str) -> Option<Line> {
     let mut parts = line.splitn(3, '\0');
     let file = parts.next()?.strip_prefix(rev)?.strip_prefix(':')?;
@@ -254,4 +324,25 @@ fn read_line(line: &str, rev: &str) -> Option<Line> {
         line: parts.next()?.parse().ok()?,
         text: parts.next()?.into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lines_in;
+
+    #[test]
+    fn a_line_of_git_that_cannot_be_read_ends_the_search() {
+        let good = "abc:docs/a.md\u{0}3\u{0}the text\u{0}more\n";
+        let read = lines_in(good, "abc").unwrap();
+        assert_eq!(
+            (read[0].file.as_str(), read[0].line, read[0].text.as_str()),
+            ("docs/a.md", 3, "the text\u{0}more")
+        );
+        assert!(lines_in("", "abc").unwrap().is_empty());
+        // With `grep.column`, with colours, and without the number.
+        for bad in ["abc:a.md\u{0}3:7\u{0}x", "\u{1b}[35mabc:a.md\u{1b}[m\u{0}3\u{0}x", "abc:a.md\u{0}x"] {
+            let told = lines_in(&format!("{good}{bad}\n"), "abc").err().unwrap();
+            assert!(told.contains("which is not a file, a number and a line"), "{told}");
+        }
+    }
 }

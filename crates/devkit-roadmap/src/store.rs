@@ -4,16 +4,20 @@
 //! two writers in two processes take turns whatever they are. The last committed version is the good one: a broken hand edit or a file
 //! that was cut is judged against it, and a view then shows it.
 
+use crate::beside::Merge;
+use crate::cards::LongNotes;
 use crate::entry::Entry;
 use crate::format::{Problem, parse, render};
+use crate::landing_times::{BY_COMMAND, HAND_EDIT};
+use crate::merges;
 use crate::roadmap::{Refusal, Roadmap};
 use crate::settings::Settings;
-use crate::sight::Text;
+use crate::sight::{Seen, Text};
 use crate::time::Now;
 use paddock_env::{There, there};
 use paddock_proc::waiting_lock::{LockWait, NamedLock, NotTaken};
 use paddock_proc::{Limits, Outcome, Output};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,6 +30,8 @@ pub const OPEN_FILE: &str = "roadmap.toml";
 pub const DONE_FILE: &str = "roadmap-done.toml";
 /// The settings; it may be missing.
 pub const SETTINGS_FILE: &str = "settings.toml";
+/// The merges that landings made; it may be missing.
+pub const MERGES_FILE: &str = "roadmap-landings.toml";
 /// The folder of the long texts, one `<number>.md` for an entry.
 pub const NOTES_FOLDER: &str = "notes";
 
@@ -270,7 +276,10 @@ impl Store {
                 "Use it, or name another folder.",
             )));
         }
-        self.replace(&Roadmap::default(), &Texts::default(), "start the roadmap")
+        self.replace(
+            &entries(&Texts::default(), &Roadmap::default()),
+            "start the roadmap",
+        )
     }
 
     /// The roadmap as it is. Changes nothing. Files that look broken are read once more under the lock: another command may stand
@@ -347,6 +356,23 @@ impl Store {
         tell: &mut dyn FnMut(&str),
         change: impl FnOnce(&mut Roadmap, &Settings) -> Result<Vec<String>, Refusal>,
     ) -> Result<Written, Error> {
+        self.write_landing(what, now, tell, &[], change)
+    }
+
+    /// As [`Store::write`], and writes the merges of a landing down in the same commit, also when no entry changes. A file of merges that
+    /// can't be read stays as it is, and [`Written::said`] tells it: no landing fails over it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::write`].
+    pub fn write_landing(
+        &self,
+        what: &str,
+        now: &Now,
+        tell: &mut dyn FnMut(&str),
+        merges: &[Merge],
+        change: impl FnOnce(&mut Roadmap, &Settings) -> Result<Vec<String>, Refusal>,
+    ) -> Result<Written, Error> {
         self.need_roadmap()?;
         let _lock = self.lock()?;
         let mut status = self.status()?;
@@ -359,7 +385,7 @@ impl Store {
         let mut committed = false;
         if !status.own.is_empty() {
             let edit = self.hand_edit(&roadmap)?;
-            self.commit(&status.own, &format!("hand edit: {edit}"), true)?;
+            self.commit(&status.own, &format!("{HAND_EDIT}{edit}"), true)?;
             tell(&format!("a hand edit was committed first: {edit}"));
             status.own.clear();
             committed = true;
@@ -373,14 +399,24 @@ impl Store {
                 fault.next,
             )));
         }
+        let mut files = Vec::new();
         if roadmap != before {
+            files.extend(entries(&texts, &roadmap));
+        }
+        match self.with_merges(merges) {
+            Ok(new) => files.extend(new),
+            Err(why) => said.push(format!(
+                "how the merges of this landing went is not written down: {why}"
+            )),
+        }
+        if !files.is_empty() {
             // An editor takes no lock: what it saved since the first look must not be written over.
             if self.working()? != texts {
                 return Err(Error::Busy(
                     "Someone saved the files by hand at this moment".into(),
                 ));
             }
-            self.replace(&roadmap, &texts, what)?;
+            self.replace(&files, what)?;
             committed = true;
         }
         Ok(Written {
@@ -402,6 +438,39 @@ impl Store {
     /// The file is there and cannot be read.
     pub fn long_note(&self, id: u32) -> Result<Option<String>, Error> {
         read_file(&self.folder.join(NOTES_FOLDER).join(format!("{id}.md")))
+    }
+
+    /// The long notes of all entries.
+    pub fn long_notes(&self) -> LongNotes {
+        let folder = self.folder.join(NOTES_FOLDER);
+        let unread = |e: std::io::Error| format!("{} cannot be read: {e}", folder.display());
+        let items = match std::fs::read_dir(&folder) {
+            Ok(items) => items,
+            // No entry has a long note yet.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) => return Err(unread(e)),
+        };
+        let mut notes = BTreeMap::new();
+        for item in items {
+            let path = item.map_err(unread)?.path();
+            let id = path.file_name().and_then(|n| n.to_str()).and_then(note_of);
+            let Some(id) = id else { continue };
+            let text = match std::fs::metadata(&path).map(|m| m.len()) {
+                Ok(size) if size > LONGEST_NOTE => {
+                    Err(format!("it has over {} MB", LONGEST_NOTE >> 20))
+                }
+                // conformance: dropped-error — the file is read next, and that says why it cannot be
+                _ => match read_file(&path) {
+                    Ok(Some(text)) => Ok(text),
+                    Ok(None) => Err("it was there and is gone".into()),
+                    Err(Error::Failed(r) | Error::Refused(r)) => Err(r.why),
+                    Err(Error::Broken(p)) => Err(p.what),
+                    Err(Error::Busy(who)) => Err(who),
+                },
+            };
+            notes.insert(id, text);
+        }
+        Ok(notes)
     }
 
     /// The texts to search beside the entries: the files `*.md` in the folder of the long notes and in each of `more` (from
@@ -559,6 +628,8 @@ impl Store {
     fn status(&self) -> Result<Status, Error> {
         let text = self
             .git(&[
+                // It writes no new index: one that is ended meanwhile would leave the lock of it.
+                "--no-optional-locks",
                 "status",
                 "--porcelain=v1",
                 "-z",
@@ -675,33 +746,57 @@ impl Store {
             }
         }
         if parts.is_empty() {
-            parts.push("no entry changed (order, settings or notes)".into());
+            parts.push("no entry changed (order, settings, notes or landings)".into());
         }
         Ok(parts.join(", "))
     }
 
-    /// Replaces the two files and commits them. When that fails, what this command wrote is taken back; a file that someone saved by hand
-    /// meanwhile stays as he saved it.
-    fn replace(&self, map: &Roadmap, before: &Texts, what: &str) -> Result<(), Error> {
-        let (open, done) = (render(map.open()), render(map.finished()));
-        // The finished ones first: if the machine stops between the two, an entry is there twice, which the next command names, and
-        // never gone.
-        let made = self
-            .swap(DONE_FILE, before.done.as_deref(), Some(&done))
-            .and_then(|()| self.swap(OPEN_FILE, before.open.as_deref(), Some(&open)))
-            .and_then(|()| self.commit(&[OPEN_FILE.into(), DONE_FILE.into()], what, false));
+    /// The file of the merges with `new` in it, as it was and as it will be; `None` when nothing is new.
+    fn with_merges(&self, new: &[Merge]) -> Result<Option<Change>, String> {
+        if new.is_empty() {
+            return Ok(None);
+        }
+        if let Some(fault) = new.iter().find_map(merges::fault) {
+            return Err(fault);
+        }
+        let (old, all) = self.read_merges()?;
+        let text = merges::render(&merges::with(all, new));
+        Ok((old.as_ref() != Some(&text)).then_some((MERGES_FILE, old, text)))
+    }
+
+    fn read_merges(&self) -> Result<(Option<String>, Vec<Merge>), String> {
+        let text = read_file(&self.folder.join(MERGES_FILE)).map_err(|e| match e {
+            Error::Broken(problem) => problem.to_string(),
+            other => other.to_string(),
+        })?;
+        let all = text.as_deref().map(merges::parse).transpose();
+        let all = all.map_err(|problem| problem.to_string())?;
+        Ok((text, all.unwrap_or_default()))
+    }
+
+    /// The merges that landings made, the oldest first. No file is none; one that can't be read is "not known", with the file and the line.
+    pub fn merges(&self) -> Seen<Vec<Merge>> {
+        self.read_merges().map(|(_, all)| all)
+    }
+
+    /// Replaces the files in their order and commits them. When that fails, what this command wrote is taken back; a file that someone
+    /// saved by hand meanwhile stays as he saved it.
+    fn replace(&self, files: &[Change], what: &str) -> Result<(), Error> {
+        let names: Vec<String> = files.iter().map(|(name, ..)| name.to_string()).collect();
+        let made = files
+            .iter()
+            .try_for_each(|(name, old, new)| self.swap(name, old.as_deref(), Some(new)))
+            .and_then(|()| self.commit(&names, what, false));
         let Err(why) = made else { return Ok(()) };
         let mut kept = Vec::new();
-        for (name, old, new) in [
-            (DONE_FILE, before.done.as_deref(), done.as_str()),
-            (OPEN_FILE, before.open.as_deref(), open.as_str()),
-        ] {
+        for (name, old, new) in files {
+            let old = old.as_deref();
             match self.swap(name, Some(new), old) {
                 Ok(()) => {}
                 // It was not reached, or someone saved it: then his text is the newer one.
                 Err(Error::Busy(_)) => {
                     if read_file(&self.folder.join(name))?.as_deref() != old {
-                        kept.push(name);
+                        kept.push(*name);
                     }
                 }
                 Err(e) => {
@@ -709,7 +804,7 @@ impl Store {
                         format!(
                             "The change was not committed, and {name} could not be put back ({e})"
                         ),
-                        "Take both files back with git.",
+                        "Take the files back with git.",
                     ));
                 }
             }
@@ -752,7 +847,7 @@ impl Store {
     /// clears a change that was staged and then taken back; git calls that folder changed and refuses to commit it.
     fn commit(&self, files: &[String], what: &str, even_empty: bool) -> Result<(), Error> {
         let what: String = what.chars().take(MOST_IN_A_SUBJECT).collect();
-        let message = format!("chore(roadmap): {what}");
+        let message = format!("{BY_COMMAND}{what}");
         let run = |first: &[&str], files: &[&str]| {
             let mut args = first.to_vec();
             args.push("--");
@@ -785,17 +880,40 @@ impl Store {
 }
 
 /// The most characters of a commit's text after its prefix.
-const MOST_IN_A_SUBJECT: usize = 80;
+pub(crate) const MOST_IN_A_SUBJECT: usize = 80;
 
-/// Whether the tool commits this file of the folder: the two files, the settings and the long notes of an entry.
+/// A file of the folder: its name, its text before and its text now.
+type Change = (&'static str, Option<String>, String);
+
+/// The two files of the entries as they were and as `map` makes them. The finished ones first: if the machine stops between the two, an
+/// entry is there twice, which the next command names, and never gone.
+fn entries(before: &Texts, map: &Roadmap) -> [Change; 2] {
+    [
+        (DONE_FILE, before.done.clone(), render(map.finished())),
+        (OPEN_FILE, before.open.clone(), render(map.open())),
+    ]
+}
+
+/// Whether the tool commits this file of the folder: the two files, the settings, the merges and the long notes of an entry.
 fn is_own(name: &str) -> bool {
-    let note = |name: &str| {
-        name.strip_prefix(NOTES_FOLDER)
-            .and_then(|n| n.strip_prefix('/'))
-            .and_then(|n| n.strip_suffix(".md"))
-            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-    };
-    [OPEN_FILE, DONE_FILE, SETTINGS_FILE].contains(&name) || note(name)
+    let inside = name
+        .strip_prefix(NOTES_FOLDER)
+        .and_then(|n| n.strip_prefix('/'));
+    [OPEN_FILE, DONE_FILE, SETTINGS_FILE, MERGES_FILE].contains(&name)
+        || inside.and_then(digits_of).is_some()
+}
+
+/// The digits in the name of a file `<number>.md`.
+fn digits_of(name: &str) -> Option<&str> {
+    let digits = name.strip_suffix(".md")?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
+}
+
+/// The entry whose long note the file `name` of the notes folder is.
+pub(crate) fn note_of(name: &str) -> Option<u32> {
+    let id: u32 = digits_of(name)?.parse().ok()?;
+    // `007.md` is no file that anything reads.
+    (name == format!("{id}.md")).then_some(id)
 }
 
 /// Reads and judges the three texts together.
@@ -883,12 +1001,18 @@ fn why_not(out: &Output) -> String {
     }
 }
 
-/// The first line of what git printed, without its prefix.
+/// The first line of what git printed, without its prefix. A warning is passed over when anything stands behind it: it often comes before
+/// the error and has nothing to do with it.
 fn first_words(stderr: &str, stdout: &str) -> String {
     let line = |text: &str| {
-        text.lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty() && !l.starts_with("hint:") && !l.starts_with("To "))
+        let lines = || {
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with("hint:") && !l.starts_with("To "))
+        };
+        lines()
+            .find(|l| !l.starts_with("warning: "))
+            .or_else(|| lines().next())
             .map(|l| {
                 l.trim_start_matches("fatal: ")
                     .trim_start_matches("error: ")
@@ -903,6 +1027,28 @@ fn first_words(stderr: &str, stdout: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A commit that could not be signed: the warning about line ends came first and has nothing to do with it.
+    #[test]
+    fn gits_error_is_told_and_not_the_warning_before_it() {
+        let warned = "warning: in the working copy of 'a', LF will be replaced by CRLF";
+        for (said, told) in [
+            ("fatal: no key\nerror: gpg failed", "no key"),
+            (&*format!("{warned}\nerror: gpg failed"), "gpg failed"),
+            (
+                &*format!("{warned}\nPlease tell me who you are"),
+                "Please tell me who you are",
+            ),
+            (
+                "hint: look\n ! [rejected] main\nerror: failed to push",
+                "! [rejected] main",
+            ),
+            (warned, warned),
+            ("", "on the output"),
+        ] {
+            assert_eq!(first_words(said, "on the output"), told, "{said:?}");
+        }
+    }
 
     #[test]
     fn a_git_of_which_nobody_knows_whether_it_had_stopped_is_not_said_to_have_stopped() {

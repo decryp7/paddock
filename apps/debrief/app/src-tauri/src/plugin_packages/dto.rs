@@ -1,5 +1,4 @@
-//! The wire types of third-party plugins (camelCase JSON, generated into `app/src/app/core/generated/plugins.ts`
-//! and re-exported by `api.types.ts`).
+//! The wire types of third-party plugins (camelCase JSON).
 
 use crate::{CmdError, ErrorCode};
 use debrief_plugin_api::manifest::{Permission, PermissionRequest};
@@ -7,7 +6,6 @@ use debrief_plugin_package::{PackageError, SignatureStatus};
 use serde::{Deserialize, Serialize};
 
 /// A right a plugin asks for (mirrors `debrief_plugin_api::manifest::Permission`).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PermissionDto {
@@ -48,7 +46,6 @@ impl From<PermissionDto> for Permission {
 }
 
 /// A permission, why the plugin wants it, and what the user is asked to allow.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionRequestDto {
@@ -70,7 +67,6 @@ impl From<&PermissionRequest> for PermissionRequestDto {
 }
 
 /// Who signed a package.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SignatureKind {
@@ -83,7 +79,6 @@ pub enum SignatureKind {
 }
 
 /// A package's signature as the user sees it.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignatureDto {
@@ -126,7 +121,6 @@ impl SignatureDto {
 }
 
 /// What installing over an installed version changes.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateDto {
@@ -139,7 +133,6 @@ pub struct UpdateDto {
 }
 
 /// Why a package cannot be installed (the same `code` as the error `plugin_package_install` would give).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RefusalDto {
@@ -158,7 +151,6 @@ impl From<&PackageError> for RefusalDto {
 }
 
 /// A package the user is about to install: who made it, what it asks for, and whether it can be installed.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackageReviewDto {
@@ -185,7 +177,6 @@ pub struct PackageReviewDto {
 }
 
 /// The state of an installed plugin in this run.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum InstalledState {
@@ -204,7 +195,6 @@ pub enum InstalledState {
 }
 
 /// An installed third-party plugin.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledPluginDto {
@@ -225,12 +215,10 @@ pub struct InstalledPluginDto {
     /// Why it is unavailable or quarantined.
     pub problem: Option<String>,
     /// Milliseconds since the Unix epoch.
-    #[cfg_attr(test, ts(type = "number"))]
     pub installed_at_ms: u64,
 }
 
 /// A plugin whose record cannot be read.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DamagedPluginDto {
@@ -239,7 +227,6 @@ pub struct DamagedPluginDto {
 }
 
 /// Every installed third-party plugin.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledPluginsDto {
@@ -280,27 +267,4 @@ pub fn cmd_error(e: PackageError) -> CmdError {
         err = err.hint(h);
     }
     err
-}
-
-/// The TypeScript of these types (`plugins.ts`, see `generated_types`).
-#[cfg(test)]
-pub fn generated(header: &str) -> String {
-    use ts_rs::TS;
-    let decls = [
-        PermissionDto::decl(),
-        PermissionRequestDto::decl(),
-        SignatureKind::decl(),
-        SignatureDto::decl(),
-        UpdateDto::decl(),
-        RefusalDto::decl(),
-        PackageReviewDto::decl(),
-        InstalledState::decl(),
-        InstalledPluginDto::decl(),
-        DamagedPluginDto::decl(),
-        InstalledPluginsDto::decl(),
-    ];
-    format!(
-        "{header}{}",
-        decls.iter().map(|d| format!("export {d}\n")).collect::<Vec<_>>().join("\n")
-    )
 }

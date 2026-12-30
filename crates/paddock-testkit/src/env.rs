@@ -3,6 +3,7 @@
 use crate::scratch::Scratch;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -17,6 +18,33 @@ pub fn env_lock() -> EnvLock {
         _guard: guard,
         saved: Vec::new(),
     }
+}
+
+/// The variables that say where a person's home folder is and what stands in it, on every system, for a home at `home`.
+pub(crate) fn home_vars(home: &Path) -> [(&'static str, PathBuf); 8] {
+    [
+        ("HOME", home.to_path_buf()),
+        ("USERPROFILE", home.to_path_buf()),
+        ("APPDATA", home.join("AppData/Roaming")),
+        ("LOCALAPPDATA", home.join("AppData/Local")),
+        ("XDG_CONFIG_HOME", home.join(".config")),
+        ("XDG_DATA_HOME", home.join(".local/share")),
+        ("XDG_CACHE_HOME", home.join(".cache")),
+        ("XDG_STATE_HOME", home.join(".local/state")),
+    ]
+}
+
+/// An environment of a home folder at `home` and nothing else, for code that takes its environment as a map. A map without a home is no
+/// environment without one: `run` then asks the user database, and finds the settings of the person whose computer this is.
+///
+/// # Panics
+///
+/// When `home` is not Unicode.
+pub fn home_env(home: &Path) -> HashMap<String, String> {
+    let text = |path: PathBuf| path.into_os_string().into_string().unwrap();
+    home_vars(home)
+        .map(|(name, path)| (name.to_string(), text(path)))
+        .into()
 }
 
 /// Holds the environment lock; every variable changed through it is restored, in reverse order, when it drops.
@@ -64,21 +92,13 @@ impl EnvLock {
     pub fn hermetic(&mut self, scratch: &Scratch) {
         let home = scratch.home();
         let tmp = scratch.tmp();
-        let vars: [(&str, std::path::PathBuf); 12] = [
-            ("HOME", home.clone()),
-            ("USERPROFILE", home.clone()),
-            ("APPDATA", home.join("AppData/Roaming")),
-            ("LOCALAPPDATA", home.join("AppData/Local")),
-            ("XDG_CONFIG_HOME", home.join(".config")),
-            ("XDG_DATA_HOME", home.join(".local/share")),
-            ("XDG_CACHE_HOME", home.join(".cache")),
-            ("XDG_STATE_HOME", home.join(".local/state")),
+        let vars = [
             ("XDG_RUNTIME_DIR", home.join(".run")),
             ("TMPDIR", tmp.clone()),
             ("TEMP", tmp.clone()),
             ("TMP", tmp),
         ];
-        for (k, v) in vars {
+        for (k, v) in home_vars(&home).into_iter().chain(vars) {
             self.set(k, v);
         }
     }

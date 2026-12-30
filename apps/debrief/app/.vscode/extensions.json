@@ -1,4 +1,0 @@
-{
-  // The repository root's .vscode/extensions.json lists the full set (Rust, debugging, Tauri).
-  "recommendations": ["angular.ng-template", "esbenp.prettier-vscode"]
-}

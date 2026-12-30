@@ -2,8 +2,9 @@
 //! Whether Debrief runs elevated is answered by the tools plugin's `elevation`
 //! tool; restarting elevated is the shell's (it owns the process).
 
+use crate::app::App;
 use crate::windows::CurrentWindow;
-use crate::{err, AppState, CmdResult, State};
+use crate::{err, AppState, CmdResult};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -44,12 +45,7 @@ pub struct ElevationInfo {
 /// Asks the `elevation` tool; without it (safe mode, plugin disabled or
 /// quarantined) the shell checks its own process token, so "Restart as
 /// administrator" is not offered to an elevated Debrief.
-#[tauri::command]
-pub async fn elevation<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    window: CurrentWindow,
-    state: State<'_, AppState>,
-) -> CmdResult<ElevationInfo> {
+pub async fn elevation(app: App, window: CurrentWindow, state: &AppState) -> CmdResult<ElevationInfo> {
     let answer = crate::tools::invoke(&app, &window, state.safe_mode, "elevation", "info", serde_json::json!({})).await;
     Ok(elevation_from(answer, process_elevated))
 }
@@ -121,15 +117,14 @@ pub(crate) fn process_elevated() -> bool {
 /// Relaunches Debrief as administrator (Windows UAC prompt), reopening the calling window's autosaved session
 /// when `reopen_session`, and exits this instance. Elsewhere: an error. The command line is built in Rust
 /// ([`crate::lifecycle::relaunch_args`]): nothing the webview sends reaches the elevated process.
-#[tauri::command]
-pub async fn restart_elevated<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+pub async fn restart_elevated(
+    app: App,
     state: CurrentWindow,
-    lifecycle: State<'_, crate::lifecycle::Lifecycle>,
+    lifecycle: &crate::lifecycle::Lifecycle,
     reopen_session: bool,
 ) -> CmdResult<()> {
     let exe = std::env::current_exe().map_err(err)?;
-    let session = crate::lifecycle::session_to_reopen(&state, &lifecycle, reopen_session);
+    let session = crate::lifecycle::session_to_reopen(&state, lifecycle, reopen_session)?;
     let args = crate::lifecycle::relaunch_args(false, session.as_deref());
     // The elevated process must become the running instance, not hand over to this one.
     crate::instance::release(&app);
@@ -151,7 +146,6 @@ fn quoted(args: &[std::ffi::OsString]) -> String {
 /// The decoded first bytes of a file that is part of the workspace (a source
 /// or an unrecognised file), for the format wizard. Other paths are refused so
 /// the webview cannot read arbitrary files.
-#[tauri::command]
 pub async fn read_file_head(state: CurrentWindow, path: String, max_bytes: Option<usize>) -> CmdResult<String> {
     // Async (off the main thread): the workspace lock may be held by an import, and the file read may be slow.
     let summary = crate::workspace_commands::summary_of(&state).await?;

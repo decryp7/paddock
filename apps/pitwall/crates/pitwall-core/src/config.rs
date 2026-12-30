@@ -386,7 +386,7 @@ impl Default for Settings {
     }
 }
 
-/// The part of the settings the UI edits (`Settings` in `api.types.ts`).
+/// The part of the settings the UI edits.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UiSettings {

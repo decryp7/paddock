@@ -151,7 +151,7 @@ mod generators {
         let root = repo_root();
         let history = GitHistory::new(&root);
         let graph_ = read_graph(&root, &history).unwrap();
-        let mut world = build_world(&root, &history, &graph_, None).unwrap();
+        let mut world = build_world(&root, &history, &graph_, None).unwrap().into_world();
         let reg = registry(&root);
         let missing = graph::with_generators(&mut world, &reg);
         assert!(
@@ -173,7 +173,7 @@ mod generators {
         for g in &mut bare.generators {
             g.reads.clear();
         }
-        let mut world2 = build_world(&root, &history, &graph_, None).unwrap();
+        let mut world2 = build_world(&root, &history, &graph_, None).unwrap().into_world();
         graph::with_generators(&mut world2, &bare);
         let after = ids(&["scripts/notices.sh"], &bare, &world2);
         assert!(
@@ -202,7 +202,7 @@ mod generators {
         let root = repo_root();
         let history = GitHistory::new(&root);
         let graph_ = read_graph(&root, &history).unwrap();
-        let mut world = build_world(&root, &history, &graph_, None).unwrap();
+        let mut world = build_world(&root, &history, &graph_, None).unwrap().into_world();
         let reg = registry(&root);
         graph::with_generators(&mut world, &reg);
         let moved = [
@@ -222,7 +222,7 @@ mod generators {
         let root = repo_root();
         let history = GitHistory::new(&root);
         let graph_ = read_graph(&root, &history).unwrap();
-        let mut world = build_world(&root, &history, &graph_, None).unwrap();
+        let mut world = build_world(&root, &history, &graph_, None).unwrap().into_world();
         let reg = registry(&root);
         graph::with_generators(&mut world, &reg);
         // The train 20 shape (instance 1 of ADR 0116): two members each changed a job of ci.yml, and the ci-run golden text-merged.

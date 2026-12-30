@@ -1,0 +1,27 @@
+2026-12-29T10:55:29.5456732Z ::group::Runner Information
+2026-12-29T10:55:29.5456732Z Job: dev-tool-prebuild
+2026-12-29T10:55:29.5456732Z ::group::Inputs
+2026-12-29T10:55:29.5456732Z ::group::Operating System
+2026-12-29T10:55:29.6584369Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-29T10:55:29.9572093Z ::group::Getting Git version info
+2026-12-29T10:55:30.1203981Z ::group::Initializing the repository
+2026-12-29T10:55:30.2748293Z ::group::Disabling automatic garbage collection
+2026-12-29T10:55:30.3333646Z ::group::Setting up auth
+2026-12-29T10:55:34.6582786Z ::group::Fetching the repository
+2026-12-29T10:55:35.1231257Z ::group::Determining the checkout info
+2026-12-29T10:55:35.1233646Z ::group::Setting up sparse checkout
+2026-12-29T10:55:35.2013598Z ::group::Checking out the ref
+2026-12-29T10:55:43.8128827Z ::group::Removing auth
+2026-12-29T10:55:47.6060066Z ::group::Run ./.gitea/actions/git-private
+2026-12-29T10:55:47.6115739Z ::group::Run call "C:\gitea-runner\work\b6efa36ef5a714d0\hostexecutor/.gitea/actions/git-private/git-private.cmd"
+2026-12-29T10:56:09.1490922Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-29T10:56:09.1509839Z ::group::Run bash "C:\gitea-runner\work\b6efa36ef5a714d0\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-29T10:56:09.5502044Z ::group::Run # Finds, downloads or builds ./dev for this tree's hash with the step the legs' `build-jobs` action runs (`./dev ci build-jobs`:
+2026-12-29T11:03:33.6322348Z dev: built paddock-dev 08324d2e919f4c2a8fdfa11a2d8aa1769fee5aec in 402 s (not downloaded).
+2026-12-29T11:03:36.3683193Z ::group::Run ./dev ci role
+2026-12-29T11:03:48.7049101Z ::group::Run bash conformance/ci/dev-tool-publish.sh --ci-tier "$(./dev --print-binary)"
+2026-12-29T11:04:48.4471302Z ::group::Run ./.gitea/actions/job-tmpdir
+2026-12-29T11:04:48.6627837Z ::group::Run bash "C:\gitea-runner\work\b6efa36ef5a714d0\hostexecutor/.gitea/actions/job-tmpdir/../../../conformance/ci/job-tmpdir.sh" "$MODE"
+2026-12-29T11:05:16.7508583Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-29T11:05:16.7516140Z Cleaning up container for job dev-tool-prebuild (windows-latest)
+2026-12-29T11:05:46.7817941Z Job succeeded

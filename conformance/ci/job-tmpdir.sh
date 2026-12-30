@@ -51,7 +51,7 @@ job_temp() {
 
 internal_root() { printf '%s\n' "${PADDOCK_INTERNAL_TMP_ROOT:-${HOME:-/tmp}/gitea-runner/tmp}" | sed 's|/*$||'; }
 
-# volume_is_external <folder>: the one rule, in boot-volume.sh (also used by Dyno's check-bundle.sh and paddock_testkit).
+# volume_is_external <folder>: the one rule, in boot-volume.sh (also used by paddock_testkit).
 # shellcheck source-path=SCRIPTDIR source=boot-volume.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/boot-volume.sh"
 

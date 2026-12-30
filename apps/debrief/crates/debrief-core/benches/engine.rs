@@ -7,7 +7,7 @@
 //! `DEBRIEF_BENCH_IMPORT_LINES` (lines per importer input, default 250 000) and
 //! `DEBRIEF_BENCH_WORKSPACE_LINES` (lines per workspace file, default 100 000).
 
-// The app's allocator (`app/src-tauri/src/main.rs`), so the numbers are the shipped ones.
+// The app's allocator (`debrief-alloc`), so the numbers are the shipped ones.
 #[global_allocator]
 static GLOBAL: debrief_alloc::MiMalloc = debrief_alloc::MiMalloc;
 

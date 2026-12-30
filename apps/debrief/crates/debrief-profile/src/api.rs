@@ -1,5 +1,5 @@
 //! Request and response DTOs of the profiling engine (the wire contract with
-//! the UI, mirrored in `app/src/app/core/api.types.ts`, camelCase JSON).
+//! the UI, camelCase JSON).
 //! Requests are parsed here once (serde) and validated by the operations.
 
 use crate::error::{ErrorCode, ProfileError};

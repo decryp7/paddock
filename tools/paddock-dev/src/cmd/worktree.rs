@@ -14,5 +14,5 @@ pub(crate) struct Args {
 
 pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
     let command = args.command;
-    Flow::Report(worktree::command(command))
+    Flow::Report(worktree::command(command, crate::land::real::merges_cleared))
 }

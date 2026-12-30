@@ -1,5 +1,5 @@
 //! The host steps of `dev ci` against their recorded answers (docs/plans/ci-in-rust.md, WP-4): `stable-workspace`, `node-caches`,
-//! `host-tools`, `sccache-stats`, `build-folder`, `prune-folder`, `prune-build-folder` and `host-cleanup` run as the Rust command. The one
+//! `host-tools`, `sccache-stats`, `build-folder`, `prune-folder` and `host-cleanup` run as the Rust command. The one
 //! step that keeps a shell form, `boot-volume`, runs as the shell does (under the runner's `bash -e -o pipefail`) as well, each on its own
 //! copy of the same fixture folder. The answers must agree on everything that reaches the job: the exit code, standard output, `$GITHUB_ENV`, `$GITHUB_PATH`, the calls of the wrapped programs and the state of
 //! the folders afterwards. Spellings that differ on purpose are normalised before the comparison: durations, the scratch folder, the
@@ -37,12 +37,6 @@ impl Fx {
         let p = self.p(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
-    }
-
-    fn write_program(&self, rel: &str, text: &str) {
-        let p = self.p(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        paddock_testkit::exe::write_program(p, text).unwrap();
     }
 
     /// A stand-in program at `rel` (its folder is made); install it when its answers are set.
@@ -544,11 +538,10 @@ fn stable_workspace_gives_a_concurrent_slot_its_own_folder_and_leaves_the_first_
 
 // ---- node-caches ----
 
-fn node_caches(os: &'static str, angular: &'static str, extra: Vec<(&'static str, String)>) -> Step {
+fn node_caches(os: &'static str, extra: Vec<(&'static str, String)>) -> Step {
     let mut env = vec![
         ("RUNNER_OS", os.to_string()),
         ("PADDOCK_CI_SLOT", "s1".into()),
-        ("GITHUB_WORKSPACE", "<ROOT>/ws".into()),
         ("RUNNER_TEMP", "<ROOT>/job-temp".into()),
         // The runner's old shared mount: it exists in one case and is never written (ADR 0111).
         ("PADDOCK_CI_MOUNT", "<ROOT>/no-mount".into()),
@@ -557,71 +550,30 @@ fn node_caches(os: &'static str, angular: &'static str, extra: Vec<(&'static str
     Step {
         // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
         shell: vec![],
-        rust: if angular.is_empty() {
-            vec!["node-caches", "--name", "e2e-1"]
-        } else {
-            vec!["node-caches", "--angular-dir", "ui", "--name", "e2e-1"]
-        },
+        rust: vec!["node-caches"],
         env,
         cwd: None,
     }
 }
 
-fn with_stale_angular(fx: &Fx) {
-    fx.write("ws/ui/.angular/cache/stale", "");
-}
-
 #[test]
-fn node_caches_keeps_npm_and_the_angular_cache_in_the_slots_folders_on_a_host() {
-    let seen = same(&with_stale_angular, &node_caches("macOS", "ui", vec![]));
+fn node_caches_keeps_npm_in_the_slots_folder_on_a_host() {
+    let seen = same(&|_| {}, &node_caches("macOS", vec![]));
     assert!(
         seen.github_env.starts_with("npm_config_cache=<ROOT>/home/.paddock-ci/npm-s1"),
         "{seen:?}"
     );
-    assert!(
-        seen.tree
-            .contains(&"l ws/ui/.angular/cache -> <ROOT>/home/.paddock-ci/angular/e2e-1-s1".to_string()),
-        "{:?}",
-        seen.tree
-    );
-    same(&with_stale_angular, &node_caches("macOS", "", vec![]));
-}
-
-/// A host job's tree is the kept clone (`PADDOCK_WORKSPACE`); the work folder (`GITHUB_WORKSPACE`) is only the bootstrap checkout on
-/// Windows. The Angular cache is linked inside the kept clone. (Moved from a JS test that read the shell's text.)
-#[test]
-fn node_caches_links_the_angular_cache_inside_the_kept_clone_not_the_bootstrap_folder() {
-    let seen = same(
-        &|fx| fx.write("kept/ui/.angular/cache/stale", ""),
-        &node_caches("macOS", "ui", vec![("PADDOCK_WORKSPACE", "<ROOT>/kept".into())]),
-    );
-    assert!(
-        seen.tree
-            .contains(&"l kept/ui/.angular/cache -> <ROOT>/home/.paddock-ci/angular/e2e-1-s1".to_string()),
-        "{:?}",
-        seen.tree
-    );
-    assert!(!seen.tree.iter().any(|l| l.starts_with("l ws/ui/.angular")), "{:?}", seen.tree);
 }
 
 #[test]
 fn node_caches_in_a_container_are_the_jobs_own_folders_and_the_mount_is_never_written() {
     let seen = same(
-        &|fx| {
-            with_stale_angular(fx);
-            std::fs::create_dir_all(fx.p("no-mount")).unwrap();
-        },
-        &node_caches("Linux", "ui", vec![]),
+        &|fx| std::fs::create_dir_all(fx.p("no-mount")).unwrap(),
+        &node_caches("Linux", vec![]),
     );
     assert!(
         seen.github_env.contains("npm_config_cache=<ROOT>/job-temp/node-caches/npm"),
         "{seen:?}"
-    );
-    assert!(
-        seen.tree
-            .contains(&"l ws/ui/.angular/cache -> <ROOT>/job-temp/node-caches/angular".to_string()),
-        "{:?}",
-        seen.tree
     );
     assert!(
         !seen.tree.iter().any(|l| l.contains("no-mount/")),
@@ -630,129 +582,19 @@ fn node_caches_in_a_container_are_the_jobs_own_folders_and_the_mount_is_never_wr
     );
 }
 
-/// A tag run (rule 78, ADR 0085 section 4): a fresh npm folder and no kept Angular link, on every OS, starting from what a branch run left (a link to a kept folder, or a folder).
-fn tag_run(os: &'static str) -> Step {
-    node_caches(
-        os,
-        "ui",
-        vec![("GITHUB_REF", "refs/tags/debrief-v1.0.0".into()), ("GITHUB_RUN_ID", "77".into())],
-    )
-}
-
-fn with_kept_angular_link(fx: &Fx) {
-    std::fs::create_dir_all(fx.p("kept-angular")).unwrap();
-    std::fs::write(fx.p("kept-angular/entry"), "kept").unwrap();
-    std::fs::create_dir_all(fx.p("ws/ui/.angular")).unwrap();
-    std::os::unix::fs::symlink(fx.p("kept-angular"), fx.p("ws/ui/.angular/cache")).unwrap();
-}
-
+/// A tag run (rule 78, ADR 0085 section 4): a fresh npm folder on every OS.
 #[test]
-fn a_tag_run_of_node_caches_reads_no_kept_cache_on_either_side_and_either_os() {
+fn a_tag_run_of_node_caches_reads_no_kept_cache_on_either_os() {
     for os in ["macOS", "Linux"] {
-        for (what, setup) in [
-            ("a kept link", &with_kept_angular_link as &(dyn Fn(&Fx) + Sync)),
-            ("a kept folder", &with_stale_angular as &(dyn Fn(&Fx) + Sync)),
-        ] {
-            let seen = same(setup, &tag_run(os));
-            assert_eq!(seen.code, 0, "{os} {what}: {seen:?}");
-            assert!(
-                seen.github_env.contains("npm_config_cache=<ROOT>/job-temp/npm-cache-tag-77"),
-                "{os} {what}: {seen:?}"
-            );
-            assert!(!seen.github_env.contains(".paddock-ci"), "{os} {what}: no slot folder: {seen:?}");
-            assert!(
-                !seen.tree.iter().any(|l| l.contains("ws/ui/.angular/cache")),
-                "{os} {what}: the kept Angular cache is gone from the workspace: {:?}",
-                seen.tree
-            );
-            assert!(
-                !seen.tree.iter().any(|l| l.starts_with("l ")),
-                "{os} {what}: nothing is linked on a tag: {:?}",
-                seen.tree
-            );
-        }
+        let tag = vec![("GITHUB_REF", "refs/tags/debrief-v1.0.0".into()), ("GITHUB_RUN_ID", "77".into())];
+        let seen = same(&|_| {}, &node_caches(os, tag));
+        assert_eq!(seen.code, 0, "{os}: {seen:?}");
+        assert!(
+            seen.github_env.contains("npm_config_cache=<ROOT>/job-temp/npm-cache-tag-77"),
+            "{os}: {seen:?}"
+        );
+        assert!(!seen.github_env.contains(".paddock-ci"), "{os}: no slot folder: {seen:?}");
     }
-}
-
-/// P3: on Windows a junction is a directory to git bash (`-L` is false), so the tag script asks the file system first and removes only
-/// the link (`rmdir`), never `rm -rf` through it into the kept cache. The Windows tools are stand-ins here: `cygpath` and a `cmd` that
-/// answers the PowerShell reparse-point question with `True` and records its calls; the "junction" is a folder holding what the kept cache holds.
-#[test]
-fn the_tag_script_removes_a_junction_as_a_link_and_never_walks_into_it() {
-    let fx = fixture();
-    fx.write("ws/ui/.angular/cache/kept-entry", "kept");
-    let out = tag_script(&fx, "echo True\n");
-    let calls = std::fs::read_to_string(fx.p("calls")).unwrap_or_default();
-    assert!(calls.contains("ReparsePoint"), "{calls}\n{}", String::from_utf8_lossy(&out.stdout));
-    assert!(calls.contains("rmdir"), "the junction is removed as a link: {calls}");
-    assert!(
-        paddock_testkit::path::is_file(fx.p("ws/ui/.angular/cache/kept-entry")),
-        "nothing was removed through the junction"
-    );
-}
-
-/// A host with no `.angular/cache` (a new host, a cleaned clone, the first bundle) has nothing to remove: the Rust twin does nothing there,
-/// and the script must neither ask the file system nor fail (the question on a missing path is an error, not an answer).
-#[test]
-fn the_tag_script_does_nothing_and_succeeds_when_there_is_no_angular_cache() {
-    let fx = fixture();
-    fx.write("ws/ui/package.json", "{}");
-    let out = tag_script(&fx, "echo 'Cannot find path'; exit 1\n");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(
-        !std::fs::read_to_string(fx.p("calls")).unwrap_or_default().contains("ReparsePoint"),
-        "nothing is asked about a path that is not there"
-    );
-}
-
-/// The answers a real folder gets: `False` is a real folder (removed), anything else (no PowerShell, an error, another language's text) refuses
-/// and removes nothing. The question is locale-free: `True` or `False`, never a message to match.
-#[test]
-fn the_tag_script_fails_closed_when_the_file_system_cannot_say_and_removes_a_real_folder_when_it_says_false() {
-    let fx = fixture();
-    fx.write("ws/ui/.angular/cache/entry", "x");
-    let out = tag_script(&fx, "echo 'Access is denied.'; exit 1\n");
-    assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains("cannot tell whether"),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    assert!(
-        paddock_testkit::path::is_file(fx.p("ws/ui/.angular/cache/entry")),
-        "nothing is removed when the answer is not True or False"
-    );
-    let fx = fixture();
-    fx.write("ws/ui/.angular/cache/entry", "x");
-    let out = tag_script(&fx, "echo False\n");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(!fx.p("ws/ui/.angular/cache").try_exists().unwrap(), "a real folder is removed");
-}
-
-/// Runs the tag script from `fx`'s workspace with stand-in `cygpath`, a `cmd` that records its calls (`rmdir` succeeds) and a `powershell`
-/// that records its call and answers with `answer` (a shell snippet).
-fn tag_script(fx: &Fx, answer: &str) -> std::process::Output {
-    fx.write_program("bin/cygpath", "#!/bin/sh\nfor a; do last=\"$a\"; done\necho \"$last\"\n");
-    fx.write_program(
-        "bin/cmd",
-        &format!(
-            "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in *fsutil*) echo 'The system cannot find the file specified.'; exit 1;; esac\nexit 0\n",
-            fx.p("calls").display()
-        ),
-    );
-    fx.write_program(
-        "bin/powershell",
-        &format!("#!/bin/sh\necho \"$*\" >> {}\n{answer}", fx.p("calls").display()),
-    );
-    let mut cmd = TestCommand::new("sh");
-    cmd.args(["-c", "exec 2>&1; exec bash -e -o pipefail \"$0\" ui"])
-        .arg(repo().join("conformance/ci/tag-node-caches.sh"))
-        .current_dir(fx.p("ws"))
-        .path_first(&fx.p("bin"))
-        .env("RUNNER_TEMP", fx.p("tmp"))
-        .env("GITHUB_ENV", fx.p("github-env"))
-        .env("GITHUB_RUN_ID", "9");
-    cmd.output().unwrap()
 }
 
 // ---- host-tools ----
@@ -871,7 +713,10 @@ fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words(
         },
         &sccache_stats(Some("4501")),
     );
-    assert!(killed.stdout.contains("peak 2 MB, current unknown, oom_kill 1"), "{killed:?}");
+    assert!(
+        killed.stdout.contains("peak 2 MB, current not known (memory.current: "),
+        "{killed:?}"
+    );
     assert!(
         killed
             .stdout
@@ -887,7 +732,9 @@ fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words(
         &sccache_stats(None),
     );
     assert!(
-        empty.stdout.contains("not measured: memory.peak, memory.current and memory.events"),
+        empty
+            .stdout
+            .contains("not measured: this job's cgroup tells nothing about its memory (memory.peak: "),
         "{empty:?}"
     );
 }
@@ -1099,64 +946,11 @@ fn prune_folder_with_an_unreadable_subfolder_keeps_a_folder_under_its_cap() {
     let step = prune_folder("<ROOT>/ci/build", "100000");
     let rust = run_one(&b, &step, true);
     recorded(&rust);
-    assert_eq!(rust.stdout, "", "12 KB is under a cap of 100000 KB: nothing is removed");
-}
-
-fn prune_ci(dir: &'static str, slot: &'static str, drop: bool) -> Step {
-    let mut rust = vec!["prune-build-folder", "--max-gb", "1"];
-    if drop {
-        rust.push("--drop-bundles");
-    }
-    let mut env = vec![
-        ("PADDOCK_PRUNE_UNIT", "kb".to_string()),
-        ("RUNNER_OS", "macOS".into()),
-        ("PADDOCK_BUILD_FOLDER", dir.to_string()),
-    ];
-    if !slot.is_empty() {
-        env.push(("PADDOCK_CI_SLOT", slot.to_string()));
-    }
-    Step {
-        shell: vec![],
-        rust,
-        env,
-        cwd: None,
-    }
-}
-
-#[test]
-fn prune_build_folder_caps_only_this_jobs_kept_folder_and_leaves_everything_else_alone() {
-    let setup = |fx: &Fx| {
-        fx.big("home/.paddock-ci/target-app-app-s1/debug/incremental", 3000);
-        fx.big("home/.paddock-ci/target-app-app-s1/dist/bundle", 10);
-        fx.big("home/.paddock-ci/target-app-app-s2/debug/incremental", 3000);
-        fx.big("home/.paddock-ci/notes/debug/incremental", 3000);
-        fx.big("home/Documents/debug/incremental", 3000);
-        std::os::unix::fs::symlink(fx.p("home/.paddock-ci/target-app-app-s1"), fx.p("home/.paddock-ci/target-link")).unwrap();
-    };
-    let own = same(&setup, &prune_ci("<ROOT>/home/.paddock-ci/target-app-app-s1", "s1", true));
     assert!(
-        !own.tree
-            .iter()
-            .any(|l| l.contains("target-app-app-s1/debug/incremental") || l.contains("dist/bundle")),
-        "{own:?}"
+        rust.stdout.contains("is not known, so it stays"),
+        "nothing is removed: {}",
+        rust.stdout
     );
-    for (dir, slot) in [
-        ("<ROOT>/home/.paddock-ci/target-app-app-s2", "s1"),
-        ("<ROOT>/home/.paddock-ci/target-app-app-s1", ""),
-        ("<ROOT>/home", "s1"),
-        ("/", "s1"),
-        ("<ROOT>/home/.paddock-ci/notes", "s1"),
-        ("<ROOT>/home/.paddock-ci/target-link", "s1"),
-        ("<ROOT>/home/.paddock-ci", "s1"),
-        ("<ROOT>/home/.paddock-ci/target-app-app-s1/../../Documents", "s1"),
-    ] {
-        let seen = same(&setup, &prune_ci(dir, slot, false));
-        assert_eq!(seen.code, 0, "{dir}");
-        assert!(
-            seen.tree.iter().any(|l| l.starts_with("f home/Documents/debug/incremental/blob")),
-            "{dir} must not delete the user's files"
-        );
-    }
 }
 
 // ---- host-cleanup ----
@@ -1815,6 +1609,60 @@ fn kept_clone_keeps_a_clone_that_cannot_be_looked_at() {
         seen.stdout.contains("is a clone of this step is not known")
             && seen.stdout.contains("or delete the folder")
             && !seen.stdout.contains("(created, profile lean"),
+        "{}",
+        seen.stdout
+    );
+}
+
+/// A clone that can't be brought to the commit is made again. What of it nobody can look into is named, because a lock may stay there.
+#[cfg(unix)]
+#[test]
+fn kept_clone_names_the_place_where_a_lock_may_stay() {
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+    }
+    let step = kept_step("macOS", "lean", vec![]);
+    let fx = kept_fixture_one();
+    run_kept(&fx, &step, true);
+    let git = "home/.paddock-ci/src/decryp7_paddock-crate-s1/.git";
+    fx.write(&format!("{git}/index.lock"), "");
+    std::fs::create_dir(fx.p(git).join("closed")).unwrap();
+    kept_commit(&fx, "crates/a/lib.rs", "two", "two");
+    fresh_job(&fx);
+    let shut = paddock_testkit::shut_folder(&fx.p(git).join("closed"), 0o000);
+    let seen = run_one(&fx, &step, true);
+    drop(shut);
+    assert!(seen.stdout.contains("a git lock may stay: "), "{}", seen.stdout);
+    // The old clone was renamed before it was deleted, and nothing of it stays on the machine.
+    fx.dir.close().unwrap();
+}
+
+/// What a profile leaves out has to be known, and that it is left out: a folder stands in the place of the first file, a file in the place of
+/// the folder where the second one belongs.
+#[test]
+fn kept_clone_says_when_the_paths_of_the_profile_are_not_known_or_may_stay() {
+    let fx = kept_fixture_one();
+    std::fs::remove_file(fx.p("profiles.txt")).unwrap();
+    std::fs::create_dir(fx.p("profiles.txt")).unwrap();
+    let seen = run_one(&fx, &kept_step("macOS", "lean", vec![]), true);
+    assert_eq!(seen.code, 1);
+    assert!(
+        seen.stdout.contains("what profile 'lean' leaves out is not known"),
+        "{}",
+        seen.stdout
+    );
+    let fx = kept_fixture_one();
+    let info = fx.p("work/abc/hostexecutor/.git/info");
+    std::fs::remove_dir_all(&info).unwrap();
+    std::fs::write(&info, "").unwrap();
+    let mut noslot = kept_step("macOS", "lean", vec![]);
+    noslot.env.retain(|(k, _)| *k != "PADDOCK_CI_SLOT");
+    let seen = run_one(&fx, &noslot, true);
+    assert!(
+        seen.code == 0
+            && seen
+                .stdout
+                .contains("the paths that profile 'lean' leaves out may stay in the work folder"),
         "{}",
         seen.stdout
     );

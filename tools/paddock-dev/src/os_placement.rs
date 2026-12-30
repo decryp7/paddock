@@ -5,11 +5,13 @@
 //!
 //! The unit is a workspace: `crates`, `apps/<app>` or a one-crate workspace such as `tools/paddock-dev`, whose tests are selected by
 //! test-name prefix, so it is judged module by module.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::check::lex::blank_ranges;
 use crate::check::lex::rust::{comment_ranges, mask, without_test_items};
 use crate::host_tests::Derived;
 use paddock_repo_graph::model::extract::{BulkRead, build};
+use paddock_repo_graph::model::mounts::PathMods;
 use paddock_repo_graph::model::nodes::Model;
 use paddock_repo_graph::model::os::{OsExtractor, RustLex, Signal, WINDOWS_MARK, marks, non_member, select_os};
 use regex::Regex;
@@ -31,6 +33,10 @@ impl RustLex for RustcLex {
 
     fn production(&self, masked: &str) -> String {
         without_test_items(masked)
+    }
+
+    fn path_mods(&self, text: &str) -> Result<PathMods, String> {
+        crate::check::lex::path_mods::path_mods(text)
     }
 }
 
@@ -180,4 +186,39 @@ pub fn workspaces(files: &[String]) -> Vec<(String, String)> {
         .collect();
     out.sort();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paddock_repo_graph::model::os::rust_sites;
+
+    /// The graph reads the text at the offsets of the masked one, so no character before a place may move it (C155 missed Windows code
+    /// behind a "§" in a comment).
+    #[test]
+    fn a_longer_character_before_a_place_moves_nothing() {
+        let code = "#[cfg(windows)]\nfn a() {}\n#[cfg(test)]\nfn t\u{e9}() {}\nfn b() { windows_sys::x(); }\n";
+        for before in [
+            "",
+            "// \u{a7} \u{2014} \u{1f600}\n",
+            "const T: &str = \"\u{a7}\u{2014}\u{1f600}\";\n",
+        ] {
+            let text = format!("{before}{code}");
+            let lines = before.lines().count();
+            let windows: Vec<usize> = rust_sites(&text, false, false, &RustcLex)
+                .iter()
+                .filter(|s| s.windows)
+                .map(|s| s.line - lines)
+                .collect();
+            assert_eq!(windows, [1, 5], "{before:?}");
+            let masked = RustcLex.mask(&text);
+            for (what, blanked) in [
+                ("mask", masked.clone()),
+                ("uncommented", RustcLex.uncommented(&text)),
+                ("production", RustcLex.production(&masked)),
+            ] {
+                assert_eq!(blanked.len(), text.len(), "{what} of {before:?}");
+            }
+        }
+    }
 }

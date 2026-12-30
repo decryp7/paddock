@@ -1,5 +1,5 @@
 // ci-runs-reader: the one definition of green (ADR 0117 WP-4)
-//! The one definition of "green" (ER-15, ADR 0117 section 6, WP-4), read by `ci verdict`, `ci reuse`, the landing queue and the
+//! The one definition of "green" (ER-15, ADR 0117 section 6, WP-4), read by `ci verdict`, `ci reuse`, `./dev land` and the
 //! planner's base for a push to main.
 //!
 //! An outcome is a scope times a result:
@@ -36,11 +36,11 @@ use crate::git_ask::Ancestry;
 use crate::job_outcome::JobOutcome;
 use crate::plan_since::workflow_file;
 use crate::run_scope::{ExpectedMap, lookup};
-use paddock_ci_config::jobs::{self, PROJECT_OUTPUTS};
+use paddock_ci_config::jobs;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Pages of 50 runs the base search reads at most (all branches and events: a train's dispatch run names the commit that lands).
+/// Pages of 50 runs the base search reads at most (all branches and events: a landing's dispatch run names the commit that lands).
 /// Measured 2026-11-23: 37 runs a day on average, 44 at most, so 6 pages (300 runs) reach back about a week (docs/benchmarks.md, "The base
 /// search reads the run list in pages"). A base older than that plans everything.
 pub const MAX_PAGES: u32 = 6;
@@ -149,7 +149,7 @@ impl Outcome {
         self.scope == Scope::Complete && self.result == GradedResult::Green
     }
 
-    /// Whether a train may land on it: complete, or a landing run ([`Scope::Landing`]), and green with or without fix items.
+    /// Whether a branch may land on it: complete, or a landing run ([`Scope::Landing`]), and green with or without fix items.
     pub fn lands(&self) -> bool {
         matches!(self.scope, Scope::Complete | Scope::Landing)
             && matches!(self.result, GradedResult::Green | GradedResult::GreenWithFixItems(_))
@@ -191,6 +191,8 @@ pub struct Touched {
     /// Which commit a landing's change was measured from, and why, in words for the verdict line ([`touched_by_landing`]); empty for
     /// every other reader.
     pub measured: String,
+    /// `all` stands for "not known": nobody could tell what the change touched.
+    pub unbounded: bool,
 }
 
 thread_local! {
@@ -352,7 +354,7 @@ impl Touched {
         self.reaches_package(&project, &workspace, binary.split("::").next().unwrap_or(binary))
     }
 
-    /// Where a FLAKY test of a push or member gate's `tests <workspace>` row stands (user decision 292, ER-12): the same package level
+    /// Where a FLAKY test of a push check's `tests <workspace>` row stands (user decision 292, ER-12): the same package level
     /// as CI's ([`Touched::reaches_package`], one definition, ER-22), the project taken from the workspace folder. `test` is
     /// `binary test` as the log reader names it; one that is not a nextest name has no package level and is touched.
     pub fn reaches_workspace_test(&self, workspace: &str, test: &str) -> Reach {
@@ -409,9 +411,13 @@ impl Touched {
             _ => return true,
         };
         projects.iter().any(|p| {
-            self.flags.contains(p.as_str())
-                || (p == jobs::APPS_PROJECT && !self.apps.is_empty())
-                || PROJECT_OUTPUTS.iter().any(|(_, id, key)| id == p && self.flags.contains(*key))
+            if p == jobs::APPS_PROJECT {
+                return !self.apps.is_empty();
+            }
+            // The plan asked here is main's, the run's jobs are the branch's: a project that this plan has no flag for (a workspace that the
+            // branch brings) is not known to be untouched, so it counts as reached.
+            let known = crate::plan_graph::PROJECT_KEYS.iter().find(|(_, id)| id == p);
+            known.is_none_or(|(key, _)| self.flags.contains(*key))
         })
     }
 }
@@ -599,10 +605,13 @@ pub fn read_failures(
             Some(Lost::NotMeasured(why)) => unread.push(why),
             // A job cut short on a runner the server lists as offline, or on a runner that lost its disk access (user decision 421): the red says so,
             // "infra: runner <name> lost" or "infra: runner lost disk access" (it is still red;
-            // the train tools rerun it alone once, `ci rule54`). The one classifier decides (`infra::Classifier`).
+            // `./dev land` reruns it alone once, `ci rule54`). The one classifier decides (`infra::Classifier`).
             None => {
-                let log = read.as_ref().ok().and_then(|l| l.as_deref());
-                match classifier.classify(client, j, log) {
+                let log = read.unwrap_or_else(|why| {
+                    notice(&format!("job {:?}: its log could not be read: {why}", j.name));
+                    None
+                });
+                match classifier.classify(client, j, log.as_deref()) {
                     fault @ (super::infra::Fault::RunnerLost(_)
                     | super::infra::Fault::Infra(super::infra::DISK_ACCESS_WHAT | super::infra::START_CHECK_WHAT)) => {
                         red.push(format!("job {:?}: {fault}", j.name))
@@ -616,7 +625,7 @@ pub fn read_failures(
                             id: j.id,
                             url: j.html_url.clone(),
                             failed_steps: j.failed_steps.clone(),
-                            log: read.ok().flatten(),
+                            log,
                             // per-item: the server has no bulk artifact call; one list per failed job, which is a few a run.
                             results: results::fetch(client, run.id, attempt, &j.name),
                         })
@@ -665,7 +674,7 @@ fn all_finished(client: &mut Client, run: &RunInfo, jobs: &[TimedJob]) -> Result
 
 /// The outcome of one run. A cancelled or skipped run is `Partial` times `NotMeasured`, and one still going is `NotMeasured` on
 /// the scope it declared: never a pass and never a failure (ER-33). The one function that grades a run: `ci verdict`, `ci reuse`,
-/// the landing queue and the planner's base all read its answer.
+/// `./dev land` and the planner's base all read its answer.
 pub fn grade_run(client: &mut Client, run: &RunInfo, touched: &mut dyn FnMut(&mut Client) -> Option<Touched>) -> Outcome {
     grade_run_for(client, run, false, touched)
 }
@@ -678,7 +687,7 @@ pub fn grade_run_for(client: &mut Client, run: &RunInfo, tag: bool, touched: &mu
 /// [`grade_run_for`] with `base_search` given: the search for a base ([`find_base_in_for`]) only ever takes a [`Scope::Complete`] run
 /// ([`Outcome::is_base`]), so a run whose declared scope is a landing's is left unproven there: its jobs' logs (about 11 a run, 487 of
 /// the 541 requests of a 190 s landing dispatch) are not read to show it finished, and its outcome is `NotMeasured` with the reason,
-/// never a pass. Every other reader (a verdict, a tag, the landing queue, a push's reuse) passes `false` and grades in full.
+/// never a pass. Every other reader (a verdict, a tag, `./dev land`, a push's reuse) passes `false` and grades in full.
 pub fn grade_run_with(
     client: &mut Client,
     run: &RunInfo,
@@ -700,7 +709,7 @@ fn grade_run_inner(
     touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
     landing_base: &mut Option<String>,
 ) -> Outcome {
-    if matches!(run.conclusion.as_str(), "cancelled" | "skipped") {
+    if crate::ci_runs::dispatch_guards::passed_over(&run.conclusion) {
         let why = format!("run {} was {}", run.id, run.conclusion);
         return Outcome::of(Scope::Partial, GradedResult::NotMeasured(why.clone())).noted(why);
     }
@@ -842,7 +851,7 @@ pub fn commit_outcome(
 }
 
 /// [`commit_outcome`] with the tag rule given (`tag`: an OS-scoped run is partial, so an older every-OS run may decide).
-/// With `landing` a [`Scope::Landing`] run decides like a complete one (the landing queue and a push's reuse); without it, it is
+/// With `landing` a [`Scope::Landing`] run decides like a complete one (`./dev land` and a push's reuse); without it, it is
 /// passed over like any partial run (a base, a tag).
 pub fn commit_outcome_for(
     client: &mut Client,
@@ -864,7 +873,7 @@ enum Take {
     Complete,
     /// A complete run only, and a landing-scope run is left unread (its ~11 job logs would prove nothing this search can take).
     CompleteBase,
-    /// A complete run or a landing-scope run (the landing queue's verdict and a push's reuse of the landing run).
+    /// A complete run or a landing-scope run (the verdict of `./dev land` and a push's reuse of the landing run).
     Landing,
     /// A complete run, or the landing-scope run of a landing or of main itself ([`landing_role`]): a base for the next landing.
     LandingBase,
@@ -1015,7 +1024,7 @@ pub struct BaseSearch {
     pub refused: Vec<Refusal>,
 }
 
-/// What every stale-base warning starts with ([`BaseSearch::stale_warning`]): `./dev land` finds the line in a dispatch's output by it.
+/// What every stale-base warning starts with ([`BaseSearch::stale_warning`]). `./dev land` shows it, as every warning of a dispatch.
 pub const STALE_BASE_MARK: &str = "::warning::the landing base is ";
 
 impl BaseSearch {
@@ -1092,7 +1101,7 @@ impl Runs {
         Ok(Runs(by_sha, Default::default()))
     }
 
-    /// The commits main has been at, newest first: those of push runs on main (a train lands by fast-forward, so each landing is one push
+    /// The commits main has been at, newest first: those of push runs on main (a branch lands by fast-forward, so each landing is one push
     /// of main's branch). Main's first-parent line does not hold them ([`main_line`]).
     pub fn main_tips(&self) -> Vec<String> {
         let mut pushes: Vec<(u64, &str)> = self
@@ -1354,8 +1363,8 @@ fn refusal_why(d: &CommitOutcome) -> String {
 }
 
 /// What the change since the last good commit touched (ADR 0117 WP-4): the plan from the base the one definition of green finds in
-/// `first_parent` (the commits before `sha`, newest first) to `sha`. A train lands by fast-forward, so `sha^1` is only its last
-/// member; the last good commit before the whole train is the base of everything it added. With no such commit the change cannot
+/// `first_parent` (the commits before `sha`, newest first) to `sha`. A branch lands by fast-forward, so `sha^1` is only its last
+/// member; the last good commit before the whole branch is the base of everything it added. With no such commit the change cannot
 /// be bounded and every target counts as reached. `plan_of(base, head)` plans a range (`None`: it cannot). The search reads `runs`,
 /// the list the caller already has: no second read of the run list.
 pub fn touched_since_base(
@@ -1412,6 +1421,7 @@ pub fn touched_by_landing(client: &mut Client, runs: &Runs, repo: &dyn LandingRe
     let unbounded = |why: String| {
         Some(Touched {
             all: true,
+            unbounded: true,
             measured: format!("the change cannot be bounded: {why}"),
             ..Touched::default()
         })
@@ -1441,12 +1451,7 @@ pub fn touched_by_landing(client: &mut Client, runs: &Runs, repo: &dyn LandingRe
 
 /// What git said, or nothing after a warning: without it a base may be missed, and then more runs.
 fn or_more_runs<T>(said: Result<T, String>) -> Option<T> {
-    said.inspect_err(|why| {
-        crate::log_text::eline(&format!(
-            "::warning::the search for a base misses one answer of git, so more may run: {why}"
-        ));
-    })
-    .ok()
+    crate::log_text::or_warn(said, "the search for a base misses one answer of git, so more may run")
 }
 
 /// The commits that `git rev-list` prints for `args`.
@@ -1466,8 +1471,8 @@ pub fn first_parent_before(root: &std::path::Path, sha: &str) -> Vec<String> {
 }
 
 /// The candidate bases of a push to main that moved it from `before` to `sha`, newest first: main's own first-parent line from `before`
-/// (included), at most [`MAX_COMMITS`]. A train lands by fast-forward, so the first-parent line of `sha` is the train's: it holds the
-/// train's merges of main but never main's previous tip, and a search over it skipped that tip and found an older base (push run
+/// (included), at most [`MAX_COMMITS`]. A branch lands by fast-forward, so the first-parent line of `sha` is the branch's: it holds the
+/// branch's merges of main but never main's previous tip, and a search over it skipped that tip and found an older base (push run
 /// 9056 read b3ad2dd2d, two mains back, while train g's landing run 9054 had tested the diff from 4284e23d5, the main it moved from).
 /// Without a usable `before` (none, the zero id of a new branch, not a commit of this clone, or not an ancestor of `sha`: a forced
 /// push) it is [`first_parent_before`], whose base is only older: a wider diff, never a missed one.
@@ -1485,11 +1490,11 @@ pub fn push_chain(root: &std::path::Path, sha: &str, before: Option<&str>) -> Ve
 
 /// The candidate bases on main's own line, newest first: the commits main has been at (`tips`, [`Runs::main_tips`]) that are ancestors of
 /// `head` (`head` itself only with `include_head`), then the first-parent line (from `head`'s parent for a push, whose `before` is given
-/// to [`push_chain`]; from `head` for a landing dispatch). A train lands by fast-forward and merges main's previous tip as a second parent
+/// to [`push_chain`]; from `head` for a landing dispatch). A branch lands by fast-forward and merges main's previous tip as a second parent
 /// (3258361e7 into train j), so the first-parent line of main's tip never meets it: the push's reuse and the next dispatch both lost the
 /// last complete commit that way. The one candidate line of the push's reuse, the planner's base and a landing dispatch's base.
 pub fn main_line(root: &std::path::Path, head: &str, include_head: bool, before: Option<&str>, tips: &[String]) -> Vec<String> {
-    // Every ancestor, not the newest MAX_COMMITS of them: a train merges many commits, so a tip main has been at can lie far below `head`
+    // Every ancestor, not the newest MAX_COMMITS of them: a branch holds many commits, so a tip main has been at can lie far below `head`
     // in the walk (train r's push: 222 commits down, past 200, and the push took an older base than its landing run had). One
     // `rev-list` of hashes, about 30 ms for 10,000 commits; the candidates stay bounded by the tips (at most MAX_PAGES pages of runs)
     // and the first-parent line below.
@@ -1519,8 +1524,9 @@ pub fn push_before(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     if env("GITHUB_EVENT_NAME").as_deref() != Some("push") {
         return None;
     }
-    let text = std::fs::read_to_string(env("GITHUB_EVENT_PATH")?).ok()?;
-    let event: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let not_known = "main's tip before this push is not known, so its first-parent line is searched";
+    let text = crate::log_text::or_warn(std::fs::read_to_string(env("GITHUB_EVENT_PATH")?), not_known)?;
+    let event: serde_json::Value = crate::log_text::or_warn(serde_json::from_str(&text), not_known)?;
     event.get("before")?.as_str().map(str::to_string)
 }
 
@@ -1555,8 +1561,8 @@ pub fn plan_touched_range(root: &std::path::Path, base: &str, head: &str) -> Opt
         base: Some(base.to_string()),
         head: head.to_string(),
     };
-    planned_with_graph(root, &history, &req)
-        .ok()
+    let not_known = format!("what {}..{} touches is not known", crate::git::short(base), crate::git::short(head));
+    crate::log_text::or_warn(planned_with_graph(root, &history, &req), &not_known)
         .map(|(graph, plan)| Touched::from_plan(&plan).with_graph(&graph))
 }
 
@@ -1569,11 +1575,17 @@ pub fn candidate_line(root: &std::path::Path, sha: &str, runs: &Runs) -> Vec<Str
     main_line(root, sha, false, None, &runs.main_tips())
 }
 
+/// [`Runs::read`], or nothing after a warning: no base is found then, which is the safe side.
+pub(super) fn runs_of(client: &mut Client, workflow: &str) -> Option<Runs> {
+    crate::log_text::or_warn(
+        Runs::read(client, workflow),
+        &format!("the runs of {workflow} are not known, so no base is found among them"),
+    )
+}
+
 /// [`candidate_line`] with the runs read here, once; empty when they cannot be read (no base is found: the safe side).
 pub fn candidate_line_of(client: &mut Client, workflow: &str, root: &std::path::Path, sha: &str) -> Vec<String> {
-    Runs::read(client, workflow)
-        .map(|runs| candidate_line(root, sha, &runs))
-        .unwrap_or_default()
+    runs_of(client, workflow).map_or_else(Vec::new, |runs| candidate_line(root, sha, &runs))
 }
 
 /// The touched reader of `ci verdict` without `--landing` and of the planner's base search: [`touched_since_base`] over the
@@ -1585,7 +1597,7 @@ pub fn touched_in(client: &mut Client, workflow: &str, root: &std::path::Path, s
     let runs = match runs {
         Some(r) => r,
         None => {
-            own = Runs::read(client, workflow).ok()?;
+            own = runs_of(client, workflow)?;
             &own
         }
     };
@@ -1614,7 +1626,7 @@ impl LandingRepo for Checkout<'_> {
 /// The touched reader of every landing verdict (`ci verdict --landing`, `./dev land`, `ci landing-held`, `ci fix-items`, the queue, a
 /// push's reuse): [`touched_by_landing`] over the checkout at `root`. Every other reader keeps [`touched_in`].
 pub fn landing_touched_in(client: &mut Client, workflow: &str, root: &std::path::Path, sha: &str) -> Option<Touched> {
-    let runs = Runs::read(client, workflow).ok()?;
+    let runs = runs_of(client, workflow)?;
     landing_touched_with(client, &runs, root, sha)
 }
 

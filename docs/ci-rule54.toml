@@ -15,21 +15,21 @@ policy = "shrink-only: an entry is added only with a user decision number, remov
 last = ["pitcrew"]
 
 # The foundation phase (user decision 431, 2026-12-16; read through Register::parse, `Register::in_phase`). While `phase` is set, each
-# train's rule 54 (`ci rule54 --train`, the planner's reach and `--all`) plans only `phase_apps`, a landing (`landing-held`) and a member's
-# gate (`merge sync-member`, `merge check --gates`, the push gate) require a record only for them, and the product apps' release builds
+# landing's rule 54 (`ci rule54 --train`, the planner's reach and `--all`) plans only `phase_apps`, a landing (`landing-held`)
+# requires a record only for them, and the product apps' release builds
 # run once a night on main instead (a red one stops the line, decision 410). An explicit `ci rule54 --apps <app>` still builds the app: a
-# product tag needs a full rule 54 on its exact commit. The same switch limits a train's landing ci.yml run to the active apps and these
+# product tag needs a full rule 54 on its exact commit. The same switch limits a landing's ci.yml run to the active apps and these
 # (user decision 508, 2026-12-17; read by `./dev plan --ci`). Remove these four keys to ask every reached app again.
 phase = "foundation"
-# No app since 23 December 2026: the demos have no CI any more (the move to GPUI).
+# No app: the demos were the last ones, and they are gone (the move to GPUI).
 phase_apps = []
 phase_decision = 431
 phase_decided = "2026-12-16"
 
-# The apps in release preparation (user decisions 731 and 736, 2026-12-18): the nightly (nightly.yml, and debrief.yml's scheduled and
-# main runs) builds installers only for these apps. A release-path edit builds none either; a release tag `<app>-vX.Y.Z` always builds and
-# checks its app's installers (app-release.yml). Empty: no app prepares a release, so no installer is built outside a tag. An app joins
-# the list before its tag, when the user names it. Read only through `Register::installers_planned` (`./dev ci installers-plan`, ER-22).
+# The apps in release preparation (user decisions 731 and 736, 2026-12-18): the apps whose installers a run outside a release tag builds.
+# Nothing builds installers today: the web apps' release workflows are gone and the GPUI apps bring new ones (roadmap 1706). Until a workflow
+# asks `./dev ci installers-plan`, the list has to stay empty; a test of tools/paddock-dev holds it to that. After that an app joins the list
+# before its tag, when the user names it. Read only through `Register::installers_planned`.
 release_preparation = []
 
 [[accepted]]

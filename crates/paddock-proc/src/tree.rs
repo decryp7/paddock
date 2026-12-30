@@ -461,7 +461,8 @@ pub(crate) fn kill_tree_on(
 
 /// The most looks at what is ended while nothing changes: the pauses add up to 0.9 s. A program that got its signal needs processor time to
 /// end. Measured on macOS with 48 chains of programs at once, load 60 to 170 (25 December 2026): in 7,680 ends nothing changed for 16 looks
-/// and 920 ms at most. The bound of 16 looks that stood here failed 2 of 3,840.
+/// and 920 ms at most. The bound of 16 looks that stood here failed 2 of 3,840. On Windows 240 jobs with 1,200 programs, `du` among them, were
+/// empty after 5 ms at most, idle and with every processor in use (run 13096, 29 December 2026).
 pub(crate) const LOOKS: u64 = 64;
 
 /// The most looks at a group that keeps changing, so that a program that starts others without an end can't hold up its own end. Measured on
@@ -1033,14 +1034,6 @@ pub enum Presence {
     Gone,
     /// The OS process table could not be read, so nothing is known.
     Unknown,
-}
-
-/// Whether the process table shows a running process under `pid`. Tests only: it says nothing about which process and maps
-/// "could not look" to "not running", so the public answer for a raw pid is only [`presence`] (rule 53).
-#[cfg(all(test, unix))]
-pub(crate) fn is_alive(pid: u32) -> bool {
-    // conformance: pid-liveness — this is the raw-pid function itself; callers hold a ProcessId
-    presence(pid) == Presence::Running
 }
 
 impl Presence {
@@ -2624,14 +2617,10 @@ mod tests {
         while grand.is_none() {
             l.clear();
             assert!(r.read_line(&mut l).unwrap() > 0);
-            grand = lines(&l)
-                .first()
-                .and_then(|p| p.strip_prefix("pid "))
-                .and_then(|p| p.trim().parse::<u32>().ok());
+            grand = crate::testchild::told_in(&l);
         }
         let grand = grand.unwrap();
-        // conformance: pid-liveness — a test of the raw-pid answer itself or of a child this test owns
-        assert!(is_alive(grand) && is_alive(s.id().unwrap()));
+        assert!(grand.confirmed_running() && s.process().unwrap().confirmed_running());
         kill_tree(s.process().unwrap());
         // Both ends of the shared stdout pipe are closed only when the whole tree is dead.
         let mut rest = Vec::new();
@@ -2675,13 +2664,10 @@ mod tests {
         while grand.is_none() {
             l.clear();
             assert!(r.read_line(&mut l).unwrap() > 0);
-            grand = lines(&l)
-                .first()
-                .and_then(|p| p.strip_prefix("pid "))
-                .and_then(|p| p.trim().parse::<u32>().ok());
+            grand = crate::testchild::told_in(&l);
         }
         let root = s.process().unwrap();
-        let grand = ProcessId::of(grand.unwrap()).unwrap();
+        let grand = grand.unwrap();
         assert!(descendants_of(root).unwrap().contains(&grand));
         assert_eq!(
             descendants_of(ProcessId::new(u32::MAX - 1, StartTime::from_micros(1))),

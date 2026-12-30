@@ -283,7 +283,7 @@ fn every_cargo_test_target_and_package_the_registry_names_exists() {
         .filter(|f| f.ends_with("/Cargo.toml") || *f == "Cargo.toml")
         .map(|f| fs::read_to_string(root.join(f)).unwrap_or_default())
         .collect();
-    let mut checked = 0;
+    let (mut packages, mut targets) = (0, 0);
     for g in reg
         .generators
         .iter()
@@ -297,7 +297,7 @@ fn every_cargo_test_target_and_package_the_registry_names_exists() {
                     "{}: no package {pkg}",
                     g.id
                 );
-                checked += 1;
+                packages += 1;
             }
         }
         if let Some(target) = flag_value(argv, "--test") {
@@ -315,10 +315,14 @@ fn every_cargo_test_target_and_package_the_registry_names_exists() {
                     g.id
                 );
             }
-            checked += 1;
+            targets += 1;
         }
     }
-    assert!(checked >= 8, "{checked} names checked");
+    // The registry shrinks, so no number stands here: both kinds of name were really looked at.
+    assert!(
+        packages > 0 && targets > 0,
+        "looked at {packages} packages and {targets} test targets"
+    );
 }
 
 /// The tools' lockfiles go stale when a shared crate they path-depend on changes its dependencies: the entry's paths must name

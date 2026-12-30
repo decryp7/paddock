@@ -15,6 +15,7 @@ use super::record::Kind;
 use super::scan::{Sizes, discover, scan};
 use super::self_clean;
 use crate::kept_folders::TEST_TMP_CONTAINER;
+use crate::look::listing;
 use crate::safe_remove::away::Gone;
 use crate::safe_remove::leftover::{self, Look, Stays, What};
 use crate::safe_remove::{ProcessFolders, REMOVING};
@@ -49,15 +50,27 @@ const DEPTH: usize = 7;
 
 /// The build output below `worktree`, sorted: folders named `node_modules`, and folders named `target` with cargo's mark. Links are not
 /// followed, neither `.git` nor a repository inside is entered, and an output is not looked into.
-/// `idle_worktree` has read every folder before; one that cannot be read has kept the worktree by now. Second: the folders that may be a
-/// repository, with why that is not known; they are not entered either.
+/// Second: the folders that can't be listed and those that may be a repository, with why that is not known; they are not entered either.
 fn build_outputs(worktree: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     let (mut out, mut unread) = (Vec::new(), Vec::new());
     let mut stack = vec![(worktree.to_path_buf(), 0)];
     while let Some((dir, depth)) = stack.pop() {
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if !e.file_type().is_ok_and(|t| t.is_dir()) {
+        let entries = match there(listing(&dir)) {
+            There::Yes(entries) => entries,
+            There::No => continue,
+            There::NotKnown(e) => {
+                unread.push((dir, format!("what is in it cannot be listed ({e}), so build output in it stays")));
                 continue;
+            }
+        };
+        for e in entries {
+            match there(e.file_type()) {
+                There::Yes(kind) if kind.is_dir() => {}
+                There::Yes(_) | There::No => continue,
+                There::NotKnown(why) => {
+                    unread.push((e.path(), format!("whether it is a folder is not known ({why})")));
+                    continue;
+                }
             }
             let (path, name) = (e.path(), e.file_name());
             // A mark that cannot be looked at proves nothing: then the folder is not taken for cargo's, and stays.
@@ -283,13 +296,17 @@ pub fn run(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn F
         return run_locked(a, env, note);
     }
     use crate::wait_lock::LockError;
-    let s = Settings::resolve(&a.common, env);
+    let s = Settings::resolve(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::DiskCleanSchedule),
+        &a.common,
+        env,
+    );
     only_a_tests_folders(&s)?;
     let index = s.index_file()?.to_path_buf();
     let _lock = self_clean::take_lock(&self_clean::lock_dir_of(&index)).map_err(|e| match e {
         LockError::Held { pid, .. } => CliError::refused(format!("Another clean or prune is running (pid {pid})."))
             .with_hint("Run this again when it has ended; its log is disk-clean-last.log or health-prune-last.log beside the index."),
-        LockError::NotKnown(why) => CliError::refused(format!("Nothing was cleaned: {why}.")),
+        LockError::NotKnown(why) => CliError::refused(format!("Nothing was cleaned: {}.", crate::wait_lock::held_unread(&why))),
         LockError::Io(e) => CliError::failure(format!("The clean's lock cannot be taken: {e}")),
     })?;
     run_locked(a, env, note)
@@ -307,7 +324,11 @@ pub(super) fn only_a_tests_folders(s: &Settings) -> Result<(), CliError> {
 
 /// [`run`] for a caller that holds the lock (or removes nothing).
 pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, note: &mut dyn FnMut(&str)) -> Result<Report, CliError> {
-    let s = Settings::resolve(&a.common, env);
+    let s = Settings::resolve(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::DiskCleanSchedule),
+        &a.common,
+        env,
+    );
     s.located_roots()?;
     let index_path = s.index_file()?.to_path_buf();
     if a.apply
@@ -348,6 +369,10 @@ pub(super) fn run_locked(a: &CleanArgs, env: &dyn Fn(&str) -> Option<String>, no
         let test_tmp = f.path.parent().is_some_and(|p| p.ends_with(TEST_TMP_CONTAINER));
         match (&f.record, &f.record_error) {
             (_, Some(why)) => t.keep(&f.path, why),
+            // The record can have gone first; the name says that it may go.
+            (None, None) if test_tmp && crate::safe_remove::is_going(&f.path) => {
+                t.one(What::TestTmp, "test leftovers", &f.path, false);
+            }
             (None, None) if test_tmp => t.keep(&f.path, "no owner record says whose it is"),
             (None, None) => {
                 t.one(What::Build, "build folder", &f.path, false);
@@ -432,6 +457,37 @@ mod tests {
     use paddock_ci_config::settings::PADDOCK_DEV_TARGETS;
     use paddock_ci_config::settings::declared::PADDOCK_DISK_ROOTS;
 
+    /// A folder that can't be listed is named and hides none of the others (a name with a zero byte, for root too).
+    #[test]
+    fn build_output_that_cannot_be_looked_for_is_named() {
+        let (found, unread) = build_outputs(Path::new("a\0b"));
+        assert!(found.is_empty());
+        assert!(
+            matches!(&unread[..], [(dir, why)] if dir == Path::new("a\0b") && why.contains("cannot be listed")),
+            "{unread:?}"
+        );
+    }
+
+    /// The same beside others that can: in the middle of a worktree.
+    #[cfg(unix)]
+    #[test]
+    fn one_folder_that_cannot_be_listed_does_not_hide_the_others() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may list a folder without the right to", "run it as another user");
+        }
+        let d = tempfile::tempdir().unwrap();
+        for f in ["a/node_modules", "shut", "z/node_modules"] {
+            std::fs::create_dir_all(d.path().join(f)).unwrap();
+        }
+        // It may be entered and not listed, so that whether a `.git` is in it is known.
+        let shut = paddock_testkit::shut_folder(&d.path().join("shut"), 0o111);
+        let (found, unread) = build_outputs(d.path());
+        drop(shut);
+        assert_eq!(found, [d.path().join("a/node_modules"), d.path().join("z/node_modules")]);
+        assert!(matches!(&unread[..], [(dir, _)] if dir == &d.path().join("shut")), "{unread:?}");
+        assert_eq!(build_outputs(d.path()).1, []);
+    }
+
     /// A cargo output, a test leftover and a folder of somebody, eight days old, and an output of today.
     fn setup() -> (tempfile::TempDir, CleanArgs) {
         let d = tempfile::tempdir().unwrap();
@@ -503,6 +559,23 @@ mod tests {
         assert!(unread[0].0.ends_with("shut") && unread[0].1.contains("is not known"), "{unread:?}");
     }
 
+    /// A worktree whose age nobody can tell stays with the reason and isn't listed as an old one.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_worktree_whose_age_is_not_known_is_kept_and_not_called_old() {
+        let (_d, a) = setup();
+        let wt = a.common.roots[0].join("no-git");
+        std::fs::create_dir_all(&wt).unwrap();
+        record::write(&wt, &Record::new(Kind::Worktree, "implementer:t")).unwrap();
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert!(
+            r.text.contains(&format!("keep {}", wt.display())) && r.text.contains("its age is not known"),
+            "{}",
+            r.text
+        );
+        assert_eq!(r.data["old_worktrees"], json!([]), "{}", r.text);
+    }
+
     /// Only `--apply` removes, and only a finished real clean moves the next scheduled one.
     #[cfg(not(windows))]
     #[test]
@@ -542,6 +615,31 @@ mod tests {
             "{logged:?}"
         );
         assert!(done().is_some());
+    }
+
+    /// A stop can take the owner record and cargo's marks first. Then the name is all that says what it is, and nothing of it stays, no empty
+    /// folder with cargo's locks either. The same folders under another name are somebody's.
+    #[cfg(not(windows))]
+    #[test]
+    fn what_a_stopped_delete_left_goes_whole_in_every_place() {
+        let (_d, mut a) = setup();
+        let root = a.common.roots[0].clone();
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86_400);
+        let rests = ["x.going", "gen-check/x.going", "tt/x.going"].map(|n| root.join(n));
+        let others = ["x", "gen-check/x", "tt/x"].map(|n| root.join(n));
+        for dir in rests.iter().chain(&others) {
+            std::fs::create_dir_all(dir.join("debug")).unwrap();
+            for f in ["debug/data", "notes"] {
+                std::fs::write(dir.join(f), "x").unwrap();
+            }
+            for f in ["debug/data", "notes", "debug", ""] {
+                paddock_env::file_time::set_modified(&dir.join(f), at).unwrap();
+            }
+        }
+        a.apply = true;
+        let r = run(&a, &|_| None, &mut |_| {}).unwrap();
+        assert_eq!(rests.map(|p| p.try_exists().unwrap()), [false; 3], "{}", r.text);
+        assert_eq!(others.map(|p| p.join("notes").try_exists().unwrap()), [true; 3], "{}", r.text);
     }
 
     /// The message of the clean that could not finish is gone the next day, and for a week the folder is only a young one.
@@ -595,7 +693,13 @@ mod tests {
     #[test]
     fn a_test_run_cleans_only_below_the_temp_folder() {
         let (d, a) = setup();
-        let of = |a: &CleanArgs, set: &dyn Fn(&str) -> Option<String>| only_a_tests_folders(&Settings::resolve(&a.common, set));
+        let of = |a: &CleanArgs, set: &dyn Fn(&str) -> Option<String>| {
+            only_a_tests_folders(&Settings::resolve(
+                crate::kept_names::For::Kept(crate::kept_names::Kept::DiskCleanSchedule),
+                &a.common,
+                set,
+            ))
+        };
         assert!(of(&a, &|_| None).is_ok());
         let elsewhere = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-folder");
         let set = |name: &'static str, p: &Path| {

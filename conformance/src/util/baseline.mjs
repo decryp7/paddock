@@ -59,20 +59,24 @@ export const BASE_REF_VAR = 'PADDOCK_' + 'BASE_REF';
 /** Whether the run is a CI run (`CI`, `GITEA_ACTIONS` or `GITHUB_ACTIONS` set and not false/0): a target that cannot be seen is then not measured. */
 export const isCi = (env = process.env) => ['CI', 'GITEA_ACTIONS', 'GITHUB_ACTIONS'].some((k) => env[k] && !/^(?:false|0)$/i.test(env[k]));
 
-const FETCH_FIX = 'Fetch the target branch (`git fetch origin main`, full history), or set PADDOCK_BASE_REF to the ref to compare with.';
+/** Whether the run has the last word on a landing, as the landing's push check and a push to main say. Rust host: `check::baseline::has_the_last_word`. */
+export const hasTheLastWord = (env = process.env) => env.PADDOCK_APPROVAL_STAGE?.trim() === 'landing';
+
+const FETCH_FIX = 'Run `git fetch origin "+refs/heads/main:refs/remotes/origin/main"`, in a shallow clone with `--unshallow` behind `fetch` (in a CI job: fetch-depth: 0). Or set PADDOCK_BASE_REF to the ref to compare with.';
+const NO_PASS = 'A gate that cannot see its target does not pass (ADR 0089). At a landing and at a push to main the base is always origin/main: once it can be read, start it again.';
 const UNREADABLE_FIX = 'The clone lacks the file version at the merge base (a blob:none checkout): run `./dev ci old-versions --base <the base>` after the checkout, or use a clone with full history.';
-const PARSE_FIX = 'The list at the base is in an older format (an entry without a `site`), so growth cannot be measured against it; nothing to fix here: it is measured once the new format is on the base branch.';
+const PARSE_FIX = 'The list at the base has another form, so nobody sees here whether this change makes the list longer. Compare the two by hand; a longer list needs the user. It is measured again once the new form is on the base branch.';
 
 /**
  * The finding for a growth check that could not measure (`g` = { reason, kind } from `baselineGrowth`): a warning with the next step,
- * except that in CI a target that cannot be resolved is a not-measured error no waiver covers (ADR 0089: not measured never passes;
+ * except that in CI, at a landing and at a push to main a target that cannot be resolved is a not-measured error no waiver covers (ADR 0089: not measured never passes;
  * a blocking baseline must not turn into a warning because the target ref is missing). `what` names the list ("the baseline").
  * `ctx.options.ci` overrides the environment (tests).
  */
 export function unmeasuredFinding(ctx, { id, rule, file, line = 1, what = 'the baseline', g }) {
-  if ((g.kind === 'no-base' || g.kind === 'unreadable') && (ctx.options?.ci ?? isCi())) {
+  if ((g.kind === 'no-base' || g.kind === 'unreadable') && (ctx.options?.ci ?? (isCi() || hasTheLastWord()))) {
     const cause = g.kind === 'no-base' ? 'the target ref is not usable' : 'the baseline at the merge base cannot be read from this clone';
-    return unwaivable(error(id, rule, file, line, `not measured: ${what}'s shrink-only rule cannot be checked, ${cause}: ${g.reason}`, `${g.kind === 'no-base' ? FETCH_FIX : UNREADABLE_FIX} A gate that cannot see its target does not pass (ADR 0089).`), 'not-measured');
+    return unwaivable(error(id, rule, file, line, `not measured: ${what}'s shrink-only rule cannot be checked, ${cause}: ${g.reason}`, `${g.kind === 'no-base' ? FETCH_FIX : UNREADABLE_FIX} ${NO_PASS}`), 'not-measured');
   }
   return warn(id, rule, file, line, `${what}'s shrink-only rule is not enforced here: ${g.reason}`, g.kind === 'unparsed' ? PARSE_FIX : FETCH_FIX);
 }
@@ -141,7 +145,7 @@ function approve(g, { root, check, register, keyOf }) {
       text = '';
     }
   }
-  return growthApproved(text, check, keys) ? { ...g, added: [] } : { ...g, ask: approvalLine(check, keys) };
+  return growthApproved(text, check, keys) ? { ...g, added: [] } : { ...g, ask: `${approvalLine(check, keys)} The undo of a landing needs it too: this list can't tell one.` };
 }
 
 /** The merge base of HEAD and `baseRef`; on the target branch itself, the commit's first parent. Throws when git cannot say. */
@@ -211,8 +215,8 @@ export function baselineGrowth({ root, path, current, keyOf, entriesOf, git = de
   let entries;
   try {
     entries = entriesOf(JSON.parse(text));
-  } catch {
-    return { kind: 'unparsed', reason: `the baseline at ${base.slice(0, 9)} cannot be parsed` };
+  } catch (e) {
+    return { kind: 'unparsed', reason: `the baseline at ${base.slice(0, 9)} cannot be parsed: ${e.message}` };
   }
   if (rekey) {
     const map = renamedFiles(git, base);

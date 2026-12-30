@@ -91,7 +91,7 @@ fn c201_asks_shipped_code_for_the_reason_of_a_time() {
 /// with a fixed time put into it, the check sees it.
 #[test]
 fn live_c201_reads_a_shipped_file_whose_name_says_tests() {
-    let real = include_str!("../../src/ci_setup_windows_tests.rs");
+    let real = include_str!("../../src/ci_setup_windows.rs");
     let planted = format!("fn planted() {{\n    rx.recv_timeout(LIMIT);\n}}\n{real}");
     let tree = tree_of(&[
         ("conformance/c201.toml", "areas = [\"nothing/\"]\nproduct_areas = [\"tool/\"]\n"),
@@ -102,7 +102,36 @@ fn live_c201_reads_a_shipped_file_whose_name_says_tests() {
     ]);
     let r = run_checks(&options(tree.path()), &registry()).unwrap();
     let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
-    assert_eq!(got, [("tool/src/ci_setup_windows_tests.rs", 2)], "{:?}", r.findings);
+    let file = "tool/src/ci_setup_windows_tests.rs";
+    assert_eq!(got, [(file, 2), (file, 1)], "{:?}", r.findings);
+    assert!(r.findings[1].message.contains("its name says test"), "{:?}", r.findings);
+}
+
+/// By how it is built, also when the run is asked for this one file.
+#[test]
+fn a_shipped_file_with_the_name_of_a_test_is_a_finding() {
+    let tree = tree_of(&[
+        (
+            "a/src/lib.rs",
+            "mod host_tests;\n#[cfg(all(test, feature = \"ts\"))]\nmod ts_tests;\nmod b;\n#[cfg(test)]\nmod tests;\n",
+        ),
+        ("a/src/host_tests.rs", "fn f() {}\n"),
+        ("a/src/ts_tests.rs", "fn f() {}\n"),
+        ("a/src/tests.rs", "fn f() {}\n"),
+        ("a/src/b.rs", "#[cfg(test)]\nmod tests {\n    mod saved;\n}\n"),
+        ("a/src/b/tests/saved.rs", "fn f() {}\n"),
+        ("a/tests/it/x_tests.rs", "fn f() {}\n"),
+    ]);
+    let mut o = options(tree.path());
+    for files in [
+        None,
+        Some(["host_tests", "ts_tests", "tests"].map(|f| format!("a/src/{f}.rs")).to_vec()),
+    ] {
+        o.files = files;
+        let r = run_checks(&o, &registry()).unwrap();
+        let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
+        assert_eq!(got, [("a/src/host_tests.rs", 1)], "{:?}", r.findings);
+    }
 }
 
 /// The positive control (ER-33): the host ran the check over its planted tree and saw the probe shapes.

@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 const HEAD: &str = "1111111111111111111111111111111111111111";
 const OLD: &str = "0000000000000000000000000000000000000000";
 
-fn run(id: u64, kind: Option<RunKind>, head: &str, conclusion: &str) -> TrainRun {
-    TrainRun {
+fn run(id: u64, kind: Option<RunKind>, head: &str, conclusion: &str) -> PastRun {
+    PastRun {
         id,
         head: head.into(),
         finished: !conclusion.is_empty(),
@@ -16,7 +16,7 @@ fn run(id: u64, kind: Option<RunKind>, head: &str, conclusion: &str) -> TrainRun
     }
 }
 
-const TRAIN: &str = "train/2026-11-24-1";
+const TRAIN: &str = "feat/lands";
 
 #[test]
 fn a_full_run_after_a_red_full_run_is_refused_until_a_failed_only_round_is_green_on_the_head() {
@@ -82,7 +82,7 @@ fn a_red_full_run_without_a_round_names_itself_and_a_green_or_missing_one_passes
 fn a_guard_refuses_and_stops_the_dispatch_and_an_override_is_logged() {
     let refuse = Finding::Refuse {
         why: "the last full run 8868 is failure".into(),
-        next: "./dev ci dispatch ci.yml --ref train/x --input since_run=8868 --max 2h".into(),
+        next: "./dev ci dispatch ci.yml --ref feat/x --input since_run=8868 --max 2h".into(),
     };
     let mut log = Vec::new();
     let d = decide(Guard::FailedFirst, &refuse, None, &mut log);
@@ -129,9 +129,9 @@ fn caller(id: u64, name: &str) -> Value {
 fn jobs_of(list: Vec<Value>) -> Vec<TimedJob> {
     let mut f = Fake::default();
     let url = "https://gitea.invalid/api/v1/repos/decryp7/paddock/actions/runs/1/jobs?limit=50&page=1";
-    f.json(url, json!({"jobs": list, "total_count": 0}));
+    f.json(url, json!({"total_count": list.len(), "jobs": list}));
     let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
-    c.timed_jobs(1).unwrap().unwrap()
+    c.all_jobs(1).unwrap().unwrap()
 }
 
 #[test]
@@ -187,11 +187,11 @@ fn a_newer_red_weekly_run_of_the_inactive_apps_is_never_the_newest_nightly() {
         );
         f.json(
             &format!("{API}/runs/910/jobs?limit=50&page=1"),
-            json!({"jobs": [job(50, "everything / plan", "success"), job(51, "everything / crate (ubuntu-latest)", "success")]}),
+            json!({"total_count": 2, "jobs": [job(50, "everything / plan", "success"), job(51, "everything / crate (ubuntu-latest)", "success")]}),
         );
         f.json(
             &format!("{API}/runs/911/jobs?limit=50&page=1"),
-            json!({"jobs": [job(60, "everything / plan", "success"), job(61, "everything / app dyno (macos-latest)", "failure")]}),
+            json!({"total_count": 2, "jobs": [job(60, "everything / plan", "success"), job(61, "everything / app dyno (macos-latest)", "failure")]}),
         );
         f.log(50, &foundation_scope("crate (ubuntu-latest)"));
         f.log(60, "plan scope: none\n");
@@ -229,14 +229,14 @@ fn a_trains_runs_are_read_down_to_its_last_full_run_with_the_kind_from_the_token
     // 8868 has no token (dispatched before it): its plan job says it was full.
     f.json(
         &format!("{API}/runs/8868/jobs?limit=50&page=1"),
-        json!({"jobs": [job(70, "plan (affected projects)", "success")]}),
+        json!({"total_count": 1, "jobs": [job(70, "plan (affected projects)", "success")]}),
     );
     f.log(
         70,
         "2026-11-23T10:00:00Z ::notice::...\n2026-11-23T10:00:01Z plan mode: full=true\n",
     );
     let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
-    let runs = read_train(&mut c, "ci.yml", TRAIN).unwrap();
+    let runs = read_runs(&mut c, "ci.yml", TRAIN).unwrap();
     assert_eq!(
         runs,
         [
@@ -248,7 +248,7 @@ fn a_trains_runs_are_read_down_to_its_last_full_run_with_the_kind_from_the_token
     // Positive control: without the plan log the untagged run is unknown, and the guard says not measured.
     f.remove_json(&format!("{API}/runs/8868/jobs?limit=50&page=1"));
     let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "t");
-    let runs = read_train(&mut c, "ci.yml", TRAIN).unwrap();
+    let runs = read_runs(&mut c, "ci.yml", TRAIN).unwrap();
     assert_eq!(runs.last().unwrap().kind, None);
     assert!(matches!(failed_first(&runs, HEAD, "ci.yml", TRAIN), Finding::NotMeasured(_)));
 }
@@ -265,7 +265,7 @@ fn only_a_workflow_that_takes_since_run_has_the_failed_first_guard() {
     };
     assert!(takes_since_run("ci.yml", &read));
     assert!(takes_since_run("debrief.yml", &read));
-    assert!(!takes_since_run("dyno-release.yml", &read));
+    assert!(!takes_since_run("weekly-apps.yml", &read));
 }
 
 /// A full run may go without a failed-only round when the round would add nothing (user, 2026-11-25): the commits since the red full
@@ -289,7 +289,10 @@ fn a_full_run_goes_without_a_round_after_a_clean_revert_or_when_the_round_would_
     assert!(matches!(without_round(refused.clone(), Ok(None), full), Finding::Pass(_)));
     // Positive control: neither applies, or neither can be told: the refusal stands (never a pass on what could not be read).
     assert_eq!(without_round(refused.clone(), Ok(None), Ok(None)), refused);
-    assert_eq!(without_round(refused.clone(), Err("no git".into()), Err("no API".into())), refused);
+    let Finding::Refuse { why, .. } = without_round(refused.clone(), Err("no git".into()), Err("no API".into())) else {
+        panic!()
+    };
+    assert!(why.contains("is not known: no git; no API"), "{why}");
     // A pass or a not-measured finding is left as it is.
     let pass = Finding::Pass("green".into());
     assert_eq!(without_round(pass.clone(), revert_ok(), Ok(None)), pass);
@@ -374,7 +377,7 @@ fn the_failed_first_guard_covers_every_branch() {
     let full: Vec<(String, String)> = Vec::new();
     let round = vec![("since_run".to_string(), "10800".to_string())];
     let member = vec![("base".to_string(), HEAD.to_string())];
-    for git_ref in ["fix/x", "ci/one-command-land", "refs/heads/fix/x", "train/2026-12-18-a"] {
+    for git_ref in ["fix/x", "ci/one-command-land", "refs/heads/fix/x"] {
         assert!(applies(RunKind::of(&full), true).failed_first, "{git_ref}");
     }
     // Positive controls: a failed-only round, a member run and a workflow without `since_run` have no failed-first guard.
@@ -384,7 +387,7 @@ fn the_failed_first_guard_covers_every_branch() {
 }
 
 /// User decision 759 (3): a builder's trial after a red trial is the failed-only round of that red run first (`since_run`); once a round
-/// after it is green, the next trial is the whole trial again. Runs are newest first, as `read_train` gives them.
+/// after it is green, the next trial is the whole trial again. Runs are newest first, as `read_runs` gives them.
 #[test]
 fn a_trial_after_a_red_trial_is_its_failed_only_round_until_a_round_is_green() {
     let member = || Some(RunKind::Member);
@@ -473,6 +476,12 @@ fn a_head_that_differs_from_the_red_run_only_by_merges_of_main_is_let_go_by_the_
     let own = git(&["rev-parse", "HEAD"]);
     assert_eq!(round_not_needed(root, &red, &own), Ok(None));
     assert_eq!(only_main_merges(root, &red, &own), Ok(None));
+    // Positive control: a merge of another branch is no merge of main.
+    git(&["checkout", "-qb", "fix/other", "main"]);
+    git(&["commit", "-qm", "fix: other", "--allow-empty"]);
+    git(&["checkout", "-q", "--detach", &merged]);
+    git(&["merge", "-q", "--no-ff", "-m", "Merge fix/other", "fix/other"]);
+    assert_eq!(only_main_merges(root, &red, &git(&["rev-parse", "HEAD"])), Ok(None));
     // Positive control: the very commit of the red run (a second full run on an unchanged head) is no merge of main: the round is still due.
     assert_eq!(only_main_merges(root, &red, &red), Ok(None));
     assert_eq!(round_not_needed(root, &red, &red), Ok(None));

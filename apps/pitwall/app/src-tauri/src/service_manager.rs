@@ -11,14 +11,16 @@ use paddock_service::{Manager, RepairTracker, ServiceError, StartWait, Timings};
 use pitwall_core::mgmt::{CommandError, ErrorCode};
 use std::sync::{Arc, OnceLock};
 
+use pitwall_service::spec_of;
 pub use pitwall_service::{spec, LABEL, SUPERVISED_ENV};
 
 /// What the app is called in messages.
 const APP_NAME: &str = pitwall_service::NAME;
 
-/// The bundled launch agent the app ships (`macos/net.decryptology.pitwall.service.plist`, checked by the app's tests).
+/// The bundled launch agent the app ships (`macos/net.decryptology.pitwall.service.plist`, checked by the app's tests). It is the Mac's
+/// on every system: Windows' own spec is another kind of service.
 pub fn bundled_plist() -> String {
-    launchd_plist(&spec(), LaunchdProgram::Bundled)
+    launchd_plist(&spec_of(false), LaunchdProgram::Bundled)
 }
 
 /// The repair's progress, shared by every manager built here so a status read sees a repair another call started.
@@ -39,15 +41,25 @@ pub fn command_error(e: ServiceError) -> CommandError {
 }
 
 /// The manager of Pitwall's service, with `client` as the check whether the server answers. Its methods block on bounded OS
-/// calls: call them from a blocking thread. `timings` are the shared defaults except in tests.
+/// calls: call them from a blocking thread. It is made inside the app's runtime (a blocking thread of it, or a thread that entered it),
+/// where the question to the server runs. `timings` are the shared defaults except in tests.
 pub fn manager(client: &SharedClient, timings: Timings) -> Result<Manager, CommandError> {
     let data = app_state::data_dir().ok_or_else(|| CommandError::new(ErrorCode::Internal, "Pitwall's data folder cannot be found"))?;
     let program = crate::service_install::server_exe()?;
     let backend = paddock_service::native::host_backend(&spec(), &program, Side::App, &data).map_err(command_error)?;
+    Ok(manager_over(backend, &data, &program, timings, answers(client)?))
+}
+
+/// Whether the server answers, for a blocking thread: blocking on the async client there does not stall the runtime.
+fn answers(client: &SharedClient) -> Result<impl FnMut() -> bool + Send + 'static, CommandError> {
+    let runtime = tokio::runtime::Handle::try_current()
+        .map_err(|e| CommandError::new(ErrorCode::Internal, format!("the service cannot be watched from this thread: {e}")))?;
     let client = client.clone();
-    // Asked from a blocking thread, so blocking on the async client here does not stall the runtime.
-    let answers = move || tauri::async_runtime::block_on(forward(client.as_ref(), "overview", serde_json::Value::Null)).is_ok();
-    Ok(manager_over(backend, &data, &program, timings, answers))
+    Ok(move || {
+        runtime
+            .block_on(forward(client.as_ref(), "overview", serde_json::Value::Null))
+            .is_ok()
+    })
 }
 
 /// Pitwall's manager over `backend`: the one place that says how the app watches the service start (the real `manager` and the
@@ -82,6 +94,20 @@ mod tests {
     use super::*;
     use paddock_service::backend::{Systemd, Target};
     use paddock_service::testing::FakeSystem;
+
+    /// The manager asks from the job's blocking thread and from plain threads that entered the runtime; elsewhere it says so.
+    #[tokio::test]
+    async fn the_server_is_asked_from_a_blocking_thread_and_a_thread_without_a_runtime_gets_a_reason() {
+        use crate::server_client::fake::{FakeServer, Reply};
+        let server = Arc::new(FakeServer::new());
+        let client: SharedClient = server.clone();
+        let asked = |client: SharedClient| tokio::task::spawn_blocking(move || answers(&client).map(|mut a| a()));
+        assert_eq!(asked(client.clone()).await.unwrap(), Ok(true));
+        server.reply("overview", Reply::Err(crate::server_client::unavailable()));
+        assert_eq!(asked(client.clone()).await.unwrap(), Ok(false));
+        let outside = std::thread::spawn(move || answers(&client).map(|_| ())).join().unwrap();
+        assert!(outside.unwrap_err().message.contains("cannot be watched from this thread"));
+    }
 
     #[test]
     fn pitwalls_manager_judges_the_wait_for_the_service() {

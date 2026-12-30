@@ -3,12 +3,11 @@ use super::super::skip::{SkipReason, Untouched};
 use super::{Facts, Gate, Planned, dev_run, gate, strs};
 
 /// The golden row, widened (ER-21: three times in two days a change altered what a generated golden records and only a CI trial went red;
-/// decision 228, 2026-12-03: the yank train regenerated 20 Cargo.lock files, THIRD_PARTY_NOTICES went stale and neither the push nor the
-/// member gate ran `gen check`): `./dev gen check --only <ids>` for the entries of `docs/generators.toml` the change reaches
+/// decision 228, 2026-12-03: the yank train regenerated 20 Cargo.lock files, THIRD_PARTY_NOTICES went stale and the push did
+/// not run `gen check`): `./dev gen check --only <ids>` for the entries of `docs/generators.toml` the change reaches
 /// ([`Facts::goldens`]): lockfiles, notices, catalogues and goldens, only those the change touches, each by its declared inputs. A golden
 /// prints the exact bless command from its `regenerate` line, a stale generated file its regenerate command. A change that reaches none
-/// skips the row with the reason. The row keeps its id `goldens` (one mechanism, ER-22; the member gate's `sync-member` runs the same
-/// row). Whatever changed (ER-41): the inputs are declared next to the generator, not guessed here. Blocking from the start: `gen check` is
+/// skips the row with the reason. The row keeps its id `goldens` (one mechanism, ER-22). Whatever changed (ER-41): the inputs are declared next to the generator, not guessed here. Blocking from the start: `gen check` is
 /// CI's own check. Measured in docs/benchmarks.md, "Golden row in the push gate".
 pub(super) fn goldens(facts: &Facts) -> Planned {
     match &facts.goldens {

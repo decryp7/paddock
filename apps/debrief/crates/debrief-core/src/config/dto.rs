@@ -1,5 +1,4 @@
-//! Wire types of the config diff (mirrored in
-//! `app/src/app/core/config-diff.types.ts`, camelCase JSON).
+//! Wire types of the config diff (camelCase JSON).
 
 use super::diff::DEFAULT_IGNORE;
 use super::ConfigValue;

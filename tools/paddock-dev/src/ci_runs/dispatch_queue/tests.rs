@@ -47,20 +47,16 @@ impl Clock for Fake {
     }
 }
 
-/// The reservation: free, or held by a named sequence.
-struct Reservation(Option<&'static str>);
-impl Held for Reservation {
-    fn holder(&mut self) -> Result<Option<String>, String> {
-        Ok(self.0.map(str::to_string))
-    }
-}
-
-/// `(id, workflow, ref, status)` as the run list shows them (event `workflow_dispatch`).
+/// `(id, workflow, ref, status)` as the run list shows them (event `workflow_dispatch`); a ref below `ci/` was dispatched as a landing.
 fn list(runs: &[(u64, &str, &str, &str)]) -> Value {
     json!({"total_count": runs.len(), "workflow_runs": runs.iter().map(|(id, wf, r, st)| json!({
-        "id": id, "path": format!("{wf}@refs/heads/{r}"), "status": st, "event": "workflow_dispatch", "head_sha": "abc"
+        "id": id, "path": format!("{wf}@refs/heads/{r}"), "status": st, "event": "workflow_dispatch", "head_sha": "abc",
+        "display_title": if r.starts_with("ci/") { LANDING_TITLE } else { "" }
     })).collect::<Vec<_>>()})
 }
+
+/// The title of a run that was dispatched as a landing.
+const LANDING_TITLE: &str = "ci [dispatch 0123456789abcdef.full.landing]";
 
 fn target() -> Target<'static> {
     Target {
@@ -79,13 +75,7 @@ fn other(pid: u32) -> ProcessId {
 }
 
 /// Waits for a turn with a backstop of `limit`; returns the result and the log.
-fn wait(
-    queue: &Queue,
-    ticket: &mut Ticket,
-    runs: Vec<Value>,
-    reservation: Option<&'static str>,
-    limit: Duration,
-) -> (Result<Result<Duration, Dispatched>, String>, String) {
+fn wait(queue: &Queue, ticket: &mut Ticket, runs: Vec<Value>, limit: Duration) -> (Result<Result<Duration, Dispatched>, String>, String) {
     let mut log = Vec::new();
     let mut clock = Fake(Duration::ZERO);
     let got = wait_turn(
@@ -93,7 +83,6 @@ fn wait(
         &target(),
         queue,
         ticket,
-        &mut Reservation(reservation),
         &mut clock,
         limit,
         Duration::from_secs(15),
@@ -123,14 +112,27 @@ fn a_ticket_name_says_who_holds_it_and_reads_back() {
     assert_eq!(Seen::parse("x.ticket"), None);
 }
 
+/// A ticket that can't be opened may have a holder that waits: it is no free turn.
 #[test]
-fn only_a_builders_trial_is_queued_not_a_member_trial_or_a_train() {
-    assert!(is_builder_trial("trial/fix/x") && is_builder_trial("refs/heads/trial/x"));
-    assert!(
-        !is_builder_trial("trial/sync/member/abc"),
-        "an integrator's member trial is train work"
-    );
-    assert!(!is_builder_trial("train/2026-12-12-bk") && !is_builder_trial("main"));
+fn a_ticket_that_cannot_be_opened_is_not_passed_over() {
+    let (_dir, q) = queue();
+    let mine = q.join("fix/mine", 10, me()).unwrap();
+    let theirs = Seen {
+        seq: 0,
+        holder: other(77),
+        admitted: true,
+        label: "theirs".into(),
+    };
+    assert!(q.scan(&mine.path).unwrap().live.is_empty());
+    std::fs::create_dir(q.dir.join(theirs.file_name())).unwrap();
+    let why = q.scan(&mine.path).unwrap_err();
+    assert!(why.contains(&theirs.file_name()) && why.contains("is not known"), "{why}");
+}
+
+#[test]
+fn only_a_trial_is_queued_and_a_landing_or_rule_54_goes_first() {
+    assert!(is_trial("trial/fix/x") && is_trial("refs/heads/trial/x"));
+    assert!(!is_trial("feat/x") && !is_trial("main"));
     let run = |git_ref: &str, title: &str| crate::ci_runs::client::RunInfo {
         id: 1,
         path: format!("ci.yml@{git_ref}"),
@@ -140,24 +142,25 @@ fn only_a_builders_trial_is_queued_not_a_member_trial_or_a_train() {
         head_sha: "h".into(),
         head_branch: String::new(),
         created_at: String::new(),
+        completed_at: String::new(),
         run_attempt: 1,
         title: title.into(),
     };
-    let landing = "ci [dispatch 0123456789abcdef.full.landing]";
-    assert!(goes_first(&run("refs/heads/train/x", "")) && goes_first(&run("refs/heads/throwaway/rule54-train-x-abc-1", "")));
+    let landing = LANDING_TITLE;
+    assert!(goes_first(&run("refs/heads/throwaway/rule54-x-abc-1", "")));
     assert!(goes_first(&run("refs/heads/ci/x", landing)), "a declared landing goes first");
     assert!(!goes_first(&run("refs/heads/ci/x", "")) && !goes_first(&run("refs/heads/trial/x", landing)));
 }
 
 #[test]
-fn a_trial_waits_behind_a_train_run_and_goes_when_it_is_over() {
+fn a_trial_waits_behind_a_landing_and_goes_when_it_is_over() {
     let (_dir, q) = queue();
     let mut t = q.join("fix/x", 10, me()).unwrap();
-    let busy = list(&[(9248, "ci.yml", "train/2026-12-12-bk", "in_progress")]);
-    let (got, log) = wait(&q, &mut t, vec![busy.clone(), busy, list(&[])], None, Duration::from_secs(3600));
+    let busy = list(&[(9248, "ci.yml", "ci/bk", "in_progress")]);
+    let (got, log) = wait(&q, &mut t, vec![busy.clone(), busy, list(&[])], Duration::from_secs(3600));
     assert!(matches!(got, Ok(Ok(w)) if w == Duration::from_secs(30)), "{got:?}");
     assert!(
-        log.contains("place 1 of 1; waits behind: run 9248 (ci.yml, in_progress) on train/2026-12-12-bk goes first"),
+        log.contains("place 1 of 1; waits behind: run 9248 (ci.yml, in_progress) on ci/bk goes first"),
         "{log}"
     );
     assert!(t.seen().admitted);
@@ -167,23 +170,14 @@ fn a_trial_waits_behind_a_train_run_and_goes_when_it_is_over() {
 fn a_trial_waits_behind_a_rule_54_run_of_any_workflow() {
     let (_dir, q) = queue();
     let mut t = q.join("fix/x", 10, me()).unwrap();
-    let busy = list(&[(9300, "debrief.yml", "throwaway/rule54-train-bk-abc123-1", "queued")]);
-    let (got, log) = wait(&q, &mut t, vec![busy], None, Duration::from_secs(60));
+    let busy = list(&[(9300, "debrief.yml", "throwaway/rule54-bk-abc123-1", "queued")]);
+    let (got, log) = wait(&q, &mut t, vec![busy], Duration::from_secs(60));
     assert!(matches!(got, Ok(Err(Dispatched::StillBusy { .. }))), "{got:?}");
     assert!(
-        log.contains("run 9300 (debrief.yml, queued) on throwaway/rule54-train-bk-abc123-1 goes first"),
+        log.contains("run 9300 (debrief.yml, queued) on throwaway/rule54-bk-abc123-1 goes first"),
         "{log}"
     );
     assert!(!t.seen().admitted, "never admitted while rule 54 runs");
-}
-
-#[test]
-fn a_trial_waits_while_the_train_sequence_holds_the_reservation() {
-    let (_dir, q) = queue();
-    let mut t = q.join("fix/x", 10, me()).unwrap();
-    let (got, log) = wait(&q, &mut t, vec![list(&[])], Some("train bk sequence"), Duration::from_secs(60));
-    assert!(matches!(got, Ok(Err(Dispatched::StillBusy { .. }))), "{got:?}");
-    assert!(log.contains("a train's CI sequence holds the runners (train bk sequence)"), "{log}");
 }
 
 #[test]
@@ -192,7 +186,7 @@ fn a_third_trial_waits_while_two_run() {
     let mut t = q.join("fix/third", 10, me()).unwrap();
     let two = list(&[(1, "ci.yml", "trial/fix/a", "in_progress"), (2, "ci.yml", "trial/fix/b", "queued")]);
     let one = list(&[(2, "ci.yml", "trial/fix/b", "queued")]);
-    let (got, log) = wait(&q, &mut t, vec![two.clone(), two, one], None, Duration::from_secs(3600));
+    let (got, log) = wait(&q, &mut t, vec![two.clone(), two, one], Duration::from_secs(3600));
     assert!(matches!(got, Ok(Ok(w)) if w == Duration::from_secs(30)), "{got:?}");
     assert!(
         log.contains("2 trials run (at most 2 at once): run 1 (ci.yml, in_progress) on trial/fix/a, run 2"),
@@ -202,22 +196,9 @@ fn a_third_trial_waits_while_two_run() {
     let (_dir2, q2) = queue();
     let mut t2 = q2.join("fix/third", 10, me()).unwrap();
     let two = list(&[(1, "ci.yml", "trial/fix/a", "in_progress"), (2, "ci.yml", "trial/fix/b", "queued")]);
-    let (got, _) = wait(&q2, &mut t2, vec![two], None, Duration::from_secs(600));
+    let (got, _) = wait(&q2, &mut t2, vec![two], Duration::from_secs(600));
     assert!(matches!(got, Ok(Err(Dispatched::StillBusy { .. }))), "{got:?}");
     assert!(!t2.seen().admitted);
-}
-
-#[test]
-fn a_member_trial_on_the_server_does_not_count_against_the_builders() {
-    let (_dir, q) = queue();
-    let mut t = q.join("fix/x", 10, me()).unwrap();
-    let runs = list(&[
-        (1, "ci.yml", "trial/sync/m/abc", "in_progress"),
-        (2, "ci.yml", "trial/sync/n/def", "in_progress"),
-        (3, "ci.yml", "trial/fix/a", "in_progress"),
-    ]);
-    let (got, _) = wait(&q, &mut t, vec![runs], None, Duration::from_secs(60));
-    assert!(matches!(got, Ok(Ok(w)) if w.is_zero()), "{got:?}");
 }
 
 #[test]
@@ -226,13 +207,13 @@ fn trials_go_in_the_order_they_came_and_say_their_place() {
     let mut first = q.join("fix/first", 10, other(900)).unwrap();
     let mut second = q.join("fix/second", 20, me()).unwrap();
     // The second one waits behind the first, with nothing else running.
-    let (got, log) = wait(&q, &mut second, vec![list(&[])], None, Duration::from_secs(60));
+    let (got, log) = wait(&q, &mut second, vec![list(&[])], Duration::from_secs(60));
     assert!(matches!(got, Ok(Err(Dispatched::StillBusy { .. }))), "{got:?}");
     assert!(log.contains("place 2 of 2; waits behind: trial fix_first (pid 900"), "{log}");
     // The first one goes; its admitted ticket then counts against the cap, not as someone ahead.
-    let (got, _) = wait(&q, &mut first, vec![list(&[])], None, Duration::from_secs(60));
+    let (got, _) = wait(&q, &mut first, vec![list(&[])], Duration::from_secs(60));
     assert!(matches!(got, Ok(Ok(_))), "{got:?}");
-    let (got, _) = wait(&q, &mut second, vec![list(&[])], None, Duration::from_secs(60));
+    let (got, _) = wait(&q, &mut second, vec![list(&[])], Duration::from_secs(60));
     assert!(matches!(got, Ok(Ok(_))), "one admitted trial leaves room for the second: {got:?}");
 }
 
@@ -243,10 +224,10 @@ fn an_admitted_trial_whose_run_is_not_on_the_server_yet_still_counts() {
     let mut b = q.join("fix/b", 20, other(902)).unwrap();
     let mut c = q.join("fix/c", 30, me()).unwrap();
     for t in [&mut a, &mut b] {
-        let (got, _) = wait(&q, t, vec![list(&[])], None, Duration::from_secs(60));
+        let (got, _) = wait(&q, t, vec![list(&[])], Duration::from_secs(60));
         assert!(matches!(got, Ok(Ok(_))), "{got:?}");
     }
-    let (got, log) = wait(&q, &mut c, vec![list(&[])], None, Duration::from_secs(60));
+    let (got, log) = wait(&q, &mut c, vec![list(&[])], Duration::from_secs(60));
     assert!(matches!(got, Ok(Err(Dispatched::StillBusy { .. }))), "{got:?}");
     assert!(log.contains("2 trials run (at most 2 at once): trial fix_a"), "{log}");
 }
@@ -254,7 +235,7 @@ fn an_admitted_trial_whose_run_is_not_on_the_server_yet_still_counts() {
 #[test]
 fn the_wait_for_a_turn_does_not_count_against_max() {
     // A 5 h wait behind two long trials, then the turn: `--max 4h` (a run's own limit) never ends it, as the old wait
-    // (`yield_to_trains`, bounded by --max) ended four trials after 2 to 3 h.
+    // (bounded by --max) ended four trials after 2 to 3 h.
     let (_dir, q) = queue();
     let mut t = q.join("fix/x", 10, me()).unwrap();
     let two = list(&[
@@ -268,7 +249,7 @@ fn the_wait_for_a_turn_does_not_count_against_max() {
         turn_limit(max) > Duration::from_secs(6 * 3600),
         "the backstop is the throttle queue's, not --max"
     );
-    let (got, _) = wait(&q, &mut t, lists, None, turn_limit(max));
+    let (got, _) = wait(&q, &mut t, lists, turn_limit(max));
     match got {
         Ok(Ok(waited)) => assert!(waited >= Duration::from_secs(5 * 3600) && waited > max, "{waited:?}"),
         other => panic!("a queued trial must not give up while it is queued: {other:?}"),
@@ -287,7 +268,7 @@ fn a_dead_holders_slot_is_taken_over() {
     assert!(path.try_exists().unwrap(), "a killed holder leaves its file");
     let mut t = q.join("fix/live", 10, me()).unwrap();
     let one = list(&[(1, "ci.yml", "trial/fix/a", "in_progress")]);
-    let (got, log) = wait(&q, &mut t, vec![one], None, Duration::from_secs(60));
+    let (got, log) = wait(&q, &mut t, vec![one], Duration::from_secs(60));
     assert!(
         matches!(got, Ok(Ok(w)) if w.is_zero()),
         "the dead admitted ticket must not hold a slot: {got:?}"
@@ -305,7 +286,7 @@ fn a_dead_holder_waiting_ahead_does_not_hold_the_line() {
     let ahead = q.join("fix/ahead", 5, other(904)).unwrap();
     let _ = ahead.abandon();
     let mut t = q.join("fix/live", 10, me()).unwrap();
-    let (got, _) = wait(&q, &mut t, vec![list(&[])], None, Duration::from_secs(60));
+    let (got, _) = wait(&q, &mut t, vec![list(&[])], Duration::from_secs(60));
     assert!(matches!(got, Ok(Ok(_))), "{got:?}");
 }
 
@@ -339,9 +320,8 @@ fn a_ticket_that_is_still_being_made_is_not_read() {
 #[test]
 fn the_pure_decision_names_every_reason() {
     let view = View {
-        first_runs: vec!["run 1 (ci.yml, queued) on train/x".into()],
+        first_runs: vec!["run 1 (ci.yml, queued) on ci/x".into()],
         trial_runs: vec![(2, "run 2".into()), (3, "run 3".into())],
-        reservation: Some("seq".into()),
         others: vec![Seen {
             seq: 1,
             holder: other(7),
@@ -352,9 +332,20 @@ fn the_pure_decision_names_every_reason() {
     match decide(&view, 5) {
         Verdict::Wait { place, of, behind } => {
             assert_eq!((place, of), (2, 2));
-            assert_eq!(behind.len(), 4, "{behind:?}");
+            assert_eq!(behind.len(), 3, "{behind:?}");
         }
         Verdict::Go => panic!("must wait"),
     }
     assert_eq!(decide(&View::default(), 5), Verdict::Go);
+}
+
+/// The reason from below and its next step stay, and the setting is named beside them.
+#[test]
+fn a_queue_folder_that_cannot_be_derived_names_both_ways_out() {
+    let here = || Err(paddock_cli::CliError::failure("The current folder is gone.").with_hint("Change to one that is there."));
+    let e = queue_root_from(&|_| None, &here).unwrap_err().text();
+    assert!(
+        e.starts_with("The current folder is gone. Change to one that is there. Or set PADDOCK_CI_QUEUE_ROOT"),
+        "{e}"
+    );
 }

@@ -1,12 +1,14 @@
 # Extending Debrief
 
-Debrief can be extended at three levels. Pick the lowest one that does the job:
+Debrief can be extended at two levels. Pick the lowest one that does the job:
 
 | Level | What | Needs | Use it for |
 |---|---|---|---|
 | 1. Profiles | TOML configuration | nothing | new text/JSON/CSV layouts, extracting values, cleaning (pipeline), markers, charts |
 | 2. Plugins | Rust crates on `debrief-plugin-api`, each run in its own sandboxed process | a Rust crate (and a rebuild of the plugins binary) | new file formats (text or binary), configuration parsers, custom pipeline steps, marker kinds, annotators, tools, settings |
-| 3. UI plugins | Angular providers | a rebuild of the UI | new views (panels), commands, activity-bar buttons, inspector sections, field formatters |
+
+A third level, UI plugins written in Angular, went with the web window (30 December 2026, roadmap 1706). How a plugin adds a view to the GPUI
+version isn't decided yet.
 
 A plugin (level 2) depends on one small crate, `crates/debrief-plugin-api` (not on `debrief-core`), and is served by
 the `debrief-plugins` binary in a process of its own: a crash, a hang or a memory leak in it cannot take Debrief down,
@@ -192,8 +194,7 @@ The complete, real examples are `crates/debrief-plugin-syslog` (text) and `crate
    Arc::new(debrief_plugin_acme::AcmePlugin),
    ```
 
-   Build the binary for the app with `scripts/build-plugins.sh` (release builds do it through
-   `app/scripts/build-sidecars.mjs`); Debrief finds it next to its executable, `DEBRIEF_PLUGINS` overrides the path
+   Build the binary with `cargo build -p debrief-plugins`; Debrief finds it next to its executable, `DEBRIEF_PLUGINS` overrides the path
    in a debug build only (a release build ignores it).
 
 5. **Test it**: unit tests per format feature (call the importer directly), sniff positives and negatives
@@ -551,69 +552,3 @@ The details are in [ADR 0017](adr/0017-one-ipc-out-of-process-plugins.md); what 
 - Keep ids stable: users reference transform and marker ids from their profiles.
 - Bump `version` for behaviour changes; `PROTOCOL` changes only when the plugin protocol changes (minor: something
   added at the end; major: anything else).
-
-## Level 3: UI plugins (Angular)
-
-### UI contributions
-
-A UI plugin is a set of contributions registered with one provider call in `app/src/app/app.config.ts`
-(`provideDebriefPlugin`, public API in `app/src/app/extensions/index.ts`). Built-in features use the same extension
-points, so whatever a plugin adds behaves like the built-in parts:
-
-| Contribution | Token | What it adds |
-|---|---|---|
-| `DebriefView` | `DEBRIEF_VIEWS` | a dockable panel, loaded lazily, listed in the View menu under its `category`; its optional `layout` (`area`, `min`, `pref`, `priority`; see below) says where it opens and what it needs ([ADR 0035](adr/0035-view-areas-and-perspectives.md), [ADR 0056](adr/0056-layout-by-declared-constraints.md)) |
-| `DebriefCommand` | `DEBRIEF_COMMANDS` | a palette / menu action with an optional key binding |
-| `DebriefActivityItem` | `DEBRIEF_ACTIVITY_ITEMS` | a button in the left activity bar |
-| `DebriefInspectorSection` | `DEBRIEF_INSPECTOR_SECTIONS` | a block in the event inspector |
-| `DebriefFieldFormatter` | `DEBRIEF_FIELD_FORMATTERS` | display formatting of a field |
-
-**View layout and the UI plugin API version.** `UI_PLUGIN_API_VERSION` (exported from `extensions`) is 2: version 2 added
-`DebriefView.layout`, which replaces `minSize` and the old position-only placement. A plugin may declare
-`apiVersion` in `provideDebriefPlugin({ apiVersion: 2, ... })`; a plugin without it is treated as version 1 and its
-views get the default layout of their area, and one that needs a newer contract than the build provides is refused
-with a message naming both versions.
-
-```ts
-layout: {
-  area: 'side',                      // 'document' | 'analysis' | 'side' | 'status'
-  min:  { width: 320, height: 240 }, // the dock never makes the view smaller than this
-  pref: { width: 372, height: 400 }, // its opening size when there is room
-  priority: 50,                      // 1-100; higher stays visible, lower is tabbed or auto-hidden first
-}
-```
-
-Every part is optional except `area`; a missing part takes the area's default (side 320 x 240 preferring 372, analysis
-420 x 180, document 420 x 240, status 320 x 180). The declaration is parsed once at registration: numbers are bounded,
-`pref` is lifted to `min`, `priority` is clamped to 1-100, and an unusable declaration is ignored (the area default
-applies). When there is no room the dock tabs or auto-hides the lowest-priority view instead of squeezing anything
-below its minimum, and returns it when the window grows again. Floating and popped-out windows are outside the plan.
-
-**Activity-bar buttons.** Every button of the left bar (Explorer, Search, Timeline, Analysis, Metrics, Live tail,
-AI, Tools, Profile editor, Settings) is an `DebriefActivityItem` contributed by the feature that owns it. An item shows
-a view (`run: { view }`: highlighted while the view is open, hidden while the view is not offered), runs a command
-(`run: { command }`: the tooltip shows the command's key binding), or opens a fly-out menu (`run: { menu }`, built
-on every opening; `viewCategoryMenu('Tools')` lists the offered views of a View-menu category). `order` places it
-(built-ins use multiples of 100: Explorer 100, Search 200, Timeline 300, Analysis 400, Metrics 500, Live tail 600,
-AI 700, Tools 800, Profile editor 900; `section: 'bottom'` pins Settings below); higher orders collapse into the More
-fly-out first when the window is short. The optional `when`, `badge`, `active`, `toggle`, `pulse` and `disabled`
-(a reason, shown as the tooltip) receive the `CommandContext` and may read signals. Contributions are validated: a
-duplicate id or a malformed item is logged and skipped, and a function that throws hides the item (`when`) or drops
-just that extra, so a plugin bug never breaks the bar.
-
-```ts
-// my-plugin.ts: a panel, a command that opens it, and an activity-bar button between Analysis and Metrics.
-export function provideMyPlugin(): EnvironmentProviders {
-  return provideDebriefPlugin({
-    views: [{ id: 'my-view', title: 'My view', icon: 'puzzle', component: () => import('./my-view').then((m) => m.MyView) }],
-    commands: [{ id: 'my.show', title: 'Show my view', keybinding: 'Mod+Alt+M', run: (ctx) => ctx.showView('my-view') }],
-    activityItems: [
-      // The tooltip reads "My view (Ctrl+Alt+M)": the binding comes from the command.
-      { id: 'my-plugin', label: 'My view', icon: 'puzzle', order: 450, run: { command: 'my.show' }, badge: (ctx) => ctx.summary?.sources.length ?? null },
-    ],
-  });
-}
-```
-
-A feature whose item reads services (signals for `active` or `badge`) registers a factory instead, one line in its
-`provide…()` function: `{ provide: DEBRIEF_ACTIVITY_ITEMS, multi: true, useFactory: () => myItems(inject(MyStore)) }`.

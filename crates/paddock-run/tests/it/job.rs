@@ -23,6 +23,16 @@ fn in_folder(dir: &Path) -> Make<'_> {
     })
 }
 
+/// An environment with a home of its own below `dir`, and `more`. Without the home, `run` would find the settings of whoever runs the tests.
+fn environment(dir: &Path, more: &[(&str, &str)]) -> HashMap<String, String> {
+    let mut env = paddock_testkit::home_env(&dir.join("home"));
+    env.extend(
+        more.iter()
+            .map(|(name, value)| (name.to_string(), value.to_string())),
+    );
+    env
+}
+
 /// Runs `script` as the step `name` with its state below `dir`; its output is in `<dir>/<name>.txt` too.
 fn shell(
     dir: &Path,
@@ -52,7 +62,7 @@ fn shell(
             row: Some(name),
         },
         &around,
-        &HashMap::new(),
+        &environment(dir, &[]),
         stop,
     );
     (over, std::fs::read_to_string(kept).unwrap())
@@ -140,7 +150,7 @@ fn a_step_is_ended_at_its_limit_when_it_is_still_or_never_starts() {
             state: Some(dir.path().join("state")),
             ..Around::default()
         },
-        &HashMap::new(),
+        &environment(dir.path(), &[]),
         &|| None,
     );
     assert_eq!((none.end.exit, none.by), (127, None), "{}", none.why);
@@ -192,7 +202,7 @@ fn a_low_step_runs_at_a_lower_priority() {
             row: None,
         };
         let stop = || (seen.load(Ordering::SeqCst) >= 0).then_some(143);
-        job(step, &around, &HashMap::new(), &stop);
+        job(step, &around, &environment(dir.path(), &[]), &stop);
         seen.load(Ordering::SeqCst)
     };
     // One that is lowered already (a niced test run) stays where it is.
@@ -219,15 +229,13 @@ fn plain(
         state: Some(dir.join("state")),
         ..Around::default()
     };
-    let own = |(name, value): &(&str, &str)| (name.to_string(), value.to_string());
-    let env: HashMap<String, String> = env.iter().map(own).collect();
     let step = Job {
         name: "plain",
         given,
         opts,
         row: None,
     };
-    job(step, &around, &env, stop)
+    job(step, &around, &environment(dir, env), stop)
 }
 
 /// A caller that gives no limit for a still command gets the one of its kind or of the settings.
@@ -249,7 +257,7 @@ fn the_steps_of_one_program_wait_for_room_once() {
         ("DEVKIT_RUN_WAIT_MEMORY_GB", "4096"),
         ("DEVKIT_RUN_WAIT_MAX", "0.2"),
     ];
-    let env: HashMap<String, String> = env.map(|(k, v)| (k.into(), v.into())).into();
+    let env = environment(dir.path(), &env);
     let program = || Around {
         state: Some(dir.path().join("state")),
         ..Around::default()
@@ -296,7 +304,7 @@ fn a_step_that_the_judge_finds_stuck_is_ended_as_hung() {
     };
     // Its record is on, and the old detector is off: only the judge can end it.
     let env = [("DEVKIT_RECORD", "1"), ("DEVKIT_RUN_STALL", "0")];
-    let env: HashMap<String, String> = env.map(|(k, v)| (k.into(), v.into())).into();
+    let env = environment(dir.path(), &env);
     let run = |ends: bool, secs: &str| {
         let kept = dir.path().join("said");
         let target = Arc::new(LogFile::new(std::fs::File::create(&kept).unwrap()));
@@ -405,17 +413,15 @@ fn a_step_of_a_program_does_not_read_the_programs_input() {
 fn a_recorded_step_says_what_the_environment_it_was_given_says() {
     let secret = ["quiet", "Harbour", "72"].concat();
     let above = Span::step(ProcessId::of(std::process::id()).unwrap(), 3);
-    let env: HashMap<String, String> = [
-        ("DEVKIT_RECORD", "1".to_string()),
-        ("DEVKIT_PARENT_ID", above.as_str().to_string()),
-        ("DEVKIT_PURPOSE", format!("a look at {secret} here")),
-        ("AN_AGENTS_SESSION", "session-7".to_string()),
-        ("NAS_PASSWORD", secret.clone()),
-    ]
-    .into_iter()
-    .map(|(name, value)| (name.to_string(), value))
-    .collect();
     let dir = tempfile::tempdir().unwrap();
+    let env = [
+        ("DEVKIT_RECORD", "1"),
+        ("DEVKIT_PARENT_ID", above.as_str()),
+        ("DEVKIT_PURPOSE", &format!("a look at {secret} here")),
+        ("AN_AGENTS_SESSION", "session-7"),
+        ("NAS_PASSWORD", &secret),
+    ];
+    let env = environment(dir.path(), &env);
     let around = Around {
         state: Some(dir.path().join("state")),
         runs: Some(dir.path().join("runs")),

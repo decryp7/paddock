@@ -12,7 +12,7 @@ linker = "rust-lld.exe"
 # VCRUNTIME140.dll, which is not part of Windows: a sidecar built that way exits with 0xC0000135 on a PC without the VC++
 # redistributable (CI runners have it, so CI never showed it). Tauri's own staticVCRuntime covered only an app's main binary and clashes with
 # this flag, so every tauri.conf.json sets build.windows.staticVCRuntime to false; this flag covers every binary below this
-# folder. Paddock's conformance/release/windows-crt-imports.mjs checks the binaries of every Windows installer build.
+# folder. Nothing checks a finished program for it until the bundler of the GPUI apps does (roadmap 1597).
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
 
@@ -22,6 +22,37 @@ rustflags = ["-C", "target-feature=+crt-static"]
 # (`paddock_run::programs::tell`); a test that needs a file names its own.
 [env]
 DEVKIT_FACTS_FILE = { value = "", force = true }
+# No git that a test starts tidies up in the background. `git commit`, `fetch` and others leave `git maintenance run --auto --detach` behind; it
+# repacks when the first two digits of the objects' names happen to be right, and takes folders away while a test copies the repository (run
+# 13108, the fourth sight; docs/lessons.md, 2026-12-29). Two holes:
+# - git takes these variables away from the side that receives a local push. A repository from a template has the settings in its own file
+#   (`paddock_testkit::git_fixture::REPO_CONFIG`); another one that a test pushes to needs `lf_only`.
+# - Code that sets a `GIT_CONFIG_COUNT` of its own, empties the environment or takes these names out of it (`child_env::scrub`, a detached start)
+#   goes without them. `TestCommand` gives its programs the same settings.
+# And `force` works the other way too: the settings that a person or a job gave in a `GIT_CONFIG_COUNT` of their own don't reach the tests.
+# `GIT_CONFIG_GLOBAL` would close the first hole, but it hides the `.gitconfig` of a home folder that a test gives (C123).
+# The last three are for the person whose computer this is: with `commit.gpgSign` in their own `.gitconfig` 77 tests could not commit or tag,
+# and with `merge.ff = only` 2 could not merge (run 13216). Only what a fixture needs to make its commits stands here. A setting that changes
+# what git answers does not belong here: it would hide from every test that our own code depends on it (`git_env::PLAIN` is for those).
+# `cargo run` gives them to the program too: a commit that such a program makes is not signed. `./dev` and the push hook start the built tool
+# without cargo, so they hear none of this and sign as the person asked.
+GIT_CONFIG_COUNT = { value = "5", force = true }
+GIT_CONFIG_KEY_0 = { value = "maintenance.auto", force = true }
+GIT_CONFIG_VALUE_0 = { value = "false", force = true }
+GIT_CONFIG_KEY_1 = { value = "gc.auto", force = true }
+GIT_CONFIG_VALUE_1 = { value = "0", force = true }
+GIT_CONFIG_KEY_2 = { value = "commit.gpgSign", force = true }
+GIT_CONFIG_VALUE_2 = { value = "false", force = true }
+GIT_CONFIG_KEY_3 = { value = "tag.gpgSign", force = true }
+GIT_CONFIG_VALUE_3 = { value = "false", force = true }
+GIT_CONFIG_KEY_4 = { value = "merge.ff", force = true }
+GIT_CONFIG_VALUE_4 = { value = "true", force = true }
+
+# Cargo marks each unit that a build uses, so that build output nobody uses can go (roadmap 1714). A stable cargo passes over this table unless
+# the variable in crates/devkit-build-sweep/src/marks.rs is set, and only a build in a kept folder sets it, never a release. That file has the
+# reasons, what else the variable changes, and the way back.
+[unstable]
+mtime-on-use = true
 
 # The Gitea cargo registry the shared crates are published to (`publish = ["decryp7"]`; no token needed to read). It is
 # defined here, once, because cargo reads configuration from the current folder upwards, not from the manifest: every

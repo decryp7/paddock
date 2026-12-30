@@ -1,6 +1,6 @@
 # Amendment to ADR 0031 (2026-12-16): superseded in part by the limits register (decision 424)
 
-- Status: Accepted (user decision 424, 2026-12-15, completed and revised through 2026-12-16; this note records the supersession). Supersedes the parts of ADR 0031
+- Status: Withdrawn (decision 917 of 22 December 2026): the limits register was dropped the next day (decision 541), and `docs/limits.toml` was never built. ADR 0131 holds now. The text below is history. Before: Accepted (user decision 424, 2026-12-15, completed and revised through 2026-12-16; this note records the supersession). Supersedes the parts of ADR 0031
   named below; the rest of 0031 stands.
 - Related: `docs/plans/limits-register.md` on `origin/feat/limits-register` at `368907b677` (revision 5, 2026-12-16; not yet on main); ADR 0041, 0103; ER-12.
 

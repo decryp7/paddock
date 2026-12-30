@@ -33,7 +33,6 @@ pub const MAX_PATTERN_BYTES: usize = 256 * 1024;
 /// Who registers a section: the shell (appearance, updates, ...) or the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub enum SectionOwner {
     /// A section of the Paddock shell.
     Shell,
@@ -43,7 +42,6 @@ pub enum SectionOwner {
 
 /// One choice of an [`FieldKind::Enum`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct EnumOption {
     /// The stored value.
     pub value: String,
@@ -69,18 +67,14 @@ impl EnumOption {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub enum FieldKind {
     /// On or off.
     Bool,
     /// A whole number in `min..=max`, reachable from `min` in `step`s.
     Int {
-        #[cfg_attr(test, ts(type = "number"))]
         min: i64,
-        #[cfg_attr(test, ts(type = "number"))]
         max: i64,
         /// Granularity; at least 1.
-        #[cfg_attr(test, ts(type = "number"))]
         step: i64,
         /// Unit label shown beside the value (`"lines"`).
         unit: Option<String>,
@@ -96,7 +90,6 @@ pub enum FieldKind {
     /// Up to `max_len` characters, fully matching `pattern` when given.
     Text {
         /// 1 to [`MAX_TEXT_LEN`].
-        #[cfg_attr(test, ts(type = "number"))]
         max_len: usize,
         /// A regular expression (Rust `regex` syntax) the whole text must match.
         pattern: Option<String>,
@@ -109,23 +102,12 @@ pub enum FieldKind {
     /// An absolute path, or empty for "not set"; `dir` asks for a folder.
     Path { dir: bool },
     /// A time span, stored as milliseconds.
-    Duration {
-        #[cfg_attr(test, ts(type = "number"))]
-        min_ms: u64,
-        #[cfg_attr(test, ts(type = "number"))]
-        max_ms: u64,
-    },
+    Duration { min_ms: u64, max_ms: u64 },
     /// A size, stored as bytes.
-    Size {
-        #[cfg_attr(test, ts(type = "number"))]
-        min_bytes: u64,
-        #[cfg_attr(test, ts(type = "number"))]
-        max_bytes: u64,
-    },
+    Size { min_bytes: u64, max_bytes: u64 },
     /// A list of text items.
     StringList {
         /// 1 to [`MAX_LIST_ITEMS`].
-        #[cfg_attr(test, ts(type = "number"))]
         max_items: usize,
     },
 }
@@ -133,7 +115,6 @@ pub enum FieldKind {
 /// One setting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SettingField {
     /// Stable key within the section (`[A-Za-z0-9._-]`); the key in the settings file.
     pub key: String,
@@ -143,7 +124,6 @@ pub struct SettingField {
     pub description: String,
     pub kind: FieldKind,
     /// The value until the user changes it; it passes the field's own validation.
-    #[cfg_attr(test, ts(type = "SettingValue"))]
     pub default: Value,
     /// A change takes effect only after the app restarts.
     pub restart_required: bool,
@@ -193,7 +173,6 @@ impl SettingField {
 /// page's `defineSettingsPage` id).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SettingsSection {
     /// Stable id (`pd.appearance`, `pw.models`); the key in the settings file.
     pub id: String,

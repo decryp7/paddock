@@ -17,14 +17,29 @@ fn ci_text() -> String {
 }
 
 fn declared() -> Declared {
-    Declared {
-        projects: paddock_dev::repo_inputs::load_ci_jobs(&root()).unwrap(),
-        ..Declared::default()
-    }
+    paddock_dev::repo_inputs::load_job_model_declared(&root()).unwrap()
 }
 
 fn real_model() -> JobModel {
     model(&ci_text(), &declared()).unwrap_or_else(|p| panic!("ci.yml models: {p:#?}"))
+}
+
+/// The real ci.yml with a job for a workspace that this tool has never heard of: one `[[project]]` is enough to read it.
+#[test]
+fn a_new_workspace_needs_a_declaration_and_no_new_tool() {
+    // The page of the run needs every job.
+    let needs = "needs: [plan, paddock-dev,";
+    let real = ci_text();
+    assert_eq!(real.matches(needs).count(), 1, "the place that this test changes");
+    let ci = real.replace(needs, "needs: [plan, new-place, paddock-dev,")
+        + "\n  new-place:\n    needs: [plan]\n    if: ${{ needs.plan.outputs.new_place == 'true' }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./dev ci run new-place fmt\n";
+    let inputs = std::fs::read_to_string(root().join("docs/repo-graph.toml")).unwrap();
+    let with = format!("{inputs}\n[[project]]\nid = \"new-place\"\nfolder = \"new-place\"\n");
+    let model = paddock_dev::run_scope::load_model_from(&ci, &with).unwrap();
+    let projects: Vec<&str> = model.job("new-place").unwrap().projects.iter().map(String::as_str).collect();
+    assert_eq!(projects, ["new-place"]);
+    let undeclared = paddock_dev::run_scope::load_model_from(&ci, &inputs).unwrap_err();
+    assert!(undeclared.contains("`new_place`"), "{undeclared}");
 }
 
 /// The bridge to ADR 0117 D12: while `CI_JOBS` exists, the model's projects of every job equal it, and both name the same jobs.
@@ -32,7 +47,10 @@ fn real_model() -> JobModel {
 fn the_models_projects_equal_the_planners_job_table_for_every_job() {
     let m = real_model();
     let table: BTreeSet<&str> = CI_JOBS.iter().map(|(j, _)| *j).collect();
-    let modelled: BTreeSet<&str> = m.jobs.iter().map(|j| j.id.as_str()).collect();
+    // The job that reports on the whole run runs for no project, so the table doesn't have it.
+    let (whole, of_projects): (Vec<_>, Vec<_>) = m.jobs.iter().partition(|j| j.projects.is_empty());
+    assert_eq!(whole.iter().map(|j| j.id.as_str()).collect::<Vec<_>>(), ["run-page"]);
+    let modelled: BTreeSet<&str> = of_projects.iter().map(|j| j.id.as_str()).collect();
     assert_eq!(modelled, table, "ci.yml's jobs and plan_gitea::CI_JOBS name the same jobs");
     assert!(modelled.len() >= 10, "a positive control: ci.yml's jobs were read: {modelled:?}");
     for (job, projects) in CI_JOBS {
@@ -45,11 +63,11 @@ fn the_models_projects_equal_the_planners_job_table_for_every_job() {
 #[test]
 fn a_job_table_that_differs_from_the_model_is_seen() {
     let m = real_model();
-    let ui = m.job("ui").unwrap();
+    let quick = m.job("quick").unwrap();
     assert_ne!(
-        ui.projects,
-        ["ui".to_string()].into_iter().collect::<BTreeSet<_>>(),
-        "ui also runs for eslint and icons"
+        quick.projects,
+        ["conformance".to_string()].into_iter().collect::<BTreeSet<_>>(),
+        "quick also runs for c99"
     );
 }
 
@@ -99,9 +117,16 @@ fn the_check_reads_the_real_tree_and_finds_no_model_problem() {
     );
 }
 
-/// Removal tests (ER-33): the check runs in ci.yml's plan job and in the member gate, and a change that deletes either line fails here.
+/// What the plan job's step asks: it blocks every run, so each finding of any part would stop them all.
 #[test]
-fn the_plan_job_runs_the_check_on_every_run_and_the_member_gate_has_its_row() {
+fn the_check_finds_nothing_on_the_real_tree() {
+    let found = paddock_dev::ci_job_model::findings_at(&root()).unwrap();
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Removal tests (ER-33): the check runs in ci.yml's plan job, and a change that deletes the line fails here.
+#[test]
+fn the_plan_job_runs_the_check_on_every_run() {
     let ci = ci_text();
     let doc = paddock_ci_config::yaml::parse(&ci).unwrap();
     let plan = doc.get("jobs").unwrap().get("plan").unwrap();
@@ -115,10 +140,6 @@ fn the_plan_job_runs_the_check_on_every_run_and_the_member_gate_has_its_row() {
     assert!(
         step.get("if").is_none(),
         "the step runs on every event, whatever the change (ER-41)"
-    );
-    assert!(
-        paddock_dev::gate_rows::row_set().contains(&"job-model"),
-        "the member gate's job-model row (pre_push/gates/job_model.rs)"
     );
 }
 
@@ -227,10 +248,10 @@ fn every_upload_of_ci_yml_is_declared_and_keeps_the_convention_of_its_kind() {
     let found = paddock_dev::ci_job_model::findings_at(&root()).unwrap();
     let uploads: Vec<_> = found.iter().filter(|f| f.part == paddock_dev::ci_job_model::Part::Upload).collect();
     assert!(uploads.is_empty(), "{uploads:#?}");
-    // Positive control: the check sees the uploads of the real file at all (four of ci.yml's are declared).
+    // Positive control: the check sees the uploads of the real file at all (the plan record, the coverage and Spotter's browser logs).
     let text = ci_text();
     assert!(
-        text.matches("gitea-upload-artifact@").count() >= 4,
+        text.matches("gitea-upload-artifact@").count() >= 3,
         "ci.yml no longer has its uploads, or the scan cannot see them"
     );
 }

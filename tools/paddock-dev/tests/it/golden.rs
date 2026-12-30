@@ -303,11 +303,11 @@ fn graph_an_uncommitted_job_edit_has_the_plan_of_the_committed_one() {
         head: "HEAD".into(),
     };
     let text = std::fs::read_to_string(root.join(ci)).unwrap();
-    std::fs::write(root.join(ci), touched(&text, ci, Some("ui"))).unwrap();
+    std::fs::write(root.join(ci), touched(&text, ci, Some("crates"))).unwrap();
     let dirty = canonical(planned(&root, &history, &req(&[ci], None)).unwrap());
     assert_eq!(dirty["all"], false, "{dirty}");
     assert_eq!(
-        (&dirty["ui"], &dirty["crates"]),
+        (&dirty["crates"], &dirty["tools"]),
         (&json!(true), &json!(false)),
         "only the edited job: {dirty}"
     );
@@ -583,6 +583,22 @@ fn declared_scope_log_in(root: &std::path::Path, env: &[(&str, &str)]) -> (paddo
     (declared, std::fs::read_to_string(dir.path().join("out")).unwrap_or_default(), log)
 }
 
+/// The plan job saves the very line it logs: when the server loses or cuts its log, the verdict reads the run's scope from this record.
+#[test]
+fn ci_plan_saves_the_scope_line_that_it_logs() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("record.json");
+    let (_, _, log) = declared_scope_log(&[
+        ("GITHUB_EVENT_NAME", "push"),
+        ("GITHUB_REF", "refs/heads/main"),
+        ("PLAN_RECORD_FILE", file.to_str().unwrap()),
+    ]);
+    let record: Value = serde_json::from_str(&std::fs::read_to_string(&file).expect("the plan saved its record")).unwrap();
+    let saved = record["scope"].as_str().unwrap();
+    assert!(saved.starts_with("plan scope: "), "{saved}");
+    assert!(log.lines().any(|l| l == saved), "the log has another line than {saved}:\n{log}");
+}
+
 /// ER-14: a push plan that was given no `GITHUB_SERVER_URL` would read the real CI server (and, with Gitea down, hold 300 s). Under a
 /// test the planner refuses it at once and says how to fix the test; the same plan on the stand-in is the positive control that the
 /// refusal is the server's and not another failure.
@@ -616,8 +632,8 @@ fn a_push_plan_with_no_server_refuses_the_real_one_and_the_stand_in_is_read() {
     assert!(!stand_in.contains("a test reached the real CI server"), "{stand_in}");
 }
 
-/// ADR 0113: what a ci.yml plan declares for each kind of run, read back by the one reader. A push to main, a full dispatch (with
-/// or without WebKit: a push to main's scope has none since 2026-11-24) and a tag are complete; every smaller scope is not, each
+/// ADR 0113: what a ci.yml plan declares for each kind of run, read back by the one reader. A push to main, a full dispatch
+/// and a tag are complete; every smaller scope is not, each
 /// missing one dimension (positive controls: the same tree).
 #[test]
 fn ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main() {
@@ -627,27 +643,21 @@ fn ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main(
         e.extend_from_slice(extra);
         declared_scope(&e).0
     };
-    // Complete: a push to main (no WebKit, no reference-app browser jobs: the nightly's), a full dispatch, a tag (which runs them).
+    // Complete: a push to main, a full dispatch, a tag.
     let main = declared_scope(&push).0;
     assert_eq!(main.complete(), Ok(()), "{}", main.line());
-    assert!(
-        !main.need.engines.contains("webkit") && !main.ran.engines.contains("webkit") && !main.ran.jobs.contains("e2e"),
-        "{}",
-        main.line()
-    );
-    assert_eq!(dispatch(&[]).complete(), Ok(()), "a train's full dispatch without WebKit");
-    assert_eq!(dispatch(&[("PLAN_WEBKIT", "1")]).complete(), Ok(()));
+    assert_eq!(dispatch(&[]).complete(), Ok(()), "a landing's full dispatch");
     let tag = declared_scope(&[("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/tags/v1.0.0")]).0;
     assert_eq!(tag.complete(), Ok(()));
-    // No browser engine (decision 938): no job of this fixture's ci.yml reads the plan's `webkit` output.
+    // No browser engine: no app has browser tests of its pages (decision 938).
     assert!(tag.ran.engines.is_empty(), "{}", tag.line());
-    // One app (and its legs) missing: a dispatch with `app` is that app only, with or without WebKit.
-    let app_only = dispatch(&[("PLAN_APP", "x"), ("PLAN_WEBKIT", "1")]);
+    // One app (and its legs) missing: a dispatch with `app` is that app only.
+    let app_only = dispatch(&[("PLAN_APP", "x")]);
     assert!(app_only.complete().unwrap_err().contains("apps "), "{}", app_only.line());
-    // A member run (a base) covers less than the whole tree even with WebKit.
-    let member = dispatch(&[("PLAN_BASE", "fixture-head"), ("PLAN_WEBKIT", "1")]);
+    // A member run (a base) covers less than the whole tree.
+    let member = dispatch(&[("PLAN_BASE", "fixture-head")]);
     assert!(member.complete().is_err(), "{}", member.line());
-    // A landing run (ADR 0117 WP-8): the train's diff from main's last complete commit, no member base. It needs what a push to main
+    // A landing run (ADR 0117 WP-8): the branch's diff from main's last complete commit, no member base. It needs what a push to main
     // does for this change, so it is complete; the same diff as a member run (`base`) is not (positive control).
     let (landing, _) = declared_scope(&[
         ("GITHUB_EVENT_NAME", "workflow_dispatch"),
@@ -1118,19 +1128,18 @@ fn job_edit_is_narrowed(repo: &Edits, at: usize, rel: &str, job: Option<&str>, n
     match job {
         Some(job) => {
             assert_eq!(got["all"], false, "an edit of job {job} is narrowed");
-            let have: std::collections::BTreeSet<String> =
-                ["crates", "ui", "conformance", "c99", "tools", "icons", "ciImage", "paddockDev"]
-                    .iter()
-                    .filter(|k| got[**k] == true)
-                    .map(|k| {
-                        if *k == "paddockDev" {
-                            "paddock-dev".to_string()
-                        } else {
-                            k.to_string()
-                        }
-                    })
-                    .chain(got["apps"].as_array().is_some_and(|a| !a.is_empty()).then(|| "apps".to_string()))
-                    .collect();
+            let have: std::collections::BTreeSet<String> = ["crates", "conformance", "c99", "tools", "icons", "ciImage", "paddockDev"]
+                .iter()
+                .filter(|k| got[**k] == true)
+                .map(|k| {
+                    if *k == "paddockDev" {
+                        "paddock-dev".to_string()
+                    } else {
+                        k.to_string()
+                    }
+                })
+                .chain(got["apps"].as_array().is_some_and(|a| !a.is_empty()).then(|| "apps".to_string()))
+                .collect();
             let runs = paddock_dev::plan_gitea::CI_JOBS.iter().find(|(j, _)| *j == job).unwrap().1;
             let mut want: std::collections::BTreeSet<String> = ["conformance", "paddock-dev"].map(String::from).into();
             want.extend(runs.iter().filter(|p| **p != "everything").map(|p| p.to_string()));
@@ -1146,30 +1155,21 @@ fn job_edit_is_narrowed(repo: &Edits, at: usize, rel: &str, job: Option<&str>, n
 
 #[test]
 fn graph_guard_edits_mark_conformance() {
-    // A new Rust test with an ignore and a TypeScript spec with an environment guard, and a comment-only edit of each (no mark).
-    let edits: [(&str, &str, bool); 4] = [
+    // A new Rust test with an ignore and a comment-only edit (no mark).
+    let edits: [(&str, &str, bool); 2] = [
         (
             "crates/paddock-cli/src/lib.rs",
             "\n#[test]\n#[ignore]\nfn skipped_by_the_guard_test() {}\n",
             true,
         ),
         ("crates/paddock-cli/src/lib.rs", "\n// a comment\n", false),
-        (
-            "ui/projects/paddock-ui/src/public-api.ts",
-            "\nit('guarded', () => { void process.env.X; });\n",
-            true,
-        ),
-        ("ui/projects/paddock-ui/src/public-api.ts", "\n// a comment\n", false),
     ];
-    let repo = Edits::new(
-        &["crates/paddock-cli/src/lib.rs", "ui/projects/paddock-ui/src/public-api.ts"],
-        |stored| {
-            edits
-                .iter()
-                .map(|(rel, add, _)| (rel.to_string(), format!("{}{add}", stored(rel))))
-                .collect()
-        },
-    );
+    let repo = Edits::new(&["crates/paddock-cli/src/lib.rs"], |stored| {
+        edits
+            .iter()
+            .map(|(rel, add, _)| (rel.to_string(), format!("{}{add}", stored(rel))))
+            .collect()
+    });
     for (at, (rel, add, marks)) in edits.into_iter().enumerate() {
         let got = repo.plan(at, rel, &format!("{add:?}"));
         let reasons = got["why"]["conformance"].as_array().cloned().unwrap_or_default();
@@ -1209,22 +1209,29 @@ fn plan_ci_in(root: &Path, env: &[(&str, &str)]) -> (String, String, String, Str
     )
 }
 
-/// The app legs (`app@os` or `app@os:e2e-leg`) of a plan's `apps` output.
+/// The app legs (`app@os`) of a plan's `apps` output.
 fn app_legs(outputs: &str) -> BTreeSet<String> {
     let apps = outputs.lines().find_map(|l| l.strip_prefix("apps=")).expect("the apps output");
     let legs: Vec<Value> = serde_json::from_str(apps).unwrap();
     legs.iter()
-        .map(|l| {
-            let e2e = l["e2e_leg"].as_str().unwrap_or("");
-            let id = format!("{}@{}", l["app"].as_str().unwrap(), l["os"].as_str().unwrap());
-            if e2e.is_empty() { id } else { format!("{id}:{e2e}") }
-        })
+        .map(|l| format!("{}@{}", l["app"].as_str().unwrap(), l["os"].as_str().unwrap()))
         .collect()
 }
 
 /// The line `name=` of a plan's `GITHUB_OUTPUT`.
 fn output_line<'a>(out: &'a str, name: &str) -> Option<&'a str> {
     out.lines().find_map(|l| l.strip_prefix(&format!("{name}=")[..]))
+}
+
+/// No job tests the icons since roadmap 1706, so a run that reaches them says so where a person sees it: as a notice of
+/// the run, not only in the log.
+#[test]
+fn a_run_that_reaches_the_icons_says_in_a_notice_that_nothing_tests_them() {
+    let (_keep, root) = fixture_with_origin();
+    let nightly = [("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")];
+    let (_, _, stdout, _) = plan_ci_in(&root, &nightly);
+    let notice = "::notice::icons: NOT MEASURED, no job tests it since roadmap 1706";
+    assert!(stdout.lines().any(|l| l == notice), "{stdout}");
 }
 
 /// The whole-tree test class (rule 132, `plan_whole_tree`) is the landing run's alone. A change to one app's
@@ -1297,11 +1304,11 @@ fn a_landing_run_alone_adds_the_whole_tree_class_as_three_linux_legs() {
     );
 }
 
-/// A train's landing run switches on the inactive apps the train reaches (user decision 382, 2026-12-11; rule 54 (a3)): the counting
-/// run then tests them on the exact commit that lands, so rule 54 builds only their installers. An app the train does not reach stays
+/// A landing run switches on the inactive apps the branch reaches (user decision 382, 2026-12-11; rule 54 (a3)): the counting
+/// run then tests them on the exact commit that lands, so rule 54 builds only their installers. An app the branch does not reach stays
 /// inactive, and a run that is not a landing run (a topic ref, or no landing base) switches nothing on (ER-33 positive controls).
 #[test]
-fn a_landing_run_tests_the_inactive_apps_the_train_reaches_and_no_other_run_does() {
+fn a_landing_run_tests_the_inactive_apps_the_branch_reaches_and_no_other_run_does() {
     let (_keep, root) = fixture_with_origin();
     let file = root.join("docs/ci-active-apps.toml");
     let all = std::fs::read_to_string(&file).unwrap();
@@ -1320,18 +1327,22 @@ fn a_landing_run_tests_the_inactive_apps_the_train_reaches_and_no_other_run_does
     .unwrap()
     .trim()
     .to_string();
-    // The train changes app x only.
+    // The branch changes app x only.
     std::fs::write(root.join("apps/x/app/src/main.ts"), "export const changed = 1;\n").unwrap();
     git(&root, &["commit", "-qam", "touch x"]);
     let landing = |git_ref: &'static str, landing_base: &'static str| {
         let base = base.clone();
         let mut env = vec![("GITHUB_EVENT_NAME", "workflow_dispatch"), ("GITHUB_REF", git_ref)];
+        // Only the token makes a run a landing, never the name of its branch.
+        if git_ref != "refs/heads/topic" {
+            env.push(("PADDOCK_DISPATCH_ID", "0123456789abcdef.full.landing"));
+        }
         if !landing_base.is_empty() {
             env.push(("PLAN_LANDING_BASE", Box::leak(base.into_boxed_str())));
         }
         plan_ci_in(&root, &env)
     };
-    let (out, _, _, stderr) = landing("refs/heads/train/t", "base");
+    let (out, _, _, stderr) = landing("refs/heads/feat/t", "base");
     let legs = app_legs(&out);
     assert!(
         legs.iter().any(|l| l.starts_with("x@")),
@@ -1339,26 +1350,26 @@ fn a_landing_run_tests_the_inactive_apps_the_train_reaches_and_no_other_run_does
     );
     assert!(
         !legs.iter().any(|l| l.starts_with("y@")),
-        "an inactive app the train does not reach stays off: {legs:?}"
+        "an inactive app the branch does not reach stays off: {legs:?}"
     );
     assert!(stderr.contains("landing run: x is switched on"), "{stderr}");
     let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
     assert_eq!(scope.inactive, ["y".to_string()].into(), "{}", scope.line());
     assert!(scope.covers_app("x").is_ok(), "the scope holds x's legs: {}", scope.line());
-    // Not a landing run: a topic ref with the same base, and a train ref with no landing base.
+    // Not a landing run: a topic ref with the same base, and a landing with no landing base.
     let (out, _, _, _) = landing("refs/heads/topic", "base");
     assert!(
         !app_legs(&out).iter().any(|l| l.starts_with("x@")),
         "a topic run switches nothing on"
     );
-    let (out, _, _, _) = landing("refs/heads/train/t", "");
+    let (out, _, _, _) = landing("refs/heads/feat/t", "");
     assert!(
         !app_legs(&out).iter().any(|l| l.starts_with("x@")),
         "no landing base: nothing is switched on"
     );
 }
 
-/// User decision 508 (2026-12-17): while the foundation phase of `docs/ci-rule54.toml` is set (decision 431's one switch), a train's
+/// User decision 508 (2026-12-17): while the foundation phase of `docs/ci-rule54.toml` is set (decision 431's one switch), a landing's
 /// landing run switches on only the phase's apps among the inactive apps it reaches; the products stay the nightly's. The
 /// active apps still plan, the nightly plans the active apps only (decision 892 of 2026-12-22), and removing the phase brings decision 382's switch back.
 #[test]
@@ -1380,25 +1391,26 @@ fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
         .output()
         .unwrap();
     let base = String::from_utf8(head.stdout).unwrap().trim().to_string();
-    // The train changes apps x (a product) and z (a phase app).
+    // The branch changes apps x (a product) and z (a phase app).
     std::fs::write(root.join("apps/x/app/src/main.ts"), "export const changed = 1;\n").unwrap();
     std::fs::write(root.join("apps/z/app/src-tauri/src/main.rs"), "fn main() {}\n// changed\n").unwrap();
     git(&root, &["commit", "-qam", "touch x and z"]);
     let run = |env: &[(&str, &str)]| plan_ci_in(&root, env);
     let landing = [
         ("GITHUB_EVENT_NAME", "workflow_dispatch"),
-        ("GITHUB_REF", "refs/heads/train/t"),
+        ("GITHUB_REF", "refs/heads/feat/t"),
+        ("PADDOCK_DISPATCH_ID", "0123456789abcdef.full.landing"),
         ("PLAN_LANDING_BASE", base.as_str()),
     ];
     let (out, _, _, stderr) = run(&landing);
     let legs = app_legs(&out);
     assert!(
         legs.iter().any(|l| l.starts_with("z@")),
-        "the phase app the train reaches runs: {legs:?}\n{stderr}"
+        "the phase app the branch reaches runs: {legs:?}\n{stderr}"
     );
     assert!(
         !legs.iter().any(|l| l.starts_with("x@")),
-        "a product the train reaches stays the nightly's: {legs:?}\n{stderr}"
+        "a product the branch reaches stays the nightly's: {legs:?}\n{stderr}"
     );
     assert!(stderr.contains("landing run: z is switched on"), "{stderr}");
     assert!(
@@ -1421,7 +1433,7 @@ fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
         legs.is_empty(),
         "the active app y is no leg of ci.yml, so the nightly has no app leg: {legs:?}"
     );
-    for foundation in ["crates=true", "ui=true", "conformance=true"] {
+    for foundation in ["crates=true", "tools=true", "conformance=true"] {
         assert!(out.lines().any(|l| l == foundation), "the foundation stays, {foundation}: {out}");
     }
     let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
@@ -1477,11 +1489,7 @@ fn an_inactive_app_plans_no_leg_is_named_and_comes_back_in_full_when_made_active
     .unwrap()
     .trim()
     .to_string();
-    let full = [
-        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
-        ("GITHUB_REF", "refs/heads/topic"),
-        ("PLAN_WEBKIT", "1"),
-    ];
+    let full = [("GITHUB_EVENT_NAME", "workflow_dispatch"), ("GITHUB_REF", "refs/heads/topic")];
     let (out, summary, stdout, stderr) = plan_ci_in(&root, &full);
     let legs = app_legs(&out);
     assert!(!legs.iter().any(|l| l.starts_with("x@")), "no leg of the inactive app: {legs:?}");
@@ -1524,12 +1532,7 @@ fn an_inactive_app_plans_no_leg_is_named_and_comes_back_in_full_when_made_active
     git(&root, &["commit", "-qam", "x active"]);
     let (out, _, _, stderr) = plan_ci_in(&root, &full);
     let legs = app_legs(&out);
-    for leg in [
-        "x@ubuntu-latest",
-        "x@macos-latest",
-        "x@ubuntu-latest:e2e-1",
-        "x@ubuntu-latest:e2e-webkit",
-    ] {
+    for leg in ["x@ubuntu-latest", "x@macos-latest"] {
         assert!(legs.contains(leg), "{leg}: {legs:?}");
     }
     assert!(paddock_dev::run_scope::read(&stderr).unwrap().unwrap().inactive.is_empty());
@@ -1537,19 +1540,12 @@ fn an_inactive_app_plans_no_leg_is_named_and_comes_back_in_full_when_made_active
     let member = [
         ("GITHUB_EVENT_NAME", "workflow_dispatch"),
         ("GITHUB_REF", "refs/heads/topic"),
-        ("PLAN_WEBKIT", "1"),
         ("PLAN_BASE", inactive_at.as_str()),
     ];
     let (out, _, _, stderr) = plan_ci_in(&root, &member);
     let legs = app_legs(&out);
     assert!(stderr.contains("resumed: x is active here and was not at the base"), "{stderr}");
-    for leg in [
-        "x@ubuntu-latest",
-        "x@macos-latest",
-        "x@ubuntu-latest:e2e-1",
-        "x@ubuntu-latest:e2e-2",
-        "x@ubuntu-latest:e2e-webkit",
-    ] {
+    for leg in ["x@ubuntu-latest", "x@macos-latest"] {
         assert!(legs.contains(leg), "{leg}: {legs:?}");
     }
 }

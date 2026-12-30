@@ -1,10 +1,10 @@
 # The kept folders of a host runner's CI home (ci-home.sh): the one list `dev ci isolation` reads (.gitea/actions/README.md,
 # "Job isolation"). Everything else a job writes lives in the runner's per-job folder ($RUNNER_TEMP) and dies with the job.
 #
-#   <kind>  <layout under the CI home>  <scope>
+#   <kind>  <layout under the CI home>  <scope>  [unused-days=<n> delete=on|off]
 #
 # scope `slot`: one folder per job slot ({slot} = s1, s2, ...), because two jobs must never write it at once and its absolute
-#   path must stay the same from run to run to stay warm (cargo fingerprints, sccache's working-folder key, Angular's cache).
+#   path must stay the same from run to run to stay warm (cargo fingerprints, sccache's working-folder key).
 #   sccache's disk cache is one per slot: "The local storage only supports a single sccache server at a time. Multiple
 #   concurrent servers will race and cause spurious build failures" (sccache docs/Local.md, read 2026-10-28). npm's cache is
 #   one per slot too: it is cheap to keep warm, and a slot's own copy cannot be cleaned or verified under another job.
@@ -12,13 +12,18 @@
 # scope `shared`: one folder for every job of the host, only for stores that are safe for concurrent writers (tool installs
 #   that land by an atomic rename).
 #
+# A `target` line may end in `unused-days=<n> delete=on|off`: at the end of a job the build files go that no job used on the last <n> days
+#   before today on which their folder was used. With `delete=off` the job only says how much that would be. A day on which nobody used the
+#   folder doesn't count: in a folder that is used once a week, a file goes in the fourth week after its last use. A folder that nobody uses any more loses nothing this
+#   way; it goes whole after 14 days without a job (PADDOCK_CI_ORPHAN_DAYS).
+#
+# retired: angular/{name}-{slot} 2026-12-30
+#
 # A new cache is one line here; the actions ask `dev ci isolation path <kind> [<name>]` for its folder.
-target     target-{name}-{slot}       slot
+target     target-{name}-{slot}       slot   unused-days=3 delete=off
 src        src/{name}-{slot}          slot
-angular    angular/{name}-{slot}      slot
 browser    test-browser-{name}-{slot} slot
 libduckdb  libduckdb/{name}-{slot}    slot
-node-modules node-modules/{name}-{slot} slot
 sccache    sccache-{slot}             slot
 npm        npm-{slot}                 slot
 tools      tools                      shared

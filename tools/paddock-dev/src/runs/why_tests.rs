@@ -181,10 +181,15 @@ fn run_11693_reads_as_the_table_made_by_hand() {
             .sum::<Micros>()
     };
     let all: Micros = w.chain.iter().map(|c| c.time).sum();
-    for (kind, by_hand) in [("compile", 58), ("setup", 18), ("test", 12), ("records", 7)] {
+    for (kind, by_hand) in [("compile", 58), ("setup", 18), ("test", 12)] {
         let got = total(kind) * 100 / all;
         assert!((got - by_hand).abs() <= 3, "{kind}: {got} %, by hand {by_hand} %");
     }
+    // The last steps keep records; what a job does after its last step is work of no kind.
+    assert_eq!(
+        (total("records") * 100 / all, total(crate::runs::worklog::REST) * 100 / all),
+        (3, 5)
+    );
     let text = why_text(&w);
     for says in [
         "main moved at 29m54s",
@@ -216,6 +221,43 @@ fn a_slot_held_by_a_neighbour_is_named_and_a_neighbour_that_was_not_read_is_not_
         with.contains("of run 11686"),
         "{with} | {without}"
     );
+}
+
+/// The job that makes a run's page is none of that run's own jobs, however it ended. The slot it held was held: a job of another run waited for it.
+#[test]
+fn the_job_that_makes_a_page_counts_for_no_run_and_its_slot_is_seen() {
+    const RUN: u64 = 11687;
+    let end = |j: &Value| j["completed_at"].as_str().unwrap_or_default().to_string();
+    let with = |of: u64, conclusion: &str| {
+        server_with(&[], |jobs| {
+            let mut page = jobs.iter().filter(|j| j["run_id"] == of).max_by_key(|j| end(j)).unwrap().clone();
+            page["id"] = json!(999_999);
+            page["name"] = json!("run page");
+            page["conclusion"] = json!(conclusion);
+            page["started_at"] = page["completed_at"].clone();
+            jobs.push(page);
+        })
+    };
+    let read = |f: &mut Fake| why_json(&ask(f, &texts(&[]), RUN, &[]).unwrap()).to_string();
+    let without = read(&mut server(&[]));
+    for conclusion in ["success", "failure"] {
+        assert_eq!(
+            read(&mut with(RUN, conclusion)),
+            without,
+            "its own page's job ended with {conclusion}"
+        );
+    }
+    // The neighbour's job that freed the slot is now the one that made its page.
+    let holder = |w: &Why| w.held.iter().find(|h| h.ends_with("of run 11686")).cloned();
+    let before = holder(&ask(&mut server(&[]), &texts(&[]), RUN, &[]).unwrap()).unwrap();
+    let name = before.strip_suffix(" of run 11686").unwrap().to_string();
+    let mut f = server_with(&[], |jobs| {
+        for j in jobs.iter_mut().filter(|j| j["run_id"] == 11686 && j["name"] == name.as_str()) {
+            j["name"] = json!("run page");
+        }
+    });
+    let held = ask(&mut f, &texts(&[]), RUN, &[]).unwrap().held;
+    assert!(held.contains(&"run page of run 11686".to_string()), "{before} -> {held:?}");
 }
 
 #[test]
@@ -441,18 +483,39 @@ fn a_freed_value_inside_the_replays_error_is_marked() {
 #[test]
 fn a_landing_file_that_was_not_read_is_named() {
     let dir = tempfile::tempdir().unwrap();
-    for (name, text) in [("land-1", Some("{}")), ("land-2", None)] {
+    let good = r#"{"@t":"2026-12-20T10:00:03Z","Event":"run","Branch":"b","Run":1}"#;
+    let torn = format!("{good}\n{{\"@t\"");
+    std::fs::create_dir_all(dir.path().join("land-2").join("events.clef")).unwrap();
+    for (name, text) in [("land-1", Some(good)), ("land-3", Some(torn.as_str())), ("land-dry", None)] {
         std::fs::create_dir(dir.path().join(name)).unwrap();
         if let Some(text) = text {
             std::fs::write(dir.path().join(name).join("events.clef"), text).unwrap();
         }
     }
     let read = landing_files(dir.path());
-    assert_eq!((read.texts.len(), read.unread.len()), (1, 1));
+    assert_eq!((read.texts.len(), read.unread.len()), (2, 2));
     assert!(read.unread[0].starts_with("land-2: "), "{:?}", read.unread);
+    assert_eq!(read.unread[1], "land-3: 1 of its lines");
     let mut l = ask_last(&mut server(&[]), 1, &[]);
     l.unread = read.unread;
-    assert!(last_text(&l).contains("a landing may be missing here: 1: land-2: "));
+    assert!(last_text(&l).contains("a landing may be missing here: 2: land-2: "));
+    // Beside a landing that was found, too: the torn line may be its own.
+    let files = LandingFiles {
+        texts: texts(&[]),
+        unread: vec!["land-3: 1 of its lines".into()],
+    };
+    let mut fake = server(&[]);
+    let one = why(
+        &mut Client::new(&mut fake, SERVER, "example/paddock", "t"),
+        &settings(),
+        &files,
+        11687,
+        &[],
+    )
+    .unwrap();
+    assert!(matches!(one.landing, Measured::Value(_)), "{:?}", one.landing);
+    assert!(why_text(&one).contains("it may have done more: landing files not read, or only in part: land-3: 1 of its lines"));
+    assert_eq!(why_json(&one)["filesNotRead"][0], "land-3: 1 of its lines");
     assert_eq!(landing_files(&dir.path().join("none")).unread.len(), 1);
 }
 

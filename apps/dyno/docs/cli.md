@@ -6,8 +6,7 @@ per-launch token and asks the same requests. It never links the platform adapter
 
 ## Installing and putting it on your PATH
 
-The installers ship `dyno` next to the app, as a sidecar like `dyno-agent` (`bundle.externalBin`, built by
-`app/src-tauri/scripts/sidecar.mjs`; `scripts/check-bundle.sh` fails the build when it is missing). Dyno never edits your PATH,
+The installers of 1.1.0 ship `dyno` next to the app, like `dyno-agent`; those of the GPUI version will too. Dyno never edits your PATH,
 your shell profile or system folders for you; here is how to do it yourself, once:
 
 | OS | Where it lands | Putting it on PATH |

@@ -12,8 +12,11 @@
 //! ```
 //!
 //! `<split>` is accepted and ignored (the action's input; `cargo mutants --jobs N` takes its own number from the workflow).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use clap::Args;
+use paddock_cli::note;
+use paddock_env::{There, there};
 use std::io::Write;
 
 /// `dev ci build-jobs`.
@@ -77,23 +80,29 @@ pub fn mark_job_start(runner_temp: Option<&str>) -> std::io::Result<()> {
     // Removed first, so the file is new and gets the file system's own time, the clock every later report is stamped with: truncating an
     // old empty marker keeps its time on NTFS (run 10765, Windows), and setting the time from the program's clock puts the marker after a
     // report written a moment later on a coarse-clock file system (run 10775, Linux).
-    let _ = std::fs::remove_file(&marker);
+    if let There::NotKnown(e) = there(std::fs::remove_file(&marker)) {
+        return Err(std::io::Error::new(e.kind(), format!("the marker of an earlier job stays: {e}")));
+    }
     std::fs::File::create(marker).map(drop)
 }
 
 /// The command: one line on standard error, nothing written to `$GITHUB_ENV` or standard output.
 pub fn run(_args: &BuildJobsArgs, _out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     // The first step every job passes, on every OS: it also makes the job's start marker.
-    if let Err(e) = mark_job_start(std::env::var("RUNNER_TEMP").ok().as_deref()) {
-        let _ = writeln!(
+    if let Err(e) = mark_job_start(crate::process_env::var("RUNNER_TEMP").as_deref()) {
+        note(
             err,
-            "::warning::build-jobs: the job start marker could not be made ({e}); the job's test results cannot be read from its reports"
+            &format!(
+                "::warning::build-jobs: the job start marker could not be made ({e}); the job's test results cannot be read from its reports"
+            ),
         );
     }
-    let _ = writeln!(
+    note(
         err,
-        "build-jobs: host at the start of the job: {}. No job, thread or worker number is set: every tool uses its own default and the runner's capacity is the only limit.",
-        host_reading()
+        &format!(
+            "build-jobs: host at the start of the job: {}. No job, thread or worker number is set: every tool uses its own default and the runner's capacity is the only limit.",
+            host_reading()
+        ),
     );
     0
 }
@@ -117,6 +126,15 @@ mod tests {
         let text = String::from_utf8(err).unwrap();
         assert_eq!(text.lines().count(), 1, "{text}");
         assert!(text.contains("No job, thread or worker number is set"), "{text}");
+    }
+
+    /// An old marker that stays has the time of an earlier job, so each report of that job would count for this one.
+    #[test]
+    fn a_marker_of_an_earlier_job_that_cannot_be_removed_is_an_error() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(job_start_marker(d.path())).unwrap();
+        let why = mark_job_start(Some(d.path().to_str().unwrap())).unwrap_err().to_string();
+        assert!(why.contains("the marker of an earlier job stays"), "{why}");
     }
 
     #[test]

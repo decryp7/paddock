@@ -165,15 +165,20 @@ fn is_under(path: &str, pattern: &str) -> bool {
     p.len() >= q.len() && q.iter().zip(&p).all(|(q, p)| *q == "*" || q == p)
 }
 
-/// The folders of the root package.json `workspaces` that hold a tracked package.json (the members `npm ci` installs).
-fn workspace_members(root: &Path) -> Vec<String> {
+/// What the root `package.json` lists under `workspaces`: folders, and patterns with a `*`.
+fn workspace_entries(root: &Path) -> Vec<String> {
     let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("package.json")).unwrap()).unwrap();
-    let globs: Vec<String> = manifest["workspaces"]
+    manifest["workspaces"]
         .as_array()
         .unwrap()
         .iter()
         .map(|g| g.as_str().unwrap().to_string())
-        .collect();
+        .collect()
+}
+
+/// The folders of the root package.json `workspaces` that hold a tracked package.json (the members `npm ci` installs).
+fn workspace_members(root: &Path) -> Vec<String> {
+    let globs = workspace_entries(root);
     let listed = paddock_dev::git_env::git()
         .args(["ls-files", "-z", "--", "*package.json"])
         .current_dir(root)
@@ -207,10 +212,11 @@ fn no_workspace_member_of_the_root_package_json_is_left_out_of_the_lean_checkout
     let text = std::fs::read_to_string(root.join("conformance/ci/checkout-profiles.txt")).unwrap();
     let (excludes, _) = profile(&text);
     let members = workspace_members(&root);
-    assert!(
-        members.iter().any(|m| m == "ui") && members.len() >= 8,
-        "the scan sees only {members:?} (ER-33)"
-    );
+    let named: Vec<String> = workspace_entries(&root).into_iter().filter(|e| !e.contains('*')).collect();
+    assert!(!named.is_empty(), "package.json names no workspace (ER-33)");
+    for name in &named {
+        assert!(members.contains(name), "the scan misses `{name}`: it sees {members:?} (ER-33)");
+    }
     assert_eq!(members_left_out(&members, &excludes), Vec::<String>::new());
 }
 

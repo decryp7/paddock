@@ -1,8 +1,7 @@
 # Pitwall design
 
 All of Pitwall's design diagrams on one page, from the big picture down to individual flows. Each image is exported
-from its editable draw.io source (linked under the image), which a small generator under
-[`diagrams/src`](diagrams/src/README.md) writes; export with
+from its editable draw.io source (linked under the image); export with
 Paddock's [`diagrams/scripts/export-diagrams.sh`](https://dev.decryptology.net/decryp7/paddock/src/branch/main/diagrams/scripts/export-diagrams.sh) (see [development.md](development.md)). The style
 rules are in [diagrams/STYLE.md](diagrams/STYLE.md), the reasoning behind the design in the
 [architecture decision records](adr/README.md), and the prose overview in [architecture.md](architecture.md).
@@ -281,9 +280,8 @@ Source: [uml-state-pairing.drawio](diagrams/uml-state-pairing.drawio)
 ## Screenshots
 
 Every screen and recently added feature has a light and a dark shot in [screenshots](screenshots/), 1440x900 logical at 2x
-(taller when the page scrolls; the tray is its real 360x520). They are captured from the browser build with the mock
-backend by `npm run screenshots` in `app/` (spec: `app/e2e/screenshots/capture.shot.ts`; `SHOT_ONLY=engines,tray` limits it).
-Re-capture after every layout change and commit them with the change.
+(taller when the page scrolls; the tray is its real 360x520). They show the web window, which is gone (30 December 2026, roadmap 1706); new ones
+come with the GPUI version.
 
 | Feature | Screenshot |
 | --- | --- |

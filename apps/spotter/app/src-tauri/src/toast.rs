@@ -1,5 +1,5 @@
 //! Toast buttons and click-through: a notification about a watch carries Open and Mark as seen, and a click on the
-//! toast itself opens the watch. Which buttons a system shows is up to it (`tauri-plugin-notification` 2.7):
+//! toast itself opens the watch. Which buttons a system shows is up to it (as `tauri-plugin-notification` 2.7 did it):
 //!
 //! - **Windows:** both buttons; a click is only reported while the toast is on screen, not once it sits in the Action
 //!   Center (the toast then still shows, only without a reaction).
@@ -9,11 +9,8 @@
 //!
 //! Where the system reports nothing the toast is a plain message, as before; the watch is one click away in the tray.
 
-use crate::state::Shared;
 use crate::tray;
 use spotter_engine::notifier::NotificationKind;
-use tauri::{AppHandle, Manager, Runtime};
-use tauri_plugin_notification::{Action, ActionPerformed, ActionType, NotificationExt};
 
 /// The action type of a toast about one release: Open and Mark as seen.
 pub const RELEASE_ACTIONS: &str = "release";
@@ -24,7 +21,7 @@ pub const WATCH_KEY: &str = "watchId";
 
 const OPEN: &str = "open";
 const SEEN: &str = "seen";
-/// The id the plugin reports for a click on the toast itself.
+/// The id for a click on the toast itself.
 const TAP: &str = "tap";
 
 /// What the user asked for on a toast.
@@ -60,49 +57,11 @@ pub fn interpret(action_id: &str, watch: Option<&str>) -> Option<ToastAction> {
     }
 }
 
-fn action_types() -> Vec<ActionType> {
-    let open = Action::builder(OPEN, "Open").build();
-    let seen = Action::builder(SEEN, "Mark as seen").build();
-    vec![
-        ActionType::builder(RELEASE_ACTIONS).actions(vec![open.clone(), seen]).build(),
-        ActionType::builder(WATCH_ACTIONS).actions(vec![open]).build(),
-    ]
-}
-
-/// Registers the buttons and the handler for clicks. Called once at start-up, before the first toast: the plugin only
-/// shows buttons (and reports clicks) for toasts shown after a handler exists.
-pub fn register<R: Runtime>(app: &AppHandle<R>) {
-    let n = app.notification();
-    if let Err(e) = n.register_action_types(action_types()) {
-        crate::applog::write(&format!("toast buttons are not available: {e}"));
-        return;
-    }
-    let handle = app.clone();
-    if let Err(e) = n.on_action(move |performed| on_action(&handle, performed)) {
-        crate::applog::write(&format!("toast clicks are not reported: {e}"));
-    }
-}
-
-fn watch_of(performed: &ActionPerformed) -> Option<String> {
-    performed.notification()?.extra().get(WATCH_KEY)?.as_str().map(str::to_string)
-}
-
-fn on_action<R: Runtime>(app: &AppHandle<R>, performed: &ActionPerformed) {
-    match interpret(performed.action_id(), watch_of(performed).as_deref()) {
-        Some(ToastAction::Open(route)) => {
-            let handle = app.clone();
-            let _ = app.run_on_main_thread(move || tray::show_main(&handle, Some(&route)));
-        }
-        Some(ToastAction::MarkSeen(id)) => {
-            if let Some(state) = app.try_state::<Shared>() {
-                if let Err(e) = state.engine.acknowledge(&id, None) {
-                    crate::applog::write(&format!("a toast could not mark a release as seen: {e}"));
-                }
-            }
-        }
-        None => {}
-    }
-}
+/// The buttons of each action type: (type, [(button id, its text)]). They are registered once, before the first toast.
+pub const BUTTONS: [(&str, &[(&str, &str)]); 2] = [
+    (RELEASE_ACTIONS, &[(OPEN, "Open"), (SEEN, "Mark as seen")]),
+    (WATCH_ACTIONS, &[(OPEN, "Open")]),
+];
 
 #[cfg(test)]
 mod tests {
@@ -138,11 +97,13 @@ mod tests {
     }
 
     #[test]
-    fn both_action_types_are_defined() {
-        let types = action_types();
-        assert_eq!(types.len(), 2);
-        assert_eq!(types[0].id(), RELEASE_ACTIONS);
-        assert_eq!(types[0].actions().len(), 2);
-        assert_eq!(types[1].actions().len(), 1);
+    fn every_kind_of_toast_has_buttons_and_every_button_does_something() {
+        for kind in [NotificationKind::NewRelease, NotificationKind::Digest, NotificationKind::NeedsYou] {
+            let wanted = action_type_for(kind, Some("w1")).unwrap();
+            let (_, buttons) = BUTTONS.iter().find(|(id, _)| *id == wanted).unwrap();
+            for (id, text) in *buttons {
+                assert!(interpret(id, Some("w1")).is_some(), "{text} does nothing");
+            }
+        }
     }
 }

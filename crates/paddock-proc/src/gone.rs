@@ -17,6 +17,10 @@ pub trait Machine {
     fn now(&self) -> Duration;
     /// Pauses between two looks.
     fn pause(&self, pause: Duration);
+    /// Whether whoever waits wants no more of it: asked after each look.
+    fn give_up(&self) -> bool {
+        false
+    }
 }
 
 /// The machine this runs on; the moment is when it was made.
@@ -47,7 +51,7 @@ impl Machine for ThisMachine {
 /// Waits until every program of `told` is known to have ended, and answers those of which that isn't known, with the last look at each. A
 /// slow machine only makes it wait longer. It gives up when no more of them have ended for [`STALL`], the time after which everything here
 /// counts as hung. That time is counted look by look ([`HangWatch`]), so a machine that stands still, and lets nobody look, doesn't use it
-/// up. `say` hears after 10 s, and then every minute, whom the wait waits for.
+/// up. [`Machine::give_up`] ends it too, after any look. `say` hears after 10 s, and then every minute, whom the wait waits for.
 ///
 /// It ends nobody and asks nobody to end: that comes before.
 pub fn wait_gone(told: &[ProcessId], say: &mut dyn FnMut(&str)) -> Vec<(ProcessId, Presence)> {
@@ -77,7 +81,7 @@ pub fn wait_gone_on(
         // What a program does after it was told to end is no progress: the only one is that one more has ended.
         let gone = (told.len() - left.len()) as u64;
         let verdict = watch.observe(micros(), gone, || Some(Progress::from(0)));
-        if left.is_empty() || matches!(verdict, Verdict::Hung(_)) {
+        if left.is_empty() || matches!(verdict, Verdict::Hung(_)) || on.give_up() {
             return seen;
         }
         if on.now() >= next_word {

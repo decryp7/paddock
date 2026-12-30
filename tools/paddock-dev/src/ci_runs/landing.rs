@@ -1,7 +1,7 @@
 //! The base of a landing dispatch (ADR 0117 WP-8, D11, audit gaps G1 and G14).
 //!
 //! A full dispatch of ci.yml on a `train/*` ref used to carry no base, so the plan job read it as "a manual run without a base:
-//! everything" (runs 8610, 8635 and 8647). The landing run now tests the train's diff from main's last commit that the one
+//! everything" (runs 8610, 8635 and 8647). The landing run now tests the branch's diff from main's last commit that the one
 //! definition of green accepts ([`green::find_landing_base_in`], decision 884 of 2026-12-22: a complete run, or a green landing run of its
 //! own diff, with or without fix items): the dispatch asks for that commit and sends it as the `landing_base` input, and warns when it
 //! is not main's newest commit. It is not the `base` input, which makes a run a member run (narrowed nextest,
@@ -16,8 +16,7 @@ use super::role::{self, Role};
 /// The workflow input that carries the base of a landing run.
 pub const LANDING_BASE: &str = "landing_base";
 
-/// Whether this dispatch is a landing run: a full ci.yml dispatch whose role is landing ([`role::of_dispatch`]: it declares one, or it
-/// is a train ref). Any input that makes it another kind of run (a `base` makes a member run, `since_run` a rerun, `os` one part, `app`
+/// Whether this dispatch is a landing run: a full ci.yml dispatch whose role is landing ([`role::of_dispatch`]: it declares one). Any input that makes it another kind of run (a `base` makes a member run, `since_run` a rerun, `os` one part, `app`
 /// one app's gates) or a base already given leaves it alone.
 pub fn is_landing(workflow: &str, git_ref: &str, landing: bool, inputs: &[(String, String)]) -> bool {
     let set = |k: &str| inputs.iter().any(|(key, v)| key == k && !v.trim().is_empty());

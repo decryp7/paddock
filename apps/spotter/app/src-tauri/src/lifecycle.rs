@@ -1,73 +1,17 @@
-//! Start-up and the long-running parts: opening the engine, the scheduler, pushing state to the windows and the tray,
-//! the OS adapters (toast, opener) and the tray menu's actions. `init` runs in Tauri's `setup`, before any window
-//! asks for anything; it never waits for the UI.
+//! Start-up and the long-running parts: opening the engine, the scheduler, telling the window and the tray about changes, and the clock's
+//! daylight saving. [`start`] runs before any window asks for anything; it never waits for the UI.
 
-use crate::dto::{StatePush, WatchSummaryDto};
+use crate::applog;
 use crate::notifier::{OpenLocation, OsToast, ShellNotifier};
-use crate::state::{resolve_data_dir, AppState, Shared, DATA_DIR_ENV};
-use crate::{applog, credentials, toast, tray};
+use crate::state::{resolve_data_dir, AppState, Shared};
 use spotter_engine::engine::Change;
-use spotter_engine::notifier::NotificationKind;
+use spotter_engine::secrets::SecretStore;
 use spotter_engine::{Engine, EngineConfig, Scheduler, Services};
 use spotter_render::ChromiumRenderer;
 use spotter_sources::http::Http;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, Runtime};
-use tauri_plugin_notification::NotificationExt;
-use tauri_plugin_opener::OpenerExt;
-
-/// The event the UI listens to for the watch list.
-pub const STATE_EVENT: &str = "spotter://state";
-
-/// Notifications through the OS.
-struct TauriToast<R: Runtime>(AppHandle<R>);
-
-impl<R: Runtime> OsToast for TauriToast<R> {
-    fn show(&self, title: &str, body: &str) {
-        if let Err(e) = self.0.notification().builder().title(title).body(body).show() {
-            applog::write(&format!("a notification could not be shown: {e}"));
-        }
-    }
-
-    fn show_for_watch(&self, title: &str, body: &str, kind: NotificationKind, watch_id: &str) {
-        let mut toast = self
-            .0
-            .notification()
-            .builder()
-            .title(title)
-            .body(body)
-            .extra(toast::WATCH_KEY, watch_id);
-        if let Some(actions) = toast::action_type_for(kind, Some(watch_id)) {
-            toast = toast.action_type_id(actions);
-        }
-        if let Err(e) = toast.show() {
-            applog::write(&format!("a notification could not be shown: {e}"));
-        }
-    }
-}
-
-/// Opening locations with the system's handler.
-struct TauriOpen<R: Runtime>(AppHandle<R>);
-
-impl<R: Runtime> OpenLocation for TauriOpen<R> {
-    fn open(&self, location: &str) -> Result<(), String> {
-        if !crate::notifier::openable(location) {
-            return Err("This release's location is not something Spotter can open.".into());
-        }
-        let result = if location.starts_with("http://") || location.starts_with("https://") {
-            self.0.opener().open_url(location, None::<&str>)
-        } else {
-            self.0.opener().open_path(location, None::<&str>)
-        };
-        result.map_err(|e| format!("The location could not be opened: {e}"))
-    }
-}
-
-/// Opens the location of a release (shared by the command and the toast actions).
-pub fn opener<R: Runtime>(app: &AppHandle<R>) -> Arc<dyn OpenLocation> {
-    Arc::new(TauriOpen(app.clone()))
-}
 
 fn local_offset_minutes() -> i32 {
     jiff::tz::TimeZone::system().to_offset(jiff::Timestamp::now()).seconds() / 60
@@ -79,36 +23,58 @@ fn refresh_local_time(clock: &spotter_engine::clock::SystemClock) {
     clock.set_local_zone_name(iana_time_zone::get_timezone().ok());
 }
 
-/// Opens the engine and starts its background work; returns the shared state.
-pub fn init<R: Runtime>(app: &AppHandle<R>) -> Result<Shared, String> {
-    let default_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("The data folder is not known: {e}"))?;
-    let data_dir = resolve_data_dir(std::env::var(DATA_DIR_ENV).ok().as_deref(), default_dir);
-    let default_downloads = app
-        .path()
-        .download_dir()
+/// Where Spotter keeps its things on this machine, and which version it is.
+pub struct Place {
+    /// The value of [`DATA_DIR_ENV`](crate::state::DATA_DIR_ENV), when it is set.
+    pub override_dir: Option<String>,
+    /// The platform's data folder for Spotter.
+    pub data_dir: PathBuf,
+    /// The user's downloads folder, when the system names one.
+    pub downloads: Option<PathBuf>,
+    /// The app's version.
+    pub version: String,
+}
+
+/// What the engine reaches the desktop through.
+pub struct Desktop {
+    /// Shows notifications. Whatever they need (buttons, a handler for clicks) is registered before [`start`]: a system shows
+    /// buttons only on a notification that comes after the handler.
+    pub toast: Arc<dyn OsToast>,
+    /// Opens a release's location.
+    pub opener: Arc<dyn OpenLocation>,
+    /// The credential store.
+    pub secrets: Arc<dyn SecretStore>,
+}
+
+/// Opens the engine and starts its background work on `runtime`; returns the shared state. Call it before the first window or tray exists,
+/// so that nothing asks for an engine that isn't there. `on_change` is called after every change of the engine.
+pub fn start(
+    place: Place,
+    desktop: Desktop,
+    runtime: tokio::runtime::Handle,
+    on_change: impl Fn(&Engine) + Send + 'static,
+) -> Result<Shared, String> {
+    let data_dir = resolve_data_dir(place.override_dir.as_deref(), place.data_dir);
+    let default_downloads = place
+        .downloads
         .map(|d| d.join("Spotter"))
-        .unwrap_or_else(|_| data_dir.join("downloads"));
-    let version = app.package_info().version.to_string();
-    let http = Http::new(&version)?;
+        .unwrap_or_else(|| data_dir.join("downloads"));
+    let http = Http::new(&place.version)?;
 
     let notifier = ShellNotifier::new(
-        Arc::new(TauriToast(app.clone())),
-        opener(app),
+        runtime.clone(),
+        desktop.toast,
+        desktop.opener,
         http.clone(),
         default_downloads.clone(),
     );
-    // Before the first toast: the plugin shows buttons only for toasts that are shown after a handler exists.
-    toast::register(app);
     let clock = Arc::new(spotter_engine::clock::SystemClock::new());
     refresh_local_time(&clock);
-    let mut services = Services::new(Arc::new(credentials::KeyringSecrets::<paddock_secrets::OsVault>::default()));
+    let mut services = Services::new(desktop.secrets);
     services.clock = clock.clone();
     services.notifier = Arc::new(notifier.clone());
     services.renderer = Some(Arc::new(ChromiumRenderer::new(&data_dir, data_dir.join("cache").join("render"))));
-    let engine = Engine::open(EngineConfig::new(&data_dir, &version), services).map_err(|e| e.to_string())?;
+    let engine = Engine::open(EngineConfig::new(&data_dir, &place.version), services).map_err(|e| e.to_string())?;
     notifier.attach(engine.clone());
     for w in engine.warnings() {
         applog::write(&format!("start-up: {w}"));
@@ -122,19 +88,19 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> Result<Shared, String> {
         http,
         jobs: Arc::default(),
         stop,
+        runtime: runtime.clone(),
     });
 
     // The scheduler, the push of state and the daylight-saving refresh run for as long as the app does.
     let scheduler = Scheduler::new(engine.clone());
     let run_stop = stopped.clone();
-    tauri::async_runtime::spawn(async move { scheduler.run(run_stop).await });
+    runtime.spawn(async move { scheduler.run(run_stop).await });
 
-    let (handle, rx) = (app.clone(), engine.subscribe());
-    let engine_for_push = engine.clone();
-    tauri::async_runtime::spawn(async move { forward_changes(handle, engine_for_push, rx).await });
+    let rx = engine.subscribe();
+    runtime.spawn(async move { forward_changes(on_change, engine, rx).await });
 
     let mut tick_stop = stopped;
-    tauri::async_runtime::spawn(async move {
+    runtime.spawn(async move {
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(3600)) => refresh_local_time(&clock),
@@ -145,22 +111,12 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> Result<Shared, String> {
     Ok(state)
 }
 
-/// Pushes every change of the engine to the windows and the tray.
-async fn forward_changes<R: Runtime>(app: AppHandle<R>, engine: Engine, mut rx: tokio::sync::broadcast::Receiver<Change>) {
+/// Calls `on_change` for every change of the engine. A receiver that was too slow missed some: one call then stands for all of them.
+async fn forward_changes(on_change: impl Fn(&Engine), engine: Engine, mut rx: tokio::sync::broadcast::Receiver<Change>) {
     use tokio::sync::broadcast::error::RecvError;
     while let Ok(_) | Err(RecvError::Lagged(_)) = rx.recv().await {
-        push_state(&app, &engine);
+        on_change(&engine);
     }
-}
-
-/// Emits the current watches to the windows and refreshes the tray.
-pub fn push_state<R: Runtime>(app: &AppHandle<R>, engine: &Engine) {
-    let watches = engine.list_watches();
-    let payload = StatePush {
-        watches: watches.iter().map(WatchSummaryDto::from).collect(),
-    };
-    let _ = app.emit(STATE_EVENT, payload);
-    tray::update(app, &watches, notifications_paused(engine));
 }
 
 /// Whether notifications are paused right now.
@@ -173,46 +129,116 @@ fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
-/// A click on a tray menu item.
-pub fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
-    let Some(state) = app.try_state::<Shared>() else { return };
-    let engine = state.engine.clone();
-    match id {
-        "open" => tray::show_main(app, None),
-        "quit" => app.exit(0),
-        "check-all" => {
-            tauri::async_runtime::spawn(async move {
-                let _ = engine.check_now(None).await;
-            });
-        }
-        "pause" => {
-            let _ = engine.pause_notifications(Some(60));
-        }
-        "resume" => {
-            let _ = engine.pause_notifications(None);
-        }
-        other => {
-            if let Some(watch) = tray::watch_of_item(other) {
-                let route = format!("/watches/{watch}");
-                if tray::valid_route(&route) {
-                    tray::show_main(app, Some(&route));
-                }
-            }
-        }
-    }
-}
-
-/// Stops the background tasks (at exit).
-pub fn stop(app: &AppHandle<impl Runtime>) {
-    if let Some(s) = app.try_state::<Shared>() {
-        let _ = s.stop.send(true);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_testkit::wait::wait_until;
     use spotter_engine::clock::{Clock, SystemClock};
+    use spotter_engine::secrets::MemorySecrets;
+
+    struct Silent;
+    impl OsToast for Silent {
+        fn show(&self, _title: &str, _body: &str) {}
+    }
+    impl OpenLocation for Silent {
+        fn open(&self, _location: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn started(override_dir: Option<String>, data_dir: PathBuf, on_change: impl Fn(&Engine) + Send + 'static) -> Shared {
+        started_at(
+            Place {
+                override_dir,
+                data_dir,
+                downloads: None,
+                version: "0.0.0".into(),
+            },
+            on_change,
+        )
+    }
+
+    fn started_at(place: Place, on_change: impl Fn(&Engine) + Send + 'static) -> Shared {
+        let desktop = Desktop {
+            toast: Arc::new(Silent),
+            opener: Arc::new(Silent),
+            secrets: Arc::new(MemorySecrets::new()),
+        };
+        start(place, desktop, tokio::runtime::Handle::current(), on_change).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_start_opens_the_engine_in_the_chosen_folder_and_passes_every_change_on() {
+        let (own, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (tx, mut changes) = tokio::sync::mpsc::unbounded_channel();
+        let chosen = other.path().display().to_string();
+        let state = started(Some(chosen), own.path().join("data"), move |engine| {
+            let _ = tx.send(engine.settings().notifications_paused_until.is_some());
+        });
+        assert_eq!(state.data_dir, other.path());
+        assert!(
+            !own.path().join("data").exists(),
+            "the real folder is not touched when another one is chosen"
+        );
+        assert_eq!(state.default_downloads, other.path().join("downloads"));
+        state.engine.pause_notifications(Some(60)).unwrap();
+        while !changes.recv().await.expect("the changes end before the pause was reported") {}
+        assert!(notifications_paused(&state.engine));
+        state.stop();
+        assert!(*state.stop.borrow());
+    }
+
+    /// Nobody asks for the first check: the scheduler does it. A download by the watch is then in the history. What the user
+    /// downloads by hand gets a folder of its own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_checks_by_itself_and_keeps_a_watchs_download_in_the_history() {
+        let (data, share, downloads) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        std::fs::write(share.path().join("app-1.2.0.zip"), b"old").unwrap();
+        let into = data.path().join("into");
+        let id = {
+            let services = Services::new(Arc::new(MemorySecrets::new()));
+            let engine = Engine::open(EngineConfig::new(data.path(), "0.0.0"), services).unwrap();
+            let mut spec = engine.presets()[0].spec.clone();
+            spec.name = "App".into();
+            spec.source = spotter_core::source::SourceConfig::new("folder", &[("path", share.path().to_str().unwrap())]);
+            spec.actions = vec![spotter_core::action::Action::download(into.to_str().unwrap(), false)];
+            engine.save_watch(spec, &Default::default()).unwrap().id
+        };
+        let place = Place {
+            override_dir: None,
+            data_dir: data.path().into(),
+            downloads: Some(downloads.path().into()),
+            version: "0.0.0".into(),
+        };
+        let state = started_at(place, |_| {});
+        // The result is there a moment before the check has ended; a check asked for in between is skipped.
+        wait_until("the end of the first check", || {
+            let watch = state.engine.get_watch(&id).unwrap().summary;
+            watch.latest.is_some() && !watch.checking
+        });
+        std::fs::write(share.path().join("app-1.3.0.zip"), b"new").unwrap();
+        let checked = state.engine.check_now(Some(&id)).await.unwrap();
+        assert!(!checked[0].skipped, "{checked:?}");
+        wait_until("the download in the history", || {
+            let events = state.engine.events(20, None).unwrap();
+            events.iter().any(|e| e.kind == "download-finished")
+        });
+        assert_eq!(std::fs::read(into.join("app-1.3.0.zip")).unwrap(), b"new");
+        assert_eq!(state.default_downloads, downloads.path().join("Spotter"));
+        state.stop();
+    }
+
+    #[tokio::test]
+    async fn without_another_folder_the_platforms_is_used() {
+        let own = tempfile::tempdir().unwrap();
+        let state = started(None, own.path().join("data"), |_| {});
+        assert!(own.path().join("data").join("spotter.db").exists());
+        state.stop();
+    }
 
     #[test]
     fn the_clock_learns_the_machines_offset_and_zone() {

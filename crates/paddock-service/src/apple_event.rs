@@ -10,8 +10,8 @@ use crate::launch::{OpenEvent, is_loginwindow};
 /// `keyAERestoreAppState` (`'rsto'`) with the value yes (`AppleEvents.h`), which loginwindow sends when it reopens
 /// the apps that were running at logout ("Reopen windows"), together with whether the sender (`keySenderPIDAttr`,
 /// `'spid'`) is the login window, judged by the sender pid's executable path read right here (rule 53: not a pid
-/// remembered from earlier). Only valid while the event is being handled: call it from `applicationDidFinishLaunching`,
-/// which is where Tauri runs its setup (`RuntimeRunEvent::Ready`). Any miss gives the default (all false): the window shows.
+/// remembered from earlier). Only valid while the event is being handled: call it from `applicationDidFinishLaunching`.
+/// Any miss gives the default (all false): the window shows.
 pub fn open_event() -> OpenEvent {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};

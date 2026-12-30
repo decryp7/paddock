@@ -98,6 +98,14 @@ fn a_refusing_port_stays_taken_and_refuses_where_the_os_does() {
     }
 }
 
+/// Every OS says "refused" itself; no clock ends the wait.
+#[test]
+fn a_refused_port_is_refused_on_every_system() {
+    let at = std::net::SocketAddr::from(([127, 0, 0, 1], paddock_testkit::net::refused_port()));
+    let e = TcpStream::connect_timeout(&at, paddock_testkit::HANG_GUARD).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::ConnectionRefused, "{e}");
+}
+
 /// The CI stand-in answers an empty run list over HTTP on loopback, and the same listener serves every call.
 #[test]
 fn ci_server_stand_in_answers_an_empty_run_list() {

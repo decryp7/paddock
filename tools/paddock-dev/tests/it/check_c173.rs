@@ -156,15 +156,6 @@ fn c173_reads_the_tracked_list_in_a_work_tree() {
     assert_eq!(got, ["scripts/tracked.sh"], "{:?}", r.findings);
 }
 
-static BLOCKING: Spec = Spec {
-    id: "C173",
-    rule: 83,
-    file: ALLOW,
-    unseen: "a tooling file",
-    restore: "Restore it.",
-    growth_blocks: true,
-};
-
 fn run_with(root: &Path, spec: &'static Spec) -> paddock_dev::check::CheckOutput {
     let tree = Tree::open(root);
     let config = Config::bare("fixture");
@@ -192,25 +183,21 @@ fn grown_repo() -> tempfile::TempDir {
     copy_of(&t)
 }
 
-/// ER-46: an entry the merge base lacks is growth. Blocking, it is an unwaivable error at the list; as shipped (`growth_blocks` false until
-/// the list is on main) the same finding is a warning.
+/// ER-46: an entry the merge base lacks is growth, an unwaivable error at the list. The tool that runs decides it: a branch that sets its
+/// own `growth_blocks` back is refused by main's tool all the same.
 #[test]
-fn c173_baseline_growth_is_red_when_blocking_and_a_warning_until_then() {
+fn c173_growth_is_an_error_whatever_the_branchs_own_source_says() {
     let d = grown_repo();
-    let out = run_with(d.path(), &BLOCKING);
+    let own = "tools/paddock-dev/src/check/c173.rs";
+    write_files(d.path(), &[(own, "growth_blocks: false,\n")]);
+    git(d.path(), &["add", "."]);
+    git(d.path(), &["commit", "-q", "-m", "growth is a warning"]);
+    let out = run_with(d.path(), &paddock_dev::check::c173::SPEC);
     let growth: Vec<_> = out.findings.iter().filter(|f| f.base == Some(BaseFinding::Growth)).collect();
     assert_eq!(growth.len(), 1, "{:?}", out.findings);
     assert_eq!(growth[0].file, ALLOW);
     assert!(growth[0].unwaivable);
     assert_eq!(growth[0].severity, Severity::Error);
-    let shipped = paddock_dev::check::c173::SPEC.growth_blocks;
-    let out = run_with(d.path(), &paddock_dev::check::c173::SPEC);
-    let growth = out
-        .findings
-        .iter()
-        .find(|f| f.base == Some(BaseFinding::Growth))
-        .expect("growth is reported");
-    assert_eq!(growth.severity, if shipped { Severity::Error } else { Severity::Warn });
 }
 
 /// Shrinking is fine: a list that dropped an entry and its file has no finding at all.
@@ -231,7 +218,7 @@ fn c173_a_shrunk_baseline_is_clean() {
         git(b, &["commit", "-q", "-m", "port gone.sh"]);
     });
     let d = copy_of(&t);
-    let out = run_with(d.path(), &BLOCKING);
+    let out = run_with(d.path(), &paddock_dev::check::c173::SPEC);
     assert!(out.findings.is_empty(), "{:?}", out.findings);
 }
 

@@ -107,7 +107,6 @@ fn gate(id: &str, cwd: &str) -> Gate {
         child_builds: false,
         reads_not_measured: false,
         flaky: None,
-        remote: None,
     }
 }
 
@@ -571,18 +570,34 @@ fn eviction_drops_old_records_and_keeps_the_newest() {
         f.set_modified(now - Duration::from_secs(100 - i)).unwrap();
     }
     std::fs::write(d.path().join("notes.txt"), "kept: not ours").unwrap();
-    assert_eq!(evict(d.path(), std::time::SystemTime::now(), MAX_AGE, 3), 2, "count");
+    assert_eq!(evict(d.path(), std::time::SystemTime::now(), MAX_AGE, 3), (2, vec![]), "count");
     assert!(d.path().join("k4.json").try_exists().unwrap() && !d.path().join("k0.json").try_exists().unwrap());
     // A crashed writer's temporary file (paddock_env::write_atomic's name) goes with the old records.
     std::fs::write(d.path().join(".k9.json.123.0.tmp"), "{").unwrap();
     let later = std::time::SystemTime::now() + MAX_AGE + Duration::from_secs(60);
-    assert_eq!(evict(d.path(), later, MAX_AGE, 100), 4, "age");
+    assert_eq!(evict(d.path(), later, MAX_AGE, 100), (4, vec![]), "age");
     assert!(d.path().join("notes.txt").try_exists().unwrap());
 }
 
-// The member gate on a train (user, 2026-11-25): each member's author ran the same gate on the member branch, in their own worktree;
-// the integrator's run on the train head, in another worktree, reuses a member's green row when the train's inputs of that row are
-// the ones the member passed, and runs it again otherwise. The records are shared through the store, as the real store in the
+/// One that cannot be removed stays, and the others go; a store that cannot be listed loses nothing.
+#[test]
+fn eviction_leaves_what_it_cannot_remove_and_goes_on() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("a-folder.json")).unwrap();
+    std::fs::write(d.path().join("k0.json"), "{}").unwrap();
+    let later = std::time::SystemTime::now() + MAX_AGE + Duration::from_secs(60);
+    let (gone, stays) = evict(d.path(), later, MAX_AGE, 100);
+    assert_eq!(gone, 1, "the file goes, the folder is no file to remove");
+    assert!(stays.len() == 1 && stays[0].contains("a-folder.json stays"), "{stays:?}");
+    assert!(d.path().join("a-folder.json").try_exists().unwrap());
+    assert_eq!(evict(&d.path().join("none"), later, MAX_AGE, 100), (0, vec![]));
+    let (gone, stays) = evict(Path::new("a\0b"), later, MAX_AGE, 100);
+    assert!(gone == 0 && stays.len() == 1, "{stays:?}");
+}
+
+// Side branches merged into one (user, 2026-11-25): each author ran the same check on the side branch, in their own worktree; the run on
+// the merged head, in another worktree, reuses a side branch's green row when the inputs of that row are the ones that passed there, and
+// runs it again otherwise. The records are shared through the store, as the real store in the
 // repository's common git folder is shared by every worktree.
 
 impl Scratch {
@@ -626,7 +641,7 @@ fn tests_row(ws: &str) -> Planned {
     Planned::Run(gate(&format!("tests {ws}"), ws))
 }
 
-/// Member `a` changes `app` (which depends on `lib`), member `b` changes `other`; each runs its own member gate in its own worktree.
+/// Member `a` changes `app` (which depends on `lib`), member `b` changes `other`; each runs its own check in its own worktree.
 /// Returns the train worktree with both merged (`--no-ff`, as a train merges).
 fn train_of_two(s: &Scratch, ex: &Counting, a_passes: bool) -> PathBuf {
     let a = s.worktree("member-a", "main");
@@ -762,8 +777,8 @@ fn a_members_failed_row_is_never_reused_on_the_train() {
     assert_eq!(ex.take(), all(&["tests app"]));
 }
 
-/// The tests read more than their Cargo inputs: the shared UI package's generated files and tokens (crates' and Dyno's tests) and the
-/// workflows (Dyno's and Pitwall's release tests). A change there runs the tests rows, not the format row of the same workspace.
+/// The tests read more than their Cargo inputs: the workflows (Dyno's and Pitwall's
+/// release tests). A change there runs the tests rows, not the format row of the same workspace.
 #[test]
 fn a_tests_row_also_keys_on_what_tests_read_outside_the_workspace() {
     let s = Scratch::new();
@@ -771,7 +786,7 @@ fn a_tests_row_also_keys_on_what_tests_read_outside_the_workspace() {
     let planned = vec![tests_row("app"), Planned::Run(gate("fmt app", "app"))];
     run(&planned, &ex, Some(&s.reuse()));
     ex.take();
-    for (n, file) in ["ui/projects/paddock-ui/shell/generated/x.ts", ".gitea/workflows/app-release.yml"]
+    for (n, file) in [".gitea/workflows/app-release.yml", ".gitea/actions/x/action.yml"]
         .iter()
         .enumerate()
     {
@@ -779,13 +794,13 @@ fn a_tests_row_also_keys_on_what_tests_read_outside_the_workspace() {
         run(&planned, &ex, Some(&s.reuse()));
         assert_eq!(ex.take(), all(&["tests app"]), "{file}");
     }
-    s.commit("ui/projects/gallery/x.ts", "gallery\n");
+    s.commit("icons/x.md", "a sheet\n");
     run(&planned, &ex, Some(&s.reuse()));
     assert!(ex.take().is_empty(), "a file outside what the tests read changes nothing");
 }
 
 #[test]
-fn the_member_gates_test_rows_have_a_class() {
+fn the_test_rows_have_a_class() {
     let c = |id: &str, cwd: &str, ws: &[&str]| {
         let mut g = gate(id, cwd);
         g.workspaces = ws.iter().map(|w| w.to_string()).collect();
@@ -797,8 +812,8 @@ fn the_member_gates_test_rows_have_a_class() {
     assert_eq!(c("tests", "", &[]), None, "the summary row of a skip is never a run");
 }
 
-/// The member audits (ADR 0116 amendment 2026-11-26) are reused on an exact-tree repeat and run again once the tree changes: the member
-/// gate's pass is the push's as long as nothing under the tree moved.
+/// The member audits (ADR 0116 amendment 2026-11-26) are reused on an exact-tree repeat and run again once the tree changes: an
+/// earlier pass is the push's as long as nothing under the tree moved.
 #[test]
 fn the_member_audits_are_reused_on_the_same_tree_and_run_again_when_the_tree_changes() {
     let s = Scratch::new();

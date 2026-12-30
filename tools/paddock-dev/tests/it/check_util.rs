@@ -131,7 +131,7 @@ process.stdout.write(JSON.stringify(b.bashBeforeGitBash(text)));
 }
 
 #[test]
-fn crlf_version_files_are_read_as_the_javascript_reads_them() {
+fn crlf_version_files_are_read_like_any_others() {
     let d = tempfile::tempdir().unwrap();
     for (p, t) in [
         ("web/tauri/tauri.conf.json", "{\r\n  \"version\": \"1.2.3\"\r\n}\r\n"),
@@ -151,28 +151,23 @@ fn crlf_version_files_are_read_as_the_javascript_reads_them() {
         r#"{"app":"fx","appDir":"web","tauriDir":"web/tauri"}"#,
     )
     .unwrap();
-    let js = node(
-        r#"
-import { pathToFileURL } from 'node:url';
-import { join } from 'node:path';
-const at = (p) => import(pathToFileURL(join(process.cwd(), p)).href);
-const ctxm = await at('conformance/src/context.mjs');
-const ver = await at('conformance/src/util/version.mjs');
-const { root } = JSON.parse(process.env.UTIL_INPUT);
-const ctx = ctxm.createContext({ root, config: ctxm.loadConfig(root, undefined) });
-process.stdout.write(JSON.stringify(ver.versionSources(ctx)));
-"#,
-        &json!({ "root": d.path() }),
-    );
     let config = Config::load(d.path(), None).unwrap();
     let tree = Tree::open(d.path());
     let ctx = Ctx::new(&tree, Rc::new(Vec::new()), None, &config, None, String::new());
     let rust: Vec<Value> = version::version_sources(&ctx)
+        .unwrap()
         .iter()
         .map(|s| json!({"file": s.file, "version": s.version}))
         .collect();
-    assert_eq!(json!(rust), js);
-    assert_eq!(rust.len(), 4, "every source is read, CRLF or not: {rust:?}");
+    assert_eq!(
+        json!(rust),
+        json!([
+            {"file": "web/tauri/tauri.conf.json", "version": "1.2.3"},
+            {"file": "web/package.json", "version": "1.2.4"},
+            {"file": "web/tauri/Cargo.toml", "version": "1.2.5"},
+            {"file": "CHANGELOG.md", "version": "1.2.6"},
+        ])
+    );
 }
 
 #[test]
@@ -286,9 +281,7 @@ fn scope_config_and_version_sources_equal_the_javascript_ones() {
         "apps/dyno/a.ts",
         "apps/dynox/a",
         "crates/a/b.rs",
-        "ui/projects/paddock-ui/x",
-        "ui/projects/dyno/y",
-        "ui/projects/debrief/y",
+        "apps/debrief/a.ts",
         "docs/a.md",
         "apps/dyno/Cargo.lock#key",
         "",
@@ -319,15 +312,11 @@ import { join } from 'node:path';
 const at = (p) => import(pathToFileURL(join(process.cwd(), p)).href);
 const scope = await at('conformance/src/util/scope.mjs');
 const ctxm = await at('conformance/src/context.mjs');
-const ver = await at('conformance/src/util/version.mjs');
 const { paths, scopes, root } = JSON.parse(process.env.UTIL_INPUT);
 const config = ctxm.loadConfig(root, undefined);
-const ctx = ctxm.createContext({ root, config });
 process.stdout.write(JSON.stringify({
   scope: scopes.map((s) => paths.map((p) => scope.inScope(s || undefined, p))),
   config: Object.keys(ctxm.DEFAULT_CONFIG).map((k) => [k, config[k] ?? null]),
-  versions: ver.versionSources(ctx),
-  app: ver.appVersion(ctx),
 }));
 "#,
         &json!({"paths": paths, "scopes": scopes, "root": d.path()}),
@@ -349,10 +338,18 @@ process.stdout.write(JSON.stringify({
     let tree = Tree::open(d.path());
     let ctx = Ctx::new(&tree, Rc::new(Vec::new()), None, &config, None, String::new());
     let sources: Vec<Value> = version::version_sources(&ctx)
+        .unwrap()
         .iter()
         .map(|s| json!({"file": s.file, "version": s.version}))
         .collect();
-    assert_eq!(json!(sources), js["versions"]);
-    assert_eq!(json!(version::app_version(&ctx)), js["app"]);
-    assert_eq!(sources.len(), 4);
+    assert_eq!(
+        json!(sources),
+        json!([
+            {"file": "web/tauri/tauri.conf.json", "version": "1.2.3"},
+            {"file": "web/package.json", "version": "1.2.4-rc.1"},
+            {"file": "web/tauri/Cargo.toml", "version": "1.2.5"},
+            {"file": "CHANGELOG.md", "version": "1.2.6"},
+        ])
+    );
+    assert_eq!(version::app_version(&ctx).unwrap().as_deref(), Some("1.2.3"));
 }

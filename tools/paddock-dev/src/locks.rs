@@ -5,7 +5,9 @@
 //! (`cargo metadata --locked` per workspace, `npm ci --dry-run`, `cargo hakari generate --diff`, `manage-deps --dry-run` and
 //! `verify`; `locks guard` uses it). `sync` runs only cargo, cargo-hakari and npm to regenerate
 //! them; a lockfile is never edited by hand (ER-40). The commands run through a [`Runner`], so the plan is tested without them.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use crate::fan_out::held;
 use crate::release_isolation::pathfind::{extensions, find_program};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_proc::{Limits, command, run_bounded};
@@ -161,8 +163,8 @@ impl Runner for Real {
         }
         let mut cmd = command(program_for(
             program,
-            &std::env::var("PATH").unwrap_or_default(),
-            std::env::var("PATHEXT").ok().as_deref(),
+            &crate::process_env::var("PATH").unwrap_or_default(),
+            crate::process_env::var("PATHEXT").as_deref(),
             cfg!(windows),
         ));
         cmd.current_dir(dir).args(args);
@@ -228,7 +230,7 @@ pub fn check_all(runner: &dyn Runner, root: &Path, targets: &[Target]) -> Vec<St
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(t) = targets.get(i) else { break };
                     if let Some(stale) = check_one(runner, root, t) {
-                        found.lock().unwrap_or_else(|p| p.into_inner()).push((i, stale));
+                        held(&found).push((i, stale));
                     }
                 }
             });

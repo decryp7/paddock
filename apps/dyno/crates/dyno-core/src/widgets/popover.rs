@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 
 /// Which volume a disk space widget shows.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum VolumeChoice {
     /// Every volume that is mounted (the first few).
@@ -22,7 +21,6 @@ pub const MAX_VOLUME_ID: usize = 256;
 
 /// A widget of the tray popup; its variants carry its options.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum PopoverWidget {
     /// Active alarms, most severe first.
@@ -46,7 +44,6 @@ pub enum PopoverWidget {
 
 /// The kinds of [`PopoverWidget`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum PopoverKind {
     /// [`PopoverWidget::ActiveAlarms`].

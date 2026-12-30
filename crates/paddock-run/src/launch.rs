@@ -16,6 +16,7 @@
 //! | the disk does not answer the test of its speed (`launch/disk.rs`) | nobody waits for that test, nor for the free room of the disk: neither the readings nor a stop nor the step's end; not tried: the system itself may keep this process until the disk answers |
 //! | the launcher's own loop fails | it waits for the command and passes its result on |
 //! | the launcher is told to stop | it passes the signal on and gives the command and the programs below it the same time to end; then it ends what still runs, by identity and wherever it went, one started during the stop included but not one whose parent ends before the next look (every 50 ms and a look's own time), and gives the step's result; after a second it says what it waits for, and a signal after that line ends the wait (one before it is the first one again, passed on by a parent as well) |
+//! | a program is still there when the step's end is over (`launch/outlast.rs`) | it is told to end once more, and its end is waited for; lines say what the system answered, and after how long it ended or that it is still there. A stop ends this wait |
 //! | the launcher is killed | the step's programs are ended (the job object on Windows, [`paddock_proc::guardian`] on Unix, not as root) |
 //!
 //! **What the step leaves running.** After a good step it is let go: a compiler cache's server is meant to stay. After a failed or cancelled
@@ -30,6 +31,7 @@ mod disk;
 mod judge;
 mod local;
 mod machine;
+mod outlast;
 mod output;
 mod record;
 mod tree;
@@ -77,14 +79,14 @@ const GRACE: Duration = Duration::from_secs(10);
 const NOTICED: Duration = Duration::from_secs(1);
 /// How often the programs below a stopped command are looked for.
 const LOOK_BELOW: Duration = Duration::from_millis(50);
-/// What the end of a step may wait for its record.
+/// What the end of a step may wait for its record, and the end of a typed command for its record and the lines about it.
 const LAST_LINES: Duration = Duration::from_secs(5);
 
 /// [`LAST_LINES`], or longer under test: a test reads the record right after the end, and on a machine that stands still the short wait is
 /// over first. One that starts the program asks for it by the variable, which only a build for tests reads; the tests of this crate, which run
 /// steps in their own process, have it. A test about the short wait hands it to [`run_waiting`], or asks for it by `wait_as_a_person` when the
 /// step is started by other code.
-fn last_lines() -> Duration {
+pub(crate) fn last_lines() -> Duration {
     #[cfg(test)]
     if !AS_A_PERSON.get() {
         return crate::disk::LONGEST;
@@ -409,6 +411,8 @@ fn run_waiting(
             };
             Watch::start(lines, watcher)
         });
+    // Now: it is not to be had any more once the command has been reaped.
+    let root = child.process();
     let mut turn = Turn {
         child: &mut child,
         stop: &mut *stop,
@@ -440,6 +444,7 @@ fn run_waiting(
     let fault = looped.is_err();
     let status = looped.unwrap_or_else(|_| turn.wait_plainly());
     let mut by = turn.by;
+    let gave_up = turn.gave_up;
     let (unread, below_unread) = (turn.unread.take(), turn.below_unread);
     let below = std::mem::take(&mut turn.below);
     let quiet = turn.still.map(|s| s.longest_quiet(since(begun)));
@@ -460,7 +465,6 @@ fn run_waiting(
         other => (Vec::new(), other),
     };
     let seen = watched.as_ref().map_or(&[][..], |w| &w.known);
-    let root = child.process();
     let mut blind: Vec<ProcessId> = Vec::new();
     for id in seen.iter().chain(&below) {
         if Some(*id) != root && !left.contains(id) && !blind.contains(id) {
@@ -514,6 +518,15 @@ fn run_waiting(
         let both: Vec<&str> = names.as_deref().into_iter().chain(held).collect();
         tell(&both.join(". "));
     }
+    // Nobody could be told while the step's own lines are stuck, so then nobody waits either.
+    let leftover = if through {
+        let on = outlast::ThisStep::now(stop, &tell);
+        outlast::waited_for(&on, leftover, root.filter(|_| gave_up), &mut |line| {
+            tell(line)
+        })
+    } else {
+        leftover
+    };
     if let Some(told) = told_of(&leftover) {
         tell(&told);
     }
@@ -689,6 +702,9 @@ thread_local! {
     static AS_A_PERSON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// What the next [`end_all`] on this thread says: no test can make a program that the system does not end.
     static LEFTOVER: std::cell::Cell<Option<Leftover>> = const { std::cell::Cell::new(None) };
+    /// Whether the system refuses every order to end a program that the step's end has left, and nobody waits for one: no test can make such
+    /// a program.
+    static KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Who is still there when the command of the next step on this thread has ended: no test can make a member of its group unreadable.
     static BEHIND: std::cell::Cell<Option<Leftover>> = const { std::cell::Cell::new(None) };
     /// Programs that the launcher on this thread cannot look at.
@@ -1013,7 +1029,8 @@ impl Turn<'_, '_> {
     /// Waits for the end of the command that was told to end: the person hears after 10 s whom the step waits for, and the wait gives up when
     /// nothing has moved for 5 minutes ([`Supervised::wait_told`]).
     fn wait_told(&mut self) {
-        let name = self.child.process().map_or_else(|| "?".into(), named);
+        let root = self.child.process();
+        let name = root.map_or_else(|| "?".into(), named);
         let (output, target) = (self.output, self.target);
         let mut say = |line: &str| {
             if !output.is_writing() {
@@ -1025,6 +1042,9 @@ impl Turn<'_, '_> {
         if STAYS.get() {
             say("a line about the wait");
             self.gave_up = true;
+            // The step's end then finds the command itself, unless the test says whom.
+            let told = LEFTOVER.take();
+            LEFTOVER.set(told.or(root.map(|id| Leftover::Programs(vec![id], None))));
         }
     }
 }

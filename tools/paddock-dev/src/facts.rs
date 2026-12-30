@@ -1,5 +1,6 @@
 //! What our tools tell the launcher about their own work ([`paddock_run::programs::tell`]): whether a result was reused or made again, and
 //! what a service outside answered. Below no launcher nothing is written.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_run::programs::{Answer, AnswerWord, Fact, Id, Key, MissReason, Reuse, ReuseAnswer, Service, Slug};
 use std::time::Duration;

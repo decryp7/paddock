@@ -4,7 +4,7 @@
   dragging (lifted widget, snapped placeholder, snapping guides, the others at the engine's previewed places), a corner
   resize (size chip, pushed neighbour), the keyboard path (focus ring, the widget's menu, the announcement), and a narrow
   window (the derived 6-column arrangement). Tokens only (tokens.generated.css is compiled from
-  ui/projects/paddock-ui/scss by render.mjs); no colour literal except the macOS window buttons. ?theme=light|dark.
+  ui/projects/paddock-ui/scss by render.mjs, which is at commit d4a3f7b985); no colour literal except the macOS window buttons. ?theme=light|dark.
   Each <figure id="f-..."> is shot on its own. The rectangles are the engine's results for each gesture, worked out by
   hand from ADR 0044 §1 and §3 (the mock does not compute them).
 -->
@@ -169,7 +169,7 @@
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
-    <!-- Dyno's icon set (apps/dyno/app/src/app/shared/icons.ts); 24 px grid, 1.5 px stroke. -->
+    <!-- Dyno's icon set (of its web version); 24 px grid, 1.5 px stroke. -->
     <symbol id="dashboard" viewBox="0 0 24 24"><path d="M4 15a8 8 0 1 1 16 0"/><path d="M12 15l4-5"/><circle cx="12" cy="15" r="1.4" fill="currentColor" stroke="none"/><path d="M4 19h16"/></symbol>
     <symbol id="processes" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 13h8M8 16.5h5"/></symbol>
     <symbol id="why" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M9.2 9.2a2 2 0 1 1 2.8 1.8c-.6.3-1 .8-1 1.5"/><circle cx="11" cy="15" r=".9" fill="currentColor" stroke="none"/></symbol>

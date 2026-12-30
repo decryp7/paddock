@@ -1,5 +1,5 @@
 //! Settings, from the environment and the command line. Names: `DEVKIT_RUN_*`. A value that does not parse is reported and the default used
-//! (fail soft, say why).
+//! (fail soft, say why). It puts the folders together that `run` is told or finds, and creates nothing.
 
 use crate::capture::OWN_LOG;
 use crate::places::{self, Host};

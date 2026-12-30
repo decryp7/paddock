@@ -276,18 +276,18 @@ test('C99 --scope: a release of one app is judged on that app and crates/ only, 
   assert.equal(parseArgs(['--app', 'x', '--scope', 'apps/y']).scope, 'apps/y');
 });
 
-test('C99 --scope reads the UI the app ships (ui/projects/<app>, paddock-ui) but not another app\'s, and skips the W003 of waivers outside the scope', async (t) => {
+test('C99 --scope reads the app\'s sources but not another app\'s, and skips the W003 of waivers outside the scope', async (t) => {
   const bad = "run('security dump-keychain');\n";
   const files = {
     'paddock.ci.json': CI, 'clippy.toml': '', 'Cargo.lock': '#', 'Cargo.toml': '[package]\nname = "x"\nversion = "0.1.0"\n', 'src/lib.rs': '',
     'apps/mine/Cargo.toml': '[package]\nname = "mine"\nversion = "0.1.0"\n', 'apps/mine/src/lib.rs': '', 'apps/other/Cargo.toml': '[package]\nname = "other"\nversion = "0.1.0"\n', 'apps/other/src/lib.rs': '',
-    'ui/projects/mine/src/a.ts': bad, 'ui/projects/paddock-ui/src/b.ts': bad, 'ui/projects/other/src/c.ts': bad,
+    'apps/mine/app/src/a.ts': bad, 'apps/other/app/src/c.ts': bad,
   };
   const root = makeApp(files);
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const run = (scope, extra = {}) => findingsOf('C99', root, { options: { scope, graph: 'off', ...extra } });
-  assert.deepEqual((await run('apps/mine')).map((f) => f.file).sort(), ['ui/projects/mine/src/a.ts', 'ui/projects/paddock-ui/src/b.ts']);
-  assert.equal((await run(undefined)).filter((f) => f.file.startsWith('ui/')).length, 3, 'repo-wide: all three');
+  assert.deepEqual((await run('apps/mine')).map((f) => f.file).sort(), ['apps/mine/app/src/a.ts']);
+  assert.equal((await run(undefined)).filter((f) => f.file.endsWith('.ts')).length, 2, 'repo-wide: both');
   // W003: a waiver outside the scope is not reported as unused; one inside the scope that waives nothing still is.
   const waived = makeApp({ ...files, 'paddock.waivers.toml': waiver('apps/other/Cargo.toml') + waiver('apps/mine/Cargo.toml') });
   t.after(() => rmSync(waived, { recursive: true, force: true }));
@@ -380,14 +380,14 @@ test('C99 with a real cargo: a keyring feature enabled off macOS is not in the m
 
 // A positive control on a real binding crate (needs the registry sources, fetched by the probe in CI).
 test('C99 dependency scan finds SecKeychainSetUserInteractionAllowed in the real security-framework, then the binding is allowed', (t) => {
-  const dir = join(import.meta.dirname, '..', '..', 'apps', 'pitwall');
+  const dir = join(import.meta.dirname, '..', '..', 'apps', 'dyno');
   const p = hasCargo ? probeWorkspace(dir, { extra: ['--offline'], targets: [MACOS_TARGETS[0]], env }) : { broken: 'no cargo' };
-  if (p.broken) return t.skip(`the Pitwall dependencies are not fetched here (${p.broken.slice(0, 80)}): run where cargo fetch has run`);
+  if (p.broken) return t.skip(`Dyno's dependencies are not fetched here (${p.broken.slice(0, 80)}): run where cargo fetch has run`);
   const g = readGraph(p.meta, p.runs[0].tree);
   const scan = sourceScan(g, { scanBindings: true });
   assert.ok(scan.read > 0 && scan.findings.some((f) => /security-framework@.*SecKeychainSetUserInteractionAllowed/.test(f.what)), 'the scan sees the real call');
   assert.ok(!sourceScan(g).findings.some((f) => /security-framework/.test(f.what)), 'with the binding allowed it is not reported');
-  assert.deepEqual(graphFindings(g), [], 'and Pitwall has no unreviewed parent');
+  assert.deepEqual(graphFindings(g), [], 'and Dyno has no unreviewed parent');
 });
 
 // A dead network must fail in minutes, not hold the job for the 15 minutes of one spawn limit (CI run 9395). The probe gives

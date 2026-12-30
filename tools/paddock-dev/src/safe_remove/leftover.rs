@@ -4,7 +4,7 @@
 //!
 //! | question | build output | test leftover (`tt`) |
 //! |---|---|---|
-//! | ours? | only names cargo and npm use ([`super::made_again`]); inside a worktree git ignores it and tracks nothing in it | the owner record |
+//! | ours? | only names cargo and npm use ([`super::made_again`]), or the rest of a removal ([`super::GOING`]); inside a worktree git ignores it and tracks nothing in it | the owner record |
 //! | old? | nothing written for 7 days at any depth; for one inside a worktree: anywhere in the worktree | the same, in the folder |
 //! | in use? | no open file or current folder of a process in it or in its worktree, no lock, claim or `land` run on that worktree, no build that holds cargo's lock | the same, without cargo's lock |
 //! | a repository inside? | keeps it | keeps it when it has something outside: a server, a path, a worktree |
@@ -20,7 +20,8 @@ use super::{ProcessFolders, WALK_ENTRIES, WALK_LIMIT, home_dir, under_root};
 use crate::disk::measure::{disk_bytes, link_id};
 use crate::disk::record::{self, Kind};
 use crate::env_health::folders::{CargoLocks, hold_locks};
-use crate::kept_folders::{TEST_TMP_CONTAINER, TEST_TMP_OWNER, lanes};
+use crate::kept_folders::{TEST_TMP_CONTAINER, TEST_TMP_OWNER, land_slots};
+use crate::look::{listing, written};
 use crate::worktree::git::git_at;
 use crate::worktree::{expiry, procs};
 use paddock_env::{There, there, winpath};
@@ -112,7 +113,7 @@ pub fn remove(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>) -
         bytes: r.bytes,
         parts: r.parts,
         locks: r.builds,
-        lane: r.lane,
+        slot: r.slot,
         // Also by the name the caller has: a process may know it by that.
         free: &|paths| in_use(&[paths, &[path]].concat(), r.worktree.as_deref(), look),
         step: look.step,
@@ -130,13 +131,14 @@ struct Ready {
     bytes: u64,
     parts: Vec<PathBuf>,
     builds: CargoLocks,
-    lane: Option<paddock_proc::InstanceLock>,
+    slot: Option<paddock_proc::InstanceLock>,
 }
 
 /// `real_run`: the removal follows, so the lock files that cargo's folders lack are made.
 fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, real_run: bool) -> Result<Ready, Stays> {
     let kept = Stays::Kept;
     let real = under_root(path, roots, home_dir().as_deref()).map_err(kept)?;
+    // conformance: dropped-error — `under_root` has just found the one around it, and has named the others when it found none
     let roots: Vec<PathBuf> = roots.iter().filter_map(|r| winpath::real_verbatim(r).ok()).collect();
     let root = roots.iter().find(|r| real.starts_with(r)).cloned();
     let root = root.ok_or_else(|| kept("its root cannot be resolved".into()))?;
@@ -156,15 +158,16 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
     // Before anything is held: a folder in daily use is never locked, and an old one is held for one walk and not two.
     let mut seen = old()?;
 
-    let lane = match worktree.as_deref().map(lanes::hold) {
-        Some(Ok(lanes::Hold::Held)) => return Err(kept("a `merge ready-check` or `land` run holds its worktree".into())),
+    let slot = match worktree.as_deref().map(land_slots::hold) {
+        Some(Ok(land_slots::Hold::Held)) => return Err(kept("a `land` run holds its worktree".into())),
         Some(Err(why)) => return Err(kept(format!("whether a run holds its worktree is not known ({why})"))),
-        Some(Ok(lanes::Hold::Taken(l))) => Some(l),
-        Some(Ok(lanes::Hold::NotALane)) | None => None,
+        Some(Ok(land_slots::Hold::Taken(l))) => Some(l),
+        Some(Ok(land_slots::Hold::NotASlot)) | None => None,
     };
-    let npm = real.file_name().is_some_and(|n| n == "node_modules");
+    // Nobody builds in either: npm has no lock, and no build knows the name of a rest.
+    let no_build = super::is_going(&real) || real.file_name().is_some_and(|n| n == "node_modules");
     let mut builds = CargoLocks::default();
-    if what != What::TestTmp && !npm {
+    if what != What::TestTmp && !no_build {
         builds = hold_locks(&real).map_err(kept)?;
         if real_run {
             builds.make_missing(&real).map_err(kept)?;
@@ -186,8 +189,9 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
     }
 
     // Nobody builds for a worktree that is gone. A folder without a record may be anybody's.
+    // conformance: dropped-error — one that can't be looked at counts as there, and `in_use` below then keeps the folder and says why
     let gone = worktree.as_deref().is_some_and(|w| matches!(w.try_exists(), Ok(false)));
-    let whole = what == What::TestTmp || gone || npm;
+    let whole = what == What::TestTmp || gone || no_build;
     // What is there now; a file that comes later is not in it.
     let parts = if whole {
         vec![real.clone()]
@@ -205,7 +209,7 @@ fn questions(what: What<'_>, path: &Path, roots: &[PathBuf], look: &Look<'_>, re
         bytes: seen.bytes,
         parts,
         builds,
-        lane,
+        slot,
     })
 }
 
@@ -231,6 +235,7 @@ pub fn looked_through(dir: &Path) -> Result<u64, String> {
 
 /// [`looked_through`]; `None`: not known.
 pub fn bytes_in(dir: &Path) -> Option<u64> {
+    // conformance: dropped-error — only a size that is shown, as "not known"; nothing is removed by it
     looked_through(dir).ok()
 }
 
@@ -265,7 +270,13 @@ fn ours(what: What<'_>, real: &Path, roots: &[PathBuf]) -> Result<Option<PathBuf
     let read = |dir: &Path| record::read(dir).map_err(|e| Stays::Kept(format!("its owner record is unreadable ({e})")));
     let link = |r: record::Record| (!r.link.is_empty()).then(|| PathBuf::from(r.link));
     if let What::InWorktree(w) = what {
-        if read(w)?.is_none_or(|r| r.kind != Kind::Worktree) || !w.join(".git").symlink_metadata().is_ok_and(|m| m.is_file()) {
+        let recorded = read(w)?.is_some_and(|r| r.kind == Kind::Worktree);
+        let linked = match there(w.join(".git").symlink_metadata()) {
+            There::Yes(m) => m.is_file(),
+            There::No => false,
+            There::NotKnown(e) => return Err(Stays::Kept(format!("whether it is in a linked worktree is not known ({e})"))),
+        };
+        if !(linked && recorded) {
             return not("it is in no linked worktree of ours");
         }
         in_worktree(w, real)?;
@@ -275,11 +286,19 @@ fn ours(what: What<'_>, real: &Path, roots: &[PathBuf]) -> Result<Option<PathBuf
     if what == What::TestTmp {
         return match rec {
             Some(r) if r.owner == TEST_TMP_OWNER && under(TEST_TMP_CONTAINER) => Ok(link(r)),
+            None if super::is_going(real) && under(TEST_TMP_CONTAINER) => Ok(None),
             _ => not("it is no recorded folder of test temp folders"),
         };
     }
     let name = real.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     let protected = name.starts_with('.') || PROTECTED.iter().any(|p| name == *p || name.starts_with(&format!("{p}-")));
+    // Only a removal of ours gives such a name, and it had asked whether the folder may go; cargo's marks and our record may be gone already.
+    if super::is_going(real) && rec.as_ref().is_none_or(|r| r.kind == Kind::Build) {
+        let gen_check = under(crate::kept_folders::GEN_CHECK_CONTAINER);
+        if gen_check || (under("") && !protected) {
+            return Ok(rec.and_then(link));
+        }
+    }
     let place = match &rec {
         Some(r) => r.kind == Kind::Build && (under("") || under(crate::kept_folders::GEN_CHECK_CONTAINER)),
         None => under("") && !protected,
@@ -330,12 +349,6 @@ fn in_worktree(worktree: &Path, output: &Path) -> Result<(), Stays> {
     Ok(())
 }
 
-fn written(m: &std::fs::Metadata) -> u64 {
-    let t = m.modified().ok();
-    // A time that cannot be had counts as now.
-    t.map_or(u64::MAX, |t| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
-}
-
 /// What is in the worktree at `dir`, with the bytes at and below `count`; `None` when it was used within [`IDLE_SECS`] before `now`.
 pub fn idle_worktree(dir: &Path, count: &Path, now: u64) -> Result<Option<Walked>, String> {
     let since = now.saturating_sub(IDLE_SECS) + 1;
@@ -352,9 +365,14 @@ fn last_checkout(dir: &Path) -> Result<u64, String> {
     let text = std::fs::read_to_string(&file).map_err(|e| unread(&file, e))?;
     let git = dir.join(text.trim().strip_prefix("gitdir:").unwrap_or_default().trim());
     let head = git.join("HEAD");
-    let head = written(&head.symlink_metadata().map_err(|e| unread(&head, e))?);
-    // A repository can be set to keep no log.
-    Ok(head.max(git.join("logs/HEAD").symlink_metadata().map_or(0, |m| written(&m))))
+    let at = head.symlink_metadata().and_then(|m| written(&m)).map_err(|e| unread(&head, e))?;
+    let log = git.join("logs/HEAD");
+    match there(log.symlink_metadata().and_then(|m| written(&m))) {
+        There::Yes(logged) => Ok(at.max(logged)),
+        // A repository can be set to keep no log.
+        There::No => Ok(at),
+        There::NotKnown(e) => Err(unread(&log, e)),
+    }
 }
 
 /// What a walk through a folder found.
@@ -374,7 +392,7 @@ fn walk(dir: &Path, count: &Path, since: u64, limit: Duration, max_entries: u64)
     // clock: matter — a walk that takes longer is an error, so nothing is deleted
     let end = Instant::now() + limit;
     let start = dir.symlink_metadata().map_err(|e| unread(dir, e))?;
-    if written(&start) >= since {
+    if written(&start).map_err(|e| unread(dir, e))? >= since {
         return Ok(None);
     }
     let on = volume(dir, &start);
@@ -395,7 +413,7 @@ fn walk(dir: &Path, count: &Path, since: u64, limit: Duration, max_entries: u64)
             }
             let m = e.metadata().map_err(|err| unread(&e.path(), err))?;
             // Making a link writes the folder that holds it; the link's own time says nothing more.
-            if !m.is_symlink() && written(&m) >= since {
+            if !m.is_symlink() && written(&m).map_err(|err| unread(&e.path(), err))? >= since {
                 return Ok(None);
             }
             if counted && link_id(&m).is_none_or(|id| names.insert(id)) {
@@ -433,7 +451,7 @@ fn outside_of(git: &Path, roots: &[PathBuf]) -> Result<Option<String>, String> {
     )]
     temp.push(std::env::temp_dir());
     let base = git.parent().unwrap_or(git);
-    let inside = |p: &str| {
+    let inside = |p: &str| -> Result<bool, String> {
         let mut plain = PathBuf::new();
         for c in base.join(p).components() {
             match c {
@@ -443,22 +461,32 @@ fn outside_of(git: &Path, roots: &[PathBuf]) -> Result<Option<String>, String> {
                 c => plain.push(c),
             }
         }
-        let real = winpath::real(&plain).unwrap_or(plain);
-        temp.iter()
-            .any(|t| real.starts_with(t) || winpath::real(t).is_ok_and(|t| real.starts_with(t)))
+        let real = match there(winpath::real(&plain)) {
+            There::Yes(real) => real,
+            There::No => plain,
+            There::NotKnown(e) => return Err(format!("where {} really is is not known ({e})", plain.display())),
+        };
+        Ok(temp
+            .iter()
+            // conformance: dropped-error — a temp folder that can't be resolved has only the one name, and what is elsewhere stays
+            .any(|t| real.starts_with(t) || winpath::real(t).is_ok_and(|t| real.starts_with(t))))
     };
     let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{} cannot be read ({e})", p.display()));
-    let leads = |what: &str, to: &str| (!inside(to)).then(|| format!("{what} {to}"));
+    let leads = |what: &str, to: &str| inside(to).map(|inside| (!inside).then(|| format!("{what} {to}")));
     let kind = git.metadata().map_err(|e| format!("{} cannot be looked at ({e})", git.display()))?;
     if !kind.is_dir() {
         let text = read(git)?;
         let to = text.trim().strip_prefix("gitdir:").ok_or("its `.git` file names no repository")?;
-        return Ok(leads("it belongs to", to.trim()));
+        return leads("it belongs to", to.trim());
     }
     let trees = git.join("worktrees");
-    // The walk before has read this folder; one that cannot be read has kept everything by now.
-    for t in std::fs::read_dir(&trees).into_iter().flatten().flatten() {
-        if let Some(why) = leads("it has a worktree at", read(&t.path().join("gitdir"))?.trim()) {
+    let own = match there(listing(&trees)) {
+        There::Yes(own) => own,
+        There::No => Vec::new(),
+        There::NotKnown(e) => return Err(format!("{} cannot be listed ({e})", trees.display())),
+    };
+    for t in own {
+        if let Some(why) = leads("it has a worktree at", read(&t.path().join("gitdir"))?.trim())? {
             return Ok(Some(why));
         }
     }
@@ -480,7 +508,7 @@ fn outside_of(git: &Path, roots: &[PathBuf]) -> Result<Option<String>, String> {
         let value = value.trim();
         let path = value.strip_prefix("file://").unwrap_or(value);
         let server = path.contains("://") || path.split('/').next().is_some_and(|h| h.contains(':'));
-        if server || !inside(path) {
+        if server || !inside(path)? {
             return Ok(Some(format!("it is connected to {value}")));
         }
     }

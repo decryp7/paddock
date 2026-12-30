@@ -15,14 +15,10 @@ apps/pitwall/.* @decryp7
 apps/recce/.* @decryp7
 apps/sighter/.* @decryp7
 apps/spotter/.* @decryp7
-apps/shell-demo/.* @decryp7
-apps/workbench-demo/.* @decryp7
 
 # Shared code.
 crates/.* @decryp7
-ui/.* @decryp7
 conformance/.* @decryp7
-tsconfig/.* @decryp7
 lint/.* @decryp7
 icons/.* @decryp7
 templates/.* @decryp7
@@ -35,7 +31,6 @@ dev\.cmd @decryp7
 ci-image/.* @decryp7
 scripts/.* @decryp7
 tools/.* @decryp7
-spikes/.* @decryp7
 renovate/.* @decryp7
 
 # Family docs and diagrams.

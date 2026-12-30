@@ -1,8 +1,8 @@
-// ci-runs-reader: ci schedule-skip: is a train in CI (queued or running dispatch runs)
-//! `ci schedule-skip`: whether a scheduled run on `main` ends early because a train is in CI (user, 2026-11-12; ADR 0093
-//! amendment). A landing's runs are `workflow_dispatch` runs that declared themselves one (`ci dispatch --landing`; a train's too); while one is queued or running, `main` is about
+// ci-runs-reader: ci schedule-skip: is a landing in CI (queued or running dispatch runs)
+//! `ci schedule-skip`: whether a scheduled run on `main` ends early because a landing is in CI (user, 2026-11-12; ADR 0093
+//! amendment). A landing's runs are `workflow_dispatch` runs that declared themselves one (`ci dispatch --landing`); while one is queued or running, `main` is about
 //! to move, so a scheduled full suite on today's `main` measures a tree that is about to be replaced and takes runner slots
-//! from the train.
+//! from the landing.
 //!
 //! The answer is `skip=true|false`, written to `GITHUB_OUTPUT` (or standard output without it), with one `::notice::` or
 //! `::warning::` line and a job-summary line saying why. It never fails the run: when the Actions API cannot be read the
@@ -10,7 +10,7 @@
 //! not measured, never as green, and the green markers (`nightly-mark`) are not written for it.
 //!
 //! **Upper bound.** A skip never leaves a workflow unmeasured for long: it is not skipped when its last scheduled run was itself
-//! skipped for a train (never twice in a row, which bounds a weekly workflow), nor when its last measured scheduled run is older
+//! skipped for a landing (never twice in a row, which bounds a weekly workflow), nor when its last measured scheduled run is older
 //! than `--max-gap-hours` (36 h for a nightly: one skipped night at most). Measured means a completed, not cancelled scheduled
 //! run of this workflow whose gate did not log the skip notice. When that history cannot be read the run proceeds.
 //!
@@ -22,19 +22,19 @@ use super::time::ts;
 use crate::job_outcome::JobOutcome;
 use std::collections::BTreeSet;
 
-/// How many pages of 50 dispatch runs are read at most (a train's runs are among the newest).
+/// How many pages of 50 dispatch runs are read at most (a landing's runs are among the newest).
 pub const MAX_PAGES: u32 = 4;
 
-/// A run older than this is not taken as a train in CI: a run the server never finished (a lost runner) must not stop every
+/// A run older than this is not taken as a landing in CI: a run the server never finished (a lost runner) must not stop every
 /// schedule for good. It is named in the log instead.
 pub const STALE_MS: f64 = 24.0 * 3600.0 * 1000.0;
 
-/// A queued or running dispatch run on a train branch.
+/// A queued or running dispatch run of a landing.
 #[derive(Debug, Clone, PartialEq)]
-pub struct TrainRun {
+pub struct LandingRun {
     /// The run's id.
     pub id: u64,
-    /// The branch (`train/2026-11-11-5`).
+    /// The branch (`feat/x`).
     pub branch: String,
     /// The workflow file (`debrief.yml`).
     pub workflow: String,
@@ -47,17 +47,17 @@ pub struct TrainRun {
 pub enum Decision {
     /// Not a scheduled run: nothing to decide.
     NotScheduled,
-    /// A train is in CI: the scheduled run ends early.
+    /// A landing is in CI: the scheduled run ends early.
     Skip {
-        /// The train runs found (newest first), at least one.
-        trains: Vec<TrainRun>,
-        /// Train runs older than [`STALE_MS`] that were not counted.
-        stale: Vec<TrainRun>,
+        /// The landing runs found (newest first), at least one.
+        landings: Vec<LandingRun>,
+        /// Landing runs older than [`STALE_MS`] that were not counted.
+        stale: Vec<LandingRun>,
     },
     /// No landing run is in CI: the scheduled run proceeds.
     Run {
-        /// Train runs older than [`STALE_MS`] that were not counted.
-        stale: Vec<TrainRun>,
+        /// Landing runs older than [`STALE_MS`] that were not counted.
+        stale: Vec<LandingRun>,
     },
     /// The runs could not be read: the scheduled run proceeds (fail open).
     Unreadable(String),
@@ -67,10 +67,10 @@ pub enum Decision {
         /// The app.
         app: String,
     },
-    /// A train is in CI, but skipping would leave the workflow unmeasured too long (or that cannot be told): it proceeds.
+    /// A landing is in CI, but skipping would leave the workflow unmeasured too long (or that cannot be told): it proceeds.
     Overdue {
-        /// The train runs found.
-        trains: Vec<TrainRun>,
+        /// The landing runs found.
+        landings: Vec<LandingRun>,
         /// Why it is not skipped.
         why: String,
     },
@@ -86,8 +86,8 @@ impl Decision {
     pub fn annotation(&self) -> Option<String> {
         match self {
             Decision::NotScheduled | Decision::Run { .. } => None,
-            Decision::Overdue { trains, why } => Some(format!("::notice::{}", overdue_line(trains, why))),
-            Decision::Skip { trains, .. } => Some(format!("::notice::{}", skip_line(trains))),
+            Decision::Overdue { landings, why } => Some(format!("::notice::{}", overdue_line(landings, why))),
+            Decision::Skip { landings, .. } => Some(format!("::notice::{}", skip_line(landings))),
             Decision::Inactive { app } => Some(inactive_line(app)),
             Decision::Unreadable(e) => Some(format!(
                 "::warning::schedule skip: the Actions runs could not be read ({e}); this scheduled run proceeds (fail open). Check that the job token can read the repository's Actions runs."
@@ -97,7 +97,7 @@ impl Decision {
 
     /// The job-summary text.
     pub fn summary(&self) -> String {
-        let stale = |s: &[TrainRun]| {
+        let stale = |s: &[LandingRun]| {
             if s.is_empty() {
                 String::new()
             } else {
@@ -110,16 +110,16 @@ impl Decision {
         };
         match self {
             Decision::NotScheduled => "### Schedule skip\n\nNot a scheduled run: nothing to check.\n".into(),
-            Decision::Skip { trains, stale: s } => format!(
+            Decision::Skip { landings, stale: s } => format!(
                 "### Schedule skip\n\n{}\n\nThis run measured nothing: a reader of scheduled results counts it as not measured, never green (ADR 0093, amendment 2026-11-12).{}\n",
-                skip_line(trains),
+                skip_line(landings),
                 stale(s)
             ),
             Decision::Inactive { app } => format!(
                 "### Schedule skip\n\n{}\n\nThis run measured nothing: a reader of scheduled results counts it as not measured, never green.\n",
                 inactive_line(app).trim_start_matches("::notice::")
             ),
-            Decision::Overdue { trains, why } => format!("### Schedule skip\n\n{}\n", overdue_line(trains, why)),
+            Decision::Overdue { landings, why } => format!("### Schedule skip\n\n{}\n", overdue_line(landings, why)),
             Decision::Run { stale: s } => format!(
                 "### Schedule skip\n\nNo landing run is in CI: the scheduled run proceeds.{}\n",
                 stale(s)
@@ -131,9 +131,9 @@ impl Decision {
     }
 }
 
-fn skip_line(trains: &[TrainRun]) -> String {
-    let branches: BTreeSet<&str> = trains.iter().map(|t| t.branch.as_str()).collect();
-    let runs: Vec<String> = trains.iter().map(|t| format!("{} {}", t.workflow, t.id)).collect();
+fn skip_line(landings: &[LandingRun]) -> String {
+    let branches: BTreeSet<&str> = landings.iter().map(|t| t.branch.as_str()).collect();
+    let runs: Vec<String> = landings.iter().map(|t| format!("{} {}", t.workflow, t.id)).collect();
     format!(
         "{}{} in CI (runs {}); runs on the next schedule after it lands",
         SKIP_NOTICE.trim_start_matches("::notice::"),
@@ -142,8 +142,8 @@ fn skip_line(trains: &[TrainRun]) -> String {
     )
 }
 
-fn overdue_line(trains: &[TrainRun], why: &str) -> String {
-    let branches: BTreeSet<&str> = trains.iter().map(|t| t.branch.as_str()).collect();
+fn overdue_line(landings: &[LandingRun], why: &str) -> String {
+    let branches: BTreeSet<&str> = landings.iter().map(|t| t.branch.as_str()).collect();
     format!(
         "not skipped although landing run {} is in CI: {why}",
         branches.into_iter().collect::<Vec<_>>().join(", ")
@@ -162,13 +162,11 @@ fn inactive_line(app: &str) -> String {
 pub const INACTIVE_NOTICE: &str = "::notice::skipped: inactive app ";
 
 /// An app's own scheduled run ([`Decision::Inactive`]) when `app` is named, the event is `schedule` and the active set does not name it;
-/// `None` otherwise, and for a set that cannot be read (the run proceeds: fail open, and the train check still decides).
+/// `None` otherwise, and for a set that cannot be read (the run proceeds: fail open, and the landing check still decides).
 pub fn inactive(event: &str, app: Option<&str>, set: Result<crate::active_apps::ActiveApps, String>) -> Option<Decision> {
     let app = app.filter(|a| !a.is_empty() && event == "schedule")?;
-    match set {
-        Ok(set) if !set.active.contains(app) => Some(Decision::Inactive { app: app.to_string() }),
-        _ => None,
-    }
+    let set = crate::log_text::or_warn(set, &format!("whether {app} is active is not known, so its run goes on"))?;
+    (!set.active.contains(app)).then(|| Decision::Inactive { app: app.to_string() })
 }
 
 /// The notice a skipped run's gate logs; [`read_past`] looks for it to tell a skipped run from a measured one.
@@ -183,19 +181,19 @@ pub struct Past {
     pub id: u64,
     /// When it was created (milliseconds), when the API says.
     pub created_ms: Option<f64>,
-    /// Whether it was skipped for a train (its gate logged [`SKIP_NOTICE`]).
-    pub train_skip: bool,
+    /// Whether it was skipped for a landing (its gate logged [`SKIP_NOTICE`]).
+    pub gave_way: bool,
 }
 
 /// Why a skip would leave the workflow unmeasured too long, or `None` when it may skip. `past` is newest first.
 pub fn bound(workflow: &str, past: &[Past], now_ms: f64, max_gap_hours: f64) -> Option<String> {
-    if let Some(last) = past.first().filter(|p| p.train_skip) {
+    if let Some(last) = past.first().filter(|p| p.gave_way) {
         return Some(format!(
-            "its last scheduled run ({}) was already skipped for a train, and a workflow is never skipped twice in a row",
+            "its last scheduled run ({}) was already skipped for a landing, and a workflow is never skipped twice in a row",
             last.id
         ));
     }
-    let Some(measured) = past.iter().find(|p| !p.train_skip) else {
+    let Some(measured) = past.iter().find(|p| !p.gave_way) else {
         return Some(format!("no measured scheduled run of {workflow} was found"));
     };
     match measured.created_ms {
@@ -211,7 +209,7 @@ pub fn bound(workflow: &str, past: &[Past], now_ms: f64, max_gap_hours: f64) -> 
 
 /// A skip turned into a run when [`bound`] (or an unreadable history) says so; any other decision unchanged.
 pub fn bounded(d: Decision, workflow: &str, past: Result<Vec<Past>, String>, now_ms: f64, max_gap_hours: f64) -> Decision {
-    let Decision::Skip { trains, stale } = d else { return d };
+    let Decision::Skip { landings, stale } = d else { return d };
     let why = match past {
         Err(e) => Some(format!(
             "the scheduled runs of {workflow} could not be read ({e}), so the skip limit cannot be checked"
@@ -219,13 +217,13 @@ pub fn bounded(d: Decision, workflow: &str, past: Result<Vec<Past>, String>, now
         Ok(p) => bound(workflow, &p, now_ms, max_gap_hours),
     };
     match why {
-        Some(why) => Decision::Overdue { trains, why },
-        None => Decision::Skip { trains, stale },
+        Some(why) => Decision::Overdue { landings, why },
+        None => Decision::Skip { landings, stale },
     }
 }
 
 /// The workflow's completed, not cancelled scheduled runs, newest first, up to and including the newest measured one (at most
-/// eight). A run is a train skip when a job with a schedule-skip (or plan action) step logged [`SKIP_NOTICE`].
+/// eight). A run gave way when a job with a schedule-skip (or plan action) step logged [`SKIP_NOTICE`].
 pub fn read_past(client: &mut Client, workflow: &str) -> Result<Vec<Past>, String> {
     let mut out = Vec::new();
     for page in 1..=3 {
@@ -236,30 +234,32 @@ pub fn read_past(client: &mut Client, workflow: &str) -> Result<Vec<Past>, Strin
             .iter()
             .filter(|r| r.workflow() == workflow && r.finished() && r.conclusion != "cancelled")
         {
-            let jobs = client.timed_jobs(r.id)?.unwrap_or_default();
-            let mut train_skip = false;
+            let jobs = client
+                .all_jobs(r.id)?
+                .ok_or_else(|| format!("the server has no job list for run {}", r.id))?;
+            let mut gave_way = false;
             for j in jobs.iter().filter(|j| j.outcome == JobOutcome::Passed) {
                 let gate = j
                     .steps
                     .iter()
                     .any(|(name, _)| name.contains("actions/schedule-skip") || name.contains("actions/plan"));
                 // A run that ended because its app was inactive measured nothing either: counted the same way, so the first
-                // schedule after the app comes back is never skipped for a train.
+                // schedule after the app comes back is never skipped for a landing.
                 if gate
                     && client
                         .log(j.id)?
                         .is_some_and(|l| l.contains(SKIP_NOTICE) || l.contains(LEGACY_SKIP_NOTICE) || l.contains(INACTIVE_NOTICE))
                 {
-                    train_skip = true;
+                    gave_way = true;
                     break;
                 }
             }
             out.push(Past {
                 id: r.id,
                 created_ms: ts(&r.created_at),
-                train_skip,
+                gave_way,
             });
-            if !train_skip || out.len() >= 8 {
+            if !gave_way || out.len() >= 8 {
                 return Ok(out);
             }
         }
@@ -286,16 +286,16 @@ pub fn decide_scheduled(client: &mut Client, event: &str, workflow: &str, now_ms
     d
 }
 
-/// The decision of a run that is not scheduled but yields to trains all the same (`--any-event`: mutants.yml, a push to main or a dispatch):
+/// The decision of a run that is not scheduled but yields to landings all the same (`--any-event`: mutants.yml, a push to main or a dispatch):
 /// read the dispatch runs and decide as for a schedule, with no bound by the workflow's history (the caller records what it skipped).
 pub fn decide_yield(client: &mut Client, now_ms: f64) -> Decision {
     decide("schedule", read(client, now_ms), now_ms)
 }
 
-/// The notice of a yielded run: the trains, and that nothing was measured.
-pub fn yield_notice(trains: &[TrainRun]) -> String {
-    let branches: BTreeSet<&str> = trains.iter().map(|t| t.branch.as_str()).collect();
-    let runs: Vec<String> = trains.iter().map(|t| format!("{} {}", t.workflow, t.id)).collect();
+/// The notice of a yielded run: the landings, and that nothing was measured.
+pub fn yield_notice(landings: &[LandingRun]) -> String {
+    let branches: BTreeSet<&str> = landings.iter().map(|t| t.branch.as_str()).collect();
+    let runs: Vec<String> = landings.iter().map(|t| format!("{} {}", t.workflow, t.id)).collect();
     format!(
         "{SKIP_NOTICE}{} in CI (runs {}); this part measured nothing and holds no runner slot: dispatch the workflow again with the skipped diff's base after the landing",
         branches.into_iter().collect::<Vec<_>>().join(", "),
@@ -303,7 +303,7 @@ pub fn yield_notice(trains: &[TrainRun]) -> String {
     )
 }
 
-/// The branch of a landing run (`ci.yml@refs/heads/ci/x` declared a landing is `ci/x`; a train's too), `None` for any other run: the
+/// The branch of a landing run (`ci.yml@refs/heads/ci/x` declared a landing is `ci/x`), `None` for any other run: the
 /// role is [`super::role::of_run`]'s to say.
 pub fn landing_branch(r: &RunInfo) -> Option<&str> {
     (super::role::of_run(r) == super::role::Role::Landing)
@@ -311,12 +311,12 @@ pub fn landing_branch(r: &RunInfo) -> Option<&str> {
         .flatten()
 }
 
-/// The queued or running dispatch runs on train branches among `runs`, split into the ones that count and the stale ones.
-pub fn trains_in_ci(runs: &[RunInfo], now_ms: f64) -> (Vec<TrainRun>, Vec<TrainRun>) {
+/// The queued or running dispatch runs of landings among `runs`, split into the ones that count and the stale ones.
+pub fn landings_in_ci(runs: &[RunInfo], now_ms: f64) -> (Vec<LandingRun>, Vec<LandingRun>) {
     let (mut live, mut stale) = (Vec::new(), Vec::new());
     for r in runs.iter().filter(|r| r.event == "workflow_dispatch" && !r.finished()) {
         let Some(branch) = landing_branch(r) else { continue };
-        let t = TrainRun {
+        let t = LandingRun {
             id: r.id,
             branch: branch.to_string(),
             workflow: r.workflow().to_string(),
@@ -340,11 +340,11 @@ pub fn decide(event: &str, runs: Result<Vec<RunInfo>, String>, now_ms: f64) -> D
     match runs {
         Err(e) => Decision::Unreadable(e),
         Ok(runs) => {
-            let (trains, stale) = trains_in_ci(&runs, now_ms);
-            if trains.is_empty() {
+            let (landings, stale) = landings_in_ci(&runs, now_ms);
+            if landings.is_empty() {
                 Decision::Run { stale }
             } else {
-                Decision::Skip { trains, stale }
+                Decision::Skip { landings, stale }
             }
         }
     }
@@ -377,6 +377,8 @@ mod tests {
     use serde_json::json;
 
     const NOW: &str = "2026-11-12T06:00:00+08:00";
+    /// The title of a run that was dispatched as a landing.
+    const LANDING_TITLE: &str = "ci [dispatch 0123456789abcdef.full.landing]";
 
     fn now() -> f64 {
         ts(NOW).unwrap()
@@ -392,8 +394,17 @@ mod tests {
             head_sha: "h".into(),
             head_branch: String::new(),
             created_at: created.into(),
+            completed_at: String::new(),
             run_attempt: 1,
             title: String::new(),
+        }
+    }
+
+    /// A run that was dispatched as a landing.
+    fn landing(id: u64, path: &str, status: &str, created: &str) -> RunInfo {
+        RunInfo {
+            title: LANDING_TITLE.into(),
+            ..run(id, path, "workflow_dispatch", status, created)
         }
     }
 
@@ -430,44 +441,37 @@ mod tests {
             "only a scheduled run"
         );
         assert_eq!(inactive("push", Some("debrief"), set(&[])), None);
-        // Fail open: a set that cannot be read runs the schedule (the train check still decides).
+        // Fail open: a set that cannot be read runs the schedule (the landing check still decides).
         assert_eq!(inactive("schedule", Some("debrief"), Err("unreadable".into())), None);
     }
 
     #[test]
-    fn a_yielding_run_that_is_not_scheduled_skips_while_a_train_is_in_ci_and_says_what_it_measured() {
-        let runs = vec![run(1, "ci.yml@refs/heads/train/a", "workflow_dispatch", "queued", NOW)];
+    fn a_yielding_run_that_is_not_scheduled_skips_while_a_landing_is_in_ci_and_says_what_it_measured() {
+        let runs = vec![landing(1, "ci.yml@refs/heads/feat/a", "queued", NOW)];
         // `decide` with the event of a push answers nothing; the yield asks as a schedule does.
         assert_eq!(decide("push", Ok(runs.clone()), now()), Decision::NotScheduled);
         let d = decide("schedule", Ok(runs), now());
-        let Decision::Skip { trains, .. } = d else {
-            panic!("a queued train must skip: {d:?}")
+        let Decision::Skip { landings, .. } = d else {
+            panic!("a queued landing must skip: {d:?}")
         };
-        let n = yield_notice(&trains);
+        let n = yield_notice(&landings);
         assert!(
-            n.starts_with(SKIP_NOTICE) && n.contains("train/a") && n.contains("measured nothing"),
+            n.starts_with(SKIP_NOTICE) && n.contains("feat/a") && n.contains("measured nothing"),
             "{n}"
         );
         assert!(!n.contains("next schedule"), "{n}");
     }
 
     #[test]
-    fn a_queued_or_running_train_dispatch_skips_a_scheduled_run_and_nothing_else_does() {
+    fn a_queued_or_running_landing_skips_a_scheduled_run_and_nothing_else_does() {
         let runs = vec![
-            run(
+            landing(
                 7990,
-                "debrief.yml@refs/heads/train/2026-11-11-5",
-                "workflow_dispatch",
+                "debrief.yml@refs/heads/feat/2026-11-11-5",
                 "in_progress",
                 "2026-11-12T05:10:00+08:00",
             ),
-            run(
-                7991,
-                "ci.yml@refs/heads/train/2026-11-11-5",
-                "workflow_dispatch",
-                "queued",
-                "2026-11-12T05:11:00+08:00",
-            ),
+            landing(7991, "ci.yml@refs/heads/feat/2026-11-11-5", "queued", "2026-11-12T05:11:00+08:00"),
             run(
                 7992,
                 "ci.yml@refs/heads/fix/x",
@@ -475,16 +479,15 @@ mod tests {
                 "in_progress",
                 "2026-11-12T05:12:00+08:00",
             ),
-            run(
+            landing(
                 7993,
-                "ci.yml@refs/heads/train/2026-11-10-4",
-                "workflow_dispatch",
+                "ci.yml@refs/heads/feat/2026-11-10-4",
                 "completed",
                 "2026-11-12T01:00:00+08:00",
             ),
             run(
                 7994,
-                "ci.yml@refs/heads/train/2026-11-10-4",
+                "ci.yml@refs/heads/feat/2026-11-10-4",
                 "push",
                 "in_progress",
                 "2026-11-12T05:00:00+08:00",
@@ -492,14 +495,14 @@ mod tests {
         ];
         let d = decide("schedule", Ok(runs.clone()), now());
         assert!(d.skip());
-        let Decision::Skip { trains, .. } = &d else { unreachable!() };
-        assert_eq!(trains.iter().map(|t| t.id).collect::<Vec<_>>(), [7990, 7991]);
+        let Decision::Skip { landings, .. } = &d else { unreachable!() };
+        assert_eq!(landings.iter().map(|t| t.id).collect::<Vec<_>>(), [7990, 7991]);
         assert_eq!(
             d.annotation().unwrap(),
-            "::notice::skipped: landing train/2026-11-11-5 in CI (runs debrief.yml 7990, ci.yml 7991); runs on the next schedule after it lands"
+            "::notice::skipped: landing feat/2026-11-11-5 in CI (runs debrief.yml 7990, ci.yml 7991); runs on the next schedule after it lands"
         );
         assert!(d.summary().contains("counts it as not measured, never green"));
-        // Without the train's runs: no skip.
+        // Without the landing's runs: no skip.
         let d = decide("schedule", Ok(runs[2..].to_vec()), now());
         assert_eq!(d, Decision::Run { stale: vec![] });
         assert_eq!(d.annotation(), None);
@@ -520,35 +523,33 @@ mod tests {
     }
 
     #[test]
-    fn a_train_run_still_listed_as_running_after_a_day_is_named_but_does_not_stop_the_schedule() {
-        let runs = vec![run(
+    fn a_landing_run_still_listed_as_running_after_a_day_is_named_but_does_not_stop_the_schedule() {
+        let runs = vec![landing(
             7001,
-            "ci.yml@refs/heads/train/2026-11-09-3",
-            "workflow_dispatch",
+            "ci.yml@refs/heads/feat/2026-11-09-3",
             "in_progress",
             "2026-11-10T05:00:00+08:00",
         )];
         let d = decide("schedule", Ok(runs), now());
         let Decision::Run { stale } = &d else { panic!("{d:?}") };
         assert_eq!(stale[0].id, 7001);
-        assert!(d.summary().contains("7001 (train/2026-11-09-3)"));
+        assert!(d.summary().contains("7001 (feat/2026-11-09-3)"));
     }
 
-    fn past(id: u64, created: &str, train_skip: bool) -> Past {
+    fn past(id: u64, created: &str, gave_way: bool) -> Past {
         Past {
             id,
             created_ms: ts(created),
-            train_skip,
+            gave_way,
         }
     }
 
     fn a_skip() -> Decision {
         decide(
             "schedule",
-            Ok(vec![run(
+            Ok(vec![landing(
                 7990,
-                "ci.yml@refs/heads/train/t",
-                "workflow_dispatch",
+                "ci.yml@refs/heads/feat/t",
                 "queued",
                 "2026-11-12T05:10:00+08:00",
             )]),
@@ -566,7 +567,7 @@ mod tests {
         let d = bounded(a_skip(), "nightly.yml", Ok(late), now(), 36.0);
         assert!(!d.skip());
         assert!(d.annotation().unwrap().contains("is 37 h old, over the 36 h limit"), "{d:?}");
-        // The last run was itself a train skip (a weekly workflow measured within its limit): never twice in a row.
+        // The last run was itself a skip for a landing (a weekly workflow measured within its limit): never twice in a row.
         let weekly = vec![
             past(2, "2026-11-11T20:00:00+08:00", true),
             past(1, "2026-11-08T20:00:00+08:00", false),
@@ -594,7 +595,7 @@ mod tests {
     }
 
     #[test]
-    fn the_past_runs_tell_a_train_skip_by_the_gates_notice() {
+    fn the_past_runs_tell_a_skipped_run_by_the_gates_notice() {
         let api = "https://gitea.invalid/api/v1/repos/o/r/actions";
         let mut http = Fake::default();
         let r = |id: u64, path: &str, conclusion: &str, created: &str| json!({"id": id, "path": path, "event": "schedule", "status": "completed", "conclusion": conclusion, "created_at": created});
@@ -611,11 +612,11 @@ mod tests {
             |id: u64, step: &str| json!({"id": id, "name": "gate", "conclusion": "success", "runner_id": 1, "steps": [{"name": step}]});
         http.json(
             &format!("{api}/runs/30/jobs?limit=50&page=1"),
-            json!({"jobs": [job(300, "Run ./.gitea/actions/plan")]}),
+            json!({"total_count": 1, "jobs": [job(300, "Run ./.gitea/actions/plan")]}),
         );
         http.json(
             &format!("{api}/runs/27/jobs?limit=50&page=1"),
-            json!({"jobs": [job(270, "Run ./.gitea/actions/plan")]}),
+            json!({"total_count": 1, "jobs": [job(270, "Run ./.gitea/actions/plan")]}),
         );
         http.log(
             300,
@@ -624,20 +625,17 @@ mod tests {
         http.log(270, "2026-11-10T05:03:10Z run=true\n");
         let mut client = Client::new(&mut http, "https://gitea.invalid", "o/r", "t");
         let p = read_past(&mut client, "nightly.yml").unwrap();
-        assert_eq!(
-            p.iter().map(|x| (x.id, x.train_skip)).collect::<Vec<_>>(),
-            [(30, true), (27, false)]
-        );
+        assert_eq!(p.iter().map(|x| (x.id, x.gave_way)).collect::<Vec<_>>(), [(30, true), (27, false)]);
         assert!(bound("nightly.yml", &p, now(), 36.0).unwrap().contains("never skipped twice"));
     }
 
     #[test]
-    fn a_train_in_ci_after_a_skipped_last_run_still_runs_the_workflow() {
+    fn a_landing_in_ci_after_a_skipped_last_run_still_runs_the_workflow() {
         let api = "https://gitea.invalid/api/v1/repos/o/r/actions";
         let mut http = Fake::default();
         http.json(
             &format!("{api}/runs?event=workflow_dispatch&limit=50&page=1"),
-            json!({"workflow_runs": [{"id": 7990, "path": "ci.yml@refs/heads/train/t", "event": "workflow_dispatch", "status": "queued", "created_at": "2026-11-12T05:10:00+08:00"}]}),
+            json!({"workflow_runs": [{"id": 7990, "path": "ci.yml@refs/heads/feat/t", "event": "workflow_dispatch", "status": "queued", "display_title": LANDING_TITLE, "created_at": "2026-11-12T05:10:00+08:00"}]}),
         );
         http.json(
             &format!("{api}/runs?event=schedule&limit=50&page=1"),
@@ -645,16 +643,26 @@ mod tests {
         );
         http.json(
             &format!("{api}/runs/30/jobs?limit=50&page=1"),
-            json!({"jobs": [{"id": 300, "name": "gate", "conclusion": "success", "runner_id": 1, "steps": [{"name": "Run ./.gitea/actions/plan"}]}]}),
+            json!({"total_count": 1, "jobs": [{"id": 300, "name": "gate", "conclusion": "success", "runner_id": 1, "steps": [{"name": "Run ./.gitea/actions/plan"}]}]}),
         );
         http.log(
             300,
             "::notice::skipped: train train/x in CI (runs ci.yml 1); runs on the next schedule after it lands\n",
         );
-        let mut client = Client::new(&mut http, "https://gitea.invalid", "o/r", "t");
-        let d = decide_scheduled(&mut client, "schedule", "nightly.yml", now(), 36.0);
+        let decide = |http: &mut Fake| {
+            let mut client = Client::new(http, "https://gitea.invalid", "o/r", "t");
+            decide_scheduled(&mut client, "schedule", "nightly.yml", now(), 36.0)
+        };
+        let d = decide(&mut http);
         assert!(!d.skip(), "{d:?}");
         assert!(d.annotation().unwrap().contains("never skipped twice"), "{d:?}");
+        // Which jobs the last run had is not known: it isn't taken for one that measured something, and the workflow runs.
+        http.cut_jobs(30);
+        let d = decide(&mut http);
+        assert!(!d.skip() && d.annotation().unwrap().contains("never as a whole"), "{d:?}");
+        http.remove_json(&format!("{api}/runs/30/jobs?limit=50&page=1"));
+        let d = decide(&mut http);
+        assert!(!d.skip() && d.annotation().unwrap().contains("no job list"), "{d:?}");
     }
 
     #[test]
@@ -687,22 +695,32 @@ mod tests {
             r
         };
         assert_eq!(
-            landing_branch(&at("ci.yml@refs/heads/train/a", "workflow_dispatch", "")),
-            Some("train/a")
+            landing_branch(&at("ci.yml@refs/heads/feat/a", "workflow_dispatch", LANDING_TITLE)),
+            Some("feat/a")
         );
-        assert_eq!(landing_branch(&at("ci.yml@refs/heads/main", "workflow_dispatch", "")), None);
-        assert_eq!(landing_branch(&at("ci.yml@refs/tags/train/a", "workflow_dispatch", "")), None);
+        assert_eq!(landing_branch(&at("ci.yml@refs/heads/feat/a", "workflow_dispatch", "")), None);
+        assert_eq!(
+            landing_branch(&at("ci.yml@refs/heads/main", "workflow_dispatch", LANDING_TITLE)),
+            None
+        );
+        assert_eq!(
+            landing_branch(&at("ci.yml@refs/tags/feat/a", "workflow_dispatch", LANDING_TITLE)),
+            None
+        );
     }
 
     #[test]
     fn a_declared_landing_run_on_a_branch_skips_a_scheduled_run_and_an_undeclared_dispatch_does_not() {
         let mut landing = run(5, "ci.yml@refs/heads/ci/landing-run-role", "workflow_dispatch", "in_progress", NOW);
-        landing.title = "ci [dispatch 0123456789abcdef.full.landing]".into();
-        let (live, _) = trains_in_ci(&[landing.clone()], now());
+        landing.title = LANDING_TITLE.into();
+        let (live, _) = landings_in_ci(&[landing.clone()], now());
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].branch, "ci/landing-run-role");
         let mut plain = landing;
         plain.title = "ci [dispatch 0123456789abcdef.full]".into();
-        assert!(trains_in_ci(&[plain], now()).0.is_empty(), "a trial or a manual run is no landing");
+        assert!(
+            landings_in_ci(&[plain], now()).0.is_empty(),
+            "a trial or a manual run is no landing"
+        );
     }
 }

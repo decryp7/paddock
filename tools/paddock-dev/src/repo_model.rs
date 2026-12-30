@@ -2,7 +2,9 @@
 //! ([`crate::plan::RepoGraph`]) and the inputs file ([`crate::repo_inputs::load`], the one accessor); the file texts through one
 //! batched git reader ([`GitBulk`], `git cat-file --batch-command`, one process for every read). The model decides every plan (user
 //! decision 178, 2026-11-30: one planner; the rule tables and their `--compare` and `--replay` comparison are deleted).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use crate::log_text::or_warn;
 use crate::plan::{RepoGraph, Request};
 use paddock_repo_graph::History;
 use paddock_repo_graph::model::extract::{BulkRead, ExtractError, Read};
@@ -47,6 +49,10 @@ pub struct GitBulk {
     trees: RefCell<BTreeMap<String, String>>,
     /// The blob of each file of a listed revision ([`GitBulk::tracked_at`]).
     blobs: RefCell<BTreeMap<String, HashMap<String, String>>>,
+    /// The files whose text reads as empty ([`GitBulk::reading_as_empty`]).
+    empty: BTreeSet<String>,
+    /// The files whose bytes were read and are no text.
+    no_text: RefCell<BTreeSet<String>>,
 }
 
 impl GitBulk {
@@ -59,6 +65,8 @@ impl GitBulk {
             root: root.to_path_buf(),
             trees: RefCell::default(),
             blobs: RefCell::default(),
+            empty: BTreeSet::new(),
+            no_text: RefCell::default(),
         }
     }
 
@@ -72,7 +80,22 @@ impl GitBulk {
             root: root.to_path_buf(),
             trees: RefCell::default(),
             blobs: RefCell::default(),
+            empty: BTreeSet::new(),
+            no_text: RefCell::default(),
         }
+    }
+
+    /// The same reader, to which the text of `files` is empty: a model of the tree without what stands in them. They stay in the tree, so
+    /// what other files say of them still resolves. [`GitBulk::bytes_at`] still gives their bytes.
+    #[must_use]
+    pub fn reading_as_empty(mut self, files: &BTreeSet<String>) -> GitBulk {
+        self.empty = files.clone();
+        self
+    }
+
+    /// The files that were read so far and are no text. One whose reading failed is not among them.
+    pub fn no_text(&self) -> BTreeSet<String> {
+        self.no_text.borrow().clone()
     }
 
     /// How many requests git answered, each a wait on its pipe (a budget test reads it).
@@ -121,9 +144,10 @@ impl GitBulk {
     }
 
     /// The full id of the commit `rev` names; `None` when git knows no such commit.
-    fn commit_of(&self, rev: &str) -> Option<String> {
+    fn commit_of(&self, rev: &str) -> Result<Option<String>, String> {
         let spec = format!("{rev}^{{commit}}");
-        self.reader.borrow_mut().info(&spec).ok().flatten().map(|i| i.oid)
+        let found = self.reader.borrow_mut().info(&spec).map_err(|e| e.to_string())?;
+        Ok(found.map(|i| i.oid))
     }
 
     /// The bytes of each `(rev, path)`, in order, through the one process.
@@ -183,13 +207,24 @@ impl BulkRead for GitBulk {
                 self.bytes_all(&items)
             }
         };
-        raw.into_iter().zip(paths).map(|(r, p)| text_of(p, r)).collect()
+        let text = |(r, p): (RawRead, &String)| match self.empty.contains(p) {
+            true => Ok(Some(String::new())),
+            false => {
+                if matches!(&r, Ok(Some(b)) if std::str::from_utf8(b).is_err()) {
+                    self.no_text.borrow_mut().insert(p.clone());
+                }
+                text_of(p, r)
+            }
+        };
+        raw.into_iter().zip(paths).map(text).collect()
     }
 
     fn ids(&self, paths: &[String]) -> Option<Vec<Option<String>>> {
         let blobs = self.blobs.borrow();
         let of = blobs.get(self.rev.as_ref()?)?;
-        Some(paths.iter().map(|p| of.get(p).cloned()).collect())
+        // What is kept for a blob is what the blob says, so one that reads as empty has no name here.
+        let named = |p: &String| of.get(p).filter(|_| !self.empty.contains(p)).cloned();
+        Some(paths.iter().map(named).collect())
     }
 }
 
@@ -266,7 +301,8 @@ pub struct Spawns {
 
 /// What the model is built from once per tree: the inputs file, the tracked files and the nodes and edges the adapters found, all
 /// read at one revision (the working tree in files mode). A replay of many changes against one tree builds it once
-/// ([`build_world`]) and asks [`reach_in`] per change.
+/// ([`build_world_in_part`]) and asks [`reach_in`] per change. It may lack what [`World::errors`] names: who can't go on without that
+/// takes a [`Whole`].
 pub struct World {
     /// The declared inputs and owners (`docs/repo-graph.toml` through its one accessor, at the tree's revision).
     pub inputs: Inputs,
@@ -286,12 +322,61 @@ pub struct World {
     pub test_reads: std::sync::Arc<BTreeMap<String, test_reads::Declared>>,
 }
 
+/// The model of a tree of which every file could be read. Nobody else can make one, so whoever holds it need not look at
+/// [`World::errors`]: a hash, a list or a check over a model with a hole would answer for files it never saw.
+pub struct Whole(World);
+
+impl std::ops::Deref for Whole {
+    type Target = World;
+
+    fn deref(&self) -> &World {
+        &self.0
+    }
+}
+
+impl Whole {
+    /// The model itself, to add to it.
+    pub fn into_world(self) -> World {
+        self.0
+    }
+}
+
+impl World {
+    /// The model when nothing is missing in it, else which files could not be read.
+    pub fn whole(self) -> Result<Whole, String> {
+        match hole(&self.errors) {
+            None => Ok(Whole(self)),
+            Some(why) => Err(why),
+        }
+    }
+}
+
+/// What a model lacks, in one sentence with the first three files and why; `None` when it lacks nothing.
+pub fn hole(errors: &[ExtractError]) -> Option<String> {
+    let shown: Vec<String> = errors.iter().take(3).map(|e| e.to_string()).collect();
+    let more = errors.len().saturating_sub(shown.len());
+    (!errors.is_empty()).then(|| {
+        format!(
+            "{} reader(s) could not read a file, so the model has a hole: {}{}",
+            errors.len(),
+            shown.join("; "),
+            if more > 0 { format!("; and {more} more") } else { String::new() }
+        )
+    })
+}
+
 /// `req` with its base and head as full commit ids, asked of git once: every later read, diff and search of the plan then names the
 /// same two commits, so a `HEAD` or a branch that moves while a plan is made cannot mix two trees in one answer. A name git does not
-/// know stays as it was given, and the step that uses it names it in its error.
+/// know, or could not be asked about, stays as it was given, and the step that uses it names it in its error.
 pub fn pinned(root: &Path, req: &Request) -> Request {
     let bulk = GitBulk::new(root, None);
-    let id = |rev: &str| bulk.commit_of(rev).unwrap_or_else(|| rev.to_string());
+    let id = |rev: &str| {
+        let asked = or_warn(
+            bulk.commit_of(rev),
+            &format!("plan: which commit {rev} is is not known, so the plan goes on with the name"),
+        );
+        asked.flatten().unwrap_or_else(|| rev.to_string())
+    };
     Request {
         files: req.files.clone(),
         all: req.all,
@@ -302,13 +387,19 @@ pub fn pinned(root: &Path, req: &Request) -> Request {
     }
 }
 
-/// The model of the tree at `head_rev` (a revision, or the working tree for `None`).
-pub fn build_world(root: &Path, history: &dyn History, graph: &RepoGraph, head_rev: Option<&str>) -> Result<World, String> {
+/// The model of the tree at `head_rev` (a revision, or the working tree for `None`), or which file of it could not be read.
+pub fn build_world(root: &Path, history: &dyn History, graph: &RepoGraph, head_rev: Option<&str>) -> Result<Whole, String> {
+    build_world_in_part(root, history, graph, head_rev)?.whole()
+}
+
+/// [`build_world`] for who goes on without the files that could not be read: they stand in [`World::errors`], and the caller looks there.
+/// The planner's reach does ([`reach_in`]: everything runs then).
+pub fn build_world_in_part(root: &Path, history: &dyn History, graph: &RepoGraph, head_rev: Option<&str>) -> Result<World, String> {
     let bulk = GitBulk::new(root, head_rev);
     build_world_with(root, history, graph, head_rev, &bulk).map(|(w, _)| w)
 }
 
-/// [`build_world`] over a given reader, with the processes the adapters started.
+/// [`build_world_in_part`] over a given reader, with the processes the adapters started.
 pub fn build_world_with(
     root: &Path,
     history: &dyn History,

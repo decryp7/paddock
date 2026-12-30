@@ -1,4 +1,4 @@
-//! The `Reverted:` lines of a re-land (`./dev merge check --write-reverted`). A member that re-lands work the train reverted
+//! The `Reverted:` lines of a re-land, for the message of a merge that a tool makes ([`super::answer_lines`]). A member that re-lands work the train reverted
 //! (subject `revert: reapply ...` or `Reapply "..."`, git's own `This reverts commit <revert>`) undoes the revert's lines, which the
 //! backwards detector ([`super::backwards`]) reports file by file; the integrator then wrote one `Reverted: <path>: <reason>` per
 //! file by hand (the Dyno screenshots merge needed 23). This writes them, and only for a finding it can tie to the re-land:
@@ -19,9 +19,10 @@
 //! Every other finding (a file the re-land does not touch, a member that only looks like one, a revert `S` of something else) is
 //! left for a person; this never answers a finding it cannot tie. It reads and prints; it changes no merge.
 
-use super::reverted_base::{resolve, subject_and_member, trailer_targets};
+use super::reverted_base::resolve;
 use super::{Finding, Kind, Merge};
 use crate::git::{Git, short};
+use crate::trailers::{is_reland_subject, trailer_targets};
 use std::collections::HashSet;
 
 /// A commit of the member that re-lands.
@@ -31,22 +32,6 @@ struct Reland {
     /// The target's revert commits this re-land undoes, with the files each changed.
     undoes: Vec<(String, Vec<String>)>,
     files: HashSet<String>,
-}
-
-/// Whether a subject says the commit re-applies work (any case): `revert: reapply ...` (scope and `!` allowed), git's `Reapply "..."`, or the default
-/// subject of `git revert` of a revert, `Revert "Revert ..."` (what `merge sync-member` tells the author to run).
-pub fn is_reland_subject(subject: &str) -> bool {
-    let s = subject.trim().to_ascii_lowercase();
-    if s.starts_with("reapply \"") || s.starts_with("revert \"revert ") {
-        return true;
-    }
-    // `revert: reapply ...`, with an optional `(scope)` and `!` (what conformance/src/commit-lint.mjs accepts).
-    let Some(mut rest) = s.strip_prefix("revert") else { return false };
-    if let Some(scoped) = rest.strip_prefix('(') {
-        let Some((_, after)) = scoped.split_once(')') else { return false };
-        rest = after;
-    }
-    rest.strip_prefix('!').unwrap_or(rest).starts_with(": reapply")
 }
 
 /// The commit names `(cherry picked from commit <hex>)` lines give.
@@ -135,41 +120,6 @@ fn relands(git: &Git, target: &str, member: &str, base: &str) -> Result<Vec<Rela
             undoes,
             files: files_of(git, sha)?.into_iter().collect(),
         });
-    }
-    Ok(out)
-}
-
-/// The reverts on `head` (the train) of a merge of the member's own branch that the member tip `sha` re-adds, found without
-/// `--reland` (full shas, oldest commit of the member first): a commit in `head..sha` that git's `This reverts commit X` names, where
-/// `X` is on `head`, is a revert, undoes a merge whose `Paddock-Member` (else its subject) is `member`'s own branch, and is not itself
-/// reverted on `head` yet. A revert that names no such line (a hand-made `Revert "..."`) is not found here; `--reland` names it.
-pub fn own_relands(git: &Git, head: &str, sha: &str, member: &str) -> Result<Vec<String>, String> {
-    let log = git.text(&[
-        "log",
-        "--no-merges",
-        "--reverse",
-        "--format=%H%x00%B%x01",
-        &format!("{head}..{sha}"),
-    ])?;
-    let mut out: Vec<String> = Vec::new();
-    for body in log
-        .split('\u{1}')
-        .filter_map(|rec| rec.trim_start().split_once('\0').map(|(_, b)| b))
-    {
-        for name in trailer_targets(body) {
-            let Some((x, _)) = target_revert(git, head, &name)? else { continue };
-            if out.contains(&x) || !reverts_of(git, head, &x)?.is_empty() {
-                continue;
-            }
-            for merge in trailer_targets(&git.text(&["show", "-s", "--format=%B", &x])?) {
-                let Some(m) = resolve(git, &merge)? else { continue };
-                let is_merge = git.text(&["rev-list", "--parents", "-n", "1", &m])?.split_whitespace().count() > 2;
-                if is_merge && super::sync_member::is_own(&subject_and_member(git, &m)?.1.branch, member) {
-                    out.push(x.clone());
-                    break;
-                }
-            }
-        }
     }
     Ok(out)
 }
@@ -272,50 +222,6 @@ fn own_deletion(git: &Git, target: &str, member: &str, base: &str, f: &Finding) 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_reland_subject_is_reapply_in_either_form_and_nothing_else() {
-        for yes in [
-            "revert: reapply \"feat: x\"",
-            "Reapply \"feat: x\"",
-            "REAPPLY \"x\"",
-            "  revert: Reapply x",
-            "Revert \"Revert \"feat: x\"\"",
-        ] {
-            assert!(is_reland_subject(yes), "{yes}");
-        }
-        for no in [
-            "Revert \"feat: x\"",
-            "feat: reapply x",
-            "fix: reapplying",
-            "revert: x",
-            "reapply: x",
-        ] {
-            assert!(!is_reland_subject(no), "{no}");
-        }
-    }
-
-    /// The table `conformance/commit-lint.mjs` reads too (docs/known-copies.toml, mechanism `reland-rule`).
-    const CASES: &str = include_str!("../../../../conformance/reland-cases.json");
-
-    #[test]
-    fn the_shared_case_table_gives_the_same_answers_as_the_javascript_rule() {
-        let table: serde_json::Value = serde_json::from_str(CASES).unwrap();
-        let subjects = table["subjects"].as_array().unwrap();
-        let trailers = table["trailers"].as_array().unwrap();
-        // The table is not empty and has both outcomes: a table read as nothing would pass every loop below.
-        assert!(subjects.len() > 10 && trailers.len() > 5);
-        assert!(subjects.iter().any(|c| c["reland"] == true) && subjects.iter().any(|c| c["reland"] == false));
-        for c in subjects {
-            let subject = c["subject"].as_str().unwrap();
-            assert_eq!(is_reland_subject(subject), c["reland"].as_bool().unwrap(), "{subject}");
-        }
-        for c in trailers {
-            let message = c["message"].as_str().unwrap();
-            let want: Vec<&str> = c["targets"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
-            assert_eq!(trailer_targets(message), want, "{message}");
-        }
-    }
 
     #[test]
     fn the_cherry_pick_line_names_its_commit_and_a_short_name_is_not_one() {

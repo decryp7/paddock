@@ -15,25 +15,21 @@
 //! Neither has a condition to wait on, so established projects retry that one error for a bounded time: Go's `os/exec` and
 //! `cmd/go` tests and its script runner (golang/go 22220, 56811, 62221: three attempts, 100 + 200 + 400 ms),
 //! and the Go tool when it starts a binary it just built. [`retry`] is that, for the Paddock programs: it retries only
-//! `ETXTBSY` (any other error returns at once), at most [`MAX_RETRIES`] times with a doubling pause (about 1.3 s in all),
-//! counts and logs each retry, and returns the last error when the bound is reached. It never hides a product defect: a file
-//! that stays busy (a program that really runs) fails after the bound with the same error.
+//! `ETXTBSY` (any other error returns at once), with a doubling pause, until the pauses add up to [`crate::patience::STALL`] (16
+//! retries), counts and logs each retry, and returns the last error then. It never hides a product defect: a file that stays busy
+//! (a program that really runs) fails after that time with the same error.
 //!
 //! Measured (ER-12; Linux container, 4 CPU spinners, 2026-11-16): the write of a program right after its process was killed and
 //! reaped needed one retry in 300 of 300 runs, and that one is the retry the test forces by writing while the program still
-//! runs; none needed a second. The bound of 8 (about 1.3 s) is the Go tool's 3 tries (0.7 s) with room, not a measured need.
-//!
-//! The pause is real time on purpose. There is nothing to wait on, and a fake clock would turn the bound into an endless
-//! loop (ER-12: the measured cause is recorded above).
+//! runs; none needed a second. The bound was 1.3 s until December 2026. A child that is not started yet on a full machine can hold the
+//! file for longer, and that says nothing about the program, so the bound is now the one after which nothing of ours goes on.
 
 use std::io;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// How many times [`retry`] tries again after the first failure.
-pub const MAX_RETRIES: u32 = 8;
-/// The pause before the first retry; it doubles each time (5, 10, 20, 40, 80, 160, 320, 640 ms: about 1.3 s in all).
+/// The pause before the first retry; it doubles each time.
 pub const FIRST_PAUSE: Duration = Duration::from_millis(5);
 
 static RETRIES: AtomicU64 = AtomicU64::new(0);
@@ -72,14 +68,35 @@ pub fn retries_for(what: &str) -> u64 {
     by.iter().find(|(w, _)| w == what).map_or(0, |(_, n)| *n)
 }
 
-/// Runs `op`, again after a pause while it fails with `ETXTBSY` (see the module text), at most [`MAX_RETRIES`] times.
+/// Runs `op`, again after a pause while it fails with `ETXTBSY` (see the module text), for five minutes of pauses at most.
 /// `what` names the operation in the log line of each retry.
 ///
 /// # Errors
 /// The first error that is not `ETXTBSY`, or the last `ETXTBSY` when the bound is reached.
-pub fn retry<T>(what: &str, mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    let mut pause = FIRST_PAUSE;
-    for attempt in 1..=MAX_RETRIES {
+pub fn retry<T>(what: &str, op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    retry_within(what, crate::patience::STALL, op)
+}
+
+/// [`retry`] for a caller with a limit of its own: the pauses add up to `most` when that is less than five minutes.
+///
+/// # Errors
+/// As [`retry`].
+pub fn retry_within<T>(
+    what: &str,
+    most: Duration,
+    op: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    retry_pausing(what, most, op, &mut |pause| std::thread::sleep(pause))
+}
+
+/// [`retry_within`] with the pause given (a test's own does not wait).
+fn retry_pausing<T>(
+    what: &str,
+    most: Duration,
+    mut op: impl FnMut() -> io::Result<T>,
+    sleep: &mut dyn FnMut(Duration),
+) -> io::Result<T> {
+    for (n, pause) in (1..).zip(crate::patience::pauses_within(FIRST_PAUSE, most)) {
         match op() {
             Err(e) if is_text_busy(&e) => {
                 RETRIES.fetch_add(1, Ordering::SeqCst);
@@ -91,7 +108,7 @@ pub fn retry<T>(what: &str, mut op: impl FnMut() -> io::Result<T>) -> io::Result
                     }
                 }
                 log::warn!(
-                    "{what}: text file busy ({e}); a program was written or ended a moment ago, trying again in {pause:?} (retry {attempt} of {MAX_RETRIES})"
+                    "{what}: text file busy ({e}); a program was written or ended a moment ago, trying again in {pause:?} (retry {n})"
                 );
                 let hook = {
                     let mut hooks = BEFORE_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
@@ -103,11 +120,32 @@ pub fn retry<T>(what: &str, mut op: impl FnMut() -> io::Result<T>) -> io::Result
                 if let Some(hook) = hook {
                     hook();
                 }
-                std::thread::sleep(pause);
-                pause = pause.saturating_mul(2);
+                sleep(pause);
             }
             other => return other,
         }
     }
     op()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_stays_busy_fails_after_five_minutes_of_pauses_with_the_same_error() {
+        let (mut calls, mut slept) = (0, Vec::new());
+        let got: io::Result<()> = retry_pausing(
+            "stays-busy",
+            crate::patience::STALL,
+            || {
+                calls += 1;
+                Err(io::Error::from(io::ErrorKind::ExecutableFileBusy))
+            },
+            &mut |p| slept.push(p),
+        );
+        assert!(is_text_busy(&got.unwrap_err()));
+        assert_eq!((calls, slept.len(), slept[0]), (17, 16, FIRST_PAUSE));
+        assert_eq!(slept.iter().sum::<Duration>(), crate::patience::STALL);
+    }
 }

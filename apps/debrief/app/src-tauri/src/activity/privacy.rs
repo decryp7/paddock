@@ -1,8 +1,8 @@
 //! What may appear in an activity entry. Never: file contents, log lines, record messages, AI prompts or
 //! answers, web content, secrets. File paths depend on [`Detail`]; query and search text are never logged
-//! here (the UI logs a fingerprint, or the text in detailed mode: `core/activity/privacy.ts`).
+//! here (the UI logs a fingerprint, or the text in detailed mode).
 //!
-//! The fingerprint is the same 32-bit FNV-1a as the UI's (`core/activity/privacy.ts`), so a query
+//! The fingerprint is the same 32-bit FNV-1a as the UI's, so a query
 //! fingerprinted in the UI matches one fingerprinted here. It is not a cryptographic hash: it shows that
 //! two entries used the same text, not what the text was.
 
@@ -97,7 +97,6 @@ mod tests {
 
     #[test]
     fn fingerprints_match_the_ui() {
-        // Same vectors as core/activity/privacy.spec.ts.
         assert_eq!(fingerprint(""), "811c9dc5");
         assert_eq!(fingerprint("a"), "e40c292c");
         assert_eq!(fingerprint("level:error"), fingerprint("level:error"));

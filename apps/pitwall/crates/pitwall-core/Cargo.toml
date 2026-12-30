@@ -25,8 +25,6 @@ paddock-widgets = { path = "../../../../crates/paddock-widgets" }
 paddock-env = { path = "../../../../crates/paddock-env" }
 # `ItemResult` and `check_batch` (the one bound check of bulk calls, `mgmt::check_bulk`); also `testing::sync_generated` in tests.
 paddock-commands = { path = "../../../../crates/paddock-commands" }
-# TypeScript for the catalogue and value types (generated into the UI's core/generated/widgets.ts).
-ts-rs = "11.1"
 
 [dev-dependencies]
 paddock-commands = { path = "../../../../crates/paddock-commands", features = ["test-support"] }

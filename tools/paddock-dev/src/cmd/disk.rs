@@ -15,7 +15,7 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     let command = args.command;
     match command {
         // CI annotations (`::warning::`, `::error::`) on standard error and the exit code: like `ci isolation`, no report.
-        disk::DiskCommand::Check(a) => Flow::Exit(disk::check::run(&a, &|k| std::env::var(k).ok(), io.out, io.err)),
+        disk::DiskCommand::Check(a) => Flow::Exit(disk::check::run(&a, &crate::process_env::var, io.out, io.err)),
         other => Flow::Report(disk::command(other)),
     }
 }

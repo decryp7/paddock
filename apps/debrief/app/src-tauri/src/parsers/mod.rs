@@ -3,8 +3,8 @@
 //! (shared by every window), hands its parsers to each window's store, and exposes the Settings ▸ Parsers
 //! commands ([`commands`]). Parsing, matching and validation are the engine's.
 
-pub(crate) mod commands;
-pub(crate) mod dto;
+pub mod commands;
+pub mod dto;
 #[cfg(test)]
 mod tests;
 

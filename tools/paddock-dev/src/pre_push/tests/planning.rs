@@ -21,6 +21,37 @@ fn a_dyno_core_change_regenerates_the_wire_fixtures_and_others_skip_it() {
     );
 }
 
+/// The look for dropped errors by type runs for the shared crates and for the tool when their own code changed, and for the tool when a crate that it
+/// uses did. A child that could not look says exit 6, which is "not measured"; a red proof doesn't compile the branch's code at all.
+#[test]
+fn the_look_for_dropped_errors_runs_where_rust_code_changed() {
+    let (crates, tool) = ("dropped-errors crates", "dropped-errors tools/paddock-dev");
+    let both = json!({"packages": {"crates": ["paddock-proc"], "tools/paddock-dev": ["paddock-dev"]}});
+    let alone = json!({"packages": {"crates": ["paddock-proc"]}});
+    for (plan, file, want) in [
+        (&both, "crates/paddock-proc/src/lib.rs", vec![crates, tool]),
+        (&alone, "crates/paddock-proc/src/lib.rs", vec![crates]),
+        (&both, "tools/paddock-dev/src/lib.rs", vec![tool]),
+        (&both, "crates/README.md", vec![]),
+        (&both, "docs/x.md", vec![]),
+    ] {
+        let planned = plan_gates(plan, &change(&[file]), &facts());
+        let got: Vec<String> = ids(&planned).into_iter().filter(|i| i.starts_with("dropped-errors")).collect();
+        assert_eq!(got, want, "{file}");
+    }
+    let planned = plan_gates(&both, &change(&["crates/paddock-proc/src/lib.rs"]), &facts());
+    let rows: Vec<&Gate> = run_gates(&planned)
+        .into_iter()
+        .filter(|g| g.id.starts_with("dropped-errors"))
+        .collect();
+    assert_eq!(rows[0].args.join(" "), "check dropped-errors --target-dir /t/dropped-errors");
+    assert_eq!(rows[1].args.join(" "), "check dropped-errors --tool --target-dir /t/dropped-errors");
+    assert!(rows.iter().all(|g| g.heavy && g.child_builds && g.program == "/x/dev"));
+    for id in [crates, tool] {
+        assert!(!crate::gate_rows::runs_on_red_proof(id) && !crate::gate_rows::is_slow(id));
+    }
+}
+
 /// C100 in the push gate (user, 2026-11-17): a new conformance check that no CI line runs landed unwired twice (four checks on
 /// 2026-11-12, C138 on 2026-11-17). The row runs on every push, as the conformance row does (ER-41; review: a hand list of C100's
 /// inputs missed apps/dyno/paddock.ci.json, so a change from `--only C13` to C57 was skipped and passed, ER-42).
@@ -111,7 +142,7 @@ fn the_rows_dev_runs_itself_are_not_measured_when_this_program_is_a_test_program
     }
 }
 
-/// Doctests are off (user 2026-11-24; crates/README.md, "Doctests"): no push or member gate plans `cargo test --doc` for any workspace,
+/// Doctests are off (user 2026-11-24; crates/README.md, "Doctests"): no push plans `cargo test --doc` for any workspace,
 /// the foundation's included, and the table names the row as off, a skip, never a pass.
 #[test]
 fn no_doctest_row_is_planned_and_the_doctests_row_says_they_are_off() {
@@ -121,14 +152,8 @@ fn no_doctest_row_is_planned_and_the_doctests_row_says_they_are_off() {
         "apps/pitwall/src/a.rs",
         "crates/Cargo.toml",
     ];
-    for f in [
-        facts(),
-        Facts {
-            member_gate: false,
-            ..facts()
-        },
-    ] {
-        let planned = plan_gates(&plan(), &change(&files), &f);
+    {
+        let planned = plan_gates(&plan(), &change(&files), &facts());
         for g in run_gates(&planned) {
             assert!(
                 !g.id.starts_with("doctest") && !(g.args.iter().any(|a| a == "--doc")),
@@ -190,12 +215,7 @@ fn the_row_set_of_a_pass_record_is_every_fixed_row_the_planner_can_plan() {
         .filter(|id| !crate::gate_rows::kind_of(id).is_some_and(|k| k.per_workspace))
         .collect();
     fixed.sort();
-    // `rule54` is never a run gate: it plans a skip, or a not-measured row with the trial command (its own test, above).
-    let mut want: Vec<String> = crate::gate_rows::row_set()
-        .iter()
-        .filter(|s| **s != "rule54")
-        .map(|s| s.to_string())
-        .collect();
+    let mut want: Vec<String> = crate::gate_rows::row_set().iter().map(|s| s.to_string()).collect();
     want.sort();
     assert_eq!(fixed, want, "add the new row to the table in gate_rows.rs");
 }
@@ -294,8 +314,8 @@ fn a_text_audit_of_an_inactive_app_runs_just_its_test_and_an_active_one_does_not
     );
 }
 
-/// Decision 228 (the yank train regenerated 20 Cargo.lock files and THIRD_PARTY_NOTICES went stale; neither the push nor the member gate
-/// ran `gen check`): the row that runs `./dev gen check --only <ids>` covers every generator the change touches, not only the goldens.
+/// Decision 228 (the yank train regenerated 20 Cargo.lock files and THIRD_PARTY_NOTICES went stale; the push did not
+/// run `gen check`): the row that runs `./dev gen check --only <ids>` covers every generator the change touches, not only the goldens.
 /// A Cargo.lock selects its lockfile entry and the notices entry that names it, a docs-only push selects none and the skip says why.
 /// The inputs are read from the registry (ER-42).
 #[test]
@@ -339,7 +359,7 @@ fn a_change_to_a_lockfile_plans_the_generator_row_with_its_lockfile_and_notices_
 
 /// Exactly the `./dev` child that builds is marked as one ([`gates::Gate::child_builds`]), and it is no heavy row itself.
 #[test]
-fn the_golden_row_is_the_one_child_that_builds() {
+fn the_children_that_build_are_the_golden_row_and_the_look_for_dropped_errors() {
     let mut f = facts();
     f.goldens = Ok(vec!["ci-run-golden".into()]);
     let c = Change {
@@ -358,7 +378,8 @@ fn the_golden_row_is_the_one_child_that_builds() {
         .filter(|g| g.child_builds)
         .map(|g| (g.id.clone(), g.heavy))
         .collect();
-    assert_eq!(of, [("goldens".to_string(), false)]);
+    // The look gives its build no step of its own, so its row is the step.
+    assert_eq!(of, [("dropped-errors crates".to_string(), true), ("goldens".to_string(), false)]);
 }
 
 /// The shared-crate dependency guard runs when a manifest, a lockfile, the hack config or the pins file changed, with `./dev locks guard`
@@ -539,10 +560,9 @@ fn conformance_and_its_tests_run_on_every_push_whatever_changed() {
     }
 }
 
-/// The member gate of `./dev merge check --gates` runs this push gate on the merge commit, so the audits are in the member gate
-/// when they are in this plan for every change (ER-41; user, 2026-11-17).
+/// The audits run through the one declared profile, less the whole-tree classes, and block (user, 2026-11-17).
 #[test]
-fn the_member_audits_run_in_the_member_gate_whatever_changed_through_the_one_declared_profile_and_block() {
+fn the_member_audits_run_through_the_one_declared_profile_and_block() {
     let unrelated = json!({"conformance": false, "apps": [], "packages": {}});
     for files in [&["docs/x.md"][..], &["tools/paddock-dev/src/a.rs"], &["Mystery"], &[]] {
         let planned = plan_gates(&unrelated, &change(files), &facts());
@@ -556,7 +576,10 @@ fn the_member_audits_run_in_the_member_gate_whatever_changed_through_the_one_dec
             (
                 "cargo",
                 "tools/paddock-dev",
-                format!("nextest run --config build.target-dir='/t' --profile {AUDIT_PROFILE} --locked --no-tests=fail")
+                format!(
+                    "nextest run --config build.target-dir='/t' --profile {AUDIT_PROFILE} --locked --no-tests=fail -E {}",
+                    audit_dev_filter()
+                )
             ),
             "the audits are selected by the profile's declared filter, not by a list here (ER-42); an empty selection fails (ER-33)"
         );
@@ -580,13 +603,13 @@ fn the_member_audits_run_in_the_member_gate_whatever_changed_through_the_one_dec
     }
 }
 
-/// The source audits (the tool's own tests named `no_source_*`) are in the member gate by one name rule in the declared profile, not
+/// The source audits (the tool's own tests named `no_source_*`) are in the `member-audits` row by one name rule in the declared profile, not
 /// by a list (ER-42): the rule selects every one of them. No process is started (a test restarting its own harness is a use the
 /// self_exe audit rightly lists): the audits are found by reading the tool's own `src` for their names, as the audits themselves
 /// read it, and matched against the filter's regexes. The positive control takes the rule's clause out of the REAL filter: both audits
 /// drop out of the selection, so the gate would run none of them (and `--no-tests=fail` does not notice while the `it` audits run).
 #[test]
-fn the_member_gate_runs_the_source_audits_by_their_name_rule() {
+fn the_audits_row_runs_the_source_audits_by_their_name_rule() {
     use super::super::gates::split_audit_filter;
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
@@ -651,7 +674,7 @@ fn the_member_gate_runs_the_source_audits_by_their_name_rule() {
 }
 
 /// Every `kind(lib) & test(/regex/)` clause of the member-audits filter selects at least one test of the lib, so a renamed lib audit
-/// (the ownership test, train 2026-11-26-c) cannot drop out of the member gate silently: `--no-tests=fail` only sees an empty selection
+/// (the ownership test, train 2026-11-26-c) cannot drop out of the row silently: `--no-tests=fail` only sees an empty selection
 /// as a whole (ER-33). The lib's test names are read from its sources (a test never starts its own test program: tool_cache's
 /// `no_source_file_reads_its_own_path_except_through_self_exe`): each `#[test]` function as `<module path>::<name>` and
 /// `<module path>::tests::<name>`. The control: a clause whose regex names no test is found empty.
@@ -719,14 +742,11 @@ fn every_lib_clause_of_the_member_audits_selects_a_test_of_the_lib() {
 
 /// A developer's push runs the audits when the change reaches anything they read (they scan the whole tree: the tool's sources, the
 /// shared crates, conformance, the registers), so a builder meets safe_remove_lint, the parity corpus and the allow-list parity before
-/// the train does (the recurring miss of 2026-11-28: a push passed, the member gate failed member-audits). It skips with a reason only
-/// when every changed file is prose no audit reads ([`AUDIT_BLIND`]), and the member gate runs them whatever changed.
+/// CI does (the recurring miss of 2026-11-28: a push passed, and the audits failed later). It skips with a reason only
+/// when every changed file is prose no audit reads ([`AUDIT_BLIND`]).
 #[test]
 fn a_developers_push_runs_the_member_audits_when_a_change_reaches_what_they_read_and_skips_prose_only_changes() {
-    let off = Facts {
-        member_gate: false,
-        ..facts()
-    };
+    let off = facts();
     for files in [
         &["tools/paddock-dev/src/test_cache/probe.rs"][..],
         &["crates/a.rs"],
@@ -752,7 +772,7 @@ fn a_developers_push_runs_the_member_audits_when_a_change_reaches_what_they_read
             "skipped with its reason: {planned:?}"
         );
     }
-    // The developer's run is the source audits only: the member gate's command plus the declared filter; the gate itself has none.
+    // The source audits only: CI's `paddock-dev` job runs the whole-tree classes.
     let dev = plan_gates(&plan(), &change(&["tools/paddock-dev/src/test_cache/probe.rs"]), &off);
     let g = run_gates(&dev).into_iter().find(|g| g.id == "member-audits").expect("planned");
     let args = g.args.join(" ");
@@ -762,52 +782,12 @@ fn a_developers_push_runs_the_member_audits_when_a_change_reaches_what_they_read
         "the class filters come from test_cost::Class: {}",
         audit_dev_filter()
     );
-    let gate = plan_gates(&plan(), &change(&["tools/paddock-dev/src/test_cache/probe.rs"]), &facts());
-    let g = run_gates(&gate).into_iter().find(|g| g.id == "member-audits").expect("planned");
-    assert!(!g.args.iter().any(|a| a == "-E"), "the member gate runs every audit: {:?}", g.args);
-    // Positive control (ER-33): a change with an unknown base is never judged prose-only, and the member gate runs whatever changed.
+    // Positive control (ER-33): a change with an unknown base is never judged prose-only.
     let unknown = Change {
         base: None,
         ..change(&["docs/adr/0999-x.md"])
     };
     assert!(ids(&plan_gates(&plan(), &unknown, &off)).contains(&"member-audits".to_string()));
-    assert!(ids(&plan_gates(&plan(), &change(&["docs/adr/0999-x.md"]), &facts())).contains(&"member-audits".to_string()));
-}
-
-/// ADR 0123 §7: the job-model check is a member-gate row (a layout change fails before a train, ER-9, ER-53), runs `./dev ci job-model check`
-/// whatever changed (ER-41: ci.yml's layout can be broken from the planner or an action), and a developer's push skips it with the
-/// reason. Removing the row fails this test (ER-33).
-#[test]
-fn the_job_model_row_runs_in_the_member_gate_whatever_changed_and_a_developers_push_skips_it() {
-    let on = plan_gates(
-        &plan(),
-        &change(&["crates/a.rs"]),
-        &Facts {
-            member_gate: true,
-            ..facts()
-        },
-    );
-    let row = on
-        .iter()
-        .find_map(|p| match p {
-            Planned::Run(g) if g.id == "job-model" => Some(g),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("the member gate has a job-model row: {:?}", ids(&on)));
-    assert_eq!(row.args, ["ci", "job-model", "check"]);
-    let off = plan_gates(
-        &plan(),
-        &change(&["crates/a.rs"]),
-        &Facts {
-            member_gate: false,
-            ..facts()
-        },
-    );
-    assert!(
-        off.iter()
-            .any(|p| matches!(p, Planned::Skip { id, reason } if id == "job-model" && reason.text().contains("--member-gate"))),
-        "{off:?}"
-    );
 }
 
 /// A failing audit fails the gate (exit 1, one `::error::` line with the rerun command), and a runner without nextest or one that
@@ -875,7 +855,7 @@ fn the_self_check_rows_run_with_the_trees_own_tool_when_one_is_named() {
         goldens: Ok(vec!["check-lists".into()]),
         ..facts()
     };
-    let unrelated = json!({"conformance": false, "apps": [], "packages": {}});
+    let unrelated = json!({"conformance": false, "apps": [], "packages": {}, "c99": true});
     let planned = plan_gates(&unrelated, &change(&["tools/paddock-dev/src/lib.rs"]), &f);
     let program = |id: &str| {
         run_gates(&planned)
@@ -887,6 +867,7 @@ fn the_self_check_rows_run_with_the_trees_own_tool_when_one_is_named() {
     };
     assert_eq!(program("gates-register"), "/tree/paddock-dev");
     assert_eq!(program("goldens"), "/tree/paddock-dev");
+    assert_eq!(program("keychain"), "/tree/paddock-dev", "its tables of reviewed crates");
     assert_eq!(program("registrations"), "/x/dev", "a row of shared state stays with this program");
     assert_eq!(program("conformance"), "/x/dev");
     // Control: with no tree tool named, every dev row is this program.
@@ -920,8 +901,9 @@ fn a_push_plans_the_secret_search_and_c99() {
     let planned = plan_gates(&with_c99, &change(&["apps/dyno/app/src-tauri/Cargo.toml"]), &facts());
     assert_eq!(row(&planned, "secrets").args, ["check", "secrets", "--range", "abc..HEAD"]);
     let keychain = row(&planned, "keychain");
-    assert_eq!(keychain.program, "node");
-    assert_eq!(keychain.args.last().map(String::as_str), Some("C99"), "{:?}", keychain.args);
+    assert_eq!(keychain.program, facts().dev_exe.unwrap(), "no node");
+    assert_eq!(keychain.args, ["conformance", "--app", "paddock", "--root", ".", "--only", "C99"]);
+    assert_eq!(keychain.env, [("RUSTC_WRAPPER".to_string(), String::new())]);
     assert!(
         crate::gate_rows::is_static_first("secrets"),
         "a value found stops the push before any build"
@@ -940,12 +922,17 @@ fn a_push_plans_the_secret_search_and_c99() {
     };
     let planned = plan_gates(&plan(), &none, &facts());
     assert!(skipped(&planned, "secrets") && skipped(&planned, "keychain"), "{planned:?}");
-    // A check whose npm packages are missing has not looked.
+    // It needs no npm packages; without the program itself it has not looked.
     let missing = Facts {
         conformance_env: Some("no node_modules".into()),
         ..facts()
     };
-    let planned = plan_gates(&with_c99, &change(&[]), &missing);
+    row(&plan_gates(&with_c99, &change(&[]), &missing), "keychain");
+    let lost = Facts {
+        dev_exe: Err("gone".into()),
+        ..facts()
+    };
+    let planned = plan_gates(&with_c99, &change(&[]), &lost);
     assert!(
         planned
             .iter()

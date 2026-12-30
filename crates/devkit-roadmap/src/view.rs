@@ -1,12 +1,13 @@
 //! The overview: what runs, what waits and what is wrong, on one page.
 
 use crate::entry::{Entry, State};
-use crate::roadmap::{Roadmap, counts};
+use crate::roadmap::{Roadmap, counts, numbers};
 use crate::settings::Settings;
 use crate::sight::Sight;
+use crate::still::idle;
 use crate::time::{Now, length, seconds};
 use crate::watch::{some, watch};
-use crate::ways::{Stand, to_clear, to_next};
+use crate::ways::{Stand, to_next};
 use serde_json::{Value, json};
 
 /// The most warnings the page prints; the rest is a count.
@@ -126,62 +127,10 @@ fn work(map: &Roadmap, settings: &Settings, sight: &dyn Sight) -> (Vec<Warning>,
 }
 
 /// The entries with a branch, the one that moved longest ago first.
-fn cards(map: &Roadmap) -> Vec<&Entry> {
+pub(crate) fn cards(map: &Roadmap) -> Vec<&Entry> {
     let mut cards: Vec<&Entry> = map.open().iter().filter(|e| !e.branch.is_empty()).collect();
     cards.sort_by_key(|e| e.moved.and_then(|m| seconds(&m, 0)).unwrap_or(i64::MIN));
     cards
-}
-
-/// Cleared work that lies still or was changed after its review, and what could not be measured. Cheap enough to follow every write.
-pub fn idle(map: &Roadmap, sight: &dyn Sight) -> (Vec<Warning>, Vec<String>) {
-    let (mut found, mut unread) = (Vec::new(), Vec::new());
-    let cards = cards(map);
-    let landing: Vec<&&Entry> = cards.iter().filter(|e| e.state == State::Landing).collect();
-    if !landing.is_empty() {
-        let runs = sight.landing();
-        if let Err(why) = &runs {
-            unread.push(format!("the landing ({why})"));
-        }
-        for e in landing {
-            let Some(cleared) = &e.cleared else { continue };
-            let holds: Vec<_> = e
-                .branch
-                .iter()
-                .map(|b| (b, sight.holds(b, &cleared.head)))
-                .collect();
-            let unknown = holds
-                .iter()
-                .find_map(|(b, h)| Some((*b, h.as_ref().err()?)));
-            if let Some((branch, why)) = unknown {
-                unread.push(format!("{branch} against its cleared commit ({why})"));
-            }
-            let good = holds.iter().find(|(_, h)| *h == Ok(true)).map(|(b, _)| *b);
-            // A clearance that could not be compared may still hold, so work that lies still is named all the same.
-            if let Some(branch) = good.or(unknown.map(|(b, _)| b)) {
-                if runs == Ok(None) {
-                    found.push(Warning {
-                        rule: "cleared",
-                        text: format!(
-                            "{} is cleared and no landing runs: {}",
-                            e.id,
-                            sight.land_command(branch)
-                        ),
-                    });
-                }
-            } else if !e.branch.is_empty() {
-                found.push(Warning {
-                    rule: "cleared",
-                    text: format!(
-                        "{} is cleared for an older commit ({}): review again, then {}",
-                        e.id,
-                        cleared.head,
-                        to_clear(e.id)
-                    ),
-                });
-            }
-        }
-    }
-    (found, unread)
 }
 
 /// The page. `head` is what the store knows: changes that are not on the server and files that are not committed; `broken` is what is
@@ -218,6 +167,7 @@ pub fn overview(
         runs(&mut page, map, settings, &open, now);
         waits(&mut page, map, settings, &open, &all.proposed);
         to_close(&mut page, map, &open);
+        given_up(&mut page, map, &open);
         next(&mut page, map, &open);
         dates(&mut page, settings, &open, now);
         numbers_of_today(&mut page, map, filter, now);
@@ -249,6 +199,7 @@ pub fn overview(
             .map(|e| e.json())
             .collect::<Vec<_>>(),
         "finished": map.finished().iter().filter(|e| filter.takes(e)).count(),
+        "work_dropped": map.work_given_up().iter().map(|e| e.id).collect::<Vec<_>>(),
         "judge": map.to_judge().iter().map(|e| e.id).collect::<Vec<_>>(),
         "warnings": found.iter().map(|w| json!({"rule": w.rule, "text": w.text})).collect::<Vec<_>>(),
         "not_measured": unread,
@@ -383,7 +334,7 @@ fn waits(
                     format!("question {}{whom}: {}  {says} {command}", e.id, e.title),
                 ));
             }
-            Stand::Parked | Stand::Judge => {}
+            Stand::Parked | Stand::Judge | Stand::WorkDropped => {}
             _ if own(e) => waiting.push((true, format!("{} {}", e.id, e.title))),
             _ => {}
         }
@@ -420,6 +371,30 @@ fn to_close(page: &mut Page, map: &Roadmap, open: &[&Entry]) {
     if !lines.is_empty() {
         page.block(&format!("TO CLOSE ({})", lines.len()), &some_of(lines));
     }
+}
+
+/// The entries that nobody goes on with because work that served them was dropped, each with that work.
+fn given_up(page: &mut Page, map: &Roadmap, open: &[&Entry]) {
+    let lines: Vec<String> = open
+        .iter()
+        .filter(|e| map.stand(e) == Stand::WorkDropped)
+        .map(|e| {
+            let commands = Stand::WorkDropped.commands(e.id);
+            let says = why_given_up(map, e);
+            format!("{} {}: {says}  {}", e.id, e.title, commands.join(", "))
+        })
+        .collect();
+    if !lines.is_empty() {
+        page.block(&format!("GO ON? ({})", lines.len()), &some_of(lines));
+    }
+}
+
+/// Which work of `e` was dropped, and the question that is left.
+pub(crate) fn why_given_up(map: &Roadmap, e: &Entry) -> String {
+    let dropped = map.dropped_for(e.id);
+    let was = if dropped.len() == 1 { "was" } else { "were" };
+    let asks = Stand::WorkDropped.way().page.unwrap_or_default();
+    format!("{} served it and {was} dropped: {asks}", numbers(&dropped))
 }
 
 fn next(page: &mut Page, map: &Roadmap, open: &[&Entry]) {
@@ -533,6 +508,16 @@ fn records(page: &mut Page, map: &Roadmap, settings: &Settings, filter: &Filter)
     page.block(&format!("RECORDS ({})", lines.len()), &lines);
 }
 
+/// How much of `work` is done, and how much was dropped: that is not done.
+pub(crate) fn how_much(work: &[&Entry]) -> String {
+    let of = |state| work.iter().filter(|e| e.state == state).count();
+    let dropped = match of(State::Dropped) {
+        0 => String::new(),
+        n => format!(", {n} dropped"),
+    };
+    format!("{} of {} done{dropped}", of(State::Done), work.len())
+}
+
 /// Everything about one entry. `long` is the text of its file in the notes folder.
 pub fn show(
     map: &Roadmap,
@@ -570,8 +555,7 @@ pub fn show(
     let line = |e: &Entry| format!("    {} {:<9} {}", e.id, settings.name(e.state), e.title);
     let work: Vec<&Entry> = map.serving(entry.id).collect();
     if !work.is_empty() {
-        let finished = work.iter().filter(|e| e.state.finished()).count();
-        lines.push(format!("  {finished} of {} finished:", work.len()));
+        lines.push(format!("  {}:", how_much(&work)));
         lines.extend(work.iter().map(|e| line(e)));
     }
     let linked: Vec<&Entry> = entry

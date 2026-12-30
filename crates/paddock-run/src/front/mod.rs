@@ -6,8 +6,9 @@
 //! front.
 //!
 //! - **On Unix the front becomes the tool**, the same process. On Windows it waits for it in the same console and passes its exit code on.
-//! - **The record is made beside it** ([`record`]; on Unix by a helper that outlives the front, `helper`) and can never stop or hold it. A
-//!   record that could not be made leaves a line in the troubleshooting log ([`shim::NOT_RECORDED`]).
+//! - **The record is made beside it** ([`record`]; on Unix by a helper that outlives the front, `helper`) and can never stop it or hold its
+//!   start. A record that could not be made leaves a line in the troubleshooting log ([`shim::NOT_RECORDED`]); where the front still has the
+//!   screen, it says when that log may lack a line (`lines`).
 //! - Where the machine records nothing, the tool runs with nothing beside it.
 //! - **A coding agent is refused** what the command rules of the repository forbid ([`judge`]); nobody else is asked.
 //! - Nested: when `DEVKIT_RUN_HELD` names a live holder, the tool runs as a part of that step (the same rule as `run`).
@@ -21,7 +22,9 @@ pub mod coverage;
 mod helper;
 pub(crate) mod install;
 pub(crate) mod judge;
+mod lines;
 pub(crate) mod project;
+mod questions;
 mod record;
 pub(crate) mod resolve;
 pub(crate) mod settings;
@@ -91,16 +94,11 @@ pub(crate) fn real_name(dir: &Path) -> Result<PathBuf, String> {
 ///
 /// When that cannot be looked at, or something else has the name of the last file.
 pub fn is_installed(dir: &Path) -> std::io::Result<bool> {
-    match there(std::fs::metadata(dir.join(settings::FILE))) {
-        There::Yes(file) if file.is_file() => Ok(true),
-        There::Yes(_) => Err(std::io::Error::other(format!(
-            "{} is there and is no file",
-            settings::FILE
-        ))),
-        // "Not there" is also the answer when a link on the way leads nowhere, such as to a disk that is away.
-        There::No => real_name(dir).map(|_| false).map_err(std::io::Error::other),
-        There::NotKnown(e) => Err(e),
+    if paddock_env::fronts::are_in(dir)? {
+        return Ok(true);
     }
+    // "Not there" is also the answer when a link on the way leads nowhere, such as to a disk that is away.
+    real_name(dir).map(|_| false).map_err(std::io::Error::other)
 }
 
 #[cfg(test)]

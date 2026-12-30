@@ -10,7 +10,9 @@
 //! 1. the objects the branch adds (`git rev-list --objects <merge base>..HEAD`, the ones the clone lacks);
 //! 2. both sides of every file each commit of `<merge base>..HEAD` touched (`git log --raw`: `git log -p`, gitleaks, audits);
 //! 3. what the merge base had where HEAD differs (`git diff --raw`: the lists a growth check compares with);
-//! 4. every version of `docs/gates.toml` along the first parent of the merge base (check C100).
+//! 4. every version of `docs/gates.toml` along the first parent of the merge base (check C100);
+//! 5. for a branch that changes a shrink-only list, both sides of the commits of main it may undo
+//!    (`check::undone::older_versions`, which the callers hand in: this layer knows no check).
 //!
 //! Which of them the clone lacks is asked of the clone alone (`git rev-list --missing=print` never fetches). The missing ones
 //! are fetched with one `git fetch --stdin` (a list on standard input, so its length is no argument limit). The login reaches that
@@ -19,10 +21,12 @@
 //! `::error::` line with the count and the next step.
 //!
 //! Nothing here reads a file version itself: the commands list ids and the fetch asks the server for them.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_tool::{Ran, ToolCall};
 use crate::log_text::error_line;
 use clap::Args;
+use paddock_cli::note;
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 
@@ -40,13 +44,16 @@ pub struct OldVersionsArgs {
 /// What the command needs from git: one place to run it, so a test can use a real local repository.
 type Env = HashMap<String, String>;
 
+/// What the checks read beyond this module's own points: the ids for the checkout at the path and its merge base.
+pub type MoreIds<'a> = &'a dyn Fn(&std::path::Path, &str) -> Result<BTreeSet<String>, String>;
+
 /// `dev ci old-versions` in the current folder.
-pub fn run(a: &OldVersionsArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+pub fn run(a: &OldVersionsArgs, more: MoreIds<'_>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env: Env = crate::process_env::vars().collect();
-    match fetch(&env, &a.base, out) {
+    match fetch(&env, &a.base, more, out) {
         Ok(()) => 0,
         Err((cause, next)) => {
-            let _ = writeln!(err, "{}", error_line(&cause, &next));
+            note(err, &error_line(&cause, &next));
             1
         }
     }
@@ -94,7 +101,7 @@ fn raw_ids(listing: &str, both_sides: bool) -> impl Iterator<Item = String> + '_
 }
 
 /// The ids a job reads at older commits (see the module).
-fn needed(env: &Env, base: &str, log: &mut dyn Write) -> Result<BTreeSet<String>, (String, String)> {
+fn needed(env: &Env, base: &str, more: MoreIds<'_>, log: &mut dyn Write) -> Result<BTreeSet<String>, (String, String)> {
     // The one definition of the base the checks compare with (a push to main compares HEAD with its first parent, not with itself).
     let mb = crate::base_ref::compare_base(std::path::Path::new("."), base).map_err(|e| {
         (
@@ -165,6 +172,13 @@ fn needed(env: &Env, base: &str, log: &mut dyn Write) -> Result<BTreeSet<String>
         )?;
         ids.extend(raw_ids(&register, true));
     }
+    // 5. what an undo is judged by
+    ids.extend(more(std::path::Path::new("."), &mb).map_err(|why| {
+        (
+            format!("old-versions: cannot list the commits this branch may undo: {why}."),
+            "read git's message above and rerun the job once.".to_string(),
+        )
+    })?);
     Ok(ids)
 }
 
@@ -237,9 +251,9 @@ fn fetch_call(env: &Env, want: &BTreeSet<String>) -> ToolCall {
 }
 
 /// The command over an environment (tests): `Ok` when every id a job reads is local afterwards.
-pub fn fetch(env: &Env, base: &str, out: &mut dyn Write) -> Result<(), (String, String)> {
+pub fn fetch(env: &Env, base: &str, more: MoreIds<'_>, out: &mut dyn Write) -> Result<(), (String, String)> {
     let next_rerun = "rerun the job once; if it repeats, check that the server allows fetching an object by id (uploadpack.allowAnySHA1InWant) and that the job's token can read the repository.";
-    let ids = needed(env, base, out)?;
+    let ids = needed(env, base, more, out)?;
     let want = missing(env, &ids, out).map_err(|why| {
         (
             format!("old-versions: cannot ask this clone which objects it lacks: {why}."),
@@ -247,7 +261,10 @@ pub fn fetch(env: &Env, base: &str, out: &mut dyn Write) -> Result<(), (String, 
         )
     })?;
     if want.is_empty() {
-        let _ = writeln!(out, "old-versions: all {} older file versions this job reads are here.", ids.len());
+        note(
+            out,
+            &format!("old-versions: all {} older file versions this job reads are here.", ids.len()),
+        );
         return Ok(());
     }
     let n = want.len();
@@ -275,7 +292,7 @@ pub fn fetch(env: &Env, base: &str, out: &mut dyn Write) -> Result<(), (String, 
             next_rerun.to_string(),
         ));
     }
-    let _ = writeln!(out, "old-versions: fetched {n} older file versions in one request.");
+    note(out, &format!("old-versions: fetched {n} older file versions in one request."));
     Ok(())
 }
 

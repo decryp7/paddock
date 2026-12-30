@@ -29,6 +29,8 @@ pub enum Landing<'a> {
         spans: &'a [LandingSpan],
         /// The time of the file's last event (where a step without an end is cut).
         last: Option<Micros>,
+        /// How many lines of the file could not be read.
+        damaged: usize,
     },
     /// No landing was found; the text says why. It is drawn as a span that is not measured.
     NotFound(String),
@@ -103,7 +105,23 @@ pub fn timeline(run: &RunTimes, jobs: &[JobTimes], landing: Landing<'_>, now: Mi
     }
 
     match landing {
-        Landing::Found { spans, last: last_event } => {
+        Landing::Found {
+            spans,
+            last: last_event,
+            damaged,
+        } => {
+            if damaged > 0 {
+                let from = spans.iter().map(|s| s.start).min().unwrap_or(first);
+                let why = super::landing_events::did_more(damaged);
+                t.push(Span::not_measured(
+                    "landing",
+                    "phases",
+                    "more",
+                    from,
+                    last_event.unwrap_or(last).max(from),
+                    &why,
+                ));
+            }
             for s in spans {
                 let name = if s.branch.is_empty() {
                     s.step.clone()
@@ -319,15 +337,19 @@ pub fn collect(
     let jobs = client
         .job_times(run)?
         .ok_or_else(|| format!("the server has no job list for run {run}"))?;
-    let parsed = land_dir
-        .and_then(|d| super::landing_events::find(d, run))
-        .map(|(_, text)| super::landing_events::for_run(&text, run));
+    let found = land_dir.map_or(Ok(None), |d| super::landing_events::find(d, run));
+    let parsed = found.map(|found| found.map(|(_, text)| super::landing_events::for_run(&text, run)));
     let landing = match &parsed {
-        Some((spans, last)) => Landing::Found { spans, last: *last },
-        None if land_dir.is_none() => {
+        Ok(Some(steps)) => Landing::Found {
+            spans: &steps.spans,
+            last: steps.last,
+            damaged: steps.damaged,
+        },
+        Err(why) => Landing::NotFound(format!("whether a landing waited for this run is not known: {why}")),
+        Ok(None) if land_dir.is_none() => {
             Landing::NotFound("no landing folder here: run this inside the repository that landed the run, to see its landing".into())
         }
-        None => Landing::NotFound(
+        Ok(None) => Landing::NotFound(
             "no kept landing event file names this run: it may have been dispatched by hand, or by a landing older than the kept folders"
                 .into(),
         ),

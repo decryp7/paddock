@@ -279,7 +279,7 @@ fn the_two_true_globals_reach_every_project() {
 #[test]
 fn the_strongest_kind_wins_and_reasons_accumulate() {
     let w = world();
-    let r = run(&w, &["docs/lessons.md", "tools/bootstrap.sh"], &none);
+    let r = run(&w, &["docs/lessons.md", "tools/mac-runner-move.sh"], &none);
     let t = &r.nodes["tools"];
     assert_eq!(t.reach, Reach::Code);
     assert_eq!(t.why.len(), 2);
@@ -624,7 +624,6 @@ fn each_migrated_additive_rule_adds_its_reader_and_the_control_removes_it() {
             "conformance/src/checks/c1.mjs",
             "paddock-dev",
         ),
-        ("hooks-parity", "tools/paddock-dev/src/places.rs", "tools"),
         (
             "app-capabilities",
             "apps/dyno/app/src-tauri/capabilities/default.json",
@@ -891,16 +890,9 @@ fn selection_maps_each_kind_and_falls_back_to_full_without_a_declaration() {
 fn the_ci_files_outside_workflows_and_actions_are_declared_inputs() {
     // From --compare on origin/main~20: .gitea/workflow-templates/bench-nightly.yml was unowned (the plan answered everything).
     let w = world();
-    let r = run(
-        &w,
-        &[
-            ".gitea/workflow-templates/bench-nightly.yml",
-            ".gitea/labels.toml",
-        ],
-        &none,
-    );
+    let r = run(&w, &[".gitea/workflow-templates/bench-nightly.yml"], &none);
     assert!(!r.everything, "{:?}", r.unowned);
-    assert_eq!(ids(&r), ["conformance", "crates", "paddock-dev"]);
+    assert_eq!(ids(&r), ["conformance", "crates"]);
 }
 
 #[test]

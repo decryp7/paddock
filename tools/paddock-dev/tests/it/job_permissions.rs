@@ -201,12 +201,9 @@ fn each_fault_is_seen_in_the_real_workflows() {
     let kept = with("debrief-fuzz.yml", "persist-credentials: false", "persist-credentials: true");
     assert!(kept.len() == 1 && kept[0].contains("on disk"), "{kept:?}");
     let both = "    permissions:\n      contents: read\n      actions: read\n";
+    let gate = "    if: github.event_name == 'schedule'\n";
     assert_eq!(
-        with("gate-rows.yml", both, ""),
-        ["gate-rows.yml rows: reads runs without `actions: read`"]
-    );
-    assert_eq!(
-        with("debrief-fuzz.yml", both, ""),
+        with("debrief-fuzz.yml", &format!("{gate}{both}"), gate),
         ["debrief-fuzz.yml gate: reads runs without `actions: read`"]
     );
     let template = with("template bench-nightly.yml", both, "");
@@ -217,15 +214,6 @@ fn each_fault_is_seen_in_the_real_workflows() {
         .iter()
         .filter(|f| f.contains(": grants less than ") && f.ends_with("actions: read"));
     assert!(calls.count() > 1, "{weekly:?}");
-    let call = format!("{both}    uses: ./.gitea/workflows/ci.yml\n");
-    let caller = with("dyno-release.yml", &call, "    uses: ./.gitea/workflows/ci.yml\n");
-    assert!(
-        !caller.is_empty()
-            && caller
-                .iter()
-                .all(|f| f.starts_with("dyno-release.yml gates: grants less than ") && f.ends_with("actions: read")),
-        "{caller:?}"
-    );
     let called = with("setup-windows-tests.yml", "\n  contents: read\n", "\n  contents: write\n");
     assert!(called.iter().any(|f| f.ends_with("releases: write")), "{called:?}");
 }
@@ -308,18 +296,18 @@ fn an_unknown_form_is_a_finding() {
             "cannot be read: ./tools/not-there",
         ),
         (
-            "dyno-release.yml",
+            "weekly-apps.yml",
             call,
             "    uses: someone/flows/.gitea/workflows/x.yml@v1\n",
             "called workflow cannot be read",
         ),
         (
-            "dyno-release.yml",
+            "weekly-apps.yml",
             call,
             "    uses: ./.gitea/workflows/not-there.yml\n",
             "called workflow cannot be read",
         ),
-        ("dyno-release.yml", call, "    uses: [x]\n", "called workflow cannot be read"),
+        ("weekly-apps.yml", call, "    uses: [x]\n", "called workflow cannot be read"),
         ("action setup-rust", "\nruns:\n", "\nruns:\n  <<: { x: y }\n", "merge key"),
         (
             "action setup-rust",

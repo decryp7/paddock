@@ -53,6 +53,10 @@ fn credential_problems(doc: &Yaml) -> Vec<String> {
     p
 }
 
+fn page_job() -> Yaml {
+    Yaml::String("run-page".into())
+}
+
 /// What is wrong with the wiring of `text`; empty when it is right.
 fn problems(text: &str) -> Vec<String> {
     let doc = &YamlLoader::load_from_str(text).unwrap()[0];
@@ -71,7 +75,11 @@ fn problems(text: &str) -> Vec<String> {
     if !doc["run-name"].as_str().is_some_and(|r| r.contains("inputs.dispatch_id")) {
         p.push("run-name does not show the dispatch_id (the tool finds its run by it)".into());
     }
-    let jobs = doc["jobs"].as_hash().cloned().unwrap_or_default();
+    let mut jobs = doc["jobs"].as_hash().cloned().unwrap_or_default();
+    // The job that makes the run's page calls a workflow of its own (workflow_steps.rs holds its form); the report leaves it out by its name.
+    if jobs.remove(&page_job()).is_none() {
+        p.push("no job makes the run's page".into());
+    }
     if jobs.len() != 1 {
         p.push(format!("{} jobs; the report reads exactly one", jobs.len()));
     }
@@ -364,19 +372,12 @@ fn step_script(text: &str, job: Option<&str>, step: &str) -> Option<String> {
 }
 
 /// What is wrong with one leg's script; empty when it takes its build flags from the contract and names none of its own.
-fn leg_problems(script: &str, workspace: &str, with_config: bool) -> Vec<String> {
+fn leg_problems(script: &str, workspace: &str) -> Vec<String> {
     let mut p = Vec::new();
     let call = format!("ci nextest-args --workspace {workspace}");
     let calls: Vec<&str> = script.lines().filter(|l| l.contains("ci nextest-args")).collect();
     match calls.as_slice() {
-        [line] if line.contains(&call) => {
-            if line.contains("--with-config") != with_config {
-                p.push(format!(
-                    "its call {} --with-config: {line}",
-                    if with_config { "lacks" } else { "has" }
-                ));
-            }
-        }
+        [line] if line.contains(&call) => {}
         [line] => p.push(format!("its `ci nextest-args` names another workspace than {workspace}: {line}")),
         other => p.push(format!(
             "{} `ci nextest-args` calls; one gives the leg its build flags",
@@ -415,25 +416,36 @@ fn all_leg_problems(read: impl Fn(&str) -> String) -> Vec<String> {
             continue;
         };
         let run_test = file.ends_with(WORKFLOW);
-        for p in leg_problems(&script, ws, run_test) {
+        for p in leg_problems(&script, ws) {
             out.push(format!("{file} {step:?}: {p}"));
         }
         if run_test {
-            let line = script.lines().find(|l| l.contains("cargo nextest run")).unwrap_or_default();
-            // CI runs a named selection over the whole workspace (the crates leg's and app-gates' rerun paths), so run-test does too.
-            if !line.contains("--workspace") {
-                out.push(format!(
-                    "{file}: its nextest run does not cover the whole workspace (--workspace), as CI's selections do"
-                ));
-            }
-            // It prints passing tests' output and uploads it, so the tests must not see the credential `./dev` downloads with. The runner's
-            // cache token, which is in every step, is emptied in the step's env ([`problems`]).
-            for name in paddock_dev::ci_run::JOB_ENV_DROPPED
-                .into_iter()
-                .filter(|n| *n != "ACTIONS_RUNTIME_TOKEN")
+            // The run, and the list that is made before it: nextest starts the test programs for both.
+            for line in script
+                .lines()
+                .filter(|l| l.contains("cargo nextest ") && !l.trim_start().starts_with('#'))
             {
-                if !line.contains(&format!("env -u {name} ")) && !line.contains(&format!(" -u {name} ")) {
-                    out.push(format!("{file}: its tests see {name}; run nextest through `env -u {name}`"));
+                // CI runs a named selection over the whole workspace (the crates leg's and app-gates' rerun paths), so run-test does too.
+                if !line.contains("--workspace ") {
+                    out.push(format!(
+                        "{file}: its nextest command does not cover the whole workspace (--workspace), as CI's selections do"
+                    ));
+                }
+                if !line.contains("\"${nextest_args[@]}\"") {
+                    out.push(format!(
+                        "{file}: the workspace's flags (nextest_args) reach no cargo command here: {}",
+                        line.trim()
+                    ));
+                }
+                // It prints passing tests' output and uploads it, so the tests must not see the credential `./dev` downloads with. The
+                // runner's cache token, which is in every step, is emptied in the step's env ([`problems`]).
+                for name in paddock_dev::ci_run::JOB_ENV_DROPPED
+                    .into_iter()
+                    .filter(|n| *n != "ACTIONS_RUNTIME_TOKEN")
+                {
+                    if !line.contains(&format!(" -u {name} ")) {
+                        out.push(format!("{file}: its tests see {name}; run nextest through `env -u {name}`"));
+                    }
                 }
             }
         }
@@ -445,6 +457,96 @@ fn read_real(file: &str) -> String {
     std::fs::read_to_string(repo_root().join(file)).unwrap().replace("\r\n", "\n")
 }
 
+/// What is wrong with the list that `ci run-test --new` reads ([`paddock_dev::nextest_list`]): it is made before the tests run, of the same
+/// workspace, flags, profile and filter, into the file that the tool looks for, and a list that fails ends the step.
+fn list_problems(text: &str) -> Vec<&'static str> {
+    let tests = step_script(text, Some("run-test"), "Tests (stress)").unwrap();
+    let lines: Vec<&str> = tests.lines().collect();
+    let at = |what: &str| lines.iter().position(|l| l.contains(what) && !l.trim_start().starts_with('#'));
+    let (Some(list), Some(run)) = (at("cargo nextest list"), at("cargo nextest run")) else {
+        return vec!["no list, or no run"];
+    };
+    let to = format!(
+        "> \"$RUNNER_TEMP/run-test-results/{}\" || {{",
+        paddock_dev::ci_runs::run_test::LISTED
+    );
+    let mut out = Vec::new();
+    for (what, good) in [
+        ("the list is made after the run", list < run),
+        (
+            "another file, or a failure goes on",
+            lines[list].contains(&to) && lines[list].contains("exit 1; }"),
+        ),
+        ("not JSON", lines[list].contains("--message-format json")),
+    ] {
+        if !good {
+            out.push(what);
+        }
+    }
+    for same in [
+        "--workspace ",
+        "${nextest_args[@]+\"${nextest_args[@]}\"}",
+        "--profile ci",
+        "--locked",
+        "-E \"$FILTER\"",
+        "-u PADDOCK_DEV_TOKEN",
+        "-u BUILD_INPUTS_TOKEN",
+    ] {
+        if !lines[list].contains(same) || !lines[run].contains(same) {
+            out.push("the list and the run differ");
+        }
+    }
+    // Between them the run, and only the run, is held to what may run on the user's own Mac.
+    let join = r#"[ -z "$MAY_RUN" ] || FILTER="($FILTER) & ($MAY_RUN)""#;
+    if !(list + 1..run).any(|i| lines[i].trim() == join) {
+        out.push("the run is not held to what may run");
+    }
+    let doc = &YamlLoader::load_from_str(text).unwrap()[0];
+    let steps = doc["jobs"]["run-test"]["steps"].as_vec().unwrap();
+    let step = steps.iter().find(|s| s["name"].as_str() == Some("Tests (stress)")).unwrap();
+    if step["env"]["MAY_RUN"].as_str() != Some("${{ inputs.may_run }}") {
+        out.push("MAY_RUN is not the input");
+    }
+    out
+}
+
+#[test]
+fn the_list_of_what_a_system_built_is_made_as_the_run_is() {
+    let w = workflow();
+    assert_eq!(list_problems(&w), Vec::<&str>::new());
+    let line = w.lines().find(|l| l.contains("cargo nextest list")).unwrap();
+    for (from, to, want) in [
+        ("listed.json", "tests.json", "another file, or a failure goes on"),
+        ("exit 1; }", "true; }", "another file, or a failure goes on"),
+        (" --message-format json", "", "not JSON"),
+        (" --profile ci", "", "the list and the run differ"),
+        ("-E \"$FILTER\"", "", "the list and the run differ"),
+    ] {
+        let broken = w.replace(line, &line.replace(from, to));
+        assert_ne!(broken, w, "{from}");
+        assert_eq!(list_problems(&broken), [want], "{from}");
+    }
+    assert_eq!(list_problems(&w.replace(line, "")), ["no list, or no run"]);
+    let join = w.lines().find(|l| l.contains("FILTER=\"($FILTER)")).unwrap();
+    for broken in [
+        w.replace(join, ""),
+        w.replace(join, "").replacen(line, &format!("{join}\n{line}"), 1),
+    ] {
+        assert_eq!(list_problems(&broken), ["the run is not held to what may run"]);
+    }
+    let wired = "MAY_RUN: ${{ inputs.may_run }}\n          ACTIONS_RUNTIME_TOKEN";
+    let unwired = w.replace(wired, "OTHER: ''\n          ACTIONS_RUNTIME_TOKEN");
+    assert_eq!(list_problems(&unwired), ["MAY_RUN is not the input"]);
+}
+
+/// The step whose failure alone lets a run be "not green only because tests could not look" is one that the job has, and the only one that
+/// reads which could not.
+#[test]
+fn the_step_that_goes_red_for_a_blind_test_has_the_name_that_the_tool_looks_for() {
+    let step = step_script(&workflow(), Some("run-test"), paddock_dev::ci_runs::run_test::COLLECT_STEP).unwrap();
+    assert!(step.contains("--not-measured"), "{step}");
+}
+
 #[test]
 fn run_test_and_every_ci_test_leg_take_the_build_flags_from_the_workspace_contract() {
     assert_eq!(all_leg_problems(read_real), Vec::<String>::new());
@@ -453,7 +555,7 @@ fn run_test_and_every_ci_test_leg_take_the_build_flags_from_the_workspace_contra
 #[test]
 fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
     // Positive controls (ER-33): each break of the real files is seen.
-    let cases: [(&str, &str, &str, &str); 5] = [
+    let cases: [(&str, &str, &str, &str); 4] = [
         // The defect of run 10955: run-test builds without the contract's flags.
         (
             ".gitea/workflows/run-test.yml",
@@ -475,8 +577,6 @@ fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
             "--workspace crates",
             "another workspace",
         ),
-        // run-test without the config file an app's leg gets from the plan.
-        (".gitea/workflows/run-test.yml", " --with-config", "", "lacks --with-config"),
         // run-test's tests see the download credential.
         (
             ".gitea/workflows/run-test.yml",
@@ -498,18 +598,9 @@ fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
 fn the_contract_gives_each_workspace_its_build_flags() {
     use paddock_dev::ci_run::contract::nextest_args;
     let root = repo_root();
-    assert_eq!(nextest_args(&root, "crates", false).unwrap(), ["--all-features"]);
-    assert_eq!(nextest_args(&root, "tools/paddock-dev", false).unwrap(), Vec::<String>::new());
-    // A demo's tests run under the shared nextest configuration its contract names, relative to its workspace folder.
-    assert_eq!(
-        nextest_args(&root, "apps/shell-demo/src-tauri", true).unwrap(),
-        ["--config-file", "../../../crates/.config/nextest-demos.toml"]
-    );
-    assert_eq!(
-        nextest_args(&root, "apps/shell-demo/src-tauri", false).unwrap(),
-        Vec::<String>::new()
-    );
-    assert!(nextest_args(&root, "../outside", false).is_err());
+    assert_eq!(nextest_args(&root, "crates").unwrap(), ["--all-features"]);
+    assert_eq!(nextest_args(&root, "tools/paddock-dev").unwrap(), Vec::<String>::new());
+    assert!(nextest_args(&root, "../outside").is_err());
 }
 
 /// The crate-coverage query (C37's member-tested half) reads the workflow text: a leg that splices the contract's flags reads with them in
@@ -629,16 +720,18 @@ fn the_collect_step_goes_through_the_one_reader_after_the_input_check() {
     }
 }
 
-/// Two systems of one branch run side by side (`ci run-test --new` dispatches Linux and Windows for one ref): the concurrency group names the
-/// system input, so the Linux run does not wait behind the Windows run (runs 11261 behind 11260), and a queued run is never cancelled for
-/// another. The command finds its run by the `dispatch_id` token it sent, not by the ref, so one run per ref is not assumed (ER-51).
+/// Runs of one branch stand side by side (`ci run-test --new` starts several for one ref): the concurrency group names the system and the
+/// run's own token, so no run waits behind another (runs 11261 behind 11260) and a queued one is never dropped for a later one. A run from the
+/// web page has no token: it shares the group of its branch and system. The command finds its run by the `dispatch_id` token it sent, not by the ref, so one run per ref is not assumed (ER-51).
 #[test]
-fn the_concurrency_group_names_the_system_and_never_cancels_a_run() {
+fn the_concurrency_group_names_the_system_and_the_run_and_never_cancels_a_run() {
     let docs = YamlLoader::load_from_str(&workflow()).unwrap();
     let c = &docs[0]["concurrency"];
     let group = c["group"].as_str().expect("a concurrency group");
-    assert!(group.contains("github.ref"), "{group}");
-    assert!(group.contains("inputs.os"), "the system is in the group: {group}");
+    assert_eq!(
+        group,
+        "${{ github.workflow }}-${{ github.ref }}-${{ inputs.os }}-${{ inputs.dispatch_id }}"
+    );
     assert_eq!(c["cancel-in-progress"].as_bool(), Some(false));
 }
 
@@ -701,9 +794,13 @@ fn rehearsal_problems(text: &str) -> Vec<String> {
         }),
         "the proof runs in every rehearsal",
     );
-    let mut all = Vec::new();
-    strings(doc, &mut all);
-    let others: Vec<String> = all.iter().flat_map(|s| other_secrets(s)).collect();
+    let (mut all, mut page) = (Vec::new(), Vec::new());
+    let mut rest = doc.as_hash().cloned().unwrap_or_default();
+    if let Some(Yaml::Hash(jobs)) = rest.get_mut(&Yaml::String("jobs".into())) {
+        strings(&jobs.remove(&page_job()).unwrap_or(Yaml::BadValue)["secrets"], &mut page);
+    }
+    strings(&Yaml::Hash(rest), &mut all);
+    let others: Vec<String> = all.iter().chain(&page).flat_map(|s| other_secrets(s)).collect();
     want(
         others.is_empty(),
         &format!("only the job's three secrets are named, not {others:?}"),
@@ -826,7 +923,7 @@ fn the_store_is_the_one_that_dev_reads_and_mains_ci_writes() {
     }
 }
 
-/// Main's tool reaches every `./dev` of the job, and a measurement branch without it stops before anything of the branch runs.
+/// Main's tool reaches every `./dev` of the job. A measurement branch without it stops here, and `dev` itself refuses it in every step.
 #[cfg(unix)]
 #[test]
 fn a_measurement_branch_without_mains_tool_stops_at_the_input_check() {
@@ -840,6 +937,7 @@ fn a_measurement_branch_without_mains_tool_stops_at_the_input_check() {
             "Check the inputs",
             "unused",
             &[
+                ("OS", "linux"),
                 ("WORKSPACE", "crates"),
                 ("STRESS", "1"),
                 ("FILTER", "test(=a)"),
@@ -854,11 +952,89 @@ fn a_measurement_branch_without_mains_tool_stops_at_the_input_check() {
     assert!(check("refs/heads/fix/x", "").0);
 }
 
+/// What starts on the user's own Mac is decided by the machine, not by how the input is spelled, before anything of the branch is there.
+#[cfg(unix)]
+#[test]
+fn the_first_step_decides_what_may_start_on_the_mac() {
+    let steps = YamlLoader::load_from_str(&workflow()).unwrap()[0]["jobs"]["run-test"]["steps"].clone();
+    assert_eq!(steps[0]["name"].as_str(), Some("Check the machine"));
+    // Only on Windows is it left out, and by the runner, not by the input.
+    assert_eq!(steps[0]["if"].as_str(), Some("runner.os != 'Windows'"));
+    let good = [
+        ("OS", "macos"),
+        ("RUNNER_OS", "macOS"),
+        ("GITHUB_REF", "refs/heads/fix/x"),
+        ("GITHUB_SHA", "ab12"),
+        ("MAY_RUN", "none()"),
+        ("MAY_RUN_AT", "ab12"),
+    ];
+    let with = |changes: &[(&'static str, &'static str)]| {
+        let mut env = good.to_vec();
+        for (k, v) in changes {
+            env.retain(|(name, _)| name != k);
+            env.push((k, v));
+        }
+        run_step("Check the machine", "unused", &env)
+    };
+    assert_eq!(with(&[]), (true, String::new()));
+    let refused = |changes: &[(&'static str, &'static str)], want: &str| {
+        let (ok, said) = with(changes);
+        assert!(!ok && said.contains(want) && said.contains("Next: "), "{changes:?}: {said}");
+    };
+    // The three words and no other spelling, on every machine; a machine that says nothing about itself counts as the Mac.
+    for machine in ["macOS", "Linux", ""] {
+        for os in ["macOS", "MACOS", "macos ", "", "Linux", "ubuntu-latest"] {
+            refused(&[("RUNNER_OS", machine), ("OS", os)], "written exactly so");
+        }
+    }
+    for (machine, os) in [("macOS", "linux"), ("macOS", "windows"), ("", "linux")] {
+        refused(&[("RUNNER_OS", machine), ("OS", os)], "the run is for");
+    }
+    for git_ref in ["refs/heads/measure/x", "refs/heads/trial/measure/x"] {
+        refused(&[("GITHUB_REF", git_ref)], "the item's own branch");
+        refused(&[("GITHUB_REF", git_ref), ("RUNNER_OS", "")], "user's own Mac");
+        assert!(with(&[("GITHUB_REF", git_ref), ("RUNNER_OS", "Linux"), ("OS", "linux")]).0);
+    }
+    refused(&[("MAY_RUN", "")], "'ci run-test --os macos'");
+    // The list is of one commit, and the run is of the branch as it is when the job starts.
+    for at in ["", "cd34"] {
+        refused(&[("MAY_RUN_AT", at)], "git fetch origin");
+    }
+    refused(&[("MAY_RUN_AT", ""), ("GITHUB_SHA", "")], "read at commit");
+    for (machine, os) in [("Linux", "linux"), ("Windows", "windows")] {
+        assert!(with(&[("RUNNER_OS", machine), ("OS", os), ("MAY_RUN", ""), ("MAY_RUN_AT", "")]).0);
+    }
+}
+
+/// The check that Windows has too, where the first step doesn't run.
+#[cfg(unix)]
+#[test]
+fn the_input_check_takes_the_three_systems_as_they_are_written() {
+    let check = |os: &str| {
+        let env = [
+            ("OS", os),
+            ("WORKSPACE", "crates"),
+            ("STRESS", "1"),
+            ("FILTER", "test(=a)"),
+            ("GITHUB_REF", "refs/heads/fix/x"),
+        ];
+        run_step("Check the inputs", "unused", &env)
+    };
+    for os in ["linux", "macos", "windows"] {
+        assert!(check(os).0, "{os}");
+    }
+    for os in ["Windows", "WINDOWS", "windows ", "macOS", ""] {
+        let (ok, said) = check(os);
+        assert!(!ok && said.contains("written exactly so"), "{os}: {said}");
+    }
+}
+
 /// A rehearsal that was asked for and did not reach the job's environment, or runs on a real tag, stops before anything else.
 #[cfg(unix)]
 #[test]
 fn the_input_check_refuses_a_rehearsal_that_is_none_and_one_on_a_tag() {
     let base = [
+        ("OS", "linux"),
         ("WORKSPACE", "crates"),
         ("STRESS", "1"),
         ("FILTER", "test(=a)"),

@@ -18,8 +18,7 @@ use paddock_env::not_measured::{GROUP_VAR, Record, append, path_from_env};
 use std::path::Path;
 
 /// The next step a record names when the caller gives none.
-pub const DEFAULT_NEXT: &str =
-    "make the test's precondition true (it is named above) and run the test again";
+pub const DEFAULT_NEXT: &str = "give the test what it needs, then run it again";
 
 /// The line a test prints for a record.
 #[must_use]

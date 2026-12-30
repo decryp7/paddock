@@ -1,0 +1,28 @@
+2026-12-09T22:00:40.4190416Z Job: fuzz
+2026-12-09T22:00:41.3067721Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T22:00:52.6694959Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T22:01:06.0101248Z ::group::Run ./.paddock/.gitea/actions/setup-rust
+2026-12-09T22:01:06.0200876Z ::group::Run set -euo pipefail
+2026-12-09T22:01:33.2074012Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-09T22:01:33.2149850Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-09T22:01:33.2849672Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-09T22:01:33.3824107Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/workspace/example/paddock/.paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-09T22:05:00.4797779Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-09T22:05:00.5903266Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-09T22:05:00.7018524Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-12-09T22:05:01.6376233Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-09T22:05:04.1339469Z ::group::Run ./.gitea/actions/cache-report
+2026-12-09T22:05:04.1436044Z ::group::Run r="/workspace/example/paddock/.gitea/actions/cache-report/../../../conformance/ci/cache-report.sh"
+2026-12-09T22:05:04.3435121Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-09T22:05:04.6291161Z ::group::Run ./.gitea/actions/cache-report
+2026-12-09T22:05:04.6357814Z ::group::Run r="/workspace/example/paddock/.gitea/actions/cache-report/../../../conformance/ci/cache-report.sh"
+2026-12-09T22:05:04.7344519Z ::group::Run command -v cargo-fuzz || cargo install cargo-fuzz --locked
+2026-12-09T22:05:04.7904495Z ::group::Run cargo fuzz build
+2026-12-09T22:05:06.4983045Z ::group::Run failed=()
+2026-12-09T22:07:07.8678574Z ::group::Run {
+2026-12-09T22:07:08.2552882Z Success - Post actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-09T22:07:08.4360106Z Success - Post actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-09T22:07:08.6233007Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T22:07:08.8042514Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T22:07:08.8043453Z Cleaning up container for job fuzz (shard 1)
+2026-12-09T22:07:09.4322149Z Job succeeded

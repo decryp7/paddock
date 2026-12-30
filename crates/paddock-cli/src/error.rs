@@ -46,10 +46,25 @@ impl CliError {
         CliError::new(Exit::Interrupted, message)
     }
 
-    /// Adds the next step.
-    pub fn with_hint(mut self, hint: impl Into<String>) -> CliError {
+    /// Adds the next step, unless there is one: the hint nearest to the cause knows best, and an outer one only fills a gap.
+    pub fn with_hint(self, hint: impl Into<String>) -> CliError {
+        if self.hint.is_empty() {
+            self.with_hint_instead(hint)
+        } else {
+            self
+        }
+    }
+
+    /// Puts this next step in place of one from below: for a caller that knows a better way out than the place that failed.
+    pub fn with_hint_instead(mut self, hint: impl Into<String>) -> CliError {
         self.hint = hint.into();
         self
+    }
+
+    /// Names one more way out after the next step from below: for a caller with a flag or a setting of its own.
+    pub fn with_another_hint(self, hint: &str) -> CliError {
+        let both = format!("{} {hint}", self.hint);
+        self.with_hint_instead(both.trim_start())
     }
 
     /// The text for standard error: the message, then the hint on the same paragraph.
@@ -87,5 +102,35 @@ mod tests {
             "Pitwall is not running. Start the app, then try again."
         );
         assert_eq!(CliError::failure("boom").to_string(), "boom");
+    }
+
+    #[test]
+    fn the_hint_nearest_to_the_cause_stays() {
+        let from_below = CliError::failure("a.toml cannot be read.").with_hint("Make it readable.");
+        assert_eq!(
+            from_below.clone().with_hint("Run it in a clone.").text(),
+            "a.toml cannot be read. Make it readable."
+        );
+        assert_eq!(
+            from_below
+                .clone()
+                .with_another_hint("Or pass --file.")
+                .text(),
+            "a.toml cannot be read. Make it readable. Or pass --file."
+        );
+        assert_eq!(
+            CliError::failure("No.").with_another_hint("Ask.").hint,
+            "Ask."
+        );
+        assert_eq!(
+            from_below.with_hint_instead("Pass --file.").text(),
+            "a.toml cannot be read. Pass --file."
+        );
+        assert_eq!(
+            CliError::failure("No.")
+                .with_hint("Run it in a clone.")
+                .text(),
+            "No. Run it in a clone."
+        );
     }
 }

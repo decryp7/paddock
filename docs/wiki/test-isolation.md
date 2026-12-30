@@ -24,4 +24,4 @@ not restated. Status as of origin/main `233c1339b`. Steward-log citations are `m
 - Waits in the product and in tests are designed in [ADR 0031](../adr/0031-patience-not-wall-clocks.md).
 
 ## See also
-[ci-and-runners](ci-and-runners.md), [process-starts](process-starts.md), [open-decisions](open-decisions.md).
+[ci-and-runners](ci-and-runners.md), [process-starts](process-starts.md).

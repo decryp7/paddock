@@ -14,5 +14,10 @@ pub(crate) struct Args {
 }
 
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
-    Flow::Exit(ci_old_versions::run(&args.inner, io.out, io.err))
+    Flow::Exit(ci_old_versions::run(
+        &args.inner,
+        &crate::check::undone::older_versions,
+        io.out,
+        io.err,
+    ))
 }

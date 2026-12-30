@@ -11,8 +11,11 @@ areas = [
   "crates/paddock-chromium/tests/",
   "crates/paddock-run/",
 ]
-# The same for shipped code: what ends a wait after a time says why there (`// clock: matter — <why>`).
+# The same for shipped code: what ends a wait after a time says why there (`// clock: matter — <why>`): what follows
+# when the time is over. "Failed" is no answer to that.
 product_areas = [
+  "crates/devkit-build-sweep/",
+  "crates/devkit-next/",
   "crates/devkit-roadmap/",
   "crates/paddock-git/",
   "crates/paddock-proc/",

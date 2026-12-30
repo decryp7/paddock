@@ -10,11 +10,13 @@
 use super::key::RunnerClass;
 use super::store::{Lookup, Record, Store, StoreError, rel_path};
 use crate::curl_config;
+use crate::log_text::or_warn;
 use paddock_ci_config::settings::sccache::{TestCacheAddress, test_cache_address, test_cache_key};
 use paddock_ci_config::settings::{EnvMap, Settings};
+use paddock_env::{There, there};
 use paddock_proc::{Limits, run_bounded_with_input};
 use paddock_secrets::Secret;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The bucket of the test-result records: the one name local runs and CI use.
@@ -131,6 +133,7 @@ impl S3Store {
                 &format!("{}:{}", self.keys.0.expose(), self.keys.1.expose()),
             ));
             let secs = request_secs.unwrap_or(if *method == "GET" { REQUEST_SECS } else { WRITE_REQUEST_SECS });
+            // clock: matter — a record that is not there in time is left out, and the tests run
             out.push_str(&format!("connect-timeout = {secs}\nmax-time = {secs}\nsilent\nshow-error\n"));
             out.push_str(&curl_config::line("output", &file.display().to_string()));
             out.push_str(&format!("write-out = \"{write_out}\\n\"\n"));
@@ -168,15 +171,8 @@ impl S3Store {
             (PARALLEL, CALL_SECS)
         };
         let (success, stdout, stderr) = self.curl(blocks, parallel, call_secs, WRITE_OUT, None)?;
-        let why = || self.mask(&format!("curl failed: {}", stderr.trim().chars().take(200).collect::<String>()));
-        let done = parse_done(&stdout);
-        if success {
-            return Ok((done?, None));
-        }
-        match done {
-            Ok(d) if d.len() == blocks.len() => Ok((d, Some(why()))),
-            _ => Err(StoreError(why())),
-        }
+        let why = self.mask(&format!("curl failed: {}", stderr.trim().chars().take(200).collect::<String>()));
+        each_of(parse_done(&stdout), blocks.len(), (!success).then_some(why))
     }
 
     /// One curl run over `blocks`: whether it exited 0, its standard output and its standard error (keys masked). `Err` when curl did not
@@ -215,6 +211,37 @@ impl S3Store {
     }
 }
 
+/// What a curl run says about its `asked` requests: `done` is what it printed, `failed` its own words when it exited non-zero.
+fn each_of(done: Result<Vec<(u16, String)>, StoreError>, asked: usize, failed: Option<String>) -> Result<Each, StoreError> {
+    let Some(why) = failed else { return Ok((done?, None)) };
+    match done {
+        Ok(d) if d.len() == asked => Ok((d, Some(why))),
+        Ok(d) => Err(StoreError(format!("{why}; it answered for {} of {asked} requests", d.len()))),
+        Err(unread) => Err(StoreError(format!("{why}; {unread}"))),
+    }
+}
+
+/// Removes a scratch file of a transfer. One that stays is said: it lies in this store's own scratch folder.
+pub(super) fn discard(file: &Path) {
+    match there(std::fs::remove_file(file)) {
+        There::Yes(()) | There::No => {}
+        There::NotKnown(why) => crate::log_text::eline(&format!("::warning::test-cache: the scratch file {} stays: {why}", file.display())),
+    }
+}
+
+/// The body that curl wrote to `file`; an answer without a body makes no file.
+pub(super) fn body_of(file: &Path) -> Result<String, StoreError> {
+    match there(std::fs::read(file)) {
+        // Of bytes that are no text nobody can use any: no record, no listing.
+        There::Yes(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        There::No => Ok(String::new()),
+        There::NotKnown(why) => Err(StoreError(format!(
+            "the store's answer in {} cannot be read: {why}",
+            file.display()
+        ))),
+    }
+}
+
 /// The store answered, or not one request of these was: a fact of the step ([`crate::facts`]).
 fn told<E>(tries: usize, begun: std::time::Instant, codes: &[Result<u16, E>]) {
     if !codes.is_empty() {
@@ -237,7 +264,7 @@ impl Store for S3Store {
             .collect();
         let codes = fetch_retrying(&blocks, &mut |b| self.run_each(b), &WRITE_RETRY_WAITS, &std::thread::sleep);
         for &i in &todo {
-            let _ = std::fs::remove_file(self.body_path(i));
+            discard(&self.body_path(i));
         }
         let mut codes = codes.into_iter();
         let mut deleted: Vec<Option<Result<(), StoreError>>> = (0..lookups.len()).map(|_| None).collect();
@@ -279,9 +306,7 @@ impl Store for S3Store {
             .zip(codes)
             .enumerate()
             .map(|(i, (l, code))| match code? {
-                200 => Ok(std::fs::read_to_string(self.body_path(i))
-                    .ok()
-                    .and_then(|t| Record::parse(&t, &l.key, &l.target, &l.class))),
+                200 => Ok(Record::parse(&body_of(&self.body_path(i))?, &l.key, &l.target, &l.class)),
                 404 => Ok(None),
                 other => Err(StoreError(format!(
                     "the store answered {other} for a record (credentials, bucket or a down server)"
@@ -289,7 +314,7 @@ impl Store for S3Store {
             })
             .collect();
         for i in 0..lookups.len() {
-            let _ = std::fs::remove_file(self.body_path(i));
+            discard(&self.body_path(i));
         }
         out
     }
@@ -315,9 +340,9 @@ impl S3Store {
         let up = |i: usize| self.scratch.join(format!("{}-up-{i}", std::process::id()));
         let mut blocks = Vec::new();
         for (i, r) in records.iter().enumerate() {
-            if let Err(e) = std::fs::write(up(i), serde_json::to_string(&r.json()).unwrap_or_default()) {
+            if let Err(e) = std::fs::write(up(i), r.json().to_string()) {
                 for j in 0..i {
-                    let _ = std::fs::remove_file(up(j));
+                    discard(&up(j));
                 }
                 return all_fail(StoreError(format!("{} cannot be written: {e}", up(i).display())));
             }
@@ -338,8 +363,8 @@ impl S3Store {
         let codes = fetch_retrying(&blocks, &mut counted, waits, sleep);
         told(tries, begun, &codes);
         for i in 0..records.len() {
-            let _ = std::fs::remove_file(up(i));
-            let _ = std::fs::remove_file(self.body_path(i));
+            discard(&up(i));
+            discard(&self.body_path(i));
         }
         codes
             .into_iter()
@@ -369,13 +394,13 @@ impl S3Store {
         std::fs::create_dir_all(&self.scratch).map_err(|e| StoreError(format!("{} cannot be made: {e}", self.scratch.display())))?;
         let out = self.scratch.join(format!("{}-{tag}", std::process::id()));
         let done = self.run(&[(self.url(rel), out.clone(), up.map(PathBuf::from), method)]);
-        let body = std::fs::read_to_string(&out).unwrap_or_default();
-        let _ = std::fs::remove_file(&out);
+        let body = body_of(&out);
+        discard(&out);
         let (code, _) = done?
             .into_iter()
             .next()
             .ok_or_else(|| StoreError("curl reported no transfer".into()))?;
-        Ok((code, body))
+        Ok((code, body?))
     }
 
     /// Deletes the objects under `rels` (paths below the bucket); a missing object is fine (S3 answers 204).
@@ -387,7 +412,7 @@ impl S3Store {
             .collect();
         let done = self.run(&blocks);
         for i in 0..rels.len() {
-            let _ = std::fs::remove_file(self.body_path(i));
+            discard(&self.body_path(i));
         }
         match done?.iter().find(|(c, _)| !(200..300).contains(c)) {
             Some((c, _)) => Err(StoreError(format!("the store answered {c} to a delete"))),
@@ -401,18 +426,20 @@ impl S3Store {
         std::fs::create_dir_all(&self.scratch).map_err(|e| StoreError(format!("{} cannot be made: {e}", self.scratch.display())))?;
         let out = self.scratch.join(format!("{}-list", std::process::id()));
         let done = self.run(&[(url, out.clone(), None, "GET")]);
-        let body = std::fs::read_to_string(&out).unwrap_or_default();
-        let _ = std::fs::remove_file(&out);
+        let body = body_of(&out);
+        discard(&out);
         match done?.first() {
-            Some((200, _)) => Ok(body
-                .split("<Key>")
-                .skip(1)
-                .filter_map(|p| p.split("</Key>").next())
-                .map(str::to_string)
-                .collect()),
+            Some((200, _)) => {
+                let body = body?;
+                if !body.contains("<ListBucketResult") {
+                    return Err(StoreError("the store's answer to a listing holds no listing".into()));
+                }
+                let keys = body.split("<Key>").skip(1).filter_map(|p| p.split("</Key>").next());
+                Ok(keys.map(str::to_string).collect())
+            }
             Some((c, _)) => Err(StoreError(format!(
                 "the store answered {c} to a listing{}",
-                crate::local_sccache::s3_error(&body)
+                body.map_or_else(|why| format!("; {why}"), |b| crate::local_sccache::s3_error(&b))
             ))),
             None => Err(StoreError("curl reported no transfer".into())),
         }
@@ -447,9 +474,12 @@ impl S3Store {
             })
         })();
         if result.is_err() {
-            let _ = self.delete_many_rels(std::slice::from_ref(&rel));
+            or_warn(
+                self.delete_many_rels(std::slice::from_ref(&rel)),
+                &format!("test-cache: whether the probe's object {rel} is gone is not known"),
+            );
         }
-        let _ = std::fs::remove_file(&up);
+        discard(&up);
         result
     }
 }
@@ -546,6 +576,32 @@ mod config_tests {
             ),
             scratch: PathBuf::from(scratch),
         }
+    }
+
+    /// A curl that failed says so, and beside it what its answers lack: one alone doesn't lead to the cause.
+    #[test]
+    fn a_failed_curl_says_what_it_said_and_what_is_missing() {
+        let one = || vec![(200, "a".to_string())];
+        let failed = || Some("curl failed: (28) timeout".to_string());
+        assert_eq!(each_of(Ok(one()), 1, None).unwrap(), (one(), None));
+        assert_eq!(each_of(Ok(one()), 1, failed()).unwrap(), (one(), failed()));
+        let err = |done| each_of(done, 2, failed()).unwrap_err().0;
+        assert_eq!(err(Ok(one())), "curl failed: (28) timeout; it answered for 1 of 2 requests");
+        assert_eq!(err(parse_done("no answer")), "curl failed: (28) timeout; curl said \"no answer\"");
+        assert!(each_of(parse_done("no answer"), 1, None).is_err());
+    }
+
+    /// A scratch file that stays is said; one that was never made is not.
+    #[test]
+    fn a_scratch_file_that_stays_is_said() {
+        let d = tempfile::tempdir().unwrap();
+        let said = |file: &Path| crate::log_text::heard(|| discard(file)).1;
+        assert_eq!(said(&d.path().join("none")), "");
+        let folder = said(d.path());
+        assert!(
+            folder.contains("::warning::test-cache: the scratch file") && folder.contains("stays"),
+            "{folder}"
+        );
     }
 
     /// Run 9265: on the Windows runner the scratch folder is `D:\a\_temp\...`; curl drops a backslash before a letter and reads `\t` and `\r`

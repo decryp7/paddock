@@ -6,6 +6,7 @@ use super::note::{Note, check_owner, format_utc, now_secs};
 use super::owners::{Claim, OwnerError, OwnerMap, OwnerStore, same_path};
 use super::procs;
 use crate::git::{Git, GitError};
+use crate::kept_names::{For, Kept};
 use paddock_ci_config::settings::{PADDOCK_AGENT_ID, PADDOCK_AGENT_TYPE, PADDOCK_WORKTREE_ROOT};
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
@@ -228,22 +229,30 @@ pub fn check_name(name: &str) -> Result<(), CliError> {
 }
 
 /// Where the worktree root comes from: `--root`, then git config `paddock.worktreeRoot`, then `PADDOCK_WORKTREE_ROOT`.
-pub fn resolve_root(repo: &Repo, arg: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Result<std::path::PathBuf, CliError> {
+pub fn resolve_root(
+    purpose: For,
+    repo: &Repo,
+    arg: Option<&Path>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<std::path::PathBuf, CliError> {
     if let Some(r) = arg {
         return Ok(r.to_path_buf());
     }
-    let set = repo
-        .git()
-        .setting(&[], "paddock.worktreeRoot")
-        .map_err(|why| CliError::failure(format!("The worktree root is not known: {why}.")).with_hint("Pass --root <folder>."))?;
-    if let Some(v) = set.filter(|v| !v.is_empty()) {
-        return Ok(v.into());
-    }
-    if let Some(v) = env(PADDOCK_WORKTREE_ROOT.name).filter(|v| !v.is_empty()) {
-        return Ok(v.into());
-    }
-    Err(CliError::usage("No worktree root is set, so there is no safe place to make the worktree.")
+    root_setting(purpose, repo, env)?.ok_or_else(|| CliError::usage("No worktree root is set, so there is no safe place to make the worktree.")
         .with_hint("Pass --root <folder>, or run `git config paddock.worktreeRoot <folder>` once, or set PADDOCK_WORKTREE_ROOT (the folder is the machine's choice: put worktrees on the volume meant for them)."))
+}
+
+/// The worktree root as git's configuration names it, else the variable; `None` when neither does.
+pub fn root_setting(_purpose: For, repo: &Repo, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<PathBuf>, CliError> {
+    let set = repo.git().setting(&[], "paddock.worktreeRoot").map_err(|why| {
+        CliError::failure(format!("The worktree root is not known: {why}."))
+            .with_hint("Look at `git config --get paddock.worktreeRoot`, then run this again.")
+    })?;
+    let named = |v: &String| !v.is_empty();
+    Ok(set
+        .filter(named)
+        .or_else(|| env(PADDOCK_WORKTREE_ROOT.name).filter(named))
+        .map(PathBuf::from))
 }
 
 fn known<'a>(list: &'a [WorktreeInfo], k: &str) -> Option<&'a WorktreeInfo> {
@@ -360,10 +369,17 @@ pub fn add_with(repo: &Repo, caller: &Caller, req: &AddRequest<'_>, ready: &dyn 
                 .with_hint("Pick another name, or run it again once that command has finished."));
             }
             check_nesting(repo, &k, map)?;
-            if Path::new(&k).symlink_metadata().is_ok() {
-                return Err(
-                    CliError::refused(format!("{k} already exists.")).with_hint("Pick a new name; never reuse another agent's folder.")
-                );
+            match there(Path::new(&k).symlink_metadata()) {
+                There::No => {}
+                There::Yes(_) => {
+                    return Err(
+                        CliError::refused(format!("{k} already exists.")).with_hint("Pick a new name; never reuse another agent's folder.")
+                    );
+                }
+                There::NotKnown(e) => {
+                    return Err(CliError::failure(format!("Whether {k} already exists is not known: {e}."))
+                        .with_hint("Repair the folder it is to stand in, or name another one with --root <folder>."));
+                }
             }
             map.reserve(&k, me);
             Ok(())
@@ -395,12 +411,12 @@ pub fn add_with(repo: &Repo, caller: &Caller, req: &AddRequest<'_>, ready: &dyn 
     } else {
         String::new()
     };
-    let head = git_at(Path::new(&k))
-        .text(&["rev-parse", "HEAD"])
-        .map(|s| s.trim().to_string())
-        .unwrap_or(base_sha);
     // The owner record `./dev disk` reads (kind, owner, branch, head, created, last used). A failure is told, never fatal.
     let mut record_note = String::new();
+    let head = repo_head(&k).unwrap_or_else(|e| {
+        record_note = format!("\nIts HEAD cannot be read ({e}), so the commit it was made at is recorded: {base_sha}.");
+        base_sha
+    });
     let mut rec = crate::disk::record::Record::new(
         crate::disk::record::Kind::Worktree,
         &caller.agent.as_ref().map_or_else(|| req.owner.to_string(), |a| a.id.clone()),
@@ -409,7 +425,7 @@ pub fn add_with(repo: &Repo, caller: &Caller, req: &AddRequest<'_>, ready: &dyn 
     rec.head.clone_from(&head);
     rec.repo = repo.common_dir.display().to_string();
     if let Err(e) = crate::disk::record::exclude_in_repo(&repo.common_dir).and_then(|()| crate::disk::record::write(Path::new(&k), &rec)) {
-        record_note = format!("\nNo disk owner record written: {e}. `./dev disk adopt` can write it.");
+        record_note += &format!("\nNo disk owner record written: {e}. `./dev disk adopt` can write it.");
     }
     Ok(Report::new(
         json!({"path": k, "branch": req.branch, "head": head, "owner": req.owner, "locked": true, "note": note,
@@ -571,10 +587,14 @@ pub fn claim(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, CliErr
         .map_err(owner_failure)??;
     match outcome {
         Claim::Granted | Claim::Already => {
-            crate::disk::record::touch(Path::new(&k)); // last use for `./dev disk`
+            // The last use, for `./dev disk`; the claim holds without it.
+            let late = match crate::disk::record::touch(Path::new(&k)) {
+                Ok(_) => String::new(),
+                Err(why) => format!(" Its last use could not be written down, so `./dev disk` shows an earlier one: {why}."),
+            };
             Ok(Report::new(
                 json!({"path": k, "agent_id": agent.id, "already": outcome == Claim::Already}),
-                format!("{k} is claimed by {}.", agent.id),
+                format!("{k} is claimed by {}.{late}", agent.id),
             ))
         }
         Claim::Held(e) => Err(CliError::refused(format!("{k} is claimed by {}.", e.agent_id))
@@ -647,6 +667,22 @@ fn authorize_owner(map: &OwnerMap, caller: &Caller, k: &str, what: &str) -> Resu
     }
 }
 
+/// The steps to the drop of `k` where nobody can tell whether a program works in it. They end in our own `drop`: it looks for work that no
+/// remote has, and takes the claim and the kept folders with it. `claim` needs a lock and nobody else's claim.
+pub(super) fn drop_by_hand(k: &str, locked: bool, claimed: bool) -> String {
+    let k = crate::ci_tool::quote(k);
+    let mut steps = Vec::new();
+    if !locked {
+        steps.push(format!("`git worktree lock {k}`"));
+    }
+    if claimed {
+        steps.push(format!("`./dev worktree reassign {k}`"));
+    }
+    steps.push(format!("`./dev worktree claim --agent me {k}`"));
+    steps.push(format!("`./dev worktree drop --agent me {k}`"));
+    format!("When you know that no program works in it: {}", steps.join(", then "))
+}
+
 /// Refuses to remove the free worktree `k` while some process has its current folder at or below it, or when the folders
 /// of processes could not be read (the answer is then unknown, and unknown is not "unused").
 fn not_in_use(k: &str, folders: Result<Vec<PathBuf>, String>) -> Result<(), CliError> {
@@ -654,9 +690,7 @@ fn not_in_use(k: &str, folders: Result<Vec<PathBuf>, String>) -> Result<(), CliE
         Err(why) => Err(CliError::refused(format!(
             "{k} is free, but whether a process still works in it cannot be checked here ({why}); nothing was removed."
         ))
-        .with_hint(
-            "Claim it with `./dev worktree claim` and drop it as its owner, or remove it by hand once you know nothing runs in it.",
-        )),
+        .with_hint(format!("{}.", drop_by_hand(k, false, false)))),
         Ok(f) if procs::any_inside(&f, Path::new(k)) => Err(CliError::refused(format!(
             "{k} is free, but a process has its current folder in it (an agent may still work there); nothing was removed."
         ))
@@ -670,8 +704,14 @@ fn not_in_use(k: &str, folders: Result<Vec<PathBuf>, String>) -> Result<(), CliE
 /// and uncommitted changes; always forgets the owner entry of what it removes.
 ///
 /// `--kept-in <bundle>` ([`super::kept_in`]) lets commits no remote has go when the bundle holds the worktree's HEAD; everything else
-/// still refuses. `--dry-run` runs every check and removes nothing.
-pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -> Result<Report, CliError> {
+/// still refuses. `--dry-run` runs every check and removes nothing. `env`: where the folder of the kept build folders is asked for.
+pub fn drop_own(
+    repo: &Repo,
+    caller: &Caller,
+    path: &Path,
+    opts: &DropOptions,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Report, CliError> {
     // The bundle is read before the owner map is locked: fetching a big one must not hold up a claim. The worktree may move on meanwhile,
     // so the HEAD it covered is compared again inside the lock.
     let covered = match opts.kept_in {
@@ -682,7 +722,9 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
             super::kept_in::bundle_file(bundle)?;
             match WorkState::of(Path::new(&k)) {
                 Ok(s) if s.unpushed > 0 && s.uncommitted().is_empty() => Some(super::kept_in::check(Path::new(&k), bundle)?),
-                _ => None, // the checks below name what is wrong
+                Ok(_) => None, // the checks below name what is wrong
+                // conformance: dropped-error — the same look is made again below, under the lock, and a failure there refuses
+                Err(_) => None,
             }
         }
     };
@@ -717,11 +759,20 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
                 return Err(CliError::refused(format!(
                     "{k} has uncommitted changes or untracked files ({uncommitted}); nothing was removed."
                 ))
-                .with_hint("Commit and push them, or delete the files you do not need, then drop again."));
+                .with_hint(format!(
+                    "Commit and push them, or delete the files you do not need, then drop again. A merge that stopped half way and that nobody needs ends with `git -C '{k}' merge --abort`."
+                )));
             }
             if state.unpushed > 0 {
                 let held = match &covered {
-                    Some(c) => repo_head(&k).as_deref() == Some(c.head.as_str()),
+                    Some(c) => {
+                        let head = repo_head(&k).map_err(|e| {
+                            git_failure(e).with_hint(
+                                "Which commit is checked out is not known, so nothing was removed. Fix the git error, then drop again.",
+                            )
+                        })?;
+                        head == c.head
+                    }
                     None => false,
                 };
                 if !held {
@@ -745,19 +796,21 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path, opts: &DropOptions) -
                 not_in_use(&k, procs::process_folders())?;
             }
             if opts.dry_run {
+                crate::safe_remove::hidden_work(Path::new(&k))
+                    .map_err(|why| CliError::refused(format!("{k} would not be removed: {why}.")))?;
                 return Ok((k, None));
             }
-            // The one removal (it holds the lane or slot lock): a lock that is lifted for it is put back when git refuses.
+            // The one removal (it holds the slot lock): a lock that is lifted for it is put back when git refuses.
             let held = super::pool::remove(repo, &k, w.locked.as_deref()).map_err(|e| {
                 CliError::failure(format!("{k} was not removed: {}.", e.0))
                     .with_hint("Nothing was removed; read the reason, then drop again.")
             })?;
             map.remove(&k);
-            // The lane or slot lock goes on being held past the eviction of the kept folders below.
+            // The slot lock goes on being held past the eviction of the kept folders below.
             Ok((k, Some(held)))
         })
         .map_err(owner_failure)??;
-    let (note, evicted) = evict_kept(repo, &k, opts.dry_run);
+    let (note, evicted) = evict_kept(repo, &k, opts.dry_run, env);
     let kept_in = covered.as_ref().map(|c| {
         json!({
             "bundle": c.bundle.display().to_string(), "head": c.head, "heads": c.heads, "commits": c.commits, "covered": c.listed,
@@ -787,29 +840,23 @@ pub struct DropOptions<'a> {
     pub dry_run: bool,
 }
 
-/// The commit a worktree has checked out now, or `None` when git cannot say.
-fn repo_head(dir: &str) -> Option<String> {
-    git_at(Path::new(dir))
-        .text(&["rev-parse", "HEAD"])
-        .ok()
-        .map(|s| s.trim().to_string())
-}
-
-/// The dev-targets folder: `PADDOCK_DEV_TARGETS`, else the parent of the worktree root (the one derivation, [`crate::places`]).
-pub(super) fn dev_targets(repo: &Repo, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
-    let root = resolve_root(repo, None, env).ok();
-    crate::places::dev_targets_of(env(crate::places::DEV_TARGETS_ENV).filter(|v| !v.trim().is_empty()), root)
+/// The commit a worktree has checked out now.
+fn repo_head(dir: &str) -> Result<String, GitError> {
+    git_at(Path::new(dir)).text(&["rev-parse", "HEAD"]).map(|s| s.trim().to_string())
 }
 
 /// The kept folders of the worktree `k` (its recorded build and scratch folders under the dev-targets folder,
 /// [`crate::kept_folders`]): removed, or with `plan` only counted. Returns the text for the report and the JSON of what was
-/// found. Never an error: the worktree is already gone, so a folder that stays is said, not failed (ER-27).
-pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_json::Value) {
-    let targets = match dev_targets(repo, &|n| std::env::var(n).ok()) {
+/// found. `env`: where the dev-targets folder is asked for. Never an error: the worktree is already gone, so a folder that stays is said, not failed (ER-27).
+pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool, env: &dyn Fn(&str) -> Option<String>) -> (String, serde_json::Value) {
+    let targets = match crate::places::dev_targets_in(For::Kept(Kept::WorktreeBuild), repo, env) {
         Ok(t) => t,
         Err(e) => {
             return (
-                format!("\nThe kept folders of {k} were not looked for: {} {}", e.message, e.hint),
+                format!(
+                    "\nThe kept folders of {k} were not looked for: {} Repair the setting `paddock.worktreeRoot` of git; then `./dev disk clean --apply` takes them when nothing was written in them for 7 days.",
+                    e.message
+                ),
                 json!({"looked": false, "removed": [], "kept": [], "bytes": 0}),
             );
         }
@@ -857,6 +904,11 @@ mod root_tests {
     use super::*;
     use std::path::PathBuf;
 
+    /// The root as `worktree add` asks for it.
+    fn resolve_root(repo: &Repo, arg: Option<&Path>, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
+        super::resolve_root(For::Kept(Kept::Worktrees), repo, arg, env)
+    }
+
     fn repo_with(config: Option<&str>) -> (tempfile::TempDir, Repo) {
         let d = tempfile::tempdir().unwrap();
         let git = git_at(d.path());
@@ -897,5 +949,22 @@ mod root_tests {
         let (_d, repo) = repo_with(None);
         let err = resolve_root(&repo, None, &env_with(None)).unwrap_err();
         assert!(err.text().contains("No worktree root") && !err.text().contains("/Volumes/"));
+    }
+
+    /// The worktree is gone when this is said, so no step may lead back to the drop.
+    #[test]
+    fn kept_folders_that_were_not_looked_for_name_a_step_that_still_works() {
+        let (d, repo) = repo_with(Some("/cfg"));
+        std::fs::write(d.path().join(".git/config"), "[broken").unwrap();
+        let said = evict_kept(&repo, "/wt/gone", false, &env_with(None)).0;
+        assert!(
+            said.contains("were not looked for") && said.contains("./dev disk clean --apply"),
+            "{said}"
+        );
+        assert!(!said.contains("run this again"), "{said}");
+        // `./dev run` names the folder to every step, and it is looked in then, whatever git's settings say.
+        let named = d.path().display().to_string();
+        let env = |k: &str| (k == crate::places::DEV_TARGETS_ENV).then(|| named.clone());
+        assert_eq!(evict_kept(&repo, "/wt/gone", true, &env).1["looked"], true);
     }
 }

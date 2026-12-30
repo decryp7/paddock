@@ -2,6 +2,7 @@
 //!
 //! The pure core works on file contents (`yaml`, `expr`, `ci`, later the enumerators and the register); only the edge reads
 //! the checkout. Everything the model cannot resolve is reported as unresolved, never as gated (ER-33).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod checks;
 pub mod ci;

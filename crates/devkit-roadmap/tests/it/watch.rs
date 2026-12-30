@@ -3,8 +3,8 @@
 
 use crate::common::{MONDAY, at, decision, entry, map, now, with_branch};
 use devkit_roadmap::{
-    Branch, Days, Entry, Filter, Limits, Line, Roadmap, Seen, Settings, Sight, State, Text,
-    overview, warnings,
+    Blind, Branch, Days, Entry, Filter, Limits, Line, Record, Roadmap, Seen, Settings, Sight,
+    State, Text, overview, warnings,
 };
 use std::cell::RefCell;
 
@@ -63,6 +63,9 @@ impl Sight for Eyes {
         };
         let texts = self.records.iter().filter(|(f, _)| below(f));
         (texts.map(of).collect(), vec![])
+    }
+    fn record(&self, folder: &str, key: &str) -> Seen<Record> {
+        Blind.record(folder, key)
     }
 }
 

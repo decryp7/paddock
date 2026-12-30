@@ -6,6 +6,7 @@
 //! is the compiler cargo will use. The `./dev` wrapper computes the same value in shell (`./dev --wrapper-hash`); a test
 //! runs both on one repository. When an input has uncommitted changes (`git status --porcelain --untracked-files=all`), the
 //! hash cannot describe the files and the wrapper builds.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_ci_config::settings::PADDOCK_DEV_WRAPPER_HASH;
 use paddock_cli::{CliError, Report};
@@ -199,7 +200,7 @@ pub fn config_files(root: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<Pa
 fn configs_from(start: &Path, root: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     let tool = root.join("tools/paddock-dev");
     let mut out: Vec<PathBuf> = Vec::new();
-    let mut add = |p: PathBuf| {
+    let add = |out: &mut Vec<PathBuf>, p: PathBuf| {
         // One that cannot be looked at is an input all the same: reading it says why.
         let may_be = match there(p.metadata()) {
             There::Yes(m) => m.is_file(),
@@ -212,26 +213,33 @@ fn configs_from(start: &Path, root: &Path, env: &dyn Fn(&str) -> Option<String>)
     };
     for dir in start.ancestors() {
         let cargo = dir.join(".cargo");
-        add(cargo.join("config.toml"));
-        add(cargo.join("config"));
+        add(&mut out, cargo.join("config.toml"));
+        add(&mut out, cargo.join("config"));
         if dir == tool {
-            let mut others: Vec<_> = std::fs::read_dir(&cargo)
-                .into_iter()
-                .flatten()
-                .flatten()
+            let listed = match there(crate::look::listing(&cargo)) {
+                There::Yes(entries) => entries,
+                There::No => Vec::new(),
+                // The folder stands for what is in it: reading it says why.
+                There::NotKnown(_) => {
+                    out.push(cargo.clone());
+                    Vec::new()
+                }
+            };
+            let mut others: Vec<_> = listed
+                .iter()
                 .map(|e| e.file_name())
                 .filter(|n| n.to_string_lossy().ends_with(".toml") && n != "config.toml")
                 .collect();
             others.sort();
-            others.into_iter().for_each(|n| add(cargo.join(n)));
+            others.into_iter().for_each(|n| add(&mut out, cargo.join(n)));
         }
     }
     let cargo_home = env("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| env("HOME").or_else(|| env("USERPROFILE")).map(|h| PathBuf::from(h).join(".cargo")));
     if let Some(home) = cargo_home {
-        add(home.join("config.toml"));
-        add(home.join("config"));
+        add(&mut out, home.join("config.toml"));
+        add(&mut out, home.join("config"));
     }
     out
 }
@@ -301,15 +309,10 @@ pub struct Real;
 
 impl Exec for Real {
     fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, CliError> {
-        let fail = |why: String| {
-            CliError::failure(format!("{program} {}: {why}", args.first().unwrap_or(&"")))
-                .with_hint("Check that git and rustc work in this repository.")
-        };
-        let mut cmd = proc_command(program);
+        // What the program or the system said, and no cause of our own beside it: this place can't know one.
+        let fail = |why: String| CliError::failure(format!("{program} {}: {why}", args.first().unwrap_or(&"")));
+        let mut cmd = crate::git_env::program(program);
         cmd.args(args).current_dir(cwd);
-        if program == "git" {
-            crate::git_env::remove_from(&mut cmd);
-        }
         let out = match stdin {
             None => run_bounded(cmd, Limits::hang_guarded()).map_err(|e| fail(e.to_string()))?,
             Some(bytes) => run_input(cmd, bytes, Limits::hang_guarded()).map_err(|e| fail(e.to_string()))?,
@@ -352,6 +355,24 @@ pub struct InputHash {
     pub inputs: Vec<String>,
 }
 
+/// The texts of cargo's config files. One that can't be read is an error: a hash without it would be that of other settings.
+fn texts_of(files: &[PathBuf]) -> Result<Vec<String>, CliError> {
+    let mut texts = Vec::new();
+    for file in files {
+        match there(std::fs::read_to_string(file)) {
+            There::Yes(text) => texts.push(text),
+            There::No => {}
+            There::NotKnown(e) => {
+                return Err(
+                    CliError::failure(format!("cargo reads {}, and it cannot be read here: {e}.", file.display()))
+                        .with_hint("Repair the file or give this user the right to read it, then run it again."),
+                );
+            }
+        }
+    }
+    Ok(texts)
+}
+
 /// The toolchain half of every hash this module builds: the `commit-hash:` and `release:` lines of the `rustc` cargo will use, run in
 /// `cwd`, and [`flag_lines`] (the hashed environment variables and a digest of each cargo config). The tool's own hash and the
 /// repository model's node hashes (ADR 0117 §5) share it.
@@ -362,10 +383,7 @@ pub fn toolchain(
     root: &Path,
     cwd: &Path,
 ) -> Result<(String, String), CliError> {
-    let configs: Vec<String> = config_files(root, env)
-        .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
-        .collect();
+    let configs = texts_of(&config_files(root, env))?;
     toolchain_of(exec, env, vars, root, &configs, None, cwd)
 }
 
@@ -386,6 +404,14 @@ fn toolchain_of(
         .map(|c| config_digest(exec, root, c))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((compiler, flag_lines(vars, &digests)))
+}
+
+/// The folder's name (`<version>-<host>`) when `RUSTUP_TOOLCHAIN` holds the path of a toolchain that `./dev` installed for itself, because
+/// rustup's own was never finished (`use_own` in `dev`).
+fn own_toolchain(named: &str) -> Option<&str> {
+    let mut parts = named.rsplit(['/', '\\']);
+    let name = parts.next().filter(|n| !n.is_empty())?;
+    (parts.next() == Some("toolchains") && parts.next() == Some(".paddock-own")).then_some(name)
 }
 
 /// [`toolchain`] as a clean checkout of the commit `rev` has it: its cargo configs and its compiler pin come from the commit, the configs
@@ -436,11 +462,13 @@ fn toolchain_at(
     }
     if let Some(above) = root.parent() {
         let machine = configs_from(above, root, env);
-        configs.extend(machine.iter().filter_map(|p| std::fs::read_to_string(p).ok()));
+        configs.extend(texts_of(&machine)?);
     }
 
-    // The variable outranks the file, in the commit's own checkout too.
-    let chosen = env("RUSTUP_TOOLCHAIN").is_some_and(|t| !t.is_empty());
+    // The variable outranks the file, in the commit's own checkout too. Only `./dev`'s own toolchain counts for the version that it is.
+    let named = env("RUSTUP_TOOLCHAIN").filter(|t| !t.is_empty());
+    let own = named.as_deref().and_then(own_toolchain);
+    let chosen = named.is_some() && own.is_none();
     let pin = dirs
         .iter()
         .flat_map(|d| PINS.iter().map(move |n| format!("{d}{n}")))
@@ -452,6 +480,11 @@ fn toolchain_at(
                 .ok_or_else(|| CliError::failure(format!("{path} of {rev} names no channel, so its compiler is not known")))?,
         ),
     };
+    let is_own = |pin: &String| {
+        own.and_then(|o| o.strip_prefix(pin.as_str()))
+            .is_some_and(|host| host.starts_with('-'))
+    };
+    let pin = if pin.as_ref().is_some_and(is_own) { named.clone() } else { pin };
     let outside = root.ancestors().last().unwrap_or(root.as_path());
     toolchain_of(exec, env, vars, root, &configs, pin.as_deref(), outside)
 }
@@ -530,13 +563,12 @@ pub fn compute_at(
 
 /// `dev self hash`.
 pub fn command() -> Result<Report, CliError> {
-    // An unreadable current folder is an empty path: git then runs in the folder it inherited.
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let env = |k: &str| std::env::var(k).ok();
+    let cwd = crate::repo_root::here()?;
+    let env = crate::process_env::env_text;
     let root = Real
         .run("git", &["rev-parse", "--show-toplevel"], &cwd, None)
         .map_err(|e| e.with_hint("Run ./dev inside the Paddock repository."))?;
-    let vars: Vec<(String, String)> = crate::process_env::vars().collect();
+    let vars = crate::process_env::env_pairs();
     let h = compute(&Real, &env, &vars, Path::new(root.trim()))?;
     let wrapper = env(PADDOCK_DEV_WRAPPER_HASH.name);
     let text = format!(
@@ -754,6 +786,33 @@ mod tests {
         assert_eq!(config_files(&root, &via_home).len(), 4);
     }
 
+    /// Cargo reads the file or the folder, so a hash without it would be that of other settings.
+    #[test]
+    fn a_config_of_cargo_that_cannot_be_read_is_an_error_and_one_that_is_not_there_is_none() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("tools/paddock-dev/.cargo/config.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"\xff").unwrap();
+        let none = |_: &str| None;
+        let why = texts_of(&config_files(d.path(), &none)).unwrap_err();
+        assert!(
+            why.message.contains("config.toml") && why.message.contains("cannot be read"),
+            "{why}"
+        );
+        std::fs::write(&file, "a").unwrap();
+        assert_eq!(texts_of(&[file, d.path().join("none")]).unwrap(), ["a"]);
+        #[cfg(unix)]
+        {
+            if !paddock_testkit::file_rights_hold() {
+                paddock_testkit::not_measured!("this user may pass over the rights of a folder", "run it as another user");
+            }
+            let folder = d.path().join("tools/paddock-dev/.cargo");
+            let _rights = paddock_testkit::shut_folder(&folder, 0o300);
+            let why = texts_of(&config_files(d.path(), &none)).unwrap_err();
+            assert!(why.message.contains("tools/paddock-dev/.cargo, and it cannot be read"), "{why}");
+        }
+    }
+
     /// Scripted programs: answers by program and first argument, and records the stdin of `hash-object`.
     struct Fake {
         rustc: String,
@@ -933,6 +992,24 @@ mod tests {
             assert_ne!(now, last, "positive control: {what} counts");
             last = now;
             assert_eq!(hash("main-copy").unwrap(), own, "{what} of the worktree is not main's");
+        }
+        // What the variable names outranks the pin. A toolchain of `./dev`'s own is one version: for a commit with another pin it is as if
+        // nobody had named one.
+        let named = |toolchain: &str| {
+            let env = |name: &str| (name == "RUSTUP_TOOLCHAIN").then(|| toolchain.to_string());
+            compute_at(&GitAndRustup, &env, &[], root, "tools/paddock-dev", "main-copy")
+                .unwrap()
+                .hash
+        };
+        assert_eq!(named("/h/.paddock-own/toolchains/2.0.0-h"), own);
+        assert_eq!(named("C:\\h\\.paddock-own\\toolchains\\1.0.01-h"), own, "1.0.0 is not 1.0.01");
+        for path in [
+            "/h/.paddock-own/toolchains/1.0.0-h",
+            "C:\\h\\.paddock-own\\toolchains\\1.0.0-h",
+            "nightly",
+            "/h/toolchains/2.0.0-h",
+        ] {
+            assert_ne!(named(path), own, "{path} is asked itself");
         }
         // A pin without a channel (a `path` names a folder of programs) is not known, never the default compiler.
         write("rust-toolchain.toml", "[toolchain]\npath = \"x\"\n");

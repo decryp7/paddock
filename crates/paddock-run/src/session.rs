@@ -92,6 +92,19 @@ impl Session {
         self.log.on_disk(write).unwrap_or_else(why)
     }
 
+    /// Why the troubleshooting log may lack a line of this run: the disk did not answer, or it refused one. `None`: every line is there.
+    pub(crate) fn log_lacks(&self) -> Option<String> {
+        if self.log.is_silent() {
+            return Some(format!(
+                "a write into {} was not done in time (a slow disk or a busy machine)",
+                self.cfg.root.display()
+            ));
+        }
+        let why = self.log.fault()?;
+        let file = self.log.file().map(|f| f.display().to_string());
+        Some(format!("{}: {why}", file.unwrap_or_default()))
+    }
+
     /// Now, in epoch seconds.
     pub fn now(&self) -> u64 {
         self.clock.now_secs()

@@ -36,15 +36,15 @@ scripts/setup-dev.sh --install  # macOS: installs the missing tools, then report
 | --- | --- | --- | --- | --- |
 | Rust stable + `rustfmt`, `clippy` | every app | [rustup](https://rustup.rs) | rustup | rustup |
 | `x86_64-pc-windows-msvc` target | type-check Windows code from a Mac or Linux | `rustup target add x86_64-pc-windows-msvc` | same | n/a |
-| Node.js (each app's `app/.nvmrc`) + npm | Angular UI, scripts | nvm | nvm | nvm-windows |
-| Tauri 2 platform dependencies | desktop shell | Xcode Command Line Tools | `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf` | MSVC Build Tools, WebView2 |
+| Node.js (each app's `app/.nvmrc`) + npm | the JavaScript conformance checks, scripts | nvm | nvm | nvm-windows |
+| the system's C toolchain | Rust links with it | Xcode Command Line Tools | `build-essential pkg-config` | MSVC Build Tools |
 | `sccache` | one Rust build cache shared by every checkout and worktree | `brew install sccache` | `cargo install sccache --locked` | same |
 | `cargo-nextest` | faster, isolated Rust test runs; flaky-test report | `brew install cargo-nextest` | `cargo install cargo-nextest --locked` | same |
 | `cargo-deny`, `cargo-llvm-cov` | licence and advisory gate, coverage | `cargo install --locked cargo-deny cargo-llvm-cov` | same | same |
 | `cargo-hakari`, `cargo-machete` | one feature set per dependency, unused dependencies | `cargo install --locked cargo-hakari cargo-machete` (or the prebuilt release binaries) | same | same |
 | gitleaks, the version of `.gitea/actions/gitleaks` | the push check searches the commits for secrets (`./dev check secrets`); without it the push is not measured | the release archive, its SHA-256 checked, unpacked by hand into `<dev-targets>/tools-local/gitleaks-<version>/`, or on `PATH` | same | same |
 | Docker (or OrbStack) | run the Linux CI image locally before pushing | Docker Desktop or OrbStack | docker | Docker Desktop |
-| Chrome for Testing (pinned) | tests that drive a real browser; never the installed Google Chrome (rule 7) | each app's `install-test-browser` script sets `CHROMIUM_TEST_PATH` | same | same |
+| Chrome for Testing (pinned) | tests that drive a real browser; never the installed Google Chrome (rule 7) | `conformance/ci/install-test-browser.mjs` sets `CHROMIUM_TEST_PATH` | same | same |
 
 ## Git hooks
 
@@ -56,7 +56,8 @@ every push that sends or deletes something, and so the guard that refuses a push
 hook whose own list of pushed files is empty, which is the case for a sha pushed from a checkout at its upstream. `scripts/setup-dev.sh`
 reports a missing or different hook, and a person's `./dev check --pre-push` prints a `::warning::` for one.
 
-The command also puts a copy of the tool beside the hook (`<git common dir>/paddock/hooks/`). The hook asks it for main's tool when a red proof (`measure/*`)
+The command also puts a copy of the tool beside the hook (`<git common dir>/paddock/hooks/`). lefthook's `commit-msg` asks it about each commit message, so that
+a commit needs neither Node nor code that compiles; without it `./dev` of the worktree is asked ([tools/githooks](../tools/githooks/README.md)). The pre-push hook asks it for main's tool when a red proof (`measure/*`)
 is pushed, so run it from a checkout of `origin/main`, without `--local`. Nothing runs it by itself. Until it has run, the older hook starts the worktree's own
 tool. That tool refuses a red proof only when its branch already holds this change (roadmap 1810); an older branch is still checked by its own tool.
 
@@ -73,14 +74,13 @@ and links here.
 | --- | --- | --- |
 | `<dev-targets>` | worktrees (`wt/`), build folders, agent scratch (`scratch/<agent id>`), `sccache`, `paddock-dev-home`, the disk index `.paddock-disk.sqlite`, the run logs of `./dev run` (`runs/<name>/`) and its state (`run/`), the shared npm cache `cache/npm` | `PADDOCK_DEV_TARGETS`, else the parent of `paddock.worktreeRoot`, else of `PADDOCK_WORKTREE_ROOT` |
 | `<dev disk>` | the folder that holds `<dev-targets>` | the parent of `<dev-targets>` |
-| `<trial folder>` | the tool's own clone and askpass program for `trial/*` and `sync/*` refs (`ci dispatch --trial`, `ci trial-prune`, `merge sync-member`) | `--trial-dir`, else git config `paddock.trialDir`, else `PADDOCK_TRIAL_DIR`, else `<dev-targets>/trials` |
+| `<trial folder>` | the tool's own clone and askpass program for `trial/*` refs and rule 54's throwaway refs (`ci dispatch --trial`, `ci trial-prune`, `ci rule54`) | `--trial-dir`, else git config `paddock.trialDir`, else `PADDOCK_TRIAL_DIR`, else `<dev-targets>/trials` |
 | `<dev disk>/vm-data` | the Tart images `tart-from-home` of the service smoke | `PADDOCK_VM_DATA`, else derived |
-| `<dev disk>/ci/locks/test-machines` | the lock of the test machines (`scripts/vm-lock.sh`) | `PADDOCK_VM_LOCK_ROOT`, else derived |
+| `<dev disk>/ci/locks/test-machines` | a lock folder of the test machines, which are gone; the queue of the trials (`ci-dispatch-queue`) stands beside it | `PADDOCK_VM_LOCK_ROOT`, else derived |
 | the main checkout | `paddock`, with `engineering-playbook` next to it | the folder that holds the git common directory |
 
 The derivation is `tools/paddock-dev/src/places.rs`; scripts ask `./dev places` (`--get <name>` for one folder, `--pinned` to
-ignore every environment variable). The hooks, which run before any binary is built, have the one copy,
-`.claude/hooks/lib/paddockpaths.py` (docs/known-copies.toml, `dev-places`; a parity test runs both on one table).
+ignore every environment variable).
 
 **Probes read this machine for real, tests never do (ER-14).** `./dev probe list` names the diagnostics that read the developer's own machine (its
 mounts, Full Disk Access, login items, sockets, the credential store) and those that need a test machine or an administrator (`elevated-vm`, printed as
@@ -161,24 +161,20 @@ systemd clears `/tmp` daily after 10 days without use and skips what is locked (
 
 ## Shared npm cache (`./dev deps`)
 
-`npm ci` and the `ui/dist` build are done once per content key, not once per worktree. `./dev deps install` gives the worktree its
-`node_modules` (the root's and each workspace's) and `./dev deps ui` adds `ui/dist` and the generated css: each is a copy-on-write
+`npm ci` is done once per content key, not once per worktree. `./dev deps install` gives the worktree its
+`node_modules` (the root's and each workspace's): a copy-on-write
 clone (APFS `clonefile` through `cp -c`, a reflink where the file system has one, else a plain copy) of an entry in
-`<dev-targets>/cache/npm/`, or the one build that makes the entry. A clone is a real folder of its own, never a link into the cache,
-so Angular, Vitest and Playwright resolve ordinary paths and no worktree can change another's. `./dev worktree add` makes `node_modules`
+`<dev-targets>/cache/npm/`, or the one `npm ci` that makes the entry. A clone is a real folder of its own, never a link into the cache,
+so programs resolve ordinary paths and no worktree can change another's. `./dev worktree add` makes `node_modules`
 through `./dev deps install` (the `node-modules` prerequisite of docs/prerequisites.toml: a clone on a warm cache, the one `npm ci` that fills the
-cache on a cold one, waited for under the cache's own per-key lock); `ui/dist` is made on demand by `./dev worktree ready --needs ui-dist`
-(`./dev deps ui`). A generator's NOT MEASURED line names that command, never `npm ci`.
+cache on a cold one, waited for under the cache's own per-key lock). A generator's NOT MEASURED line names `./dev worktree ready --needs <ids>`,
+never `npm ci`.
 
-- **Keys.** `node_modules`: `package-lock.json`, the Node version and the platform. `ui/dist`: the build guard's own content hashes
-  (`sourceHash` in `ui/scripts/source-hash.ts`, read from Node), the `node_modules` key and the hash of `ui/angular.json`,
-  `ui/package.json`, `ui/tsconfig.json`, `ui/scripts/` and `tsconfig/`. A changed lockfile or source is a new key (a miss), never an
-  edit of an old entry.
+- **Keys.** `package-lock.json`, the Node version and the platform. A changed lockfile is a new key (a miss), never an edit of an old entry.
 - **Owner, lock, size, eviction (ER-51).** Owner: `./dev deps` (`owner.json` in the folder). One kernel file lock per key
   (`<name>.lock`), exclusive while an entry is built and stored, shared while one is only cloned out, so two builders of one key
   build once and an entry is never read half made. An entry is made in a staging folder and renamed into place; `entry.json` records
-  its folders and file count, and an entry that fails the check is removed and rebuilt. An entry of `ui/dist` holds no stamps: a tree
-  gets them after everything else, so a copy that was stopped half way is made again. Cap 10 GiB (`PADDOCK_DEPS_CACHE_MAX_GIB`);
+  its folders and file count, and an entry that fails the check is removed and rebuilt. Cap 10 GiB (`PADDOCK_DEPS_CACHE_MAX_GIB`);
   over it, the least recently used entry (folder modification time, set on every hit) goes first, never the one just used or one
   whose lock is held. Every deletion goes through `safe_remove`.
 - **Measurements:** [docs/benchmarks.md](benchmarks.md#2026-11-26-shared-npm-and-uidist-cache-featnpm-ui-cache).
@@ -284,7 +280,8 @@ tools and never by your shell profile (user decision 2026-11-16; docs/research/s
   `sccache.log`; short because macOS caps socket paths at 104 bytes), never in a job's or an agent's scratch folder, which a job deletes. It
   never exits on its own (`SCCACHE_IDLE_TIMEOUT=0`; stop it with `sccache --stop-server`), so a build that finds none cannot replace it
   with one that has the build's environment. It is started before a step (the gates, `./dev run`, in CI setup-rust) and carries no mark of
-  who started it, so the end of a step does not reach it, and nothing keeps a list of programs to spare. The shim asks for it before
+  who started it, so the end of a step does not reach it, and nothing keeps a list of programs to spare. In CI a job has a server of its
+  own, which ends with the job: it carries the runner's mark (`RUNNER_TRACKING_ID`), and 3.5 hours after its last request it ends by itself. The shim asks for it before
   every compile, a C compile too, also in a build script and in a gate's row, where `RUSTC_WRAPPER` names the shim already. With none up it
   starts one, and when that fails it says once why and runs the compiler itself. When it comes up read-only (sccache 0.19.0 keeps a failed startup write check for the
   server's whole life: no compile is stored) the tool stops it, starts it once more, and if it is still read-only turns the wrapper off
@@ -336,7 +333,7 @@ before; they do not share the agents' server (user decision 2026-11-17, after a 
 thing that can stop a runner). The agents share one server and one cache folder among themselves.
 
 **CI's Actions cache.** The CI runners use their built-in `cache.s3` against RustFS (the same server as above): bucket `ci-actions-cache`
-with a 7-day expiry for `actions/cache` (the `./dev` binary, npm, Angular, the nightly marker), and bucket `sccache-paddock` with a 30-day
+with a 7-day expiry for `actions/cache` (the `./dev` binary, npm, the nightly marker), and bucket `sccache-paddock` with a 30-day
 expiry for sccache. The Windows runner has no zstd, so its cache entries are not shared across operating systems (a Windows key never
 hits a Linux or macOS entry). No folder is shared between concurrent lanes (ADR 0111): each Linux lane has its own
 `<mount>/sccache-<lane>`, and everything kept between jobs goes through a keyed cache.
@@ -409,7 +406,7 @@ third (branches `ci/dev-ci-tier-writer` and `feat/dev-launcher-ci-tier`); until 
 `./dev` finds its tool in this order: the per-user cache (on a host runner the CI home's shared tools folder), the prebuilt download,
 then a build under the host build lock. The download tries the main store (`PADDOCK_DEV_PACKAGES`, default
 `paddock-build-inputs/generic`, written only by `main`) and then, when `PADDOCK_DEV_CI_PACKAGES` is set, the CI tier
-(`paddock-build-ci/generic`, written only by `train/*` runs). ci.yml sets `PADDOCK_DEV_CI_PACKAGES` on every ref but `main` and tags; a
+(`paddock-build-ci/generic`, written only by landing runs). ci.yml sets `PADDOCK_DEV_CI_PACKAGES` on every ref but `main` and tags; a
 job with `PADDOCK_DEV_DOWNLOAD=0` (a tag's jobs and the publish jobs) never downloads at all; a rule-54 run downloads like any branch run (decision 383). The read token is `BUILD_INPUTS_TOKEN` (its bot can read both
 organisations).
 
@@ -435,8 +432,7 @@ cleanup rules): type generic, keep the 25 most recent versions, remove versions 
   crate alone, so a dependency can be compiled again with another feature set than `cargo test --workspace` used (in Debrief, one
   `cargo build -p` inside a test recompiled 18 crates). A workspace-hack crate (`crates/paddock-workspace-hack`, settings in
   `crates/.config/hakari.toml`) depends on every such dependency with the union of its features, and every member depends
-  on it, so all builds share one compiled copy. Tauri is left out on purpose (the libraries take it without a webview
-  runtime). After adding or changing a dependency: `cargo hakari generate && cargo hakari manage-deps`; CI runs
+  on it, so all builds share one compiled copy. After adding or changing a dependency: `cargo hakari generate && cargo hakari manage-deps`; CI runs
   `cargo hakari generate --diff`, `cargo hakari manage-deps --dry-run` and `cargo hakari verify`. The crate is never
   published: `./dev packages publish` publishes with `cargo hakari publish`, which drops the dependency for the upload.
 - **A dependency added to a shared crate (`./dev locks guard`).** Twice (`toml`, then `oxc` and `syn` in `paddock-repo-graph`) a new
@@ -446,7 +442,7 @@ cleanup rules): type generic, keep the 25 most recent versions, remove versions 
   watched crate differ from `docs/shared-crate-features.toml`, or when a `Cargo.lock` would change. The watch list is that file's
   `watch` array; the pins are generated: `./dev locks guard --write` after `./dev locks sync`, and the diff of the file is reviewed
   with the change. The push gate runs it as the `locks-guard` row when a manifest, a lockfile, `hakari.toml` or the pins file changed,
-  and CI runs it in the `crates` job and in the train gates.
+  and CI runs it in the `crates` job.
 - **Unused dependencies (cargo-machete).** CI runs `cargo machete` on every crate. A false report (a dependency used only
   by a macro, or for its features) goes into `ignored` of `[workspace.metadata.cargo-machete]` in `crates/Cargo.toml`, or
   of the crate's own `[package.metadata.cargo-machete]`, with a comment saying why.
@@ -461,8 +457,8 @@ cleanup rules): type generic, keep the 25 most recent versions, remove versions 
 - **Static C runtime on Windows.** The same file sets `-C target-feature=+crt-static` for every `*-pc-windows-msvc`
   target (ADR 0032), so no binary needs the VC++ redistributable (`VCRUNTIME140.dll`). Setting `RUSTFLAGS` or
   `CARGO_ENCODED_RUSTFLAGS` replaces every configured flag, this one included: add `-C target-feature=+crt-static` to
-  it when you set it for a Windows build. `node conformance/release/windows-crt-imports.mjs <exe-or-folder>` checks a
-  build; cargo-xwin cross-builds pick the setting up as well.
+  it when you set it for a Windows build. cargo-xwin cross-builds pick the setting up as well. Nothing checks a finished
+  program for it until the bundler of the GPUI apps does (roadmap 1597).
 - **The sccache shim (ER-47).** cc-rs puts `RUSTC_WRAPPER` in front of the C compiler when its file name is `sccache`, cargo hands that
   variable to every build script, and sccache 0.19 cannot probe `clang-cl` (it reads `/Users/...` as `/U` options), so every
   `cargo xwin` lint that compiles C (ring) failed. cc-rs 1.8 to 1.11 has no switch for one target, so `./dev sccache env` (and the
@@ -493,6 +489,38 @@ in use or too little memory is free, 10 minutes at most ([the short wait](../cra
 says whether such a step would start now (exit code 0 yes, 1 no, 2 not measured; `--max-wait 15m` waits for a yes): ask it before starting
 another agent. This Mac's own numbers go into `config.toml`; a CI runner's are variables in its settings, and there `DEVKIT_RUN_DIR` must name
 a folder that all its jobs share, else each job looks for itself.
+
+### The watcher that wakes a session
+
+`./dev next` says what stands still. A small watcher can look for you: it wakes your open window of Claude Code when something stands still, and for a check-in
+every 30 minutes, at night too. It only wakes. What is done then, the agent decides under the rules that always hold (AGENTS.md, "When the devkit wakes you").
+It is off until you switch it on, once for this project, in a terminal of your own in the main checkout:
+
+```sh
+(umask 077; rm -f .claude/new.json; ./dev next settings > .claude/new.json) && mv .claude/new.json .claude/settings.local.json
+```
+
+The first half prints your settings of Claude Code with three more entries, and the second half puts them into place. All else in the file stays. A damaged file stops
+it, and nothing changes; one with a number too long to come back as it stands does too.
+
+**Then say which window is watched:** let the agent in it run `./dev next --here`. The next normal end of a turn there starts the watcher; `./dev next` shows it in the
+lines after WATCHER. The agent's own half-hourly prompt and a check-in can both come within one half hour. **To switch it off,** type the same line
+with `settings --without`. Don't delete the file: Claude Code also keeps your "don't ask again" answers there.
+
+**One window is watched.** It is the one in which an agent ran `./dev next --here`, or the first one in the main checkout that ran `./dev next` or had a helper at work.
+Esc is silence until the next turn ends normally. An open question or permission holds a wake-up back. Closing the window ends the watcher.
+
+| Setting | Without it | What it can be |
+|---|---|---|
+| `devkit.checkin` | `30m` | the time between two check-ins, from `15m` to `12h`, or `off` |
+| `devkit.silence` | `30m` | how long an entry may show no sign of work, from `15m` to `12h`; twice that in review |
+| `devkit.quiet` | no quiet hours | hours without a wake-up, such as `23:00-07:00`; only the renewal of the watch, once in 23 hours, still comes |
+| `devkit.hasno` | the project has all three | `server`, `nightly`, `landing`: what this project doesn't have; only for one project |
+
+`git config --global devkit.checkin 45m` sets it for all projects, and without `--global` for this one, which wins. A change holds within five minutes, without a restart.
+
+**When it doesn't wake:** `./dev next` says since when and why. The watcher's log `log.txt` and what the hook said last, `hook.err`, are in the folder
+`paddock-pre-push/next` of the common git folder. Only a hook that finds no project writes to `~/.paddock-dev/next-hook.err`.
 
 ## Tests
 
@@ -534,8 +562,8 @@ a folder that all its jobs share, else each job looks for itself.
   fixed patterns, so it gives the same result on every machine; it walks the working folder today (reading git's tracked list is
   the approved train-14 item). A value that is fine (an invented user) gets an entry with a reason in `conformance/c131-allow.json`.
   **Rewriting:** `PADDOCK_UPDATE_GOLDEN=1` rewrites a differing golden and says that CI's Linux job confirms it as root on the Linux runner
-  (push the branch). No container or VM runs on this Mac (user, 2026-11-26; docs/rules.md rule 101), so `./dev golden confirm` and the
-  local CI-image run are gone.
+  (push the branch). No container or VM runs on this Mac (user, 2026-11-26; docs/rules.md rule 101), so nothing here
+  confirms a golden locally.
 - **Checked (conformance C37):** a `tests/<name>.rs` outside `tests/it/` fails unless `ownTestBinaries` of
   `paddock.conformance.json` names it with the reason it needs its own binary, and every workspace member needs a CI test
   step and the workspace-hack dependency.
@@ -546,8 +574,7 @@ a folder that all its jobs share, else each job looks for itself.
   `main`. Never `git stash` (it is shared by all worktrees).
 - Own build folder per worktree (`./dev worktree build-dir <workspace>` names it). Seed a new one as a copy-on-write clone of a recent one
   to skip the first build: `cp -c -R <old folder> <new folder>` (APFS; no extra disk until it changes).
-- Branches: only the affected tests, Playwright in Chromium only. The combined branch: the full gate once, both
-  browsers. Everything green locally before pushing to `main` or tagging; CI confirms, it does not find failures.
+- Branches: only the affected tests. The combined branch: the full gate once. Everything green locally before pushing to `main` or tagging; CI confirms, it does not find failures.
 - Linux-only failures: run the CI image locally, for example
   `docker run --rm -v "$PWD:/src" -w /src <ci-image> cargo nextest run --workspace` (only containers you created).
 - Before starting another agent, ask `./dev load` (the coordinator's speed check, ER-24). It prints one line that starts with

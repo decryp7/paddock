@@ -61,7 +61,7 @@ Seen {
 == call 5
 Seen {
     code: 0,
-    stdout: "::notice::sccache-stats: not measured: sccache ended with exit 2: \nsccache-stats: host at the end of the job: READING",
+    stdout: "::notice::sccache-stats: not measured: sccache ended with exit 2\nsccache-stats: host at the end of the job: READING\nsccache ended with exit 2 (normal without a server)",
     github_env: "",
     github_path: "",
     calls: "sccache --show-adv-stats token=\nsccache --stop-server token=",

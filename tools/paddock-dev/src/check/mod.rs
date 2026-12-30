@@ -12,10 +12,14 @@
 //! Shadow running: until the JavaScript host drops C39 and C53 (RT-5 retirement), both run in the conformance job and
 //! `tests/it/check.rs` diffs them on the tree and on `tests/fixtures/check`. The wiring is listed in the RT-5 hand-off, not done here.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod allow_list;
+pub mod base_register;
 pub mod baseline;
 pub mod c53_liveness;
 pub mod c53_parents;
+pub mod commit_lint;
 pub mod config;
 pub mod conformance;
 pub mod finding;
@@ -29,7 +33,9 @@ pub mod outcome;
 pub mod record;
 pub mod report;
 pub mod scan;
+pub mod sync;
 pub mod tree;
+pub mod undone;
 pub mod util;
 pub mod waivers;
 
@@ -45,9 +51,7 @@ pub mod c131;
 pub mod c141;
 pub mod c145;
 pub mod c15;
-pub mod c154;
 pub mod c155;
-pub mod c16;
 pub mod c173;
 pub mod c174;
 pub mod c175;
@@ -75,12 +79,12 @@ pub mod c203;
 pub mod c204;
 pub mod c24;
 pub mod c31;
-pub mod c34;
 pub mod c39;
 pub mod c53;
 pub mod c57;
 pub mod c58;
 pub mod c79;
+pub mod c99;
 // generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/check_registry.rs"));
 
@@ -88,10 +92,11 @@ use config::Config;
 use finding::{Finding, Severity, Waived};
 use outcome::Outcome;
 use paddock_cli::{CliError, Exit, Report};
+use paddock_env::{There, there};
 use record::{Precondition, RunRecord, Scope};
 use serde_json::{Value, json};
 use std::cell::OnceCell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use tree::Tree;
@@ -109,6 +114,7 @@ pub struct Ctx<'a> {
     scope: Option<String>,
     today: String,
     ci: bool,
+    last_word: bool,
     main_run: bool,
     stage: paddock_approvals::Stage,
     workflows: OnceCell<Rc<Vec<util::workflows::Workflow>>>,
@@ -137,6 +143,7 @@ impl<'a> Ctx<'a> {
             scope,
             today,
             ci: false,
+            last_word: false,
             main_run: false,
             stage: paddock_approvals::Stage::Landing,
             workflows: OnceCell::new(),
@@ -148,6 +155,12 @@ impl<'a> Ctx<'a> {
     /// Marks the run a CI run: a growth check whose target ref cannot be seen is then a not-measured error ([`baseline::unmeasured_finding`]).
     pub fn with_ci(mut self, ci: bool) -> Ctx<'a> {
         self.ci = ci;
+        self
+    }
+
+    /// Marks the run as the one that judges what lands ([`baseline::has_the_last_word`]).
+    pub fn with_last_word(mut self, last_word: bool) -> Ctx<'a> {
+        self.last_word = last_word;
         self
     }
 
@@ -174,9 +187,14 @@ impl<'a> Ctx<'a> {
         self.stage
     }
 
-    /// Whether this is a CI run.
-    pub fn in_ci(&self) -> bool {
-        self.ci
+    /// Whether a target that can't be seen fails the run: in CI and where nobody judges after it.
+    pub fn must_see_its_target(&self) -> bool {
+        self.ci || self.last_word
+    }
+
+    /// Whether what stood on main before is left to the landing: a CI machine's clone doesn't have it.
+    pub fn leaves_main_to_the_landing(&self) -> bool {
+        self.ci && !self.last_word
     }
 
     /// The files git tracks, which the run looks at: the checks read this list, so a file a machine adds to its checkout and git ignores
@@ -240,6 +258,11 @@ impl<'a> Ctx<'a> {
         self.tree.read(rel)
     }
 
+    /// [`Ctx::read`] that tells data without text from a file that could not be read ([`Tree::look`]).
+    pub fn look(&self, rel: &str) -> tree::Read {
+        self.tree.look(rel)
+    }
+
     /// A file's bytes (an image), or `None` when it cannot be read.
     pub fn read_bytes(&self, rel: &str) -> Option<Vec<u8>> {
         self.tree.read_bytes(rel)
@@ -278,11 +301,9 @@ impl<'a> Ctx<'a> {
                 if self.is_in_memory() || !baseline::is_work_tree(self.root()) {
                     return Rc::new(baseline::Renames::new());
                 }
-                Rc::new(
-                    baseline::merge_base(self.root(), &self.base_ref())
-                        .map(|b| baseline::renames(self.root(), &b))
-                        .unwrap_or_default(),
-                )
+                let base = baseline::merge_base(self.root(), &self.base_ref()).map_err(|(asked, why)| format!("{asked}: {}", why.trim()));
+                let base = crate::log_text::or_warn(base, baseline::NO_RENAMES);
+                Rc::new(base.map(|b| baseline::renames(self.root(), &b)).unwrap_or_default())
             })
             .clone()
     }
@@ -482,8 +503,6 @@ pub enum Needs {
     All,
     /// A Rust workspace.
     Rust,
-    /// A UI.
-    Ui,
 }
 
 impl Needs {
@@ -492,7 +511,6 @@ impl Needs {
         match self {
             Needs::All => "all",
             Needs::Rust => "rust",
-            Needs::Ui => "ui",
         }
     }
 }
@@ -513,8 +531,9 @@ pub struct RunOptions {
     pub today: String,
     /// The ref baselines are compared with (tests pin it); `None` reads `PADDOCK_BASE_REF`, then `origin/main`.
     pub base_ref: Option<String>,
-    /// Whether this is a CI run (`None` reads `CI`, `GITEA_ACTIONS` and `GITHUB_ACTIONS`): a target that cannot be seen is then a
-    /// not-measured error, not a warning ([`baseline::unmeasured_finding`]). Tests pin it.
+    /// Whether this is a CI run (`None` reads the environment: `CI`, `GITEA_ACTIONS`, `GITHUB_ACTIONS`, and whether the run has the last word,
+    /// [`baseline::has_the_last_word`]): a target that cannot be seen is then a not-measured error, not a warning
+    /// ([`baseline::unmeasured_finding`]). Tests pin it.
     pub ci: Option<bool>,
     /// Whether this is the main role's run, as the caller read it with `ci_runs::role` ([`Ctx::main_run`]): a NEW- rule placeholder is
     /// then an error (C31). Tests pin it.
@@ -527,6 +546,8 @@ pub struct RunResult {
     pub app: String,
     /// The ids that ran.
     pub checks: Vec<String>,
+    /// The ids that the CI contract leaves out (`conformance.skip`), each with its reason. None when the run names its checks.
+    pub skipped: Vec<(String, String)>,
     /// Kept findings, including the waiver engine's.
     pub findings: Vec<Finding>,
     /// Findings a waiver covered.
@@ -535,6 +556,10 @@ pub struct RunResult {
     pub runs: Vec<RunEntry>,
     /// `--files` entries the tree does not have (a deleted file is fine; a typo is not), as given.
     pub unknown_files: Vec<String>,
+    /// New files that git doesn't track yet and doesn't ignore: no check that reads the tracked files read them.
+    pub new_files: Vec<String>,
+    /// The folder that the run looked at.
+    pub root: PathBuf,
 }
 
 /// A run record with the number of findings the check produced before and after waivers.
@@ -569,6 +594,8 @@ impl RunResult {
             "warnings": self.warnings(),
             "runs": self.runs.iter().map(|e| e.record.json(e.raw, e.kept)).collect::<Vec<_>>(),
             "unknownFiles": self.unknown_files,
+            "newFiles": self.new_files,
+            "skipped": self.skipped.iter().map(|(id, why)| json!({"check": id, "reason": why})).collect::<Vec<_>>(),
         })
     }
 
@@ -586,8 +613,13 @@ impl RunResult {
         for f in &self.findings {
             let level = if f.severity == Severity::Error { "::error" } else { "::warning" };
             out.push(format!(
-                "{level} file={},line={}::{} (rule {}) {} Fix: {}",
-                f.file, f.line, f.check, f.rule, f.message, f.fix
+                "{level} file={},line={}::{}{} {} Fix: {}",
+                f.file,
+                f.line,
+                f.check,
+                finding::in_rule(f.rule),
+                f.message,
+                f.fix
             ));
             out.push(format!(
                 "{:<5} {} {}  {}\n        fix: {}",
@@ -639,7 +671,50 @@ impl RunResult {
             self.warnings(),
             self.waived.len()
         ));
+        out.extend(self.left_out());
+        out.extend(self.not_run());
         out.join("\n")
+    }
+
+    /// A line per check that the CI contract leaves out.
+    pub fn not_run(&self) -> Vec<String> {
+        self.skipped
+            .iter()
+            .map(|(id, why)| {
+                format!(
+                    "not run: {id}, which `conformance.skip` in {} leaves out ({why}). `--only {id}` runs it.",
+                    lists::CONTRACT
+                )
+            })
+            .collect()
+    }
+
+    /// The line about new files that the run left out, `None` when there are none.
+    pub fn left_out(&self) -> Option<String> {
+        const NAMED: usize = 20;
+        let n = self.new_files.len();
+        let more = if n > NAMED {
+            format!(" and {} more", n - NAMED)
+        } else {
+            String::new()
+        };
+        (n > 0).then(|| {
+            format!(
+                "::warning::{n} new file(s) not checked, because git doesn't track them yet: {}{more}. Next: `git -C {} add -N -- <file>` for each that you will commit, then run this again.",
+                self.new_files[..n.min(NAMED)].iter().map(|f| named(f)).collect::<Vec<_>>().join(", "),
+                named(&self.root.to_string_lossy()),
+            )
+        })
+    }
+}
+
+/// A path in a line of text: in quotes, as JSON writes it, where a comma, a quote, a blank or a control character could be misread. The
+/// JavaScript host has the same (`named` in conformance/src/util/fs.mjs).
+fn named(path: &str) -> String {
+    if path.chars().any(|c| matches!(c, ',' | '"' | '\'' | '`' | ' ') || c.is_control()) {
+        serde_json::Value::from(path).to_string()
+    } else {
+        path.to_string()
     }
 }
 
@@ -660,6 +735,7 @@ fn control_holds(check: &dyn Check) -> bool {
     let tree = Tree::in_memory(&c.files);
     let config = Config::bare("paddock");
     let ctx = Ctx::new(&tree, tree.files(), None, &config, None, String::new());
+    // conformance: dropped-error — the panic has printed itself, and the control then counts as failed
     let Ok(out) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check.run(&ctx))) else {
         return false;
     };
@@ -707,10 +783,27 @@ pub fn run_checks_in_at(
     if !unknown.is_empty() {
         return Err(UnknownCheck(unknown));
     }
-    let selected: Vec<&Box<dyn Check>> = registry
+    let mut findings: Vec<Finding> = Vec::new();
+    // A check that the run names runs, skipped here or not: the row and the action `keychain` run C99 so.
+    let skips = match &opts.only {
+        Some(_) => Ok(BTreeMap::new()),
+        None => tree.read(lists::CONTRACT).map_or(Ok(BTreeMap::new()), |t| lists::skips(&t)),
+    };
+    let skips = skips.unwrap_or_else(|why| {
+        findings.push(Finding::not_looked_at("FILES", 0, lists::CONTRACT, 1, &why));
+        BTreeMap::new()
+    });
+    let mut skipped = Vec::new();
+    let mut selected: Vec<&Box<dyn Check>> = Vec::new();
+    for check in registry
         .iter()
         .filter(|c| opts.only.is_none() || only.iter().any(|id| id == c.id()))
-        .collect();
+    {
+        match skips.get(check.id()) {
+            Some(why) => skipped.push((check.id().to_string(), why.clone())),
+            None => selected.push(check),
+        }
+    }
     let (scoped, scope, unknown_files) = match &opts.files {
         None => (tree.files(), Scope::Root, Vec::new()),
         Some(wanted) => {
@@ -729,28 +822,55 @@ pub fn run_checks_in_at(
         opts.scope.clone(),
         opts.today.clone(),
     )
-    .with_ci(opts.ci.unwrap_or_else(|| baseline::is_ci(&|k| std::env::var(k).ok())))
+    .with_ci(opts.ci.unwrap_or_else(|| baseline::is_ci(&crate::process_env::var)))
+    .with_last_word(opts.ci.is_none() && baseline::has_the_last_word(&crate::process_env::var))
     .with_main_run(opts.main_run)
     .with_stage(stage);
-    let mut findings: Vec<Finding> = Vec::new();
-    let ctx = if tree.is_in_memory() || !baseline::is_work_tree(tree.root()) {
-        ctx
+    let mut new_files = Vec::new();
+    // One question for both lists: `-t` puts a letter and a blank before each path, `?` for a new file.
+    let ask = ["ls-files", "-z", "-t", "--cached", "--others", "--exclude-standard"];
+    let is_work_tree = if tree.is_in_memory() {
+        Ok(false)
     } else {
-        match baseline::git(tree.root(), &["ls-files", "-z"]) {
+        baseline::work_tree(tree.root())
+    };
+    let listed = match is_work_tree {
+        Ok(false) => None,
+        Ok(true) => Some(baseline::git(tree.root(), &ask).map_err(|(asked, why)| format!("{asked}: {}", why.trim()))),
+        Err(why) => Some(Err(why)),
+    };
+    let ctx = match listed {
+        None => ctx,
+        Some(listed) => match listed {
             Ok(out) => {
-                let mut tracked: HashSet<String> = out.split('\0').map(str::to_string).collect();
+                let (new, tracked): (Vec<_>, Vec<_>) = out.split('\0').filter_map(|l| l.split_once(' ')).partition(|(tag, _)| *tag == "?");
+                let mut tracked: HashSet<String> = tracked.into_iter().map(|(_, f)| f.to_string()).collect();
                 tracked.extend(scoped.iter().filter(|_| opts.files.is_some()).cloned());
+                // A run over named files has read those, and the others are none of its business.
+                if opts.files.is_none() {
+                    let new: HashSet<&str> = new.into_iter().map(|(_, f)| f).collect();
+                    let seen: HashSet<&str> = scoped.iter().map(String::as_str).collect();
+                    // The tree has no links; C57 reads them from git's list. One that can't be looked at is named as well.
+                    let link = |f: &str| match there(tree.root().join(f).symlink_metadata()) {
+                        There::Yes(m) => m.is_symlink(),
+                        There::No => false,
+                        There::NotKnown(_) => true,
+                    };
+                    let left = |f: &&&str| seen.contains(**f) || link(f);
+                    new_files = new.iter().filter(left).map(|f| f.to_string()).collect();
+                    new_files.sort();
+                }
                 ctx.with_tracked(tracked)
             }
             // Not held (ER-33): no list, so no check reads the files of a tree it cannot tell from a machine's own.
-            Err((cmd, why)) => {
+            Err(why) => {
                 findings.push(
                     Finding::error(
                         "FILES",
                         0,
                         ".",
                         1,
-                        format!("not measured: {cmd} failed ({}), so the tracked files cannot be listed", why.trim()),
+                        format!("not measured: the tracked files cannot be listed: {why}"),
                         "Run it in the repository's work tree and fix what git says.",
                     )
                     .unwaivable()
@@ -758,7 +878,7 @@ pub fn run_checks_in_at(
                 );
                 ctx.with_tracked(HashSet::new())
             }
-        }
+        },
     };
 
     findings.extend(unknown_files.iter().map(|f| {
@@ -773,7 +893,10 @@ pub fn run_checks_in_at(
     }));
     let mut runs = Vec::new();
     let mut inline_waived: Vec<Waived> = Vec::new();
+    // What the looks above could not read is unknown to every check; what one check could not read, to that check.
+    let before = tree.failed_looks();
     for check in &selected {
+        let start = tree.failed_looks();
         let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check.run(&ctx)));
         let control = control_holds(check.as_ref());
         let mut record = RunRecord {
@@ -781,7 +904,7 @@ pub fn run_checks_in_at(
             ran: true,
             completed: false,
             crash: None,
-            unlisted: tree.unlisted(),
+            unlisted: tree.unlisted_but(before, start),
             precondition: Precondition {
                 met: true,
                 detail: String::new(),
@@ -820,6 +943,13 @@ pub fn run_checks_in_at(
             .map(|f| format!("{}:{}", f.file, f.line))
             .collect();
         let raw = found.len();
+        // Said once: a check that names the file itself, in a finding that no waiver covers, has said it.
+        let said = |at: &str| {
+            found
+                .iter()
+                .any(|f| f.file == at && f.unwaivable && f.outcome == Some(Outcome::NotMeasured))
+        };
+        record.unlisted.retain(|u| !said(&u.at));
         // ER-33: the record decides its status and the error together; the error is added whatever else the check found, and no
         // waiver covers it (a waived finding next to an unreadable file must not read as a pass).
         if let (status, Some(message)) = record.judge(false) {
@@ -828,34 +958,38 @@ pub fn run_checks_in_at(
             } else {
                 Outcome::NotMeasured
             };
+            // The first file that could not be read is where the annotation points.
+            let (file, fix) = match record.unlisted.first() {
+                Some(u) if u.at != "." => (u.at.as_str(), "Repair what can't be read; a run that did not look is not a pass."),
+                _ => ("", "Fix the check or its input; a run that did not look is not a pass."),
+            };
             found.push(
-                Finding::error(
-                    check.id(),
-                    check.rule(),
-                    "",
-                    1,
-                    message,
-                    "Fix the check or its input; a run that did not look is not a pass.",
-                )
-                .unwaivable()
-                .with_outcome(outcome),
+                Finding::error(check.id(), check.rule(), file, 1, message, fix)
+                    .unwaivable()
+                    .with_outcome(outcome),
             );
         }
         findings.extend(found);
         runs.push(RunEntry { record, raw, kept: 0 });
     }
 
+    let start = tree.failed_looks();
     let waiver_text = tree.read(waivers::FILE);
+    let unread = tree.unlisted_but(0, start);
+    findings.extend(unread.iter().map(|u| Finding::not_looked_at("FILES", 0, &u.at, 1, &u.why)));
     let (parsed, problems) = waiver_text.as_ref().map_or((Vec::new(), Vec::new()), |t| waivers::parse(t));
     let checks_run: Vec<String> = selected.iter().map(|c| c.id().to_string()).collect();
     let scoped_set: Rc<Vec<String>> = scoped.clone();
     let narrowed = matches!(scope, Scope::Files(_));
-    // A waiver the run could not have used: a scoped run that did not scan any file the waiver covers.
+    // A waiver the run could not have used: a scoped run that did not scan any file the waiver covers, or one of C99 outside `--scope`,
+    // which only C99 reads.
+    let app_scope = opts.scope.clone();
     let skip_unused = move |w: &waivers::Waiver| {
-        narrowed
-            && !scoped_set
-                .iter()
-                .any(|f| waivers::path_matches(w.path.as_deref().unwrap_or_default(), f))
+        let path = w.path.as_deref().unwrap_or_default();
+        if w.check.as_deref() == Some("C99") && !util::scope::in_scope(app_scope.as_deref(), path) {
+            return true;
+        }
+        narrowed && !scoped_set.iter().any(|f| waivers::path_matches(path, f))
     };
     let (kept, mut waived) = waivers::apply(waivers::Applying {
         findings,
@@ -871,10 +1005,13 @@ pub fn run_checks_in_at(
     Ok(RunResult {
         app: opts.config.app().to_string(),
         checks: checks_run,
+        skipped,
         findings: kept,
         waived,
         runs,
         unknown_files,
+        new_files,
+        root: tree.root().to_path_buf(),
     })
 }
 
@@ -931,7 +1068,7 @@ pub fn command(args: Args) -> Result<Report, CliError> {
         ci: None,
         main_run: args.main_run,
     };
-    let stage = growth_approval::stage_from_env(&|k| std::env::var(k).ok()).map_err(CliError::usage)?;
+    let stage = growth_approval::stage_from_env(&crate::process_env::var).map_err(CliError::usage)?;
     let result = run_checks_at(&opts, &registry(), stage).map_err(|u| {
         let known: Vec<&str> = registry().iter().map(|c| c.id()).collect();
         CliError::usage(format!("unknown check: {}.", u.0.join(", "))).with_hint(format!(
@@ -941,11 +1078,13 @@ pub fn command(args: Args) -> Result<Report, CliError> {
     })?;
     let json = result.json();
     if let Some(out) = &args.out {
-        std::fs::write(out, format!("{}\n", serde_json::to_string_pretty(&json).unwrap_or_default())).map_err(|e| {
+        std::fs::write(out, format!("{json:#}\n")).map_err(|e| {
             CliError::failure(format!("::error::cannot write {}: {e}.", out.display())).with_hint("Choose a folder you can write to.")
         })?;
     }
-    let exit = if result.errors() > 0 { Exit::Findings } else { Exit::Ok };
+    // A check that could not look fails the run whatever the severity of its finding, as in `./dev conformance` ([`outcome::exit_status`]).
+    let red = result.errors() > 0 || result.findings.iter().any(|f| f.outcome.is_some());
+    let exit = if red { Exit::Findings } else { Exit::Ok };
     Ok(Report::new(json, result.text()).with_exit(exit))
 }
 
@@ -1006,7 +1145,7 @@ mod tests {
         let r = run_over_unlisted(None, &["locked/dir"]);
         let broken: Vec<&Finding> = r.findings.iter().filter(|f| f.unwaivable).collect();
         assert_eq!(broken.len(), 1, "{:?}", r.findings);
-        assert!(broken[0].message.contains("could not be listed"), "{}", broken[0].message);
+        assert!(broken[0].message.contains("could not be read completely"), "{}", broken[0].message);
         assert!(
             broken[0].message.contains("locked/dir"),
             "the folder is named: {}",
@@ -1019,6 +1158,168 @@ mod tests {
             0,
             "the same run over a listable tree is clean"
         );
+    }
+
+    fn run_with_contract(contract: &str, only: Option<Vec<String>>) -> RunResult {
+        let tree = Tree::in_memory(&[("a.rs", "x"), (lists::CONTRACT, contract)]);
+        let opts = RunOptions {
+            root: PathBuf::new(),
+            config: Config::bare("t"),
+            scope: None,
+            only,
+            files: None,
+            today: "2026-12-30".into(),
+            base_ref: None,
+            ci: None,
+            main_run: false,
+        };
+        run_checks_in(&tree, &opts, &[Box::new(Reader)]).unwrap()
+    }
+
+    #[test]
+    fn a_check_that_the_contract_skips_runs_only_when_it_is_named() {
+        let id = Reader.id();
+        let contract = json!({"conformance": {"skip": {id: "its own job"}}}).to_string();
+        let r = run_with_contract(&contract, None);
+        assert_eq!(r.checks, Vec::<String>::new());
+        assert!(
+            r.text().contains(&format!("not run: {id}, ")) && r.text().contains("(its own job)"),
+            "{}",
+            r.text()
+        );
+        assert_eq!(r.json()["skipped"], json!([{"check": id, "reason": "its own job"}]));
+        assert_eq!(run_with_contract(&contract, Some(vec![id.into()])).checks, [id]);
+        assert_eq!(run_with_contract(r#"{"conformance": {}}"#, None).checks, [id]);
+    }
+
+    /// What it skips is not known then: nothing is left out, and the run is no pass.
+    #[test]
+    fn a_contract_that_cannot_be_read_skips_nothing_and_fails_the_run() {
+        for contract in [
+            "{",
+            r#"{"conformance": {"skip": ["C1"]}}"#,
+            r#"{"conformance": {"skip": {"C1": 1}}}"#,
+        ] {
+            let r = run_with_contract(contract, None);
+            assert_eq!(r.checks, [Reader.id()], "{contract}");
+            assert!(
+                r.findings.iter().any(|f| f.file == lists::CONTRACT && f.unwaivable),
+                "{contract}: {:?}",
+                r.findings
+            );
+        }
+    }
+
+    /// What one check could not read says nothing about a check that never asked for it, and the check that did is not passed. A file of
+    /// waivers in that state is said too: its waivers count for nothing.
+    #[test]
+    fn a_file_that_cannot_be_read_belongs_to_the_check_that_asked() {
+        struct Asks;
+        impl Check for Asks {
+            fn id(&self) -> &'static str {
+                "S2"
+            }
+            fn title(&self) -> &'static str {
+                "reads a.rs"
+            }
+            fn rule(&self) -> u32 {
+                1
+            }
+            fn control(&self) -> Control {
+                Reader.control()
+            }
+            fn run(&self, ctx: &Ctx) -> CheckOutput {
+                let _ = ctx.read("a.rs");
+                Reader.run(ctx)
+            }
+        }
+        let run = |folder: &str| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join("b.rs"), "x").unwrap();
+            std::fs::create_dir_all(d.path().join(folder)).unwrap();
+            let opts = RunOptions {
+                root: d.path().to_path_buf(),
+                config: Config::bare("t"),
+                scope: None,
+                only: None,
+                files: None,
+                today: "2026-12-29".into(),
+                base_ref: None,
+                ci: None,
+                main_run: false,
+            };
+            let r = run_checks_in(&Tree::open(d.path()), &opts, &[Box::new(Asks), Box::new(Reader)]).unwrap();
+            r.findings.iter().map(|f| (f.check.clone(), f.outcome)).collect::<Vec<_>>()
+        };
+        assert_eq!(run("elsewhere"), []);
+        assert_eq!(run("a.rs"), [("S2".to_string(), Some(Outcome::NotMeasured))]);
+        assert_eq!(run(waivers::FILE), [("FILES".to_string(), Some(Outcome::NotMeasured))]);
+    }
+
+    /// Its finding is a warning ([`allow_list::read`]); the run does not pass.
+    #[test]
+    fn a_check_with_a_broken_list_fails_check_run() {
+        for (list, exit) in [("{\"allow\": []}", Exit::Ok), ("nope", Exit::Findings)] {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(d.path().join("conformance")).unwrap();
+            std::fs::create_dir_all(d.path().join("x/tests/golden")).unwrap();
+            std::fs::write(d.path().join(c131::ALLOW), list).unwrap();
+            std::fs::write(d.path().join("x/tests/golden/a.json"), "{}\n").unwrap();
+            let args = Args {
+                only: Some(vec!["C131".into()]),
+                files: None,
+                root: Some(d.path().to_path_buf()),
+                app: "t".into(),
+                out: None,
+                main_run: false,
+            };
+            assert_eq!(command(args).unwrap().exit, exit, "{list}");
+        }
+    }
+
+    /// There is a repository, and git can't say what it tracks: not known, never "a folder without git".
+    #[test]
+    fn a_damaged_repository_is_not_a_folder_without_one() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("a.rs"), "x").unwrap();
+        assert_eq!(baseline::work_tree(d.path()), Ok(false));
+        std::fs::create_dir(d.path().join(".git")).unwrap();
+        assert!(baseline::work_tree(d.path()).is_err());
+        let opts = RunOptions {
+            root: d.path().to_path_buf(),
+            config: Config::bare("t"),
+            scope: None,
+            only: None,
+            files: None,
+            today: "2026-12-29".into(),
+            base_ref: None,
+            ci: None,
+            main_run: false,
+        };
+        let r = run_checks_in(&Tree::open(d.path()), &opts, &[Box::new(Reader)]).unwrap();
+        assert!(
+            r.findings
+                .iter()
+                .any(|f| f.check == "FILES" && f.outcome == Some(Outcome::NotMeasured)),
+            "{:?}",
+            r.findings
+        );
+    }
+
+    /// Both logs, this one and the shape of the JavaScript host, name the rule of a finding, and none for the number 0.
+    #[test]
+    fn a_finding_of_no_rule_names_none() {
+        let mut r = run_over_unlisted(None, &[]);
+        r.findings = vec![
+            Finding::error("S1", 0, "a.rs", 1, "of no rule.", "f"),
+            Finding::error("S1", 12, "b.rs", 1, "of one.", "f"),
+        ];
+        for text in [r.text(), report::format_text(&r)] {
+            assert!(
+                text.contains("::S1 of no rule.") && text.contains("::S1 (rule 12) of one."),
+                "{text}"
+            );
+        }
     }
 
     #[test]

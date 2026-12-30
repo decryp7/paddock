@@ -57,20 +57,20 @@ fn the_table_is_sorted_named_and_consistent() {
         }
     }
     assert_eq!(
-        declaration("PADDOCK_CI_MIN_FREE_GB").map(|d| d.default),
-        Some(Some("30"))
+        declaration("PADDOCK_DISK_REFUSE_GIB").map(|d| d.default),
+        Some(Some("50"))
     );
     assert!(declaration("PADDOCK_NOT_A_THING").is_none());
 }
 
 #[test]
 fn a_number_is_a_u64_and_a_bad_one_falls_back_to_the_default() {
-    let d = declaration("PADDOCK_CI_MIN_FREE_GB").unwrap();
+    let d = declaration("PADDOCK_DISK_REFUSE_GIB").unwrap();
     let get = |v: &str| Settings::new(&MapVars::new().with(d.name, v)).number_or_default(d);
     assert_eq!(get("45"), Some(45));
     assert_eq!(get(" 45 "), Some(45), "trimmed");
-    assert_eq!(get("4x"), Some(30), "not digits: the default");
-    assert_eq!(get(""), Some(30));
+    assert_eq!(get("4x"), Some(50), "not digits: the default");
+    assert_eq!(get(""), Some(50));
     assert_eq!(Settings::new(&MapVars::new()).number(d), None);
 }
 
@@ -337,13 +337,13 @@ fn the_server_settings_carry_the_chain_the_bucket_the_endpoint_tls_and_the_prefi
 }
 
 #[test]
-fn a_server_never_exits_on_its_own_and_with_s3_never_asks_instance_metadata() {
-    assert_eq!(
-        survival_vars(false),
-        [("SCCACHE_IDLE_TIMEOUT".to_string(), "0".to_string())]
-    );
+fn a_server_ends_by_itself_only_when_told_and_with_s3_never_asks_instance_metadata() {
+    let idle = |end| survival_vars(false, end);
+    let said = |secs: &str| [("SCCACHE_IDLE_TIMEOUT".to_string(), secs.to_string())];
+    assert_eq!(idle(IdleEnd::Never), said("0"));
+    assert_eq!(idle(IdleEnd::AfterSecs(90)), said("90"));
     assert!(
-        survival_vars(true)
+        survival_vars(true, IdleEnd::Never)
             .contains(&("AWS_EC2_METADATA_DISABLED".to_string(), "true".to_string()))
     );
     assert_eq!(
@@ -407,10 +407,8 @@ fn every_declared_row_has_a_named_constant_and_the_nine_names_the_tools_typed_ar
     for name in [
         "PADDOCK_APPROVAL_STAGE",
         "PADDOCK_APPROVAL_STAGE_FROM_REF",
-        "PADDOCK_DETACHED_SLOW_ENTRY",
         "PADDOCK_DEV_TOOL_STORE",
         "PADDOCK_JOB_NAME",
-        "PADDOCK_MERGE_CHECK_RULE54",
         "PADDOCK_RUN_ATTEMPT",
         "PADDOCK_SCCACHE_STATE",
         "PADDOCK_TEST_RUN",

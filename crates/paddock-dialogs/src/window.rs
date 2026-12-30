@@ -1,6 +1,6 @@
 //! The pure rules of a dialog window: what the UI asks for and gets back (the wire types), request validation, the
-//! window geometry by kind, the builder configuration (title-bar buttons disabled, owned or independent per OS), the
-//! fit-to-content rules, and the shell's event names.
+//! window geometry by kind, the builder configuration (title-bar buttons disabled, owned or independent per OS), and the
+//! fit-to-content rules.
 //!
 //! Ported from Debrief's `dialog_windows.rs` (Debrief ADRs 0050 and 0054) without Debrief's labels, events or error type.
 
@@ -11,26 +11,6 @@ use crate::placement::{self, Remembered, ScreenPosition};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
-
-/// To the window that opened the dialog: it answered. Payload: [`DialogResult`].
-pub const RESULT_EVENT: &str = "paddock://dialog-result";
-/// To the window that opened the dialog: it is gone (with or without a result). Payload: [`DialogClosed`].
-pub const CLOSED_EVENT: &str = "paddock://dialog-closed";
-/// To the window that opened the dialog: its window is on screen now (shown on ready, or at the show deadline). The
-/// opener's in-app scrim over a macOS parent (which the OS does not disable) starts here, not at open. Payload:
-/// [`DialogShown`].
-pub const SHOWN_EVENT: &str = "paddock://dialog-shown";
-/// To the dialog: the user asked to close it (Cmd/Ctrl+W, a window-manager close); the dialog decides and calls
-/// `dialog_close`. No payload.
-pub const CLOSE_REQUESTED_EVENT: &str = "paddock://dialog-close-requested";
-/// To an open dialog window: another window opened the same dialog again with new inputs (Settings at a section), so the dialog
-/// points itself there. Sent by the opener's page with `emitTo` (a native event: it reaches another webview, which a
-/// `BroadcastChannel` does not reliably do between the webviews of one app). Payload: `{ dialogId, inputs }`.
-pub const INPUTS_EVENT: &str = "paddock://dialog-inputs";
-/// To a dialog window: its size mode changed (a user resize made it `manual`, ADR 0043 §3). Payload: [`DialogSizeModeEvent`].
-pub const SIZE_MODE_EVENT: &str = "paddock://dialog-size-mode";
-/// To a dialog window: measure again (its scale changed and text may re-wrap, ADR 0043 §4). Payload: [`DialogRemeasureEvent`].
-pub const REMEASURE_EVENT: &str = "paddock://dialog-remeasure";
 
 /// More dialog windows per host window than this are refused.
 pub const MAX_OPEN_PER_HOST: usize = 8;
@@ -46,34 +26,28 @@ pub const DEFAULT_ROUTE: &str = "index.html#/dialog";
 
 /// What the UI asks for when opening a dialog. The kind, modality, required choice and sizes are not asked for: they
 /// come from the dialog's declared contract, which Rust owns (ADR 0026 §3).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DialogRequest {
     pub dialog_id: String,
     /// Tells apart the windows of a dialog that is open once per input (a hash of the input; letters and digits).
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub instance: Option<String>,
     pub title: String,
     /// The typed input of the dialog, handed to its webview through `dialog_take_input`.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional, type = "unknown"))]
     pub input: Option<Value>,
     /// What the UI remembered of this dialog: its size and its offset from the parent window (never an absolute
     /// screen position). The shell decides where it goes ([`placement::place`]).
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub remembered: Option<Remembered>,
     /// The opener's resolved theme (its `data-theme`): the window's background before the page paints is that theme's
     /// `--pd-surface-2`. Without it the parent window's OS theme is used.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub theme: Option<Theme>,
 }
 
 /// A colour scheme of the app (`data-theme`).
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "DialogTheme"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
@@ -82,7 +56,6 @@ pub enum Theme {
 }
 
 /// A dialog window as the opener sees it.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DialogInfo {
@@ -96,7 +69,6 @@ pub struct DialogInfo {
 }
 
 /// What a dialog's own webview needs to render (`dialog_take_input`).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DialogStart {
@@ -106,47 +78,13 @@ pub struct DialogStart {
     pub modality: Modality,
     /// No Cancel: Escape and a close request leave it open.
     pub required_choice: bool,
-    #[cfg_attr(test, ts(type = "unknown"))]
     pub input: Option<Value>,
     /// This page load of the window (1 for the first, raised by every load, also a reload): every measure the page sends
     /// carries it, so a reloaded page's `seq = 1` is not dropped as stale (ADR 0043 §2).
-    #[cfg_attr(test, ts(type = "number"))]
     pub epoch: u64,
 }
 
-/// The payload of [`RESULT_EVENT`].
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DialogResult {
-    pub label: String,
-    pub dialog_id: String,
-    #[cfg_attr(test, ts(type = "unknown"))]
-    pub result: Option<Value>,
-}
-
-/// The payload of [`SHOWN_EVENT`].
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DialogShown {
-    pub label: String,
-    pub dialog_id: String,
-}
-
-/// The payload of [`CLOSED_EVENT`].
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DialogClosed {
-    pub label: String,
-    pub dialog_id: String,
-    /// Its size and its offset from the parent window when it closed (logical px), for remembering.
-    pub remembered: Option<Remembered>,
-}
-
 /// Why a dialog command failed.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DialogErrorCode {
@@ -164,13 +102,9 @@ pub enum DialogErrorCode {
     NotReady,
     /// The window system refused (creating, sizing or closing the window).
     Failed,
-    /// Asked for inside a Tauri plugin hook, where building a webview would deadlock (a wiring bug: open dialogs from
-    /// commands, events or after the hook).
-    InsidePluginHook,
 }
 
 /// A failed dialog command: what the UI receives as the command's error (`code`, `message`, `retryable`).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DialogError {
@@ -401,7 +335,6 @@ pub fn window_config(
 /// after its content and `document.fonts.ready`: `content` is what it needs at its declared width (header, body at its
 /// natural height, footer), `min_content` the least it can be (the footer's buttons on one line, the body's declared
 /// minimum). The window system makes `min_content` the OS minimum.
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "DialogMeasureWire"))]
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Measure {
@@ -411,59 +344,16 @@ pub struct Measure {
     /// inner height (the 1.1-0 spike measured 32 px on a Mac whose outer and inner sizes were equal): the fit adds the
     /// difference ([`viewport_delta`]) to the content and minimum content heights so the footer is not cut off.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub viewport_height: Option<f64>,
     /// The page's `window.devicePixelRatio` when it measured. A webview zoomed away from the window's scale factor
     /// (browser zoom, an OS text scale) reports CSS px that are not logical px: the fit converts with [`zoom_of`].
     /// Absent: CSS px are taken as logical.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub device_pixel_ratio: Option<f64>,
     /// The body scrolls (`scrollHeight > clientHeight + 1`): logged, so a scrollbar beside one line is seen in a user's
     /// bundle; never used to size (ADR 0043 §2).
     #[serde(default)]
     pub overflow: bool,
-}
-
-/// What the page sends with `dialog_ready` (ADR 0043 §2): measure `seq` of page load `epoch` is the one to show at. It
-/// carries no size; the measure was sent with `dialog_measure`.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DialogReadyWire {
-    #[cfg_attr(test, ts(type = "number"))]
-    pub epoch: u64,
-    #[cfg_attr(test, ts(type = "number"))]
-    pub seq: u64,
-}
-
-/// How a dialog window follows its content now, on the wire (ADR 0043 §1).
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "DialogSizeModeName"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SizeModeName {
-    /// The window keeps the size it was given.
-    Manual,
-    /// The height follows the content.
-    Height,
-}
-
-/// The payload of [`SIZE_MODE_EVENT`]: the window's mode changed (a user resize made it `manual`); the page sets
-/// `data-size-mode`.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DialogSizeModeEvent {
-    pub mode: SizeModeName,
-}
-
-/// The payload of [`REMEASURE_EVENT`]: the window's scale changed; the page measures again (text may re-wrap).
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DialogRemeasureEvent {
-    /// The window's new scale factor.
-    pub scale: f64,
 }
 
 /// The least and the most a reported `devicePixelRatio` can be (anything else is a wrong report).
@@ -542,7 +432,7 @@ impl Measure {
 /// window, so the UI measures synchronously and Rust decides when the window appears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShowMechanism {
-    /// Method d: the window is created hidden and shown on `dialog_ready` (or at the show deadline).
+    /// Method d: the window is created hidden and shown when it reports that it is ready (or at the show deadline).
     ReadyThenShow,
 }
 
@@ -553,8 +443,8 @@ pub fn show_mechanism(os: &str) -> ShowMechanism {
     ShowMechanism::ReadyThenShow
 }
 
-/// The background of a dialog window before its page paints, RGB: the dialog shell's own surface, `--pd-surface-2` of
-/// `_tokens.scss` for `theme` (a test compares these values with the file), so the window never flashes another colour.
+/// The background of a dialog window before its content is drawn, RGB: `surface-2` of the design guide's table for `theme`, so the
+/// window never flashes another colour.
 pub const fn window_surface(theme: Theme) -> (u8, u8, u8) {
     match theme {
         Theme::Dark => (0x1b, 0x1e, 0x23),
@@ -614,28 +504,6 @@ mod tests {
 
     fn size(width: f64, height: f64) -> Size {
         Size { width, height }
-    }
-
-    /// The `--pd-surface-2` of the `@mixin dark` or `@mixin light` block of `_tokens.scss`, as RGB.
-    fn token_surface(mixin: &str) -> (u8, u8, u8) {
-        let scss = include_str!("../../../ui/projects/paddock-ui/scss/_tokens.scss");
-        let block = scss
-            .split(&format!("@mixin {mixin} {{"))
-            .nth(1)
-            .expect("the mixin exists");
-        let line = block
-            .lines()
-            .find(|l| l.trim_start().starts_with("--pd-surface-2:"))
-            .expect("the block sets --pd-surface-2");
-        let hex = line.split('#').nth(1).unwrap().trim_end_matches(';').trim();
-        let n = u32::from_str_radix(hex, 16).unwrap();
-        ((n >> 16) as u8, (n >> 8) as u8, n as u8)
-    }
-
-    #[test]
-    fn the_window_surfaces_are_the_tokens_surface_2_of_each_theme() {
-        assert_eq!(window_surface(Theme::Dark), token_surface("dark"));
-        assert_eq!(window_surface(Theme::Light), token_surface("light"));
     }
 
     #[test]

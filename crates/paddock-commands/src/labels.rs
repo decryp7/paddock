@@ -22,7 +22,6 @@ pub const TRAY_PREFIX: &str = "tray-";
 pub const MAX_TRAY_ITEM: usize = 32;
 
 /// The class of a window for the command table.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WindowClass {

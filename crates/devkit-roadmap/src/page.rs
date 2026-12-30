@@ -14,6 +14,8 @@ pub enum Attribute {
     AriaLabel,
     /// The class of the look.
     Class,
+    /// What the script of the page reads there.
+    DataOf,
     /// The moment of a `time`, as a program reads it.
     DateTime,
     /// Where a link of the page jumps to.
@@ -33,6 +35,7 @@ impl Attribute {
         match self {
             Attribute::AriaLabel => "aria-label",
             Attribute::Class => "class",
+            Attribute::DataOf => "data-of",
             Attribute::DateTime => "datetime",
             Attribute::Id => "id",
             Attribute::Start => "start",
@@ -109,6 +112,11 @@ impl Html {
         self.0.matches(mark).count()
     }
 
+    /// How many bytes it takes in the file.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
     /// Whether nothing is in it.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -168,4 +176,29 @@ impl Frame {
              </head>\n<body>\n<header>\n{header}</header>\n<main>\n{main}</main>\n<footer>{footer}</footer>\n{script}</body>\n</html>\n"
         )
     }
+}
+
+/// A list, one line each.
+pub fn list(lines: impl IntoIterator<Item = Html>) -> Html {
+    let lines = lines
+        .into_iter()
+        .map(|l| Html::element("li", &[], l))
+        .collect::<Html>();
+    [Html::element("ul", &[], lines), Html::fixed("\n")].into()
+}
+
+/// Something that opens at a tap.
+pub fn folded(head: impl AsRef<str>, inner: impl Into<Html>) -> Html {
+    let head = Html::element("summary", &[], Html::text(head.as_ref()));
+    [
+        Html::element("details", &[], [head, inner.into()]),
+        Html::fixed("\n"),
+    ]
+    .into()
+}
+
+/// `inner` as a link to the part of this page whose [`Attribute::Id`] is `id`.
+pub fn jump(id: &str, inner: impl Into<Html>) -> Html {
+    let (id, inner) = (Html::text(id).0, inner.into().0);
+    Html(format!("<a href=\"#{id}\">{inner}</a>"))
 }

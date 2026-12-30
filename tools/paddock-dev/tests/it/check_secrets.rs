@@ -8,7 +8,7 @@ use std::path::Path;
 fn a_found_secret_fails_the_command_and_a_search_that_did_not_look_says_so() {
     let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let get = |k: &str| std::env::var(k).ok();
-    let kept = paddock_dev::places::dev_targets(&real, &get);
+    let kept = paddock_dev::places::dev_targets(paddock_dev::kept_names::For::Reading("a test"), &real, &get);
     let on_path = get("PATH").and_then(|path| {
         let extensions = paddock_dev::pathfind::extensions(get("PATHEXT").as_deref());
         let found = paddock_dev::pathfind::find_program(&path, "gitleaks", cfg!(windows), &extensions)?;
@@ -69,7 +69,7 @@ fn a_found_secret_fails_the_command_and_a_search_that_did_not_look_says_so() {
         let (code, said) = search(args);
         assert_eq!(code, Some(5), "{args:?}: {said}");
         // A control that passed says what it did, and nobody reads of one that did not run.
-        let did = "the control: the planted value was found in all 8 places (the tree 1, commits 7), and 2 ranges that cannot be read were refused";
+        let did = "the control: the planted value was found in all 24 places (the tree 9, commits 15), and 2 ranges that cannot be read were refused";
         assert_eq!(said.contains(did), args[0] == "--control", "{args:?}: {said}");
         assert_eq!(said.contains("the control"), args[0] == "--control", "{args:?}: {said}");
     }
@@ -105,18 +105,18 @@ fn a_found_secret_fails_the_command_and_a_search_that_did_not_look_says_so() {
     );
 }
 
-/// A gitleaks of the pinned version that says what these tests need, so that they run where no real one is: `git` reads the commits with
-/// the real git and finds nothing, `dir` finds one value where there is a file `planted.txt`.
+/// A gitleaks of the pinned version that says what these tests need, so that they run where no real one is. It reads the commits with
+/// the real git and finds nothing in them. Only in the repository that the search of the tree makes for itself, which has a commit and no
+/// files beside it, it finds one value when that commit holds a `planted.txt`.
 #[cfg(unix)]
 const STAND_IN: &str = r#"#!/bin/sh
 [ "$1" = version ] && { echo VERSION; exit 0; }
-mode=$1
 while [ $# -gt 0 ]; do
   case $1 in -r) report=$2 ;; --log-opts=*) opts=${1#--log-opts=} ;; esac
   shift
 done
-if [ "$mode" = git ]; then git -C . log -p -U0 $opts >/dev/null; echo '[]' >"$report"; exit 0; fi
-[ -f planted.txt ] || { echo '[]' >"$report"; exit 0; }
+git -C . log -p -U0 $opts >/dev/null
+[ ! -e .gitattributes ] && git cat-file -e HEAD:planted.txt 2>/dev/null || { echo '[]' >"$report"; exit 0; }
 echo '[{"File":"planted.txt","StartLine":1,"RuleID":"gitlab-pat","Commit":""}]' >"$report"
 exit 1
 "#;

@@ -1,5 +1,5 @@
-//! What a running turn tells the windows: the `paddock://assistant` event (deltas, tool calls and results, approvals,
-//! done, error) and the sink that carries it.
+//! What a running turn tells the windows: the events (deltas, tool calls and results, approvals, done,
+//! error) and the sink that carries them.
 
 use crate::approval::Approval;
 use crate::conversation::ToolOutcome;
@@ -9,12 +9,8 @@ use paddock_pitwall::AiState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The event every window hears; the payload is an [`Envelope`].
-pub const EVENT: &str = "paddock://assistant";
-
 /// Why a turn ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum EndReason {
     /// The model answered.
@@ -35,7 +31,6 @@ pub enum EndReason {
 
 /// What kind of failure an [`AssistantEvent::Error`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum ErrorKind {
     /// The engine is not usable (Pitwall missing...): the UI shows the shared needs-AI state.
@@ -46,7 +41,6 @@ pub enum ErrorKind {
 
 /// One thing a turn did.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -78,17 +72,15 @@ pub enum AssistantEvent {
         summary: String,
         /// The tool's name for people ("Top processes"), when it has one; the card shows it instead of `name`.
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(test, ts(optional))]
         title: Option<String>,
         /// The tool changes things.
         write: bool,
         /// What it changes cannot be undone (implies `write`).
         destructive: bool,
         /// The arguments as parsed, for the card's details once the call has run (also for a call that never asked).
-        #[cfg_attr(test, ts(type = "unknown"))]
         input: Value,
     },
-    /// A call waits for the user's choice (`assistant_approve_tool`): the approval policy asked for it (by default, every
+    /// A call waits for the user's choice: the approval policy asked for it (by default, every
     /// call of a tool that writes).
     ApprovalNeeded {
         /// The call.
@@ -104,7 +96,6 @@ pub enum AssistantEvent {
         /// The card offers "Always allow" besides Allow once and Deny (an action asks every call, so it never does).
         remember: bool,
         /// The arguments.
-        #[cfg_attr(test, ts(type = "unknown"))]
         input: Value,
     },
     /// A tool call ended.
@@ -119,19 +110,15 @@ pub enum AssistantEvent {
         summary: String,
         /// The result as the model read it (what the card's details show), when there is one.
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(test, ts(optional))]
         output: Option<String>,
         /// The structured result for the app's renderer of this tool.
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(test, ts(optional, type = "unknown"))]
         data: Option<Value>,
         /// Set when the user's choice ended the call: they declined it, or stopped the turn while it waited.
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(test, ts(optional))]
         outcome: Option<ToolOutcome>,
         /// How the call was approved, when it ran (none for a call that was refused, declined or stopped).
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(test, ts(optional))]
         approval: Option<Approval>,
     },
     /// Something the user should know that is not an error (a call that could not be read, a conversation that could not
@@ -150,7 +137,6 @@ pub enum AssistantEvent {
         end: EndReason,
         /// For the budgets: what happened and what to do.
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(test, ts(optional))]
         message: Option<String>,
     },
     /// The turn failed.
@@ -161,7 +147,6 @@ pub enum AssistantEvent {
         message: String,
         /// For `needsAi`: the state (the shared component renders it).
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(test, ts(optional, type = "AiState"))]
         needs_ai: Option<AiState>,
     },
 }
@@ -169,20 +154,18 @@ pub enum AssistantEvent {
 /// An event with its place: the conversation and the turn's sequence number (a window that reconnects can tell what it
 /// missed).
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Envelope {
     /// The conversation.
     pub conversation_id: String,
     /// 1, 2, ... within the turn.
-    #[cfg_attr(test, ts(type = "number"))]
     pub seq: u64,
     /// What happened.
     #[serde(flatten)]
     pub event: AssistantEvent,
 }
 
-/// Where events go: the Tauri adapter sends them to every window; tests collect them.
+/// Where events go: the app sends them to every window; tests collect them.
 pub trait EventSink: Send + Sync {
     /// Delivers one event; must not block.
     fn emit(&self, envelope: &Envelope);

@@ -160,8 +160,13 @@ fn two_installs_of_one_toolchain_take_turns() {
         let dir = tempfile::tempdir().unwrap();
         let shims = dir.path().join("shims");
         std::fs::create_dir(&shims).unwrap();
-        let rustup = "#!/bin/sh\n[ \"$1\" = toolchain ] || exit 0\nmkdir \"$WORK/busy\" || echo beside >>\"$WORK/log\"\necho started >&2\n\
-                      until [ -e \"$WORK/go\" ]; do sleep 0.1; done\necho installed >>\"$WORK/log\"\nrmdir \"$WORK/busy\"\n";
+        // The last file of an install is what makes a toolchain a finished one.
+        let rustup = "#!/bin/sh\ncase \"$1 $2\" in\n  \"show home\") echo \"$RUSTUP_HOME\"; exit ;;\n  \"show \") echo \"Default host: h\"; exit ;;\n\
+                      \x20 \"toolchain install\") ;;\n  *) exit 0 ;;\nesac\n\
+                      mkdir \"$WORK/busy\" || echo beside >>\"$WORK/log\"\necho started >&2\n\
+                      until [ -e \"$WORK/go\" ]; do sleep 0.1; done\n\
+                      mkdir -p \"$RUSTUP_HOME/toolchains/1.90.0-h/lib/rustlib\"\n: >\"$RUSTUP_HOME/toolchains/1.90.0-h/lib/rustlib/multirust-channel-manifest.toml\"\n\
+                      echo installed >>\"$WORK/log\"\nrmdir \"$WORK/busy\"\n";
         for (name, text) in [
             ("uname", "#!/bin/sh\necho MINGW64_NT-10.0\n"),
             ("rustup", rustup),
@@ -205,6 +210,135 @@ fn two_installs_of_one_toolchain_take_turns() {
     }
 }
 
+/// A stand-in rustup whose pinned toolchain was never finished, in a folder with a blank. Its compiler writes down which toolchain it was asked for.
+struct HalfMade {
+    dir: tempfile::TempDir,
+    pin: String,
+}
+
+impl HalfMade {
+    /// Rustup keeps its toolchains in `place` when no RUSTUP_HOME is set.
+    fn new(place: &str) -> HalfMade {
+        let pin = std::fs::read_to_string(repo().join("rust-toolchain.toml")).unwrap();
+        let pin = pin
+            .lines()
+            .find_map(|l| l.strip_prefix("channel = "))
+            .unwrap()
+            .trim_matches('"')
+            .to_string();
+        let dir = tempfile::Builder::new().prefix("a blank ").tempdir().unwrap();
+        let shims = dir.path().join("shims");
+        std::fs::create_dir(&shims).unwrap();
+        let rustup = format!(
+            "#!/bin/sh\nhome=${{RUSTUP_HOME:-$WORK/{place}}}\ncase \"$1 $2\" in\n  \"show home\") echo \"$home\" ;;\n  \"show \") echo \"Default host: h\" ;;\n  \
+             \"toolchain install\")\n    mkdir -p \"$home/toolchains/{pin}-h/lib/rustlib\"\n    : >\"$home/toolchains/{pin}-h/{LAST_FILE}\" ;;\nesac\n"
+        );
+        let rustc = "#!/bin/sh\necho \"${RUSTUP_TOOLCHAIN:-by the file}\" >>\"$WORK/asked\"\nprintf '%s\\n' 'rustc 1.0.0' 'host: h' 'release: 1.0.0'\n";
+        for (name, text) in [
+            ("rustup", &*rustup),
+            ("rustc", rustc),
+            ("cargo", "#!/bin/sh\nexit 0\n"),
+            ("rustfmt", "#!/bin/sh\nexit 0\n"),
+        ] {
+            paddock_testkit::exe::write_program(shims.join(name), text).unwrap();
+        }
+        let made = HalfMade { dir, pin };
+        std::fs::create_dir_all(made.theirs(place).join("bin")).unwrap();
+        made
+    }
+
+    fn theirs(&self, place: &str) -> PathBuf {
+        self.dir.path().join(place).join("toolchains").join(format!("{}-h", self.pin))
+    }
+
+    fn dev(&self, named: &Path, args: &[&str], home: Option<&str>) -> (Option<i32>, String, String) {
+        let mut c = TestCommand::new("sh");
+        c.path_first(&self.dir.path().join("shims"))
+            .arg(named)
+            .args(args)
+            .current_dir(repo())
+            .env("WORK", self.dir.path())
+            .env("HOME", self.dir.path().join("home"))
+            .env("USERPROFILE", self.dir.path().join("profile"));
+        for v in [
+            "RUSTUP_HOME",
+            "RUSTUP_TOOLCHAIN",
+            "RUSTC",
+            "CARGO_BUILD_RUSTC",
+            "GITHUB_ENV",
+            "PADDOCK_TOOLCHAIN_FAILED",
+        ] {
+            c.env_remove(v);
+        }
+        if let Some(home) = home {
+            c.env("RUSTUP_HOME", self.dir.path().join(home));
+        }
+        let out = c.output().unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    }
+}
+
+const LAST_FILE: &str = "lib/rustlib/multirust-channel-manifest.toml";
+
+fn repo() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap()
+}
+
+/// A half-made pinned toolchain is gone around on every system, also when `dev` is started by a path as `dev.cmd` gives it: on Windows with `\`
+/// before the last name. The cases themselves are in `wrapper.rs`, on Unix.
+#[test]
+fn a_half_made_toolchain_is_gone_around_however_dev_is_named() {
+    for named in [repo().join("dev"), PathBuf::from(format!("{}/dev", repo().display()))] {
+        let made = HalfMade::new("rustup");
+        let (code, said, err) = made.dev(&named, &["--install-toolchain", &made.pin], Some("rustup"));
+        assert_eq!(code, Some(0), "{}: {err}", named.display());
+        let ours = said.trim().replace('\\', "/");
+        assert!(
+            ours.ends_with(&format!("/rustup/.paddock-own/toolchains/{}-h", made.pin)),
+            "[{said}] {err}"
+        );
+        assert!(Path::new(said.trim()).join(LAST_FILE).try_exists().unwrap(), "{said}");
+        assert_eq!(
+            std::fs::read_dir(made.theirs("rustup")).unwrap().count(),
+            1,
+            "theirs is left as it is"
+        );
+    }
+}
+
+/// Without RUSTUP_HOME, `dev` looks where rustup really keeps its toolchains, and HOME is not always the place: a half-made one there is not used
+/// without a word, neither in the run that installs ours nor in the next one.
+#[test]
+fn a_half_made_toolchain_is_found_where_rustup_keeps_it() {
+    for place in ["profile/.rustup", "else where"] {
+        let made = HalfMade::new(place);
+        // On Windows rustup takes the profile, also where another rustup's finished one stands below HOME.
+        if cfg!(windows) && place.starts_with("profile") {
+            let other = made.theirs("home/.rustup").join(LAST_FILE);
+            std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+            std::fs::write(other, "").unwrap();
+        }
+        for run in ["the first run", "the next run"] {
+            let asked = made.dir.path().join("asked");
+            std::fs::write(&asked, "").unwrap();
+            let (code, _, err) = made.dev(&repo().join("dev"), &["--ensure-toolchain"], None);
+            assert_eq!(code, Some(0), "{place}, {run}: {err}");
+            let warned = err
+                .lines()
+                .filter(|l| l.starts_with("::warning::./dev uses a toolchain of its own"))
+                .count();
+            assert_eq!(warned, 1, "{place}, {run}: {err}");
+            let asked = std::fs::read_to_string(asked).unwrap().replace('\\', "/");
+            let last = asked.lines().last().unwrap();
+            assert!(
+                last.ends_with(&format!("/{place}/.paddock-own/toolchains/{}-h", made.pin)),
+                "{place}, {run}: {asked}"
+            );
+        }
+    }
+}
+
 /// The holder ends without a word, and what it had started goes on: the lock is free at once, for the other copy of Git too.
 #[test]
 fn a_holder_that_was_killed_leaves_no_lock_behind() {
@@ -233,7 +367,24 @@ fn a_wait_has_an_end_and_says_so() {
     assert_eq!(end(holder).0, Some(0));
 }
 
-/// That message names the process that holds the lock now, with the number that the system's own tools know (Windows: not the one inside
+/// Without a number the wait goes on until the holder is done, and says each minute who that is (here with each look).
+#[test]
+fn a_wait_without_a_number_says_who_it_waits_for_until_the_holder_is_done() {
+    let sides = sides!();
+    let minute = ">= 60) {";
+    assert_eq!(lock_text().matches(minute).count(), 1);
+    let lock = Lock::of(&lock_text().replace(minute, ">= 0) {"));
+    let mut holder = lock.holder(&sides[0], "echo x >\"$DONE\"");
+    let mut waiter = lock.run(&sides[1], "", "[ -e \"$DONE\" ] && echo after || echo beside");
+    let still = "dev: still waiting for the run that is building it, 0 min so far. Process ";
+    assert_eq!(says_one_of(&mut waiter, &[still, "::error::"]), Ok(still));
+    holder.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    assert_eq!(end(holder).0, Some(0));
+    let (code, out, err) = end(waiter);
+    assert_eq!((code, out.as_str()), (Some(0), "after"), "{err}");
+}
+
+/// The message after a wait that was too long names the process that holds the lock now, with the number that the system's own tools know (Windows: not the one inside
 /// Git's Unix layer). A record of an earlier run is never read as this one's: a missing one, and one that cannot be written, is "not known".
 #[test]
 fn the_message_after_the_wait_names_the_holder() {

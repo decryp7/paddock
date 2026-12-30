@@ -1,7 +1,7 @@
 //! Widget layouts for the Paddock apps (family ADR 0035): what a surface (a tray popup, a dashboard grid, a menu bar)
 //! shows, in which order and how wide, as data the engine stores and validates and the UI only draws.
 //!
-//! A pure crate: no I/O, no Tauri, no app types. Domain rules (what a widget shows, its thresholds) stay in the app.
+//! A pure crate: no I/O, no window, no app types. Domain rules (what a widget shows, its thresholds) stay in the app.
 //!
 //! - [`Catalogue`]: an app's closed set of widget kinds for one [`Surface`], with limits, defaults and built-in presets,
 //!   as data. [`check_catalogue`] is the app's one test of it.
@@ -13,24 +13,14 @@
 //!   of undo, each a pure function that returns a validated layout or a [`WidgetError`].
 //! - [`info`], [`view`], [`LayoutView`]: what the chooser draws and limits itself with.
 //! - [`WidgetState`], [`PlacementState`], [`SurfaceValues`]: the ready, working, empty and error envelope.
-//!
-//! Wire types derive `ts_rs::TS` under the `ts` feature (and in tests); the generated file is
-//! `ui/projects/paddock-ui/widgets/generated/widgets.ts`.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 #![warn(missing_docs)]
-
-/// Items that are wire types: they derive `ts_rs::TS` in tests and with the `ts` feature.
-macro_rules! ts {
-    ($($item:item)*) => { $( #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))] $item )* };
-}
 
 mod catalogue;
 mod check;
 mod edit;
 mod error;
-#[cfg(test)]
-mod generated;
 mod grid;
 mod id;
 mod layout;

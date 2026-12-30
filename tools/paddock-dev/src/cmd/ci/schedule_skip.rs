@@ -9,7 +9,7 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 430;
 
-/// Whether a scheduled run ends early because a train's dispatch run is queued or running (skip=true|false to
+/// Whether a scheduled run ends early because a landing's dispatch run is queued or running (skip=true|false to
 /// GITHUB_OUTPUT). Fails open: an unreadable API lets the run proceed, with a warning.
 #[derive(clap::Args)]
 pub(crate) struct Args {
@@ -33,7 +33,7 @@ pub(crate) struct Args {
     /// docs/ci-active-apps.toml's `active`. The nightly names none.
     #[arg(long)]
     app: Option<String>,
-    /// Decide for any event, as for a schedule, with no bound by the workflow's history: a run that is not scheduled and yields to trains
+    /// Decide for any event, as for a schedule, with no bound by the workflow's history: a run that is not scheduled and yields to landings
     /// (mutants.yml, after a landing) and records what it skipped itself.
     #[arg(long)]
     any_event: bool,
@@ -46,7 +46,7 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
 /// `ci schedule-skip`: `skip=true|false` to `GITHUB_OUTPUT` (standard output without it), the annotation on standard output,
 /// the reason in the job summary. Exit 0 whatever the API says (a scheduled test run fails open).
 fn execute(a: &Args) -> Result<Report, CliError> {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let env = |k: &str| crate::process_env::var(k).filter(|v| !v.is_empty());
     let event = a.event.clone().or_else(|| env("GITHUB_EVENT_NAME")).unwrap_or_default();
     let server = crate::ci_server::resolve(a.server.clone(), &env).map_err(CliError::failure)?;
     let repo = a
@@ -73,7 +73,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     };
     let answer = format!("skip={}", d.skip());
     let mut text: Vec<String> = match &d {
-        schedule_skip::Decision::Skip { trains, .. } if a.any_event => vec![schedule_skip::yield_notice(trains)],
+        schedule_skip::Decision::Skip { landings, .. } if a.any_event => vec![schedule_skip::yield_notice(landings)],
         _ => d.annotation().into_iter().collect(),
     };
     match env("GITHUB_OUTPUT") {

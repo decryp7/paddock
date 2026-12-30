@@ -1,5 +1,5 @@
 use super::super::known::{self, Evidence, Lookups};
-use super::super::train_split::Landing;
+use super::super::train_split::{Landing, RowSet};
 use super::super::{PrePushArgs, command_in, node_env_problem};
 use crate::git::git_text;
 use paddock_cli::Exit;
@@ -49,15 +49,11 @@ fn args() -> PrePushArgs {
         dry_run: false,
         files: vec![],
         refs_from_stdin: true,
-        member_gate: false,
         all_apps: false,
         accept_not_measured: vec![],
         no_reuse: false,
-        overlap_since: None,
-        slow_held_by: None,
         tree_tool: None,
         set: Default::default(),
-        cancel_ci_run: None,
     }
 }
 
@@ -589,36 +585,6 @@ fn the_push_entry_prepares_the_rows_needs_first_and_a_missing_one_is_named_by_it
     assert!(!ran.is_empty(), "a ready tree runs its rows: {}", rep.text);
 }
 
-/// User decision 171 (2026-11-29): a push to a scratch ref (`sync/*`, `trial/sync/*`) runs the fast rows only; a full-gate push (a
-/// tag here; a developer's branch has run only the fast rows since decision 323) still runs the slow ones. Both pushes are of the
-/// same commit, so the rows differ by the shape alone.
-#[test]
-fn a_scratch_push_runs_only_the_fast_rows_and_a_branch_push_the_slow_ones_too() {
-    use super::super::push_shape::skipped_row;
-    let (_d, r, _one, two) = repo();
-    let zero = "0".repeat(40);
-    let to = |remote_ref: &str| format!("refs/heads/x {two} {remote_ref} {zero}\n");
-    let (branch_ran, _) = rows_run(&to("refs/tags/x-v1.0.0"), &r);
-    let slow_in_branch: Vec<&String> = branch_ran.iter().filter(|id| skipped_row(id)).collect();
-    assert!(
-        !slow_in_branch.is_empty(),
-        "positive control: a branch push runs a slow row here, or this test sees nothing: {branch_ran:?}"
-    );
-    for scratch in ["refs/heads/sync/feat/x/abcdef123", "refs/heads/trial/sync/feat/x/abcdef123"] {
-        let (ran, rep) = rows_run(&to(scratch), &r);
-        assert!(ran.iter().all(|id| !skipped_row(id)), "{scratch}: {ran:?}");
-        assert!(ran.contains(&"gates-register".to_string()), "the fast rows still run: {ran:?}");
-        let rows = rep.data["gates"].as_array().unwrap();
-        for id in &slow_in_branch {
-            let row = rows
-                .iter()
-                .find(|g| g["id"] == id.as_str())
-                .unwrap_or_else(|| panic!("{id} is in the table: {rep:?}"));
-            assert_eq!(row["verdict"], "skipped", "{id} is skipped, never a pass: {row}");
-        }
-    }
-}
-
 /// Decision 550: a developer's push runs no slow row (the host tests CI runs) and starts no detached run; the control is the same commit
 /// pushed as a tag (the full gate), which says nothing of a developer push. What the push left out is named by `untested_line`
 /// (`push_shape.rs`), pinned there with its positive control.
@@ -657,23 +623,11 @@ fn a_developer_push_runs_no_slow_row_and_starts_no_detached_run() {
     assert!(!tag.text.contains("developer push:"), "{}", tag.text);
 }
 
-/// A scratch run skipped rows, so it is not a complete pass and leaves no pass record (the table's `leaves_record` is tested
-/// with its positive control in push_shape.rs; these fixtures never reach a green run, so here only the absence is checked).
-#[test]
-fn a_scratch_push_leaves_no_pass_record() {
-    let (_d, r, _one, two) = repo();
-    let zero = "0".repeat(40);
-    let (_, rep) = rows_run(&format!("refs/heads/x {two} refs/heads/sync/feat/x/abcdef123 {zero}\n"), &r);
-    assert!(rep.text.contains("leaves no pass record"), "{}", rep.text);
-    assert!(!state(&r).join("records").join(format!("{two}.json")).try_exists().unwrap());
-}
-
 /// Decision 550 (review P1-3): a push to main is judged by the guard and runs only the rows CI does not run for their reach, measured from
 /// main's old tip. A landing that is not held refuses with no row run; a due row that fails refuses a push whose CI is green (positive
 /// control: the same row passing lets it through); no other row runs (the control: a tag's full gate runs them).
 #[test]
 fn a_main_push_runs_only_the_guard_and_the_rows_ci_does_not_run() {
-    use super::super::push_shape::skipped_row;
     let (_d, r, one, two) = repo();
     let line = format!("refs/heads/x {two} refs/heads/main {one}\n");
     let run = |landing: Landing, fail: &[&str]| {
@@ -726,7 +680,7 @@ fn a_main_push_runs_only_the_guard_and_the_rows_ci_does_not_run() {
     assert!(
         branch_ran
             .iter()
-            .any(|id| !skipped_row(id) && !crate::gate_rows::runs_at_main_push(id)),
+            .any(|id| !crate::gate_rows::is_slow(id) && !crate::gate_rows::runs_at_main_push(id)),
         "positive control: a tag runs the other rows: {branch_ran:?}"
     );
 }
@@ -740,7 +694,7 @@ fn standin_dev() -> super::Fake {
     }
 }
 
-/// The gates of this run were measured afresh, none read from the record: commit-lint passed in process and gates-register
+/// The gates of this run were measured afresh, none read from the record: commit-lint and gates-register
 /// went to the executor (started as the stand-in) and passed.
 fn assert_measured_afresh<E: std::fmt::Debug>(got: &Result<paddock_cli::Report, E>, gates: &super::Fake) {
     let rep = got.as_ref().unwrap_or_else(|e| panic!("no report: {e:?}"));
@@ -825,6 +779,39 @@ fn the_node_install_is_stale_when_a_version_differs_missing_or_unreadable_and_re
     );
 }
 
+/// Whether npm's packages are installed is asked only while a check runs in the JavaScript host. Nothing is installed in this repository.
+#[test]
+fn the_conformance_row_asks_for_the_npm_install_only_while_a_check_needs_node() {
+    let (_d, r, _, _) = repo();
+    let l = fake(None, Err("no run"));
+    let a = PrePushArgs {
+        root: Some(r.clone()),
+        only: vec!["conformance".into()],
+        ..args()
+    };
+    std::fs::create_dir(r.join("conformance")).unwrap();
+    for (only, verdict) in [("", "passed"), (r#""C23""#, "not measured")] {
+        let text = format!(r#"{{"conformance": {{"app": "p", "root": ".", "only": [{only}], "strict": [], "rust": ["C39"]}}}}"#);
+        std::fs::write(r.join("conformance/paddock.ci.json"), text).unwrap();
+        git_text(&r, &["add", "conformance"]).unwrap();
+        git_text(&r, &["commit", "-q", "-m", "contract"]).unwrap();
+        let head = git_text(&r, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let rep = command_in(
+            &a,
+            &r,
+            &push_line(&head),
+            &l,
+            crate::local_sccache::Lazy::off(),
+            Some(&standin_dev()),
+        )
+        .unwrap();
+        let rows = rep.data["gates"].as_array().expect("the rows of the run");
+        let row = rows.iter().find(|g| g["id"] == "conformance").expect("the row");
+        assert_eq!(row["verdict"], verdict, "only=[{only}]: {}", rep.text);
+        assert_eq!(rep.text.contains("nothing is installed here"), !only.is_empty(), "{}", rep.text);
+    }
+}
+
 /// `./dev land`'s slim push check (`--set land`) leaves a pass record scoped to its row set. The developer-push hook of the same
 /// commit reuses it (the rows are the same: both leave exactly the slow rows to CI), but it is no full-set pass for anything else
 /// (ER-33), and a full-set record still stands for the developer push.
@@ -877,11 +864,9 @@ fn only_the_land_set_and_the_all_set_leave_a_record_each_with_its_own_scope() {
     };
     assert_eq!(known::scope_of(&with(RowSet::All)), Some(Scope::Full));
     assert_eq!(known::scope_of(&with(RowSet::Land)), Some(Scope::Land));
-    assert_eq!(known::scope_of(&with(RowSet::Fast)), None);
     assert_eq!(known::scope_of(&with(RowSet::Slow)), None);
     assert!(known::recordable(&with(RowSet::Land), 0, 0, Exit::Ok));
     assert!(!known::recordable(&with(RowSet::Land), 0, 0, Exit::NotMeasured));
-    assert!(!known::recordable(&with(RowSet::Fast), 0, 0, Exit::Ok));
     assert!(!known::recordable(&with(RowSet::Slow), 0, 0, Exit::Ok));
     // The hook's own run with the land set is not a hook run: evidence is looked up only for the all set.
     let mut a = args();
@@ -990,6 +975,7 @@ fn the_landing_check_records_the_generators_goldens_checked_and_the_push_to_main
     let rec = record_of(&r, &head);
     assert_eq!(rec["goldens_ids"], serde_json::json!(["g1"]), "the run wrote the ids: {rec}");
     assert!(rec["gates"].as_array().unwrap().iter().any(|g| g == "goldens"));
+    assert_eq!(rec[known::STAGE], "landing", "a missing approval stopped this run: {rec}");
     // The push to main of the same commit.
     let mut landable = fake(None, Err("no run"));
     landable.landing = Landing::Landable;
@@ -1046,6 +1032,59 @@ fn the_landing_check_records_the_generators_goldens_checked_and_the_push_to_main
     );
 }
 
+/// CI leaves to the landing whether an entry ever stood on main, so a push to main runs `conformance`, unless a record of the landing's own
+/// strictness holds it. There and in the landing's push check the row is told that it has the last word and that the base is origin/main,
+/// whatever the caller's shell says.
+#[test]
+fn conformance_runs_at_a_push_to_main_as_the_last_word_unless_the_landing_check_passed_it() {
+    let (_d, r, _one, _two) = repo();
+    let both = clean_fixture(&r);
+    let (one, head) = both.split_once(' ').unwrap();
+    let mut vars = paddock_testkit::env_lock();
+    vars.set("PADDOCK_BASE_REF", "HEAD");
+    vars.set("PADDOCK_PLAN_SELECTION", "{}");
+    let mut landable = fake(None, Err("no run"));
+    landable.landing = Landing::Landable;
+    let run = |a: &PrePushArgs, stdin: &str| {
+        let gates = standin_dev();
+        let rep = command_in(a, &r, stdin, &landable, crate::local_sccache::Lazy::off(), Some(&gates)).unwrap();
+        let told = gates.told.lock().unwrap().iter().find(|(id, _)| id == "conformance").cloned();
+        (told.map(|(_, env)| env), rep)
+    };
+    let env = |of: &[(&str, &str)]| -> Vec<(String, String)> { of.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+    let last_word = env(&[("PADDOCK_APPROVAL_STAGE", "landing"), ("PADDOCK_BASE_REF", "origin/main")]);
+    let hook = || PrePushArgs {
+        root: Some(r.clone()),
+        ..args()
+    };
+    let (main, branch) = (
+        format!("refs/heads/x {head} refs/heads/main {one}\n"),
+        format!("refs/heads/x {head} refs/heads/x {}\n", "0".repeat(40)),
+    );
+    let ignored = "not used here: PADDOCK_BASE_REF, PADDOCK_PLAN_SELECTION.";
+
+    let (told, rep) = run(&hook(), &main);
+    assert_eq!(told, Some(last_word.clone()), "{}", rep.text);
+    assert!(rep.text.contains(ignored), "{}", rep.text);
+    // The control: a branch's push is no landing, and it keeps the base that it was given.
+    let (told, rep) = run(&hook(), &branch);
+    assert_eq!(told, Some(env(&[("PADDOCK_APPROVAL_STAGE", "branch-push")])), "{}", rep.text);
+    assert!(!rep.text.contains(ignored), "{}", rep.text);
+    let (told, rep) = run(&hook(), &main);
+    assert!(told.is_some(), "the branch's own record doesn't hold it: {}", rep.text);
+
+    let land = PrePushArgs {
+        refs_from_stdin: false,
+        set: Some(crate::pre_push::train_split::RowSet::Land),
+        ..hook()
+    };
+    let (told, rep) = run(&land, "");
+    assert_eq!((told, rep.exit), (Some(last_word), Exit::Ok), "{}", rep.text);
+    assert!(rep.text.contains(ignored), "{}", rep.text);
+    let (told, rep) = run(&hook(), &main);
+    assert_eq!(told, None, "the landing's record holds it: {}", rep.text);
+}
+
 /// A generator main finds due that the record did not check is run, one the record checked is skipped, and a due list that could not be
 /// told is run (ER-33).
 #[test]
@@ -1054,11 +1093,25 @@ fn goldens_stands_only_for_the_generators_the_record_checked() {
         id: "x@1".into(),
         rows: vec!["goldens".into(), "member-audits".into()],
         generators: Some(vec!["g1".into()]),
+        stage: None,
     };
     assert!(reuse.rows_for(&Ok(vec!["g1".into()])).contains(&"goldens".to_string()));
     assert!(!reuse.rows_for(&Ok(vec!["g1".into(), "g2".into()])).contains(&"goldens".to_string()));
     assert!(!reuse.rows_for(&Err("not told".into())).contains(&"goldens".to_string()));
     assert!(reuse.rows_for(&Err("not told".into())).contains(&"member-audits".to_string()));
+    // `conformance` stands only when that run judged as a landing does.
+    for (stage, stands) in [
+        (None, false),
+        (Some(paddock_approvals::Stage::BranchPush), false),
+        (Some(paddock_approvals::Stage::Landing), true),
+    ] {
+        let with = known::Reusable {
+            rows: vec!["conformance".into()],
+            stage,
+            ..reuse.clone()
+        };
+        assert_eq!(with.rows_for(&Ok(vec![])).len(), usize::from(stands), "{stage:?}");
+    }
     let none = known::Reusable { generators: None, ..reuse };
     assert!(
         !none.rows_for(&Ok(vec![])).contains(&"goldens".to_string()),
@@ -1115,6 +1168,74 @@ pub(super) fn rows_with(r: &Path, stdin: Option<&str>, with: impl Fn(&mut PrePus
     let mut ran = gates.ran.lock().unwrap().clone();
     ran.sort();
     (ran, rep)
+}
+
+/// A push of `stdin`, or a run by hand, with another tool than main's: the rows started, and the report. `main-reads` ends with 5 or 6.
+fn with_another_tool(r: &Path, stdin: Option<&str>, set: Option<RowSet>, warns: bool) -> (Vec<String>, paddock_cli::Report) {
+    let gates = super::Fake {
+        fail: if warns { vec!["main-reads".into()] } else { vec![] },
+        ..standin_dev()
+    };
+    let a = PrePushArgs {
+        root: Some(r.to_path_buf()),
+        refs_from_stdin: stdin.is_some(),
+        set,
+        no_reuse: true,
+        ..args()
+    };
+    let mut look = fake(None, Err("no run"));
+    look.landing = Landing::Landable;
+    look.mains_tool = Err("this one (a) is not main's (b)".into());
+    let off = crate::local_sccache::Lazy::off();
+    let rep = command_in(&a, r, stdin.unwrap_or_default(), &look, off, Some(&gates)).unwrap();
+    let ran = gates.ran.lock().unwrap().clone();
+    (ran, rep)
+}
+
+/// Roadmap 1910: when main's tool is another build, a branch's push and a run by hand ask it, and what it says stops nothing: the push ends
+/// with 0, the row is no pass, and its name stands on the last line. With main's own build, at a landing and in a push to main it isn't asked.
+#[test]
+fn graph_main_reads_warns_and_stops_no_push() {
+    let (_d, r, old, head) = repo_with_a_crate();
+    let zero = "0".repeat(40);
+    let push = format!("refs/heads/x {head} refs/heads/feat/x {zero}\n");
+    let shown = |rep: &paddock_cli::Report| {
+        let gates = rep.data["gates"].as_array().unwrap();
+        gates.iter().find(|g| g["id"] == "main-reads").unwrap().clone()
+    };
+    let asked = |ran: &[String]| ran.iter().filter(|id| *id == "main-reads").count();
+    for stdin in [Some(push.as_str()), None] {
+        let (ran, rep) = with_another_tool(&r, stdin, None, true);
+        assert_eq!(asked(&ran), 1, "{stdin:?}: {ran:?}");
+        assert_eq!(rep.exit, Exit::Ok, "{}", rep.text);
+        assert_eq!(shown(&rep)["verdict"], "warning", "{}", rep.text);
+        assert_eq!(rep.data["warned"], 1);
+        assert_eq!(rep.data["failed"], 0);
+        let last = rep.text.lines().last().unwrap();
+        assert_eq!(last, "WARNING (1, stops nothing, see above): main-reads");
+        assert!(rep.text.contains("Safe to push."), "{}", rep.text);
+        assert!(!rep.text.contains("ok            main-reads"), "never a pass: {}", rep.text);
+    }
+    // The control: it passes, and nothing is said.
+    let (ran, rep) = with_another_tool(&r, Some(&push), None, false);
+    assert_eq!((asked(&ran), rep.exit), (1, Exit::Ok), "{}", rep.text);
+    assert!(shown(&rep)["verdict"] == "passed" && !rep.text.contains("WARNING"), "{}", rep.text);
+
+    let to_main = format!("refs/heads/x {head} refs/heads/main {old}\n");
+    for (name, stdin, set) in [("land", None, Some(RowSet::Land)), ("main", Some(to_main.as_str()), None)] {
+        let (ran, rep) = with_another_tool(&r, stdin, set, true);
+        assert_eq!(asked(&ran), 0, "{name}");
+        assert!(shown(&rep)["verdict"] == "skipped", "{name}: {}", rep.text);
+        assert!(
+            rep.text.contains("at a landing main's own tool judges the branch"),
+            "{name}: {}",
+            rep.text
+        );
+    }
+    // The same build as main's: `rows_with` says so.
+    let (ran, rep) = rows_with(&r, Some(&push), |_| {});
+    assert_eq!(asked(&ran), 0);
+    assert!(rep.text.contains("the same build as main's tool"), "{}", rep.text);
 }
 
 /// How often a push of `stdin` made the tree ready.
@@ -1268,4 +1389,81 @@ fn graph_a_push_from_a_worktree_builds_in_the_worktrees_own_recorded_folder() {
     run(false);
     let record = crate::disk::record::read(&own).unwrap().expect("the folder has an owner record");
     assert_eq!(record.link, crate::worktree::git::key(&wt), "so it goes with the worktree");
+}
+
+/// A record that is there and cannot be read proves nothing, and the reason stands in the trail.
+#[test]
+fn a_pass_record_that_cannot_be_read_is_no_pass_and_the_trail_says_why() {
+    use known::Scope;
+    let (_d, r, one, two) = repo();
+    let l = fake(None, Err("no run"));
+    let pushed = std::slice::from_ref(&two);
+    let file = state(&r).join("records").join(format!("{two}.json"));
+    known::write_record(&r, &state(&r), &two, "origin/main", &["goldens".into()], 7, &pass_for(&r, &two)).unwrap();
+    assert!(known::has_record(&r, &state(&r), &two), "the control");
+    let unread = |what: &str| {
+        let (found, trail) = known::find(&r, &state(&r), None, pushed, &["origin/main"], &l);
+        assert!(found.is_none(), "{what}: {trail:?}");
+        assert!(
+            trail[0].contains("the pass record") && trail[0].contains("cannot be read"),
+            "{what}: {trail:?}"
+        );
+        assert!(!known::has_record(&r, &state(&r), &two), "{what}");
+        assert!(
+            known::reusable_rows(&r, &state(&r), &two, "origin/main", Scope::Land).is_none(),
+            "{what}"
+        );
+    };
+    std::fs::write(&file, "{ cut").unwrap();
+    unread("cut");
+    // `./dev branches open` must not call a branch unfinished whose record it can't read.
+    let shown = |head: &str| crate::pre_push::open_records::pass_record(&r, head, "origin/main");
+    let why = shown(&two).unwrap_err();
+    assert!(why.contains("cannot be read"), "{why}");
+    assert_eq!(shown(&one), Ok(None), "a head without a record");
+    // One that is there and does not count says why, too.
+    let pass = pass_for(&r, &two);
+    let write = |scope| known::write_record_scoped(&r, &state(&r), &two, "origin/main", &["fmt".into()], 7, &pass, scope).unwrap();
+    write(Scope::Full);
+    let good = std::fs::read_to_string(&file).unwrap();
+    assert!(shown(&two).unwrap().is_some(), "the control");
+    write(Scope::Land);
+    assert!(shown(&two).unwrap_err().contains("left the host tests"));
+    assert!(!known::has_record(&r, &state(&r), &two), "no full record");
+    let written = serde_json::from_str::<serde_json::Value>(&good).unwrap();
+    let base = written["base_commit"].to_string();
+    let tree = written["evidence"]["subject"]["tree"].as_str().expect("the tree it was made on");
+    for (from, to, says) in [
+        (r#""scope":"full""#, r#""scope":"odd""#, "scope"),
+        (&format!(r#""base_commit":{base}"#), r#""base_commit":1"#, "measured from"),
+        (r#""gates":["fmt"]"#, r#""gates":1"#, "rows"),
+        (&format!(r#""sha":"{two}","tree""#), r#""sha":"0","tree""#, "another commit"),
+        (tree, &"0".repeat(40), "does not prove this commit: the tree of"),
+    ] {
+        assert!(good.contains(from), "{from} in {good}");
+        std::fs::write(&file, good.replace(from, to)).unwrap();
+        let why = shown(&two).unwrap_err();
+        assert!(why.contains(says), "{says}: {why}");
+    }
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    unread("a folder in its place");
+}
+
+/// What an app declares is not known: its Windows lint runs, and an app without a contract has none.
+#[test]
+fn an_app_whose_contract_cannot_be_read_gets_its_windows_lint() {
+    let d = tempfile::tempdir().unwrap();
+    let app = d.path().join("apps/x");
+    std::fs::create_dir_all(&app).unwrap();
+    let plan = serde_json::json!({ "packages": { "apps/x": ["x-app"] } });
+    let lints = || {
+        let env = std::collections::HashMap::new();
+        super::super::read_facts(d.path(), &plan, &env, &super::Fake::default())
+            .windows_clippy
+            .len()
+    };
+    assert_eq!(lints(), 0, "it has none");
+    std::fs::write(app.join("paddock.ci.json"), "{ cut").unwrap();
+    assert_eq!(lints(), 1);
 }

@@ -8,7 +8,7 @@
 #
 # The plan's splits are done (batches B1 to B5 and the moves of WP-4's last branch): git, repo_root, registers, subject, http (the
 # `Http` port; its curl adapter stays in `wait`), git_diff and trailers (from merge_check), the error-line and exit-status wording in
-# log_text, escape's CI edges as escape_ci, `landing_held` in pre_push. The remaining open items of the plan are B6, its optional diamond.
+# log_text, `landing_held` in pre_push. The remaining open items of the plan are B6, its optional diamond.
 
 [[layer]]
 name = "core"
@@ -34,8 +34,11 @@ modules = [
     "input_hash",
     "js_value",
     "job_outcome",
+    "kept_names",
     "log_text",
+    "look",
     "looked",
+    "nextest_list",
     "nextest_log",
     "npm_allow",
     "pathfind",
@@ -45,6 +48,7 @@ modules = [
     "repo_root",
     "rfc3339",
     "run_settings",
+    "shown",
     "stop_signals",
     "test_cost",
     "test_sleeper",
@@ -59,12 +63,10 @@ name = "host"
 uses = ["core"]
 modules = [
     "audit",
-    "ci_build_env",
     "ci_build_jobs",
     "ci_cargo_downloads",
     "ci_dev_tool_store",
-    "ci_dyno_linux_units",
-    "ci_setup_windows_tests",
+    "ci_setup_windows",
     "ci_host",
     "ci_isolation",
     "ci_nextest_exit",
@@ -116,7 +118,6 @@ modules = [
     "registrations",
     "scaffold",
     "ci_run",
-    "escape",
     "gates",
     "ipc_endpoints",
     "known_copies",
@@ -146,15 +147,12 @@ uses = ["host", "repo"]
 modules = [
     "ci_job_model",
     "ci_runs",
-    "escape_ci",
     "generators",
     "load",
     "merge_check",
     "packages",
     "plan_cmd",
-    "pr",
     "probe",
-    "queue",
     "runs",
     "setup",
     "test_cache",
@@ -166,6 +164,7 @@ uses = ["ci"]
 modules = [
     "land",
     "mutants_gate",
+    "next",
     "overview",
     "pre_push",
 ]

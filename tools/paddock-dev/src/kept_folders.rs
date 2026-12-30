@@ -13,12 +13,12 @@
 //! - a folder shared by several worktrees is keyed by content or held under one lock for the whole use, as its entry says;
 //! - an entry with no size limit or no eviction says so in `gap`; the number of gaps only shrinks (`MAX_GAPS`, ER-46).
 //!
-//! The test in `kept_folders/tests.rs` (with `kept_folders/register_tests.rs`, test code only) scans the production code for the functions
-//! that derive such a root (`RUST_MARKERS`) and the scripts for the variables that name one (`TEXT_MARKERS`), and fails when a file does
-//! so that the register does not name, or names and no longer does (ER-42: a declared list read through its accessor, the code
-//! through the project's own lexer).
+//! Rust code can't get such a root from our functions without naming its entry ([`crate::kept_names`]). A folder that code puts together by hand
+//! from git's common folder is not seen (the entries `wait-locks` and `worktree-ready` are such). Scripts are found by the variables that name a root
+//! (`TEXT_MARKERS` in `kept_folders/register_tests.rs`).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
-pub mod lanes;
+pub mod land_slots;
 
 use crate::disk::measure::folder_size;
 use crate::disk::record::{self, Kind, Record};
@@ -65,7 +65,7 @@ pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), Stri
     let writable = |e| format!("{e}; check that this user may write there");
     std::fs::create_dir_all(dir).map_err(|e| writable(format!("cannot make {}: {e}", dir.display())))?;
     if record::read(dir).map_err(|e| not_known_whose(dir, &e, Next::Again))?.is_some() {
-        record::touch(dir);
+        record::touch(dir).map_err(writable)?;
         return Ok(());
     }
     let mut r = Record::new(Kind::Build, owner);
@@ -137,12 +137,13 @@ fn test_tmp_capped(worktree: &Path, env: &dyn Fn(&str) -> Option<String>, max_le
     if in_ci(env) {
         return Ok(None);
     }
-    let targets = crate::places::dev_targets(worktree, env).map_err(|e| {
-        format!(
-            "no dev-targets folder for the test temp folder: {e}; set {} or `git config paddock.worktreeRoot`",
-            crate::places::DEV_TARGETS_ENV
-        )
-    })?;
+    let targets =
+        crate::places::dev_targets(crate::kept_names::For::Kept(crate::kept_names::Kept::TestTmp), worktree, env).map_err(|e| {
+            format!(
+                "no dev-targets folder for the test temp folder: {e}; set {} or `git config paddock.worktreeRoot`",
+                crate::places::DEV_TARGETS_ENV
+            )
+        })?;
     // A worktree that a test made below such a folder is that test's: it keeps the folder it was given. 1,275 of the 1,286 folders in `tt`
     // were made by such worktrees (23 December 2026).
     let real = |p: &Path| paddock_env::winpath::real(p).unwrap_or_else(|_| p.to_path_buf());
@@ -238,7 +239,7 @@ const MAX_LOOKALIKES: usize = 20;
 
 /// Folders directly under `dev_targets` (and its `build` folder) named like `worktree` (`<name>` or `<name>-...`) that no owner
 /// record links to it and that [`folders_of`] did not name: they may be its build folders (an agent's own `--config build.target-dir`),
-/// but nothing proves it, so a drop leaves them and says so (ER-27). At most [`MAX_LOOKALIKES`].
+/// but nothing proves it, so a drop leaves them and says so (ER-27). It names at most [`MAX_LOOKALIKES`] and counts the rest.
 pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, String)> {
     let Some(name) = worktree
         .file_name()
@@ -249,10 +250,10 @@ pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, String)>
     };
     let named = folders_of(dev_targets, worktree).folders;
     let wanted = key(worktree);
-    let mut out = Vec::new();
+    let (mut out, mut more) = (Vec::new(), 0);
     for base in [dev_targets.to_path_buf(), dev_targets.join("build")] {
-        let rd = match there(std::fs::read_dir(&base)) {
-            There::Yes(rd) => rd,
+        let mut names = match there(crate::look::listing(&base)) {
+            There::Yes(names) => names,
             There::No => continue,
             There::NotKnown(e) => {
                 // Of `dev_targets` itself `folders_of` has said it.
@@ -262,7 +263,6 @@ pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, String)>
                 continue;
             }
         };
-        let mut names: Vec<_> = rd.filter_map(Result::ok).collect();
         names.sort_by_key(std::fs::DirEntry::file_name);
         for e in names {
             let (p, n) = (e.path(), e.file_name().to_string_lossy().to_string());
@@ -280,16 +280,25 @@ pub fn lookalikes(dev_targets: &Path, worktree: &Path) -> Vec<(PathBuf, String)>
                     continue;
                 }
             }
-            // A record that links another worktree makes it that one's; none or an empty link proves nothing.
-            let other = matches!(record::read(&p), Ok(Some(r)) if !r.link.is_empty() && r.link != wanted);
-            if other || out.len() >= MAX_LOOKALIKES {
+            let why = match record::read(&p) {
+                // A record that links another worktree makes it that one's; none or an empty link proves nothing.
+                Ok(Some(r)) if !r.link.is_empty() && r.link != wanted => continue,
+                Ok(_) => "no owner record links it to this worktree, so it is not proven its".to_string(),
+                Err(e) => format!("its owner record is unreadable ({e}), so whose it is is not known"),
+            };
+            if out.len() >= MAX_LOOKALIKES {
+                more += 1;
                 continue;
             }
-            out.push((
-                p,
-                format!("named like {name} but no owner record links it to this worktree, so it is not proven its; check it and remove it by hand"),
-            ));
+            out.push((p, format!("named like {name}, but {why}; check it and remove it by hand")));
         }
+    }
+    if more > 0 {
+        let at = dev_targets.to_path_buf();
+        out.push((
+            at,
+            format!("{more} more folders here or in `build` are named like {name}; look at them by hand"),
+        ));
     }
     out
 }

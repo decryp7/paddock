@@ -5,6 +5,7 @@
 
 use super::hub::BrowserHub;
 use super::sessions::Renderers;
+use crate::app::App;
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
 use chromium_driver::discover::Os;
@@ -12,7 +13,6 @@ use serde::Serialize;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, Runtime};
 
 /// The pinned release (Chrome for Testing, stable channel at the time of the pin).
 pub const PINNED_VERSION: &str = "156.0.8078.47";
@@ -49,7 +49,7 @@ pub fn pinned(platform: &str) -> Option<(String, &'static str)> {
     Some((format!("{BASE}/{PINNED_VERSION}/{platform}/chrome-{platform}.zip"), sum))
 }
 
-fn root<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+fn root(app: &App) -> Option<PathBuf> {
     crate::app_dirs::resolve(app, crate::app_dirs::AppDir::Data)
         .ok()
         .map(|d| d.join("chromium"))
@@ -67,8 +67,8 @@ fn installed_exe(root: &Path) -> Option<PathBuf> {
 }
 
 /// Points the renderers at the configured path and the installed Chromium. Call after settings or installs change.
-pub fn refresh_sources<R: Runtime>(app: &AppHandle<R>, hub: &BrowserHub) {
-    let Some(r) = app.try_state::<Arc<Renderers>>() else { return };
+pub fn refresh_sources(app: &App, hub: &BrowserHub) {
+    let r = app.state::<Arc<Renderers>>();
     r.set_configured(hub.settings().browser_path);
     r.set_installed(root(app).and_then(|d| installed_exe(&d)));
 }
@@ -87,9 +87,9 @@ pub struct RuntimeStatus {
     pub can_install: bool,
 }
 
-pub fn status<R: Runtime>(app: &AppHandle<R>) -> RuntimeStatus {
-    let hub = app.try_state::<super::BrowserState>().map(|h| h.0.clone());
-    let configured = hub.and_then(|h| h.settings().browser_path).filter(|p| p.is_file());
+pub fn status(app: &App) -> RuntimeStatus {
+    let hub = &app.state::<super::BrowserState>().0;
+    let configured = hub.settings().browser_path.filter(|p| p.is_file());
     let root = root(app);
     let installed = root.as_deref().and_then(installed_exe);
     let (source, path) = if let Some(p) = configured {
@@ -214,14 +214,13 @@ fn copy_hashed(mut body: impl Read, to: &Path, total: u64, report: &mut dyn FnMu
     Ok(out.finish().1)
 }
 
-#[tauri::command]
-pub async fn browser_runtime_status<R: Runtime>(app: AppHandle<R>) -> CmdResult<RuntimeStatus> {
+pub async fn browser_runtime_status(app: App) -> CmdResult<RuntimeStatus> {
     Ok(status(&app))
 }
 
 /// The work of the install job: downloads, verifies and self-tests the pinned Chromium, phase by phase.
-fn install_body<R: Runtime>(
-    app: AppHandle<R>,
+fn install_body(
+    app: App,
     root: PathBuf,
 ) -> impl FnOnce(&crate::jobs::JobCtx) -> CmdResult<crate::jobs::Done<RuntimeStatus>> + Send + 'static {
     use crate::jobs::{Done, PhaseScale};
@@ -243,9 +242,8 @@ fn install_body<R: Runtime>(
             }
         })?;
         log::info!(Version = v.as_str(); "Chromium installed");
-        if let Some(h) = app.try_state::<super::BrowserState>() {
-            refresh_sources(&app, &h.0);
-        }
+        let h = app.state::<super::BrowserState>();
+        refresh_sources(&app, &h.0);
         crate::health::hub::report_browser_available();
         Ok(Done::new(status(&app)))
     }
@@ -253,8 +251,7 @@ fn install_body<R: Runtime>(
 
 /// Downloads the pinned Chromium (only when the user asks). A download job does the work (the command returns its id at
 /// once); its value (`jobs_wait`) is the new status.
-#[tauri::command]
-pub async fn browser_runtime_install<R: Runtime>(app: AppHandle<R>, _win: CurrentWindow) -> CmdResult<u64> {
+pub async fn browser_runtime_install(app: App, _win: CurrentWindow) -> CmdResult<u64> {
     use crate::jobs::{JobKind, JobSpec};
     let root = root(&app).ok_or("Debrief's data folder is not available")?;
     // A download job: Jobs shows each phase with its bytes, and Cancel works in every phase.
@@ -264,7 +261,7 @@ pub async fn browser_runtime_install<R: Runtime>(app: AppHandle<R>, _win: Curren
 
 /// The repair of the research browser: the same install job, waited for (blocking: call from a background thread).
 /// The job is one the downloads service does not report, because its outcome is the browser's.
-pub fn repair_install<R: Runtime>(app: &AppHandle<R>) -> Result<(), crate::health::model::Cause> {
+pub fn repair_install(app: &App) -> Result<(), crate::health::model::Cause> {
     use crate::health::model::Cause;
     use crate::jobs::{JobKind, JobSpec};
     let root = root(app).ok_or_else(|| Cause::new("Debrief's data folder is not available."))?;
@@ -275,7 +272,7 @@ pub fn repair_install<R: Runtime>(app: &AppHandle<R>) -> Result<(), crate::healt
             health.ignore_download_job(id.0);
         }
     };
-    tauri::async_runtime::block_on(crate::jobs::run_announced(
+    crate::runtime::block_on(crate::jobs::run_announced(
         app,
         spec,
         Default::default(),
@@ -290,28 +287,48 @@ pub fn repair_install<R: Runtime>(app: &AppHandle<R>) -> Result<(), crate::healt
     })
 }
 
+/// Ends the running browsers with `stop` and only then removes the folder they run from. A folder that is not there is no error.
+fn remove_installed(root: Option<&Path>, stop: impl FnOnce()) -> std::io::Result<()> {
+    stop();
+    let Some(root) = root else { return Ok(()) };
+    std::fs::remove_dir_all(root).or_else(|e| if root.exists() { Err(e) } else { Ok(()) })
+}
+
 /// Removes the downloaded Chromium (the machine's own browsers are never touched).
-#[tauri::command]
-pub async fn browser_runtime_remove<R: Runtime>(app: AppHandle<R>, _win: CurrentWindow) -> CmdResult<RuntimeStatus> {
-    if let Some(r) = super::renderers(&app) {
-        r.kill_all();
-    }
-    if let Some(root) = root(&app) {
-        crate::error::lift(
-            std::fs::remove_dir_all(&root)
-                .or_else(|e| if root.exists() { Err(e) } else { Ok(()) })
-                .map_err(crate::err),
-        )?;
-    }
-    if let Some(h) = app.try_state::<super::BrowserState>() {
-        refresh_sources(&app, &h.0);
-    }
+pub async fn browser_runtime_remove(app: App, _win: CurrentWindow) -> CmdResult<RuntimeStatus> {
+    let stop = || {
+        if let Some(r) = super::renderers(&app) {
+            r.kill_all();
+        }
+    };
+    crate::error::lift(remove_installed(root(&app).as_deref(), stop).map_err(crate::err))?;
+    let h = app.state::<super::BrowserState>();
+    refresh_sources(&app, &h.0);
     Ok(status(&app))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_browsers_are_stopped_before_their_folder_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("chromium");
+        std::fs::create_dir_all(root.join(PINNED_VERSION)).unwrap();
+        let mut there_at_stop = None;
+        remove_installed(Some(&root), || there_at_stop = Some(root.is_dir())).unwrap();
+        assert_eq!((there_at_stop, root.try_exists().unwrap()), (Some(true), false));
+        // Nothing installed, or no data folder: the browsers are stopped all the same.
+        for folder in [Some(root.as_path()), None] {
+            let mut stopped = false;
+            remove_installed(folder, || stopped = true).unwrap();
+            assert!(stopped, "{folder:?}");
+        }
+        // A folder that stays is an error: a file in its place can't be removed as one.
+        std::fs::write(&root, "x").unwrap();
+        assert!(remove_installed(Some(&root), || {}).is_err() && root.is_file());
+    }
 
     #[test]
     fn every_supported_platform_has_a_pinned_checksum_and_an_https_address() {

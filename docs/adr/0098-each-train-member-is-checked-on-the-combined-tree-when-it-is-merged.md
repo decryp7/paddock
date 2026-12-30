@@ -1,6 +1,9 @@
 # 98. Each train member is checked on the combined tree when it is merged, and tests read registries through their accessors
 
-- Status: **Accepted 2026-11-13 by the user** (decision relayed by the coordinator the same day): D1 (b) the member gate at
+- Status: Withdrawn (decision 917 of 22 December 2026) except for the parts below: there are no trains any more (decision 709), and the member gate in
+  `tools/paddock-dev/src/merge_check/` goes with the train code. **What holds:** §2, a test reads declared data through its reader (rule 79); WP-4, the trial of a
+  branch on the combined tree (`./dev ci dispatch --trial`, `ci_runs/trial.rs`); the one reader of ci.yml's conformance line (`./dev ci conformance-args`); the amendment of 16 November 2026, growth is measured against the
+  target branch ([text](amendments/0098-growth-checks-measure-against-the-target-branch-2026-11-16.md)); and the amendment of 16 December 2026 for the foundation phase, linked below. The rest is history. Before: Accepted 2026-11-13 by the user (decision relayed by the coordinator the same day): D1 (b) the member gate at
   each merge, per-member blame, and the reader rule with its report-only check; D2 (b) also a trial onto the open train
   before approval; D3 (a) members are sent back only after the gate's first green run. WP-1 to WP-4, about 2.5 agent-days.
   History: Proposed 2026-11-13. Drafted at the coordinator's request after the user approved starting this redesign on
@@ -15,11 +18,13 @@
   removed ci.yml's `train-gates` job: the member gate runs its rows (gate register, conformance, lockfiles, workspace hack,
   generators with the publish dry run) on every merge.
 - Amendment 2026-12-16 (user decisions 431, 432, 435, 436, 438, 447): the foundation phase builds demo apps per train and the product apps nightly: [amendments/rule-54-foundation-phase-2026-12-16.md](amendments/rule-54-foundation-phase-2026-12-16.md).
+- Closed 2026-12-29 (roadmap 1556, as decision 917 said): the member gate, the merges of a train, the merge queue and the pull request ledger are deleted. `./dev merge check`, the trial with
+  its queue and the parts named under **What holds** stay. The text below names files that are only in git's history.
 - Date: 2026-11-13
 - Related: ER-8 (checks that fail only on combined code run at merge time), ER-9 / rule 50 (h), ER-10 (failed-only fix
   rounds), ER-21 / rule 40, ER-24 (machine load; one train's CI per runner class), ER-37 / rule 76, ER-41 (a new check starts
   report-only), rule 48 (benchmarks), rule 50 (a), rule 55; ADR 0038 (`./dev check --pre-push`), ADR 0089
-  (`./dev merge check`), [docs/plans/merge-queue.md](../plans/merge-queue.md) (slices 0 to 6).
+  (`./dev merge check`), `docs/plans/merge-queue.md` (slices 0 to 6; removed with roadmap 1556, in git's history).
 - Number: 0098 was free on every `origin` branch on 2026-11-13 (highest file on any branch: `0097`; read with `git ls-tree`
   over every `refs/remotes/origin/*`).
 - Measurements: [docs/benchmarks.md, "Trial merges and the train-gates job"](../benchmarks.md#trial-merges-and-the-train-gates-job-2026-11-13-adr-0098).

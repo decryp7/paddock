@@ -1,6 +1,6 @@
 // ci-runs-reader: ci test-cost: the command over the runs client, moved from ci_runs/mod.rs
 use crate::ci_runs::client::Client;
-use crate::ci_runs::{SERVER, find_root, token};
+use crate::ci_runs::{SERVER, token};
 use crate::cmd::{Flow, Io};
 use crate::wait::CurlHttp;
 use paddock_cli::{CliError, Exit, Report};
@@ -65,7 +65,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             CliError::failure(format!("run {run} could not be read: {e}"))
                 .with_hint("Check GITEA_TOKEN, the server and the run id, then run it again.")
         };
-        let jobs = client.timed_jobs(run).map_err(fail)?.ok_or_else(|| fail("no such run".into()))?;
+        let jobs = client.all_jobs(run).map_err(fail)?.ok_or_else(|| fail("no such run".into()))?;
         for job in jobs {
             match client.log(job.id) {
                 Ok(Some(text)) => texts.push((format!("job {} ({})", job.id, job.name), text)),
@@ -96,14 +96,14 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     if !timings && a.report.is_none() && !a.wall_asserts {
         return Err(CliError::usage("nothing to read").with_hint("Pass --run <id>, --log <file>, --report <file> or --wall-asserts."));
     }
-    let root = std::env::current_dir().ok().and_then(|d| find_root(&d));
+    let root = crate::ci_runs::root_here();
     let mut wall = String::new();
     if a.wall_asserts {
         let Some(root) = &root else {
             return Err(CliError::usage("--wall-asserts reads the repository").with_hint("Run it inside the checkout."));
         };
         let found = crate::test_cost::wall_asserts_in(&root.join("tools/paddock-dev"), &["src", "tests"])
-            .map_err(|e| CliError::failure(format!("--wall-asserts: {e}")).with_hint("Give this user the right to read it."))?;
+            .map_err(|e| CliError::failure(format!("--wall-asserts: {e}")))?;
         wall.push_str(&format!("\n{} assert(s) on elapsed wall time in paddock-dev's tests", found.len()));
         for w in &found {
             wall.push_str(&format!(
@@ -139,10 +139,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             }
         }
     }
-    if let Some(path) = std::env::var("GITHUB_STEP_SUMMARY")
-        .ok()
-        .filter(|p| !p.is_empty() && !summary.is_empty())
-    {
+    if let Some(path) = crate::process_env::var("GITHUB_STEP_SUMMARY").filter(|p| !p.is_empty() && !summary.is_empty()) {
         use std::io::Write;
         let wrote = std::fs::OpenOptions::new()
             .create(true)

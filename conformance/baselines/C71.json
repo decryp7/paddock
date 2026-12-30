@@ -3,7 +3,7 @@
  "sites": [
   {
    "file": "apps/debrief/app/src-tauri/src/activity/report.rs",
-   "line": 1376,
+   "line": 1375,
    "hash": "5b49960b70255439"
   },
   {
@@ -12,53 +12,38 @@
    "hash": "d6b395f9d534be1a"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/dialog_windows.rs",
-   "line": 1114,
-   "hash": "9bd1c9f701701e50"
-  },
-  {
-   "file": "apps/debrief/app/src-tauri/src/dialog_windows.rs",
-   "line": 1126,
-   "hash": "9bd1c9f701701e50"
-  },
-  {
    "file": "apps/debrief/app/src-tauri/src/jobs/tests.rs",
-   "line": 368,
+   "line": 367,
    "hash": "d9c419ca60ddbc31"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/jobs/tests.rs",
-   "line": 392,
+   "line": 391,
    "hash": "cbc4d73b333a2312"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 891,
+   "line": 1170,
    "hash": "9f38707b0db4ca99"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 969,
-   "hash": "71828e6915248dfa"
-  },
-  {
-   "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 976,
+   "line": 1258,
    "hash": "343b993c41d17c4d"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 983,
+   "line": 1266,
    "hash": "8f2dc70f955d8e23"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/live.rs",
-   "line": 708,
+   "line": 693,
    "hash": "1fa9f6f51d67343b"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/live.rs",
-   "line": 874,
+   "line": 859,
    "hash": "45ddea1acd767c2a"
   },
   {
@@ -68,248 +53,28 @@
   },
   {
    "file": "apps/debrief/app/src-tauri/src/profiling.rs",
-   "line": 759,
+   "line": 713,
    "hash": "8a7b239b74fa9163"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/query_cancel.rs",
-   "line": 327,
+   "line": 322,
    "hash": "1884950a19cc8266"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/snapshots.rs",
-   "line": 959,
+   "line": 946,
    "hash": "df443114a9da3e79"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/snapshots.rs",
-   "line": 980,
+   "line": 967,
    "hash": "df443114a9da3e79"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/updater/tests.rs",
-   "line": 788,
+   "line": 748,
    "hash": "d6b395f9d534be1a"
-  },
-  {
-   "file": "apps/debrief/app/src/app/ai/chat/chat.store.spec.ts",
-   "line": 110,
-   "hash": "f1c0c2c8d8033d79"
-  },
-  {
-   "file": "apps/debrief/app/src/app/browser/browser-runtime.spec.ts",
-   "line": 11,
-   "hash": "2aced7bcbd1ee581"
-  },
-  {
-   "file": "apps/debrief/app/src/app/browser/browser-runtime.spec.ts",
-   "line": 93,
-   "hash": "410135ff4cf53d15"
-  },
-  {
-   "file": "apps/debrief/app/src/app/browser/browser-runtime.spec.ts",
-   "line": 111,
-   "hash": "410135ff4cf53d15"
-  },
-  {
-   "file": "apps/debrief/app/src/app/browser/browser-runtime.spec.ts",
-   "line": 121,
-   "hash": "410135ff4cf53d15"
-  },
-  {
-   "file": "apps/debrief/app/src/app/diagnostics/diagnostics-report.spec.ts",
-   "line": 72,
-   "hash": "fab39cd8206d4975"
-  },
-  {
-   "file": "apps/debrief/app/src/app/diagnostics/diagnostics.spec.ts",
-   "line": 192,
-   "hash": "64bbf516d7b23e4c"
-  },
-  {
-   "file": "apps/debrief/app/src/app/dialog-windows/dialog-shell.spec.ts",
-   "line": 76,
-   "hash": "60d32527432c823a"
-  },
-  {
-   "file": "apps/debrief/app/src/app/dialog-windows/dialog-shell.spec.ts",
-   "line": 153,
-   "hash": "38e036ad075a5d0e"
-  },
-  {
-   "file": "apps/debrief/app/src/app/dialog-windows/dialog-shell.spec.ts",
-   "line": 269,
-   "hash": "bd0f1f08913a6c7f"
-  },
-  {
-   "file": "apps/debrief/app/src/app/dialog-windows/dialog-shell.spec.ts",
-   "line": 299,
-   "hash": "38e036ad075a5d0e"
-  },
-  {
-   "file": "apps/debrief/app/src/app/dialog-windows/tauri-dialog-backend.spec.ts",
-   "line": 33,
-   "hash": "ba5233e83fdf412d"
-  },
-  {
-   "file": "apps/debrief/app/src/app/dock/dock-ui.spec.ts",
-   "line": 256,
-   "hash": "a6216afc9af9efed"
-  },
-  {
-   "file": "apps/debrief/app/src/app/export/export.spec.ts",
-   "line": 70,
-   "hash": "a6216afc9af9efed"
-  },
-  {
-   "file": "apps/debrief/app/src/app/export/export.spec.ts",
-   "line": 138,
-   "hash": "a6216afc9af9efed"
-  },
-  {
-   "file": "apps/debrief/app/src/app/format/format-wizard.spec.ts",
-   "line": 54,
-   "hash": "a6216afc9af9efed"
-  },
-  {
-   "file": "apps/debrief/app/src/app/live/rules.spec.ts",
-   "line": 225,
-   "hash": "5ed9deef8e1afb51"
-  },
-  {
-   "file": "apps/debrief/app/src/app/markers/marker-editor.spec.ts",
-   "line": 29,
-   "hash": "a6216afc9af9efed"
-  },
-  {
-   "file": "apps/debrief/app/src/app/plugins/registry/registry.spec.ts",
-   "line": 214,
-   "hash": "c06b5cfb0d6320f6"
-  },
-  {
-   "file": "apps/debrief/app/src/app/popout/popout-shell.spec.ts",
-   "line": 162,
-   "hash": "04921d8fdbaf8b3b"
-  },
-  {
-   "file": "apps/debrief/app/src/app/profile/pipeline-editor.spec.ts",
-   "line": 19,
-   "hash": "9aec2f9f031a11de"
-  },
-  {
-   "file": "apps/debrief/app/src/app/profile/profile.spec.ts",
-   "line": 45,
-   "hash": "9aec2f9f031a11de"
-  },
-  {
-   "file": "apps/debrief/app/src/app/profile/profile.spec.ts",
-   "line": 331,
-   "hash": "aecc6c0327bf078d"
-  },
-  {
-   "file": "apps/debrief/app/src/app/profile/profile.spec.ts",
-   "line": 381,
-   "hash": "aecc6c0327bf078d"
-  },
-  {
-   "file": "apps/debrief/app/src/app/profile/profile.spec.ts",
-   "line": 388,
-   "hash": "aecc6c0327bf078d"
-  },
-  {
-   "file": "apps/debrief/app/src/app/search-everything/search-everything.spec.ts",
-   "line": 356,
-   "hash": "fab39cd8206d4975"
-  },
-  {
-   "file": "apps/debrief/app/src/app/search-everything/search-everything.spec.ts",
-   "line": 590,
-   "hash": "fab39cd8206d4975"
-  },
-  {
-   "file": "apps/debrief/app/src/app/search-everything/search-everything.spec.ts",
-   "line": 595,
-   "hash": "fab39cd8206d4975"
-  },
-  {
-   "file": "apps/debrief/app/src/app/search-everything/search-everything.spec.ts",
-   "line": 600,
-   "hash": "fab39cd8206d4975"
-  },
-  {
-   "file": "apps/debrief/app/src/app/settings/parsers/parser-editor.spec.ts",
-   "line": 35,
-   "hash": "dda583ba323cf35b"
-  },
-  {
-   "file": "apps/debrief/app/src/app/share/redacted-copy/redacted-copy.spec.ts",
-   "line": 156,
-   "hash": "901465101d00d956"
-  },
-  {
-   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
-   "line": 36,
-   "hash": "2aced7bcbd1ee581"
-  },
-  {
-   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
-   "line": 113,
-   "hash": "c859e41bfd3d6721"
-  },
-  {
-   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
-   "line": 127,
-   "hash": "c859e41bfd3d6721"
-  },
-  {
-   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
-   "line": 132,
-   "hash": "c859e41bfd3d6721"
-  },
-  {
-   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
-   "line": 152,
-   "hash": "c859e41bfd3d6721"
-  },
-  {
-   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
-   "line": 180,
-   "hash": "c859e41bfd3d6721"
-  },
-  {
-   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
-   "line": 185,
-   "hash": "c859e41bfd3d6721"
-  },
-  {
-   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
-   "line": 209,
-   "hash": "c859e41bfd3d6721"
-  },
-  {
-   "file": "apps/debrief/app/src/app/share/redaction/redaction.spec.ts",
-   "line": 228,
-   "hash": "c859e41bfd3d6721"
-  },
-  {
-   "file": "apps/debrief/app/src/app/ui/ui.spec.ts",
-   "line": 149,
-   "hash": "6460a11b205cdcd7"
-  },
-  {
-   "file": "apps/debrief/app/src/app/ui/ui.spec.ts",
-   "line": 154,
-   "hash": "6460a11b205cdcd7"
-  },
-  {
-   "file": "apps/debrief/app/src/app/undo/integration.spec.ts",
-   "line": 173,
-   "hash": "dda583ba323cf35b"
-  },
-  {
-   "file": "apps/debrief/app/src/app/updates/updates.spec.ts",
-   "line": 29,
-   "hash": "b9167ac49efc8d89"
   },
   {
    "file": "apps/debrief/crates/debrief-agent/src/agent/tests.rs",
@@ -353,12 +118,12 @@
   },
   {
    "file": "apps/debrief/crates/debrief-ai/tests/it/segmented_download.rs",
-   "line": 119,
+   "line": 122,
    "hash": "8070a10dcfb8445c"
   },
   {
    "file": "apps/debrief/crates/debrief-ai/tests/it/segmented_download.rs",
-   "line": 431,
+   "line": 554,
    "hash": "cc51975ec6567f4e"
   },
   {
@@ -918,103 +683,18 @@
   },
   {
    "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
-   "line": 847,
+   "line": 849,
    "hash": "c0f7df0977a37afe"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
-   "line": 860,
+   "line": 862,
    "hash": "c0f7df0977a37afe"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/logging.rs",
    "line": 83,
    "hash": "42aaa4ddeb20a99d"
-  },
-  {
-   "file": "apps/dyno/app/src/app/core/tauri-backend.spec.ts",
-   "line": 239,
-   "hash": "fab39cd8206d4975"
-  },
-  {
-   "file": "apps/dyno/app/src/app/core/tauri-backend.spec.ts",
-   "line": 253,
-   "hash": "fab39cd8206d4975"
-  },
-  {
-   "file": "apps/dyno/app/src/app/features/alarms/alarms-page.spec.ts",
-   "line": 23,
-   "hash": "fab39cd8206d4975"
-  },
-  {
-   "file": "apps/dyno/app/src/app/features/alarms/alarms-page.spec.ts",
-   "line": 24,
-   "hash": "e226e1510bfa8756"
-  },
-  {
-   "file": "apps/dyno/app/src/app/features/extras/extras-page.spec.ts",
-   "line": 47,
-   "hash": "2120f4a78d7eaac1"
-  },
-  {
-   "file": "apps/dyno/app/src/app/features/extras/extras-page.spec.ts",
-   "line": 48,
-   "hash": "e226e1510bfa8756"
-  },
-  {
-   "file": "apps/dyno/app/src/app/features/extras/extras-page.spec.ts",
-   "line": 387,
-   "hash": "cc501dc96ff7a6de"
-  },
-  {
-   "file": "apps/dyno/app/src/app/features/extras/extras-page.spec.ts",
-   "line": 398,
-   "hash": "cf9e622456b95bd5"
-  },
-  {
-   "file": "apps/dyno/app/src/app/features/extras/extras-page.spec.ts",
-   "line": 408,
-   "hash": "cc501dc96ff7a6de"
-  },
-  {
-   "file": "apps/dyno/app/src/app/features/issues/issues-page.spec.ts",
-   "line": 36,
-   "hash": "2120f4a78d7eaac1"
-  },
-  {
-   "file": "apps/dyno/app/src/app/features/issues/issues-page.spec.ts",
-   "line": 37,
-   "hash": "e226e1510bfa8756"
-  },
-  {
-   "file": "apps/dyno/app/src/app/features/issues/issues-page.spec.ts",
-   "line": 138,
-   "hash": "cc501dc96ff7a6de"
-  },
-  {
-   "file": "apps/dyno/app/src/app/features/issues/issues-page.spec.ts",
-   "line": 146,
-   "hash": "cf9e622456b95bd5"
-  },
-  {
-   "file": "apps/dyno/app/src/app/features/lookup/lookup-dialogs.spec.ts",
-   "line": 25,
-   "hash": "fab39cd8206d4975"
-  },
-  {
-   "file": "apps/dyno/app/src/app/features/lookup/lookup-dialogs.spec.ts",
-   "line": 141,
-   "hash": "12110a956d013a5e"
-  },
-  {
-   "file": "apps/dyno/app/src/app/features/lookup/lookup-dialogs.spec.ts",
-   "line": 147,
-   "hash": "30577aeef0bf033a"
-  },
-  {
-   "file": "apps/dyno/app/src/app/state/counters.store.spec.ts",
-   "line": 186,
-   "hash": "fab39cd8206d4975"
   },
   {
    "file": "apps/dyno/crates/dyno-agent/src/counters.rs",
@@ -1128,12 +808,12 @@
   },
   {
    "file": "apps/dyno/crates/dyno-platform/src/process.rs",
-   "line": 380,
+   "line": 420,
    "hash": "855cc4dd1d9f922c"
   },
   {
    "file": "apps/dyno/crates/dyno-platform/src/process.rs",
-   "line": 430,
+   "line": 470,
    "hash": "090f4447a438ed17"
   },
   {
@@ -1153,18 +833,8 @@
   },
   {
    "file": "apps/pitcrew/app/src-tauri/src/service_client.rs",
-   "line": 185,
+   "line": 184,
    "hash": "7098e4c7d92ca660"
-  },
-  {
-   "file": "apps/pitcrew/app/src/app/core/tauri-backend.spec.ts",
-   "line": 172,
-   "hash": "aeba29067229eadc"
-  },
-  {
-   "file": "apps/pitcrew/app/src/app/core/tauri-backend.spec.ts",
-   "line": 231,
-   "hash": "aeba29067229eadc"
   },
   {
    "file": "apps/pitcrew/crates/notify-channels/src/tests.rs",
@@ -1198,68 +868,18 @@
   },
   {
    "file": "apps/pitwall/app/src-tauri/src/commands.rs",
-   "line": 767,
+   "line": 778,
    "hash": "6dd9cc9ffe53f850"
   },
   {
    "file": "apps/pitwall/app/src-tauri/src/commands.rs",
-   "line": 809,
+   "line": 821,
    "hash": "ad246e7f5236447e"
   },
   {
    "file": "apps/pitwall/app/src-tauri/src/server_client.rs",
    "line": 563,
    "hash": "6dd9cc9ffe53f850"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/apps/apps-page.spec.ts",
-   "line": 16,
-   "hash": "6460a11b205cdcd7"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/engines/engine-pins.spec.ts",
-   "line": 14,
-   "hash": "4e187930ab65a393"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/engines/engines.spec.ts",
-   "line": 16,
-   "hash": "4e187930ab65a393"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/models/models-page.spec.ts",
-   "line": 21,
-   "hash": "4e187930ab65a393"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/models/presets-tab.spec.ts",
-   "line": 14,
-   "hash": "4e187930ab65a393"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/models/presets-tab.spec.ts",
-   "line": 45,
-   "hash": "4cd148b7e2b31d74"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/models/presets-tab.spec.ts",
-   "line": 250,
-   "hash": "4cd148b7e2b31d74"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/models/slots-panel.spec.ts",
-   "line": 17,
-   "hash": "4e187930ab65a393"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/updates/updates.store.spec.ts",
-   "line": 181,
-   "hash": "6460a11b205cdcd7"
-  },
-  {
-   "file": "apps/pitwall/app/src/app/features/updates/updates.store.spec.ts",
-   "line": 186,
-   "hash": "6460a11b205cdcd7"
   },
   {
    "file": "apps/pitwall/crates/pitwall-loopback/src/lib.rs",
@@ -1293,18 +913,8 @@
   },
   {
    "file": "apps/spotter/app/src-tauri/src/notifier.rs",
-   "line": 414,
+   "line": 454,
    "hash": "d5ce0e933c64b2e6"
-  },
-  {
-   "file": "apps/spotter/app/src/app/features/editor/editor-page.spec.ts",
-   "line": 135,
-   "hash": "8a73f1d04ac07a3b"
-  },
-  {
-   "file": "apps/spotter/app/src/app/features/editor/editor.store.spec.ts",
-   "line": 286,
-   "hash": "14ae7f8dce54d588"
   },
   {
    "file": "apps/spotter/crates/spotter-engine/tests/coverage_gaps.rs",
@@ -1358,7 +968,7 @@
   },
   {
    "file": "apps/spotter/crates/spotter-render/src/page.rs",
-   "line": 729,
+   "line": 725,
    "hash": "50e8c3d16541ae4d"
   },
   {
@@ -1438,7 +1048,7 @@
   },
   {
    "file": "crates/paddock-download/tests/it/http.rs",
-   "line": 1041,
+   "line": 1057,
    "hash": "af4d226ec4967c29"
   },
   {
@@ -1455,61 +1065,6 @@
    "file": "crates/paddock-download/tests/it/support/mod.rs",
    "line": 275,
    "hash": "ad246e7f5236447e"
-  },
-  {
-   "file": "ui/projects/paddock-ui/shell/dialogs/src/ui.spec.ts",
-   "line": 130,
-   "hash": "7a832cae47a10021"
-  },
-  {
-   "file": "ui/projects/paddock-ui/shell/dialogs/src/ui.spec.ts",
-   "line": 872,
-   "hash": "7a832cae47a10021"
-  },
-  {
-   "file": "ui/projects/paddock-ui/shell/dialogs/src/ui.spec.ts",
-   "line": 1120,
-   "hash": "7a832cae47a10021"
-  },
-  {
-   "file": "ui/projects/paddock-ui/shell/dialogs/src/ui.spec.ts",
-   "line": 1125,
-   "hash": "7a832cae47a10021"
-  },
-  {
-   "file": "ui/projects/paddock-ui/shell/dialogs/src/ui.spec.ts",
-   "line": 1198,
-   "hash": "aa8592874558596f"
-  },
-  {
-   "file": "ui/projects/paddock-ui/shell/menu/src/native-menu.spec.ts",
-   "line": 89,
-   "hash": "ea58e9483a60936f"
-  },
-  {
-   "file": "ui/projects/paddock-ui/shell/notify/src/backends.spec.ts",
-   "line": 206,
-   "hash": "6460a11b205cdcd7"
-  },
-  {
-   "file": "ui/projects/paddock-ui/shell/testing/src/dialog-harness.spec.ts",
-   "line": 152,
-   "hash": "ab9d8431b9a1bb49"
-  },
-  {
-   "file": "ui/projects/paddock-ui/widgets/src/widgets.spec.ts",
-   "line": 758,
-   "hash": "a6216afc9af9efed"
-  },
-  {
-   "file": "ui/projects/paddock-ui/widgets/src/widgets.spec.ts",
-   "line": 912,
-   "hash": "a6216afc9af9efed"
-  },
-  {
-   "file": "ui/projects/paddock-ui/workbench/panels/src/ghost-session.spec.ts",
-   "line": 27,
-   "hash": "ba5233e83fdf412d"
   }
  ]
 }

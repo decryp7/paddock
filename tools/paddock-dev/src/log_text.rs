@@ -1,6 +1,7 @@
 //! A CI job log line without the runner's timestamp and colours: the one reader for the planner's and the run readers' logs; and the
 //! one writer of a whole log line ([`write_line`], [`eline`], [`oline`]); and the one wording of a failure
 //! line ([`error_line`]) and of how a process ended ([`describe_status`], [`describe_code`]), which every layer prints.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_proc::{Outcome, Output};
 use regex::Regex;
@@ -39,7 +40,44 @@ pub fn write_line(w: &mut dyn Write, line: &str) -> std::io::Result<()> {
 
 /// A whole line on standard error (a command's log). A write that fails (a closed pipe) is dropped: the log is not the answer.
 pub fn eline(line: &str) {
+    #[cfg(test)]
+    SAID.with_borrow_mut(|said| said.push(line.to_string()));
     if write_line(&mut std::io::stderr().lock(), line).is_err() {}
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The lines that this thread, one test, gave to [`eline`].
+    static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What `act` gives, and the lines that it said on this thread.
+#[cfg(test)]
+pub fn heard<T>(act: impl FnOnce() -> T) -> (T, String) {
+    let before = SAID.with_borrow(Vec::len);
+    let given = act();
+    (given, SAID.with_borrow(|said| said[before..].join("\n")))
+}
+
+/// The answer of a look, or `None` after a warning that says what is not known now, and why. For a look without which the caller goes on in a
+/// known way; one that decides whether something is deleted or lands gives its error back instead.
+pub fn or_warn<T>(said: Result<T, impl std::fmt::Display>, not_known: &str) -> Option<T> {
+    match said {
+        Ok(answer) => Some(answer),
+        Err(why) => {
+            eline(&format!("::warning::{not_known}: {why}"));
+            None
+        }
+    }
+}
+
+/// Adds `line` to the log `path`, whose folder is made first. Nothing is decided by that log, so a line that cannot be kept is only a warning.
+pub fn keep(path: &std::path::Path, line: impl std::fmt::Display) {
+    let kept = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| paddock_env::append_line(path, line));
+    or_warn(kept, &format!("a line of {} is not kept", path.display()));
 }
 
 /// A whole line on standard output (a workflow command or an answer line).

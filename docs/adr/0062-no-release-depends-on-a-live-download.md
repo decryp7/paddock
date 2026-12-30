@@ -154,7 +154,7 @@ shows they really stay local.
 
 ## Decision
 
-### 1. The rule (proposed rule 72; number assigned at landing)
+### 1. The rule (proposed as rule 72, but never entered in docs/rules.md; rule 72 is now the rule of ADR 0057)
 
 **No build, test or release step contacts a third-party host.**
 

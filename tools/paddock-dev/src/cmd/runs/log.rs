@@ -86,8 +86,17 @@ pub(super) fn local_runs() -> std::path::PathBuf {
 /// The settings of `run` on this machine.
 pub(in crate::cmd) fn config() -> paddock_run::config::Config {
     let env = crate::process_env::vars().collect();
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let cwd = crate::run_step::cwd();
     paddock_run::boot::config(&crate::run_step::around(&cwd, &env)).0
+}
+
+/// The folder of the logs for whoever has the repository already and starts no step.
+pub(in crate::cmd) fn runs_dir_of(repo: &crate::worktree::git::Repo) -> std::path::PathBuf {
+    let read = crate::kept_names::For::Reading("the logs of the commands that run");
+    // conformance: dropped-error — `run` itself then keeps its logs in the user's own folder, which is what this gives
+    let dev_targets = crate::places::dev_targets_in(read, repo, &|k| crate::process_env::var(k)).ok();
+    let around = crate::run_step::folders(dev_targets.as_deref());
+    paddock_run::boot::config(&around).0.runs_dir()
 }
 
 fn landing(a: &Args, id: &str) -> Result<Report, CliError> {
@@ -143,17 +152,20 @@ fn execute(a: &Args, run: u64, io: &mut Io<'_>) -> Result<Report, CliError> {
         return Ok(Report::new(value, text));
     }
     if a.warnings {
-        let settings = crate::ci_run::find_root(&std::env::current_dir().unwrap_or_default())
+        let settings = crate::ci_runs::root_here()
             .ok_or("not inside a checkout of the repository".to_string())
             .and_then(|root| crate::run_settings::Settings::read(&root))
             .map_err(not_measured)?;
         let (value, text) = log::warnings_of(&mut client, run, &a.job, &settings.helpers).map_err(not_measured)?;
         return Ok(Report::new(value, text));
     }
-    let events = super::open::land_dir().and_then(|d| landing_events::find(&d, run));
+    let events = super::open::land_dir().map_or(Ok(None), |d| landing_events::find(&d, run));
     let runs = local_runs();
-    let around = events.as_ref().map(|(_, t)| Landing { events: t, runs: &runs });
-    let lines = log::lines(&mut client, run, &a.job, around.as_ref()).map_err(not_measured)?;
+    let around = events
+        .as_ref()
+        .map(|found| found.as_ref().map(|(_, t)| Landing { events: t, runs: &runs }));
+    let around = around.as_ref().map(Option::as_ref).map_err(|why| why.as_str());
+    let lines = log::lines(&mut client, run, &a.job, around).map_err(not_measured)?;
     Ok(Report::new(serde_json::json!({"run": run, "lines": lines}), lines.join("\n")))
 }
 

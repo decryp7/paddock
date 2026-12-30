@@ -1,6 +1,6 @@
 use super::*;
 
-/// The JSON a reader gets names a failed row's cause and its step log, not the verdict alone (ER-27): `merge sync-member` read only
+/// The JSON a reader gets names a failed row's cause and its step log, not the verdict alone (ER-27): a reader once read only
 /// the verdict, so train z's failed `gates-register` printed no reason and no log. A pass carries neither.
 #[test]
 fn a_failed_row_names_its_cause_and_its_log_in_the_json() {
@@ -81,9 +81,9 @@ fn everything_green_exits_zero_and_cheap_gates_start_first() {
 fn the_conformance_gate_runs_the_contracts_list_and_a_broken_contract_is_broken_never_a_pass() {
     // The real tree: the arguments the gate runs are the contract's (the one copy CI's `./dev ci run conformance paddock` runs).
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let args = crate::ci_run::contract::conformance_args_at(&root).unwrap();
+    let args = crate::ci_run::contract::conformance_args_at(&root).unwrap().unwrap_or_default();
     let f = Facts {
-        conformance: Some(Ok(args.clone())),
+        conformance: Some(Ok(Some(args.clone()))),
         ..facts()
     };
     let planned = plan_gates(&plan(), &change(&["crates/a.rs"]), &f);
@@ -128,8 +128,14 @@ fn the_cargo_rows_read_json_progress_and_name_their_build_folder() {
     for id in ["clippy crates", "clippy-windows crates"] {
         assert_eq!(get(id).progress, Progress::CargoJson, "{id}");
     }
-    assert_eq!(get("clippy crates").build_dir.as_deref(), Some("/kept/crates"));
-    assert_eq!(get("clippy-windows crates").build_dir.as_deref(), Some("/kept/crates/xwin"));
+    assert_eq!(
+        get("clippy crates").build_dir.as_deref(),
+        Some(format!("/kept{SEP}crates").as_str())
+    );
+    assert_eq!(
+        get("clippy-windows crates").build_dir.as_deref(),
+        Some(format!("/kept{SEP}crates/xwin").as_str())
+    );
     assert_eq!(get("conformance-tests").progress, Progress::Lines);
     assert_eq!(get("conformance-tests").build_dir, None);
 }
@@ -229,7 +235,7 @@ fn the_worst_finding_decides_the_exit_code_7_then_5_then_6() {
 }
 
 #[test]
-fn pitwalls_deny_needs_cargo_deny_and_an_empty_script_list_is_a_broken_check() {
+fn pitwalls_deny_needs_cargo_deny() {
     let planned = crates_gates();
     let deny = run_gates(&planned).into_iter().find(|g| g.id.starts_with("pitwall-deny")).unwrap();
     assert_eq!(deny.need, Need::Tool("cargo-deny".into()));
@@ -241,15 +247,6 @@ fn pitwalls_deny_needs_cargo_deny_and_an_empty_script_list_is_a_broken_check() {
         },
     );
     assert!(matches!(nm(&verdicts(&rows)["pitwall-deny (licences, bans, sources)"]), Some((reason, _)) if reason.contains("cargo-deny")));
-    let mut f = facts();
-    f.pitwall_tests.clear();
-    let planned = plan_gates(&plan(), &change(&["apps/pitwall/a.rs"]), &f);
-    assert!(
-        planned
-            .iter()
-            .any(|p| matches!(p, Planned::Broken { id, .. } if id == "pitwall-scripts"))
-    );
-    assert!(!ids(&planned).contains(&"pitwall-scripts".to_string()));
 }
 
 #[test]
@@ -271,10 +268,7 @@ fn the_table_names_what_ci_runs_that_this_gate_does_not() {
 fn a_named_not_measured_gate_may_pass_and_the_use_is_logged() {
     let state = tempfile::tempdir().unwrap();
     // A developer's push, on a machine without cargo-xwin: the Windows Clippy is the one row that cannot be measured.
-    let push = Facts {
-        member_gate: false,
-        ..facts()
-    };
+    let push = facts();
     let mut rows = run_all(
         &plan_gates(&plan(), &change(&["crates/a.rs"]), &push),
         &Fake {

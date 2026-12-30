@@ -1,18 +1,10 @@
 {
-  "$comment": "paddock-dev's contract holds only its repository-graph declarations (ADR 0117 \u00a73): the `paddock-dev` job of ci.yml runs its own steps, so there are no phases here. `graph.whole` says the project's whole suite runs whenever the plan reaches it (decision 861 of 2026-12-21: the counting run covers the dev tool's own tests, so no smoke or affected set narrows it). Which tests the Windows and macOS legs of the paddock-dev job run (OS-scoped tests, docs/research/2026-11-22-os-scoped-tests.md; ADR 0117 section 7; src/host_tests.rs; conformance C155). paddock-dev is one crate, so the placement is by test-name prefix (module). It is derived from the code (src/os_placement.rs: an OS cfg, an OS-API crate, an entry point of the portable layer, build.rs, env::consts::OS, an OS-behaviour dependency, and the import edge from a host module to the module it calls); only the exceptions, each with a reason, are declared here. `add` is free: code the derivation cannot see (host-runner production code with no OS signal of its own). `only` and `skip` take a host away and need the user (C155 compares them with the merge base): the agent tools of the dev Mac stay macOS-only, and the OS-independent areas (the merge check, the CI run readers, the planner's model and readers) are `skip`ped from both hosts and run on Linux only (decision 114, 2026-11-27); the module of such an area that holds OS code itself is `add`ed back. Everything else (the planner and its recorded answers, the conformance checks, the gate register, the CI run readers) is portable and tested on Linux only.",
+  "$comment": "paddock-dev's contract holds only its repository-graph declarations (ADR 0117 \u00a73): the `paddock-dev` job of ci.yml runs its own steps, so there are no phases here. `graph.whole` says the project's whole suite runs whenever the plan reaches it (decision 861 of 2026-12-21: the counting run covers the dev tool's own tests, so no smoke or affected set narrows it). Which tests the Windows and macOS legs of the paddock-dev job run (OS-scoped tests, docs/research/2026-11-22-os-scoped-tests.md; ADR 0117 section 7; src/host_tests/mod.rs; conformance C155). paddock-dev is one crate, so the placement is by test-name prefix (module). It is derived from the code (src/os_placement.rs: an OS cfg, an OS-API crate, an entry point of the portable layer, build.rs, env::consts::OS, an OS-behaviour dependency, and the import edge from a host module to the module it calls); only the exceptions, each with a reason, are declared here. `add` is free: code the derivation cannot see (host-runner production code with no OS signal of its own). `only` and `skip` take a host away and need the user (C155 compares them with the merge base): the agent tools of the dev Mac stay macOS-only, and the OS-independent areas (the merge check, the CI run readers, the planner's model and readers) are `skip`ped from both hosts and run on Linux only (decision 114, 2026-11-27); the module of such an area that holds OS code itself is `add`ed back. Everything else (the planner and its recorded answers, the conformance checks, the gate register, the CI run readers) is portable and tested on Linux only.",
   "graph": {
     "whole": true
   },
   "hostTests": {
     "add": [
-      {
-        "name": "build_env::",
-        "reason": "host-runner production code of the CI kit: it runs on every runner, and no OS signal in the module says so (docs/research/2026-11-22-os-scoped-tests.md section 1)"
-      },
-      {
-        "name": "ci_build_env::",
-        "reason": "host-runner production code of the CI kit: it runs on every runner, and no OS signal in the module says so (docs/research/2026-11-22-os-scoped-tests.md section 1)"
-      },
       {
         "name": "ci_runs::dispatch_guards::",
         "reason": "holds OS behaviour itself (it spawns a process), so its tests stay on every host although its area is skipped (decision 114)"
@@ -51,10 +43,6 @@
       },
       {
         "name": "safe_remove_lint::",
-        "reason": "host-runner production code of the CI kit: it runs on every runner, and no OS signal in the module says so (docs/research/2026-11-22-os-scoped-tests.md section 1)"
-      },
-      {
-        "name": "test_sleeper::",
         "reason": "host-runner production code of the CI kit: it runs on every runner, and no OS signal in the module says so (docs/research/2026-11-22-os-scoped-tests.md section 1)"
       },
       {
@@ -158,11 +146,6 @@
       },
       {
         "os": "macos-latest",
-        "name": "ci_runs::reservation::",
-        "reason": "a tool or check of the developer's Mac: tested on macOS only, never on a Windows host (user decision 2026-11-22, docs/research/2026-11-22-os-scoped-tests.md section 1)"
-      },
-      {
-        "os": "macos-latest",
         "name": "dev_tool_publish::",
         "reason": "a tool or check of the developer's Mac: tested on macOS only, never on a Windows host (user decision 2026-11-22, docs/research/2026-11-22-os-scoped-tests.md section 1)"
       },
@@ -174,11 +157,6 @@
       {
         "os": "macos-latest",
         "name": "gates::edge::",
-        "reason": "a tool or check of the developer's Mac: tested on macOS only, never on a Windows host (user decision 2026-11-22, docs/research/2026-11-22-os-scoped-tests.md section 1)"
-      },
-      {
-        "os": "macos-latest",
-        "name": "gates::yaml::",
         "reason": "a tool or check of the developer's Mac: tested on macOS only, never on a Windows host (user decision 2026-11-22, docs/research/2026-11-22-os-scoped-tests.md section 1)"
       },
       {

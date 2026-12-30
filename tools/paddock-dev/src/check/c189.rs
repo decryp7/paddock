@@ -2,7 +2,7 @@
 //! ER-42, ER-52; [`crate::text_audits`]). ER-21 class: **CI plans nothing of an inactive app, so a shared file that an inactive app's test
 //! reads as text changes with no test run**. Pitwall's `service::tests::the_elevated_registration_touches_no_folder_the_user_controls`
 //! reads the non-test text of `crates/paddock-proc/src/identity.rs`; the change passed its own trial (9746) and failed only on the
-//! rule-54 run 9765. The planner now names such a test NOT MEASURED in CI and the push and member gate run it (row `text-audits`), but
+//! rule-54 run 9765. The planner now names such a test NOT MEASURED in CI and the push gate runs it (row `text-audits`), but
 //! only for a test that is declared; this check finds the test that is not.
 //!
 //! Read: every tracked `.rs` file under `apps/<app>/` that holds `include_str!`, `include_bytes!` or `..`, parsed with `syn` (ER-42:
@@ -21,8 +21,8 @@
 //!
 //! **Blind spots, by design (a lexical check):** a root made in one function and joined in another (`fn root() -> PathBuf` returning
 //! `CARGO_MANIFEST_DIR/../../../..`, joined in the test) is seen as a read of that folder, declared by any entry below it; a root computed
-//! at run time (`ancestors()`, `git rev-parse`) is not seen; macro bodies other than literals are not parsed. A finding is a place to
-//! read, not a proof.
+//! at run time (`ancestors()`, `git rev-parse`) is not seen; of macros only the arguments of `include_str!`, `include_bytes!` and `concat!` are
+//! read, so a path inside `assert!`, `matches!` or `json!` is not seen. A finding is a place to read, not a proof.
 //!
 //! Cost per run: see docs/benchmarks.md, "C189 per run" (a text prefilter parses only the files that hold a word). Justification (PRINCIPLES,
 //! one in, one out): it replaces no check; it holds the declarations that the planner and the `text-audits` row act on complete.
@@ -127,6 +127,7 @@ impl Walk<'_> {
             match t {
                 TokenTree::Group(g) => self.tokens(g.stream()),
                 TokenTree::Literal(l) => {
+                    // conformance: dropped-error — a literal that is no string holds none
                     if let Ok(syn::Lit::Str(s)) = syn::parse_str::<syn::Lit>(&l.to_string()) {
                         self.lit(l.span().start().line, s.value());
                     }
@@ -262,15 +263,15 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 }
 
-/// The outside reads of one file's text, in source order, and the names of its functions. `test_file`: the whole file is test code. A
-/// file that does not parse has none.
-pub fn scan(text: &str, rel: &str, package_dir: &str, test_file: bool) -> (Vec<Site>, Vec<String>) {
+/// The outside reads of one file's text, in source order, and the names of its functions. `test_file`: the whole file is test code.
+///
+/// # Errors
+/// The text is no Rust.
+pub fn scan(text: &str, rel: &str, package_dir: &str, test_file: bool) -> Result<(Vec<Site>, Vec<String>), syn::Error> {
     let Some(app) = rel.strip_prefix("apps/").and_then(|r| r.split('/').next()) else {
-        return (Vec::new(), Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
-    let Ok(file) = syn::parse_file(text) else {
-        return (Vec::new(), Vec::new());
-    };
+    let file = syn::parse_file(text)?;
     let place = Place {
         file_dir: rel.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_string()),
         package_dir: package_dir.to_string(),
@@ -286,7 +287,7 @@ pub fn scan(text: &str, rel: &str, package_dir: &str, test_file: bool) -> (Vec<S
     };
     w.visit_file(&file);
     w.sites.sort_by_key(|s| s.line);
-    (w.sites, w.functions)
+    Ok((w.sites, w.functions))
 }
 
 /// Whether `path` (a file, or a folder some declaration lies under) is named by `audits`' `reads`.
@@ -414,7 +415,13 @@ impl Check for C189 {
                 continue;
             }
             probes += 1;
-            let (sites, names) = scan(&text, f, &package_of(f, &set), test_file(f));
+            let (sites, names) = match scan(&text, f, &package_of(f, &set), test_file(f)) {
+                Ok(found) => found,
+                Err(why) => {
+                    findings.push(Finding::no_rust("C189", RULE, f, &why));
+                    continue;
+                }
+            };
             functions.entry(app.clone()).or_default().extend(names);
             let own = audits.get(&app).map(Vec::as_slice).unwrap_or_default();
             for s in sites.iter().filter(|s| !declared(own, &s.path)) {

@@ -7,6 +7,7 @@
 //!   a measurement branch (`measure/*`) never lands, so it takes no place and has no entry;
 //!   **`worktree drop`** of a pushed branch hands it back; **`land`** takes the cleared commit from the entry and closes it.
 //! - A roadmap that cannot be written never stops a worktree or a landing: it is said on standard error and the work goes on.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::git::Git;
 use crate::git_ask::Ancestry;
@@ -19,8 +20,10 @@ use paddock_cli::CliError;
 use paddock_env::{There, there};
 use std::path::{Path, PathBuf};
 
+mod ci_sight;
 mod machine;
-pub use machine::Machine;
+pub use ci_sight::{CiSight, in_words};
+pub use machine::{Cleared, Machine, Merges};
 
 /// The git setting that names the folder.
 pub const SETTING: &str = "devkit.roadmap";
@@ -119,8 +122,9 @@ pub fn after_write(store: &Store, map: &Roadmap, sight: &dyn Sight) -> Vec<Strin
         Push::Shared => lines.push(format!("roadmap: {}", push.text(store.folder()))),
         Push::Done | Push::NoServer => {}
     }
-    let (found, _) = idle(map, sight);
+    let (found, unread) = idle(map, sight);
     lines.extend(found.iter().map(|w| format!("::warning::roadmap: {}", typed(&w.text))));
+    lines.extend(unread.iter().map(|what| format!("::warning::roadmap: not measured: {what}")));
     lines
 }
 
@@ -247,11 +251,17 @@ pub fn before_add(repo: &Repo, branch: &str, owner: &str, named: Named<'_>, now:
         Err(other) => {
             // The limit holds by the last good version even when nothing can be written. Nothing else it says may refuse: the entry
             // that is meant can be part of the edit that is broken.
-            if let Ok(last) = store.read()
-                && named.urgent.is_none()
-                && !named.entry.is_some_and(|id| last.roadmap.get(id).is_some_and(|e| e.state.active()))
-            {
-                last.roadmap.may_build(branch, &last.settings.limits).map_err(refused)?;
+            match store.read() {
+                Ok(last)
+                    if named.urgent.is_none() && !named.entry.is_some_and(|id| last.roadmap.get(id).is_some_and(|e| e.state.active())) =>
+                {
+                    last.roadmap.may_build(branch, &last.settings.limits).map_err(refused)?;
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!(
+                    "::warning::roadmap: whether the place in building is free is not known: {}",
+                    told(e).text()
+                ),
             }
             eprintln!("{}", goes_on("the worktree", &told(other)));
             Ok(None)
@@ -292,9 +302,19 @@ pub struct Held {
     head: String,
 }
 
-/// The branch and commit of the worktree at `path`; `None` for a review copy without a branch.
+/// The branch and commit of the worktree at `path`; `None` for a review copy without a branch. When git can't say it, a warning does: the
+/// entry of that branch then stays where it is.
 pub fn held_by(path: &Path) -> Option<Held> {
-    let text = git_at(path).text(&["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).ok()?;
+    let text = match git_at(path).text(&["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!(
+                "::warning::roadmap: which branch {} holds is not known, so no entry is handed back for it: {e}",
+                path.display()
+            );
+            return None;
+        }
+    };
     let mut lines = text.lines();
     let (head, branch) = (lines.next()?.to_string(), lines.next()?.to_string());
     (branch != "HEAD").then_some(Held { branch, head })
@@ -420,6 +440,72 @@ pub fn cleared_head(map: &Roadmap, branch: &str, given: Option<&str>) -> Result<
 
 #[cfg(test)]
 mod tests {
+    /// "Nothing lies still" and "it could not be looked at" are two answers.
+    #[test]
+    fn what_could_not_be_looked_at_is_said_after_a_write() {
+        let d = tempfile::tempdir().unwrap();
+        let out = crate::git_env::git().args(["init", "-q"]).current_dir(d.path()).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let store = super::store(d.path()).unwrap();
+        let lines = |state: &str, more: &str| {
+            let text = format!("format = 1\n\n[[entry]]\nid = 1\ntitle = \"t\"\nstate = \"{state}\"\nadded = 2026-03-02\n{more}");
+            let open = devkit_roadmap::parse("roadmap.toml", &text).unwrap();
+            let map = super::Roadmap::new(open.into_iter().map(|(_, e)| e).collect(), Vec::new());
+            super::after_write(&store, &map, &devkit_roadmap::Blind)
+        };
+        let not_measured = |lines: &[String]| lines.iter().filter(|l| l.contains("not measured")).count();
+        assert_eq!(not_measured(&lines("next", "")), 0, "the control: nothing to look at");
+        let cleared = "branch = [\"w1\"]\ncleared = { head = \"0123456789\", review = \"r.md\", at = 2026-03-02 }\n";
+        let said = lines("landing", cleared);
+        assert_eq!(not_measured(&said), 2, "the landing and the branch: {said:?}");
+    }
+
+    /// `worktree add` and `drop` say nothing of a branch that waits at the commit that was cleared, and name one that has moved.
+    #[test]
+    fn a_branch_at_its_cleared_commit_is_nothing_to_say_after_a_write() {
+        fn git(at: &std::path::Path, args: &[&str]) -> String {
+            let out = crate::git_env::git().args(args).current_dir(at).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        }
+        use paddock_testkit::git_fixture;
+        // `refs/test/later` holds one commit more than the cleared one.
+        let built = git_fixture::template("roadmap-cleared-branch", include_str!("mod.rs"), |b, _| {
+            let commit = |message: &str| {
+                let me = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+                git(b, &[&me[..], &["commit", "-q", "--allow-empty", "-m", message]].concat());
+            };
+            git(b, &["init", "-q"]);
+            git_fixture::lf_only(b);
+            commit("cleared");
+            for branch in ["refs/remotes/origin/main", "refs/remotes/origin/w1"] {
+                git(b, &["update-ref", branch, "HEAD"]);
+            }
+            commit("one more");
+            git(b, &["update-ref", "refs/test/later", "HEAD"]);
+            git(b, &["reset", "-q", "--hard", "HEAD^"]);
+        });
+        let d = tempfile::tempdir().unwrap();
+        git_fixture::copy_tree(&built, d.path());
+        let head = git(d.path(), &["rev-parse", "HEAD"]);
+        let store = super::store(d.path()).unwrap();
+        let text = format!(
+            "format = 1\n\n[[entry]]\nid = 1\ntitle = \"t\"\nstate = \"landing\"\nadded = 2026-03-02\nbranch = [\"w1\"]\n\
+             cleared = {{ head = \"{head}\", review = \"r.md\", at = 2026-03-02 }}\n"
+        );
+        let open = devkit_roadmap::parse("roadmap.toml", &text).unwrap();
+        let map = super::Roadmap::new(open.into_iter().map(|(_, e)| e).collect(), Vec::new());
+        let said = || {
+            let machine = super::Machine::new(super::Repo::discover(d.path()).unwrap(), |_, _| Ok(false));
+            super::after_write(&store, &map, &machine)
+        };
+        let still = said();
+        assert!(still.iter().all(|l| !l.contains("not measured")), "{still:?}");
+        git(d.path(), &["update-ref", "refs/remotes/origin/w1", "refs/test/later"]);
+        let moved = said();
+        assert_ne!(moved, still, "the control");
+    }
+
     /// A roadmap that cannot be looked at (a link to itself, for root too) is not "none": a worktree would start without its entry.
     #[cfg(unix)]
     #[test]

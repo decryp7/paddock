@@ -12,13 +12,7 @@
 ## Rust style
 - rustfmt max_width 140; doc comments on public items; comments only where intent isn't obvious; typed errors (thiserror) in libraries, messages at the app edge.
 
-## UI style
-- Standalone components, signals, SignalStores; backend reached only via DI-token services (never `invoke` in components); mock backends lazy-loaded via `core/mock-registry`, never in the Tauri build.
-- i18n: `$localize`/`i18n` with explicit `@@` ids; CDK key managers for listboxes/roving focus; icons via `<debrief-icon>` (MatIconRegistry `debrief` namespace, inline SVG, CSP forbids fetched icons).
-- Never bind log text with `[innerHTML]`.
-- Mock backend mimics the contract; it is never the behaviour reference.
-
 ## Process
 - Every change ships with tests; a bug fix starts with a failing regression test.
 - Significant decisions → ADR in docs/adr/.
-- Parallel work in git worktrees; shared integration files (`lib.rs` command list, `activity/ipc.rs`, `api.types.ts`, mock backend, workspace Cargo.toml, locale files) are merged by the integrator; locale files are regenerated, not hand-merged.
+- Parallel work in git worktrees; shared integration files (`lib.rs` command list, `activity/ipc.rs`, workspace Cargo.toml) are merged by the integrator.

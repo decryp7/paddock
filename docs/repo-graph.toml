@@ -17,7 +17,7 @@
 #            `app:<name>` for `apps/<name>`, found by its contract file
 # [paths]    the folders and file names the adapters read: workflows, actions, apps, contract, script_folders, node_tests, e2e,
 #            checkout, root_spellings
-# [hash]     runner_configs (the nextest, Vitest and Playwright files that select and run a node), contracts (the files whose command
+# [hash]     runner_configs (the nextest and Playwright files that select and run a node), contracts (the files whose command
 #            lines run a node's phases), image_files (what pins the CI image), workspace_files (the lockfile and root manifest of a
 #            Cargo package's workspace folder) and cargo_config_folders (the `.cargo` folders from that folder up): added to a node's
 #            input hash (§5, WP-7; ADR 0116 §2)
@@ -36,10 +36,6 @@ lint_phases = ["fmt", "lint"]
 [[project]]
 id = "crates"
 folder = "crates"
-
-[[project]]
-id = "ui"
-folder = "ui"
 
 [[project]]
 id = "conformance"
@@ -102,7 +98,7 @@ reaches = ["all"]
 
 [[input]]
 name = "npm-root"
-files = ["/package.json", "/.npmrc", "/.nvmrc", "tsconfig/**"]
+files = ["/package.json", "/.npmrc", "/.nvmrc"]
 reaches = ["all"]
 
 [[input]]
@@ -143,10 +139,16 @@ files = ["docs/gates.toml"]
 reaches = ["project:paddock-dev", "project:conformance"]
 
 [[input]]
-# The two ui configs a paddock-dev test reads as text (tests/it/test_results_producers.rs: every Angular config of the
-# tree adds the JSON results reporter, ui's included). The files keep their owner (ui); a change to them also plans paddock-dev's tests.
-name = "test-results-producer-configs"
-files = ["ui/angular.json"]
+# The register of kept folders names each with a text that must stand there (ELSEWHERE in kept_folders/register_tests.rs).
+name = "kept-folder-makers"
+files = [".claude/hooks/recurring-guard.py", "scripts/run-latest.sh"]
+reaches = ["project:paddock-dev"]
+adds = true
+
+[[input]]
+# A test asks git whether it ignores what a stopped delete leaves in a worktree (deps_cache/tests.rs).
+name = "gitignore"
+files = ["/.gitignore"]
 reaches = ["project:paddock-dev"]
 adds = true
 
@@ -176,8 +178,8 @@ files = ["docs/ipc-endpoints.toml", "docs/ipc-endpoint-ratchet.toml"]
 reaches = ["project:conformance"]
 
 [[input]]
-# The active apps of train and branch CI (tools/paddock-dev/src/active_apps.rs, its one accessor): the planner, `ci scope` and
-# `ci verdict` read it, and so do the tag scripts of conformance/ci (release-verdict.mjs, request-tag.mjs).
+# The active apps of branch CI (tools/paddock-dev/src/active_apps.rs, its one accessor): the planner, `ci scope` and
+# `ci verdict` read it, and so do the tag scripts of conformance/ci (request-tag.mjs).
 name = "ci-active-apps"
 files = ["docs/ci-active-apps.toml"]
 reaches = ["project:paddock-dev", "project:conformance"]
@@ -196,19 +198,13 @@ files = ["docs/test-cache.toml"]
 reaches = ["project:paddock-dev"]
 
 [[input]]
-# The switch and bounds of remote gate rows (tools/paddock-dev/src/ci_runs/gate_config.rs, its one accessor; user decision 481a).
-name = "gate-rows-config"
-files = ["docs/gate-rows.toml"]
-reaches = ["project:paddock-dev"]
-
-[[input]]
 # The settings of the program record: what is recorded, the judge's limits, each program's kind (tools/paddock-dev/src/run_settings.rs,
 # its one reader).
 name = "runs-settings"
 files = ["docs/runs.toml"]
 reaches = ["project:paddock-dev"]
 
-# The pins of the features Cargo resolves for watched crates (`./dev locks guard`, run by the crates job and train gates).
+# The pins of the features Cargo resolves for watched crates (`./dev locks guard`, run by the crates job).
 [[input]]
 name = "shared-crate-features"
 files = ["docs/shared-crate-features.toml"]
@@ -219,12 +215,6 @@ reaches = ["project:crates", "project:paddock-dev"]
 name = "os-removals"
 files = ["docs/os-removals.toml"]
 reaches = ["project:paddock-dev"]
-
-# The register of test time limits (user decision 392): ui/vitest-preset.mts reads it.
-[[input]]
-name = "test-time-limits"
-files = ["docs/test-time-limits.json"]
-reaches = ["project:ui"]
 
 [[input]]
 name = "design-docs"
@@ -238,7 +228,7 @@ reaches = ["project:tools"]
 
 [[input]]
 name = "changelogs"
-files = ["apps/*/CHANGELOG.md", "crates/*/CHANGELOG.md", "ui/projects/*/CHANGELOG.md", "apps/*/vendor/**/*.md"]
+files = ["apps/*/CHANGELOG.md", "crates/*/CHANGELOG.md"]
 reaches = ["owner"]
 
 [[input]]
@@ -247,11 +237,6 @@ files = ["**/resources/**/*.md", "**/samples/**/*.md", "**/src/**/*.md", "**/tes
 reaches = ["owner"]
 # Root folders outside every project, whose own input names their readers (`templates`, `scripts`): `owner` finds no project there.
 except = ["templates/**", "scripts/**"]
-
-[[input]]
-name = "demo-readmes"
-files = ["apps/shell-demo/README.md", "apps/workbench-demo/README.md"]
-reaches = ["project:tools"]
 
 [[input]]
 name = "conformance-config"
@@ -266,17 +251,12 @@ reaches = ["project:paddock-dev"]
 [[input]]
 name = "scripts"
 files = ["scripts/**"]
-reaches = ["project:tools", "project:ui"]
+reaches = ["project:tools"]
 
 [[input]]
 name = "ci-image"
 files = ["ci-image/**"]
-reaches = ["project:ci-image", "project:ui", "project:tools"]
-
-[[input]]
-name = "gitea-labels"
-files = ["/.gitea/labels.toml"]
-reaches = ["project:paddock-dev"]
+reaches = ["project:ci-image", "project:tools"]
 
 [[input]]
 name = "workflow-templates"
@@ -285,8 +265,7 @@ reaches = ["project:conformance", "project:crates"]
 
 [[input]]
 name = "diagram-sources"
-# diagrams/tools: the generators the diagram sources import (Debrief's docs/diagrams/src, `node diagrams/tools/apply-accent.mjs`).
-files = ["diagrams/**/*.xml", "diagrams/scripts/**", "diagrams/tools/**"]
+files = ["diagrams/**/*.xml", "diagrams/scripts/**"]
 reaches = ["project:tools"]
 
 [[input]]
@@ -301,24 +280,9 @@ reaches = ["project:tools"]
 
 [[input]]
 name = "c99-reads"
-files = ["apps/**/Cargo.toml", "apps/**/Cargo.lock", "crates/**/Cargo.toml", "crates/**/Cargo.lock", "apps/**/*.rs", "crates/**/*.rs", "apps/**/*.c", "crates/**/*.c", "apps/**/*.cc", "crates/**/*.cc", "apps/**/*.cpp", "crates/**/*.cpp", "apps/**/*.m", "crates/**/*.m", "apps/**/*.mm", "crates/**/*.mm", "apps/**/*.h", "crates/**/*.h", "apps/**/*.swift", "crates/**/*.swift", "**/app/src/**/*.ts", "**/ui/projects/**/*.ts", "**/src-tauri/capabilities/*.json", "paddock.ci.json", "conformance/src/**", "conformance/bin/**", ".cargo/config.toml", "/paddock.waivers.toml"]
+files = ["apps/**/Cargo.toml", "apps/**/Cargo.lock", "crates/**/Cargo.toml", "crates/**/Cargo.lock", "apps/**/*.rs", "crates/**/*.rs", "apps/**/*.c", "crates/**/*.c", "apps/**/*.cc", "crates/**/*.cc", "apps/**/*.cpp", "crates/**/*.cpp", "apps/**/*.m", "crates/**/*.m", "apps/**/*.mm", "crates/**/*.mm", "apps/**/*.h", "crates/**/*.h", "apps/**/*.swift", "crates/**/*.swift", "**/app/src/**/*.ts", "**/ui/projects/**/*.ts", "**/src-tauri/capabilities/*.json", "paddock.ci.json", "conformance/src/**", "conformance/bin/**", "tools/paddock-dev/src/check/c99.rs", "tools/paddock-dev/src/check/config.rs", "tools/paddock-dev/src/check/conformance.rs", "tools/paddock-dev/src/check/finding.rs", "tools/paddock-dev/src/check/jsre.rs", "tools/paddock-dev/src/check/lists.rs", "tools/paddock-dev/src/check/mod.rs", "tools/paddock-dev/src/check/outcome.rs", "tools/paddock-dev/src/check/record.rs", "tools/paddock-dev/src/check/tree.rs", "tools/paddock-dev/src/check/waivers.rs", "tools/paddock-dev/src/check/util/keychain_graph.rs", "tools/paddock-dev/src/check/util/mod.rs", "tools/paddock-dev/src/check/util/scope.rs", "tools/paddock-dev/src/ci_run/contract.rs", ".cargo/config.toml", "/paddock.waivers.toml"]
 reaches = ["project:c99"]
 adds = true
-
-# A data file in an app's Cargo package that a kept spec of the page reads: a change to it (a renamed command, a changed unit
-# case) runs both halves of the app, so the spec that compares the page with it runs (decision 938 of 2026-12-23).
-[[input]]
-name = "page-spec-reads"
-files = ["apps/*/app/src-tauri/dialog-contracts.json", "apps/debrief/crates/debrief-plugin-api/units-cases.json"]
-reaches = ["app:{1}"]
-adds = true
-
-[[input]]
-name = "cause-code-scan"
-files = ["crates/**/*.rs", "apps/**/*.rs"]
-reaches = ["project:ui"]
-adds = true
-except = ["**/target/**", "**/node_modules/**", "**/tests/**", "**/benches/**", "tests.rs"]
 
 [[input]]
 name = "c100-reads"
@@ -332,7 +296,7 @@ adds = true
 # list from the test sources (`repo_root()` or a test file's own `repo()` helper, joined with a literal) and plans each file (a committed traced
 # script, `conformance/ci/*.sh`, is declared here: files mode refuses it, a paddock-dev test reads dev-tool-publish.sh as data); `adds`: the files keep their owner (conformance, crates).
 name = "paddock-dev-reads"
-files = ["conformance/test/parity-corpus/**", "conformance/test/kept-clone.test.mjs", "conformance/test/job-isolation.test.mjs", "conformance/test/helpers.mjs", "/conformance/paddock.ci.json", "crates/paddock-ipc/src/testing/endings/**", "conformance/ci/*.sh", "apps/dyno/scripts/check-bundle.sh"]
+files = ["conformance/test/parity-corpus/**", "conformance/test/kept-clone.test.mjs", "conformance/test/job-isolation.test.mjs", "conformance/test/helpers.mjs", "/conformance/paddock.ci.json", "crates/paddock-ipc/src/testing/endings/**", "conformance/ci/*.sh"]
 reaches = ["project:paddock-dev"]
 adds = true
 
@@ -352,14 +316,8 @@ reach = "test"
 adds = true
 
 [[input]]
-name = "hooks-parity"
-files = ["tools/paddock-dev/src/places.rs", "docs/known-copies.toml"]
-reaches = ["project:tools"]
-adds = true
-
-[[input]]
 name = "app-capabilities"
-files = ["apps/*/src-tauri/Cargo.toml", "apps/*/app/src-tauri/Cargo.toml", "apps/*/src-tauri/capabilities/**", "apps/*/app/src-tauri/capabilities/**"]
+files = ["apps/*/app/src-tauri/Cargo.toml", "apps/*/app/src-tauri/capabilities/**"]
 reaches = ["project:conformance"]
 adds = true
 
@@ -379,8 +337,8 @@ reaches = ["project:paddock-dev"]
 adds = true
 
 [[input]]
-# An app's icon sources (icons/<app>/) are installed into that app (icons/tools/install.mjs): the app named by the second path
-# segment; a folder that names no app (icons/archive, icons/tools) reaches none through this input.
+# An app's icon sources (icons/<app>/) are copied into that app: the app named by the second path segment; a folder that names no
+# app (icons/archive) reaches none through this input.
 name = "icon-sources"
 files = ["icons/*/**"]
 reaches = ["app:{1}"]
@@ -394,17 +352,15 @@ adds = true
 # app itself, and the planner builds the installers of an app so reached too (rule 54 (a0), (a6)): this list names what reaches the INSTALLERS
 # without reaching the app's suite. A change the planner cannot place is everything, which makes every installer due.
 name = "app-installers"
-files = ["apps/*/src-tauri/tauri.conf.json", "apps/*/src-tauri/tauri.*.conf.json", "apps/*/src-tauri/Cargo.toml", "apps/*/src-tauri/Cargo.lock", "apps/*/src-tauri/build.rs", "apps/*/src-tauri/icons/**", "apps/*/src-tauri/binaries/**", "apps/*/src-tauri/agent/**", "apps/*/src-tauri/macos/**", "apps/*/src-tauri/windows/**", "apps/*/app/src-tauri/tauri.conf.json", "apps/*/app/src-tauri/tauri.*.conf.json", "apps/*/app/src-tauri/Cargo.toml", "apps/*/app/src-tauri/Cargo.lock", "apps/*/app/src-tauri/build.rs", "apps/*/app/src-tauri/icons/**", "apps/*/app/src-tauri/binaries/**", "apps/*/app/src-tauri/windows/**"]
+files = ["apps/*/app/src-tauri/tauri.conf.json", "apps/*/app/src-tauri/tauri.*.conf.json", "apps/*/app/src-tauri/Cargo.toml", "apps/*/app/src-tauri/Cargo.lock", "apps/*/app/src-tauri/build.rs", "apps/*/app/src-tauri/icons/**", "apps/*/app/src-tauri/binaries/**", "apps/*/app/src-tauri/windows/**"]
 reaches = ["app:{1}"]
 reach = "release"
 adds = true
-except = ["apps/*/src-tauri/agent/tests/**", "apps/*/src-tauri/agent/target/**"]
 
 [[input]]
-# The npm manifest and lockfile at the root (rule 54, decision 784 (e)): they bring @tauri-apps/cli, the program that makes the bundles, and
-# the front end the bundles hold, so a change can break a bundle. Measured on main 2026-12-20: 0 changes to either file in the last 30 days
-# (585 first-parent commits), so every one is rare and worth the Windows and macOS builds. If Renovate brings more of them, narrow this to the
-# lock lines of @tauri-apps/* (the `npm-lock` extractor) then, not now.
+# The npm manifest and lockfile at the root (rule 54, decision 784 (e)): they brought @tauri-apps/cli, the program that made the bundles, and
+# the front end in them. No bundle holds either since roadmap 1706; whether this entry goes is for the bundler of the GPUI apps (1597). Measured on main 2026-12-20: 0 changes to either file in the last 30 days
+# (585 first-parent commits), so every one is rare and worth the Windows and macOS builds.
 name = "installer-npm-tree"
 files = ["/package.json", "/package-lock.json"]
 reaches = ["apps"]
@@ -421,23 +377,10 @@ reach = "release"
 adds = true
 
 [[input]]
-name = "icon-tools"
-files = ["icons/tools/**", "icons/package.json"]
-reaches = ["apps"]
-adds = true
-
-[[input]]
 name = "notices"
 files = ["scripts/notices.sh", "templates/repo/about.toml", "conformance/src/notices/**"]
 reaches = ["apps"]
 adds = true
-
-[[input]]
-name = "generated-bindings"
-files = ["ui/**/generated/*.ts", "ui/**/generated/*.json"]
-reaches = ["project:crates"]
-adds = true
-except = ["**/public-api.ts", "**/ng-package.json"]
 
 [[input]]
 name = "test-guards"
@@ -452,16 +395,12 @@ paths = ["docs/**", "diagrams/**", "*.md", "LICENSE*", ".gitea/**/*.md"]
 node = "doc"
 
 [[owner]]
-paths = ["spikes/**"]
-node = "none"
-
-[[owner]]
 paths = [".gitignore", ".editorconfig", ".DS_Store", ".gitea/ISSUE_TEMPLATE/**"]
 node = "none"
 
 [ci]
 setup_only = ["setup-rust", "build-jobs", "node-caches", "dev-tool-cache", "sccache-stats", "cache-report"]
-release_actions = ["tauri-bundle", "publish-release", "macos-verify", "keychain", "strip-signing-keys"]
+release_actions = ["keychain"]
 # A check a release job runs (a `run:` step: the release preflight, a conformance check) is a gate of the release: the app's smoke
 # set and these contract phases, never the installers; the steps that use a release action build them (rule 54 narrowed, user
 # decision 2026-11-23).
@@ -472,7 +411,7 @@ release_gate_phases = ["checks"]
 # is declared; adding a glob needs the user (ER-46). An app's own workflows (`debrief*.yml`, `<app>-release.yml`, `dyno-screenshots.yml`)
 # are not listed: the rule tables never classified them as plumbing (the app's workflow marks the app), and listing them is a deliberate
 # later step, not part of making the graph answer what the rule tables did (decision 178 (a)).
-plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/workflows/app-release.yml", ".gitea/workflows/ci-image.yml", ".gitea/workflows/ci.yml", ".gitea/workflows/dev-tool.yml", ".gitea/workflows/mutants.yml", ".gitea/workflows/nightly.yml", ".gitea/workflows/publish.yml", ".gitea/workflows/tag-rehearsal.yml", ".gitea/workflows/tag.yml", "conformance/ci/**", "conformance/release/**", "conformance/src/util/**"]
+plumbing_files = [".gitea/actions/**", ".gitea/workflows/app-fuzz.yml", ".gitea/workflows/ci-image.yml", ".gitea/workflows/ci.yml", ".gitea/workflows/dev-tool.yml", ".gitea/workflows/mutants.yml", ".gitea/workflows/nightly.yml", ".gitea/workflows/publish.yml", ".gitea/workflows/tag.yml", "conformance/ci/**", "conformance/release/**", "conformance/src/util/**"]
 
 # [ci.jobs]: the projects a ci.yml job runs for by choice, which no `if:` shows (ADR 0123 §2; read by
 # tools/paddock-dev/src/repo_inputs.rs `ci_jobs`, ER-42). The job model (crates/paddock-ci-config) derives every other project from the
@@ -486,14 +425,8 @@ test-cache-shadow = ["crates"]   # the shadow report reads the crates workspace'
 dev-tool-prebuild = ["paddock-dev"] # the Windows ./dev built early: an optional job with no plan output (ADR 0126)
 
 [hash]
-runner_configs = ["**/.config/nextest.toml", "**/vitest.config.*", "**/playwright.config.*", "**/angular.json"]
+runner_configs = ["**/.config/nextest.toml", "**/playwright.config.*"]
 contracts = ["paddock.ci.json"]
 image_files = ["ci-image/VERSION", "ci-image/Dockerfile"]
 workspace_files = ["Cargo.lock", "Cargo.toml"]
 cargo_config_folders = [".cargo"]
-
-[[input]]
-name = "ui-publish-dry-run"
-files = ["tools/paddock-dev/src/packages/**"]
-reaches = ["project:ui"]
-adds = true

@@ -8,11 +8,11 @@
 //!
 //! Commands: `recent_list`, `recent_remove`, `recent_clear`.
 
+use crate::app::App;
 use crate::config_store::{Config, ConfigStore};
 use crate::CmdResult;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 /// Event to every window: the lists changed (payload: [`RecentLists`]).
 pub const RECENT_EVENT: &str = "debrief://recent-changed";
@@ -28,30 +28,25 @@ const FILE: &str = "recent.json";
 const MAX_NAME: usize = 120;
 
 /// A project in the recent list.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentProject {
     pub path: String,
     pub name: String,
     /// When it was last opened or saved, in milliseconds since the Unix epoch.
-    #[cfg_attr(test, ts(type = "number"))]
     pub opened_at: u64,
 }
 
 /// A file or folder in the recent list.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentFile {
     pub path: String,
     /// When it was last opened, in milliseconds since the Unix epoch.
-    #[cfg_attr(test, ts(type = "number"))]
     pub opened_at: u64,
 }
 
-/// Both lists, newest first (camelCase on the wire; mirrored as `RecentLists` in api.types.ts).
-#[cfg_attr(test, derive(ts_rs::TS))]
+/// Both lists, newest first (camelCase on the wire).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentLists {
@@ -63,7 +58,6 @@ pub struct RecentLists {
 }
 
 /// Which list a command means.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RecentKind {
@@ -72,7 +66,7 @@ pub enum RecentKind {
     Captures,
 }
 
-/// Managed state: the lists and where they are kept.
+/// The lists and where they are kept.
 pub struct Recents {
     lists: Config<RecentLists>,
 }
@@ -245,57 +239,49 @@ fn clean(mut lists: RecentLists) -> RecentLists {
 }
 
 /// The app's lists (created on first use, read from the config folder).
-pub fn recents<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::State<'_, Recents> {
-    if manager.try_state::<Recents>().is_none() {
-        let dir = crate::app_dirs::config(manager).ok();
-        manager.manage(Recents::load(dir.as_deref()));
-    }
+pub fn recents(manager: &App) -> &Recents {
     manager.state::<Recents>()
 }
 
 /// Tells every window and the tray that the lists changed.
-fn changed<R: Runtime>(app: &AppHandle<R>) {
+fn changed(app: &App) {
     let lists = recents(app).list();
     let _ = app.emit(RECENT_EVENT, lists);
-    crate::tray::refresh(app);
 }
 
 /// Records files and folders opened in a window (they were granted).
-pub fn opened_files<R: Runtime>(app: &AppHandle<R>, paths: &[String]) {
+pub fn opened_files(app: &App, paths: &[String]) {
     if recents(app).record_files(paths) {
         changed(app);
     }
 }
 
 /// Records a performance capture opened in a window (it was granted).
-pub fn opened_capture<R: Runtime>(app: &AppHandle<R>, path: &str) {
+pub fn opened_capture(app: &App, path: &str) {
     if recents(app).record_capture(path) {
         changed(app);
     }
 }
 
 /// Records a project opened or saved (its file was granted).
-pub fn opened_project<R: Runtime>(app: &AppHandle<R>, path: &str, name: &str) {
+pub fn opened_project(app: &App, path: &str, name: &str) {
     if recents(app).record_project(path, name) {
         changed(app);
     }
 }
 
-#[tauri::command]
-pub async fn recent_list<R: Runtime>(app: AppHandle<R>) -> RecentLists {
+pub async fn recent_list(app: App) -> RecentLists {
     recents(&app).list()
 }
 
-#[tauri::command]
-pub async fn recent_remove<R: Runtime>(app: AppHandle<R>, kind: RecentKind, path: String) -> CmdResult<()> {
+pub async fn recent_remove(app: App, kind: RecentKind, path: String) -> CmdResult<()> {
     if recents(&app).remove(kind, &path) {
         changed(&app);
     }
     Ok(())
 }
 
-#[tauri::command]
-pub async fn recent_clear<R: Runtime>(app: AppHandle<R>, kind: RecentKind) -> CmdResult<()> {
+pub async fn recent_clear(app: App, kind: RecentKind) -> CmdResult<()> {
     if recents(&app).clear(kind) {
         changed(&app);
     }

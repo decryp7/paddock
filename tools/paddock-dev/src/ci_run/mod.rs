@@ -8,7 +8,7 @@
 //! - a `cd <folder>` line holds for the lines after it (a plain folder; a `cd` with a variable, quote or operator is refused:
 //!   it could not hold);
 //! - each line runs in its own `bash -euo pipefail -c <line>` (the script's `( set -e; eval line )` under `set -uo pipefail`),
-//!   with the job's whole environment, as the step's shell had it; so `$((..))`, pipes, `VAR=1 cmd` and `$E2E_INDEX` work;
+//!   with the job's whole environment, as the step's shell had it; so `$((..))`, pipes, `VAR=1 cmd` and `$NAME` work;
 //! - the first failing line ends the phase with its exit code, unless `--keep-going` (every line runs, the exit is 1).
 //!
 //! What it adds (ER-27, ER-32, ER-33): every line is logged with its duration and how it ended (`ran:`, with the NTSTATUS in hex for
@@ -17,14 +17,16 @@
 //! and a Ctrl+C or SIGTERM ends the running line's tree. At its end a phase names its tests that could not look ([`Ask`]). The conformance project's `conformance` field becomes
 //! `PADDOCK_CONFORMANCE_ARGS` (the JavaScript host's list) and `PADDOCK_CONFORMANCE_RUST_ARGS` (the Rust host's) for every line (the one copy of the check list). `E2E_INDEX` is derived from `E2E_SHARD` (`i/N`
 //! gives `i`; empty without a shard), as the end-to-end step did, and the download credential of `./dev` (`PADDOCK_DEV_TOKEN`) is not passed on. `export` in one line does not carry to the next (each line is its own shell, as before).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod contract;
 pub mod select;
 
 use crate::child_env::{Ask, Tell};
-use crate::log_text::{describe_status, error_line};
+use crate::log_text::{describe_status, error_line, or_warn};
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS, PADDOCK_DEV_TOKEN, PADDOCK_GATE_TARGET_DIR};
+use paddock_cli::note;
 use paddock_run::launch::{self, By, Ended, NotRun, Step, Stop};
 use paddock_run::programs::{Title, Work};
 use std::collections::HashMap;
@@ -36,6 +38,9 @@ use std::time::{Duration, Instant};
 
 /// A line's limit when the caller sets none: well above the longest gate (the crates coverage run), well below a job's own limit.
 pub const DEFAULT_MAX_SECS: u64 = 10_800;
+
+/// What the line about a command that failed begins with, up to how it ended. It names no cause: who looks for one reads it by this.
+pub const COMMAND_FAILED: &str = "command failed (";
 
 /// `dev ci run`.
 #[derive(Args, Debug)]
@@ -175,21 +180,23 @@ pub fn run_with(
     records: FindRecords<'_>,
     ask: Ask<'_>,
     out: &mut dyn Write,
-    _err: &mut dyn Write,
+    err: &mut dyn Write,
 ) -> i32 {
     let fail = |out: &mut dyn Write, cause: String, next: &str| {
-        let _ = writeln!(
-            out,
-            "{}",
-            error_line(&format!("ci run {} {}: {cause}", args.project, args.phase), next)
-        );
+        note(out, &error_line(&format!("ci run {} {}: {cause}", args.project, args.phase), next));
         1
     };
-    let Some(root) = args
-        .root
-        .clone()
-        .or_else(|| std::env::current_dir().ok().and_then(|d| find_root(&d)))
-    else {
+    let found = match &args.root {
+        Some(root) => Some(root.clone()),
+        None => match std::env::current_dir() {
+            Ok(here) => find_root(&here),
+            Err(e) => {
+                let next = "change to a folder that is there, or pass --root";
+                return fail(out, format!("the current folder cannot be read: {e}"), next);
+            }
+        },
+    };
+    let Some(root) = found else {
         return fail(
             out,
             "no repository root (a folder with .git) above the current folder".into(),
@@ -222,37 +229,44 @@ pub fn run_with(
     match select::of(selection, &id) {
         Ok(Some(n)) => {
             if n.phases.as_ref().is_some_and(|p| !p.contains(&args.phase)) {
-                let _ = writeln!(
+                note(
                     out,
-                    "::notice::ci run {} {}: skipped, not run: this run's selection (the plan job's `selection` output: a smoke set or \
-                     affected tests, ADR 0117) does not keep this phase; the run declares that it was not complete",
-                    args.project, args.phase
+                    &format!(
+                        "::notice::ci run {} {}: skipped, not run: this run's selection (the plan job's `selection` output: a smoke set or \
+                         affected tests, ADR 0117) does not keep this phase; the run declares that it was not complete",
+                        args.project, args.phase
+                    ),
                 );
                 return 0;
             }
             if !n.files.is_empty() {
                 let (narrowed, kept) = select::narrow_lines(&lines, &n.files);
-                let _ = writeln!(
+                let files = n.files.values().flatten().cloned().collect::<Vec<_>>().join(" ");
+                note(
                     out,
-                    "::notice::ci run {} {}: only the affected test files run ({kept} test runner line(s) kept): {}",
-                    args.project,
-                    args.phase,
-                    n.files.values().flatten().cloned().collect::<Vec<_>>().join(" ")
+                    &format!(
+                        "::notice::ci run {} {}: only the affected test files run ({kept} test runner line(s) kept): {files}",
+                        args.project, args.phase
+                    ),
                 );
                 lines = narrowed;
             }
         }
         Ok(None) => {}
         Err(e) => {
-            let _ = writeln!(out, "::warning::ci run {} {}: {e}; every line runs", args.project, args.phase);
+            note(
+                out,
+                &format!("::warning::ci run {} {}: {e}; every line runs", args.project, args.phase),
+            );
         }
     }
     let mut child_env = job_env(env);
     if args.project == "conformance" && contract.get("conformance").is_some() {
         match contract::conformance_args(&contract) {
-            Ok(a) => {
+            Ok(Some(a)) => {
                 child_env.insert(PADDOCK_CONFORMANCE_ARGS.name.into(), a[1..].join(" "));
             }
+            Ok(None) => {}
             Err(e) => return fail(out, e, "fix the `conformance` object in conformance/paddock.ci.json"),
         }
         match contract::conformance_rust_args(&contract) {
@@ -262,12 +276,15 @@ pub fn run_with(
             Err(e) => return fail(out, e, "fix the `conformance.rust` list in conformance/paddock.ci.json"),
         }
     }
-    // The end-to-end step's index: `i` of a shard `i/N`, empty for a leg without one (the WebKit leg), so `bash -u` never meets it unset.
-    let shard = env.get("E2E_SHARD").map(String::as_str).unwrap_or("");
-    child_env.insert("E2E_INDEX".into(), shard.split('/').next().unwrap_or("").to_string());
     if args.list {
-        print_lines(&lines, out);
-        return 0;
+        return match print_lines(&lines, out) {
+            Ok(()) => 0,
+            Err(e) => {
+                let cause = format!("ci run {} {}: the list of its lines is cut off: {e}", args.project, args.phase);
+                note(err, &error_line(&cause, "run it again and read it to the end"));
+                1
+            }
+        };
     }
     let get = |name: &str| env.get(name).cloned();
     let recorder = records(&get, &root);
@@ -283,14 +300,15 @@ pub fn run_with(
     })
 }
 
-/// The lines, one per line with the folder each runs in (`--list`).
-pub(crate) fn print_lines(lines: &[Line], out: &mut dyn Write) {
+/// The lines, one per line with the folder each runs in (`--list`). They are the answer, so a write that fails is an error.
+pub(crate) fn print_lines(lines: &[Line], out: &mut dyn Write) -> std::io::Result<()> {
     for l in lines {
-        let _ = match l {
+        match l {
             Line::Cd(dir) => writeln!(out, "cd {dir}"),
             Line::Cmd { text, cwd } => writeln!(out, "[{}] {text}", if cwd.is_empty() { "." } else { cwd }),
-        };
+        }?;
     }
+    out.flush()
 }
 
 /// Runs the lines in order, each logged with its duration and end; the first failing line's exit code (`args.project` and `args.phase` name
@@ -309,7 +327,7 @@ pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], out: &mut d
     for l in lines {
         let (text, cwd) = match l {
             Line::Cd(dir) => {
-                let _ = writeln!(out, "+ cd {dir}");
+                note(out, &format!("+ cd {dir}"));
                 let found = crate::pathfind::exists_exact(root, dir).and_then(|yes| Ok(yes && root.join(dir).metadata()?.is_dir()));
                 let missing = match found {
                     Ok(true) => None,
@@ -317,8 +335,8 @@ pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], out: &mut d
                     Err(e) => Some(format!("whether the folder is in this checkout is not known ({e})")),
                 };
                 if let Some(why) = missing {
-                    let cause = format!("ci run {} {}: command failed (exit 1): cd {dir}", args.project, args.phase);
-                    let _ = writeln!(out, "{}", error_line(&cause, &why));
+                    let cause = format!("ci run {} {}: {COMMAND_FAILED}exit 1): cd {dir}", args.project, args.phase);
+                    note(out, &error_line(&cause, &why));
                     return 1;
                 }
                 continue;
@@ -326,14 +344,8 @@ pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], out: &mut d
             Line::Cmd { text, cwd } => (text, cwd),
         };
         if stop.load(Ordering::SeqCst) {
-            let _ = writeln!(
-                out,
-                "{}",
-                error_line(
-                    &format!("ci run {} {}: cancelled before `{text}`", args.project, args.phase),
-                    "re-run the job"
-                )
-            );
+            let cause = format!("ci run {} {}: cancelled before `{text}`", args.project, args.phase);
+            note(out, &error_line(&cause, "re-run the job"));
             return 130;
         }
         let dir = root.join(cwd);
@@ -362,23 +374,24 @@ pub(crate) fn execute(args: &RunArgs, job: &Job<'_>, lines: &[Line], out: &mut d
                 first_code = code;
             }
             let shown = if cwd.is_empty() { ".".to_string() } else { cwd.clone() };
-            let cause = format!("command failed ({how}): {text} (in {shown})");
+            let cause = format!("{COMMAND_FAILED}{how}): {text} (in {shown})");
             let next = format!(
                 "run `{text}` in {shown} to reproduce, or `./dev ci run {} {}`",
                 args.project, args.phase
             );
-            let _ = writeln!(out, "{}", error_line(&cause, &next));
+            note(out, &error_line(&cause, &next));
             if !args.keep_going {
                 return code;
             }
         }
     }
-    let _ = writeln!(
+    let secs = started.elapsed().as_secs_f64();
+    note(
         out,
-        "ci run {} {}: {ran} command(s), {failed} failed, {:.1} s",
-        args.project,
-        args.phase,
-        started.elapsed().as_secs_f64()
+        &format!(
+            "ci run {} {}: {ran} command(s), {failed} failed, {secs:.1} s",
+            args.project, args.phase
+        ),
     );
     if failed == 0 { 0 } else { 1 }
 }
@@ -389,7 +402,7 @@ pub const JOB_ENV_DROPPED: [&str; 3] = [PADDOCK_DEV_TOKEN.name, "BUILD_INPUTS_TO
 
 /// The environment CI gives a job's commands: the job's whole environment as the runner and the step's `env:` give it (the account,
 /// HOME, TMPDIR, the toolchain, the job's settings), less [`JOB_ENV_DROPPED`]. The one definition: `ci run` runs every contract line
-/// with it, and the member gate's test rows (`tests <ws>`) take it, less the secrets (`pre_push::exec`), instead
+/// with it, and the push gate's test rows (`tests <ws>`) take it, less the secrets (`pre_push::exec`), instead
 /// of a list of their own that twice differed from CI (`USER` missing; train 2026-11-26-g).
 pub fn job_env(env: &HashMap<String, String>) -> HashMap<String, String> {
     env.iter()
@@ -447,8 +460,8 @@ impl Shell<'_> {
     /// Runs one line; the exit code (124 for the time limit, 81 when the judge ended it, 130 cancelled, 126 or 127 not started) and how it ended. `recorder`: who
     /// records it.
     fn run_line(&self, text: &str, recorder: Option<&dyn Records>, title: Title, work: Work, out: &mut dyn Write) -> (i32, String) {
-        let _ = writeln!(out, "::group::{text}");
-        let _ = out.flush();
+        note(out, &format!("::group::{text}"));
+        or_warn(out.flush(), "ci run: the head of the next command may stand behind what it prints");
         let mut cmd = line_command(text, self.dir, self.env, self.obey_file_rights);
         (self.tell)(&mut cmd);
         let start = Instant::now();
@@ -460,8 +473,8 @@ impl Shell<'_> {
         };
         let (code, how) = self.step(recorder, step, text);
         let secs = start.elapsed().as_secs_f64();
-        let _ = writeln!(out, "ran: {text} ({how}, {secs:.1} s)");
-        let _ = writeln!(out, "::endgroup::");
+        note(out, &format!("ran: {text} ({how}, {secs:.1} s)"));
+        note(out, "::endgroup::");
         (code, how)
     }
 

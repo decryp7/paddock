@@ -1,11 +1,10 @@
 use crate::cmd::{Flow, Io};
-use crate::land::{self, Ended, Ports};
+use crate::land::{self, Ended};
 use crate::roadmap::{self as own, Machine};
-use crate::worktree::REMOTE_MAIN;
 use crate::worktree::git::Repo;
 use devkit_roadmap::{
-    BOARD_MARK, Branch, Fields, Filter, Found, Landing, Line, Now, Record, Refusal, Roadmap, Seen, Settings, Sight, Snapshot, Store, Text,
-    Written, board, find, overview,
+    BOARD_MARK, Beside, Fields, Filter, Found, Landing, Mask, Merge, Now, Refusal, Roadmap, Settings, Sight, Snapshot, Store, Written,
+    board, find, overview,
 };
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
@@ -66,7 +65,6 @@ fn page(args: &Args) -> Result<Report, CliError> {
     let here = Here::open()?;
     if args.fetch {
         here.sight
-            .machine
             .repo
             .git()
             .with_own_environment()
@@ -90,7 +88,7 @@ fn page(args: &Args) -> Result<Report, CliError> {
     if let Some(file) = &args.board {
         let file = match file {
             Some(file) => std::path::absolute(file).map_err(|e| CliError::usage(format!("{} is no file: {e}.", file.display())))?,
-            None => here.sight.machine.repo.common_dir.join(BOARD),
+            None => here.sight.repo.common_dir.join(BOARD),
         };
         let html = board(
             &seen.roadmap,
@@ -98,10 +96,19 @@ fn page(args: &Args) -> Result<Report, CliError> {
             &here.sight,
             &here.now,
             &filter,
-            &head,
-            broken.as_deref(),
+            &Beside {
+                long_notes: here.store.long_notes(),
+                texts: Ok(own::notes(&here.sight.repo, &here.store, &seen.settings)),
+                merges: here.store.merges(),
+                ..Beside::new(
+                    Mask::OnThisMachine,
+                    &head,
+                    broken.as_deref(),
+                    "`./dev roadmap --board` does not read it yet",
+                )
+            },
         );
-        write_page(&file, BOARD_MARK, &own::typed(&html))?;
+        write_page(&file, BOARD_MARK, &own::typed(html.only_for_this_machine()))?;
         return Ok(Report::new(
             serde_json::json!({"board": file}),
             format!("the board is in {}", file.display()),
@@ -135,7 +142,7 @@ pub(super) fn may_write(file: &std::path::Path, mark: &str) -> Result<(), CliErr
 }
 
 /// Writes the page `html`, whose first line is `mark`, over an older one of its kind, never over another file.
-pub(super) fn write_page(file: &std::path::Path, mark: &str, html: &str) -> Result<(), CliError> {
+pub(crate) fn write_page(file: &std::path::Path, mark: &str, html: &str) -> Result<(), CliError> {
     may_write(file, mark)?;
     paddock_env::write_atomic(file, html.as_bytes(), false)
         .map_err(|e| CliError::failure(format!("The page cannot be written to {}: {e}.", file.display())).with_hint("Name another file."))
@@ -234,91 +241,21 @@ impl FieldArgs {
     }
 }
 
-/// What this repository and machine know, the landing's own judgement of a cleared commit included.
-pub(crate) struct Eyes {
-    pub(crate) machine: Machine,
-}
-
-impl Sight for Eyes {
-    fn worktrees(&self) -> Seen<Vec<String>> {
-        self.machine.worktrees()
-    }
-
-    fn landing(&self) -> Seen<Option<String>> {
-        self.machine.landing()
-    }
-
-    /// The same answer `./dev land` gives: the branch is at the cleared commit, or at a pure merge of main into it.
-    fn holds(&self, branch: &str, head: &str) -> Seen<bool> {
-        let git = self.machine.repo.git();
-        let read = |what: &str| git.commit_id(what)?.ok_or_else(|| format!("{what} is not known here"));
-        let at = read(&format!("refs/remotes/origin/{branch}"))?;
-        if at.starts_with(head) {
-            return Ok(true);
-        }
-        let main = read(REMOTE_MAIN)?;
-        let logs = tempfile::tempdir().map_err(|e| format!("no place for the logs: {e}"))?;
-        let tool = crate::tool_cache::self_exe().map_err(|e| format!("this tool cannot name its own binary: {e}"))?;
-        land::real::Real::new(
-            self.machine.repo.primary.clone(),
-            std::time::Duration::MAX,
-            logs.path().to_path_buf(),
-            (String::new(), String::new()),
-            tool,
-            None,
-        )
-        .quietly()
-        .merges_cleared(&at, head, &main, branch)
-    }
-
-    fn branches(&self) -> Seen<Vec<Branch>> {
-        self.machine.branches()
-    }
-
-    fn unmerged(&self, branches: &[String]) -> Seen<Vec<String>> {
-        self.machine.unmerged(branches)
-    }
-
-    fn lines_with(&self, words: &[String], not_in: &[String]) -> Seen<Vec<Line>> {
-        self.machine.lines_with(words, not_in)
-    }
-
-    fn records(&self, folders: &[String]) -> (Vec<Text>, Vec<String>) {
-        self.machine.records(folders)
-    }
-
-    fn record(&self, folder: &str, key: &str) -> Seen<Record> {
-        self.machine.record(folder, key)
-    }
-
-    fn land_command(&self, branch: &str) -> String {
-        self.machine.land_command(branch)
-    }
-
-    fn branches_command(&self) -> String {
-        self.machine.branches_command()
-    }
-
-    fn facts(&self) -> Vec<String> {
-        self.machine.facts()
-    }
-
-    fn unread(&self) -> Vec<String> {
-        self.machine.unread()
-    }
-}
-
 /// The roadmap of the repository the command runs in.
 pub(crate) struct Here {
     pub(crate) store: Store,
-    pub(crate) sight: Eyes,
+    pub(crate) sight: Machine,
     pub(crate) now: Now,
 }
 
 impl Here {
     /// The repository of the current folder and its roadmap.
-    pub(super) fn open() -> Result<Here, CliError> {
-        let repo = repo()?;
+    pub(crate) fn open() -> Result<Here, CliError> {
+        Here::in_repo(repo()?)
+    }
+
+    /// The roadmap of `repo`.
+    pub(crate) fn in_repo(repo: Repo) -> Result<Here, CliError> {
         let store = own::find(&repo)?.ok_or_else(|| {
             CliError::failure("This repository has no roadmap.").with_hint(format!(
                 "Make one with `./dev roadmap init`, or set `git config {} <folder>`.",
@@ -331,9 +268,7 @@ impl Here {
     pub(crate) fn of(repo: Repo, store: Store) -> Result<Here, CliError> {
         Ok(Here {
             store,
-            sight: Eyes {
-                machine: Machine::new(repo),
-            },
+            sight: Machine::new(repo, land::real::merges_cleared),
             now: own::now()?,
         })
     }
@@ -349,6 +284,17 @@ impl Here {
             eprintln!("::warning::roadmap: the landing goes on without it: {}", e.text());
             None
         })
+    }
+
+    /// The entries as they are, with what landed meanwhile closed here only: it writes nothing.
+    pub(crate) fn look(&self) -> Result<(Roadmap, Settings), String> {
+        let seen = self.store.read().map_err(|e| own::told(e).text())?;
+        if let Some(broken) = seen.broken {
+            return Err(broken.to_string());
+        }
+        let mut map = seen.roadmap;
+        map.landed(&self.landings().map_err(|e| e.text())?, &self.now);
+        Ok((map, seen.settings))
     }
 
     /// The entries as they are, after what landed meanwhile was closed.
@@ -380,7 +326,7 @@ impl Here {
             texts.extend(found);
             unread.extend(not_read.iter().map(|why| format!("{what} ({why})")));
         }
-        let (notes, missing) = own::notes(&self.sight.machine.repo, &self.store, &seen.settings);
+        let (notes, missing) = own::notes(&self.sight.repo, &self.store, &seen.settings);
         texts.extend(notes);
         unread.extend(missing);
         let found = find(&seen.roadmap, &texts, question).map_err(own::refused)?;
@@ -388,7 +334,7 @@ impl Here {
     }
 
     fn landings(&self) -> Result<Vec<Landing>, CliError> {
-        let landed = land::records::landed(&land::records::file_of(&self.sight.machine.repo.primary)).map_err(CliError::failure)?;
+        let landed = land::records::landed(&land::records::file_of(&self.sight.repo.primary)).map_err(CliError::failure)?;
         Ok(landed
             .into_iter()
             .map(|l| Landing {
@@ -447,9 +393,10 @@ impl Here {
         let mut landings = self.landings()?;
         landings.extend(on_main_before(ended, &now));
         let stopped = not_landed(ended);
+        let merges = merges(&crate::git::Git::new(&self.sight.repo.primary), ended);
         let w = self
             .store
-            .write("the end of a landing", &now, &mut own::tell, |map, _| {
+            .write_landing("the end of a landing", &now, &mut own::tell, &merges, |map, _| {
                 let mut said = map.landed(&landings, &now);
                 said.extend(stopped.iter().filter_map(|(branch, why)| map.not_landed(branch, why)));
                 Ok(said)
@@ -472,6 +419,20 @@ fn on_main_before<'a>(ended: &'a [Ended], now: &'a Now) -> impl Iterator<Item = 
         }),
         _ => None,
     })
+}
+
+/// What landed, each with the files in which main had changed the same lines.
+fn merges(git: &crate::git::Git, ended: &[Ended]) -> Vec<Merge> {
+    let landed = ended.iter().filter_map(|e| match e {
+        Ended::Landed { branch, sha, onto, .. } => Some(Merge {
+            branch: branch.clone(),
+            commit: sha.chars().take(10).collect(),
+            // per-item: each landed branch has its own commits.
+            conflicts: land::conflicts::of_landing(git, onto, sha),
+        }),
+        _ => None,
+    });
+    landed.collect()
 }
 
 /// The branches of a run that did not land, with the reason.
@@ -506,7 +467,7 @@ pub(super) fn with_unread(text: String, unread: &[String]) -> String {
 }
 
 /// The repository the command runs in.
-pub(super) fn repo() -> Result<Repo, CliError> {
+pub(crate) fn repo() -> Result<Repo, CliError> {
     let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("The current folder cannot be read: {e}.")))?;
     Repo::discover(&cwd).map_err(|e| CliError::failure(e.to_string()).with_hint("Run it inside the repository."))
 }
@@ -532,8 +493,10 @@ pub(super) fn existing(store: &Store, name: &str) -> Result<String, CliError> {
     let found = found.ok_or_else(|| {
         CliError::usage(format!("There is no file {name}.")).with_hint("Name the review as a path, or as a file of the roadmap's folder.")
     })?;
-    let found = paddock_env::winpath::real(&found).unwrap_or(found);
-    let folder = paddock_env::winpath::real(store.folder()).unwrap_or_else(|_| store.folder().to_path_buf());
+    let real = |p: &std::path::Path| {
+        paddock_env::winpath::real(p).map_err(|e| CliError::failure(format!("The real place of {} is not known: {e}.", p.display())))
+    };
+    let (found, folder) = (real(&found)?, real(store.folder())?);
     Ok(found.strip_prefix(&folder).unwrap_or(&found).to_string_lossy().replace('\\', "/"))
 }
 
@@ -592,6 +555,15 @@ mod tests {
                 branch: "fix/a".into(),
                 sha: "0123456789abcdef".into(),
             },
+            Ended::Landed {
+                branch: "fix/c".into(),
+                sha: "abcdef0123456789".into(),
+                onto: "0123456789abcdef".into(),
+                run: 7,
+                merged: false,
+                notes: vec![],
+                leftovers: vec![],
+            },
             Ended::Stopped {
                 branch: "fix/b".into(),
                 step: land::Step::Verdict,
@@ -602,6 +574,13 @@ mod tests {
         ];
         let lines = here.after_land(&ended).unwrap();
         assert!(lines[0].contains("1 is done: fix/a landed as 0123456789"), "{lines:?}");
+        // This project has none of the two commits, so what conflicted is not known, and the landing is written down with that.
+        let merges = here.store.merges().unwrap();
+        assert_eq!(
+            (merges.len(), merges[0].branch.as_str(), merges[0].commit.as_str()),
+            (1, "fix/c", "abcdef0123")
+        );
+        assert!(merges[0].conflicts.is_err(), "{merges:?}");
         let map = here.store.read().unwrap().roadmap;
         let day = |id| map.get(id).unwrap().moved.unwrap().date.unwrap().to_string();
         assert_eq!(day(2), "2026-03-02", "the control: this one did not move");

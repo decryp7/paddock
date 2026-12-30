@@ -59,10 +59,10 @@ pub struct Row {
     pub lock_age: Option<u64>,
     /// Merged into the base.
     pub merged: Merged,
-    /// Uncommitted or untracked files (`None`: the folder is missing, or git could not tell).
-    pub dirty: Option<bool>,
-    /// A process has its current folder inside (`None`: not known here).
-    pub in_use: Option<bool>,
+    /// Uncommitted or untracked files (`Err`: why that is not known).
+    pub dirty: Result<bool, String>,
+    /// A process has its current folder inside (`Err`: why that is not known here).
+    pub in_use: Result<bool, String>,
     /// For a locked worktree: whether its owner's session still exists ([`super::expiry`]); `None` when it is not locked.
     pub life: Option<Life>,
 }
@@ -103,7 +103,7 @@ pub fn rows(repo: &Repo, base: &str, with_in_use: bool) -> Result<Vec<Row>, CliE
     rows_with(repo, base, with_in_use.then(procs::process_folders))
 }
 
-/// [`rows`] with the process list given (`None`: not looked at, so `in_use` is `None`): the one reader the removal functions and their
+/// [`rows`] with the process list given (`None`: not looked at, so `in_use` is not known): the one reader the removal functions and their
 /// tests share, so a test can state what the machine's process list says instead of depending on the system (ER-62).
 fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, String>>) -> Result<Vec<Row>, CliError> {
     let list = worktrees(repo).map_err(git_failure)?;
@@ -115,16 +115,18 @@ fn rows_with(repo: &Repo, base: &str, folders: Option<Result<Vec<PathBuf>, Strin
         let note = w.locked.as_deref().and_then(Note::parse);
         // Elsewhere git would answer for a repository above it, or fail.
         let dirty = if w.folder != Folder::There {
-            None
+            Err("its checkout is not there".to_string())
         } else {
             git_at(Path::new(&w.path))
-                .text(&["status", "--porcelain"])
-                .ok()
-                .map(|s| !s.trim().is_empty())
+                .uncommitted(&[])
+                .map(|lines| !lines.is_empty())
+                .map_err(|e| e.to_string())
         };
         let in_use = match &folders {
-            Some(Ok(f)) if w.folder != Folder::Gone => Some(procs::any_inside(f, &PathBuf::from(&w.path))),
-            _ => None,
+            None => Err("nobody asked".to_string()),
+            Some(_) if w.folder == Folder::Gone => Err("its folder is missing".to_string()),
+            Some(Err(why)) => Err(why.clone()),
+            Some(Ok(f)) => Ok(procs::any_inside(f, &PathBuf::from(&w.path))),
         };
         let lock_age = note.as_ref().and_then(|n| n.created).map(|c| now.saturating_sub(c));
         // per-item: one process look (and, for an old free-text lock, one git call) per locked worktree; the owners differ per row.
@@ -160,9 +162,12 @@ fn row_json(r: &Row) -> Value {
         "lock_age_secs": r.lock_age,
         "stale_lock": r.lock_age.is_some_and(|a| a > STALE_LOCK_SECS),
         "merged": r.merged.word(),
-        "dirty": r.dirty,
-        "unread": if let Folder::NotKnown(why) = &r.info.folder { Some(why) } else { None },
-        "in_use": r.in_use,
+        "dirty": r.dirty.as_ref().ok(),
+        "unread": match (&r.info.folder, &r.dirty, &r.in_use) {
+            (Folder::NotKnown(why), ..) | (Folder::There, Err(why), _) | (Folder::There, _, Err(why)) => Some(why),
+            _ => None,
+        },
+        "in_use": r.in_use.as_ref().ok(),
         // What `git worktree prune` would forget.
         "prunable": matches!(r.info.folder, Folder::Gone | Folder::NoGit),
     })
@@ -174,11 +179,14 @@ pub fn list(repo: &Repo, base: &str) -> Result<Report, CliError> {
     let mut text = String::new();
     for r in &rows {
         let state = match r.dirty {
-            Some(true) => "dirty",
-            Some(false) => "clean",
-            None if r.info.folder == Folder::Gone => "missing",
-            None if r.info.folder == Folder::NoGit => "no-.git",
-            None => "state?",
+            Ok(true) => "dirty",
+            Ok(false) => "clean",
+            // conformance: dropped-error — one word in a table; `clean` says why, and so does `unread` in the JSON
+            Err(_) => match r.info.folder {
+                Folder::Gone => "missing",
+                Folder::NoGit => "no-.git",
+                _ => "state?",
+            },
         };
         let lock = match (&r.info.locked, &r.note) {
             (None, _) => "unlocked".to_string(),
@@ -188,9 +196,10 @@ pub fn list(repo: &Repo, base: &str) -> Result<Report, CliError> {
         let agent = r.owner.as_ref().map_or("-", |e| e.agent_id.as_str());
         let age = r.lock_age.map_or("-".to_string(), |a| format!("{}d", a / 86_400));
         let use_ = match r.in_use {
-            Some(true) => "in-use",
-            Some(false) => "idle",
-            None => "use?",
+            Ok(true) => "in-use",
+            Ok(false) => "idle",
+            // conformance: dropped-error — as above
+            Err(_) => "use?",
         };
         text.push_str(&format!(
             "{}{}  {}  {}  agent {}  age {}  merged {}  {}  {}\n",
@@ -216,13 +225,6 @@ pub fn list(repo: &Repo, base: &str) -> Result<Report, CliError> {
 /// released ([`Life::releasable`], user decision 380) does not keep it either, and "merged" is replaced by what the caller checks next
 /// for every removal: no commit that no remote has.
 pub fn keep_reason(r: &Row, base: &str, landed: bool) -> Option<String> {
-    keep_reason_in(r, base, landed, false)
-}
-
-/// [`keep_reason`], where `scratch` says the landing names the worktree as one of the train's sync scratch worktrees
-/// ([`Landed::is_scratch`]): those are rebuilt per train, so whether their tip is in the base is no reason to keep them (decision 357);
-/// uncommitted work, a commit no remote has (checked by [`clean`]), a stash and a process inside still are.
-fn keep_reason_in(r: &Row, base: &str, landed: bool, scratch: bool) -> Option<String> {
     if r.primary {
         return Some("the primary checkout".to_string());
     }
@@ -263,7 +265,6 @@ fn keep_reason_in(r: &Row, base: &str, landed: bool, scratch: bool) -> Option<St
         }
     } else {
         match &r.merged {
-            _ if landed && scratch => {}
             Merged::Yes => {}
             Merged::No => return Some(format!("not merged into {base}")),
             Merged::Empty if landed => {}
@@ -271,62 +272,40 @@ fn keep_reason_in(r: &Row, base: &str, landed: bool, scratch: bool) -> Option<St
             Merged::Unknown(why) => return Some(format!("cannot tell whether it is merged into {base}: {why}")),
         }
     }
-    match r.dirty {
-        Some(false) => {}
-        Some(true) => return Some("uncommitted changes".to_string()),
-        None => return Some("whether it has uncommitted changes is not known: `git status` failed in it".to_string()),
+    match &r.dirty {
+        Ok(false) => {}
+        Ok(true) => return Some("uncommitted changes".to_string()),
+        Err(why) => {
+            return Some(format!(
+                "whether it has uncommitted changes is not known: {why}; run `git status` in it"
+            ));
+        }
     }
-    match r.in_use {
-        Some(false) => None,
-        Some(true) => Some("a process has its current folder inside".to_string()),
-        None => Some("whether a process uses it is not known here".to_string()),
+    match &r.in_use {
+        Ok(false) => None,
+        Ok(true) => Some("a process has its current folder inside".to_string()),
+        Err(why) => Some(format!(
+            "whether a process uses it is not known here ({why}). {}",
+            super::ops::drop_by_hand(&r.key(), r.info.locked.is_some(), r.owner.is_some())
+        )),
     }
 }
 
-/// What a train's landing names (user decision 235, 2026-12-03): the train's branch, its members' branches and the integrator's sync
-/// branches of those members. `./dev worktree clean --landed` drops these even though they are locked, because the landing step is
-/// the one moment that says their work is in main; the owner map, git's lock and the process check still protect everything else.
+/// What a landing names (user decision 235, 2026-12-03): the landed branch and the side branches that were merged into it.
+/// `./dev worktree clean --landed` drops their worktrees even though they are locked, because the landing step is the one moment that says
+/// their work is in main; the owner map, git's lock and the process check still protect everything else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Landed {
-    /// The train's branch.
-    pub train: String,
-    /// The members' branches (`./dev merge member`'s arguments).
+    /// The landed branch.
+    pub branch: String,
+    /// The branches that were merged into it.
     pub members: Vec<String>,
 }
 
-/// The member's own branch: a `sync/<member>/<sha>` ref (which `./dev merge member` also takes) names its member.
-fn member_branch(m: &str) -> &str {
-    let Some(rest) = m.strip_prefix("sync/") else { return m };
-    match rest.rsplit_once('/') {
-        Some((name, sha)) if (7..=40).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit()) => name,
-        _ => rest,
-    }
-}
-
 impl Landed {
-    /// Whether a worktree on `branch` belongs to the landing: the train, a member, or one of the train's sync scratch branches
-    /// ([`Landed::is_scratch`]).
+    /// Whether a worktree on `branch` belongs to the landing.
     pub fn names(&self, branch: &str) -> bool {
-        branch == self.train || self.members.iter().any(|m| branch == member_branch(m)) || self.is_scratch(branch)
-    }
-
-    /// The train's label, the integrator's short name for it: the part after the last `-` of its last path segment
-    /// (`train/2026-12-09-bh` is `bh`). `None` when the name has no such part.
-    fn label(&self) -> Option<&str> {
-        let last = self.train.rsplit('/').next().unwrap_or(&self.train);
-        last.rsplit_once('-').map(|(_, l)| l).filter(|l| !l.is_empty())
-    }
-
-    /// Whether `branch` is one of the train's sync scratch branches (decision 357): `sync/<member>`, `sync/<member>/<sha>` and
-    /// `trial/sync/<member>/<sha>` of a named member, and the integrator's `wip/integrator-<train label>-sync-<n>` worktree branches of
-    /// this train. They are rebuilt per train, so the landing drops them whether their member landed or was pulled.
-    pub fn is_scratch(&self, branch: &str) -> bool {
-        self.members.iter().any(|m| {
-            let m = member_branch(m);
-            branch == format!("sync/{m}") || branch.starts_with(&format!("sync/{m}/")) || branch.starts_with(&format!("trial/sync/{m}/"))
-        }) || self
-            .label()
-            .is_some_and(|l| branch.starts_with(&format!("wip/integrator-{l}-sync-")))
+        branch == self.branch || self.members.iter().any(|m| m == branch)
     }
 }
 
@@ -339,126 +318,43 @@ fn delete_branch(repo: &Repo, branch: &str, sha: &str) -> Result<(), String> {
         .map_err(|e| e.stderr.trim().to_string())
 }
 
-/// The landing's scratch branches that no worktree has checked out (the worktrees are [`clean`]'s rows): each dropped unless its tip is
-/// on no remote branch or a stash names it, which keep it with the reason (decision 357). Two git reads for all of them and one delete
-/// each; the delete names the tip read, so git refuses a branch that moved since.
-fn clean_scratch_branches(repo: &Repo, l: &Landed, dry_run: bool) -> (Vec<serde_json::Value>, Vec<serde_json::Value>, String) {
-    let git = repo.git();
-    let (mut removed, mut kept, mut text) = (Vec::new(), Vec::new(), String::new());
-    let listed = match git.text(&[
-        "for-each-ref",
-        "--format=%(refname:short)%00%(objectname)%00%(worktreepath)",
-        "refs/heads/sync/",
-        "refs/heads/trial/sync/",
-        "refs/heads/wip/",
-    ]) {
-        Ok(t) => t,
-        Err(e) => {
-            let why = format!("the sync branches could not be listed: {}", e.stderr.trim());
-            text.push_str(&format!("keep every sync branch ({why})\n"));
-            kept.push(json!({"branch": "*", "reason": why}));
-            return (removed, kept, text);
-        }
-    };
-    let found: Vec<(String, String)> = listed
-        .lines()
-        .filter_map(|line| {
-            let mut f = line.split('\0');
-            let (b, sha, wt) = (f.next()?, f.next()?, f.next().unwrap_or(""));
-            (wt.is_empty() && l.is_scratch(b)).then(|| (b.to_string(), sha.to_string()))
-        })
-        .collect();
-    if found.is_empty() {
-        return (removed, kept, text);
-    }
-    // The tips no remote branch holds: `rev-list` lists every commit reachable from them and from no remote, so a tip is unpushed
-    // exactly when it is listed itself.
-    let mut args = vec!["rev-list".to_string()];
-    args.extend(found.iter().map(|(_, sha)| sha.clone()));
-    args.extend(["--not".to_string(), "--remotes".to_string()]);
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let unpushed = match git.text(&args) {
-        Ok(t) => t,
-        Err(e) => {
-            let why = format!("which commits no remote has could not be read: {}", e.stderr.trim());
-            for (b, _) in &found {
-                text.push_str(&format!("keep branch {b} ({why})\n"));
-                kept.push(json!({"branch": b, "reason": why}));
-            }
-            return (removed, kept, text);
-        }
-    };
-    let unpushed: std::collections::HashSet<&str> = unpushed.lines().map(str::trim).collect();
-    let stashes = stashes(&git);
-    // per-item: one `update-ref -d` per branch, each naming the tip read above so git refuses a branch that moved since.
-    for (b, sha) in &found {
-        let why = if unpushed.contains(sha.as_str()) {
-            Some(format!("its tip {} is a commit on no remote branch", &sha[..sha.len().min(9)]))
-        } else {
-            kept_by_a_stash(&stashes, b)
-        };
-        if let Some(why) = why {
-            text.push_str(&format!("keep branch {b} ({why})\n"));
-            kept.push(json!({"branch": b, "reason": why}));
-            continue;
-        }
-        if dry_run {
-            text.push_str(&format!("would delete branch {b}\n"));
-            removed.push(json!({"branch": b, "sha": sha, "dry_run": true}));
-            continue;
-        }
-        match delete_branch(repo, b, sha) {
-            Ok(()) => {
-                text.push_str(&format!("deleted branch {b}\n"));
-                removed.push(json!({"branch": b, "sha": sha}));
-            }
-            Err(e) => {
-                let why = format!("it could not be deleted: {e}");
-                text.push_str(&format!("keep branch {b} ({why})\n"));
-                kept.push(json!({"branch": b, "reason": why}));
-            }
-        }
-    }
-    (removed, kept, text)
-}
-
-/// The landing step is the integrator's own: refuses a train that is still outside the base, and a caller that is another agent than the
-/// one that owns the train's worktree (the coordinator, with no agent id, may always run it).
+/// Guards the step that drops what a landing left: refuses a branch that is still outside the base, and a caller that is another agent than the
+/// one that owns the branch's worktree (the coordinator, with no agent id, may always run it).
 fn authorize_landed(repo: &Repo, base: &str, l: &Landed, rows: &[Row], caller: &super::ops::Caller) -> Result<(), CliError> {
     let git = repo.git();
-    // A train whose branch is gone was dropped by an earlier call of this command (it keeps the members that stayed): each
+    // A branch that is gone was dropped by an earlier call of this command (it keeps the members that stayed): each
     // worktree's own tip must still be in the base, which `keep_reason` checks for every one of them.
     let unknown = |why: String| {
         CliError::failure(format!(
-            "Whether the train {} is in {base} is not known: {why}. Nothing was dropped.",
-            l.train
+            "Whether the branch {} is in {base} is not known: {why}. Nothing was dropped.",
+            l.branch
         ))
         .with_hint("Fetch (`git fetch origin`), then run it again.")
     };
-    let mut tip = git.commit_id(&format!("refs/heads/{}", l.train)).map_err(unknown)?;
+    let mut tip = git.commit_id(&format!("refs/heads/{}", l.branch)).map_err(unknown)?;
     if tip.is_none() {
-        tip = git.commit_id(&format!("refs/remotes/origin/{}", l.train)).map_err(unknown)?;
+        tip = git.commit_id(&format!("refs/remotes/origin/{}", l.branch)).map_err(unknown)?;
     }
     if let Some(tip) = tip
         && !git.is_ancestor(&tip, base).and_then(Ancestry::known).map_err(unknown)?
     {
         return Err(CliError::refused(format!(
-            "The train {} (at {}) is not in {base} yet; nothing was dropped.",
-            l.train,
+            "The branch {} (at {}) is not in {base} yet; nothing was dropped.",
+            l.branch,
             &tip[..tip.len().min(9)]
         ))
-        .with_hint("Land it first (land-train step 10), fetch, then drop."));
+        .with_hint("Land it first (`./dev land <branch>`), fetch (`git fetch origin`), then run it again."));
     }
     let owner = rows
         .iter()
-        .find(|r| r.info.branch.as_deref() == Some(l.train.as_str()))
+        .find(|r| r.info.branch.as_deref() == Some(l.branch.as_str()))
         .and_then(|r| r.owner.as_ref());
     match (owner, &caller.agent) {
         (Some(e), Some(a)) if e.agent_id != a.id => Err(CliError::refused(format!(
-            "The train's worktree belongs to agent {}; only that integrator (or the coordinator) drops its landing.",
+            "The landed branch's worktree belongs to agent {}; only that agent (or the coordinator) drops its landing.",
             e.agent_id
         ))
-        .with_hint("Run it as the agent that landed the train.")),
+        .with_hint("Run it as the agent that owns that worktree, or as the coordinator.")),
         _ => Ok(()),
     }
 }
@@ -485,9 +381,16 @@ fn kept_by_a_stash(listed: &Result<String, String>, branch: &str) -> Option<Stri
 
 /// `clean`: removes the worktrees [`keep_reason`] frees, with their merged branch. With `landed`, only the worktrees that landing
 /// names are looked at, and a lock does not keep them (git still unlocks and removes without `--force`, and puts the lock back
-/// when it refuses).
-pub fn clean(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, caller: &super::ops::Caller) -> Result<Report, CliError> {
-    clean_in(repo, base, dry_run, landed, caller, procs::process_folders())
+/// when it refuses). `env`: where the folder of the kept build folders is asked for.
+pub fn clean(
+    repo: &Repo,
+    base: &str,
+    dry_run: bool,
+    landed: Option<&Landed>,
+    caller: &super::ops::Caller,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Report, CliError> {
+    clean_in(repo, base, dry_run, landed, caller, procs::process_folders(), env)
 }
 
 /// [`clean`] with the process list given. Where it is an error (Windows: no list exists) every worktree is kept, by design.
@@ -498,15 +401,23 @@ fn clean_in(
     landed: Option<&Landed>,
     caller: &super::ops::Caller,
     folders: Result<Vec<PathBuf>, String>,
+    env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Report, CliError> {
     let rows = rows_with(repo, base, Some(folders))?;
     if let Some(l) = landed {
         authorize_landed(repo, base, l, &rows, caller)?;
     }
-    clean_rows(repo, base, dry_run, landed, &rows)
+    clean_rows(repo, base, dry_run, landed, &rows, env)
 }
 
-fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, rows: &[Row]) -> Result<Report, CliError> {
+fn clean_rows(
+    repo: &Repo,
+    base: &str,
+    dry_run: bool,
+    landed: Option<&Landed>,
+    rows: &[Row],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Report, CliError> {
     let store = OwnerStore::open(&repo.common_dir);
     let (mut removed, mut kept) = (Vec::new(), Vec::new());
     let mut text = String::new();
@@ -516,20 +427,21 @@ fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, r
         .filter(|r| landed.is_none_or(|l| r.info.branch.as_deref().is_some_and(|b| l.names(b))))
     {
         let k = r.key();
-        // A landing slot is kept by design and never expires by the age of its lock (the next landing reuses it); a `merge ready-check` lane
-        // expires like any worktree (user decision 380). A run that holds either keeps it: `pool::remove` takes the lock for the removal.
-        if crate::kept_folders::lanes::land_slot_index(Path::new(&k)).is_some() && landed.is_none() {
+        // A landing slot is kept by design and never expires by the age of its lock (the next landing reuses it).
+        // A run that holds it keeps it all the same: `pool::remove` takes the lock for the removal.
+        if crate::kept_folders::land_slots::land_slot_index(Path::new(&k)).is_some() && landed.is_none() {
             text.push_str(&format!(
                 "keep {k} (a landing slot is kept by design; `worktree drop` removes it)\n"
             ));
             kept.push(json!({"path": k, "reason": "a landing slot is kept by design"}));
             continue;
         }
-        let scratch = landed.is_some_and(|l| r.info.branch.as_deref().is_some_and(|b| l.is_scratch(b)));
-        let why = match keep_reason_in(r, base, landed.is_some(), scratch) {
+        let why = match keep_reason(r, base, landed.is_some()) {
             Some(w) if w == "uncommitted changes" => Some(match WorkState::of(Path::new(&k)) {
                 Ok(s) if !s.uncommitted().is_empty() => format!("uncommitted changes ({})", s.uncommitted()),
-                _ => w,
+                Ok(_) => w,
+                // conformance: dropped-error — it stays either way, and only the names of the files are missing
+                Err(_) => w,
             }),
             Some(w) => Some(w),
             // Merged into the base is not pushed when the base is a local branch: a commit no remote has stays. For a released lock this
@@ -546,7 +458,12 @@ fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, r
             continue;
         }
         if dry_run {
-            let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, true);
+            if let Err(why) = crate::safe_remove::hidden_work(Path::new(&k)) {
+                text.push_str(&format!("keep {k} ({why})\n"));
+                kept.push(json!({"path": k, "reason": why}));
+                continue;
+            }
+            let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, true, env);
             let released = r.life.filter(|l| landed.is_none() && l.releasable()).map(Life::describe);
             text.push_str(&format!(
                 "would remove {k}{}{}{kept_text}\n",
@@ -557,9 +474,9 @@ fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, r
             continue;
         }
         // No --force: git refuses what is modified. A locked worktree reaches here only when its landing named it or its owner is released:
-        // the one removal lifts the lock, removes, and puts the lock back when git refuses; it holds a lane's or slot's lock throughout.
+        // the one removal lifts the lock, removes, and puts the lock back when git refuses; it holds a landing slot's lock throughout.
         // The returned lock is held until this iteration ends, past the eviction of the kept build folders below.
-        let _lane = match super::pool::remove(repo, &k, r.info.locked.as_deref()) {
+        let _slot = match super::pool::remove(repo, &k, r.info.locked.as_deref()) {
             Ok(held) => held,
             Err(super::pool::Kept(why)) => {
                 text.push_str(&format!("keep {k} ({why})\n"));
@@ -567,11 +484,11 @@ fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, r
                 continue;
             }
         };
-        let _ = store.update(|m| m.remove(&k));
-        let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, false);
+        let owner_note = store.forget(&k).map_or(String::new(), |why| format!("\n{why}"));
+        let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, false, env);
         let mut branch_note = String::new();
         if let Some(b) = &r.info.branch {
-            // The tip is an ancestor of the base, or (a sync scratch branch) a remote has it, so no commit is lost; naming the
+            // The tip is an ancestor of the base, or a remote has it, so no commit is lost; naming the
             // snapshot head makes git refuse if the branch moved since (`branch -d` would compare with the primary's HEAD instead).
             match delete_branch(repo, b, &r.info.head) {
                 Ok(()) => branch_note = format!(", branch {b}"),
@@ -583,23 +500,13 @@ fn clean_rows(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, r
             _ => None,
         };
         text.push_str(&format!(
-            "removed {k}{branch_note}{}{kept_text}\n",
+            "removed {k}{branch_note}{}{owner_note}{kept_text}\n",
             released.as_ref().map_or(String::new(), |w| format!(" (lock released: {w})"))
         ));
         removed.push(json!({"path": k, "branch": r.info.branch, "evicted": kept_data, "lock_released": released}));
     }
-    // The landing's sync branches that no worktree holds (decision 357): after the worktrees, whose branches went with them.
-    let (removed_branches, kept_branches) = match landed {
-        Some(l) => {
-            let (r, k, t) = clean_scratch_branches(repo, l, dry_run);
-            text.push_str(&t);
-            (r, k)
-        }
-        None => (Vec::new(), Vec::new()),
-    };
     Ok(Report::new(
-        json!({"base": base, "dry_run": dry_run, "landed": landed.map(|l| l.train.clone()), "removed": removed, "kept": kept,
-               "removed_branches": removed_branches, "kept_branches": kept_branches}),
+        json!({"base": base, "dry_run": dry_run, "landed": landed.map(|l| l.branch.clone()), "removed": removed, "kept": kept}),
         text,
     ))
 }
@@ -623,8 +530,8 @@ mod tests {
             owner: None,
             lock_age: None,
             merged: Merged::Yes,
-            dirty: Some(false),
-            in_use: Some(false),
+            dirty: Ok(false),
+            in_use: Ok(false),
             life: None,
         }
     }
@@ -636,20 +543,16 @@ mod tests {
 
     #[test]
     fn where_other_processes_cannot_be_read_everything_is_kept() {
-        // The Windows branch: `process_folders` is an error there, so `in_use` is `None` for every row.
-        let r = Row { in_use: None, ..row() };
-        assert!(keep_reason(&r, "origin/main", false).unwrap().contains("not known here"));
+        // The Windows branch: `process_folders` is an error there, so `in_use` is not known for every row.
+        let r = Row {
+            in_use: Err("no list".into()),
+            ..row()
+        };
+        assert!(keep_reason(&r, "origin/main", false).unwrap().contains("not known here (no list)"));
         assert!(
-            keep_reason(
-                &Row {
-                    in_use: Some(true),
-                    ..row()
-                },
-                "origin/main",
-                false
-            )
-            .unwrap()
-            .contains("current folder")
+            keep_reason(&Row { in_use: Ok(true), ..row() }, "origin/main", false)
+                .unwrap()
+                .contains("current folder")
         );
     }
 
@@ -699,17 +602,17 @@ mod tests {
                 },
                 "cannot tell",
             ),
+            (Row { dirty: Ok(true), ..row() }, "uncommitted"),
             (
                 Row {
-                    dirty: Some(true),
+                    dirty: Err("git said no".into()),
                     ..row()
                 },
-                "uncommitted",
+                "uncommitted changes is not known: git said no",
             ),
-            (Row { dirty: None, ..row() }, "uncommitted changes is not known"),
             (
                 Row {
-                    dirty: None,
+                    dirty: Err("git said no".into()),
                     info: WorktreeInfo {
                         folder: Folder::NotKnown("no rights".into()),
                         ..row().info
@@ -720,7 +623,7 @@ mod tests {
             ),
             (
                 Row {
-                    dirty: None,
+                    dirty: Err("git said no".into()),
                     info: WorktreeInfo {
                         folder: Folder::NoGit,
                         ..row().info
@@ -737,106 +640,17 @@ mod tests {
     }
 
     #[test]
-    fn a_landing_names_the_train_its_members_and_their_sync_branches_only() {
+    fn a_landing_names_its_branch_and_what_was_merged_into_it_and_nothing_else() {
         let l = Landed {
-            train: "train/2026-12-02-au".into(),
-            members: vec!["fix/a".into(), "sync/fix/b/abc1234".into()],
+            branch: "feat/x".into(),
+            members: vec!["fix/a".into(), "fix/b".into()],
         };
-        for named in [
-            "train/2026-12-02-au",
-            "fix/a",
-            "sync/fix/a",
-            "sync/fix/a/abc1234",
-            "trial/sync/fix/a/abc1234",
-            "fix/b",
-        ] {
+        for named in ["feat/x", "fix/a", "fix/b"] {
             assert!(l.names(named), "{named}");
         }
-        for other in [
-            "fix/ab",
-            "sync/fix/ab/abc1234",
-            "main",
-            "train/2026-12-02-av",
-            "feat/fix/a",
-            "wip/integrator-av-sync-m1",
-            "wip/integrator-au-other",
-        ] {
+        for other in ["feat/x-2", "fix/ab", "main", "sync/fix/a", "trial/feat/x", "feat/fix/a", "x"] {
             assert!(!l.names(other), "{other}");
         }
-    }
-
-    /// Decision 357: the train's sync scratch branches are its members' `sync/` and `trial/sync/` ones and the integrator's
-    /// `wip/integrator-<label>-sync-*` ones of this train; a member's own branch and the train are named but are not scratch.
-    #[test]
-    fn the_scratch_branches_are_the_sync_ones_of_named_members_and_this_trains_integrator_ones() {
-        let l = Landed {
-            train: "train/2026-12-02-au".into(),
-            members: vec!["fix/a".into()],
-        };
-        for scratch in [
-            "sync/fix/a",
-            "sync/fix/a/abc1234",
-            "trial/sync/fix/a/abc1234",
-            "wip/integrator-au-sync-m7",
-        ] {
-            assert!(l.is_scratch(scratch) && l.names(scratch), "{scratch}");
-        }
-        for not in [
-            "fix/a",
-            "train/2026-12-02-au",
-            "wip/integrator-av-sync-m7",
-            "sync/fix/b",
-            "wip/integrator-au-x",
-        ] {
-            assert!(!l.is_scratch(not), "{not}");
-        }
-        let unlabelled = Landed {
-            train: "train".into(),
-            members: Vec::new(),
-        };
-        assert!(!unlabelled.is_scratch("wip/integrator--sync-m1") && !unlabelled.is_scratch("wip/integrator-train-sync-m1"));
-    }
-
-    /// Decision 357: a landing drops a scratch worktree that is not in the base, but nothing else that is not.
-    #[test]
-    fn a_scratch_worktree_goes_unmerged_but_still_stays_dirty_or_busy() {
-        for merged in [Merged::No, Merged::Unknown("no base".into()), Merged::Empty] {
-            let r = Row {
-                merged: merged.clone(),
-                ..row()
-            };
-            assert_eq!(keep_reason_in(&r, "origin/main", true, true), None);
-            // Control: a member's own worktree that is not in the base stays (an empty one never did: decision 235).
-            assert_eq!(
-                keep_reason_in(&r, "origin/main", true, false).is_some(),
-                merged != Merged::Empty,
-                "control: a member's own worktree stays"
-            );
-        }
-        let dirty = Row {
-            merged: Merged::No,
-            dirty: Some(true),
-            ..row()
-        };
-        assert!(keep_reason_in(&dirty, "origin/main", true, true).unwrap().contains("uncommitted"));
-        let busy = Row {
-            in_use: Some(true),
-            ..row()
-        };
-        assert!(keep_reason_in(&busy, "origin/main", true, true).unwrap().contains("current folder"));
-        assert!(
-            keep_reason_in(
-                &Row {
-                    merged: Merged::No,
-                    ..row()
-                },
-                "origin/main",
-                false,
-                true
-            )
-            .is_some(),
-            "outside a landing nothing is scratch"
-        );
     }
 
     #[test]
@@ -880,20 +694,8 @@ mod tests {
                 },
                 "not merged",
             ),
-            (
-                Row {
-                    dirty: Some(true),
-                    ..row()
-                },
-                "uncommitted",
-            ),
-            (
-                Row {
-                    in_use: Some(true),
-                    ..row()
-                },
-                "current folder",
-            ),
+            (Row { dirty: Ok(true), ..row() }, "uncommitted"),
+            (Row { in_use: Ok(true), ..row() }, "current folder"),
             (Row { primary: true, ..row() }, "primary"),
         ] {
             assert!(keep_reason(&r, "origin/main", true).unwrap().contains(want), "{want}");
@@ -932,12 +734,23 @@ mod tests {
         (d, repo, wt)
     }
 
+    /// This setting in the repository hides a new file from git's status. Git's own refusal, the second barrier: tests/it/worktree/list_clean.rs.
+    #[test]
+    fn a_setting_of_the_repository_hides_no_new_file_from_a_removal() {
+        let (_d, repo, wt) = repo_with_worktree("other");
+        std::fs::write(wt.join("only-here.txt"), "x").unwrap();
+        repo.git().text(&["config", "status.showUntrackedFiles", "no"]).unwrap();
+        let Err(super::super::pool::Kept(why)) = super::super::pool::remove(&repo, wt.to_str().unwrap(), None) else {
+            panic!("the worktree is gone");
+        };
+        assert!(why.contains("only-here.txt"), "{why}");
+        assert!(wt.join("only-here.txt").try_exists().unwrap());
+    }
+
     fn caller() -> super::super::ops::Caller {
         super::super::ops::Caller { agent: None }
     }
 
-    /// Class fix (P1-2): the one removal takes the pool lock: a held landing slot or ready-check lane is kept whatever its lock note says; an
-    /// idle landing slot is kept by design; an idle lane whose old git lock names no session expires like any worktree (decision 380).
     /// No repository is there, so nothing could go even without the barrier.
     #[test]
     fn a_unit_test_deletes_no_branch_of_a_real_repository() {
@@ -945,8 +758,9 @@ mod tests {
         let repo = Repo {
             common_dir: outside.join(".git"),
             primary: outside,
+            look: None,
         };
-        let said = delete_branch(&repo, "sync/a", "0").unwrap_err();
+        let said = delete_branch(&repo, "fix/a", "0").unwrap_err();
         assert!(said.contains("is outside the temp folder"), "{said}");
     }
 
@@ -954,7 +768,9 @@ mod tests {
     #[cfg(unix)]
     fn said_of_the_worktree(repo: &Repo) -> (Folder, String, String) {
         let folder = worktrees(repo).unwrap()[1].folder.clone();
-        let text = clean_in(repo, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap().text;
+        let text = clean_in(repo, "HEAD", false, None, &caller(), Ok(Vec::new()), &|_| None)
+            .unwrap()
+            .text;
         (folder, list(repo, "HEAD").unwrap().text, text)
     }
 
@@ -989,6 +805,165 @@ mod tests {
             clean.contains("is there is not known") && !format!("{list}{clean}").contains("missing"),
             "{list}{clean}"
         );
+    }
+
+    /// Follows the steps that `said` prints between its backticks.
+    fn follow(repo: &Repo, said: &str) {
+        let coordinator = caller();
+        let steps: Vec<&str> = said.split('`').skip(1).step_by(2).collect();
+        assert!(!steps.is_empty(), "{said}");
+        for step in steps {
+            let words: Vec<&str> = step.split(' ').collect();
+            let path = Path::new(words.last().unwrap().trim_matches('\''));
+            let env = |_: &str| None;
+            let done = match words[..words.len() - 1] {
+                ["git", "worktree", "lock"] => {
+                    repo.git().text(&["worktree", "lock", path.to_str().unwrap()]).unwrap();
+                    continue;
+                }
+                ["./dev", "worktree", "reassign"] => super::super::ops::reassign(repo, &coordinator, path),
+                ["./dev", "worktree", "claim", "--agent", me] => {
+                    super::super::ops::claim(repo, &super::super::ops::Caller::resolve(Some(me), None, &env).unwrap(), path)
+                }
+                ["./dev", "worktree", "drop", "--agent", me] => super::super::ops::drop_own(
+                    repo,
+                    &super::super::ops::Caller::resolve(Some(me), None, &env).unwrap(),
+                    path,
+                    &super::super::ops::DropOptions {
+                        kept_in: None,
+                        dry_run: false,
+                    },
+                    &env,
+                ),
+                _ => panic!("nobody has tried `{step}`"),
+            };
+            if let Err(why) = done {
+                panic!("`{step}` does not work: {why}");
+            }
+        }
+    }
+
+    /// Nobody can tell whether a program works in it: `clean` keeps it, and the steps it names work for a worktree without a lock, for one
+    /// whose lock has expired, and for one that somebody had claimed. Each has the control that goes with a list.
+    #[test]
+    fn clean_keeps_a_worktree_without_a_list_of_the_programs_and_its_next_step_works() {
+        let expired = "owner=builder:x; branch=detached; base=abc; created=2026-01-01T00:00:00Z; by=coordinator";
+        for (locked, claimed) in [(false, false), (true, false), (true, true), (false, true)] {
+            for list in [false, true] {
+                let (_d, repo, wt) = repo_with_worktree("other");
+                let k = wt.to_str().unwrap();
+                if locked || claimed {
+                    repo.git().text(&["worktree", "lock", "--reason", expired, k]).unwrap();
+                }
+                if claimed {
+                    let env = |_: &str| None;
+                    let gone = super::super::ops::Caller::resolve(Some("gone"), None, &env).unwrap();
+                    super::super::ops::claim(&repo, &gone, &wt).unwrap();
+                }
+                if !locked && claimed {
+                    repo.git().text(&["worktree", "unlock", k]).unwrap();
+                }
+                let folders = if list { Ok(Vec::new()) } else { Err("no list".to_string()) };
+                let text = clean_in(&repo, "HEAD", false, None, &caller(), folders, &|_| None).unwrap().text;
+                assert_eq!(wt.try_exists().unwrap(), !list, "locked {locked}, claimed {claimed}: {text}");
+                if !list {
+                    assert!(text.contains("(no list)") && !text.contains("worktree remove"), "{text}");
+                    follow(&repo, &text);
+                    assert!(!wt.try_exists().unwrap(), "{text}");
+                }
+            }
+        }
+    }
+
+    /// `clean` and `drop` take the kept build folders from the dev-targets folder that their caller names, never from the process's own.
+    #[test]
+    fn a_removed_worktrees_build_folders_go_from_the_folder_that_the_caller_names() {
+        use super::super::ops::{Caller, DropOptions, claim, drop_own};
+        for dropped in [false, true] {
+            let (d, repo, wt) = repo_with_worktree("other");
+            let targets = d.path().join("dt");
+            let kept = targets.join(format!("{}-crates", crate::kept_folders::worktree_key(&wt)));
+            crate::kept_folders::record_owner(&kept, "dev:build", &wt).unwrap();
+            let env = |k: &str| (k == crate::places::DEV_TARGETS_ENV).then(|| targets.to_str().unwrap().to_string());
+            let said = if dropped {
+                repo.git().text(&["worktree", "lock", wt.to_str().unwrap()]).unwrap();
+                let me = Caller::resolve(Some("me"), None, &|_| None).unwrap();
+                claim(&repo, &me, &wt).unwrap();
+                let opts = DropOptions {
+                    kept_in: None,
+                    dry_run: false,
+                };
+                drop_own(&repo, &me, &wt, &opts, &env).unwrap()
+            } else {
+                clean_in(&repo, "HEAD", false, None, &caller(), Ok(Vec::new()), &env).unwrap()
+            };
+            assert!(!wt.try_exists().unwrap(), "{}", said.text);
+            assert!(said.text.contains("-crates"), "{}", said.text);
+            // Without a list of the programs (Windows) nobody can tell whether one works in it: it stays, and the line says so.
+            match procs::process_folders() {
+                Ok(_) => assert!(!kept.try_exists().unwrap(), "dropped {dropped}: {}", said.text),
+                Err(why) => assert!(kept.try_exists().unwrap() && said.text.contains(&why), "{}\n{why}", said.text),
+            }
+        }
+    }
+
+    /// A commit that no remote has stays, whatever a person does with the steps.
+    #[test]
+    fn the_steps_for_a_worktree_that_nobody_can_look_into_lose_no_commit() {
+        let (_d, repo, wt) = repo_with_worktree("other");
+        let git = crate::git_env::git()
+            .args(["-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "chore: mine"])
+            .current_dir(&wt)
+            .output()
+            .unwrap();
+        assert!(git.status.success(), "{git:?}");
+        let steps = super::super::ops::drop_by_hand(wt.to_str().unwrap(), false, false);
+        let followed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| follow(&repo, &steps)));
+        assert!(followed.is_err() && wt.try_exists().unwrap());
+    }
+
+    /// A state that git can't tell is not a clean one. A folder stands in the index's place, so `git status` fails.
+    #[test]
+    fn a_worktree_whose_state_git_cannot_tell_has_no_clean_row() {
+        let (_d, repo, wt) = repo_with_worktree("other");
+        let index = repo.common_dir.join("worktrees/other/index");
+        std::fs::remove_file(&index).unwrap();
+        std::fs::create_dir(&index).unwrap();
+        let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new()))).unwrap();
+        assert!(rows[1].dirty.is_err(), "{:?}", rows[1].dirty);
+        let text = clean_in(&repo, "HEAD", false, None, &caller(), Ok(Vec::new()), &|_| None)
+            .unwrap()
+            .text;
+        assert!(
+            wt.try_exists().unwrap() && text.contains("uncommitted changes is not known"),
+            "{text}"
+        );
+    }
+
+    /// The owner list breaks after `clean` has read it: the worktree goes, and the line says that its entry stays.
+    #[test]
+    fn an_owner_entry_that_cannot_be_dropped_is_said() {
+        let (_d, repo, wt) = repo_with_worktree("other");
+        let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new()))).unwrap();
+        std::fs::write(repo.common_dir.join("paddock-worktree-owners.json"), "{").unwrap();
+        assert!(OwnerStore::open(&repo.common_dir).read().is_err(), "the look fails here");
+        let text = clean_rows(&repo, "HEAD", false, None, &rows, &|_| None).unwrap().text;
+        assert!(!wt.try_exists().unwrap());
+        assert!(
+            text.contains("removed ") && text.contains("its owner-map entry could not be dropped"),
+            "{text}"
+        );
+    }
+
+    /// Git answered when the list was made and can't any more right before the removal.
+    #[test]
+    fn a_worktree_whose_commits_cannot_be_asked_about_before_the_removal_stays() {
+        let (_d, repo, wt) = repo_with_worktree("other");
+        let rows = rows_with(&repo, "HEAD", Some(Ok(Vec::new()))).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: nowhere\n").unwrap();
+        let text = clean_rows(&repo, "HEAD", false, None, &rows, &|_| None).unwrap().text;
+        assert!(wt.try_exists().unwrap());
+        assert!(text.contains("keep ") && text.contains("its state is unknown"), "{text}");
     }
 
     /// The same with lost rights, on the worktree itself (git then calls it prunable, for it cannot see the `.git` in it) and on the folder
@@ -1042,8 +1017,10 @@ mod tests {
         assert!(why.contains("whether other is a worktree is not known"), "{why}");
     }
 
+    /// Class fix (P1-2): the one removal takes the slot's lock: a held landing slot is kept whatever its lock note says; an idle one is
+    /// kept by design; another worktree whose old git lock names no session expires (decision 380).
     #[test]
-    fn a_held_slot_or_lane_is_never_removed_an_idle_slot_is_kept_and_an_idle_lane_expires() {
+    fn a_landing_slot_is_kept_held_or_idle_and_another_worktree_with_the_same_lock_expires() {
         let hold = |path: PathBuf| match paddock_proc::InstanceLock::claim(&path).unwrap() {
             paddock_proc::Claim::Acquired(l) => l,
             _ => panic!("the lock was not free"),
@@ -1058,12 +1035,17 @@ mod tests {
         // a held landing slot, with an old lock
         let (_d, repo, wt) = repo_with_worktree("land-1");
         old_lock(&repo, &wt);
-        let lock = crate::kept_folders::lanes::land_lock_path(&repo, 1);
+        let lock = crate::kept_folders::land_slots::land_lock_path(&repo, 1);
         std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
         let held = hold(lock);
-        let clean_free = |repo: &Repo| clean_in(repo, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap();
+        let clean_free = |repo: &Repo| clean_in(repo, "HEAD", false, None, &caller(), Ok(Vec::new()), &|_| None).unwrap();
         let report = clean_free(&repo);
         assert!(wt.try_exists().unwrap(), "a held slot stays: {}", report.text);
+        // `clean` keeps a slot by its name already; `worktree drop` has only the lock, which the one removal asks for.
+        let Err(kept) = super::super::pool::remove(&repo, wt.to_str().unwrap(), None) else {
+            panic!("a held slot was removed");
+        };
+        assert!(kept.0.contains("a `land` run holds it"), "{}", kept.0);
         drop(held);
         let report = clean_free(&repo);
         assert!(
@@ -1072,25 +1054,19 @@ mod tests {
             report.text
         );
         assert!(report.text.contains("kept by design"), "{}", report.text);
-        // a held lane with an old lock is kept; the same lane idle expires
-        let (_d2, repo2, lane) = repo_with_worktree("ready-check-lane-1");
-        old_lock(&repo2, &lane);
-        let lane_lock = crate::kept_folders::lanes::lock_path(&repo2, 1);
-        std::fs::create_dir_all(lane_lock.parent().unwrap()).unwrap();
-        let held = hold(lane_lock);
-        let report = clean_free(&repo2);
-        assert!(lane.try_exists().unwrap(), "a held lane stays: {}", report.text);
-        drop(held);
-        // The controls name the process list (nobody has a folder inside), so they hold on every system, Windows included.
+        // the control: the same old lock on another worktree is released, and it goes. The process list is given (nobody has a folder inside),
+        // so this holds on every system, Windows included.
+        let (_d2, repo2, other) = repo_with_worktree("other");
+        old_lock(&repo2, &other);
         let report = clean_free(&repo2);
         assert!(
-            !lane.try_exists().unwrap(),
-            "the control: an idle lane with a released lock expires: {}",
+            !other.try_exists().unwrap(),
+            "the control: a worktree with a released lock expires: {}",
             report.text
         );
         // the control: a worktree of another name is removed by `clean`
         let (_d3, repo3, wt3) = repo_with_worktree("other");
-        let report = clean_in(&repo3, "HEAD", false, None, &caller(), Ok(Vec::new())).unwrap();
+        let report = clean_in(&repo3, "HEAD", false, None, &caller(), Ok(Vec::new()), &|_| None).unwrap();
         assert!(
             !wt3.try_exists().unwrap(),
             "the control: an idle merged worktree of another name goes: {}",

@@ -17,7 +17,6 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { isMain } from '../src/util/is-main.mjs';
 import { parseYaml } from '../src/util/workflows.mjs';
-import { checkTag } from './check-tag.mjs';
 
 export const TAG_RE = /^(?:([a-z0-9]+(?:-[a-z0-9]+)*)-)?v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$/;
 export const SHA_RE = /^[0-9a-f]{40}$/;
@@ -35,26 +34,38 @@ export function checkNotSkipCi(message, sha) {
   if (SKIP_CI.test(message)) throw new Error(`commit ${sha.slice(0, 10)} carries a skip-ci marker, so no CI run built it or will build the tag; tag a commit CI has built`);
 }
 
-/** Throws unless the app's single version source says the tag's version. `read(path)` returns the file's text or null. */
+/** The version of the tag, or throws when the version source, `where`, says another one: a release's name must not lie. */
+function sameVersion(tag, have, where) {
+  const want = parseTag(tag).version;
+  if (have !== want) throw new Error(`the tag ${tag} says ${want}, ${where} says ${have ?? 'nothing'}: bump the version first, then request the tag`);
+  return want;
+}
+
+/** Throws unless the single version source of the app, or of the shared crates (`app` null), says the tag's version. `read(path)` returns the file's text or null. */
 export function checkVersion(app, tag, read) {
-  const conf = app && `apps/${app}/app/src-tauri/tauri.conf.json`;
-  const cargo = app && `apps/${app}/src-tauri/Cargo.toml`;
   if (!app) {
-    const pkg = 'ui/projects/paddock-ui/package.json';
-    const text = read(pkg);
-    if (text == null) throw new Error(`${pkg} is missing at this commit, so the version of ${tag} cannot be read`);
-    return checkTag(tag, '', JSON.parse(text));
+    // `./dev packages publish` reads the same line through cargo metadata.
+    const shared = 'crates/Cargo.toml';
+    const text = read(shared);
+    if (text == null) throw new Error(`${shared} is missing at this commit, so the version of ${tag} cannot be read`);
+    return sameVersion(tag, /^\[workspace\.metadata\.paddock\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(text)?.[1], shared);
   }
+  const conf = `apps/${app}/app/src-tauri/tauri.conf.json`;
   const confText = read(conf);
-  if (confText != null) return checkTag(tag, `${app}-`, JSON.parse(confText));
-  const cargoText = read(cargo);
-  if (cargoText != null) {
-    const have = /^\[package\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(cargoText)?.[1];
-    const want = parseTag(tag).version;
-    if (have !== want) throw new Error(`the tag ${tag} says ${want}, ${cargo} says ${have ?? 'nothing'}: bump the version first, then request the tag`);
-    return want;
-  }
-  throw new Error(`no version source for "${app}" (neither ${conf} nor ${cargo}); is "${app}" an app of this repository?`);
+  if (confText != null) return sameVersion(tag, JSON.parse(confText).version, 'tauri.conf.json');
+  throw new Error(`no version source for "${app}" (${conf} is missing); is "${app}" an app of this repository?`);
+}
+
+/**
+ * Throws when an app has no installer to release: `apps/<app>/bundle.toml`, which describes it, is missing at the commit. A contract that is
+ * missing too says something else: the name is no app, or the commit can't be read.
+ */
+export function checkInstaller(app, read) {
+  if (!app) return 'the shared packages need none';
+  const file = `apps/${app}/bundle.toml`;
+  if (read(file) != null) return file;
+  if (read(`apps/${app}/paddock.ci.json`) == null) throw new Error(`not measured: neither ${file} nor apps/${app}/paddock.ci.json can be read at this commit; is "${app}" an app of this repository, and is the commit on origin?`);
+  throw new Error(`${app[0].toUpperCase()}${app.slice(1)} has no installer until its GPUI version; see 1706. (${file}, which describes the installer, is not in this commit.) Tag it when its GPUI version has landed`);
 }
 
 /** The workflow that gates an app: `workflow` of its paddock.ci.json, else ci.yml (a leg of ci.yml; also the shared packages). */
@@ -97,8 +108,7 @@ export function canPublish(doc, job) {
  * shared cache (actions/cache, actions/cache/restore) in a job that can publish ([canPublish]). Throws when something cannot be read: a file that
  * is missing at this commit, YAML the reader does not know, a workflow or action of another repository's making that a path names, an action that
  * is not `composite`, whose program this does not read.
- * Not seen: what a `run:` line unpacks (tar, unzip, curl), and a cache restored in a job without a secret whose result is then published: publish.yml's
- * `gates` makes the npm packages with a `./dev` that may come from the shared cache, until release builds leave that cache.
+ * Not seen: what a `run:` line unpacks (tar, unzip, curl), and a cache restored in a job without a secret whose result is then published.
  */
 export function unpackingSteps(workflow, read) {
   const found = [];
@@ -156,7 +166,7 @@ export function checkVerdict(res) {
   throw new Error(`not measured: ./dev ci verdict did not answer (exit ${res.status ?? 'none'}${why ? `: ${why}` : ''}); check ./dev builds on main and GITEA_TOKEN can read the Actions runs`);
 }
 
-/** Runs every check; returns `[{ name, ok, detail }]`, stopping nowhere: all failures are reported. */
+/** Runs every check; returns `[{ name, ok, detail }]`. It stops at a wrong request and at an app without an installer; then all failures are reported. */
 export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }) {
   const results = [];
   const step = async (name, fn) => {
@@ -175,6 +185,9 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
     if (!SHA_RE.test(sha)) throw new Error(`"${sha}" is not a full 40-hex commit id; pass the whole sha`);
   });
   if (!parsed || !SHA_RE.test(sha)) return results;
+  // First, and alone: the checks below would name a missing version source or workflow, which is not the reason.
+  await step('the app has an installer', () => checkInstaller(parsed.app, read));
+  if (!results.at(-1).ok) return results;
   await step('commit is on origin main or release/*', () => {
     const on = git(['branch', '-r', '--contains', sha]).split('\n').map((l) => l.trim()).filter((b) => b === 'origin/main' || /^origin\/release\/\S+$/.test(b));
     if (!on.length) throw new Error(`commit ${sha.slice(0, 10)} is on neither origin/main nor an origin/release/* branch; land it there and let CI build it first`);
@@ -184,7 +197,7 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
     checkNotSkipCi(git(['log', '-1', '--format=%B', sha]), sha);
   });
   await step('tag does not exist', () => {
-    // The one named difference of the tag rehearsal (tag-rehearsal.yml): it asks for the tag of the version already released, which exists.
+    // The one named difference of the tag rehearsal: it asks for the tag of the version already released, which exists.
     if (dryRun) return 'skipped (dry run: the rehearsal names the current version\'s tag, which may exist; a real request checks this)';
     const have = git(['ls-remote', '--tags', 'origin', `refs/tags/${tag}`]).trim();
     if (have) throw new Error(`${tag} already exists on origin; a tag is never moved: bump the version and request a new tag`);
@@ -194,7 +207,7 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
   await step('the release unpacks no artifact', () => {
     const bad = unpackingSteps(releaseWorkflow(parsed.app, read), read);
     if (!bad.length) return 'no action does; what a `run:` line unpacks is not read';
-    const missing = parsed.app && !parsed.app.endsWith('-demo') ? 'the signing job of its own (decision 819 of 2026-12-20), which brings the repair for this app' : 'the repair of these downloads (fix/release-downloads)';
+    const missing = parsed.app ? 'the signing job of its own (decision 819 of 2026-12-20), which brings the repair for this app' : 'the repair of these downloads (fix/release-downloads)';
     throw new Error(`the release unpacks files it did not make with an action, so one of them could replace a script that gets the release token: ${bad.join('; ')} (what a \`run:\` line unpacks is not read). Missing at this commit: ${missing}. Until it has landed this check is red for every tag of this app, in the tag rehearsal too, and that is expected. Next step: land it (each download through conformance/ci/receive-artifacts.mjs), then tag a commit that has it`);
   });
   await step('CI is green on exactly this commit', async () => {
@@ -202,8 +215,8 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
     // An app's tag names the app: the deciding run must have planned it (docs/ci-active-apps.toml; `./dev ci verdict --app`).
     return `${wf} full run ${checkVerdict(await verdict(wf, sha, parsed.app))}`;
   });
-  // A product app's tag needs its full rule 54 on exactly this commit (user decision 431): while the foundation phase builds only the demos
-  // in a train, nothing else has built the app's installers on the commit, so its own release workflow must have a full green run on it.
+  // A product app's tag needs its full rule 54 on exactly this commit (user decision 431): while the foundation phase builds no app
+  // in a landing, nothing else has built the app's installers on the commit, so its own release workflow must have a full green run on it.
   // An app whose gate workflow is its release workflow (Debrief's debrief.yml) is checked above already.
   const release = parsed.app && `${parsed.app}-release.yml`;
   const text = release && read(`.gitea/workflows/${release}`);

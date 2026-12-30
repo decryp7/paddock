@@ -139,6 +139,21 @@ fn cause_of(line: &str) -> Option<String> {
     Some(masked(&cause).chars().take(CAUSE_CHARS).collect())
 }
 
+/// [`error_causes`] of the end of the file `log`. No file means that the server had no error to write.
+fn causes_in(log: &Path) -> Vec<(String, usize)> {
+    match there(crate::ci_tool::read_tail(log, ERROR_LOG_READ_BYTES)) {
+        There::Yes(text) => error_causes(&text),
+        There::No => Vec::new(),
+        There::NotKnown(e) => {
+            crate::log_text::eline(&format!(
+                "::warning::sccache-stats: the server's errors are not known: {} cannot be read: {e}",
+                log.display()
+            ));
+            Vec::new()
+        }
+    }
+}
+
 /// The distinct causes in the server's error log, most frequent first (ties in first-seen order), each with its count.
 pub(super) fn error_causes(log: &str) -> Vec<(String, usize)> {
     let mut seen: Vec<(String, usize)> = Vec::new();
@@ -205,13 +220,13 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
             .pass(["SCCACHE_*"])
             .run(env, &mut log)
     });
-    step.out.write_all(&log).ok();
+    step.show(&log);
     match answer {
         Answer::Numbers(said) => {
             step.say(said.trim_end());
             let number = |label: &str| stat(&said, label).map(serde_json::Value::from);
             keep_metrics(
-                &step,
+                &mut step,
                 &[
                     ("cache_hits", number("Cache hits")),
                     ("cache_misses", number("Cache misses")),
@@ -234,7 +249,7 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
             let log = step.var("SCCACHE_ERROR_LOG").map(str::to_string);
             let causes = log
                 .as_deref()
-                .map(|l| error_causes(&crate::ci_tool::read_tail(Path::new(l), ERROR_LOG_READ_BYTES)))
+                .map(|l| causes_in(Path::new(l)))
                 .unwrap_or_default();
             if let Some(line) = write_refusal_warning(&said, &causes, log.as_deref()) {
                 step.say(line);
@@ -257,22 +272,29 @@ pub const METRICS_FILE: &str = "job-metrics.json";
 
 /// Keeps numbers of this job for its result record, where the log (which the server sometimes cuts) is not the only place they are:
 /// merged into [`METRICS_FILE`] below the runner's temp folder. Nothing is written without that folder (a local run has no record), and a
-/// failure to write is no failure of the job.
-fn keep_metrics(step: &Step, values: &[(&str, Option<serde_json::Value>)]) {
+/// failure to write is said, but is no failure of the job. A file that can't be read stays as it is.
+fn keep_metrics(step: &mut Step, values: &[(&str, Option<serde_json::Value>)]) {
     let Some(temp) = step.var("RUNNER_TEMP") else { return };
-    let file = Path::new(temp).join(METRICS_DIR).join(METRICS_FILE);
-    let mut kept: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+    let folder = Path::new(temp).join(METRICS_DIR);
+    let file = folder.join(METRICS_FILE);
+    let mut kept = serde_json::Map::new();
     kept.extend(values.iter().filter_map(|(k, v)| Some((k.to_string(), v.clone()?))));
     if kept.is_empty() {
         return;
     }
-    let _ = file
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&file, serde_json::Value::Object(kept).to_string()));
+    let merge = || -> std::io::Result<()> {
+        let before = match there(std::fs::read_to_string(&file)) {
+            There::Yes(text) => serde_json::from_str(&text)?,
+            There::No => serde_json::Map::new(),
+            There::NotKnown(why) => return Err(why),
+        };
+        let all = before.into_iter().chain(kept).collect();
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(&file, serde_json::Value::Object(all).to_string())
+    };
+    if let Err(why) = merge() {
+        step.warn(format!("numbers of this job are missing in its record: {}: {why}", file.display()));
+    }
 }
 
 /// How long the job's build folder is read at most. It runs beside the rest of the job's end; a folder that takes longer is not measured,
@@ -280,11 +302,17 @@ fn keep_metrics(step: &Step, values: &[(&str, Option<serde_json::Value>)]) {
 const GROWTH_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Starts to read what the job's own build folder holds, beside the rest of the job's end.
-fn start_growth(step: &Step, limit: std::time::Duration) -> Option<std::thread::JoinHandle<Option<crate::disk::grown::Grown>>> {
+fn start_growth(step: &mut Step, limit: std::time::Duration) -> Option<std::thread::JoinHandle<Option<crate::disk::grown::Grown>>> {
     let dir = step.var(PADDOCK_BUILD_FOLDER.name).map(std::path::PathBuf::from)?;
     // A container's folder ends with it and has no owner record: nothing grows there.
-    matches!(crate::disk::record::read(&dir), Ok(Some(_)))
-        .then(|| std::thread::spawn(move || crate::disk::grown::measure(&[dir], limit).pop()))
+    match crate::disk::record::read(&dir) {
+        Ok(Some(_)) => Some(std::thread::spawn(move || crate::disk::grown::measure(&[dir], limit).pop())),
+        Ok(None) => None,
+        Err(why) => {
+            step.say(format!("sccache-stats: the size of the build folder is not measured: {why}"));
+            None
+        }
+    }
 }
 
 /// What the job's own build folder holds at its end and what it held after the job before: as a line and as numbers of the job's record.
@@ -292,6 +320,7 @@ fn say_growth(step: &mut Step, reading: std::thread::JoinHandle<Option<crate::di
     let f = match reading.join() {
         Ok(Some(f)) => f,
         Ok(None) => return,
+        // conformance: dropped-error — what a panic carries has no text to show, and its message is in this step's error output already
         Err(_) => {
             step.say("sccache-stats: the size of the build folder is not measured: its reading panicked");
             return;
@@ -310,47 +339,62 @@ fn say_growth(step: &mut Step, reading: std::thread::JoinHandle<Option<crate::di
     }
 }
 
-/// The job's cgroup readings: peak and current use in MB, and the `oom_kill` count.
-fn memory_readings(cgroup: &Path) -> (Option<u64>, Option<u64>, Option<u64>) {
-    let number = |file: &str| {
-        std::fs::read_to_string(cgroup.join(file))
-            .ok()
-            .and_then(|t| t.trim().parse::<u64>().ok())
+/// The job's cgroup readings: peak and current use in MB, and the `oom_kill` count; each `Err` says why it is not known.
+fn memory_readings(cgroup: &Path) -> [Result<u64, String>; 3] {
+    let text = |file: &str| std::fs::read_to_string(cgroup.join(file)).map_err(|why| format!("{file}: {why}"));
+    let number = |file: &str, text: &str| text.trim().parse::<u64>().map_err(|why| format!("{file} holds {text:?}: {why}"));
+    let mb = |file: &str| Ok(number(file, &text(file)?)? / 1_048_576);
+    let killed = || {
+        let (file, key) = ("memory.events", "oom_kill ");
+        let events = text(file)?;
+        let line = events.lines().find_map(|l| l.strip_prefix(key));
+        number(file, line.ok_or_else(|| format!("{file} has no line {key}"))?)
     };
-    let mb = |file: &str| number(file).map(|b| b / 1_048_576);
-    let oom_kill = std::fs::read_to_string(cgroup.join("memory.events")).ok().and_then(|t| {
-        t.lines()
-            .find_map(|l| l.strip_prefix("oom_kill "))
-            .and_then(|n| n.trim().parse::<u64>().ok())
-    });
-    (mb("memory.peak"), mb("memory.current"), oom_kill)
+    [mb("memory.peak"), mb("memory.current"), killed()]
 }
 
 /// The job's own memory use at its end, from its cgroup (v2): the peak, the current use and the `oom_kill` count of `memory.events`
 /// (ER-27, ER-33). A runner that is an LXC does not pass its own memory to the job containers (/proc/meminfo is the outer machine's),
 /// so the job's own cgroup is the only truthful reading. `oom_kill` above 0 says in words that a process was killed for lack of memory,
 /// so that kill is never read as a failed test (exit 137, "Killed"). Files that cannot be read are `not measured`, never a pass.
-pub(super) fn memory_end_lines(cgroup: &Path) -> Vec<String> {
-    let (peak, current, oom_kill) = memory_readings(cgroup);
-    if peak.is_none() && current.is_none() && oom_kill.is_none() {
-        return vec![
-            "sccache-stats: not measured: memory.peak, memory.current and memory.events of this job's cgroup are not readable here".into(),
-        ];
+fn memory_lines([peak, current, oom_kill]: &[Result<u64, String>; 3]) -> Vec<String> {
+    if let (Err(peak), Err(current), Err(oom_kill)) = (peak, current, oom_kill) {
+        return vec![format!(
+            "sccache-stats: not measured: this job's cgroup tells nothing about its memory ({peak}; {current}; {oom_kill})"
+        )];
     }
-    let show = |v: Option<u64>, unit: &str| v.map_or_else(|| "unknown".to_string(), |n| format!("{n}{unit}"));
+    let show = |v: &Result<u64, String>, unit: &str| match v {
+        Ok(n) => format!("{n}{unit}"),
+        Err(why) => format!("not known ({why})"),
+    };
     let mut lines = vec![format!(
         "sccache-stats: this job's memory at its end (its own cgroup): peak {}, current {}, oom_kill {}",
         show(peak, " MB"),
         show(current, " MB"),
         show(oom_kill, "")
     )];
-    if let Some(n) = oom_kill.filter(|n| *n > 0) {
+    // conformance: dropped-error — the line above already says why the count is not known
+    if let Ok(n) = oom_kill
+        && *n > 0
+    {
         lines.push(format!(
             "::error::{n} process(es) of this job were killed for lack of memory (oom_kill in memory.events, peak {}): a failure above with exit 137 or \"Killed\" is this, not a failed test. Next: see what ran at once in this job, or the host's memory.",
             show(peak, " MB")
         ));
     }
     lines
+}
+
+/// The text of a log of this job; none when nothing was written. A log that can't be read is said.
+fn log_of(step: &mut Step, log: &str) -> Option<String> {
+    match there(std::fs::read(log)) {
+        There::Yes(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()).filter(|text| !text.trim().is_empty()),
+        There::No => None,
+        There::NotKnown(why) => {
+            step.warn(format!("what {log} says is not known, it cannot be read: {why}"));
+            None
+        }
+    }
 }
 
 /// Whether setup-rust gave this job its own server an address (the socket, or on Windows the port): only then is a server this job's.
@@ -382,29 +426,25 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
         ));
     }
     if matches!(look, There::Yes(m) if m.is_dir()) {
-        for line in memory_end_lines(&cgroup) {
+        let readings = memory_readings(&cgroup);
+        for line in memory_lines(&readings) {
             step.say(line);
         }
-        let (peak, current, oom_kill) = memory_readings(&cgroup);
-        let of = |n: Option<u64>| n.map(serde_json::Value::from);
+        // conformance: dropped-error — the line above says why a number is not known; the record holds only numbers
+        let [peak, current, oom_kill] = readings.map(|reading| reading.ok().map(serde_json::Value::from));
         keep_metrics(
             step,
-            &[
-                ("memory_peak_mb", of(peak)),
-                ("memory_current_mb", of(current)),
-                ("oom_kill", of(oom_kill)),
-            ],
+            &[("memory_peak_mb", peak), ("memory_current_mb", current), ("oom_kill", oom_kill)],
         );
     }
     // What the server logged as an error (setup-rust puts it in the job's temp folder when the S3 level is on): a failed S3 write
     // never fails a build, so this is where it shows (ER-27).
-    if let Some(log) = step.var("SCCACHE_ERROR_LOG")
-        && let Ok(text) = std::fs::read_to_string(log)
-        && !text.trim().is_empty()
+    if let Some(log) = step.var("SCCACHE_ERROR_LOG").map(str::to_string)
+        && let Some(text) = log_of(step, &log)
     {
         let lines: Vec<&str> = text.trim_end().lines().collect();
         let from = lines.len().saturating_sub(ERROR_LOG_LINES);
-        let causes = error_causes(&crate::ci_tool::read_tail(Path::new(log), ERROR_LOG_READ_BYTES))
+        let causes = causes_in(Path::new(&log))
             .iter()
             .map(|(c, n)| format!("  (x{n}) {c}"))
             .collect::<Vec<_>>()
@@ -418,8 +458,7 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
     }
     // The S3 timeout guard (setup-rust starts it when the S3 level is on): what it cut, then its stop.
     if let Some(log) = step.var(PADDOCK_S3_GUARD_LOG.name).map(str::to_string)
-        && let Ok(text) = std::fs::read_to_string(&log)
-        && !text.trim().is_empty()
+        && let Some(text) = log_of(step, &log)
     {
         // An idle keep-alive connection closed after the stall is routine (trial run 8363: 185 of them, no request cut): counted in a
         // notice. A cut request or a refused connection is what a person must see: a warning with the last lines.
@@ -446,8 +485,16 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
     if stop_server && has_own_server(step) {
         let stop = ToolCall::new("sccache").args(["--stop-server"]).pass(["SCCACHE_*"]);
         let mut log = Vec::new();
-        let _ = stop.run(env, &mut log);
-        step.out.write_all(&log).ok();
+        let stopped = crate::sccache_answer::stopped(stop.run(env, &mut log));
+        step.show(&log);
+        if let Some(said) = stopped.said {
+            step.say(said);
+        }
+        if let Some(why) = stopped.not_known {
+            step.warn(format!(
+                "whether this job's compile cache server ended is not known: {why}. Next step: look for `sccache` on the runner and end the one of this job by hand"
+            ));
+        }
     }
     if let Some(reading) = growth {
         say_growth(step, reading);
@@ -518,12 +565,12 @@ Multi-level cache levels              2
         ] {
             std::fs::write(d.path().join(f), v).unwrap();
         }
-        let ok = memory_end_lines(d.path());
+        let ok = memory_lines(&memory_readings(d.path()));
         assert_eq!(ok.len(), 1, "{ok:?}");
         assert!(ok[0].contains("peak 3000 MB, current 1000 MB, oom_kill 0"), "{ok:?}");
         // Control: the same folder with a kill gets the error line that names it; hiding the count (no events file) never says "killed".
         std::fs::write(d.path().join("memory.events"), "oom 2\noom_kill 2\n").unwrap();
-        let killed = memory_end_lines(d.path());
+        let killed = memory_lines(&memory_readings(d.path()));
         assert!(
             killed
                 .iter()
@@ -531,10 +578,10 @@ Multi-level cache levels              2
             "{killed:?}"
         );
         std::fs::remove_file(d.path().join("memory.events")).unwrap();
-        assert!(memory_end_lines(d.path()).iter().all(|l| !l.contains("killed")));
+        assert!(memory_lines(&memory_readings(d.path())).iter().all(|l| !l.contains("killed")));
         // No cgroup at all: not measured, never a pass.
         let none = tempfile::tempdir().unwrap();
-        assert!(memory_end_lines(none.path())[0].contains("not measured"));
+        assert!(memory_lines(&memory_readings(none.path()))[0].contains("not measured"));
     }
 
     #[test]
@@ -680,6 +727,41 @@ Multi-level cache levels              2
         let (code, out, _) = go(d.path(), &[("SCCACHE_SERVER_PORT", "4501")]);
         assert_eq!(code, 0);
         assert!(!out.contains("::warning::sccache-stats"), "{out}");
+    }
+
+    #[test]
+    fn a_stop_that_failed_is_shown_and_is_no_warning() {
+        let d = crate::ci_host::canonical_tempdir();
+        StandIn::new(d.path(), "sccache")
+            .answers(Actions::new().stdout("Compile requests 10").stdout(MODE))
+            .when_args(&["--stop-server"], Actions::new().stderr("nobody answers").exit(2))
+            .install()
+            .unwrap();
+        let (code, out, _) = go(d.path(), &[("SCCACHE_SERVER_PORT", "4501")]);
+        assert_eq!(code, 0);
+        assert!(out.contains("exit 2: nobody answers") && !out.contains("is not known"), "{out}");
+    }
+
+    #[test]
+    fn a_stop_that_nobody_could_ask_for_is_a_warning() {
+        let d = crate::ci_host::canonical_tempdir();
+        let env = HashMap::from([
+            ("PATH".to_string(), d.path().display().to_string()),
+            ("SCCACHE_SERVER_PORT".into(), "4501".into()),
+        ]);
+        let mut out = Vec::new();
+        let mut step = Step {
+            env: &env,
+            out: &mut out,
+            windows: false,
+            name: "sccache-stats",
+        };
+        job_end(&env, &mut step, true);
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("::warning::") && out.contains("compile cache server ended is not known: sccache could not be run"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -1094,7 +1176,7 @@ Multi-level cache levels              2
                 windows: cfg!(windows),
                 name: "sccache-stats",
             };
-            let reading = start_growth(&step, limit).unwrap();
+            let reading = start_growth(&mut step, limit).unwrap();
             say_growth(&mut step, reading);
             String::from_utf8(out).unwrap()
         };
@@ -1107,5 +1189,69 @@ Multi-level cache levels              2
             GROWTH_LIMIT.as_secs() <= 5,
             "no job waits longer for a number that only a reader wants"
         );
+    }
+
+    /// The numbers that an earlier step kept are not replaced when nobody can read them.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_that_can_be_written_but_not_read_stays_as_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let d = tempfile::tempdir().unwrap();
+        let record = d.path().join(METRICS_DIR).join(METRICS_FILE);
+        std::fs::create_dir(d.path().join(METRICS_DIR)).unwrap();
+        std::fs::write(&record, "{\"earlier\":1}").unwrap();
+        let rights = |mode| std::fs::set_permissions(&record, std::fs::Permissions::from_mode(mode)).unwrap();
+        rights(0o200);
+        let env = HashMap::from([("RUNNER_TEMP".to_string(), d.path().display().to_string())]);
+        let mut out = Vec::new();
+        let mut step = Step {
+            env: &env,
+            out: &mut out,
+            windows: false,
+            name: "sccache-stats",
+        };
+        keep_metrics(&mut step, &[("later", Some(2.into()))]);
+        rights(0o600);
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), "{\"earlier\":1}");
+        assert!(String::from_utf8(out).unwrap().contains("are missing in its record"));
+    }
+
+    /// A folder stands in a file's place, because no user can read that as a file.
+    #[test]
+    fn a_log_a_record_and_a_reading_that_cannot_be_read_are_said() {
+        let d = crate::ci_host::canonical_tempdir();
+        let temp = d.path().join("runner-temp");
+        let record = temp.join(METRICS_DIR).join(METRICS_FILE);
+        let cgroup = d.path().join("cgroup");
+        for folder in [&record, &cgroup, &d.path().join("error-log"), &d.path().join("guard-log")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(cgroup.join("memory.peak"), "524288000").unwrap();
+        StandIn::new(d.path(), "sccache").install().unwrap();
+        let at = |name: &str| d.path().join(name).display().to_string();
+        let (code, out, _) = go(
+            d.path(),
+            &[
+                ("RUNNER_TEMP", &at("runner-temp")),
+                ("PADDOCK_CGROUP_DIR", &at("cgroup")),
+                ("SCCACHE_ERROR_LOG", &at("error-log")),
+                (PADDOCK_S3_GUARD_LOG.name, &at("guard-log")),
+            ],
+        );
+        assert_eq!(code, 0);
+        for said in [
+            "error-log says is not known",
+            "guard-log says is not known",
+            "are missing in its record",
+        ] {
+            assert!(out.contains(said), "{said}: {out}");
+        }
+        assert!(out.contains("peak 500 MB, current not known (memory.current:"), "{out}");
+        assert!(paddock_testkit::path::is_dir(&record));
+        let (_, out, _) = go(d.path(), &[("SCCACHE_ERROR_LOG", &at("none"))]);
+        assert!(!out.contains("is not known, it cannot be read"), "{out}");
     }
 }

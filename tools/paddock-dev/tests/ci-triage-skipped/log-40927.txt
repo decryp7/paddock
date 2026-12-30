@@ -1,0 +1,40 @@
+2026-11-17T21:55:03.1058873Z Job: app
+2026-11-17T21:55:04.0210371Z ::group::Run actions/checkout@v4
+2026-11-17T21:55:11.8993410Z ::group::Run ./.gitea/actions/build-jobs
+2026-11-17T21:55:11.9066377Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-11-17T21:55:12.6155723Z ::group::Run ./.gitea/actions/job-isolation
+2026-11-17T21:55:12.6217378Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-11-17T21:55:12.7593770Z ::group::Run ./.gitea/actions/setup-rust
+2026-11-17T21:55:12.7658883Z ::group::Run set -euo pipefail
+2026-11-17T21:55:12.8747878Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/workspace/example/paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-11-17T21:55:13.0215690Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-11-17T21:55:13.1177315Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-11-17T21:55:13.2632453Z ::group::Run ./.gitea/actions/node-caches
+2026-11-17T21:55:13.2715058Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/node-caches/../../../conformance/ci/kit.sh" host node-caches "$ANGULAR_DIR" "$NAME"
+2026-11-17T21:55:13.4712395Z ::group::Run npm ci
+2026-11-17T21:55:20.2305595Z ::group::Run ./.gitea/actions/app-gates
+2026-11-17T21:55:20.2366718Z ::group::Run ./dev ci run "$APP" checks
+2026-11-17T21:55:20.4209747Z ::group::Run set -uo pipefail
+2026-11-17T21:56:11.0401027Z [32;1m    Starting[0m [1m448[0m tests across [1m10[0m binaries
+2026-11-17T21:56:21.2574028Z [32;1m     Summary[0m [  10.217s] [1m448[0m tests run: [1m448[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-17T21:56:24.0188344Z ::error::failed (exit 1): cargo deny --all-features --workspace check
+2026-11-17T21:56:24.0194392Z ::endgroup::
+2026-11-17T21:56:24.0480880Z ##[error]Process completed with exit code 1.
+2026-11-17T21:56:24.0564656Z ::group::Run ./dev ci run "$APP" ui
+2026-11-17T21:56:25.2501802Z ::error::command failed (exit 1): npm audit --omit=dev --audit-level=high (in apps/pitcrew/app) Next step: run `npm audit --omit=dev --audit-level=high` in apps/pitcrew/app to reproduce, or `./dev ci run pitcrew ui`
+2026-11-17T21:56:25.2693890Z ##[error]Process completed with exit code 1.
+2026-11-17T21:56:25.2877441Z ##[error]Process completed with exit code 1.
+2026-11-17T21:56:25.2959030Z ::group::Run ./.gitea/actions/sccache-stats
+2026-11-17T21:56:25.3050853Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-11-17T21:56:25.4747468Z ::group::Run ./.gitea/actions/job-isolation
+2026-11-17T21:56:25.4838294Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-11-17T21:56:25.6098211Z Success - Post ./.gitea/actions/job-isolation
+2026-11-17T21:56:25.6364081Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-17T21:56:25.6625007Z Success - Post ./.gitea/actions/app-gates
+2026-11-17T21:56:25.6851522Z Success - Post ./.gitea/actions/node-caches
+2026-11-17T21:56:25.7081581Z Success - Post ./.gitea/actions/setup-rust
+2026-11-17T21:56:25.7267083Z Success - Post ./.gitea/actions/job-isolation
+2026-11-17T21:56:25.7457206Z Success - Post ./.gitea/actions/build-jobs
+2026-11-17T21:56:25.9203668Z Success - Post actions/checkout@v4
+2026-11-17T21:56:25.9972933Z Cleaning up container for job app pitcrew (ubuntu-latest)
+2026-11-17T21:56:27.5070733Z Job failed

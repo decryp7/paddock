@@ -1,5 +1,8 @@
 # Pitwall on macOS
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
+> source. What this page says about the app and its installer is for the released web version (1.0.x); the server is as described.
+
 Pitwall on macOS is the app (menu-bar icon and window) plus the Pitwall server running as **your own launch agent**: it
 starts when you log in, needs no administrator rights and keeps serving when the window is closed. The Apple Silicon path is
 the one that has been run for real; see [Verified](#verified-and-not-verified).
@@ -14,7 +17,7 @@ the one that has been run for real; see [Verified](#verified-and-not-verified).
   right-click Pitwall > **Open** and confirm, or allow it in **System Settings > Privacy & Security**. Gatekeeper may say the
   developer cannot be verified; that is expected for an unsigned build.
 - **Why ad-hoc and not unsigned:** a bundle that is only linker-signed has no sealed resources and `SMAppService` refuses to
-  register the launch agent (codesign error -67056). The shared `conformance/release/macos-verify-bundle.sh` (the `macos-verify` action) checks this on a built bundle and starts `pitwall-server --version` from it.
+  register the launch agent (codesign error -67056). Nothing checks this on a built bundle until the bundler of the GPUI version does (roadmap 1597).
 - **Requirements:** macOS 13 or later (for `SMAppService`); Apple Silicon or Intel. Apple Silicon uses the **Metal** build
   (the GPU shares system memory, so the whole RAM is the model budget). Intel Macs have only the CPU build.
 

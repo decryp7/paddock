@@ -4,7 +4,7 @@
 //! A folder with an owner record is tracked; any other is an orphan. Nothing here writes into a folder.
 
 use super::config::Settings;
-use super::index::{FolderRow, Index, SizeRow};
+use super::index::{self, FolderRow, Index, SizeRow};
 use super::measure::{par_map, sizes};
 use super::record::{self, Record};
 use super::state::{Context, State, inspect};
@@ -72,20 +72,21 @@ pub fn discover_in(roots: &[PathBuf], containers: &[String]) -> Discovered {
     for root in roots {
         for child in children(root, &mut out.unread) {
             let name = child.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-            let rec = record::read(&child);
-            if matches!(rec, Ok(None)) && containers.contains(&name) {
-                let inner = children(&child, &mut out.unread);
-                out.folders.extend(inner.into_iter().map(found));
-            } else {
-                out.folders.push(found(child));
+            match record::read(&child) {
+                Ok(None) if containers.contains(&name) => {
+                    let inner = children(&child, &mut out.unread);
+                    out.folders.extend(inner.into_iter().map(|path| found(record::read(&path), path)));
+                }
+                read => out.folders.push(found(read, child)),
             }
         }
     }
     out
 }
 
-fn found(path: PathBuf) -> Found {
-    match record::read(&path) {
+/// A folder with what reading its record gave.
+fn found(read: Result<Option<Record>, String>, path: PathBuf) -> Found {
+    match read {
         Ok(record) => Found {
             path,
             record,
@@ -134,7 +135,7 @@ pub fn context(s: &Settings, now: u64) -> Context {
     Context {
         now,
         live_secs: s.live_secs,
-        process_folders: process_folders().ok(),
+        process_folders: process_folders(),
     }
 }
 
@@ -168,17 +169,20 @@ pub fn scan(s: &Settings, mode: Sizes, index: Option<&mut Index>, note: &mut dyn
         }
     }
     let ctx = context(s, now);
+    if let Err(why) = &ctx.process_folders {
+        snap.notes.push(format!(
+            "the folders of the running programs cannot be read ({why}), so one that a program works in may stand here as merged or stale-pushed; \
+             a clean asks again before it removes something"
+        ));
+    }
     for (row, unread) in par_map(&found, s.jobs, |f| row_of(f, &ctx)) {
         if let Some(why) = unread {
-            snap.notes.push(format!(
-                "{}: {why}; it counts as {}. Next step: give this user the right to look there",
-                row.path, row.state
-            ));
+            snap.notes.push(format!("{} counts as {}: {why}", row.path, row.state));
         }
         snap.folders.push(row);
     }
     note(&format!("disk: states worked out in {:.1}s", started.elapsed().as_secs_f64()));
-    let cached = index.as_ref().and_then(|i| i.latest_sizes().ok()).unwrap_or_default();
+    let cached = index::ask(index.as_deref(), "the sizes", Index::latest_sizes, &mut snap.notes);
     let want: Vec<PathBuf> = match mode {
         Sizes::Skip => Vec::new(),
         Sizes::All => found.iter().map(|f| f.path.clone()).collect(),
@@ -289,8 +293,15 @@ mod tests {
         s.roots.insert(0, d.path().join("not-there"));
         let snap = scan(&s, Sizes::Skip, None, &mut |_| {});
         assert_eq!(snap.folders.len(), 3);
-        assert_eq!(snap.notes.len(), 1, "{:?}", snap.notes);
-        assert!(snap.notes[0].contains("cannot be listed"), "{:?}", snap.notes);
+        // Windows has a second note: no list of the running programs.
+        let told = snap
+            .notes
+            .iter()
+            .any(|n| n.contains("the folders of the running programs cannot be read"));
+        assert_eq!(told, process_folders().is_err(), "{:?}", snap.notes);
+        let named: Vec<_> = snap.notes.iter().filter(|n| n.contains("cannot be listed")).collect();
+        assert!(matches!(named[..], [n] if n.starts_with("a\0b: ")), "{:?}", snap.notes);
+        assert!(!snap.notes.iter().any(|n| n.contains("not-there")), "{:?}", snap.notes);
     }
 
     /// A folder whose own time cannot be read (a zero byte in the name, on every system) is in the list with the reason, whether it has a record or
@@ -306,7 +317,7 @@ mod tests {
             let ctx = Context {
                 now: 1,
                 live_secs: 1,
-                process_folders: Some(Vec::new()),
+                process_folders: Ok(Vec::new()),
             };
             let (row, unread) = row_of(&f, &ctx);
             assert!(unread.is_some_and(|why| why.contains("last written to cannot be read")), "{row:?}");

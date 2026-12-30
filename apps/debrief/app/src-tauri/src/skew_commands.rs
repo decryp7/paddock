@@ -3,18 +3,13 @@
 //! project) and moves a file's events when its offset changes; event ids stay.
 
 use crate::activity::OpId;
+use crate::app::App;
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
 use debrief_core::skew::{OffsetChange, SetOffsetRequest, SuggestRequest, SuggestResult};
 
 /// Sets a source's clock offset and moves its events.
-#[tauri::command]
-pub(crate) async fn set_source_offset<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: CurrentWindow,
-    _op: OpId,
-    request: SetOffsetRequest,
-) -> CmdResult<OffsetChange> {
+pub async fn set_source_offset(app: App, state: CurrentWindow, _op: OpId, request: SetOffsetRequest) -> CmdResult<OffsetChange> {
     let win = state.arc().clone();
     let changed = crate::engine::with_store(&state, move |s| {
         let change = s.set_source_offset(&request)?;
@@ -32,8 +27,7 @@ pub(crate) async fn set_source_offset<R: tauri::Runtime>(
 }
 
 /// Offsets that would align each source with a reference, from events sharing a correlation id.
-#[tauri::command]
-pub(crate) async fn suggest_offsets(state: CurrentWindow, request: Option<SuggestRequest>) -> CmdResult<SuggestResult> {
+pub async fn suggest_offsets(state: CurrentWindow, request: Option<SuggestRequest>) -> CmdResult<SuggestResult> {
     let request = request.unwrap_or_default();
     crate::engine::with_store(&state, move |s| s.suggest_offsets(&request)).await
 }

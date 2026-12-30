@@ -11,7 +11,7 @@ use std::process::Stdio;
 
 /// A copy of `echo` of its own (a program the kernel maps, not a script), and a write handle on it that is let go when the first start has
 /// failed: the release is a hook of the retry itself ([`paddock_env::text_busy::before_pause_for`]), so it happens before the next try and
-/// no thread races the pause (the product's retry bound is about 1.3 s, a loaded runner can stall a releaser thread for longer).
+/// no thread races the pause.
 fn held_program() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("prog");
@@ -41,6 +41,24 @@ fn a_bounded_run_of_a_program_held_open_for_writing_starts_after_the_retry() {
         retries_for(&format!("start {}", path.display())) >= 1,
         "the start was refused and tried again"
     );
+}
+
+/// The run's own limit holds for the tries too: 5, 10, 20, 40 and 25 ms, and not five minutes.
+#[test]
+fn a_run_with_a_limit_gives_up_a_busy_program_at_that_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prog");
+    std::fs::copy("/bin/echo", &path).unwrap();
+    let held = OpenOptions::new().write(true).open(&path).unwrap();
+    // clock: expires — the program stays busy, because the handle is held to the end
+    let limits = Limits::new(std::time::Duration::from_millis(100));
+    let ran = run_bounded(paddock_proc::command(&path), limits);
+    drop(held);
+    assert!(
+        matches!(&ran, Err(paddock_proc::RunError::Spawn(_, e)) if is_text_busy(e)),
+        "{ran:?}"
+    );
+    assert_eq!(retries_for(&format!("start {}", path.display())), 5);
 }
 
 #[test]

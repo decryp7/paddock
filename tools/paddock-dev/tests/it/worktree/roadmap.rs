@@ -459,3 +459,57 @@ fn a_roadmap_that_cannot_be_read_stops_no_landing() {
         r.err
     );
 }
+
+/// What `worktree add` says of a cleared branch: nothing to do while it stands at the cleared commit or at a merge of main into it.
+#[test]
+fn a_worktree_add_knows_whether_a_cleared_branch_still_is() {
+    let plan = Plan::new();
+    let fx = &plan.fx;
+    assert_eq!(plan.add("w1", &[]).code, 0);
+    plan.hand_in("w1");
+    plan.clear("1", "w1");
+    let said = |name: &str| {
+        let r = plan.add(name, &[]);
+        assert_eq!(r.code, 0, "{} {}", r.json, r.err);
+        // The one place in building is free again for the next.
+        plan.ok(&["roadmap", "edit", &name[1..], "--state", "next"]);
+        format!("{} {}", r.json, r.err)
+    };
+    let still_cleared = |text: &str, when: &str| {
+        assert!(text.contains("1 is cleared and no landing runs"), "{when}: {text}");
+        assert!(!text.contains("not measured") && !text.contains("review again"), "{when}: {text}");
+    };
+    still_cleared(&said("w2"), "at the cleared commit");
+
+    // What `./dev land` has pushed when it stops after its merge.
+    let other = fx.root.join("other");
+    fx.git(&fx.root, &["clone", "-q", "-b", "main", "origin.git", "other"]);
+    fx.commit_in(&other, "main.txt");
+    fx.git(&other, &["push", "-q", "origin", "main"]);
+    let main = fx.git(&other, &["rev-parse", "HEAD"]);
+    fx.git(&other, &["checkout", "-q", "w1"]);
+    let message = format!(
+        "Merge origin/main ({}) into w1\n\nPaddock-Member: main\nPaddock-Sync-Sha: {main}",
+        &main[..9]
+    );
+    fx.git(&other, &["merge", "-q", "--no-ff", "-m", &message, "main"]);
+    let push = || {
+        fx.git(&other, &["push", "-q", "origin", "w1"]);
+        fx.git(&fx.primary, &["fetch", "-q", "origin"]);
+    };
+    push();
+    still_cleared(&said("w3"), "a merge of main");
+
+    fx.commit_in(&other, "later.txt");
+    push();
+    let text = said("w4");
+    assert!(
+        text.contains("review again") && !text.contains("not measured"),
+        "a commit on top: {text}"
+    );
+
+    fx.git(&fx.primary, &["update-ref", "-d", "refs/remotes/origin/w1"]);
+    let text = said("w5");
+    let not_known = "not measured: w1 against its cleared commit (refs/remotes/origin/w1 is not known here)";
+    assert!(text.contains(not_known), "no such branch: {text}");
+}

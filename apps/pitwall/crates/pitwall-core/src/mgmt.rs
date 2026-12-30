@@ -1,5 +1,5 @@
-//! The management contract: what the server's `/pw/v1/...` routes return and the app forwards to the UI. It mirrors
-//! `app/src/app/core/api.types.ts` (camelCase JSON); change both in the same commit. Types that belong to a domain
+//! The management contract: what the server's `/pw/v1/...` routes return and the app forwards to the UI. They are
+//! camelCase JSON. Types that belong to a domain
 //! module are defined there and re-exported here.
 
 pub use crate::config::UiSettings as Settings;

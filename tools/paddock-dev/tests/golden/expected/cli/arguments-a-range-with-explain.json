@@ -3,7 +3,6 @@
  "stdout": {
   "all": false,
   "crates": true,
-  "ui": true,
   "conformance": true,
   "c99": true,
   "tools": false,
@@ -22,15 +21,10 @@
   ],
   "kinds": {
    "x": [
-    "rust",
-    "ui"
+    "rust"
    ],
-   "y": [
-    "ui"
-   ],
-   "z": [
-    "ui"
-   ]
+   "y": [],
+   "z": []
   },
   "packages": {
    "apps/x/app/src-tauri": [

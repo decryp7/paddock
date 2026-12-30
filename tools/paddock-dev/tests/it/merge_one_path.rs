@@ -6,7 +6,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use paddock_dev::git::Git;
+use paddock_dev::git::{Git, Out};
 use paddock_dev::merge_drivers::{self, DRIVERS};
 use paddock_testkit::TestCommand;
 use paddock_testkit::git_fixture::{copy_tree, lf_only, template_with};
@@ -71,12 +71,20 @@ fn repo(attribute: &str) -> (tempfile::TempDir, PathBuf) {
     (scratch, root)
 }
 
+/// A merge of `sha` in the checkout, with the tool's drivers passed as `./dev land` passes them ([`merge_drivers::merge_prefix`]).
+fn merge_no_commit(root: &Path, exe: Option<&str>, sha: &str) -> Result<Out, String> {
+    let prefix = merge_drivers::merge_prefix(root, exe)?;
+    let mut args: Vec<&str> = IDENT.iter().copied().chain(prefix.iter().map(String::as_str)).collect();
+    args.extend(["merge", "--no-commit", "--no-ff", sha]);
+    Git::new(root).output(&args).map_err(|e| e.to_string())
+}
+
 fn sha(root: &Path, rev: &str) -> String {
     String::from_utf8(git(root, &["rev-parse", rev]).stdout).unwrap().trim().to_string()
 }
 
 /// Control: the clone has no `merge.lists.driver`, so git's plain merge of the two additions conflicts on the contract. This is what
-/// `ready-check` and `merge member` ran before the one function.
+/// ran before the one function.
 #[test]
 fn control_a_plain_merge_in_a_clone_without_the_driver_conflicts_on_the_contract() {
     let (_scratch, root) = repo("lists");
@@ -87,13 +95,13 @@ fn control_a_plain_merge_in_a_clone_without_the_driver_conflicts_on_the_contract
     assert_eq!(unmerged.trim(), CONTRACT);
 }
 
-/// The ready-check lane's merge (`merge_no_commit`) passes the driver itself: the same clone merges both additions.
+/// The tool's own options pass the driver: the same clone merges both additions.
 #[test]
-fn the_lane_merge_passes_the_drivers_itself_and_the_two_additions_merge() {
+fn the_merge_passes_the_drivers_itself_and_the_two_additions_merge() {
     let (_scratch, root) = repo("lists");
     ok(&root, &["merge", "-q", "--no-edit", "a"]);
     let b = sha(&root, "b");
-    let out = merge_drivers::merge_no_commit(&Git::new(&root), &root, Some(crate::dev_bin::PATH), &IDENT, &b).unwrap();
+    let out = merge_no_commit(&root, Some(crate::dev_bin::PATH), &b).unwrap();
     assert!(out.ok, "{}{}", out.stdout, out.stderr);
     let text = std::fs::read_to_string(root.join(CONTRACT)).unwrap();
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -110,7 +118,7 @@ fn hiding_the_driver_turns_the_same_merge_into_a_conflict() {
     let (_scratch, root) = repo("lists");
     ok(&root, &["merge", "-q", "--no-edit", "a"]);
     let b = sha(&root, "b");
-    let out = merge_drivers::merge_no_commit(&Git::new(&root), &root, None, &IDENT, &b).unwrap();
+    let out = merge_no_commit(&root, None, &b).unwrap();
     assert!(!out.ok);
 }
 
@@ -120,7 +128,7 @@ fn an_unknown_driver_in_the_attributes_refuses_and_merges_nothing() {
     ok(&root, &["merge", "-q", "--no-edit", "a"]);
     let before = sha(&root, "HEAD");
     let b = sha(&root, "b");
-    let err = merge_drivers::merge_no_commit(&Git::new(&root), &root, Some(crate::dev_bin::PATH), &IDENT, &b).unwrap_err();
+    let err = merge_no_commit(&root, Some(crate::dev_bin::PATH), &b).unwrap_err();
     assert!(
         err.starts_with("::error::") && err.contains("merge=mystery") && err.contains("Next step"),
         "{err}"
@@ -158,7 +166,7 @@ fn hooks_install_writes_the_table_commands() {
 }
 
 /// rerere with `autoupdate=false`: the recorded resolution is applied to the file, nothing is staged, and the merge still stops; git's
-/// own line names the file, which `replayed_resolutions` reads.
+/// own line names the file.
 #[test]
 fn a_replayed_resolution_is_applied_but_never_staged_and_is_named() {
     let (_scratch, root) = repo("text");
@@ -180,7 +188,10 @@ fn a_replayed_resolution_is_applied_but_never_staged_and_is_named() {
         String::from_utf8_lossy(&again.stdout),
         String::from_utf8_lossy(&again.stderr)
     );
-    assert_eq!(merge_drivers::replayed_resolutions(&said), [CONTRACT], "{said}");
+    assert!(
+        said.contains(&format!("Resolved '{CONTRACT}' using previous resolution.")),
+        "{said}"
+    );
     let unmerged = String::from_utf8(git(&root, &["diff", "--name-only", "--diff-filter=U"]).stdout).unwrap();
     assert_eq!(unmerged.trim(), CONTRACT, "the file is still unmerged (not staged)");
     let text = std::fs::read_to_string(root.join(CONTRACT)).unwrap();

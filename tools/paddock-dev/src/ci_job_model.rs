@@ -13,7 +13,8 @@
 //!
 //! **Blocking (decision 932 of 2026-12-23).** A finding is an `::error::` and the exit is 5: no mode waits for a first green run (the
 //! tree had two findings, fixed in the same change). Two places run it: a step of ci.yml's
-//! plan job and the member gate's `job-model` row (`pre_push/gates/job_model.rs`); a test fails when either is removed (ER-33).
+//! plan job; a test fails when that step is removed (ER-33).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::plan_ci::{self, LINUX_PARTITIONS};
 use crate::plan_gitea::CI_JOBS;
@@ -108,25 +109,21 @@ fn packages() -> Vec<String> {
         .collect()
 }
 
-fn app_leg(app: &str, os: &str, e2e_leg: &str) -> Value {
-    json!({ "app": app, "os": os, "e2e_leg": e2e_leg })
+fn app_leg(app: &str, os: &str) -> Value {
+    json!({ "app": app, "os": os })
 }
 
 /// The legs the planner can emit, made by the planner's own functions where it has them ([`plan_ci::workspace_legs`],
-/// [`plan_ci::partition_linux_legs`]); the app legs have the keys `plan_ci::matrix` gives a leg (`app`, `os`, `e2e_leg`), with its e2e
-/// shards and the WebKit leg.
+/// [`plan_ci::partition_linux_legs`]); the app legs have the keys `plan_ci::matrix` gives a leg (`app`, `os`).
 pub fn shapes() -> Vec<Shape> {
     let all = plan_ci::os_legs();
     let whole = || plan_ci::workspace_legs(&all, None, "", None);
     let partitioned = || plan_ci::partition_linux_legs(whole(), &packages(), LINUX_PARTITIONS);
     let apps_full = || {
         vec![
-            app_leg("x", "ubuntu-latest", ""),
-            app_leg("x", "macos-latest", ""),
-            app_leg("x", "ubuntu-latest", "e2e-1"),
-            app_leg("x", "ubuntu-latest", "e2e-2"),
-            app_leg("x", "ubuntu-latest", "e2e-webkit"),
-            app_leg("z", "ubuntu-latest", ""),
+            app_leg("x", "ubuntu-latest"),
+            app_leg("x", "macos-latest"),
+            app_leg("z", "ubuntu-latest"),
         ]
     };
     let mut out = vec![
@@ -159,19 +156,19 @@ pub fn shapes() -> Vec<Shape> {
             },
             crate_legs: one(),
             paddock_dev_legs: one(),
-            apps: vec![app_leg("x", os, "")],
+            apps: vec![app_leg("x", os)],
         });
     }
     out
 }
 
-/// The plan outputs of a run that wants everything: every project, WebKit and the apps.
+/// The plan outputs of a run that wants everything: every project and the apps.
 fn all_outputs() -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = jobs::PROJECT_OUTPUTS
         .iter()
         .map(|(output, _, _)| (output.to_string(), "true".to_string()))
         .collect();
-    for o in ["webkit", "any_app", "apps"] {
+    for o in ["any_app", "apps"] {
         out.push((o.to_string(), "true".to_string()));
     }
     out
@@ -297,15 +294,15 @@ pub fn findings(workflow: &str, inputs: &str, actions: &BTreeMap<String, String>
         Ok(t) => t,
         Err(e) => return vec![finding(Part::Unreadable, None, format!("the action files cannot be read: {e}"))],
     };
-    let projects = match crate::repo_inputs::ci_jobs(inputs) {
-        Ok(p) => p,
+    let declared = match crate::repo_inputs::job_model_declared(inputs) {
+        Ok(d) => d,
         Err(e) => return vec![finding(Part::Unreadable, None, e)],
     };
     let model = match jobs::model(
         workflow,
         &Declared {
-            projects,
             tool_cache_actions,
+            ..declared
         },
     ) {
         Ok(m) => m,
@@ -422,7 +419,7 @@ const UPLOAD_ACTION: &str = "ChristopherHX/gitea-upload-artifact@";
 /// run or a release produced, which a person or a later job reads as the answer) stays fatal: it has no `continue-on-error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UploadKind {
-    /// The plan's selection record, the coverage file, the Windows Chrome logs, the plan job's ./dev handed to the Linux installer legs.
+    /// The plan record, the coverage file, the Windows Chrome logs, the plan job's ./dev handed to the Linux installer legs.
     Diagnostic,
     /// The browser tests' failure reports.
     Result,
@@ -432,10 +429,9 @@ pub enum UploadKind {
 /// a new upload is classified when it is added, never by default (ER-52: an unresolved case fails closed).
 pub fn upload_kind(name: &str) -> Option<UploadKind> {
     let diagnostic = ["plan-record", "crates-lcov", "chrome-logs-", "dev-tool-linux"];
-    let result = ["e2e-webkit-results"];
     if diagnostic.iter().any(|d| name.starts_with(d)) {
         Some(UploadKind::Diagnostic)
-    } else if result.contains(&name) || name.contains("-results-") {
+    } else if name.contains("-results-") {
         Some(UploadKind::Result)
     } else {
         None
@@ -486,11 +482,13 @@ fn uploads(workflow: &str, out: &mut Vec<Finding>) {
     }
 }
 
-/// While `CI_JOBS` exists: the model's projects of every job equal it.
+/// While `CI_JOBS` exists: the model's projects of every job equal it. A job that only reports on the run belongs to no project, so it is in no
+/// row of that table.
 fn bridge(model: &JobModel, out: &mut Vec<Finding>) {
     let table: BTreeSet<&str> = CI_JOBS.iter().map(|(j, _)| *j).collect();
     let modelled: BTreeSet<&str> = model.jobs.iter().map(|j| j.id.as_str()).collect();
-    for j in modelled.difference(&table) {
+    let reports = |id: &str| model.job(id).is_some_and(|j| j.reports);
+    for j in modelled.difference(&table).filter(|j| !reports(j)) {
         out.push(finding(
             Part::Bridge,
             Some(j),
@@ -599,7 +597,7 @@ mod tests {
         };
         let (plan_record, ui_record, crate_record) = (record("plan"), record("ui"), record(crate_name));
         format!(
-            "name: ci\njobs:\n  plan:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./dev plan --ci\n{plan_record}  ui:\n    needs: [plan]\n    if: ${{{{ needs.plan.outputs.ui == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"ui\"]'), 'ui') }}}}\n{ui_extra}    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.gitea/actions/dev-tool-cache\n      - run: ./dev ci run ui tests\n{ui_record}  crate:\n    needs: [plan]\n    if: ${{{{ needs.plan.outputs.crates == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"crate\"]'), 'crate') }}}}\n    name: {crate_name}\n{crate_extra}    strategy:\n      matrix:\n        include: ${{{{ fromJSON(needs.plan.outputs.crate_legs) }}}}\n    runs-on: ${{{{ matrix.os }}}}\n    steps:\n      - uses: ./.gitea/actions/dev-tool-cache\n      - run: ./dev ci run crates tests\n{crate_record}"
+            "name: ci\njobs:\n  plan:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./dev plan --ci\n{plan_record}  ui:\n    needs: [plan]\n    if: ${{{{ needs.plan.outputs.tools == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"ui\"]'), 'ui') }}}}\n{ui_extra}    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.gitea/actions/dev-tool-cache\n      - run: ./dev ci run ui tests\n{ui_record}  crate:\n    needs: [plan]\n    if: ${{{{ needs.plan.outputs.crates == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"crate\"]'), 'crate') }}}}\n    name: {crate_name}\n{crate_extra}    strategy:\n      matrix:\n        include: ${{{{ fromJSON(needs.plan.outputs.crate_legs) }}}}\n    runs-on: ${{{{ matrix.os }}}}\n    steps:\n      - uses: ./.gitea/actions/dev-tool-cache\n      - run: ./dev ci run crates tests\n{crate_record}"
         )
     }
 
@@ -652,11 +650,11 @@ mod tests {
     /// A result stays fatal and an upload nobody declared fails closed (ER-52, ER-33).
     #[test]
     fn a_result_upload_stays_fatal_and_an_undeclared_upload_is_a_finding() {
-        let result = "      - uses: ChristopherHX/gitea-upload-artifact@abc\n        with:\n          name: e2e-webkit-results\n";
+        let result = "      - uses: ChristopherHX/gitea-upload-artifact@abc\n        with:\n          name: app-x-results-1\n";
         assert_eq!(upload_findings(&one_job(result)), Vec::<Finding>::new());
         let loosened = result.replace("        with:", "        continue-on-error: true\n        with:");
         assert!(upload_findings(&one_job(&loosened))[0].message.contains("must stay fatal"));
-        let unknown = result.replace("e2e-webkit-results", "something-new");
+        let unknown = result.replace("app-x-results-1", "something-new");
         assert!(upload_findings(&one_job(&unknown))[0].message.contains("not declared"));
         // Positive control: a step that is not an upload is not looked at.
         assert!(upload_findings(&one_job("      - run: echo hi\n")).is_empty());

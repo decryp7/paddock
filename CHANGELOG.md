@@ -4,6 +4,352 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### An update must be a package of its own app
+
+- `paddock-updater`: `UpdaterConfig::new` takes the app's `Product`, and `signature::verify_file` refuses a validly signed package whose signed file name belongs to another app. The apps of the family
+  share one update key, so release information that named another app's package by mistake would have replaced the app by that one. Until now only `paddock-setup` compared the product.
+
+### The plan and the CI jobs of an app have no web half (roadmap 1706)
+
+- A contract's `ui`, `lastPackages`, `e2e`, `e2eShards`, `e2eWebkit` and `e2eArtifacts` are read by nobody; no contract holds one. `./dev plan` names no `ui` project, `kinds` is `["rust"]` or empty, and a leg has no `ui`,
+  `ui_checks`, `last_packages` or `e2e_*` field.
+- `ci.yml` has no input `webkit`, and `app-gates` has no step for the UI or for tests in a browser. An app that a change reaches only beside its Rust code still gets its `prepare`, its `checks` and, on Linux, its notices check.
+- The line `plan scope:` keeps its form, so runs from before stay readable. `$E2E_INDEX` is gone from `./dev ci run`, and `.gitea/actions/conformance`, which nothing used, is deleted.
+
+### The shared web package is gone (roadmap 1706)
+
+- `ui/` (`@decryp7/paddock-ui`: tokens, components, styles, the gallery) and `tsconfig/` are deleted. `git show d4a3f7b985:ui/<path>` still shows a file. npm's workspace holds `conformance` alone.
+- `./dev deps ui` and the prerequisite `ui-dist` are gone with it; `./dev deps install` stays. Conformance checks C35, C43, C98, C135, C136, C138 and C154 read only pages and are gone.
+- Colours, sizes and spacing stand in `docs/design-guide.md` until the GPUI kit is on main; then its `tokens.toml` is the one source.
+
+### The shared crates are released without npm (roadmap 1706)
+
+- A `v*` tag publishes the crates and nothing else. `@decryp7/paddock-ui` stays in the npm registry at 0.3.0 and gets no newer version. `publish.yml` needs no Node.
+- The version of the next `v*` tag stands in `crates/Cargo.toml`, as `version` under `[workspace.metadata.paddock]`, no longer in `ui/projects/paddock-ui/package.json`. The tag request
+  and `./dev packages publish` read it there; without the line both refuse and say where it belongs.
+- `./dev packages publish` has the flags `--publish`, `--offline` and `--versions`. `--pack` and `--skip-build` are gone, and the table has no column `kind`. The publisher no longer asks that `paddock-shell` carries the tag's version.
+- `conformance/ci/check-tag.mjs` is gone: only the tag request used it, and compares the versions itself now.
+
+### No shared crate needs Tauri any more (roadmap 1706)
+
+- The feature `tauri` is gone from every crate, and with it every command, permission file, plugin and generated TypeScript file. `paddock-shell`'s `Builder` is gone.
+- `paddock-commands` keeps the table, the guard's decisions and `testing::sync_generated`; `handler!()` and `testing::assert_async` are gone.
+- What decided something without Tauri stays: where windows and dialogs stand, what closing the last window does, the tray's menu, the menu model, health and notifications, settings, the start and its safe mode, updates.
+- `Updater::new` takes an `Installs`: an app that does not say how it installs updates does not compile. This replaces conformance check C59. C48 and C50 are gone too, because they read only apps on `paddock-shell`.
+- `paddock-build` is gone: it prepared tauri-build, and no program calls it. `paddock_proc::self_test` stays.
+
+### The workbench, the panels and the live feed need no Tauri (roadmap 1706)
+
+- `paddock-workbench` is the store of the dock's layouts (`layout`) and nothing else: the plugin, its commands and permissions, `Builder` and the dialog contracts are deleted.
+- `paddock-panels` keeps panel ids, places, the record of open panels and the drag preview's state. What only a page needed is gone too: forwarding
+  state between windows (`sync`), `popout_url` and the preview's page (`ghost::page`). The features `tauri` and `mock-runtime`, `COMMANDS` and
+  `PanelErrorCode::InsidePluginHook` are gone.
+- `paddock-live` keeps the hub, the frames and the source runner. The feature `tauri` with `register` and `live_snapshot` is gone, and so is
+  `Channel::event()`, the name of an event for a page.
+- `paddock-window` has no `WebviewFeel` any more: a GPUI window has no browser keys and no page zoom to switch off.
+- The GPUI kit opens and closes the windows; what the old edge took care of is in the plan of roadmap 1706, section 9.
+
+### Thirteen more shared crates need no Tauri (roadmap 1706)
+
+- `paddock-assistant`, `-channels`, `-diag`, `-download`, `-files`, `-jobs`, `-mcp`, `-packs`, `-pitwall`, `-service`, `-storage`, `-view` and `-widgets` lose their Tauri commands, their
+  permissions, the features `tauri`, `dialog` and `ts`, and the generated TypeScript. What they decide, store and check is unchanged.
+- The names of the events for the page are gone (`EVENT_NAME`, `EVENT`, `RECENT_EVENT` and `DROPPED_EVENT`), and so are the crates' `COMMANDS` and `DIALOGS`.
+- The GPUI kit calls the crates' functions directly; what the old edge took care of is in the plan of roadmap 1706, section 9.7.
+
+### Pitwall's window is gone (roadmap 1706)
+
+- The program of the web version is deleted: `main.rs`, the Tauri commands, tray, popup, dialogs, updater plugin, configuration and rights. `pitwall-app` is a library with what the window didn't
+  decide by itself: `start::App` (the live feed and the chat), the tray's and the popup's contents, the long operations with their jobs, the chat, speech input and the quit. The GPUI version starts from it.
+- The server, its service and its installer files are unchanged. The programs that the Windows installer stops are listed in each app's `windows/per-machine.json` (`programs`) now, not in `tauri.conf.json`.
+- pitwall-app's tests run on Windows and macOS in CI too: they were kept off, because building it put an empty file in the place of the server program.
+
+### Pitcrew's window is gone (roadmap 1706)
+
+- The program of the web version is deleted: `main.rs`, the Tauri commands, tray, updater plugin and configuration. `pitcrew-app` is a library with what the window didn't decide by itself: the feed
+  from the service (`events::start`), the tray's icon, texts, menu and clicks, the repair of the service's registration at start, activity and insights, the diagnostics and the hand-off to Debrief.
+  The GPUI version starts from it. The service is unchanged.
+- `Cargo.lock` of Pitcrew loses 267 packages.
+
+### Dyno's window is gone (roadmap 1706)
+
+- The program of the web version is deleted: `main.rs`, the Tauri commands, tray, dialogs, updater plugin and configuration. `dyno-app` is a library with what the window didn't decide by itself: the
+  start (`gate::start`, `agent_start::start`), the link to the agent, the tray's icons and menus as data, start at login, "Quit" and "Quit and stop measuring", AI access and the report of a problem.
+  The GPUI version starts from it. The agent, the command line and the administrator helper are unchanged.
+- `check-shipped.mjs` takes Dyno's shipped programs from the installer's list (`windows/per-machine.json`), and stops at a program of the workspace that is neither there nor named as not shipped. `check-wording.mjs` reads the texts in the app's Rust code
+  too. The check of the capabilities, the one of the release notes and the finished helper scripts are gone.
+- Dyno's test that nothing reads the keychain in a test fails when a folder can't be read; before, it found nothing there and passed.
+
+### Spotter's window is gone (roadmap 1706)
+
+- The program of the web version is deleted: `main.rs`, the Tauri commands, tray, popup, updater plugin and configuration. `spotter-app` is a library with what the window didn't decide by itself:
+  `lifecycle::start`, the tray's icon, texts, menu and clicks, the notifications' buttons, the operations with their jobs, and the guard in front of opening a location. The GPUI version starts from it.
+- `Cargo.lock` of Spotter loses 234 packages.
+
+### The two demo apps are gone (roadmap 1706)
+
+- `apps/shell-demo`, `apps/workbench-demo` and `scripts/new-app.mjs`, which made a new app from them, are deleted. A new app starts from the GPUI kit. The pages of the demos in `ui/projects` stay until the web part goes.
+- `paddock-dialogs` loses the window probe (feature `probe`, module `probe`, test `show_probe`) and `expect`, which only the probe used. The nightly job that ran it opened a demo's window.
+
+### The web apps' release workflows are gone (roadmap 1706)
+
+- No app builds installers or releases until its GPUI version. The release workflows of Dyno, Pitcrew, Pitwall and Spotter, the shared `app-release.yml`, the installer, smoke and release jobs of
+  `debrief.yml`, the tag rehearsal and the actions that only they used are deleted, and so is the `ui` job of ci.yml. A tag request for such an app is refused with that reason, and `./dev ci rule54` names
+  the app and why it builds nothing.
+- The scripts that sign and check an installer stay until the next release path decides what it needs of them.
+- `./dev ci dyno-linux-units` is gone: only Dyno's release workflow ran it. Dyno's unit check on a Linux machine by hand stays as `apps/dyno/docs/releasing.md` tells it.
+
+### A conformance run names the new files that it left out (roadmap 1892)
+
+- `./dev conformance`, `./dev check run` and `paddock-conformance` read what git tracks. When there are new files that git doesn't track yet, one line at the end names them (20 at most) and says
+  `git -C <root> add -N -- <file>`. A new link is named too, though no check reads it. Before, such a run said "0 errors", and the push refused the same files. `check run --json` lists them as `newFiles`. The result and the exit code don't change.
+
+### A register of gates that cannot be read is no empty one (roadmap 1861)
+
+- `./dev gates check`, `./dev gates ratchet --release-tag`, the growth approvals of the lists and `./dev land` read the register at the base through one function. One that is no TOML gives way to the
+  newest version before it, and a warning names that commit, so a branch that repairs the register lands. A list or an approval in a form that the reader does not know is "not measured", and the text names the
+  next step. Before, the release check compared with an empty list, a ratchet could grow unseen, and an approval that was used up could count again.
+- The branch's own register is refused when a table or a list in it has another form than its readers know, such as `[defect]` for `[[defect]]` or `not_yet = "x"`. Before, one such table let every entry
+  without `approved` pass `./dev gates check`. `./dev gates list` names what it left out.
+- A name that nobody reads is refused too, at the top of the register and in every entry: `[[ratchets]]` or `not_yett` took a list away as quietly as deleting it, and the tag it held went through.
+- A base that can't be read is said by `./dev gates check` for every register, also one without a ratchet. C155 refuses when it can't read which approvals main has.
+- The next steps fit the situation: a base that can't be read names `git fetch --unshallow origin` for a shallow clone and `git ls-remote origin main` otherwise, no longer a plain fetch, which changed
+  nothing. `CliError::with_hint` keeps the hint nearest to the cause (`with_hint_instead` replaces it), so `./dev check new-id` says what it could not read. A missing token's hint names the right it needs.
+- `./dev branches open` says why a pass record of a head does not count. `./dev conformance` ends with 8 when nobody could write its answer; a reader that wants no more (`| head`) is no fault.
+- A conformance check no longer passes over what it could not look at: a file that can't be read or is no UTF-8 text, a file that is no Rust or YAML, tags and a repository that git can't read. A list of approvals
+  or exceptions in that state is refused on the branch, before it could stop every branch from main. `./dev check run` fails when a check is broken. `./dev gates check` refuses a `[[ratchet]]` of an app that doesn't exist. Where the target can't be seen, the
+  next step fits a shallow clone too, and renames that git can't tell are named in a warning. Test data that is no text (a golden or a fixture with a zero byte or in UTF-16) is passed over; code, a setting or a
+  list in that state is refused.
+
+### The developer tool says what it could not look at (roadmap 1861)
+
+- `./dev land` and `./dev rules number` write the rules in each app's documents again when they number a new rule. Before, all seven copies were outdated and the landing's push check refused them.
+- `./dev sccache restart` stops nothing when it can't tell who set the server up or which program listens; the message says why and what to do. A build no longer advises a restart because git
+  could not list the worktrees or the record of the server's start could not be read.
+- `./dev runs log`, `runs why` and `runs watch` name a landing's event file that can't be read, or lines of it. Before, it looked as if no landing had waited for the run. What was not measured
+  about a job stands there with its reason, in the JSON too (`notMeasured`).
+  A dry run writes no event file and is no longer named as one that wasn't read.
+- `./dev ci run --list` ends with 1 when its list could not be written whole. The guard in front of the S3 cache ends at once when nobody could be told its port, and the end of a job says when it
+  could not ask its sccache server to stop, because that server holds the S3 key.
+- On a CI runner the folder with the address of a job's sccache server goes only when that server has stopped, or when nobody listens there. Before, it went also after a stop that failed, and the
+  server, which holds the S3 key, could not be reached any more. One that doesn't answer is named in each job's log and asked again after a day.
+- `./dev ci dispatch --trial` names why the queue's folder isn't known, and `PADDOCK_CI_QUEUE_ROOT` beside it.
+
+### The code of the old landing is gone (roadmap 1556)
+
+- `./dev queue`, `./dev pr`, the label file `.gitea/labels.toml` and `./dev ci triage --members` no longer exist. `./dev land` lands branches one after the other, and the roadmap says where
+  each one stands. The labels and pull requests on the server stay as they are; nothing reads them any more.
+- The tool's own clone (`ci_runs::tool_clone`) and the dispatch that keeps its run (`ci_runs::held_dispatch`), which trials and rule 54 use, stand on their own, and CI runs their tests.
+- `./dev ci dispatch --trial <branch>` merges the branch onto `origin/main` unless `--onto` names another target; it no longer looks for an open train. Every trial waits in the one queue, and a
+  landing still goes first. The lock around the CI runs of a train is gone, with `scripts/train-ci-hold.sh`, `scripts/vm-lock.sh`, `scripts/vm-lock-run.sh` and the setting
+  `PADDOCK_TRAIN_CI_LOCK_ROOT`. Only its dispatch token makes a run a landing, never the name of its branch.
+- The artifact `plan-record` of a CI run holds the scope line of its plan and nothing else. The list of what a change reaches, which nothing has read since the weekly comparison went, is gone.
+- The seven Python guards in `.claude/hooks` and `./dev hook pre-tool-use` with its shim are gone. The rules in `.agent-commands.toml`, which `run` judges, have refused the same commands since
+  29 December. The reminder about a recurring class at the end of a turn, git's pre-push hook and `./dev hooks install` stay.
+- `./dev merge member`, `sync-member`, `reland`, `ready-check` and `merge check --gates` are gone, and `check --pre-push --member-gate`, `--set fast` and `--cancel-ci-run`. A push runs the fast
+  rows, the landing's CI run the tests; `--set slow` runs the host tests here and stores nothing.
+- `./dev merge check` refuses a merge that loses work because one of its sides had undone it, in every form of the command. `Revert-accepted: <undo>: <reason>` in the merge's message says that it is meant.
+  It doesn't see a plain commit that was undone, only a merge; the help says so.
+- `./dev ci gate-run`, `ci gate-yield`, the workflow `gate-rows.yml` and `docs/gate-rows.toml` are gone: no row of a push runs on an idle runner any more, and nothing keeps a record of rows that ran later.
+- `./dev worktree clean --landed <branch>` drops the worktrees of a landed branch and of the side branches named with `--member`.
+- The skill `land-train`, `docs/train-checklist.md` and four old plans are gone; the wiki's page of open decisions too, because the roadmap holds them.
+
+### A proof with a guard taken out doesn't run on the Mac (roadmap 1556)
+
+- `./dev ci run-test --os macos` refuses a `measure/*` branch, and so does the job itself when somebody starts it by hand. The macOS runner is the user's own Mac. `./dev ci rule54` refuses
+  such a branch altogether, also when `--train` names it by a commit or as `HEAD`. For macOS, push the tests without the change under the item's own branch name.
+
+### The landing judges everything that CI leaves to it (roadmap 1855)
+
+- A push to main runs the row `conformance`, unless the push check of `./dev land` passed it on the same commit. Only this Mac knows whether an entry of a list that only shrinks ever stood on main.
+- At a landing and at a push to main a base that can't be read is an error with its next step, not a warning, and the base is always origin/main: `PADDOCK_BASE_REF`,
+  `PADDOCK_PLAN_SELECTION` and `CI` in the shell change nothing there.
+- C202: undoing a landing brings the names of `conformance/c202.toml` back without an approval, as for C53, C131, C173 and C186. Before, nobody could undo a landing that shortened this list.
+- C155: undoing a landing never brings an approval back by itself; the user decides again. The refusal says so, and the same for each list that can't tell an undo.
+- C100 and three lists that a test compares with main take the user's record of growth. Before, some of their refusals had no way out.
+- An undo counts too when the landing had given the entry other words before it took it out.
+
+### The developer tool: a clock that runs out is no answer (roadmap 1855)
+
+- C201 also asks for the reason of a limit in curl's and ssh's arguments and configuration and of `connect_timeout`, and it reads `devkit-build-sweep` and `devkit-next` too.
+- The start check of a job waits for a slow results service. Before, more than 8 s stopped the job.
+- When the S3 store gives no answer to the write probe, the message says that it is not known whether it takes writes. Before, it said that the store refused.
+- `./dev sccache`: whether the compile server is there is asked for 5 s, not for 0.3 s. When that can't be told, no second server is started, and the build runs without the cache and says why.
+- `./dev sccache restart` waits for the end of the old server up to its `--max` again, not for 10 s, and starts the new one only when the port is free.
+- A download, a program file that is still held open and a test folder on Windows that somebody holds are tried again for 5 minutes in all (`paddock_env::patience::STALL`, also
+  `paddock_proc::STALL`). Before, the first two gave up after 7 s and 1.3 s of pauses, and the last one after 12 s. A clear "no", for example "not found", still ends at once.
+- A program that is asked with a limit of its own is given up at that limit too while its file is busy.
+- `./dev wait`: an empty lock file is taken over at once. For the clean and the prune, which use the same lock, one whose text names no process counts
+  as held, and the message says what to do; the wait itself goes on without the lock.
+- The holder of a CI slot no longer takes "this process can't be looked at" for "it has ended", and `./dev next` says which of the two it is.
+
+### An exit code for "perhaps done": 8 (roadmap 1855)
+
+- `paddock-cli`: `Exit::PerhapsDone` (8) for a change that was asked for and whose answer got lost: look for it before you ask again. `Exit::of_code` reads a code back.
+- `./dev ci dispatch`, `ci run-test` and `ci rule54` end with it when a run was sent, or may have been, and nobody has seen it (it was 6, and 1 for `run-test`).
+  `./dev land` then says to look on the Actions page first. It knew that by a printed line before, and for rule 54 not at all.
+- With less than a minute of `--max` left nothing is dispatched any more: nobody would find the run. A `--max` of a minute or less is refused at the start.
+
+### A half-made compiler no longer stops `./dev` (roadmap 1855)
+
+- When rustup's install of the pinned compiler was cut off, `./dev` leaves it as it is, installs one of its own into `.paddock-own` in rustup's home and
+  uses that. One warning names the two commands that repair rustup's. After the repair rustup's own is used again.
+- Your own cargo and your editor still meet the half-made one until you repair it. Our copy (about 0.8 GB) is never removed automatically.
+- `./dev --install-toolchain` prints what `RUSTUP_TOOLCHAIN` has to be: the name, or the path of our copy. `setup-rust` uses it.
+
+### The developer tool: `./dev next` says what stands still, and a watcher wakes the agent (roadmap 1880)
+
+- `./dev next` names what stands still and the next step of each: a cleared entry that nobody lands, a red nightly without a recorded fix and a free building place. A landing
+  that stopped, a branch that changed after its review, a red run and begun work are named when the entry shows no sign of work: a command or a change in its checkout, a CI
+  run or a landing of it. After 15 minutes without one they stand under MAY STAND STILL, after 30, 60 in review (`git config devkit.silence 45m`), they stand still: "no sign of work on entry 7 for 42 min".
+- It changes nothing in the roadmap, on the server or in a branch.
+- The record of a landing says at which step it stopped. One that only the red nightly turned away isn't a stopped landing.
+- What can't be read stands under NOT KNOWN and is never taken for an answer. `--why` prints what git or the server said, with secrets masked.
+- A project without a CI server, a nightly or a landing says so once: `git config devkit.hasno "server, landing"`.
+- Tried against the records of five real days: both red nightlies and all six free building places were named (docs/benchmarks.md).
+- The judgement is a crate of its own, `devkit-next`: it takes facts and gives findings, and knows no server, no git and no agent. It also holds the brakes of the watcher.
+- **A small watcher wakes the open window of Claude Code.** It begins at the end of a turn, looks every 5 minutes, and wakes the session when something stands still for 5 minutes (a red nightly: 15), and for a check-in every 30 minutes. Between two wake-ups lie 15 minutes; the same thing is said again after two hours at the earliest.
+- It is off until you switch it on: `./dev next settings` prints your settings with three hooks more ([docs/dev-setup.md](docs/dev-setup.md)). `git config devkit.checkin 45m` (or `off`) sets the check-in, `git config devkit.quiet 23:00-07:00` hours without a wake-up.
+- One window is watched: the first one in the main checkout that asked or had a helper at work, or the one that ran `./dev next --here`. An Esc pauses it until the next turn ends, and it wakes nobody while a question is open. When it can't tell something, for example whether the session still runs, it wakes nobody.
+- `./dev next` shows whether somebody watches, since when, and what was said last, for example why nobody can be woken and since when.
+
+### The front of a typed command says which line about it is lost (roadmap 1888)
+
+- Windows: the front waits for the lines and the record that it writes beside a typed command when that command has ended, 5 s at most, and only when
+  they aren't written yet. The last second is for the line about a record that is late. It gave each of them 100 ms, some before the command
+  started. With a writer held for 0.15 s or longer the line was lost nearly every time, and with one held for a second the command's record too,
+  both without a word. A nightly was red by such a lost line; its disk was slow then. That this was the reason fits, but isn't proven.
+- A line that the troubleshooting log may lack is said on the screen, with the reason, for example "Access is denied". When it is the line about a
+  missing record, the message says that a view of the records doesn't count it. On macOS and Linux this holds for a refused command; for the
+  others the screen is the tool's by then. The process beside the command waits up to 30 s for the log there. It gave up after 2 s.
+
+### Tests: no git tidies up in the background (roadmap 1886)
+
+- The git of a test starts no maintenance any more, whether the test uses our test kit or not: the root `.cargo/config.toml` switches it off, and
+  the repositories of the templates have it in their own file. Such a maintenance took folders away while a test copied its repository, which
+  turned landings and nightlies red by chance. A test that wants it switches it on with `git -c maintenance.auto=true`.
+- `paddock_testkit::git_fixture::LF_CONFIG` is called `REPO_CONFIG`, because it says more than the line ends now.
+- The test of the `./dev` commands in our texts also reads scripts that call the tool as `"$PADDOCK_DEV"` or `"${dev[@]}"`.
+
+### The developer tool: small repairs (roadmap 1867, 1877, 1881, 1869, 1875, 1871, 1872, 1870)
+
+- A `./dev wait` for an event that another worktree waits for joins that wait and ends with the event. It was refused, and `./dev land`, which waits
+  with the same command, stopped its landing. A wait that queues names its own looks that failed, and a run that doesn't exist ends it at once.
+- `./dev land` starts the CI run of a branch that holds main and needs no commit first, and runs the push check beside it. A red push check cancels that run,
+  and says how it ended when it was over already. A run that this landing did not start is left alone and named.
+- `./dev ci dispatch --landing` starts no run while `./dev land` would still add a commit to the branch, and names the commit.
+- A branch that repairs a source file that is no text on main can be pushed. `./dev check unresolved` refused it. Every other file is compared as
+  always; what stands in the repaired file can't be, so the check names each open reference in it.
+- The push prints the warnings of its green rows; they stood only in the row's log. A row with more than five shows how many there are and its log. A
+  row that rests on an earlier run shows none, and `./dev land` keeps them in the log of its push check.
+- `./dev run` tells a program that is still there at a step's end to end once more, waits up to 30 s for it (10 s when the system
+  refuses the order), and says after how long it ended or that it is still there. It named a program after 0.9 s and looked no more. Why `du.exe` was still there in CI run 12987 is not known: on Windows 1,200 ends took 5 ms at
+  most. Why the test's end had left it there is known: Git's bash starts its programs outside of the job that nextest gives a test.
+- C201 and C186 print the right rule number: C201 printed the number of a decision, C186 one of the playbook. A check that belongs to no rule prints none.
+- Every `./dev` command and option that our documents, scripts, workflows and code name exists: a test asks the command line's own definition. It found
+  three that didn't (`run-test --app`, `golden confirm`, `check --commits`); their texts are repaired.
+
+### CI runners: idle job slots are emptied before a job is refused for the disk (roadmap 1714, part 1)
+
+- A CI job on the Mac or the Windows PC empties idle slots as soon as less disk is free than a job needs (`PADDOCK_DISK_REFUSE_GIB`, 50 GiB). It did so
+  only below 30 GB, so with 30 to 50 GiB free every job was refused and nothing went. When that isn't enough, the job empties its own slot too: it
+  would get the same slot again at every rerun, with the space still in it. A refusal says what was emptied and which slots are held.
+- A swept folder goes whole or stays whole: it is renamed into `<ci home>/.going/<slot>` and deleted there. A sweep that was stopped half way left half a
+  build folder under its name, and every later build in it failed. The slot's next sweep takes what a stopped one left.
+- `PADDOCK_CI_MIN_FREE_GB` is gone. A runner that sets it can drop the line; it changes nothing any more.
+
+### The developer tool: code can't pick the place of a kept folder without saying which one it is (roadmap 1866)
+
+- Whoever asks for the root of our kept folders names the entry of `docs/kept-folders.toml`, or why it needs none. Before, a test searched the code for the
+  names of these functions, so a second name for one of them went unseen. The lists of source files in the register are gone.
+- The register has a new entry, `sccache-run`: the folder in which the local compile cache server runs. Nobody had declared it.
+- The local records of the test cache go after 30 days, those of earlier versions too. Before, only a command that nobody ran deleted them.
+
+### The developer tool: a folder that is deleted goes whole or stays whole (roadmap 1878)
+
+- A delete that was stopped half way left half a folder under its name, and the next reader took it for a whole one. Now a folder gets another name
+  first, its own with `.going` behind it, and is deleted there. The next removal of the same folder takes what a stopped one left, also when the folder itself is gone. Where the name never
+  comes back, the sweep of that place takes it: the daily `./dev disk clean`, the evictions of the caches, and each job for its socket folder.
+- On Windows a folder with an open file stays as it was, and the message says so. Before, its other files were gone.
+- The audit of the deletes lists each place that may still delete a folder where it is.
+
+### Kept build folders: each job says which build files nobody uses any more (roadmap 1879)
+
+- At the end of a day's first CI job in a build folder on the Mac or the Windows PC, the log says how many units of the folder no job used on the last
+  3 days before today on which the folder was used, and how much space they take. Days on which nobody used the folder don't count. A folder that
+  nobody uses any more goes whole after 14 days, as before. **Nothing is deleted yet:** `delete=off` in the line `target` of `conformance/ci/kept-folders.txt`.
+- With `delete=on` these units go, each one whole and its fingerprint first, so a job that is ended half way leaves a folder that cargo can use.
+- No unit goes when the marks can't be trusted: no older unit was marked lately, or a new unit was built on one without a mark. The log says which.
+- The line on what the job used of its build folder stands at the end of the job now, because both come from one reading of the folder.
+
+### Kept build folders: cargo marks what a build uses (roadmap 1714, part 2)
+
+- In a build folder that is kept (the CI jobs on the Mac and the Windows PC, the push check) cargo sets the time of each unit that a build uses, with
+  its own option `mtime-on-use`. So build output that nobody uses any more can be told from the rest. Nothing is removed yet.
+- The option is unstable, so cargo reads it only with a variable that these builds set. Tags, rehearsals and release jobs build without it. The
+  reasons, all that the variable changes and the way back are in `crates/devkit-build-sweep/src/marks.rs`. At its end such a job says in its log how many units of the folder it used and how many of
+  them it built; a job that marked no older unit says what that can mean.
+
+### The developer tool: the push and merge checks say what they could not read (roadmap 1865, part 5)
+
+- The push check, the merge check, the secrets search, the audits, the hooks and the setup print a warning with the reason for each thing they could
+  not read and go on without. Before, it counted as something that isn't there.
+- The input hash of the tool stops when a config file of cargo can't be read, and it holds a variable that isn't valid Unicode in its escaped form.
+  Both were left out, so the hash was that of other settings.
+- A pass record that can't be read is still no pass, and the push says so.
+- A secret in the environment that isn't valid Unicode is hidden in the logs too (`paddock-run`: `Secrets::of_process`). Before, it was left out of the
+  list of what to hide, and nothing said so.
+- An app whose `paddock.ci.json` can't be read gets its Windows lint in the push check. It was passed over.
+- The sweep of leftover worktrees of a push names each one it can't look at, leaves it and goes on with the others.
+- `./dev setup` sets the rights of the key file again when it can't tell who may read it.
+- `./dev merge check` stops looking for lost tests when git can't read a file of tests. It counted as a file without tests.
+- A landing's slot stays shut while it holds a file that git neither tracks nor ignores, also when nobody could list its files before the wait for CI.
+- `./dev ci verdict` says "not measured" when the server doesn't say how the rerun of a job ended that the start check had stopped. It said red.
+- Every command that reads a run's jobs gets the whole list or an error (`Client::all_jobs`, `attempt_jobs`). A list with a job missing was taken as it
+  was, so a red job that wasn't in it could go unseen. `./dev ci record-fixture` records every job of a run, no longer the first 50 only.
+- `./dev ci schedule-skip` lets the nightly run when the server has no job list of the last one. It could skip it.
+- `./dev merge check` ends with 6 (not measured) when git can't answer whether a merge leaves reverted work out, for example when its
+  `Paddock-Reland` line names a tree.
+- `./dev check secrets` is not green when gitleaks left out a file that it may not read.
+- `./dev run` says when git can't name the worktree a step runs in, or its dev-targets setting. A trial folder isn't taken from the environment when the
+  repository's own setting can't be read.
+
+### The developer tool: the run readers and the landing say what they could not read (roadmap 1865, part 4)
+
+- `./dev ci`, `./dev land` and `./dev wait` print a warning with the reason for each thing they could not read and go on without. Before, a run,
+  a log or a file that could not be read counted as one that isn't there.
+- `./dev ci dispatch --trial` stops at a ticket that it can't open. It was passed over, so a third trial could start.
+- A `./dev ci rule54` run whose running file can't be read counts as running, never as none.
+- `./dev ci triage` says when it isn't known whether a flaky test failed on the baseline too (`also_on_baseline` is `null` with `--json`).
+- `./dev ci trial-verdict` says "not measured" for a failed trial whose jobs can't be listed. It said red.
+- `./dev rules number` stops when a file of the tree can't be read. It left the file out, with the placeholders in it.
+- The push check and the landing name the state of a working tree "unknown" when git can't read a part of it. It could look like that of a clean tree.
+
+### The developer tool: a check for thrown-away errors (roadmap 1835, part 1)
+
+- Conformance C202 now reads the developer tool too, one top module after the other. A module is held by `deny(clippy::let_underscore_must_use)` at its
+  own head: then an error that is dropped in it, in one of its files too, is red. `conformance/c202.toml` names the modules that are not
+  held yet, 84 of 136 at the start. The list has to be right and gets no new name.
+- C202 also refuses `.flatten()` over the entries of a folder and `.is_ok()` or `.is_err()` of a look at the disk, in the shared crates as well. A
+  conversion of text, such as `Regex::new` or `try_into`, passes.
+- `./dev check dropped-errors --tool` looks for the forms that need the types in the developer tool; CI runs it on every system.
+- The push check has a new row, `dropped-errors <workspace>`: this look, when Rust code of `crates/` or of the tool changed. When it can't look, it is
+  "not measured" and the push stops. Before, only CI asked. The command now ends with 6 instead of 7 when it can't look.
+- C201: a file that is shipped and whose name says test is red, because many checks leave such a file out. Three were renamed:
+  `ci_setup_windows.rs`, `cmd/ci/setup_windows_tests_.rs` (the command keeps its name) and `merge_check/lost_test_check.rs`; `host_tests` is a folder now.
+- The variables of the setup tests, `PADDOCK_SETUP_*`, are declared in `paddock-ci-config`. No check had seen that they were not.
+
+### The developer tool: what deletes, ends or takes over says why it could not look (roadmap 1835, parts 2 and 3)
+
+- `./dev disk`, `./dev worktree`, `./dev health`, the tool cache and the steps of a CI job on its own machine stop taking "could not look" for an answer.
+  What would be deleted, ended or taken over stays, with the reason and a next step; one bad entry doesn't stop the others.
+- `./dev worktree clean` names a worktree that nobody can look into, and the commands that drop it when you know that no program works in it.
+- `./dev health` says when its limits, a folder's size or a record can't be read. It prunes nothing while the limits, the disk, the last start or a
+  running prune are not known.
+- `ci prune-build-folder` and `ci prune-folder` leave a folder alone when a part of it can't be read and what was read is under the cap.
+- `ci kept-clone` keeps a clone that it can't look at and builds from the work folder. Before, it made the clone again.
+- `ci isolation pattern` needs the CI home: without it nobody can tell whether the pattern would also end the holder of the job's slot.
+- `./dev` no longer hides what the tool says when it sweeps its holds or checks the hash of a tool that was downloaded or built.
+
 ### A CI step names its tests that could not look, and a push runs more of the source audits (roadmap 1849 and 1848)
 
 - `./dev ci run <project> <phase>` in a CI job now names each test that could not look, with its reason, as `./dev ci step --kind test` does. Such a
@@ -19,13 +365,14 @@ Conventional Commits; one semver tag for the whole repo.
 - A new test file of `tests/it` that reads the repository, makes no folder and starts no program is refused until the profile has it. What this
   check does not see stands at `only_reads_the_tree`: an audit beside other tests, for example, still has to be named by hand.
 
-### The known hole in zbus 5 is repaired in our lock files, and accepted until RustSec's list says so (roadmap 1847)
+### The known holes in zbus 5 are repaired in our lock files (roadmap 1847, 1887 and 1953)
 
-- `zbus` 5.19.1 in every lock file that had 5.19.0 (`crates`, Debrief, Dyno and its fuzz tests, Pitcrew, Pitwall, Spotter, the Shell demo). On Linux, a message on
-  D-Bus could cut a program off from it until the program restarted (RUSTSEC-2026-0724); nothing was read or changed.
-- `deny.toml` of these seven workspaces accepts RUSTSEC-2026-0724, by the user decision of 28 December 2026 (roadmap 1847), only until RustSec's list names 5.19.1
-  as repaired (advisory-db PR 3841). The entry then turns the audit red and is removed: `unused-ignored-advisory = "deny"`. Every other known hole, in zbus too,
-  still turns the audit red.
+- `zbus` 5.19.2 and `zvariant` 5.15.2 in every lock file (`crates`, Debrief, Dyno and its fuzz tests, Pitcrew, Pitwall, Spotter). On Linux, a message on
+  D-Bus could cut a program off from it until the program restarted (RUSTSEC-2026-0724, repaired in 5.19.1), cut it off or use up its memory
+  (RUSTSEC-2026-0740), or make `zvariant` stop the program or use up its memory (RUSTSEC-2026-0741); nothing was read or changed.
+- No `deny.toml` accepts a known hole. For one day those of these seven workspaces accepted RUSTSEC-2026-0724, because RustSec's list didn't name 5.19.1 as
+  repaired yet. It does since 28 December 2026: the entries turned the nightly's audit red, as planned, and are removed. `unused-ignored-advisory = "deny"` stays for
+  the next exception.
 - `field-offset` 0.3.8 in place of 0.3.6, which was withdrawn because safe code could keep a reference to memory that is gone. GTK uses it, only on Linux.
 - `./dev audit nightly` and `compare` name a finding that a `deny.toml` accepts, with its reason, as a warning. Before, they said nothing about it. An entry
   that is no longer needed is a finding that says to remove it. When cargo-deny counts notes that the audit can't match to an entry, the audit is not measured.
@@ -916,7 +1263,7 @@ Conventional Commits; one semver tag for the whole repo.
 - New `paddock_jobs::SingleFlight<P, S>` and `Answer`: one lock holds the start of a loop, a request that meets a running loop (kept, newest
   payload `P` wins) and the decision to end or to run once more, so a request cannot arrive between the loop's last look and its end.
   `ask` starts or remembers; `ask_with(request, rule)` takes a pure rule over the state `S` and `running` (a rule that refuses comes before the
-  one that remembers, in one hold: ADR NEW-guard-order); `end` / `end_with` decide the end; `abandon` frees the guard when the loop's thread did
+  one that remembers, in one hold: ADR 0135); `end` / `end_with` decide the end; `abandon` frees the guard when the loop's thread did
   not start. Tests: every order of requests and pass boundaries, with the two-step end as a positive control.
 
 ### `paddock-proc` (Windows): a process that ended while a handle to it is open is `Gone` (ER-21; nightly 9578, CI run 11747)

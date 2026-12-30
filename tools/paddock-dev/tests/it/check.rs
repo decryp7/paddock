@@ -162,6 +162,21 @@ fn a_tree_reports_the_listing_and_every_file_it_reads_once() {
     assert_eq!(ticks.get(), 3, "two files read from disk, the repeat served from the cache");
 }
 
+/// The mask of `text` as JavaScript's twin writes it: there a character counts UTF-16 units, here bytes.
+fn mask_as_in_js(text: &str) -> String {
+    let masked = mask_rust(text);
+    assert_eq!(masked.len(), text.len(), "a blank for each byte");
+    let mut out = String::with_capacity(text.len());
+    for (i, c) in text.char_indices() {
+        if masked[i..].starts_with(c) {
+            out.push(c);
+        } else {
+            out.extend(std::iter::repeat_n(' ', c.len_utf16()));
+        }
+    }
+    out
+}
+
 #[test]
 fn fixture_masks_equal_the_recorded_js_masks() {
     let want = read_json(&fixtures().join("masked.json"));
@@ -169,7 +184,7 @@ fn fixture_masks_equal_the_recorded_js_masks() {
     let mut n = 0;
     for (rel, masked) in want.as_object().unwrap() {
         let text = String::from_utf8_lossy(&std::fs::read(tree.path().join(rel)).unwrap()).into_owned();
-        assert_eq!(mask_rust(&text), masked.as_str().unwrap(), "{rel}");
+        assert_eq!(mask_as_in_js(&text), masked.as_str().unwrap(), "{rel}");
         n += 1;
     }
     assert!(n >= 14, "{n} cases masked");
@@ -329,7 +344,7 @@ files.forEach((f, i) => { writeFileSync(join(process.env.RT5_OUT, `${i}.txt`), m
         for (i, f) in files.iter().enumerate() {
             let text = String::from_utf8_lossy(&std::fs::read(root.join(f)).unwrap()).into_owned();
             let want = std::fs::read(out.path().join(format!("{i}.txt"))).unwrap();
-            if mask_rust(&text).as_bytes() != want.as_slice() {
+            if mask_as_in_js(&text).as_bytes() != want.as_slice() {
                 differ.push(f.clone());
             }
             progress.tick();
@@ -1087,6 +1102,19 @@ fn a_scoped_run_over_the_baseline_catches_growth_and_reports_stale_as_not_measur
     assert!(baseline_findings(&r).is_empty());
 }
 
+/// The annotation of a run that could not read a file points at that file, not at nothing.
+#[test]
+fn a_file_that_cannot_be_read_is_where_the_finding_points() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("bad.rs"), [b'a', 0xff]).unwrap();
+    let mut o = options(d.path());
+    o.only = Some(vec!["C39".into()]);
+    let r = run_checks_in(&Tree::open(d.path()), &o, &registry()).unwrap();
+    let files: Vec<&str> = r.findings.iter().map(|f| f.file.as_str()).collect();
+    assert_eq!(files, ["bad.rs"], "{:?}", r.findings);
+    assert!(r.text().contains("::error file=bad.rs,line=1::"), "{}", r.text());
+}
+
 #[test]
 fn an_invalid_baseline_fails_closed_with_one_error_on_both_hosts() {
     let tree = materialize();
@@ -1195,4 +1223,140 @@ fn the_shared_file_list_is_what_git_tracks_and_untracked_files_come_by_a_second_
     );
     let named = lister_run(Some(vec!["u/c.rs".into()]), d.path());
     assert_eq!(named, vec![pair("u/c.rs", "tracked")], "a --files run reads the file it names");
+
+    // The run says which new file it left out (roadmap 1892), never the ignored one, and nothing once git knows the file.
+    let left_out = |files: Option<Vec<String>>| {
+        let mut o = options(d.path());
+        o.only = None;
+        o.files = files;
+        let registry: Vec<Box<dyn Check>> = vec![Box::new(Lister)];
+        run_checks_in(&Tree::open(d.path()), &o, &registry).unwrap()
+    };
+    let r = left_out(None);
+    let line = r.left_out().unwrap();
+    assert!(
+        line.starts_with("::warning::1 new file(s) not checked, because git doesn't track them yet: u/c.rs. Next: `git -C "),
+        "{line}"
+    );
+    assert!(r.text().ends_with(&line) && r.json()["newFiles"] == serde_json::json!(["u/c.rs"]));
+    assert_eq!(
+        left_out(Some(vec!["t/a.rs".into()])).left_out(),
+        None,
+        "a --files run was asked for no other file"
+    );
+    let conformance = || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let argv = ["--root", d.path().to_str().unwrap(), "--app", "x", "--only", "C57"].map(String::from);
+        paddock_dev::check::conformance::run(&argv, &mut out, &mut err, &|_| None, false);
+        String::from_utf8(err).unwrap()
+    };
+    assert!(conformance().contains(&line), "{}", conformance());
+    git(d.path(), &["add", "-N", "u/c.rs"]);
+    assert_eq!(left_out(None).left_out(), None);
+    assert!(!conformance().contains("new file(s)"));
+    assert!(lister_run(None, d.path()).contains(&pair("u/c.rs", "tracked")));
+
+    // Odd names: one that looks like a switch, one with a comma, and a link, which no check's tree holds. The named step takes them all.
+    for name in ["-n.rs", "it's, too.rs"] {
+        std::fs::write(d.path().join(name), "x").unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("t/a.rs", d.path().join("link.rs")).unwrap();
+    let want: &[&str] = if cfg!(unix) {
+        &["-n.rs", "\"it's, too.rs\"", "link.rs"]
+    } else {
+        &["-n.rs", "\"it's, too.rs\""]
+    };
+    let r = left_out(None);
+    let line = r.left_out().unwrap();
+    assert!(line.contains(&format!(": {}. Next: `git -C ", want.join(", "))), "{line}");
+    assert!(line.contains(" add -N -- <file>`"), "a name that begins with a dash: {line}");
+    let mut add = vec!["-C", d.path().to_str().unwrap(), "add", "-N", "--"];
+    add.extend(r.new_files.iter().map(String::as_str));
+    git(d.path(), &add);
+    assert_eq!(left_out(None).left_out(), None);
+}
+
+/// Every check, as its id and rule number: the ones of this tool, and the ones that are still JavaScript.
+fn rule_numbers() -> Vec<(String, u32)> {
+    let mut all: Vec<(String, u32)> = registry().iter().map(|c| (c.id().to_string(), c.rule())).collect();
+    let rule = regex::Regex::new(r"\b(?:rule: |RULE = )(\d+)").unwrap();
+    for file in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/src/checks")).unwrap() {
+        let file = file.unwrap();
+        let name = file.file_name().into_string().unwrap();
+        let Some((id, _)) = name.split_once('-').filter(|(id, _)| id.starts_with('C')) else {
+            continue;
+        };
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        let before = all.len();
+        all.extend(rule.captures_iter(&text).map(|c| (id.to_string(), c[1].parse().unwrap())));
+        assert!(
+            all.len() > before,
+            "{name} names its rule number in a way that this test does not read"
+        );
+    }
+    all
+}
+
+/// Checks whose rule number stands for no rule of `rules` (0: the check belongs to none), and the rules that say "no check yet" and don't name a
+/// check that carries their number.
+fn wrong_rule_numbers(checks: &[(String, u32)], rules: &str) -> Vec<String> {
+    let rules = paddock_dev::rules_number::numbered(rules);
+    let named = |text: &str, id: &str| text.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == id);
+    let wrong = checks.iter().filter(|(_, n)| *n != 0).filter_map(|(id, n)| match rules.get(n) {
+        None => Some(format!("{id}: docs/rules.md has no rule {n}")),
+        Some(text) if text.contains("no check yet") && !named(text, id) => Some(format!(
+            "rule {n} says \"no check yet\" and does not name {id}, which has its number"
+        )),
+        Some(_) => None,
+    });
+    wrong.collect()
+}
+
+/// C201 printed "rule 852" (the number of a decision) and C186 "rule 62" (a rule of the playbook), and rule 49 said nothing of its two checks.
+#[test]
+fn every_rule_number_that_a_check_prints_is_a_rule_and_that_rule_knows_the_check() {
+    let sample = "1. **One.** text\n2. **Two.** Check: no check yet; C5 sees a part.\n";
+    let of = |all: &[(&str, u32)]| wrong_rule_numbers(&all.iter().map(|(id, n)| (id.to_string(), *n)).collect::<Vec<_>>(), sample);
+    assert_eq!(of(&[("C1", 1), ("C2", 0), ("C5", 2)]), Vec::<String>::new());
+    assert_eq!(of(&[("C201", 852), ("C6", 2)]).len(), 2, "the control");
+
+    let checks = rule_numbers();
+    assert!(checks.len() > 60, "only {} checks were read", checks.len());
+    let rules = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/rules.md")).unwrap();
+    assert!(paddock_dev::rules_number::numbered(&rules).len() > 80);
+    let wrong = wrong_rule_numbers(&checks, &rules);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A check of no rule of docs/rules.md has the number 0: `list` printed "(rule 0)" for each.
+#[test]
+fn the_list_of_checks_names_no_rule_0() {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = paddock_dev::check::conformance::run(&["list".to_string()], &mut out, &mut err, &|_| None, false);
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+    assert!(
+        registry().iter().any(|c| c.rule() == 0) && out.contains(" (rule "),
+        "the test looks at nothing"
+    );
+    assert!(!out.contains("(rule 0)"), "{out}");
+}
+
+/// A check whose title names its rule has that number in its rule field: C187 kept 0 after its rule got the number 105, and
+/// `./dev conformance --json` and every finding said "rule 0".
+#[test]
+fn a_check_whose_title_names_a_rule_has_that_number_in_its_rule_field() {
+    let mut named = 0;
+    let wrong: Vec<String> = registry()
+        .iter()
+        .filter_map(|c| {
+            let digits: String = c.title().split_once("(rule ")?.1.chars().take_while(char::is_ascii_digit).collect();
+            let rule: u32 = digits.parse().ok()?;
+            named += 1;
+            (c.rule() != rule).then(|| format!("{}: the title says rule {rule}, the field says {}", c.id(), c.rule()))
+        })
+        .collect();
+    assert!(named > 0, "no title names a rule: the test looked at nothing");
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

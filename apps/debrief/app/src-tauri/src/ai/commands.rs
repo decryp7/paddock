@@ -7,6 +7,7 @@ use super::core::{AiCore, AiStatus};
 use super::error::{AiCmdError, AiErrorCode, AiResult};
 use super::requests::{self, AiRequest};
 use super::{AiState, CHAT_EVENT};
+use crate::app::App;
 use crate::windows::{emit_to_window, CurrentWindow, WindowState};
 use debrief_ai::chat::{export_markdown, suggested_prompts, ChatContext, ChatEnv, ChatEvent, ChatHistoryRecord, ChatRecord, Envelope};
 use debrief_ai::{StoreAccess, StoreRef};
@@ -15,7 +16,6 @@ use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, Runtime};
 
 /// Lines on each side of an event used as the sample for profile, pipeline, marker and extractor proposals.
 const SAMPLE_RADIUS: usize = 30;
@@ -24,10 +24,8 @@ const MAX_ID_CHARS: usize = 64;
 
 type Ai<T> = AiResult<T>;
 
-pub(crate) fn core<R: Runtime>(app: &AppHandle<R>) -> Ai<Arc<AiCore>> {
-    app.try_state::<AiState>()
-        .map(|s| s.0.clone())
-        .ok_or_else(|| AiCmdError::unavailable("The AI assistant is not available in this build of Debrief."))
+pub(crate) fn core(app: &App) -> Ai<Arc<AiCore>> {
+    Ok(app.state::<AiState>().0.clone())
 }
 
 /// Runs `f` on the blocking pool; a panic becomes an engine error instead of taking the app down.
@@ -51,8 +49,13 @@ impl StoreAccess for WindowStore {
         match self.0.engine.store() {
             Ok(store) => f(store.as_ref()),
             Err(e) => {
-                // The store cannot start: the assistant sees no events (and says so) instead of failing the turn.
-                log::warn!("the AI sees no events: {}", e.message);
+                // The window was closed, or the store cannot start: the assistant sees no events (and says so) instead of failing the turn.
+                let level = if e.code == crate::ErrorCode::Cancelled {
+                    log::Level::Info
+                } else {
+                    log::Level::Warn
+                };
+                log::log!(level, "the AI sees no events: {}", e.message);
                 let empty = debrief_core::Workspace::new(debrief_core::Profile::default_profile())
                     .map(debrief_core::workspace::WorkspaceStore::new);
                 if let Ok(empty) = empty {
@@ -91,8 +94,7 @@ pub(super) fn sample_of(store: StoreRef<'_>, record_id: Option<u32>, sample: Opt
 
 // ---- status ----
 
-#[tauri::command]
-pub async fn ai_status<R: Runtime>(app: AppHandle<R>) -> Ai<AiStatus> {
+pub async fn ai_status(app: App) -> Ai<AiStatus> {
     Ok(core(&app)?.status())
 }
 
@@ -100,13 +102,12 @@ pub async fn ai_status<R: Runtime>(app: AppHandle<R>) -> Ai<AiStatus> {
 // Every use case runs as a background AI job (one at a time, queued FIFO): `ai_start` returns the job at once, its
 // answer is the job's result (`jobs_result`, or `jobs_wait` while a dialog shows its progress), and a notification
 // with View tells the user when it is ready. Proposals go out as the tagged `Proposal` (`"kind": "pipeline"`, ...):
-// the UI picks the evidence and the Apply action by `kind` (api contract: `Proposal` in app/src/app/ai/ai.types.ts).
+// the UI picks the evidence and the Apply action by `kind`.
 
 /// Starts a use case as a background AI job and returns its id at once. `request` is an `AiRequest` (`op`:
 /// `explain`, `summarize`, `rootCauses`, `regex`, `profile`, `pipeline`, `markers`, `extractors`, `query`,
 /// `folderSetup`); arguments are checked before anything is queued. Chat turns use `ai_chat_send`.
-#[tauri::command]
-pub async fn ai_start<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, request: Value) -> Ai<u64> {
+pub async fn ai_start(app: App, win: CurrentWindow, request: Value) -> Ai<u64> {
     let req: AiRequest = serde_json::from_value(request).map_err(|e| AiCmdError::invalid(format!("not a request: {e}")))?;
     if matches!(req, AiRequest::Chat { .. }) {
         return Err(AiCmdError::invalid("chat turns start with ai_chat_send"));
@@ -116,8 +117,7 @@ pub async fn ai_start<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, request
 
 /// Stops this window's use cases: the running ones fail with `cancelled`, the waiting ones are dropped
 /// (chat turns have their own Stop). Returns how many it cancelled now; a job already stopping is not counted again.
-#[tauri::command]
-pub async fn ai_cancel<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> Ai<usize> {
+pub async fn ai_cancel(app: App, win: CurrentWindow) -> Ai<usize> {
     core(&app)?;
     Ok(requests::cancel_use_cases(&app, win.label()))
 }
@@ -133,14 +133,12 @@ pub struct ChatEventDto {
     pub envelope: Envelope,
 }
 
-#[tauri::command]
-pub async fn ai_chat_sessions<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> Ai<Vec<SessionInfo>> {
+pub async fn ai_chat_sessions(app: App, win: CurrentWindow) -> Ai<Vec<SessionInfo>> {
     core(&app)?;
     Ok(win.ai.chats.list())
 }
 
-#[tauri::command]
-pub async fn ai_chat_new<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> Ai<SessionInfo> {
+pub async fn ai_chat_new(app: App, win: CurrentWindow) -> Ai<SessionInfo> {
     core(&app)?;
     let id = win.ai.chats.create().map_err(AiCmdError::busy)?;
     Ok(SessionInfo {
@@ -151,8 +149,7 @@ pub async fn ai_chat_new<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> A
     })
 }
 
-#[tauri::command]
-pub async fn ai_chat_get<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, session_id: String) -> Ai<ChatRecord> {
+pub async fn ai_chat_get(app: App, win: CurrentWindow, session_id: String) -> Ai<ChatRecord> {
     core(&app)?;
     win.ai
         .chats
@@ -160,8 +157,7 @@ pub async fn ai_chat_get<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, sess
         .ok_or_else(|| AiCmdError::not_found("this chat no longer exists"))
 }
 
-#[tauri::command]
-pub async fn ai_chat_delete<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, session_id: String) -> Ai<bool> {
+pub async fn ai_chat_delete(app: App, win: CurrentWindow, session_id: String) -> Ai<bool> {
     core(&app)?;
     // The chat's browser access, pages and waiting approvals end with it.
     crate::browser::forget_chat(&app, win.label(), &session_id);
@@ -169,7 +165,7 @@ pub async fn ai_chat_delete<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, s
 }
 
 /// Streams a chat's events to its window.
-pub(crate) fn chat_emitter<R: Runtime>(app: &AppHandle<R>, label: &str) -> Emit {
+pub(crate) fn chat_emitter(app: &App, label: &str) -> Emit {
     let (a, label) = (app.clone(), label.to_string());
     Arc::new(move |sid: &str, env: &Envelope| {
         emit_to_window(
@@ -188,9 +184,8 @@ pub(crate) fn chat_emitter<R: Runtime>(app: &AppHandle<R>, label: &str) -> Emit 
 /// events to this window once the job runs (while it waits, the Jobs pane shows its place in the queue).
 /// `images` are open images (`ai_image_open`, `ai_image_paste`) shown to the model with the question; a question
 /// that asks for their related logs runs the engine's search (ADR 0025).
-#[tauri::command]
-pub async fn ai_chat_send<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn ai_chat_send(
+    app: App,
     win: CurrentWindow,
     session_id: String,
     text: String,
@@ -291,8 +286,7 @@ fn emit_error(emit: &Emit, sid: &str, message: &str) {
     emit(sid, &env);
 }
 
-#[tauri::command]
-pub async fn ai_chat_cancel<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, session_id: String) -> Ai<bool> {
+pub async fn ai_chat_cancel(app: App, win: CurrentWindow, session_id: String) -> Ai<bool> {
     core(&app)?;
     // A browser step waiting for approval is denied: nothing runs after Stop.
     crate::browser::deny_waiting(&app, win.label(), &session_id);
@@ -302,20 +296,13 @@ pub async fn ai_chat_cancel<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, s
 }
 
 /// Events after `seq` (resume after a reload); null when too old to resume (reload the chat with `ai_chat_get`).
-#[tauri::command]
-pub async fn ai_chat_events_since<R: Runtime>(
-    app: AppHandle<R>,
-    win: CurrentWindow,
-    session_id: String,
-    seq: u64,
-) -> Ai<Option<Vec<Envelope>>> {
+pub async fn ai_chat_events_since(app: App, win: CurrentWindow, session_id: String, seq: u64) -> Ai<Option<Vec<Envelope>>> {
     core(&app)?;
     Ok(win.ai.chats.events_since(&session_id, seq))
 }
 
 /// Every chat of this window, as saved in projects and sessions (`ChatHistoryRecord` v1).
-#[tauri::command]
-pub async fn ai_chat_history<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> Ai<ChatHistoryRecord> {
+pub async fn ai_chat_history(app: App, win: CurrentWindow) -> Ai<ChatHistoryRecord> {
     core(&app)?;
     Ok(win.ai.chats.history())
 }
@@ -329,8 +316,7 @@ pub struct RestoreResult {
 }
 
 /// Replaces this window's chats with saved ones (project or session); damaged or newer records give none.
-#[tauri::command]
-pub async fn ai_chat_restore<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, record: Option<Value>) -> Ai<RestoreResult> {
+pub async fn ai_chat_restore(app: App, win: CurrentWindow, record: Option<Value>) -> Ai<RestoreResult> {
     core(&app)?;
     let (history, warning) = ChatHistoryRecord::from_value(record.as_ref());
     win.ai.chats.restore(history);
@@ -368,9 +354,8 @@ pub(super) fn markdown_target(path: &str, overwrite: bool) -> Ai<PathBuf> {
     Ok(target)
 }
 
-#[tauri::command]
-pub async fn ai_chat_export_markdown<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn ai_chat_export_markdown(
+    app: App,
     win: CurrentWindow,
     session_id: String,
     path: String,
@@ -394,8 +379,7 @@ pub async fn ai_chat_export_markdown<R: Runtime>(
 }
 
 /// Starter questions for an empty chat, from the health check of the loaded logs.
-#[tauri::command]
-pub async fn ai_suggested_prompts<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> Ai<Vec<String>> {
+pub async fn ai_suggested_prompts(app: App, win: CurrentWindow) -> Ai<Vec<String>> {
     let core = core(&app)?;
     core.availability()?;
     let w = win.arc().clone();
@@ -404,8 +388,7 @@ pub async fn ai_suggested_prompts<R: Runtime>(app: AppHandle<R>, win: CurrentWin
 
 /// Opens a web source of a chat answer in the system browser. Only https links the chat actually showed
 /// (a web citation or a suggested search) are opened; anything else from the webview is refused.
-#[tauri::command]
-pub async fn ai_open_link<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, url: String) -> Ai<()> {
+pub async fn ai_open_link(app: App, win: CurrentWindow, url: String) -> Ai<()> {
     core(&app)?;
     check_link(&url)?;
     if !win.ai.chats.knows_url(&url) {

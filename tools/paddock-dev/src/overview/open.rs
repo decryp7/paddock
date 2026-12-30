@@ -3,9 +3,9 @@
 //!
 //! One question decides: did a later run for the same thing run the same job, and was it green? What is not known never settles anything.
 
-use super::facts::{Job, Known, Landing, LandingEnd, Landings, Part, Place, Run, RunState};
+use super::facts::{Job, Landing, LandingEnd, Landings, Part, Place, Run, RunState};
 use crate::runs::model::Micros;
-use paddock_run::safe::Safe;
+use crate::shown::{Known, Shown};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
@@ -45,11 +45,11 @@ pub struct OpenRun<'a> {
     /// The run.
     pub run: &'a Run,
     /// Its red jobs that no later run settled. Empty when its jobs are not known or the server lists no red one.
-    pub left: Vec<&'a Safe>,
+    pub left: Vec<&'a Shown>,
     /// Those of them that no later run had, as far as the server says: neither green nor red.
-    pub not_again: Vec<&'a Safe>,
+    pub not_again: Vec<&'a Shown>,
     /// Its red jobs that were green later, each with the run.
-    pub green: Vec<(&'a Safe, u64)>,
+    pub green: Vec<(&'a Shown, u64)>,
     /// What is not known and might settle it.
     pub doubts: Vec<Doubt<'a>>,
 }
@@ -60,7 +60,7 @@ pub struct Doubt<'a> {
     /// What it is about.
     pub about: About,
     /// Why it is not known.
-    pub why: &'a Safe,
+    pub why: &'a Shown,
 }
 
 /// What a [`Doubt`] is about.
@@ -123,7 +123,7 @@ pub fn needs_complete(runs: &[Run], landings: &Known<Landings>) -> BTreeSet<u64>
 }
 
 /// The branch that a run is about.
-pub fn branch(place: &Place) -> Option<&Safe> {
+pub fn branch(place: &Place) -> Option<&Shown> {
     match place {
         Place::Branch(b) | Place::Trial(b) => Some(b),
         Place::Tag(_) | Place::NotKnown(_) => None,
@@ -271,7 +271,7 @@ enum Settles<'a> {
     Yes,
     No,
     /// It may; why nobody knows.
-    NotKnown(&'a Safe),
+    NotKnown(&'a Shown),
 }
 
 /// Whether `l` is for the same thing as the red run `r` before it: the same workflow at the same place, and nobody gave either of them an

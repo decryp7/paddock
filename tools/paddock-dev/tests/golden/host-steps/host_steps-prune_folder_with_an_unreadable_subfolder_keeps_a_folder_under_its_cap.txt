@@ -1,7 +1,7 @@
 == call 1
 Seen {
     code: 0,
-    stdout: "",
+    stdout: "::warning::prune: whether <ROOT>/ci/build is over its cap of 100000 is not known, so it stays: <ROOT>/ci/build/locked cannot be read: Permission denied (os error 13). Next step: give this user the right to read it, or delete it by hand",
     github_env: "",
     github_path: "",
     calls: "",

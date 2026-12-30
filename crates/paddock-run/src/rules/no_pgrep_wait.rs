@@ -1,7 +1,7 @@
 //! no-pgrep-wait (ER-32): a wait loop that polls `pgrep -f`.
 //!
 //! `pgrep -f PATTERN` matches the waiting shell's own command line, so `while pgrep -f PATTERN; do sleep 5; done` never ends.
-//! Ported from `.claude/hooks/no-pgrep-wait.sh`, whose regexes are the oracle (`oracle_tests`). The shell hook matched the text
+//! What it must answer stands in the samples of the command rules (`samples.tsv`). The shell hook of before matched the text
 //! `(while|until) ... pgrep -f` with no `;` in between; this rule reads the command through [`crate::rules::loops`]: a `pgrep` with
 //! `-f` or `--full` inside the condition of a loop (the commands from the keyword up to its `do`), or in its body where the result
 //! decides the loop, or where nothing else can: the loop has no end of its own (`while true`).

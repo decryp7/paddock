@@ -21,7 +21,6 @@
 //! **Errors, blocking from day one** (ER-41), with no list of exceptions. Rust host only.
 
 use super::finding::Finding;
-use super::outcome::Outcome;
 use super::record::Precondition;
 use super::util::test_code::tests_hold;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx};
@@ -73,6 +72,7 @@ fn lets_run(ts: TokenStream, names: &BTreeSet<String>) -> bool {
         TokenTree::Literal(l) => {
             let text = l.to_string();
             text.starts_with("0o")
+                // conformance: dropped-error — a literal that is no number of this size is no mode
                 && syn::parse_str::<syn::LitInt>(&text).is_ok_and(|n| n.base10_parse::<u32>().is_ok_and(|n| n & 0o111 != 0))
         }
         TokenTree::Punct(_) => false,
@@ -233,12 +233,8 @@ impl Check for C203 {
         let mut probes = 0;
         let ours = |f: &&String| (f.starts_with("crates/") || f.starts_with("tools/")) && f.ends_with(".rs");
         for f in ctx.files().iter().filter(ours) {
-            let not_read = |line: usize, why: &str| {
-                let message = format!("the file was not looked at: {why}");
-                Finding::error("C203", RULE, f, line, message, "Repair the file.").with_outcome(Outcome::NotMeasured)
-            };
             let Some(text) = ctx.read(f) else {
-                findings.push(not_read(1, "it can't be read"));
+                findings.push(Finding::not_looked_at("C203", RULE, f, 1, "it can't be read"));
                 continue;
             };
             probes += 1;
@@ -250,7 +246,7 @@ impl Check for C203 {
                     let message = "this test writes a program in its place and lets it run only afterwards: whoever looks in between finds it half made";
                     Finding::error("C203", RULE, f, line, message, FIX)
                 })),
-                Err(why) => findings.push(not_read(why.span().start().line, &why.to_string())),
+                Err(why) => findings.push(Finding::no_rust("C203", RULE, f, &why)),
             }
         }
         CheckOutput {

@@ -1,6 +1,7 @@
 //! What a view may say when it found nothing. "None" is a claim about what was read, so it is made here only: from how many things were read and
 //! which ones could not be. With nothing read it is no "none" but "not measured" (ER-33, ER-21: a sentence that claims more than was read was
 //! written in six views). `tests/it/says_none.rs` refuses such a sentence that is written beside it.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 /// How many unread things are named; the rest are counted.
 const NAMED: usize = 5;

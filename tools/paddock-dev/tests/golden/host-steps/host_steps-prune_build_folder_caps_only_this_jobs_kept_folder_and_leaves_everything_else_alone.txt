@@ -69,7 +69,7 @@ Seen {
 == call 3
 Seen {
     code: 0,
-    stdout: "prune: <ROOT>/home/.paddock-ci/target-app-app-s1 is not a kept build folder of this job's slot (target-<name>-<slot> in the CI home); leaving it alone",
+    stdout: "prune: leaving <ROOT>/home/.paddock-ci/target-app-app-s1 alone: ::error::job-isolation: this job holds no slot: run the job-isolation action before any step that uses a kept folder",
     github_env: "",
     github_path: "",
     calls: "",

@@ -19,10 +19,12 @@
 //! The reader is `conformance/ci/dev-tool-cache.sh store-restore` (shell, because it runs before any `./dev` exists). Both read the
 //! one layout above. Nothing here fails the job: a store that cannot be written is one `::warning::` and the Actions cache stays
 //! the fallback.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::safe_remove;
 use clap::{Args, Subcommand};
 use paddock_ci_config::settings::PADDOCK_DEV_TOOL_STORE;
+use paddock_cli::{note, print};
 use paddock_env::{There, there};
 use paddock_proc::waiting_lock::{LockWait, NamedLock};
 use std::fs;
@@ -144,11 +146,20 @@ fn writer_lock(store: &Path, at_most: Option<Duration>, owner: &str) -> Result<N
 }
 
 /// Removes `target` below `store` through the one deleting path of `tools/` (`safe_remove`, tests/it/safe_remove_lint.rs): strictly
-/// under the store, no link on the way. True when it is gone.
-fn rm(store: &Path, target: &Path) -> bool {
+/// under the store, no link on the way. True when it is gone; `say` hears why something stays.
+fn rm(store: &Path, target: &Path, say: &mut dyn FnMut(String)) -> bool {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    safe_remove::remove_in_mount(store, target, home.as_deref()).is_ok()
+    match safe_remove::remove_in_mount(store, target, home.as_deref()) {
+        Ok(_) => true,
+        Err(why) => {
+            say(format!("{} stays: {why}. {NEXT}", target.display()));
+            false
+        }
+    }
 }
+
+/// What to do about something in the store that the eviction can't read or remove.
+const NEXT: &str = "Next step: give the runner's user the right to it, or delete it by hand";
 
 fn copy_entry(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir(to)?;
@@ -201,10 +212,11 @@ pub fn publish(store: &Path, hash: &str, from: &Path, replace: bool, limits: Lim
         touch(&entry);
         return Ok(Published::Present);
     }
+    let mut say = |line: String| eprintln!("::warning::dev-tool-store: {line}");
     let tmp = store.join(format!(".tmp-{hash}-{}", std::process::id()));
-    rm(store, &tmp);
+    rm(store, &tmp, &mut say);
     copy_entry(from, &tmp).map_err(|e| {
-        rm(store, &tmp);
+        rm(store, &tmp, &mut say);
         format!("cannot copy the tool into {}: {e}", tmp.display())
     })?;
     let gone = store.join(format!(".gone-{hash}-{}", std::process::id()));
@@ -214,17 +226,15 @@ pub fn publish(store: &Path, hash: &str, from: &Path, replace: bool, limits: Lim
     }
     // conformance: write-atomic — a whole folder is published by renaming its staging copy into place, not a file written in one piece
     fs::rename(&tmp, &entry).map_err(|e| {
-        rm(store, &tmp);
+        rm(store, &tmp, &mut say);
         format!("cannot put the entry {} in place: {e}", entry.display())
     })?;
-    rm(store, &gone);
+    rm(store, &gone, &mut say);
     let reads = Reads {
         when: &|m| m.modified(),
         size: &size_of,
     };
-    Ok(Published::Written(evict(store, &entry, limits, &reads, &mut |line| {
-        eprintln!("::warning::dev-tool-store: {line}")
-    })))
+    Ok(Published::Written(evict(store, &entry, limits, &reads, &mut say)))
 }
 
 /// How the eviction reads the time of an entry's last use and its size (a test's own ones fail).
@@ -236,7 +246,6 @@ struct Reads<'a> {
 /// Removes what the limits and the temp rule say, oldest use first, never `keep`; returns the evicted names. What cannot be read is neither
 /// old nor small: it stays, `say` names it, and the others go as if it were not there.
 fn evict(store: &Path, keep: &Path, limits: Limits, reads: &Reads<'_>, say: &mut dyn FnMut(String)) -> Vec<String> {
-    const NEXT: &str = "Next step: give the runner's user the right to read it, or delete it by hand";
     let rd = match fs::read_dir(store) {
         Ok(rd) => rd,
         Err(e) => {
@@ -253,7 +262,9 @@ fn evict(store: &Path, keep: &Path, limits: Limits, reads: &Reads<'_>, say: &mut
         // The time and the size of an entry; no size for a temp folder, `None` for what is not ours.
         let look = |e: &fs::DirEntry| -> std::io::Result<Option<(SystemTime, Option<u64>)>> {
             let name = e.file_name().to_string_lossy().into_owned();
-            let temp = name.starts_with(".tmp-") || name.starts_with(".gone-");
+            let temp = name.starts_with(".tmp-")
+                || name.starts_with(".gone-")
+                || (name.ends_with(safe_remove::GOING) && name.get(..40).is_some_and(is_hash));
             if !temp && !is_hash(&name) {
                 return Ok(None);
             }
@@ -273,7 +284,7 @@ fn evict(store: &Path, keep: &Path, limits: Limits, reads: &Reads<'_>, say: &mut
             // A temp folder of a writer that is gone (this command is the only writer, under the lock, so none is live).
             There::Yes(Some((when, None))) => {
                 if SystemTime::now().duration_since(when).is_ok_and(|age| age >= STALE_TEMP) {
-                    rm(store, &path);
+                    rm(store, &path, say);
                 }
             }
             There::Yes(Some((when, Some(size)))) => {
@@ -296,7 +307,7 @@ fn evict(store: &Path, keep: &Path, limits: Limits, reads: &Reads<'_>, say: &mut
     for (_, name, size) in entries {
         count += 1;
         bytes += size;
-        if name != keep_name && (count > limits.entries || bytes > limits.bytes) && rm(store, &store.join(&name)) {
+        if name != keep_name && (count > limits.entries || bytes > limits.bytes) && rm(store, &store.join(&name), say) {
             count -= 1;
             bytes -= size;
             evicted.push(name);
@@ -313,7 +324,7 @@ fn evict(store: &Path, keep: &Path, limits: Limits, reads: &Reads<'_>, say: &mut
     evicted
 }
 
-/// `dev ci dev-tool-store`: a CI step's contract (plain lines, `::warning::` on a problem, exit 0 always for publish).
+/// `dev ci dev-tool-store`: a CI step's contract (plain lines, `::warning::` on a problem, exit 0 also when the tool is not kept).
 pub fn run(a: &StoreArgs, env: &dyn Fn(&str) -> Option<String>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     match &a.command {
         StoreCommand::Publish(p) => {
@@ -332,36 +343,31 @@ pub fn run(a: &StoreArgs, env: &dyn Fn(&str) -> Option<String>, out: &mut dyn Wr
                 ..Limits::default()
             };
             let t0 = Instant::now();
-            match publish(&store, &p.hash, &p.from, p.replace, limits, &owner) {
-                Ok(Published::Written(ev)) => {
-                    let _ = writeln!(
-                        out,
-                        "dev-tool-store: kept {} in {} ({} ms); evicted {}",
-                        p.hash,
-                        store.display(),
-                        t0.elapsed().as_millis(),
-                        ev.len()
-                    );
-                }
-                Ok(Published::Present) => {
-                    let _ = writeln!(out, "dev-tool-store: {} is in {} already", p.hash, store.display());
-                }
-                Ok(Published::NoStore) => {
-                    let _ = writeln!(
-                        out,
-                        "dev-tool-store: not kept: {} has no mounted volume above it (the Actions cache stays the only copy). Not measured.",
-                        store.display()
-                    );
-                }
+            let done = match publish(&store, &p.hash, &p.from, p.replace, limits, &owner) {
+                Ok(Published::Written(ev)) => format!(
+                    "dev-tool-store: kept {} in {} ({} ms); evicted {}\n",
+                    p.hash,
+                    store.display(),
+                    t0.elapsed().as_millis(),
+                    ev.len()
+                ),
+                Ok(Published::Present) => format!("dev-tool-store: {} is in {} already\n", p.hash, store.display()),
+                Ok(Published::NoStore) => format!(
+                    "dev-tool-store: not kept: {} has no mounted volume above it (the Actions cache stays the only copy). Not measured.\n",
+                    store.display()
+                ),
                 Err(e) => {
-                    let _ = writeln!(
+                    note(
                         err,
-                        "::warning::dev-tool-store: the tool is not kept in {}: {e}. Next step: the Actions cache still serves it; check the /sccache volume (space, permissions).",
-                        store.display()
+                        &format!(
+                            "::warning::dev-tool-store: the tool is not kept in {}: {e}. Next step: the Actions cache still serves it; check the /sccache volume (space, permissions).",
+                            store.display()
+                        ),
                     );
+                    return 0;
                 }
-            }
-            0
+            };
+            print(out, err, &done) as i32
         }
     }
 }
@@ -390,6 +396,27 @@ mod tests {
             bytes: 10_000,
             lock_wait: Some(Duration::ZERO),
         }
+    }
+
+    #[test]
+    fn what_cannot_be_removed_stays_and_is_named_with_its_reason() {
+        let d = tempfile::tempdir().unwrap();
+        let store = paddock_env::winpath::real(d.path()).unwrap().join("store");
+        fs::create_dir(&store).unwrap();
+        let mut said = Vec::new();
+        assert!(
+            !rm(&store, &store, &mut |line| said.push(line)),
+            "the store itself is never removed"
+        );
+        assert!(
+            said[0].contains(&format!("{} stays: ", store.display())) && said[0].contains("Next step"),
+            "{said:?}"
+        );
+        assert!(
+            rm(&store, &store.join("none"), &mut |line| said.push(line)),
+            "what isn't there is gone"
+        );
+        assert_eq!(said.len(), 1);
     }
 
     #[test]
@@ -596,6 +623,10 @@ mod tests {
             &store.join(format!(".tmp-{H2}-1")),
             SystemTime::now() - Duration::from_secs(2 * 24 * 3600),
         );
+        // What an eviction that was stopped left.
+        let rest = store.join(format!("{H3}.going"));
+        fs::create_dir(&rest).unwrap();
+        paddock_testkit::file_time::set_folder_time(&rest, SystemTime::now() - Duration::from_secs(2 * 24 * 3600));
         fs::create_dir(store.join(format!(".tmp-{H3}-1"))).unwrap();
         publish(&store, H2, &from, false, lim(), "o").unwrap();
         assert!(
@@ -606,6 +637,7 @@ mod tests {
             !store.join(format!(".tmp-{H2}-1")).try_exists().unwrap(),
             "a day-old temp folder goes"
         );
+        assert!(!rest.try_exists().unwrap(), "the rest of an eviction goes");
         assert!(
             store.join(format!(".tmp-{H3}-1")).try_exists().unwrap(),
             "a young temp folder stays"

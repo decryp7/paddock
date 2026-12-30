@@ -236,6 +236,7 @@ fn a_landing_start_without_an_end_is_not_measured_and_runs_to_the_last_event() {
             start: 1,
             end: Some(5),
             outcome: Some("ok".into()),
+            on_run: None,
             detail: None,
         },
         LandingSpan {
@@ -244,6 +245,7 @@ fn a_landing_start_without_an_end_is_not_measured_and_runs_to_the_last_event() {
             start: 5,
             end: None,
             outcome: None,
+            on_run: None,
             detail: None,
         },
     ];
@@ -253,6 +255,7 @@ fn a_landing_start_without_an_end_is_not_measured_and_runs_to_the_last_event() {
         Landing::Found {
             spans: &spans,
             last: Some(40),
+            damaged: 0,
         },
         NOW,
     );
@@ -282,8 +285,22 @@ fn an_event_file_gives_its_steps_and_is_found_by_the_run_it_waited_on() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("land-1")).unwrap();
     std::fs::write(dir.path().join("land-1").join("events.clef"), &text).unwrap();
-    assert!(landing_events::find(dir.path(), 11206).is_some());
-    assert!(landing_events::find(dir.path(), 5).is_none());
+    assert!(landing_events::find(dir.path(), 11206).unwrap().is_some());
+    // "None names it" only when every line of every file was read.
+    let why = landing_events::find(dir.path(), 5).unwrap_err();
+    assert!(why.starts_with("1 of its lines in ") && why.contains("land-1"), "{why}");
+    std::fs::write(dir.path().join("land-1").join("events.clef"), text.replace("not json", "")).unwrap();
+    std::fs::create_dir(dir.path().join("a-dry-run")).unwrap();
+    std::fs::write(dir.path().join("a-file"), "").unwrap();
+    assert_eq!(landing_events::find(dir.path(), 5), Ok(None));
+    assert_eq!(landing_events::find(&dir.path().join("never"), 5), Ok(None));
+    std::fs::create_dir_all(dir.path().join("land-2").join("events.clef")).unwrap();
+    let why = landing_events::find(dir.path(), 5).unwrap_err();
+    assert!(why.contains("land-2") && why.contains("cannot be read"), "{why}");
+    assert!(
+        landing_events::find(dir.path(), 11206).unwrap().is_some(),
+        "the one that names it is the answer"
+    );
 }
 
 #[test]
@@ -295,6 +312,7 @@ fn each_branch_of_a_landing_has_one_answer() {
         start: 0,
         end: Some(1),
         outcome: Some("ok".into()),
+        on_run: None,
         detail: None,
     };
     let steps = |over: &[(&str, &str)], damaged| Steps {
@@ -353,6 +371,46 @@ fn each_branch_of_a_landing_has_one_answer() {
         let want: Vec<_> = ["a", "b"].map(String::from).into_iter().zip(want).collect();
         assert_eq!(got, want, "{said:?} {recorded:?} {damaged} {runs:?}");
     }
+}
+
+/// A landing file that cannot be read is no proof that no landing waited: the timeline says which one it is.
+#[test]
+fn a_landing_file_that_cannot_be_read_is_named_in_the_timeline() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/green-full-v3");
+    let land = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(land.path().join("land-9").join("events.clef")).unwrap();
+    let mut fake = Fake::from_dir(&dir, "example/paddock");
+    let mut client = Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t");
+    let said = to_trace_json(&collect(&mut client, 9180, Some(land.path()), NOW).unwrap());
+    assert!(
+        said.contains("whether a landing waited for this run is not known") && said.contains("land-9"),
+        "{said}"
+    );
+}
+
+/// A landing that was ended while it wrote has its steps in the timeline, and beside them that there may have been more.
+#[test]
+fn a_landing_with_a_torn_line_is_not_drawn_as_whole() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/green-full-v3");
+    let land = tempfile::tempdir().unwrap();
+    let file = land.path().join("land-9").join("events.clef");
+    std::fs::create_dir(file.parent().unwrap()).unwrap();
+    let whole = concat!(
+        r#"{"@t":"2026-12-20T10:00:01Z","Event":"start","EventId":"a","Step":"wait","Branch":"b"}"#,
+        "\n",
+        r#"{"@t":"2026-12-20T10:00:02Z","Event":"run","Branch":"b","Run":9180}"#,
+        "\n"
+    );
+    let drawn = |text: String| {
+        std::fs::write(&file, text).unwrap();
+        let mut fake = Fake::from_dir(&dir, "example/paddock");
+        let mut client = Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t");
+        to_trace_json(&collect(&mut client, 9180, Some(land.path()), NOW).unwrap())
+    };
+    let torn = "whether the landing did more is not known: 1 line of its events cannot be read";
+    let said = drawn(format!("{whole}{{\"@t\""));
+    assert!(said.contains("wait (b)") && said.contains(torn), "{said}");
+    assert!(!drawn(whole.into()).contains("cannot be read"));
 }
 
 /// A recorded run through the real reader (`Client` over recorded replies, no network) to the trace file.
@@ -561,7 +619,7 @@ fn an_older_event_file_is_found_by_its_wait_step_and_only_the_branch_of_that_run
         landing_events::branch_of_run(&text, 1120).is_none(),
         "an id is matched whole, never as a prefix"
     );
-    let (spans, _) = landing_events::for_run(&text, 11206);
+    let spans = landing_events::for_run(&text, 11206).spans;
     assert_eq!(spans.len(), 2, "{spans:?}");
     assert!(spans.iter().all(|s| s.branch == "branch-b"));
     // The newer `Run` event names the branch the same way.

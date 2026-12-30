@@ -11,13 +11,14 @@
 //!    keys are asked for once (no echo, or two lines on stdin with `--keys-from-stdin`) only when the file holds none. It is written
 //!    with mode 0600 through a private temporary file and a rename. A key is never in the repository, a log or this output.
 //! 3. **The worktree root** (`git config --local paddock.worktreeRoot <dev-targets>/wt`): detected, or set from `--dev-targets` or a
-//!    prompt, after the folder is checked to exist and to be writable.
+//!    prompt, after the folder is checked to exist and to be writable (with one probe file, removed at once). It keeps no folder.
 //! 4. **Git hooks**: `./dev hooks install`.
 //! 5. **Verification**: the S3 probe (the one the local sccache uses), `./dev disk check` and `./dev load`.
 //!
 //! It is idempotent: a second run changes nothing. `--check` reads and verifies only and writes nothing, not even a folder.
 //! Everything outside the process (the server, the key prompt, git, the hooks, the probes) is behind [`Machine`], so a test runs the
 //! whole flow with a fake Gitea and a temporary HOME (ER-14, ER-45).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_server;
 use crate::http::Http;
@@ -252,14 +253,23 @@ fn make_private(_file: &Path) -> Result<(), String> {
 
 /// Whether others can read `file` (Unix mode bits); always false elsewhere.
 #[cfg(unix)]
-fn others_can_read(file: &Path) -> bool {
+fn others_can_read(file: &Path) -> std::io::Result<bool> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(file).is_ok_and(|m| m.permissions().mode() & 0o077 != 0)
+    Ok(std::fs::metadata(file)?.permissions().mode() & 0o077 != 0)
 }
 
 #[cfg(not(unix))]
-fn others_can_read(_file: &Path) -> bool {
-    false
+fn others_can_read(_file: &Path) -> std::io::Result<bool> {
+    Ok(false)
+}
+
+/// Why the key file `file` counts as open to others; `None`: only its owner can read it.
+fn open_to(file: &Path) -> Option<String> {
+    match others_can_read(file) {
+        Ok(false) => None,
+        Ok(true) => Some("others can read the key file".to_string()),
+        Err(e) => Some(format!("whether others can read the key file is not known: {e}")),
+    }
 }
 
 /// Why `dir` cannot be the dev-targets folder (it must exist, be a folder and be writable), or `Ok`. `probe` writes and removes one
@@ -272,7 +282,7 @@ fn validate_dev_targets(dir: &Path, probe: bool) -> Result<(), String> {
     if probe {
         let file = dir.join(format!(".paddock-setup-probe-{}", std::process::id()));
         std::fs::write(&file, b"").map_err(|e| format!("{} is not writable ({e})", dir.display()))?;
-        let _ = std::fs::remove_file(&file);
+        crate::look::done_with(&file);
     } else if meta.permissions().readonly() {
         return Err(format!("{} is not writable", dir.display()));
     }
@@ -360,13 +370,14 @@ pub fn run(o: &Options, env: &HashMap<String, String>, m: &mut dyn Machine) -> R
             }
         }
     }
-    let loose = file_exists && others_can_read(&file);
+    // One whose rights are not known counts as open: they are set again.
+    let open_to = if !file_exists { None } else { open_to(&file) };
     // A key file is written when something in it changes; one that holds nothing yet is not created for nothing.
     let will_write = apply && (settings_changed || new_keys);
     let mut write_error = None;
     if will_write {
         write_error = write_private(&file, &text).err();
-    } else if apply && loose {
+    } else if apply && open_to.is_some() {
         write_error = make_private(&file).err();
     }
     let written = will_write && write_error.is_none();
@@ -412,13 +423,9 @@ pub fn run(o: &Options, env: &HashMap<String, String>, m: &mut dyn Machine) -> R
     });
     items.push(if !file_exists && !written {
         missing("key file mode", "./dev setup", "there is no key file yet")
-    } else if loose && !apply {
-        missing(
-            "key file mode",
-            format!("chmod 600 {}", file.display()),
-            "others can read the key file",
-        )
-    } else if loose || !file_exists {
+    } else if let Some(why) = open_to.as_ref().filter(|_| !apply || write_error.is_some()) {
+        missing("key file mode", format!("chmod 600 {}", file.display()), why.clone())
+    } else if open_to.is_some() || !file_exists {
         item("key file mode", State::Done, "0600")
     } else {
         item("key file mode", State::Already, "0600")
@@ -596,14 +603,13 @@ impl Machine for RealMachine {
     }
 
     fn ask_dev_targets(&mut self) -> Option<PathBuf> {
-        use std::io::{BufRead, IsTerminal, Write};
+        use std::io::{BufRead, IsTerminal};
         if self.keys_from_stdin || !std::io::stdin().is_terminal() {
             return None;
         }
         eprint!("dev-targets folder (worktrees and build folders, on a disk with room): ");
-        let _ = std::io::stderr().flush();
         let mut line = String::new();
-        std::io::stdin().lock().read_line(&mut line).ok()?;
+        crate::log_text::or_warn(std::io::stdin().lock().read_line(&mut line), "what was typed is not known")?;
         let line = line.trim();
         (!line.is_empty()).then(|| PathBuf::from(line))
     }
@@ -666,9 +672,8 @@ impl Machine for RealMachine {
 #[cfg(unix)]
 #[allow(unsafe_code)] // termios on descriptor 0: one get, one set, one restore
 fn prompt_secret(prompt: &str) -> Result<String, String> {
-    use std::io::{BufRead, Write};
+    use std::io::BufRead;
     eprint!("{prompt}");
-    let _ = std::io::stderr().flush();
     let mut saved = std::mem::MaybeUninit::<libc::termios>::zeroed();
     // SAFETY: tcgetattr fills the struct for descriptor 0, a terminal (the caller checked); a failure leaves it unused.
     if unsafe { libc::tcgetattr(0, saved.as_mut_ptr()) } != 0 {
@@ -699,7 +704,7 @@ fn prompt_secret(_prompt: &str) -> Result<String, String> {
 /// `./dev setup`, against the real machine.
 pub fn command(a: &SetupArgs) -> Result<Report, CliError> {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let root = crate::pr::root_of(&a.root)?;
+    let root = crate::repo_root::repo_root(a.root.as_deref())?;
     let mut machine = RealMachine {
         root,
         server: a.server.clone(),
@@ -726,4 +731,19 @@ pub fn command(a: &SetupArgs) -> Result<Report, CliError> {
     });
     let report = Report::new(data, out.text.trim_end());
     Ok(if out.ok { report } else { report.with_exit(Exit::Failure) })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A key file whose rights nobody can tell counts as open, so they are set again.
+    #[test]
+    fn a_key_file_whose_rights_are_not_known_counts_as_open() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("keys");
+        write_private(&file, "").unwrap();
+        assert_eq!(open_to(&file), None, "the control");
+        assert!(open_to(&d.path().join("gone")).is_some_and(|why| why.contains("is not known")));
+    }
 }

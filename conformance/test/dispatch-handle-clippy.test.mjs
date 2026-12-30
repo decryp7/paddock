@@ -1,5 +1,5 @@
 // ER-51 (start, hold, watch, end): "a check flags a start whose handle is not kept". paddock-dev's raw dispatch
-// (ci_runs::dispatch::run) sends a workflow and returns no run; only `./dev ci dispatch` and queue::real::dispatch_held call it, each
+// (ci_runs::dispatch::run) sends a workflow and returns no run; only `./dev ci dispatch` and ci_runs::held_dispatch::post_held call it, each
 // with #[expect(clippy::disallowed_methods)], and both then find the run by its dispatch token. tools/paddock-dev/clippy.toml bans the
 // path; this is the ban's positive control (ER-33): a fixture crate with the same crate and module names, under the real entry, must
 // fail Clippy on a new caller, pass with the #[expect] or with no caller, and fail when the ban stops resolving (the #[expect]

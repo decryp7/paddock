@@ -17,7 +17,9 @@
 //!
 //! Metadata comes through [`Metadata`], so the parsing and the comparison are tested on fixtures and the real cargo only on path-only
 //! workspaces in a scratch folder (no registry).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use crate::fan_out::held;
 use crate::locks::{Kind, Runner, Target, check_all, plan, program_for};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_proc::{command, run_bounded};
@@ -301,8 +303,8 @@ impl Metadata for RealMetadata {
         crate::test_cost::charge(crate::test_cost::Class::Graph, "locks_guard::RealMetadata")?;
         let mut cmd = command(program_for(
             "cargo",
-            &std::env::var("PATH").unwrap_or_default(),
-            std::env::var("PATHEXT").ok().as_deref(),
+            &crate::process_env::var("PATH").unwrap_or_default(),
+            crate::process_env::var("PATHEXT").as_deref(),
             cfg!(windows),
         ));
         // A probe never installs a toolchain (ER-45).
@@ -367,7 +369,7 @@ pub fn measure(runner: &dyn Runner, meta: &dyn Metadata, root: &Path, tracked: &
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(t) = cargo.get(i) else { break };
                     let r = meta.metadata(&root.join(&t.dir));
-                    results.lock().unwrap_or_else(|p| p.into_inner()).push((i, r));
+                    held(&results).push((i, r));
                 }
             });
         }

@@ -394,9 +394,9 @@ fn a_push_of_the_train_tools_is_never_sent_while_gitea_answers_502() {
     // The wiring of the push to the hold, on a scripted look and a fake clock: the outcome does not depend on how fast curl starts
     // (CI run 10153, Windows: a real look at a stub was ended by its hang detector and the message named no 502). The real curl look
     // is tested against a stub server by `the_real_look_reads_the_status_of_a_stub_server`.
-    use crate::queue::real::{Child, GitTrain};
+    use crate::ci_runs::tool_clone::{Child, ToolClone};
     let dir = tempfile::tempdir().unwrap();
-    let mut g = GitTrain::for_clone(dir.path().to_path_buf(), "https://bot@gitea.invalid/o/r.git");
+    let mut g = ToolClone::for_clone(dir.path().to_path_buf(), "https://bot@gitea.invalid/o/r.git");
     g.gitea_look = gitea_answers_502;
     g.push_hold = Some(Duration::from_secs(60));
     let e = g
@@ -407,7 +407,7 @@ fn a_push_of_the_train_tools_is_never_sent_while_gitea_answers_502() {
             && e.contains("for the whole bound (1m"),
         "{e}"
     );
-    // Without a bound from the caller (the queue and member gate try again on their own turn) the push is not held at all.
+    // Without a bound from the caller the push is not held at all.
     g.push_hold = None;
     let e = g.run_git(Child::Authed, &["push", "--quiet", "origin", "HEAD:refs/heads/x"]);
     assert!(!matches!(&e, Err(m) if m.contains("push held")), "{e:?}");

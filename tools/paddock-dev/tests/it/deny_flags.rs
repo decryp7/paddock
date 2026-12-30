@@ -295,7 +295,8 @@ fn the_audit_sees_all_that_the_plain_steps_leave_to_it() {
             None => {}
         }
     }
-    assert!(folders.len() >= 8, "{folders:?}");
+    // The tool, the crates and five apps: the two demos are gone (roadmap 1706).
+    assert!(folders.len() >= 7, "{folders:?}");
     let files: Vec<String> = folders
         .iter()
         .flat_map(|f| ["Cargo.lock", "Cargo.toml", "deny.toml"].map(|n| format!("{f}/{n}")))
@@ -388,7 +389,7 @@ fn every_workflow_a_tag_starts_reaches_a_strict_deny() {
         );
     }
     assert!(
-        tag_workflows >= 7,
+        tag_workflows >= 2,
         "the scan found {tag_workflows} tag workflows; it no longer sees them (ER-33)"
     );
 }

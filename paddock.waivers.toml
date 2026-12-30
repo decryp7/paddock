@@ -1,10 +1,5 @@
 # Waivers for Paddock's own conformance run (see .gitea/workflows/ci.yml, job "conformance"). Each one stays until its finding is fixed (W003 names a waiver that waives nothing; no dates, user decision 526).
 
-[[waiver]]
-check = "C15"
-path = "ui/projects/paddock-e2e/src/*"
-reason = "the unit tests of the installed-Chrome guard must name the installed Chrome (channel and paths) to prove it is refused"
-
 # Findings in the imported apps (ADR 0014). Paddock's self-check is strict for its own shared code; the apps' gaps are
 # each app's follow-up work.
 [[waiver]]
@@ -116,16 +111,6 @@ reason = "paddock-service: the golden specs request ProcessType::Background as t
 check = "C54"
 path = "apps/dyno/crates/dyno-helper/src/install.rs"
 reason = "Dyno: the privileged helper's plist is ProcessType Background while the user waits for its actions; being checked separately (Dyno review)"
-
-[[waiver]]
-check = "C54"
-path = "apps/shell-demo/src-tauri/agent/src/lib.rs"
-reason = "shell demo: its heartbeat agent asks paddock-service for a Background, low_priority service; follows the ADR 0020 helper"
-
-[[waiver]]
-check = "C54"
-path = "apps/shell-demo/src-tauri/macos/agent.plist"
-reason = "shell demo: the heartbeat agent's plist (ProcessType Background, LowPriorityIO) as paddock-service renders it; follows the ADR 0020 helper"
 
 # Two `wip:` commits of the Debrief 1.2 branches. They will land on main as they are: history is not rewritten (no force).
 # commit-lint (the push gate) and C23 both honour these. Once the 200-commit window of C23 has moved past them (about

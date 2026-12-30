@@ -1,5 +1,5 @@
 //! The generator step of `./dev merge check` (ER-40): which generated or pinned files does this merge make stale? The paths the
-//! merge changed against its first parent (the train before it) mark the generators of `docs/generators.toml` that are due; their checks run in the
+//! merge changed against its first parent (what was there before it) mark the generators of `docs/generators.toml` that are due; their checks run in the
 //! checkout, which must be the merge result (a check reads files, not trees). A checkout that is not the result, or a registry
 //! that cannot be read, is NOT MEASURED, never a pass (ER-33).
 
@@ -60,8 +60,8 @@ pub fn run(root: &Path, git: &Git, merge: &Merge, heavy: bool, runner: &dyn Runn
     let [first, _second] = merge.parents.as_slice() else {
         return Some(unmeasured("the merge does not have two parents", "check a two-parent merge"));
     };
-    // Due-ness is what the merge changed against the train before it (the first parent), as ER-8 says: a member cut from an older
-    // train base must not make everything the train changed since then look due (train 15, 2026-11-19: 21 generators for a docs-only member).
+    // Due-ness is what the merge changed against its first parent: a branch cut from an older
+    // base must not make everything that changed since then look due (train 15, 2026-11-19: 21 generators for a docs-only member).
     let changed = git.changed_paths(first, &merge.tree);
     let changed = match changed {
         Ok(c) => c,
@@ -72,9 +72,8 @@ pub fn run(root: &Path, git: &Git, merge: &Merge, heavy: bool, runner: &dyn Runn
             ));
         }
     };
-    // A heavy generator (it builds a workspace: minutes, and again for every merge of a train) is deferred to the one
-    // `./dev gen check --base origin/main` that runs beside the member gate: its due set is the union of every merge's, so nothing a merge
-    // made due is left unchecked, and a stale file there still names its generator and inputs (ER-36, ER-20; docs/benchmarks.md).
+    // A heavy generator (it builds a workspace: minutes, and again for every merge) is deferred to the row `goldens` of the push
+    // and the landing: its due set is the union of every merge's, so nothing a merge made due is left unchecked, and a stale file there still names its generator and inputs (ER-36, ER-20; docs/benchmarks.md).
     let due = reg.due(&changed);
     let deferred: Vec<String> = if heavy {
         Vec::new()
@@ -106,7 +105,7 @@ pub fn run(root: &Path, git: &Git, merge: &Merge, heavy: bool, runner: &dyn Runn
     };
     if !deferred.is_empty() {
         step.text.push(format!(
-            "gen check: deferred, heavy ({}): not run in this merge check. The final `./dev gen check --base origin/main` runs them once on the train (or pass --heavy-generators to run them here).",
+            "gen check: deferred, heavy ({}): not run in this merge check. The row `goldens` of the push and the landing runs them, and so does `./dev gen check --base origin/main` (or pass --heavy-generators to run them here).",
             deferred.join(", ")
         ));
         step.data["deferred"] = json!(deferred);
@@ -115,7 +114,7 @@ pub fn run(root: &Path, git: &Git, merge: &Merge, heavy: bool, runner: &dyn Runn
 }
 
 /// Why the checkout is not the merge result, and the next step: `None` when HEAD's tree is the merge's and nothing tracked is
-/// modified. A check that reads files (the generator checks, the member gate) is meaningless on any other checkout (ER-33).
+/// modified. A check that reads files (the generator checks) is meaningless on any other checkout (ER-33).
 pub(super) fn checkout_problem(git: &Git, merge: &Merge) -> Option<(String, String)> {
     let head_tree = match git.text(&["rev-parse", "HEAD^{tree}"]) {
         Ok(t) => t.trim().to_string(),
@@ -129,7 +128,7 @@ pub(super) fn checkout_problem(git: &Git, merge: &Merge) -> Option<(String, Stri
     if head_tree != merge.tree {
         return Some((
             "the checkout is not the merge result (its HEAD tree differs from the merge's)".into(),
-            "check out the merge commit in this worktree (the integrator's), then run it again; or pass --no-generators / leave out --gates to skip the step on purpose".into(),
+            "check out the merge commit in this worktree, then run it again; or pass --no-generators to skip the step on purpose".into(),
         ));
     }
     match git.text(&["status", "--porcelain", "--untracked-files=no"]) {

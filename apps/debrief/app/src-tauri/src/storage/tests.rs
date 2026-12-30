@@ -12,9 +12,9 @@ fn log_folders(d: &std::path::Path) -> Folders {
         log: Some(d.join("logs")),
         active_log: Some(d.join("logs").join("debrief.2026-10-18.log")),
         session_start: None,
-        main_instance: true,
-        previous_crash: false,
-        bundle_sources: Ok(Vec::new()),
+        main_instance: Some(true),
+        previous_crash: Some(false),
+        bundle_sources: Ok(Vec::new().into()),
     }
 }
 
@@ -142,7 +142,7 @@ fn the_message_line_says_what_was_freed_and_what_stayed() {
 }
 
 /// A data folder with the store of a process that is gone, which the saved session `w-5` names. `damage` changes the session's file.
-fn data_with_a_named_store(name: &str, damage: impl Fn(&std::path::Path)) -> (TempDir, crate::lifecycle::Lifecycle, PathBuf) {
+fn data_with_a_named_store(name: &str, damage: impl Fn(&std::path::Path)) -> (TempDir, Lifecycle, PathBuf) {
     let d = TempDir::new(name);
     let store = d.0.join("stores").join("w-5-4294967294-1");
     std::fs::create_dir_all(&store).unwrap();
@@ -156,7 +156,7 @@ fn data_with_a_named_store(name: &str, damage: impl Fn(&std::path::Path)) -> (Te
     };
     let saved = crate::lifecycle::SessionStore::new(d.0.clone()).save("w-5", &project).unwrap();
     damage(&saved);
-    let life = crate::lifecycle::Lifecycle::begin(Some(d.0.clone()), false);
+    let life = Lifecycle::begin(Some(d.0.clone()), false);
     (d, life, store)
 }
 
@@ -186,7 +186,6 @@ fn no_bundle_is_cleared_while_a_saved_session_cannot_be_read() {
 /// Through the app's own state: what the clean-up of bundles is given.
 #[test]
 fn the_clean_up_of_bundles_is_given_what_the_saved_sessions_open() {
-    use tauri::Manager as _;
     let sources = |damage: fn(&std::path::Path)| {
         let d = TempDir::new("storage-sources");
         let project = debrief_core::project::ProjectFile {
@@ -197,14 +196,21 @@ fn the_clean_up_of_bundles_is_given_what_the_saved_sessions_open() {
             ..Default::default()
         };
         damage(&crate::lifecycle::SessionStore::new(d.0.clone()).save("w-5", &project).unwrap());
-        let app = test_app_with_commands(None);
-        assert!(app.manage(crate::lifecycle::Lifecycle::begin(Some(d.0.clone()), false)));
+        let life = Lifecycle::begin(Some(d.0.clone()), false);
+        let app = crate::test_support::test_app_with(None, |p| p.lifecycle = life);
         (d.0.join("a.log"), folders(app.handle()).bundle_sources)
     };
     let (named, given) = sources(|_| {});
-    assert_eq!(given, Ok(vec![named]));
+    assert_eq!(given, Ok(vec![named].into()));
     let (_, unread) = sources(damaged);
     assert!(unread.unwrap_err().to_string().contains("w-5"));
+}
+
+/// [`clean_stores_at_start`], until its thread has ended: before that a store is there whatever the clean-up does.
+fn cleaned_at_start(config: Option<PathBuf>, root: &std::path::Path, life: &Lifecycle) {
+    if let Some(started) = clean_stores_at_start(config, root, life) {
+        started.join().unwrap();
+    }
 }
 
 fn damaged(file: &std::path::Path) {
@@ -224,7 +230,7 @@ fn a_start_removes_no_store_while_a_saved_session_cannot_be_read() {
         ("storage-start-unread", unreadable),
     ] {
         let (d, life, store) = data_with_a_named_store(name, damage);
-        clean_stores_at_start(None, &d.0.join("stores"), life.session_stores());
+        cleaned_at_start(None, &d.0.join("stores"), &life);
         assert!(store.try_exists().unwrap(), "{name}: the session that could not be read needs it");
     }
 }
@@ -234,9 +240,37 @@ fn a_start_removes_the_stores_no_saved_session_names() {
     let (d, life, store) = data_with_a_named_store("storage-start", |_| {});
     let left = d.0.join("stores").join("w-6-4294967294-1");
     std::fs::create_dir_all(&left).unwrap();
-    clean_stores_at_start(None, &d.0.join("stores"), life.session_stores());
+    cleaned_at_start(None, &d.0.join("stores"), &life);
     assert!(store.try_exists().unwrap(), "named by the session");
     assert!(!left.try_exists().unwrap(), "named by nobody");
+}
+
+/// When its store can't be reopened, a session goes on in a new one, and what the user pasted stays in the old one as its source.
+#[test]
+fn a_store_stays_while_a_saved_session_reads_text_that_was_pasted_into_it() {
+    let d = TempDir::new("storage-pasted");
+    let root = d.0.join("stores");
+    let [old, new, left] = ["w-5-4294967294-1", "w-5-4294967294-2", "w-6-4294967294-1"].map(|name| root.join(name));
+    let pasted = old.join(debrief_core::paste::PASTE_DIR).join("notes.log");
+    for file in [&pasted, &new.join("data.duckdb"), &left.join("data.duckdb")] {
+        write(file, 10);
+    }
+    let project = debrief_core::project::ProjectFile {
+        version: 1,
+        name: "saved".into(),
+        sources: vec![pasted.to_string_lossy().into_owned()],
+        profile: "name = 'x'".into(),
+        store: Some(new.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    crate::lifecycle::SessionStore::new(d.0.clone()).save("w-5", &project).unwrap();
+    let life = Lifecycle::begin(Some(d.0.clone()), false);
+    cleaned_at_start(None, &root, &life);
+    assert!(pasted.try_exists().unwrap(), "the session reads it");
+    assert!(new.try_exists().unwrap(), "the session's store");
+    assert!(!left.try_exists().unwrap(), "needed by nobody");
+    let by_hand = clear_stores(&root, life.session_stores(), &["w-5-4294967294-1".to_string()]);
+    assert!(by_hand.removed.is_empty() && pasted.try_exists().unwrap(), "{by_hand:?}");
 }
 
 /// The way out: the user's own clean-up names the session that is in the way, and without it the store goes.
@@ -245,11 +279,11 @@ fn a_clean_up_keeps_the_stores_and_names_the_session_that_cannot_be_read() {
     let (d, life, store) = data_with_a_named_store("storage-clean-up", damaged);
     let root = d.0.join("stores");
     let ids = [store.file_name().unwrap().to_str().unwrap().to_string()];
-    let clear = |kept: &Result<Vec<PathBuf>, SessionUnread>| {
+    let clear = |kept: &Result<NeededStores, SessionUnread>| {
         let needs = stores::Needs {
             root: &root,
-            open: &[],
-            kept: kept.as_deref(),
+            open: Some(&[]),
+            kept: kept.as_ref(),
             alive: &process_alive,
         };
         stores::clear(&needs, &ids, &AtomicBool::new(false))
@@ -262,4 +296,89 @@ fn a_clean_up_keeps_the_stores_and_names_the_session_that_cannot_be_read() {
         std::fs::remove_dir_all(d.0.join(folder)).unwrap();
     }
     assert_eq!(clear(&life.session_stores()).removed, ids);
+}
+
+/// Clears `ids` as a click does, given what the saved sessions need.
+fn clear_stores(root: &std::path::Path, kept: Result<NeededStores, SessionUnread>, ids: &[String]) -> stores::StoreClearResult {
+    let needs = stores::Needs {
+        root,
+        open: Some(&[]),
+        kept: kept.as_ref(),
+        alive: &process_alive,
+    };
+    stores::clear(&needs, ids, &AtomicBool::new(false))
+}
+
+/// A second Debrief beside the main one has sessions of its own and shares the stores folder: neither its start, nor the automatic
+/// clean-up, nor a click removes what a session of the main one names.
+#[test]
+fn a_separate_instance_removes_no_store() {
+    use crate::lifecycle::InstanceScope;
+    let (d, main, store) = data_with_a_named_store("storage-separate", |_| {});
+    let root = d.0.join("stores");
+    // Named by no process and unused for long: what the automatic clean-up takes.
+    let old = root.join("old-store");
+    std::fs::create_dir(&old).unwrap();
+    let long_ago = SystemTime::now() - Duration::from_secs(3 * 24 * 3600);
+    crate::app_dirs::set_folder_mtime(&old, long_ago).unwrap();
+    let config = d.0.join("config");
+    crate::config_store::ConfigStore::new(Some(config.clone()))
+        .save(POLICY_FILE, POLICY_VERSION, &stores::StoragePolicy { auto_clean_days: 1 })
+        .unwrap();
+    let ids = [store.file_name().unwrap().to_str().unwrap().to_string(), "old-store".into()];
+
+    let second = Lifecycle::begin_in(Some(d.0.clone()), false, InstanceScope::Separate);
+    let by_hand = clear_stores(&root, second.session_stores(), &ids);
+    cleaned_at_start(Some(config.clone()), &root, &second);
+    let left = [store.try_exists().unwrap(), old.try_exists().unwrap()];
+    assert_eq!(
+        (left, by_hand.removed.len()),
+        ([true, true], 0),
+        "a session of the main instance may name them: {by_hand:?}"
+    );
+    for kept in &by_hand.skipped {
+        assert!(kept.reason.contains("clear them from the other window"), "{kept:?}");
+    }
+
+    cleaned_at_start(Some(config), &root, &main);
+    assert!(
+        store.try_exists().unwrap() && !old.try_exists().unwrap(),
+        "the main instance knows its sessions"
+    );
+}
+
+/// A store that a separate instance left behind does not stay for ever: the next start of the main one removes it once no session
+/// names it.
+#[test]
+fn the_main_instance_removes_the_store_a_separate_one_left() {
+    let (d, main, named) = data_with_a_named_store("storage-left-behind", |_| {});
+    let root = d.0.join("stores");
+    let left = root.join("w-2-4294967293-1");
+    std::fs::create_dir(&left).unwrap();
+    cleaned_at_start(None, &root, &main);
+    assert_eq!((left.try_exists().unwrap(), named.try_exists().unwrap()), (false, true));
+}
+
+/// The same for the unpacked bundles, by hand.
+#[test]
+fn a_separate_instance_clears_no_bundle() {
+    use crate::lifecycle::InstanceScope;
+    let (d, _main, _) = data_with_a_named_store("storage-separate-bundle", |_| {});
+    let bundle = d.0.join("bundles").join("old");
+    write(&bundle.join("manifest.json"), 40);
+    let mut f = log_folders(&d.0);
+    f.session_start = Some(SystemTime::now() + Duration::from_secs(60));
+    f.bundle_sources = Lifecycle::begin_in(Some(d.0.clone()), false, InstanceScope::Separate).session_sources();
+    let r = clear_all(
+        &plan::categories(&f),
+        &[CategoryId::BundleExtracts],
+        &AtomicBool::new(false),
+        &mut |_| {},
+    );
+    assert!(
+        bundle.join("manifest.json").try_exists().unwrap(),
+        "a session of the main instance may name it: {r:?}"
+    );
+    let why = r.categories[0].error.clone().unwrap();
+    assert!(why.contains("clear them from the other window"), "{why}");
 }

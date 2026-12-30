@@ -6,11 +6,13 @@
 //! went on to a checksum of a file that was not there. So this module never passes `--retry` (`tests/it/download_lint.rs` refuses it in tracked source), and it does not trust the exit code alone: a try succeeds only when
 //! curl exits 0 AND the output file exists.
 //!
-//! The retry is ours: at most [`MAX_TRIES`] tries, a wait of 1, 2, 4 s between them through the [`Clock`] (a test's clock never
-//! sleeps), and only for what curl itself calls transient: a timeout, a connection error, an HTTP 408, 429 or 5xx. A failed try
+//! The retry is ours: pauses of 1, 2, 4 s and so on through the [`Clock`] (a test's clock never sleeps), together five minutes
+//! (`paddock_proc::STALL`), and only for what curl itself calls transient: a timeout, a connection error, an HTTP 408, 429 or 5xx. A failed try
 //! leaves no partial file. Every try is logged: its number, the exit code, the HTTP status and the next step.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_tool::{ToolCall, tail};
+use crate::log_text::{or_warn, write_line};
 use crate::wait::Clock;
 use paddock_env::{There, there};
 use std::collections::HashMap;
@@ -18,18 +20,13 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
-/// Tries in all (the first and up to three more), the same count `--retry 3` allowed.
-pub const MAX_TRIES: u32 = 4;
-
-/// The wait before the try after number `n` (1-based): 1 s, 2 s, 4 s.
-pub fn wait_after(n: u32) -> Duration {
-    Duration::from_secs(1u64 << (n - 1).min(6))
-}
+/// The pause before the second try; each one after it is twice as long.
+const FIRST_PAUSE: Duration = Duration::from_secs(1);
 
 /// Why a download did not happen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failed {
-    /// curl could not be started (the message names what to do).
+    /// curl was not started (the message names what to do).
     Start(String),
     /// The last try failed: how it ended, what it said, and how many tries were made.
     Tries {
@@ -66,16 +63,25 @@ pub fn transient(how: &str, status: u32) -> bool {
     }
 }
 
-fn forget(dest: &Path) {
-    // A file that cannot be removed is caught by the caller's checksum; a missing one is the normal case.
-    let _ = std::fs::remove_file(dest);
+/// Takes what an earlier try left. A missing file is the normal case.
+fn forget(dest: &Path) -> Result<(), String> {
+    match there(std::fs::remove_file(dest)) {
+        There::Yes(()) | There::No => Ok(()),
+        There::NotKnown(e) => Err(format!("{} from an earlier try can't be removed: {e}", dest.display())),
+    }
 }
 
-/// Makes curl give up a server that sends not one byte for `paddock_proc::STALL`.
-const SILENT_SERVER: [&str; 4] = ["--speed-limit", "1", "--speed-time", "300"];
+/// A line of the log. It decides nothing, so one that can't be written is only a warning.
+fn note(log: &mut dyn Write, line: &str) {
+    or_warn(write_line(log, line), "a line of the download's log is lost");
+}
 
-/// Seconds curl waits to connect, when the caller's call sets no `--connect-timeout` of its own.
-pub const CONNECT_TIMEOUT_SECS: &str = "20";
+/// Makes curl give up a server that sends not one byte for `paddock_proc::STALL`: the one limit of every call to a server that may be slow.
+pub const SILENT_SERVER: [&str; 4] = ["--speed-limit", "1", "--speed-time", "300"];
+
+/// How long curl waits for a connection, when the caller's call sets no limit of its own.
+// clock: matter — the server's system takes a connection, however busy the server is; a try without one ends, and whoever repeats goes on
+pub const CONNECTS_WITHIN: [&str; 2] = ["--connect-timeout", "20"];
 
 /// Downloads `url` into `dest` with `base` (a `curl` call that carries every option but `-o`, `-w` and the URL: `-fsSL`, limits,
 /// the environment to pass, the secrets to mask). `Ok` means curl exited 0 and `dest` exists. Each try is logged to `log`.
@@ -92,16 +98,18 @@ pub fn fetch(
 ) -> Result<(), Failed> {
     let shown = base.masked(url);
     let mut n = 0;
+    let mut pauses = paddock_env::patience::pauses(FIRST_PAUSE);
     loop {
+        // It would pass for the new file, where curl ends well and writes none.
+        forget(dest).map_err(|stays| Failed::Start(format!("nothing was downloaded: {stays}. Remove it, then start again.")))?;
         n += 1;
-        forget(dest);
         // The rest after the URL, so the positions of these do not move (curl takes options anywhere).
         let mut call = base
             .clone()
             .args(["-w", "%{http_code}", "-o", &dest.to_string_lossy(), url])
             .args(SILENT_SERVER);
         if !base.has_arg("--connect-timeout") {
-            call = call.args(["--connect-timeout", CONNECT_TIMEOUT_SECS]);
+            call = call.args(CONNECTS_WITHIN);
         }
         let begun = clock.elapsed();
         let ran = call.run(env, log).map_err(Failed::Start)?;
@@ -109,14 +117,12 @@ pub fn fetch(
         // A file that cannot be looked at is no download anybody can use: the try counts as failed and says so.
         let present = matches!(there(dest.metadata()), There::Yes(m) if m.is_file());
         if ran.success && present {
-            let _ = writeln!(
-                log,
-                "download: try {n}/{MAX_TRIES} of {shown}: {} and HTTP {status}; done.",
-                ran.how
-            );
+            note(log, &format!("download: try {n} of {shown}: {} and HTTP {status}; done.", ran.how));
             return Ok(());
         }
-        forget(dest);
+        if let Err(stays) = forget(dest) {
+            note(log, &format!("download: {stays}"));
+        }
         let how = if ran.success {
             "exit 0 but no file was written".to_string()
         } else {
@@ -124,21 +130,25 @@ pub fn fetch(
         };
         let stderr = tail(&ran.stderr, 3).trim().to_string();
         let had_its_time = clock.elapsed().saturating_sub(begun) >= paddock_proc::STALL;
-        let again = n < MAX_TRIES && transient(&how, status) && !had_its_time;
-        let next = if again {
-            format!("transient; waiting {} s, then try {}", wait_after(n).as_secs(), n + 1)
-        } else if transient(&how, status) && had_its_time {
-            "not tried again, because this try took five minutes or more; check the network path to the server and run it again".to_string()
-        } else if n >= MAX_TRIES && transient(&how, status) {
-            "tries used up; check the network path to the server and run it again".to_string()
+        let (next, pause) = if !transient(&how, status) {
+            (
+                "not retried (not a transient error); check the URL, the tag and the access".to_string(),
+                None,
+            )
+        } else if had_its_time {
+            let said = "not tried again, because this try took five minutes or more; check the network path to the server and run it again";
+            (said.to_string(), None)
+        } else if let Some(pause) = pauses.next() {
+            (format!("transient; waiting {} s, then try {}", pause.as_secs(), n + 1), Some(pause))
         } else {
-            "not retried (not a transient error); check the URL, the tag and the access".to_string()
+            let said = "given up after five minutes of pauses; check the network path to the server and run it again";
+            (said.to_string(), None)
         };
-        let _ = writeln!(log, "download: try {n}/{MAX_TRIES} of {shown}: {how}, HTTP {status}; {next}.");
-        if !again {
+        note(log, &format!("download: try {n} of {shown}: {how}, HTTP {status}; {next}."));
+        let Some(pause) = pause else {
             return Err(Failed::Tries { how, stderr, tries: n });
-        }
-        clock.sleep(wait_after(n));
+        };
+        clock.sleep(pause);
     }
 }
 
@@ -171,12 +181,6 @@ mod tests {
         ] {
             assert!(!transient(bad.0, bad.1), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn the_wait_doubles_and_is_bounded() {
-        assert_eq!((1..=3).map(|n| wait_after(n).as_secs()).collect::<Vec<_>>(), [1, 2, 4]);
-        assert!(wait_after(100) <= Duration::from_secs(64));
     }
 
     #[test]
@@ -214,6 +218,26 @@ mod tests {
             ToolCall::new(path.to_string_lossy().into_owned())
         }
 
+        /// A file of an earlier try that stays would pass for the new one, so nothing is fetched. Here a folder stands in its place.
+        #[test]
+        fn what_an_earlier_try_left_and_cannot_be_removed_ends_it() {
+            let d = tempfile::tempdir().unwrap();
+            let base = curl(d.path(), "exit 0");
+            let dest = d.path().join("got");
+            std::fs::create_dir(&dest).unwrap();
+            let r = fetch(
+                &HashMap::new(),
+                &base,
+                "https://h/x",
+                &dest,
+                &mut Sleeps::default(),
+                &mut Vec::new(),
+            );
+            let Err(Failed::Start(why)) = r else { panic!("{r:?}") };
+            assert!(why.contains("can't be removed"), "{why}");
+            assert!(!d.path().join("count").try_exists().unwrap(), "curl was started");
+        }
+
         fn run(script: &str) -> (Result<(), Failed>, Vec<Duration>, String, bool) {
             let d = tempfile::tempdir().unwrap();
             let base = curl(d.path(), script);
@@ -244,7 +268,7 @@ mod tests {
             assert_eq!(sleeps, [Duration::from_secs(1), Duration::from_secs(2)]);
             assert!(exists);
             assert!(
-                log.contains("try 1/4") && log.contains("HTTP 503") && log.contains("waiting 1 s, then try 2"),
+                log.contains("try 1 of") && log.contains("HTTP 503") && log.contains("waiting 1 s, then try 2"),
                 "{log}"
             );
         }
@@ -252,8 +276,8 @@ mod tests {
         #[test]
         fn the_tries_are_bounded_and_a_404_is_not_retried() {
             let (r, sleeps, _, exists) = run("printf 503; exit 22");
-            assert!(matches!(r, Err(Failed::Tries { tries: 4, .. })), "{r:?}");
-            assert_eq!(sleeps.len(), 3);
+            assert!(matches!(r, Err(Failed::Tries { tries: 10, .. })), "{r:?}");
+            assert_eq!((sleeps.len(), sleeps.iter().sum()), (9, paddock_proc::STALL));
             assert!(!exists);
             let (r, sleeps, _, _) = run("printf 404; exit 22");
             assert!(matches!(r, Err(Failed::Tries { tries: 1, .. })), "{r:?}");
@@ -263,7 +287,7 @@ mod tests {
         #[test]
         fn every_try_writing_a_part_and_failing_leaves_no_file() {
             let (r, _, _, exists) = run("echo part > \"$OUT\"; printf 503; exit 22");
-            assert!(matches!(r, Err(Failed::Tries { tries: 4, .. })), "{r:?}");
+            assert!(matches!(r, Err(Failed::Tries { tries: 10, .. })), "{r:?}");
             assert!(!exists, "a failed try leaves no partial file");
         }
 
@@ -288,7 +312,7 @@ mod tests {
 
         #[test]
         fn a_slow_try_is_followed_by_another_and_one_of_five_minutes_is_not() {
-            for (took, want) in [(299, MAX_TRIES), (300, 1)] {
+            for (took, want) in [(299, 10), (300, 1)] {
                 let d = tempfile::tempdir().unwrap();
                 let base = curl(d.path(), "exit 28");
                 let mut clock = Ticking(Duration::from_secs(took), Default::default());

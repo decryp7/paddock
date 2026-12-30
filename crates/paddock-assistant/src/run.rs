@@ -72,7 +72,7 @@ struct WaitFacts {
     timed_out: bool,
 }
 
-/// How a wait ends, or `None` to keep waiting. One decision over every rule (ADR NEW-guard-order, D2: user, 2026-12-03, in chat):
+/// How a wait ends, or `None` to keep waiting. One decision over every rule (ADR 0135, D2: user, 2026-12-03, in chat):
 /// **Stop wins**. A choice that meets Stop (even an Always allow that arrives late) is not taken: the tool does not run and the
 /// caller stores no Always allow. A choice that meets the time limit is taken: the user answered. Pure; the caller applies the
 /// side effects.
@@ -114,7 +114,7 @@ struct GateState {
     deadline: Option<Duration>,
 }
 
-/// The rendezvous between a turn waiting for approval and `assistant_approve_tool`.
+/// The rendezvous between a turn waiting for approval and the user's answer.
 #[derive(Default)]
 pub struct Gate {
     state: Mutex<GateState>,
@@ -790,7 +790,7 @@ mod tests {
         assert!(s.waiting.is_none() && s.deadline.is_none() && !s.remember);
     }
 
-    /// Stop wins (user, 2026-12-03, in chat; ADR NEW-guard-order D2): a choice that meets Stop is not taken, so the tool does not
+    /// Stop wins (user, 2026-12-03, in chat; ADR 0135 D2): a choice that meets Stop is not taken, so the tool does not
     /// run and no Always allow is stored by the caller.
     #[test]
     fn stop_wins_over_a_late_choice_in_the_gate() {

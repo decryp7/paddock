@@ -1085,7 +1085,7 @@ fn may_run(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::testchild::{Mode, child, lines};
+    use crate::testchild::{Mode, child};
     use std::io::{BufRead, BufReader, Read};
     use std::process::Stdio;
     use std::sync::Mutex;
@@ -1273,7 +1273,7 @@ pub(crate) mod tests {
         c
     }
 
-    fn pid_line(r: &mut impl BufRead) -> u32 {
+    fn told_line(r: &mut impl BufRead) -> ProcessId {
         let mut l = String::new();
         loop {
             l.clear();
@@ -1281,8 +1281,8 @@ pub(crate) mod tests {
                 r.read_line(&mut l).unwrap() > 0,
                 "the child ended before telling its grandchild"
             );
-            if let Some(p) = lines(&l).first().and_then(|p| p.strip_prefix("pid ")) {
-                return p.trim().parse().unwrap();
+            if let Some(id) = crate::testchild::told_in(&l) {
+                return id;
             }
         }
     }
@@ -1311,7 +1311,7 @@ pub(crate) mod tests {
     fn a_tree_that_is_let_go_is_named_and_lives_on() {
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Leave), None).unwrap();
         let mut r = BufReader::new(s.take_stdout().unwrap());
-        let grand = ProcessId::of(pid_line(&mut r)).expect("the helper runs");
+        let grand = told_line(&mut r);
         let root = s.process().unwrap();
         paddock_testkit::wait::wait_for("the child's end", || s.peek().unwrap());
         assert_eq!(
@@ -1341,7 +1341,7 @@ pub(crate) mod tests {
     fn the_members_of_a_group_whose_number_somebody_unknown_holds_are_not_named() {
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Tree), None).unwrap();
         let mut r = BufReader::new(s.take_stdout().unwrap());
-        let grand = ProcessId::of(pid_line(&mut r)).expect("the helper runs");
+        let grand = told_line(&mut r);
         let leader = s.group_leader().unwrap();
         let seen = |read: fn(u32) -> Option<ProcessId>| group_members(leader, read);
         let (known, unknown) = (seen(ProcessId::of), seen(|_| None));
@@ -1423,7 +1423,7 @@ pub(crate) mod tests {
     fn exit_status_is_stable_and_leaves_the_group_and_job_to_kill() {
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Leave), None).unwrap();
         let mut r = BufReader::new(s.take_stdout().unwrap());
-        let grand = pid_line(&mut r);
+        let grand = told_line(&mut r);
         // conformance: hang-guard — the root exits at once; the bound only keeps a broken run from hanging
         let end = Instant::now() + Duration::from_secs(60);
         let status = loop {
@@ -1465,7 +1465,7 @@ pub(crate) mod tests {
     fn closing_the_job_ends_an_orphaned_helper() {
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Leave), None).unwrap();
         let mut r = BufReader::new(s.take_stdout().unwrap());
-        let grand = pid_line(&mut r);
+        let grand = told_line(&mut r);
         assert!(s.wait().is_some());
         let mut rest = Vec::new();
         r.read_to_end(&mut rest).unwrap();
@@ -1480,16 +1480,15 @@ pub(crate) mod tests {
         let reg = Registry::new();
         let mut s = Supervised::spawn_in(&reg, piped(Mode::Tree), None).unwrap();
         let mut r = BufReader::new(s.take_stdout().unwrap());
-        let grand = pid_line(&mut r);
-        let pid = s.id().unwrap();
-        // conformance: pid-liveness — a test of the raw-pid answer itself or of a child this test owns
-        assert!(s.is_running() && (crate::presence(grand) == crate::Presence::Running));
-        assert_eq!(reg.pids(), vec![pid]);
+        let grand = told_line(&mut r);
+        let id = s.process().unwrap();
+        assert!(s.is_running() && grand.confirmed_running());
+        assert_eq!(reg.pids(), vec![id.pid()]);
         drop(s);
         // The pipe is shared with the grandchild: EOF means every holder is dead.
         let mut rest = Vec::new();
         r.read_to_end(&mut rest).unwrap();
-        assert!(crate::testchild::is_gone(pid), "the child leaked");
+        assert!(crate::testchild::is_gone(id), "the child leaked");
         assert!(crate::testchild::is_gone(grand), "the grandchild leaked");
         assert!(reg.pids().is_empty(), "a dropped child leaves the registry");
     }
@@ -1509,10 +1508,7 @@ pub(crate) mod tests {
         assert_eq!(reg.pids(), vec![id.pid()]);
         assert!(s.watcher.is_some(), "the memory cap watches it");
         drop(s.kill());
-        assert!(
-            crate::testchild::is_gone(id.pid()),
-            "the setuid child was ended"
-        );
+        assert!(crate::testchild::is_gone(id), "the setuid child was ended");
         assert!(reg.pids().is_empty());
     }
 
@@ -1523,18 +1519,14 @@ pub(crate) mod tests {
     fn a_reaped_childs_helper_is_ended_through_its_group() {
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Leave), None).unwrap();
         let mut r = BufReader::new(s.take_stdout().unwrap());
-        let grand = pid_line(&mut r);
+        let grand = told_line(&mut r);
         // conformance: hang-guard — the child exits at once; the bound only keeps a broken run from hanging
         let end = Instant::now() + Duration::from_secs(60);
         while s.is_running() {
             assert!(Instant::now() < end, "the child did not exit");
             std::thread::yield_now();
         }
-        assert!(
-            // conformance: pid-liveness — a test of the raw-pid answer itself or of a child this test owns
-            (crate::presence(grand) == crate::Presence::Running),
-            "the helper outlived the child"
-        );
+        assert!(grand.confirmed_running(), "the helper outlived the child");
         drop(s.kill());
         let mut rest = Vec::new();
         r.read_to_end(&mut rest).unwrap();
@@ -1555,7 +1547,7 @@ pub(crate) mod tests {
             Supervised::spawn_identified(&reg, piped(Mode::Tree), Some(cap), |_| None, None)
                 .unwrap();
         let mut r = BufReader::new(s.take_stdout().unwrap());
-        let grand = ProcessId::of(pid_line(&mut r)).unwrap();
+        let grand = told_line(&mut r);
         assert!(s.process().is_none() && reg.pids().is_empty() && s.watcher.is_none());
         assert_eq!(s.kill(), Leftover::Nobody);
         // At once: a grandchild that was missed ends by itself after a while.
@@ -1582,7 +1574,7 @@ pub(crate) mod tests {
         let mut a = Supervised::spawn_in(&reg, piped(Mode::Tree), None).unwrap();
         let mut b = Supervised::spawn_in(&reg, piped(Mode::Sleep), None).unwrap();
         let mut r = BufReader::new(a.take_stdout().unwrap());
-        let grand = pid_line(&mut r);
+        let grand = told_line(&mut r);
         assert_eq!(reg.pids().len(), 2);
         assert_eq!(reg.end_all(), 2);
         assert!(reg.pids().is_empty());
@@ -1797,7 +1789,7 @@ pub(crate) mod tests {
         }
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Tree), None).unwrap();
         let mut r = BufReader::new(s.take_stdout().unwrap());
-        let grand = ProcessId::of(pid_line(&mut r)).unwrap();
+        let grand = told_line(&mut r);
         assert_eq!(s.kill_on(&Deaf), Leftover::Programs(vec![grand], None));
         // Positive control: once it is ended, nobody is left.
         assert_eq!(crate::kill_tree(grand).left(), Leftover::Nobody);
@@ -1810,7 +1802,7 @@ pub(crate) mod tests {
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::Polite), None).unwrap();
         let mut r = BufReader::new(s.take_stdout().unwrap());
         let mut l = String::new();
-        while lines(&l) != ["ready"] {
+        while crate::testchild::lines(&l) != ["ready"] {
             l.clear();
             assert!(r.read_line(&mut l).unwrap() > 0);
         }
@@ -1829,7 +1821,7 @@ pub(crate) mod tests {
         let mut s = Supervised::spawn_in(&Registry::new(), piped(Mode::IgnoreTerm), None).unwrap();
         let mut r = BufReader::new(s.take_stdout().unwrap());
         let mut l = String::new();
-        while lines(&l) != ["ready"] {
+        while crate::testchild::lines(&l) != ["ready"] {
             l.clear();
             assert!(r.read_line(&mut l).unwrap() > 0);
         }
@@ -1870,12 +1862,9 @@ pub(crate) mod tests {
             matches!(events.last(), Some(MemoryEvent::Stopped(u)) if u.used == 5000 && u.limit == 1000),
             "{events:?}"
         );
-        if let Some(g) = lines(&String::from_utf8_lossy(&rest))
-            .iter()
-            .find_map(|l| l.strip_prefix("pid "))
-        {
+        if let Some(g) = crate::testchild::told_in(&String::from_utf8_lossy(&rest)) {
             assert!(
-                crate::testchild::is_gone(g.parse().unwrap()),
+                crate::testchild::is_gone(g),
                 "the grandchild survived the memory stop"
             );
         }
@@ -1990,7 +1979,10 @@ pub(crate) mod tests {
                 r.read_line(&mut l).unwrap() > 0,
                 "the child ended before it was ready"
             );
-            if lines(&l).first().is_some_and(|p| *p == "ready") {
+            if crate::testchild::lines(&l)
+                .first()
+                .is_some_and(|p| *p == "ready")
+            {
                 break;
             }
         }

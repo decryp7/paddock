@@ -161,9 +161,9 @@ impl Fixture {
 
     /// The real `git`, for a stand-in that falls through to it.
     pub fn real_git(&self) -> Exec {
-        #[expect(clippy::disallowed_methods, reason = "asks where git is, and waits for the answer")]
-        let real = String::from_utf8(Command::new("which").arg("git").output().unwrap().stdout).unwrap();
-        Exec::program(real.trim())
+        // By its full path, and never a front of it: that would find the stand-in again.
+        let git = paddock_testkit::TestCommand::new("git");
+        Exec::program(git.get_program().to_str().unwrap())
     }
 
     /// A `git` stand-in first on the PATH (the seam that slows or fails one git call): a call that no `cases` entry answers does

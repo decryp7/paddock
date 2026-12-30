@@ -189,23 +189,25 @@ impl Counter {
     /// Reads what `path` holds beyond what was read before (at most [`READ_AT_MOST`]) and feeds it. A file that is shorter than the
     /// position (truncated) is read from its start.
     pub fn read_new(&mut self, path: &Path) {
-        let Ok(mut f) = std::fs::File::open(path) else { return };
-        let len = f.metadata().map_or(0, |m| m.len());
-        if len < self.pos {
-            self.pos = 0;
-            self.carry.clear();
-        }
-        if f.seek(SeekFrom::Start(self.pos)).is_err() {
-            return;
-        }
-        let mut buf = Vec::new();
-        let Ok(n) = f.take(READ_AT_MOST).read_to_end(&mut buf) else {
-            return;
-        };
-        self.pos += n as u64;
+        // conformance: dropped-error — the next look, a moment later, reads on from the same place; processor time counts beside it
+        let Ok(buf) = self.behind(path) else { return };
+        self.pos += buf.len() as u64;
         // A multi-byte character cut at the end of a read becomes U+FFFD in its line: harmless, only whole lines are classified and
         // everything the classes look for is ASCII.
         self.feed(&String::from_utf8_lossy(&buf));
+    }
+
+    /// What `path` holds behind the position.
+    fn behind(&mut self, path: &Path) -> std::io::Result<Vec<u8>> {
+        let mut f = std::fs::File::open(path)?;
+        if f.metadata()?.len() < self.pos {
+            self.pos = 0;
+            self.carry.clear();
+        }
+        f.seek(SeekFrom::Start(self.pos))?;
+        let mut buf = Vec::new();
+        f.take(READ_AT_MOST).read_to_end(&mut buf)?;
+        Ok(buf)
     }
 }
 

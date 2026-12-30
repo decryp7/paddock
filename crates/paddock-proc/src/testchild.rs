@@ -2,6 +2,7 @@
 //! same helpers work on every OS and nothing outside the test run is started. Every mode ends by itself after
 //! [`LIFETIME`] if a failing test never reaps it, so a broken run cannot leave processes behind.
 
+use crate::ProcessId;
 use std::io::Write;
 use std::process::Command;
 use std::time::Duration;
@@ -399,7 +400,8 @@ fn helper_main() {
         "tree" | "leave" => {
             let mut g = child(Mode::Sleep);
             let Ok(grandchild) = g.spawn() else { return };
-            say(&format!("pid {}", grandchild.id()));
+            let id = ProcessId::of(grandchild.id()).expect("its start can be read");
+            say(&format!("pid {} {}", id.pid(), id.started().as_micros()));
             // The test's signal that the pid line is in the pipe (a slow start, a loaded runner, comes before it, never after).
             if let Some(ready) = std::env::var_os(READY_FILE) {
                 let _ = std::fs::write(ready, b"ready");
@@ -536,18 +538,24 @@ fn helper_main() {
     }
 }
 
-/// Whether `pid` ends within a few seconds. A shared pipe reaches EOF when the last holder closes its files, which happens a
+/// The process that a [`Mode::Tree`] or [`Mode::Leave`] child told of in `line`: its number and its start, read while its own parent held it.
+pub(crate) fn told(line: &str) -> Option<ProcessId> {
+    let (pid, start) = line.strip_prefix("pid ")?.trim().split_once(' ')?;
+    let start = crate::StartTime::from_micros(start.parse().ok()?);
+    Some(ProcessId::new(pid.parse().ok()?, start))
+}
+
+/// The [`told`] process in the whole output of such a child.
+pub(crate) fn told_in(output: &str) -> Option<ProcessId> {
+    lines(output).into_iter().find_map(told)
+}
+
+/// Whether `id` ends within a few seconds. A shared pipe reaches EOF when the last holder closes its files, which happens a
 /// moment before the process shows as a zombie, so a check made right after EOF has to wait for that state (a deadline, not a sleep).
-///
-/// A bare pid on purpose (rule 53, C128's class, reviewed on fix/test-pid-reader): it only observes, never acts, and the callers
-/// read the pid after the code under test ended the process, when no identity can be taken any more. A pid handed on within the
-/// bound reads as "not gone", a false failure and never an action on another process; macOS and Linux hand out pids in sequence,
-/// so that needs the whole pid space to wrap within the hang guard.
-pub(crate) fn is_gone(pid: u32) -> bool {
+pub(crate) fn is_gone(id: ProcessId) -> bool {
     // clock: matter — a test that hangs must end at last, and this one is red then
     let end_at = std::time::Instant::now() + paddock_testkit::HANG_GUARD;
-    // conformance: pid-liveness — a test of the raw-pid answer itself or of a child this test owns
-    while crate::presence(pid) != crate::Presence::Gone {
+    while !id.has_ended() {
         if std::time::Instant::now() >= end_at {
             return false;
         }

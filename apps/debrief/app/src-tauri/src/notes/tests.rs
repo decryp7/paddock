@@ -3,13 +3,13 @@
 //! store, the image from the project's copy after the original is gone), and the AI's notes file.
 
 use super::commands::*;
+use crate::app::App;
 use crate::test_support::{block, main_window, samples, test_app, TempDir};
 use crate::windows::CurrentWindow;
 use crate::ErrorCode;
 use debrief_notes::context::Focus;
 use debrief_notes::{Anchor, NoteChange, NoteDraft, Region};
 use serde_json::{json, Value};
-use tauri::test::MockRuntime;
 
 fn draft(v: Value) -> NoteDraft {
     serde_json::from_value(v).unwrap()
@@ -31,7 +31,7 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
 }
 
 /// A test app whose main window opened a copy of the log4net samples and a 40×20 screenshot next to them.
-fn workspace(tag: &str) -> (TempDir, tauri::App<MockRuntime>, std::path::PathBuf) {
+fn workspace(tag: &str) -> (TempDir, App, std::path::PathBuf) {
     let dir = TempDir::new(tag);
     let logs = dir.0.join("logs");
     copy_dir(&samples().join("log4net"), &logs);
@@ -52,11 +52,11 @@ fn workspace(tag: &str) -> (TempDir, tauri::App<MockRuntime>, std::path::PathBuf
     (dir, app, png)
 }
 
-fn first_event(app: &tauri::App<MockRuntime>) -> u64 {
+fn first_event(app: &App) -> u64 {
     main_window(app).engine.store().unwrap().ids_at(0, 1).unwrap()[0].0
 }
 
-fn grants(app: &tauri::App<MockRuntime>, label: &str) -> crate::paths::WindowGrants {
+fn grants(app: &App, label: &str) -> crate::paths::WindowGrants {
     crate::paths::WindowGrants::of(app.handle(), label)
 }
 

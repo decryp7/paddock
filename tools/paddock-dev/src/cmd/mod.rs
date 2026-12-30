@@ -1,4 +1,4 @@
-//! The `./dev` commands, one module each (user decision 417, ADR NEW-dev-tool-registration). A command is a file here (or in a group's
+//! The `./dev` commands, one module each (user decision 417). A command is a file here (or in a group's
 //! folder) that holds its `Args` (a clap `Args` struct whose doc comment is the command's help) and `run`; a folder with a `mod.rs` is a
 //! group whose commands are its modules. `build.rs` writes the enum of each group and its `run` from the file names (`cmd_scan`), so
 //! adding a command adds a file and edits no list: `cli.rs` parses the line and calls [`Command::run`]. A hand-written `Subcommand`
@@ -7,6 +7,7 @@
 //! A command answers in one of two ways ([`Flow`]): a report, which `cli.rs` prints as text or JSON and turns into an exit code, or an
 //! exit code of its own, for the commands whose output is a contract of their own (a CI step's plain lines and `::error::` annotations,
 //! the hook's JSON, the conformance host's report).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_cli::{CliError, Report};
 use std::io::Write;
@@ -46,7 +47,6 @@ mod disk;
 mod gates;
 mod gen_;
 mod health;
-mod hook;
 mod hooks;
 mod land;
 mod load;
@@ -54,14 +54,13 @@ mod locks;
 mod merge;
 mod mutants;
 mod new;
+mod next;
 mod overview;
 mod packages;
 mod places;
 mod plan;
 mod port;
-mod pr;
 mod probe;
-mod queue;
 mod roadmap;
 mod rules;
 mod run;

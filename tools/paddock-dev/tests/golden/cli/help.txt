@@ -19,30 +19,28 @@ Commands:
   coverage-gate      The line-coverage gate over an lcov file: `coverage-gate <lcov.info> [minimum percent]` (default 90); the security code's 99% target is report-only
   svg-drift          The SVG drift check (ER-40): re-exports every tracked `.drawio` with the pinned draw.io and fails when a committed SVG differs by more than the host's fonts
   gates              C100 and the gate register (ADR 0060): is every check run somewhere?
-  packages           The Paddock packages (ADR 0123 section 6): `publish` is the dry run of the crates and npm packages a `v*` tag publishes, and the publish itself in CI
+  packages           The shared crates as packages (ADR 0123 section 6): `publish` is the dry run of what a `v*` tag publishes, and the publish itself in CI
   audit              Advisory audits (cargo deny, npm audit): `nightly` on main, `compare` judges only what a change adds
   mutants            Mutation-testing of the diff (cargo-mutants `--in-diff`), mutants.yml (after a landing): a function whose every mutation passes the tests is a finding. Report-only for now (warnings, exit 0)
   locks              Lockfiles: are they all current, and regenerate them with cargo, cargo-hakari and npm (never by hand)
   conformance        The conformance checks on the Rust host, with the command line, output and exit codes of `paddock-conformance` (`--app`, `--root`, `--only`, `--strict`, `--json`, `--out`, `--summary`, `list`, `commands`). It runs the checks ported so far; `node conformance/bin/paddock-conformance.mjs` keeps the rest
   check              Repository checks of the family
+  next               Says what stands still or may do so, and what its next step is: cleared work that nobody lands, a red nightly without a fix, a free building place, a stopped landing, a red run, a change after the review, and begun work
   roadmap            The one place for decisions, work and todos. Without a command it prints the page: what runs, what waits for you, what comes next, what is left and what is wrong. Its folder is `git config devkit.roadmap`, else `roadmap/` in the main checkout. Every change is checked as a whole and committed, and pushed when the folder is a repository of its own; `worktree add`, `worktree drop` and `land` write theirs by themselves
   overview           Writes one page for a phone, in one HTML file: what ran, which errors are still open, what waits and how long the CI of the landings took
   worktree           Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean. The caller's agent id is self-declared until the guard hook (RT-7) passes the real one
   sccache            The local sccache for an agent's own cargo calls: `eval "$(./dev sccache env)"` installs the pinned release when needed, starts the one local server and prints the `export` lines (RUSTC_WRAPPER and the cache settings). Warns and prints nothing when sccache cannot be used (the build then runs without it)
-  deps               The shared cache of `node_modules` and `ui/dist`: `install` and `ui` give this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or build it once
+  deps               The shared cache of `node_modules`: `install` gives this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or builds it once
   rules              The rules file: `number` gives every `NEW-<slug>` rule the next free number and rewrites its citations and checks' rule fields
   debrief            Debrief's developer chores. `test-setup` gives the worktree what the host tests need (the pinned libduckdb, the store worker and the plugins in the worktree's own build folder, and a git-ignored cargo config with `DUCKDB_LIB_DIR` and `DEBRIEF_PLUGINS`)
   disk               Disk watch and clean-up: free-space check, usage report, scan, owner records, clean
-  pr                 The branch ledger on Gitea pull requests: open (a draft), label, list, sync (the labels of .gitea/labels.toml) and plan-status (plan rows checked against the ledger). Reads GITEA_TOKEN; opening a pull request starts no CI run
-  queue              The merge queue (docs/plans/merge-queue.md): `queue tick` takes one step. Reads GITEA_TOKEN (queue-bot's)
   plan               The CI planner: which projects a change reaches and the CI matrix (the port of the retired scripts/affected.mjs; the arguments are its: <base> [<head>], --files a,b, --all, --ci [--app x], --explain, and --since-run <run>). It prints no JSON object: `--json` is refused
   merge              Merge checks
   branches           Pushed branches (user decision 423)
   land               Land green branches on main, one by one in the order given, each merging the newest main (user decision 758): fetch; merge main into a branch that lacks it (merge check, push check with main's tool binary and its self-check rows with the merged tree's own tool, a fast-forward push of the branch); rule 54 and landing-held with the merged tree's own tool (decision 766 a); reuse the green landing verdict of the exact head or dispatch ONE full ci.yml run and wait on it (an infrastructure fault is rerun once, any other red stops); rule 54 once with the gates landing-held will hold; landing-held; a fast-forward push of main confirmed with ls-remote; the counting run's fix items; the landed worktrees dropped; the remote refs left listed for your delete script. It never forces, never deletes a ref and stops at the first red, refusal or step it cannot measure, touching nothing more; a branch that conflicts with main is skipped (the landing worktree left clean) and the queue goes on (decision 772 b). Every step writes start and end events (UTC, one id) to `<git common dir>/paddock-pre-push/land/<run id>/events.clef` beside each step's log. Exit 0 all landed (or planned), 4 some skipped and nothing red, 5 red or refused, 6 not measured. A landing never waits for the nightly (decision 926 of 2026-12-23). Needs GITEA_TOKEN (write scope) in the environment
   gen                Generated and pinned files (ER-40): the registry docs/generators.toml and the checks it declares
-  hook               Claude Code hooks (ADR 0083). Run by the installed copy, never through `./dev`
   setup              Make a new or moved development PC ready by configuration alone (ER-62): the site settings from Gitea's repository variables, the S3 keys, the worktree root, the git hooks, then a checklist of the S3 probe, the disk, the load. `--check` only verifies
-  hooks              Put the hook binary and its shim in place
+  hooks              Put git's pre-push hook, the tool it asks and the script launcher in place
   runs               Runs drawn as timelines (decision 834 of 2026-12-20): one trace file per run, from data we already have
 
 Options:
@@ -89,32 +87,29 @@ Usage: dev ci [OPTIONS] <COMMAND>
 Commands:
   slot                 Job-isolation slots held by kernel file locks
   isolation            The CI kit's job isolation on a host runner: slots, kept folders, ports, process patterns, temp folders. Values go to standard output, messages to standard error
-  setup-rust           The compile cache (sccache: installed, configured, a fresh server) and the Tauri Linux libraries of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
+  setup-rust           The compile cache (sccache: installed, configured, a fresh server) of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
   s3-guard             The localhost proxy in front of CI's S3 compile cache that cuts a request the store does not answer (user decision 2026-11-20): `ci setup-rust` starts it, `ci sccache-stats` stops it
   rust-pin             The compiler a release job builds with is the exact version `rust-toolchain.toml` pins (`rustc --version` against its `channel`, read with the TOML parser): one `::error::` line naming both versions when they differ or the channel floats
-  job-model            ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective over the legs the planner emits. Report-only (warnings, exit 0) until its first green run is recorded; the plan job and the member gate run it
+  job-model            ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective over the legs the planner emits. The plan job of ci.yml runs it
   job-record           The job's own result record (user decision 172, 2026-11-29): `write` puts the record of the job that is ending in a file and names its artifact, which the `job-record` action uploads as the last step of every graded job; the verdict, landing and trial readers read it back when the server marks a job failed but its log is missing or shows every step passed
-  test-results         The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
-  dyno-linux-units     Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7
+  test-results         The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest and Playwright into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
   setup-windows-tests  The machine side of paddock-setup's Windows tests (user decisions 301 and 308): `prepare` checks that this is an elevated Windows job of Gitea Actions (otherwise not measured, exit 6), sweeps what an earlier run left, builds and signs the inputs and writes the variables to `$GITHUB_ENV`; `clean` removes everything the tests make (the `PaddockSetupTest-*` folders under Program Files, the Run values and the Uninstall key of those names)
   nextest-exit         What a report-only `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the build or the set-up broke) is exit 7, so the step needs no `continue-on-error`
   build-jobs           The host's load at the start of the job, logged. It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
   deny-flags           The extra `cargo deny check` options of this run's kind (user decisions 227 and 569): `--hide-inclusion-graph` always (a log of 35,000 lines slowed the server's last log upload), and every advisory lint as a warning on a branch, trial, train, push to main or the nightly leg, no warning on a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0
   nextest-args         The cargo build flags of every nextest run of a Cargo workspace's tests (its contract's `nextestArgs`, for example `--all-features` in `crates`), on one line for a workflow to splice: CI's test legs and `run-test.yml` take them from here, so a test builds one way everywhere (ER-62, ER-22; `ci_run::contract::nextest_args`). An empty line when no contract names the workspace. Exit 1 with an `::error::` when the contract cannot be read or holds a value that is not one flag word
   old-versions         After a `filter: blob:none` checkout: fetches the older file versions a job reads (the branch's commits on both sides, what the base had where HEAD differs, every version of docs/gates.toml along the base) in one request, and fails with one `::error::` line when one is still missing. The login is `GITEA_TOKEN`, read from the environment only
-  build-env            PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page: appended to $GITHUB_ENV and printed. Never fails
   dev-tool-store       The runner-local store of `./dev`'s own binary on a Linux runner (user decision 109): `publish` keeps the verified tool by its hash in a folder of the `/sccache` volume (the plan job's step; atomic, locked, size-limited, evicted). Never fails the job
   run                  The gate executor (ADR 0038 §1): the commands of one phase of a project's `paddock.ci.json`, one per line, a `cd` holds for the lines after it, each logged with its duration and exit; the port of conformance/ci/run-commands.sh for every project (an app under apps/, or crates, ui, conformance, tools, icons, eslint). `--list` prints the lines and runs nothing
   step                 Runs one command of a CI step (`ci step --name "..." --kind compile -- cargo build`) with its own exit code and output. With DEVKIT_RECORD=1 the launcher also writes down what the step and the programs below it used (docs/runs.toml); without it this only starts the command
   stable-workspace     Moves the checkout to a fixed folder of the job's slot in the CI home and leaves a link at the old path (a clone where it cannot move), sets PADDOCK_WORKSPACE (the port of the stable-workspace action). Never fails the job
-  node-caches          Keeps npm's download cache and the Angular build cache between runs (the port of the node-caches action)
+  node-caches          Keeps npm's download cache between runs (the port of the node-caches action)
   host-tools           The pinned cargo-nextest on every OS: kept in the CI home on a host, checked everywhere (the port of the host-tools action)
   kept-clone           Brings the job slot's kept git clone to the job's commit and sets PADDOCK_WORKSPACE. Never fails the job for lack of a clone
   guardian-as-user     Runs the orphan guardian's acting tests as a non-root user (Linux crates job)
   sccache-stats        Prints sccache's statistics and stops the job's own server (the port of the sccache-stats action)
   boot-volume          Is a folder on an external volume (macOS), and the boot volume's temp folder for programs that are their own responsible process (the port of conformance/ci/boot-volume.sh)
   build-folder         A job's Rust build folder as cargo configuration, `<workspace>/.cargo/ci.toml` (the shell twin is gone)
-  prune-build-folder   Caps this job's kept build folder (`$PADDOCK_BUILD_FOLDER`, only a target-* folder of the job's slot): the CI form of prune-folder. Always exits 0
   prune-folder         Caps one folder: over the cap the incremental caches go, still over the folder goes
   prune-agent-builds   Lists, or with --remove deletes, the build folders agents left (`~/.<app>-target*`, `<repo>/target/agent-*`; the port of tools/prune-build-folders.ps1)
   host-cleanup         Leaves nothing of this job behind: its stray processes, its temp folders, optionally its build outputs. Always exits 0 once the arguments are valid
@@ -125,25 +120,25 @@ Commands:
   record-fixture       Record finished runs as test fixtures (run, jobs, failed-job logs), with people, e-mail addresses, avatars and runner names replaced by invented values on capture. Conformance C110 fails a fixture that holds a real one
   test-cost            The cost classes of paddock-dev's tests against what they took (ADR 0121): per class the longest test, and every unclassed test over a quarter of its stop, from a run's job logs or a saved nextest output. Report-only (exit 0) unless --fail-on-findings (5); 6 when no whole nextest run of paddock-dev was read
   cancel               Cancels one CI run by the id `./dev ci dispatch` printed, through that run's own cancel URL (never "the newest run", ER-51). A cancelled run reads as "cancelled: not measured". Exit 0 sent or already finished, 6 not measured
-  landing-held         May the commit land (ER-49)? Needs the complete green CI run on that exact commit, and rule 54 when it is due (user decision 550: no local slow-row record). Exit 0 landable, 5 refused, 6 not held (an unfinished, missing or unreadable run is never a pass)
+  landing-held         May the commit land (ER-49)? Needs the complete green CI run on that exact commit, and rule 54 when it is due (user decision 550: nothing of this machine counts). Exit 0 landable, 5 refused, 6 not held (an unfinished, missing or unreadable run is never a pass)
   verdict              Is there a full green run of a workflow on a commit? The one reader of the runs for that verdict (the tag workflow asks it). A run counts if it is a push to main or its plan job logged `plan mode: full=true`; the newest full run decides. Exit 0 full green (with `--landing` also green with fix items: FLAKY tests in untouched code), 5 red, only partial runs, or fix items without `--landing` (a tag needs a run without them), 6 not measured (never a pass)
-  trial-verdict        What the member's own trial run says (the run `./dev merge sync-member` dispatched with `ci dispatch --trial`): `green` (exit 0), `red` (5), `running`, `no-run` or `not-measured` (6, never a pass). Read by `merge check`
-  fix-items            Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, the queue's or an integrator's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured. With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error. With `--weekly`: the same for this week's runs of the inactive apps (weekly-apps.yml and debrief.yml); exit 6 when one of them tested nothing
+  trial-verdict        What a branch's own trial run says (the run that `ci dispatch --trial` started): `green` (exit 0), `red` (5), `running`, `no-run` or `not-measured` (6, never a pass)
+  fix-items            Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, or a person's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured. With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error. With `--weekly`: the same for this week's runs of the inactive apps (weekly-apps.yml and debrief.yml); exit 6 when one of them tested nothing
   cache-audit          The cache keys of the last runs that no job ever saved, read from the `cache-report:` lines of the job logs (ADR 0115). Report-only (exit 0) unless `--fail-on-never-saved` (5); no report line in the window exits 6, check broken
   test-cache           The test-result cache (ADR 0116): `run` the nextest of a Cargo workspace with each unchanged package's pass reused, `lookup` what would be reused, or `audit` the local store. Shadow mode (report-only) until docs/test-cache.toml records two green train runs
   role                 The role of the CI run this process is in (landing, trial, main, scheduled, rule54 or other): the one reader of a run's role (`ci_runs::role`), for the workflow steps that depend on it. It prints the role, and with `GITHUB_OUTPUT` set it writes `role=<name>`
-  schedule-skip        Whether a scheduled run ends early because a train's dispatch run is queued or running (skip=true|false to GITHUB_OUTPUT). Fails open: an unreadable API lets the run proceed, with a warning
+  run-page             Makes the page of one CI run, and beside it the same as a file for programs
+  board                Makes the board of the roadmap in a CI job and sends it to the job's own run
+  schedule-skip        Whether a scheduled run ends early because a landing's dispatch run is queued or running (skip=true|false to GITHUB_OUTPUT). Fails open: an unreadable API lets the run proceed, with a warning
   scope                The scope line of an app's own workflow (`plan scope: {json}`, ADR 0113): what the run did and what a push to main does, which `ci verdict` compares. ci.yml's plan prints its own (`dev plan --ci`)
   reuse                Whether a push to main ends early because a full green run of the workflow, with no FLAKY test, already tested this exact commit (`reuse=true|false` and `run=<id>` to GITHUB_OUTPUT; ER-49). Fails open: anything unreadable lets the run proceed
-  rule54               Rule 54 in one command (user decision 271): the apps the train reaches (the planner), a throwaway ref of the train tip with those apps active, each `<app>-release.yml` dispatched on it one at a time (gates on, Pitcrew last), the run ids held, one rerun of an infra fault, and one line per app: green, red, accepted (docs/ci-rule54.toml) or not measured. `--dry-run` prints the plan only
-  run-test             One test run N times on one OS's CI runner (user decision 753): dispatches `run-test.yml` on a pushed branch (never main or a train) through the runner-busy guard of `ci dispatch`, prints `run <id>`, waits once within --max and reports each test's passes and failures, each failure's first error, the job's log and the results artifact. Exit 0 green, 5 red, 6 not measured
+  rule54               Rule 54 in one command (user decision 271): the apps the branch reaches (the planner), a throwaway ref of the tip with those apps active, each `<app>-release.yml` dispatched on it one at a time (gates on, Pitcrew last), the run ids held, one rerun of an infra fault, and one line per app: green, red, accepted (docs/ci-rule54.toml) or not measured. `--dry-run` prints the plan only
+  run-test             One test run N times on one OS's CI runner (user decision 753): dispatches `run-test.yml` on a pushed branch (never main) through the runner-busy guard of `ci dispatch`, prints `run <id>`, waits once within --max and reports each test's passes and failures, each failure's first error, the job's log and the results artifact. Exit 0 green, 5 red, 6 not measured
   dispatch             Dispatch a workflow at once: no wait for another run on a runner class (each runner queues its own jobs, decision 783). A non-landing dispatch first yields to a queued landing run of its workflow, at most --max, and the log names the other runs in flight on the workflow's macOS or Windows runner
   trial-prune          Delete the `trial/*` refs (`ci dispatch --trial`) of branches that are gone or landed on main (ADR 0098 WP-4)
   rerun-check          In a failed-only round's test step: every failed test the rerun filter names must select a test at this commit (a renamed or removed one fails with an `::error::` naming it, never a warning; ER-10, ER-33). Exit 5 with the names
-  nightly-ack          Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds trains' landings until each red job has one or a later nightly is green (user decision 359). The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
-  gate-yield           Whether a run that goes before a remote gate job is unfinished (user decision 481a): a train's or a rule 54 throwaway's run, a landing on `main` or a scheduled run. Exit 0: go. Exit 5: yield (the run is named; the job ends its rows `not measured`). Exit 6: the runs cannot be read (not measured: the caller goes on, since one gate job at a time already leaves slots free)
+  nightly-ack          Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds landings until each red job has one or a later nightly is green (user decision 359). The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
   installers-plan      The apps whose installers a run on `--ref` builds, as one JSON list on standard output (user decisions 731 and 736): on an app's release tag that app, otherwise the apps in release preparation in docs/ci-rule54.toml (none: `[]`). Read from the checkout through the register's one reader. Exit 0, or 1 with the reason when the register cannot be read
-  gate-run             The body of `gate-rows.yml`: runs each row's `ci test-cache run` (the command the local `tests <ws>` row builds) one after another, asks every `--poll` seconds whether a train, landing or nightly run goes first and, when one does, stops the running row through its own handle and ends it and the rest `not measured`. Prints one verdict line per row ([`gate_job::verdict_line`]) for the driver to read from the job's log. Exit 0 only when every row passed
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -244,7 +239,7 @@ Options:
   -h, --help             Print help
 
 === ci setup-rust
-The compile cache (sccache: installed, configured, a fresh server) and the Tauri Linux libraries of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
+The compile cache (sccache: installed, configured, a fresh server) of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
 
 Usage: dev ci setup-rust [OPTIONS]
 
@@ -255,8 +250,6 @@ Options:
           s3 (the default: the local disk first and the shared S3 store behind it, falling back to the local disk alone, with a notice naming the cause, when S3 cannot be used or the run is a release or tag run), local (sccache's disk cache), auto (Redis when PADDOCK_SCCACHE_REDIS_ENDPOINT is set, else local) or redis [default: s3]
       --sccache-redis-db <SCCACHE_REDIS_DB>
           The Redis database number for sccache (empty: 5, the shared server's database for sccache) [default: ""]
-      --tauri-linux-deps <TAURI_LINUX_DEPS>
-          "true": install the Linux libraries Tauri needs (ignored on other systems) [default: false]
   -h, --help
           Print help
 
@@ -293,7 +286,7 @@ Options:
   -h, --help         Print help
 
 === ci job-model
-ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective over the legs the planner emits. Report-only (warnings, exit 0) until its first green run is recorded; the plan job and the member gate run it
+ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective over the legs the planner emits. The plan job of ci.yml runs it
 
 Usage: dev ci job-model [OPTIONS] <COMMAND>
 
@@ -354,7 +347,7 @@ Options:
   -h, --help       Print help
 
 === ci test-results
-The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
+The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest and Playwright into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
 
 Usage: dev ci test-results [OPTIONS] <COMMAND>
 
@@ -376,12 +369,11 @@ Options:
       --json                         Write exactly one JSON object to standard output (errors included)
       --nextest <NEXTEST>            nextest's JUnit XML files (every `junit.xml` of the job's runs); a missing file is skipped
       --playwright <PLAYWRIGHT>      Playwright's JSON report files; a missing file is skipped
-      --vitest <VITEST>              vitest's JSON report files; a missing file is skipped
       --dir <DIR>                    The folder `results.jsonl` is written to
       --newer-than <NEWER_THAN>      The job's start marker (`$PADDOCK_JOB_TEMP/.job-start`, made by `job-tmpdir.sh setup`): a report not newer than it is an earlier job's (the build folder is kept between jobs) and is left out; a marker that does not exist proves nothing, so no report is read
       --since-job-start              The same, with the marker at the path the job's first step makes ([`crate::ci_build_jobs::job_start_marker`] below `$RUNNER_TEMP`)
       --runner-reports               Also read every `playwright-*.json` of [`crate::ci_build_jobs::test_results_folder`] below `$RUNNER_TEMP` (the reporter's folder)
-      --discover <DISCOVER>          The checkout to search for the job's reports ([`super::results_find`]): nextest's `junit*.xml` of every `target/nextest/ci` and vitest's `vitest-*.json` of every `.angular/vitest-results`, none of it inside `node_modules` or `.git`. Added to the files named above
+      --discover <DISCOVER>          The checkout to search for the job's reports ([`super::results_find`]): nextest's `junit*.xml` of every `target/nextest/ci`, none of it inside `node_modules` or `.git`. Added to the files named above
       --build-folder <BUILD_FOLDER>  With `--discover`: the job's build folder (`$PADDOCK_BUILD_FOLDER`), whose `nextest/ci` is searched as well
       --job-name <JOB_NAME>          The job's display name: with `--attempt`, the artifact's name is written to the step outputs as `name`
       --attempt <ATTEMPT>            The run attempt
@@ -414,17 +406,6 @@ Options:
       --not-measured <NOT_MEASURED>  The file (`$PADDOCK_NOT_MEASURED_FILE` of the tests step) in which a test that could not look says so: a record in it, or a file that is gone or unreadable, ends with exit 6 (not measured), so the job is not green
   -h, --help                         Print help
 
-=== ci dyno-linux-units
-Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7
-
-Usage: dev ci dyno-linux-units [OPTIONS]
-
-Options:
-      --json         Write exactly one JSON object to standard output (errors included)
-      --root <ROOT>  The repository root (default: the folder containing .git, found from the current folder)
-      --probe        Only say whether a user manager exists: `manager=true|false` to `$GITHUB_OUTPUT`, exit 0. The workflow's `linux-units` job reads it in its `if:` (user decision 293), so the job is skipped where there is none. When it is not known, the job is let run: it asks again and is red (`not measured`) if it still can't tell, where a skipped job would look like a machine without a manager
-  -h, --help         Print help
-
 === ci setup-windows-tests
 The machine side of paddock-setup's Windows tests (user decisions 301 and 308): `prepare` checks that this is an elevated Windows job of Gitea Actions (otherwise not measured, exit 6), sweeps what an earlier run left, builds and signs the inputs and writes the variables to `$GITHUB_ENV`; `clean` removes everything the tests make (the `PaddockSetupTest-*` folders under Program Files, the Run values and the Uninstall key of those names)
 
@@ -437,7 +418,6 @@ Arguments:
           Possible values:
           - prepare: Check the machine, sweep, build and sign the inputs, write the variables to `$GITHUB_ENV`
           - clean:   Remove everything the tests make
-          - report:  Read the not-measured file the test step wrote (`PADDOCK_NOT_MEASURED_FILE`) and say what was not measured: a warning, never a silent pass
 
 Options:
       --json
@@ -489,7 +469,6 @@ Usage: dev ci nextest-args [OPTIONS] --workspace <WORKSPACE>
 Options:
       --json                   Write exactly one JSON object to standard output (errors included)
       --workspace <WORKSPACE>  The Cargo workspace folder, relative to the repository root (crates, tools/paddock-dev, apps/<app>)
-      --with-config            Also print the contract's `nextestConfig` as `--config-file <path>`, relative to the workspace folder (for a caller the plan does not give it to: `run-test.yml`)
       --root <ROOT>            The repository root (default: the folder containing .git, found from the current folder)
   -h, --help                   Print help
 
@@ -502,15 +481,6 @@ Options:
       --base <BASE>  The ref the job compares with (the dispatch's `base`, else `origin/main`)
       --json         Write exactly one JSON object to standard output (errors included)
   -h, --help         Print help
-
-=== ci build-env
-PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page: appended to $GITHUB_ENV and printed. Never fails
-
-Usage: dev ci build-env [OPTIONS]
-
-Options:
-      --json  Write exactly one JSON object to standard output (errors included)
-  -h, --help  Print help
 
 === ci dev-tool-store
 The runner-local store of `./dev`'s own binary on a Linux runner (user decision 109): `publish` keeps the verified tool by its hash in a folder of the `/sccache` volume (the plan job's step; atomic, locked, size-limited, evicted). Never fails the job
@@ -573,13 +543,14 @@ Arguments:
   <COMMAND>...  The command and its arguments, as they are: no shell reads them
 
 Options:
-      --json              Write exactly one JSON object to standard output (errors included)
-      --name <NAME>       The step's name in the record; without one the record says that it has none. The command never stands in its place
-      --kind <KIND>       What the step is for: setup, compile, test, check, installer or other [default: other]
-      --made <MADE>       A file the command makes for others (an installer, a package), as a pattern from the repository's root: its name, size and SHA-256 go into the record once the command has ended well. May be given more than once
-      --must-look         Every test of the step must have looked at what it checks: when one could not, or nobody can tell, a success ends with 6 (not measured). Without it a step of the kind test only names them
-      --obey-file-rights  The system refuses the command what the rights of a file forbid, also where the job is root on Linux, which else may read and write every file. The tests of a lost right need it. The files stay root's. For a user, and on another system, it changes nothing
-  -h, --help              Print help
+      --json                     Write exactly one JSON object to standard output (errors included)
+      --name <NAME>              The step's name in the record; without one the record says that it has none. The command never stands in its place
+      --kind <KIND>              What the step is for: setup, compile, test, check, installer or other [default: other]
+      --made <MADE>              A file the command makes for others (an installer, a package), as a pattern from the repository's root: its name, size and SHA-256 go into the record once the command has ended well. May be given more than once
+      --must-look                Every test of the step must have looked at what it checks: when one could not, or nobody can tell, a success ends with 6 (not measured). Without it a step of the kind test only names them
+      --may-not-look <TEST=WHY>  As --must-look, but this test (its name as nextest prints it inside the package) may say that it could not look, and why the machine can't show what it checks. The step then passes whatever reason the test gives: the page of the run is what shows a new one. When it doesn't say so, a note names it, so that it can leave the list. May be given more than once
+      --obey-file-rights         The system refuses the command what the rights of a file forbid, also where the job is root on Linux, which else may read and write every file. The tests of a lost right need it. The files stay root's. For a user, and on another system, it changes nothing
+  -h, --help                     Print help
 
 === ci stable-workspace
 Moves the checkout to a fixed folder of the job's slot in the CI home and leaves a link at the old path (a clone where it cannot move), sets PADDOCK_WORKSPACE (the port of the stable-workspace action). Never fails the job
@@ -592,15 +563,13 @@ Options:
   -h, --help         Print help
 
 === ci node-caches
-Keeps npm's download cache and the Angular build cache between runs (the port of the node-caches action)
+Keeps npm's download cache between runs (the port of the node-caches action)
 
-Usage: dev ci node-caches [OPTIONS] --name <NAME>
+Usage: dev ci node-caches [OPTIONS]
 
 Options:
-      --angular-dir <ANGULAR_DIR>  The Angular workspace whose `.angular/cache` is kept (relative to the checkout); empty keeps only the npm cache [default: ""]
-      --json                       Write exactly one JSON object to standard output (errors included)
-      --name <NAME>                The Angular cache's folder: one per job (and per matrix shard); on a host the job's slot is appended
-  -h, --help                       Print help
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
 
 === ci host-tools
 The pinned cargo-nextest on every OS: kept in the CI home on a host, checked everywhere (the port of the host-tools action)
@@ -691,18 +660,6 @@ Arguments:
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
   -h, --help  Print help
-
-=== ci prune-build-folder
-Caps this job's kept build folder (`$PADDOCK_BUILD_FOLDER`, only a target-* folder of the job's slot): the CI form of prune-folder. Always exits 0
-
-Usage: dev ci prune-build-folder [OPTIONS]
-
-Options:
-      --json             Write exactly one JSON object to standard output (errors included)
-      --max-gb <MAX_GB>  The cap in whole gigabytes [default: 20]
-      --no-cap           No size cap: the folder's size is `./dev health`'s to judge (its disk levels, decision 805). With `--drop-bundles` the bundles still go
-      --drop-bundles     First removes `<folder>/dist/bundle` (installers already uploaded as artifacts)
-  -h, --help             Print help
 
 === ci prune-folder
 Caps one folder: over the cap the incremental caches go, still over the folder goes
@@ -843,7 +800,6 @@ Options:
       --app <APP>          The app whose flake history is read (default: the workflow's own app and the `app <name>` jobs of the run)
       --days <DAYS>        The window of the flake history in days [default: 14]
       --no-history         Skip the flake history (faster: it reads the failed job logs of the window)
-      --members <BASE>     Also blame the members of a train built by hand: the first-parent merges between this base (for example `origin/main`) and the commit the run tested, each with the planner's answer for its own diff (ADR 0098). Read-only; run it in the integrator's checkout, which holds the train
       --repo <REPO>        The repository [default: decryp7/paddock]
       --server <SERVER>    The Gitea server [default: https://dev.decryptology.net]
   -h, --help               Print help
@@ -913,7 +869,7 @@ Options:
   -h, --help             Print help
 
 === ci landing-held
-May the commit land (ER-49)? Needs the complete green CI run on that exact commit, and rule 54 when it is due (user decision 550: no local slow-row record). Exit 0 landable, 5 refused, 6 not held (an unfinished, missing or unreadable run is never a pass)
+May the commit land (ER-49)? Needs the complete green CI run on that exact commit, and rule 54 when it is due (user decision 550: nothing of this machine counts). Exit 0 landable, 5 refused, 6 not held (an unfinished, missing or unreadable run is never a pass)
 
 Usage: dev ci landing-held [OPTIONS] --sha <SHA>
 
@@ -942,7 +898,7 @@ Options:
   -h, --help                 Print help
 
 === ci trial-verdict
-What the member's own trial run says (the run `./dev merge sync-member` dispatched with `ci dispatch --trial`): `green` (exit 0), `red` (5), `running`, `no-run` or `not-measured` (6, never a pass). Read by `merge check`
+What a branch's own trial run says (the run that `ci dispatch --trial` started): `green` (exit 0), `red` (5), `running`, `no-run` or `not-measured` (6, never a pass)
 
 Usage: dev ci trial-verdict [OPTIONS] --branch <BRANCH> --member-sha <MEMBER_SHA>
 
@@ -958,7 +914,7 @@ Options:
   -h, --help                     Print help
 
 === ci fix-items
-Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, the queue's or an integrator's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured. With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error. With `--weekly`: the same for this week's runs of the inactive apps (weekly-apps.yml and debrief.yml); exit 6 when one of them tested nothing
+Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, or a person's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured. With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error. With `--weekly`: the same for this week's runs of the inactive apps (weekly-apps.yml and debrief.yml); exit 6 when one of them tested nothing
 
 Usage: dev ci fix-items [OPTIONS]
 
@@ -968,10 +924,10 @@ Options:
       --sha <SHA>            The full 40-hex commit id that landed
       --nightly              File the red jobs of the newest finished scheduled nightly on main instead (user decision 359): one fix item per red job
       --weekly               File the red jobs of this week's scheduled runs of the inactive apps on main instead (decision 892 of 2026-12-22): it finds them itself
-      --markers              Only name the report-only markers past their end, one `::warning::` each, whatever the last night said (decision 932 of 2026-12-23): what the nightly's `audit` job runs as a step, in a checkout nobody keeps, so it writes nothing. Exit 0 always: a late marker is a fix item and never makes a night red
+      --markers              Only name the report-only markers past their end, one `::warning::` each, whatever the last night said (decision 932 of 2026-12-23): what the nightly's `audit` job runs as a step, in a checkout nobody keeps, so it writes nothing. A late marker is a fix item and never makes a night red (exit 0). Exit 6 when a file could not be read
       --run <RUN>            With `--nightly`: this nightly (or weekly) run instead of the newest. With `--sha`: the counting run of the landing, which alone decides (a newer run of the same commit, such as the push to main, never stands in its way; user decision 758)
       --note                 File the items as a note in the one file outside every worktree ([`fix_items::note_path`]) instead of docs/lessons.md, so the checkout stays clean: what a landing does. The next fix branch copies the bullets into the lessons file and removes the file
-      --root <ROOT>          The checkout whose docs/lessons.md is written (default: the current folder)
+      --root <ROOT>          The checkout whose docs/lessons.md is written (default: the one the current folder is in)
       --repo <REPO>          The repository [default: decryp7/paddock]
       --server <SERVER>      The Gitea server [default: https://dev.decryptology.net]
   -h, --help                 Print help
@@ -1000,38 +956,21 @@ Arguments:
   <ACTION>  `run`, `lookup` or `audit`
 
 Options:
-      --json
-          Write exactly one JSON object to standard output (errors included)
-      --workspace <WORKSPACE>
-          The Cargo workspace folder (`crates` or `tools/paddock-dev`) [default: crates]
-      --reuse
-          Skip reused targets even in shadow mode (the switch of docs/test-cache.toml is not on yet). For measuring
-      --only <ONLY>
-          Only these packages, comma separated (a smaller run, for measuring; the default is every package of the workspace)
-      --class <CLASS>
-          The runner class to key for, `Linux-X64`, `macOS-ARM64` or `Windows-X64` (default: this machine's). A plan job on Linux asks for the classes of the other runners this way
-      --run <RUN>
-          `shadow-run`: the CI run (id) whose record steps' shadow lines are read
-      --write
-          `shadow-run`: add a clean run's id to `[switch] green_runs` of docs/test-cache.toml (the file is only changed by this flag)
-      --out <OUT>
-          `plan`: where to write the reuse plan (`PLAN_TEST_CACHE_FILE` of `./dev plan --ci`)
-      --log <LOG>
-          `record`: the file holding a nextest run's output (stdout and stderr), read as the run's result
-      --filter <FILTER>
-          The nextest filterset the run is narrowed to (a host leg's `test_filter`, a member run's reached packages). It is part of the key (`run`, `lookup`, `record`, `forget`): a pass counts only under the same filter. `run` ANDs it with the packages left to run
-      --nextest-config <NEXTEST_CONFIG>
-          `run`: the nextest configuration file, relative to the workspace (an app's own)
-      --build-dir <BUILD_DIR>
-          The cargo build folder (default: the workspace's own `target`)
-      --root <ROOT>
-          The repository root (default: the folder containing .git)
-      --store <STORE>
-          The store folder (default: `<git common dir>/paddock-pre-push/test-cache`)
-      --shared
-          Use the shared store, the RustFS bucket `test-results-paddock` ([`super::s3::BUCKET`]), instead of the local folder. Without its credentials the run says so and uses the local store
-  -h, --help
-          Print help
+      --json                   Write exactly one JSON object to standard output (errors included)
+      --workspace <WORKSPACE>  The Cargo workspace folder (`crates` or `tools/paddock-dev`) [default: crates]
+      --reuse                  Skip reused targets even in shadow mode (the switch of docs/test-cache.toml is not on yet). For measuring
+      --only <ONLY>            Only these packages, comma separated (a smaller run, for measuring; the default is every package of the workspace)
+      --class <CLASS>          The runner class to key for, `Linux-X64`, `macOS-ARM64` or `Windows-X64` (default: this machine's). A plan job on Linux asks for the classes of the other runners this way
+      --run <RUN>              `shadow-run`: the CI run (id) whose record steps' shadow lines are read
+      --write                  `shadow-run`: add a clean run's id to `[switch] green_runs` of docs/test-cache.toml (the file is only changed by this flag)
+      --out <OUT>              `plan`: where to write the reuse plan (`PLAN_TEST_CACHE_FILE` of `./dev plan --ci`)
+      --log <LOG>              `record`: the file holding a nextest run's output (stdout and stderr), read as the run's result
+      --filter <FILTER>        The nextest filterset the run is narrowed to (a host leg's `test_filter`, a member run's reached packages). It is part of the key (`run`, `lookup`, `record`, `forget`): a pass counts only under the same filter. `run` ANDs it with the packages left to run
+      --build-dir <BUILD_DIR>  The cargo build folder (default: the workspace's own `target`)
+      --root <ROOT>            The repository root (default: the folder containing .git)
+      --store <STORE>          The store folder (default: `<git common dir>/paddock-pre-push/test-cache`)
+      --shared                 Use the shared store, the RustFS bucket `test-results-paddock` ([`super::s3::BUCKET`]), instead of the local folder. Without its credentials the run says so and uses the local store
+  -h, --help                   Print help
 
 === ci role
 The role of the CI run this process is in (landing, trial, main, scheduled, rule54 or other): the one reader of a run's role (`ci_runs::role`), for the workflow steps that depend on it. It prints the role, and with `GITHUB_OUTPUT` set it writes `role=<name>`
@@ -1043,8 +982,74 @@ Options:
       --json       Write exactly one JSON object to standard output (errors included)
   -h, --help       Print help
 
+=== ci run-page
+Makes the page of one CI run, and beside it the same as a file for programs.
+
+As the last job of a run it sends both to that run and writes one line with the link into the job's summary. With `--to <folder>` it writes them there and sends nothing; that works on any machine and for every run that the server still has. A page that can't be made never says anything about the run: how the run ended stands on the server.
+
+Usage: dev ci run-page [OPTIONS] --run <RUN>
+
+Options:
+      --json
+          Write exactly one JSON object to standard output (errors included)
+
+      --run <RUN>
+          The CI run
+
+      --to <FOLDER>
+          Write the two files into this folder instead of sending them
+
+      --repo <REPO>
+          The repository
+          
+          [default: decryp7/paddock]
+
+      --server <SERVER>
+          The Gitea server
+          
+          [default: https://dev.decryptology.net]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+=== ci board
+Makes the board of the roadmap in a CI job and sends it to the job's own run.
+
+It runs in a checkout of the project. It sends nothing when an entry holds what looks like a secret, or when the server does not say that the repository of the run is private. With `--to <file>` it writes the page there and sends nothing.
+
+Usage: dev ci board [OPTIONS] --roadmap <FOLDER> --repo <OWNER/NAME>
+
+Options:
+      --json
+          Write exactly one JSON object to standard output (errors included)
+
+      --roadmap <FOLDER>
+          The folder of the roadmap: a checkout of its repository, with all its commits
+
+      --repo <OWNER/NAME>
+          The repository of the roadmap
+
+      --project <OWNER/NAME>
+          The project whose work the entries are
+          
+          [default: decryp7/paddock]
+
+      --also <OWNER/NAME>
+          More repositories whose main branch stands on the first lines (comma separated)
+
+      --to <FILE>
+          Write the page into this file instead of sending it
+
+      --server <SERVER>
+          The Gitea server
+          
+          [default: https://dev.decryptology.net]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
 === ci schedule-skip
-Whether a scheduled run ends early because a train's dispatch run is queued or running (skip=true|false to GITHUB_OUTPUT). Fails open: an unreadable API lets the run proceed, with a warning
+Whether a scheduled run ends early because a landing's dispatch run is queued or running (skip=true|false to GITHUB_OUTPUT). Fails open: an unreadable API lets the run proceed, with a warning
 
 Usage: dev ci schedule-skip [OPTIONS] --workflow <WORKFLOW>
 
@@ -1056,7 +1061,7 @@ Options:
       --workflow <WORKFLOW>            The workflow file being decided (`nightly.yml`): its own scheduled runs bound the skip
       --max-gap-hours <MAX_GAP_HOURS>  Never skip when the workflow's last measured scheduled run is older than this (36 h: one nightly at most; a weekly workflow passes a week and a day). Whatever the limit, a workflow is never skipped twice in a row [default: 36]
       --app <APP>                      The app whose own workflow this is (`debrief` for debrief.yml): a scheduled run ends early while the app is not in docs/ci-active-apps.toml's `active`. The nightly names none
-      --any-event                      Decide for any event, as for a schedule, with no bound by the workflow's history: a run that is not scheduled and yields to trains (mutants.yml, after a landing) and records what it skipped itself
+      --any-event                      Decide for any event, as for a schedule, with no bound by the workflow's history: a run that is not scheduled and yields to landings (mutants.yml, after a landing) and records what it skipped itself
   -h, --help                           Print help
 
 === ci scope
@@ -1066,10 +1071,10 @@ Usage: dev ci scope [OPTIONS] --workflow <WORKFLOW> --app <APP> --full <FULL>
 
 Options:
       --json                         Write exactly one JSON object to standard output (errors included)
-      --workflow <WORKFLOW>          The workflow file whose plan job declares the scope (`debrief.yml`, `dyno-release.yml`)
+      --workflow <WORKFLOW>          The workflow file whose plan job declares the scope (`debrief.yml`)
       --app <APP>                    The app the workflow gates
       --full <FULL>                  Whether the run has the workflow's full scope (`true` or `false`: a tag, a push to main, a dispatch with its full input)
-      --run <RUN>                    Whether the plan ran its jobs at all (`true` or `false`; a schedule skipped for a train or an unchanged main ran none) [default: true]
+      --run <RUN>                    Whether the plan ran its jobs at all (`true` or `false`; a schedule skipped for a landing or an unchanged main ran none) [default: true]
       --since-run <SINCE_RUN>        The `since_run` input of a rerun of failures (empty: not a rerun) [default: ""]
       --os-scoped <OS_SCOPED>        Whether the run is OS-scoped (`true` or `false`): its Windows and macOS tests covered only the packages with OS-specific code (`hostTests`), so a tag cannot rest on it (`ci verdict --tag`) [default: false]
       --full-engines <FULL_ENGINES>  The browser engines a full run tests, comma separated (a run that is not full tests the first only). None since the browser tests were removed (decision 938 of 2026-12-23) [default: ""]
@@ -1092,20 +1097,20 @@ Options:
   -h, --help                 Print help
 
 === ci rule54
-Rule 54 in one command (user decision 271): the apps the train reaches (the planner), a throwaway ref of the train tip with those apps active, each `<app>-release.yml` dispatched on it one at a time (gates on, Pitcrew last), the run ids held, one rerun of an infra fault, and one line per app: green, red, accepted (docs/ci-rule54.toml) or not measured. `--dry-run` prints the plan only
+Rule 54 in one command (user decision 271): the apps the branch reaches (the planner), a throwaway ref of the tip with those apps active, each `<app>-release.yml` dispatched on it one at a time (gates on, Pitcrew last), the run ids held, one rerun of an infra fault, and one line per app: green, red, accepted (docs/ci-rule54.toml) or not measured. `--dry-run` prints the plan only
 
 Usage: dev ci rule54 [OPTIONS] --train <REF>
 
 Options:
       --json             Write exactly one JSON object to standard output (errors included)
-      --train <REF>      The train: a branch or ref whose tip is what is built (it must be on origin; the throwaway is made on top of it, and the record is keyed by that tip). A member branch does not run this (user decision 306): it runs one `ci.yml` trial with the apps it reaches switched on, `./dev merge sync-member`
-      --apps <APPS>      Only these apps (comma separated), instead of the apps the planner says the train reaches
+      --train <REF>      The branch that lands: a branch or ref whose tip is what is built (it must be on origin; the throwaway is made on top of it, and the record is keyed by that tip). A branch that is not landing yet runs one `ci.yml` trial instead, with the apps it reaches switched on (user decision 306): `./dev ci dispatch ci.yml --trial <branch> --onto origin/main --activate <apps> --max 2h`
+      --apps <APPS>      Only these apps (comma separated), instead of the apps the planner says the branch reaches
       --all              Every app that has a release workflow
       --no-gates         Dispatch with `gates=false` (rule 54 (a3): only for an app whose tests a full `ci.yml` run of that exact commit runs: an active one, a phase app (the demos, decision 509) or one the counting run tested (decision 382); otherwise it is refused). Default: gates off for the demos, at once and beside the counting run, and for the apps that run has tested; on for the others, an active product too
       --gates            Dispatch with the gates on although the counting `ci.yml` run of the tip tested every app (the default is gates off then, user decision 382)
       --max <DURATION>   The longest each wait takes (for a busy runner, and for each run to finish), for example 3h; default 3h. The wait always ends [default: 3h]
       --dry-run          Print the plan (apps, workflows, order, inputs, the throwaway ref) and dispatch nothing; pushes nothing
-      --base <BASE>      The base the planner compares the train with [default: origin/main]
+      --base <BASE>      The base the planner compares the branch with [default: origin/main]
       --trial-dir <DIR>  The scratch folder of the tool's own clone, instead of `paddock.trialDir`, PADDOCK_TRIAL_DIR or `<dev-targets>/trials`
       --repo <REPO>      The repository [default: decryp7/paddock]
       --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
@@ -1113,7 +1118,7 @@ Options:
   -h, --help             Print help
 
 === ci run-test
-One test run N times on one OS's CI runner (user decision 753): dispatches `run-test.yml` on a pushed branch (never main or a train) through the runner-busy guard of `ci dispatch`, prints `run <id>`, waits once within --max and reports each test's passes and failures, each failure's first error, the job's log and the results artifact. Exit 0 green, 5 red, 6 not measured
+One test run N times on one OS's CI runner (user decision 753): dispatches `run-test.yml` on a pushed branch (never main) through the runner-busy guard of `ci dispatch`, prints `run <id>`, waits once within --max and reports each test's passes and failures, each failure's first error, the job's log and the results artifact. Exit 0 green, 5 red, 6 not measured
 
 Usage: dev ci run-test [OPTIONS] --ref <BRANCH> --max <DURATION>
 
@@ -1122,7 +1127,7 @@ Options:
           Write exactly one JSON object to standard output (errors included)
 
       --os <OS>
-          The OS whose CI runner runs the test
+          The OS whose CI runner runs the test. A `measure/*` branch doesn't run on macOS: that runner is the user's own Mac
 
           Possible values:
           - linux:   The Linux runner (the CI image)
@@ -1133,7 +1138,7 @@ Options:
           The Cargo workspace folder, relative to the repository root: `crates`, `tools/paddock-dev`, `apps/<app>` (it must have a `Cargo.toml` with `[workspace]` and a `.config/nextest.toml` with a `ci` profile at the ref)
 
       --filter <FILTER>
-          The nextest filterset of the test(s), for example `test(=wait::tests::a_run_that_never_ends_times_out)`
+          The nextest filterset of the test(s), for example `test(=wait::tests::a_run_that_never_ends_times_out)`. On macOS, the user's own Mac, it runs without the tests of modules that themselves delete or end something, and the report names them
 
       --stress <STRESS>
           How many times the selection runs, 1 to 1000 (nextest's `--stress-count`). Required, except with `--new`: default 20 with --new (decision 848)
@@ -1147,13 +1152,16 @@ Options:
           Run the job with the branch's own `./dev`, built from source, instead of main's published one. Only for a branch that changes the tool together with something the job reads with it (an action, a register, `paddock.ci.json`). Refused on a `measure/*` branch
 
       --new
-          Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows from the pushed branch head, each repeated `--stress` times (default 20 with `--new`), one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured
+          Instead of one named test: the Rust tests this branch adds or renamed since `--base`, run on Linux and on Windows (and on macOS with `--mac`) from the pushed branch head, each repeated `--stress` times (default 20 with `--new`), one run per workspace and system (`run_test::new`). Nothing found exits 0; too many or unreadable is not measured
+
+      --mac
+          With `--new`: on macOS too, each test once, whatever `--stress` says. That runner is the user's own Mac, so start it on the joined head that the review has cleared, never on a side branch. Tests of a module that itself deletes or ends something never run there, nor do a few groups that are named in the tool; a test that gets there through another module's call can. A second time it starts there only the tests that were red there or were changed since. What ran there is read from the server by the name of the branch, and when that can't be read, nothing starts there. Two commands at the same moment don't see each other
 
       --base <REV>
           With `--new`: the revision the branch is compared with (default `origin/main`)
 
       --ref <BRANCH>
-          The pushed branch to run on (never `main` or `train/*`)
+          The pushed branch to run on (never `main`)
 
       --max <DURATION>
           The longest the whole command takes (a busy runner, then the run), for example 2h. The wait always ends
@@ -1180,23 +1188,24 @@ Dispatch a workflow at once: no wait for another run on a runner class (each run
 Usage: dev ci dispatch [OPTIONS] --max <DURATION> <WORKFLOW>
 
 Arguments:
-  <WORKFLOW>  The workflow file in `.gitea/workflows` (`dyno-release.yml`)
+  <WORKFLOW>  The workflow file in `.gitea/workflows` (`debrief.yml`)
 
 Options:
       --json                  Write exactly one JSON object to standard output (errors included)
       --ref <REF>             The branch or tag to run it on
-      --trial <BRANCH>        The trial before approval (ADR 0098 WP-4): merge this branch's head onto the open train (origin/main when none is open) in the tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and dispatch it with `base` = the target's sha; after a red trial it dispatches that run's failed-only round (`since_run`) instead, and the whole trial once a round is green (user decision 759). The branch's one CI run (rule 50 (a)); the scratch clone lives in the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access
-      --onto <REF>            With --trial: merge onto this ref (for example `origin/train/2026-11-13-8`) instead of the open train
+      --trial <BRANCH>        The trial before approval (ADR 0098 WP-4): merge this branch's head onto origin/main (or --onto) in the tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and dispatch it with `base` = the target's sha; after a red trial it dispatches that run's failed-only round (`since_run`) instead, and the whole trial once a round is green (user decision 759). The branch's one CI run (rule 50 (a)); the scratch clone lives in the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access
+      --onto <REF>            With --trial: merge onto this ref (for example `origin/feat/x`) instead of origin/main
       --trial-dir <DIR>       With --trial: the scratch folder, instead of `paddock.trialDir`, PADDOCK_TRIAL_DIR or `<dev-targets>/trials`
       --reland <REVERT>       With --trial: a revert on the target of this member's own earlier merge, which the member re-applies (repeatable). The trial's merge carries a `Reverted:` line for each file the revert changed, so the merge check accepts the re-add
       --activate <APPS>       With --trial: apps (comma separated) to switch on in the trial's own `docs/ci-active-apps.toml`, so their app legs run in this one `ci.yml` trial on every OS (user decision 306: a member that reaches an inactive app through a shared crate or its inputs). The trial merge keeps its two parents; its tree differs from the merge only in that file. Nothing of the branch is changed
       --input <KEY=VALUE>     A workflow input, `key=value` (repeat for more)
-      --max <DURATION>        The longest to wait for a busy runner, for example 30m. Required: the wait always ends. With --trial it counts from the dispatch: the wait for the trial's turn in the queue (trains and rule 54 first, two builder trials at once) is bounded by the shared queue backstop and never by --max, and prints its place and what it waits behind (user decision 390)
+      --max <DURATION>        The longest that the whole command may take, for example 30m: the wait for the server and for a landing that goes first, the dispatch and the search for its run. With less than a minute left nothing is sent. Required: the wait always ends. With --trial it counts from the dispatch: the wait for the trial's turn in the queue (a landing and rule 54 first, two trials at once) is bounded by the shared queue backstop and never by --max, and prints its place and what it waits behind (user decision 390)
       --interval <DURATION>   How often to look (default 15s)
       --repo <REPO>           The repository [default: decryp7/paddock]
       --server <SERVER>       The Gitea server [default: https://dev.decryptology.net]
       --root <ROOT>           The checkout whose `.gitea/workflows` is read (default: the folder containing .git, found from the current folder)
       --landing               Declare the run a landing (what `./dev land` sends): the dispatch token says so (`<nonce>.<kind>.landing`), and the run then writes test-cache records, publishes the tool, switches on the apps its plan reaches and goes first (`ci_runs::role`, the one reader of a run's role). Only a branch: not main, not a tag, not a trial
+      --main <COMMIT>         With `--landing`: the commit of main that the branch was made ready for (what `./dev land` sends; default: main on origin now). A branch to which `./dev land` would still add a commit gets no run: that run would test a commit that never lands
       --full-anyway <REASON>  Override of the failed-first guard (ER-10, on any branch since user decision 759): dispatch a full run although the branch's last full run is red and no failed-only round is green on the head. The reason is logged
   -h, --help                  Print help
 
@@ -1225,7 +1234,7 @@ Options:
   -h, --help             Print help
 
 === ci nightly-ack
-Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds trains' landings until each red job has one or a later nightly is green (user decision 359). The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
+Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds landings until each red job has one or a later nightly is green (user decision 359). The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
 
 Usage: dev ci nightly-ack [OPTIONS] [JOB]
 
@@ -1242,18 +1251,6 @@ Options:
       --server <SERVER>          The Gitea server [default: https://dev.decryptology.net]
   -h, --help                     Print help
 
-=== ci gate-yield
-Whether a run that goes before a remote gate job is unfinished (user decision 481a): a train's or a rule 54 throwaway's run, a landing on `main` or a scheduled run. Exit 0: go. Exit 5: yield (the run is named; the job ends its rows `not measured`). Exit 6: the runs cannot be read (not measured: the caller goes on, since one gate job at a time already leaves slots free)
-
-Usage: dev ci gate-yield [OPTIONS]
-
-Options:
-      --json             Write exactly one JSON object to standard output (errors included)
-      --run-id <RUN_ID>  This job's own run id (default: GITHUB_RUN_ID); never a reason to yield
-      --repo <REPO>      The repository (default: GITHUB_REPOSITORY, then decryp7/paddock)
-      --server <SERVER>  The Gitea server (default: GITHUB_SERVER_URL, then the family's)
-  -h, --help             Print help
-
 === ci installers-plan
 The apps whose installers a run on `--ref` builds, as one JSON list on standard output (user decisions 731 and 736): on an app's release tag that app, otherwise the apps in release preparation in docs/ci-rule54.toml (none: `[]`). Read from the checkout through the register's one reader. Exit 0, or 1 with the reason when the register cannot be read
 
@@ -1263,22 +1260,6 @@ Options:
       --json           Write exactly one JSON object to standard output (errors included)
       --ref <GIT_REF>  The run's ref (`$GITHUB_REF`: `refs/heads/main`, `refs/tags/pitwall-v1.1.0`)
   -h, --help           Print help
-
-=== ci gate-run
-The body of `gate-rows.yml`: runs each row's `ci test-cache run` (the command the local `tests <ws>` row builds) one after another, asks every `--poll` seconds whether a train, landing or nightly run goes first and, when one does, stops the running row through its own handle and ends it and the rest `not measured`. Prints one verdict line per row ([`gate_job::verdict_line`]) for the driver to read from the job's log. Exit 0 only when every row passed
-
-Usage: dev ci gate-run [OPTIONS] --rows <ROWS>
-
-Options:
-      --json                       Write exactly one JSON object to standard output (errors included)
-      --rows <ROWS>                The rows, a JSON list of `{id, workspace, filter}` ([`gate_job::parse_rows`])
-      --poll <POLL>                Seconds between asks whether a run goes first (default: `docs/gate-rows.toml`, `yield_poll_s`)
-      --yielded <WHY>              Report every row `not measured: yielded to <this>` without running anything (the workflow's yield step said a run goes first)
-      --dispatch-id <DISPATCH_ID>  The dispatch id of this run (default: GATE_DISPATCH_ID, set by the workflow from its `dispatch_id` input): every verdict line carries it, so the driver reads only the lines of the run it started ([`gate_job::parse_log`])
-      --run-id <RUN_ID>            This job's own run id (default: GITHUB_RUN_ID)
-      --repo <REPO>                The repository (default: GITHUB_REPOSITORY, then decryp7/paddock)
-      --server <SERVER>            The Gitea server (default: GITHUB_SERVER_URL, then the family's)
-  -h, --help                       Print help
 
 === port
 Porting a JavaScript check or script to Rust (user decisions 399 and 402): `claim` takes it on origin so one builder ports it
@@ -1304,7 +1285,7 @@ Arguments:
 
 Options:
       --json           Write exactly one JSON object to standard output (errors included)
-      --owner <OWNER>  Who holds the claim (the worktree owner note)
+      --owner <OWNER>  Who holds the claim (default: the branch of the checkout; main holds none)
       --root <ROOT>    The repository root (default: the folder containing .git)
   -h, --help           Print help
 
@@ -1648,24 +1629,24 @@ Options:
   -h, --help                       Print help
 
 === packages
-The Paddock packages (ADR 0123 section 6): `publish` is the dry run of the crates and npm packages a `v*` tag publishes, and the publish itself in CI
+The shared crates as packages (ADR 0123 section 6): `publish` is the dry run of what a `v*` tag publishes, and the publish itself in CI
 
 Usage: dev packages [OPTIONS] <COMMAND>
 
 Commands:
-  publish  Publish the crates and npm packages, then create the release of the tag; a dry run unless `--publish` is given (CI on a `v*` tag only)
+  publish  Publish the shared crates, then create the release of the tag; a dry run unless `--publish` is given (CI on a `v*` tag only)
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
   -h, --help  Print help
 
 === packages publish
-Publish the crates and npm packages, then create the release of the tag; a dry run unless `--publish` is given (CI on a `v*` tag only)
+Publish the shared crates, then create the release of the tag; a dry run unless `--publish` is given (CI on a `v*` tag only)
 
 Usage: dev packages publish [OPTIONS] [FLAGS]...
 
 Arguments:
-  [FLAGS]...  `--publish`, `--skip-build`, `--offline`, `--pack` or `--versions` (the script's own flags; anything else is refused, as the script did)
+  [FLAGS]...  `--publish`, `--offline` or `--versions`; anything else is refused
 
 Options:
       --json         Write exactly one JSON object to standard output (errors included)
@@ -1846,7 +1827,8 @@ Commands:
   ipc-endpoints         C102 (ADR 0072): every listen site is in docs/ipc-endpoints.toml with an ending test or a reason, and the ratchet of connection endings is well formed. With `--tag`, also refuses a release tag that a ratchet entry blocks
   test-features         C170 (rule 99): no released binary (each app's Tauri package and every `bundle.externalBin`, and paddock-setup) is built with a test feature (`testing`, `test-support`, ...): `cargo tree -e normal` per binary. Report-only until its first green run (ER-41); a probe that cannot see is "check broken" (exit 7)
   unresolved            The push row `unresolved-imports`: a new import the planner cannot resolve is red (the model is read; nothing is compiled or run)
-  dropped-errors        C202 for the forms that need the types: Clippy finds `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result` in the shared crates, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 7, "not measured", when Clippy could not look
+  dropped-errors        C202 for the forms that need the types: Clippy finds `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result` in the shared crates, or with `--tool` in this tool, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 6, "not measured", when Clippy could not look
+  main-reads            The push row `main-reads`: warns when origin/main's own tool can't read what the branch brings. It stops no push
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -1896,9 +1878,6 @@ Options:
       --refs-from-stdin
           Read the refs being pushed from standard input (git's pre-push format: `<local ref> <local sha> <remote ref> <remote sha>` per line) and check exactly that commit in a throw-away worktree, not the working tree. The hook passes it
 
-      --member-gate
-          The member gate of `./dev merge check --gates`, run on the merge commit: the repository-wide audits (`member-audits`) and the whole-tree rows run whatever changed. A developer's push runs the source audits (no `graph_`, `tree_` class) unless the change is prose no audit reads
-
       --all-apps
           Run every app's rows, whatever `docs/ci-active-apps.toml` says: for a release, or for the person bringing an app back. Without it an inactive app's own build checks (format, Clippy, the Windows and Linux lints, Pitwall's scripts and deny) are not run and are shown as `inactive (docs/ci-active-apps.toml)`, never as passed; the foundation's rows and the generators (lockfiles, Dyno's wire fixtures) always run. It also turns off the known-commit shortcut
 
@@ -1906,25 +1885,15 @@ Options:
           Let these not-measured rows (their full ids, for example `clippy-windows apps/dyno`) pass the push; each use is logged. Also read from PADDOCK_ACCEPT_NOT_MEASURED (comma separated)
 
       --set <SET>
-          The rows this run takes. Without it a run by hand does what a developer's push does: the fast rows, and it names the host tests it left to CI. `all` is the full gate, with the host tests of everything the change reaches; `fast` is everything but the host tests, run before CI is dispatched; `slow` is the host tests (`tests <ws>`, member gate), run beside CI. A `slow` run records its result for the commit it checked, which `./dev ci landing-held` reads. Neither a fast nor a slow run leaves the pass record of a whole run. `land` is `./dev land`'s push check: the fast rows run and each slow row is listed as skipped for the landing CI run
+          The rows this run takes. Without it a run by hand does what a developer's push does: the fast rows, and it names the host tests it left to CI. `all` is the full gate, with the host tests of everything the change reaches; `slow` is the host tests alone (`tests <ws>`) and leaves no pass record. `land` is `./dev land`'s push check: the fast rows run and each slow row is listed as skipped for the landing CI run
 
           Possible values:
-          - all:  Every row (a developer's push, the member gate as before)
-          - fast: Everything but the slow rows (the rows `gate_rows.rs` marks `slow`) and the merge-check rows. Run first; CI is dispatched when it is green
-          - slow: The slow rows: the host tests (`tests <ws>`). Run beside CI after the dispatch
+          - all:  Every row: the full gate
+          - slow: The slow rows: the host tests (`tests <ws>`)
           - land: `./dev land`'s push check: the fast rows run, and each slow row is shown as skipped with the reason that the landing CI run runs the host tests once on the exact commit (ER-8, ER-33), never dropped from the table and never passed. Leaves a pass record of scope `land` (`known::Scope`): it stands for the same commit's developer push (the same rows) and gives a push to main the rows it passed, and counts as no full-set pass
-
-      --cancel-ci-run <CANCEL_CI_RUN>
-          With `--set slow`: when a slow row fails, cancel this CI run at once (`./dev ci cancel`; the id `./dev ci dispatch` printed)
 
       --no-reuse
           Run every row even when an earlier green run with the same key is on record ([`reuse`]; `PADDOCK_NO_REUSE=1` is the same switch)
-
-      --overlap-since <OVERLAP_SINCE>
-          Set by `./dev merge sync-member`: the commit the member forked from main. With `--base` the train, the `overlap-tests` row runs the tests of the packages that both the member's change (`--base`..HEAD) and main's (this commit..`--base`) reach ([`overlap`])
-
-      --slow-held-by <SLOW_HELD_BY>
-          Set by `./dev merge check --gates` (user decision 323): the member's head, whose finished GREEN slow-row record (a developer's push runs the host tests detached and records them) already holds the member's own `tests <ws>` and `text-audits <ws>` rows. This run reads that record itself and leaves out exactly the rows it says passed; with no such record every row runs
 
       --tree-tool <PATH>
           The checked tree's own tool binary (decision 766 a; `./dev land` passes the merged tree's): the self-check rows, which read the tree's own registers (`gates-register`, `goldens`), run with it; every row that touches shared state stays with this program
@@ -1961,7 +1930,7 @@ Usage: dev check secrets [OPTIONS]
 Options:
       --json           Write exactly one JSON object to standard output (errors included)
       --range <RANGE>  The commits, as `<base>..<tip>`
-      --tree           Every file in the folder, too, ignored build output included: for a clean checkout, as CI's job has one
+      --tree           Every file of the commit that is checked out, too. What is not committed is not searched
       --control        First show, on a planted value, that the search can find one
       --root <ROOT>    The repository root (default: the folder containing .git, found from the current folder)
   -h, --help           Print help
@@ -2011,16 +1980,108 @@ Options:
   -h, --help           Print help
 
 === check dropped-errors
-C202 for the forms that need the types: Clippy finds `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result` in the shared crates, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 7, "not measured", when Clippy could not look
+C202 for the forms that need the types: Clippy finds `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result` in the shared crates, or with `--tool` in this tool, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 6, "not measured", when Clippy could not look
 
 Usage: dev check dropped-errors [OPTIONS]
 
 Options:
       --json                     Write exactly one JSON object to standard output (errors included)
-      --target-dir <TARGET_DIR>  The build folder of this run alone (default: `dropped-errors` in the folder that cargo has for `crates/`). In a worktree: `"$(./dev worktree build-dir crates)/dropped-errors"`
+      --tool                     Read the developer tool (`tools/paddock-dev`) instead of the shared crates
+      --target-dir <TARGET_DIR>  The build folder of this run alone (default: `dropped-errors` in the folder that cargo has for that workspace). In a worktree: `"$(./dev worktree build-dir crates)/dropped-errors"`, with `--tool` `paddock-dev` for `crates`
       --windows                  Read what Windows builds, from another system (needs `cargo xwin`)
       --root <ROOT>              The repository root (default: the folder containing .git, found from the current folder)
   -h, --help                     Print help
+
+=== check main-reads
+The push row `main-reads`: warns when origin/main's own tool can't read what the branch brings. It stops no push
+
+Usage: dev check main-reads [OPTIONS] --range <RANGE>
+
+Options:
+      --json           Write exactly one JSON object to standard output (errors included)
+      --range <RANGE>  The commit range of the push (`<base>..<commit>`); the commit is the one that is checked out
+      --root <ROOT>    The repository root (default: the folder containing .git)
+  -h, --help           Print help
+
+=== next
+Says what stands still or may do so, and what its next step is: cleared work that nobody lands, a red nightly without a fix, a free building place, a stopped landing, a red run, a change after the review, and begun work.
+
+It reads the roadmap, the landing, the running commands and the server, and changes nothing in the roadmap, on the server or in your branches. The last lines tell about the watcher, which wakes a session of Claude Code when something stands still. A session that runs this command is watched from then on when no other one is. After an Esc it is left alone until a turn ends normally; that can be the turn of its own scheduled prompt. `git config devkit.quiet 23:00-07:00` keeps it quiet for the night.
+
+What needs a repair is named when nobody seems to work on it. The signs of work are a command that runs in the entry's checkout, the newest commit or changed file there, a CI run or a landing of its branch, and the time at which it was begun, handed to review or cleared. With a sign of the last 15 minutes nothing is said. Without one the entry stands under MAY STAND STILL, because this command can't see the helpers of a session, and after 30 minutes, 60 in review, under STANDS STILL. `git config devkit.silence 45m` sets another time, from 15m to 12h, and twice that in review. Whoever only reads or thinks for that long leaves no sign.
+
+What can't be read stands under NOT KNOWN and is never taken for an answer. Red runs are looked for on the entry's own branch, not on its trials (`trial/<branch>`). A project without a server, a nightly or a landing says so once: `git config devkit.hasno "server, landing"`. It ends with 0 when it could look, also when something stands still, and with 6 when it could read nothing.
+
+Usage: dev next [OPTIONS] [COMMAND]
+
+Commands:
+  hook      What a hook of Claude Code starts at the end of a turn: it watches over the session
+  settings  Print the settings of Claude Code with the watcher switched on, or with `--without` switched off. Only for a person in a terminal.
+
+Options:
+      --json
+          Write exactly one JSON object to standard output (errors included)
+
+      --here
+          Let this session be watched, also when another one is
+
+      --why
+          Print what git, the server and this machine said about what is not known. Those are foreign words, with secrets masked
+
+      --repo <REPO>
+          The repository on the server
+          
+          [default: decryp7/paddock]
+
+      --server <SERVER>
+          The Gitea server
+          
+          [default: https://dev.decryptology.net]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+=== next hook
+What a hook of Claude Code starts at the end of a turn: it watches over the session.
+
+It reads the input of the hooks Stop, StopFailure and Interrupt. After a Stop it goes on running and ends with 93 when the session has to be woken; the words for that are then all that stands on its standard output. In every other case it ends with 0 and prints nothing, or says on its error output what is wrong.
+
+Usage: dev next hook [OPTIONS]
+
+Options:
+      --at <SECONDS>
+          When the hook began, in seconds since 1970, as `date +%s` prints it. Without it nobody knows which of two hooks was the later one
+
+      --json
+          Write exactly one JSON object to standard output (errors included)
+
+      --shell <PID>
+          The process that runs the hook's line. The watcher ends when it is gone, since nobody hears it then
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+=== next settings
+Print the settings of Claude Code with the watcher switched on, or with `--without` switched off. Only for a person in a terminal.
+
+It prints the whole new content of .claude/settings.local.json: everything that stands there now, and three entries that call `./dev next hook`.
+It writes no file. Type this in the main checkout to use what it prints; only then is the watcher switched on:
+
+  (umask 077; rm -f .claude/new.json; ./dev next settings > .claude/new.json) && mv .claude/new.json .claude/settings.local.json
+
+The same line with `settings --without` takes the three entries out again and nothing else. A damaged file stops it, and nothing changes.
+
+Usage: dev next settings [OPTIONS]
+
+Options:
+      --json
+          Write exactly one JSON object to standard output (errors included)
+
+      --without
+          Take the entries of the watcher out
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 === roadmap
 The one place for decisions, work and todos. Without a command it prints the page: what runs, what waits for you, what comes next, what is left and what is wrong. Its folder is `git config devkit.roadmap`, else `roadmap/` in the main checkout. Every change is checked as a whole and committed, and pushed when the folder is a repository of its own; `worktree add`, `worktree drop` and `land` write theirs by themselves
@@ -2293,9 +2354,9 @@ Commands:
   claim      Bind a locked worktree to the calling agent (refuses an unknown, unlocked or other-owned one)
   reassign   Coordinator only: clear a worktree's owner entry and keep its lock
   release    Unlock a worktree and forget its owner (its owner, or the coordinator)
-  drop       Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and uncommitted changes. `--kept-in <bundle>` lets commits no remote has go when that git bundle holds them; `--dry-run` shows the plan
+  drop       Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and uncommitted changes. Files that git ignores go with the folder. `--kept-in <bundle>` lets commits no remote has go when that git bundle holds them; `--dry-run` shows the plan
   list       Every worktree: branch, lock note, owner, lock age, merged, dirty and in use
-  clean      Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build folders. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their sync worktrees although they are locked, once the train is in `--base`
+  clean      Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build folders. Files that git ignores go with the folder. `--landed <branch>` is the landing step: once that branch is in `--base`, its worktree goes although it is locked, and so do those of the branches `--member` names
   build-dir  Print the build folder for the worktree you are in and one workspace (`<dev-targets>/<worktree>-<hash>-<workspace>`), made and recorded so that `drop` and `clean` remove it with the worktree; pass it as `--config build.target-dir='<it>'`
   ready      Make the worktree you are in ready: the prerequisites of docs/prerequisites.toml that are missing or stale (the eager ones, or the ones `--needs` names with what they require), once each under one lock of this worktree. A machine tool is checked and named, never installed
 
@@ -2409,7 +2470,7 @@ Options:
   -h, --help                     Print help
 
 === worktree drop
-Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and uncommitted changes. `--kept-in <bundle>` lets commits no remote has go when that git bundle holds them; `--dry-run` shows the plan
+Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and uncommitted changes. Files that git ignores go with the folder. `--kept-in <bundle>` lets commits no remote has go when that git bundle holds them; `--dry-run` shows the plan
 
 Usage: dev worktree drop [OPTIONS] <PATH>
 
@@ -2439,7 +2500,7 @@ Options:
   -h, --help                     Print help
 
 === worktree clean
-Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build folders. `--landed <train> --member <branch>...` is the landing step: it also drops the train's own, its members' and their sync worktrees although they are locked, once the train is in `--base`
+Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build folders. Files that git ignores go with the folder. `--landed <branch>` is the landing step: once that branch is in `--base`, its worktree goes although it is locked, and so do those of the branches `--member` names
 
 Usage: dev worktree clean [OPTIONS]
 
@@ -2447,8 +2508,8 @@ Options:
       --base <BASE>              What "merged" means [default: origin/main]
       --json                     Write exactly one JSON object to standard output (errors included)
       --dry-run                  Say what would be removed and remove nothing
-      --landed <TRAIN>           The landing step (integrator only): the train's branch, already in `--base`. Drops the train's own worktree, its `--member` branches' and their `sync/<member>/<sha>` ones even when locked; keeps, with the reason, any that is dirty, unpushed, stashed, not in the base or used by a process. Run it from outside the train's worktree
-      --member <MEMBERS>         A member branch of the landed train (repeatable)
+      --landed <BRANCH>          The landing step: a branch that is already in `--base`. Drops its worktree and those of the `--member` branches even when locked; keeps, with the reason, any that is dirty, unpushed, stashed, not in the base or used by a process. Run it from outside these worktrees
+      --member <BRANCH>          A side branch that was merged into the landed one (repeatable)
       --repo <REPO>              The repository (default: the current folder's)
       --agent <AGENT>            The calling agent's id, self-declared until RT-7's hook passes it (default: PADDOCK_AGENT_ID; none means the coordinator)
       --agent-type <AGENT_TYPE>  The calling agent's type (default: PADDOCK_AGENT_TYPE)
@@ -2512,17 +2573,16 @@ Usage: dev sccache restart [OPTIONS]
 
 Options:
       --json            Write exactly one JSON object to standard output (errors included)
-      --max <DURATION>  The longest to wait for the server to be idle, for example 10m [default: 10m]
+      --max <DURATION>  The longest to wait for the server to be idle, for example 10m, and then as long again for its end after the stop [default: 10m]
   -h, --help            Print help
 
 === deps
-The shared cache of `node_modules` and `ui/dist`: `install` and `ui` give this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or build it once
+The shared cache of `node_modules`: `install` gives this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or builds it once
 
 Usage: dev deps [OPTIONS] <COMMAND>
 
 Commands:
   install  `node_modules` for this lockfile, Node and platform: a copy-on-write clone from the shared cache, or `npm ci` once (then stored)
-  ui       `ui/dist` and the generated css for these sources: `install` first, then a clone from the shared cache, or `npm run build -w ui` once (then stored)
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -2532,16 +2592,6 @@ Options:
 `node_modules` for this lockfile, Node and platform: a copy-on-write clone from the shared cache, or `npm ci` once (then stored)
 
 Usage: dev deps install [OPTIONS]
-
-Options:
-      --json         Write exactly one JSON object to standard output (errors included)
-      --root <ROOT>  The worktree root (default: the repository of the current folder)
-  -h, --help         Print help
-
-=== deps ui
-`ui/dist` and the generated css for these sources: `install` first, then a clone from the shared cache, or `npm run build -w ui` once (then stored)
-
-Usage: dev deps ui [OPTIONS]
 
 Options:
       --json         Write exactly one JSON object to standard output (errors included)
@@ -2726,154 +2776,6 @@ Options:
       --root <ROOT>  The temp folder (default: TMPDIR, then TEMP, then TMP; /tmp on Unix)
   -h, --help         Print help
 
-=== pr
-The branch ledger on Gitea pull requests: open (a draft), label, list, sync (the labels of .gitea/labels.toml) and plan-status (plan rows checked against the ledger). Reads GITEA_TOKEN; opening a pull request starts no CI run
-
-Usage: dev pr [OPTIONS] <COMMAND>
-
-Commands:
-  open         Open a DRAFT pull request of a pushed branch against main; its body lists the branch's commits. Labelled `state/built` unless --labels names a `state/` label. Starts no CI run
-  label        Change the labels of the branch's open pull request: `+state/approved -owes/windows-tests`. Adding a label of an exclusive scope (state/, review-round/) removes the others of that scope
-  list         The open pull requests as a table: number, branch, head, labels, the newest CI run per workflow of the head
-  sync         Create the labels of .gitea/labels.toml that the server lacks and update changed ones. Never deletes a label
-  plan-status  Plan rows (docs/plans/*.md, apps/*/docs/plans/*.md) whose State cell disagrees with the ledger: "open" while the pull request is merged or state/landed, "done" while it is not. Exit 5 on findings; a row the ledger cannot place is "not measured" and also a finding
-
-Options:
-      --json  Write exactly one JSON object to standard output (errors included)
-  -h, --help  Print help
-
-=== pr open
-Open a DRAFT pull request of a pushed branch against main; its body lists the branch's commits. Labelled `state/built` unless --labels names a `state/` label. Starts no CI run
-
-Usage: dev pr open [OPTIONS] <BRANCH>
-
-Arguments:
-  <BRANCH>  The branch (pushed: origin/<branch> must exist here)
-
-Options:
-      --json             Write exactly one JSON object to standard output (errors included)
-      --labels <LABELS>  Labels to add, comma separated (from .gitea/labels.toml)
-      --base <BASE>      The base branch [default: main]
-      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
-      --repo <REPO>      The repository [default: decryp7/paddock]
-      --root <ROOT>      The repository checkout (default: the folder containing .git, found from the current folder)
-  -h, --help             Print help
-
-=== pr label
-Change the labels of the branch's open pull request: `+state/approved -owes/windows-tests`. Adding a label of an exclusive scope (state/, review-round/) removes the others of that scope
-
-Usage: dev pr label [OPTIONS] <BRANCH> <CHANGES>...
-
-Arguments:
-  <BRANCH>      The branch
-  <CHANGES>...  The changes: +name adds, -name removes
-
-Options:
-      --json             Write exactly one JSON object to standard output (errors included)
-      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
-      --repo <REPO>      The repository [default: decryp7/paddock]
-      --root <ROOT>      The repository checkout (default: the folder containing .git, found from the current folder)
-  -h, --help             Print help
-
-=== pr list
-The open pull requests as a table: number, branch, head, labels, the newest CI run per workflow of the head
-
-Usage: dev pr list [OPTIONS]
-
-Options:
-      --json             Write exactly one JSON object to standard output (errors included)
-      --state <STATE>    Only those labelled state/<state> (`approved` or `state/approved`)
-      --no-ci            Do not read the CI runs of each head (one request less per pull request)
-      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
-      --repo <REPO>      The repository [default: decryp7/paddock]
-      --root <ROOT>      The repository checkout (default: the folder containing .git, found from the current folder)
-  -h, --help             Print help
-
-=== pr sync
-Create the labels of .gitea/labels.toml that the server lacks and update changed ones. Never deletes a label
-
-Usage: dev pr sync [OPTIONS]
-
-Options:
-      --dry-run          Print what would change; write nothing
-      --json             Write exactly one JSON object to standard output (errors included)
-      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
-      --repo <REPO>      The repository [default: decryp7/paddock]
-      --root <ROOT>      The repository checkout (default: the folder containing .git, found from the current folder)
-  -h, --help             Print help
-
-=== pr plan-status
-Plan rows (docs/plans/*.md, apps/*/docs/plans/*.md) whose State cell disagrees with the ledger: "open" while the pull request is merged or state/landed, "done" while it is not. Exit 5 on findings; a row the ledger cannot place is "not measured" and also a finding
-
-Usage: dev pr plan-status [OPTIONS]
-
-Options:
-      --json             Write exactly one JSON object to standard output (errors included)
-      --write            Set the State cell of each landed row to `done (<commit>)`. Other findings stay for a person
-      --files <FILES>    Only these plan files (repository-relative, comma separated)
-      --base <BASE>      The branch rows land on [default: main]
-      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
-      --repo <REPO>      The repository [default: decryp7/paddock]
-      --root <ROOT>      The repository checkout (default: the folder containing .git, found from the current folder)
-  -h, --help             Print help
-
-=== queue
-The merge queue (docs/plans/merge-queue.md): `queue tick` takes one step. Reads GITEA_TOKEN (queue-bot's)
-
-Usage: dev queue [OPTIONS] <COMMAND>
-
-Commands:
-  tick    One step of the merge queue: take approved pull requests, build the train, run the local gates, dispatch ci.yml, judge its result (drop the pull requests that broke it, retry the rest) and fast-forward main when a full run is green. State lives in the pull requests' labels and the train branch; a tick can end anywhere. Exit 5 when the queue is stuck, 6 when something it needs was not measured
-  hold    Stop the queue: put `queue/hold` on a pull request. Every tick then does nothing after reading the ledger (no build, no dispatch, no landing) until `queue unhold`
-  unhold  Remove `queue/hold` from every pull request that has it
-
-Options:
-      --json  Write exactly one JSON object to standard output (errors included)
-  -h, --help  Print help
-
-=== queue tick
-One step of the merge queue: take approved pull requests, build the train, run the local gates, dispatch ci.yml, judge its result (drop the pull requests that broke it, retry the rest) and fast-forward main when a full run is green. State lives in the pull requests' labels and the train branch; a tick can end anywhere. Exit 5 when the queue is stuck, 6 when something it needs was not measured
-
-Usage: dev queue tick [OPTIONS] --scratch <SCRATCH>
-
-Options:
-      --json                   Write exactly one JSON object to standard output (errors included)
-      --server <SERVER>        The Gitea server [default: https://dev.decryptology.net]
-      --repo <REPO>            The repository [default: decryp7/paddock]
-      --root <ROOT>            A checkout of main holding `.gitea/labels.toml` and the workflow files (default: found from the current folder). It is only read: the queue merges in its own clone under --scratch
-      --scratch <SCRATCH>      The folder of the queue's own clone, its planner checkout and its askpass program (kept between ticks, never the job's checkout)
-      --clone-url <CLONE_URL>  The repository's clone URL (default: <server>/<repo>.git)
-      --authenticated-fetch    Also give the token to clone and fetch (a private repository); by default only the push gets it
-      --hour <HOUR>            The Asia/Singapore hour for the backup window (default: the system clock plus 8 hours; no `date`, no time zone database)
-  -h, --help                   Print help
-
-=== queue hold
-Stop the queue: put `queue/hold` on a pull request. Every tick then does nothing after reading the ledger (no build, no dispatch, no landing) until `queue unhold`
-
-Usage: dev queue hold [OPTIONS] <NUMBER>
-
-Arguments:
-  <NUMBER>  The pull request that carries the label
-
-Options:
-      --json             Write exactly one JSON object to standard output (errors included)
-      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
-      --repo <REPO>      The repository [default: decryp7/paddock]
-      --root <ROOT>      The checkout holding .gitea/labels.toml (default: found from the current folder)
-  -h, --help             Print help
-
-=== queue unhold
-Remove `queue/hold` from every pull request that has it
-
-Usage: dev queue unhold [OPTIONS]
-
-Options:
-      --json             Write exactly one JSON object to standard output (errors included)
-      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
-      --repo <REPO>      The repository [default: decryp7/paddock]
-      --root <ROOT>      The checkout holding .gitea/labels.toml (default: found from the current folder)
-  -h, --help             Print help
-
 === plan
 The CI planner: which projects a change reaches and the CI matrix (the port of the retired scripts/affected.mjs; the arguments are its: <base> [<head>], --files a,b, --all, --ci [--app x], --explain, and --since-run <run>). It prints no JSON object: `--json` is refused
 
@@ -2893,12 +2795,7 @@ Merge checks
 Usage: dev merge [OPTIONS] <COMMAND>
 
 Commands:
-  check           Did a merge silently drop one side's work? Flags files that go backwards against the first parent, hunks a parent added that the result lacks (reason: `Hunks-dropped: <path>: <reason>` in the merge message) and tests a parent has that the result lacks (`Tests-removed: <name>: <reason>`). Given a merge commit that is checked out, it also runs the generator checks the merge makes due (docs/generators.toml; `--no-generators` skips them). Exit 5 on findings; a check that could not look is an error, never a pass
-  sync-member     Before merging the train into a member branch: list the commands that re-apply the member's own work the train reverted (`git revert <sha>`, git's "revert a faulty merge"; run them after `git merge <train>`), and warn about reverts of other branches' merges the member holds. Run it before the merge of the train: it changes nothing. Run it again after the merge and it also runs the fast static rows on the sync tip (`check --pre-push --only <the sync rows of gate_rows.rs> --base <train>`); a failing row is exit 5 (6 not measured) with the rows and the next step, unless `--no-static` says why not. Once they pass it dispatches the member's own CI trial: it pushes the sync tip as the new ref `sync/<member>/<short sha>` (integrator role only) and runs `ci dispatch ci.yml --trial sync/<member>/<short sha> --onto <train>` (the affected jobs of the member on the train), printing the run id, unless `--no-trial` says why not
-  ready-check     Finds queued train branches that went stale against main, before a train tries to join them (user decision 259): for each branch, in a scratch worktree of the base (`--base`, default origin/main; made and removed through the worktree tool), a test merge (`git merge --no-commit`) and, when it is clean, the fast static rows `sync-member` runs on the merged tree (fmt, conformance, gates-register, clippy, goldens, overlap-tests). One line per branch: `ok`, `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives the same as one object. It pushes nothing and writes no ref (run `git fetch origin` first). Exit 5 when a branch conflicts or is red, 6 when one could not be measured
-  member          Merge a member into the train in this worktree (run it in the train's worktree): `git merge --no-ff` with the fixed subject `Merge <member> into <train>` and the trailers every reader reads first (`Paddock-Member`, `Paddock-Sync-Ref`, `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write, and `Paddock-Reland` for each `--reland`). A conflict stops it with the merge in progress and the message prepared; it resolves nothing. After the merge it runs `merge check` on the new commit, then the join rows (conformance, decision 333) on it; a finding stops with the merge in place. Take a train merge by this command, never by hand (user decision 100, 2026-11-27)
-  reland          Bring back a branch the train pulled (user decision 407): finds the live revert of the train's merge of `<branch>` on `--base` (the reader `merge sync-member` uses), reverts it onto the base and merges the branch's old tip, so the branch holds the base, its work and its old tip and a plain push is a fast-forward. Run it in the branch's worktree with the branch checked out. A conflict is undone and named; nothing is pushed. "Nothing to re-land" when the base holds no live revert of the branch
-  intake-reverts  Blocks (decision 932 of 2026-12-23): refuse when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged two fixes, then merged main, which had reverted them: the merge took the work out). One `::error::` per lost merge, exit 5 (6 when a range cannot be read); `merge check --range` (the `merge-check` row of `check --pre-push`) runs it over the pushed ranges too
+  check           Did a merge silently drop one side's work? Flags files that go backwards against the first parent, hunks a parent added that the result lacks (reason: `Hunks-dropped: <path>: <reason>` in the merge message) and tests a parent has that the result lacks (`Tests-removed: <name>: <reason>`). It also refuses a merge that loses work because one of its sides had undone the merge that brought it (`Revert-accepted: <undo>: <reason>` in the merge message when that is meant, also where a side branch undid on purpose what your branch had merged); a plain commit that was taken back is not seen. Given a merge commit that is checked out, it also runs the generator checks the merge makes due (docs/generators.toml; `--no-generators` skips them). Exit 5 on findings; a check that could not look is an error, never a pass
   lessons-driver  Git's merge driver of docs/lessons.md (`merge=lessons`, set by `./dev hooks install`): `./dev merge lessons-driver %O %A %B`. Git's union merge of two appended sections, then the blank line it drops before a `## ` heading put back. The result is written to the second file (ours)
   append-driver   Git's strict merge driver of CHANGELOG.md (`merge=append`, set by `./dev hooks install`): `./dev merge append-driver %O %A %B %P`. Keeps ours then theirs where both sides only added lines at one place; every other overlap stays a conflict. The result is written to the second file (ours); exit 1 when a conflict is left. A path with no rule in `append_driver::RULES` is refused
   lists-driver    Git's merge driver of the generated check lists (`merge=lists`, set by `./dev hooks install`): `./dev merge lists-driver %O %A %B %P`. Merges `conformance/tooling-files.json` and `paddock.ci.json` by value, takes ours for a conflict hunk inside a generated text list (`index.mjs`, the README's check tables) and leaves any other hunk a conflict; the result goes to the second file (ours), exit 1 when a conflict is left. A path with no rule in `lists_driver::RULES` is refused. `./dev check lists` writes what ours left stale
@@ -2908,103 +2805,21 @@ Options:
   -h, --help  Print help
 
 === merge check
-Did a merge silently drop one side's work? Flags files that go backwards against the first parent, hunks a parent added that the result lacks (reason: `Hunks-dropped: <path>: <reason>` in the merge message) and tests a parent has that the result lacks (`Tests-removed: <name>: <reason>`). Given a merge commit that is checked out, it also runs the generator checks the merge makes due (docs/generators.toml; `--no-generators` skips them). Exit 5 on findings; a check that could not look is an error, never a pass
+Did a merge silently drop one side's work? Flags files that go backwards against the first parent, hunks a parent added that the result lacks (reason: `Hunks-dropped: <path>: <reason>` in the merge message) and tests a parent has that the result lacks (`Tests-removed: <name>: <reason>`). It also refuses a merge that loses work because one of its sides had undone the merge that brought it (`Revert-accepted: <undo>: <reason>` in the merge message when that is meant, also where a side branch undid on purpose what your branch had merged); a plain commit that was taken back is not seen. Given a merge commit that is checked out, it also runs the generator checks the merge makes due (docs/generators.toml; `--no-generators` skips them). Exit 5 on findings; a check that could not look is an error, never a pass
 
 Usage: dev merge check [OPTIONS] [COMMIT]...
 
 Arguments:
-  [COMMIT]...  The merge commit to check; several give the merge check of each (without generators and the member gate, which read one merge's checkout)
-
-Options:
-      --json                      Write exactly one JSON object to standard output (errors included)
-      --root <ROOT>               The repository root (default: the folder containing .git, found from the current folder)
-      --branch <BRANCH>           A branch about to be merged (before the merge exists); needs --target
-      --target <TARGET>           The branch it would be merged into
-      --range <BASE..TIP>         Also check every merge of `<base>..<tip>` that `origin/main` lacks (repeatable): what a push or a landing adds. Without a readable `origin/main` it is NOT MEASURED. Like several commits, it runs no generator checks and no member gate
-      --no-generators             Do not run the generator checks of docs/generators.toml (by default the commit form runs those the merge makes due; the checkout must be the merge result, else they are NOT MEASURED)
-      --heavy-generators          Also run the heavy generators the merge makes due (each builds a workspace: minutes per merge). By default they are named as deferred to the final `./dev gen check --base origin/main`, which runs the train's union of them once
-      --gates                     Also run the member gate on the merge commit: `check --pre-push --base <merge>^1`, the fast gates on the combined tree (ADR 0098). The checkout must be the merge result. Report-only until its first green run on a real train is recorded
-      --write-reverted <FILE>     A member that re-lands work the target reverted (`revert: reapply ...`, `Reapply "..."`) goes backwards by design: write the merge message with one `Reverted: <path>: <reason>` line for each backwards finding the re-land explains (its commit undoes the revert that changed the file) to this file, for `git commit --amend -F <file>` or `git merge -F <file>`. Any other finding stays a finding for a person to answer
-      --old-base-anyway <REASON>  Emergency override of the old-base block: merge a member that lacks the train's base anyway, for this reason (required, printed with the result). The default is an error that says to merge origin/main into the member and rerun its gate
-      --no-trial <REASON>         With `--gates`: do not read the member's own CI trial run (`merge sync-member` dispatches it); the reason is required and printed (like `--old-base-anyway`). A red trial otherwise blocks the member, a running one is not a pass
-      --no-rule54 <REASON>        Do not require the member's rule 54 trial (decision 306: a member whose plan reaches a release app through a shared crate or an inactive app's build inputs needs a green `ci.yml` trial made with those apps switched on, which `sync-member` dispatches); the reason is printed
-      --gates-base <REF>          With `--gates`: measure the member gate from this ref (`origin/main`) instead of the merge's first parent, so it plans the whole train's rows and leaves a pass for each: the push hook then reuses them on the same tree
-  -h, --help                      Print help
-
-=== merge sync-member
-Before merging the train into a member branch: list the commands that re-apply the member's own work the train reverted (`git revert <sha>`, git's "revert a faulty merge"; run them after `git merge <train>`), and warn about reverts of other branches' merges the member holds. Run it before the merge of the train: it changes nothing. Run it again after the merge and it also runs the fast static rows on the sync tip (`check --pre-push --only <the sync rows of gate_rows.rs> --base <train>`); a failing row is exit 5 (6 not measured) with the rows and the next step, unless `--no-static` says why not. Once they pass it dispatches the member's own CI trial: it pushes the sync tip as the new ref `sync/<member>/<short sha>` (integrator role only) and runs `ci dispatch ci.yml --trial sync/<member>/<short sha> --onto <train>` (the affected jobs of the member on the train), printing the run id, unless `--no-trial` says why not
-
-Usage: dev merge sync-member [OPTIONS] <TRAIN>
-
-Arguments:
-  <TRAIN>  The train to merge in (for example `origin/train/2026-11-17-14`)
-
-Options:
-      --json                  Write exactly one JSON object to standard output (errors included)
-      --root <ROOT>           The member's worktree (default: the folder containing .git, found from the current folder)
-      --member <MEMBER>       The member's branch name (default: the branch HEAD is on)
-      --no-static <REASON>    Do not run the static rows on the sync tip; the reason is printed (like `merge check --old-base-anyway`)
-      --no-trial <REASON>     Do not dispatch the member's own CI trial (the affected jobs of the member on the train, `ci dispatch --trial`); the reason is printed. After the static rows pass the trial is dispatched from the sync tip, pushed as `sync/<member>/<short sha>` (integrator role only); `merge check --gates` reads it
-      --no-rule54 <REASON>    Do not require the member's rule 54 trial (decision 306: a member whose plan reaches a release app through a shared crate or an inactive app's build inputs needs a green `ci.yml` trial made with those apps switched on, which `sync-member` dispatches); the reason is printed
-      --trial-max <DURATION>  The longest the trial's dispatch waits for a busy runner (default 30m) [default: 30m]
-      --reland <REVERT>       A revert on the train of the member's own earlier merge that the sync tip re-applies (repeatable); the ones in the member's history that `git revert <revert>` already re-applied are found without it. The trial's merge carries a `Reverted:` line for each file the revert took out, so the trial's merge check accepts the re-add
-  -h, --help                  Print help
-
-=== merge ready-check
-Finds queued train branches that went stale against main, before a train tries to join them (user decision 259): for each branch, in a scratch worktree of the base (`--base`, default origin/main; made and removed through the worktree tool), a test merge (`git merge --no-commit`) and, when it is clean, the fast static rows `sync-member` runs on the merged tree (fmt, conformance, gates-register, clippy, goldens, overlap-tests). One line per branch: `ok`, `conflict: <paths>`, `red: <row>: <first error>` or `not measured: <why>`; `--json` gives the same as one object. It pushes nothing and writes no ref (run `git fetch origin` first). Exit 5 when a branch conflicts or is red, 6 when one could not be measured
-
-Usage: dev merge ready-check [OPTIONS] [BRANCHES]...
-
-Arguments:
-  [BRANCHES]...  The queued branches (a local branch, else the remote's copy, as `merge member` finds it)
-
-Options:
-      --json                  Write exactly one JSON object to standard output (errors included)
-      --list <FILE>           A file with one branch per line (the first word of each; blank lines and `#` lines skipped): `members.txt` of an integration folder works as it is
-      --base <BASE>           What the branches are merged into [default: origin/main]
-      --max <DURATION>        The longest a lane is waited for when every one is held by another run (decision 386); the wait always ends [default: 1h]
-      --trial-max <DURATION>  The longest the dispatch of a branch's apps-on trial waits for a busy runner (decision 387) [default: 30m]
-      --root <ROOT>           The repository (default: the folder containing .git, found from the current folder)
-  -h, --help                  Print help
-
-=== merge member
-Merge a member into the train in this worktree (run it in the train's worktree): `git merge --no-ff` with the fixed subject `Merge <member> into <train>` and the trailers every reader reads first (`Paddock-Member`, `Paddock-Sync-Ref`, `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write, and `Paddock-Reland` for each `--reland`). A conflict stops it with the merge in progress and the message prepared; it resolves nothing. After the merge it runs `merge check` on the new commit, then the join rows (conformance, decision 333) on it; a finding stops with the merge in place. Take a train merge by this command, never by hand (user decision 100, 2026-11-27)
-
-Usage: dev merge member [OPTIONS] <MEMBER>
-
-Arguments:
-  <MEMBER>  The member's branch, or its sync ref (`sync/<member>/<sha>`); the remote's `origin/` copy is used when there is no local one
-
-Options:
-      --json                      Write exactly one JSON object to standard output (errors included)
-      --root <ROOT>               The train's worktree (default: the folder containing .git, found from the current folder)
-      --reland <REVERT>           A revert on the train of the member's own earlier merge that the member re-applies (repeatable): named in a `Paddock-Reland` trailer, and its files get `Reverted:` lines so the merge check accepts the re-add
-      --old-base-anyway <REASON>  Emergency override of the old-base block, handed to the merge check (see `merge check --old-base-anyway`)
-  -h, --help                      Print help
-
-=== merge reland
-Bring back a branch the train pulled (user decision 407): finds the live revert of the train's merge of `<branch>` on `--base` (the reader `merge sync-member` uses), reverts it onto the base and merges the branch's old tip, so the branch holds the base, its work and its old tip and a plain push is a fast-forward. Run it in the branch's worktree with the branch checked out. A conflict is undone and named; nothing is pushed. "Nothing to re-land" when the base holds no live revert of the branch
-
-Usage: dev merge reland [OPTIONS] <BRANCH>
-
-Arguments:
-  <BRANCH>  The branch the train pulled; it must be checked out in the worktree
-
-Options:
-      --base <BASE>  The target that holds the revert (default: origin/main) [default: origin/main]
-      --json         Write exactly one JSON object to standard output (errors included)
-      --root <ROOT>  The branch's worktree (default: the folder containing .git, found from the current folder)
-  -h, --help         Print help
-
-=== merge intake-reverts
-Blocks (decision 932 of 2026-12-23): refuse when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged two fixes, then merged main, which had reverted them: the merge took the work out). One `::error::` per lost merge, exit 5 (6 when a range cannot be read); `merge check --range` (the `merge-check` row of `check --pre-push`) runs it over the pushed ranges too
-
-Usage: dev merge intake-reverts [OPTIONS] --range <BASE..TIP>
+  [COMMIT]...  The merge commit to check; several give the merge check of each (without generators, which read one merge's checkout)
 
 Options:
       --json               Write exactly one JSON object to standard output (errors included)
-      --range <BASE..TIP>  A range `<base>..<tip>` whose merges are read (repeatable)
-      --root <ROOT>        The worktree (default: the folder containing .git, found from the current folder)
+      --root <ROOT>        The repository root (default: the folder containing .git, found from the current folder)
+      --branch <BRANCH>    A branch about to be merged (before the merge exists); needs --target
+      --target <TARGET>    The branch it would be merged into
+      --range <BASE..TIP>  Also check every merge of `<base>..<tip>` that `origin/main` lacks (repeatable): what a push or a landing adds. Without a readable `origin/main` it is NOT MEASURED. Like several commits, it runs no generator checks
+      --no-generators      Do not run the generator checks of docs/generators.toml (by default the commit form runs those the merge makes due; the checkout must be the merge result, else they are NOT MEASURED)
+      --heavy-generators   Also run the heavy generators the merge makes due (each builds a workspace: minutes per merge). By default they are named as deferred: the row `goldens` of the push and the landing runs them
   -h, --help               Print help
 
 === merge lessons-driver
@@ -3057,14 +2872,14 @@ Pushed branches (user decision 423)
 Usage: dev branches [OPTIONS] <COMMAND>
 
 Commands:
-  open  Every pushed branch that is neither in the base nor in an open train: head, last commit date, owner (the worktree's lock note) and whether the head has a green pre-push pass record (or, with `--trials`, a green trial). Reads the remote-tracking refs with one `git for-each-ref` (plus one per open train); never fetches (run `git fetch origin` first). `merge ready-check` prints the finished ones as candidates and the stale ones with a keep-or-drop line at the train's cut-off
+  open  Every pushed branch that the base lacks: head, last commit date, owner (the worktree's lock note) and whether the head has a green pre-push pass record (or, with `--trials`, a green trial). Reads the remote-tracking refs with one `git for-each-ref`; never fetches (run `git fetch origin` first)
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
   -h, --help  Print help
 
 === branches open
-Every pushed branch that is neither in the base nor in an open train: head, last commit date, owner (the worktree's lock note) and whether the head has a green pre-push pass record (or, with `--trials`, a green trial). Reads the remote-tracking refs with one `git for-each-ref` (plus one per open train); never fetches (run `git fetch origin` first). `merge ready-check` prints the finished ones as candidates and the stale ones with a keep-or-drop line at the train's cut-off
+Every pushed branch that the base lacks: head, last commit date, owner (the worktree's lock note) and whether the head has a green pre-push pass record (or, with `--trials`, a green trial). Reads the remote-tracking refs with one `git for-each-ref`; never fetches (run `git fetch origin` first)
 
 Usage: dev branches open [OPTIONS]
 
@@ -3117,27 +2932,6 @@ Options:
       --base <BASE>    The revision the change is measured against (its merge base with HEAD, working tree included) [default: origin/main]
   -h, --help           Print help
 
-=== hook
-Claude Code hooks (ADR 0083). Run by the installed copy, never through `./dev`
-
-Usage: dev hook [OPTIONS] <COMMAND>
-
-Commands:
-  pre-tool-use  The PreToolUse guard: reads one tool call as JSON on standard input, prints a deny decision or nothing. Exit 0 always
-
-Options:
-      --json  Write exactly one JSON object to standard output (errors included)
-  -h, --help  Print help
-
-=== hook pre-tool-use
-The PreToolUse guard: reads one tool call as JSON on standard input, prints a deny decision or nothing. Exit 0 always
-
-Usage: dev hook pre-tool-use [OPTIONS]
-
-Options:
-      --json  Write exactly one JSON object to standard output (errors included)
-  -h, --help  Print help
-
 === setup
 Make a new or moved development PC ready by configuration alone (ER-62): the site settings from Gitea's repository variables, the S3 keys, the worktree root, the git hooks, then a checklist of the S3 probe, the disk, the load. `--check` only verifies
 
@@ -3154,12 +2948,12 @@ Options:
   -h, --help                       Print help
 
 === hooks
-Put the hook binary and its shim in place
+Put git's pre-push hook, the tool it asks and the script launcher in place
 
 Usage: dev hooks [OPTIONS] <COMMAND>
 
 Commands:
-  install           Copy this binary to <git-common-dir>/paddock/hooks/ and write the shim tools/githooks/claude-pre-tool-use
+  install           Install git's pre-push hook, and copy this binary to <git-common-dir>/paddock/hooks/, which that hook asks for main's tool
   install-launcher  Copy scripts/run-latest.sh to <PADDOCK_DEV_HOME or ~/.paddock-dev>/bin/run-latest.sh, stamped with its source
   main-tool         Print the path of the tool built from origin/main. It builds nothing. The pre-push hook asks for it before it lets a red proof (measure/*) through
 
@@ -3168,7 +2962,7 @@ Options:
   -h, --help  Print help
 
 === hooks install
-Copy this binary to <git-common-dir>/paddock/hooks/ and write the shim tools/githooks/claude-pre-tool-use
+Install git's pre-push hook, and copy this binary to <git-common-dir>/paddock/hooks/, which that hook asks for main's tool
 
 Usage: dev hooks install [OPTIONS]
 
@@ -3206,7 +3000,7 @@ Runs drawn as timelines (decision 834 of 2026-12-20): one trace file per run, fr
 Usage: dev runs [OPTIONS] <COMMAND>
 
 Commands:
-  open   Draws one CI run as a timeline: when it was created, how long it waited, each job and step, and the landing that waited on it, as a trace file for the Perfetto viewer. Reads the server and, when the landing's event file is still kept, that file; changes nothing and opens and uploads nothing. A phase the data does not cover is drawn as "not measured" with its length
+  open   Makes the page of one CI run: how it ended, why it failed, what decided its length, and everything that ran, with the steps of the landing that waited for it on this machine. Prints where the file is
   why    Says why a landing took as long as it did: its pieces, the chain of jobs that set the CI run's length, who held the slot the last job waited for, and what the test cache or a stop at the first red job would have saved. Reads the server and the kept landing event files, changes nothing. What cannot be read is "not measured", never 0
   log    Shows what a CI run printed: every line of its jobs in the order of time (UTC), with the landing's own steps and its commands on this machine between them. For a landing's id (`land-...`) it shows the landing alone, also one that never came to a CI run. `--errors` says only why a run is red and which tests could not look, `--program` which programs its steps started and what they used, `--warnings` what it warned of, `--follow` the new lines of a run that still goes. Reads the server and the kept landing event files, changes nothing. The clocks of the machines can be some seconds apart, so the order of two jobs' lines is only that good
   watch  Shows what runs now: the commands on this machine with their programs, cores and last line, which typed commands are not on record, the landing that is under way, and the CI's unfinished runs with the step each job is in. Refreshes until it is stopped. Reads only
@@ -3216,17 +3010,38 @@ Options:
   -h, --help  Print help
 
 === runs open
-Draws one CI run as a timeline: when it was created, how long it waited, each job and step, and the landing that waited on it, as a trace file for the Perfetto viewer. Reads the server and, when the landing's event file is still kept, that file; changes nothing and opens and uploads nothing. A phase the data does not cover is drawn as "not measured" with its length
+Makes the page of one CI run: how it ended, why it failed, what decided its length, and everything that ran, with the steps of the landing that waited for it on this machine. Prints where the file is.
 
-Usage: dev runs open [OPTIONS] --ci <RUN> --out <FILE>
+Reads the server and, when it is still kept, the landing's event file; changes neither. What could not be read stands on the page as "not known" with its reason. With `--ci <run> --out <file>` it writes the older form instead, a trace file for the Perfetto viewer.
+
+Usage: dev runs open [OPTIONS] <RUN|--ci <RUN>>
+
+Arguments:
+  [RUN]
+          The CI run whose page is made
 
 Options:
-      --ci <RUN>         The CI run to draw (the id `./dev ci dispatch` printed, `run <id>`)
-      --json             Write exactly one JSON object to standard output (errors included)
-      --out <FILE>       The trace file to write
-      --repo <REPO>      The repository [default: decryp7/paddock]
-      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
-  -h, --help             Print help
+      --ci <RUN>
+          Write a trace file of this run instead of the page
+
+      --json
+          Write exactly one JSON object to standard output (errors included)
+
+      --out <FILE>
+          The file to write. Without it the page goes over the last one, in the repository's git folder
+
+      --repo <REPO>
+          The repository
+          
+          [default: decryp7/paddock]
+
+      --server <SERVER>
+          The Gitea server
+          
+          [default: https://dev.decryptology.net]
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 === runs why
 Says why a landing took as long as it did: its pieces, the chain of jobs that set the CI run's length, who held the slot the last job waited for, and what the test cache or a stop at the first red job would have saved. Reads the server and the kept landing event files, changes nothing. What cannot be read is "not measured", never 0

@@ -29,12 +29,12 @@ bad() { printf '  \033[31mfail\033[0m  %s\n        %s\n' "$1" "$2"; problems=$((
 note() { printf '  ..    %s\n' "$1"; }
 
 echo "Pitwall bundle: $app"
-[ -d "$app" ] && ok "app bundle" || { bad "app bundle" "not found at $app (build with cargo tauri build, or install from the .dmg)"; exit 1; }
+[ -d "$app" ] && ok "app bundle" || { bad "app bundle" "not found at $app (install Pitwall first)"; exit 1; }
 server="$app/Contents/MacOS/pitwall-server"
 main="$app/Contents/MacOS/pitwall-app"
 plist="$app/Contents/Library/LaunchAgents/$label.plist"
 [ -x "$main" ] && ok "app binary" || bad "app binary" "$main is missing"
-[ -x "$server" ] && [ -s "$server" ] && ok "server binary in the bundle" || bad "server binary" "$server is missing or empty; rebuild (scripts/sidecar.mjs)"
+[ -x "$server" ] && [ -s "$server" ] && ok "server binary in the bundle" || bad "server binary" "$server is missing or empty; install Pitwall again"
 [ -f "$plist" ] && ok "launch agent plist in the bundle" || bad "launch agent plist" "Contents/Library/LaunchAgents/$label.plist is missing; rebuild"
 if [ -f "$plist" ]; then
   plutil -lint "$plist" >/dev/null 2>&1 && ok "plist is valid" || bad "plist" "plutil -lint failed"

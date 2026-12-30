@@ -7,12 +7,15 @@ use std::path::PathBuf;
 pub const ORDER: u32 = 65;
 
 /// C202 for the forms that need the types: Clippy finds `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result` in the shared
-/// crates, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 7, "not measured", when
+/// crates, or with `--tool` in this tool, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 6, "not measured", when
 /// Clippy could not look.
 #[derive(clap::Args)]
 pub(crate) struct Args {
-    /// The build folder of this run alone (default: `dropped-errors` in the folder that cargo has for `crates/`).
-    /// In a worktree: `"$(./dev worktree build-dir crates)/dropped-errors"`.
+    /// Read the developer tool (`tools/paddock-dev`) instead of the shared crates.
+    #[arg(long)]
+    tool: bool,
+    /// The build folder of this run alone (default: `dropped-errors` in the folder that cargo has for that workspace).
+    /// In a worktree: `"$(./dev worktree build-dir crates)/dropped-errors"`, with `--tool` `paddock-dev` for `crates`.
     #[arg(long)]
     target_dir: Option<PathBuf>,
     /// Read what Windows builds, from another system (needs `cargo xwin`).
@@ -24,13 +27,19 @@ pub(crate) struct Args {
 }
 
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
-    let Args { target_dir, windows, root } = args;
-    let done = types::command(root, target_dir, windows, &types::start);
+    let Args {
+        tool,
+        target_dir,
+        windows,
+        root,
+    } = args;
+    let area = if tool { types::Area::Tool } else { types::Area::Crates };
+    let done = types::command(area, root, target_dir, windows, &types::start);
     // CI shows a line as an annotation only when `::error::` begins it.
     if let Err(e) = &done
-        && e.exit == Exit::CheckBroken
+        && e.exit == Exit::NotMeasured
     {
-        let _ = writeln!(io.err, "::error::{}", e.message);
+        paddock_cli::note(io.err, &format!("::error::{}", e.message));
     }
     Flow::Report(done)
 }

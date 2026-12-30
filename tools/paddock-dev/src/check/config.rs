@@ -14,15 +14,12 @@ fn defaults() -> Map<String, Value> {
         "appName": null,
         "docBlocks": null,
         "baselineSkip": [],
-        "windowWeight": null,
         "screenshotDirs": ["docs/screenshots"],
         "i18n": null,
         "a11y": null,
         "appDir": "app",
         "tauriDir": "app/src-tauri",
         "workflowsDir": ".gitea/workflows",
-        "sidecars": [],
-        "untimedCommands": {},
         "parserCrates": [],
         "parserSkip": [],
         "nonGates": [],
@@ -40,6 +37,7 @@ fn defaults() -> Map<String, Value> {
 pub struct Config {
     app: String,
     values: Map<String, Value>,
+    graph: bool,
 }
 
 impl Config {
@@ -50,6 +48,7 @@ impl Config {
         Config {
             app: app.to_string(),
             values,
+            graph: true,
         }
     }
 
@@ -59,7 +58,7 @@ impl Config {
         let mut values = defaults();
         match std::fs::read(root.join(FILE)) {
             Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
+                let text = String::from_utf8(bytes).map_err(|e| format!("{FILE}: {e}"))?;
                 match serde_json::from_str::<Value>(&text) {
                     Ok(Value::Object(m)) => values.extend(m),
                     Ok(_) => return Err(format!("{FILE}: it is not a JSON object")),
@@ -78,7 +77,17 @@ impl Config {
             .filter(|a| !a.is_empty())
             .ok_or_else(|| format!("the app name is needed: --app <name> or \"app\" in {FILE}"))?
             .to_string();
-        Ok(Config { app, values })
+        Ok(Config { app, values, graph: true })
+    }
+
+    /// The run leaves out the dependency graph (`--no-graph`, C99). Only the command line says so, never the file.
+    pub fn without_graph(self) -> Config {
+        Config { graph: false, ..self }
+    }
+
+    /// Whether the run reads the dependency graph.
+    pub fn graph(&self) -> bool {
+        self.graph
     }
 
     /// The app name.
@@ -127,6 +136,8 @@ mod tests {
             Config::load(d.path(), Some("a")).unwrap().strings("screenshotDirs"),
             ["docs/screenshots"]
         );
+        std::fs::write(d.path().join(FILE), b"{\"note\": \"caf\xe9\"}").unwrap();
+        assert!(Config::load(d.path(), Some("a")).unwrap_err().contains("utf-8"));
         std::fs::write(d.path().join(FILE), "{ not json").unwrap();
         assert!(
             Config::load(d.path(), Some("a"))

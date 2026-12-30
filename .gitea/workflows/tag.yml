@@ -12,6 +12,7 @@
 # token, which is the only place the token exists. Checked, each failing with one ::error:: and the next step
 # (conformance/ci/request-tag.mjs):
 #   - the tag's name; the sha is on origin/main or origin/release/*; it is not a skip-ci commit (ER-16); the tag does not exist;
+#   - the app has an installer (`apps/<app>/bundle.toml` at that commit; none has one until its GPUI version, roadmap 1706);
 #   - the app's version source says the tag's version;
 #   - the newest FULL run of the app's gate workflow on exactly that sha is green, asked of `./dev ci verdict` (built from main;
 #     tools/paddock-dev/src/ci_runs/verdict.rs, the one reader of the runs for this answer). Full means its plan job
@@ -23,7 +24,6 @@
 #     (the reader exits 5): the one allowed retry (ER-49) is a manual workflow_dispatch of the gate workflow on that commit;
 #   - for a `v*` tag, no crate has other files than the published ones under the same version (`./dev packages publish --versions`);
 #   - for an app tag, the tag gates the release workflows also run (`./dev gates ratchet`, `./dev check ipc-endpoints --tag`).
-# The ADR 0093 scheduled-CI gate (WP-5) is not built yet; it joins here when it is.
 # Not covered (TOCTOU): a run can change between the check and the push (a rerun going red); the tag's own release workflow runs
 # the gates again on the tag. A tag that already exists is refused by the server, never moved.
 #
@@ -56,6 +56,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs: [check, push]
+    if: always()
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
   check:
     name: check
     if: github.ref == 'refs/heads/main'
@@ -102,7 +115,7 @@ jobs:
             --api "${{ github.server_url }}/api/v1" --repo "${{ github.repository }}"
 
       # The gates read the tagged commit as data: an extracted archive (no hooks, no checkout), looked at by the ./dev built from main.
-      # For a `v*` tag that is the version check of `./dev packages publish --pack`, which publish.yml runs when the tag is already there: a crate
+      # For a `v*` tag that is `./dev packages publish --versions`. publish.yml asks the same again when the tag is already there: a crate
       # changed under a published version would be left out of the release, and the tag could not be used again.
       - name: Tag gates
         shell: bash

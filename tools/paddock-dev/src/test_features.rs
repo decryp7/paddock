@@ -8,8 +8,8 @@
 //!
 //! The released binaries are derived, not kept by hand ([`shipped`]): per app with a Cargo workspace (its `paddock.ci.json`
 //! `cargo`), the package of its Tauri configuration's folder plus the package of every `bundle.externalBin` of every
-//! `tauri*.conf.json` there (the sidecars: services, helpers, workers), and the binaries no Tauri configuration names
-//! ([`EXTRA_SHIPPED`]: `paddock-setup.exe`, which per-machine installers embed).
+//! `tauri*.conf.json` there (the sidecars: services, helpers, workers; without a Tauri configuration every package that builds a
+//! program), and the binaries no app names ([`EXTRA_SHIPPED`]: `paddock-setup.exe`, which per-machine installers embed).
 //!
 //! Blocking (decision 932 of 2026-12-23): a finding is an `::error::` and the exit is 5 (18 released binaries, 0 findings today).
 //! A probe that cannot see (cargo fails, or a binary's own package is missing from its tree) is `check broken`, never a pass
@@ -17,6 +17,7 @@
 //!
 //! ER-42: `cargo metadata` is read through its JSON. `cargo tree` has no JSON output; the check asks for its own line format
 //! (`{p}<TAB>{f}`, no prefix), whose separator cargo never prints inside a package id, and parses only that.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_run::contract;
 use paddock_cli::{CliError, Exit, Report};
@@ -31,14 +32,14 @@ pub const ID: &str = "C170";
 
 /// Feature names that turn on test-only code. `test-support` is rule 99's (and ADR 0073's) name; `testing` the name
 /// some crates used before (a stray one is still caught); `test-hooks` and `test-util` the same idea elsewhere (Pacenotes' branch, third-party crates
-/// such as tokio); `mock-runtime` builds a crate on Tauri's mock runtime (paddock-shell, paddock-dialogs, paddock-panels).
-pub const TEST_FEATURES: &[&str] = &["testing", "test-support", "test-hooks", "test-util", "mock-runtime"];
+/// such as tokio).
+pub const TEST_FEATURES: &[&str] = &["testing", "test-support", "test-hooks", "test-util"];
 
 /// Released binaries no Tauri configuration names: (Cargo workspace folder, package, why it ships).
 pub const EXTRA_SHIPPED: &[(&str, &str, &str)] = &[(
     "crates",
     "paddock-setup",
-    "paddock-setup.exe, embedded by the per-machine installers (scripts/stage-paddock-setup.mjs, ADR 0053)",
+    "paddock-setup.exe, embedded by the per-machine installers (ADR 0053)",
 )];
 
 /// The most one cargo call's output is read into.
@@ -117,13 +118,13 @@ pub fn apps(root: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// The folder of an app's Tauri configuration (`app/src-tauri` or `src-tauri`), if it has one.
-fn tauri_dir(app_dir: &Path) -> Option<PathBuf> {
+/// The folder of an app's own package (`app/src-tauri` or `src-tauri`) that holds `file`, if there is one.
+fn app_folder(app_dir: &Path, file: &str) -> Option<PathBuf> {
     ["app/src-tauri", "src-tauri"]
         .iter()
         .map(|d| app_dir.join(d))
         // One that cannot be looked at is taken: the read of it says why.
-        .find(|d| !matches!(there(d.join("tauri.conf.json").metadata()), There::No))
+        .find(|d| !matches!(there(d.join(file).metadata()), There::No))
 }
 
 /// The file names of every `bundle.externalBin` in the `tauri*.conf.json` files of `dir` (the platform and sidecar
@@ -191,13 +192,16 @@ fn packages(metadata: &str) -> Result<Vec<(String, PathBuf, Vec<String>)>, Strin
 fn same_file(a: &Path, b: &Path) -> bool {
     match (paddock_env::winpath::real(a), paddock_env::winpath::real(b)) {
         (Ok(a), Ok(b)) => a == b,
+        // conformance: dropped-error — compared as they are written then; a manifest that no package has is an error of its own
         _ => a == b,
     }
 }
 
 /// The released binaries of `apps` (and [`EXTRA_SHIPPED`]-like `extras`), derived from each app's contract and Tauri
-/// configuration. An app without a `cargo` workspace ships no binary yet (Pacenotes, Sighter); an app with one but no Tauri
-/// configuration, or an `externalBin` no package builds, is an error (fail closed: the check would not know what ships).
+/// configuration. An app without a `cargo` workspace ships no binary yet (Pacenotes, Sighter). An app without a Tauri configuration
+/// (its web window is gone, its GPUI version not there yet) has no list of what ships: its own package and every package that builds a
+/// program count. An app without a package of its own, or an `externalBin` no package builds, is an error (fail closed: the check
+/// would not know what ships).
 pub fn shipped(root: &Path, apps: &[String], extras: &[(&str, &str, &str)], cargo: &dyn Cargo) -> Result<Vec<Shipped>, String> {
     let mut out = Vec::new();
     for app in apps {
@@ -214,15 +218,16 @@ pub fn shipped(root: &Path, apps: &[String], extras: &[(&str, &str, &str)], carg
             .trim_end_matches("/.")
             .trim_end_matches('/')
             .to_string();
-        let tauri = tauri_dir(&app_dir).ok_or_else(|| {
+        let tauri = app_folder(&app_dir, "tauri.conf.json");
+        let own = tauri.clone().or_else(|| app_folder(&app_dir, "Cargo.toml")).ok_or_else(|| {
             format!(
-                "apps/{app} has a Cargo workspace but no tauri.conf.json in app/src-tauri or src-tauri, so C170 cannot tell what it \
-                 ships; add its released packages to EXTRA_SHIPPED in tools/paddock-dev/src/test_features.rs"
+                "apps/{app} has a Cargo workspace but no package in app/src-tauri or src-tauri, so C170 cannot tell what it ships; \
+                 teach `shipped` in tools/paddock-dev/src/test_features.rs where the app's package is"
             )
         })?;
         let meta = cargo.run(&ws_dir, &["metadata", "--no-deps", "--format-version", "1", "--locked"])?;
         let pkgs = packages(&meta)?;
-        let manifest = tauri.join("Cargo.toml");
+        let manifest = own.join("Cargo.toml");
         let app_pkg = pkgs
             .iter()
             .find(|(_, m, _)| same_file(m, &manifest))
@@ -231,8 +236,20 @@ pub fn shipped(root: &Path, apps: &[String], extras: &[(&str, &str, &str)], carg
             app: app.clone(),
             workspace: workspace.clone(),
             package: app_pkg.0.clone(),
-            why: "the Tauri app".into(),
+            why: "the app itself".into(),
         });
+        let Some(tauri) = tauri else {
+            // Nothing says which programs an installer carries: every package that builds one is looked at.
+            for (package, _, bins) in pkgs.iter().filter(|(name, _, bins)| !bins.is_empty() && *name != app_pkg.0) {
+                out.push(Shipped {
+                    app: app.clone(),
+                    workspace: workspace.clone(),
+                    package: package.clone(),
+                    why: format!("it builds the program {}", bins.join(", ")),
+                });
+            }
+            continue;
+        };
         for bin in external_bins(&tauri)? {
             let pkg = pkgs
                 .iter()
@@ -376,8 +393,9 @@ pub fn finding_line(f: &Finding) -> String {
 pub fn command(root: Option<PathBuf>, app: Option<String>) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(root.as_deref())?;
     let outcome = check(&root, app.as_deref(), &RealCargo).map_err(|e| {
-        CliError::new(Exit::CheckBroken, format!("::error::{ID} check broken: {e}"))
-            .with_hint("Fix the cause named above (a lockfile out of date, a tauri.conf.json, cargo on PATH) and run `./dev check test-features` again.")
+        CliError::new(Exit::CheckBroken, format!("::error::{ID} check broken: {e}")).with_hint(
+            "Fix the cause named above (a lockfile out of date, a manifest, cargo on PATH) and run `./dev check test-features` again.",
+        )
     })?;
     let lines: Vec<String> = outcome.findings.iter().map(finding_line).collect();
     if !lines.is_empty() {
@@ -508,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn an_external_bin_no_package_builds_or_a_workspace_without_tauri_fails_closed() {
+    fn an_external_bin_no_package_builds_or_an_app_without_a_package_fails_closed() {
         let d = app_tree(r#"{"bundle": {"externalBin": ["binaries/gone"]}}"#);
         let fake = Fake {
             meta: meta(d.path()),
@@ -518,8 +536,24 @@ mod tests {
         let e = shipped(d.path(), &["demo".into()], &[], &fake).unwrap_err();
         assert!(e.contains("externalBin names gone"), "{e}");
         std::fs::remove_file(d.path().join("apps/demo/app/src-tauri/tauri.conf.json")).unwrap();
+        std::fs::remove_file(d.path().join("apps/demo/app/src-tauri/Cargo.toml")).unwrap();
         let e = shipped(d.path(), &["demo".into()], &[], &fake).unwrap_err();
-        assert!(e.contains("no tauri.conf.json"), "{e}");
+        assert!(e.contains("no package in app/src-tauri"), "{e}");
+    }
+
+    /// Between the web window and the GPUI version nothing says what an installer carries, so every program counts, never none.
+    #[test]
+    fn without_a_tauri_configuration_the_app_and_every_program_count() {
+        let d = app_tree(r#"{"bundle": {"externalBin": ["binaries/demo-side"]}}"#);
+        std::fs::remove_file(d.path().join("apps/demo/app/src-tauri/tauri.conf.json")).unwrap();
+        let fake = Fake {
+            meta: meta(d.path()),
+            tree: String::new(),
+            ran: RefCell::default(),
+        };
+        let s = shipped(d.path(), &["demo".into()], &[], &fake).unwrap();
+        let got: Vec<&str> = s.iter().map(|s| s.package.as_str()).collect();
+        assert_eq!(got, ["demo-app", "demo-side", "demo-worker"]);
     }
 
     #[test]

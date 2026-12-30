@@ -7,7 +7,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use paddock_testkit::{Actions, Exec, StandIn};
+use paddock_testkit::{Actions, Case, StandIn};
 use sha2::Digest;
 use std::path::{Path, PathBuf};
 
@@ -20,7 +20,18 @@ struct Runner {
     root: PathBuf,
     bin: PathBuf,
     calls: PathBuf,
+    /// The timeout guards that its calls started and no test has stopped yet, by port.
+    guards: std::cell::RefCell<Vec<u16>>,
     _dir: tempfile::TempDir,
+}
+
+/// A guard outlives the call that started it, so a test that fails or forgets it would leave one on the machine for hours.
+impl Drop for Runner {
+    fn drop(&mut self) {
+        for port in self.guards.take() {
+            send_stop(port).unwrap_or_else(|e| eprintln!("the guard on port {port} may still run: {e}"));
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -48,17 +59,11 @@ impl Runner {
         if let Some(shim) = shim {
             write_shim(&bin.join("sccache"), &calls, shim);
         }
-        // apt-get and sudo always have shims first on PATH, so no test can reach the machine's own.
-        let log = |name: &str| Actions::new().appends_with(&calls.display().to_string(), &format!("{name} {{args}}\n"));
-        StandIn::new(&bin, "sudo")
-            .answers(log("sudo").execs(&Exec::call_arguments()))
-            .install()
-            .unwrap();
-        StandIn::new(&bin, "apt-get").answers(log("apt-get")).install().unwrap();
         Runner {
             root,
             bin,
             calls,
+            guards: std::cell::RefCell::default(),
             _dir: dir,
         }
     }
@@ -81,7 +86,7 @@ impl Runner {
             ("PADDOCK_CI_SLOT", "s1".to_string()),
             ("GITHUB_ENV", self.root.join("github-env").display().to_string()),
             ("GITHUB_PATH", self.root.join("github-path").display().to_string()),
-            // A secret of the job that sccache, curl and apt-get have no use for: the Rust command never passes it on.
+            // A secret of the job that sccache and curl have no use for: the Rust command never passes it on.
             ("PADDOCK_DEV_TOKEN", "tok-secret".to_string()),
             // No test reaches the network: the Rust download goes here (the shell's install is only run where it never downloads).
             (
@@ -133,19 +138,25 @@ impl Runner {
         let r = crate::dev_bin::command()
             .args(["ci", "setup-rust"])
             .args(backend)
-            .args([
-                "--sccache-redis-db",
-                input.db,
-                "--tauri-linux-deps",
-                if input.tauri { "true" } else { "false" },
-            ])
+            .args(["--sccache-redis-db", input.db])
             .current_dir(repo())
+            // In CI these tests run in a job that has a mark of its own.
+            .env_remove("RUNNER_TRACKING_ID")
             .envs(self.base_env(extra))
             .env("PADDOCK_SCCACHE_REDIS_ENDPOINT", input.endpoint)
             .output()
             .unwrap();
         let out = format!("{}{}", String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
-        self.collect(r.status.code().unwrap_or(-1), out)
+        let result = self.collect(r.status.code().unwrap_or(-1), out);
+        self.guards.borrow_mut().extend(named_guard_port(&result.env));
+        result
+    }
+
+    /// Ends the guard of the call that gave `env`, which has to be there still.
+    fn stop_guard(&self, env: &str) {
+        let port = guard_port(env);
+        self.guards.borrow_mut().retain(|p| *p != port);
+        send_stop(port).expect("the guard listens");
     }
 }
 
@@ -196,14 +207,12 @@ struct Input {
     backend: &'static str,
     endpoint: &'static str,
     db: &'static str,
-    tauri: bool,
 }
 
 const LOCAL: Input = Input {
     backend: "local",
     endpoint: "",
     db: "",
-    tauri: false,
 };
 
 thread_local! {
@@ -310,7 +319,67 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
         "{}",
         rs.env
     );
-    same(&r, &LOCAL, &[("PADDOCK_CI_SLOTS", "40"), ("PADDOCK_CI_SCCACHE_GB", "not-a-number")]);
+    let rs = same(&r, &LOCAL, &[("PADDOCK_CI_SLOTS", "40"), ("PADDOCK_CI_SCCACHE_GB", "not-a-number")]);
+    let said = "::warning::PADDOCK_CI_SCCACHE_GB is \"not-a-number\", so 40 GB hold: ";
+    assert!(rs.out.contains(said), "{}", rs.out);
+}
+
+/// A program that cannot be started at all: the job builds without the cache, as with a server that does not come up, and the log says why.
+#[test]
+fn an_sccache_that_cannot_be_started_is_named_with_the_reason() {
+    let r = Runner::new(None);
+    let file = r.bin.join("sccache");
+    // The program that should run it is not there, so the system refuses to start it.
+    paddock_testkit::exe::write_program(&file, b"#!/no/such/interpreter\n").unwrap();
+    let rs = r.rust(&LOCAL, &[]);
+    assert_eq!(rs.code, 0, "{}", rs.out);
+    assert!(
+        rs.env.contains("off:start-failed-twice") && !rs.env.contains("RUSTC_WRAPPER"),
+        "{}",
+        rs.env
+    );
+    for said in [
+        "::warning::sccache's version is not known: ",
+        "::warning::whether an sccache server is left on this job's address is not known: ",
+        "sccache: the server could not be started: ",
+    ] {
+        assert!(rs.out.contains(said), "{said} in {}", rs.out);
+    }
+}
+
+/// A copy that does not run (a half-written one, or one for another system) is not "no copy": its answer says why it is not used.
+#[test]
+fn an_sccache_that_fails_when_asked_for_its_version_is_named() {
+    let r = Runner::new(None);
+    StandIn::new(&r.bin, "sccache").stderr("bad CPU type").exit(126).install().unwrap();
+    let rs = r.rust(&LOCAL, &[]);
+    let of = format!(
+        "::warning::the version of {} is not known: it ended with exit 126. bad CPU type",
+        r.bin.join("sccache").display()
+    );
+    assert!(rs.out.contains(&of), "{}", rs.out);
+    let stop = "sccache ended with exit 126: bad CPU type (normal without a server)";
+    assert!(rs.out.contains(stop), "{}", rs.out);
+}
+
+/// "There is no mount" is said only of a mount that is not there.
+#[test]
+fn a_mount_that_cannot_be_written_to_is_not_called_absent() {
+    let r = Runner::new(Some(Fail::Never));
+    let mount = r.root.join("mount");
+    std::fs::write(&mount, "a file where the mount should be").unwrap();
+    let mount = mount.display().to_string();
+    let rs = r.rust(
+        &LOCAL,
+        &[("RUNNER_OS", "Linux"), ("PADDOCK_CI_SLOT", ""), ("PADDOCK_SCCACHE_MOUNT", &mount)],
+    );
+    assert_eq!(rs.code, 0, "{}", rs.out);
+    assert!(
+        rs.out.contains(&format!("::warning::this job cannot write to {mount} (")),
+        "{}",
+        rs.out
+    );
+    assert!(!rs.out.contains("no /sccache mount"), "{}", rs.out);
 }
 
 /// The checkout and the build folder change with the slot or the work folder; both implementations hand sccache the same base
@@ -854,7 +923,6 @@ fn redis_is_used_when_asked_for_or_when_auto_has_an_endpoint() {
         backend: "auto",
         endpoint: "redis://h:6379",
         db: "",
-        tauri: false,
     };
     let rs = same(&r, &auto, &[]);
     assert!(
@@ -867,7 +935,6 @@ fn redis_is_used_when_asked_for_or_when_auto_has_an_endpoint() {
         backend: "redis",
         endpoint: "redis://:pw@h:6379",
         db: "7",
-        tauri: false,
     };
     let rs = same(&r, &redis, &[("RUNNER_OS", "Linux")]);
     assert!(rs.env.contains("SCCACHE_REDIS_DB=7\n"), "{}", rs.env);
@@ -927,10 +994,10 @@ fn a_server_that_starts_gets_a_start_timeout_above_the_guards_stall_in_its_conf_
     assert!(!start.trim_end().ends_with("conf="), "the start call has SCCACHE_CONF: {start}");
 }
 
-/// The server of a job outlives the step that starts it, with the store or without: it does not stop by itself, and it has none of the marks
-/// by which a step, a test or the runner ends what it started.
+/// The server of a job outlives the step that starts it, with the store or without: it does not stop while its job may run, and it
+/// has none of the marks by which a step or a test ends what it started. It has the runner's: by that the runner ends it with its job.
 #[test]
-fn a_server_without_the_store_stays_and_carries_no_mark_of_who_started_it() {
+fn a_server_without_the_store_stays_for_its_job_and_carries_the_runners_mark_alone() {
     let r = Runner::new(Some(Fail::Never));
     let marks = [
         ("PADDOCK_SCOPE_1_2_3", "1"),
@@ -942,14 +1009,13 @@ fn a_server_without_the_store_stays_and_carries_no_mark_of_who_started_it() {
         backend: "redis",
         endpoint: "redis://192.0.2.10:6379",
         db: "",
-        tauri: false,
     };
     for input in [&LOCAL, &redis] {
         let rs = r.rust(input, &marks);
         let start = rs.calls.lines().find(|l| l.starts_with("--start-server")).unwrap();
-        assert!(start.contains(" idle=0 "), "{start}");
+        assert!(start.contains(" idle=12600 "), "{start}");
         assert!(
-            rs.env.contains("SCCACHE_IDLE_TIMEOUT=0\n"),
+            rs.env.contains("SCCACHE_IDLE_TIMEOUT=12600\n"),
             "a later step's own start neither: {}",
             rs.env
         );
@@ -958,10 +1024,16 @@ fn a_server_without_the_store_stays_and_carries_no_mark_of_who_started_it() {
             had.contains("SCCACHE_IDLE_TIMEOUT"),
             "positive control: the server's variables were written down: {had}"
         );
-        for (mark, _) in marks {
+        for (mark, _) in &marks[..3] {
             assert!(!had.contains(mark), "{mark} reached the server: {had}");
         }
+        let mark = had.lines().any(|l| l.contains("RUNNER_TRACKING_ID") && l.contains("mark"));
+        assert!(mark, "the runner finds the server at the end of its job: {had}");
     }
+    // Where no runner is, none is named.
+    r.rust(&LOCAL, &[]);
+    let had = std::fs::read_to_string(r.root.join("server-env")).unwrap();
+    assert!(had.contains("SCCACHE_IDLE_TIMEOUT") && !had.contains("RUNNER_TRACKING_ID"), "{had}");
 }
 
 #[test]
@@ -973,7 +1045,6 @@ fn wrong_inputs_fail_the_step_with_the_shells_message() {
             backend: "disk",
             endpoint: "",
             db: "",
-            tauri: false,
         },
         &[],
     );
@@ -990,7 +1061,6 @@ fn wrong_inputs_fail_the_step_with_the_shells_message() {
             backend: "redis",
             endpoint: "",
             db: "",
-            tauri: false,
         },
         &[],
     );
@@ -1113,23 +1183,6 @@ fn a_download_with_the_wrong_checksum_fails_the_step() {
 }
 
 #[test]
-fn the_tauri_libraries_are_installed_through_sudo_as_the_shell_did() {
-    let r = Runner::new(Some(Fail::Never));
-    let tauri = Input { tauri: true, ..LOCAL };
-    let rs = same(&r, &tauri, &[("RUNNER_OS", "Linux")]);
-    assert!(rs.calls.contains("sudo apt-get update\napt-get update\n"), "{}", rs.calls);
-    assert!(
-        rs.calls
-            .contains("apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf cmake\n"),
-        "{}",
-        rs.calls
-    );
-    // Not on another OS (the action's step condition, the command's own check).
-    let rs = r.rust(&tauri, &[]);
-    assert!(!rs.calls.contains("apt-get"), "{}", rs.calls);
-}
-
-#[test]
 fn a_token_of_the_job_never_reaches_sccache() {
     let r = Runner::new(Some(Fail::Never));
     let rs = same(&r, &LOCAL, &[]);
@@ -1222,7 +1275,6 @@ const S3_INPUT: Input = Input {
     backend: "s3",
     endpoint: "",
     db: "",
-    tauri: false,
 };
 
 const S3_ENV: [(&str, &str); 4] = [
@@ -1274,10 +1326,43 @@ fn a_container_jobs_s3_tier_is_a_sibling_of_its_lane_folder_and_never_shared_bet
             "the S3 tier is inside the LRU-evicted lane folder or shared: {dir}"
         );
         assert!(paddock_testkit::path::is_dir(Path::new(&dir)), "{dir} was made");
-        stop_guard(guard_port(&rs.env));
+        r.stop_guard(&rs.env);
         tiers.push(dir);
     }
     assert_ne!(tiers[0], tiers[1], "two lanes must not share a writable folder");
+}
+
+/// The store takes the probe and refuses to delete it: then the log names what stays, and doesn't call it removed.
+#[test]
+fn a_probe_that_the_store_does_not_delete_is_named() {
+    let r = Runner::new(Some(Fail::Never));
+    let put = r.root.join("put");
+    let probe = || Case::new().args_start_with(&["-q", "-K", "-"]);
+    let refused = "<Error><Code>AccessDenied</Code><Message>no delete</Message></Error>";
+    StandIn::new(&r.bin, "curl")
+        .when(
+            &probe().file_missing(&put),
+            Actions::new().writes(&put, "").stdout("").stdout("200"),
+        )
+        .when(&probe().file_exists(&put), Actions::new().stdout(refused).stdout("403"))
+        .answers(Actions::new())
+        .install()
+        .unwrap();
+    let rs = r.rust(&S3_INPUT, &S3_ENV);
+    assert_eq!(rs.code, 0, "{}", rs.out);
+    let line = rs
+        .out
+        .lines()
+        .find(|l| l.contains("S3 write probe ok"))
+        .expect("the probe was made");
+    for said in [
+        "may stay in the store as http://192.0.2.10:15000/sccache-paddock/",
+        "answered 403 to its removal",
+        "no delete",
+    ] {
+        assert!(line.contains(said), "{said} in {line}");
+    }
+    assert!(!line.contains("put and removed"), "{line}");
 }
 
 /// The chain, the bucket and the keys are the server's alone. A server a later rustc starts (ours ended) gets `$GITHUB_ENV`, which
@@ -1296,7 +1381,7 @@ fn the_s3_chain_and_keys_reach_the_servers_start_and_nothing_a_later_step_sees()
     for want in [
         "chain=disk,s3",
         "bucket=sccache-paddock",
-        "idle=0",
+        "idle=12600",
         "meta=true",
         "key=test-key-id",
         "secret=test-secret",
@@ -1320,7 +1405,7 @@ fn the_s3_chain_and_keys_reach_the_servers_start_and_nothing_a_later_step_sees()
         assert!(!rs.env.contains(gone), "$GITHUB_ENV holds `{gone}`:\n{}", rs.env);
     }
     for want in [
-        "SCCACHE_IDLE_TIMEOUT=0\n",
+        "SCCACHE_IDLE_TIMEOUT=12600\n",
         "AWS_EC2_METADATA_DISABLED=true\n",
         "SCCACHE_DIR=",
         "SCCACHE_ERROR_LOG=",
@@ -1352,8 +1437,7 @@ fn the_s3_chain_and_keys_reach_the_servers_start_and_nothing_a_later_step_sees()
         "no plain folder in the job env: {}",
         rs.env
     );
-    let port = guard_port(&rs.env);
-    stop_guard(port);
+    r.stop_guard(&rs.env);
     assert!(!rs.out.contains("test-secret") && !rs.out.contains("test-key-id"), "{}", rs.out);
 }
 
@@ -1396,7 +1480,7 @@ fn the_default_backend_is_s3() {
         start.contains("chain=disk,s3") && start.contains("bucket=sccache-paddock"),
         "the default is the S3 chain: {start}"
     );
-    stop_guard(guard_port(&rs.env));
+    r.stop_guard(&rs.env);
 }
 
 /// The default with no secret passed: the local disk, one notice naming the cause (never a failure).
@@ -1473,18 +1557,19 @@ fn server_port(env: &str) -> u16 {
 
 /// The port of the timeout guard that setup-rust started, from `$GITHUB_ENV`.
 fn guard_port(env: &str) -> u16 {
-    env.lines()
-        .find_map(|l| l.strip_prefix("PADDOCK_S3_GUARD_PORT="))
-        .unwrap_or_else(|| panic!("the job env names the guard's port:\n{env}"))
-        .parse()
-        .unwrap()
+    named_guard_port(env).unwrap_or_else(|| panic!("the job env names the guard's port:\n{env}"))
+}
+
+fn named_guard_port(env: &str) -> Option<u16> {
+    let port = env.lines().find_map(|l| l.strip_prefix("PADDOCK_S3_GUARD_PORT="))?;
+    Some(port.parse().unwrap())
 }
 
 /// What `ci sccache-stats` sends: the guard ends.
-fn stop_guard(port: u16) {
+fn send_stop(port: u16) -> std::io::Result<()> {
     use std::io::Write;
-    let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the guard listens");
-    c.write_all(b"PADDOCK-STALL-GUARD-STOP\n").unwrap();
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", port))?;
+    c.write_all(b"PADDOCK-STALL-GUARD-STOP\n")
 }
 
 /// The guard setup-rust starts outlives the step, forwards nothing a later step could see a key in, and the job's log and env name it.
@@ -1496,9 +1581,20 @@ fn the_s3_guard_is_started_for_the_job_and_named_in_its_env() {
     assert_eq!(rs.code, 0, "{}", rs.out);
     assert!(rs.env.contains("PADDOCK_S3_GUARD_LOG="), "{}", rs.env);
     assert!(rs.out.contains("through the timeout guard on 127.0.0.1:"), "{}", rs.out);
-    let port = guard_port(&rs.env);
     // It is alive after the step ended: a connection is accepted (and then ends the guard).
-    stop_guard(port);
+    r.stop_guard(&rs.env);
+}
+
+/// A test that fails, or never stops its guard, leaves none on the machine: it ends with the runner.
+#[test]
+fn a_guard_that_a_test_does_not_stop_ends_with_its_runner() {
+    let r = Runner::new(Some(Fail::Never));
+    health_curl(&r, 0);
+    let port = guard_port(&r.rust(&S3_INPUT, &S3_ENV).env);
+    let listens = || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    assert!(listens());
+    drop(r);
+    paddock_testkit::wait::wait_until("the guard ends", || !listens());
 }
 
 /// A store behind TLS cannot be guarded (the stream is opaque and the certificate would not match 127.0.0.1): the job stays on its disk.
@@ -1532,7 +1628,8 @@ fn the_guard_command_announces_its_port_and_ends_on_the_stop_request() {
     use std::io::BufRead;
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("guard.log");
-    let mut child = crate::dev_bin::command()
+    // Ended when this test fails: by itself it would go on for hours.
+    let mut child: paddock_testkit::TestChild = crate::dev_bin::command()
         .args(["ci", "s3-guard", "serve", "--upstream", "127.0.0.1:9", "--log"])
         .arg(&log)
         .current_dir(repo())
@@ -1547,7 +1644,7 @@ fn the_guard_command_announces_its_port_and_ends_on_the_stop_request() {
         .expect("the first line is PORT <n>")
         .parse()
         .unwrap();
-    stop_guard(port);
+    send_stop(port).expect("the guard listens");
     let status = child.wait().unwrap();
     assert!(status.success(), "{status:?}");
 }

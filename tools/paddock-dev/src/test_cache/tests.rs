@@ -266,7 +266,7 @@ fn a_failed_lookup_in_the_record_step_is_named_and_writes_nothing() {
         run: "9265".into(),
         job: "crate (windows-latest)".into(),
         attempt: 1,
-        git_ref: "refs/heads/train/z".into(),
+        git_ref: "refs/heads/feat/z".into(),
         commit: "c0ffee".into(),
         at: NOW,
         os_build: String::new(),
@@ -417,7 +417,7 @@ fn a_record_step_whose_lookup_failed_says_so_and_counts_its_held_records_under_i
         run: "9335".into(),
         job: "crate (ubuntu-latest, 1/3)".into(),
         attempt: 1,
-        git_ref: "refs/heads/train/x".into(),
+        git_ref: "refs/heads/feat/x".into(),
         commit: "c0ffee".into(),
         at: NOW,
         os_build: String::new(),
@@ -474,7 +474,7 @@ fn the_record_line_counts_what_the_leg_did_not_run_and_names_blind_never_and_dir
         run: "1".into(),
         job: "j".into(),
         attempt: 1,
-        git_ref: "refs/heads/train/x".into(),
+        git_ref: "refs/heads/feat/x".into(),
         commit: "c0ffee".into(),
         at: NOW,
         os_build: String::new(),
@@ -596,7 +596,7 @@ fn a_key_whose_lookup_failed_runs_that_target_only_and_the_others_keep_their_ans
         run: "1".into(),
         job: "j".into(),
         attempt: 1,
-        git_ref: "refs/heads/train/x".into(),
+        git_ref: "refs/heads/feat/x".into(),
         commit: "c".into(),
         at: NOW,
         os_build: String::new(),
@@ -792,6 +792,163 @@ fn a_corrupt_or_foreign_record_is_a_miss() {
     assert_eq!(decide(&[a], &cfg(), &class, "", &s, NOW, OK).0[0], Decision::Run(Why::Miss));
 }
 
+/// A record that cannot be read is no miss: the tests run, and the pass of this run doesn't replace it.
+#[test]
+fn a_record_that_cannot_be_read_runs_its_tests_and_a_damaged_one_is_a_miss() {
+    let (_d, s) = scratch();
+    let class = RunnerClass::here();
+    let a = cand("crates/a", "h");
+    let r = rec(&a, &class, NOW - 60);
+    s.put_many(std::slice::from_ref(&r)).unwrap();
+    let file = s.path(&r.target, &class, &r.key);
+    let ask = || decide(std::slice::from_ref(&a), &cfg(), &class, "", &s, NOW, OK);
+    assert!(matches!(ask().0[0], Decision::Reuse(_)), "control");
+    std::fs::write(&file, [0xff, 0xfe]).unwrap();
+    assert_eq!(ask().0[0], Decision::Run(Why::Miss), "bytes that are no text are no record");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let (decided, notice) = ask();
+    assert!(
+        matches!(&decided[0], Decision::Run(Why::Off(why)) if why.contains("cannot be read")),
+        "{decided:?}"
+    );
+    assert!(notice.is_some_and(|n| n.contains("the store lookup failed for 1 of 1 keys")));
+}
+
+/// What the store holds is counted whole, or what is missing in the count is named.
+#[test]
+#[cfg(unix)]
+fn the_audit_and_the_eviction_name_what_they_could_not_read_or_remove() {
+    let (_d, s) = scratch();
+    let class = RunnerClass::here();
+    let (a, b) = (rec(&cand("crates/a", "h"), &class, NOW), rec(&cand("crates/b", "h"), &class, NOW));
+    s.put_many(&[a.clone(), b.clone()]).unwrap();
+    let later = 4_000_000_000;
+    let usage = s.usage();
+    assert_eq!((usage.records, usage.unread.len()), (2, 0), "control");
+    let folder = |r: &Record| s.path(&r.target, &class, &r.key).parent().unwrap().to_path_buf();
+    assert_ne!(folder(&a), folder(&b), "each target has a folder of its own");
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a folder", "run it as another user");
+    }
+    {
+        let _shut = paddock_testkit::shut_folder(&folder(&a), 0o000);
+        let usage = s.usage();
+        assert_eq!((usage.records, usage.unread.len()), (1, 1), "{:?}", usage.unread);
+        let shown = super::cmd::audit(&s).text;
+        assert!(
+            shown.contains("::warning::") && shown.contains(&folder(&a).display().to_string()),
+            "{shown}"
+        );
+    }
+    let _shut = paddock_testkit::shut_folder(&folder(&a), 0o500);
+    let (gone, stay) = s.evict(later, super::store::EVICT_AFTER);
+    assert_eq!((gone, stay.len()), (1, 1), "{stay:?}");
+}
+
+#[test]
+#[cfg(unix)]
+fn an_os_build_that_uname_does_not_say_is_not_known() {
+    assert!(!super::cmd::os_build_by("uname").contains("not known"), "control");
+    for silent in ["paddock-no-such-program", "false"] {
+        assert_eq!(super::cmd::os_build_by(silent), "not known");
+    }
+}
+
+/// The answers of a store on this machine that says `200` with `body` to everything.
+fn s3_that_says(body: &str) -> (tempfile::TempDir, paddock_testkit::net::BrokenServer, super::s3::S3Store) {
+    let server = paddock_testkit::net::broken_server(paddock_testkit::net::Mode::Answer(body.into()));
+    let d = tempfile::tempdir().unwrap();
+    let mut s = s3_with(&server.addr().to_string(), None);
+    s.scratch = d.path().join("scratch");
+    std::fs::create_dir(&s.scratch).unwrap();
+    (d, server, s)
+}
+
+#[test]
+fn a_listing_that_is_no_listing_is_not_an_empty_one() {
+    let listed = |body| s3_that_says(body).2.list("v1/");
+    let one = "<ListBucketResult><Contents><Key>v1/a.json</Key></Contents></ListBucketResult>";
+    assert_eq!(listed(one).unwrap(), ["v1/a.json"]);
+    assert_eq!(listed("<ListBucketResult></ListBucketResult>").unwrap(), [""; 0], "control: none");
+    for body in ["", "<html>a proxy</html>"] {
+        assert!(listed(body).unwrap_err().0.contains("holds no listing"), "{body}");
+    }
+}
+
+/// curl may write the answer, and nobody may read it: neither a miss nor an empty body.
+#[test]
+#[cfg(unix)]
+fn an_answer_of_the_store_that_cannot_be_read_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+    }
+    let (_d, _server, s) = s3_that_says("<ListBucketResult></ListBucketResult>");
+    let write_only = |file: std::path::PathBuf| {
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o200)).unwrap();
+    };
+    let class = RunnerClass::here();
+    let a = cand("crates/a", "h");
+    let ask = || decide(std::slice::from_ref(&a), &cfg(), &class, "", &s, NOW, OK).0;
+    assert_eq!(ask()[0], Decision::Run(Why::Miss), "control: a body that is no record");
+    write_only(s.body_path(0));
+    let decided = ask();
+    assert!(
+        matches!(&decided[0], Decision::Run(Why::Off(why)) if why.contains("cannot be read")),
+        "{decided:?}"
+    );
+    assert!(s.list("v1/").is_ok(), "control");
+    write_only(s.scratch.join(format!("{}-list", std::process::id())));
+    assert!(s.list("v1/").unwrap_err().0.contains("cannot be read"));
+    write_only(s.scratch.join(format!("{}-put", std::process::id())));
+    let e = s.probe("t").unwrap_err().0;
+    assert!(e.contains("cannot be read"), "{e}");
+}
+
+/// Nobody else calls the eviction, and for a year nobody did (roadmap 1866).
+#[test]
+fn a_new_record_takes_the_old_ones_out_of_every_schema() {
+    let (_d, s) = scratch();
+    let class = RunnerClass::here();
+    let [old, young, new] = ["old", "young", "new"].map(|key| rec(&cand("crates/a", key), &class, NOW));
+    s.put_many(&[old.clone(), young.clone()]).unwrap();
+    let file = |r: &Record| s.path(&r.target, &class, &r.key);
+    let days = |n: u64| std::time::SystemTime::now() - std::time::Duration::from_secs(n * 86400);
+    let earlier_schema = s
+        .path("x", &class, "k")
+        .ancestors()
+        .nth(3)
+        .unwrap()
+        .with_file_name("v0")
+        .join("a.json");
+    std::fs::create_dir_all(earlier_schema.parent().unwrap()).unwrap();
+    std::fs::write(&earlier_schema, "{}").unwrap();
+    for (path, age) in [(&file(&old), 31), (&earlier_schema, 31), (&file(&young), 29)] {
+        paddock_env::file_time::set_modified(path, days(age)).unwrap();
+    }
+    s.put_many(std::slice::from_ref(&new)).unwrap();
+    let there = [file(&old), earlier_schema, file(&young), file(&new)].map(|p| p.try_exists().unwrap());
+    assert_eq!(there, [false, false, true, true]);
+}
+
+/// Two processes clear the store at once: a record that the other one took is no fault. One that can't be deleted is.
+#[test]
+fn a_record_that_somebody_else_deleted_is_no_fault() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("folder.json")).unwrap();
+    let old = |name: &str| super::store::RecordFile {
+        path: d.path().join(name),
+        bytes: 1,
+        written: 0,
+    };
+    let clear = |f| FsStore::delete_old(vec![f], u64::MAX, super::store::EVICT_AFTER);
+    assert_eq!(clear(old("gone.json")), (0, Vec::new()));
+    let (gone, stay) = clear(old("folder.json"));
+    assert!(gone == 0 && stay.len() == 1 && stay[0].contains("folder.json"), "{stay:?}");
+}
+
 #[test]
 fn eviction_removes_old_records_only() {
     let (_d, s) = scratch();
@@ -802,9 +959,9 @@ fn eviction_removes_old_records_only() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    assert_eq!(s.evict(real_now, super::store::EVICT_AFTER), 0);
-    assert_eq!(s.evict(real_now + 31 * 24 * 3600, super::store::EVICT_AFTER), 1);
-    assert_eq!(s.usage().1, 0);
+    assert_eq!(s.evict(real_now, super::store::EVICT_AFTER), (0, Vec::new()));
+    assert_eq!(s.evict(real_now + 31 * 24 * 3600, super::store::EVICT_AFTER), (1, Vec::new()));
+    assert_eq!(s.usage().records, 0);
 }
 
 #[test]
@@ -819,7 +976,7 @@ fn the_reused_line_names_target_key_and_run() {
 
 #[test]
 fn tags_releases_the_nightly_and_an_off_dispatch_read_nothing() {
-    assert!(read_allowed(&env(&[("GITHUB_REF", "refs/heads/train/x")])).is_ok());
+    assert!(read_allowed(&env(&[("GITHUB_REF", "refs/heads/feat/x")])).is_ok());
     for e in [
         vec![("GITHUB_REF", "refs/tags/v1.0.0")],
         vec![(
@@ -872,7 +1029,6 @@ fn only_main_and_landing_runs_write_in_ci_and_never_a_rerun() {
     assert!(write_allowed(&env(&landing("0123456789abcdef.full", "refs/heads/ci/x"))).is_err());
     assert!(write_allowed(&env(&landing("0123456789abcdef.full.landing", "refs/heads/trial/ci/x"))).is_err());
     assert!(write_allowed(&env(&ci("refs/heads/main"))).is_ok());
-    assert!(write_allowed(&env(&ci("refs/heads/train/2026-11-26-m"))).is_ok());
     assert!(
         write_allowed(&env(&ci("refs/heads/feat/x"))).is_err(),
         "a branch run reads, never writes"
@@ -1013,6 +1169,14 @@ fn run_facts(git_ref: &str, jobs: &[(&str, bool)]) -> super::trust::RunFacts {
     }
 }
 
+/// [`run_facts`] of a run that was dispatched as a landing.
+fn landing_facts(jobs: &[(&str, bool)]) -> super::trust::RunFacts {
+    super::trust::RunFacts {
+        role: crate::ci_runs::role::Role::Landing,
+        ..run_facts("refs/heads/feat/lands", jobs)
+    }
+}
+
 /// A CI record of `job` in attempt `attempt` of `run`.
 fn ci_rec(run: &str, job: &str, attempt: u64) -> Record {
     Record {
@@ -1024,11 +1188,11 @@ fn ci_rec(run: &str, job: &str, attempt: u64) -> Record {
 }
 
 #[test]
-fn a_record_counts_only_when_its_run_is_a_main_or_train_run_and_its_own_job_succeeded() {
+fn a_record_counts_only_when_its_run_is_a_main_or_landing_run_and_its_own_job_succeeded() {
     use super::trust::Provenance;
     let world = |id: u64, attempt: u64| match (id, attempt) {
         (8635, 1) => Ok(Some(run_facts("refs/heads/main", &[("crate (linux)", true)]))),
-        (8636, 1) => Ok(Some(run_facts("refs/heads/train/x", &[("crate (linux)", true)]))),
+        (8636, 1) => Ok(Some(landing_facts(&[("crate (linux)", true)]))),
         (8637, 1) => Ok(Some(run_facts("refs/heads/feat/branch", &[("crate (linux)", true)]))),
         (8638, 1) => Ok(Some(run_facts("refs/heads/main", &[("crate (linux)", false)]))),
         (8639, 1) => Err("503".to_string()),
@@ -1130,14 +1294,11 @@ fn a_passing_jobs_records_are_trusted_in_a_run_where_another_job_is_red_and_a_fa
     use super::trust::Provenance;
     // Run 8800 ended red (the macOS leg failed), but the Linux leg of the same run passed.
     let p = Provenance::new(|_, _| {
-        Ok(Some(run_facts(
-            "refs/heads/train/x",
-            &[
-                ("crate (ubuntu-latest)", true),
-                ("crate (macos-latest)", false),
-                ("paddock-dev (windows-latest)", true),
-            ],
-        )))
+        Ok(Some(landing_facts(&[
+            ("crate (ubuntu-latest)", true),
+            ("crate (macos-latest)", false),
+            ("paddock-dev (windows-latest)", true),
+        ])))
     });
     assert!(
         p.check(&ci_rec("8800", "crate (ubuntu-latest)", 1)).is_ok(),
@@ -2050,7 +2211,7 @@ fn run_meta() -> RunMeta {
         run: "1".into(),
         job: "j".into(),
         attempt: 1,
-        git_ref: "refs/heads/train/x".into(),
+        git_ref: "refs/heads/feat/x".into(),
         commit: "c".into(),
         at: NOW,
         os_build: String::new(),

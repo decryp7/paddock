@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_cli::Exit;
 use paddock_dev::check::Ctx;
-use paddock_dev::check::c202::types::{ByType, Clippy, Found, command, judge, said, start};
+use paddock_dev::check::c202::types::{Area, ByType, Clippy, Found, command, judge, said, start};
 use paddock_dev::check::config::Config;
 use paddock_dev::check::tree::Tree;
 use std::collections::BTreeSet;
@@ -14,13 +14,17 @@ const ROOT: &str = "crates/a/src/lib.rs";
 
 /// Judges finds at these places (file, line, column) over a tree of these files; Clippy has read `built`.
 fn judged(files: &[(&str, &str)], found: &[(&str, usize, usize)], built: &[&str]) -> Result<ByType, String> {
+    judged_in(Area::Crates, files, found, built)
+}
+
+fn judged_in(area: Area, files: &[(&str, &str)], found: &[(&str, usize, usize)], built: &[&str]) -> Result<ByType, String> {
     let (tree, config) = (Tree::in_memory(files), Config::bare("fixture"));
     let ctx = Ctx::new(&tree, tree.files(), None, &config, None, String::new());
     let found = found.iter().map(|(file, line, column)| Found {
         file: (*file).into(),
         at: (*line, *column),
     });
-    judge(&ctx, &found.collect(), &built.iter().map(|f| f.to_string()).collect())
+    judge(&ctx, area, &found.collect(), &built.iter().map(|f| f.to_string()).collect())
 }
 
 /// The place of the first `needle` in the text, as Clippy counts.
@@ -136,7 +140,48 @@ fn an_answer_that_does_not_cover_the_crates_is_no_answer() {
     assert!(nowhere.unwrap_err().contains("gone.rs"));
     let broken = judged(&[(ROOT, HEAD), ("crates/a/src/x.rs", "fn f( {\n")], &[], &[ROOT]);
     assert!(broken.unwrap_err().contains("x.rs"));
-    assert!(judged(&[("docs/a.md", "")], &[], &[]).unwrap_err().contains("no shared crate"));
+    assert!(
+        judged(&[("docs/a.md", "")], &[], &[])
+            .unwrap_err()
+            .contains("no file of the shared crates")
+    );
+}
+
+/// In the tool a find counts in a module that is held, in each of its files; the others are only counted. The shared crates are not looked at.
+#[test]
+fn in_the_tool_a_held_module_has_findings_and_the_others_are_counted() {
+    let one = "fn f() {\n    look().unwrap_or(1);\n}\n";
+    let held = format!("{HEAD}{one}");
+    let lib = "tools/paddock-dev/src/lib.rs";
+    let main = "tools/paddock-dev/src/main.rs";
+    let files = [
+        (lib, "mod a;\nmod b;\n"),
+        (main, HEAD),
+        ("tools/paddock-dev/src/a.rs", held.as_str()),
+        ("tools/paddock-dev/src/a/deep.rs", one),
+        ("tools/paddock-dev/src/b/mod.rs", one),
+        (ROOT, "fn not_held() {}\n"),
+    ];
+    let found = [
+        ("tools/paddock-dev/src/a.rs", 3, 12),
+        ("tools/paddock-dev/src/a/deep.rs", 2, 12),
+        ("tools/paddock-dev/src/b/mod.rs", 2, 12),
+    ];
+    let out = judged_in(Area::Tool, &files, &found, &[lib, main]).unwrap();
+    let open: Vec<(&str, usize)> = out.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
+    assert_eq!(
+        open,
+        [("tools/paddock-dev/src/a.rs", 3), ("tools/paddock-dev/src/a/deep.rs", 2)],
+        "{:?}",
+        out.findings
+    );
+    assert_eq!(out.not_held, 1);
+    for (built, lacking) in [(vec![], lib), (vec![main], lib), (vec![lib], main)] {
+        let why = judged_in(Area::Tool, &files, &[], &built).unwrap_err();
+        assert!(why.contains("did not read") && why.contains(lacking), "{why}");
+    }
+    let nothing = judged_in(Area::Tool, &[(ROOT, HEAD)], &[], &[ROOT]).unwrap_err();
+    assert!(nothing.contains("no file of the developer tool"), "{nothing}");
 }
 
 const BUILT: &str = r#"{"reason":"compiler-artifact","target":{"src_path":"r/crates/a/src/lib.rs"}}"#;
@@ -188,14 +233,20 @@ fn look(dir: &Path, lib: &str) -> Result<ByType, String> {
     paddock_testkit::build_cost::charge("cargo clippy");
     let root = workspace(dir, lib);
     let clippy = Clippy {
-        crates: root.join("crates"),
+        area: Area::Crates,
+        workspace: root.join("crates"),
         target: root.join("target"),
         windows: false,
         start: &start,
     };
     let (found, built) = clippy.look(&root)?;
     let (tree, config) = (Tree::open(&root), Config::bare("fixture"));
-    judge(&Ctx::new(&tree, tree.files(), None, &config, None, String::new()), &found, &built)
+    judge(
+        &Ctx::new(&tree, tree.files(), None, &config, None, String::new()),
+        Area::Crates,
+        &found,
+        &built,
+    )
 }
 
 const LIB: &str = "pub fn look() -> Result<u8, String> { Ok(1) }
@@ -246,19 +297,20 @@ fn build_the_command_says_by_its_exit_what_it_found() {
     let run = |lib: &str| {
         let root = workspace(dir.path(), lib);
         let target = root.join("target");
-        command(Some(root), Some(target), false, &start)
+        command(Area::Crates, Some(root), Some(target), false, &start)
     };
     let open = run(&format!("{HEAD}{LIB}")).unwrap();
     assert_eq!(open.exit, Exit::Findings);
     assert!(open.text.contains("::error file=crates/a/src/lib.rs,line=4::C202"), "{}", open.text);
     assert!(
-        open.text
-            .contains("5 open, 1 with a reason, 1 where nothing is lost, 1 in tests, 0 in build scripts"),
+        open.text.contains(
+            "5 open, 1 with a reason, 1 where nothing is lost, 0 in modules that are not held yet, 1 in tests, 0 in build scripts"
+        ),
         "{}",
         open.text
     );
     let broken = run("pub fn f() -> u8 { nothing }\n").unwrap_err();
-    assert_eq!(broken.exit, Exit::CheckBroken);
+    assert_eq!(broken.exit, Exit::NotMeasured);
     assert!(broken.message.contains("not measured"), "{}", broken.message);
     let right = format!("{HEAD}pub fn f(o: Option<u8>) -> u8 {{ o.unwrap_or(1) }}\n");
     assert_eq!(run(&right).unwrap().exit, Exit::Ok);
@@ -270,10 +322,20 @@ fn build_the_command_says_by_its_exit_what_it_found() {
         // Root reads it all the same (the containers of CI).
         if std::fs::read_dir(&locked).is_err() {
             let unread = run(&right).unwrap_err();
-            assert_eq!(unread.exit, Exit::CheckBroken);
+            assert_eq!(unread.exit, Exit::NotMeasured);
             assert!(unread.message.contains("locked"), "{}", unread.message);
         }
     }
+}
+
+/// A lint that the code itself denies is a matter for the step `Clippy`: this look still has its answer.
+#[test]
+fn build_a_denied_lint_does_not_end_the_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = "#![deny(clippy::let_underscore_must_use)]\npub fn look() -> Result<u8, String> { Ok(1) }\npub fn f() -> u8 {\n    let _ = look();\n    look().unwrap_or(1)\n}\n";
+    let out = look(dir.path(), lib).unwrap();
+    let lines: Vec<usize> = out.findings.iter().map(|f| f.line).collect();
+    assert_eq!(lines, [5], "{:?}", out.findings);
 }
 
 /// Clippy looks and finds nothing any more: then its answer is no answer.
@@ -285,8 +347,8 @@ fn build_a_clippy_that_finds_no_planted_place_is_not_measured() {
     std::fs::create_dir(root.join("crates/.cargo")).unwrap();
     let blind = "[build]\nrustflags = [\"--cap-lints\", \"allow\"]\n";
     std::fs::write(root.join("crates/.cargo/config.toml"), blind).unwrap();
-    let out = command(Some(root.clone()), Some(root.join("target")), false, &start).unwrap_err();
-    assert_eq!(out.exit, Exit::CheckBroken);
+    let out = command(Area::Crates, Some(root.clone()), Some(root.join("target")), false, &start).unwrap_err();
+    assert_eq!(out.exit, Exit::NotMeasured);
     assert!(out.message.contains("[2, 3, 4, 6] it found []"), "{}", out.message);
 }
 
@@ -325,12 +387,31 @@ fn the_command_reads_what_windows_builds_when_it_is_asked_to_and_waits_for_anoth
                 _ => format!("{}\n{ENDED}", built.join("\n")),
             })
         };
-        let out = command(Some(root.clone()), Some(given), windows, &stand_in).unwrap();
+        let out = command(Area::Crates, Some(root.clone()), Some(given), windows, &stand_in).unwrap();
         assert_eq!((out.exit, runs.get()), (Exit::Ok, 2));
         assert!(
             out.text.contains(&format!("what {reads} builds: Clippy read 2 files")),
             "{}",
             out.text
         );
+    }
+}
+
+/// The word on the command line chooses the area: a folder without either workspace can't be read, and the refusal names the command that was run.
+#[test]
+fn the_option_tool_asks_for_the_tool() {
+    let d = tempfile::tempdir().unwrap();
+    for (more, again) in [
+        (&["--tool"][..], "`./dev check dropped-errors --tool` again"),
+        (&[], "`./dev check dropped-errors` again"),
+    ] {
+        let out = crate::dev_bin::command()
+            .args(["check", "dropped-errors", "--root"])
+            .arg(d.path())
+            .args(more)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.code() == Some(6) && said.contains(again), "{more:?}: {said}");
     }
 }

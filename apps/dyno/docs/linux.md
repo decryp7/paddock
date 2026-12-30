@@ -1,18 +1,22 @@
 # Dyno on Linux: build, install, verify
 
-Dyno targets desktop Linux with systemd (x86-64 and ARM64): GNOME, KDE and others with WebKitGTK 4.1. It is a first-class
+Dyno targets desktop Linux with systemd (x86-64 and ARM64): GNOME, KDE and others. It is a first-class
 platform next to Windows and macOS.
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
+> source; the agent and the command line build and run. What this page says about the app is for the released version (1.1.0).
+
 ## 1. Build
+
+The agent and the command line, from this source: `cargo build -p dyno-agent -p dyno-cli`. The app, from the source of tag `dyno-v1.1.0`:
 
 ```sh
 sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf file xdg-utils
 cd app && npm ci
 npx tauri build --bundles deb,appimage -- --profile dist
-bash ../scripts/check-bundle.sh ../target/dist/bundle      # run paths and that dyno-agent and dyno are packaged
 ```
 
-The `.deb` depends on `libwebkit2gtk-4.1-0`, `libgtk-3-0` and `libayatana-appindicator3-1`. The AppImage bundler needs FUSE or
+The `.deb` of the web version depends on `libwebkit2gtk-4.1-0`, `libgtk-3-0` and `libayatana-appindicator3-1`. The AppImage bundler needs FUSE or
 `APPIMAGE_EXTRACT_AND_RUN=1` (CI sets it).
 
 ## 2. Install
@@ -112,11 +116,8 @@ agent side was run at nice 10 to show the unit does not inherit it):
 | Restart cleanup | A recorded leftover unit was stopped; a unit with the same prefix and a foreign InvocationID stayed running; the records were forgotten |
 
 These are `crates/dyno-agent/tests/bench_units.rs` (a scripted runner, no benchmark work). They are `#[ignore]`d in a plain
-`cargo test` and FAIL without a user manager (never a silent pass). Run them with the `linux-units` job of `dyno-release.yml`
-(`./dev ci dyno-linux-units`, a release checklist step, `docs/releasing.md`), which is
-`cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1` on the Linux runner. *Note 2026-11-26:* it used to run on an OrbStack
-machine (`scripts/linux-units-check.sh`, deleted); no VM or container runs on the Mac now. No CI container has a user manager, so the job is skipped (the plan job's probe step says so; user decisions 159 and 293, 2026-12-07), never a pass; the
-check is run by hand on a Linux machine with a user session before a Dyno tag (`docs/releasing.md`, step 2c). On a headless machine start the manager first
+`cargo test` and FAIL without a user manager (never a silent pass). No CI container has a user manager, so CI does not run them. The check
+`cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1` is run by hand on a Linux machine with a user session before a Dyno tag (`docs/releasing.md`, step 2c). On a headless machine start the manager first
 (`sudo loginctl enable-linger $USER`, then `XDG_RUNTIME_DIR=/run/user/$(id -u)`). Unit tests of the pure parts (command
 lines, parsers, cleanup decisions) are in `dyno_core::bench::unit`, and the agent's logic runs against a scripted child.
 `LINUX_UNITS_VERIFIED` in `bench.rs` switches the unit mode off in one place if it ever has to be.

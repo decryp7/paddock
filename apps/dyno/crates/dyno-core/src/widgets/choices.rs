@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 
 /// One metric a picker offers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MetricChoice {
     /// The metric.
@@ -23,7 +22,6 @@ pub struct MetricChoice {
 
 /// What the chooser needs to add a dashboard widget of one kind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardKindChoices {
     /// The kind.
@@ -36,7 +34,6 @@ pub struct DashboardKindChoices {
 
 /// What the chooser needs to add a popup widget of one kind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PopoverKindChoices {
     /// The kind.
@@ -47,7 +44,6 @@ pub struct PopoverKindChoices {
 
 /// What the chooser needs to add a menu-bar item of one kind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MenuBarKindChoices {
     /// The kind.
@@ -58,7 +54,6 @@ pub struct MenuBarKindChoices {
 
 /// The choices of both editable surfaces' kinds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WidgetChoices {
     /// Popup kinds, in the catalogue's order.

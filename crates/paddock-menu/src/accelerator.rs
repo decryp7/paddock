@@ -1,5 +1,5 @@
-//! Key bindings (the shell's syntax: `Mod+Shift+P`, `Alt+Left`, `F5`; see `parseKey` in `@decryp7/paddock-ui/shell`) as
-//! native menu accelerators (`CmdOrCtrl+Shift+P`), in the key names Tauri's menus (muda) accept.
+//! Key bindings (the shell's syntax: `Mod+Shift+P`, `Alt+Left`, `F5`) as
+//! native menu accelerators (`CmdOrCtrl+Shift+P`), in the key names that muda's menus accept.
 
 /// The longest binding converted; longer text is not a binding.
 pub const MAX_BINDING: usize = 64;
@@ -127,8 +127,8 @@ mod tests {
     }
 
     #[test]
-    fn every_converted_key_name_is_one_tauri_accepts() {
-        // Names of muda's accelerator parser (the one Tauri's menus use).
+    fn every_converted_key_name_is_one_muda_accepts() {
+        // Names of muda's accelerator parser.
         let pairs = [
             ("-", "Minus"),
             (",", "Comma"),

@@ -1,6 +1,6 @@
 // ci-runs-reader: ci reuse: does a full green run already cover this commit (ER-49)
 //! `ci reuse`: whether a push to main ends early because a full green run of the same workflow already tested this exact commit
-//! (the train's own run, when main fast-forwards to the train head). ER-49: test a commit once.
+//! (the branch's own run, when main fast-forwards to the branch head). ER-49: test a commit once.
 //!
 //! The answer comes only from [`verdict::verdict_excluding`], the one reader of the runs for "is there a full green run of W on
 //! S" (the asking run itself left out: it is still going). Reuse needs more than a green verdict:
@@ -13,7 +13,7 @@
 //! - "complete" has one meaning (ER-15, ADR 0113): the run declared a scope that covers a push to main's (`run_scope`), engines
 //!   included. A run that declares less than that (an engine, an app, a job) is neither reused here nor counted by the verdict
 //!   reader, and `tag.yml` never reads a green verdict that skipped it (the 2026-11-12 schedule-skipped and rerun-only runs counted
-//!   green were the same class). A push to main's scope has no WebKit since 2026-11-24 (the nightly's), so a train's full dispatch
+//!   green were the same class). A push to main's scope has no WebKit since 2026-11-24 (the nightly's), so a landing's full dispatch
 //!   covers it.
 //!
 //! A run that reuses another declares that it ran nothing (`PLAN_REUSE`, `dev plan --ci`), so the reader never counts it; the reused run is the one
@@ -70,13 +70,14 @@ impl Reuse {
 /// Reads the jobs of the green run `run` and refuses it when a job that ran has a FLAKY test, a log that cannot be read, or a log
 /// whose test runner did not finish. Returns the number of logs read.
 pub(super) fn clean_of_flaky(client: &mut Client, run: u64) -> Result<usize, String> {
-    let jobs = match client.timed_jobs(run) {
+    let jobs = match client.all_jobs(run) {
         Ok(Some(j)) => j,
         Ok(None) => return Err(format!("run {run} has no job list on the server")),
         Err(e) => return Err(format!("the jobs of run {run} could not be listed: {e}")),
     };
-    // The attempt names the job's record; a run the server cannot give again is read as its first attempt.
-    let attempt = client.run(run).ok().flatten().map_or(1, |r| r.run_attempt.max(1));
+    // The attempt names the job's record; a run the server has no longer is read as its first attempt.
+    let again = client.run(run).map_err(|e| format!("run {run} could not be read again: {e}"))?;
+    let attempt = again.map_or(1, |r| r.run_attempt.max(1));
     let mut read = 0;
     for job in jobs
         .iter()
@@ -131,7 +132,7 @@ pub fn decide(client: &mut Client, workflow: &str, sha: &str, current: Option<u6
 }
 
 /// [`decide`] with the checkout given. The push's base is searched on main's own line ([`super::green::main_line`]): a
-/// train lands by fast-forward, so the first-parent line of `sha` is the train's and never holds main's previous tips.
+/// branch lands by fast-forward, so the first-parent line of `sha` is the branch's and never holds main's previous tips.
 pub fn decide_with(
     client: &mut Client,
     workflow: &str,
@@ -152,7 +153,7 @@ pub fn decide_with(
         &mut |c, s| {
             // The run list is read once for every candidate, so the decisions of one commit are made once for the whole push.
             if runs.is_none() {
-                runs = super::green::Runs::read(c, workflow).ok();
+                runs = super::green::runs_of(c, workflow);
             }
             super::green::landing_touched_with(c, runs.as_ref()?, root, s)
         },
@@ -206,7 +207,7 @@ fn reuse_of(client: &mut Client, v: Verdict) -> Reuse {
             Err(why) => Reuse::Run(why),
         },
         // ADR 0117 WP-4: a complete run whose only failures are FLAKY tests of untouched targets is green for a landing, so the push
-        // after it reuses it. The landing queue recorded its fix items on the pull requests (queue/tick.rs). A tag asks for a run
+        // after it reuses it. `./dev land` recorded its fix items in its note file. A tag asks for a run
         // without them: its one allowed retry is a manual workflow_dispatch of ci.yml on that commit (tag.yml, ER-49), which this
         // step never skips (it runs only for a push to main).
         Verdict::GreenWithFixItems { run, .. } => Reuse::Skip { run, logs: 0 },
@@ -279,6 +280,18 @@ mod tests {
     fn ask(f: &mut Fake, current: Option<u64>) -> Reuse {
         let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
         decide_with(&mut c, "ci.yml", SHA, current, std::path::Path::new("."), None)
+    }
+
+    /// The attempt names the records that are read: a run whose attempt can't be read is not reused on those of its first.
+    #[test]
+    fn a_run_whose_attempt_cannot_be_read_is_not_reused() {
+        let runs = || vec![run(7, "workflow_dispatch", "train/x", "success")];
+        let mut f = server(runs(), &[7], 7, &[(71, Some("ok\n"))]);
+        assert!(matches!(ask(&mut f, Some(9)), Reuse::Skip { run: 7, .. }));
+        let mut f = server(runs(), &[7], 7, &[(71, Some("ok\n"))]);
+        f.error(&format!("{API}/runs/7"), "HTTP 500");
+        let r = ask(&mut f, Some(9));
+        assert!(matches!(&r, Reuse::Run(why) if why.contains("HTTP 500")), "{r:?}");
     }
 
     #[test]

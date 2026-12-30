@@ -12,6 +12,7 @@
 //! entry in docs/gates.toml, and names a row whose test is gone or not `#[ignore]`d (or, for `model-replay`, not gated on its own
 //! variable) as a finding, so a renamed test breaks `gates check`, not a developer's machine. The line of [`PROBES`] is the cargo line
 //! that selects the test, with an ignore flag. A test of this module checks the same through the gate scanner.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall};
 use clap::{Args, Subcommand};
@@ -213,7 +214,7 @@ pub const PROBES: &[Probe] = &[
     Probe {
         name: "dyno-bench-unit-wait",
         kind: Kind::RealMachine,
-        reads: "LINUX ONLY: the systemd benchmark-unit check (ADR 0030 D5), a unit run waits for go and leaves nothing; needs a systemd user manager and fails without one (the linux-units job of dyno-release.yml runs it where there is one)",
+        reads: "LINUX ONLY: the systemd benchmark-unit check (ADR 0030 D5), a unit run waits for go and leaves nothing; needs a systemd user manager and fails without one (no CI container has one)",
         workspace: "apps/dyno",
         file: "apps/dyno/crates/dyno-agent/tests/bench_units.rs",
         test: "a_unit_run_waits_for_go_runs_at_nice_0_without_a_memory_limit_and_leaves_nothing",

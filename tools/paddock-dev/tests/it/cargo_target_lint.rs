@@ -123,7 +123,7 @@ fn the_allow_list_does_not_grow_against_the_merge_base() {
                 .unwrap_or_else(|| "HEAD".into())
         });
     let current: Vec<String> = entries(&std::fs::read_to_string(root.join(ALLOW)).unwrap()).into_iter().collect();
-    let entries_of = |text: &str| Some(entries(text).into_iter().collect::<Vec<String>>());
+    let entries_of = |text: &str| Ok(entries(text).into_iter().collect::<Vec<String>>());
     match growth(&root, &base_ref, ALLOW, &current, &entries_of, &|k: &String| k.clone(), None) {
         Growth::Unmeasured(why) => paddock_testkit::not_measured::record(
             env!("CARGO_PKG_NAME"),
@@ -135,18 +135,10 @@ fn the_allow_list_does_not_grow_against_the_merge_base() {
         ),
         Growth::Added { added: 0, .. } => {}
         Growth::Added { base, added, fresh, .. } => {
-            let gates = std::fs::read_to_string(root.join(growth_approval::REGISTER)).ok();
-            let records = gates
-                .as_deref()
-                .and_then(|t| paddock_approvals::parse_gates(t).ok())
-                .map(|g| g.growth)
-                .unwrap_or_default();
-            if paddock_approvals::judge_growth(&records, "cargo_target_allow", &fresh) != paddock_approvals::Verdict::Approved {
+            if let Err(ask) = growth_approval::approved_for_a_test(&root, "cargo_target_allow", &fresh) {
                 panic!(
-                    "the allow list grew against {base_ref} (merge base {base}): {added} entr{} not in the list there; it may only shrink. A new call passes the folder as configuration; or the user adds to {}: {}",
+                    "the allow list grew against {base_ref} (merge base {base}): {added} entr{} not in the list there; it may only shrink. A new call passes the folder as configuration. {ask}",
                     if added == 1 { "y is" } else { "ies are" },
-                    growth_approval::REGISTER,
-                    paddock_approvals::growth_line("cargo_target_allow", &fresh)
                 );
             }
         }
@@ -187,7 +179,7 @@ fn the_shared_comparison_finds_an_added_entry_and_not_a_removed_one() {
     git(&["checkout", "-q", "-b", "topic"]);
     let run = |text: &str| {
         let current: Vec<String> = entries(text).into_iter().collect();
-        let entries_of = |t: &str| Some(entries(t).into_iter().collect::<Vec<String>>());
+        let entries_of = |t: &str| Ok(entries(t).into_iter().collect::<Vec<String>>());
         growth(root, "main", ALLOW, &current, &entries_of, &|k: &String| k.clone(), None)
     };
     write("a | r\nb | r\nc | new\n");
@@ -196,7 +188,7 @@ fn the_shared_comparison_finds_an_added_entry_and_not_a_removed_one() {
     assert!(matches!(run("a | r\n"), Growth::Added { added: 0, .. }), "shrinking is fine");
     // A ref that does not exist cannot be measured: a reason, never a pass.
     let current: Vec<String> = vec!["a".into()];
-    let entries_of = |t: &str| Some(entries(t).into_iter().collect::<Vec<String>>());
+    let entries_of = |t: &str| Ok(entries(t).into_iter().collect::<Vec<String>>());
     assert!(matches!(
         growth(root, "origin/nowhere", ALLOW, &current, &entries_of, &|k: &String| k.clone(), None),
         Growth::Unmeasured(_)

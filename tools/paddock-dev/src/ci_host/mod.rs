@@ -1,13 +1,12 @@
 //! `dev ci <host step>`: the host-runner steps of the CI kit, what the shared actions `stable-workspace`, `node-caches`,
-//! `host-tools`, `sccache-stats`, `build-folder`, `prune-build-folder` and `host-cleanup` run (docs/plans/ci-in-rust.md, WP-4).
+//! `host-tools`, `sccache-stats`, `build-folder` and `host-cleanup` run (docs/plans/ci-in-rust.md, WP-4).
 //!
 //! ```text
 //! dev ci stable-workspace --name <name>          move the checkout to the job slot's kept folder, leave a link
-//! dev ci node-caches [--angular-dir <dir>] --name <name>
+//! dev ci node-caches
 //! dev ci host-tools                              the pinned cargo-nextest
 //! dev ci sccache-stats
 //! dev ci build-folder <workspace> <name>         the job's build folder as cargo configuration
-//! dev ci prune-build-folder --max-gb <n> [--drop-bundles]   cap the job's own kept build folder (CI form)
 //! dev ci prune-folder <folder> <max-gb>          cap one folder (incremental caches first, then the folder)
 //! dev ci prune-agent-builds --app <id> [--remove] [--keep <suffix>...]   list or remove agents' build folders
 //! dev ci host-cleanup --id <app> [--process-pattern <p>]... [--temp-prefix <p>] [--build-outputs]
@@ -23,6 +22,7 @@
 //! (`git`, `curl`, `tar`, `sccache`, `ps`, PowerShell) run through [`ToolCall`](crate::ci_tool::ToolCall); a process is ended
 //! through `paddock_proc` after the identity check (rule 53). The folders of the job (its slot, the kept folders) come from
 //! `ci isolation` in process.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod boot_volume;
 pub mod build_folder;
@@ -41,6 +41,8 @@ use crate::ci_isolation::{self, Ctx, Sinks};
 use crate::log_text::error_line;
 use clap::Subcommand;
 use paddock_ci_config::settings::PADDOCK_CI_ASSUME_WINDOWS;
+use paddock_cli::note;
+use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -51,8 +53,8 @@ pub enum HostStep {
     /// Moves the checkout to a fixed folder of the job's slot in the CI home and leaves a link at the old path (a clone where it
     /// cannot move), sets PADDOCK_WORKSPACE (the port of the stable-workspace action). Never fails the job.
     StableWorkspace(stable_workspace::Args),
-    /// Keeps npm's download cache and the Angular build cache between runs (the port of the node-caches action).
-    NodeCaches(node_caches::Args),
+    /// Keeps npm's download cache between runs (the port of the node-caches action).
+    NodeCaches,
     /// The pinned cargo-nextest on every OS: kept in the CI home on a host, checked everywhere (the port of the host-tools action).
     HostTools,
     /// Brings the job slot's kept git clone to the job's commit and sets PADDOCK_WORKSPACE.
@@ -67,9 +69,6 @@ pub enum HostStep {
     BootVolume(boot_volume::Args),
     /// A job's Rust build folder as cargo configuration, `<workspace>/.cargo/ci.toml` (the shell twin is gone).
     BuildFolder(build_folder::Args),
-    /// Caps this job's kept build folder (`$PADDOCK_BUILD_FOLDER`, only a target-* folder of the job's slot): the CI form of
-    /// prune-folder. Always exits 0.
-    PruneBuildFolder(prune::CiArgs),
     /// Caps one folder: over the cap the incremental caches go, still over the folder goes.
     PruneFolder(prune::FolderArgs),
     /// Lists, or with --remove deletes, the build folders agents left (`~/.<app>-target*`, `<repo>/target/agent-*`; the port of
@@ -85,14 +84,13 @@ pub fn run(step: &HostStep, ask: crate::child_env::Ask<'_>, out: &mut dyn Write,
     let windows = cfg!(windows) || env.get(PADDOCK_CI_ASSUME_WINDOWS.name).is_some_and(|v| v == "1");
     match step {
         HostStep::StableWorkspace(a) => stable_workspace::run(&env, windows, a, out),
-        HostStep::NodeCaches(a) => node_caches::run(&env, windows, a, out),
+        HostStep::NodeCaches => node_caches::run(&env, windows, out),
         HostStep::GuardianAsUser(_) => guardian_as_user::run(&env, ask, out),
         HostStep::HostTools => host_tools::run(&env, windows, out),
         HostStep::KeptClone(a) => kept_clone::run(&env, windows, a, out, err),
         HostStep::SccacheStats => sccache_stats::run(&env, out),
         HostStep::BootVolume(a) => boot_volume::run(&env, a, out, err),
         HostStep::BuildFolder(a) => build_folder::run(&env, windows, a, out),
-        HostStep::PruneBuildFolder(a) => prune::run_ci(&env, windows, a, out),
         HostStep::PruneFolder(a) => prune::run_folder(&env, a, out, err),
         HostStep::PruneAgentBuilds(a) => prune::run_agent(&env, a, out, err),
         HostStep::HostCleanup(a) => cleanup::run(&env, windows, a, out, err),
@@ -119,7 +117,14 @@ impl Step<'_> {
 
     /// One line on standard output.
     pub fn say(&mut self, text: impl AsRef<str>) {
-        let _ = writeln!(self.out, "{}", text.as_ref());
+        note(self.out, text.as_ref());
+    }
+
+    /// What a program wrote, as it is.
+    pub fn show(&mut self, log: &[u8]) {
+        if !log.is_empty() {
+            self.say(String::from_utf8_lossy(log).trim_end_matches('\n'));
+        }
     }
 
     /// `::warning::<step>: <msg>`.
@@ -159,9 +164,10 @@ pub fn isolation(env: &HashMap<String, String>, windows: bool, args: &[&str]) ->
 
 /// `dev ci isolation <args>` in process: the exit code, standard output and standard error (each without the last newline).
 pub fn isolation_full(env: &HashMap<String, String>, windows: bool, args: &[&str]) -> (i32, String, String) {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let tables = ci_isolation::find_tables(None, env, &cwd);
-    let mut ctx = Ctx::new(env.clone(), tables, crate::tool_cache::self_exe().unwrap_or_default());
+    let mut ctx = match Ctx::here(env.clone(), None) {
+        Ok(ctx) => ctx,
+        Err(stop) => return (stop.code, String::new(), stop.text),
+    };
     ctx.windows |= windows;
     let (mut o, mut e) = (Vec::new(), Vec::new());
     let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
@@ -203,15 +209,16 @@ pub fn tail_flat(text: &str, n: usize) -> String {
 
 /// A file with an execute bit (any file on Windows).
 pub fn is_executable(p: &Path) -> bool {
+    // What cannot be looked at cannot be started either.
+    let There::Yes(meta) = there(p.metadata()) else { return false };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
     }
     #[cfg(not(unix))]
     {
-        // What cannot be looked at cannot be started either.
-        matches!(paddock_env::there(p.metadata()), paddock_env::There::Yes(m) if m.is_file())
+        meta.is_file()
     }
 }
 

@@ -12,6 +12,7 @@
 //! Soundness limits, said plainly: a key covers what the graph's hash covers (ADR 0117 §5); a dirty node (uncommitted change in
 //! its files) runs and is never stored; the doc tests of a package are not part of its target in this phase (the gate that runs them
 //! runs them as before); coverage, the audits and conformance are never targets.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod cmd;
 pub mod config;

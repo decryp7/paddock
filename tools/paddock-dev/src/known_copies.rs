@@ -3,6 +3,7 @@
 //! The reader is the one definition of the file's shape (ER-42): a key it does not know, a missing field or a wrong type is an error
 //! naming the file, never a silent default. The judgements take the tracked file list, a text reader and the tags as arguments, so the
 //! tests hide each signal and watch the finding go (ER-33).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::gates::tree::glob_regex;
 use regex::Regex;

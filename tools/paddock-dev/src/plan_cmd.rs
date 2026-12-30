@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 // ci-runs-reader: plan: the base of a diff is the last green push run of main (what to test, not whether to release)
 //! `dev plan`: the command line of the CI planner, formerly the entry points of the retired `scripts/affected.mjs`:
 //!
@@ -23,15 +24,18 @@
 use crate::git::Git;
 use crate::host_tests::HostTests;
 use crate::http::Http;
+use crate::log_text::or_warn;
 use crate::plan::{Request, planned, planned_with_graph};
 use crate::plan_ci::{
     BaseInput, MatrixOpts, USAGE, choose_base, ci_outputs, coverage_run, full_os, matrix, member_run, only_app, package_filters,
-    parse_args, summary, wants_webkit, workspace_legs,
+    parse_args, summary, workspace_legs,
 };
 use crate::plan_since::{APP_WORKFLOWS, GiteaRuns, SincePlan};
 use crate::run_scope::{ExpectedMap, PlannedLegs, Scope, ci_scope, expected_of, load_model, scope_of};
 use crate::wait::CurlHttp;
+use paddock_ci_config::jobs::JobModel;
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use paddock_repo_graph::GitHistory;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,7 +45,7 @@ use std::path::{Path, PathBuf};
 /// A planner failure. In a workflow (`GITHUB_ACTIONS`) an `::error::` annotation with the cause and the next step goes first (ER-27).
 fn fail(message: impl Into<String>) -> CliError {
     let message = message.into();
-    if std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true") {
+    if crate::process_env::var("GITHUB_ACTIONS").as_deref() == Some("true") {
         eprintln!(
             "::error::dev plan: {message}. Run `./dev plan` with the same arguments and environment locally to see it again; the usage is in the log below."
         );
@@ -107,7 +111,7 @@ pub(crate) fn green_base_in(
 }
 
 /// The base over main's own line to `head` ([`green::main_line`]): the newest commit the one definition of green accepts. A push to main
-/// asks it before its head (`include_head` false, `before` its event's); a train's landing dispatch from main's tip, tip included
+/// asks it before its head (`include_head` false, `before` its event's); a landing dispatch from main's tip, tip included
 /// (`ci_runs::landing`, ADR 0117 WP-8).
 pub(crate) fn green_base_over(
     client: &mut crate::ci_runs::client::Client,
@@ -167,8 +171,11 @@ fn append(path: &str, text: &str) -> Result<(), CliError> {
 }
 
 fn env_var(k: &str) -> Option<String> {
-    std::env::var(k).ok()
+    crate::process_env::var(k)
 }
+
+/// The option that [`command`] answers itself, before `plan`'s own are read.
+pub(crate) const HASH: &str = "--hash";
 
 /// `dev plan`: `args` are the arguments after `plan`.
 pub fn command(args: &[String], root: Option<PathBuf>) -> Result<Report, CliError> {
@@ -178,14 +185,14 @@ pub fn command(args: &[String], root: Option<PathBuf>) -> Result<Report, CliErro
     if let Some(line) = crate::gates::edge::sparse_problem(&root) {
         return Err(CliError::failure(line));
     }
-    if args.first().is_some_and(|a| a == "--hash") {
+    if args.first().is_some_and(|a| a == HASH) {
         return hash(&root, args.get(1).map(String::as_str));
     }
     let a = parse_args(args).map_err(fail)?;
     if let Some(id) = a.since_run {
         let plan = read_since_run(&root, &env, id).map_err(fail)?;
         let v = plan.to_json();
-        return Ok(Report::new(v.clone(), serde_json::to_string_pretty(&v).unwrap_or_default()));
+        return Ok(Report::new(v.clone(), format!("{v:#}")));
     }
     if a.ci {
         return ci(&root, &env, a.app.as_deref());
@@ -208,7 +215,7 @@ pub fn command(args: &[String], root: Option<PathBuf>) -> Result<Report, CliErro
 }
 
 /// `dev plan --hash <node>[,<node>...]`: the input hash of model nodes (ADR 0117 §5, WP-7), one bulk read for all of them.
-fn hash(root: &Path, nodes: Option<&str>) -> Result<Report, CliError> {
+pub(crate) fn hash(root: &Path, nodes: Option<&str>) -> Result<Report, CliError> {
     let nodes: Vec<String> = nodes
         .ok_or_else(|| fail("--hash needs node ids, comma separated (for example crate:crates/paddock-proc)".to_string()))?
         .split(',')
@@ -217,19 +224,12 @@ fn hash(root: &Path, nodes: Option<&str>) -> Result<Report, CliError> {
         .collect();
     let history = GitHistory::new(root);
     let graph = crate::plan::read_graph(root, &history).map_err(|e| fail(e.to_string()))?;
-    let world = crate::repo_model::build_world(root, &history, &graph, None).map_err(fail)?;
-    let text = |f: &str| std::fs::read_to_string(root.join(f)).ok();
-    let tree = crate::repo_model::hash::Tree {
-        files: &world.files,
-        text: &text,
-    };
-    let vars: Vec<(String, String)> = crate::process_env::vars().collect();
-    let ctx = crate::repo_model::hash::HashEnv {
-        env: &env_var,
-        vars: &vars,
-        os: std::env::consts::OS,
-    };
-    let hashes = crate::repo_model::hash::node_hashes(&crate::input_hash::Real, &ctx, root, &world, &tree, &nodes)?;
+    let world = crate::repo_model::build_world(root, &history, &graph, None).map_err(|why| {
+        fail(format!(
+            "::error::input hash: {why}. A hash without it would be that of another tree. Next step: correct what it names, then run this again."
+        ))
+    })?;
+    let hashes = crate::repo_model::hash::of_checkout(&crate::input_hash::Real, root, &world, std::env::consts::OS, &nodes)?;
     let lines: Vec<String> = hashes
         .values()
         .map(|h| format!("{} {}{}", h.hash, h.node, if h.dirty { " (uncommitted changes)" } else { "" }))
@@ -321,7 +321,8 @@ fn prefetch_old_versions(root: &Path, env: &dyn Fn(&str) -> Option<String>, base
     }
     let started = std::time::Instant::now();
     let mut err = std::io::stderr();
-    crate::ci_old_versions::fetch(&vars, base, &mut err).map_err(|(cause, next)| fail(format!("{cause} {next}")))?;
+    crate::ci_old_versions::fetch(&vars, base, &crate::check::undone::older_versions, &mut err)
+        .map_err(|(cause, next)| fail(format!("{cause} {next}")))?;
     crate::log_text::eline(&format!(
         "plan: the older file versions of base {base} are local (blobless clone, {:.1} s)",
         started.elapsed().as_secs_f64()
@@ -432,7 +433,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     {
         return Err(fail(format!("unknown app {p} (no apps/{p}/paddock.ci.json)")));
     }
-    // The active apps (crate::active_apps, docs/ci-active-apps.toml): train and branch CI plan the foundation and the apps the set
+    // The active apps (crate::active_apps, docs/ci-active-apps.toml): branch CI plans the foundation and the apps the set
     // names; the nightly plans the same (decision 892 of 2026-12-22); the
     // inactive apps run once a week through a call of ci.yml that names the app. An app's own gates (PLAN_APP) and an app's own workflow on a tag of it or in its full run
     // (`own_full_run`: debrief.yml's weekly run) run that app.
@@ -443,7 +444,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     if reference.starts_with("refs/tags/") || crate::active_apps::own_full_run(env) {
         asked.extend(app);
     }
-    // A train's landing run tests the inactive apps the train reaches (user decision 382, rule 54 (a3)): the counting run is on the exact
+    // A landing run tests the inactive apps the branch reaches (user decision 382, rule 54 (a3)): the counting run is on the exact
     // commit that lands, so rule 54 builds only their installers. Any other run leaves the set alone.
     let landing_apps = if plan_app.is_none() {
         landing_reached_apps(
@@ -464,7 +465,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     }
     for a in landing_apps.iter().filter(|a| !set.active.contains(*a)) {
         log(&format!(
-            "::notice::landing run: {a} is switched on (the train reaches it and docs/ci-active-apps.toml does not name it): its legs run on this commit, so rule 54 builds only its installers (decision 382)"
+            "::notice::landing run: {a} is switched on (the branch reaches it and docs/ci-active-apps.toml does not name it): its legs run on this commit, so rule 54 builds only its installers (decision 382)"
         ));
     }
     asked.extend(landing_apps.iter().map(String::as_str));
@@ -502,26 +503,11 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         &graph,
         MatrixOpts {
             narrow,
-            webkit: wants_webkit(env),
             full_os: full_os(env),
         },
     )
     .map_err(fail)?;
     let legs = crate::plan_graph::narrow_app_legs(legs, &plan, &graph).map_err(|e| fail(e.to_string()))?;
-    // The plan record (ADR 0117 D13): what this run's plan runs; never fails the plan.
-    if plan_app.is_none() {
-        let selected = crate::plan_graph::escape_selected(&plan, &legs, &crate::plan_ci::os_legs());
-        let mut reach = |commit: &str| -> Result<(paddock_repo_graph::model::Reached, Vec<(String, String)>), String> {
-            if let Ok((world, reached)) = &reach_model {
-                return Ok((reached.clone(), crate::repo_model::projects(&world.inputs, &graph)));
-            }
-            let world = crate::repo_model::build_world(root, &history, &graph, Some(commit))?;
-            let changed = crate::repo_model::changed_files(&history, &req)?;
-            let reached = crate::repo_model::reach_in(&world, root, &req, &changed, &graph);
-            Ok((reached, crate::repo_model::projects(&world.inputs, &graph)))
-        };
-        crate::escape_ci::cmd::save_ci(root, &req, selected, &mut reach, &mut |l| log(l));
-    }
     match &plan_app {
         Some(p) => log(&format!("base: only {p}, every leg (a tag's gates)")),
         None => log(&format!("base: {reason}")),
@@ -543,8 +529,13 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             crate::log_text::oline(&format!("::notice::{l}"))
         }
     }
+    if app.is_none()
+        && let Some(l) = crate::plan_ci::icons_not_measured(&plan)
+    {
+        crate::log_text::oline(&format!("::notice::{l}"));
+    }
     // The tests of an inactive app that read the changed files as text (crate::text_audits): CI runs nothing of that app, so each is
-    // NOT MEASURED here (ER-33); the member gate and the push gate run them (row `text-audits`).
+    // NOT MEASURED here (ER-33); the push gate runs them (row `text-audits`).
     for hit in crate::text_audits::from_plan(&plan).iter().filter(|h| inactive.contains(&h.app)) {
         let line = crate::text_audits::not_measured_line(&hit.app, &hit.test, &hit.files, graph.config(&hit.app));
         if app.is_some() {
@@ -553,7 +544,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             crate::log_text::oline(&format!("::notice::{line}"))
         }
     }
-    log(&serde_json::to_string_pretty(&plan).unwrap_or_default());
+    log(&format!("{plan:#}"));
     if let Some(app) = app {
         if !graph.apps.contains(app) {
             return Err(fail(format!("unknown app {app} (no apps/{app}/paddock.ci.json)")));
@@ -631,7 +622,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     }
     let mut plan = plan;
     plan["filters"] = package_filters(&plan, &graph, narrow);
-    plan["webkit"] = serde_json::json!(wants_webkit(env));
     let mut outputs = ci_outputs(&plan, &legs);
     // OS-scoped tests: the legs of the `crate` and `paddock-dev` jobs (the one function the rerun-everything plan uses too).
     let ws = workspace_legs_of(root, env, &graph, &plan, &log)?;
@@ -654,7 +644,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     if reused {
         outputs.push(("rerun_jobs".into(), "[]".into()));
     }
-    let model = scope_model(root);
+    let model = scope_model(root, &log);
     let os_legs = crate::plan_ci::os_legs();
     let filter_of = |p: &Value, k: &str| p["filters"][k].as_str().unwrap_or("").to_string();
     let mut ran = if reused {
@@ -664,7 +654,6 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             &model,
             &plan,
             &legs,
-            wants_webkit(env),
             &os_legs,
             &[filter_of(&plan, "crates").as_str(), filter_of(&plan, "paddockDev").as_str()],
         )
@@ -676,7 +665,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         ran.affected = affected;
     }
 
-    // A push to main is its own measure (its plan is the diff from the last green main), and so is a train's landing run (its plan is
+    // A push to main is its own measure (its plan is the diff from the last green main), and so is a landing run (its plan is
     // the diff from main's last complete commit, ADR 0117 WP-8: the push to main reuses it); every other run is measured against the
     // whole tree, which is what a run with a member base, an app only or a rerun is not.
     // The need is the whole tree's except for a push to main and a landing (their own plan): a tag needs the former (P2-3).
@@ -711,14 +700,11 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         &graph,
         MatrixOpts {
             narrow: false,
-            webkit: false,
             full_os: true,
         },
     )
     .map_err(fail)?;
-    // A push to main's scope has no WebKit and no reference-app end-to-end jobs (the nightly's), so a train's full run is complete
-    // without them (user, 2026-11-24).
-    let mut need = scope_of(&model, &need_plan, &need_legs, false, &os_legs, &[]);
+    let mut need = scope_of(&model, &need_plan, &need_legs, &os_legs, &[]);
     // A narrowed `crate` or `paddock-dev` job runs on the legs the selection kept, and a push's or a landing's need (its own plan)
     // asks for it there only: one definition for both (ER-22; train y, run 9243). The whole tree's need is not narrowed.
     crate::plan_graph::declare_selected_legs(&mut ran, &mut need, !reused, !need_whole, &workspace_oses);
@@ -728,7 +714,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     // ADR 0123 §3: the display name of every job the run should have, rendered by the job model over the legs this plan emitted.
     let empty: Vec<Value> = Vec::new();
     let expected = expected_names(
-        root,
+        &model,
         &outputs,
         &PlannedLegs {
             crate_legs: emitted_legs.get("crate").unwrap_or(&empty),
@@ -746,7 +732,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     log(&scope_line);
     // The same line in the plan record's artifact: the plan job's log can be lost or cut short, the artifact is not.
     if plan_app.is_none() {
-        crate::escape_ci::cmd::add_scope(&scope_line, &mut |l| log(l));
+        crate::ci_runs::artifact::save_scope(&env, &scope_line, &mut |l| log(l));
     }
     if narrow {
         log("narrowed to the packages the change reaches (a member run; the final head's full run tests the rest)");
@@ -857,7 +843,7 @@ fn workspace_legs_of(
             if key == "crates" { "crate" } else { "paddock-dev" },
             crate::plan_graph::legs_oses(&legs_of),
         );
-        outputs.push((name.into(), serde_json::to_string(&legs_of).unwrap_or_default()));
+        outputs.push((name.into(), serde_json::json!(legs_of).to_string()));
     }
     Ok(WorkspaceLegs {
         outputs,
@@ -869,23 +855,26 @@ fn workspace_legs_of(
 }
 
 /// The job model of ci.yml, which names the jobs of a scope (ADR 0123). A workflow that cannot be read or modelled gives an empty model
-/// (the warning is [`expected_names`]'s): the scope then names no per-runner or reference-app job and the line expects no job names, so
-/// a reader reports the run as not measured (ER-33), never a pass.
-fn scope_model(root: &Path) -> paddock_ci_config::jobs::JobModel {
-    load_model(root).unwrap_or(paddock_ci_config::jobs::JobModel { jobs: Vec::new() })
+/// and a warning: the scope then names no per-runner or reference-app job, so a reader reports the run as not measured (ER-33), never a
+/// pass.
+fn scope_model(root: &Path, log: &dyn Fn(&str)) -> JobModel {
+    load_model(root).unwrap_or_else(|e| {
+        log(&format!(
+            "::warning::dev plan: {e}; the scope line names no job, so a reader reports them as not measured"
+        ));
+        JobModel { jobs: Vec::new() }
+    })
 }
 
-/// The jobs the run should have by display name ([`expected_of`]); empty for a run that ran nothing. A workflow that cannot be read or
-/// modelled gives an empty map and a warning: the scope reader then reports the run's job names as not measured (ER-33), never a pass.
-fn expected_names(root: &Path, outputs: &[(String, String)], planned: &PlannedLegs, log: &dyn Fn(&str)) -> ExpectedMap {
-    load_model(root)
-        .and_then(|m| expected_of(&m, outputs, planned))
-        .unwrap_or_else(|e| {
-            log(&format!(
-                "::warning::dev plan: {e}; the scope line expects no job names, so a reader reports them as not measured"
-            ));
-            ExpectedMap::new()
-        })
+/// The jobs the run should have by display name ([`expected_of`]); empty for a run that ran nothing. Legs that the model cannot name give
+/// an empty map and a warning: the scope reader then reports the run's job names as not measured (ER-33), never a pass.
+fn expected_names(model: &JobModel, outputs: &[(String, String)], planned: &PlannedLegs, log: &dyn Fn(&str)) -> ExpectedMap {
+    expected_of(model, outputs, planned).unwrap_or_else(|e| {
+        log(&format!(
+            "::warning::dev plan: {e}; the scope line expects no job names, so a reader reports them as not measured"
+        ));
+        ExpectedMap::new()
+    })
 }
 
 /// The repository graph's reach of a request (ADR 0117): the model of the head and the reach of its changed files.
@@ -906,18 +895,28 @@ pub(crate) const PADDOCK_DEV_CONTRACT: &str = "tools/paddock-dev/paddock.ci.json
 
 /// The `hostTests` of the contract at `path` (from the repository root); `None` when the file or the field is absent.
 pub(crate) fn read_host_tests(root: &Path, path: &str, derived: &crate::host_tests::Derived) -> Result<Option<HostTests>, String> {
-    let Ok(text) = std::fs::read_to_string(root.join(path)) else {
-        return Ok(None);
+    let text = match there(std::fs::read_to_string(root.join(path))) {
+        There::Yes(text) => text,
+        There::No => return Ok(None),
+        There::NotKnown(why) => {
+            return Err(format!(
+                "{path} cannot be read ({why}), so which tests belong to one system is not known"
+            ));
+        }
     };
     let contract = crate::ci_run::contract::parse(path, &text)?;
     crate::host_tests::read(&contract, path, derived)
 }
 
-/// The workflow file a run names (`ci.yml`), from this checkout; `None` for a name that is not a plain file name.
+/// The workflow file a run names (`ci.yml`), from this checkout; `None` for a name that is not a plain file name, and, after a warning,
+/// for a file that cannot be read.
 fn workflow_text(root: &Path, file: &str) -> Option<String> {
     let plain = !file.is_empty() && file.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
     plain
-        .then(|| std::fs::read_to_string(root.join(".gitea/workflows").join(file)).ok())
+        .then(|| {
+            let read = std::fs::read_to_string(root.join(".gitea/workflows").join(file));
+            or_warn(read, &format!("dev plan: what {file} holds is not known"))
+        })
         .flatten()
 }
 
@@ -931,7 +930,10 @@ pub(crate) fn read_since_run(root: &Path, env: &dyn Fn(&str) -> Option<String>, 
         .unwrap_or_default();
     let mut http = CurlHttp;
     let mut runs = GiteaRuns::new(&mut http, &server, &repo, token);
-    crate::plan_since::since_run(&mut runs, id, &|f| workflow_text(root, f), &mut |l| crate::log_text::eline(l))
+    let all_jobs = crate::ci_runs::client::rerun_jobs;
+    crate::plan_since::since_run(&mut runs, all_jobs, id, &|f| workflow_text(root, f), &mut |l| {
+        crate::log_text::eline(l)
+    })
 }
 
 /// Appends the outputs and the summary of a `--ci` run to the files the workflow names.
@@ -1039,7 +1041,7 @@ fn since_app_with(
             profile.full_input
         )));
     }
-    eprintln!("{}", serde_json::to_string_pretty(&plan.to_json()).unwrap_or_default());
+    eprintln!("{:#}", plan.to_json());
     write_ci(env, &plan.app_outputs(), &plan.summary())?;
     Ok(Report::new(plan.to_json(), "true".to_string()))
 }
@@ -1052,8 +1054,6 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
             plan.workflow
         )));
     }
-    // The WebKit legs too when a WebKit job or leg failed, or the matrix would have no leg to rerun it in.
-    let webkit = wants_webkit(env) || plan.needs_webkit();
     let history = GitHistory::new(root);
     let all = Request {
         files: Vec::new(),
@@ -1082,7 +1082,6 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         &graph,
         MatrixOpts {
             narrow: false,
-            webkit,
             ..MatrixOpts::default()
         },
     )
@@ -1093,13 +1092,12 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         &graph,
         MatrixOpts {
             narrow: false,
-            webkit: true,
             ..MatrixOpts::default()
         },
     )
     .map_err(fail)?;
-    let model = scope_model(root);
-    let need = scope_of(&model, &everything, &need_legs, true, &crate::plan_ci::os_legs(), &[]);
+    let model = scope_model(root, &|l| crate::log_text::eline(l));
+    let need = scope_of(&model, &everything, &need_legs, &crate::plan_ci::os_legs(), &[]);
     eprintln!(
         "{}",
         ci_scope(Scope::default(), true, need, true).with_inactive(inactive.clone()).line()
@@ -1117,7 +1115,7 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
         return Ok(Report::new(serde_json::json!({ "sinceRun": id, "everything": why }), String::new()));
     }
     let outputs = plan.ci_outputs(&legs, &mut |w| println!("{w}"));
-    eprintln!("{}", serde_json::to_string_pretty(&plan.to_json()).unwrap_or_default());
+    eprintln!("{:#}", plan.to_json());
     write_ci(env, &outputs, &plan.summary())?;
     Ok(Report::new(plan.to_json(), String::new()))
 }
@@ -1125,6 +1123,20 @@ fn since_ci_with(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, rea
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A workflow that can't be read is said; a name that is no file name asks for none.
+    #[test]
+    fn a_workflow_that_cannot_be_read_is_said() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".gitea/workflows/ci.yml")).unwrap();
+        let heard = |file: &str| crate::log_text::heard(|| workflow_text(d.path(), file));
+        let (none, said) = heard("ci.yml");
+        assert!(
+            none.is_none() && said.contains("::warning::dev plan: what ci.yml holds is not known"),
+            "{said}"
+        );
+        assert_eq!(heard("../x"), (None, String::new()));
+    }
 
     #[test]
     fn only_a_landing_run_with_a_landing_base_switches_on_the_apps_its_plan_reaches() {
@@ -1241,7 +1253,7 @@ mod tests {
         }
     }
 
-    /// A failed-only round after a failed `app shell-demo (ubuntu-latest)` leg: the demos are inactive (`active = []` in
+    /// A failed-only round after a failed `app pitwall (ubuntu-latest)` leg: Pitwall is inactive (`active = []` in
     /// docs/ci-active-apps.toml), the rerun planner used to leave them out, planned no leg, ran nothing and could end green. The apps of the
     /// failed legs count as asked for, so their leg is planned (and the guard would end the plan if it were not: `app` named by `rerun_jobs`).
     #[test]
@@ -1258,10 +1270,10 @@ mod tests {
             head: "h".into(),
             reruns: vec![Rerun {
                 id: 9,
-                name: "app shell-demo (ubuntu-latest)".into(),
+                name: "app pitwall (ubuntu-latest)".into(),
                 key: Some("app".into()),
                 leg: Leg {
-                    app: Some("shell-demo".into()),
+                    app: Some("pitwall".into()),
                     os: Some("ubuntu-latest".into()),
                     ..Leg::default()
                 },
@@ -1278,7 +1290,7 @@ mod tests {
         let get = |k: &str| written.lines().find_map(|l| l.strip_prefix(&format!("{k}=")));
         let legs: Vec<Value> = serde_json::from_str(get("apps").unwrap_or("")).unwrap_or_default();
         assert!(
-            legs.iter().any(|l| l["app"] == "shell-demo" && l["os"] == "ubuntu-latest"),
+            legs.iter().any(|l| l["app"] == "pitwall" && l["os"] == "ubuntu-latest"),
             "the failed leg of an inactive app is planned again: {written}"
         );
         assert_eq!(get("any_app"), Some("true"), "{written}");
@@ -1498,13 +1510,24 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let outputs = [("conformance".to_string(), "true".to_string())];
         let warned = std::cell::RefCell::new(String::new());
-        let got = expected_names(root.path(), &outputs, &PlannedLegs::default(), &|w| warned.borrow_mut().push_str(w));
+        let model = scope_model(root.path(), &|w| warned.borrow_mut().push_str(w));
+        let got = expected_names(&model, &outputs, &PlannedLegs::default(), &|_| {});
         assert!(got.is_empty());
         assert!(
             warned.borrow().starts_with("::warning::dev plan: ") && warned.borrow().contains("not measured"),
             "{}",
             warned.borrow()
         );
+    }
+
+    #[test]
+    fn the_host_tests_of_a_contract_that_cannot_be_read_are_an_error_and_of_a_missing_one_none() {
+        let d = tempfile::tempdir().unwrap();
+        let read = || read_host_tests(d.path(), "c.json", &Default::default());
+        assert_eq!(read().map(|r| r.is_none()), Ok(true), "control: a missing one");
+        std::fs::create_dir(d.path().join("c.json")).unwrap();
+        let e = read().err().unwrap();
+        assert!(e.contains("c.json cannot be read") && e.contains("is not known"), "{e}");
     }
 
     /// The planner asks the server for older file versions only in a partial clone (`filter: blob:none` sets `remote.origin.promisor`):

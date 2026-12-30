@@ -1,5 +1,5 @@
 //! The app-wide AI runtime: the settings, the Pitwall connection, the knowledge files and the assistants made on the
-//! model Pitwall serves for Debrief (ADR 0070: Pitwall is the only engine). Plain Rust, no Tauri, so it is testable
+//! model Pitwall serves for Debrief (ADR 0070: Pitwall is the only engine). Plain Rust, no window, so it is testable
 //! with the fakes of `debrief-ai` (a scripted provider, the fake Pitwall).
 
 use super::error::{AiCmdError, AiResult};
@@ -33,7 +33,7 @@ pub enum EngineStateDto {
     Ready,
 }
 
-/// Wire contract: `AiStatus` in `ai.types.ts`.
+/// Whether the AI use cases work, and why not (camelCase on the wire).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiStatus {

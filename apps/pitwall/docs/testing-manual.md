@@ -1,5 +1,9 @@
 # Manual tests
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
+> source. The steps about the window, the tray and updates are for the released web version (1.0.x) and stay as the list of what the GPUI version
+> has to show; the steps about the server work as they are.
+
 Some behaviour depends on the operating system, the GPU or the real engine and cannot be covered by the fake-engine tests, the
 browser build with the mock backend, or Tauri's mock runtime: installing a real engine build, loading a real model, GPU use,
 the tray, the service and updates. Run this checklist on each platform (Windows, macOS, Linux) before a release, against a
@@ -139,8 +143,8 @@ Use a throwaway data folder only where a step says so; never real confidential c
 with a build-time override: 1.1.0-rc (the "old" one) and a test 1.1.1 (bump the version only in the working copy), both with
 `createUpdaterArtifacts` and the test public key (`TAURI_UPDATER_PUBKEY` and `tauri build --config` as in
 [releasing](releasing.md)), the endpoint pointed at the VM-local feed (`--config` override of `plugins.updater.endpoints`,
-for example `http://10.0.2.2:8099/latest.json`, a build for tests only and never published). Write `latest.json` with
-`node conformance/release/latest-json.mjs` from the 1.1.1 installers and their `.sig` files, and serve the folder with
+for example `http://10.0.2.2:8099/latest.json`, a build for tests only and never published). Write `latest.json` by hand
+from the 1.1.1 installers and their `.sig` files (the script that wrote it is gone, roadmap 1706), and serve the folder with
 `python3 -m http.server 8099` on the host. The committed config keeps `pubkey` empty; do not commit the overrides.
 
 ### A. By hand: 1.0.3 to 1.1.0 (service kept, re-registered once)
@@ -232,8 +236,7 @@ local server on an ephemeral port with a temp data folder.
 - **Real-engine automated run (any platform):** `PITWALL_LLAMA_E2E=1 cargo test -p pitwall-server --test llama_e2e` downloads the
   pinned engine build and a tiny model into a temporary folder, asks one chat question and deletes everything. It is off in CI.
 - **macOS (13 or later):** install from the `.dmg` (unsigned: right-click > Open the first time, or allow in System Settings > Privacy and
-  Security); the Metal build uses the GPU (`--list-devices` shows `MTL0`). Run the shared `conformance/release/macos-verify-bundle.sh --tauri-conf app/src-tauri/tauri.conf.json` on a built
-  bundle.
+  Security); the Metal build uses the GPU (`--list-devices` shows `MTL0`).
 - **Linux:** install the `.deb` and run the AppImage; with an NVIDIA card check `nvidia-smi` shows the process under the CUDA
   build, with an AMD/Intel card the Vulkan build; in a container without a GPU only the CPU build works. The AppImage's temporary
   mount must not be used by the service (the unit points at a stable copy).

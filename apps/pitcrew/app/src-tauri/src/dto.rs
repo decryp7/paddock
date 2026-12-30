@@ -1,6 +1,5 @@
-//! The UI wire contract's app-side types (camelCase JSON), mirrored by `app/src/app/core/api.types.ts`. Status,
-//! history, disk and settings types are `pitcrew_core` types passed through unchanged. Change both sides in one
-//! commit.
+//! The UI wire contract's app-side types (camelCase JSON). Status,
+//! history, disk and settings types are `pitcrew_core` types passed through unchanged.
 
 use pitcrew_core::config::{Config, SessionMode};
 use pitcrew_core::gitea_api::JobDay;
@@ -213,7 +212,7 @@ pub struct ServiceInstall {
     pub not_in_login_items: bool,
 }
 
-/// `BackendEvent`, emitted as the Tauri event `pitcrew://event`.
+/// What the feed of the service tells a window ([`crate::events::Shell::event`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum BackendEvent {
@@ -234,7 +233,7 @@ pub enum BackendEvent {
     },
 }
 
-/// `CommandError` in `api.types.ts`.
+/// What a command answers when it fails (camelCase on the wire).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
 #[serde(rename_all = "camelCase")]
 #[error("{message}")]

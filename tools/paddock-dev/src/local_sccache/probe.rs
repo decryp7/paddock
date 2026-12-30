@@ -12,7 +12,10 @@
 //! build then asks again and goes uncached); a person ends the hung child.
 
 use super::{Look, Server};
+use crate::log_text::or_warn;
+use crate::look;
 use crate::sccache_answer::Answer;
+use paddock_env::{There, there};
 use paddock_proc::ProcessId;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -121,14 +124,12 @@ fn stats_once(server: &Server<'_>, env: &HashMap<String, String>, limit: Duratio
 /// environment or a credential.
 pub(super) fn event(run: &Path, name: &str, fields: serde_json::Value) {
     let file = run.join("events.jsonl");
-    if std::fs::metadata(&file).is_ok_and(|m| m.len() > EVENTS_LIMIT) {
-        let _ = std::fs::rename(&file, run.join("events.jsonl.1"));
-    }
+    super::rotate_log(&file, EVENTS_LIMIT);
     let mut line = serde_json::json!({ "at": jiff::Timestamp::now().to_string(), "pid": std::process::id(), "event": name });
     if let (Some(into), Some(from)) = (line.as_object_mut(), fields.as_object()) {
         into.extend(from.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
-    let _ = paddock_env::append_line(&file, line);
+    crate::log_text::keep(&file, line);
 }
 
 fn bypass_file(run: &Path, port: &str) -> PathBuf {
@@ -138,19 +139,31 @@ fn bypass_file(run: &Path, port: &str) -> PathBuf {
 /// The shim runs compiles without the cache for [`BYPASS_MINUTES`] (builds that no tool of ours started read this file, never the
 /// environment), and says so once per window.
 pub(super) fn set_bypass(run: &Path, port: &str) {
-    let _ = std::fs::remove_file(run.join(format!("bypass-{port}.said")));
-    let _ = std::fs::write(bypass_file(run, port), format!("{}\n", jiff::Timestamp::now()));
+    look::done_with(&run.join(format!("bypass-{port}.said")));
+    or_warn(
+        std::fs::write(bypass_file(run, port), format!("{}\n", jiff::Timestamp::now())),
+        "local-sccache: other builds are not told to go without the cache, so each of them asks the server that does not answer",
+    );
 }
 
 /// The server answers again, or was started fresh: the shim and the tools use it.
 pub(super) fn clear_bypass(run: &Path, port: &str) {
-    let _ = std::fs::remove_file(bypass_file(run, port));
-    let _ = std::fs::remove_file(run.join(format!("bypass-{port}.said")));
+    look::done_with(&bypass_file(run, port));
+    look::done_with(&run.join(format!("bypass-{port}.said")));
 }
 
-/// How old the bypass of this port is, when it is fresh (under [`BYPASS_MINUTES`]); a file dated in the future counts as none.
+/// How old the bypass of this port is, when it is fresh (under [`BYPASS_MINUTES`]); a file dated in the future counts as none. So does one
+/// that cannot be looked at: the server is asked again then, and a warning says why.
 pub(super) fn bypass_age(run: &Path, port: &str) -> Option<Duration> {
-    let modified = std::fs::metadata(bypass_file(run, port)).and_then(|m| m.modified()).ok()?;
+    let file = bypass_file(run, port);
+    let modified = match there(std::fs::metadata(&file).and_then(|m| m.modified())) {
+        There::Yes(modified) => modified,
+        There::No => return None,
+        There::NotKnown(e) => {
+            crate::log_text::eline(&format!("::warning::local-sccache: {} cannot be looked at: {e}", file.display()));
+            return None;
+        }
+    };
     let age = std::time::SystemTime::now().duration_since(modified).ok()?;
     (age < Duration::from_secs(u64::from(BYPASS_MINUTES) * 60)).then_some(age)
 }
@@ -161,12 +174,11 @@ fn ok_file(run: &Path) -> PathBuf {
 
 /// Whether this server (by identity) answered a probe within `reuse`: nothing runs twice for one input.
 fn answered_lately(run: &Path, id: ProcessId, reuse: Duration) -> bool {
-    let fresh = std::fs::metadata(ok_file(run))
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age < reuse);
-    fresh && std::fs::read_to_string(ok_file(run)).is_ok_and(|t| t.trim() == format!("{id:?}"))
+    let file = ok_file(run);
+    let written = std::fs::metadata(&file).and_then(|m| m.modified());
+    // conformance: dropped-error — an answer that can't be told is none: the server is asked once more
+    let fresh = written.is_ok_and(|t| t.elapsed().is_ok_and(|age| age < reuse));
+    fresh && look::text(&file).is_some_and(|t| t.trim() == format!("{id:?}"))
 }
 
 /// One test compile through the server on this call's port, with `limit`, in the same environment the server was started with (so a server
@@ -196,7 +208,7 @@ fn probe_once(server: &Server<'_>, env: &HashMap<String, String>, cwd: Option<&P
         Err(e) => Err(format!("`rustc -vV` could not run: {e}")),
     };
     if let Err(why) = seen {
-        let _ = std::fs::remove_file(&source);
+        look::done_with(&source);
         return Err(why);
     }
     let ran = server
@@ -217,8 +229,8 @@ fn probe_once(server: &Server<'_>, env: &HashMap<String, String>, cwd: Option<&P
         // clock: matter — only the cache is left out
         .timeout(limit)
         .run(env, sink);
-    let _ = std::fs::remove_file(&source);
-    let _ = std::fs::remove_file(dir.join("libpaddock_sccache_probe.rmeta"));
+    look::done_with(&source);
+    look::done_with(&dir.join("libpaddock_sccache_probe.rmeta"));
     match ran {
         Ok(r) if r.gave_up => Ok(false),
         Ok(r) if r.success => Ok(true),
@@ -291,7 +303,10 @@ pub(super) fn check(server: &Server<'_>, env: &HashMap<String, String>, look: &L
     if (look.listener_id)(port) != Some(before) {
         return Checked::NotMeasured("the listener changed while the probe ran".into());
     }
-    let _ = std::fs::write(ok_file(server.run), format!("{before:?}\n"));
+    or_warn(
+        std::fs::write(ok_file(server.run), format!("{before:?}\n")),
+        "local-sccache: that the server answered is not recorded, so the next build asks it again",
+    );
     event(
         server.run,
         "probe-answered",

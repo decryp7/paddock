@@ -1,6 +1,6 @@
 # 74. Declared hosts and machine leases: one inventory of every runner, a live check against it, a lease for shared test machines
 
-- Status: Accepted 2026-11-09 by the user: D0–D7 as recommended (revision 3, `4dcb3afbd`). History: Proposed (2026-11-09; drafted at the user's request of 2026-11-09 to write the redesign ADRs 0071 to 0074 now.
+- Status: Withdrawn (decision 917 of 22 December 2026): dropped on 11 November 2026, as the trim line below says. **Except for finding I3, which is fixed and holds:** the Mac runner's service sets its own limit of open files (`tools/mac-runners/runner-daemon.plist`). The rest is history. Before: Accepted 2026-11-09 by the user: D0–D7 as recommended (revision 3, `4dcb3afbd`). History: Proposed (2026-11-09; drafted at the user's request of 2026-11-09 to write the redesign ADRs 0071 to 0074 now.
   Revision 2 answers the independent review of revision 1 (`8080eb707`): P1-1 to P1-5 and its P2s. Revision 3 applies
   the re-review of revision 2 (`e954827e0`): the D2 evidence corrected to two measured pairs, and its P2s. Needs the user's
   decisions below before any build; WP-0, the interim Windows VM lock, is being done separately by the coordinator)
@@ -86,7 +86,7 @@ fact that will drift; "fine" reads the machine or a declared list.
 | `.gitea/actions/stable-workspace` | work folder and CI home on one volume | broken (I4), guarded by `c2179dba0` (falls back to a cold build) |
 | `conformance/ci/job-tmpdir.sh` | macOS `TMPDIR` on the internal disk when the work volume is external (reads `diskutil`) | fine (reads the machine) |
 | `.gitea/actions/setup-rust` sccache size and backend | `PADDOCK_CI_SCCACHE_GB` (40) / `PADDOCK_CI_SLOTS` per runner env; in a container the local backend at `/sccache` for every job | at risk; broken in kind on Linux (I7) |
-| `job-isolation.sh` free-disk floor, orphan age | `PADDOCK_CI_MIN_FREE_GB` (30), per runner env | at risk |
+| `job-isolation.sh` free-disk level, orphan age | `PADDOCK_DISK_REFUSE_GIB` (50; until 28 December 2026 `PADDOCK_CI_MIN_FREE_GB`, 30), per runner env | at risk |
 | ADR 0025 §8 vs `build-jobs.sh` | "one job per Linux host" vs "d-gtr9, capacity 4" | broken (I7): the job list shows four |
 | `apps/pitcrew/crates/pitcrew-core/src/layout.rs` | writes a runner's `workdir_parent` under the runner's own folder | at risk (I4, I9: the folder's volume is not chosen by any rule) |
 | add-runners runbook (`docs/pitcrew-autoscale`, not on main) | hand steps per host | at risk |

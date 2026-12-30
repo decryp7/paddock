@@ -103,8 +103,10 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let roadmap = Here::for_landing(&root);
     let (cleared, unlisted) = cleared_heads(&parsed, roadmap.as_ref())?;
     if !a.dry_run {
-        crate::ci_runs::token()
-            .map_err(|e| e.with_hint("`./dev land` dispatches, reruns and pushes: export GITEA_TOKEN with write scope."))?;
+        crate::ci_runs::token_that_can(
+            crate::process_env::var("GITEA_TOKEN"),
+            "write: `./dev land` dispatches, reruns and pushes",
+        )?;
     }
     let tool = crate::tool_cache::self_exe().map_err(|e| CliError::failure(format!("this tool cannot name its own binary: {e}")))?;
     let now_us = || {
@@ -242,6 +244,7 @@ fn report(ended: &[Ended], asked: &[String], id: &str, folder: &std::path::Path,
                 merged,
                 notes,
                 leftovers,
+                onto: _,
             } => {
                 text.push(format!(
                     "{branch}: landed {sha} on main (counting run {run}{})",
@@ -473,6 +476,7 @@ mod tests {
         let landed = Ended::Landed {
             branch: "a".into(),
             sha: "x".into(),
+            onto: "w".into(),
             run: 7,
             merged: false,
             notes: vec![failed.clone(), "worktrees: none".into()],

@@ -1,4 +1,4 @@
-//! The browser commands through the real IPC path (`tauri::test`): argument checks, a chat's read-along and agent switches with Stop and Continue, approvals and the
+//! The browser commands by their names: argument checks, a chat's read-along and agent switches with Stop and Continue, approvals and the
 //! engine-built search for an event. The renderer needs a real browser; it is tested in `chromium_driver` and `renderer`.
 
 use super::hub::{BrowserHub, BrowserSettings};
@@ -6,7 +6,6 @@ use super::BrowserState;
 use crate::test_support::{main_window, samples, test_app_with_commands, window};
 use crate::tools::tests::ipc;
 use serde_json::{json, Value};
-use tauri::Manager;
 
 fn err(r: Result<Value, Value>) -> String {
     r.unwrap_err().to_string()
@@ -267,7 +266,6 @@ fn google_is_the_default_engine_of_settings_and_listed_first() {
 #[test]
 fn announcements_of_who_drives_reach_the_window_once_per_change() {
     use std::sync::{Arc, Mutex};
-    use tauri::Listener;
     let app = test_app_with_commands(None);
     let main = window(&app, "main");
     let chat = main_window(&app).ai.chats.create().unwrap();

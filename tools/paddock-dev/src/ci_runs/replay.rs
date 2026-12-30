@@ -640,7 +640,7 @@ const SHAPES: &[Shape] = &[
 ];
 
 /// A recorded artifact reader shape: what the real server answered for a run's artifacts (the list, the redirect of the download, the
-/// zip), replayed through the plan record's store (`ci_runs::artifact::ArtifactStore`, ADR 0117 amendment D13).
+/// zip), replayed through the reader of the plan record (`ci_runs::artifact::scope_of_run`, ADR 0117 amendment D13).
 struct ArtifactShape {
     /// The folder below `tests/fixtures/runs`.
     name: &'static str,
@@ -795,6 +795,31 @@ fn verdict_of(s: &Shape, touched: Touch) -> verdict::Verdict {
     )
 }
 
+/// What the trial of `s` says on the server `f`.
+fn trial_of(s: &Shape, f: &mut Fake) -> verdict::Trial {
+    let run = run_json(s.name, s.run);
+    let branch = run["head_branch"].as_str().unwrap().strip_prefix("trial/").unwrap().to_string();
+    let commit = std::fs::read(dir_of(s.name).join(format!("commit-{}.json", run["head_sha"].as_str().unwrap()))).unwrap();
+    let commit: Value = serde_json::from_slice(&commit).unwrap();
+    let member = commit["parents"][1]["sha"].as_str().unwrap().to_string();
+    let needs: Vec<String> = TRIAL_NEEDS
+        .iter()
+        .find(|(n, _)| *n == s.name)
+        .map(|(_, a)| a.iter().map(|a| a.to_string()).collect())
+        .unwrap_or_default();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    verdict::trial_with_own_workflows(
+        &mut client(f),
+        s.workflow,
+        &branch,
+        &member,
+        &needs,
+        None,
+        &|app| verdict::own_workflow(&root, app),
+        &mut |_, _| s.touched.read(),
+    )
+}
+
 #[test]
 fn every_shape_is_answered_as_written_down() {
     assert!(!SHAPES.is_empty(), "the replay suite holds no shape");
@@ -830,28 +855,7 @@ fn every_shape_is_answered_as_written_down() {
             }
         }
         if let Some(want) = &s.trial {
-            let run = run_json(s.name, s.run);
-            let branch = run["head_branch"].as_str().unwrap().strip_prefix("trial/").unwrap().to_string();
-            let commit = std::fs::read(dir_of(s.name).join(format!("commit-{}.json", run["head_sha"].as_str().unwrap()))).unwrap();
-            let commit: Value = serde_json::from_slice(&commit).unwrap();
-            let member = commit["parents"][1]["sha"].as_str().unwrap().to_string();
-            let mut f = serve(s.name);
-            let needs: Vec<String> = TRIAL_NEEDS
-                .iter()
-                .find(|(n, _)| *n == s.name)
-                .map(|(_, a)| a.iter().map(|a| a.to_string()).collect())
-                .unwrap_or_default();
-            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-            let got = verdict::trial_with_own_workflows(
-                &mut client(&mut f),
-                s.workflow,
-                &branch,
-                &member,
-                &needs,
-                None,
-                &|app| verdict::own_workflow(&root, app),
-                &mut |_, _| s.touched.read(),
-            );
+            let got = trial_of(s, &mut serve(s.name));
             let ok = match (&got, want) {
                 (verdict::Trial::Green { run }, T::Green) => *run == s.run,
                 (verdict::Trial::Red { run, reason }, T::Red(phrase)) => *run == s.run && reason.contains(phrase),
@@ -866,8 +870,38 @@ fn every_shape_is_answered_as_written_down() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A job list that the server gives without one of its jobs may have lost the red one: no reader takes it for a green run, and none reads it
+/// as a run without that job.
+#[test]
+fn a_run_whose_job_list_is_not_whole_is_not_measured_by_any_reader() {
+    let whole = |what: &str, why: &str| assert!(why.contains("never as a whole"), "{what}: {why}");
+    let mut green = 0;
+    for s in SHAPES {
+        let cut = || {
+            let mut f = serve(s.name);
+            f.cut_jobs(s.run);
+            f
+        };
+        let sha = run_json(s.name, s.run)["head_sha"].as_str().unwrap().to_string();
+        green += usize::from(matches!(landing_of(s), verdict::Verdict::Green { run } if run == s.run));
+        let landing = verdict::landing_verdict_with(&mut client(&mut cut()), s.workflow, &sha, s.asking, &mut |_, _| s.touched.read()).0;
+        assert!(
+            !matches!(&landing, verdict::Verdict::Green { run } | verdict::Verdict::GreenWithFixItems { run, .. } if *run == s.run),
+            "{}: {landing:?}",
+            s.name
+        );
+        whole(s.name, &reuse::clean_of_flaky(&mut client(&mut cut()), s.run).unwrap_err());
+        whole(s.name, &super::rule54::read_run(&mut client(&mut cut()), s.run).unwrap_err());
+        if s.trial.is_some() {
+            let trial = trial_of(s, &mut cut());
+            assert!(!matches!(trial, verdict::Trial::Green { .. }), "{}: {trial:?}", s.name);
+        }
+    }
+    assert!(green > 0, "the control: a shape that is green with its whole list");
+}
+
 /// Decision 405: the trial of a branch that reaches only Debrief, whose CI is its own workflow, on the real runs of
-/// `trial-own-workflow-debrief` with no `ci.yml` trial of the head made (`merge ready-check` dispatches only `debrief.yml` for it).
+/// `trial-own-workflow-debrief` with no `ci.yml` trial of the head made (only `debrief.yml` was dispatched for it).
 /// `running` sets the debrief.yml run back to still running.
 fn debrief_only_trial(running: bool) -> verdict::Trial {
     let name = "trial-own-workflow-debrief";
@@ -907,7 +941,7 @@ fn a_trial_needing_only_an_app_with_its_own_workflow_is_its_workflow_s_run() {
 }
 
 /// While that debrief.yml run is going, the trial says which run covers Debrief and that it is not measured yet, never "no trial run"
-/// (decision 405); the wire state stays `running`, so `merge ready-check` says `waiting: trial 10258`.
+/// (decision 405); the wire state stays `running`, so a reader waits for run 10258.
 #[test]
 fn a_running_own_workflow_trial_names_the_run_that_covers_the_app() {
     let t = debrief_only_trial(true);
@@ -1027,6 +1061,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
         .chain([NIGHTLY_HOLD_SHAPE, NIGHTLY_GAVE_WAY_SHAPE].map(str::to_string))
         .chain(std::iter::once(TRACE_SHAPE.to_string()))
+        .chain(crate::runs::PAGE_SHAPES.map(str::to_string))
         .chain(
             [
                 RUN_TEST_SHAPE,
@@ -1043,8 +1078,6 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         )
         .chain(std::iter::once(RESERVATION_SHAPE.to_string()))
         .chain(std::iter::once(AUDIT_SHAPE.to_string()))
-        .chain(std::iter::once(GATE_YIELDED_SHAPE.to_string()))
-        .chain(std::iter::once(GATE_PASSED_SHAPE.to_string()))
         .collect();
     named.sort();
     named.dedup();
@@ -1105,8 +1138,8 @@ fn server_at(at: &str, branch: &str, head: &str) -> (Fake, Vec<u64>) {
     (f, unfinished)
 }
 
-/// `ci dispatch` of the repository's own `workflow` on `git_ref` against `f`, with a clock that only moves when it sleeps.
-fn dispatch_on(f: &mut Fake, workflow: &str, git_ref: &str) -> (super::dispatch::Dispatched, String) {
+/// `ci dispatch` of the repository's own `workflow` on `git_ref` against `f`, with a clock that only moves when it sleeps; `landing` declares it one.
+fn dispatch_on(f: &mut Fake, workflow: &str, git_ref: &str, landing: bool) -> (super::dispatch::Dispatched, String) {
     struct Steps(std::time::Duration);
     impl crate::wait::Clock for Steps {
         fn elapsed(&self) -> std::time::Duration {
@@ -1122,7 +1155,9 @@ fn dispatch_on(f: &mut Fake, workflow: &str, git_ref: &str) -> (super::dispatch:
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/rule54-demos/.gitea/workflows"),
     ];
     let read = |name: &str| roots.iter().find_map(|r| std::fs::read_to_string(r.join(name)).ok());
-    let req = super::dispatch::parse_request(workflow, git_ref, &[], "10m", Some("15s"), super::dispatch::LocalLanding::none()).unwrap();
+    let mut req =
+        super::dispatch::parse_request(workflow, git_ref, &[], "10m", Some("15s"), super::dispatch::LocalLanding::none()).unwrap();
+    req.landing = landing;
     let target = super::dispatch::Target {
         server: "https://gitea.invalid",
         repo: "example/paddock",
@@ -1143,15 +1178,18 @@ fn a_recorded_trains_rule54_is_dispatched_beside_its_ci_run_and_another_tips_is_
     let at = "2026-12-17T01:06:00Z";
     let (mut f, unfinished) = server_at(at, BU_THROWAWAY, BU_THROWAWAY_HEAD);
     assert_eq!(unfinished, [10475], "the moment holds the train's run and no rule 54 run yet");
-    let (r, log) = dispatch_on(&mut f, "shell-demo-release.yml", BU_THROWAWAY);
-    assert!(matches!(r, Dispatched::Yes { waited } if waited.is_zero()), "{r:?}: {log}");
+    let (r, log) = dispatch_on(&mut f, "shell-demo-release.yml", BU_THROWAWAY, false);
+    assert!(
+        matches!(r, Dispatched::Yes { waited, doubt: None } if waited.is_zero()),
+        "{r:?}: {log}"
+    );
     assert_eq!(f.posted().len(), 1, "one dispatch was sent");
     let other = BU_THROWAWAY.replace("397be9cfa", "8a44698a7");
     let (mut f, _) = server_at(at, &other, BU_THROWAWAY_HEAD);
-    let (r, log) = dispatch_on(&mut f, "shell-demo-release.yml", &other);
+    let (r, log) = dispatch_on(&mut f, "shell-demo-release.yml", &other, false);
     // Decision 783: the dispatcher waits for no run on a runner; it names the one in flight.
     assert!(
-        matches!(r, Dispatched::Yes { waited } if waited.is_zero()),
+        matches!(r, Dispatched::Yes { waited, doubt: None } if waited.is_zero()),
         "another tip goes at once too: {r:?}: {log}"
     );
     assert!(
@@ -1161,65 +1199,22 @@ fn a_recorded_trains_rule54_is_dispatched_beside_its_ci_run_and_another_tips_is_
     assert_eq!(f.posted().len(), 1, "one dispatch was sent");
 }
 
-/// The other order on the same runs: at 01:26:30Z both release runs had bundle jobs on the Mac and Windows runners. A dispatch of the
-/// train is sent at once whatever it meets (the server queues, user decisions 606 and 783).
+/// The other order on the same runs: at 01:26:30Z both release runs had bundle jobs on the Mac and Windows runners. A landing's dispatch is
+/// sent at once whatever it meets (the server queues, user decisions 606 and 783).
 #[test]
-fn a_recorded_train_is_dispatched_at_once_whatever_runs_on_the_runners() {
+fn a_landing_is_dispatched_at_once_whatever_the_recorded_runners_run() {
     use super::dispatch::Dispatched;
     let at = "2026-12-17T01:26:30Z";
     for head in [BU_TIP, BU_THROWAWAY_HEAD] {
         let (mut f, unfinished) = server_at(at, BU_TRAIN, head);
         assert!(unfinished.contains(&10478) && unfinished.contains(&10479), "{unfinished:?}");
-        let (r, log) = dispatch_on(&mut f, "ci.yml", BU_TRAIN);
-        assert!(matches!(r, Dispatched::Yes { waited } if waited.is_zero()), "{head}: {r:?}: {log}");
+        let (r, log) = dispatch_on(&mut f, "ci.yml", BU_TRAIN, true);
+        assert!(
+            matches!(r, Dispatched::Yes { waited, doubt: None } if waited.is_zero()),
+            "{head}: {r:?}: {log}"
+        );
         assert_eq!(f.posted().len(), 1, "one dispatch was sent: {log}");
     }
-}
-
-/// The first real gate job (user decision 481a): `gate-rows.yml` run 10457 on `gate/feat/remote-gate-rows/cb294d984c59` (2026-12-16), whose
-/// watcher stopped the row while rule 54's throwaway run 10458 was in progress. The job ended red (exit 6) and printed one verdict line;
-/// the driver reads that line from the log and never a pass from the red job. A passing gate job (run 10462) leaves no log in a recording
-/// (the recorder keeps failed jobs' logs only), so its one line, `gate-row-verdict<TAB>tests crates<TAB>passed<TAB>`, is the unit test's.
-const GATE_YIELDED_SHAPE: &str = "gate-rows-yielded";
-
-#[test]
-fn the_recorded_log_of_the_first_gate_job_has_no_dispatch_id_so_its_line_is_never_a_verdict() {
-    // Run 10457 printed the line before verdict lines carried the dispatch id (review of feat/remote-gate-rows, item 7). Its log is kept as
-    // the control that the reader refuses an unbound line; the shape of a run that prints the new line is recorded by the live proof.
-    let log = std::fs::read_to_string(dir_of(GATE_YIELDED_SHAPE).join("log-73846.txt")).unwrap();
-    assert!(log.contains("gate-row-verdict"), "the recording holds the old line");
-    assert!(super::gate_job::parse_log(&log, "gate-any").is_empty());
-    let passed = super::gate_job::parse_log(
-        &super::gate_job::verdict_line("gate-1", "tests crates", &super::remote_rows::Verdict::Passed),
-        "gate-1",
-    );
-    assert_eq!(passed, vec![("tests crates".to_string(), super::remote_rows::Verdict::Passed)]);
-    // The fold of a log that reported nothing is not measured, never a pass.
-    let rows = super::remote_rows::fold(&["tests crates".to_string()], &[], 10457);
-    assert_eq!(rows[0]["verdict"], "not measured");
-}
-
-/// The first passing gate job of the shipped path (run 10466, 2026-12-17, a real `./dev check --pre-push` of `proof/rgr-live`: the nested
-/// push, the held dispatch, the log read and the slow-row record). The recorder keeps failed jobs' logs only, so the log holds the one
-/// verdict line captured by hand from the server (its dispatch id `7e1b3a8bd8c176f0.part`). The driver and settle replay of this log is
-/// `pre_push::remote_phase` (`replay_a_real_passing_gate_job_...`): `ci_runs` may not name `pre_push` (C178).
-const GATE_PASSED_SHAPE: &str = "gate-rows-passed";
-
-#[test]
-fn the_recorded_passing_gate_job_reports_its_row_passed_only_to_the_run_that_dispatched_it() {
-    let log = std::fs::read_to_string(dir_of(GATE_PASSED_SHAPE).join("log-73893.txt")).unwrap();
-    let got = super::gate_job::parse_log(&log, "7e1b3a8bd8c176f0.part");
-    assert_eq!(got, vec![("tests crates".to_string(), super::remote_rows::Verdict::Passed)]);
-    assert!(
-        super::gate_job::parse_log(&log, "another.part").is_empty(),
-        "another dispatch's lines are not this run's"
-    );
-    let run: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(dir_of(GATE_PASSED_SHAPE).join("run-10466.json")).unwrap()).unwrap();
-    assert!(
-        run["display_title"].as_str().unwrap().contains("7e1b3a8bd8c176f0.part"),
-        "the run's title carries the id the lines carry"
-    );
 }
 
 /// The artifact list of a run whose browser legs kept their results (user decision 389): `ci trace` reads it through the one client. The
@@ -1568,6 +1563,9 @@ fn a_recorded_red_nightly_names_each_red_job_and_holds_the_landing() {
     let n = nightly_hold::latest(&mut client(&mut f))
         .unwrap()
         .expect("the recorded run is a finished scheduled nightly on main");
+    f.cut_jobs(n.run);
+    let why = nightly_hold::read(&mut client(&mut f), n.run).unwrap_err();
+    assert!(why.contains("never as a whole"), "a red job may be the one that is missing: {why}");
     let got: Vec<(&str, &str)> = n.red.iter().map(|j| (j.job.as_str(), j.error.as_str())).collect();
     assert_eq!(n.run, 10023);
     assert_eq!(n.sha, run_json(NIGHTLY_HOLD_SHAPE, 10023)["head_sha"].as_str().unwrap());
@@ -1635,7 +1633,8 @@ fn a_recorded_scheduled_run_with_only_its_plan_job_is_not_measured_by_the_fix_it
 
 /// The red jobs of run 10023 and what the reader says of the first error of each, written down from the run's jobs and
 /// logs: the escape monitor's token lacked a scope (403), a macOS paddock-dev test failed, WebKit's reference checks ended with exit 1
-/// after 437 passed, and `cargo deny` failed on an advisory in two jobs.
+/// after 437 passed, and `cargo deny` failed on an advisory in two jobs. The other nine are red too (a test of the rerun's quiet window in two jobs, a test
+/// that passed at its second try and counts as failed, `cargo deny` in six apps); the reader names them and says that it read the logs of the first five only.
 const NIGHTLY_RED: &[(&str, &str)] = &[
     (
         "escapes (did a plan drop a target that fails tonight?)",
@@ -1657,7 +1656,17 @@ const NIGHTLY_RED: &[(&str, &str)] = &[
         "quick checks (C99, audit, heavy tool)",
         "no error found; it ended with: advisories FAILED, bans ok, licenses ok, sources ok (step \"heavy tool, deny\" exited with code 1)",
     ),
+    ("paddock-dev (ubuntu-latest, 1/3)", LOG_NOT_READ),
+    ("paddock-dev (windows-latest)", LOG_NOT_READ),
+    ("crate (windows-latest)", LOG_NOT_READ),
+    ("app shell-demo (ubuntu-latest)", LOG_NOT_READ),
+    ("app workbench-demo (ubuntu-latest)", LOG_NOT_READ),
+    ("app dyno (ubuntu-latest)", LOG_NOT_READ),
+    ("app pitcrew (ubuntu-latest)", LOG_NOT_READ),
+    ("app pitwall (ubuntu-latest)", LOG_NOT_READ),
+    ("app spotter (ubuntu-latest)", LOG_NOT_READ),
 ];
+const LOG_NOT_READ: &str = "its log was not read (only the first 5 failed jobs are)";
 
 #[test]
 fn a_recorded_red_prints_the_error_of_its_failed_step_and_no_other_line() {
@@ -1733,11 +1742,9 @@ fn failed_job_id(name: &str, run: u64, job: &str) -> u64 {
 }
 
 #[test]
-fn a_recorded_plan_record_artifact_is_read_back_through_the_store() {
-    use crate::ci_runs::artifact::{ARTIFACT_NAME, ArtifactStore};
-    use crate::escape::{Load, Store};
+fn a_recorded_plan_record_artifact_is_read_back() {
+    use crate::ci_runs::artifact::{ARTIFACT_NAME, scope_of_run};
     for a in ARTIFACT_SHAPES {
-        let head = run_json(a.name, a.run)["head_sha"].as_str().unwrap().to_string();
         let mut f = serve(a.name);
         // The list the real server answered names the artifact the reader looks for, and it is not expired.
         let list = client(&mut f).run_artifacts(a.run, ARTIFACT_NAME).unwrap().unwrap();
@@ -1759,17 +1766,17 @@ fn a_recorded_plan_record_artifact_is_read_back_through_the_store() {
             "{}: the redirect the real server sent",
             a.name
         );
-        // The store reads the real zip back to the record of that commit.
-        let store = ArtifactStore::new(client(&mut f));
-        match store.get(&head) {
-            Load::Ok(r) => {
-                assert_eq!(r.commit, head, "{}", a.name);
-                assert!(!r.selected.is_empty() && !r.reach.is_empty(), "{}: a record of a real plan", a.name);
-            }
-            other => panic!("{}: {other:?}", a.name),
-        }
-        // Control: a commit the server has no run for is Missing, never a record.
-        assert_eq!(store.get(&"0".repeat(40)), Load::Missing, "{}", a.name);
+        // The reader takes the real zip apart: these two runs are from before the scope line was kept there, so there is none to find.
+        assert_eq!(scope_of_run(&mut client(&mut f), a.run), Ok(None), "{}", a.name);
+        // Control: the record is really read. A download that is no zip is an error, never "no line".
+        f.zip(
+            &format!(
+                "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/{}/zip",
+                a.artifact
+            ),
+            b"PK not really a zip".to_vec(),
+        );
+        assert!(scope_of_run(&mut client(&mut f), a.run).is_err(), "{}", a.name);
     }
 }
 
@@ -2139,10 +2146,10 @@ fn a_flaky_test_is_a_fix_item_in_untouched_code_and_red_in_reached_code_and_not_
     let GradedResult::GreenWithFixItems(items) = r else {
         panic!("untouched is a fix item: {r:?}")
     };
-    let lines = fix_items::lines("ci.yml", 9168, &items);
+    let lines: Vec<String> = items.iter().map(|i| i.line(9168)).collect();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
-        lines[0].starts_with("- ci.yml: run 9168, job crate (windows-latest) (id 51509): paddock-proc usage::tests::the_os_source_lists"),
+        lines[0].starts_with("run 9168, job crate (windows-latest) (id 51509): paddock-proc usage::tests::the_os_source_lists"),
         "{lines:?}"
     );
     // The lessons entry is added once, and a second call adds nothing (a retried landing writes it once).

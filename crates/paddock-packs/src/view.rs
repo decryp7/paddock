@@ -6,7 +6,6 @@ use serde::Serialize;
 use std::sync::Arc;
 
 /// One loaded pack as the UI lists it.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackEntry {
@@ -17,7 +16,6 @@ pub struct PackEntry {
 }
 
 /// One kind of pack (cleanup categories, model catalogue, ...) as the UI shows it.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KindView {
@@ -38,7 +36,6 @@ pub struct KindView {
 }
 
 /// Every kind the app registered.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PacksView {

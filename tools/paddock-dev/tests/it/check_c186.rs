@@ -278,3 +278,24 @@ fn c186_reads_the_files_git_tracks_and_not_an_ignored_or_untracked_one() {
     let got: Vec<(&str, usize)> = own.iter().map(|f| (f.file.as_str(), f.line)).collect();
     assert_eq!(got, vec![("tracked/bad.toml", 2)], "{:?}", r.findings);
 }
+
+/// A fixture in UTF-16 is data and passed over. Code with a zero byte is refused: it would hide a machine's name from every check.
+#[test]
+fn c186_data_that_is_no_text_is_passed_over_and_code_is_not() {
+    let odd = "\"d-gtr9\"\0";
+    for (rel, outcome) in [("x/tests/fixtures/odd.json", None), ("x/src/odd.rs", Some(Outcome::NotMeasured))] {
+        let d = tree_of(&[
+            ("conformance/c186-allow.json", "{\"allow\":[]}"),
+            ("x/a.rs", "let a = 1;\n"),
+            (rel, odd),
+        ]);
+        let r = run_checks(&options(d.path(), "fixture"), &registry()).unwrap();
+        let got: Vec<_> = r.findings.iter().map(|f| (f.file.as_str(), f.outcome)).collect();
+        assert_eq!(
+            got,
+            outcome.map(|o| (rel, Some(o))).into_iter().collect::<Vec<_>>(),
+            "{:?}",
+            r.findings
+        );
+    }
+}

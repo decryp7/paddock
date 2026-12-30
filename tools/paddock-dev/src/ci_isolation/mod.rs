@@ -20,7 +20,8 @@
 //!
 //! Parts: [`table`] (the data files, [`table::glob_of`], the retired-layout rule), [`home`] (the CI home and paths),
 //! [`folders`] (the folders of a slot, what is due), [`slotflow`] (acquire, release, status, the sweep), [`pattern`] (process
-//! patterns), [`tmpdir`] (the job's temp and socket folders).
+//! patterns), [`tmpdir`] (the job's temp and socket folders), `unused` (the build files that no job uses any more).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod folders;
 pub mod git_copies;
@@ -30,10 +31,12 @@ pub mod remove_named;
 pub mod slotflow;
 pub mod table;
 pub mod tmpdir;
+mod unused;
 pub mod volume;
 
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_TABLES};
+use paddock_cli::note;
 use paddock_env::{There, there};
 use std::collections::HashMap;
 use std::io::Write;
@@ -93,20 +96,46 @@ pub struct Ctx {
     env: HashMap<String, String>,
     /// The folder with the two data files.
     pub tables: PathBuf,
-    /// This program (what `PADDOCK_DEV` falls back to, and what a sweep runs under `idle-run`).
-    pub exe: PathBuf,
+    /// This program (what `PADDOCK_DEV` falls back to, and what a sweep runs under `idle-run`), or why its place is not known.
+    pub exe: Result<PathBuf, String>,
     /// Read Git-bash paths (`/c/x`) as drive paths. `cfg!(windows)` by default; a test sets it to exercise them on any OS.
     pub windows: bool,
 }
 
 impl Ctx {
     /// A context over explicit values.
-    pub fn new(env: HashMap<String, String>, tables: PathBuf, exe: PathBuf) -> Ctx {
+    pub fn new(env: HashMap<String, String>, tables: PathBuf, exe: Result<PathBuf, String>) -> Ctx {
         Ctx {
             env,
             tables,
             exe,
             windows: cfg!(windows),
+        }
+    }
+
+    /// The context of this process: the tables are the folder `flag`, else `PADDOCK_CI_TABLES`, else those of the repository above the current
+    /// folder.
+    pub fn here(env: HashMap<String, String>, flag: Option<PathBuf>) -> Result<Ctx, Stop> {
+        let set = || env.get(PADDOCK_CI_TABLES.name).filter(|t| !t.is_empty()).map(PathBuf::from);
+        let tables = match flag.or_else(set) {
+            Some(tables) => tables,
+            None => tables_above(&std::env::current_dir().map_err(|why| {
+                Stop::die(format!(
+                    "the current folder is not known ({why}), so its tables are not either. Set {} to the folder with kept-folders.txt and ports.txt.",
+                    PADDOCK_CI_TABLES.name
+                ))
+            })?),
+        };
+        Ok(Ctx::new(env, tables, crate::tool_cache::self_exe().map_err(|why| why.to_string())))
+    }
+
+    /// This program, to start it again.
+    pub fn exe(&self) -> R<&std::path::Path> {
+        match &self.exe {
+            Ok(exe) => Ok(exe),
+            Err(why) => Err(Stop::die(format!(
+                "where this program lies is not known: {why}. Set PADDOCK_DEV to it."
+            ))),
         }
     }
 
@@ -167,25 +196,19 @@ pub struct Sinks<'a> {
 impl Sinks<'_> {
     /// A message line on standard error.
     pub fn say(&mut self, text: impl AsRef<str>) {
-        let _ = writeln!(self.err, "{}", text.as_ref());
+        note(self.err, text.as_ref());
     }
 
     /// A value line on standard output.
     pub fn value(&mut self, text: impl AsRef<str>) {
-        let _ = writeln!(self.out, "{}", text.as_ref());
+        note(self.out, text.as_ref());
     }
 }
 
 const USAGE: &str = "usage: dev ci isolation acquire|release|status|slots|path <kind> [<name>] [--source <dir>]|temp|owns <folder> [<kind>]|source-key <dir>|port <name>|pattern <regex>|sweep-slot [all]|remove-named <name>...|tmpdir setup|remove|sweep";
 
-/// The tables folder: the flag, `PADDOCK_CI_TABLES`, else `conformance/ci` of the repository above the current folder.
-pub fn find_tables(flag: Option<PathBuf>, env: &HashMap<String, String>, cwd: &std::path::Path) -> PathBuf {
-    if let Some(t) = flag {
-        return t;
-    }
-    if let Some(t) = env.get(PADDOCK_CI_TABLES.name).filter(|t| !t.is_empty()) {
-        return PathBuf::from(t);
-    }
+/// `conformance/ci` of the repository above the folder `cwd`.
+fn tables_above(cwd: &std::path::Path) -> PathBuf {
     let mut at = Some(cwd);
     while let Some(d) = at {
         let c = d.join("conformance/ci");
@@ -202,13 +225,16 @@ pub fn find_tables(flag: Option<PathBuf>, env: &HashMap<String, String>, cwd: &s
 pub fn dispatch(ctx: &Ctx, args: &[String], io: &mut Sinks<'_>) -> i32 {
     match run_command(ctx, args, io) {
         Ok(()) => 0,
-        Err(stop) => {
-            if !stop.text.is_empty() {
-                io.say(&stop.text);
-            }
-            stop.code
-        }
+        Err(stop) => said(stop, io),
     }
+}
+
+/// Says why a command ended early, when there is something to say, and gives its exit code.
+pub(crate) fn said(stop: Stop, io: &mut Sinks<'_>) -> i32 {
+    if !stop.text.is_empty() {
+        io.say(&stop.text);
+    }
+    stop.code
 }
 
 fn run_command(ctx: &Ctx, args: &[String], io: &mut Sinks<'_>) -> R<()> {
@@ -247,13 +273,14 @@ fn run_command(ctx: &Ctx, args: &[String], io: &mut Sinks<'_>) -> R<()> {
 /// `dev ci isolation` for the real process: its environment, current folder and standard streams' writers.
 pub fn run(a: &IsolationArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let tables = find_tables(a.tables.clone(), &env, &cwd);
-    let exe = crate::tool_cache::self_exe().unwrap_or_default();
-    let mut ctx = Ctx::new(env, tables, exe);
+    let io = &mut Sinks { out, err };
+    let mut ctx = match Ctx::here(env, a.tables.clone()) {
+        Ok(ctx) => ctx,
+        Err(stop) => return said(stop, io),
+    };
     // A test hook for the integration tests: Git-bash path handling on any OS.
     ctx.windows |= ctx.get(PADDOCK_CI_ASSUME_WINDOWS.name) == Some("1");
-    dispatch(&ctx, &a.args, &mut Sinks { out, err })
+    dispatch(&ctx, &a.args, io)
 }
 
 #[cfg(test)]
@@ -280,7 +307,7 @@ pub(crate) mod testkit {
         Ctx::new(
             pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             tables,
-            PathBuf::from("/nonexistent/paddock-dev"),
+            Ok(PathBuf::from("not-there/paddock-dev")),
         )
     }
 

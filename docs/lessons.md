@@ -225,6 +225,7 @@ where an OS cannot do something (e.g. Dyno's Windows-only performance counters s
 
 ## Angular and SignalStore (research 2026-10)
 Source: [docs/research/2026-10-angular-and-signalstore.md](research/2026-10-angular-and-signalstore.md) (rules proposed there, awaiting approval).
+The rules that came of it and were only about Angular (27, 29, 31 to 33, 36 to 38) are retired by the decision of 30 December 2026 (roadmap 1959).
 - Angular 22 defaults components to OnPush and is zoneless by default; keep zone.js out and make state reactive (signals), because fields assigned in `subscribe` callbacks stop updating the view.
 - `effect` is for side effects outside the signal graph; state derived from state belongs in `computed`/`linkedSignal`/`resource`. Debrief has 165 effects (156 `untracked`) that mostly re-implement derivations, which makes ordering bugs likely.
 - `loading: boolean` + `error: string | null` can disagree; use one status union from a shared store feature (Debrief repeats the flags in 8 stores).
@@ -337,6 +338,7 @@ that enforces it ([conformance-proposal.md](conformance-proposal.md)).
   Common-Controls `/MANIFESTDEPENDENCY`, windows-msvc only); `paddock-startup/tests/it/common_controls_manifest.rs` checks
   that on every OS, so a new crate fails locally instead of first on the Windows runner. Whether the binary needs it
   depends on what the linker keeps, so a crate can pass by luck (paddock-shell did) until a test reaches the dialog.
+  Went with Tauri, roadmap 1706: no crate links that plugin any more, and the test is gone.
 - An e2e assertion that matches a transient value passes on a fast machine and fails on a slow one: the narrow status
   bar test expected the bell's "1" while the demo's asynchronous commands were still posting, and the settled count is
   2. The fast native gate saw the "1" on its first poll; CI did not. Assert the settled state (exact values, full
@@ -651,7 +653,8 @@ left to the runner's test timeout, which names the test (rule 5).
 ## Material first, because it is tested (2026-10-28)
 Hand-rolled components (for example `pd-table`'s sticky header over virtual scroll) cost us bugs that the Angular
 Material and CDK equivalents already solve and test. **Rule:** use a Material component wherever one fits and CDK for
-the behaviour Material lacks; hand-roll only what neither provides, with the reason in the doc comment (rule 47).
+the behaviour Material lacks; hand-roll only what neither provides, with the reason in the doc comment (rule 47, retired
+by the decision of 30 December 2026, roadmap 1959).
 
 ## aws-lc's jitter entropy aborts on Windows VMs; build with AWS_LC_SYS_NO_JITTER_ENTROPY=1 (2026-10-28, Spotter)
 
@@ -789,8 +792,8 @@ changes release output, though not its behaviour (verified function by function 
 mode into `-C metadata`, so the dependencies are compiled bitcode-only under new hashes (other `TypeId` values, folding
 and inlining). Also: cargo fingerprints the linker, so a timing wrapper set as the linker after a build recompiles
 everything. **Guidance:** app crates build an rlib only; measure link time with a linker wrapper
-([`scripts/perf/link-time/cc-timed.sh`](../scripts/perf/link-time/cc-timed.sh)) set before the first build, and compare
-release binaries function by function ([`classify.py`](../scripts/perf/link-time/classify.py)), not by checksum.
+(`scripts/perf/link-time/cc-timed.sh` at commit `d4a3f7b985`) set before the first build, and compare
+release binaries function by function (`classify.py` beside it), not by checksum.
 Results: [Debrief](../apps/debrief/docs/performance.md#2026-10-29-incremental-rebuild-and-link-time-docslink-time),
 [Dyno](../apps/dyno/docs/performance.md#2026-10-29-incremental-rebuild-and-link-time-docslink-time),
 [Dyno release identity](../apps/dyno/docs/performance.md#2026-10-29-release-identity-of-the-rlib-only-crate-type-docslink-time);
@@ -879,6 +882,8 @@ composed start with `paddock_shell::testing::start` (C50). Neither Spotter nor D
 crate, so every shared crate's line (the start's error among them) was lost: every app installs `paddock-log` first
 (`paddock_shell::logging::install`). Also: a start-up hang with an empty log is checked first with a symbolised stack,
 not by guessing at the VM.
+The rule of ADR 0029 and the check C50 went with Tauri, roadmap 1706: there are no plugin hooks any more. That each app tests
+its composed start is now roadmap 1928's; the log rule holds as before.
 
 **2026-10-30, Pitwall 1.1 on the shell.** Three things the move found. (1) The shared updater had no Offline switch: an app
 with a fail-closed Offline mode (Pitwall) would have let About's Updates and the daily check reach the network, and Dyno's
@@ -1208,6 +1213,7 @@ build script and the same bug: with `pitwall-server` / `pitcrew-service` built f
 (`sidecars` module: hide `externalBin` from tauri-build while a sidecar is a placeholder, delete empty copies of older builds), and an
 app's `build.rs` is `paddock_build::Build::new().sidecars([..]).run()`. A third app with sidecars gets it by calling that, never by
 copying Dyno's or Pitwall's lines. Dyno's local copy is replaced by the helper after its 1.0 tag.
+Went with Tauri, roadmap 1706: nothing copies sidecars over cargo's programs any more, and `paddock-build` is gone.
 
 ## What the browser e2e cannot see: three Dyno 1.0 features that passed it and failed in the real app (2026-11-01, ER-21)
 
@@ -1280,6 +1286,8 @@ the state and nothing but a reviewer's memory prevented it. **Rule (ER-21, no ne
 choice explicit and refuses the unchosen one at the app's start, independent of the CI's secrets (`tauri::install` returns
 `InstallerUndeclared` unless `.installer(..)` or `.no_install()` was called), the status says what the build can do
 (`canInstall`) so the UI offers only that, and a conformance check (C59) covers every app.
+The builder and C59 went with Tauri, roadmap 1706. The type holds the rule now: `Updater::new` asks for `Installs::With` or
+`Installs::OnlyTells`, so an app without the choice does not compile.
 
 ## A detached chart host resized to 0 stayed at height 0 (2026-11-03, Dyno; open question)
 
@@ -2013,8 +2021,8 @@ on that fix: 6 crashes in 200 runs of the failing `debrief-app` test before it, 
 
 The fix for the cause: every store thread registers itself in `debrief_store_duck::shutdown` while it runs (the thread drops
 the registration last); the exit drain asks every registered thread to stop and waits for the list to empty, in every binary
-that opens a store; `StoreThreadsGuard` and `stop_store_threads_when_this_thread_ends` (the app's `test_app`) do the same
-when a test ends and fail it, naming the thread, if one stays. Windows (reasoning, not measured): libduckdb is a DLL whose
+that opens a store; `stop_store_threads_when_this_thread_ends` (the app's `test_app`) does the same when a test ends. If a
+thread stays, the test waits and names it on stderr, and nextest ends it as hung. Windows (reasoning, not measured): libduckdb is a DLL whose
 statics die in `DLL_PROCESS_DETACH`, after `ExitProcess` ended the other threads, so the destroyed-static crash cannot happen
 there; a thread ended inside DuckDB holding a lock is what stays open, and the same drain, run by `atexit` before
 `ExitProcess`, now stops those threads first.
@@ -2144,8 +2152,8 @@ after the other under nextest's 60 s (25.6 s quiet), a Debrief test made 50 001 
 in CI), the crash model's CPU work slowed 9x under other jobs' load, and a VM lock test that failed partway left a detached
 `slot hold` that failed nine tests after it. Each fix on train 11 was right and by hand. **Rule:** a test's verdict depends on each
 step's progress, not on a sum of steps; independent cases run side by side (`paddock_testkit::both` / `run_cases`); a wait for
-several steps is `wait_progressing` (Rust) or `waitProgressing` (scripts/test-kit.mjs), which back off; every process a test
-starts goes through a `Reaper` (Rust `paddock_testkit_start`, Node `scripts/test-kit.mjs`), which ends detached grandchildren too;
+several steps is `wait_progressing` (`paddock_testkit`), which backs off; every process a test
+starts goes through a `Reaper` (`paddock_testkit_start`), which ends detached grandchildren too;
 a limit is tested with a small limit; a CPU-bound test gets a measured size class, not a raised default. C126 (ADR
 0103) lists the shapes, report-only. **Class: tests time out on the loaded Mac (ADR 0102 is the machine side).**
 
@@ -4939,7 +4947,7 @@ before it checks their names, with a failing test first (bug-fix skill). Open; n
 ## `./dev`'s toolchain lock lost a live owner: an `ps` that lists nothing, a start stamp in local time, two takers of one dead record (2026-12-02, fix/toolchain-lock-owner, ER-33, ER-44, decision 194)
 
 - **What happened.** The `mkdir` lock of a toolchain install (`toolchain_lock`) judged its owner by `kill -0` and the `ps -o lstart` text. Reproduced four times (case E11 of the reviewed ADR
-  NEW-owned-records): a live owner of another account (`kill -0` fails with EPERM) was judged gone; the same live owner read under another `TZ` was judged gone; two takers of one
+  0136): a live owner of another account (`kill -0` fails with EPERM) was judged gone; the same live owner read under another `TZ` was judged gone; two takers of one
   dead record both ended with the lock (the second's `rm -rf` removed the first's folder). Each of the three lets two installs of one pin run in one `RUSTUP_HOME` and corrupt it.
 - **Fix.** A kernel lock (`perl` flock on descriptor 9 of `<lock>.flock`, 0600) in front of the `mkdir` lock; "live" is `kill -0` or `ps -p`, and a `ps` that cannot list this shell is
   unknown, never gone; new records carry a line 3 (`flock` or `mkdir`) and a line 4 (where `/proc/<pid>/stat` is readable the boot id and the start ticks, field 22 counted after the last `)`, because procps lstart adds the ticks to btime and can move by a second for one live process; elsewhere the `ps` stamp under `TZ=UTC LC_ALL=C`; a line 4 of the other form is unknown and keeps the lock); the record is read again just before the `rm`;
@@ -5003,7 +5011,7 @@ machines; the rule covers a folder a person shares by mount or network.
 - **Class: two rules on one guard (a rate limit and a never-lose-a-request rule) whose order decides the result; the order was never tested for the pair.** One earlier instance: Dyno ADR 0034 item 12.
 - **Rule.** Rule 107: a guard of several rules is one pure decision, tested over every combination (here the rate limit and the remembered request).
 
-## A guard of several rules is one pure decision, tested over every combination (ADR NEW-guard-order, user decision 233, 2026-12-03, ER-11, ER-21, ER-44)
+## A guard of several rules is one pure decision, tested over every combination (ADR 0135, user decision 233, 2026-12-03, ER-11, ER-21, ER-44)
 
 - **What happened.** Dyno's re-read guard (`Reread::begin`) was fixed twice: `9df254216` put "remember a request that meets a running read" before the
   gap rule and made run 9602 flaky; `7500f273d` put the gap first. Each order was wrong for one combination (running and no gap, running and inside
@@ -5086,7 +5094,7 @@ The first trial (run 9678) stayed red on the yanked crate in all three deny jobs
 workflow is no longer tag-started; the nightly audit (`./dev audit nightly`) reads deny.toml unchanged and keeps yanked an error.
 **Rule: a withdrawn dependency version is judged by the kind of run, by cargo-deny's own lint level from one function, never by filtering its text.**
 
-## 2026-12-02: a recorded start that says gone is not proof on Linux (NEW-owned-records P10, E17)
+## 2026-12-02: a recorded start that says gone is not proof on Linux (ADR 0136 P10, E17)
 
 `ProcessId::recorded_presence` says `Gone` when the pid's holder started after the record's time. A forward clock step on Linux moves the
 start of a live process past an older record, and in a container small pids are always alive, so a caller that DELETED on that verdict could
@@ -5098,7 +5106,7 @@ one pure test each ("running, started later": kept under a week, removed over it
 **Class: a delete judged by a clock-derived identity (ER-51): require the alive check or an age before removing.**
 
 ## State that only its owner's clean exit removes: a sweep or a takeover judged the owner gone and removed what a live process used (2026-12-01, feat/owned-records-check, ER-21, ER-33, ER-51, decision 194)
-Eleven rows of one shape were reproduced by a test that failed on unfixed code (ADR NEW-owned-records, "Evidence"; macOS, the pid table, the clock
+Eleven rows of one shape were reproduced by a test that failed on unfixed code (ADR 0136, "Evidence"; macOS, the pid table, the clock
 or the interleaving injected, so each shows that the code loses the state, not how often). Landed or pending is read on `origin` at `b4bb34e2a`
 (`git branch -r --contains` and `git merge-base --is-ancestor <branch> origin/main`):
 - **E1, E2, E3, E5, E6 (Debrief).** A safe-mode start after a crash, `--new-instance`, `restart_app(safe_mode = true)`, `auto_clean_stores` and the over-7-days
@@ -5118,7 +5126,7 @@ or the interleaving injected, so each shows that the code loses the state, not h
 **Cause.** A dead pid or a free lock was read as "nobody wants this state". It proves only that one holder is gone; whether another instance,
 a recovered session or an older binary still wants the state is known to whoever made it. Each site also judged by one look at a pid, or by a start time
 that moves, or took a file by existence alone.
-**Fix.** Per row, the branch above. The rule is `NEW-owned-records` in docs/rules.md: one process class sweeps with a keep set covering every instance;
+**Fix.** Per row, the branch above. The rule is 105 in docs/rules.md: one process class sweeps with a keep set covering every instance;
 mutual exclusion is a kernel lock; a live pid keeps, whatever the start time says; a lock is taken settled and private to its account; an identity that
 crosses machines names the boot and the namespace. The guard against a new instance is **C187** (report-only, review 2026-12-16): a delete beside a
 bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a `.lock` or `.take` name, in one function. Approved report-only (user, 2026-12-02, in chat, decision 217); a removal by age alone is accepted. On the live tree it still reports three real `paddock-throttle` sites (`live_high_markers`, `queue` on a dead pid, `live_drain_marker`: lost priority, lost queue place, a drain after a clock step over 2 s), left for a later branch.
@@ -5679,8 +5687,7 @@ in runs 10837 and 10808 on the same runner. Both ways: `fetch` with libuv's one 
 `node:http` passes with the pool busy 19 s. A 10.5 s stall of the process fails the old "fails fast" check (10.9 s) and passes the new
 one. A stall of the event loop alone does not trip undici (it looks at the socket again after the I/O phase).
 
-**Rule:** a test request uses `httpGet` of `scripts/test-kit.mjs` (bounded by `HANG_GUARD_MS`, now 300 s, the value of Rust's
-`HANG_GUARD`, checked by a test), never `fetch` with its built-in clock; a "fails fast" test proves the path from the message (the exit
+**Rule** (for Node tests, whose kit went with them, roadmap 1706): a test request is bounded by the one hang guard, 300 s, never `fetch` with its built-in clock; a "fails fast" test proves the path from the message (the exit
 status, not "did not answer within"), never by how long it took. The same file had more races, found by 5 and then 20 local runs:
 a pid file read between its creation and its write (pid 0), a tree identified after its parent or a 300 ms timer had already ended
 it, and `allGone` deciding on a second sample of `ps` that disagreed with the first while the process exited (macOS stat `E`). A
@@ -5798,7 +5805,7 @@ there: `heavy_install::a_bad_checksum_is_refused_with_an_error_line_and_installs
 
 **Class: a program's exit code trusted as the whole verdict.** An OS update changed what a tool's exit code means, and no line of ours had
 changed. The fix is one function, `paddock_dev::download::fetch` (ER-22): no `--retry`, one curl per try, our own bounded retry (4 tries,
-1, 2 and 4 s through the `Clock`) only for what curl calls transient (timeouts, connection errors, HTTP 408, 429, 5xx), success only when
+1, 2 and 4 s through the `Clock`; since December 2026 five minutes of pauses, roadmap 1855) only for what curl calls transient (timeouts, connection errors, HTTP 408, 429, 5xx), success only when
 curl exits 0 AND the file exists, no partial file left, every try logged. The shell sites use a small bounded loop with the same file check.
 `tests/it/download_lint.rs` refuses a `--retry` in tracked source (positive control on a real file's text). A fake curl that prints an
 error, writes no file and exits 0 is a failure in `download::tests::fake`.
@@ -6052,6 +6059,13 @@ Three tests of `tools/paddock-dev` failed at first and passed on the retry (job 
   failed with run 12801's error and 19 copied the lock. The JavaScript tests that commit get the settings from `conformance/test/helpers.mjs` now. git takes
   them away from the side that receives a local push, so a test that pushes keeps them in a config file: `kept-clone.test.mjs`, and
   `run-latest.test.sh`, the one shell test that commits. No check for these: they go with 1707.
+- **Fourth sight (2026-12-29, run 13108, roadmap 1861 and 1886):** a golden test copied a template while a folder of its objects went away. `git()` of
+  `tests/it/golden.rs` is plain git, so the kit's settings didn't reach it. Git judges by one folder, `objects/17`: a second object there means "too
+  many", and the commit's date decides whether one lands there. Shown on Linux (run 13131): with such a date 194 of 400 templates were hit, with
+  another date or without the maintenance none.
+- **Rule:** the default holds for every test, not only for one that uses the kit. The root `.cargo/config.toml` gives the two settings to every
+  program that cargo or nextest starts, and `git_fixture::REPO_CONFIG` writes them into the repositories of the templates, for the side that receives a
+  local push. Tests: `crates/paddock-testkit/tests/it/git_upkeep.rs`; git's own trace says whether the maintenance was started.
 
 ## A control measured on Windows showed a design's count was wrong: measure a positive control once on the real OS before it goes into a design (2026-12-02, fix/pitcrew-pipe-owner, ER-33, ER-28)
 The pipe-owner design expected 42 pipe instances after 40 rounds in which the server end dropped without `DisconnectNamedPipe` while the clients kept their handles, from the vendor text ("an instance exists as long as a server or client process has an open handle"). The control test of the first CI trial (run 9595, Windows) got 2: `GetNamedPipeHandleState` stops counting an instance when its server end is closed, whatever a client holds. The test with the disconnect was green, but would have been green without it. The earlier fake that freed the count on drop was the same mistake in the other direction: an author's assumption about the OS written into a test double. The disconnect's real job (fact 2) is to finish a pending write that holds the server handle (T4), and the old 33-handle stop (ratchet I26) is the instance cap of 33 with live server ends (probe `i26_...`), not kept client handles.
@@ -6086,7 +6100,7 @@ Rule: a check's positive control (the case where the signal must show) is run on
 
 - The first bash of an installed Git builds the mount table from its own `TMP`; every later bash shares it. A job folder as `TMP` is deleted
   with the job, and the other jobs' bash then warns `could not find /tmp`.
-- A copy of Git has its own table (ADR NEW-windows-private-git). The first fix after run 11070, a temp folder per job, caused the second case.
+- A copy of Git has its own table (ADR 0138). The first fix after run 11070, a temp folder per job, caused the second case.
 - A test about file times passes values and a `now`: a Mac moves a file's creation time with its changed time, Linux and Windows do not.
 - **Check:** the Windows test in `ci_isolation/git_copies.rs` shows the fault and the fix; `folder_time_lint` refuses a file that reads a
   creation time and also sets file times.
@@ -6247,8 +6261,8 @@ a delete, a clean or a skipped check.
 - A copy that can be cut off gets its "finished" sign last.
 - A reason without a next step leaves the person alone. The place that knows what failed writes both.
 
-**Enforced by:** conformance C204 for the questions to git in `tools/paddock-dev`, and the tests at each place. Nothing finds a new file look that
-drops its error in that tool: C202 reads `crates/` only.
+**Enforced by:** conformance C204 for the questions to git in `tools/paddock-dev`, and the tests at each place. Since roadmap 1835 C202
+finds a new file look that drops its error in that tool, in the modules that are held.
 
 ## An answer with too few places tells something untrue (2026-12-27, roadmap 1822; ER-21, ER-33)
 
@@ -6353,3 +6367,79 @@ whose record was cut and looked calm; a closing line that a test had printed and
 
 **Enforced by:** `FirstError`, which keeps an error apart from "no error found", and tests of these sentences in
 `tools/paddock-dev/src/runs/` (`machines.rs`, `programs.rs`, `log_tests.rs`) and in `ci_runs/step/looks.rs`. No check finds a new sentence that leaves it out.
+
+## Four shipped files had the name of a test, and no check read them (2026-12-28, roadmap 1835; ER-33)
+
+**What happened.** `ci_setup_windows_tests.rs`, `cmd/ci/setup_windows_tests.rs`, `host_tests.rs` and `merge_check/lost_tests.rs` are code that the
+developer tool ships. Ten checks leave out a file named `*_tests.rs`, so they had never read these. After the renames C175 found 15 places at once.
+
+**What we learned.** A rule by name is only as good as what makes the name true. Where a check passes over a file, something else has to say that
+the file really is what its name says.
+
+**Enforced by:** C201, which asks how the compiler builds the file, in the whole tree.
+
+## A folder was "clean" because git had been told not to look (2026-12-29, roadmap 1855; ER-33)
+
+**What happened.** Before a worktree is deleted, git is asked whether something is left in it. A person's own settings, a mark on a file
+(`assume-unchanged`, `skip-worktree`), a file monitor and a filter that doesn't exist each make git answer "nothing", although a changed file lies
+there. An unfinished bisect, a stopped rebase, references of the worktree's own and a whole clone inside were not asked for at all.
+
+**What we learned.**
+- An empty answer means "nothing" only when the one who was asked could look. Say in the question which settings may not count, and ask separately
+  what git was told to leave out.
+- List what is proven harmless. A list of the dangerous things was too short in three reviews in a row.
+- Ask the folder itself what is asked of the folders inside it.
+- "It is on the server" is what this clone heard last. For a clone that a person made, that is no proof.
+- Git's index is also a memory: a list of new files, the marks, the times. A look before a delete takes a new index. For every other look git is told
+  not to believe it (`git_env::PLAIN`, with a test for each setting).
+
+**Enforced by:** the table in `tools/paddock-dev/src/safe_remove/cases.rs`, `tests/it/worktree/list_clean.rs`, and `git_env::git`, the one start of
+git, with its audit.
+
+## An install of the compiler that was cut off broke every later one (2026-12-29, roadmap 1855; ER-44)
+
+**What happened.** `./dev` ended an install after 15 minutes and then removed what was there. Rustup writes a toolchain straight into its place, so
+one that was cut off stays half made, and rustup itself then says "up to date". The removal could have hit an install that somebody else had
+just begun, because rustup has no lock.
+
+**What we learned.**
+- Don't repair a half-made thing afterwards; let none come into being. Make it beside, check it there, and move it in one step.
+- What was not made by us is not removed by us. Where nobody can tell whether it is in use, go around it: ours stands beside, and a warning names the
+  one line that repairs theirs.
+- A stand-in for rustup that was kinder than rustup had hidden this: it never left anything half made. Measure the real program first.
+  It happened twice more in the repair: its compiler ran without a toolchain, and its failed install did not remove the folder, as the real one does.
+
+**Enforced by:** `tests/it/wrapper.rs` (`a_toolchain_comes_to_its_place_only_when_it_is_finished`, `what_is_there_already_is_never_removed`,
+`a_half_made_toolchain_is_left_alone_and_gone_around` and their neighbours). The real rustup needs the network, so its proof is no kept test.
+
+## A `--max` that was handed on as a new time counted twice (2026-12-29, roadmap 1855; ER-32)
+
+**What happened.** Fixed times in the waits for the CI server were replaced by the caller's `--max`. Each step then began that time anew: the wait
+for a runner, the search for the run, the rerun. The program around it ended after one `--max`, so its own "do not dispatch again" never came out,
+and one run that nobody could find kept all other apps waiting.
+
+**What we learned.**
+- A maximum is a moment, not a duration. Make it once, where the setting is read, and hand on that moment.
+- Before a time is made longer, look at who waits outside it. That one gets some minutes more, so that the inner one can say why it ended.
+- Send all first, then look for all together. What can't be found holds up nothing else.
+- An answer that got lost doesn't say "not done". Look for the thing by its own mark, and never do it again blindly.
+
+**Enforced by:** `wait::Until`, which only `wait::begin` makes and which can only come sooner; `a_run_that_nobody_finds_blocks_no_other_app` and
+`a_dispatch_whose_answer_got_lost_is_not_known_and_never_sent_again`.
+
+## A clock's end was taken for an answer (2026-12-29, roadmap 1855; ER-21, ER-33)
+
+**What happened.** A wait of 0.3 s for the compile server said "nobody is there". On Windows the system needs 2 s for its own "no", so all 900 tries were ended by the
+clock and none was an answer; on a busy Linux machine 3 of 2000 tries missed a server that was alive (docs/benchmarks.md). A download was given up after 7 s of pauses, a program file that was
+still held open after 1.3 s, and a compiler that was slow to answer was called broken. The start check of a job stopped it when the results service needed more than 8 s: that time stood in curl's
+configuration, where C201 did not look.
+
+**What we learned.**
+- Ask how long the other side needs for its own "no". A shorter wait never hears one.
+- Three answers, not two: yes, no, and not known. Whoever starts, deletes or takes over does it only after a certain "no".
+- A server that sends nothing and a server that is slow are two things. Give up the first after five minutes, and wait for the second.
+- A certain refusal ("not found", "no right") is not tried again for five minutes.
+- A limit hides where a program reads it: in its arguments and in its configuration.
+- "It has ended" and "it can't be looked at" are two answers too. Keep a process by its number and its start: Windows gives the number to somebody else a moment later.
+
+**Enforced by:** C201, now also for `connect_timeout` and for curl's and ssh's limits in a text, and `paddock_env::patience`, which holds the one number.

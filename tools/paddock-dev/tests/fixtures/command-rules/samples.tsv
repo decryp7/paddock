@@ -1755,3 +1755,21 @@ no-loose-scratch-files	-	sub	{WT}	Bash	find {SCRATCH} -maxdepth 1 -exec rm -rf {
 -	-	sub	{WT}	Bash	rm -rf /private/tmp/other*
 -	-	sub	{WT}	Bash	rm -rf target/*
 -	-	sub	{WT}	Bash	ls {SCRATCH}/*
+# Names with letters outside ASCII: zsh takes the letters into the name, bash ends the name before them. What either of them runs is refused.
+no-force-push	new	sub	/x	Bash	größe=1 git push --force
+no-force-push	new	sub	/x	Bash	für=--force; git push $für
+no-force-push	new	sub	/x	Bash	für=--force; git push ${für}
+no-force-push	new	sub	/x	Bash	export für=--force; git push "$für"
+no-force-push	new	sub	/x	Bash	alias ü='git push --force'; ü
+no-force-push	new	sub	/x	Bash	: $für; git push --force
+no-force-push	new	sub	/x	Bash	: "$für"; git push --force
+no-force-push	new	sub	/x	Bash	f='--force '; git push $fü
+no-force-push	new	sub	/x	Bash	fü=x; f='--force '; git push $fü
+no-force-push	new	sub	/x	Bash	bash -c $'\\u00fc=1 git push --force'
+no-force-push	new	sub	/x	Bash	bash -c $'\\u00fc=1; f="--force "; git push $f\\u00fc'
+-	new	sub	/x	Bash	größe=1 git status
+-	new	sub	/x	Bash	für=main; git push origin $für
+-	new	sub	/x	Bash	für=main; git push origin ${für}
+-	new	sub	/x	Bash	echo "$für: git push --force"
+unreadable-command	new	sub	/x	Bash	größe=1 timeout --frob 5 git status
+-	new	sub	/x	Bash	ü='f="--force "; git push $fü'; bash -c "$ü"	not seen: zsh reads the outer name and bash the inner one, and each reading takes the whole line for one shell

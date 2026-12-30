@@ -19,12 +19,16 @@
 //! A fact that cannot be established is a refusal, never a pass: an unreadable process list (every process list on Windows),
 //! a git error, a repository without any remote, a walk that hit its limit. `tests/it/safe_remove_lint.rs` fails when other
 //! code in `tools/` deletes folders without going through here (apart from the listed callers that adopt it later).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod away;
+#[cfg(all(test, unix))]
+mod cases;
 mod guard;
 pub mod leftover;
 mod made_again;
 mod rest;
+pub mod whole;
 
 use crate::disk::record;
 use crate::worktree::git::{Repo, git_at, key, worktrees};
@@ -37,7 +41,11 @@ use std::time::{Duration, Instant};
 pub use rest::REMOVING;
 
 // The root-and-link guard of the CI host steps (`remove_under`): any path under an explicit root, no owner record needed.
-pub use guard::{RemoveError, Rules, check_root, check_root_for, children, remove_in_mount, remove_under, strictly_under};
+pub(crate) use guard::delete_whole_folder;
+pub use guard::{
+    GOING, RemoveError, Rules, before_going, check_root, check_root_for, children, going, is_going, remove_in_mount, remove_rests,
+    remove_under, rests, strictly_under,
+};
 
 /// The longest the walk for nested repositories runs for one folder.
 pub const WALK_LIMIT: Duration = Duration::from_secs(300);
@@ -83,13 +91,14 @@ pub fn check_limited(path: &Path, roots: &[PathBuf], processes: ProcessFolders, 
     }
     let repos = find_repos(&real, limit, entries, &std::fs::DirEntry::file_type)?;
     for r in &repos {
-        if test_tmp && paddock_env::test_fixture::is_marked(&r.path) {
+        // The kit marks what has a checkout. In a test's own folder a repository without one is the other end of such a fixture.
+        if test_tmp && (r.kind == RepoKind::Bare || paddock_env::test_fixture::is_marked(&r.path)) {
             continue;
         }
         repo_proof(r, &real)?;
     }
     Ok(Proof {
-        linked_worktree: repos.iter().any(|r| r.linked && r.path == real),
+        linked_worktree: repos.iter().any(|r| r.kind == RepoKind::Linked && r.path == real),
         repos: repos.into_iter().map(|r| r.path).collect(),
     })
 }
@@ -114,8 +123,8 @@ fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<Pat
     let real = winpath::real_verbatim(path).map_err(|e| format!("its real path cannot be resolved ({e})"))?;
     let parent_real = path
         .parent()
-        .and_then(|p| winpath::real_verbatim(p).ok())
-        .ok_or_else(|| "its parent cannot be resolved".to_string())?;
+        .ok_or_else(|| "it has no parent folder".to_string())
+        .and_then(|p| winpath::real_verbatim(p).map_err(|e| format!("its parent cannot be resolved ({e})")))?;
     if real.parent() != Some(parent_real.as_path()) || real.file_name() != path.file_name() {
         return Err(format!(
             "its real path is another one: {} (a symlink on the way, or another spelling)",
@@ -134,15 +143,29 @@ fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<Pat
         None | Some((_, There::No)) => None,
     };
     let home = home_real.as_deref().or(home);
+    let mut unread = Vec::new();
     let allowed = roots
         .iter()
-        .filter_map(|r| winpath::real_verbatim(r).ok())
+        .filter_map(|r| match there(winpath::real_verbatim(r)) {
+            There::Yes(real) => Some(real),
+            There::No => None,
+            There::NotKnown(e) => {
+                unread.push(format!("{} ({e})", r.display()));
+                None
+            }
+        })
         // The same root and containment rules as `remove_under`: a root that is a drive root, a top-level folder or the home folder
         // (or above it) allows nothing, and names and drive letters compare without case where the file system does.
         .filter(|r| check_root(r, home).is_ok())
         .any(|r| strictly_under(&r, &real, Rules::host()) == Ok(true));
     if !allowed {
-        return Err("it is not strictly below an allowed root".into());
+        return Err(match &unread[..] {
+            [] => "it is not strictly below an allowed root".into(),
+            unread => format!(
+                "it is not strictly below an allowed root that can be read; not read: {}. Give this user the right to look there, or delete it by hand",
+                unread.join(", ")
+            ),
+        });
     }
     Ok(real)
 }
@@ -151,11 +174,20 @@ fn under_root(path: &Path, roots: &[PathBuf], home: Option<&Path>) -> Result<Pat
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct RepoDir {
     path: PathBuf,
-    /// Its `.git` is a file: a linked worktree.
-    linked: bool,
+    kind: RepoKind,
 }
 
-/// Every folder at or below `dir` that holds a `.git` entry. Symlinks are not followed and `.git` folders are not entered; a
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RepoKind {
+    /// Its `.git` is a folder.
+    Full,
+    /// Its `.git` is a file: a linked worktree.
+    Linked,
+    /// It has no checkout: it is itself what a `.git` folder is.
+    Bare,
+}
+
+/// Every folder at or below `dir` that holds a `.git` entry, or the three entries that make git call it a repository. Symlinks are not followed and `.git` folders are not entered; a
 /// walk that runs out of time or entries, or meets something it cannot look at, is a refusal. `kind` says what an entry is (a test's own
 /// one fails).
 fn find_repos(
@@ -177,6 +209,7 @@ fn find_repos(
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         let entries = std::fs::read_dir(&d).map_err(|e| unread(&d, "cannot be read", e))?;
+        let mut parts = 0;
         for entry in entries {
             let entry = entry.map_err(|e| unread(&d, "cannot be listed", e))?;
             seen += 1;
@@ -188,13 +221,20 @@ fn find_repos(
             if entry.file_name() == ".git" {
                 repos.push(RepoDir {
                     path: d.clone(),
-                    linked: kind.is_file(),
+                    kind: if kind.is_file() { RepoKind::Linked } else { RepoKind::Full },
                 });
                 continue;
             }
+            parts += u8::from(["HEAD", "objects", "refs"].iter().any(|name| entry.file_name() == *name));
             if kind.is_dir() {
                 stack.push(p);
             }
+        }
+        if parts == 3 {
+            repos.push(RepoDir {
+                path: d,
+                kind: RepoKind::Bare,
+            });
         }
     }
     repos.sort();
@@ -205,10 +245,114 @@ fn git_fail(repo: &Path, what: &str, e: impl std::fmt::Display) -> Refusal {
     format!("git could not say whether {} has {what} ({e})", repo.display())
 }
 
-/// The proof for one repository or worktree: clean, no stash, a remote, nothing unpushed; a linked worktree is also unlocked and
-/// unclaimed.
+/// What git's own refusal to remove the worktree `top` does not see: a file that git was told not to look at, work that git keeps for this one
+/// worktree ([`own_work`]), and a repository in an ignored folder. The one removal of a worktree asks this ([`crate::worktree::pool::remove`]).
+///
+/// A repository inside that has all of its git in that folder keeps the worktree, whatever is in it: its list of what a remote has is only what
+/// it heard last, and it goes with the folder. A worktree of another repository leaves its git there, and is asked the same as `top` is.
+pub(crate) fn hidden_work(top: &Path) -> Result<(), Refusal> {
+    let git = git_at(top);
+    let changed = git
+        .told_not_to_look(&[], &[])
+        .map_err(|e| git_fail(top, "files that git's index does not tell of", e))?;
+    if let Some(first) = changed.first() {
+        let next = if first.starts_with("??") {
+            "Commit it, or delete it when nobody needs it, and run this again"
+        } else if first.starts_with(crate::git::OTHER_BYTES) {
+            "It holds something that git changes or drops when it stores the file (a filter, or the kind of line ends). Copy what you need of it \
+             to another place. Then write it as it is stored, with `git cat-file blob HEAD:<file> > <file>` (on Windows in Git Bash) and `git add <file>`, and run this again"
+        } else {
+            "Tell git to look again with `git update-index --no-assume-unchanged --no-skip-worktree <file>`. Then commit it, or put the old \
+             content back with `git restore <file>`, and run this again"
+        };
+        return Err(format!(
+            "{} file(s) in it are in no commit, though git was told not to look or didn't name them: {}. {next}",
+            changed.len(),
+            first.trim()
+        ));
+    }
+    // HEAD is asked by the callers: `worktree drop --kept-in` may let it go.
+    own_work(&git, &[]).map_err(|e| git_say(top, e))?;
+    for repo in find_repos(top, WALK_LIMIT, WALK_ENTRIES, &std::fs::DirEntry::file_type)? {
+        // A test's own repository says so itself.
+        if repo.path == top || paddock_env::test_fixture::is_marked(&repo.path) {
+            continue;
+        }
+        if repo.kind != RepoKind::Linked {
+            return Err(format!(
+                "{} is a git repository of its own, and it would go with the worktree. Look at it: move it away, or delete it when nobody needs it, \
+                 and run this again",
+                repo.path.display()
+            ));
+        }
+        repo_proof(&repo, top)?;
+    }
+    Ok(())
+}
+
+/// Why [`own_work`] or [`on_a_remote`] is not proven.
+enum Own {
+    /// This is there.
+    Work(String),
+    /// Git could not say it.
+    NotKnown(&'static str, String),
+}
+
+fn git_say(repo: &Path, why: Own) -> Refusal {
+    match why {
+        Own::Work(what) => what,
+        Own::NotKnown(what, e) => git_fail(repo, what, e),
+    }
+}
+
+/// What git keeps for one worktree and deletes with it: an operation that is not finished, and the names under refs/bisect and refs/worktree.
+/// `and` names further commits that must be on a remote.
+fn own_work(git: &crate::git::Git, and: &[&str]) -> Result<(), Own> {
+    let dir = git
+        .without_a_word(&["rev-parse", "--absolute-git-dir"])
+        .map_err(|e| Own::NotKnown("an unfinished operation", e.to_string()))?;
+    let unfinished = crate::worktree::git::unfinished_in(Path::new(dir.trim_end_matches(['\r', '\n'])));
+    if let Some(what) = unfinished.map_err(|e| Own::NotKnown("an unfinished operation", e))? {
+        return Err(Own::Work(format!(
+            "a {what} is unfinished in it; finish it, or end it with `git {what} --abort`"
+        )));
+    }
+    on_a_remote(
+        git,
+        &["refs/bisect", "refs/worktree"],
+        &[and, &["--glob=refs/bisect", "--glob=refs/worktree"]].concat(),
+    )
+}
+
+/// Whether every ref below `names` (none given: every ref) leads to a commit, and every one of `commits` is on a remote, as far as this
+/// repository has heard.
+fn on_a_remote(git: &crate::git::Git, names: &[&str], commits: &[&str]) -> Result<(), Own> {
+    let ask = ["for-each-ref", "--format=%(refname) %(objecttype) %(*objecttype)"];
+    let refs = git
+        .without_a_word(&[&ask, names].concat())
+        .map_err(|e| Own::NotKnown("names that lead nowhere", e.to_string()))?;
+    // Git counts only commits below, so a name for anything else would be left out without a word.
+    let leads_to_a_commit = |r: &&str| matches!(r.split(' ').skip(1).collect::<Vec<_>>()[..], ["commit", ""] | ["tag", "commit"]);
+    if let Some(other) = refs.lines().find(|r| !leads_to_a_commit(r)) {
+        let name = other.split(' ').next().unwrap_or(other);
+        return Err(Own::Work(format!(
+            "its {name} names no commit, so whether that is pushed is not known"
+        )));
+    }
+    let ahead = git
+        .without_a_word(&[&["rev-list", "--count"], commits, &["--not", "--remotes"]].concat())
+        .map_err(|e| Own::NotKnown("unpushed commits", e.to_string()))?;
+    match ahead.trim().parse::<u64>() {
+        Ok(0) => Ok(()),
+        Ok(n) => Err(Own::Work(format!("it has {n} commit(s) that are on no remote"))),
+        Err(_) => Err(Own::Work("git's count of unpushed commits was not a number".into())),
+    }
+}
+
+/// The proof for one repository or worktree: clean, no stash, a remote, and HEAD and every ref on it; a linked worktree is also unlocked and
+/// unclaimed. "On a remote" is what the repository heard last. Not seen: a commit that only git's own diary (the reflog) still names.
 fn repo_proof(repo: &RepoDir, top: &Path) -> Result<(), Refusal> {
-    let (repo_dir, linked) = (repo.path.as_path(), repo.linked);
+    let (repo_dir, linked) = (repo.path.as_path(), repo.kind == RepoKind::Linked);
     let git = git_at(repo_dir);
     let named = |m: &str| {
         format!(
@@ -220,18 +364,15 @@ fn repo_proof(repo: &RepoDir, top: &Path) -> Result<(), Refusal> {
             }
         )
     };
+    if repo.kind == RepoKind::Bare {
+        return Err(named(
+            "it is a git repository without a checkout, so whether all of it is pushed is not known; look at it, and delete it yourself when nobody needs it",
+        ));
+    }
     let status = git
-        .text(&[
-            "--no-optional-locks",
-            "status",
-            "--porcelain",
-            "--untracked-files=normal",
-            "--",
-            ".",
-            &format!(":(exclude){}", record::FILE),
-        ])
+        .work_a_delete_takes(&["--", ".", &format!(":(exclude){}", record::FILE)])
         .map_err(|e| named(&git_fail(repo_dir, "uncommitted work", e)))?;
-    if !status.trim().is_empty() {
+    if !status.is_empty() {
         return Err(named("it holds uncommitted or untracked files"));
     }
     let stash = git.object_id("refs/stash").map_err(|e| named(&git_fail(repo_dir, "a stash", e)))?;
@@ -239,21 +380,18 @@ fn repo_proof(repo: &RepoDir, top: &Path) -> Result<(), Refusal> {
         return Err(named("it holds a stash"));
     }
     let remotes = git
-        .text(&["for-each-ref", "--format=%(refname)", "refs/remotes"])
+        .without_a_word(&["for-each-ref", "--format=%(refname)", "refs/remotes"])
         .map_err(|e| named(&git_fail(repo_dir, "a remote", e)))?;
     if remotes.trim().is_empty() {
         return Err(named("it has no remote branch, so nothing in it is known to be pushed"));
     }
-    // A linked worktree shares its branches with the primary: only its HEAD is its own. A full repository answers for all its branches.
-    let scope = if linked { "HEAD" } else { "--branches" };
-    let ahead = git
-        .text(&["rev-list", "--count", scope, "--not", "--remotes"])
-        .map_err(|e| named(&git_fail(repo_dir, "unpushed commits", e)))?;
-    match ahead.trim().parse::<u64>() {
-        Ok(0) => {}
-        Ok(n) => return Err(named(&format!("it has {n} commit(s) that are on no remote"))),
-        Err(_) => return Err(named("git's count of unpushed commits was not a number")),
-    }
+    // A full repository answers for all it has; a linked worktree shares the rest with its primary.
+    let all = if linked {
+        own_work(&git, &["HEAD"])
+    } else {
+        on_a_remote(&git, &[], &["--all"])
+    };
+    all.map_err(|e| named(&git_say(repo_dir, e)))?;
     if linked {
         let repo = Repo::discover(repo_dir).map_err(|e| named(&git_fail(repo_dir, "its repository", e)))?;
         let me = key(repo_dir);
@@ -300,11 +438,11 @@ pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) ->
         let repo = Repo::discover(path).map_err(|e| format!("its repository cannot be found ({e})"))?;
         let k = key(path);
         let _lane = crate::worktree::pool::remove(&repo, &k, None).map_err(|e| e.0)?;
-        if let Some(warning) = forget_owner(&repo.common_dir, &k) {
+        if let Some(warning) = OwnerStore::open(&repo.common_dir).forget(&k) {
             eprintln!("{warning}");
         }
     } else {
-        delete_folder(path).map_err(|e| format!("it could not be removed: {e}"))?;
+        guard::delete_whole_folder(path).map_err(|e| format!("it could not be removed: {e}"))?;
     }
     Ok(Removed {
         path: path.to_path_buf(),
@@ -315,6 +453,9 @@ pub fn remove_with(path: &Path, roots: &[PathBuf], processes: ProcessFolders) ->
 /// The one `remove_dir_all` in the code of `tools/`: it asks [`only_a_tests_own`] itself, so no caller can forget to. The audit
 /// `tests/it/safe_remove_lint.rs` refuses another one, and names what it does not see (scripts, `git clean`, the shared crates). What the
 /// folder is, the caller has asked before.
+///
+/// It deletes where the folder is, so one that is stopped leaves half of it under its name. That is right only for a folder nobody else ever
+/// reads; the audit lists these callers. Everything else goes through [`remove_under`] or [`remove`].
 pub(crate) fn delete_folder(path: &Path) -> std::io::Result<()> {
     only_a_tests_own(path).map_err(std::io::Error::other)?;
     std::fs::remove_dir_all(path)
@@ -324,32 +465,42 @@ pub(crate) fn delete_folder(path: &Path) -> std::io::Result<()> {
 /// real worktrees for its own (all were put back). Every removal asks this right before it deletes, in the tests of this crate and in each
 /// program that a test starts ([`crate::ci_server::under_test`]); outside a test run it allows everything.
 pub(crate) fn only_a_tests_own(path: &Path) -> Result<(), Refusal> {
-    let env = |k: &str| std::env::var(k).ok();
+    let env = crate::process_env::var;
     if !crate::ci_server::under_test(&env) {
         return Ok(());
     }
     // A started program has a temp folder of its own; the one of its test, around it, is named to git by the kit (`TestCommand`).
     let of_the_test = env(crate::ci_server::TEST_RUN_VAR).and_then(|_| env("GIT_CEILING_DIRECTORIES"));
-    // The nearest folder that is there: a path of a test may name one that is not.
-    let around = path.ancestors().skip(1).find_map(|p| winpath::real(p).ok());
+    // The nearest folder that is there: a path of a test may name one that is not. One that can't be looked at may be a link to elsewhere.
+    let mut around = None;
+    for p in path.ancestors().skip(1) {
+        match there(winpath::real(p)) {
+            There::Yes(real) => {
+                around = Some(real);
+                break;
+            }
+            There::No => {}
+            // It lies below a file, so it is not there either.
+            There::NotKnown(e) if e.kind() == std::io::ErrorKind::NotADirectory => {}
+            There::NotKnown(e) => {
+                return Err(format!(
+                    "where {} really is is not known ({e}), and this is a test run, which deletes only below the temp folder",
+                    p.display()
+                ));
+            }
+        }
+    }
     #[expect(clippy::disallowed_methods, reason = "the temporary folder is the place this guard compares with")]
     let temp = winpath::real(&std::env::temp_dir()).map_err(|e| format!("the temp folder cannot be resolved ({e})"))?;
     // Only when it is around the program's own: a person may have set that variable for git, to a folder of the machine.
     let of_the_test = of_the_test
+        // conformance: dropped-error — without it only the program's own temp folder counts, which allows less
         .and_then(|t| winpath::real(Path::new(&t)).ok())
         .filter(|t| temp.starts_with(t));
     if around.is_some_and(|p| p.starts_with(&temp) || of_the_test.is_some_and(|t| p.starts_with(t))) {
         return Ok(());
     }
     Err(format!("{} is outside the temp folder, and this is a test run", path.display()))
-}
-
-/// Drops the removed worktree's entry from the owner map. A map that cannot be updated leaves a stale entry behind, which
-/// is returned as the `::warning::` line to print (the removal itself already happened).
-fn forget_owner(common_dir: &Path, key: &str) -> Option<String> {
-    OwnerStore::open(common_dir).update(|m| m.remove(key)).err().map(|e| {
-        format!("::warning::the worktree {key} was removed but its owner-map entry could not be dropped ({e}); `./dev worktree list` shows it until the map is repaired")
-    })
 }
 
 #[cfg(test)]
@@ -411,9 +562,11 @@ mod tests {
         says(only_a_tests_own(&outside).unwrap_err());
         says(remove_with(&outside, &roots, Ok(vec![])).unwrap_err());
         says(remove_under(&roots[0], &outside, None).unwrap_err().to_string());
+        says(whole::delete_whole(&outside, &roots[0].join("going")).unwrap_err().to_string());
         let repo = Repo {
             common_dir: outside.join(".git"),
             primary: outside.clone(),
+            look: None,
         };
         let worktree = crate::worktree::pool::remove(&repo, &outside.display().to_string(), None);
         says(worktree.err().expect("no worktree is removed").0);
@@ -454,6 +607,40 @@ mod tests {
         assert!(paddock_testkit::path::is_dir(&outside) && paddock_testkit::path::is_dir(&root));
     }
 
+    /// A root that can't be resolved (a name with a zero byte, for root too) allows nothing and is named; another one still allows its own.
+    #[test]
+    fn a_root_that_cannot_be_resolved_is_named_and_hides_no_other() {
+        let (d, root) = setup();
+        let unread = PathBuf::from("a\0b");
+        assert!(
+            matches!(there(winpath::real_verbatim(&unread)), There::NotKnown(_)),
+            "the look fails here"
+        );
+        let inside = recorded(&root, "build");
+        assert!(under_root(&inside, &[unread.clone(), root], None).is_ok());
+        let outside = recorded(d.path(), "elsewhere");
+        let why = under_root(&outside, &[unread], None).unwrap_err();
+        assert!(why.contains("allowed root") && why.contains("a\0b"), "{why}");
+    }
+
+    /// A folder on the way that can't be looked at may be a link to somebody's folder: a test run doesn't go by the one above it.
+    #[test]
+    fn a_test_deletes_nothing_behind_a_folder_that_cannot_be_looked_at() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(
+            only_a_tests_own(&d.path().join("not-made/x")).is_ok(),
+            "one that isn't there is no danger"
+        );
+        std::fs::write(d.path().join("file"), "").unwrap();
+        assert_eq!(
+            only_a_tests_own(&d.path().join("file/not/x")),
+            Ok(()),
+            "nothing is there below a file either"
+        );
+        let why = only_a_tests_own(&d.path().join("a\0b/x")).unwrap_err();
+        assert!(why.contains("is not known"), "{why}");
+    }
+
     #[test]
     fn a_root_that_is_a_drive_root_or_the_home_folder_or_above_it_allows_nothing() {
         let (d, root) = setup();
@@ -475,6 +662,102 @@ mod tests {
             r(std::slice::from_ref(&root), Some(Path::new("/elsewhere/home"))).is_ok(),
             "a home folder elsewhere"
         );
+    }
+
+    /// What git, the list of claims and the folder themselves can't answer is no proof. Only the questions are asked: nothing is deleted.
+    #[test]
+    fn a_repository_of_which_a_question_has_no_answer_is_not_proven() {
+        let (d, root) = setup();
+        let git = |dir: &Path, args: &[&str]| {
+            let out = crate::git_env::git().args(args).current_dir(dir).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let asked = |p: &Path| check_with(p, &roots(&d), Ok(vec![]));
+        let (repo, linked) = (recorded(&root, "repo"), root.join("linked"));
+        git(&repo, &["init", "-q", "-b", "main"]);
+        let id = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        git(&repo, &[&id[..], &["commit", "-q", "--allow-empty", "-m", "chore: base"]].concat());
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&repo, &["worktree", "add", "-q", "--detach", linked.to_str().unwrap()]);
+        recorded(&root, "linked");
+        let dot = repo.join(".git");
+        assert!(asked(&linked).is_ok(), "{:?}", asked(&linked));
+        for (p, file, text, words) in [
+            (&repo, dot.join("index"), "junk", "has uncommitted work"),
+            (&repo, dot.join("refs/stash"), "", "has a stash"),
+            (
+                &repo,
+                dot.join("refs/heads/broken"),
+                "1111111111111111111111111111111111111111\n",
+                "has names that lead nowhere",
+            ),
+            (&linked, OwnerStore::open(&dot).file(), "{", "the owner map cannot be read"),
+        ] {
+            let before = std::fs::read(&file).ok();
+            std::fs::write(&file, text).unwrap();
+            let why = asked(p).unwrap_err();
+            assert!(why.contains(words), "{words}: {why}");
+            match before {
+                Some(text) => std::fs::write(&file, text).unwrap(),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+            assert!(asked(p).is_ok(), "{words}: {:?}", asked(p));
+        }
+    }
+
+    /// Git calls a changed file unchanged when it was told not to look at it. Nothing is deleted here, only asked.
+    #[test]
+    fn a_changed_file_that_git_was_told_not_to_look_at_is_uncommitted_work() {
+        let (d, root) = setup();
+        let repo = recorded(&root, "repo");
+        let git = |args: &[&str]| {
+            let id = [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            let out = crate::git_env::git().args(id).args(args).current_dir(&repo).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a"), "a").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-q", "-m", "chore: base"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["update-index", "--assume-unchanged", "a"]);
+        let asked = || check_with(&repo, &roots(&d), Ok(vec![]));
+        assert!(asked().is_ok(), "{:?}", asked());
+        std::fs::write(repo.join("a"), "the only copy").unwrap();
+        assert!(!git(&["status", "--porcelain"]).contains(" a"), "the control: git names no change");
+        assert_eq!(asked().unwrap_err(), "it holds uncommitted or untracked files");
+    }
+
+    /// A repository may be in the part that can't be read.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_of_which_a_part_cannot_be_read_is_not_proven() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+        }
+        let (d, root) = setup();
+        let p = recorded(&root, "x");
+        std::fs::create_dir(p.join("secret")).unwrap();
+        let shut = paddock_testkit::shut_folder(&p.join("secret"), 0o000);
+        let why = check_with(&p, &roots(&d), Ok(vec![])).unwrap_err();
+        drop(shut);
+        assert!(why.contains("whether a git repository is in it is not known"), "{why}");
+        assert!(check_with(&p, &roots(&d), Ok(vec![])).is_ok());
     }
 
     #[test]
@@ -534,9 +817,15 @@ mod tests {
         std::fs::create_dir_all(root.join("a/b/c/.git")).unwrap();
         std::fs::create_dir_all(root.join("a/x")).unwrap();
         std::fs::write(root.join("a/x/.git"), "gitdir: /nowhere").unwrap();
+        for (folder, names) in [("bare", &["HEAD", "objects", "refs"][..]), ("no-repo", &["HEAD", "objects"])] {
+            for name in names {
+                std::fs::create_dir_all(root.join(folder).join(name)).unwrap();
+            }
+        }
         let found = find_repos(&root, WALK_LIMIT, WALK_ENTRIES, &std::fs::DirEntry::file_type).unwrap();
-        let found: Vec<_> = found.into_iter().map(|r| (r.path, r.linked)).collect();
-        assert_eq!(found, [(root.join("a/b/c"), false), (root.join("a/x"), true)]);
+        let found: Vec<_> = found.into_iter().map(|r| (r.path, r.kind)).collect();
+        let want = [("a/b/c", RepoKind::Full), ("a/x", RepoKind::Linked), ("bare", RepoKind::Bare)];
+        assert_eq!(found, want.map(|(path, kind)| (root.join(path), kind)));
     }
 
     /// An entry whose kind cannot be read may be a folder with a repository in it, and a `.git` of unknown kind may be a linked worktree's:
@@ -571,10 +860,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let not_a_folder = d.path().join("file");
         std::fs::write(&not_a_folder, b"x").unwrap();
-        let w = forget_owner(&not_a_folder, "/some/worktree").expect("a warning");
+        let w = OwnerStore::open(&not_a_folder).forget("/some/worktree").expect("a warning");
         assert!(w.starts_with("::warning::"), "{w}");
         assert!(w.contains("/some/worktree"), "{w}");
-        assert!(forget_owner(d.path(), "/some/worktree").is_none());
+        assert!(OwnerStore::open(d.path()).forget("/some/worktree").is_none());
     }
 
     /// Lines of a source file's TEST code (its `#[cfg(test)]` items, read item by item) that call the real process scan: `real_process_folders`, or

@@ -4,7 +4,7 @@
 use super::*;
 use crate::ci_runs::testutil::Fake;
 use paddock_run::capture::{Keep, RunEnd, RunLog};
-use paddock_testkit::git_fixture::{LF_CONFIG, copy_tree, template_with};
+use paddock_testkit::git_fixture::{REPO_CONFIG, copy_tree, template_with};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Stdio;
@@ -77,7 +77,7 @@ fn by_hand(inputs: &str) -> String {
 fn repository(dir: &Path, _: &Path, inputs: &[&str]) {
     git(dir, &["init", "-q", "-b", "main"], "");
     let mut config = std::fs::read_to_string(dir.join(".git/config")).unwrap();
-    config.push_str(LF_CONFIG);
+    config.push_str(REPO_CONFIG);
     config.push_str("[user]\n\tname = Ann Tide\n\temail = ann@example.invalid\n");
     std::fs::write(dir.join(".git/config"), config).unwrap();
     let secs: i64 = inputs[0].parse().unwrap();
@@ -229,7 +229,6 @@ impl World {
                 "steps": [{"name": "Test", "status": "completed", "conclusion": "failure", "started_at": made, "completed_at": at(noon() - HOUR + 60_000_000)}],
             });
             f.json(&format!("{API}/runs/{run}/jobs?limit=50&page=1"), json!({"total_count": 1, "jobs": [job]}));
-            f.json(&format!("{API}/runs/{run}/artifacts"), json!({"artifacts": []}));
             f.log(run * 10, log);
         });
     }
@@ -244,7 +243,13 @@ impl World {
             elapsed: &|| Duration::ZERO,
         };
         let now = Now::read(&paddock_env::clock::SystemClock).unwrap();
-        Place::new(Repo::discover(&self.root).unwrap(), self.files.clone(), server, now, vars)
+        Place::new(
+            Repo::discover(&self.root).unwrap(),
+            self.files.clone(),
+            server,
+            now,
+            vars.into_iter().map(|(name, value)| (name.into(), value.into())),
+        )
     }
 
     fn log(&self, stamp: &str) -> RunLog {
@@ -313,14 +318,22 @@ fn everything_is_read_from_its_own_source() {
         ("ci.yml", &facts::Place::Branch("feat/leap".into()), noon() - HOUR)
     );
     assert_eq!(f.lengths.len(), 4);
-    assert_eq!(f.lengths[&9007], Ok(10 * 60_000_000));
+    assert_eq!(f.lengths[&9007], Ok(60_000_000), "of its jobs");
+    assert_eq!(f.lengths[&9006], Err("the server has no jobs of it".into()));
     let asked = w.server.0.lock().unwrap().requested().to_vec();
     let lists = asked.iter().filter(|u| u.contains("/jobs?status=failure")).count();
     assert_eq!(lists, 1, "\"seen before\" uses the list that is there: {asked:#?}");
     let job = &f.errors[&9007].as_ref().unwrap().jobs[0];
     assert_eq!((job.name.as_str(), job.step.as_ref().unwrap().as_str()), ("crates", "Test"));
     assert_eq!(job.failed, ["tides it::rises".into()]);
-    assert!(job.seen_before.as_ref().unwrap().as_str().starts_with("seen before: "), "{job:?}");
+    assert!(
+        job.seen_before
+            .as_ref()
+            .unwrap()
+            .as_str()
+            .starts_with("Whether it was seen before is not known: "),
+        "{job:?}"
+    );
     assert_eq!(job.cause, Cause::NoFaultFound);
     let m = &f.mentions[&9007];
     assert_eq!((m.entries.as_slice(), m.notes.as_slice()), (&[2][..], &["notes/2.md".into()][..]));
@@ -346,7 +359,7 @@ fn a_source_that_fails_gives_its_reason_and_empties_no_other() {
     let mut w = world();
     w.token = Err("no token here".into());
     let f = w.facts();
-    let why = |e: Safe| e.as_str().to_string();
+    let why = |e: Shown| e.as_str().to_string();
     for (what, said) in [
         ("runs", f.runs.map(drop).map_err(why)),
         ("going", f.going.map(drop).map_err(why)),
@@ -411,7 +424,7 @@ fn a_server_that_answers_half_gives_that_half() {
     // What nobody could read shows no fault, and also not that there was none.
     w.server.change(|f| f.forget_log(90070));
     let without = w.facts().errors[&9007].clone().unwrap().jobs.remove(0);
-    let why: Safe = "the server has no log of it".into();
+    let why: Shown = "the server has no log of it".into();
     assert_eq!((without.error, without.cause), (Err(why.clone()), Cause::NotKnown(why)));
     let job = &f.errors[&9007].as_ref().unwrap().jobs[0];
     assert!(job.error.as_ref().unwrap().as_str().contains("it broke"), "{job:?}");
@@ -805,7 +818,7 @@ fn a_command_that_ended_while_the_logs_were_read_is_no_command_without_an_end() 
         quiet_max_secs: None,
         held_secs: None,
     };
-    log.finish(&Safe::default(), &end);
+    log.finish(&paddock_run::safe::Safe::default(), &end);
     let look = watch::Watcher::default().look(&w.files.runs);
     let today = today(&w.place([]), logs, &look);
     assert_eq!((today.ended, today.no_end, today.unread), (1, 0, vec![]));
@@ -854,16 +867,10 @@ fn a_token_reaches_no_fact() {
 }
 
 #[test]
-fn a_text_is_one_line_masked_and_then_cut() {
+fn a_text_hides_the_token_and_what_a_variable_calls_secret() {
     let w = world();
     let place = w.place([("MY_PASSWORD".to_string(), "correct horse".to_string())]);
-    assert_eq!(place.safe("a\n\u{1b}[1mb\u{1b}[0m\u{7}\u{202e}c\td").as_str(), "a bc d");
-    assert_eq!(place.safe("with correct horse in it").as_str(), "with *** in it");
-    let long = format!("{} {TOKEN}", "x".repeat(WIDE - 11));
-    let cut = place.safe(&long);
-    assert!(cut.as_str().ends_with(" ***"), "{cut}");
-    let cut = place.safe(&"y".repeat(1000));
-    assert!(cut.as_str().ends_with("y…") && cut.as_str().chars().count() == WIDE, "{cut}");
+    assert_eq!(place.safe(&format!("{TOKEN} and correct horse")).as_str(), "*** and ***");
 }
 
 /// Every file with its content, and what git says: the read leaves the repository as it was.
@@ -926,7 +933,7 @@ fn the_commands_of_the_day_are_counted_by_how_their_logs_end() {
         quiet_max_secs: None,
         held_secs: None,
     };
-    let said = Safe::default();
+    let said = paddock_run::safe::Safe::default();
     // One minute before the local day began.
     w.log("20261224T155900.000Z").finish(&said, &end(1, false));
     w.log("20261224T160000.000Z").finish(&said, &end(0, false));
@@ -981,9 +988,23 @@ fn a_landing_says_how_it_ended_how_long_it_took_and_which_run_counted() {
     std::fs::create_dir(w.files.landings.join("land-20261225113000-6")).unwrap();
     w.runs(&[run(9007, "feat/b", 2, "success")]);
     w.server.change(|f| {
-        let job = |id: u64, runner: &str, end: &str| json!({"id": id, "name": "x", "runner_name": runner, "status": "completed", "conclusion": end});
-        let jobs = [job(1, "a", "success"), job(2, "", "skipped"), job(3, "b", "failure")];
-        f.json(&format!("{API}/runs/9007/jobs?limit=50&page=1"), json!({"total_count": 3, "jobs": jobs}));
+        let time = |minutes: i64| at(noon() - 2 * HOUR + minutes * 60_000_000);
+        let job = |id: u64, name: &str, runner: &str, end: &str, [made, from, to]: [i64; 3]| {
+            json!({"id": id, "name": name, "runner_name": runner, "status": "completed", "conclusion": end,
+                "created_at": time(made), "started_at": time(from), "completed_at": time(to)})
+        };
+        // The last try took ten minutes: "kept" ran in the one before it, and the job of the run's page came after them.
+        let jobs = [
+            job(1, "x", "a", "success", [0, 0, 7]),
+            job(2, "x", "", "skipped", [0, 1, 1]),
+            job(3, "x", "b", "failure", [0, 2, 10]),
+            job(4, "kept", "b", "success", [0, -90, -60]),
+            job(5, "run page", "b", "success", [10, 10, 13]),
+        ];
+        f.json(
+            &format!("{API}/runs/9007/jobs?limit=50&page=1"),
+            json!({"total_count": 5, "jobs": jobs}),
+        );
     });
     let l = w.facts().landings.unwrap();
     let names: Vec<_> = l.ended.iter().map(|l| l.branch.as_str()).collect();
@@ -992,7 +1013,7 @@ fn a_landing_says_how_it_ended_how_long_it_took_and_which_run_counted() {
     let counted = LandingCi {
         run: 9007,
         length: Ok(10 * 60_000_000),
-        jobs: Ok(2),
+        jobs: Ok(3),
     };
     assert_eq!(l.ended[0].ci, Ok(Some(counted)));
     assert_eq!((&l.ended[1].whole, &l.ended[1].ci), (&Ok(60 * 60_000_000), &Ok(None)));
@@ -1003,7 +1024,7 @@ fn a_landing_says_how_it_ended_how_long_it_took_and_which_run_counted() {
     let stopped = why(1).1.unwrap();
     assert_eq!((why(1).0, stopped.0.as_str(), stopped.1.as_str()), ("stopped", "verdict", red));
     assert!(why(2).1.unwrap_err().as_str().contains("gone") && l.ended[2].whole.is_err());
-    let unread: Vec<_> = l.unread.iter().map(Safe::as_str).collect();
+    let unread: Vec<_> = l.unread.iter().map(Shown::as_str).collect();
     assert_eq!(unread.len(), 2, "{unread:?}");
     assert!(unread[0].starts_with("line 2 of land-records.jsonl"), "{unread:?}");
     assert_eq!(unread[1], "land-20261225110000-4: feat/c: no end written");
@@ -1063,7 +1084,7 @@ fn a_landing_that_was_killed_is_named_with_its_branch_and_one_that_ended_is_not(
     write(runs, soon, &[("feat/u", true, None), ("feat/v", false, None)]);
     let f = w.facts();
     let l = f.landings.unwrap();
-    let unread: Vec<_> = l.unread.iter().map(Safe::as_str).collect();
+    let unread: Vec<_> = l.unread.iter().map(Shown::as_str).collect();
     assert_eq!(unread, [format!("{killed}: feat/b: no end written")]);
     assert_eq!(f.landing.unwrap().unwrap().id.as_str(), runs);
     let torn = l.ended.iter().find(|l| l.branch.as_str() == "feat/t").unwrap();
@@ -1140,5 +1161,25 @@ fn a_number_is_mentioned_only_as_a_word_of_its_own() {
         ("", false),
     ] {
         assert_eq!(names(text, "9007"), there, "{text}");
+    }
+}
+
+/// A job that was started again after the list was read leaves the run open: its length is not that of the others.
+#[test]
+fn a_run_with_an_open_job_has_no_length() {
+    let job = |started, completed, conclusion: &str| JobTimes {
+        conclusion: conclusion.into(),
+        created: Some(1),
+        started,
+        completed,
+        ..JobTimes::default()
+    };
+    let over = job(Some(2), Some(9), "success");
+    assert_eq!(length(std::slice::from_ref(&over)), Ok(7), "control: the job that is over has one");
+    for (open, why) in [
+        (job(Some(4), None, ""), "a job of it still runs"),
+        (job(None, None, ""), "a job of it has not begun"),
+    ] {
+        assert_eq!(length(&[over.clone(), open]), Err(why.into()));
     }
 }

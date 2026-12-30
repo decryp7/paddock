@@ -143,7 +143,7 @@ today), taken at merge**:
 - **No wall-clock assertions in unit tests.** Speed belongs in the benchmarks (`paddock-bench`, `debrief-bench.yml`);
   tests count items or advance a `FakeClock`. C30 already finds them; it becomes strict for files without a waiver (below).
 
-### 2. One conformance check over every test: C38 "Portable tests"
+### 2. One conformance check over every test: C38 "Portable tests" (dropped on 11 November 2026, not built)
 
 `conformance/src/checks/C38-portable-tests.mjs`, rule 40. It reuses C30's masking of comments and literals.
 

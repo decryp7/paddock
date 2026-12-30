@@ -318,7 +318,7 @@ fn build_a_real_store_worker_killed_over_and_over_is_quarantined_then_repair_res
     // First: without the worker or libduckdb this measures nothing (not measured, or a failure in CI), before any setup is paid.
     let Some(exe) = built_store_worker() else { return };
     let app = test_app_with_commands(None);
-    let health = app.state::<Arc<Health>>().inner().clone();
+    let health = app.state::<Arc<Health>>().clone();
     // A real worker process, started from this build tree and supervised like the app's.
     let tmp = crate::test_support::TempDir::new("health-real-worker");
     // The worker is freshly built: its first run is paid here (macOS holds it for far longer than the product's 15 s window), and

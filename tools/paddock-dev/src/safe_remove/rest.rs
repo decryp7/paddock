@@ -8,7 +8,7 @@
 //! swapped for a link while it runs. That needs a program of the same user that knows a name made moments ago, and such a program could
 //! delete the files itself. Another volume in the folder has kept it before anything was moved ([`super::leftover`]).
 
-use super::{RemoveError, remove_under};
+use super::{RemoveError, guard::remove_moved};
 use std::path::{Path, PathBuf};
 
 /// The most entries a message names; it counts the others.
@@ -47,7 +47,7 @@ impl Away {
     pub(super) fn delete(&self, root: &Path, home: Option<&Path>, step: &dyn Fn(&Path)) -> Result<(), String> {
         for p in [self.parts(), self.0.clone()] {
             step(&p);
-            match remove_under(root, &p, home) {
+            match remove_moved(root, &p, home) {
                 Ok(_) => {}
                 Err(RemoveError::Refused(why)) => return Err(format!("{why}. The rest is in {}", self.0.display())),
                 Err(RemoveError::Failed(why)) => self.go_on(&p, &why)?,
@@ -56,7 +56,7 @@ impl Away {
         Ok(())
     }
 
-    /// The second pass over `p`, which `remove_under` has just allowed.
+    /// The second pass over `p`, which `remove_moved` has just allowed.
     #[cfg(unix)]
     fn go_on(&self, p: &Path, _first: &str) -> Result<(), String> {
         super::only_a_tests_own(p)?;

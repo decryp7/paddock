@@ -8,13 +8,15 @@
 use super::landing_events::{self, LandingSpan};
 use super::log::stamped;
 use super::model::Micros;
+use super::needs::{Declaration, declarations, declared};
 use super::schedule::{self, Cause, Change, Job, Waits, what_if};
+use super::step_begin;
 use super::worklog::{self, Kinds};
-use crate::ci_runs::client::{Client, ListedJob, RunInfo};
+use crate::ci_runs::client::{Client, ListedJob, RunInfo, is_page_job};
 use crate::looked::Looked;
 use crate::run_settings::Settings;
-use paddock_ci_config::jobs::runner_jobs;
 use paddock_cli::outcome::Measured;
+use paddock_env::{There, there};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::Sum;
@@ -31,7 +33,7 @@ pub struct Landing {
     pub branch: String,
     /// Its steps, by their start.
     pub steps: Vec<LandingSpan>,
-    /// The runs it waited on and when it named them.
+    /// The runs it waited on or reused and when it named them.
     pub runs: Vec<(u64, Micros)>,
     /// When main moved; `None` when it did not land.
     pub moved: Option<Micros>,
@@ -50,9 +52,10 @@ impl Landing {
         self.steps.iter().filter_map(|s| s.end).max().unwrap_or_else(|| self.start())
     }
 
-    /// Every run it took, the earlier starts' first.
+    /// Every run it took, each once, the earlier starts' first: a start may use the run that the one before it waited for.
     pub fn all_runs(&self) -> impl Iterator<Item = &(u64, Micros)> {
-        self.earlier.iter().chain(&self.runs)
+        let mut seen = BTreeSet::new();
+        self.earlier.iter().chain(&self.runs).filter(move |(run, _)| seen.insert(*run))
     }
 }
 
@@ -66,10 +69,7 @@ pub fn landings(texts: &[String]) -> (Vec<Landing>, Vec<Landing>) {
         let branches: BTreeSet<&str> = spans.iter().map(|s| s.branch.as_str()).filter(|b| !b.is_empty()).collect();
         for branch in branches {
             let steps: Vec<LandingSpan> = spans.iter().filter(|s| s.branch == branch).cloned().collect();
-            let moved = steps
-                .iter()
-                .find(|s| s.step == "push-main" && s.outcome.as_deref() == Some("ok"))
-                .and_then(|s| s.end);
+            let moved = landing_events::moved(&steps);
             starts.push(Landing {
                 branch: branch.to_string(),
                 runs: runs.iter().filter(|(_, b, _)| b == branch).map(|(r, _, at)| (*r, *at)).collect(),
@@ -99,7 +99,7 @@ pub fn landings(texts: &[String]) -> (Vec<Landing>, Vec<Landing>) {
 pub struct LandingFiles {
     /// The texts of the ones that were read.
     pub texts: Vec<String>,
-    /// The others, by name, and why; a landing may be missing with them.
+    /// The others, by name, and why, and the ones that were read only in part; a landing may be missing with them.
     pub unread: Vec<String>,
 }
 
@@ -114,42 +114,22 @@ pub fn landing_files(land_dir: &Path) -> LandingFiles {
         }
     };
     for folder in folders {
-        match std::fs::read_to_string(folder.path().join("events.clef")) {
-            Ok(text) => out.texts.push(text),
-            Err(e) => out.unread.push(format!("{}: {e}", folder.file_name().to_string_lossy())),
+        match there(std::fs::read_to_string(folder.path().join("events.clef"))) {
+            // A dry run writes no events.
+            There::No => {}
+            There::Yes(text) => {
+                let damaged = landing_events::parse(&text).damaged;
+                if damaged > 0 {
+                    let name = folder.file_name();
+                    out.unread.push(format!("{}: {damaged} of its lines", name.to_string_lossy()));
+                }
+                out.texts.push(text);
+            }
+            There::NotKnown(e) => out.unread.push(format!("{}: {e}", folder.file_name().to_string_lossy())),
         }
     }
     out.unread.sort();
     out
-}
-
-/// What the workflow says of one of its jobs.
-struct Declaration {
-    id: String,
-    name: Regex,
-    /// How much of the name is written out: the more, the surer the match.
-    known: usize,
-    needs: Vec<String>,
-    optional: bool,
-}
-
-static EXPRESSION: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\$\{\{.*?\}\}").ok());
-
-fn declarations(workflow: &str) -> Result<Vec<Declaration>, String> {
-    let jobs = runner_jobs(workflow).map_err(|p| p.first().map_or_else(String::new, |p| p.message.clone()))?;
-    let expression = EXPRESSION.as_ref().ok_or("the pattern of an expression")?;
-    jobs.into_iter()
-        .map(|j| {
-            let words: Vec<String> = expression.split(&j.name).map(regex::escape).collect();
-            Ok(Declaration {
-                name: Regex::new(&format!("^{}$", words.join(".*"))).map_err(|e| e.to_string())?,
-                known: words.iter().map(String::len).sum(),
-                id: j.id,
-                needs: j.needs,
-                optional: j.optional,
-            })
-        })
-        .collect()
 }
 
 /// What a job is beside its times.
@@ -157,7 +137,7 @@ struct About {
     /// Its id in the workflow; empty for a neighbour's.
     id: String,
     /// When each of its steps began, and its name.
-    steps: Vec<(Micros, String)>,
+    steps: step_begin::Worked,
     /// It is green and skipped the step that records test results.
     unrecorded: bool,
 }
@@ -244,6 +224,8 @@ impl World {
             other,
         };
         for (j, past) in executions(&listed) {
+            // The job that makes a run's page held its slot, and is none of the run's own jobs: it stands where it was, as one that is over.
+            let past = past || is_page_job(&j.times.name);
             w.add(j, past, declared.get(&j.run).map(|d| d.as_slice()), &s.record_step);
         }
         w.connect(&declared);
@@ -251,19 +233,19 @@ impl World {
     }
 
     /// Adds a job that ran; one that was skipped, or that waits or runs still, has no place in a schedule.
-    fn add(&mut self, j: &ListedJob, past: bool, declared: Option<&[Declaration]>, record_step: &str) {
+    fn add(&mut self, j: &ListedJob, past: bool, in_file: Option<&[Declaration]>, record_step: &str) {
         let t = &j.times;
         let (Some(pool), Some(start), Some(end)) = (&t.runner, t.started, t.completed) else {
             return;
         };
-        let of = declared.and_then(|d| d.iter().filter(|d| d.name.is_match(&t.name)).max_by_key(|d| d.known));
+        let of = in_file.and_then(|d| declared(d, &t.name));
         self.about.push(About {
             id: of.map_or_else(String::new, |d| d.id.clone()),
-            steps: t.steps.iter().filter_map(|s| Some((s.started?, s.name.clone()))).collect(),
+            steps: step_begin::worked(&t.steps),
             unrecorded: t.conclusion == "success" && t.steps.iter().any(|s| s.name == record_step && s.conclusion == "skipped"),
         });
         // What a neighbour's job waited for is not read, and an earlier attempt is over: both stand where they were.
-        let fixed = past || declared.is_none();
+        let fixed = past || in_file.is_none();
         self.jobs.push(Job {
             id: t.id,
             run: j.run,
@@ -340,14 +322,6 @@ impl World {
             .collect();
         (jobs, kept)
     }
-}
-
-/// The lines with each step's beginning put in, by time.
-fn with_steps(lines: &[(Micros, String)], steps: &[(Micros, String)]) -> Vec<(Micros, String)> {
-    let begun = steps.iter().map(|(at, name)| (*at, format!("{}{name}", worklog::STEP)));
-    let mut out: Vec<(Micros, String)> = begun.chain(lines.iter().cloned()).collect();
-    out.sort_by_key(|(at, _)| *at);
-    out
 }
 
 /// A test's own line: how it ended, its seconds, its package, its name. `SLOW [> 60s]` is a note, not an end.
@@ -578,7 +552,7 @@ impl Logs {
             }
             if chain.contains(&i) {
                 let job = &w.jobs[i];
-                let split = lines.map(|l| worklog::split(&with_steps(&l, &w.about[i].steps), &kinds, job.start, job.end));
+                let split = lines.map(|l| worklog::split(&step_begin::put_in(l, &w.about[i].steps).lines, &kinds, job.start, job.end));
                 out.phases.insert(id, split.into());
             }
         });
@@ -790,12 +764,14 @@ pub fn last(c: &mut Client<'_>, s: &Settings, files: &LandingFiles, n: usize, wi
             }
         })
         .collect();
-    let not_landed = open
+    let mut not_landed: Vec<u64> = open
         .iter()
         .flat_map(|l| &l.runs)
         .filter(|(_, at)| *at >= from)
         .map(|(r, _)| *r)
         .collect();
+    let mut seen = BTreeSet::new();
+    not_landed.retain(|r| seen.insert(*r));
     Ok(Last {
         landings,
         unread: files.unread.clone(),
@@ -837,6 +813,8 @@ pub struct Why {
     pub event: String,
     /// The landing's length, when main moved, and its pieces in order; why not, when no event file names the run.
     pub landing: Measured<(Micros, Option<Micros>, Vec<Piece>)>,
+    /// The landing event files that were not read, or only in part: the landing above may have done more.
+    pub files_not_read: Vec<String>,
     /// The chain, first job first.
     pub chain: Vec<ChainJob>,
     /// The jobs of other runs that held a slot of the last job's machine while it waited.
@@ -854,10 +832,9 @@ pub struct Why {
 }
 
 /// The pieces of a landing between its waits.
-fn pieces(l: &Landing) -> Vec<Piece> {
+pub fn pieces(l: &Landing) -> Vec<Piece> {
     let mut out = Vec::new();
     let mut from = l.start();
-    let mut runs = l.runs.iter();
     let waits = l.steps.iter().filter(|s| s.step == "wait");
     for (n, w) in waits.enumerate() {
         let end = w.end.unwrap_or(w.start);
@@ -865,7 +842,7 @@ fn pieces(l: &Landing) -> Vec<Piece> {
         let round = round
             .filter(|s| s.step == "failed-only-round")
             .map_or("", |_| " (failed-only round)");
-        let run = runs.next().map_or_else(|| "a run".to_string(), |(r, _)| format!("run {r}"));
+        let run = w.on_run.map_or_else(|| "a run".to_string(), |r| format!("run {r}"));
         let before = if n == 0 { "local checks" } else { "dispatch" };
         out.push(Piece {
             name: before.into(),
@@ -1020,6 +997,7 @@ pub fn why(c: &mut Client<'_>, s: &Settings, files: &LandingFiles, run: u64, wit
                 false => Measured::not("this run belongs to an earlier start of the landing, whose steps are not read"),
             },
         ),
+        files_not_read: files.unread.clone(),
         chain,
         held,
         others,

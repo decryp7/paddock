@@ -110,7 +110,7 @@ mod tests {
         let state = dir.path().to_string_lossy().into_owned();
         let get = |k: &str| (k == "DEVKIT_RUN_DIR").then(|| state.clone());
         let (mut cfg, _) = Config::from_env(&get, &Host::none());
-        cfg.secrets = Secrets::of([("SOME_TOKEN".into(), "hush-hush-1234".into())]);
+        cfg.secrets = Secrets::of([("SOME_TOKEN", "hush-hush-1234")]);
         let said = Arc::new(Mutex::new(Vec::<String>::new()));
         let to = Arc::clone(&said);
         let session = crate::boot::session_with(

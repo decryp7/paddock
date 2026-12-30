@@ -1,5 +1,8 @@
 # Manual tests
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build or install from this source. The steps
+> below are for the released version (1.1.0) and stay as the list of what the GPUI version has to show.
+
 What automated tests cannot cover: a real desktop, a real OS service manager, real hardware. Run these before a release on
 each OS you ship, with the release build. Use dummy
 programs (`yes > /dev/null`, `ping -t`, `sleep 1000`) as targets.
@@ -53,6 +56,8 @@ Tart (a clone of the base image), Windows in the unactivated Windows test VM (no
 desktop watermark is expected). The Windows snapshot also holds a second standard account (for 24m) and the VM's
 administrator account (for 24l), each signed in once before the snapshot was taken. Linux is covered by the `.deb` and AppImage checks in rows 1 to 20 and is not part of this plan; its helper is checked on a Linux VM ([helper-verification.md](helper-verification.md)).
 
+> The builds below need the web version: the source of tag `dyno-v1.1.0`. This source builds no app until the GPUI version (roadmap 1706).
+
 **Keys.** Test keys only. Generate a throwaway pair on the host (`npx tauri signer generate -w <scratch>/dyno-test.key`, a
 throwaway password). The real family key (`PADDOCK_TAURI_*`) never leaves CI: it is not on the host, in a VM, or in a
 shared folder. Test bundles are never uploaded, tagged or published (ER-15); delete them with the VM clone.
@@ -86,13 +91,13 @@ shared folder. Test bundles are never uploaded, tagged or published (ER-15); del
   test VM instead (Git for Windows, Node from `.nvmrc`, rustup with the msvc toolchain, Visual Studio Build Tools with the
   "Desktop development with C++" workload and a Windows SDK, NSIS from Tauri's own download), with the same commands in
   PowerShell and only the throwaway key copied in.
-- `latest.json` for the feed is written by `conformance/release/latest-json.mjs` from the 1.0.1-test installers and their
-  `.sig` files; serve the folder from the host with `python3 -m http.server 8089 --bind <host-only IP> --directory <feed folder>` (the address of the VM network's host side, for example Tart's `192.168.64.1`, never `0.0.0.0`; stop it when the run ends). Share bundles
+- Write `latest.json` for the feed by hand from the 1.0.1-test installers and their `.sig` files (the script that wrote it
+  is gone, roadmap 1706); serve the folder from the host with `python3 -m http.server 8089 --bind <host-only IP> --directory <feed folder>` (the address of the VM network's host side, for example Tart's `192.168.64.1`, never `0.0.0.0`; stop it when the run ends). Share bundles
   into the VM through a read-only folder, not a copy of the repository.
 - The **CI-built signed `<version>`**, the build the tag would ship (the installers of the manual `dyno-release` run with `gates: true` on the commit to be tagged) carries
   the real public key and the public feed baked in, so it cannot read a local feed or accept a test signature. It is used
   for the install rows only (24a, 24b, 24j, 24m, 24k, 24h, 24l); the update rows (24c to 24g) start from `1.0.0-test`, which is built with the
-  same feature flags and sidecars but not CI's bundle checks (`check-bundle.sh`, `macos-verify`), which run only in CI on the real build.
+  same feature flags and sidecars but not checks of the finished bundle, which come back with the bundler of the GPUI apps (roadmap 1597).
 
 | # | Steps | Expected |
 | --- | --- | --- |

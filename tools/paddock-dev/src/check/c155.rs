@@ -33,14 +33,16 @@
 
 use super::baseline::{self, Growth};
 use super::finding::Finding;
-use super::growth_approval::{self, Standing};
+use super::growth_approval::{self, Reverts, Standing, UNDO_NEEDS_THE_USER};
+use super::outcome::Outcome;
 use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use crate::host_tests::{Derived, Exception, Exceptions, resolved_covers};
 use crate::os_placement::{self, Placement, RustcLex};
 use paddock_approvals::{OsRemovals, Severity, Verdict, parse_os_removals};
 use paddock_repo_graph::model::extract::BulkRead;
-use paddock_repo_graph::model::os::{is_test_file, rust_sites, src_module};
+use paddock_repo_graph::model::mounts::CrateModules;
+use paddock_repo_graph::model::os::{is_test_file, rust_sites};
 use std::collections::BTreeSet;
 
 const RULE: u32 = 3;
@@ -183,14 +185,39 @@ impl C155 {
         // `skip.modules`: a module of a host package that holds an OS signal is not pure logic.
         for e in ex.skip.iter().filter(|e| !e.modules.is_empty()) {
             let Some(dir) = placement.dirs.get(&e.name) else { continue };
-            for f in files.iter().filter(|f| f.starts_with(&format!("{dir}/")) && f.ends_with(".rs")) {
-                let Some(module) = src_module(f, dir, true) else { continue };
+            let src = format!("{dir}/src/");
+            let mine = files.iter().filter(|f| f.starts_with(&src) && f.ends_with(".rs"));
+            let texts: Vec<(&String, _)> = mine.filter_map(|f| Some((f, ctx.read(f)?))).collect();
+            let not_known = |(file, why): (String, String)| {
+                finding(
+                    format!(
+                        "which modules `hostTests.skip` keeps on Linux for `{}` is not known: {file}: {why}",
+                        e.name
+                    ),
+                    "Repair the file, then run the check again.".into(),
+                )
+            };
+            let modules = match CrateModules::read(dir, texts.iter().map(|(f, t)| (f.as_str(), t.as_str())), &RustcLex) {
+                Ok(modules) => modules,
+                Err(why) => {
+                    out.push(not_known(why));
+                    continue;
+                }
+            };
+            for (f, text) in &texts {
+                let module = match modules.of(f) {
+                    Ok(Some(module)) => module,
+                    Ok(None) => continue,
+                    Err(why) => {
+                        out.push(not_known((f.to_string(), why)));
+                        continue;
+                    }
+                };
                 if !e.modules.iter().any(|p| format!("{module}::").starts_with(p.as_str())) {
                     continue;
                 }
-                let Some(text) = ctx.read(f) else { continue };
                 *probes += 1;
-                let sites = rust_sites(&text, is_test_file(f), f.ends_with("build.rs"), &RustcLex);
+                let sites = rust_sites(text, is_test_file(f), f.ends_with("build.rs"), &RustcLex);
                 if let Some(s) = sites.first() {
                     out.push(Finding::error(
                         "C155",
@@ -244,18 +271,18 @@ impl C155 {
             return;
         }
         let old: std::cell::RefCell<BTreeSet<String>> = Default::default();
-        let entries_of = |text: &str| -> Option<Vec<String>> {
+        let entries_of = |text: &str| -> Result<Vec<String>, String> {
             // An older commit's contract: parsed leniently (`contract::parse_text` says why).
-            let v: serde_json::Value = serde_json::from_str(text).ok()?;
-            let parsed = Exceptions::parse(&v, w.contract).ok()?;
+            let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+            let parsed = Exceptions::parse(&v, w.contract)?;
             let keys = parsed.map(|e| removal_keys(&e)).unwrap_or_default();
             *old.borrow_mut() = keys.iter().cloned().collect();
-            Some(keys)
+            Ok(keys)
         };
         let exact = |k: &String| k.clone();
         match baseline::growth(ctx.root(), &ctx.base_ref(), w.contract, &current, &entries_of, &exact, None) {
             Growth::Unmeasured(why) => out.push(baseline::unmeasured_finding(
-                ctx.in_ci(),
+                ctx.must_see_its_target(),
                 "C155",
                 RULE,
                 w.contract,
@@ -270,10 +297,13 @@ impl C155 {
                 let added_set: BTreeSet<String> = current_set.iter().filter(|k| !old.contains(*k)).cloned().collect();
                 let stage = ctx.stage();
                 // An approval the merge base's register already carries is spent for the tree that inherits it, never stale (decision 811).
-                let inherited: BTreeSet<String> = growth_approval::register_at_merge_base(ctx, APPROVALS)
-                    .and_then(|t| parse_os_removals(&t).ok())
-                    .map(|r| r.keys().into_iter().collect())
-                    .unwrap_or_default();
+                let inherited = match inherited_approvals(ctx) {
+                    Ok(keys) => keys,
+                    Err(why) => {
+                        out.push(*why);
+                        return;
+                    }
+                };
                 let mut missing = 0;
                 for kv in paddock_approvals::judge_os_removals(register, w.contract, &current_set, &added_set) {
                     let Some(severity) = paddock_approvals::severity(stage, &kv.verdict, true) else {
@@ -322,7 +352,7 @@ impl C155 {
                                 if missing == 1 { "y is" } else { "ies are" },
                                 w.contract,
                             ),
-                            "Remove the entries, or get the user's approval for the removal (ER-46); `add` needs none.".into(),
+                            format!("Remove the entries, or get the user's approval for the removal in {APPROVALS} (ER-46); `add` needs none. {UNDO_NEEDS_THE_USER}"),
                         )
                         .unwaivable()
                         .as_base_growth(),
@@ -332,6 +362,26 @@ impl C155 {
             }
         }
     }
+}
+
+/// The approvals that the merge base's register has.
+///
+/// # Errors
+/// They are not known, so no approval is judged: the finding that refuses the run.
+fn inherited_approvals(ctx: &Ctx) -> Result<BTreeSet<String>, Box<Finding>> {
+    let refused = |why: String, next: &str| {
+        let message = format!("[os-removal] not measured: which approvals {APPROVALS} has at the merge base: {why}");
+        Box::new(Finding::error("C155", RULE, APPROVALS, 1, message, next).with_outcome(Outcome::NotMeasured))
+    };
+    let bytes = growth_approval::register_at_merge_base(ctx, APPROVALS).map_err(|why| refused(why, crate::base_ref::NOT_READ))?;
+    // No older version stands in here, as it does for the gates' register: it may hold an approval that the user took back since.
+    let person = "Main's own file got there past C155, so no branch can repair it alone: ask the user, who decides which approvals hold.";
+    let text = String::from_utf8(bytes.unwrap_or_default()).map_err(|_| refused("it is not UTF-8".into(), person))?;
+    text.parse::<toml::Table>()
+        .map_err(|why| refused(format!("it is no TOML: {why}"), person))?;
+    let form = "Let `paddock_approvals::parse_os_removals` read the form that the merge base has, here or in a landing before this one.";
+    let register = parse_os_removals(&text).map_err(|why| refused(why.to_string(), form))?;
+    Ok(register.keys().into_iter().collect())
 }
 
 /// The finding for an approval the register no longer needs (it only shrinks, ER-46).
@@ -348,17 +398,18 @@ fn stale_approval(contract: &str, key: &str, why: &str) -> Finding {
 
 /// The register is itself a shrink-only list (ER-46, final review P1-2): an approval the merge base's register lacks is growth, one
 /// unwaivable finding, so no agent can approve a removal by writing `by = "user"`. The user's approval of growth is the shared
-/// reader's ([`growth_approval`]: one `[[register_growth]]` entry in docs/gates.toml).
+/// reader's ([`growth_approval`]: one `[[register_growth]]` entry in docs/gates.toml). An undo never brings an approval back by itself: it is a
+/// right (ER-41), and the user who took it back decides again.
 fn register_growth(ctx: &Ctx, register: &OsRemovals) -> Option<Finding> {
     let current = register.keys();
     if current.is_empty() || ctx.is_in_memory() || !baseline::is_work_tree(ctx.root()) {
         return None;
     }
-    let entries_of = |text: &str| parse_os_removals(text).ok().map(|a| a.keys());
+    let entries_of = |text: &str| parse_os_removals(text).map(|a| a.keys()).map_err(|e| e.to_string());
     let exact = |k: &String| k.clone();
     match baseline::growth(ctx.root(), &ctx.base_ref(), APPROVALS, &current, &entries_of, &exact, None) {
         Growth::Unmeasured(why) => Some(baseline::unmeasured_finding(
-            ctx.in_ci(),
+            ctx.must_see_its_target(),
             "C155",
             RULE,
             APPROVALS,
@@ -367,7 +418,7 @@ fn register_growth(ctx: &Ctx, register: &OsRemovals) -> Option<Finding> {
         )),
         Growth::Added { added: 0, .. } => growth_approval::stale_finding(ctx, "C155", RULE),
         Growth::Added { base, added, fresh, .. } => {
-            let (detail, ask, severity) = match growth_approval::standing(ctx, "C155", &fresh) {
+            let (detail, ask, severity) = match growth_approval::standing(ctx, "C155", &fresh, &Reverts::NeedTheUser) {
                 Standing::Approved => return None,
                 Standing::Stands { detail, ask, severity } => (detail, ask, severity),
             };
@@ -461,10 +512,14 @@ impl Check for C155 {
         let files = ctx.tree_files();
         let mut declared = 0;
         // The user's approvals; a register that cannot be read approves nothing and is a finding (fail closed).
-        let register = match ctx.read(APPROVALS).map(|t| parse_os_removals(&t)) {
-            None => OsRemovals::default(),
-            Some(Ok(a)) => a,
-            Some(Err(why)) => {
+        let own = match ctx.read(APPROVALS) {
+            Some(text) => parse_os_removals(&text).map_err(|why| why.to_string()),
+            None if ctx.exists(APPROVALS) => Err("it is there and can't be read as UTF-8 text".into()),
+            None => Ok(OsRemovals::default()),
+        };
+        let register = match own {
+            Ok(a) => a,
+            Err(why) => {
                 findings.push(
                     Finding::error(
                         "C155",
@@ -472,7 +527,7 @@ impl Check for C155 {
                         APPROVALS,
                         1,
                         format!("[os-removal] the register of approvals cannot be used: {why}"),
-                        "Fix the register: each [[approved]] names contract, by = \"user\", date, why and entries (the keys C155 reports).",
+                        "Fix the register: it is UTF-8 text, and each [[approved]] names contract, by = \"user\", date, why and entries (the keys C155 reports).",
                     )
                     .unwaivable(),
                 );
@@ -507,7 +562,7 @@ impl Check for C155 {
                         &contract,
                         1,
                         format!("[bad-contract] {e}"),
-                        "Fix `hostTests` (docs/research/2026-11-22-os-scoped-tests.md; the shape is in tools/paddock-dev/src/host_tests.rs).",
+                        "Fix `hostTests` (docs/research/2026-11-22-os-scoped-tests.md; the shape is in tools/paddock-dev/src/host_tests/mod.rs).",
                     ));
                     continue;
                 }

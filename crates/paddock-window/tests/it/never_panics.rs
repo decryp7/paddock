@@ -14,7 +14,7 @@ fn bounds_links_and_arguments_survive_hostile_text() {
         ],
         |b| {
             let text = String::from_utf8_lossy(b);
-            let _ = bounds::parse(&text);
+            let _ = serde_json::from_str(&text).map(bounds::Remembered::windows);
             let _ = parse_link(&text, &["pitwall"]);
             let _ = parse_args(
                 text.split_whitespace().map(str::to_string),

@@ -6,7 +6,6 @@
 use crate::ci_runs::client::ListedJob;
 use crate::ci_runs::logfind;
 use crate::ci_runs::step_log::{FirstError, StepSpan, first_error, placed_error, step_lines};
-use crate::looked::Looked;
 use std::collections::BTreeSet;
 
 /// How far back is looked, in days.
@@ -90,28 +89,71 @@ pub fn candidates<'a>(all: impl IntoIterator<Item = &'a ListedJob>, run: u64, na
     of
 }
 
-/// The answer in one line: `looked` is the earlier failed jobs that could be compared ([`compared`]).
-pub fn text(places: &[String], looked: &Looked) -> String {
-    if places.is_empty() {
-        let bound = format!("(the newest {LOGS} of {DAYS} days at most)");
-        return format!("seen before: {} {bound}", looked.none("failure like it"));
-    }
-    let more = places.len().saturating_sub(NAMED);
-    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-    let named = places[..places.len().min(NAMED)].join(", ");
-    format!("SEEN BEFORE in {named}{more}: {} of {}", places.len(), looked.those())
+/// An earlier job that a failure is compared with.
+pub struct Before<'a> {
+    /// Its run.
+    pub run: u64,
+    /// Its name.
+    pub job: &'a str,
+    /// How it failed; `None` when its log can't be read.
+    pub failure: Option<&'a Failure>,
 }
 
-/// The earlier jobs a failure was compared with, each with its name and what it failed of: one whose log is gone, or names no failure, is no
-/// job in which this one was "not seen".
-pub fn compared(jobs: &[(String, Option<&Failure>)]) -> Looked {
+/// Up to [`NAMED`] of `of`, and how many more there are.
+fn named(of: &[&Before<'_>]) -> String {
+    let mut names: Vec<String> = of.iter().take(NAMED).map(|b| format!("run {}, {}", b.run, b.job)).collect();
+    if of.len() > NAMED {
+        names.push(format!("and {} more", of.len() - NAMED));
+    }
+    names.join("; ")
+}
+
+/// Whether `own` was seen in the jobs `before` it, in sentences for a person. A job whose log is gone, or names no failure, is no job in which
+/// this one was "not seen": such are named apart.
+pub fn text(own: &Failure, before: &[Before<'_>]) -> String {
     let empty = Failure::default();
-    let (read, without): (Vec<_>, Vec<_>) = jobs.iter().partition(|(_, f)| f.is_some_and(|f| *f != empty));
-    let why = |(name, f): &(String, Option<&Failure>)| match f {
-        Some(_) => format!("{name}: its log names neither a test nor an error"),
-        None => format!("{name}: its log cannot be read"),
+    let (gone, read): (Vec<&Before>, Vec<&Before>) = before.iter().partition(|b| b.failure.is_none());
+    let (silent, read): (Vec<&Before>, Vec<&Before>) = read.into_iter().partition(|b| b.failure == Some(&empty));
+    let same: Vec<&Before> = read.iter().copied().filter(|b| b.failure.is_some_and(|f| own.same(f))).collect();
+    let mut out = match (read.len(), same.len()) {
+        (0, _) => {
+            // says-none: it says that nobody knows
+            format!(
+                "Whether it was seen before is not known: this job has no earlier failure from the last {DAYS} days to compare it with."
+            )
+        }
+        // says-none: as many failures as stand beside it were compared
+        (1, 0) => format!("Not seen before: one earlier failure of this job was read, from the last {DAYS} days."),
+        // says-none: as many failures as stand beside it were compared
+        (n, 0) => format!("Not seen before: {n} earlier failures of this job were read, from the last {DAYS} days."),
+        (1, _) => format!(
+            "Seen before, in the one earlier failure of this job that was read, from the last {DAYS} days: {}.",
+            named(&same)
+        ),
+        (n, m) => format!(
+            "Seen before, in {m} of {n} earlier failures of this job that were read, from the last {DAYS} days: {}.",
+            named(&same)
+        ),
     };
-    Looked::at(read, "earlier failed job of its name", "earlier failed jobs of its name").without(without.into_iter().map(why))
+    if before.len() >= LOGS {
+        out.push_str(&format!(" Only the newest {LOGS} are looked at."));
+    }
+    for (of, one, many) in [
+        // says-none: what the log lacks, which is why it could not be compared
+        (
+            silent,
+            "its log names neither a test nor an error",
+            "their logs name neither a test nor an error",
+        ),
+        (gone, "its log can't be read", "their logs can't be read"),
+    ] {
+        match of.len() {
+            0 => {}
+            1 => out.push_str(&format!(" One could not be compared, because {one}: {}.", named(&of))),
+            n => out.push_str(&format!(" {n} could not be compared, because {many}: {}.", named(&of))),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -239,25 +281,55 @@ mod tests {
         assert!(of(what).same(&of(what)));
     }
 
+    /// Each job is `Some` with a test that failed there, `Some("")` for a log that names nothing, `None` for a log that is gone.
+    fn said(jobs: &[Option<&'static str>]) -> String {
+        let of = |test: &'static str| if test.is_empty() { Failure::default() } else { tests(&[test]) };
+        let failures: Vec<Option<Failure>> = jobs.iter().map(|j| j.map(of)).collect();
+        let before: Vec<Before> = failures
+            .iter()
+            .zip(1..)
+            .map(|(failure, run)| Before {
+                run,
+                job: "crate (linux)",
+                failure: failure.as_ref(),
+            })
+            .collect();
+        text(&tests(&["a"]), &before)
+    }
+
     #[test]
-    fn a_job_that_could_not_be_compared_is_named_and_not_counted_as_one_without_the_failure() {
-        let (known, empty) = (tests(&["a"]), Failure::default());
-        let jobs = |of: &[Option<&Failure>]| -> Looked {
-            let named: Vec<(String, Option<&Failure>)> = of.iter().enumerate().map(|(n, f)| (format!("{n} crate"), *f)).collect();
-            compared(&named)
-        };
-        let some = text(&[], &jobs(&[Some(&known), Some(&empty), None]));
-        assert!(some.starts_with("seen before: no failure like it in the 1 earlier failed job of its name that was read; not read: 2 ("));
+    fn it_says_in_sentences_whether_it_was_seen_and_what_could_not_be_compared() {
+        for (jobs, want) in [
+            (
+                &[Some("b")][..],
+                "Not seen before: one earlier failure of this job was read, from the last 7 days.",
+            ),
+            (
+                &[Some("b"), Some("c"), Some("")],
+                "Not seen before: 2 earlier failures of this job were read, from the last 7 days. One could not be compared, because its log names neither a test nor an error: run 3, crate (linux).",
+            ),
+            (
+                &[Some("a"), None, None],
+                "Seen before, in the one earlier failure of this job that was read, from the last 7 days: run 1, crate (linux). 2 could not be compared, because their logs can't be read: run 2, crate (linux); run 3, crate (linux).",
+            ),
+            (
+                &[Some("a"), Some("b"), Some("a")],
+                "Seen before, in 2 of 3 earlier failures of this job that were read, from the last 7 days: run 1, crate (linux); run 3, crate (linux).",
+            ),
+            (
+                &[None],
+                "Whether it was seen before is not known: this job has no earlier failure from the last 7 days to compare it with. One could not be compared, because its log can't be read: run 1, crate (linux).",
+            ),
+        ] {
+            assert_eq!(said(jobs), want);
+        }
+        assert!(said(&[]).ends_with("to compare it with."));
+        let most = said(&[Some("a"); LOGS]);
         assert!(
-            some.contains("1 crate: its log names neither a test nor an error; 2 crate: its log cannot be read"),
-            "{some}"
+            most.contains("Seen before, in 12 of 12 ") && most.contains("; and 7 more. Only the newest 12 are looked at."),
+            "{most}"
         );
-        assert!(text(&[], &jobs(&[None])).contains("not measured whether there is any failure like it"));
-        assert!(text(&[], &jobs(&[])).contains("not measured whether there is any failure like it"));
-        assert!(
-            text(&["4 crate".into()], &jobs(&[Some(&known), None]))
-                .starts_with("SEEN BEFORE in 4 crate: 1 of the 1 earlier failed job of its name that was read; not read: 1 (1 crate")
-        );
+        assert!(!said(&[Some("a"); LOGS - 1]).contains("Only the newest"));
     }
 
     #[test]

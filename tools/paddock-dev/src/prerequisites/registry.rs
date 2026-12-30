@@ -1,4 +1,4 @@
-//! The prerequisite register `docs/prerequisites.toml` (ADR NEW-worktree-ready, option B): what a worktree needs before its checks can
+//! The prerequisite register `docs/prerequisites.toml` (ADR 0134, option B): what a worktree needs before its checks can
 //! be measured, one entry each, with what it provides, how to tell it is there, the command that makes it and who owns it. Parsed once
 //! into typed values at the edge (parse, don't validate); `./dev worktree ready` and the generators' `needs` read only these types.
 
@@ -20,7 +20,7 @@ pub enum Scope {
     Start,
 }
 
-/// When `./dev worktree add` and `merge sync-member` make it.
+/// When `./dev worktree add` makes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum When {
     /// By every `worktree add` (cheap: a clone from a cache, a small file).

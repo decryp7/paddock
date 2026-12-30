@@ -10,7 +10,7 @@
 //! - `check run`: the host of the repository checks in Rust, C39 and C53 first ([`check`], RT-5);
 //! - `check ipc-endpoints`: C102, the register of every listen site and the ratchet of connection endings
 //!   ([`ipc_endpoints`], ADR 0072);
-//! - `hook pre-tool-use` and `hooks install`: Claude Code's PreToolUse guard and its installer ([`hook`], ADR 0083);
+//! - `hooks install`: git's pre-push hook and the tool of main that it asks ([`hook`]);
 //! - `merge check`: did a merge silently drop one side's hunks or tests? ([`merge_check`], ADR 0089 outcomes);
 //! - `gen check`: the checks of the generated and pinned files a change touches, from `docs/generators.toml`
 //!   ([`generators`], ER-40); `merge check` runs the ones a merge makes due;
@@ -19,7 +19,7 @@
 //!   `.gitea` narrowing in [`plan_gitea`] and the git reader in [`plan_repo`]), the matrix and the base of a run in [`plan_ci`], the
 //!   command in [`plan_cmd`]. Tested against recorded answers (the script was retired 2026-11-18, ADR 0022 R4). `plan --since-run <run>`
 //!   reruns only what failed in a finished run ([`plan_since`]).
-//! - `ci setup-rust`: the compile cache and the Tauri Linux libraries of a CI job, the port of the setup-rust action's shell steps
+//! - `ci setup-rust`: the compile cache of a CI job, the port of the setup-rust action's shell steps
 //!   ([`ci_setup_rust`]), over [`ci_tool`], the wrapper contract for third-party programs a CI step runs (docs/plans/ci-in-rust.md);
 //! - `ci build-jobs [<split>]`: logs the load at the start of a job and sets no job, thread or worker number (its shell twin is deleted)
 //!   ([`ci_build_jobs`]).
@@ -27,7 +27,7 @@
 //! - `locks sync`: the command that regenerates every lockfile and the workspace hack ([`locks`]).
 //! - `locks guard [--write]`: a dependency added to a shared crate changes neither the workspace hack, the features of a watched crate
 //!   nor a lockfile without that change in the same commit ([`locks_guard`], report-only).
-//! - `ci stable-workspace|node-caches|host-tools|sccache-stats|build-folder|prune-build-folder|prune-folder|prune-agent-builds|
+//! - `ci stable-workspace|node-caches|host-tools|sccache-stats|build-folder|prune-folder|prune-agent-builds|
 //!   host-cleanup`: the host-runner steps of the kit, which the actions of the same names run ([`ci_host`], docs/plans/ci-in-rust.md WP-4). Every deletion goes through its guarded remove.
 //! - `ci release-isolation setup|record|verify`: a tag build reads nothing kept ([`release_isolation`], ADR 0085).
 //! - `disk check|report|scan|clean|adopt|record`: free-space check, usage tracking (owner records and a SQLite index) and clean-up
@@ -44,8 +44,6 @@
 //!   bound to their agent ([`worktree`], ADR 0083).
 //! - `roadmap [init|add|edit|move|start|hand-back|back|cleared|done|show|check|find|ask|answered]`: the one place for decisions, work and
 //!   todos ([`roadmap`], over the crate `devkit-roadmap`); `worktree add` and `drop` and `land` write into it by themselves.
-//! - `pr open|label|list|sync|plan-status`: the branch ledger on Gitea draft pull requests with labels, and plan rows checked
-//!   against it ([`pr`], docs/plans/merge-queue.md).
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
@@ -58,11 +56,9 @@ pub mod cargo_target;
 pub mod check;
 pub mod check_ids;
 pub mod child_env;
-pub mod ci_build_env;
 pub mod ci_build_jobs;
 pub mod ci_cargo_downloads;
 pub mod ci_dev_tool_store;
-pub mod ci_dyno_linux_units;
 pub mod ci_files;
 pub mod ci_host;
 pub mod ci_isolation;
@@ -75,7 +71,7 @@ pub mod ci_rust_pin;
 pub mod ci_s3_guard;
 pub mod ci_server;
 pub mod ci_setup_rust;
-pub mod ci_setup_windows_tests;
+pub mod ci_setup_windows;
 pub mod ci_tool;
 pub mod cmd;
 pub mod cmd_scan;
@@ -86,7 +82,6 @@ pub mod deny_policy;
 pub mod disk;
 pub mod download;
 pub mod env_health;
-pub mod escape_ci;
 pub mod facts;
 pub mod fan_out;
 pub mod full_tree;
@@ -104,6 +99,7 @@ pub mod input_hash;
 pub mod ipc_endpoints;
 pub mod job_outcome;
 pub mod js_value;
+pub mod kept_names;
 pub mod known_copies;
 pub mod land;
 pub mod land_hold;
@@ -113,9 +109,12 @@ pub mod load;
 pub mod locks;
 pub mod locks_guard;
 pub mod log_text;
+pub mod look;
 pub mod looked;
 pub mod merge_check;
 pub mod merge_drivers;
+pub mod next;
+pub mod nextest_list;
 pub mod nextest_log;
 pub mod npm_allow;
 pub mod os_placement;
@@ -133,12 +132,10 @@ pub mod plan_since;
 pub mod plan_whole_tree;
 pub mod port;
 pub mod port_retire;
-pub mod pr;
 pub mod pre_push;
 pub mod prerequisites;
 pub mod probe;
 pub mod process_env;
-pub mod queue;
 pub mod registers;
 pub mod registrations;
 pub mod release_isolation;
@@ -154,6 +151,7 @@ pub mod scaffold;
 pub mod sccache_answer;
 pub mod sccache_endpoint;
 pub mod setup;
+pub mod shown;
 pub mod slots;
 pub mod start_check;
 pub mod stop_signals;
@@ -174,7 +172,6 @@ pub mod worktree;
 // beside it, so these are declared here, plainly.
 pub mod debrief_test_setup;
 pub mod deps_cache;
-pub mod escape;
 pub mod health;
 pub mod kept_folders;
 pub mod local_sccache;
@@ -186,8 +183,7 @@ pub mod safe_remove;
 pub mod secrets;
 // Private: its parts are `pub(crate)`, and `run` is re-exported below.
 mod cli;
-// Unix only: it starts the helper through a POSIX shell, and every test that uses it is `#[cfg(unix)]`.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod test_sleeper;
 
 pub use cli::run;

@@ -49,18 +49,18 @@ pub(super) fn audit_blind(change: &Change) -> bool {
 /// The audits of `tools/paddock-dev/tests/it`: tests that read the whole tree (the allow-list parity, the cargo-target lint, the
 /// parity corpus, the plan against the tree, the golden checks). A member's own touched-file tests never see a clash between two
 /// members' changes in them; on the merged tree they do (train 13: local-sccache's audits against golden-checked-when-made's code, the
-/// allow-list parity against C135, the parity corpus against test-env-builder; each first showed in the train-wide nextest run, ER-8).
+/// allow-list parity against C30, the parity corpus against test-env-builder; each first showed in the train-wide nextest run, ER-8).
 ///
-/// Runs in the member gate whatever changed (ER-41), and in a developer's push unless every changed file is prose no audit reads
+/// Runs in every push unless every changed file is prose no audit reads
 /// ([`AUDIT_BLIND`]): the audits scan the whole tree (the tool's sources, the shared crates, conformance, the registers, the
 /// workflows), so a push that skipped them let `safe_remove_lint` fail only in the train, twice on 2026-11-28 (ER-9, ER-53).
-/// A developer's push runs the source audits only ([`audit_dev_filter`]: not the `graph_` and `tree_` cost classes, which are
-/// about 90% of the 105 s the profile takes warm and are the planner's own reading of the real graph); the member gate runs all of
-/// them (docs/benchmarks.md, "Member audits in a developer's push"). Blocking: the audits are established tests, not a new check
+/// The row runs the source audits only ([`audit_dev_filter`]: not the `graph_` and `tree_` cost classes, which are
+/// about 90% of the 105 s the profile takes warm and are the planner's own reading of the real graph); CI's
+/// `paddock-dev` job runs all of them (docs/benchmarks.md, "Member audits in a developer's push"). Blocking: the audits are established tests, not a new check
 /// (user, 2026-11-17). `--no-tests=fail` makes a filter that selects nothing a
 /// failure, never a pass (ER-33); `RUSTUP_AUTO_INSTALL=0` stops a probe from installing a toolchain (ER-45).
 pub(super) fn member_audits(change: &Change, facts: &Facts) -> Planned {
-    if !facts.member_gate && audit_blind(change) {
+    if audit_blind(change) {
         return Planned::Skip {
             id: "member-audits".into(),
             reason: SkipReason::ProseOnly,
@@ -86,9 +86,7 @@ pub(super) fn member_audits(change: &Change, facts: &Facts) -> Planned {
     if let Some(dir) = super::named_build_dir(facts, "tools/paddock-dev") {
         g.args.splice(2..2, ["--config".to_string(), cargo_target::config_value(&dir)]);
     }
-    if !facts.member_gate {
-        g.args.extend(["-E".to_string(), audit_dev_filter()]);
-    }
+    g.args.extend(["-E".to_string(), audit_dev_filter()]);
     // The folder it builds in, the one the `clippy` and `tests` rows of tools/paddock-dev build in too: the push's folder lock makes them
     // take turns (user decision 756b) instead of cargo's own lock, which the hang detector cannot tell from a hang.
     g.build_dir = Some(super::build_dir(facts, "tools/paddock-dev", None));

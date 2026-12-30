@@ -17,7 +17,7 @@ use std::collections::HashMap;
 const MIN_LINES: usize = 2;
 
 /// Non-trivial lines by trimmed text, with how often each occurs.
-fn counts<'a>(lines: impl Iterator<Item = &'a String>) -> HashMap<&'a str, usize> {
+pub(super) fn counts<'a>(lines: impl Iterator<Item = &'a str>) -> HashMap<&'a str, usize> {
     let mut m = HashMap::new();
     for l in lines.filter(|l| !trivial(l)) {
         *m.entry(l.trim()).or_insert(0) += 1;
@@ -55,8 +55,8 @@ pub fn check(cx: &Ctx, base: &str, to_result: &[FileDiff]) -> Result<Vec<Finding
             continue;
         }
         let gone = net_removed(
-            counts(file.hunks.iter().flat_map(|h| h.removed.iter())),
-            &counts(file.hunks.iter().flat_map(|h| h.added.iter())),
+            counts(file.hunks.iter().flat_map(|h| h.removed.iter().map(String::as_str))),
+            &counts(file.hunks.iter().flat_map(|h| h.added.iter().map(String::as_str))),
         );
         let total: usize = gone.values().sum();
         if total < MIN_LINES {
@@ -64,8 +64,8 @@ pub fn check(cx: &Ctx, base: &str, to_result: &[FileDiff]) -> Result<Vec<Finding
         }
         // What the result adds that the first parent lacks, less what it only moves inside the file.
         let added = net_removed(
-            counts(change.hunks.iter().flat_map(|h| h.added.iter())),
-            &counts(change.hunks.iter().flat_map(|h| h.removed.iter())),
+            counts(change.hunks.iter().flat_map(|h| h.added.iter().map(String::as_str))),
+            &counts(change.hunks.iter().flat_map(|h| h.removed.iter().map(String::as_str))),
         );
         let back: usize = gone.iter().map(|(l, n)| (*n).min(added.get(l).copied().unwrap_or(0))).sum();
         if back >= MIN_LINES && back * 2 >= total {

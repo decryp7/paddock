@@ -6,9 +6,10 @@ use super::step_log::StepSpan;
 use super::time::ts;
 use crate::http::Http;
 use crate::job_outcome::JobOutcome;
-use crate::plan_since::GiteaRuns;
+use crate::plan_since::{GiteaRuns, RunJob};
+use crate::wait::truncate;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// One run of the list (`GET .../actions/runs`).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -29,6 +30,8 @@ pub struct RunInfo {
     pub head_branch: String,
     /// When it was created, as the API prints it.
     pub created_at: String,
+    /// When it ended, in the same form; before that empty, or a time long ago.
+    pub completed_at: String,
     /// Which attempt the run is on: a rerun in Gitea is another attempt of the same run, so the run's `conclusion` is the
     /// last attempt's and earlier attempts are read through [`Client::attempt_jobs`].
     pub run_attempt: u64,
@@ -64,11 +67,24 @@ impl RunInfo {
             head_sha: s("head_sha"),
             head_branch: s("head_branch"),
             created_at: s("created_at"),
+            completed_at: s("completed_at"),
             run_attempt: v["run_attempt"].as_u64().filter(|n| *n >= 1).unwrap_or(1),
             title: s("display_title"),
         }
     }
 }
+
+/// A workflow of a repository's main branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workflow {
+    /// Its file, without the folder.
+    pub file: String,
+    /// Whether it runs: somebody can switch it off.
+    pub active: bool,
+}
+
+/// The most runs on one page of the run list.
+pub const RUNS_A_PAGE: usize = 50;
 
 /// One page of the run list, newest first.
 pub struct RunsPage {
@@ -79,15 +95,18 @@ pub struct RunsPage {
 }
 
 impl RunsPage {
-    /// The page of a `GET .../runs` answer (`Null`: an empty page).
-    fn from_json(body: &Value) -> RunsPage {
-        RunsPage {
-            runs: body["workflow_runs"]
-                .as_array()
-                .map(|a| a.iter().map(RunInfo::from_json).collect())
-                .unwrap_or_default(),
+    /// The page of a `GET .../runs` answer. An answer without a list is no empty list.
+    fn from_json(body: &Value) -> Result<RunsPage, String> {
+        let Some(runs) = body["workflow_runs"].as_array() else {
+            return Err(format!(
+                "the server's answer holds no list of runs: {}",
+                truncate(&body.to_string(), 200)
+            ));
+        };
+        Ok(RunsPage {
+            runs: runs.iter().map(RunInfo::from_json).collect(),
             total: body["total_count"].as_u64().unwrap_or(0),
-        }
+        })
     }
 }
 
@@ -350,10 +369,32 @@ pub struct ListedJob {
     pub times: JobTimes,
 }
 
+/// One job of a run with all that is read of it: what the reasons need and what the timeline needs, from one answer of the server.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WholeJob {
+    /// Its outcome, its steps by outcome, its machine.
+    pub timed: TimedJob,
+    /// When it was made, began and ended, and each step's times.
+    pub times: JobTimes,
+}
+
+/// The job that makes the page of its own run. It judges nothing of the code, and it still runs while it reads: a run's list of jobs leaves it
+/// out, and so do the lists of failed and of green jobs, so that no verdict and no view counts it. Its time is real all the same: the server's end
+/// of a run is this job's end, and [`Client::jobs_between`] keeps it, for the slot it held. The recorder keeps what the server wrote
+/// ([`Client::raw_jobs`]). A test over the workflows holds the name to that one job, which can't make its run red.
+pub const PAGE_JOB: &str = "run page";
+
+/// Whether the job `name` is [`PAGE_JOB`], also one of a called workflow.
+pub fn is_page_job(name: &str) -> bool {
+    crate::run_scope::strip_caller(name) == PAGE_JOB
+}
+
 /// The most pages one bulk read asks for together.
 const TOGETHER: u64 = 8;
 /// The most pages a window may have: 10,000 jobs. A longer one is refused, never cut.
 const MAX_PAGES: u64 = 200;
+/// How many pages of green runs [`Client::green_before`] looks through.
+const GREEN_PAGES: u32 = 4;
 /// How often a list that changes while it is read is read: a run is made every few minutes, a read takes seconds.
 const READS: usize = 3;
 /// The most items the server puts on a page.
@@ -461,6 +502,48 @@ fn is_not_found(e: &str) -> bool {
     e.contains("error: 404") || e.contains("HTTP 404")
 }
 
+/// The most pages of reports to one commit: 1,000 reports. A job reports many times while it runs.
+const REPORT_PAGES: u64 = 20;
+
+/// The last thing that one job of one run reported to its commit (`GET .../commits/<commit>/statuses`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    /// The job: `<workflow> / <job> (<event>)`.
+    pub name: String,
+    /// `success`, `skipped`, `pending`, `failure` or another word of the server.
+    pub state: String,
+    /// The state in the server's words. Only they tell a stopped job from a failed one.
+    pub says: String,
+    /// Its run.
+    pub run: u64,
+    /// The number of its job's page.
+    pub job: u64,
+    /// When.
+    pub at: String,
+}
+
+/// One report to a commit of the repository `repo` on `server`.
+fn report_of(r: &Value, server: &str, repo: &str) -> Result<Report, String> {
+    let text = |key: &str| r[key].as_str().ok_or("a report of a check cannot be read");
+    let name = text("context")?;
+    let page = text("target_url")?;
+    let (of, numbers) = page.split_once("/actions/runs/").unwrap_or_default();
+    let of = of.strip_prefix(server.trim_end_matches('/')).unwrap_or(of).strip_prefix('/');
+    let numbers = numbers
+        .split_once("/jobs/")
+        .filter(|_| of.is_some_and(|of| of.eq_ignore_ascii_case(repo)));
+    let numbers = numbers.and_then(|(run, job)| Some((run.parse().ok()?, job.parse().ok()?)));
+    let (run, job) = numbers.ok_or_else(|| format!("the report of {name} names no run of this repository: {}", truncate(page, 200)))?;
+    Ok(Report {
+        name: name.to_string(),
+        state: text("status")?.to_string(),
+        says: text("description")?.to_string(),
+        run,
+        job,
+        at: text("updated_at")?.to_string(),
+    })
+}
+
 /// One artifact of a run (`GET .../runs/<id>/artifacts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactInfo {
@@ -541,8 +624,26 @@ impl<'a> Client<'a> {
     /// The jobs of a run's last attempt with their times, for the timeline: all of them or an error; `Ok(None)` when the server has no
     /// job list (404).
     pub fn job_times(&mut self, run: u64) -> Result<Option<Vec<JobTimes>>, String> {
-        let raw = self.whole(&self.jobs_of(run, None))?;
-        Ok(raw.map(|jobs| jobs.iter().map(JobTimes::from_json).collect()))
+        self.jobs_as(run, None, JobTimes::from_json)
+    }
+
+    /// The jobs of a run's last attempt in both forms, from one list: for whoever needs [`Client::all_jobs`] and [`Client::job_times`] of the
+    /// same run. All of them or an error; `Ok(None)` when the server has no job list (404).
+    pub fn run_jobs(&mut self, run: u64) -> Result<Option<Vec<WholeJob>>, String> {
+        self.jobs_as(run, None, |j| WholeJob {
+            timed: TimedJob::from_json(j),
+            times: JobTimes::from_json(j),
+        })
+    }
+
+    fn jobs_as<T>(&mut self, run: u64, attempt: Option<u64>, form: impl Fn(&Value) -> T) -> Result<Option<Vec<T>>, String> {
+        let raw = self.raw_jobs(run, attempt)?;
+        Ok(raw.map(|jobs| {
+            jobs.iter()
+                .filter(|j| !is_page_job(j["name"].as_str().unwrap_or("")))
+                .map(form)
+                .collect()
+        }))
     }
 
     /// The head commit of a branch (`GET .../branches/<branch>`); `Ok(None)` when the branch is gone (404) or names no commit.
@@ -557,9 +658,118 @@ impl<'a> Client<'a> {
         Ok(v.and_then(|v| v["commit"]["id"].as_str().filter(|s| !s.is_empty()).map(str::to_string)))
     }
 
+    /// The files of the workflows that the main branch has now. A list that is missing or not whole is an error: old runs of a workflow that
+    /// is gone stay in the list of runs, and only this one tells them apart.
+    pub fn workflows(&mut self) -> Result<Vec<Workflow>, String> {
+        let url = format!("{}/workflows", self.api());
+        let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
+        let body = body.ok_or("the server shows no list of workflows here: a wrong repository name, or a token without access to it")?;
+        let listed = body["workflows"]
+            .as_array()
+            .ok_or("the server's list of workflows cannot be read")?;
+        let of = |w: &Value| {
+            Some(Workflow {
+                file: w["path"].as_str()?.rsplit('/').next()?.to_string(),
+                active: w["state"].as_str()? == "active",
+            })
+        };
+        let files: Vec<Workflow> = listed.iter().filter_map(of).collect();
+        match body["total_count"].as_u64() {
+            Some(all) if all == files.len() as u64 => Ok(files),
+            all => Err(format!(
+                "the server's list of workflows names {} of {}",
+                files.len(),
+                all.map_or("an unknown number".into(), |n| n.to_string())
+            )),
+        }
+    }
+
+    /// What the jobs of `commit` reported to it, each job of each run with its last word, the newest run first. It is all that a token without a
+    /// right to the runs may read of them.
+    ///
+    /// The server's shorter answer, `.../status`, keeps one report for each name. A commit that was pushed as a branch and as main has two runs
+    /// with the same names, and there one hides the other.
+    pub fn reports(&mut self, commit: &str) -> Result<Vec<Report>, String> {
+        // The newest first, whatever the word says: so one that comes in between two pages is seen twice and moves none out of sight.
+        let list = format!("{}/commits/{commit}/statuses?sort=leastindex&limit={PAGE}&page=", self.of_repo());
+        let mut all = BTreeMap::new();
+        // per-item: the answer does not say how many there are, so an empty page is the end.
+        for page in 1.. {
+            if page > REPORT_PAGES {
+                return Err(format!(
+                    "the newest commit has more than {REPORT_PAGES} pages of reports, and only that many are read"
+                ));
+            }
+            let body = self.retry(|c| c.http.get_json(&format!("{list}{page}"), &c.token))?;
+            let listed = body.as_ref().and_then(Value::as_array);
+            let listed = listed.ok_or("the server gave no list of what the checks reported")?;
+            if listed.is_empty() {
+                break;
+            }
+            for r in listed {
+                all.insert(
+                    r["id"].as_u64().ok_or("a report of a check has no number")?,
+                    report_of(r, &self.server, &self.repo)?,
+                );
+            }
+        }
+        // The server numbers the reports to a commit from 1 on.
+        let last = all.last_key_value().map_or(0, |(number, _)| *number);
+        if last != all.len() as u64 {
+            return Err(format!("the server's list of reports holds {} of {last}", all.len()));
+        }
+        let of_job = all.into_values().map(|r| ((r.run, r.name.clone()), r));
+        Ok(of_job.collect::<BTreeMap<_, _>>().into_values().rev().collect())
+    }
+
+    /// The texts of the workflow files at `commit`, each with its name. It needs only the right to read the code.
+    pub fn workflow_texts(&mut self, commit: &str) -> Result<Vec<(String, String)>, String> {
+        const FOLDER: &str = ".gitea/workflows";
+        let url = format!("{}/contents/{FOLDER}?ref={commit}", self.of_repo());
+        let listed = self.retry(|c| c.http.get_json(&url, &c.token))?;
+        let listed = listed.ok_or("it has no folder of workflows")?;
+        let listed = listed.as_array().ok_or("the server's list of the workflow files cannot be read")?;
+        let names: Option<Vec<&str>> = listed.iter().map(|f| f["name"].as_str()).collect();
+        let names = names.ok_or("the server's list of the workflow files cannot be read")?;
+        let names: Vec<&str> = names.into_iter().filter(|n| n.ends_with(".yml") || n.ends_with(".yaml")).collect();
+        let urls: Vec<String> = names
+            .iter()
+            .map(|n| format!("{}/raw/{FOLDER}/{}?ref={commit}", self.of_repo(), encode_path(n)))
+            .collect();
+        let texts = self.http.get_text_many(&urls, &self.token);
+        names.iter().zip(texts).map(|(n, text)| Ok((n.to_string(), text?))).collect()
+    }
+
+    /// The address of the repository in the server's API.
+    fn of_repo(&self) -> String {
+        format!("{}/api/v1/repos/{}", self.server.trim_end_matches('/'), self.repo)
+    }
+
+    /// Whether the repository of the run `id` is private, in the server's own words. Every other answer is an error, one without the word
+    /// and one about another repository too: whoever asks is about to send something there.
+    pub fn run_is_private(&mut self, id: u64) -> Result<bool, String> {
+        let url = format!("{}/runs/{id}", self.api());
+        let run = self.retry(|c| c.http.get_json(&url, &c.token))?;
+        let run = run.ok_or_else(|| format!("the server shows no run {id} in {}", self.repo))?;
+        let of = &run["repository"];
+        match of["full_name"].as_str() {
+            Some(name) if name.eq_ignore_ascii_case(&self.repo) => {}
+            name => {
+                return Err(format!(
+                    "the server says run {id} is of {}, not of {}",
+                    name.unwrap_or("a repository it does not name"),
+                    self.repo
+                ));
+            }
+        }
+        of["private"]
+            .as_bool()
+            .ok_or_else(|| format!("the server does not say whether {} is private", self.repo))
+    }
+
     /// The parents of a commit (`GET .../git/commits/<sha>`), first parent first; `Ok(None)` when the server has no such commit (404).
     pub fn commit_parents(&mut self, sha: &str) -> Result<Option<Vec<String>>, String> {
-        let url = format!("{}/api/v1/repos/{}/git/commits/{sha}", self.server.trim_end_matches('/'), self.repo);
+        let url = self.commit_url(sha);
         let v = self.retry(|c| c.http.get_json(&url, &c.token))?;
         Ok(v.map(|v| {
             v["parents"]
@@ -569,10 +779,27 @@ impl<'a> Client<'a> {
         }))
     }
 
+    /// A commit's message as the server has it: raw text, that goes onto a page only through [`crate::shown::safe`]. `Ok(None)` when the server has no such commit (404). An answer without a message is an error, never
+    /// an empty message.
+    pub fn commit_message(&mut self, sha: &str) -> Result<Option<String>, String> {
+        let url = self.commit_url(sha);
+        let Some(commit) = self.retry(|c| c.http.get_json(&url, &c.token))? else {
+            return Ok(None);
+        };
+        let message = commit["commit"]["message"].as_str().map(str::trim).filter(|m| !m.is_empty());
+        message
+            .map(|m| Some(m.to_string()))
+            .ok_or_else(|| format!("the server's answer for commit {sha} holds no message"))
+    }
+
     /// The text of `path` at commit `sha` (`GET .../raw/<path>?ref=<sha>`); `Ok(None)` when that commit has no such file (404).
     pub fn file_at(&mut self, sha: &str, path: &str) -> Result<Option<String>, String> {
         let url = self.raw_url(sha, path);
         self.retry(|c| c.http.get_text(&url, &c.token))
+    }
+
+    fn commit_url(&self, sha: &str) -> String {
+        format!("{}/api/v1/repos/{}/git/commits/{sha}", self.server.trim_end_matches('/'), self.repo)
     }
 
     fn raw_url(&self, sha: &str, path: &str) -> String {
@@ -593,24 +820,27 @@ impl<'a> Client<'a> {
     /// is missing is an error, as in [`Client::runs_page`].
     pub fn runs_page_where(&mut self, page: u32, query: &str) -> Result<RunsPage, String> {
         let query = if query.is_empty() { String::new() } else { format!("{query}&") };
-        let url = format!("{}/runs?{query}limit=50&page={page}", self.api());
+        let url = format!("{}/runs?{query}limit={RUNS_A_PAGE}&page={page}", self.api());
         // The list of a repository is there, however short: a missing one is a wrong name or a token without access, not "no runs" (ER-33).
         let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
         let body = body.ok_or("the server shows no list of runs here: a wrong repository name, or a token without access to it")?;
-        Ok(RunsPage::from_json(&body))
+        RunsPage::from_json(&body)
     }
 
     /// Pages `pages` of the run list, asked together ([`Http::get_json_many`]): one result per page, in order, an empty page for a
     /// missing one. A bulk read, so its request count is `pages.len()`, whatever the server's latency.
     pub fn runs_pages(&mut self, pages: &[u32]) -> Vec<Result<RunsPage, String>> {
         let api = self.api();
-        let urls: Vec<String> = pages.iter().map(|p| format!("{api}/runs?limit=50&page={p}")).collect();
+        let urls: Vec<String> = pages.iter().map(|p| format!("{api}/runs?limit={RUNS_A_PAGE}&page={p}")).collect();
         self.http
             .get_json_many(&urls, &self.token)
             .into_iter()
             .map(|r| match r {
-                Ok(body) => Ok(RunsPage::from_json(&body)),
-                Err(e) if is_not_found(&e) => Ok(RunsPage::from_json(&Value::Null)),
+                Ok(body) => RunsPage::from_json(&body),
+                Err(e) if is_not_found(&e) => Ok(RunsPage {
+                    runs: Vec::new(),
+                    total: 0,
+                }),
                 Err(e) => Err(e),
             })
             .collect()
@@ -624,12 +854,18 @@ impl<'a> Client<'a> {
 
     /// The failed ones of them. The server itself leaves the others out, so weeks cost a few pages.
     pub fn failed_jobs_between(&mut self, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
-        self.listed("status=failure&", from, to)
+        self.of_the_runs("status=failure&", from, to)
     }
 
     /// The green ones of them.
     pub fn green_jobs_between(&mut self, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
-        self.listed("status=success&", from, to)
+        self.of_the_runs("status=success&", from, to)
+    }
+
+    fn of_the_runs(&mut self, query: &str, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
+        let mut jobs = self.listed(query, from, to)?;
+        jobs.retain(|j| !is_page_job(&j.times.name));
+        Ok(jobs)
     }
 
     fn listed(&mut self, query: &str, from: i64, to: i64) -> Result<Vec<ListedJob>, String> {
@@ -648,6 +884,36 @@ impl<'a> Client<'a> {
     pub fn runs_between(&mut self, from: i64, to: i64) -> Result<Vec<RunInfo>, String> {
         let raw = self.window("runs?", "workflow_runs", true, from, to)?;
         Ok(raw.iter().map(RunInfo::from_json).collect())
+    }
+
+    /// The green runs of the workflow file `workflow` that the server numbered before `run`, the newest first, at most `most` of them. It looks
+    /// through the newest [`GREEN_PAGES`] pages; a run that is older than they reach is an error, never "none".
+    pub fn green_before(&mut self, workflow: &str, run: u64, most: usize) -> Result<Vec<RunInfo>, String> {
+        let mut found = Vec::new();
+        for page in 1..=GREEN_PAGES {
+            let url = format!(
+                "{}/workflows/{}/runs?status=success&limit={PAGE}&page={page}",
+                self.api(),
+                encode_path(workflow)
+            );
+            let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
+            let runs = RunsPage::from_json(&body.ok_or_else(|| format!("the server has no workflow {workflow}"))?)?.runs;
+            let last = (runs.len() as u64) < PAGE;
+            // The server's word on each run counts, not that it was asked for these alone. A run that comes in moves the others to the next page.
+            let green = |r: &RunInfo| r.id < run && r.status == "completed" && r.conclusion == "success" && r.workflow() == workflow;
+            for r in runs.into_iter().filter(green) {
+                if found.len() < most && found.iter().all(|f: &RunInfo| f.id != r.id) {
+                    found.push(r);
+                }
+            }
+            if last || found.len() == most {
+                return Ok(found);
+            }
+        }
+        Err(format!(
+            "only the newest {} green runs of {workflow} are looked through",
+            u64::from(GREEN_PAGES) * PAGE
+        ))
     }
 
     /// Every run whose state is `status` (`in_progress`, `queued`...), the newest first.
@@ -769,7 +1035,13 @@ impl<'a> Client<'a> {
         }
         let gap = match list.window {
             Some((from, to)) => {
-                items.retain(|i| list.created(i).is_ok_and(|at| (from..=to).contains(&at)));
+                let mut inside = Vec::new();
+                for item in items {
+                    if (from..=to).contains(&list.created(&item)?) {
+                        inside.push(item);
+                    }
+                }
+                items = inside;
                 items.sort_by_key(|i| i["id"].as_u64());
                 items.dedup_by_key(|i| i["id"].as_u64());
                 None
@@ -804,36 +1076,39 @@ impl<'a> Client<'a> {
         numbers.into_iter().map(page).collect()
     }
 
-    /// The artifacts of a run named `name`; `Ok(None)` when the server has no such run (404).
+    /// The artifacts of a run named `name`, all of them or an error; `Ok(None)` when the server has no such run (404).
     pub fn run_artifacts(&mut self, run: u64, name: &str) -> Result<Option<Vec<ArtifactInfo>>, String> {
         self.artifact_list(run, Some(name))
     }
 
-    /// Every artifact of a run (the server's first page); `Ok(None)` when the server has no such run (404).
+    /// Every artifact of a run; `Ok(None)` when the server has no such run (404).
     pub fn all_run_artifacts(&mut self, run: u64) -> Result<Option<Vec<ArtifactInfo>>, String> {
         self.artifact_list(run, None)
     }
 
     fn artifact_list(&mut self, run: u64, name: Option<&str>) -> Result<Option<Vec<ArtifactInfo>>, String> {
-        let url = match name {
-            Some(n) => format!("{}/runs/{run}/artifacts?name={}", self.api(), encode_path(n)),
-            None => format!("{}/runs/{run}/artifacts", self.api()),
+        let raw = self.whole(&self.artifacts_of(run, name))?;
+        let artifact = |x: &Value| ArtifactInfo {
+            id: x["id"].as_u64().unwrap_or(0),
+            name: x["name"].as_str().unwrap_or("").to_string(),
+            expired: x["expired"].as_bool().unwrap_or(false),
         };
-        let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
-        Ok(body.map(|b| {
-            b["artifacts"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .map(|x| ArtifactInfo {
-                            id: x["id"].as_u64().unwrap_or(0),
-                            name: x["name"].as_str().unwrap_or("").to_string(),
-                            expired: x["expired"].as_bool().unwrap_or(false),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        }))
+        Ok(raw.map(|list| list.iter().map(artifact).collect()))
+    }
+
+    /// [`Client::all_run_artifacts`] as the server wrote them, for the recorder.
+    pub(super) fn raw_artifacts(&mut self, run: u64) -> Result<Option<Vec<Value>>, String> {
+        self.whole(&self.artifacts_of(run, None))
+    }
+
+    fn artifacts_of(&self, run: u64, name: Option<&str>) -> List<'static> {
+        let name = name.map_or_else(String::new, |n| format!("name={}&", encode_path(n)));
+        List {
+            url: format!("{}/runs/{run}/artifacts?{name}", self.api()),
+            key: "artifacts",
+            newest_first: false,
+            window: None,
+        }
     }
 
     /// The zip of an artifact, at most `max_bytes`; `Ok(None)` when the server has none (404, or an expired one).
@@ -842,23 +1117,27 @@ impl<'a> Client<'a> {
         self.retry(|c| c.http.get_bytes(&url, &c.token, max_bytes))
     }
 
-    /// The jobs of a run's last attempt, all of them or an error; `Ok(None)` when the server has no job list (404).
-    pub fn all_jobs(&mut self, run: u64) -> Result<Option<Vec<TimedJob>>, String> {
-        let raw = self.whole(&self.jobs_of(run, None))?;
-        Ok(raw.map(|jobs| jobs.iter().map(TimedJob::from_json).collect()))
+    /// The file `name` that a job of `run` sent as it is ([`super::artifact_upload`]), at most `most` bytes; `Ok(None)` when the run has none.
+    pub fn run_file(&mut self, run: u64, name: &str, most: u64) -> Result<Option<Vec<u8>>, String> {
+        let server = self.server.trim_end_matches('/');
+        let url = format!("{server}/{}/actions/runs/{run}/artifacts/{}", self.repo, encode_path(name));
+        self.retry(|c| c.http.get_bytes(&url, &c.token, most))
     }
 
-    /// [`Client::attempt_jobs`] of the last attempt.
-    pub fn timed_jobs(&mut self, run: u64) -> Result<Option<Vec<TimedJob>>, String> {
+    /// The jobs of a run's last attempt, all of them or an error; `Ok(None)` when the server has no job list (404), which is not the same as a
+    /// run without a job.
+    pub fn all_jobs(&mut self, run: u64) -> Result<Option<Vec<TimedJob>>, String> {
         self.attempt_jobs(run, None)
     }
 
-    /// The jobs of one attempt of a run (`None`: the last one, which `/jobs` lists). `Ok(None)` is a 404: the server has no such list,
-    /// which is not the same as a run with no jobs. **A list that does not fit its `total_count` comes as it is:** the readers of a landing's
-    /// verdict ask here, and what they do then is theirs to settle. Any other caller asks [`Client::all_jobs`].
+    /// [`Client::all_jobs`] of the attempt `attempt`; `None` is the last one.
     pub fn attempt_jobs(&mut self, run: u64, attempt: Option<u64>) -> Result<Option<Vec<TimedJob>>, String> {
-        let read = self.read_once(&self.jobs_of(run, attempt))?;
-        Ok(read.map(|r| r.items.iter().map(TimedJob::from_json).collect()))
+        self.jobs_as(run, attempt, TimedJob::from_json)
+    }
+
+    /// [`Client::attempt_jobs`] as the server wrote them, for the recorder.
+    pub(super) fn raw_jobs(&mut self, run: u64, attempt: Option<u64>) -> Result<Option<Vec<Value>>, String> {
+        self.whole(&self.jobs_of(run, attempt))
     }
 
     fn jobs_of(&self, run: u64, attempt: Option<u64>) -> List<'static> {
@@ -941,12 +1220,28 @@ pub fn encode_path(p: &str) -> String {
     out
 }
 
+/// Every job of a run as the rerun of failures reads it ([`crate::plan_since::AllJobs`]).
+pub fn rerun_jobs(runs: &mut GiteaRuns<'_>, run: u64) -> Result<Vec<RunJob>, String> {
+    let (http, server, repo, token) = runs.parts();
+    let jobs = Client::new(http, server, repo, token).all_jobs(run)?;
+    let one = |j: TimedJob| RunJob {
+        id: j.id,
+        name: j.name,
+        outcome: match j.outcome {
+            JobOutcome::Unfinished => JobOutcome::from_api(&j.status),
+            ended => ended,
+        },
+        failed_steps: j.failed_steps,
+    };
+    Ok(jobs.ok_or("the server has no list of them")?.into_iter().map(one).collect())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn a_branch_path_is_encoded_per_segment() {
-        assert_eq!(super::encode_path("train/2026-11-19_17.x"), "train/2026-11-19_17.x");
-        assert_eq!(super::encode_path("train/a b#c%?"), "train/a%20b%23c%25%3F");
+        assert_eq!(super::encode_path("feat/2026-11-19_17.x"), "feat/2026-11-19_17.x");
+        assert_eq!(super::encode_path("feat/a b#c%?"), "feat/a%20b%23c%25%3F");
         assert_eq!(super::encode_path("tr\u{e4}in"), "tr%C3%A4in");
     }
 
@@ -954,9 +1249,38 @@ mod tests {
     use crate::ci_runs::testutil::Fake;
     use crate::http::Http;
     use crate::wait::{READ_HOLD, Retrying};
+    use serde_json::json;
     use std::cell::RefCell;
     use std::sync::atomic::AtomicU32;
     use std::time::Duration;
+
+    /// What the server is asked for and what it says are two things: only a run that says itself that it is green, and of this workflow, counts.
+    #[test]
+    fn the_green_runs_before_one_are_looked_for_on_every_page_and_each_says_so_itself() {
+        let run = |id: u64, path: &str, status: &str, conclusion: &str| json!({"id": id, "path": format!("{path}@refs/heads/x"), "status": status, "conclusion": conclusion});
+        let green = |id| run(id, "ci.yml", "completed", "success");
+        let mut first = vec![
+            green(100),
+            run(90, "ci.yml", "completed", "failure"),
+            run(89, "nightly.yml", "completed", "success"),
+            run(88, "ci.yml", "in_progress", "success"),
+            green(87),
+        ];
+        first.extend((0..PAGE - 5).map(|n| green(200 + n)));
+        let mut f = Fake::default();
+        for (page, runs) in [(1, first), (2, vec![green(87), green(70)])] {
+            let url =
+                format!("https://gitea.invalid/api/v1/repos/o/r/actions/workflows/ci.yml/runs?status=success&limit={PAGE}&page={page}");
+            f.json(&url, json!({"total_count": 52, "workflow_runs": runs}));
+        }
+        let mut ask = |most| {
+            let mut c = Client::new(&mut f, "https://gitea.invalid", "o/r", "t");
+            let runs = c.green_before("ci.yml", 100, most).unwrap();
+            runs.iter().map(|r| r.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ask(5), [87, 70]);
+        assert_eq!(ask(1), [87]);
+    }
 
     /// Fails with a 503 `fail` times (every time when `usize::MAX`), then answers a run; counts the calls.
     struct Flaky {
@@ -1029,10 +1353,16 @@ mod tests {
     /// The client has no retry loop of its own: a read is retried exactly by the shared layer's schedule, once per layer (ER-22).
     #[test]
     fn a_client_read_is_retried_by_the_layer_only() {
-        let (good, sleeps) = (AtomicU32::new(1), RefCell::new(Vec::new()));
+        let (good, sleeps) = (AtomicU32::new(1), RefCell::new(Vec::<Duration>::new()));
         let mut flaky = Flaky { fail: 2, calls: 0 };
         let run = {
-            let mut layer = Retrying::new(&mut flaky, &good, Box::new(|d| sleeps.borrow_mut().push(d)), Box::new(|_| {}));
+            let mut layer = Retrying::new(
+                &mut flaky,
+                &good,
+                Box::new(|d| sleeps.borrow_mut().push(d)),
+                Box::new(|_| {}),
+                Box::new(|| sleeps.borrow().iter().sum()),
+            );
             Client::new(&mut layer, "https://gitea.invalid", "o/r", "t").run(9).unwrap()
         };
         assert!(run.is_some());
@@ -1040,13 +1370,19 @@ mod tests {
         assert_eq!(*sleeps.borrow(), [2, 4].map(Duration::from_secs));
 
         // Never answering: the layer's whole schedule, not a client schedule on top of it.
-        let (good, sleeps) = (AtomicU32::new(1), RefCell::new(Vec::new()));
+        let (good, sleeps) = (AtomicU32::new(1), RefCell::new(Vec::<Duration>::new()));
         let mut down = Flaky {
             fail: usize::MAX,
             calls: 0,
         };
         let err = {
-            let mut layer = Retrying::new(&mut down, &good, Box::new(|d| sleeps.borrow_mut().push(d)), Box::new(|_| {}));
+            let mut layer = Retrying::new(
+                &mut down,
+                &good,
+                Box::new(|d| sleeps.borrow_mut().push(d)),
+                Box::new(|_| {}),
+                Box::new(|| sleeps.borrow().iter().sum()),
+            );
             Client::new(&mut layer, "https://gitea.invalid", "o/r", "t").run(9).unwrap_err()
         };
         assert!(err.contains("503"), "{err}");
@@ -1096,6 +1432,144 @@ mod tests {
         let mut j = named(&jobs_7880(), 34496).clone();
         j.end = j.start;
         assert!(!j.is_caller() && j.never_ran());
+    }
+
+    /// A run that goes on gets more jobs. Each answer counts the ones there were at that moment, so its list is whole too; only one that grows
+    /// at every look never is.
+    #[test]
+    fn the_jobs_of_a_run_that_goes_on_are_a_whole_list() {
+        struct Going {
+            jobs: u64,
+            grows: u64,
+        }
+        impl Http for Going {
+            fn get_json(&mut self, url: &str, _: &str) -> Result<Value, String> {
+                let page: u64 = url.rsplit('=').next().unwrap().parse().unwrap();
+                let of: Vec<Value> = (1..=self.jobs)
+                    .skip((page as usize - 1) * 50)
+                    .take(50)
+                    .map(|id| serde_json::json!({"id": id, "name": "j", "status": "queued"}))
+                    .collect();
+                let body = serde_json::json!({"total_count": self.jobs, "jobs": of});
+                if self.grows > 0 {
+                    self.grows -= 1;
+                    self.jobs += 1;
+                }
+                Ok(body)
+            }
+        }
+        let ask = |jobs: u64, grows: u64| {
+            let mut http = Going { jobs, grows };
+            let mut client = Client::new(&mut http, "https://gitea.invalid", "o/r", "t");
+            client.all_jobs(1).map(|list| list.unwrap().len() as u64)
+        };
+        for jobs in [0, 1, 49, 50, 51, 99, 100, 101] {
+            assert_eq!(ask(jobs, 0), Ok(jobs));
+            // The new job is in the answer when a later page showed it.
+            let got = ask(jobs, 1).unwrap();
+            assert!(got == jobs || got == jobs + 1, "{jobs}: {got}");
+        }
+        assert!(ask(120, 1000).unwrap_err().contains("never as a whole"));
+    }
+
+    const REPO: &str = "https://gitea.invalid/api/v1/repos/o/r";
+
+    fn at(http: &mut dyn Http) -> Client<'_> {
+        Client::new(http, "https://gitea.invalid", "o/r", "t")
+    }
+
+    /// Both forms of a run's jobs come from one request, and a list that is cut is an error, never a shorter list.
+    #[test]
+    fn the_jobs_of_a_run_come_in_both_forms_from_one_request() {
+        let url = format!("{REPO}/actions/runs/7/jobs?limit=50&page=1");
+        let time = |m: u32| format!("2026-12-30T10:{m:02}:00Z");
+        let job = |id: u64, name: &str| {
+            json!({"id": id, "name": name, "status": "completed", "conclusion": "success", "run_id": 7, "runner_id": 3, "runner_name": "linux",
+                "created_at": time(0), "started_at": time(1), "completed_at": time(3), "steps": []})
+        };
+        let list = |jobs: Vec<Value>, total: usize| json!({"total_count": total, "jobs": jobs});
+        let mut f = Fake::default();
+        f.json(&url, list(vec![job(2, "ui"), job(1, "plan"), job(9, PAGE_JOB)], 3));
+        let both = at(&mut f).run_jobs(7).unwrap().unwrap();
+        assert_eq!(f.requested().len(), 1);
+        let (timed, times): (Vec<_>, Vec<_>) = both.into_iter().map(|j| (j.timed, j.times)).unzip();
+        assert_eq!(
+            times.iter().map(|t| t.id).collect::<Vec<_>>(),
+            [2, 1],
+            "the server's order, without the page's own job"
+        );
+        assert_eq!(times[0].started.zip(times[0].completed).map(|(a, b)| b - a), Some(120_000_000));
+        assert_eq!(timed[0].outcome, JobOutcome::Passed);
+        assert_eq!(Some(timed), at(&mut f).all_jobs(7).unwrap());
+        assert_eq!(Some(times), at(&mut f).job_times(7).unwrap());
+        // The recorder keeps what the server wrote.
+        assert_eq!(at(&mut f).raw_jobs(7, None).unwrap().unwrap().len(), 3);
+
+        f.json(&url, list(vec![job(1, "plan")], 2));
+        assert!(at(&mut f).run_jobs(7).unwrap_err().contains("never as a whole"));
+        f.error(&url, "curl exited with 22: error: 502");
+        assert!(at(&mut f).run_jobs(7).unwrap_err().contains("502"));
+        assert_eq!(at(&mut Fake::default()).run_jobs(7), Ok(None));
+    }
+
+    #[test]
+    fn the_job_that_makes_a_page_is_no_failed_or_green_job_but_its_time_counts() {
+        let mut f = Fake::default();
+        let job = |id: u64, name: &str| json!({"id": id, "name": name, "run_id": 7, "created_at": "2026-12-30T10:00:00Z"});
+        let page = json!({"total_count": 2, "jobs": [job(1, "plan"), job(2, "nightly / run page")]});
+        for query in ["", "status=failure&", "status=success&"] {
+            f.json(&format!("{REPO}/actions/jobs?{query}limit=50&page=1"), page.clone());
+        }
+        let day = 86_400_000_000;
+        let from = micros(&json!({"a": "2026-12-30T00:00:00Z"}), "a").unwrap();
+        let ids = |jobs: Vec<ListedJob>| jobs.iter().map(|j| j.times.id).collect::<Vec<_>>();
+        assert_eq!(at(&mut f).jobs_between(from, from + day).map(ids), Ok(vec![1, 2]));
+        assert_eq!(at(&mut f).failed_jobs_between(from, from + day).map(ids), Ok(vec![1]));
+        assert_eq!(at(&mut f).green_jobs_between(from, from + day).map(ids), Ok(vec![1]));
+    }
+
+    /// Without a limit the server gives 30, and the 31st of run 13480 was never seen.
+    #[test]
+    fn what_a_run_sent_is_read_to_its_end_or_not_at_all() {
+        let of = format!("{REPO}/actions/runs/7");
+        let mut f = Fake::default();
+        for id in 1..=57 {
+            f.artifact(
+                &of,
+                json!({"id": id, "name": if id == 57 { "last" } else { "one" }, "expired": false}),
+            );
+        }
+        let all = at(&mut f).all_run_artifacts(7).unwrap().unwrap();
+        assert_eq!((all.len(), all[56].name.as_str()), (57, "last"));
+        assert_eq!(at(&mut f).raw_artifacts(7).unwrap().unwrap().len(), 57);
+        let named = |f: &mut Fake, n: &str| at(f).run_artifacts(7, n).map(|l| l.unwrap().len());
+        assert_eq!((named(&mut f, "one"), named(&mut f, "none")), (Ok(56), Ok(0)));
+        for cut in [
+            json!({"total_count": 1}),
+            json!({"total_count": 2, "artifacts": [{"id": 57, "name": "last"}]}),
+            json!({}),
+        ] {
+            f.json(&format!("{of}/artifacts?name=last&limit=50&page=1"), cut);
+            assert!(named(&mut f, "last").unwrap_err().contains("never as a whole"));
+        }
+    }
+
+    #[test]
+    fn a_commit_without_a_message_has_none_that_is_known() {
+        let mut f = Fake::default();
+        let mut ask = |answer: Value| {
+            f.json(&format!("{REPO}/git/commits/abc"), answer);
+            at(&mut f).commit_message("abc")
+        };
+        let said = |m: &str| json!({"sha": "abc", "commit": {"message": m}});
+        assert_eq!(
+            ask(said("fix(ci): one line\n\nand why\n")),
+            Ok(Some("fix(ci): one line\n\nand why".into()))
+        );
+        for nothing in [said(""), said("\n \n"), json!({"sha": "abc"}), json!({"message": "maintenance"})] {
+            assert!(ask(nothing).unwrap_err().contains("holds no message"));
+        }
+        assert_eq!(at(&mut Fake::default()).commit_message("abc"), Ok(None));
     }
 
     /// A list of `n` jobs, one a minute from minute 0, as the server pages it.
@@ -1161,6 +1635,12 @@ mod tests {
         let odd = serde_json::json!({"total_count": 120, "jobs": [{"id": 77, "run_id": 1}]});
         let e = ask(&mut listed(120).with(&page(2), odd)).unwrap_err();
         assert!(e.contains("77") && e.contains("no time"), "{e}");
+        // In the middle of a page too.
+        let mut f = listed(120);
+        let mut body = f.get_json(&page(2), "t").unwrap();
+        body["jobs"][20] = serde_json::json!({"id": 78, "run_id": 1});
+        let e = ask(&mut f.with(&page(2), body)).unwrap_err();
+        assert!(e.contains("78") && e.contains("no time"), "{e}");
     }
 
     /// What the page needs of these lists is all of them, or an error: the jobs of a run and the runs of a state have the same reader.

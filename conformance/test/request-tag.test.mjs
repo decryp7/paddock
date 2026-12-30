@@ -12,10 +12,12 @@ import { job as jobOf, loadWorkflow, needsOf } from './lib/workflow.mjs';
 const SHA = 'a'.repeat(40);
 const files = (o) => (p) => o[p] ?? null;
 const conf = (v) => JSON.stringify({ version: v });
+/** A crates/Cargo.toml as the real one is laid out: the shared version, and another version in a table before and one behind it. */
+const SHARED = '[workspace.dependencies]\nversion = "9.9.9"\n\n[workspace.metadata.paddock]\n# Why it is here.\nversion = "0.3.0"\n\n[workspace.package]\nversion = "8.8.8"\n';
 
 test('tag names: <app>-vX.Y.Z and vX.Y.Z, nothing else', () => {
   assert.deepEqual(parseTag('pitcrew-v1.2.3'), { app: 'pitcrew', version: '1.2.3' });
-  assert.deepEqual(parseTag('shell-demo-v0.1.0-rc.1'), { app: 'shell-demo', version: '0.1.0-rc.1' });
+  assert.deepEqual(parseTag('two-words-v0.1.0-rc.1'), { app: 'two-words', version: '0.1.0-rc.1' });
   assert.deepEqual(parseTag('v0.3.0'), { app: null, version: '0.3.0' });
   for (const bad of ['pitcrew-1.2.3', 'pitcrew-v1.2', 'Pitcrew-v1.2.3', 'pitcrew-v1.2.3;rm', 'v1.2.3 ', '-v1.2.3', 'latest']) assert.throws(() => parseTag(bad), /is not/, bad);
 });
@@ -25,16 +27,18 @@ test('a skip-ci commit is refused, every spelling', () => {
   checkNotSkipCi('fix: skip ci handling in the docs', SHA);
 });
 
-test('the version source must say the tag version (tauri.conf.json, a demo Cargo.toml, the ui package)', () => {
+test('the version source must say the tag version (tauri.conf.json, crates/Cargo.toml)', () => {
   const c = 'apps/dyno/app/src-tauri/tauri.conf.json';
   assert.equal(checkVersion('dyno', 'dyno-v1.1.0', files({ [c]: conf('1.1.0') })), '1.1.0');
   assert.throws(() => checkVersion('dyno', 'dyno-v1.1.0', files({ [c]: conf('1.0.0') })), /says 1\.1\.0, tauri\.conf\.json says 1\.0\.0/);
-  const cargo = 'apps/shell-demo/src-tauri/Cargo.toml';
-  assert.equal(checkVersion('shell-demo', 'shell-demo-v0.1.0', files({ [cargo]: '[package]\nname = "x"\nversion = "0.1.0"\n' })), '0.1.0');
-  assert.throws(() => checkVersion('shell-demo', 'shell-demo-v0.2.0', files({ [cargo]: '[package]\nversion = "0.1.0"\n' })), /Cargo\.toml says 0\.1\.0/);
-  const ui = 'ui/projects/paddock-ui/package.json';
-  assert.equal(checkVersion(null, 'v0.3.0', files({ [ui]: conf('0.3.0') })), '0.3.0');
-  assert.throws(() => checkVersion(null, 'v0.4.0', files({ [ui]: conf('0.3.0') })), /says 0\.4\.0/);
+  // The shared crates: one line of crates/Cargo.toml, and no file below ui/ is asked for.
+  const shared = 'crates/Cargo.toml';
+  assert.equal(checkVersion(null, 'v0.3.0', files({ [shared]: SHARED })), '0.3.0');
+  assert.throws(() => checkVersion(null, 'v0.4.0', files({ [shared]: SHARED })), /says 0\.4\.0, crates\/Cargo\.toml says 0\.3\.0/);
+  // The real file is laid out so that the line is found.
+  assert.throws(() => checkVersion(null, 'v99.0.0', (p) => readFileSync(join(PADDOCK, p), 'utf8')), /crates\/Cargo\.toml says \d+\.\d+\.\d+:/);
+  // A version in another table is not this one.
+  assert.throws(() => checkVersion(null, 'v0.3.0', files({ [shared]: '[workspace.metadata.paddock]\n\n[workspace.package]\nversion = "0.3.0"\n' })), /says nothing/);
   assert.throws(() => checkVersion('nope', 'nope-v1.0.0', files({})), /no version source/);
   assert.throws(() => checkVersion(null, 'v1.0.0', files({})), /cannot be read/);
 });
@@ -85,7 +89,7 @@ function cliCiRow(devScript) {
     }
     const out = spawnSync(
       process.execPath,
-      [join(PADDOCK, 'conformance/ci/request-tag.mjs'), '--tag', 'dyno-v1.2.0', '--sha', SHA, '--api', 'http://127.0.0.1:9/api/v1', '--repo', 'o/r', '--root', '.'],
+      [join(PADDOCK, 'conformance/ci/request-tag.mjs'), '--tag', 'v1.2.0', '--sha', SHA, '--api', 'http://127.0.0.1:9/api/v1', '--repo', 'o/r', '--root', '.'],
       {
         cwd,
         encoding: 'utf8',
@@ -119,7 +123,7 @@ function world(over = {}) {
   return {
     tag: 'dyno-v1.1.0',
     sha: SHA,
-    read: files({ [c]: conf('1.1.0'), 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}', '.gitea/workflows/dyno.yml': CLEAN }),
+    read: files({ [c]: conf('1.1.0'), 'apps/dyno/bundle.toml': '', 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}', '.gitea/workflows/dyno.yml': CLEAN }),
     git: (a) => (a[0] === 'branch' ? '  origin/main\n' : a[0] === 'log' ? 'feat: x\n' : ''),
     verdict: async () => res(0, { verdict: 'green', run: 1 }),
     ...over,
@@ -128,7 +132,7 @@ function world(over = {}) {
 
 test('all checks pass on a good request', async () => {
   const r = await runChecks(world());
-  assert.equal(r.length, 8);
+  assert.equal(r.length, 9);
   assert.ok(r.every((x) => x.ok), JSON.stringify(r.filter((x) => !x.ok)));
   assert.match(summary('dyno-v1.1.0', SHA, r), /All checks passed/);
 });
@@ -146,7 +150,7 @@ test('an app tag asks the verdict for that app (docs/ci-active-apps.toml: the ru
 test('a product tag also needs a full green run of its release workflow on that commit (decision 431), and a missing one refuses it', async () => {
   const c = 'apps/dyno/app/src-tauri/tauri.conf.json';
   const withRelease = (verdict) =>
-    world({ verdict, read: files({ [c]: conf('1.1.0'), 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}', '.gitea/workflows/dyno-release.yml': CLEAN }) });
+    world({ verdict, read: files({ [c]: conf('1.1.0'), 'apps/dyno/bundle.toml': '', 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}', '.gitea/workflows/dyno-release.yml': CLEAN }) });
   const asked = [];
   const ok = await runChecks(withRelease(async (wf, sha, app) => (asked.push([wf, app]), res(0, { verdict: 'green', run: 1 }))));
   assert.ok(ok.every((x) => x.ok), JSON.stringify(ok.filter((x) => !x.ok)));
@@ -172,12 +176,10 @@ test('a release whose job unpacks other jobs\' artifacts beside its token is ref
 
 test('the unpacking check follows the workflow an app names and the ones it calls, and refuses what it cannot read', () => {
   const real = (p) => { try { return readFileSync(join(PADDOCK, p), 'utf8'); } catch { return null; } };
-  // Debrief's release is its own debrief.yml; the others call app-release.yml. Each app is refused until its repair lands: an entry then leaves here.
-  for (const [app, file] of [['debrief', 'debrief.yml, job release'], ...['dyno', 'pitcrew', 'pitwall', 'spotter'].map((a) => [a, `${a}-release.yml > app-release.yml, job release`])]) {
-    const found = unpackingSteps(releaseWorkflow(app, real), real);
-    assert.ok(found.some((f) => f.startsWith(`${file}: `)), `${app}: ${found}`);
-  }
-  assert.deepEqual(unpackingSteps(releaseWorkflow(null, real), real), [], 'publish.yml receives its files by name');
+  // No app has a release job until its GPUI version (roadmap 1706): Debrief's workflow unpacks nothing, the others have none.
+  assert.deepEqual(unpackingSteps(releaseWorkflow('debrief', real), real), [], 'debrief.yml');
+  for (const app of ['dyno', 'pitcrew', 'pitwall', 'spotter']) assert.throws(() => unpackingSteps(releaseWorkflow(app, real), real), /is missing/, app);
+  assert.deepEqual(unpackingSteps(releaseWorkflow(null, real), real), [], 'publish.yml unpacks no file that another job made');
 
   const uses = (u) => `jobs:\n  a:\n    steps:\n      - uses: ${u}\n`;
   const get = 'someone/Get-ARTIFACT@v1';
@@ -235,11 +237,25 @@ test('P1-3: a commit only on a feature branch is refused; main and release/* are
   for (const b of ['  origin/main\n', '  origin/release/1.2\n  origin/feature/x\n']) assert.ok((await runChecks(on(b))).every((x) => x.ok), b);
 });
 
+test('an app without an installer gets no tag, and the one reason is said', async () => {
+  // As the apps are until their GPUI version: a version source and a release workflow alone build nothing.
+  const { read } = world();
+  const r = await runChecks(world({ read: (p) => (p === 'apps/dyno/bundle.toml' ? null : read(p)), verdict: async () => assert.fail('nothing more is asked') }));
+  const last = r.at(-1);
+  assert.deepEqual([last.name, last.ok, r.length], ['the app has an installer', false, 3]);
+  assert.match(last.detail, /^Dyno has no installer until its GPUI version; see 1706\. .*apps\/dyno\/bundle\.toml/);
+  // A name that is no app, or a commit that can't be read, is not an app without an installer.
+  assert.match((await runChecks(world({ read: () => null }))).at(-1).detail, /^not measured: .*is "dyno" an app/);
+  // The shared packages have none and need none.
+  const packages = await runChecks(world({ tag: 'v0.3.0', read: files({ 'crates/Cargo.toml': SHARED, '.gitea/workflows/publish.yml': CLEAN }) }));
+  assert.ok(packages.every((x) => x.ok), JSON.stringify(packages));
+});
+
 test('each failing check is reported by name, all of them, and the summary says no tag was made', async () => {
   const r = await runChecks(
     world({
       git: (a) => (a[0] === 'branch' ? '' : a[0] === 'log' ? 'x [skip ci]' : 'abc\trefs/tags/dyno-v1.1.0'),
-      read: files({}),
+      read: files({ 'apps/dyno/bundle.toml': '' }),
       verdict: async () => res(6, { verdict: 'not_measured', detail: 'not measured. HTTP 403' }),
     }),
   );

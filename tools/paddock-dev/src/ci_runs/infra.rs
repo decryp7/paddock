@@ -18,7 +18,7 @@
 //!   ends `Job succeeded` with no failed step (run 10149), or it has no log and no step that ran (runs 10144 and 9502). The readers keep
 //!   decision 172: a result record that shows every step passed proves the job green, with no rerun. Without one they report
 //!   [`STATE_MISMATCH_WHAT`] as not measured, never a pass (ER-33), with one rerun of that job alone as the next step; the actors (rule 54,
-//!   the train's dispatch and landing) rerun it, and the readers judge the rerun's attempt.
+//!   `./dev land`) rerun it, and the readers judge the rerun's attempt.
 //!
 //! - **The checkout lost the server** ([`checkout_lost_server`], run 11269): its failed steps are `actions/checkout` and the local actions that always run after it, its log
 //!   shows git failing to fetch the missing blobs from the server (`could not fetch <sha> from promisor remote` after an `RPC failed` or
@@ -28,7 +28,7 @@
 //!   `./dev audit` ends with when it found nothing and looked at nothing for that reason alone.
 //!
 //! - **A follow-on of an infra fault** ([`follows`], user decision 305, run 9859): a job that fails only to report that another job of the
-//!   run failed. A release workflow's last job (`installers verdict`, the `release-verdict` action) ends its run with
+//!   run failed. A web app's release run ended (`installers verdict`, the `release-verdict` action, both gone with roadmap 1706) with
 //!   `::error::installers: build FAILED (<app>); see the bundle jobs` when the installers job failed, and a caller job (`installers`)
 //!   fails with its child. When the run's other failed job is an infra fault (an upload that timed out), these follow it: they carry
 //!   the same fault, so the one rerun of its failed jobs applies, and reruns the follow-on with the bundle. A follow-on beside a
@@ -52,8 +52,8 @@ pub const CLEANUP_LINE: &str = "Cleaning up container for job";
 /// What an upload timeout is called in a report.
 pub const UPLOAD_TIMEOUT_WHAT: &str = "the artifact upload timed out (CreateArtifact: Request timeout)";
 
-/// What `release-verdict` prints when the installers job of its run failed ([`conformance/ci/release-verdict.mjs`], the one producer): the
-/// part that is the same for every app.
+/// What the last job of an app's release run said when its installers job had failed: the part that is the same for every app. The web apps'
+/// release workflows are gone (roadmap 1706); the runs they left on the server are still read.
 pub const VERDICT_FAILED_LINE: &str = "installers: build FAILED (";
 
 /// The step of a release workflow's last job (the `release-verdict` action: `Run ./.gitea/actions/release-verdict`).
@@ -146,6 +146,14 @@ impl Fault {
 }
 
 impl Fault {
+    /// Whether another server did not answer, and not the machine itself was at fault.
+    pub fn is_network(&self) -> bool {
+        matches!(
+            self,
+            Fault::Infra(UPLOAD_TIMEOUT_WHAT | CHECKOUT_LOST_WHAT | AUDIT_NOT_REACHED_WHAT)
+        )
+    }
+
     /// Whether the rerun of a run with this one failed job applies to that job alone (Gitea's per-job rerun): the job's own state or runner
     /// was at fault (users decisions 388, 393 and 421), not something the whole run's failed jobs share.
     pub fn reruns_alone(&self) -> bool {
@@ -156,23 +164,30 @@ impl Fault {
     }
 
     /// The report line of an infra fault and the next step it names, `None` for every other one: the one wording every reader (triage, the
-    /// train tools) prints, so they agree on what is rerun.
+    /// `./dev land`) prints, so they agree on what is rerun.
     pub fn next_step(&self) -> Option<String> {
-        match self {
-            Fault::Real | Fault::RunnerNotKnown(_) => None,
-            Fault::Infra(STATE_MISMATCH_WHAT) => Some(format!(
-                "{STATE_MISMATCH_WHAT}; next step: rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself), then triage its new attempt"
-            )),
-            Fault::Infra(DISK_ACCESS_WHAT) => Some(format!(
-                "{DISK_ACCESS_WHAT}; next step: re-grant the runner's disk access (docs/dev-setup.md, Mac CI runner), then rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself)"
-            )),
-            Fault::RunnerLost(_) => Some(format!(
-                "{self}; next step: rerun that job alone once, when its runner is back online (Gitea's per-job rerun; `./dev ci rule54` does this itself), then triage its new attempt"
-            )),
-            Fault::Infra(_) => Some(format!(
-                "{self}; next step: rerun the run's failed jobs once (`./dev ci rule54` does this itself)"
-            )),
-        }
+        self.way_out().map(|step| match self {
+            // These two have a beginning of their own.
+            Fault::Infra(what @ (STATE_MISMATCH_WHAT | DISK_ACCESS_WHAT)) => format!("{what}; next step: {step}"),
+            _ => format!("{self}; next step: {step}"),
+        })
+    }
+
+    /// What to do about it, without what it was.
+    pub fn way_out(&self) -> Option<&'static str> {
+        Some(match self {
+            Fault::Real | Fault::RunnerNotKnown(_) => return None,
+            Fault::Infra(STATE_MISMATCH_WHAT) => {
+                "rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself), then triage its new attempt"
+            }
+            Fault::Infra(DISK_ACCESS_WHAT) => {
+                "re-grant the runner's disk access (docs/dev-setup.md, Mac CI runner), then rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself)"
+            }
+            Fault::RunnerLost(_) => {
+                "rerun that job alone once, when its runner is back online (Gitea's per-job rerun; `./dev ci rule54` does this itself), then triage its new attempt"
+            }
+            Fault::Infra(_) => "rerun the run's failed jobs once (`./dev ci rule54` does this itself)",
+        })
     }
 }
 

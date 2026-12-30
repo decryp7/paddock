@@ -1,7 +1,6 @@
 {
  "all": false,
  "crates": false,
- "ui": false,
  "conformance": true,
  "c99": false,
  "tools": false,
@@ -15,9 +14,7 @@
   "y"
  ],
  "kinds": {
-  "y": [
-   "ui"
-  ]
+  "y": []
  },
  "packages": {},
  "cargoOnly": [

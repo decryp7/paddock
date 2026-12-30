@@ -186,7 +186,7 @@ enum LogDecision {
     Fire,
 }
 
-/// The one decision of a poll (ADR NEW-guard-order D3, user, 2026-12-03, in chat): matches that arrive during the cooldown are
+/// The one decision of a poll (ADR 0135 D3, user, 2026-12-03, in chat): matches that arrive during the cooldown are
 /// **dropped**. The caller counts them as seen whatever this says, so they never fire later: one burst gives one event, and an
 /// alert after the cooldown needs a match of its own. Pure; the caller applies the side effects.
 fn decide(facts: LogFacts) -> LogDecision {

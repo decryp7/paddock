@@ -53,6 +53,7 @@ fn execute(a: &Args, io: &mut Io<'_>) -> Report {
     let runs = config.runs_dir();
     let land = super::open::land_dir();
     let token = token().map_err(|e| e.to_string());
+    // conformance: dropped-error — without a token there is none to hide, and the picture itself says why the server is not asked
     let hidden = token.clone().unwrap_or_default();
     let mut http = CurlHttp;
     let mut client = token.map(|t| Client::new(&mut http, &a.server, &a.repo, &t));

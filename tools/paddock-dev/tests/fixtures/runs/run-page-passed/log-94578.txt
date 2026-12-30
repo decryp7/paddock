@@ -1,0 +1,33 @@
+2026-12-29T10:57:58.4418100Z ::group::Runner Information
+2026-12-29T10:57:58.4418160Z Job: test-cache-shadow
+2026-12-29T10:57:58.4418200Z ::group::Inputs
+2026-12-29T10:57:58.4418295Z ::group::Operating System
+2026-12-29T10:57:58.4538727Z ::group::Starting job container
+2026-12-29T10:57:59.5723542Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-29T10:57:59.6928471Z ::group::Getting Git version info
+2026-12-29T10:57:59.7031459Z ::group::Initializing the repository
+2026-12-29T10:57:59.7329974Z ::group::Disabling automatic garbage collection
+2026-12-29T10:57:59.7510807Z ::group::Setting up auth
+2026-12-29T10:57:59.8172909Z ::group::Fetching the repository
+2026-12-29T10:58:01.1693716Z ::group::Determining the checkout info
+2026-12-29T10:58:01.1916032Z ::group::Checking out the ref
+2026-12-29T10:58:25.8330950Z ::group::Removing auth
+2026-12-29T10:58:26.0551721Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-29T10:58:26.0709178Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-29T10:58:26.1740471Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-29T10:58:26.8078186Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "08324d2e919f4c2a8fdfa11a2d8aa1769fee5aec"
+2026-12-29T10:58:26.9977922Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-08324d2e919f4c2a8fdfa11a2d8aa1769fee5aec"
+2026-12-29T10:58:27.4549975Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-08324d2e919f4c2a8fdfa11a2d8aa1769fee5aec"
+2026-12-29T10:58:27.6260274Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-29T10:58:27.6484578Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-29T10:58:27.7055971Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-29T10:58:28.0463563Z ::group::Run ./.gitea/actions/old-versions
+2026-12-29T10:58:28.0648059Z ::group::Run "${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "$BASE"
+2026-12-29T10:59:00.2659771Z ::group::Run ./dev ci test-cache plan --shared
+2026-12-29T10:59:06.1527381Z ::group::Run ./.gitea/actions/job-record
+2026-12-29T10:59:06.1721886Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-29T10:59:06.6372244Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-29T10:59:07.6697457Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-29T10:59:08.9077782Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-29T10:59:08.9079405Z Cleaning up container for job test cache (shadow report)
+2026-12-29T10:59:10.1204824Z Job succeeded

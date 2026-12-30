@@ -126,24 +126,28 @@ impl Sums {
         }
     }
 
-    /// Takes one look. `None` for what could not be read of the program itself. `memory` is that of all below it too: one with a part missing
-    /// counts as not measured, and what it saw was used, so it counts for the peak. `whole`: everything that belongs to `now` was read. What
+    /// Takes one look. `None` for what could not be read of the program itself. `sum` is it and all below it: one with a part missing counts as
+    /// not measured, and what it saw was used, so it counts for the peak. `held`: the program's own memory was read; one that has ended and
+    /// was not collected yet has none, and nothing is missing then. What those below it hold counts all the same. `whole`: everything that belongs to `now` was read. What
     /// the look is worth to a judge comes back: `None` when it saw only a part and nothing of that part moved, because then nobody knows
     /// whether something did.
     fn take(
         &mut self,
         now: Option<Work>,
         whole: bool,
-        memory: Option<&Sum>,
+        sum: &Sum,
+        held: bool,
         output: u64,
         passed: Duration,
     ) -> Option<Progress> {
         self.looks += 1;
-        if now.is_none() || memory.is_none_or(|m| m.partly) {
+        if now.is_none() || sum.partly {
             self.not_measured += 1;
         }
-        self.peak = self.peak.max(memory.map_or(0, |m| m.bytes));
-        self.read.2 |= memory.is_some();
+        if held || sum.bytes > 0 {
+            self.peak = self.peak.max(sum.bytes);
+            self.read.2 = true;
+        }
         let (moved, used) = self.moves(now, whole, output);
         if !moved && used.is_some() {
             self.idle_ms = self.idle_ms.saturating_add(ms(passed));
@@ -214,6 +218,7 @@ pub(super) const NO_JUDGE: Judge = Judge {
 
 /// A process that runs, or ran at the look before.
 struct Known {
+    /// What started it. When that ends first, the one above that: always one of the known, so it has a line of its own or gets one.
     parent: Option<ProcessId>,
     /// Its own newest numbers, and those of its ended children that the system does not add to it.
     own: Work,
@@ -250,6 +255,28 @@ fn unread(look: &Look<'_>) -> BTreeSet<ProcessId> {
     }
     let gone = (look.gone)(&open);
     open.into_iter().filter(|id| !gone.contains(id)).collect()
+}
+
+/// `ids`, each after the one that `parent` names for it; where that says nothing, the older one first. The pid says nothing (Windows gives any
+/// that is free), and the start alone is not enough: Linux counts it in hundredths of a second, so a parent and its child can have the same.
+/// Parents in a circle end where the circle closes.
+pub(super) fn parents_first(
+    ids: impl IntoIterator<Item = ProcessId>,
+    parent: impl Fn(ProcessId) -> Option<ProcessId>,
+) -> Vec<ProcessId> {
+    let mut open: BTreeSet<_> = ids.into_iter().map(|id| (id.started(), id)).collect();
+    let mut out = Vec::with_capacity(open.len());
+    while let Some((_, first)) = open.pop_first() {
+        // It and those above it that have no place yet.
+        let mut line = vec![first];
+        let mut at = first;
+        while let Some(up) = parent(at).filter(|p| open.remove(&(p.started(), *p))) {
+            line.push(up);
+            at = up;
+        }
+        out.extend(line.into_iter().rev());
+    }
+    out
 }
 
 /// No tree of programs is deeper; a walk up ends here whatever the rows say.
@@ -366,12 +393,21 @@ impl<'a> Tree<'a> {
             u64::try_from(look.rows.len()).map_err(|_| Unread::Failed),
             threads.ok_or(Unread::Failed),
         );
-        let mut said = Vec::new();
+        let (mut said, mut ends) = (Vec::new(), Vec::new());
         let seen = look.since.seen();
         let here: BTreeSet<ProcessId> = look.rows.iter().map(|r| r.id).collect();
+        // Written at the second look, when the name is right; a program that ends before it is written at its end.
+        let mut due = Vec::new();
         for r in look.rows {
             let k = self.known.entry(r.id).or_insert_with(|| Known::new(None));
             k.parent = r.parent.or(k.parent);
+            if k.sums.looks > 0 && k.below.is_none() {
+                due.push(r.id);
+            }
+            // Again at the second look: a shell or a starter may have become its program meanwhile.
+            if k.sums.looks < 2 {
+                k.name = (self.name)(r.id).or(k.name.take());
+            }
             if let Some(s) = r.sample {
                 k.own.at_least(Work {
                     cpu: s.micros.saturating_add(s.waited_micros.unwrap_or(0)),
@@ -383,15 +419,23 @@ impl<'a> Tree<'a> {
             }
         }
         self.unsure.retain(|id| !here.contains(id));
-        // The youngest first, so that what a program left goes to a parent that is still in the table.
-        let missing = self.known.keys().copied().rev();
-        let missing: Vec<ProcessId> = missing.filter(|id| !here.contains(id)).collect();
+        let missing = self.known.keys().copied();
+        let mut missing = self.in_order(missing.filter(|id| !here.contains(id)));
+        // Those below first, so that what a program left goes to a parent that is still in the table.
+        missing.reverse();
         let gone = if missing.is_empty() {
             Vec::new()
         } else {
             (look.gone)(&missing)
         };
         let gone: BTreeSet<ProcessId> = gone.into_iter().collect();
+        // The end of one that the last look finds gone is written with the step's: a launcher that did not wait for this look may have
+        // ended it, and names it then.
+        let ended = |id: ProcessId, root| gone.contains(&id) && id != root && !look.over;
+        due.extend(missing.iter().filter(|id| ended(**id, self.root)));
+        for id in self.in_order(due) {
+            self.write_start(id, &mut said);
+        }
         for id in missing {
             // One that was only missed is not over: it would be written as ended, and then as started a second time.
             if !gone.contains(&id) {
@@ -406,18 +450,15 @@ impl<'a> Tree<'a> {
                 }
                 // Nothing of it was seen: the look is one in which it was not measured, and its numbers are not whole.
                 if let Some(k) = self.known.get_mut(&id) {
-                    k.sums.take(None, false, None, 0, seen);
+                    k.sums.take(None, false, &Sum::default(), false, 0, seen);
                 }
                 continue;
             }
             self.unsure.remove(&id);
             self.leaves(id);
-            // The end of one that the last look finds gone is written with the step's: a launcher that did not wait for this look may have
-            // ended it, and names it then.
-            if id != self.root && !look.over {
+            if ended(id, self.root) {
                 let end = (Outcome::NotKnown, Unread::NotOffered);
-                self.write_start(id, &mut said);
-                self.write_end(id, look.at, end, &mut said);
+                self.write_end(id, look.at, end, &mut ends);
                 self.forget(id);
             }
         }
@@ -429,11 +470,7 @@ impl<'a> Tree<'a> {
             };
             let sum = sums.get(&r.id).copied().unwrap_or_default();
             let work = r.sample.map(|_| sum.work);
-            k.sums.take(work, true, r.memory.map(|_| &sum), 0, seen);
-            // Again at the second look: a shell or a starter may have become its program meanwhile.
-            if k.sums.looks <= 2 {
-                k.name = (self.name)(r.id).or(k.name.take());
-            }
+            k.sums.take(work, true, &sum, r.memory.is_some(), 0, seen);
         }
         let own = look.rows.iter().find(|r| r.id == self.root);
         let whole = sums.get(&self.root).copied().unwrap_or_default();
@@ -444,20 +481,22 @@ impl<'a> Tree<'a> {
         let used = self.step.take(
             own.and_then(|r| r.sample).map(|_| whole.work),
             self.unsure.is_empty() && counted,
-            own.and_then(|r| r.memory).map(|_| &whole),
+            &whole,
+            own.is_some_and(|r| r.memory.is_some()),
             look.output,
             seen,
         );
         self.judge(look, used);
-        // Written at the second look, when the name is right; a program that ends before it is written at its end.
-        for id in here {
-            if self.known.get(&id).is_some_and(|k| k.sums.looks >= 2) {
-                self.write_start(id, &mut said);
-            }
-        }
-        // A parent's line stands before those of what it started.
-        said.sort_by_key(|s| s.at);
+        said.append(&mut ends);
         said
+    }
+
+    /// `ids`, a program after the one that started it. One without a known parent was started by the step.
+    fn in_order(&self, ids: impl IntoIterator<Item = ProcessId>) -> Vec<ProcessId> {
+        parents_first(ids, |id| {
+            let up = self.known.get(&id).and_then(|k| k.parent);
+            up.or(Some(self.root)).filter(|_| id != self.root)
+        })
     }
 
     /// Hands the look to the step's judge.
@@ -519,10 +558,12 @@ impl<'a> Tree<'a> {
                 .entry(*id)
                 .or_insert_with(|| Known::new(name(*id)));
         }
-        for id in self.known() {
-            if id == self.root {
-                continue;
-            }
+        let mut open = self.in_order(self.known());
+        open.retain(|id| *id != self.root);
+        for id in &open {
+            self.write_start(*id, &mut said);
+        }
+        for id in open.into_iter().rev() {
             let how = match rest.outcome {
                 _ if rest.still.contains(&id) => (Outcome::NotEnded, Unread::StillRunning),
                 // Missed by the last look and never confirmed gone: that it ended could not be read.
@@ -533,7 +574,6 @@ impl<'a> Tree<'a> {
                 Outcome::Released => (Outcome::Released, Unread::StillRunning),
                 ended => (ended, Unread::NotOffered),
             };
-            self.write_start(id, &mut said);
             self.write_end(id, at, how, &mut said);
         }
         if self.became {
@@ -552,7 +592,6 @@ impl<'a> Tree<'a> {
                 event,
             });
         }
-        said.sort_by_key(|s| s.at);
         (step, said)
     }
 
@@ -633,7 +672,6 @@ impl<'a> Tree<'a> {
         }
         let parent = parent
             .filter(|p| *p != self.root)
-            .filter(|p| self.known.get(p).is_some_and(|k| k.below.is_some()))
             .or(Some(self.root).filter(|root| self.became && id != *root))
             .map_or_else(|| self.span.clone(), Span::program);
         if let Some(k) = self.known.get_mut(&id) {

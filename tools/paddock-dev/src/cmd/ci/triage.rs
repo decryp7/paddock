@@ -1,7 +1,7 @@
 // ci-runs-reader: ci triage: the command over the runs client, moved from ci_runs/mod.rs
 use crate::ci_runs::client::Client;
 use crate::ci_runs::triage::breaking;
-use crate::ci_runs::{SERVER, members, time, token, triage};
+use crate::ci_runs::{SERVER, time, token, triage};
 use crate::cmd::{Flow, Io};
 use crate::wait::CurlHttp;
 use paddock_cli::{CliError, Exit, Report};
@@ -28,11 +28,6 @@ pub(crate) struct Args {
     /// Skip the flake history (faster: it reads the failed job logs of the window).
     #[arg(long)]
     no_history: bool,
-    /// Also blame the members of a train built by hand: the first-parent merges between this base (for example `origin/main`) and
-    /// the commit the run tested, each with the planner's answer for its own diff (ADR 0098). Read-only; run it in the
-    /// integrator's checkout, which holds the train.
-    #[arg(long, value_name = "BASE")]
-    members: Option<String>,
     /// The repository.
     #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
@@ -79,45 +74,14 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         data["breaking"] = breaking::json(&found);
         exit = breaking_exit(exit, breaking::all_measured(&found));
     }
-    if let Some(base) = &a.members {
-        // ADR 0098: blame the members of a hand-built train. Read-only; a member that cannot be read ends the blame (ER-33).
-        let answer = (|| -> Result<(String, serde_json::Value), String> {
-            let root = crate::repo_root::repo_root(None).map_err(|e| e.message)?;
-            let git = crate::git::Git::new(&root);
-            let failures = crate::queue::real::failures_of(&report, a.run, &mut http, &a.server, &a.repo, &token);
-            let plan = |first: &str, merge: &str| crate::queue::real::run_planner(&root, first, merge);
-            let members = members::read(&git, base, &report.head, &plan, members::needs_files(&failures))?;
-            Ok(members::report(base, &report.head, &members, &failures))
-        })();
-        match answer {
-            Ok((t, d)) => {
-                text.push_str(&t);
-                data["members"] = d;
-            }
-            Err(why) => {
-                text.push_str(&format!(
-                    "::error::the members of {base}..{} could not be blamed: {why}. Next step: run this in the checkout that holds the train, with its base fetched; the failures above stand.\n",
-                    report.head.chars().take(9).collect::<String>()
-                ));
-                data["members"] = serde_json::json!({"error": why});
-                exit = members_exit(exit, false);
-            }
-        }
-    }
     // An answer with an UNKNOWN row or a gap is not a clean one: exit 5, so a script cannot read it as "nothing to worry about".
     Ok(Report::new(data, text).with_exit(exit))
-}
-
-/// The exit of `ci triage --members`: a blame that could not read the members (a plan, a merge) is NOT MEASURED (exit 6), whatever the
-/// failures said; it never leaves the run's own answer standing as if it were the blame's.
-fn members_exit(current: Exit, blame_read: bool) -> Exit {
-    if blame_read { current } else { Exit::NotMeasured }
 }
 
 /// The exit of `ci triage` once the NEW failures were searched for their breaking commits: a search that could not be read is NOT
 /// MEASURED (exit 6), whatever the failures said.
 fn breaking_exit(current: Exit, all_measured: bool) -> Exit {
-    members_exit(current, all_measured)
+    if all_measured { current } else { Exit::NotMeasured }
 }
 
 #[cfg(test)]
@@ -125,10 +89,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_blame_that_could_not_read_the_members_is_not_measured_whatever_the_run_said() {
-        assert_eq!(members_exit(Exit::Ok, false), Exit::NotMeasured);
-        assert_eq!(members_exit(Exit::Findings, false), Exit::NotMeasured);
-        assert_eq!(members_exit(Exit::Findings, true), Exit::Findings);
-        assert_eq!(members_exit(Exit::Ok, true), Exit::Ok);
+    fn a_search_for_the_breaking_commits_that_was_not_read_is_not_measured_whatever_the_run_said() {
+        assert_eq!(breaking_exit(Exit::Ok, false), Exit::NotMeasured);
+        assert_eq!(breaking_exit(Exit::Findings, false), Exit::NotMeasured);
+        assert_eq!(breaking_exit(Exit::Findings, true), Exit::Findings);
+        assert_eq!(breaking_exit(Exit::Ok, true), Exit::Ok);
     }
 }

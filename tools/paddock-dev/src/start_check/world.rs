@@ -42,6 +42,18 @@ pub fn own_network_seen(in_container: Option<bool>, net_dev: Option<&str>) -> Se
     }
 }
 
+/// What curl is told to ask `route`: its arguments, and its configuration for the standard input, because that has the token. A failure here
+/// stops the job, so a slow answer is waited for: only a server that sends nothing is given up.
+pub(super) fn asked(route: &str, token: &str) -> (Vec<&'static str>, String) {
+    let mut config = crate::curl_config::line("url", route);
+    config.push_str(&crate::curl_config::line("header", &format!("Authorization: Bearer {token}")));
+    config.push_str("header = \"Content-Type: application/json\"\ndata = \"{}\"\nsilent\nshow-error\noutput = \"");
+    config.push_str(if cfg!(windows) { "NUL" } else { "/dev/null" });
+    config.push_str("\"\nwrite-out = \"%{http_code}\"\n");
+    let args = ["-q", "-K", "-"].into_iter().chain(crate::download::SILENT_SERVER);
+    (args.collect(), config)
+}
+
 /// The results service the job uploads its artifacts through (`ACTIONS_RESULTS_URL`), asked with the job's own token
 /// (`ACTIONS_RUNTIME_TOKEN`, on curl's standard input only, never an argument or a message): an empty `ListArtifacts` request through the
 /// service's own route. Gitea answers an empty request 400, and only that is ok: a 401, a redirect or a 5xx is not the service the job
@@ -62,13 +74,9 @@ pub fn results_service_seen(env: &HashMap<String, String>) -> Seen {
         "{}/twirp/github.actions.results.api.v1.ArtifactService/ListArtifacts",
         url.trim_end_matches('/')
     );
-    let mut config = crate::curl_config::line("url", &route);
-    config.push_str(&crate::curl_config::line("header", &format!("Authorization: Bearer {token}")));
-    config.push_str("header = \"Content-Type: application/json\"\ndata = \"{}\"\nsilent\nshow-error\noutput = \"");
-    config.push_str(if cfg!(windows) { "NUL" } else { "/dev/null" });
-    config.push_str("\"\nconnect-timeout = 4\nmax-time = 8\nwrite-out = \"%{http_code}\"\n");
+    let (args, config) = asked(&route, token);
     let mut cmd = paddock_proc::command("curl");
-    cmd.args(["-q", "-K", "-"]);
+    cmd.args(args);
     match paddock_proc::run_bounded_with_input(cmd, config.into_bytes(), paddock_proc::Limits::hang_guarded()) {
         Err(e) => Seen::Failed(format!("curl could not run: {e}")),
         Ok(out) => match out.stdout().text().map(|code| code.trim().parse::<u16>()) {
@@ -77,6 +85,7 @@ pub fn results_service_seen(env: &HashMap<String, String>) -> Seen {
             Ok(Ok(code)) if code > 0 => Seen::Failed(format!(
                 "the results service answered HTTP {code}, not its 400 for an empty request"
             )),
+            // conformance: dropped-error — what is no number is no answer, and curl's own last line says why
             _ => Seen::Failed(format!(
                 "the results service did not answer from this job: {}",
                 out.stderr().shown().trim().lines().last().unwrap_or("no answer")
@@ -119,6 +128,6 @@ impl World for Real {
                 ));
             }
         };
-        own_network_seen(Some(container), std::fs::read_to_string("/proc/net/dev").ok().as_deref())
+        own_network_seen(Some(container), crate::look::text(Path::new("/proc/net/dev")).as_deref())
     }
 }

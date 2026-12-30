@@ -4,12 +4,11 @@
 //! approval, and an approval of another check clears nothing). The digest is computed here by its definition, an oracle independent of the
 //! reader's code. C155's own use is in `os_scoped.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::check::allow_list::Spec;
-use paddock_dev::check::c173::{ALLOW, C173};
+use paddock_dev::check::c173::ALLOW;
 use paddock_dev::check::config::Config;
 use paddock_dev::check::finding::{BaseFinding, Finding, Severity};
-use paddock_dev::check::tree::Tree;
-use paddock_dev::check::{Ctx, RunOptions, registry, run_checks};
+use paddock_dev::check::{RunOptions, registry, run_checks};
+use paddock_testkit::git_fixture;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use tempfile::TempDir;
@@ -45,14 +44,14 @@ fn repo(name: &str, base: &[(&str, &str)], now: &[(&str, &str)]) -> TempDir {
     let count = base.len().to_string();
     let mut inputs = vec![count.as_str()];
     inputs.extend(base.iter().chain(now).flat_map(|(p, t)| [*p, *t]));
-    let t = paddock_testkit::git_fixture::template_with(name, include_str!("check_growth_approval.rs"), &inputs, |b, _, inputs| {
+    let t = git_fixture::template_with(name, include_str!("check_growth_approval.rs"), &inputs, |b, _, inputs| {
         let (count, files) = inputs.split_first().unwrap();
         let (base, now) = files.split_at(2 * count.parse::<usize>().unwrap());
         for [path, text] in base.as_chunks().0 {
             write(b, path, text);
         }
         git(b, &["init", "-q", "-b", "main"]);
-        paddock_testkit::git_fixture::lf_only(b);
+        git_fixture::lf_only(b);
         git(b, &["add", "."]);
         git(b, &["commit", "-q", "-m", "base"]);
         git(b, &["checkout", "-q", "-b", "topic"]);
@@ -63,13 +62,13 @@ fn repo(name: &str, base: &[(&str, &str)], now: &[(&str, &str)]) -> TempDir {
         git(b, &["commit", "-q", "-m", "topic"]);
     });
     let d = tempfile::tempdir().unwrap();
-    paddock_testkit::git_fixture::copy_tree(&t, d.path());
+    git_fixture::copy_tree(&t, d.path());
     d
 }
 
 /// The digest by its definition: SHA-256 (hex) of the sorted keys joined by a newline.
-fn digest(keys: &[&str]) -> String {
-    let mut k = keys.to_vec();
+fn digest(keys: &[impl AsRef<str>]) -> String {
+    let mut k: Vec<&str> = keys.iter().map(AsRef::as_ref).collect();
     k.sort_unstable();
     Sha256::digest(k.join("\n").as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -83,7 +82,7 @@ fn gates(check: &str, by: &str, count: usize, digest: &str) -> String {
 /// One list: how to make its growing repository and run its check, and the exact keys it added; its growth finding is told by its type.
 struct List {
     id: &'static str,
-    keys: &'static [&'static str],
+    keys: Vec<String>,
     tree: fn() -> TempDir,
     run: fn(&Path) -> Vec<Finding>,
 }
@@ -108,13 +107,19 @@ fn lists() -> Vec<List> {
     vec![
         List {
             id: "C173",
-            keys: &["scripts/hidden.sh\0tooling file"],
+            keys: vec!["scripts/hidden.sh\0tooling file".into()],
             tree: c173_tree,
             run: c173_run,
         },
         List {
+            id: "C186",
+            keys: vec![format!("scripts/new.sh\0{}", server())],
+            tree: c186_tree,
+            run: c186_run,
+        },
+        List {
             id: "C53",
-            keys: &["a.rs\0h2"],
+            keys: vec!["a.rs\0h2".into()],
             tree: c53_tree,
             run: c53_run,
         },
@@ -135,15 +140,7 @@ fn options(root: &Path, id: &str) -> RunOptions {
     }
 }
 
-// C173: the allow list gains an entry (the blocking spec, as the reader's own blocking users have).
-static BLOCKING: Spec = Spec {
-    id: "C173",
-    rule: 83,
-    file: ALLOW,
-    unseen: "a tooling file",
-    restore: "Restore it.",
-    growth_blocks: true,
-};
+// C173 as it ships: the allow list gains an entry.
 fn allow_text(paths: &[&str]) -> String {
     let list: Vec<String> = paths
         .iter()
@@ -162,10 +159,36 @@ fn c173_tree() -> TempDir {
     )
 }
 fn c173_run(root: &Path) -> Vec<Finding> {
-    let tree = Tree::open(root);
-    let config = Config::bare("fixture");
-    let ctx = Ctx::new(&tree, tree.files(), Some("main".into()), &config, None, "2026-11-27".into());
-    C173.run_with(&ctx, &BLOCKING).findings
+    run_checks(&options(root, "C173"), &registry()).unwrap().findings
+}
+
+// C186 as it ships: its list gains a use of the project's server.
+fn server() -> &'static str {
+    paddock_dev::ci_server::REAL.trim_start_matches("https://")
+}
+fn c186_text(paths: &[&str]) -> String {
+    let list: Vec<String> = paths
+        .iter()
+        .map(|p| {
+            format!(
+                "{{\"path\": \"{p}\", \"site\": \"{}\", \"reason\": \"the project's own server\"}}",
+                server()
+            )
+        })
+        .collect();
+    format!("{{\"allow\": [{}]}}", list.join(", "))
+}
+fn c186_tree() -> TempDir {
+    let list = paddock_dev::check::c186::ALLOW;
+    let uses = &format!("curl {}\n", paddock_dev::ci_server::REAL);
+    repo(
+        "growth-approval-c186",
+        &[(list, &c186_text(&["scripts/old.sh"])), ("scripts/old.sh", uses)],
+        &[(list, &c186_text(&["scripts/old.sh", "scripts/new.sh"])), ("scripts/new.sh", uses)],
+    )
+}
+fn c186_run(root: &Path) -> Vec<Finding> {
+    run_checks(&options(root, "C186"), &registry()).unwrap().findings
 }
 
 // C53: the liveness baseline gains a site.
@@ -182,6 +205,73 @@ fn c53_run(root: &Path) -> Vec<Finding> {
     run_checks(&options(root, "C53"), &registry()).unwrap().findings
 }
 
+/// A list that its reader refuses at the merge base: the finding holds the reader's own reason, whichever check asked.
+#[test]
+fn a_list_of_another_form_at_the_base_says_what_its_reader_says() {
+    let config = paddock_dev::check::c202::CONFIG;
+    let c202 = format!("{}/a.rs", "tools/paddock-dev/src");
+    let good = allow_text(&["scripts/old.sh"]);
+    let approvals = "version = 1\n[[approved]]\ncontract = \"crates/paddock.ci.json\"\nby = \"user\"\ndate = \"2026-11-23\"\nwhy = \"x\"\nentries = [\"only macos-latest a\"]\n";
+    let contract = r#"{"hostTests":{"only":[{"os":"macos-latest","name":"a","reason":"a control of this test"}]}}"#;
+    let audit = r#"{"allow":[{"id":"GHSA-aaaa-bbbb-cccc","reason":"x","approvedBy":"user","approved":"2026-11-18"}]}"#;
+    for (name, id, file, broken, now, beside, says) in [
+        (
+            "base-form-c173",
+            "C173",
+            ALLOW,
+            r#"{"allow":[{"path":"a"}]}"#,
+            good.as_str(),
+            "scripts/old.sh",
+            "a site",
+        ),
+        (
+            "base-form-c195",
+            "C195",
+            "scripts/npm-audit-allow.json",
+            "{ cut",
+            audit,
+            "a.md",
+            "line 1",
+        ),
+        (
+            "base-form-c202",
+            "C202",
+            config,
+            "not_held = 1\n",
+            "not_held = [\"a\"]\n",
+            c202.as_str(),
+            "not_held",
+        ),
+        (
+            "base-form-c155-approvals",
+            "C155",
+            "docs/os-removals.toml",
+            "approved = [1\n",
+            approvals,
+            "a.md",
+            "TOML",
+        ),
+        (
+            "base-form-c155-contract",
+            "C155",
+            "crates/paddock.ci.json",
+            "{ cut",
+            contract,
+            "crates/Cargo.toml",
+            "line 1",
+        ),
+    ] {
+        let d = repo(name, &[(file, broken), (beside, "")], &[(file, now)]);
+        let found = run_checks(&options(d.path(), id), &registry()).unwrap().findings;
+        let said: Vec<&str> = found.iter().map(|f| f.message.as_str()).collect();
+        let at = "cannot be parsed: ";
+        assert!(
+            said.iter().any(|m| m.split_once(at).is_some_and(|(_, why)| why.contains(says))),
+            "{name}: {said:#?}"
+        );
+    }
+}
+
 /// Positive control: before any approval each list's growth is one error at its list that prints the exact line the user adds.
 #[test]
 fn every_list_keeps_its_growth_finding_without_an_approval_and_prints_the_line_to_add() {
@@ -193,7 +283,7 @@ fn every_list_keeps_its_growth_finding_without_an_approval_and_prints_the_line_t
             "[[register_growth]] check = \"{}\", by = \"user\", date = \"<day>\", count = {}, digest = \"{}\"",
             l.id,
             l.keys.len(),
-            digest(l.keys)
+            digest(&l.keys)
         );
         assert!(found[0].fix.contains(&want), "{}: {}", l.id, found[0].fix);
     }
@@ -202,7 +292,7 @@ fn every_list_keeps_its_growth_finding_without_an_approval_and_prints_the_line_t
 #[test]
 fn a_matching_entry_by_the_user_turns_each_growth_finding_off() {
     for l in lists() {
-        let g = gates(l.id, "user", l.keys.len(), &digest(l.keys));
+        let g = gates(l.id, "user", l.keys.len(), &digest(&l.keys));
         let found = l.growth_with(Some(&g));
         assert!(found.is_empty(), "{}: {found:?}", l.id);
     }
@@ -211,7 +301,7 @@ fn a_matching_entry_by_the_user_turns_each_growth_finding_off() {
 #[test]
 fn a_digest_of_other_additions_a_wrong_count_a_line_that_is_not_the_users_or_another_checks_clear_nothing_and_say_why() {
     for l in lists() {
-        let right = digest(l.keys);
+        let right = digest(&l.keys);
         let cases = [
             (gates(l.id, "user", l.keys.len(), &digest(&["something else"])), "`digest` is not"),
             (gates(l.id, "user", l.keys.len() + 1, &right), "`count` is not"),
@@ -235,7 +325,7 @@ fn a_digest_of_other_additions_a_wrong_count_a_line_that_is_not_the_users_or_ano
     }
 }
 
-/// The JavaScript host (`conformance/src/util/baseline.mjs`, which still blocks C71, C104, C115, C135 and its C139 in CI's conformance
+/// The JavaScript host (`conformance/src/util/baseline.mjs`, which still blocks C71, C104, C115 and its C139 in CI's conformance
 /// line) reads the same `[[register_growth]]` entries with the same digest: for each case both readers agree on whether the user's entry
 /// approves the additions, and on the digest itself (keys with a NUL, and an astral and a BMP character whose byte order differs from
 /// their UTF-16 order).
@@ -252,8 +342,7 @@ fn the_javascript_reader_agrees_with_the_rust_reader_on_digest_and_approval() {
     }
     let keys: Vec<String> = ["a.rs\0h2", "\u{FF5E}", "\u{1F600}", "b"].iter().map(|k| k.to_string()).collect();
     let right = growth_digest(&keys);
-    let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-    assert_eq!(right, digest(&refs), "the Rust digest is the definition");
+    assert_eq!(right, digest(&keys), "the Rust digest is the definition");
     let cases: Vec<(String, String)> = vec![
         ("C139".into(), gates("C139", "user", 4, &right)),
         ("C139".into(), gates("C139", "user", 4, &digest(&["x"]))),
@@ -299,8 +388,8 @@ fn the_stage_is_the_explicit_variable_else_the_ref_else_landing() {
         stage_from_env(&|k| pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
     };
     assert_eq!(stage(&[]), Ok(Stage::Landing));
-    assert_eq!(stage(&[(STAGE_FROM_REF_ENV, "refs/heads/train/x")]), Ok(Stage::MemberGate));
-    assert_eq!(stage(&[(STAGE_FROM_REF_ENV, "refs/heads/trial/x")]), Ok(Stage::MemberGate));
+    assert_eq!(stage(&[(STAGE_FROM_REF_ENV, "refs/heads/train/x")]), Ok(Stage::Landing));
+    assert_eq!(stage(&[(STAGE_FROM_REF_ENV, "refs/heads/trial/x")]), Ok(Stage::Trial));
     assert_eq!(stage(&[(STAGE_FROM_REF_ENV, "refs/heads/main")]), Ok(Stage::Landing));
     assert_eq!(
         stage(&[(STAGE_FROM_REF_ENV, "")]),
@@ -351,14 +440,63 @@ fn c173_stale_run(root: &Path) -> Vec<Finding> {
 /// A repository whose `main` landed an allow list and, in its tip commit, the user's record of growth that landed with it.
 fn main_with_spent_record() -> TempDir {
     let d = tempfile::tempdir().unwrap();
-    write(d.path(), ALLOW, &allow_text(&["scripts/old.sh"]));
-    write(d.path(), "scripts/old.sh", "x\n");
-    git(d.path(), &["init", "-q", "-b", "main"]);
-    git(d.path(), &["add", "."]);
-    git(d.path(), &["commit", "-q", "-m", "base"]);
-    write(d.path(), "docs/gates.toml", &spent_record());
-    git(d.path(), &["add", "."]);
-    git(d.path(), &["commit", "-q", "-m", "the growth landed with its record"]);
+    git_fixture::copy_tree(&spent_record_built(), d.path());
+    d
+}
+
+/// The one that every test copies.
+fn spent_record_built() -> std::path::PathBuf {
+    let recipe = include_str!("check_growth_approval.rs");
+    git_fixture::template_with("growth-approval-spent-record", recipe, &[ALLOW], |b, _, inputs| {
+        let [allow] = inputs else { unreachable!() };
+        write(b, allow, &allow_text(&["scripts/old.sh"]));
+        write(b, "scripts/old.sh", "x\n");
+        git(b, &["init", "-q", "-b", "main"]);
+        git_fixture::lf_only(b);
+        git(b, &["add", "."]);
+        git(b, &["commit", "-q", "-m", "base"]);
+        write(b, "docs/gates.toml", &spent_record());
+        git(b, &["add", "."]);
+        git(b, &["commit", "-q", "-m", "the growth landed with its record"]);
+    })
+}
+
+/// A branch with the used-up record, on a main whose register is `main_gates`; `grown` when it adds an entry to a list, `never` when no
+/// version of main's register can be read.
+fn branch_on(main_gates: &str, grown: bool, never: bool) -> TempDir {
+    let flag = |on: bool| if on { "yes" } else { "" };
+    let base = spent_record_built();
+    let inputs = [main_gates, flag(grown), flag(never), ALLOW, base.to_str().unwrap()];
+    let recipe = include_str!("check_growth_approval.rs");
+    let t = git_fixture::template_with("growth-approval-branch-on", recipe, &inputs, |b, _, inputs| {
+        let [main_gates, grown, never, allow, base] = inputs else {
+            panic!("{inputs:?}")
+        };
+        git_fixture::copy_tree(Path::new(base), b);
+        let commit = |message: &str| {
+            git(b, &["add", "."]);
+            git(b, &["commit", "-q", "-m", message]);
+        };
+        if !never.is_empty() {
+            git(b, &["checkout", "-q", "--orphan", "never"]);
+            write(b, "docs/gates.toml", "[[");
+            commit("broken from the start");
+            git(b, &["branch", "-qf", "main", "never"]);
+            git(b, &["checkout", "-q", "main"]);
+        }
+        write(b, "docs/gates.toml", main_gates);
+        commit("main's register");
+        git(b, &["checkout", "-q", "-b", "topic"]);
+        write(b, "docs/gates.toml", &spent_record());
+        if !grown.is_empty() {
+            write(b, allow, &allow_text(&["scripts/old.sh", "scripts/hidden.sh"]));
+            write(b, "scripts/hidden.sh", "x\n");
+        }
+        write(b, "notes.txt", "x\n");
+        commit("topic");
+    });
+    let d = tempfile::tempdir().unwrap();
+    git_fixture::copy_tree(&t, d.path());
     d
 }
 
@@ -385,6 +523,45 @@ fn a_spent_record_a_branch_inherits_by_merging_main_is_not_stale_either() {
         found.iter().all(|f| f.severity != Severity::Error),
         "an inherited record is not stale: {found:?}"
     );
+}
+
+/// Main's register at the base: broken text gives way to the version before it, whose record is used up; approvals of a form that nobody
+/// knows are said, and then no record counts, neither for growth nor as a stale one.
+#[test]
+fn a_base_register_that_cannot_be_read_uses_nothing_up_in_silence() {
+    let findings_on = |d: TempDir| {
+        let found = c173_run(d.path()).into_iter().filter(|f| f.severity == Severity::Error);
+        found.collect::<Vec<_>>()
+    };
+    let findings = |gates: &str, grown: bool| findings_on(branch_on(gates, grown, false));
+    let run = |gates: &str, grown: bool| findings(gates, grown).into_iter().map(|f| f.message).collect::<Vec<_>>();
+    let no_toml = format!("{}\n[[", spent_record());
+    assert_eq!(run(&no_toml, false), Vec::<String>::new(), "the branch that repairs it lands");
+    let used = run(&no_toml, true);
+    assert!(
+        used.len() == 1 && !used[0].contains("not measured"),
+        "the record is used up: {used:?}"
+    );
+    // Main has no version that can be read: no record counts, and the step doesn't ask for a new one.
+    let said = findings_on(branch_on("[[ # still", true, true));
+    assert!(
+        said.len() == 1 && said[0].message.contains("every version before it") && !said[0].fix.contains("The user records it"),
+        "{said:?}"
+    );
+    let other_form = format!("defect = 3\n{}", spent_record());
+    for grown in [true, false] {
+        let said = findings(&other_form, grown);
+        assert!(
+            said.len() == 1 && said[0].message.contains("not measured") && said[0].message.contains("is not an array of tables"),
+            "{grown}: {said:?}"
+        );
+        // The record is there already, and a fetch changes nothing.
+        assert!(said[0].fix.contains("both its readers"), "{grown}: {said:?}");
+        assert!(
+            !said[0].fix.contains("The user records it") && !said[0].fix.contains("git fetch"),
+            "{said:?}"
+        );
+    }
 }
 
 /// Positive control: a record the branch itself adds, with no growth behind it, is still a stale growth approval (an error at landing).

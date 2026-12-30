@@ -1,7 +1,7 @@
 //! The active apps of train and branch CI: the one accessor of `docs/ci-active-apps.toml` (ER-42).
 //!
 //! The user decided on 2026-11-24 to run the foundation only (the shared crates, the ui packages, paddock-dev, conformance, icons,
-//! eslint and the workflow and gates checks) and to bring the apps back one at a time: train and branch CI plan the foundation plus
+//! eslint and the workflow and gates checks) and to bring the apps back one at a time: a branch's CI plans the foundation plus
 //! the apps the set names, and no job of another app is dispatched. Since decision 892 of 2026-12-22 the nightly reads the set too: it plans
 //! the foundation and the apps the set names (the demos left CI on 23 December 2026); every app runs once a week (`weekly-apps.yml`, one call of ci.yml per app, which asks for the app by name)
 //! and a failure there is a fix item, never a red nightly.
@@ -12,6 +12,7 @@
 //! only on a run that covered the app, ER-15). An app made active is planned in full by the run whose base did not have it active
 //! ([`resume`]), so activating an app is one line in the file plus that first full run. docs/ci-schedules.md, "Active apps", is the
 //! how-to.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_approvals::{Approver, Claim, Verdict};
 use serde_json::{Value, json};
@@ -24,7 +25,7 @@ pub const FILE: &str = "docs/ci-active-apps.toml";
 /// The set, parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveApps {
-    /// The apps train and branch CI plan beside the foundation.
+    /// The apps that a branch's CI plans beside the foundation.
     pub active: BTreeSet<String>,
     /// The day of the decision (`YYYY-MM-DD`).
     pub decided: String,
@@ -182,18 +183,6 @@ pub fn inactive(set: &ActiveApps, apps: &BTreeSet<String>, beside: &BTreeSet<Str
         .collect()
 }
 
-/// Takes the apps a full check does not plan out of the ones whose installers it would build; the reason, when that leaves none to build.
-pub fn take_unplanned(wanted: &mut BTreeSet<String>, inactive: &BTreeSet<String>) -> Option<String> {
-    let off: Vec<String> = wanted.intersection(inactive).cloned().collect();
-    wanted.retain(|a| !inactive.contains(a));
-    (!off.is_empty() && wanted.is_empty()).then(|| {
-        format!(
-            "a full check (the nightly) builds installers only for the apps it plans, and {FILE} leaves out {}: the landing run that reaches one builds its installers",
-            off.join(", ")
-        )
-    })
-}
-
 /// Takes the inactive apps out of a plan (`apps`, `kinds`, the graph's selection and `cargoOnly`) and lists them as the plan's
 /// `inactive`, so nothing downstream (the matrix, the declared scope) plans them and the output names them. A plan
 /// with none is left as it is.
@@ -217,7 +206,7 @@ pub fn apply(plan: &mut Value, inactive: &BTreeSet<String>) {
     plan["inactive"] = json!(inactive);
 }
 
-/// The apps active here and not at the run's base (made active by the change): each is planned in full, every leg and both halves,
+/// The apps active here and not at the run's base (made active by the change): each is planned in full, every leg and its Rust half,
 /// whatever the change reached, so the activating commit's run is the app's first full run. Returns them.
 pub fn resume(plan: &mut Value, base_active: &BTreeSet<String>, head_inactive: &BTreeSet<String>, apps: &BTreeSet<String>) -> Vec<String> {
     let resumed: Vec<String> = apps
@@ -237,7 +226,7 @@ pub fn resume(plan: &mut Value, base_active: &BTreeSet<String>, head_inactive: &
         if !plan["kinds"].is_object() {
             plan["kinds"] = json!({});
         }
-        plan["kinds"][app.as_str()] = json!(["rust", "ui"]);
+        plan["kinds"][app.as_str()] = json!(["rust"]);
         if let Some(graph) = plan["graph"].as_object_mut() {
             graph.remove(&format!("app:{app}"));
         }
@@ -396,7 +385,7 @@ mod tests {
 
     #[test]
     fn apply_takes_the_inactive_apps_out_and_lists_them() {
-        let mut plan = json!({"apps": ["a", "b"], "kinds": {"a": ["rust"], "b": ["ui"]}, "graph": {"app:a": {}, "crates": {}},
+        let mut plan = json!({"apps": ["a", "b"], "kinds": {"a": ["rust"], "b": []}, "graph": {"app:a": {}, "crates": {}},
                               "cargoOnly": ["app:a", "crates"]});
         apply(&mut plan, &["a".to_string()].into());
         assert_eq!(plan["apps"], json!(["b"]));
@@ -417,7 +406,7 @@ mod tests {
         // `a` is active here (not inactive) and was not at the base; `b` is inactive here.
         assert_eq!(resume(&mut plan, &BTreeSet::new(), &["b".to_string()].into(), &apps), ["a"]);
         assert_eq!(plan["apps"], json!(["a"]));
-        assert_eq!(plan["kinds"]["a"], json!(["rust", "ui"]));
+        assert_eq!(plan["kinds"]["a"], json!(["rust"]));
         assert!(plan["graph"].get("app:a").is_none() && plan["cargoOnly"] == json!([]));
         // Positive control: an app active at the base too is left to the change's own plan.
         let mut same = json!({"apps": []});

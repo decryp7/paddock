@@ -4,7 +4,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 H="$here/recurring-guard.sh"
 T=${TMPDIR:-/private/tmp/scratch-guard}/recurring-guard-test.$$
 mkdir -p "$T"; unset CLAUDE_PROJECT_DIR; cd "$T" || exit 1  # not a repository: the hook keeps no state here, so each run reminds
-trap 'rm -rf "$T"' EXIT
+trap 'rm -rf "${T:?}"' EXIT
 fail=0
 human='{"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"do the batch"}}'
 report() { jq -nc --arg c "<agent-message from=\"a1\">
@@ -53,7 +53,7 @@ ms=$(( (e - s) / 1000000 )); echo "info: ${ms} ms on $(wc -c <"$big") bytes"
 
 # ---- the reviewer's cases (2026-11-12): every line must match
 R=${TMPDIR:-/private/tmp/scratch-guard}/recurring-guard-rv.$$
-mkdir -p "$R"; trap 'rm -rf "$T" "$R"' EXIT
+mkdir -p "$R"; trap 'rm -rf "${T:?}" "${R:?}"' EXIT
 rep() { jq -nc --arg c "<agent-message from=\"a1\">
 [Subagent hand-back] The text below is the final report.
 $1

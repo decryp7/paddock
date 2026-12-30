@@ -4,7 +4,7 @@ Dyno's benchmarks, budgets and recorded results. How to run a benchmark reproduc
 family guide, [docs/benchmarks.md](../../../docs/benchmarks.md). Record every run there quoted (newest first) here.
 
 Dyno has two things called "bench":
-- **`dyno-bench` and the Benchmarks page** (`crates/dyno-bench`, `app/src/app/features/benchmarks`,
+- **`dyno-bench` and the benchmarks of the app** (`crates/dyno-bench`,
   [ADR 0015](adr/0015-benchmarks-network-and-ip-lookup.md)) are a product feature. They measure the user's machine (CPU,
   memory, disk). `crates/dyno-bench/tests/process.rs` tests the feature's states, not its speed.
 - **`dyno-agent bench`** measures Dyno itself and is the benchmark this file covers.
@@ -18,7 +18,6 @@ Dyno has two things called "bench":
 | `cargo test --release -p dyno-platform --test maintenance_bench -- --ignored --nocapture` (`crates/dyno-platform/tests/maintenance_bench.rs`, the test `maintenance_status_cost`) | The Maintenance view's status (when the windows close or open next) in the worst case, with the OS zone and a POSIX zone with summer time | the command | 14 windows, all closed now, the next opening almost a week ahead (generated in the test) | none (a measurement; `jumping_to_window_edges_finds_what_scanning_every_minute_finds` checks the answers) | no | [Maintenance status](#maintenance-status-2026-10-30) |
 | `cargo test --release -p dyno-agent --test disk_cache_bench -- --nocapture --include-ignored` (`crates/dyno-agent/tests/disk_cache_bench.rs`) | A saved disk map ([ADR 0029](adr/0029-saved-views-disk-map-cache.md)): the packed record stream raw and deflated (`flate2` level 1), saving into `cache.db`, the start-up listing, loading a first level, and the footprint of a loaded map against a live one | the command (the `--include-ignored` part adds the 5M-node tree) | A generated tree of 1M (and 5M) nodes with `Node`'s real fields (folders, files, refused and partly refused folders, loose totals), names of 8 to 40 bytes, seed fixed in the test | the ADR's budgets, printed beside the times and read from this record, not asserted (ER-12; the test asserts only the footprint): start-up listing < 20 ms; first level of a 1M-node map < 300 ms from the request; saving 1M nodes < 2 s; loaded map within 10 % of a live one (debug builds run 30,000 nodes and assert only the round trip) | no | [Saved disk maps](#2026-11-03-a-saved-disk-map-of-1m-and-5m-nodes-in-cachedb-dyno-cached-views) |
 | `cargo test --release -p dyno-agent --lib tick_state_cost -- --ignored --nocapture` (`crates/dyno-agent/src/sampler.rs`) | One sampler tick under the core lock with 5,000 alarms loaded (`LOAD_LIMIT`), with and without alarm work, and the failed-commit path's reading of the alarms back (Dyno ADR 0008, "Store writers") | the command | 5,000 stored alarms, loaded as the agent loads them (generated in the test) | none (a measurement) | no | [Tick state with 5,000 alarms](#2026-11-19-tick-state-with-5000-alarms-adr-0108-wp-1-review) |
-| `app/angular.json` budgets | The initial bundle | `cd app && npx ng build` | — | initial warn 900 kB / error 1.5 MB; component style warn 16 kB / error 32 kB | `ci.yml` Dyno leg | — |
 
 ## Budgets
 
@@ -270,8 +269,8 @@ linker was 39 %). It agrees with the 2026-10-29 block below: keep Apple's linker
 
 - **Memory measure:** not measured
 - **Notes:** the failing test (`native_feel::tests::debug_windows_keep_reload_and_devtools_but_never_zoom`) asserts a
-  debug build and fails in any release profile. Analysis: [`scripts/perf/link-time/classify.py`](../../../scripts/perf/link-time/classify.py) and
-  [`disfn.sh`](../../../scripts/perf/link-time/disfn.sh); their outputs are machine-local in `/Volumes/d7sst7/dev-targets/target/link-time-tools/`.
+  debug build and fails in any release profile. Analysis: `scripts/perf/link-time/classify.py` and
+  `disfn.sh` (at commit `d4a3f7b985`); their outputs are machine-local in `/Volumes/d7sst7/dev-targets/target/link-time-tools/`.
 
 ### 2026-10-29, incremental rebuild and link time (docs/link-time)
 

@@ -13,6 +13,7 @@ use super::key::{RunnerClass, Target};
 use super::store::{FsStore, Lookup, Record, Store};
 use super::{Candidate, Decision, decide, read_allowed, write_allowed};
 use crate::git::Git;
+use crate::log_text::or_warn;
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_JOB_NAME, PADDOCK_RUN_ATTEMPT};
 use paddock_cli::{CliError, Exit, Report};
@@ -32,6 +33,7 @@ fn head_of(root: &Path) -> String {
 
 /// Arguments of `ci test-cache`.
 #[derive(Args)]
+#[cfg_attr(test, derive(Default))]
 pub struct TestCacheArgs {
     /// `run`, `lookup` or `audit`.
     action: String,
@@ -64,9 +66,6 @@ pub struct TestCacheArgs {
     /// (`run`, `lookup`, `record`, `forget`): a pass counts only under the same filter. `run` ANDs it with the packages left to run.
     #[arg(long)]
     filter: Option<String>,
-    /// `run`: the nextest configuration file, relative to the workspace (an app's own).
-    #[arg(long)]
-    nextest_config: Option<String>,
     /// The cargo build folder (default: the workspace's own `target`).
     #[arg(long)]
     build_dir: Option<String>,
@@ -95,7 +94,7 @@ fn now() -> u64 {
 /// The local store's folder: `test-cache` beside the gate rows' records in the pre-push state folder
 /// ([`crate::git::state_dir`], the one definition of where they live).
 pub fn store_dir(root: &Path) -> PathBuf {
-    crate::git::state_dir(root).join("test-cache")
+    crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root).join("test-cache")
 }
 
 /// The packages of `workspace` as targets, from the planner's Cargo graph.
@@ -130,16 +129,17 @@ fn blind_reads(
 /// `Never` (ADR 0116 §2, user decision 122). Report-only: nothing is skipped or stored.
 fn blind_sites(root: &Path, workspace: &str) -> Result<Report, CliError> {
     let w = world(root)?;
+    let whole = w.whole()?;
     let in_workspace = |dir: &str| w.graph.cargo.get(dir).is_some_and(|n| n.workspace == workspace);
-    let mut own = blind_reads(&w.graph.cargo, w.world.model.blind());
+    let mut own = blind_reads(&w.graph.cargo, whole.model.blind());
     own.retain(|dir, _| in_workspace(dir));
     let all = own.clone();
-    let cov = super::cover_blind(own, &w.world.test_reads);
+    let cov = super::cover_blind(own, &whole.test_reads);
     let sites: usize = all.values().map(Vec::len).sum();
     let mut text: Vec<String> = Vec::new();
     for (dir, list) in &all {
-        let problems = w.world.test_reads.get(dir).map(|d| d.problems()).unwrap_or_default();
-        let head = match (cov.covered.contains_key(dir), w.world.test_reads.get(dir)) {
+        let problems = whole.test_reads.get(dir).map(|d| d.problems()).unwrap_or_default();
+        let head = match (cov.covered.contains_key(dir), whole.test_reads.get(dir)) {
             (true, Some(d)) => format!(
                 "{dir}: {} blind site(s) covered by `test-reads` {:?} ({} tracked file(s) in its key)",
                 list.len(),
@@ -160,7 +160,7 @@ fn blind_sites(root: &Path, workspace: &str) -> Result<Report, CliError> {
         text.extend(list.iter().map(|s| format!("    {s}")));
     }
     // A declaration with a problem and no blind site of its own is a finding as well.
-    for (dir, d) in w.world.test_reads.iter() {
+    for (dir, d) in whole.test_reads.iter() {
         if in_workspace(dir) && !all.contains_key(dir) && !d.problems().is_empty() {
             text.push(format!(
                 "{dir}: its `test-reads` declaration does not hold ({}); it stays Never",
@@ -183,23 +183,31 @@ fn blind_sites(root: &Path, workspace: &str) -> Result<Report, CliError> {
 /// The graph and the model of the tree, read once: a plan asks for several workspaces and runner classes.
 pub struct World {
     graph: crate::plan::RepoGraph,
-    world: crate::repo_model::World,
+    world: Result<crate::repo_model::Whole, String>,
 }
 
-/// Reads the graph and the model of the checkout at `root`.
+impl World {
+    /// The model, or why there is none that names every file the tests read: no key and no list of blind reads is made without it.
+    fn whole(&self) -> Result<&crate::repo_model::Whole, CliError> {
+        self.world.as_ref().map_err(|why| {
+            fail(format!(
+                "::error::ci test-cache: {why}. What the tests read is not known, so no key is made. Next step: correct what it names."
+            ))
+        })
+    }
+}
+
+/// Reads the graph and the model of the checkout at `root`; a file it could not read is told by [`World::whole`].
 pub fn world(root: &Path) -> Result<World, CliError> {
     let history = GitHistory::new(root);
     let graph = crate::plan::read_graph(root, &history).map_err(|e| fail(e.to_string()))?;
-    let world = crate::repo_model::build_world(root, &history, &graph, None).map_err(fail)?;
+    let world = crate::repo_model::build_world_in_part(root, &history, &graph, None)
+        .map_err(fail)?
+        .whole();
     Ok(World { graph, world })
 }
 
-/// The candidates with their node hashes, in one bulk read.
-pub fn candidates(root: &Path, workspace: &str, os: &str) -> Result<Vec<Candidate>, CliError> {
-    candidates_in(root, &world(root)?, workspace, os)
-}
-
-/// [`candidates`] over a world read before.
+/// The candidates with their node hashes, in one bulk read, over a world read before.
 pub fn candidates_in(root: &Path, w: &World, workspace: &str, os: &str) -> Result<Vec<Candidate>, CliError> {
     let ts = targets(&w.graph.cargo, workspace);
     if ts.is_empty() {
@@ -207,21 +215,9 @@ pub fn candidates_in(root: &Path, w: &World, workspace: &str, os: &str) -> Resul
             "::error::ci test-cache: the Cargo graph has no package in the workspace `{workspace}`. Next step: name a workspace folder such as `crates`."
         )));
     }
-    let world = &w.world;
-    let text = |f: &str| std::fs::read_to_string(root.join(f)).ok();
-    let tree = crate::repo_model::hash::Tree {
-        files: &world.files,
-        text: &text,
-    };
-    let vars: Vec<(String, String)> = crate::process_env::vars().collect();
-    let env = |k: &str| std::env::var(k).ok();
-    let ctx = crate::repo_model::hash::HashEnv {
-        env: &env,
-        vars: &vars,
-        os,
-    };
+    let world = w.whole()?;
     let nodes: Vec<String> = ts.iter().map(|t| t.node.clone()).collect();
-    let hashes = crate::repo_model::hash::node_hashes(&crate::input_hash::Real, &ctx, root, world, &tree, &nodes)?;
+    let hashes = crate::repo_model::hash::of_checkout(&crate::input_hash::Real, root, world, os, &nodes)?;
     let covered = super::cover_blind(blind_reads(&w.graph.cargo, world.model.blind()), &world.test_reads);
     let blind = super::spread_blind(&world.model, &covered.open);
     ts.into_iter()
@@ -246,13 +242,32 @@ pub fn candidates_in(root: &Path, w: &World, workspace: &str, os: &str) -> Resul
         .collect()
 }
 
+/// The candidates of `action`: [`candidates_in`]. For `run`, where they have no key, every target as a blind one with the reason: all of
+/// them run then, and no pass is looked up or stored.
+pub(super) fn candidates_for(action: &str, root: &Path, w: &World, workspace: &str, os: &str) -> Result<Vec<Candidate>, CliError> {
+    candidates_in(root, w, workspace, os).or_else(|why| {
+        let ts = targets(&w.graph.cargo, workspace);
+        if action != "run" || ts.is_empty() {
+            return Err(why);
+        }
+        let reason = why.message.trim_start_matches("::error::").to_string();
+        let blind = |target| Candidate {
+            target,
+            node_hash: "not known".into(),
+            dirty: false,
+            blind: vec![reason.clone()],
+        };
+        Ok(ts.into_iter().map(blind).collect())
+    })
+}
+
 /// The filter a run is keyed under: `--filter`, normalized (empty: the whole package).
 fn filter_of(a: &TestCacheArgs) -> String {
     super::key::normalize_filter(a.filter.as_deref().unwrap_or(""))
 }
 
 fn env_get(k: &str) -> Option<String> {
-    std::env::var(k).ok()
+    crate::process_env::var(k)
 }
 
 /// `ci test-cache <action>`. The actions a CI step runs to use the cache (`selfcheck`, `plan`, `record`) end exit 0 with the typed
@@ -294,12 +309,12 @@ fn command_of(a: &TestCacheArgs) -> Result<Report, CliError> {
         "selfcheck" => selfcheck(shared.as_ref()),
         "probe" => probe(shared.as_ref()),
         "blind" => blind_sites(&root, &a.workspace),
-        "plan" => plan(a, &root, store),
+        "plan" => plan(a, &root, store, read_allowed(&env_get)),
         "shadow-run" => shadow_run(a, &root),
         "lookup" | "run" | "forget" | "record" => {
             let class = class_of(a);
             let cfg = Config::read(&root).map_err(fail)?;
-            let mut cands = candidates(&root, &a.workspace, os_of(&class))?;
+            let mut cands = candidates_for(&a.action, &root, &world(&root)?, &a.workspace, os_of(&class))?;
             if let Some(only) = &a.only {
                 let want: Vec<&str> = only.split(',').collect();
                 cands.retain(|c| want.contains(&c.target.package.as_str()));
@@ -325,8 +340,13 @@ fn command_of(a: &TestCacheArgs) -> Result<Report, CliError> {
     }
 }
 
-fn audit(store: &FsStore) -> Report {
-    let (bytes, n, oldest) = store.usage();
+pub(super) fn audit(store: &FsStore) -> Report {
+    let super::store::Usage {
+        bytes,
+        records: n,
+        oldest,
+        unread,
+    } = store.usage();
     let age = oldest.map_or("no record".to_string(), |o| {
         format!("oldest {} days old", now().saturating_sub(o) / 86400)
     });
@@ -335,9 +355,13 @@ fn audit(store: &FsStore) -> Report {
     } else {
         ""
     };
+    let missing: String = unread
+        .iter()
+        .map(|why| format!("\n::warning::ci test-cache audit: not counted, it cannot be read: {why}."))
+        .collect();
     Report::new(
-        serde_json::json!({"records": n, "bytes": bytes}),
-        format!("test-cache store: {n} records, {bytes} bytes, {age}{warn}"),
+        serde_json::json!({"records": n, "bytes": bytes, "unread": unread.len()}),
+        format!("test-cache store: {n} records, {bytes} bytes, {age}{warn}{missing}"),
     )
 }
 
@@ -593,14 +617,22 @@ fn not_measured_packages(env: &dyn Fn(&str) -> Option<String>, text: &mut Vec<St
 
 /// The runner's OS build as observed (`uname -sr`): reported in each record, never keyed (decision D5).
 fn os_build() -> String {
-    let mut cmd = paddock_proc::command("uname");
+    os_build_by("uname")
+}
+
+/// [`os_build`] by the program `uname`; "not known", after a warning, when it doesn't answer.
+pub(super) fn os_build_by(uname: &str) -> String {
+    let mut cmd = paddock_proc::command(uname);
     cmd.arg("-sr");
-    run_bounded(cmd, Limits::hang_guarded())
-        .ok()
-        .filter(|o| o.success())
-        .and_then(|o| o.stdout().text().ok())
-        .map(|text| text.trim().to_string())
-        .unwrap_or_default()
+    let asked = || {
+        let out = run_bounded(cmd, Limits::hang_guarded()).map_err(|e| e.to_string())?;
+        if !out.success() {
+            return Err(format!("`uname -sr` failed: {}", out.stderr().shown()));
+        }
+        let text = out.stdout().text().map_err(|cut| cut.to_string())?;
+        Ok(text.trim().to_string())
+    };
+    or_warn(asked(), "test-cache: the OS build that the records name is not known").unwrap_or_else(|| "not known".into())
 }
 
 /// One nextest run of `asked` (every package when `whole`), its output and whether it succeeded.
@@ -627,11 +659,8 @@ fn nextest(
         if reused_any { "--no-tests=warn" } else { "--no-tests=fail" },
         "--workspace",
     ]);
-    if let Some(c) = &a.nextest_config {
-        cmd.args(["--config-file", c]);
-    }
     // The workspace's build flags from its contract (`nextestArgs`: every feature in `crates`), the ones CI's leg and run-test build with (ER-62).
-    let flags = crate::ci_run::contract::nextest_args(root, &a.workspace, false).map_err(|why| {
+    let flags = crate::ci_run::contract::nextest_args(root, &a.workspace).map_err(|why| {
         fail(format!(
             "::error::ci test-cache: the build flags of {} cannot be read: {why}. Next step: fix its paddock.ci.json `nextestArgs`.",
             a.workspace
@@ -962,12 +991,11 @@ fn leg_filters(root: &Path, w: &World, workspace: &str, class: &RunnerClass) -> 
 /// [`super::plan::ReusePlan`] `./dev plan --ci` reads. While the switch is off (`docs/test-cache.toml`, shadow) and `--reuse` is not given,
 /// the file holds an empty plan and the lines say what would be reused: nothing is skipped (ER-41). Fails open: a store that cannot be
 /// read, a run that may not read (tag, release, nightly) or a workspace that cannot be hashed gives no reuse for it, with the cause.
-fn plan(a: &TestCacheArgs, root: &Path, store: &dyn Store) -> Result<Report, CliError> {
+pub(super) fn plan(a: &TestCacheArgs, root: &Path, store: &dyn Store, allowed: Result<(), String>) -> Result<Report, CliError> {
     let cfg = Config::read(root).map_err(fail)?;
     let skip = cfg.mode() == Mode::On || a.reuse;
     let mut out = super::plan::ReusePlan::default();
     let mut text: Vec<String> = Vec::new();
-    let allowed = read_allowed(&env_get);
     if let Err(w) = &allowed {
         text.push(format!("::notice::test-cache: reuse is off for this run: {w}. Every target runs."));
     }
@@ -975,6 +1003,7 @@ fn plan(a: &TestCacheArgs, root: &Path, store: &dyn Store) -> Result<Report, Cli
     let mut would = 0;
     let w = if allowed.is_ok() { Some(world(root)?) } else { None };
     if let Some(w) = &w {
+        w.whole()?;
         for class in ["Linux-X64", "macOS-ARM64", "Windows-X64"] {
             let class = RunnerClass(class.to_string());
             for ws in ["crates", "tools/paddock-dev"] {
@@ -1095,7 +1124,7 @@ fn shadow_run(a: &TestCacheArgs, root: &Path) -> Result<Report, CliError> {
             run.conclusion
         ));
     }
-    let jobs = match client.timed_jobs(id) {
+    let jobs = match client.all_jobs(id) {
         Ok(Some(j)) => j,
         Ok(None) => return not_measured(format!("run {id} has no job list")),
         Err(e) => return not_measured(format!("the jobs of run {id} could not be read: {e}")),

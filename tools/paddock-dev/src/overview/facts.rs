@@ -2,16 +2,13 @@
 //!
 //! - Each source is a [`Known`]: a value, or the reason why it is not known. An empty list means "read, and there is nothing"; it never
 //!   stands for a source that could not be read. What was read only in part keeps its value and names the rest in `unread`.
-//! - Every text from outside is a [`Safe`]: masked, on one line, without colour codes and cut. A reason is one too, for it can quote a
+//! - Every text from outside is a [`Shown`]: masked, on one line, without colour codes and cut. A reason is one too, for it can quote a
 //!   path or an answer of the server. A raw `String` has no place here, so an unmasked text does not compile.
 //! - Every time is in microseconds since the Unix epoch, every length in microseconds.
 
 use crate::runs::model::Micros;
-use paddock_run::safe::Safe;
+use crate::shown::{Known, Shown};
 use std::collections::BTreeMap;
-
-/// A value, or why it is not known.
-pub type Known<T> = Result<T, Safe>;
 
 /// Everything the page shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,9 +52,9 @@ pub struct Facts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Server {
     /// Its address, `https://...`.
-    pub address: Safe,
+    pub address: Shown,
     /// The repository, `owner/name`.
-    pub repo: Safe,
+    pub repo: Shown,
 }
 
 /// A CI run.
@@ -66,7 +63,7 @@ pub struct Run {
     /// Its number.
     pub id: u64,
     /// Its workflow file (`ci.yml`).
-    pub workflow: Safe,
+    pub workflow: Shown,
     /// Where it was made.
     pub place: Place,
     /// When it was made; the server's list has no other time of it.
@@ -95,20 +92,20 @@ pub struct Run {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Place {
     /// On this branch.
-    Branch(Safe),
+    Branch(Shown),
     /// On the trial of this branch: `trial/feat/x` is the trial of `feat/x`.
-    Trial(Safe),
+    Trial(Shown),
     /// On this tag.
-    Tag(Safe),
+    Tag(Shown),
     /// Why it is not known.
-    NotKnown(Safe),
+    NotKnown(Shown),
 }
 
 /// The jobs of one name in a run's newest attempt. Several can have one name: each part of a workflow that calls another names its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
     /// The name.
-    pub name: Safe,
+    pub name: Shown,
     /// How many ended green.
     pub green: usize,
     /// How many ended red.
@@ -129,7 +126,7 @@ pub enum RunState {
     /// Everything in it was left out.
     Skipped,
     /// It is over, with a word of the server that nobody here knows. It counts as red.
-    Unknown(Safe),
+    Unknown(Shown),
 }
 
 /// How much a run was asked to run, as its title says.
@@ -151,7 +148,7 @@ pub struct Going {
     /// Its number.
     pub id: u64,
     /// Its workflow file.
-    pub workflow: Safe,
+    pub workflow: Shown,
     /// Where it was made.
     pub place: Place,
     /// Its jobs.
@@ -166,27 +163,27 @@ pub struct JobsNow {
     /// How many are over.
     pub over: usize,
     /// Those that a machine works on: name and start.
-    pub running: Vec<(Safe, Known<Micros>)>,
+    pub running: Vec<(Shown, Known<Micros>)>,
     /// Those that no machine has taken yet.
-    pub waiting: Vec<Safe>,
+    pub waiting: Vec<Shown>,
 }
 
 /// The commands that run on this machine.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Commands {
     /// Each one: who started it, what it is (when that is recorded) and its start.
-    pub running: Vec<(Safe, Known<Safe>, Micros)>,
+    pub running: Vec<(Shown, Known<Shown>, Micros)>,
     /// The folders and logs that could not be read: a running command may be among them.
-    pub unread: Vec<Safe>,
+    pub unread: Vec<Shown>,
 }
 
 /// The landing that runs now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LandingNow {
     /// Its id.
-    pub id: Safe,
+    pub id: Shown,
     /// The steps it is in: name, branch and start. Empty between two steps.
-    pub steps: Vec<(Safe, Safe, Micros)>,
+    pub steps: Vec<(Shown, Shown, Micros)>,
 }
 
 /// The landings that ended.
@@ -195,14 +192,14 @@ pub struct Landings {
     /// The newest first.
     pub ended: Vec<Landing>,
     /// The lines of the record and the event files that could not be read: a landing may be missing with them.
-    pub unread: Vec<Safe>,
+    pub unread: Vec<Shown>,
 }
 
 /// A landing that ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Landing {
     /// The branch.
-    pub branch: Safe,
+    pub branch: Shown,
     /// When it ended.
     pub at: Micros,
     /// How.
@@ -221,9 +218,9 @@ pub enum LandingEnd {
     /// It stopped, or the branch was left out.
     NotLanded {
         /// `stopped` or `skipped`, or a word of the record that nobody here knows.
-        word: Safe,
+        word: Shown,
         /// The step it ended in, and what that step said.
-        why: Known<(Safe, Safe)>,
+        why: Known<(Shown, Shown)>,
     },
 }
 
@@ -246,9 +243,9 @@ pub struct Night {
     /// When it was made.
     pub made: Known<Micros>,
     /// Its red jobs: name and first error.
-    pub red: Vec<(Safe, Safe)>,
+    pub red: Vec<(Shown, Shown)>,
     /// What it was meant to test and did not, with the reason. With one of these it is not green.
-    pub not_tested: Vec<Safe>,
+    pub not_tested: Vec<Shown>,
 }
 
 /// The commands of this machine since midnight, by how their logs end.
@@ -263,7 +260,7 @@ pub struct Today {
     /// Logs without an end whose command does not run any more.
     pub no_end: usize,
     /// The folders and logs that could not be read.
-    pub unread: Vec<Safe>,
+    pub unread: Vec<Shown>,
 }
 
 /// Why a run is red.
@@ -279,19 +276,19 @@ pub struct Errors {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedJob {
     /// Its name.
-    pub name: Safe,
+    pub name: Shown,
     /// The step that failed.
-    pub step: Known<Safe>,
+    pub step: Known<Shown>,
     /// Its first error.
-    pub error: Known<Safe>,
+    pub error: Known<Shown>,
     /// Its failed tests.
-    pub failed: Vec<Safe>,
+    pub failed: Vec<Shown>,
     /// Its flaky tests: a second try passed, and the job is red all the same.
-    pub flaky: Vec<Safe>,
+    pub flaky: Vec<Shown>,
     /// Why its tests are not known as a whole: more may have failed.
-    pub tests_cut: Option<Safe>,
+    pub tests_cut: Option<Shown>,
     /// Whether an earlier run failed the same way, in the sentence of the reader, which also says when that is not known.
-    pub seen_before: Known<Safe>,
+    pub seen_before: Known<Shown>,
     /// The cause.
     pub cause: Cause,
 }
@@ -300,11 +297,11 @@ pub struct RedJob {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cause {
     /// A fault of the machines, not of the code, as the log shows it.
-    Machine(Safe),
+    Machine(Shown),
     /// The log was read whole and shows no fault of the machines. Nobody has said what the cause is.
     NoFaultFound,
     /// Whether it was the machines is not known, and why.
-    NotKnown(Safe),
+    NotKnown(Shown),
 }
 
 /// Where a run's number stands. That is all it says: not that someone works on it.
@@ -313,27 +310,27 @@ pub struct Mentions {
     /// The entries of the roadmap.
     pub entries: Vec<u32>,
     /// The notes, by name.
-    pub notes: Vec<Safe>,
+    pub notes: Vec<Shown>,
     /// The commits: the short number and the subject.
-    pub commits: Vec<(Safe, Safe)>,
+    pub commits: Vec<(Shown, Shown)>,
     /// What could not be searched: it may be mentioned there.
-    pub unread: Vec<Safe>,
+    pub unread: Vec<Shown>,
 }
 
 /// The flaky tests that landings noted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Flaky {
     /// Each test with the run it was seen in.
-    pub tests: Vec<(Safe, u64)>,
+    pub tests: Vec<(Shown, u64)>,
     /// The lines of the note that could not be read.
-    pub unread: Vec<Safe>,
+    pub unread: Vec<Shown>,
 }
 
 /// What waits, from the roadmap.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Waiting {
     /// Why the files are broken; everything here is then from the last committed version.
-    pub broken: Option<Safe>,
+    pub broken: Option<Shown>,
     /// What only the user can do or answer.
     pub for_you: Vec<Entry>,
     /// What is being built.
@@ -350,11 +347,11 @@ pub struct Entry {
     /// Its number.
     pub id: u32,
     /// Its title.
-    pub title: Safe,
+    pub title: Shown,
     /// The estimate in hours, when it has one.
     pub hours: Option<f64>,
     /// The next step, when one is written.
-    pub note: Option<Safe>,
+    pub note: Option<Shown>,
     /// Its branches.
     pub branches: Vec<EntryBranch>,
 }
@@ -363,7 +360,7 @@ pub struct Entry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryBranch {
     /// Its name. The newest of [`Facts::runs`] with this branch is its last CI run.
-    pub name: Safe,
+    pub name: Shown,
     /// Its last commit that is not on the main branch; `None` when it has none. Of a branch of another repository it is not known.
     pub last: Known<Option<Micros>>,
     /// Whether it is a branch of another repository.

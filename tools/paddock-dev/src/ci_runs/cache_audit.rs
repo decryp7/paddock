@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// One `cache-report:` line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
-    /// The cache (`dev-tool`, `npm`, `Angular`).
+    /// The cache (`dev-tool`, `npm`).
     pub name: String,
     /// `exact`, `partial`, `miss`, `save` (a save step's own result) or `skipped` (not asked).
     pub outcome: String,
@@ -147,7 +147,7 @@ pub fn read(client: &mut Client, workflow: &str, runs: usize) -> Result<Window, 
         .take(runs)
     {
         w.runs.push(run.id);
-        let Some(jobs) = client.timed_jobs(run.id)? else {
+        let Some(jobs) = client.all_jobs(run.id)? else {
             w.unreadable.push(format!("run {}: no jobs listed", run.id));
             continue;
         };

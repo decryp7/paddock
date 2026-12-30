@@ -3,13 +3,14 @@
 //!
 //! A recording is kept in git for good, and the API's answers carry people and machines: full names, e-mail addresses, avatar
 //! links, logins and runner host names. [`scrub`] replaces them with invented values before anything is written, and conformance
-//! C110 fails any fixture that still holds one. The recorder writes, per run, `run-<id>.json`, `jobs-<id>.json` (the first page of
-//! jobs) and `log-<job>.txt` for each job that ran (only the lines the readers need, see [`trim_log`]: the plan job's scope line, the
+//! C110 fails any fixture that still holds one. The recorder writes, per run, `run-<id>.json`, `jobs-<id>.json` (every
+//! job) and `log-<job>.txt` for each job that ran (only the lines the readers need, see [`trim_log`]: the plan job's scope line, the
 //! nextest and Playwright result lines), `attempt-<run>-<n>.json` for each earlier attempt of a rerun run, `commit-<sha>.json` (the
 //! parents only) for the head of a `trial/` run, and one `runs-1.json` listing the recorded runs, which is the layout of
 //! [`Fake::from_dir`](super::testutil::Fake::from_dir). `--name <shape>` records into `tests/fixtures/runs/<shape>/`, the shapes the
 //! replay suite reads (`ci_runs::replay`, docs/testing/ci-replay.md). Read-only on the server.
 
+use super::client::Client;
 use crate::http::Http;
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
@@ -141,16 +142,26 @@ fn of_placed_error(lines: &[&str], at: usize) -> bool {
     })
 }
 
+/// The lines at which a job goes over to other work, for the times of a run's page: groups, what `./dev` says of its waits and builds, a build.
+const WORK: &str = r"^(::group::|nextest-args: |dev: (another run is|waited|waiting,|built) |(::warning::)?run: .+ (waits for room: |waited \d+ s for room|no room after ))";
+
 /// The lines of a job log that the nextest reader needs (`Job:` key, `Starting`, a test's end, `Summary`, errors, the line before a runner exit line), and the
 /// stress reader of `ci run-test` ([`super::run_test::read_stress`]: a test's pass in a stress iteration, `PASS [..] [i/N]`, and a panic with its
-/// message, the next line that is not empty), scrubbed as the
+/// message, the next line that is not empty), and the lines that say what the job did when ([`WORK`]), scrubbed as the
 /// API answers are: the server and owner names ([`rename`]), runner and disk names, and the user folder of a home path.
 pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
     let keep = regex::Regex::new(&format!(
         r"^\s*(Job: |plan (scope|verdict): |Starting \d+ tests?|(FAIL|TIMEOUT|TMT|SIG\w*|FLAKY|FLKY\S*|TRY \d+ (FAIL|TIMEOUT|PASS|SIG\w*))\b|(PASS|LEAK)\s+\[[^\]]*\]\s+{iteration}|repeat error: |.*\bpanicked at |Summary \[|Stress test \[|.*tests? (were |was )?not run|Cancelling due to|##\[error\]|::error::|error\[E\d+\]: |(Success|Failure|Skipped|Cancelled) - |Cleaning up container for job|Job (succeeded|failed))",
         iteration = crate::nextest_log::ITERATION
     ));
+    // conformance: dropped-error — the pattern is fixed, and the tests of this function are red when it is none
     let Ok(keep) = keep else { return String::new() };
+    // These patterns are fixed too.
+    let (Ok(work), Ok(tests)) = (regex::Regex::new(WORK), regex::Regex::new(r"^\s+Starting \d+ tests?")) else {
+        return String::new();
+    };
+    // Whether a line of this build is kept already: a build prints hundreds, and the first one says when it began.
+    let mut builds = false;
     // (pattern, replacement), in order. Runner work folders name the runner and the disk: `/Volumes/<disk>/gitea-runners/<runner>`;
     // any other folder on a named disk (the CI home `/Volumes/<disk>/ci/home/...`) names the disk too. Home folders name the user:
     // `/Users/<name>` (macOS), `/home/<name>` (Linux), `C:\Users\<name>` and `C:/Users/<name>` (Windows, also JSON-escaped). A
@@ -192,15 +203,23 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
             .find(|p| !plain(p).trim().is_empty())
             .is_some_and(|p| plain(p).contains("panicked at "))
             && !plain(l).trim().is_empty();
+        let line = plain(l);
+        let turns = work.is_match(&line);
+        if turns || tests.is_match(&line) {
+            builds = false;
+        }
+        let begins_build = !builds && line.trim_start().starts_with("Compiling ") && line.starts_with(' ');
+        builds |= begins_build;
         if before_exit
             || after_panic
+            || turns
+            || begins_build
             || keep.is_match(&plain(l))
             || crate::nextest_log::is_problem_line(&plain(l))
             || crate::ci_runs::logfind::reads(&plain(l))
             || crate::ci_runs::step::looks::reads(&plain(l))
             || of_placed_error(&lines[i.saturating_sub(2)..lines.len().min(i + 3)], i.min(2))
             || crate::ci_runs::infra::reads_checkout_lost(&plain(l))
-            || plain(l).contains(crate::ci_runs::gate_job::MARKER)
         {
             let mut l = rename(l, real_host, real_owner);
             for (re, with) in &rules {
@@ -212,6 +231,15 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
         }
     }
     out
+}
+
+/// Every job of an attempt of run `id` (`None`: the last one) in one answer, however many pages the server gives it in; the stand-in server of
+/// the replays serves it in pages again.
+fn job_list(http: &mut dyn Http, server: &str, repo: &str, token: &str, id: u64, attempt: Option<u64>) -> Result<Value, String> {
+    let jobs = Client::new(http, server, repo, token)
+        .raw_jobs(id, attempt)?
+        .ok_or_else(|| format!("the server has no job list for run {id}"))?;
+    Ok(serde_json::json!({"total_count": jobs.len(), "jobs": jobs}))
 }
 
 /// What a recording of runs holds, ready to write: file name and content.
@@ -234,7 +262,7 @@ pub fn record(
     let mut run_objects = Vec::new();
     for id in runs {
         let mut run = http.get_json(&format!("{api}/runs/{id}"), token)?;
-        let mut jobs = http.get_json(&format!("{api}/runs/{id}/jobs?limit=50&page=1"), token)?;
+        let mut jobs = job_list(http, server, repo, token, *id, None)?;
         let logged: Vec<u64> = jobs["jobs"]
             .as_array()
             .map(|a| {
@@ -257,7 +285,7 @@ pub fn record(
         let attempts = run["run_attempt"].as_u64().unwrap_or(1);
         for n in 1..attempts {
             // per-item: one list per earlier attempt; a rerun has one or two.
-            let mut earlier = http.get_json(&format!("{api}/runs/{id}/attempts/{n}/jobs?limit=50&page=1"), token)?;
+            let mut earlier = job_list(http, server, repo, token, *id, Some(n))?;
             // The log of each failed job of that attempt: the verdict reads it to tell a lost report from a failure (user decision 137).
             let failed: Vec<u64> = earlier["jobs"]
                 .as_array()
@@ -295,18 +323,16 @@ pub fn record(
                 format!("{:#}\n", serde_json::json!({"sha": sha, "parents": parents})),
             ));
         }
-        // The run's artifacts (the `plan-record`): the list as the API answers it, each download's redirect and its zip
+        // The run's artifacts (the `plan-record`): the whole list, each download's redirect and its zip
         // as hex. A run with none, or a server that cannot say, records none: this is no failure of the recording.
-        match http.get_json(&format!("{api}/runs/{id}/artifacts"), token) {
-            Ok(mut list) => {
-                let ids: Vec<(u64, bool)> = list["artifacts"]
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| Some((x["id"].as_u64()?, x["expired"].as_bool().unwrap_or(false))))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+        let listed = Client::new(http, server, repo, token).raw_artifacts(*id);
+        match listed.and_then(|l| l.ok_or_else(|| "the server has no list of them".into())) {
+            Ok(list) => {
+                let ids: Vec<(u64, bool)> = list
+                    .iter()
+                    .filter_map(|x| Some((x["id"].as_u64()?, x["expired"].as_bool().unwrap_or(false))))
+                    .collect();
+                let mut list = serde_json::json!({"total_count": list.len(), "artifacts": list});
                 scrub(&mut list, host, owner, &mut runners);
                 if !ids.is_empty() {
                     files.push((format!("artifacts-{id}.json"), format!("{list:#}\n")));
@@ -495,6 +521,22 @@ mod tests {
             off.is_empty(),
             "logs that are not the recorder's own output (re-record them with `./dev ci record-fixture`): {off:?}"
         );
+    }
+
+    /// Where a job goes over to other work: without these lines a page of the recorded run counts the time to the wrong work.
+    #[test]
+    fn a_trimmed_log_keeps_the_lines_at_which_the_work_changes() {
+        let log = "2026-12-29T00:00:01.0Z ::group::cargo nextest run\n\
+                   2026-12-29T00:00:02.0Z    Compiling one v1.0.0\n\
+                   2026-12-29T00:00:03.0Z    Compiling two v1.0.0\n\
+                   2026-12-29T00:00:04.0Z     Starting 3 tests across 1 binary\n\
+                   2026-12-29T00:00:05.0Z    Compiling three v1.0.0\n";
+        let kept = trim_log(log, "", "");
+        for want in ["::group::cargo", "Compiling one", "Starting 3 tests", "Compiling three"] {
+            assert!(kept.contains(want), "{want} is missing from {kept}");
+        }
+        assert!(!kept.contains("Compiling two"), "{kept}");
+        assert_eq!(trim_log(&kept, "", ""), kept, "idempotent");
     }
 
     #[test]
@@ -809,7 +851,7 @@ mod tests {
                 Ok(json!({"id": 5, "run_attempt": 1, "head_branch": "main", "head_sha": "aaaa"}))
             } else if url == format!("{api}/runs/5/jobs?limit=50&page=1") {
                 Ok(json!({"total_count": 0, "jobs": []}))
-            } else if url == format!("{api}/runs/5/artifacts") {
+            } else if url == format!("{api}/runs/5/artifacts?limit=50&page=1") {
                 Ok(json!({"total_count": 2, "artifacts": [
                     {"id": 41, "name": "plan-record", "expired": false, "archive_download_url": format!("{api}/artifacts/41/zip")},
                     {"id": 42, "name": "gone", "expired": true}]}))

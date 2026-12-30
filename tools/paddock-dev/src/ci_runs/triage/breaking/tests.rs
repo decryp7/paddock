@@ -166,6 +166,7 @@ fn a_run_that_did_not_run_the_job_is_passed_over_and_counted() {
     let r = report(&mut f, 7963);
     let mut jobs: Value = serde_json::from_str(include_str!("../../../../tests/ci-triage/jobs-7961.json")).unwrap();
     jobs["jobs"].as_array_mut().unwrap().retain(|j| j["name"] != LINUX);
+    jobs["total_count"] = jobs["jobs"].as_array().unwrap().len().into();
     f.json(&format!("{API}/runs/7961/jobs?limit=50&page=1"), jobs);
     let (found, _, lines) = search(f, &r);
     let Answer::Found {
@@ -217,7 +218,9 @@ fn a_flaky_failure_is_not_new_and_gets_no_breaking_commit_search() {
     let mut r = report(&mut f, 7963);
     for row in &mut r.rows {
         if row.test == Test::Named(CHALLENGE.into()) {
-            row.status = Status::FlakyThisRun { also_on_baseline: false };
+            row.status = Status::FlakyThisRun {
+                also_on_baseline: Ok(false),
+            };
         }
     }
     let (found, _, _) = search(f, &r);
@@ -228,7 +231,9 @@ fn a_flaky_failure_is_not_new_and_gets_no_breaking_commit_search() {
         rows: vec![Row {
             job: MAC.into(),
             test: Test::Named(CHALLENGE.into()),
-            status: Status::FlakyThisRun { also_on_baseline: false },
+            status: Status::FlakyThisRun {
+                also_on_baseline: Ok(false),
+            },
         }],
         ..r
     };

@@ -1,6 +1,6 @@
 //! The forms of [`super::BY_TYPE`], which the text of a file can't tell from the same methods of `Option`: `./dev check dropped-errors`.
 //!
-//! Clippy knows the types. It runs over the shared crates with a `clippy.toml` of its own that bans the four methods of `Result`, writes its
+//! Clippy knows the types. It runs over the shared crates, or over the developer tool ([`Area`]), with a `clippy.toml` of its own that bans the four methods of `Result`, writes its
 //! finds as JSON, and [`judge`] judges each of them with the functions of C202: a conversion passes by its name, a comment with a reason
 //! excuses its place, and tests and their helpers are not looked at. As `disallowed-methods` in `crates/clippy.toml` the same ban could do
 //! none of these three.
@@ -12,10 +12,13 @@
 //! **When it could not look, it says "not measured"** (exit 7), never "no finds": Clippy failed or was ended, its answer is cut short, a crate that
 //! C202 reads is not among those it read, or it no longer finds the four planted places of a small crate of its own ([`CONTROL`]).
 //!
-//! It has a build folder of its own (`dropped-errors` in the folder of the crates, where the clean-up of that folder reaches it), because
+//! It has a build folder of its own (`dropped-errors` in the folder of the crates or of the tool, where the clean-up of that folder reaches it), because
 //! another `clippy.toml` makes Clippy read every crate again.
 
-use super::{BY_TYPE, File, Finding, Form, Kind, Perhaps, Site, crate_of, judge_site, read, read_crates, root};
+use super::{
+    BY_TYPE, File, Finding, Form, Held, Kind, Perhaps, Site, TOOL, crate_of, held, judge_site, of_the_tool, part_of, read, read_crates,
+    root,
+};
 use crate::check::Ctx;
 use crate::check::config::Config;
 use crate::check::inline_waiver::CommentView;
@@ -57,6 +60,36 @@ pub fn on_an_option(r: Option<u8>) -> u8 {
 /// The lines of [`CONTROL`] that have to be found.
 const CONTROL_LINES: [usize; 4] = [2, 3, 4, 6];
 
+/// The workspace that one look covers: Clippy reads one at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Area {
+    /// The shared crates, `crates/`.
+    Crates,
+    /// The developer tool.
+    Tool,
+}
+
+impl Area {
+    /// Its folder, from the root of the repository.
+    fn folder(self) -> &'static str {
+        match self {
+            Area::Crates => "crates",
+            Area::Tool => TOOL,
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            Area::Crates => "the shared crates",
+            Area::Tool => "the developer tool",
+        }
+    }
+
+    fn holds(self, rel: &str) -> bool {
+        of_the_tool(rel) == (self == Area::Tool)
+    }
+}
+
 /// A place where Clippy found a method of [`super::BY_TYPE`] called on a result.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Found {
@@ -73,33 +106,46 @@ pub struct ByType {
     pub findings: Vec<Finding>,
     /// How many finds were conversions or only borrowed.
     pub nothing_lost: usize,
+    /// How many finds stand in top modules of the tool that are not held yet ([`super::CONFIG`] counts these modules).
+    pub not_held: usize,
     /// How many finds stand in tests or their helpers.
     pub in_tests: usize,
-    /// The build scripts of the shared crates with finds, and how many: C202 does not judge them.
+    /// The build scripts with finds, and how many: C202 does not judge them.
     pub in_build_scripts: BTreeMap<String, usize>,
 }
 
-/// Judges the finds of Clippy like the other forms. `built`: the files Clippy read as the root of a crate.
+/// Judges the finds of Clippy in `area` like the other forms. `built`: the files Clippy read as the root of a crate.
 ///
 /// # Errors
-/// The answer would not cover the crates: why.
-pub fn judge(ctx: &Ctx, found: &BTreeSet<Found>, built: &BTreeSet<String>) -> Result<ByType, String> {
+/// The answer would not cover the area: why.
+pub fn judge(ctx: &Ctx, area: Area, found: &BTreeSet<Found>, built: &BTreeSet<String>) -> Result<ByType, String> {
     let all = ctx.tree_files();
-    let crates = read_crates(ctx, &all.iter().filter(|f| read(f)).map(|f| crate_of(f)).collect());
+    let crates = read_crates(ctx, &all.iter().filter(|f| read(f) && area.holds(f)).map(|f| crate_of(f)).collect());
     if let Some(f) = crates.not_read.first() {
         return Err(format!("{}:{}: {}", f.file, f.line, f.message));
     }
     let product: BTreeMap<&str, &File> = crates.product().map(|f| (&*f.rel, f)).collect();
     if product.is_empty() {
-        return Err("the tree has no shared crate".into());
+        return Err(format!("the tree has no file of {}", area.text()));
     }
     let not_built: Vec<&str> = product.keys().copied().filter(|f| root(f) && !built.contains(*f)).collect();
     if !not_built.is_empty() {
         return Err(format!("Clippy did not read {}", not_built.join(", ")));
     }
+    let mut parts: BTreeMap<_, Vec<&File>> = BTreeMap::new();
+    for file in product.values() {
+        parts.entry(part_of(&file.rel)).or_default().push(file);
+    }
+    // A shared crate that is not held is a finding of C202 itself, and so is a module whose head could not be read.
+    let not_held: BTreeSet<_> = parts
+        .iter()
+        .filter(|((_, module), files)| module.is_some() && matches!(held(files), Held::No(_)))
+        .map(|(part, _)| *part)
+        .collect();
     let mut out = ByType {
         findings: Vec::new(),
         nothing_lost: 0,
+        not_held: 0,
         in_tests: 0,
         in_build_scripts: BTreeMap::new(),
     };
@@ -132,6 +178,10 @@ pub fn judge(ctx: &Ctx, found: &BTreeSet<Found>, built: &BTreeSet<String>) -> Re
                 of: None,
             },
         };
+        if not_held.contains(&part_of(&f.file)) {
+            out.not_held += 1;
+            continue;
+        }
         out.findings
             .push(judge_site(&f.file, &CommentView::of(&file.text, Kind::Rust), &site));
     }
@@ -203,6 +253,9 @@ fn place_of(span: &Value) -> Option<(PathBuf, (usize, usize))> {
     ))
 }
 
+/// The folder of this look inside a build folder: one of its own, because it runs Clippy with other lints than the push check.
+pub const FOLDER: &str = "dropped-errors";
+
 /// Runs a command to its end and gives its standard output; else why there is none. The real one is [`start`].
 pub type Start<'a> = &'a dyn Fn(Command) -> Result<String, String>;
 
@@ -221,8 +274,10 @@ pub fn start(c: Command) -> Result<String, String> {
 
 /// How Clippy is started.
 pub struct Clippy<'a> {
-    /// The workspace of the shared crates.
-    pub crates: PathBuf,
+    /// What it reads.
+    pub area: Area,
+    /// The folder of that workspace.
+    pub workspace: PathBuf,
     /// The build folder of this run alone.
     pub target: PathBuf,
     /// Read what Windows builds, from another system (`cargo xwin`).
@@ -251,9 +306,11 @@ impl Clippy<'_> {
             "--message-format=json",
             "--",
         ]);
+        // A lint that the code itself denies would end the build before this look has its answer; Clippy's own step is red for that.
+        c.args(["--cap-lints", "warn"]);
         c.args(["-A", "clippy::all", "--force-warn", "clippy::disallowed_methods"]);
         // The folder decides which toolchain and which settings of cargo hold.
-        c.current_dir(&self.crates).env("CLIPPY_CONF_DIR", &self.target);
+        c.current_dir(&self.workspace).env("CLIPPY_CONF_DIR", &self.target);
         said(&(self.start)(c)?)
     }
 
@@ -291,7 +348,7 @@ impl Clippy<'_> {
         }
     }
 
-    /// The finds over the shared crates of the repository at `root`, and the roots of the crates that Clippy read.
+    /// The finds over the workspace in the repository at `root`, and the roots of the crates that Clippy read.
     ///
     /// # Errors
     /// Clippy could not look, or its answer is not whole: why.
@@ -300,11 +357,11 @@ impl Clippy<'_> {
         let _held = self.lock()?;
         self.control().map_err(|why| format!("Clippy over the control crate: {why}"))?;
         let said = self
-            .run(&self.crates.join("Cargo.toml"))
-            .map_err(|why| format!("Clippy over the shared crates: {why}"))?;
+            .run(&self.workspace.join("Cargo.toml"))
+            .map_err(|why| format!("Clippy over {}: {why}", self.area.text()))?;
         let below = |file: &Path| -> Option<String> {
-            let whole = self.crates.join(file);
-            // conformance: dropped-error — a file elsewhere is not one of ours, and `None` says so
+            let whole = self.workspace.join(file);
+            // A file elsewhere is not one of ours, and `None` says so.
             let rel = whole.strip_prefix(root).ok()?;
             Some(rel.to_str()?.replace('\\', "/"))
         };
@@ -319,6 +376,7 @@ impl Clippy<'_> {
 
 /// Writes `text` unless the file holds it: a newer file makes cargo build again.
 fn write_if_new(file: &Path, text: &str) -> std::io::Result<()> {
+    // conformance: dropped-error — what can not be read is written anew, and that says why it fails
     if matches!(std::fs::read(file), Ok(held) if held == text.as_bytes()) {
         return Ok(());
     }
@@ -339,11 +397,11 @@ fn first_errors(text: &str) -> String {
     text.lines().filter_map(of).take(5).collect()
 }
 
-/// The build folder that cargo uses for the crates: what a machine or a CI job has set, or its default.
-fn cargo_folder(crates: &Path, start: Start<'_>) -> Result<PathBuf, String> {
+/// The build folder that cargo uses for the workspace: what a machine or a CI job has set, or its default.
+fn cargo_folder(workspace: &Path, start: Start<'_>) -> Result<PathBuf, String> {
     let mut c = program("cargo");
     c.args(["metadata", "--no-deps", "--format-version", "1", "--locked"])
-        .current_dir(crates);
+        .current_dir(workspace);
     let said = start(c).map_err(|why| format!("`cargo metadata`: {why}"))?;
     let said: Value = serde_json::from_str(&said).map_err(|why| format!("the answer of `cargo metadata` is not JSON: {why}"))?;
     let folder = said["target_directory"]
@@ -353,22 +411,25 @@ fn cargo_folder(crates: &Path, start: Start<'_>) -> Result<PathBuf, String> {
 }
 
 /// `./dev check dropped-errors`; `start`: what runs cargo.
-pub fn command(root: Option<PathBuf>, target: Option<PathBuf>, windows: bool, start: Start<'_>) -> Result<Report, CliError> {
+pub fn command(area: Area, root: Option<PathBuf>, target: Option<PathBuf>, windows: bool, start: Start<'_>) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(root.as_deref())?;
     let not_measured = |why: String| {
-        CliError::new(Exit::CheckBroken, format!("C202 by type: not measured. {why}"))
-            .with_hint("Repair the cause named above and run `./dev check dropped-errors` again: nobody has looked yet.")
+        CliError::new(Exit::NotMeasured, format!("C202 by type: not measured. {why}")).with_hint(match area {
+            Area::Crates => "Repair the cause named above and run `./dev check dropped-errors` again: nobody has looked yet.",
+            Area::Tool => "Repair the cause named above and run `./dev check dropped-errors --tool` again: nobody has looked yet.",
+        })
     };
     // Cargo names files by their real place, and on a CI host the folder of the job is a link.
     let root = paddock_env::winpath::real(&root).map_err(|why| not_measured(format!("{} can't be read: {why}", root.display())))?;
-    let crates = root.join("crates");
+    let workspace = root.join(area.folder());
     let target = match target {
-        // Cargo starts in the folder of the crates, where a relative path would mean another folder.
+        // Cargo starts in the folder of the workspace, where a relative path would mean another folder.
         Some(dir) => std::path::absolute(&dir).map_err(|why| not_measured(format!("{} is no path: {why}", dir.display())))?,
-        None => cargo_folder(&crates, start).map_err(not_measured)?.join("dropped-errors"),
+        None => cargo_folder(&workspace, start).map_err(not_measured)?.join(FOLDER),
     };
     let clippy = Clippy {
-        crates,
+        area,
+        workspace,
         target,
         windows,
         start,
@@ -377,18 +438,18 @@ pub fn command(root: Option<PathBuf>, target: Option<PathBuf>, windows: bool, st
     let tree = Tree::open(&root);
     if !tree.listing_complete() {
         return Err(not_measured(format!(
-            "these folders could not be read: {}",
-            tree.unlisted().join(", ")
+            "these could not be read: {}",
+            tree.unlisted().iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
         )));
     }
     let config = Config::bare("paddock");
     let ctx = Ctx::new(&tree, Rc::clone(&tree.files()), None, &config, None, crate::check::today_utc());
-    let judged = judge(&ctx, &found, &built).map_err(not_measured)?;
+    let judged = judge(&ctx, area, &found, &built).map_err(not_measured)?;
     let reads = if windows { "windows" } else { std::env::consts::OS };
-    Ok(report(&judged, reads, found.len(), built.len()))
+    Ok(report(area, &judged, reads, found.len(), built.len()))
 }
 
-fn report(judged: &ByType, reads: &str, found: usize, built: usize) -> Report {
+fn report(area: Area, judged: &ByType, reads: &str, found: usize, built: usize) -> Report {
     let (excused, open): (Vec<&Finding>, Vec<&Finding>) = judged.findings.iter().partition(|f| f.inline_waiver.is_some());
     let mut text: Vec<String> = excused
         .iter()
@@ -410,17 +471,19 @@ fn report(judged: &ByType, reads: &str, found: usize, built: usize) -> Report {
             .map(|(file, n)| format!("not judged {file}: {n} in a build script")),
     );
     text.push(format!(
-        "C202 by type, what {reads} builds: Clippy read {built} files as the root of a crate and found {found} places: {} open, {} with a reason, {} where nothing is lost, {} in tests, {} in build scripts.",
+        "C202 by type, {}, what {reads} builds: Clippy read {built} files as the root of a crate and found {found} places: {} open, {} with a reason, {} where nothing is lost, {} in modules that are not held yet, {} in tests, {} in build scripts.",
+        area.text(),
         open.len(),
         excused.len(),
         judged.nothing_lost,
+        judged.not_held,
         judged.in_tests,
         judged.in_build_scripts.values().sum::<usize>()
     ));
     let data = json!({
         "open": open.iter().map(|f| f.json()).collect::<Vec<_>>(),
         "excused": excused.iter().map(|f| f.json()).collect::<Vec<_>>(),
-        "found": found, "built": built, "nothingLost": judged.nothing_lost, "inTests": judged.in_tests,
+        "found": found, "built": built, "nothingLost": judged.nothing_lost, "notHeld": judged.not_held, "inTests": judged.in_tests,
         "inBuildScripts": judged.in_build_scripts,
     });
     Report::new(data, text.join("\n")).with_exit(if open.is_empty() { Exit::Ok } else { Exit::Findings })

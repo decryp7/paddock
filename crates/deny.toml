@@ -1,21 +1,18 @@
 # cargo-deny for the shared crates. Run in crates/: cargo deny check
 [graph]
-# Every adapter counts: the apps build the crates with their `tauri` feature.
+# Every optional feature counts.
 all-features = true
 
 [advisories]
 unmaintained = "workspace"
 yanked = "deny"
-# An accepted finding that no longer applies turns the check red, so the entry below cannot outlive its cause.
+# No finding is accepted today. One that is (an entry in `ignore`) turns the check red when it no longer applies, so it cannot outlive its cause.
 unused-ignored-advisory = "deny"
-ignore = [
-  { id = "RUSTSEC-2026-0724", reason = "zbus 5: a message on D-Bus can cut a program off from it until the program restarts; only on Linux, and nothing is read or changed. zbus 5.19.1 repairs it and is in our lock file. Accepted only until RustSec's list names 5.19.1 as repaired (advisory-db PR 3841); then this entry turns the audit red and is removed: user decision of 28 December 2026 (roadmap 1847)." },
-]
 
 [licenses]
 confidence-threshold = 0.9
-# The crates are MIT OR Apache-2.0. Dependencies must be permissive or file-level MPL-2.0 (Tauri's tree: cssparser, dtoa-short,
-# selectors, option-ext; the same allowance as Debrief's deny.toml), so the dual licence holds; no GPL/LGPL/AGPL.
+# The crates are MIT OR Apache-2.0. Dependencies must be permissive or file-level MPL-2.0 (option-ext, under `dirs`;
+# the same allowance as Debrief's deny.toml), so the dual licence holds; no GPL/LGPL/AGPL.
 private = { ignore = true }
 allow = ["MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "0BSD", "CC0-1.0", "BSL-1.0", "Unicode-3.0", "Unlicense", "MPL-2.0"]
 # The Mozilla root certificates as data (rustls-platform-verifier under paddock-download's `http` feature, built for wasm32 only),

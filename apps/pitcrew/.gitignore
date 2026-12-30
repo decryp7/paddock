@@ -4,17 +4,11 @@ debug/
 **/*.rs.bk
 *.pdb
 
-# Node / Angular
+# Node
 node_modules/
-app/dist/
-app/.angular/
-app/coverage/
 *.tsbuildinfo
 .npm
 .eslintcache
-
-# Tauri generated schemas
-app/src-tauri/gen/schemas/
 
 # Logs and local runtime data (never commit runner logs, tokens or .runner files)
 *.log
@@ -36,7 +30,7 @@ app/src-tauri/gen/schemas/
 .DS_Store
 ._*
 
-# Tauri sidecar built by scripts/sidecar.mjs
+# Left in older checkouts by builds of the web version; without this line they count as changed
 app/src-tauri/binaries/
 
 # Exported diagram PNGs (2x, for local review); the SVGs are the committed exports

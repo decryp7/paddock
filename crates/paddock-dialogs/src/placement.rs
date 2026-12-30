@@ -83,7 +83,6 @@ impl Monitor {
 
 /// What the UI remembers of a dialog (logical px): its inner size and the offset of its top-left corner from its
 /// parent window's top-left corner.
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "DialogRemembered"))]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Remembered {

@@ -11,11 +11,17 @@
 //! A ref with no remote behind it (a commit id, a ref of a clone with no remote, a local-only branch) is checked to name a commit
 //! and returned as written. One answer per clone and remote branch is kept for the process, so a run that reads the base many times asks the
 //! remote once.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use crate::fan_out::held;
 use crate::git::Git;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
+
+/// The next step where the base or a file at it could not be read. This module asks the server and fetches by itself, so a plain `git fetch` brings
+/// nothing new: either the history is cut, or the server doesn't answer.
+pub const NOT_READ: &str = "In a shallow clone run `git fetch --unshallow origin` (in a CI job: fetch-depth: 0). Else the reason names what failed; `git ls-remote origin main` shows whether the server answers.";
 
 /// An answer of [`resolve`]: the commit id, or why it cannot be told.
 type Answer = Result<String, String>;
@@ -34,11 +40,11 @@ pub fn resolve(root: &Path, base_ref: &str) -> Result<String, String> {
     };
     refuse_a_service_under_test(&git, &remote);
     let key = (root.to_path_buf(), format!("{remote}/{branch}"));
-    if let Some(known) = ANSWERS.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
+    if let Some(known) = held(&ANSWERS).get(&key) {
         return known.clone();
     }
     let answer = ask_remote(root, &git, &remote, &branch);
-    ANSWERS.lock().unwrap_or_else(|p| p.into_inner()).insert(key, answer.clone());
+    held(&ANSWERS).insert(key, answer.clone());
     answer
 }
 
@@ -85,35 +91,70 @@ pub fn plain_merge_base(root: &Path, base_ref: &str) -> Result<String, CompareEr
     base.ok_or_else(|| failed(&tip, "HEAD has no commit in common with it".into()))
 }
 
-/// Whether a remote's URL is on this machine: a path or `file://`. Anything with a scheme (`https://`, `ssh://`) or an scp-like
-/// `user@host:path` is a service.
-fn is_local_url(url: &str) -> bool {
+/// Where a remote's URL leads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Leads {
+    /// To a folder that this machine opens: a path in any form, or `file://`.
+    ToAFolder,
+    /// To a server: a scheme that asks one (`https://`, `ssh://`), or an scp-like `user@host:path`.
+    ToAServer,
+    /// Git asks a helper of another name (`ext::...`), or the URL is no known form.
+    NotKnown,
+}
+
+/// Where `url` leads, as git reads it: without a scheme it is a path, except for a colon before the first slash, which ends the name of a host.
+pub fn leads(url: &str) -> Leads {
     let url = url.trim();
-    if url.starts_with("file://") {
-        return true;
+    if let Some((scheme, rest)) = url.split_once("://") {
+        return match scheme {
+            "file" => Leads::ToAFolder,
+            "https" | "http" | "ssh" | "git" | "git+ssh" | "ssh+git" if !rest.is_empty() && !rest.starts_with('/') => Leads::ToAServer,
+            _ => Leads::NotKnown,
+        };
     }
-    if url.contains("://") {
-        return false;
+    // `C:\x` and `C:/x`. Git reads `C:x` as a path on Windows and as the host `C` elsewhere, so nobody relies on it.
+    let mut start = url.chars();
+    if start.next().is_some_and(|c| c.is_ascii_alphabetic()) && start.next() == Some(':') {
+        return match start.next() {
+            Some('/' | '\\') => Leads::ToAFolder,
+            _ => Leads::NotKnown,
+        };
     }
-    // A Windows drive (`C:\x`, `C:/x`) is a path; `host:path` is scp-like.
-    let drive =
-        url.len() > 2 && url.as_bytes()[1] == b':' && url.as_bytes()[0].is_ascii_alphabetic() && matches!(url.as_bytes()[2], b'\\' | b'/');
-    drive || !url.contains(':')
+    match url.split_once(':') {
+        Some((host, path)) if !host.contains(['/', '\\']) => match host.is_empty() || path.starts_with(':') {
+            true => Leads::NotKnown,
+            false => Leads::ToAServer,
+        },
+        _ => Leads::ToAFolder,
+    }
+}
+
+/// Whether `origin` of the repository at `root` is a server. `Err` says why not, or why that is not known.
+///
+/// In a clone of a folder, `origin/main` is whatever somebody has in that folder: it says nothing about what has landed.
+pub fn origin_is_a_server(root: &Path) -> Result<(), String> {
+    let asked = Git::new(root).text(&["remote", "get-url", "origin"]);
+    // The address can hold a password, so it is not said.
+    match leads(&asked.map_err(|e| format!("where origin/main comes from is not known: {e}"))?) {
+        Leads::ToAServer => Ok(()),
+        Leads::ToAFolder => Err("origin is a folder on this machine, so origin/main says nothing about what has landed.".into()),
+        Leads::NotKnown => Err("whether origin is a server is not known from its address, so neither is what origin/main says.".into()),
+    }
 }
 
 /// ER-14: a test never asks a real service. When this process is a test run ([`crate::ci_server::under_test`]) and `remote` is not on
 /// this machine, the test fails here, loudly: a fixture remote (a local bare repository, `paddock_testkit::git_fixture`) is what a test
 /// resolves against. Outside a test run nothing happens.
 fn refuse_a_service_under_test(git: &Git<'_>, remote: &str) {
-    if !crate::ci_server::under_test(&|k| std::env::var(k).ok().filter(|v| !v.is_empty())) {
+    if !crate::ci_server::under_test(&|k| crate::process_env::var(k).filter(|v| !v.is_empty())) {
         return;
     }
-    let url = git
-        .text(&["remote", "get-url", remote])
-        .map(|t| t.trim().to_string())
-        .unwrap_or_default();
+    let (leads_to, url) = match git.text(&["remote", "get-url", remote]) {
+        Ok(url) => (leads(&url), url.trim().to_string()),
+        Err(why) => (Leads::NotKnown, format!("an address that can't be read ({why})")),
+    };
     assert!(
-        is_local_url(&url),
+        leads_to == Leads::ToAFolder,
         "a test resolved a base against the remote {remote} at {url}, which is not on this machine: tests never reach a real service (ER-14); \
          resolve against a fixture remote (a local bare repository from paddock_testkit::git_fixture) or pass the base as a commit id"
     );
@@ -355,9 +396,9 @@ mod tests {
         assert!(why.contains("cannot ask origin for main"), "{why}");
     }
 
-    /// ER-14: a URL with a scheme or an scp-like address is a service; a path, a drive path and `file://` are on this machine.
+    /// Only a folder is asked by a test (ER-14), and only a server says what has landed.
     #[test]
-    fn only_a_path_or_a_file_url_is_on_this_machine() {
+    fn a_folder_a_server_and_what_nobody_knows_are_three_answers() {
         for local in [
             "/tmp/x/origin.git",
             "file:///tmp/x",
@@ -365,16 +406,35 @@ mod tests {
             "C:/x/origin.git",
             "../origin.git",
             "origin.git",
+            "/tmp/a:b/origin.git",
+            "./a:b",
+            "~/origin.git",
+            "\\\\server\\share\\origin.git",
+            "/tmp/origin.git\n",
         ] {
-            assert!(is_local_url(local), "{local}");
+            assert_eq!(leads(local), Leads::ToAFolder, "{local}");
         }
         for service in [
             "https://git.example.invalid/owner/repo.git",
             "ssh://git@host/x.git",
             "git@host:x/y.git",
             "http://h/x",
+            "host:x/y.git",
+            "ssh://host/~/x.git",
         ] {
-            assert!(!is_local_url(service), "{service}");
+            assert_eq!(leads(service), Leads::ToAServer, "{service}");
+        }
+        for odd in [
+            "ext::sh -c x",
+            "file::/tmp/x",
+            "FILE:///tmp/x",
+            "https:///tmp/x",
+            "https://",
+            "C:x",
+            ":x",
+            "s3://bucket/x",
+        ] {
+            assert_eq!(leads(odd), Leads::NotKnown, "{odd}");
         }
     }
 
@@ -389,5 +449,13 @@ mod tests {
             &["remote", "set-url", "origin", "https://git.example.invalid/owner/repo.git"],
         );
         let _ = resolve(&s.clone, "origin/main");
+    }
+
+    /// A remote whose address git does not say is not known to be on this machine, so the test ends as well.
+    #[test]
+    #[should_panic(expected = "an address that can't be read")]
+    fn a_test_whose_remote_has_no_address_fails_too() {
+        let s = stale();
+        refuse_a_service_under_test(&Git::new(&s.clone), "not-there");
     }
 }

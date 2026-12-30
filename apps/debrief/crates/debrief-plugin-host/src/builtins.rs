@@ -28,8 +28,8 @@ pub fn binary_name() -> &'static str {
     }
 }
 
-/// Where the bundled plugins binary lives: next to the application executable (Tauri puts `externalBin`
-/// sidecars there). `DEBRIEF_PLUGINS` overrides it in a debug build only: a release build ignores it (and logs its name
+/// Where the bundled plugins binary lives: next to the application executable (the installer puts the
+/// side programs there). `DEBRIEF_PLUGINS` overrides it in a debug build only: a release build ignores it (and logs its name
 /// once), because the environment must not decide which program runs, possibly elevated. A test binary (in cargo's
 /// `deps` folder, or `build/<package>/<hash>/out` since cargo 1.100) finds the one cargo built in the profile folder.
 pub fn default_binary() -> PathBuf {

@@ -1,4 +1,4 @@
-use super::tree::NO_JUDGE;
+use super::tree::{NO_JUDGE, parents_first};
 use super::*;
 use crate::programs::{
     About, Answer, AnswerWord, Fact, FileName, Hundredths, Judged, Made, MissReason, ReuseAnswer,
@@ -293,6 +293,56 @@ fn a_look_with_an_unread_program_is_no_whole_measurement() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The first program of a step can have no memory to read, because it ended or was swapped out, while one below it holds a lot.
+#[test]
+fn what_the_programs_below_hold_counts_also_when_the_first_one_has_nothing_to_read() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("bash".to_string());
+    let (root, child) = (id(10, 100), id(11, 101));
+    let first = TreeRow {
+        memory: None,
+        ..row(root, None, 10, Some(0), 5)
+    };
+    let below = row(child, Some(root), 10, Some(0), 7);
+    let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
+    look(&mut tree, 1, &[first, below], 0);
+    assert_eq!(tree.peak(), below.memory);
+}
+
+/// The look that finds the step's command ended reads no memory of it. Nothing was missed by that, and what earlier looks saw stays; without
+/// one, nobody knows the most memory, and it is not 0.
+#[test]
+fn the_memory_of_a_step_that_ended_before_the_first_look_was_not_read() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("bash".to_string());
+    let root = id(10, 100);
+    let runs = row(root, None, 10, Some(0), 5);
+    let ended = TreeRow {
+        memory: None,
+        ..runs
+    };
+    for (before, want) in [(false, None), (true, Some(MIB))] {
+        let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
+        if before {
+            look(&mut tree, 1, &[runs], 0);
+        }
+        look(&mut tree, 2, &[ended], 0);
+        let peak = tree.peak();
+        let rest = Rest {
+            left: &[],
+            outcome: Outcome::Released,
+            still: &[],
+        };
+        let (step, _) = tree.finish(5_000_000, 0, None, &good(), &rest);
+        let got = (peak, step.used.peak_bytes, step.looks.not_measured);
+        assert_eq!(
+            got,
+            (want, want.ok_or(Unread::Failed), 0),
+            "a look before: {before}"
+        );
+    }
+}
+
 /// What the last look missed and nobody confirmed gone has its end written with the step's, as one that could not be read.
 #[test]
 fn a_program_still_unaccounted_for_at_the_end_of_the_step_is_said_to_be_not_read() {
@@ -432,6 +482,131 @@ fn a_program_is_written_once_its_name_is_right_and_ends_with_what_it_used() {
         (last.len(), last[0].0.clone(), last[0].1.outcome),
         (1, "10-100".into(), Outcome::Ok)
     );
+}
+
+/// Windows gives any pid that is free, and Linux counts a start in hundredths of a second: neither says who started whom.
+#[test]
+fn a_parent_stands_before_what_it_started_whatever_the_numbers_say() {
+    let order = |of: &[(ProcessId, Option<ProcessId>)]| {
+        let parent = BTreeMap::from_iter(of.iter().copied());
+        parents_first(parent.keys().copied(), |id| parent.get(&id).copied()?)
+    };
+    let (a, b, c) = (id(30, 100), id(20, 200), id(10, 300));
+    assert_eq!(order(&[(c, Some(b)), (b, Some(a)), (a, None)]), [a, b, c]);
+    let (b, c) = (id(20, 100), id(10, 100));
+    let same = [(c, Some(b)), (b, Some(a)), (a, None)];
+    assert_eq!(order(&same), [a, b, c], "one start for all three");
+    // The pid of a parent that has ended belongs to another program now.
+    let before = id(20, 50);
+    assert_eq!(order(&[(c, Some(before)), (b, None)]), [c, b]);
+    // Without a parent among them the older one is first.
+    let (young, old) = (id(1, 9), id(2, 8));
+    assert_eq!(order(&[(young, None), (old, Some(a))]), [old, young]);
+    let circle = order(&[(a, Some(c)), (b, Some(a)), (c, Some(b))]);
+    assert_eq!(circle.len(), 3, "each once: {circle:?}");
+    assert_eq!(order(&[(a, Some(a))]), [a]);
+}
+
+/// Three programs, each started by the one before and each with a lower pid than that one, are written below each other, however many of the
+/// looks saw them.
+#[test]
+fn a_program_is_written_below_the_one_that_started_it() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("cc".to_string());
+    let (root, a, b, c) = (id(40, 1), id(30, 2), id(20, 3), id(10, 3));
+    let all = [
+        row(root, None, 1, None, 0),
+        row(a, Some(root), 1, None, 0),
+        row(b, Some(a), 10, None, 0),
+        row(c, Some(b), 100, None, 0),
+    ];
+    // What an orphan's row says: the one that started it is not in the look.
+    let orphan = [all[0], row(c, None, 100, None, 0)];
+    let step = a_step().as_str().to_string();
+    let want = [("30-2", step.as_str()), ("20-3", "30-2"), ("10-3", "20-3")];
+    // Those below end first, among the ones that end together.
+    let up = ["10-3", "20-3", "30-2"];
+    let last = ["20-3", "30-2", "10-3"];
+    type Case<'a> = (&'a str, &'a [&'a [TreeRow]], [&'a str; 3]);
+    let looks: [Case<'_>; 6] = [
+        ("all stay", &[&all, &all], up),
+        ("all are over at once", &[&all, &all[..1]], up),
+        ("the last one ends first", &[&all, &all[..3], &all[..3]], up),
+        ("the starters end first", &[&all, &orphan, &orphan], last),
+        ("they are over with the step", &[&all], up),
+        ("the starters end later", &[&all, &all, &orphan], last),
+    ];
+    for (what, looks, order) in looks {
+        let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
+        let mut said = Vec::new();
+        for (rows, at) in looks.iter().zip(1..) {
+            said.extend(look(&mut tree, at, rows, 0));
+        }
+        let rest = Rest {
+            left: &[],
+            outcome: Outcome::Released,
+            still: &[],
+        };
+        said.extend(tree.finish(9_000_000, 0, None, &good(), &rest).1);
+        let starts = started(&said);
+        let starts: Vec<_> = starts
+            .iter()
+            .map(|(_, s, p)| (s.as_str(), p.as_str()))
+            .collect();
+        assert_eq!(starts, want, "{what}");
+        let ends: Vec<_> = ended(&said).into_iter().map(|(s, _)| s).collect();
+        assert_eq!(ends, order, "{what}");
+    }
+    // One without a known parent stands below the program that the step became, also with the same start and a lower pid.
+    let mut tree = Tree::new(root, a_step(), Program::of("bash", listed), &listed, &name);
+    let beside = [all[0], row(id(5, 1), None, 1, None, 0)];
+    let mut said = look(&mut tree, 1, &beside, 0);
+    said.extend(look(&mut tree, 2, &beside, 0));
+    let starts: Vec<_> = started(&said).into_iter().map(|(_, s, p)| (s, p)).collect();
+    let below =
+        [("40-1", step.as_str()), ("5-1", "40-1")].map(|(s, p)| (s.to_string(), p.to_string()));
+    assert_eq!(starts, below);
+    // A look that misses the starter, which goes on: its line comes later, and the one below it names it all the same.
+    let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
+    look(&mut tree, 1, &all, 0);
+    let mut said = tree.look(&Look {
+        gone: &|_| Vec::new(),
+        since: SECOND,
+        ..one_look(&[all[0], all[2], all[3]])
+    });
+    said.extend(look(&mut tree, 3, &all, 0));
+    let starts = started(&said).into_iter();
+    let starts: BTreeMap<_, _> = starts.map(|(_, s, p)| (s, p)).collect();
+    let want = want.map(|(s, p)| (s.to_string(), p.to_string()));
+    assert_eq!(starts, BTreeMap::from(want));
+}
+
+/// What programs used that are over at the last look stays in the step's sum, whichever of them has the lower pid.
+#[test]
+fn what_ended_with_the_step_is_counted_whatever_the_pids() {
+    let listed = |_: &str| true;
+    let name = |_: ProcessId| Some("cc".to_string());
+    let root = id(20, 1);
+    for (kid, below) in [
+        (id(21, 2), id(22, 3)),
+        (id(22, 2), id(21, 3)),
+        (id(22, 2), id(21, 2)),
+    ] {
+        let mut tree = Tree::new(root, a_step(), Program::of("cc", listed), &listed, &name);
+        let rows = [
+            row(root, None, 1, None, 0),
+            row(kid, Some(root), 10, None, 0),
+            row(below, Some(kid), 100, None, 0),
+        ];
+        look(&mut tree, 1, &rows, 0);
+        // The step printed and used more, but the two are over.
+        tree.look(&Look {
+            over: true,
+            since: SECOND,
+            ..one_look(&[row(root, None, 6, None, 0)])
+        });
+        assert_eq!(tree.cpu_micros(), 116_000, "{kid:?}, {below:?}");
+    }
 }
 
 /// A step too short for a look, of which the system names the time but not the bytes (Linux, once it has ended).
@@ -635,13 +810,14 @@ fn a_program_that_did_not_end_is_written_as_still_running() {
     assert_eq!(
         said,
         [
+            // The youngest first.
+            ("4-4".into(), Outcome::NotEnded, still),
+            ("3-3".into(), Outcome::NotEnded, still),
             (
                 "2-2".into(),
                 Outcome::SteppedDown,
                 Left::Unread(Unread::NotOffered)
             ),
-            ("3-3".into(), Outcome::NotEnded, still),
-            ("4-4".into(), Outcome::NotEnded, still),
         ]
     );
 }
@@ -679,6 +855,7 @@ fn a_step_whose_end_left_somebody_says_so_to_the_person_and_to_the_record() {
         ),
     ] {
         LEFTOVER.set(Some(answer.clone()));
+        KEPT.set(true);
         let target = Arc::new(Errors::default());
         let (ended, r) = launched_to(target.clone(), "sleep", None, true);
         assert_eq!(ended.by, By::Stop(15));
@@ -709,6 +886,24 @@ fn a_step_whose_end_left_somebody_says_so_to_the_person_and_to_the_record() {
             .any(|(p, end)| p == id && end.outcome == Outcome::NotEnded);
         assert_eq!(still, matches!(answer, Leftover::Programs(..)));
     }
+    KEPT.set(false);
+    // The end comes a moment later: it is waited for, and neither the person nor the record hears that somebody still runs.
+    LEFTOVER.set(Some(Leftover::Programs(vec![id], None)));
+    let target = Arc::new(Errors::default());
+    let (_, r) = launched_to(target.clone(), "sleep", None, true);
+    let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
+    let after = said.lines().find(|l| l.contains(" s ended: "));
+    let after = after.unwrap_or_else(|| panic!("{said}"));
+    assert!(after.contains(&format!("({})", id.pid())), "{said}");
+    assert!(!said.contains("Look at the machine's list"), "{said}");
+    let left = r
+        .lines
+        .iter()
+        .any(|l| matches!(&l.event, Event::Fact(Fact::Leftover(_))));
+    let not_ended = programs_of(&r)
+        .iter()
+        .any(|(_, end)| end.outcome == Outcome::NotEnded);
+    assert!(!left && !not_ended);
     assert_eq!(helper.kill(), Leftover::Nobody);
 }
 
@@ -1448,11 +1643,13 @@ fn an_output_that_is_still_held_open_at_the_end_is_said() {
 /// A command that the system does not end holds no step for ever: the step has the result it would have had, and says who may still run.
 #[test]
 fn a_step_whose_command_does_not_end_is_over_with_its_own_result() {
-    // The second time after a fault of the launcher's own.
-    for fault in [false, true] {
+    // Once after a fault of the launcher's own, and once with the command itself still there: it had its wait and gets no second one.
+    for (fault, runs) in [(false, false), (true, false), (false, true)] {
         let target = Arc::new(Errors::default());
         STAYS.set(true);
-        LEFTOVER.set(Some(Leftover::NotKnown("told to end".into())));
+        if !runs {
+            LEFTOVER.set(Some(Leftover::NotKnown("told to end".into())));
+        }
         let mut step = Step {
             target: target.clone(),
             limit: Some(Duration::ZERO),
@@ -1470,7 +1667,13 @@ fn a_step_whose_command_does_not_end_is_over_with_its_own_result() {
         };
         assert_eq!((ended.by, ended.status), (By::Limit, None));
         let said = String::from_utf8(target.0.lock().unwrap().clone()).unwrap();
-        assert!(said.contains("is not known: told to end"), "{said}");
+        assert_eq!(said.contains("is not known: told to end"), !runs, "{said}");
+        assert_eq!(
+            said.contains("1 of the step's programs did not end"),
+            runs,
+            "{said}"
+        );
+        assert!(!said.contains("told to end once more"), "{said}");
         assert!(said.contains(": a line about the wait"), "{said}");
     }
 }

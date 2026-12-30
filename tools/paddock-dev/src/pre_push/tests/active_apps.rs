@@ -33,7 +33,7 @@ fn an_inactive_apps_own_rows_are_skipped_and_named_as_inactive() {
         assert!(ran.contains(&format!("lockfile {ws}")), "{ran:?}");
     }
     assert_eq!(inactive_label(), "inactive (docs/ci-active-apps.toml)");
-    assert_eq!(skipped(&planned, "pitwall-scripts, pitwall-deny"), Some(inactive_reason("pitwall")));
+    assert_eq!(skipped(&planned, "pitwall-deny"), Some(inactive_reason("pitwall")));
     assert!(!ran.iter().any(|r| r.starts_with("pitwall-")), "{ran:?}");
 }
 
@@ -141,7 +141,7 @@ fn the_set_is_read_through_its_accessor_and_all_apps_runs_every_app() {
 }
 
 /// Decision 218 (2026-12-02): an inactive app that opted in with `windowsClippy` gets its Windows Clippy (cargo xwin, `-D warnings`)
-/// in the push and the member gate, as a heavy row beside the others, while its format and host Clippy stay left out. Fails when the
+/// in the push check, as a heavy row beside the others, while its format and host Clippy stay left out. Fails when the
 /// row is skipped for an inactive app.
 #[test]
 fn an_inactive_apps_windows_clippy_runs_when_the_push_reaches_the_app() {
@@ -168,9 +168,8 @@ fn an_inactive_apps_windows_clippy_runs_when_the_push_reaches_the_app() {
         },
     );
     assert_eq!(rows.iter().filter(|(_, r)| r.kind() == Kind::Failed).count(), 1, "{rows:?}");
-    // The row is part of the fast set the train runs first, and of the sync-member rows.
+    // A developer's push runs it.
     assert!(!crate::gate_rows::is_slow("clippy-windows apps/dyno"));
-    assert!(crate::gate_rows::sync_selectors().contains(&"clippy-windows"));
 }
 
 /// Decision 229 (2026-12-03), after decision 218: an inactive app the push reaches also gets the normal host-target Clippy
@@ -252,7 +251,7 @@ fn the_summary_counts_inactive_rows_apart_and_never_as_passed() {
     let rows = run_all(&planned, &Fake::default());
     let n = rows.iter().filter(|(_, r)| r.reason().starts_with(&inactive_label())).count();
     // fmt of apps/dyno and apps/pitwall (their host and Windows Clippy run, decisions 229 and 218), Pitwall's scripts and deny, and the
-    // member gate's host tests of both.
+    // host tests of both.
     assert_eq!(n, 5, "{rows:?}");
     let report = render("h", &rows);
     let last = report.text.lines().find(|l| l.starts_with("pre-push: ")).unwrap_or_default();

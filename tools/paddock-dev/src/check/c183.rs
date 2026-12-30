@@ -268,8 +268,8 @@ impl Check for C183 {
                     let message = format!(
                         "not measured: the files git sees renamed or deleted could not be read ({why}), so no register line was judged"
                     );
-                    let fix = "Fetch the target branch (`git fetch origin main`, full history), or set PADDOCK_BASE_REF to the ref to compare with.";
-                    let finding = if ctx.in_ci() {
+                    let fix = super::baseline::fetch_fix();
+                    let finding = if ctx.must_see_its_target() {
                         Finding::error("C183", RULE, SELF_FILE, 1, message, fix)
                             .unwaivable()
                             .with_outcome(super::outcome::Outcome::NotMeasured)

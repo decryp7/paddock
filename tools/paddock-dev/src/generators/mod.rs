@@ -16,6 +16,7 @@
 //! Outcomes follow ADR 0089: current (exit 0), stale (exit 5, an `::error::` with the regenerate command) and not measured
 //! (exit 6: a tool is missing, a required file is not on this tree, a timeout, the checkout is not the merge result). A check
 //! that did not look is never a pass.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod graph;
 pub mod registry;
@@ -98,14 +99,11 @@ pub fn row_due_in(
     if open.is_empty() {
         return Ok(by_hand);
     }
-    let reached = match crate::repo_model::build_world(root, history, graph, None) {
-        Ok(mut world) => {
-            graph::with_generators(&mut world, &reg);
-            graph::due(&world, &reg, changed).into_iter().map(|d| d.id).collect()
-        }
+    let reached = match graph::due_in(root, history, graph, &reg, changed) {
+        Ok(ids) => ids,
         Err(why) => {
             eprintln!(
-                "::warning::generators: the repository model could not be built ({why}), so every generator with `reads` is due. Next step: fix the cause above; `./dev plan --compare` shows the model."
+                "::warning::generators: the repository model could not be built ({why}), so every generator with `reads` is due. Next step: correct what it names."
             );
             open.iter().map(|g| g.id.clone()).collect()
         }
@@ -282,7 +280,7 @@ pub fn command(a: &CheckArgs) -> Result<Report, CliError> {
     } else {
         let history = paddock_repo_graph::GitHistory::new(&root);
         graph::due_ids(&root, &history, &reg, &changed).unwrap_or_else(|why| {
-            eprintln!("::warning::gen check: the repository model could not be built ({why}), so every generator is due. Next step: fix the cause above; run `./dev plan --compare` to see the model.");
+            eprintln!("::warning::gen check: the repository model could not be built ({why}), so every generator is due. Next step: correct what it names.");
             reg.generators.iter().map(|g| g.id.clone()).collect()
         })
     };
@@ -324,13 +322,11 @@ pub fn needs_of(root: &Path, changed: &dyn Fn() -> Result<Vec<String>, String>) 
     if matches!(there(root.join(registry::PATH).metadata()), There::No) {
         return (Vec::new(), None);
     }
-    let Ok(reg) = load(root) else {
-        return (
-            Vec::new(),
-            Some("the generator registry cannot be read (run `./dev gen check` for the cause)".to_string()),
-        );
+    let reg = match load(root) {
+        Ok(reg) => reg,
+        Err(why) => return (Vec::new(), Some(format!("the generator registry cannot be read ({why})"))),
     };
-    // Read only now: a tree with no registry costs no git start (ready-check's spawn budget counts them).
+    // Read only now: a tree with no registry costs no git start.
     let changed = match changed() {
         Ok(c) => c,
         Err(e) => return (Vec::new(), Some(format!("the paths the change touches cannot be listed ({e})"))),

@@ -186,14 +186,17 @@ pub fn write(dir: &Path, r: &Record) -> Result<(), String> {
 
 /// Marks the folder as used now. A folder without a record, or one touched in the last minute, is left alone. Returns whether
 /// the record was rewritten.
-pub fn touch(dir: &Path) -> bool {
-    let Ok(Some(mut r)) = read(dir) else { return false };
+///
+/// # Errors
+/// The record can't be read or written: the folder doesn't count as used now.
+pub fn touch(dir: &Path) -> Result<bool, String> {
+    let Some(mut r) = read(dir)? else { return Ok(false) };
     let now = now_secs();
     if now.saturating_sub(r.last_used) < TOUCH_EVERY_SECS {
-        return false;
+        return Ok(false);
     }
     r.last_used = now;
-    write(dir, &r).is_ok()
+    write(dir, &r).map(|()| true)
 }
 
 /// Makes git ignore the record in every worktree of the repository, so it never shows as an untracked file: one line in
@@ -207,7 +210,7 @@ pub fn exclude_in_repo(common_dir: &Path) -> Result<(), String> {
         There::No => Vec::new(),
         There::NotKnown(e) => {
             return Err(format!(
-                "cannot read {}: {e}; it is left as it is. Next step: make it a file that this user may read, then run this again",
+                "cannot read {}: {e}; it is left as it is. Next step: make it a file that this user may read",
                 file.display()
             ));
         }
@@ -263,7 +266,7 @@ mod tests {
     fn a_folder_without_a_record_has_none() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(read(dir.path()).unwrap(), None);
-        assert!(!touch(dir.path()), "nothing to touch");
+        assert!(!touch(dir.path()).unwrap(), "nothing to touch");
     }
 
     #[test]
@@ -271,13 +274,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut r = sample();
         write(dir.path(), &r).unwrap();
-        assert!(touch(dir.path()));
+        assert!(touch(dir.path()).unwrap());
         let after = read(dir.path()).unwrap().unwrap();
         assert!(after.last_used > r.last_used);
         assert_eq!(after.created, r.created, "created never moves");
-        assert!(!touch(dir.path()), "a second touch inside a minute is skipped");
+        assert!(!touch(dir.path()).unwrap(), "a second touch inside a minute is skipped");
         r.last_used = after.last_used;
         assert_eq!(read(dir.path()).unwrap().unwrap(), r);
+    }
+
+    /// Something else where the record should be (a folder, which nobody can read as a file, root neither): not "nothing to touch".
+    #[test]
+    fn a_touch_that_cannot_read_the_record_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(path_of(dir.path())).unwrap();
+        assert!(std::fs::read_to_string(path_of(dir.path())).is_err(), "the look fails here");
+        assert!(touch(dir.path()).unwrap_err().contains("cannot read"));
     }
 
     #[test]

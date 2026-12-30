@@ -1,14 +1,11 @@
 {
-  // Open the repository root in VS Code. These cover the Rust engine and shell, the Angular UI,
+  // Open the repository root in VS Code. These cover the Rust code,
   // debugging on Windows (C/C++ for MSVC and Natvis) and macOS/Linux (CodeLLDB), tests and the docs.
   "recommendations": [
     "rust-lang.rust-analyzer",
-    "tauri-apps.tauri-vscode",
     "ms-vscode.cpptools",
     "vadimcn.vscode-lldb",
     "tamasfe.even-better-toml",
-    "angular.ng-template",
-    "esbenp.prettier-vscode",
     "editorconfig.editorconfig",
     "hediet.vscode-drawio"
   ]

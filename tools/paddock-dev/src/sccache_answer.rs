@@ -5,6 +5,7 @@
 //! the two apart is the mode the server runs in, and only `--show-adv-stats` prints it: `Effective cache mode            ReadWrite`. A text
 //! without that line is no proof of the opposite, for another release may word it differently. So the client is asked once more, for JSON, where
 //! all four say `"effective_cache_mode":null` when nobody answered.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::ci_tool::{Ran, tail};
 
@@ -21,6 +22,32 @@ pub enum Answer {
     NoServer,
     /// Neither is proven: why, for a person.
     NotKnown(String),
+}
+
+/// What came of asking a server to end (`--stop-server`). Its program ends badly when no server is there, so that alone is no fault; what
+/// matters is a client that did not run or that we ended, for then a server may go on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stop {
+    /// The client's own words when it did not end well.
+    pub said: Option<String>,
+    /// Why nobody knows whether the server was asked.
+    pub not_known: Option<String>,
+}
+
+/// Reads the end of `--stop-server`.
+pub fn stopped(ran: Result<Ran, String>) -> Stop {
+    let gave_up = !matches!(&ran, Ok(r) if !r.gave_up);
+    match said(ran) {
+        Ok(_) => Stop::default(),
+        Err(why) if gave_up => Stop {
+            not_known: Some(why),
+            ..Stop::default()
+        },
+        Err(why) => Stop {
+            said: Some(format!("{why} (normal without a server)")),
+            ..Stop::default()
+        },
+    }
 }
 
 /// Asks the server. `run` runs the client with [`QUESTION`] and the argument it is given.
@@ -66,7 +93,13 @@ fn said(ran: Result<Ran, String>) -> Result<String, String> {
         .filter(|l| !l.is_empty())
         .map(String::from)
         .collect();
-    Err(format!("sccache ended with {}: {}", ran.how, why.join("; ")))
+    // Some releases end badly without a word.
+    let words = if why.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", why.join("; "))
+    };
+    Err(format!("sccache ended with {}{words}", ran.how))
 }
 
 #[cfg(test)]
@@ -82,6 +115,37 @@ mod tests {
             stdout: Ok(stdout.into()),
             stderr: String::new(),
         })
+    }
+
+    #[test]
+    fn a_stop_is_done_answered_badly_or_not_known() {
+        let bad = |gave_up, words: &str| {
+            let how = if gave_up { "ended, because it did not get on" } else { "exit 2" };
+            Ok(Ran {
+                success: false,
+                code: None,
+                how: how.into(),
+                gave_up,
+                stdout: Ok(String::new()),
+                stderr: words.into(),
+            })
+        };
+        assert_eq!(stopped(ran("")), Stop::default());
+        // Without a server this is the usual answer, so nothing is in doubt.
+        for (words, want) in [
+            (
+                "nobody answers\n",
+                "sccache ended with exit 2: nobody answers (normal without a server)",
+            ),
+            ("", "sccache ended with exit 2 (normal without a server)"),
+        ] {
+            let answered = stopped(bad(false, words));
+            assert_eq!((answered.said.as_deref(), answered.not_known), (Some(want), None));
+        }
+        for unsure in [bad(true, ""), Err("no such file".into())] {
+            let stop = stopped(unsure);
+            assert!(stop.said.is_none() && stop.not_known.is_some(), "{stop:?}");
+        }
     }
 
     #[test]

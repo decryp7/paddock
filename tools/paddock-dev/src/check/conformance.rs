@@ -1,50 +1,49 @@
 //! `./dev conformance`: the command line of `paddock-conformance` (`conformance/src/cli.mjs`) on the Rust host, option for option,
 //! with the same output and exit codes, so a CI step can switch hosts without changing a line of its annotations: 0 clean, 1
 //! findings, 2 usage, 6 a check did not look, 7 a check is broken (ADR 0089). It runs the checks registered in [`super::registry`];
-//! the rest still run in the JavaScript host (`node conformance/bin/paddock-conformance.mjs`), which keeps `window-weight`, `sync`
-//! and `commit-lint` as well. The parity tests (`tests/it/check_engine.rs`) hold both hosts to the same findings.
+//! the rest still run in the JavaScript host (`node conformance/bin/paddock-conformance.mjs`). The parity tests (`tests/it/check_engine.rs`) hold both hosts to the same findings.
 
+use super::commit_lint;
 use super::config::Config;
 use super::outcome::{self, exit_status};
+use super::sync;
 use super::util::full_checkout;
 use super::{Check, RunOptions, registry, report, run_checks_at, sources, today_utc};
+use paddock_cli::{Exit, note, print};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "usage: paddock-conformance --app <name> [--root <dir>] [--only C04,C06] [--json] [--out file] [--summary file]
-                           [--strict C30,C36] [--no-graph] [--scope apps/<app>] [--bundle <dir>] [--artifacts <dir>] [--paddock <dir>] [--version vX.Y.Z] [--rules-md <file>]
-                           [--preflight vX.Y.Z]
+                           [--strict C30,C36] [--no-graph] [--scope apps/<app>] [--paddock <dir>] [--rules-md <file>]
        paddock-conformance list [--json]       # --json: id, scope, mode, needs, file of every check (ADR 0060)
-       paddock-conformance commands --json      # the subcommands, for docs that name them (ADR 0060)";
+       paddock-conformance commands --json      # the subcommands, for docs that name them (ADR 0060)
+       paddock-conformance commit-lint --subject <text> | --file <path> | [--first-parent] --range <rev-range>
+       paddock-conformance sync --blocks-only [--write] [--app <name>]   # the shared blocks in the apps' documents, from the top of the checkout";
+
+/// The one form of `sync` that this program has.
+const SYNC_USAGE: &str = "usage: ./dev conformance sync --blocks-only [--write] [--app <name>], from the top of the checkout. The files of another repository: `node conformance/bin/paddock-conformance.mjs sync`";
 
 /// The subcommands the JavaScript host has, in one place (`COMMANDS` in `cli.mjs`).
-pub const COMMANDS: [&str; 5] = ["list", "commands", "window-weight", "sync", "commit-lint"];
+pub const COMMANDS: [&str; 4] = ["list", "commands", "sync", "commit-lint"];
 
-/// The subcommands only the JavaScript host has so far.
-const JS_ONLY: [&str; 3] = ["window-weight", "sync", "commit-lint"];
+const VALUE: [&str; 9] = ["app", "root", "only", "out", "summary", "paddock", "strict", "scope", "rules-md"];
+const FLAGS: [&str; 4] = ["json", "write", "blocks-only", "no-graph"];
 
-const VALUE: [&str; 17] = [
-    "stats",
-    "max",
-    "app",
-    "root",
-    "only",
-    "out",
-    "summary",
-    "bundle",
-    "artifacts",
-    "paddock",
-    "version",
-    "preflight",
-    "api",
-    "repo",
-    "strict",
-    "scope",
-    "rules-md",
-];
-const FLAGS: [&str; 5] = ["json", "write", "blocks-only", "record", "no-graph"];
+/// One line of what is said beside the answer.
+fn say(err: &mut dyn Write, line: impl std::fmt::Display) {
+    note(err, &line.to_string());
+}
+
+/// Writes an answer and gives the status of the run, which ended with `status`. A lost answer is no pass; a reader that wants no more changes nothing.
+fn answer(out: &mut dyn Write, err: &mut dyn Write, text: impl std::fmt::Display, status: i32) -> i32 {
+    match print(out, err, &format!("{text}\n")) {
+        Exit::Ok => status,
+        _ if status == 0 => outcome::IO_ERROR,
+        _ => status,
+    }
+}
 
 /// The parsed `--key value` / `--flag` options.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -113,44 +112,51 @@ fn abs(root: Option<&str>) -> PathBuf {
 /// Runs the command line `argv` (without the program name), writing to `out` and `err`; returns the exit status.
 pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn Fn(&str) -> Option<String>, main_run: bool) -> i32 {
     let usage_error = |err: &mut dyn Write, m: &str| {
-        let _ = writeln!(err, "paddock-conformance: {m}");
+        say(err, format!("paddock-conformance: {m}"));
         outcome::USAGE
     };
     let Some(cmd) = argv.first() else {
-        let _ = writeln!(err, "{USAGE}");
+        say(err, USAGE);
         return outcome::USAGE;
     };
     if cmd == "--help" || cmd == "-h" {
-        let _ = writeln!(err, "{USAGE}");
+        say(err, USAGE);
         return 0;
     }
-    if JS_ONLY.contains(&cmd.as_str()) {
-        return usage_error(
-            err,
-            &format!(
-                "`{cmd}` is not in the Rust host yet. Fix: run `node conformance/bin/paddock-conformance.mjs {cmd} ...` (the JavaScript host keeps it)."
-            ),
-        );
+    if cmd == "commit-lint" {
+        let how = commit_lint::Env {
+            cwd: &abs(None),
+            reland_rule: commit_lint::RELAND_RULE_COMMIT,
+            // CI must measure the re-land rule: there a clone without the rule's commit fails, elsewhere it warns.
+            strict_unmeasured: env("CI").is_some_and(|v| !v.is_empty()),
+        };
+        return commit_lint::main(&argv[1..], &how, err);
+    }
+    if cmd == "sync" {
+        let known = |o: &Options| {
+            o.flag("blocks-only") && o.flags.iter().all(|f| f == "blocks-only" || f == "write") && o.values.iter().all(|(k, _)| k == "app")
+        };
+        return match parse_args(&argv[1..]) {
+            Ok(o) if known(&o) => sync::main(&abs(None), o.value("app"), o.flag("write"), out, err),
+            Ok(_) => usage_error(err, SYNC_USAGE),
+            Err(m) => usage_error(err, &format!("{m}. {SYNC_USAGE}")),
+        };
     }
     if cmd == "list" || cmd == "commands" {
         // `dev gates check` reads both from the current folder: a sparse checkout is named here, not by a later ENOENT.
         if let Some(p) = full_checkout::problem(&abs(None), env) {
-            let _ = writeln!(err, "{p}");
+            say(err, p);
             return outcome::USAGE;
         }
         if cmd == "commands" {
-            let _ = writeln!(out, "{}", json!(COMMANDS));
-            return 0;
+            return answer(out, err, json!(COMMANDS), 0);
         }
         let reg = registry();
         if argv[1..].iter().any(|a| a == "--json") {
-            let _ = writeln!(out, "{}", list_checks(&reg));
-        } else {
-            for c in &reg {
-                let _ = writeln!(out, "{}  rule {}  {}", c.id(), c.rule(), c.title());
-            }
+            return answer(out, err, list_checks(&reg), 0);
         }
-        return 0;
+        let line = |c: &dyn Check| format!("{}{}  {}", c.id(), super::finding::in_rule(c.rule()), c.title());
+        return answer(out, err, reg.iter().map(|c| line(&**c)).collect::<Vec<_>>().join("\n"), 0);
     }
     let o = match parse_args(argv) {
         Ok(o) => o,
@@ -159,10 +165,11 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
     let root = abs(o.value("root"));
     let subject = crate::subject::subject_of(&root, None);
     if let Some(p) = full_checkout::problem(&root, env) {
-        let _ = writeln!(err, "{p}");
+        say(err, p);
         return outcome::USAGE;
     }
     let config = match Config::load(&root, o.value("app")) {
+        Ok(c) if o.flag("no-graph") => c.without_graph(),
         Ok(c) => c,
         Err(m) => return usage_error(err, &m),
     };
@@ -181,7 +188,7 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
         main_run,
     };
     let reg = registry();
-    // The push gate and the member gate say where the run is; a caller that says nothing (CI) gets landing, the strictest stage.
+    // The push gate says where the run is; a caller that says nothing (CI) gets landing, the strictest stage.
     let stage = match super::growth_approval::stage_from_env(env) {
         Ok(s) => s,
         Err(m) => return usage_error(err, &m),
@@ -202,15 +209,17 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
     };
     let md = report::format_markdown(&result);
     let json = report::result_json(&result);
-    let pretty = serde_json::to_string_pretty(&json).unwrap_or_default();
+    let pretty = format!("{json:#}");
     // A report file that cannot be written does not hide the result: the report is printed, the cause and the next step go to
     // standard error as an annotation, and the run ends with its own status (ER-27).
     let mut unwritten = false;
     let mut cannot_write = |err: &mut dyn Write, what: &str, path: &str, e: &std::io::Error| {
         unwritten = true;
-        let _ = writeln!(
+        say(
             err,
-            "::error::paddock-conformance: cannot write the {what} {path}: {e}. Fix: create the folder and make it writable, or give another path to --{what}."
+            format!(
+                "::error::paddock-conformance: cannot write the {what} {path}: {e}. Fix: create the folder and make it writable, or give another path to --{what}."
+            ),
         );
     };
     for (key, text) in [("out", format!("{pretty}\n")), ("summary", md.clone())] {
@@ -230,10 +239,11 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
             cannot_write(err, "summary", &path, &e);
         }
     }
-    if o.flag("json") {
-        let _ = writeln!(out, "{pretty}");
-    } else {
-        let _ = writeln!(out, "{}", report::format_text(&result));
+    let shown = if o.flag("json") { pretty } else { report::format_text(&result) };
+    let written = answer(out, err, shown, 0);
+    // Beside the report, whose form both hosts share.
+    for line in result.left_out().into_iter().chain(result.not_run()) {
+        say(err, line);
     }
     // `--strict C36`: the warnings of these checks fail the run too (a check that is a warning for apps may block in one repo).
     let strict: BTreeSet<String> = o
@@ -244,7 +254,7 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
         .filter(|x| !x.is_empty())
         .collect();
     let status = exit_status(&result.findings, &strict, &result.checks, &subject);
-    if unwritten && status != outcome::CHECK_BROKEN {
+    if (unwritten || written != 0) && status != outcome::CHECK_BROKEN {
         return outcome::IO_ERROR;
     }
     status

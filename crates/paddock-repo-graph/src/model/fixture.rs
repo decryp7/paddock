@@ -202,14 +202,8 @@ const DEFAULT_INPUTS: &[InputRow] = &[
         &["project:ci-image", "project:ui", "project:tools"],
         None,
     ),
-    // The CI files no workflow or action owns: the label set (pr/labels.rs reads it) and the workflow templates (the bench
-    // template, read by paddock-bench and the CI-actions tests).
-    (
-        "gitea-labels",
-        &["/.gitea/labels.toml"],
-        &["project:paddock-dev"],
-        None,
-    ),
+    // The CI files no workflow or action owns: the workflow templates (the bench template, read by paddock-bench and the
+    // CI-actions tests).
     (
         "workflow-templates",
         &[".gitea/workflow-templates/**"],
@@ -352,12 +346,6 @@ const DEFAULT_ADDS: &[AddRow] = &[
             "conformance/baselines/**/*.json",
         ],
         &["project:paddock-dev"],
-        &[],
-    ),
-    (
-        "hooks-parity",
-        &["tools/paddock-dev/src/places.rs", "docs/known-copies.toml"],
-        &["project:tools"],
         &[],
     ),
     (

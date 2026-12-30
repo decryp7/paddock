@@ -32,6 +32,12 @@ impl Sight for Eyes {
     fn records(&self, _: &[String]) -> (Vec<devkit_roadmap::Text>, Vec<String>) {
         (vec![], vec![])
     }
+    fn unmerged(&self, _: &[String]) -> Seen<Vec<String>> {
+        devkit_roadmap::Blind.unmerged(&[])
+    }
+    fn record(&self, folder: &str, key: &str) -> Seen<devkit_roadmap::Record> {
+        devkit_roadmap::Blind.record(folder, key)
+    }
 }
 
 fn well() -> Eyes {
@@ -445,7 +451,7 @@ fn one_entry_shows_its_fields_its_work_and_its_long_text() {
         "{text}"
     );
     let text = show(&m, &settings, &now(), m.get(10).unwrap(), None);
-    assert!(text.contains("1 of 1 finished:\n    8 done"), "{text}");
+    assert!(text.contains("1 of 1 done:\n    8 done"), "{text}");
     let text = show(&m, &settings, &now(), m.get(4).unwrap(), None);
     assert!(text.contains("linked:\n    1 doing"), "{text}");
 }

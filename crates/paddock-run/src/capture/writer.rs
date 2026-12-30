@@ -185,6 +185,13 @@ impl Shared {
         self.moved.notify_all();
     }
 
+    #[cfg(test)]
+    fn with_a_full_buffer(&self, add: impl FnOnce()) {
+        self.lock().waiting += BUFFER;
+        add();
+        self.lock().waiting -= BUFFER;
+    }
+
     /// The writer: masks what comes and writes it until [`Piece::End`]. After an error it goes on counting, so nothing ever waits for it.
     /// The file is closed before `done` is said: who waits for that may ask at once whether somebody still writes the log.
     fn write_all(&self, to: impl Write, secrets: &Secrets) {
@@ -200,12 +207,13 @@ impl Shared {
             };
             for piece in pieces {
                 let (mut out, mut free, mut last) = (Vec::new(), 0, false);
+                let mut with_a_gap = 0;
                 match piece {
                     Piece::Output(from, bytes) => {
                         free = bytes.len() + PIECE;
-                        masks[from as usize].feed(secrets, &bytes, &mut out);
+                        with_a_gap = masks[from as usize].feed(secrets, &bytes, &mut out);
                     }
-                    Piece::Gap(from, lost) => masks[from as usize].gap(lost),
+                    Piece::Gap(from, lost) => with_a_gap = masks[from as usize].gap(lost),
                     Piece::Line(line) => out = format!("{line}\n").into_bytes(),
                     Piece::End(lines) => {
                         masks.iter_mut().for_each(|m| m.rest(secrets, &mut out));
@@ -225,6 +233,7 @@ impl Shared {
                 q.waiting -= free;
                 q.written += 1;
                 q.done = last;
+                q.lost.bytes += with_a_gap;
                 if failed || result.is_err() {
                     q.lost.bytes += out.len() as u64;
                 }
@@ -591,12 +600,12 @@ mod tests {
     }
 
     /// A writer to a disk of its own, and the two streams of a command that say three times what the buffer holds. Gives what is on the
-    /// disk, what the log says it lost and how long the streams were held.
+    /// disk, what the log says it lost and how long the streams were held. `meanwhile` can ask whether they have said everything.
     fn much_output(
         fails: bool,
         // clock: data — the bound the caller chose, handed on
         stuck: Duration,
-        meanwhile: impl FnOnce(&Shared, std::sync::mpsc::Sender<()>),
+        meanwhile: impl FnOnce(&Shared, &dyn Fn() -> bool, std::sync::mpsc::Sender<()>),
     ) -> (String, Lost, (Duration, u32), u64) {
         let shared = Arc::new(Shared::default());
         let to = Arc::new(Mutex::new(Vec::new()));
@@ -620,7 +629,8 @@ mod tests {
                 }
             })
         });
-        meanwhile(&shared, go);
+        let all_said = || streams.iter().all(|s| s.is_finished());
+        meanwhile(&shared, &all_said, go);
         streams.into_iter().for_each(|s| s.join().unwrap());
         shared.add(Piece::End("the end\n".into()));
         let lost = shared.finished(STUCK);
@@ -640,7 +650,7 @@ mod tests {
     /// Both streams wait, neither for the other, and the disk gets every byte.
     #[test]
     fn a_disk_that_is_behind_holds_the_output_and_loses_none() {
-        let (text, lost, held, all) = much_output(false, STUCK, |shared, go| {
+        let (text, lost, held, all) = much_output(false, STUCK, |shared, _, go| {
             until_held(shared);
             // From here on it takes everything.
             drop(go);
@@ -660,11 +670,9 @@ mod tests {
         for fails in [false, true] {
             let stuck = Duration::from_millis(50);
             // clock: expires — a disk that takes nothing
-            let (text, lost, held, all) = much_output(fails, stuck, |shared, go| {
-                paddock_testkit::wait::wait_until("the streams have given up", || {
-                    let q = shared.lock();
-                    q.lost.bytes >= 2 * (BUFFER as u64) - 1_000_000
-                });
+            let (text, lost, held, all) = much_output(fails, stuck, |shared, all_said, go| {
+                // To the last line: one that comes when the disk takes again may rightly wait again.
+                paddock_testkit::wait::wait_until("the streams have given up", all_said);
                 // clock: expires — a disk that takes nothing
                 let end = shared.finished(Duration::from_millis(1));
                 assert!(end.why.is_some_and(|w| w.contains("took nothing")));
@@ -700,12 +708,40 @@ mod tests {
         }
     }
 
+    /// What goes with a gap, the line it cut in two, counts in the sum of the run as it does in the log.
+    #[test]
+    fn the_sum_counts_what_the_marker_in_the_log_counts() {
+        let shared = Shared::default();
+        let say = |text: &str| shared.add(Piece::Output(Stream::Out, text.into()));
+        say("whole\nbegin");
+        shared.with_a_full_buffer(|| say("0123456789"));
+        say("rest\nwhole again\n");
+        shared.add(Piece::End(String::new()));
+        let mut to = Vec::new();
+        shared.write_all(&mut to, &Secrets::default());
+        let text = String::from_utf8(to).unwrap();
+        let (before, after) = text
+            .split_once("[run: 20 bytes of output are missing here")
+            .unwrap();
+        assert!(
+            before == "whole\n" && after.ends_with("]\nwhole again\n"),
+            "{text}"
+        );
+        assert_eq!(
+            shared.lock().lost,
+            Lost {
+                bytes: 20,
+                why: None
+            }
+        );
+    }
+
     /// A stop frees both streams at once, however long a stuck disk may take otherwise, and the end waits no longer than a moment.
     #[test]
     fn a_stop_lets_go_of_the_output_and_of_the_end() {
         let never = Duration::from_secs(50);
         // clock: absence — a stream waits out a stuck disk although the run is stopped
-        let (_, lost, ..) = much_output(false, never, |shared, go| {
+        let (_, lost, ..) = much_output(false, never, |shared, _, go| {
             until_held(shared);
             shared.lock().let_go = Some(Instant::now());
             shared.moved.notify_all();

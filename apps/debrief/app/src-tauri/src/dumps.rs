@@ -4,9 +4,9 @@
 //! crashing or hanging reader is contained and counted against its plugin. The file is lent by ranges: a full dump
 //! of many gigabytes is never read whole.
 //!
-//! Every command rejects with the one [`crate::CmdError`]. Wire contract: `debrief_dump::api`, generated into
-//! `app/src/app/core/generated/dumps.ts`.
+//! Every command rejects with the one [`crate::CmdError`]. The wire types are `debrief_dump::api`.
 
+use crate::app::App;
 use crate::paths::WindowGrants;
 use crate::symbols::{Download, Opened};
 use crate::windows::CurrentWindow;
@@ -193,7 +193,7 @@ async fn read<T: Send + 'static>(
     f: impl FnOnce(&DumpDocs) -> debrief_dump::Result<T> + Send + 'static,
 ) -> CmdResult<T> {
     let docs = win.dumps.docs.clone();
-    tauri::async_runtime::spawn_blocking(move || f(&crate::sync::read(&docs)).map_err(cmd_error))
+    crate::runtime::spawn_blocking(move || f(&crate::sync::read(&docs)).map_err(cmd_error))
         .await
         .map_err(join_error)?
 }
@@ -223,7 +223,6 @@ fn read_head(grants: &WindowGrants, path: &str) -> Option<(String, Vec<u8>)> {
 
 /// What each path is (dump, UMDH log or neither), from its first 64 KiB, without opening it: dropped files are
 /// routed with it. Folders, unreadable paths and paths the user did not choose are `none`.
-#[tauri::command]
 pub async fn dumps_sniff(state: CurrentWindow, grants: WindowGrants, paths: Vec<String>) -> CmdResult<Vec<DumpSniffResult>> {
     if paths.len() > MAX_SNIFF_PATHS {
         return Err(CmdError::new(
@@ -231,7 +230,7 @@ pub async fn dumps_sniff(state: CurrentWindow, grants: WindowGrants, paths: Vec<
             format!("at most {MAX_SNIFF_PATHS} files can be checked at once"),
         ));
     }
-    let heads = tauri::async_runtime::spawn_blocking(move || paths.into_iter().map(|p| (read_head(&grants, &p), p)).collect::<Vec<_>>())
+    let heads = crate::runtime::spawn_blocking(move || paths.into_iter().map(|p| (read_head(&grants, &p), p)).collect::<Vec<_>>())
         .await
         .map_err(join_error)?;
     read(&state, move |d| {
@@ -248,13 +247,7 @@ pub async fn dumps_sniff(state: CurrentWindow, grants: WindowGrants, paths: Vec<
 
 /// Opens a dump or UMDH log the user chose (recognised by content). The reader runs without holding the
 /// window's documents; the document is added when it is done. Reopening a path replaces its document.
-#[tauri::command]
-pub async fn dumps_open<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: CurrentWindow,
-    grants: WindowGrants,
-    path: String,
-) -> CmdResult<u64> {
+pub async fn dumps_open(app: App, state: CurrentWindow, grants: WindowGrants, path: String) -> CmdResult<u64> {
     let docs = state.dumps.docs.clone();
     let label = state.label().to_string();
     let symbols = crate::symbols::of(&app);
@@ -397,8 +390,8 @@ struct SymbolsTarget {
 /// Runs the download of a dump's missing PDBs as a Jobs job (Cancel is the job's), after the dump is open. The
 /// document is updated when the PDBs arrive and the window is told; a document closed meanwhile is left alone. When
 /// no job can be queued the modules go back to missing, so none stays "downloading".
-fn start_symbols_job<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
+fn start_symbols_job(
+    app: &App,
     target: SymbolsTarget,
     download: Download,
     reimport: impl FnOnce() -> debrief_dump::Result<debrief_dump::Document> + Send + 'static,
@@ -445,36 +438,30 @@ fn start_symbols_job<R: tauri::Runtime>(
     }
 }
 
-#[tauri::command]
 pub async fn dumps_list(state: CurrentWindow) -> CmdResult<Vec<DumpDocSummary>> {
     read(&state, |d| Ok(d.list())).await
 }
 
 /// Closes a document; `false` when it was not open.
-#[tauri::command]
 pub async fn dumps_close(state: CurrentWindow, id: u32) -> CmdResult<bool> {
     let docs = state.dumps.docs.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::sync::write(&docs).close(id))
+    crate::runtime::spawn_blocking(move || crate::sync::write(&docs).close(id))
         .await
         .map_err(join_error)
 }
 
-#[tauri::command]
 pub async fn dumps_overview(state: CurrentWindow, id: u32) -> CmdResult<DumpOverview> {
     read(&state, move |d| d.overview(id)).await
 }
 
-#[tauri::command]
 pub async fn dumps_threads(state: CurrentWindow, request: ThreadsRequest) -> CmdResult<ThreadsPage> {
     read(&state, move |d| d.threads(&request)).await
 }
 
-#[tauri::command]
 pub async fn dumps_stack(state: CurrentWindow, request: StackRequest) -> CmdResult<StackDto> {
     read(&state, move |d| d.stack(&request)).await
 }
 
-#[tauri::command]
 pub async fn dumps_modules(state: CurrentWindow, request: ModulesRequest) -> CmdResult<ModulesPage> {
     read(&state, move |d| d.modules(&request)).await
 }
@@ -487,35 +474,29 @@ fn check_ids(ids: &[u32]) -> CmdResult<()> {
 }
 
 /// Findings of one dump, or of UMDH logs of one process (oldest first).
-#[tauri::command]
 pub async fn dumps_findings(state: CurrentWindow, request: DumpFindingsRequest) -> CmdResult<Vec<DumpFinding>> {
     check_ids(&request.ids)?;
     read(&state, move |d| d.findings(&request)).await
 }
 
-#[tauri::command]
 pub async fn dumps_umdh_diff(state: CurrentWindow, request: UmdhDiffRequest) -> CmdResult<UmdhDiffPage> {
     read(&state, move |d| d.umdh_diff(&request)).await
 }
 
-#[tauri::command]
 pub async fn dumps_umdh_stack(state: CurrentWindow, request: UmdhStackRequest) -> CmdResult<UmdhStackDto> {
     read(&state, move |d| d.umdh_stack(&request)).await
 }
 
-#[tauri::command]
 pub async fn dumps_umdh_tree(state: CurrentWindow, request: UmdhTreeRequest) -> CmdResult<Vec<UmdhTreeNode>> {
     read(&state, move |d| d.umdh_tree(&request)).await
 }
 
 /// The open documents with a time, as markers for the log timeline.
-#[tauri::command]
 pub async fn dumps_markers(state: CurrentWindow) -> CmdResult<Vec<DumpMarker>> {
     read(&state, |d| Ok(d.markers())).await
 }
 
 /// The compact, redacted question "Explain with AI" sends to the chat about these documents.
-#[tauri::command]
 pub async fn dumps_explain(state: CurrentWindow, request: DumpFindingsRequest) -> CmdResult<String> {
     check_ids(&request.ids)?;
     read(&state, move |d| d.explain(&request)).await
@@ -766,7 +747,6 @@ mod tests {
         use debrief_dump::model::{Document, SymbolStatus};
         use std::sync::atomic::Ordering;
         use std::sync::Mutex;
-        use tauri::{Listener, Manager};
 
         let app = test_app(None);
         let told: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
@@ -872,22 +852,14 @@ mod tests {
         assert_eq!(told.lock().unwrap().len(), before);
     }
 
-    fn ipc(
-        w: &tauri::WebviewWindow<tauri::test::MockRuntime>,
-        cmd: &str,
-        body: serde_json::Value,
-    ) -> Result<serde_json::Value, serde_json::Value> {
+    fn ipc(w: &crate::test_window::TestWindow, cmd: &str, body: serde_json::Value) -> Result<serde_json::Value, serde_json::Value> {
         crate::tools::tests::ipc(w, cmd, body)
     }
 
     /// `dumps_open` over the IPC path: the command returns its job at once (checked); the job's value or how it failed.
-    fn open_dump(
-        app: &tauri::App<tauri::test::MockRuntime>,
-        w: &tauri::WebviewWindow<tauri::test::MockRuntime>,
-        path: &str,
-    ) -> Result<serde_json::Value, String> {
+    fn open_dump(app: &App, w: &crate::test_window::TestWindow, path: &str) -> Result<serde_json::Value, String> {
         // No job starts until it returned: a command that waited for its job would never return (no wall-clock bound).
-        let jobs = tauri::Manager::state::<crate::jobs::Jobs>(app).inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         jobs.hold_starts(true);
         let (tx, rx) = std::sync::mpsc::channel();
         let (w2, body) = (w.clone(), serde_json::json!({ "path": path }));

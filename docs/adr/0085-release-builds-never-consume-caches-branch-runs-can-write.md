@@ -3,12 +3,13 @@
 - Status: Accepted 2026-11-10 (user), decisions as recommended (D1–D10). The user chose not to rotate the updater signing
   key (T6, D7). Revision 2 answered the independent review of revision 1 (`4c2fcc109`); round 2 and round 3 notes are
   folded in. Drafted at the user's request of 2026-11-10. Its fix gates the next app tag; the one gating list is in §8.
+- Amendment proposed 2026-12-30: [no app releases until its GPUI version](amendments/web-release-path-removed-2026-12-30.md) (roadmap 1706).
 - Date: 2026-11-10
 - Related: rule 9 / ER-15 (releases only from a tag in CI), rule 23 (ad-hoc seal), rule 25 (before tagging), rule 54
   (installers before landing; its dispatches are the "branch runs" here), rule 71 / ER-33 (a check counts only if its
   probe has shown it can see the thing), rule 48 (benchmarks recorded), ER-27 (logs explain every failure). ADR 0022
   (`./dev`: "release and tag jobs bypass every cache", which the workflows do not implement, §2.4). ADR 0025 (job
-  isolation: slots, kept folders); its §8 "one job per Linux host" is superseded by ADR 0074 I7 and ADR 0080 (line 448): up
+  isolation: slots, kept folders); its §8 "one job per Linux host" does not hold any more (ADR 0111 and ADR 0080, "Consequences"; ADR 0074 is withdrawn, decision 917): up
   to four containers share `/sccache`. ADR 0080 (CI speed; its D4 shared cache service must not reach a tag run, D9). The
   kept-clone `fresh` input of `030ef0d8e` on `train/2026-11-09-3` (a first step, §2.5).
 - Number: free on every `origin` branch on 2026-11-10 (`git ls-tree` of every remote branch: no `008[1-9]` ADR).

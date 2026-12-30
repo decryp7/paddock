@@ -209,14 +209,6 @@ pub(super) fn unpacking_downloads(text: &str) -> usize {
     YamlLoader::load_from_str(text).unwrap().iter().map(count).sum()
 }
 
-/// The places not converted yet, each with the branch that does it; the list goes with the last of them. This test sees a new step that has no
-/// entry and an entry that has no step. It does not see both added
-/// together: until fix/release-downloads compares both lists with the merge base, that is the review's to refuse.
-const UNPACKING: [(&str, usize, &str); 2] = [
-    ("app-release.yml", 2, "with the signing job of its own (decision 819 of 2026-12-20)"),
-    ("debrief.yml", 1, "with the signing job of its own (decision 819 of 2026-12-20)"),
-];
-
 #[test]
 fn artifacts_are_received_by_name_and_never_unpacked_where_they_like() {
     let files = ci_files::yaml_below(&root().join(".gitea")).unwrap();
@@ -228,11 +220,7 @@ fn artifacts_are_received_by_name_and_never_unpacked_where_they_like() {
         .map(|(f, t)| (f.trim_start_matches("workflows/").to_string(), unpacking_downloads(t)))
         .filter(|(_, n)| *n > 0)
         .collect();
-    let listed: Vec<(String, usize)> = UNPACKING.iter().map(|(f, n, _)| (f.to_string(), *n)).collect();
-    assert_eq!(
-        found, listed,
-        "use conformance/ci/receive-artifacts.mjs; a converted place leaves the list"
-    );
+    assert_eq!(found, [], "use conformance/ci/receive-artifacts.mjs");
 }
 
 #[test]
@@ -468,4 +456,211 @@ fn no_workflow_or_action_sets_the_clock_mark_of_a_test() {
     }
     assert!(read > 20, "only {read} files of .gitea were read");
     assert!(seen.is_empty(), "these set the tests' clock mark: {seen:?}");
+}
+
+/// The workflow with the page's job, which the others call.
+const PAGE_WORKFLOW: &str = "./.gitea/workflows/run-page.yml";
+
+/// What is wrong with the jobs of `text` that bear the name of the job that makes a run's page. The readers of a run leave out the job of that name
+/// ([`paddock_dev::ci_runs::client::PAGE_JOB`]): a test job called so could fail and nobody would see it, and a page that fails must not make its
+/// run red.
+fn page_job_faults(file: &str, text: &str) -> Vec<String> {
+    use paddock_dev::ci_runs::client::PAGE_JOB;
+    let doc = parse(text);
+    let jobs = doc["jobs"].as_hash().into_iter().flatten();
+    jobs.filter_map(|(id, job)| {
+        let id = id.as_str().unwrap_or_default();
+        let name = job["name"].as_str().unwrap_or(id);
+        let page = name == PAGE_JOB && id == "run-page" && job["continue-on-error"].as_bool() == Some(true);
+        let named = name.contains(PAGE_JOB) || id == "run-page";
+        (named && !page).then(|| {
+            format!(
+                "{file}: job {id}: only the job `run-page` with `continue-on-error: true` is named {PAGE_JOB:?}, and it has no other name"
+            )
+        })
+    })
+    .collect()
+}
+
+#[test]
+fn only_the_job_that_makes_the_page_bears_its_name_and_it_makes_no_run_red() {
+    let of = |id: &str, name: &str, optional: &str| {
+        let text = format!("jobs:\n  {id}:\n    name: {name}\n{optional}    runs-on: ubuntu-latest\n    steps: []\n");
+        page_job_faults("a.yml", &text).len()
+    };
+    let optional = "    continue-on-error: true\n";
+    assert_eq!((of("run-page", "run page", optional), of("ui", "ui", "")), (0, 0));
+    for (id, name, optional) in [
+        ("run-page", "run page", ""),
+        ("run-page", "run page", "    continue-on-error: ${{ true }}\n"),
+        ("run-page", "the page", optional),
+        ("ui", "run page", optional),
+        ("ui", "run page (linux)", optional),
+        ("ui", "x / run page", optional),
+    ] {
+        assert_eq!(of(id, name, optional), 1, "{id}, {name}, {optional:?}");
+    }
+    let faults: Vec<String> = workflows().iter().flat_map(|(file, text)| page_job_faults(file, text)).collect();
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+/// What the page's job in `text` lacks. A forgotten job in `needs` would end after the page was made, and a page job that a cancelled run ends with it
+/// gives no page of the runs that need one most.
+fn page_job_gaps(text: &str) -> Vec<String> {
+    let doc = parse(text);
+    let jobs: Vec<(&str, &Yaml)> = doc["jobs"]
+        .as_hash()
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, job)| Some((id.as_str()?, job)))
+        .collect();
+    let Some((("run-page", page), others)) = jobs.split_first().map(|(first, rest)| (*first, rest)) else {
+        return vec!["the first job is not `run-page`".into()];
+    };
+    let mut gaps = Vec::new();
+    let needs: Vec<&str> = page["needs"].as_vec().into_iter().flatten().filter_map(Yaml::as_str).collect();
+    let ids: Vec<&str> = others.iter().map(|(id, _)| *id).collect();
+    if needs != ids {
+        gaps.push(format!("`needs` is {needs:?}, and the other jobs are {ids:?}"));
+    }
+    let called = &doc["on"]["workflow_call"];
+    let mut condition = "always()".to_string();
+    if !called.is_badvalue() {
+        condition += " && inputs.called != true";
+    }
+    // A run that only takes over another one's results has nothing to show. When the plan job did not go well there is a page.
+    if !doc["jobs"]["plan"]["outputs"]["rerun_jobs"].is_badvalue() {
+        condition += " && ((needs.plan.outputs.rerun_jobs || '[\"run-page\"]') != '[]' || needs.plan.result != 'success')";
+    }
+    if condition != "always()" {
+        condition = format!("${{{{ {condition} }}}}");
+    }
+    if page["if"].as_str() != Some(condition.as_str()) {
+        gaps.push(format!("`if` is not {condition}"));
+    }
+    if !called.is_badvalue() && called["inputs"]["called"]["default"].as_bool() != Some(true) {
+        gaps.push("the input `called` is not true by itself".into());
+    }
+    if page["uses"].as_str() != Some(PAGE_WORKFLOW) {
+        gaps.push(format!("it doesn't call {PAGE_WORKFLOW}"));
+    }
+    let mut secrets = page["secrets"].as_hash().into_iter().flatten();
+    let store = "BUILD_INPUTS_TOKEN";
+    let own =
+        |(name, value): (&Yaml, &Yaml)| name.as_str() == Some(store) && value.as_str() == Some(&format!("${{{{ secrets.{store} }}}}"));
+    if !page["secrets"].is_badvalue() && !(secrets.next().is_some_and(own) && secrets.next().is_none()) {
+        gaps.push(format!("it is given other secrets than {store}"));
+    }
+    // The called job gets no more rights than its caller has, and without the second one it can't read its run.
+    if page["permissions"]["contents"].as_str() != Some("read") || page["permissions"]["actions"].as_str() != Some("read") {
+        gaps.push("`permissions` don't let it read the code and the run".into());
+    }
+    gaps
+}
+
+/// Whether a run can start with the workflow `text` itself, so that nobody else makes a page of it.
+fn starts_by_itself(text: &str) -> bool {
+    let on = &parse(text)["on"];
+    let events: Vec<&Yaml> = match on {
+        Yaml::Hash(events) => events.keys().collect(),
+        Yaml::Array(events) => events.iter().collect(),
+        one => vec![one],
+    };
+    events.iter().any(|event| event.as_str() != Some("workflow_call"))
+}
+
+/// Every run has a page, whichever workflow it is of: one that calls no page is found here when it is written.
+#[test]
+fn every_workflow_that_starts_by_itself_makes_a_page() {
+    let (mut with, mut without) = (0, Vec::new());
+    for (file, text) in workflows() {
+        if !starts_by_itself(&text) {
+            without.push(file);
+            continue;
+        }
+        assert_eq!(page_job_gaps(&text), Vec::<String>::new(), "{file}");
+        with += 1;
+    }
+    assert!(with > 12, "only {with} workflows were read");
+    without.sort();
+    assert_eq!(without, ["app-fuzz.yml", "run-page.yml"]);
+}
+
+#[test]
+fn a_caller_that_hands_the_page_too_much_or_too_little_is_found() {
+    let all = workflows();
+    let tag = &all.iter().find(|(file, _)| file == "tag.yml").unwrap().1;
+    let secrets = "    secrets:\n      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n";
+    for (from, to, gap) in [
+        ("    needs: [check, push]\n", "    needs: [check]\n", "`needs` is"),
+        ("    if: always()\n", "", "`if` is not"),
+        ("      actions: read\n    uses:", "    uses:", "`permissions`"),
+        (secrets, "    secrets: inherit\n", "it is given other secrets"),
+        (
+            secrets,
+            &format!("{secrets}      RELEASE_TOKEN: ${{{{ secrets.RELEASE_TOKEN }}}}\n"),
+            "it is given other secrets",
+        ),
+        (
+            "BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}",
+            "BUILD_INPUTS_TOKEN: ${{ secrets.RELEASE_TOKEN }}",
+            "it is given other secrets",
+        ),
+    ] {
+        let broken = tag.replacen(from, to, 1);
+        assert_ne!(&broken, tag, "{from}");
+        let gaps = page_job_gaps(&broken);
+        assert!(gaps.len() == 1 && gaps[0].starts_with(gap), "{from}: {gaps:?}");
+    }
+}
+
+/// The job that the others call: its caller can't say any of this for it.
+#[test]
+fn the_called_page_job_runs_in_a_cancelled_run_makes_none_red_and_ends_in_time() {
+    let all = workflows();
+    let (_, text) = all.iter().find(|(file, _)| file == "run-page.yml").unwrap();
+    let doc = parse(text);
+    // Its callers hide a failure of whatever stands in this workflow, so nothing else may.
+    let jobs: Vec<&str> = doc["jobs"].as_hash().unwrap().keys().filter_map(Yaml::as_str).collect();
+    assert_eq!(jobs, ["run-page"]);
+    let page = &doc["jobs"]["run-page"];
+    assert_eq!(page["name"].as_str(), Some(paddock_dev::ci_runs::client::PAGE_JOB));
+    assert_eq!(page["if"].as_str(), Some("always()"));
+    assert_eq!(page["continue-on-error"].as_bool(), Some(true));
+    // The job's own limit would cancel the whole run (13778), a step's does not (13784): the steps have to end first.
+    let limit = |of: &Yaml| of["timeout-minutes"].as_i64().unwrap_or_else(|| panic!("no limit: {of:?}"));
+    let steps: i64 = page["steps"].as_vec().unwrap().iter().map(limit).sum();
+    assert!(steps > 0 && steps + 3 <= limit(page) && limit(page) <= 15, "{steps}");
+    // Of a measurement branch no tool may start in CI but main's, and run-test.yml knows which one that is.
+    let exact = |job: &Yaml| job["env"]["PADDOCK_DEV_EXACT_HASH"].as_str().map(str::to_string);
+    assert_eq!(exact(page).as_deref(), Some("${{ inputs.tool_hash }}"));
+    let (_, run_test) = all.iter().find(|(file, _)| file == "run-test.yml").unwrap();
+    let run_test = parse(run_test);
+    let handed_on = run_test["jobs"]["run-page"]["with"]["tool_hash"].as_str().map(str::to_string);
+    assert_eq!(handed_on, exact(&run_test["jobs"]["run-test"]));
+}
+
+#[test]
+fn the_pages_job_waits_for_every_other_one_also_in_a_cancelled_run() {
+    let all = workflows();
+    let ci = all.iter().find(|(file, _)| file == "ci.yml").map(|(_, text)| text.clone()).unwrap();
+    assert_eq!(page_job_gaps(&ci), Vec::<String>::new());
+    for (from, to, gap) in [
+        ("  run-page:\n", "  first: { runs-on: a }\n  run-page:\n", "the first job"),
+        ("needs: [plan, paddock-dev,", "needs: [plan,", "`needs` is"),
+        ("always() && inputs.called != true", "!cancelled()", "`if` is not"),
+        (" || needs.plan.result != 'success'", "", "`if` is not"),
+        ("rerun_jobs || '[\"run-page\"]'", "rerun_jobs || '[]'", "`if` is not"),
+        (
+            "        type: boolean\n        default: true\n",
+            "        type: boolean\n        default: false\n",
+            "the input `called`",
+        ),
+        ("./.gitea/workflows/run-page.yml", "./.gitea/workflows/other.yml", "it doesn't call"),
+    ] {
+        let broken = ci.replacen(from, to, 1);
+        assert_ne!(broken, ci, "{from}");
+        let gaps = page_job_gaps(&broken);
+        assert!(gaps.len() == 1 && gaps[0].starts_with(gap), "{from}: {gaps:?}");
+    }
 }

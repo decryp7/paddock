@@ -1,12 +1,10 @@
-//! The wire types of the parser library (ADR 0026; camelCase JSON, generated into
-//! `app/src/app/core/generated/parsers.ts` and re-exported by `api.types.ts`).
+//! The wire types of the parser library (ADR 0026; camelCase JSON).
 
 use debrief_core::parser::library::{Origin, Relation};
 use debrief_core::parser::ParserError;
 use serde::{Deserialize, Serialize};
 
 /// Where a parser of the library comes from.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ParserOrigin {
@@ -29,7 +27,6 @@ impl From<Origin> for ParserOrigin {
 }
 
 /// Why a parser file was refused, with its 1-based line and column when known.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParserErrorDto {
@@ -49,7 +46,6 @@ impl From<&ParserError> for ParserErrorDto {
 }
 
 /// A source of the current window read with a parser.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParserSourceDto {
@@ -60,7 +56,6 @@ pub struct ParserSourceDto {
 }
 
 /// One parser of the library.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParserEntryDto {
@@ -81,7 +76,6 @@ pub struct ParserEntryDto {
 }
 
 /// A user parser file that does not parse.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrokenParserDto {
@@ -90,7 +84,6 @@ pub struct BrokenParserDto {
 }
 
 /// The library as Settings ▸ Parsers shows it.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParserLibraryDto {
@@ -102,7 +95,6 @@ pub struct ParserLibraryDto {
 }
 
 /// A parser's text.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParserDocDto {
@@ -112,7 +104,6 @@ pub struct ParserDocDto {
 }
 
 /// Whether a parser text is valid (the editor's check).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParserValidationDto {
@@ -124,7 +115,6 @@ pub struct ParserValidationDto {
 }
 
 /// How an imported parser relates to the library.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ParserRelation {
@@ -146,7 +136,6 @@ impl From<Relation> for ParserRelation {
 }
 
 /// The library's parser with the id of an imported one.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParserExistingDto {
@@ -156,7 +145,6 @@ pub struct ParserExistingDto {
 }
 
 /// What importing a parser file would do (nothing is saved yet).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParserImportCheckDto {
@@ -169,7 +157,6 @@ pub struct ParserImportCheckDto {
 }
 
 /// What the format wizard asks the engine to compose (`parser_draft`).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParserDraftRequest {
@@ -182,7 +169,6 @@ pub struct ParserDraftRequest {
     pub timestamp_format: Option<String>,
     /// A quick fix's `[format]` fragment merged over `base` (the Problems pane's Apply); needs `base`.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub parser_override: Option<String>,
 }
 
@@ -197,28 +183,4 @@ impl From<ParserDraftRequest> for debrief_core::parser::draft::DraftRequest {
             parser_override: r.parser_override,
         }
     }
-}
-
-/// The TypeScript declarations of these types.
-#[cfg(test)]
-pub fn generated(header: &str) -> String {
-    use ts_rs::TS;
-    let decls = [
-        ParserOrigin::decl(),
-        ParserErrorDto::decl(),
-        ParserSourceDto::decl(),
-        ParserEntryDto::decl(),
-        BrokenParserDto::decl(),
-        ParserLibraryDto::decl(),
-        ParserDocDto::decl(),
-        ParserValidationDto::decl(),
-        ParserRelation::decl(),
-        ParserExistingDto::decl(),
-        ParserImportCheckDto::decl(),
-        ParserDraftRequest::decl(),
-    ];
-    format!(
-        "{header}{}",
-        decls.iter().map(|d| format!("export {d}\n")).collect::<Vec<_>>().join("\n")
-    )
 }

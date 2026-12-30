@@ -1,4 +1,4 @@
-//! Which pop-outs exist (the layer's own record, never the webview's word) and where each view's pop-out was last
+//! Which pop-outs exist (the layer's own record, never a window's word) and where each view's pop-out was last
 //! seen.
 //!
 //! A pop-out belongs to a host window: its label is `p-<host>-<n>` (`paddock_commands::labels`), numbered per run, at

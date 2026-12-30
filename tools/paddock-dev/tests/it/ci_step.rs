@@ -667,10 +667,10 @@ fn a_step_inside_a_step_has_a_record_of_its_own_below_the_first() {
 #[test]
 fn the_lines_of_a_phase_are_recorded_one_by_one() {
     let job = Job::new();
-    std::fs::create_dir(job.repo().join("ui")).unwrap();
+    std::fs::create_dir_all(job.repo().join("tools")).unwrap();
     let contract = r#"{"checks": ["printf one", "exit 7"], "slow": ["sleep 600"]}"#;
-    std::fs::write(job.repo().join("ui").join("paddock.ci.json"), contract).unwrap();
-    let run = |recorded, args: &[&str]| job.ci(recorded).args(["run", "ui"]).args(args).output().unwrap();
+    std::fs::write(job.repo().join("tools").join("paddock.ci.json"), contract).unwrap();
+    let run = |recorded, args: &[&str]| job.ci(recorded).args(["run", "tools"]).args(args).output().unwrap();
     // The times in the log differ from run to run.
     let log = |out: &Output| {
         text(&out.stdout)
@@ -696,9 +696,9 @@ fn the_lines_of_a_phase_are_recorded_one_by_one() {
         .collect();
     found.sort_by(|a, b| a.0.cmp(&b.0));
     let want = [
-        ("ui checks 1/2", Outcome::Ok),
-        ("ui checks 2/2", Outcome::Failed),
-        ("ui slow", Outcome::Cancelled),
+        ("tools checks 1/2", Outcome::Ok),
+        ("tools checks 2/2", Outcome::Failed),
+        ("tools slow", Outcome::Cancelled),
     ];
     assert_eq!(found, want.map(|(n, o)| (n.to_string(), o)));
 }
@@ -820,6 +820,39 @@ mod processes {
         assert!(saw.try_exists().unwrap(), "the command was not told");
         assert!(!command.confirmed_running());
         assert_eq!(end_of(&job.steps()[0]), (Left::Code(5), Outcome::Cancelled));
+    }
+
+    /// So does one of a step without a record that waits for its command because of what the tests have to say.
+    #[test]
+    fn a_stop_reaches_the_command_of_a_step_without_a_record() {
+        // Never asked to record, and asked but not able to: the listener is there already then.
+        for broken in [false, true] {
+            let job = Job::new();
+            std::fs::create_dir_all(job.dir.path().join("temp")).unwrap();
+            if broken {
+                std::fs::write(job.records(), "a file where the folder should be").unwrap();
+            }
+            let (file, saw) = (job.dir.path().join("pid"), job.dir.path().join("saw"));
+            // It would end by itself too, and then without this word.
+            let script = format!(
+                "trap 'echo yes > \"{}\"; exit 5' TERM; echo $$ > '{}'; n=0; while [ $n -lt 300 ]; do n=$((n+1)); sleep 0.1; done",
+                saw.display(),
+                file.display()
+            );
+            let mut child = job
+                .step(broken, &["--kind", "test", "--must-look", "--", "bash", "-c", &script])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let command = told(&file);
+            let launcher = ProcessId::of(child.id()).unwrap();
+            assert_ne!(command, launcher);
+            assert!(paddock_proc::ask(launcher));
+            assert_eq!(child.wait().unwrap().signal(), Some(15), "broken = {broken}");
+            assert!(saw.try_exists().unwrap(), "broken = {broken}: the command was not told");
+            assert!(!command.confirmed_running(), "broken = {broken}");
+        }
     }
 
     /// The end nobody reads, and an output into which not one more byte goes: a socket, which can be filled without waiting.

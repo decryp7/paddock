@@ -11,6 +11,7 @@
 //! each iteration of a test ends for itself, and one that failed in any of them failed. The forms are read from the source of the pinned
 //! version (0.9.154, `nextest-runner/src/reporter/displayer/imp.rs` and `helpers.rs`). The fixtures in `tests/ci-runs/nextest-*.log` were captured with cargo-nextest 0.9.149 (the CI pin,
 //! `.gitea/actions/host-tools/action.yml`); 0.9.151 prints the same status lines.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::log_text::plain;
 use regex::Regex;
@@ -146,6 +147,8 @@ static LINE: LazyLock<Regex> = LazyLock::new(|| {
 struct Ended {
     /// The test, and the stress iteration it ran in (0 in a plain run): each iteration ends for itself.
     test: (TestId, u32),
+    /// Which try of it this was, where the line numbers the tries.
+    nth: Option<u32>,
     last: Last,
     secs: Option<f64>,
 }
@@ -169,6 +172,7 @@ fn ended(line: &str) -> Option<Ended> {
             (c[6].to_string(), c[7].to_string()),
             c.get(5).map_or(0, |n| n.as_str().parse().unwrap_or(u32::MAX)),
         ),
+        nth: c.get(1).and_then(|t| t.as_str().trim_start_matches("TRY").trim().parse().ok()),
         last,
         secs: c[4].trim_matches(['[', ']', 's', ' ']).parse().ok(),
     })
@@ -179,6 +183,49 @@ pub fn failed_try(line: &str) -> Option<(String, Option<f64>)> {
     let e = ended(line).filter(|e| e.last == Last::Failed)?;
     let ((binary, test), _) = e.test;
     Some((format!("{binary} {test}"), e.secs))
+}
+
+/// One finished try of a test.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Try {
+    /// The test.
+    pub test: TestId,
+    /// The stress iteration that it ran in; 0 in a plain run.
+    pub round: u32,
+    /// Which try it was; 1 where the line does not number them.
+    pub nth: u32,
+    /// How many seconds it took.
+    pub secs: f64,
+    /// It passed.
+    pub passed: bool,
+}
+
+/// The try whose end `line` (ANSI codes removed) tells. After the sum of a run the lines of its failures stand once more: they are no new tries,
+/// so ask only between the two [`bound`]s of a run. `None` also for the line that sums up a flaky test.
+pub fn finished_try(line: &str) -> Option<Try> {
+    let e = ended(line).filter(|e| e.last != Last::Flaky)?;
+    let (test, round) = e.test;
+    Some(Try {
+        test,
+        round,
+        nth: e.nth.unwrap_or(1),
+        secs: e.secs?,
+        passed: e.last != Last::Failed,
+    })
+}
+
+/// The test whose end `line` (ANSI codes removed) tells, as `binary test`: what stands below it is what that test printed.
+pub fn test_of(line: &str) -> Option<String> {
+    ended(line).map(|e| format!("{} {}", e.test.0.0, e.test.0.1))
+}
+
+/// The stress iteration that a status line (ANSI codes removed) names, and of how many: a run that a time limits does not say that. `None` for a
+/// line of a plain run.
+pub fn iteration_of(line: &str) -> Option<(u32, Option<u32>)> {
+    static OF: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"^{TOOK}\s+\[\s*(\d+)(?:/\s*(\d+))?\]")));
+    ended(line)?;
+    let c = OF.captures(&line[line.find('[')?..])?;
+    Some((c[1].parse().ok()?, c.get(2).and_then(|n| n.as_str().parse().ok())))
 }
 
 /// The last status line of each test of a log, by iteration.
@@ -212,6 +259,11 @@ pub enum Bound {
     Ends,
 }
 
+/// How many tests a run says it begins, from the line that [`bound`] calls its beginning.
+pub fn begins_with(line: &str) -> Option<usize> {
+    STARTING.captures(line)?[1].parse().ok()
+}
+
 /// What `line` (ANSI codes removed) bounds, when nextest itself wrote it: what a test printed stands four places further in.
 pub fn bound(line: &str) -> Option<Bound> {
     if line.starts_with("    Starting ") && STARTING.is_match(line) {
@@ -219,6 +271,24 @@ pub fn bound(line: &str) -> Option<Bound> {
     }
     let sum = line.starts_with("     Summary [") && (SUMMARY.is_match(line) || STRESS_SUMMARY.is_match(line));
     sum.then_some(Bound::Ends)
+}
+
+/// The tests that ended well in the test runs of a log, as `package test`, each as often as it did. The list behind the sum of a run names some
+/// of them a second time and does not count.
+pub fn passes(log: &str) -> Vec<String> {
+    let mut inside = false;
+    let mut out = Vec::new();
+    for line in log.lines().map(crate::log_text::plain) {
+        match bound(&line) {
+            Some(bound) => inside = bound == Bound::Begins,
+            None if inside => out.extend(ended(&line).filter(|e| e.last != Last::Failed).map(|e| {
+                let ((binary, test), _) = e.test;
+                format!("{} {test}", binary.split("::").next().unwrap_or(&binary))
+            })),
+            None => {}
+        }
+    }
+    out
 }
 
 /// `lines` (ANSI codes removed) without what passed tests printed: a control's error is no error of the step. All of it goes that stands
@@ -545,6 +615,20 @@ mod tests {
     }
 
     /// nextest pads `( 3/12)`: a test numbered below 10 is read like any other.
+    #[test]
+    fn a_test_that_ended_well_is_counted_each_time_and_not_again_behind_the_sum() {
+        let run =
+            |ends: &str| format!("    Starting 2 tests across 1 binary\n{ends}     Summary [   0.5s] 2 tests run: 2 passed, 0 skipped\n");
+        let a = "        PASS [   0.127s] (1/2) box::program leak::a\n";
+        let slow = "        SLOW [> 60.000s] (───) box leak::b\n        PASS [  61.000s] (2/2) box leak::b\n";
+        let log = format!(
+            "{a}{}        SLOW [  61.000s] (2/2) box leak::b\n{}",
+            run(&format!("{a}{slow}")),
+            run(&format!("{a}        FAIL [   0.1s] (2/2) box leak::b\n"))
+        );
+        assert_eq!(passes(&log), ["box leak::a", "box leak::b", "box leak::a"]);
+    }
+
     #[test]
     fn a_failure_numbered_below_ten_in_a_padded_log_is_named() {
         let mut log = String::from("    Starting 12 tests across 1 binary\n");

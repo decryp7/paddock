@@ -53,12 +53,12 @@ fn entries(
     wanted: fn(&FileType) -> bool,
 ) -> std::io::Result<impl Iterator<Item = DirEntry>> {
     let list = match there(std::fs::read_dir(dir)) {
-        There::Yes(list) => Some(list),
-        There::No => None,
+        There::Yes(list) => list,
+        There::No => return Ok(Vec::new().into_iter()),
         There::NotKnown(why) => return Err(why),
     };
     let mut out = Vec::new();
-    for entry in list.into_iter().flatten() {
+    for entry in list {
         let entry = entry?;
         match there(entry.file_type()) {
             There::Yes(kind) if wanted(&kind) => out.push(entry),

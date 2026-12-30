@@ -9,7 +9,7 @@
 //! and its working folder under [`boot_volume_temp`], never under a `TMPDIR` that may sit on an external volume.
 //!
 //! The rule for "external" is the one in `conformance/ci/boot-volume.sh` (`diskutil info -plist` of the folder's mount, links
-//! resolved, says Internal=false), which CI's `job-tmpdir.sh` and Dyno's `check-bundle.sh` use too: this module runs that
+//! resolved, says Internal=false), which CI's `job-tmpdir.sh` uses too: this module runs that
 //! script rather than repeating it. Outside macOS nothing runs and the temp folder is kept.
 
 use std::ffi::OsStr;

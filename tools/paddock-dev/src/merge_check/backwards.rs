@@ -70,10 +70,10 @@ fn activation_only(git: &Git, first: &str, result: &str, message: &str) -> bool 
         return false;
     }
     let read = |rev: &str| {
-        git.text_at(rev, crate::active_apps::FILE)
-            .ok()
+        let not_known = format!("whether the merge only switches apps on is not known, so it counts as no ({rev})");
+        crate::log_text::or_warn(git.text_at(rev, crate::active_apps::FILE), &not_known)
             .flatten()
-            .and_then(|t| crate::active_apps::ActiveApps::parse(&t).ok())
+            .and_then(|t| crate::log_text::or_warn(crate::active_apps::ActiveApps::parse(&t), &not_known))
     };
     let (Some(old), Some(new)) = (read(first), read(result)) else {
         return false;

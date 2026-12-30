@@ -7,7 +7,13 @@ use crate::model::Reach;
 struct FakeCargo;
 
 impl CargoMetadata for FakeCargo {
-    fn metadata(&self, manifest: &str) -> Result<String, GraphError> {
+    fn metadata(&self, manifests: &[String]) -> Vec<Result<String, GraphError>> {
+        manifests.iter().map(|m| FakeCargo::answer(m)).collect()
+    }
+}
+
+impl FakeCargo {
+    fn answer(manifest: &str) -> Result<String, GraphError> {
         let pkg = |name: &str, dir: &str, deps: &[&str]| {
             let deps: Vec<String> = deps
                 .iter()

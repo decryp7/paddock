@@ -106,7 +106,8 @@ fn findings(ci: &str) -> Vec<String> {
     if job.get("needs").is_some() {
         out.push("the job has `needs`: it would start after the plan job, which is the wait it exists to hide".to_string());
     }
-    for (id, other) in jobs.entries() {
+    // The page of the run is made after every other job, and nothing waits for it.
+    for (id, other) in jobs.entries().iter().filter(|(id, _)| id != "run-page") {
         let needs = other.get("needs");
         let named = needs.is_some_and(|n| n.text() == Some(JOB) || n.items().iter().any(|i| i.text() == Some(JOB)));
         if named {
@@ -122,10 +123,10 @@ fn findings(ci: &str) -> Vec<String> {
             if runs(c, "refs/tags/v1.0.0", false) != Tri::No {
                 out.push("the job runs on a tag".to_string());
             }
-            if runs(c, "refs/heads/train/2026-11-29-a", true) != Tri::No {
+            if runs(c, "refs/heads/feat/lands", true) != Tri::No {
                 out.push("the job runs on a release run".to_string());
             }
-            for r in ["refs/heads/train/2026-11-29-a", "refs/heads/feature/x"] {
+            for r in ["refs/heads/feat/lands", "refs/heads/feature/x"] {
                 if runs(c, r, false) != Tri::Yes {
                     out.push(format!("the job does not run on {r}"));
                 }
@@ -348,17 +349,14 @@ fn a_prebuild_job_that_would_hold_a_leg_back_or_run_where_it_must_not_is_seen() 
 /// scheduled leaves the run complete (`check_ran` only reads the jobs the scope line expects).
 #[test]
 fn the_job_model_knows_the_job_and_the_scope_never_expects_it() {
-    let declared = paddock_ci_config::jobs::Declared {
-        projects: paddock_dev::repo_inputs::load_ci_jobs(&root()).unwrap(),
-        ..Default::default()
-    };
+    let declared = paddock_dev::repo_inputs::load_job_model_declared(&root()).unwrap();
     let m = paddock_ci_config::jobs::model(&ci_text(), &declared).unwrap_or_else(|p| panic!("ci.yml models: {p:#?}"));
     let job = m.job(JOB).expect("the model has the job");
     assert!(job.needs.is_empty(), "no needs");
     assert!(!job.projects.is_empty(), "the job runs for a project by choice");
     let plan: serde_json::Value = serde_json::json!({"paddockDev": true, "crates": true, "ui": true, "conformance": true});
     let os: Vec<String> = paddock_dev::plan_ci::OS_LEGS.iter().map(|o| o.to_string()).collect();
-    let scope = paddock_dev::run_scope::scope_of(&m, &plan, &[], true, &os, &[]);
+    let scope = paddock_dev::run_scope::scope_of(&m, &plan, &[], &os, &[]);
     assert!(
         !scope.jobs.iter().any(|j| j.starts_with(JOB)),
         "a plan never expects the prebuild: {:?}",

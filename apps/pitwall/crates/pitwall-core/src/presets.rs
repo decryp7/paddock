@@ -225,7 +225,7 @@ impl<'de> Deserialize<'de> for Target {
     }
 }
 
-/// A named choice of model and defaults (`ModelPreset` in `api.types.ts`).
+/// A named choice of model and defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelPreset {

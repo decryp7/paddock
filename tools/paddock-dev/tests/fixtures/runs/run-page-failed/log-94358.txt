@@ -1,0 +1,45 @@
+2026-12-29T07:00:12.1009980Z ::group::Runner Information
+2026-12-29T07:00:12.1010050Z Job: quick
+2026-12-29T07:00:12.1010088Z ::group::Inputs
+2026-12-29T07:00:12.1010159Z ::group::Operating System
+2026-12-29T07:00:12.1136118Z ::group::Starting job container
+2026-12-29T07:00:13.0349164Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-29T07:00:13.1770222Z ::group::Getting Git version info
+2026-12-29T07:00:13.1903484Z ::group::Initializing the repository
+2026-12-29T07:00:13.2085830Z ::group::Disabling automatic garbage collection
+2026-12-29T07:00:13.2158901Z ::group::Setting up auth
+2026-12-29T07:00:13.3973770Z ::group::Fetching the repository
+2026-12-29T07:00:15.4142901Z ::group::Determining the checkout info
+2026-12-29T07:00:15.4144641Z ::group::Setting up sparse checkout
+2026-12-29T07:00:15.4249115Z ::group::Checking out the ref
+2026-12-29T07:00:21.5132838Z ::group::Removing auth
+2026-12-29T07:00:21.6337556Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-29T07:00:21.6446062Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-29T07:00:21.6551954Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-29T07:00:21.7264904Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-29T07:00:22.4082140Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "eb9f5a70206f956863b63740b045fe7b174b66a2"
+2026-12-29T07:00:22.5327061Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-eb9f5a70206f956863b63740b045fe7b174b66a2"
+2026-12-29T07:00:22.8247417Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-eb9f5a70206f956863b63740b045fe7b174b66a2"
+2026-12-29T07:00:22.9064422Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-29T07:00:23.0786954Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-29T07:00:23.0860651Z ::group::Run set -euo pipefail
+2026-12-29T07:00:24.7865673Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-29T07:00:24.8505364Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-29T07:00:25.1094084Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-29T07:00:25.3589363Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-29T07:00:25.5957295Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-29T07:00:27.5119493Z ::group::Run ./.gitea/actions/old-versions
+2026-12-29T07:00:27.5292123Z ::group::Run "${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "$BASE"
+2026-12-29T07:00:29.0668451Z ::group::Run ./.gitea/actions/keychain
+2026-12-29T07:00:29.0758276Z ::group::Run set -euo pipefail
+2026-12-29T07:00:46.9487872Z ::group::Run enforce=()
+2026-12-29T07:01:04.5466987Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-29T07:01:04.5555613Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-29T07:01:04.7461163Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-29T07:01:05.1165799Z ::group::Run ./.gitea/actions/job-record
+2026-12-29T07:01:05.1332305Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-29T07:01:05.4151224Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-29T07:01:07.4729953Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-29T07:01:08.5192586Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-29T07:01:08.5194185Z Cleaning up container for job quick checks (C99, audit)
+2026-12-29T07:01:13.9196800Z Job succeeded

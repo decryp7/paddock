@@ -7,6 +7,7 @@
   707 (a), which 711 had replaced.
   Amended by [0131-a-slow-machine-only-takes-longer-2026-12-27](amendments/0131-a-slow-machine-only-takes-longer-2026-12-27.md) (accepted 28 December 2026,
   roadmap 1807): the ends of a run without a time limit, and the one wait for the end of programs.
+  A second amendment is proposed: [0131-a-clock-that-runs-out-is-no-answer-2026-12-29](amendments/0131-a-clock-that-runs-out-is-no-answer-2026-12-29.md) (roadmap 1855).
 - Enforcing checks (ER-6):
   - on main: C114, one nextest guard for all tests (`period = "60s"`, `terminate-after = 15`, no override sets its own; benchmarks
     have 30 minutes in the profile `bench`), landed
@@ -34,7 +35,7 @@
 - Upkeep: the Decision is not edited after acceptance; the status, pointer lines and Enforcing checks list are updated in place. A change
   of the decision comes as an amendment in [amendments/](amendments/) or a superseding ADR, in the same change (no check on main yet).
 - Related: ADR [0031](0031-patience-not-wall-clocks.md) and its amendment
-  [0031-patience-superseded-in-part-2026-12-16](amendments/0031-patience-superseded-in-part-2026-12-16.md),
+  [0031-patience-superseded-in-part-2026-12-16](amendments/0031-patience-superseded-in-part-2026-12-16.md) (withdrawn, decision 917),
   [0071](0071-ready-or-exit-never-a-fixed-start-budget.md), [0103](0103-tests-bound-each-step-on-progress-and-reap-every-process-they-start.md);
   [amendment to 0118](amendments/0118-visibility-first-2026-12-22.md) (the launcher that measures and judges); ER-12, ER-27, ER-32, ER-33.
 - Evidence heads (ADR 0091), read 2026-12-18: `origin/main` = `3e847a782d86ec645d66bb1ac291f512bbb5b94a`, then `8396815f15` (`ci/fair-share` landed),

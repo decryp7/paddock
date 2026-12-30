@@ -7,17 +7,29 @@ use super::docs::{self, Known};
 use super::gating::{self, AppFacts, Env, Gating};
 use super::register::{self, Entry, Gate, Register, Version};
 use super::tree::{Tree, any_glob, glob_regex};
+use paddock_approvals::GatesApprovals;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The findings and warnings of the register's approvals at `stage` (`base` is the register at the merge base, if it could be read).
-fn approvals(register: &str, base: Option<&str>, stage: paddock_approvals::Stage, out: &mut Outcome) {
+fn approvals(register: &str, base: Option<&GatesApprovals>, stage: paddock_approvals::Stage, out: &mut Outcome) {
     use paddock_approvals::{Severity, Verdict};
-    // A register that cannot be read is already the `register` finding above.
-    let Ok(now) = paddock_approvals::parse_gates(register) else {
-        return;
+    let now = match paddock_approvals::parse_gates(register) {
+        Ok(now) => now,
+        // conformance: dropped-error — `register::parse` refuses every form that this reader refuses, and its errors are findings already. Should it miss one, this is it.
+        Err(_) if out.register_errors > 0 => return,
+        Err(why) => {
+            out.findings.push(Finding {
+                file: Some(REGISTER.to_string()),
+                line: None,
+                id: "register".to_string(),
+                message: format!("not measured: the approvals of the register can't be read: {why}"),
+                fix: "Fix the register; it is documented in ADR 0060 section 3.".to_string(),
+            });
+            return;
+        }
     };
-    let base = base.and_then(|t| paddock_approvals::parse_gates(t).ok());
-    for j in paddock_approvals::judge_entries(&now, base.as_ref(), stage) {
+    // Without a base each entry counts as main's own, whose missing approval is an error at every stage.
+    for j in paddock_approvals::judge_entries(&now, base, stage) {
         let (message, fix) = match &j.verdict {
             Verdict::Missing { line_to_add } => (
                 format!("{} lacks approved", j.subject),
@@ -44,6 +56,29 @@ fn approvals(register: &str, base: Option<&str>, stage: paddock_approvals::Stage
             Severity::Error => out.findings.push(f),
             Severity::Warning => out.warnings.push(f),
         }
+    }
+}
+
+/// The user's approvals of growth in the register's text.
+fn growth_records(register: Option<&str>) -> Vec<paddock_approvals::GrowthRecord> {
+    // conformance: dropped-error — such a register is a finding of `approvals`, and it approves nothing here
+    let gates = register.and_then(|text| paddock_approvals::parse_gates(text).ok());
+    gates.map(|g| g.growth).unwrap_or_default()
+}
+
+/// The register that the branch is compared with, as its two readers have it.
+struct Base {
+    register: Register,
+    approvals: GatesApprovals,
+}
+
+impl Base {
+    /// Both or neither: what one of them can't read is not known, and never "it has none".
+    fn read(text: &str) -> Result<Base, String> {
+        Ok(Base {
+            register: register::parse_base(text)?,
+            approvals: paddock_approvals::parse_gates(text).map_err(|e| e.to_string())?,
+        })
     }
 }
 
@@ -83,16 +118,16 @@ pub struct Input<'a> {
     pub sources: &'a Sources,
     /// `paddock-conformance list --json`, or why it could not be read.
     pub conformance_list: Result<String, String>,
-    /// `paddock-conformance commands --json` (a JSON array of subcommand names), if readable.
-    pub conformance_commands: Option<String>,
+    /// `./dev conformance commands --json` (a JSON array of subcommand names), if readable.
+    pub conformance_commands: Result<String, String>,
     /// The `./dev` command paths.
     pub dev_commands: BTreeSet<String>,
     /// `docs/gates.toml`, if it exists.
     pub register_text: Option<String>,
     /// The probe table: every row covers its test with no register entry, and a row that names no such test is a finding.
     pub probes: Vec<ProbeRow>,
-    /// The register at the base (`origin/main`), if known.
-    pub base_register_text: Option<String>,
+    /// The register at the base (`origin/main`), or why it is not known.
+    pub base_register_text: Result<String, String>,
     /// The register's history, oldest first.
     pub history: Vec<Version>,
     /// A release tag about to be made (`debrief-v1.3.0`).
@@ -166,6 +201,8 @@ pub struct Outcome {
     pub rows: Vec<Row>,
     /// Register problems, kept apart for the summary.
     pub register_errors: usize,
+    /// The files of the tree that could not be read, each with why (each is a finding too).
+    pub unread: Vec<(String, String)>,
 }
 
 fn required(check: &Check, reg: &Register) -> Option<Level> {
@@ -224,11 +261,14 @@ fn step_entry_problem(id: &str, src: &Sources, model: &ci::CiModel) -> Option<(S
                 .map(|c| c.text)
                 .collect()
         });
-    let Ok(commands) = commands else {
-        return Some((
-            format!("[[report_only]] {id} names a step that no longer exists"),
-            "Remove the entry (the project or its phase is gone from its paddock.ci.json).",
-        ));
+    let commands = match commands {
+        Ok(commands) => commands,
+        Err(why) => {
+            return Some((
+                format!("[[report_only]] {id} names a step that is not found: {why}"),
+                "Remove the entry if the project or its phase is gone from its paddock.ci.json; else correct that file.",
+            ));
+        }
     };
     let origin = crate::ci_run::contract::repo_path_of(project);
     let statuses: Vec<ci::Status> = model
@@ -281,16 +321,77 @@ pub fn evaluate(input: &Input) -> Outcome {
         );
     }
     out.register_errors = reg_errors.len();
-    // The approvals (`approved` of every entry) have one reader and one policy: `paddock_approvals`. An entry the branch adds (the
-    // base register lacks it) without approval is a warning at a push and an error at the member gate and landing.
-    if let Some(t) = &input.register_text {
-        approvals(t, input.base_register_text.as_deref(), input.stage, &mut out);
+    // A ratchet of an app that doesn't exist holds no tag: a typing mistake lets a tag through that the list should refuse.
+    let apps = &input.sources.contracts;
+    for (i, rt) in reg.ratchet.iter().enumerate().filter(|(_, rt)| !apps.contains_key(&rt.app)) {
+        let known: Vec<&str> = apps.keys().map(String::as_str).collect();
+        finding(
+            &mut out,
+            Some(REGISTER),
+            None,
+            "register",
+            format!(
+                "[[ratchet]] #{} ({} {}): there is no apps/{}/paddock.ci.json, so it holds no tag. The apps are {}",
+                i + 1,
+                rt.id,
+                rt.app,
+                rt.app,
+                known.join(", ")
+            ),
+            "Write the name of the app's folder under apps/. If the app is gone, its ratchet goes with it.",
+        );
     }
+    // The approvals (`approved` of every entry) have one reader and one policy: `paddock_approvals`. An entry the branch adds (the
+    // base register lacks it) without approval is a warning at a push and an error at a landing.
     let mut problems = register::ratchet_history(&input.history);
     // Nothing in the register expires (user decision 526): no date is judged here. An old entry that still has one is refused by
     // `register::parse`; the lists only shrink (ER-46, `check_ratchets` below and the approvals above).
-    let base_reg = input.base_register_text.as_deref().map(|t| register::parse_base(t).0);
-    problems.extend(register::land_at_zero(&reg, base_reg.as_ref(), &input.new_entry_findings));
+    let all_records = growth_records(input.register_text.as_deref());
+    let base = match input.base_register_text.as_deref().map(Base::read) {
+        Ok(Ok(base)) => Some(base),
+        Ok(Err(why)) => {
+            finding(
+                &mut out,
+                Some(REGISTER),
+                None,
+                "register",
+                format!("not measured: the register at the base revision can't be read, so nothing can be compared with it: {why}"),
+                register::BASE_FIX,
+            );
+            None
+        }
+        Err(why) => {
+            // A shallow checkout has a finding of its own, below.
+            if !input.shallow {
+                finding(
+                    &mut out,
+                    Some(REGISTER),
+                    None,
+                    "register",
+                    format!("not measured: the register at the base revision could not be read, so nothing can be compared with it: {why}"),
+                    &format!(
+                        "{} Or compare with a commit that this clone has: --base <commit>.",
+                        crate::base_ref::NOT_READ
+                    ),
+                );
+            }
+            None
+        }
+    };
+    if let Some(t) = &input.register_text {
+        approvals(t, base.as_ref().map(|b| &b.approvals), input.stage, &mut out);
+    }
+    // One that the base has is used up; without a base nobody knows which are, so none counts.
+    let own = base
+        .as_ref()
+        .map(|b| paddock_approvals::not_used_up(&b.approvals.growth, &all_records))
+        .unwrap_or_default();
+    problems.extend(register::growth(
+        &reg,
+        base.as_ref().map(|b| &b.register),
+        &input.new_entry_findings,
+        &own,
+    ));
     if let Some(why) = &input.history_error {
         finding(
             &mut out,
@@ -298,7 +399,7 @@ pub fn evaluate(input: &Input) -> Outcome {
             None,
             "register",
             format!("not measured: the register's history could not be read ({why}), so moved ratchets are unchecked"),
-            "Run `git log -- docs/gates.toml` and fix what it reports.",
+            crate::base_ref::NOT_READ,
         );
     }
     if input.shallow {
@@ -311,18 +412,7 @@ pub fn evaluate(input: &Input) -> Outcome {
             "Check out with fetch-depth: 0 (git fetch --unshallow).",
         );
     }
-    let base = base_reg;
-    if !reg.ratchet.is_empty() && base.is_none() && !input.shallow {
-        finding(
-            &mut out,
-            Some(REGISTER),
-            None,
-            "register",
-            "not measured: the register at the base revision could not be read, so a ratchet list cannot be compared".into(),
-            "Fetch the base (git fetch origin main), or pass --base <rev>.",
-        );
-    }
-    problems.extend(register::check_ratchets(&reg, base.as_ref(), input.release_tag.as_deref()));
+    problems.extend(register::check_ratchets(&reg, None, input.release_tag.as_deref()));
     for p in problems {
         finding(&mut out, Some(REGISTER), None, "register", p.message, &p.fix);
     }
@@ -351,7 +441,7 @@ pub fn evaluate(input: &Input) -> Outcome {
             Ok(c) => all.extend(c),
             Err(e) => finding(
                 &mut out,
-                Some("conformance/src/checks/index.mjs"),
+                None,
                 None,
                 "conformance",
                 format!("check broken: {e}"),
@@ -364,17 +454,21 @@ pub fn evaluate(input: &Input) -> Outcome {
             None,
             "conformance",
             format!("check broken: the conformance checks could not be listed: {e}"),
-            "Run `node conformance/bin/paddock-conformance.mjs list --json` and fix what it reports.",
+            "Fix what it names, then run `./dev gates check` again.",
         ),
     }
     all.extend(checks::dev_checks());
     all.extend(checks::script_checks(input.tree));
     all.extend(checks::npm_checks(input.tree));
-    all.extend(checks::action_checks(&src.actions.keys().cloned().collect()));
+    // An action or a workflow that only a job uses which reports on the run is no check: nothing of a change can fail there.
+    let reports = |p: &String| model.reporting.contains(p) && !model.actions.contains_key(p) && !model.called.contains_key(p);
+    all.extend(checks::action_checks(
+        &src.actions.keys().filter(|d| !reports(d)).cloned().collect(),
+    ));
     let callable: BTreeSet<String> = src
         .workflows
         .iter()
-        .filter(|(_, t)| t.contains("workflow_call"))
+        .filter(|(p, t)| t.contains("workflow_call") && !reports(p))
         .map(|(p, _)| p.clone())
         .collect();
     all.extend(checks::workflow_checks(&callable));
@@ -835,21 +929,26 @@ pub fn evaluate(input: &Input) -> Outcome {
         );
     }
     // Docs (§5).
-    let conformance_commands: Option<BTreeSet<String>> = input
-        .conformance_commands
-        .as_deref()
-        .and_then(|j| serde_json::from_str::<Vec<String>>(j).ok())
-        .map(|v| v.into_iter().collect());
-    if input.conformance_commands.is_none() {
-        finding(
-            &mut out,
-            Some("conformance/src/cli.mjs"),
-            None,
-            "docs",
-            "not measured: `paddock-conformance commands --json` could not be read, so the commands docs name are unchecked".into(),
-            "Run `node conformance/bin/paddock-conformance.mjs commands --json` and fix what it reports (node must be on PATH).",
-        );
-    }
+    let commands = match &input.conformance_commands {
+        Ok(json) => serde_json::from_str::<BTreeSet<String>>(json).map_err(|why| format!("it is no JSON list of names: {why}")),
+        Err(why) => Err(why.clone()),
+    };
+    let conformance_commands = match commands {
+        Ok(names) => Some(names),
+        Err(why) => {
+            finding(
+                &mut out,
+                Some("tools/paddock-dev/src/check/conformance.rs"),
+                None,
+                "docs",
+                format!(
+                    "not measured: `paddock-conformance commands --json` could not be read, so the commands docs name are unchecked: {why}"
+                ),
+                "Run `./dev conformance commands --json` and fix what it reports.",
+            );
+            None
+        }
+    };
     let known = Known {
         tree: input.tree,
         check_ids: ids.iter().filter(|i| !i.contains(['/', ':'])).cloned().collect(),
@@ -864,6 +963,19 @@ pub fn evaluate(input: &Input) -> Outcome {
     };
     for p in docs::check_docs(input.tree, &reg, &known, &docs::default_kinds()) {
         finding(&mut out, Some(&p.path), Some(p.line), "docs", p.message, &p.fix);
+    }
+    // Last, after every read. What such a file holds is not known, and nothing was counted for it.
+    out.unread = input.tree.unread();
+    out.unread.extend(checks::unread_packages(input.tree));
+    for (file, why) in out.unread.clone() {
+        finding(
+            &mut out,
+            Some(&file),
+            None,
+            "unread",
+            format!("not measured: {file} cannot be read: {why}"),
+            "Correct the file, or make it readable.",
+        );
     }
     out
 }
@@ -938,10 +1050,10 @@ mod tests {
             tree: &tree,
             sources: &sources,
             conformance_list: Ok(LIST.into()),
-            conformance_commands: Some(r#"["list","commands"]"#.into()),
+            conformance_commands: Ok(r#"["list","commands"]"#.into()),
             dev_commands: ["gates", "gates check"].iter().map(|s| s.to_string()).collect(),
             register_text: register.map(str::to_string),
-            base_register_text: None,
+            base_register_text: Ok(register.unwrap_or(REG_HEAD).to_string()),
             history: Vec::new(),
             release_tag: None,
             planner,
@@ -956,6 +1068,44 @@ mod tests {
 
     fn messages(o: &Outcome) -> Vec<String> {
         o.findings.iter().map(|f| format!("{} {}", f.id, f.message)).collect()
+    }
+
+    /// What of the real tree the register leaves out, because only a job uses it that reports on the run: the page's workflow and action, no other.
+    /// A check that is moved into that job would leave the register without a word, and one that other jobs use too must stay in it.
+    #[test]
+    fn tree_only_the_action_of_the_runs_page_is_left_out() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let sources = crate::gates::edge::load_sources(&root).expect("the checkout reads");
+        let name = |dir: &String| format!("action:{}", dir.rsplit('/').next().unwrap());
+        let mut left: BTreeSet<String> = sources.actions.keys().map(name).collect();
+        let callable = sources.workflows.iter().filter(|(_, text)| text.contains("workflow_call"));
+        left.extend(callable.map(|(p, _)| format!("workflow:{}", p.rsplit('/').next().unwrap())));
+        assert!(left.len() > 10 && left.contains("action:dev-tool-cache"), "{left:?}");
+        let out = evaluate(&Input {
+            tree: &MemTree::new(&[]),
+            sources: &sources,
+            conformance_list: Ok(LIST.into()),
+            conformance_commands: Ok(r#"["list","commands"]"#.into()),
+            dev_commands: BTreeSet::new(),
+            register_text: None,
+            base_register_text: Ok(REG_HEAD.into()),
+            history: Vec::new(),
+            release_tag: None,
+            planner: &AllMarks,
+            history_error: None,
+            warn: false,
+            shallow: false,
+            stage: paddock_approvals::Stage::Landing,
+            new_entry_findings: Default::default(),
+            probes: Vec::new(),
+        });
+        for row in &out.rows {
+            left.remove(&row.check.id);
+        }
+        assert_eq!(
+            left,
+            BTreeSet::from(["action:run-page".to_string(), "workflow:run-page.yml".to_string()])
+        );
     }
 
     /// Every file turns every output on.
@@ -994,10 +1144,10 @@ mod tests {
             tree: &tree,
             sources: &sources,
             conformance_list: Ok(LIST.into()),
-            conformance_commands: Some(r#"["list","commands"]"#.into()),
+            conformance_commands: Ok(r#"["list","commands"]"#.into()),
             dev_commands: ["gates", "gates check"].iter().map(|s| s.to_string()).collect(),
             register_text: Some(register.to_string()),
-            base_register_text: None,
+            base_register_text: Ok(register.to_string()),
             history: Vec::new(),
             release_tag: None,
             planner: &AllMarks,
@@ -1030,10 +1180,10 @@ mod tests {
             tree: &tree,
             sources: &sources,
             conformance_list: Ok(list.into()),
-            conformance_commands: Some(r#"["list","commands"]"#.into()),
+            conformance_commands: Ok(r#"["list","commands"]"#.into()),
             dev_commands: ["gates", "gates check"].iter().map(|s| s.to_string()).collect(),
             register_text: Some(REG_HEAD.to_string()),
-            base_register_text: None,
+            base_register_text: Ok(REG_HEAD.to_string()),
             history: Vec::new(),
             release_tag: None,
             planner: &AllMarks,
@@ -1051,6 +1201,89 @@ mod tests {
             "C999 is unwired and must be named: {m:?}"
         );
         assert!(!m.iter().any(|x| x.contains("C06")), "C06 is wired: {m:?}");
+    }
+
+    /// What the check could not read is a finding with the reason, whatever the readers behind it make of the gap.
+    #[test]
+    fn what_cannot_be_read_is_a_finding() {
+        let found = |o: &Outcome, id: &str, words: &str| o.findings.iter().any(|f| f.id == id && f.message.contains(words));
+        let fine = run(Some(REG_HEAD), &[("ui/package.json", "{}")], &[("x", "{}")]);
+        for id in ["unread", "ci-model", "docs"] {
+            assert!(!found(&fine, id, ""), "control: {:?}", messages(&fine));
+        }
+        let o = run(Some(REG_HEAD), &[("ui/package.json", "{")], &[("x", "{")]);
+        assert!(found(&o, "unread", "ui/package.json cannot be read"), "{:?}", messages(&o));
+        assert!(found(&o, "ci-model", "apps/x/paddock.ci.json"), "{:?}", messages(&o));
+
+        /// A tree with one file that cannot be read.
+        struct Shut;
+        impl Tree for Shut {
+            fn files(&self) -> &[String] {
+                &[]
+            }
+            fn read(&self, _: &str) -> Option<String> {
+                None
+            }
+            fn unread(&self) -> Vec<(String, String)> {
+                vec![("AGENTS.md".into(), "Permission denied".into())]
+            }
+        }
+        let of = |commands: Result<String, String>| {
+            evaluate(&Input {
+                tree: &Shut,
+                sources: &Sources::default(),
+                conformance_list: Ok(LIST.into()),
+                conformance_commands: commands,
+                dev_commands: Default::default(),
+                register_text: Some(REG_HEAD.to_string()),
+                base_register_text: Ok(REG_HEAD.to_string()),
+                history: Vec::new(),
+                release_tag: None,
+                planner: &AllMarks,
+                history_error: None,
+                warn: false,
+                shallow: false,
+                stage: paddock_approvals::Stage::Landing,
+                new_entry_findings: Default::default(),
+                probes: Vec::new(),
+            })
+        };
+        let o = of(Ok("[]".into()));
+        assert!(
+            found(&o, "unread", "AGENTS.md cannot be read: Permission denied") && !found(&o, "docs", ""),
+            "{:?}",
+            messages(&o)
+        );
+        assert!(found(&of(Err("no node".into())), "docs", "unchecked: no node"));
+        assert!(found(&of(Ok("no json".into())), "docs", "unchecked: it is no JSON list of names"));
+    }
+
+    /// `./dev ci run conformance` runs with the checks that its contract lists.
+    #[test]
+    fn a_contract_that_does_not_say_which_checks_run_is_a_finding() {
+        let ci =
+            "on:\n  pull_request:\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./dev ci run conformance paddock\n";
+        let of = |lists: &str| {
+            let mut sources = Sources::default();
+            sources.workflows.insert(".gitea/workflows/ci.yml".into(), ci.into());
+            let contract = format!(
+                r#"{{"paddock": ["node a.mjs $PADDOCK_CONFORMANCE_ARGS"], "conformance": {{"app": "paddock", "root": ".", "strict": [], {lists}}}}}"#
+            );
+            sources.root_contracts.insert("conformance".into(), contract);
+            ci::build(&sources).problems
+        };
+        assert_eq!(of(r#""only": ["C06"], "rust": ["C39"]"#), []);
+        let js = of(r#""rust": ["C39"]"#);
+        assert!(
+            js.iter().any(|(_, why)| why.starts_with("PADDOCK_CONFORMANCE_ARGS is not known")),
+            "{js:?}"
+        );
+        let rust = of(r#""only": ["C06"], "rust": []"#);
+        assert!(
+            rust.iter()
+                .any(|(_, why)| why.starts_with("PADDOCK_CONFORMANCE_RUST_ARGS is not known")),
+            "{rust:?}"
+        );
     }
 
     #[test]
@@ -1072,7 +1305,10 @@ mod tests {
         let m = step(&run_step(&step_register(), none, Some(STEP_CONTRACT)));
         assert!(m.iter().any(|x| x.contains("no workflow runs")), "{m:?}");
         let m = step(&run_step(&step_register(), STEP_CI, Some(r#"{"tests": []}"#)));
-        assert!(m.iter().any(|x| x.contains("no longer exists")), "{m:?}");
+        assert!(m.iter().any(|x| x.contains("is not found: ")), "{m:?}");
+        // the contract cannot be read: the entry isn't stale
+        let m = step(&run_step(&step_register(), STEP_CI, Some("{")));
+        assert!(m.iter().any(|x| x.contains("is not found: not valid JSON")), "{m:?}");
         // a malformed id
         let bad = step_register().replace("step:tools/hooks", "step:tools");
         let m = messages(&run_step(&bad, STEP_CI, Some(STEP_CONTRACT)));
@@ -1080,19 +1316,20 @@ mod tests {
     }
 
     /// C100 over a register with the wired `step:tools/hooks` entry, against `base`, at `stage`.
-    fn run_approvals(register: &str, base: Option<&str>, stage: paddock_approvals::Stage) -> Outcome {
+    fn run_approvals(register: &str, base: Result<&str, &str>, stage: paddock_approvals::Stage) -> Outcome {
         let tree = MemTree::new(&[]);
         let mut sources = Sources::default();
         sources.workflows.insert(".gitea/workflows/ci.yml".into(), STEP_CI.into());
         sources.root_contracts.insert("tools".into(), STEP_CONTRACT.into());
+        sources.contracts.insert("debrief".into(), "{}".into());
         evaluate(&Input {
             tree: &tree,
             sources: &sources,
             conformance_list: Ok(LIST.into()),
-            conformance_commands: Some(r#"["list","commands"]"#.into()),
+            conformance_commands: Ok(r#"["list","commands"]"#.into()),
             dev_commands: ["gates", "gates check"].iter().map(|s| s.to_string()).collect(),
             register_text: Some(register.to_string()),
-            base_register_text: base.map(str::to_string),
+            base_register_text: base.map(str::to_string).map_err(str::to_string),
             history: Vec::new(),
             release_tag: None,
             planner: &AllMarks,
@@ -1105,10 +1342,10 @@ mod tests {
         })
     }
 
-    /// The C178/C179 case: a branch adds a report-only entry without `approved`. A push may carry it (a warning); the member gate and
+    /// The C178/C179 case: a branch adds a report-only entry without `approved`. A push may carry it (a warning); a trial and
     /// landing refuse it; an entry main already carries without it is refused at every stage (ER-39, ER-41).
     #[test]
-    fn a_report_only_entry_the_branch_adds_without_approval_warns_at_a_push_and_fails_the_member_gate() {
+    fn a_report_only_entry_the_branch_adds_without_approval_warns_at_a_push_and_fails_a_trial() {
         use paddock_approvals::Stage;
         let with = step_register();
         let without = with.replace("approved = \"coordinator\"\n", "");
@@ -1118,19 +1355,190 @@ mod tests {
                 .iter()
                 .any(|w| w.message.contains("step:tools/hooks") && w.message.contains("approved"))
         };
-        let base = Some(REG_HEAD);
+        let base = Ok(REG_HEAD);
         let push = run_approvals(&without, base, Stage::BranchPush);
         assert!(!lacks(&push) && warned(&push), "a push: warning only: {:?}", messages(&push));
-        for stage in [Stage::MemberGate, Stage::Landing] {
+        for stage in [Stage::Trial, Stage::Landing] {
             let o = run_approvals(&without, base, stage);
             assert!(lacks(&o) && !warned(&o), "{stage:?}: {:?}", messages(&o));
         }
         // Main carries the entry without approval: an error even at a push.
-        assert!(lacks(&run_approvals(&without, Some(&without), Stage::BranchPush)));
+        assert!(lacks(&run_approvals(&without, Ok(&without), Stage::BranchPush)));
         // Approved: nothing at any stage; an unknown approver is a mismatch (error) at a push too.
-        assert!(!lacks(&run_approvals(&with, base, Stage::MemberGate)) && !warned(&run_approvals(&with, base, Stage::MemberGate)));
+        assert!(!lacks(&run_approvals(&with, base, Stage::Trial)) && !warned(&run_approvals(&with, base, Stage::Trial)));
         let bad = with.replace("\"coordinator\"", "\"agent\"");
         assert!(lacks(&run_approvals(&bad, base, Stage::BranchPush)));
+    }
+
+    /// A ratchet that got a member is refused, the user's record lets it in, and the same record on the base is used up.
+    #[test]
+    fn a_ratchet_grows_by_a_record_that_this_branch_brings_and_no_other_way() {
+        let with = |members: &str| {
+            format!(
+                "{REG_HEAD}\n[[ratchet]]\nid = \"C13\"\napp = \"debrief\"\nnot_yet = [{members}]\nowner = \"DBR-LINT\"\ntarget = \"debrief-v1.3.0\"\napproved = \"user\"\n"
+            )
+        };
+        let line = paddock_approvals::growth_line("C100", &["not_yet C13 debrief b".to_string()]);
+        let record = format!(
+            "\n{}\n",
+            line.replace("<day>", "2026-12-29").replacen("]] ", "]]\n", 1).replace(", ", "\n")
+        );
+        let (base, now) = (with("\"a\""), with("\"a\", \"b\""));
+        let refused = |register: &str, base: &str| {
+            let o = run_approvals(register, Ok(base), paddock_approvals::Stage::Landing);
+            messages(&o).iter().any(|m| m.contains("`b` was added to not_yet"))
+        };
+        assert!(refused(&now, &base));
+        assert!(!refused(&format!("{now}{record}"), &base));
+        assert!(refused(&format!("{now}{record}"), &format!("{base}{record}")), "it is used up");
+    }
+
+    /// A list for an app that doesn't exist lets every tag of the app through that was meant.
+    #[test]
+    fn a_ratchet_names_an_app_that_there_is() {
+        let of = |app: &str| {
+            format!(
+                "{REG_HEAD}\n[[ratchet]]\nid = \"C13\"\napp = \"{app}\"\nnot_yet = [\"a\"]\nowner = \"o\"\ntarget = \"debrief-v1.3.0\"\napproved = \"user\"\n"
+            )
+        };
+        for (app, there) in [("debrief", true), ("Debrief", false), ("debreif", false), ("tools", false)] {
+            let register = of(app);
+            let m = messages(&run_approvals(&register, Ok(&register), paddock_approvals::Stage::BranchPush));
+            assert_eq!(!m.iter().any(|m| m.contains("there is no apps/")), there, "{app}: {m:?}");
+        }
+    }
+
+    /// Everybody who compares with the register at the base, over each form that a base can have: a list that grew, or an approval that is used
+    /// up, never passes because the base could not be read. The register of this branch says so for itself.
+    #[test]
+    fn no_reader_of_the_base_takes_one_it_cannot_read_for_an_empty_one() {
+        use paddock_approvals::Stage::Landing;
+        const TAG: &str = "debrief-v1.0.0";
+        let ratchet = |members: &str, more: &str| {
+            format!(
+                "{REG_HEAD}\n[[ratchet]]\nid = \"C13\"\napp = \"debrief\"\nnot_yet = [{members}]\ntarget = \"debrief-v1.3.0\"\napproved = \"user\"\n{more}"
+            )
+        };
+        let owner = "owner = \"DBR-LINT\"\n";
+        let line = paddock_approvals::growth_line("C100", &["not_yet C13 debrief b".to_string()]);
+        let record = format!(
+            "\n{}\n",
+            line.replace("<day>", "2026-12-29").replacen("]] ", "]]\n", 1).replace(", ", "\n")
+        );
+        let now = ratchet("\"a\", \"b\"", owner);
+        let good = ratchet("\"a\"", owner);
+        let dated =
+            format!("{good}\n[[not_gated]]\nid = \"C1\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-12-01\nreview_by = 2027-01-01\n");
+        let no_toml = format!("{good}\n[[");
+        let (no_owner, no_table) = (ratchet("\"a\"", ""), format!("ratchet = [3]\n{REG_HEAD}"));
+        let no_approvals = format!("defect = 3\n{good}");
+        // The form, the base, what every reader says of it, and the next step.
+        let grew = "`b` was added to not_yet";
+        let table: [(&str, Result<&str, &str>, &str, &str); 7] = [
+            ("readable", Ok(&good), grew, "remove it from not_yet"),
+            (
+                "an old form that the reader still knows",
+                Ok(&dated),
+                grew,
+                "remove it from not_yet",
+            ),
+            (
+                "missing or unreadable",
+                Err("its file object is missing"),
+                "its file object is missing",
+                "In a shallow clone run `git fetch --unshallow origin`",
+            ),
+            ("no TOML", Ok(&no_toml), "not valid TOML", "read main's old form too"),
+            (
+                "a list without its owner",
+                Ok(&no_owner),
+                "lacks id, app, owner or target",
+                "read main's old form too",
+            ),
+            ("a list that is no table", Ok(&no_table), "is no table", "read main's old form too"),
+            (
+                "approvals of another form",
+                Ok(&no_approvals),
+                "is not an array of tables",
+                "read main's old form too",
+            ),
+        ];
+        for (form, base, says, next) in table {
+            // The record approves this growth once, so it counts only where the base is known not to have it.
+            for (register, approved) in [(now.clone(), false), (format!("{now}{record}"), true)] {
+                let known = says == grew;
+                let o = run_approvals(&register, base, Landing);
+                let of_base: Vec<&Finding> = o.findings.iter().filter(|f| f.id == "register").collect();
+                assert_eq!(of_base.len(), usize::from(!(known && approved)), "{form}: {:?}", o.findings);
+                assert!(
+                    of_base
+                        .iter()
+                        .all(|f| f.message.contains(says) && f.fix.contains(next) && (known || f.message.contains("not measured"))),
+                    "{form}: {of_base:?}"
+                );
+            }
+            // The release reads no approvals.
+            if form != "approvals of another form" {
+                let refused = register::release_refusals(Some(&now), base, TAG);
+                assert!(
+                    refused.len() == 1 && refused[0].contains(says) && refused[0].contains(next),
+                    "{form}: {refused:?}"
+                );
+            }
+        }
+        assert!(register::release_refusals(Some(&good), Ok(&good), TAG).is_empty());
+    }
+
+    /// A new `[[report_only]]` entry is compared with the base too, so an unreadable base is said without any ratchet or record.
+    #[test]
+    fn an_unreadable_base_is_said_for_a_register_without_a_ratchet() {
+        let o = run_approvals(REG_HEAD, Err("its file object is missing"), paddock_approvals::Stage::Landing);
+        let said = o.findings.iter().filter(|f| f.id == "register");
+        let said: Vec<&str> = said.map(|f| f.message.as_str()).collect();
+        assert!(said.len() == 1 && said[0].contains("its file object is missing"), "{said:?}");
+    }
+
+    /// The branch's own register is read strictly: in a form that one of the two readers doesn't know, no approval is judged, and the check, the
+    /// release and the landing are red instead.
+    #[test]
+    fn a_register_in_another_form_never_passes() {
+        use paddock_approvals::Stage::{BranchPush, Landing};
+        let good = "version = 1\n[[ratchet]]\nid = \"C13\"\napp = \"debrief\"\nowner = \"o\"\ntarget = \"debrief-v1.3.0\"\napproved = \"user\"\nnot_yet = [\"a\"]\n";
+        let unapproved = "[[not_gated]]\nid = \"C1\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-12-01\n";
+        let tail = |form: &str| format!("{good}{unapproved}{form}\n");
+        let head = |form: &str| format!("{form}\nversion = 1\n{unapproved}");
+        let table = [
+            (tail("[defect]"), "[[defect]] is no list of tables"),
+            (tail("[planned]"), "[[planned]] is no list of tables"),
+            (tail("[register_growth]"), "[[register_growth]] is no list of tables"),
+            (head("ratchet = 3"), "[[ratchet]] is no list of tables"),
+            (head("ratchet = [3]"), "[[ratchet]] #1 is no table"),
+            (tail("[["), "not valid TOML"),
+            (tail("").replace("[\"a\"]", "\"a\""), "not_yet is not a list of texts"),
+            (
+                tail("").replace("owner = \"o\"\ntarget", "target"),
+                "lacks id, app, owner or target",
+            ),
+        ];
+        let said = |register: &str, stage| messages(&run_approvals(register, Ok(good), stage));
+        let lacks = |m: &[String]| m.iter().any(|m| m.contains("[[not_gated]] C1 lacks approved"));
+        assert!(lacks(&said(&tail(""), Landing)), "the entry that no form may hide");
+        for (register, says) in table {
+            for stage in [BranchPush, Landing] {
+                let m = said(&register, stage);
+                assert_eq!(m.iter().filter(|m| m.contains(says)).count(), 1, "{register}: {m:?}");
+            }
+            let refused = register::release_refusals(Some(&register), Ok(good), "debrief-v1.0.0");
+            assert!(refused.iter().any(|r| r.contains(says)), "{register}: {refused:?}");
+        }
+        // A form that only the approvals don't know would be said by themselves.
+        let mut out = Outcome::default();
+        approvals("defect = 3", None, Landing, &mut out);
+        assert!(
+            out.findings.len() == 1 && out.findings[0].message.contains("[[defect]]"),
+            "{:?}",
+            out.findings
+        );
     }
 
     /// User decision 526, positive controls: a report-only entry open since 2025 neither blocks (landing, tag) nor warns, an entry that
@@ -1139,8 +1547,8 @@ mod tests {
     fn a_long_open_entry_blocks_nothing_and_a_dated_entry_is_refused() {
         use paddock_approvals::Stage;
         let old = step_register().replace("since = 2026-11-08", "since = 2025-01-01");
-        for stage in [Stage::BranchPush, Stage::MemberGate, Stage::Landing] {
-            let o = run_approvals(&old, Some(&old), stage);
+        for stage in [Stage::BranchPush, Stage::Trial, Stage::Landing] {
+            let o = run_approvals(&old, Ok(&old), stage);
             assert!(
                 !messages(&o).iter().any(|m| m.contains("step:tools/hooks")),
                 "{stage:?}: {:?}",
@@ -1149,7 +1557,7 @@ mod tests {
             assert!(o.warnings.is_empty(), "{stage:?}: {:?}", o.warnings);
         }
         let dated = old.replace("approved", "review_by = 2025-02-01\napproved");
-        let m = messages(&run_approvals(&dated, Some(&old), Stage::Landing));
+        let m = messages(&run_approvals(&dated, Ok(&old), Stage::Landing));
         assert!(m.iter().any(|x| x.contains("review_by") && x.contains("decision 526")), "{m:?}");
     }
 
@@ -1343,7 +1751,7 @@ mod tests {
         let reg = format!(
             "{REG_HEAD}\n[[ratchet]]\nid = \"C13\"\napp = \"debrief\"\nnot_yet = [\"x\"]\nowner = \"o\"\ntarget = \"debrief-v1.3.0\"\napproved = \"user\"\n"
         );
-        let m = messages(&run(Some(&reg), &[], &[]));
+        let m = messages(&run_approvals(&reg, Err("no base"), paddock_approvals::Stage::Landing));
         assert!(
             m.iter().any(|x| x.contains("not measured: the register at the base revision")),
             "{m:?}"

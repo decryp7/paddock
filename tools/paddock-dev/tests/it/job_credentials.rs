@@ -40,19 +40,7 @@ const TAG_RULE: &str = "${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
 /// The jobs known to run package code; each must be judged, or the check no longer sees them (ER-33).
-const EXPECTED: [&str; 11] = [
-    "app-release.yml bundle",
-    "ci.yml app",
-    "ci.yml conformance",
-    "ci.yml ui",
-    "debrief.yml bundle",
-    "debrief.yml frontend",
-    "debrief.yml licences",
-    "debrief.yml tauri-smoke",
-    "nightly.yml dialog-window-probe",
-    "nightly.yml generators",
-    "publish.yml gates",
-];
+const EXPECTED: [&str; 3] = ["ci.yml app", "ci.yml conformance", "nightly.yml generators"];
 
 /// Findings that are known, `<what closes it> | <file> <job>: <finding>` a line. A line that matches nothing fails, and a finding the merge base's
 /// file does not have is red: the list only shrinks.
@@ -110,7 +98,7 @@ impl Shared {
         }
         out.launcher = std::fs::read_to_string(root().join("dev")).unwrap();
         assert!(
-            out.actions.len() > 10 && out.scripts.len() > 5 && out.contracts.len() > 10,
+            out.actions.len() > 10 && out.scripts.len() > 5 && out.contracts.len() > 8,
             "the shared actions, scripts and contracts moved"
         );
         out
@@ -229,13 +217,11 @@ fn program(word: &str) -> &str {
     [".cmd", ".exe", ".ps1"].iter().find_map(|e| name.strip_suffix(e)).unwrap_or(name)
 }
 
-/// Whether a `./dev` command in `code` starts npm or programs of its packages: an install, what makes a worktree ready, the generators, the dry run
-/// and the pack of a publish, and a project's commands when its contract has any. A project that is not written out may be any of them.
+/// Whether a `./dev` command in `code` starts npm or programs of its packages: an install, what makes a worktree ready, the generators,
+/// and a project's commands when its contract has any. A project that is not written out may be any of them.
 fn dev_starts_npm(code: &str, contracts: &BTreeMap<String, String>, brought: bool) -> bool {
     let starts = |rest: &[&str]| match rest {
-        ["deps", "install" | "ui", ..] | ["gen", "check", ..] | ["worktree", "ready" | "add", ..] => true,
-        // `--versions` only reads the registry, and `--publish` takes packed files and runs no script of theirs.
-        ["packages", "publish", flags @ ..] => !flags.iter().any(|f| ["--versions", "--publish"].contains(f)),
+        ["deps", "install", ..] | ["gen", "check", ..] | ["worktree", "ready" | "add", ..] => true,
         ["ci", "run", project, ..] => contracts.get(*project).is_none_or(|c| installs(&code_of(c), brought)),
         _ => false,
     };
@@ -426,6 +412,20 @@ const BUILDS_ITS_TOOL: [&str; 4] = [
     "debrief-fuzz.yml fuzz",
 ];
 
+/// Whether `step`, a step of a shared action, doesn't run where `caller` uses the action: it runs only without an input that `caller` gives.
+/// An expression counts as given; should it be empty, the job builds the tool, which costs time only. Not for a question about secrets.
+fn stays_out(caller: &Yaml, step: &Yaml) -> bool {
+    let without = |input: &str| {
+        step["if"]
+            .as_str()
+            .is_some_and(|i| i.trim() == format!("${{{{ inputs.{input} == '' }}}}"))
+    };
+    let given = caller["with"].as_hash().into_iter().flatten();
+    given
+        .filter_map(|(k, v)| Some((k.as_str()?, v.as_str()?)))
+        .any(|(k, v)| !v.is_empty() && without(k))
+}
+
 /// The jobs of a workflow that start `./dev` and whose first step to do so has no key for the store: they build the tool from source, about 3
 /// minutes each. A job that never downloads (`PADDOCK_DEV_DOWNLOAD: "0"`, the checks before a release) does that on purpose. Returns how many
 /// jobs start `./dev` and the names of those without the key.
@@ -437,7 +437,7 @@ fn without_the_key(doc: &Yaml, shared: &Shared) -> (usize, Vec<String>) {
         let first = shared
             .leaves(steps)
             .into_iter()
-            .find(|l| starts_dev.is_match(&code_of(l.step["run"].as_str().unwrap_or_default())));
+            .find(|l| !stays_out(&steps[l.at], l.step) && starts_dev.is_match(&code_of(l.step["run"].as_str().unwrap_or_default())));
         let Some(first) = first else { continue };
         seen += 1;
         let never = |y: &Yaml| y["env"]["PADDOCK_DEV_DOWNLOAD"].as_str() == Some("0");
@@ -605,7 +605,7 @@ fn the_open_findings_never_grow() {
             &base,
             OPEN_LIST,
             &open_findings(list),
-            &|t| Some(open_findings(t)),
+            &|t| Ok(open_findings(t)),
             &String::clone,
             None,
         )
@@ -621,8 +621,13 @@ fn the_open_findings_never_grow() {
     let before = paddock_dev::git::Git::new(&root)
         .text(&["ls-tree", "--name-only", &commit, OPEN_LIST])
         .unwrap();
-    if !before.trim().is_empty() {
-        assert!(fresh.is_empty(), "a new open finding: repair it instead: {}", fresh.join(", "));
+    if !before.trim().is_empty() && !fresh.is_empty() {
+        let user = paddock_dev::check::growth_approval::approved_for_a_test(&root, "job_credentials_open", &fresh);
+        assert!(
+            user.is_ok(),
+            "a new open finding: repair it instead: {}. {user:?}",
+            fresh.join(", ")
+        );
     }
     let with = |line: &str| match added(&format!("{list}{line}\n")) {
         Growth::Added { fresh: now, .. } => now.into_iter().filter(|p| !fresh.contains(p)).collect::<Vec<_>>(),
@@ -901,12 +906,10 @@ fn the_commands_that_start_package_code_are_known() {
         ("./dev ci run crates tests", false, false),
         ("./dev ci run tools tests", false, true),
         ("./dev ci run \"$APP\" checks", true, true),
-        ("./dev packages publish --pack", true, true),
-        ("./dev packages publish", true, true),
-        ("./dev packages publish --root x --versions", false, false),
+        ("./dev packages publish", false, false),
         ("./dev gen check --all", true, true),
         ("./dev worktree ready --needs node-modules", true, true),
-        ("./dev deps ui", true, true),
+        ("./dev deps install", true, true),
         ("./dev plan origin/main", false, false),
         ("./dev audit npm", false, false),
         ("echo \"Next: run ./dev deps install\"", false, false),
@@ -926,7 +929,8 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
     let flows: BTreeMap<String, String> = crate::workflow_steps::workflows().into_iter().collect();
     let clean = "          ACTIONS_RUNTIME_TOKEN: ''\n        run: ./dev ci step --name \"Install\" --kind setup -- npm ci\n";
     let token = "          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n";
-    let ui_step = "      - name: Contrast and CVD checks\n        if: needs.plan.outputs.ui == 'true'\n        env:\n";
+    let tests = "      - name: Tests\n        env:\n          ACTIONS_RUNTIME_TOKEN: ''\n        run: ./dev ci run conformance tests";
+    let app = "PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}\n      # The read credential of that download is set on";
     let shared = Shared::of_the_tree();
     for (file, from, to, want) in [
         (
@@ -943,16 +947,15 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
         ),
         (
             "ci.yml",
-            ui_step.to_string(),
-            format!("{ui_step}{token}"),
-            "step \"Contrast and CVD checks\" runs package code and gets BUILD_INPUTS_TOKEN",
+            tests.to_string(),
+            tests.replace("        env:\n", &format!("        env:\n{token}")),
+            "step \"Tests\" runs package code and gets BUILD_INPUTS_TOKEN",
         ),
         (
-            "app-release.yml",
-            "!startsWith(github.ref, 'refs/tags/') && inputs.rehearsal != true && matrix.os == 'ubuntu-latest' && secrets.BUILD_INPUTS_TOKEN || ''"
-                .to_string(),
-            "secrets.BUILD_INPUTS_TOKEN".to_string(),
-            "bundle: step \"./.gitea/actions/build-jobs\" gets the download credential on a leg that may not download",
+            "ci.yml",
+            app.to_string(),
+            app.replace("startsWith(github.ref, 'refs/tags/')", "matrix.os != 'ubuntu-latest'"),
+            "app: step \"./.gitea/actions/build-jobs\" gets the download credential on a leg that may not download",
         ),
         (
             "ci.yml",
@@ -967,7 +970,7 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
         assert!(found.iter().any(|p| p.contains(want)), "{file}: want {want:?}, found {found:?}");
     }
     {
-        let (action, from, to, want) = ("tauri-bundle", "ACTIONS_RUNTIME_TOKEN: ''", "X: ''", "tauri-bundle: step");
+        let (action, from, to, want) = ("app-gates", "ACTIONS_RUNTIME_TOKEN: ''", "X: ''", "app-gates: step");
         let text = std::fs::read_to_string(root().join(format!(".gitea/actions/{action}/action.yml"))).unwrap();
         assert!(text.contains(from), "{action} no longer has {from:?}");
         let mut changed = Shared::of_the_tree();

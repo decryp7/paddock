@@ -31,7 +31,6 @@ pub struct Surface {
     pub max_bytes: usize,
 }
 
-ts! {
 /// How a kind gets fresh values; drives the engine's refresh and its stale marking, never a UI timer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -45,7 +44,6 @@ pub enum Refresh {
     },
     /// When the source reports a change.
     OnChange,
-}
 }
 
 /// One catalogue entry, as data.

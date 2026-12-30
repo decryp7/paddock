@@ -1,6 +1,7 @@
 // Extracted from gates.rs (user decision 417): one file per gate row, so a row changes in one place.
 use super::super::skip::{SkipReason, Untouched};
 use super::{Facts, Gate, Planned, dev_run, gate, strs};
+use paddock_ci_config::settings::PADDOCK_BASE_REF;
 use serde_json::Value;
 
 /// Conformance's npm install is not usable: the row did not look (exit 6), which is not a finding in the change.
@@ -12,16 +13,17 @@ pub(super) fn conformance_not_ready(id: &str, facts: &Facts) -> Option<Planned> 
     })
 }
 
-/// Where this run is for the approvals ([`paddock_approvals::Stage`]): a developer's push is a branch push, the member gate of
-/// `./dev merge check --gates` is the member gate. The rows that judge approvals (the Rust conformance checks and C100) read it from
+/// Where this run is for the approvals ([`paddock_approvals::Stage`]): a developer's push is a branch push, and
+/// `./dev land`'s push check and a push to main are the landing. There the base is
+/// origin/main and nothing else, because nobody judges after it. The rows that judge approvals (the Rust conformance checks and C100) read it from
 /// the environment ([`crate::check::growth_approval::STAGE_ENV`]); a caller that sets nothing (CI) gets landing, the strictest.
 pub(super) fn approval_stage_env(facts: &Facts) -> Vec<(String, String)> {
-    let stage = if facts.member_gate {
-        paddock_approvals::Stage::MemberGate
-    } else {
-        paddock_approvals::Stage::BranchPush
-    };
-    vec![(crate::check::growth_approval::STAGE_ENV.to_string(), stage.name().to_string())]
+    let stage = facts.approval_stage();
+    let mut env = vec![(crate::check::growth_approval::STAGE_ENV.to_string(), stage.name().to_string())];
+    if stage == paddock_approvals::Stage::Landing {
+        env.push((PADDOCK_BASE_REF.name.to_string(), "origin/main".to_string()));
+    }
+    env
 }
 
 /// The conformance row runs on every push, whatever changed and whatever the plan says (ER-41, user 2026-11-14): its checks read
@@ -29,7 +31,9 @@ pub(super) fn approval_stage_env(facts: &Facts) -> Vec<(String, String)> {
 /// conformance on every plan too (`conformance always runs`); this gate does not depend on that.
 pub(super) fn conformance(facts: &Facts) -> Planned {
     let id = "conformance".to_string();
-    if let Some(p) = conformance_not_ready(&id, facts) {
+    // With every check in the Rust host the row starts no Node. The tests of the package (`conformance-tests`) still do.
+    let needs_npm = facts.conformance != Some(Ok(None));
+    if needs_npm && let Some(p) = conformance_not_ready(&id, facts) {
         return p;
     }
     match &facts.conformance {
@@ -48,7 +52,7 @@ pub(super) fn conformance(facts: &Facts) -> Planned {
 /// The conformance package's own tests (`cd conformance && npm test`), run through the executor as CI's conformance job does
 /// (`./dev ci run conformance tests`, the `tests` list of conformance/paddock.ci.json). In a developer's push only when the change
 /// reaches the conformance project for a reason of its own (the planner's reach, [`crate::plan::reaches_conformance`]: conformance/**,
-/// a check's declared input, a workflow); the member gate runs them whatever changed, because a test there reads the whole tree
+/// a check's declared input, a workflow); CI's conformance job runs them in every run, because a test there reads the whole tree
 /// (lib-usage.test.mjs failed on fix/spotter-release-plan-verdict, 2026-11-14, while its touched-file tests passed). User,
 /// 2026-11-24: the row was 154 of the push gate's ~575 row-minutes a day.
 ///
@@ -57,7 +61,7 @@ pub(super) fn conformance(facts: &Facts) -> Planned {
 /// docs/benchmarks.md, "Conformance tests in the push gate". A local gate has no CI run id; the benchmark section is its record.
 pub(super) fn conformance_tests(plan: &Value, facts: &Facts) -> Planned {
     let id = "conformance-tests";
-    if !facts.member_gate && !crate::plan::reaches_conformance(plan) {
+    if !crate::plan::reaches_conformance(plan) {
         return Planned::Skip {
             id: id.into(),
             reason: SkipReason::Untouched(Untouched::Conformance),

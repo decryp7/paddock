@@ -38,8 +38,11 @@ pub const STALE_BUILDING: Duration = Duration::from_secs(60 * 60);
 
 /// The settings every fixture repository carries, so its files check out with LF on every OS whatever the machine's git says (ER-61:
 /// the Windows runner's git converts to CRLF by default, and a template's `checkout` wrote `a\r\n` where the test wanted `a\n`, run
-/// 9143). Appended to a repository's own config file: it outranks the global and system ones, and no process starts.
-pub const LF_CONFIG: &str = "[core]\n\tautocrlf = false\n\teol = lf\n";
+/// 9143). And no git tidies up in it in the background: such a git took folders of a template away while a test copied it (run 13108,
+/// docs/lessons.md, 2026-12-29). Every git of a test hears that from the root `.cargo/config.toml` already, but not the one that receives a
+/// local push. Appended to a repository's own config file: it outranks the global and system ones, and no process starts.
+pub const REPO_CONFIG: &str =
+    "[core]\n\tautocrlf = false\n\teol = lf\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n";
 
 const READY: &str = ".ready";
 const BUILDING: &str = "building-";
@@ -141,7 +144,7 @@ pub fn template_in_with(
 }
 
 /// The folder name of a template: its name and a hash of everything it is made of, the settings the kit itself writes into it
-/// (`config`, [`LF_CONFIG`]) included.
+/// (`config`, [`REPO_CONFIG`]) included.
 fn dir_name(name: &str, recipe: &str, inputs: &[&str], config: &str) -> String {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     config.hash(&mut h);
@@ -175,7 +178,7 @@ fn keyed(
     inputs: &[&str],
     build: impl FnOnce(&Path, &Path),
 ) -> PathBuf {
-    let dir_name = dir_name(name, recipe, inputs, LF_CONFIG);
+    let dir_name = dir_name(name, recipe, inputs, REPO_CONFIG);
     let ready = root.join(&dir_name);
     if is_file(ready.join(READY)) {
         // A template built before the mark existed gets it now (only a missing mark is written).
@@ -232,8 +235,8 @@ fn mark_fixtures(dir: &Path) {
     }
 }
 
-/// Makes the repository at `repo` (a working tree with `.git`, or a bare repository) check its files out with LF: appends
-/// [`LF_CONFIG`] to its config file once. A builder calls it right after `git init`, before anything is checked out.
+/// Makes the repository at `repo` (a working tree with `.git`, or a bare repository) check its files out with LF and never tidy up in the
+/// background: appends [`REPO_CONFIG`] to its config file once. A builder calls it right after `git init`, before anything is checked out.
 ///
 /// # Panics
 /// When `repo` has no config file (not a repository) or it cannot be written (the fixture cannot be built).
@@ -249,13 +252,13 @@ pub fn lf_only(repo: &Path) {
             )
         });
     let text = std::fs::read_to_string(&config).expect("cannot read a fixture repository's config");
-    if !text.contains(LF_CONFIG) {
+    if !text.contains(REPO_CONFIG) {
         let sep = if text.is_empty() || text.ends_with('\n') {
             ""
         } else {
             "\n"
         };
-        std::fs::write(&config, format!("{text}{sep}{LF_CONFIG}"))
+        std::fs::write(&config, format!("{text}{sep}{REPO_CONFIG}"))
             .expect("cannot write a fixture repository's config");
     }
 }
@@ -666,7 +669,7 @@ mod tests {
         let root = crate::tempdir();
         let t = template_in(root.path(), "kit", "r", |_, _| {});
         let name = t.file_name().unwrap().to_str().unwrap();
-        assert_eq!(name, dir_name("kit", "r", &[], LF_CONFIG));
+        assert_eq!(name, dir_name("kit", "r", &[], REPO_CONFIG));
         assert_ne!(name, dir_name("kit", "r", &[], "[core]\n\teol = crlf\n"));
     }
 
@@ -706,31 +709,26 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_eviction_that_cannot_delete_leaves_no_ready_template_under_the_old_name() {
-        use std::os::unix::fs::PermissionsExt;
         let root = crate::tempdir();
         let old = template_in(root.path(), "evict", "one", |b, _| {
             std::fs::create_dir(b.join("sub")).unwrap();
             std::fs::write(b.join("sub/a"), "1").unwrap();
         });
         // A folder that cannot be emptied stands for the delete that stopped halfway.
-        std::fs::set_permissions(old.join("sub"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let shut = crate::shut_folder(&old.join("sub"), 0o500);
         let made = std::panic::catch_unwind(|| {
             template_in(root.path(), "evict", "two", |b, _| {
                 std::fs::write(b.join("a"), "2").unwrap()
             })
         });
         let there = old.try_exists().unwrap();
-        // per-item: a permission put back, not a process start
-        for e in std::fs::read_dir(root.path()).unwrap().flatten() {
-            for sub in [e.path().join("sub"), e.path().join("evicted/sub")] {
-                let _ = std::fs::set_permissions(sub, std::fs::Permissions::from_mode(0o700));
-            }
-        }
+        drop(shut);
         made.unwrap();
         assert!(
             !there,
             "the old name holds nothing, not a part of a template"
         );
+        root.close().unwrap();
     }
 
     #[test]

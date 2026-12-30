@@ -5,7 +5,8 @@
 //   paddock-notices --config apps/<app>/paddock.ci.json [--root <repo>] [--check]
 //
 // --config reads the app's `notices` block ({ name, manifests, npm, out, about, rustJson, components }; `components` are markdown files for bundled software that is neither a crate nor an npm package, appended verbatim; paths relative to the app's
-// folder, the folder of that file) so an app states its facts once and CI and developers run the same command. The npm
+// folder, the folder of that file) so an app states its facts once and CI and developers run the same command. An
+// app without npm packages leaves `npm` out; then a package.json in its app/ folder is an error, never silently left out. The npm
 // folder may be a workspace of the root lock above it (the monorepo). Without an `about.toml` of its own, the app uses the
 // shared one (templates/repo/about.toml), so the accepted licences are one list.
 //
@@ -112,24 +113,25 @@ export function main(argv, { log = console.log, err = console.error, exec } = {}
     if (o.config) {
       const file = resolve(root, o.config);
       const n = parseContract(o.config, readFileSync(file, 'utf8')).notices;
-      if (!n) throw new Error(`${o.config} has no "notices" block ({ "name": "<product>", "manifests": [...], "npm": "app", "out": [...] })`);
+      if (!n) throw new Error(`${o.config} has no "notices" block ({ "name": "<product>", "manifests": [...], "out": [...] })`);
       base = dirname(file);
       name = o.app ?? n.name;
       if (!name) throw new Error(`${o.config}: notices.name (the product name) is needed`);
-      npmRel = o.npm ?? n.npm ?? 'app';
+      npmRel = o.npm ?? n.npm;
+      if (!npmRel && existsSync(join(base, 'app/package.json'))) throw new Error(`${o.config}: app/package.json is there, but notices.npm names no folder. Add "npm": "app", so that its packages are listed`);
       outRel = o.out.length ? o.out : n.out ?? [];
       manifestRel = o.manifest.length ? o.manifest : n.manifests ?? ['app/src-tauri/Cargo.toml'];
       jsonRel = o['rust-json'].length ? o['rust-json'] : n.rustJson ?? [];
       aboutRel = o.about ?? n.about;
       componentRel = n.components ?? [];
     }
-    const npmDir = resolve(base, npmRel);
+    const npmDir = npmRel && resolve(base, npmRel);
     const outs = (outRel.length ? outRel : ['app/src-tauri/resources']).map((d) => resolve(base, d));
     const manifests = manifestRel.length ? manifestRel : existsSync(join(base, 'app/src-tauri/Cargo.toml')) ? ['app/src-tauri/Cargo.toml'] : [];
     const aboutToml = aboutRel ? resolve(base, aboutRel) : existsSync(join(base, 'about.toml')) ? join(base, 'about.toml') : SHARED_ABOUT;
-    let npm;
+    let npm = { packages: [], warnings: [] };
     try {
-      npm = npmPackages(npmDir);
+      if (npmDir) npm = npmPackages(npmDir);
     } catch (e) {
       if (!e.notInstalled || !o.provision || o.check) throw e;
       (exec ?? execFileSync)('npm', ['ci', '--ignore-scripts'], { cwd: root, stdio: 'inherit' });

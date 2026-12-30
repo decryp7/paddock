@@ -14,9 +14,8 @@ everything in a tray app.
   threads for slow work (`work.rs`, `cleanup.rs`), launch adapters (`launch.rs`, `launcher.rs`,
   `platform/win_session.rs` = the only Win32 FFI), IPC (`ipc.rs`: named pipe with ACL / 0600 Unix socket),
   `host.rs` (run mode), SCM (`platform/windows.rs`), launchd (`platform/macos.rs`).
-- `app/src-tauri` — the tray app: `service_client.rs`, `events.rs` (one subscription → UI events, tray, native
+- `app/src-tauri` — the app without its window (a library; the web window is gone, roadmap 1706): `service_client.rs`, `events.rs` (one subscription → UI events, tray, native
   notifications), `commands.rs`, `tray.rs`, `credentials.rs` (OS credential store), `gitea.rs`, `service_install.rs`
   (UAC / SMAppService), `updater.rs`, `diagnostics.rs`.
-- `app/src` — Angular UI over the `BACKEND` token (Tauri backend or mock); state in SignalStores.
 
-Never: kill a running job, read/log/store `.runner` or tokens, trust the webview or the app from the service.
+Never: kill a running job, read/log/store `.runner` or tokens, trust the app from the service.

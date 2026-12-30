@@ -33,8 +33,11 @@ const TAG: &str = "not-a-program";
 
 const FIX: &str = "Put a program in place with `paddock_env::program_file::place(src, dst)` (a copy on macOS, a hard link elsewhere): on macOS a removed hard link of a starting program gets the processes sharing its file killed (rule 112). A link of a file that is never run takes `// conformance: not-a-program — <why>` on its line or the line above.";
 
-/// The 1-based lines of the `hard_link` calls in one file's text. A file that does not parse has none.
-pub fn scan(text: &str) -> Vec<usize> {
+/// The 1-based lines of the `hard_link` calls in one file's text.
+///
+/// # Errors
+/// The text is no Rust.
+pub fn scan(text: &str) -> Result<Vec<usize>, syn::Error> {
     struct Calls(Vec<usize>);
     impl<'ast> Visit<'ast> for Calls {
         fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
@@ -48,13 +51,13 @@ pub fn scan(text: &str) -> Vec<usize> {
         }
     }
     if !text.contains("hard_link") {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Ok(file) = syn::parse_file(text) else { return Vec::new() };
+    let file = syn::parse_file(text)?;
     let mut calls = Calls(Vec::new());
     calls.visit_file(&file);
     calls.0.sort_unstable();
-    calls.0
+    Ok(calls.0)
 }
 
 /// The files to read.
@@ -122,7 +125,13 @@ impl Check for C190 {
         for f in ctx.files().iter().filter(|f| read(f)) {
             let Some(text) = ctx.read(f) else { continue };
             probes += 1;
-            let lines = scan(&text);
+            let lines = match scan(&text) {
+                Ok(found) => found,
+                Err(why) => {
+                    findings.push(Finding::no_rust("C190", RULE, f, &why));
+                    continue;
+                }
+            };
             if lines.is_empty() {
                 continue;
             }
@@ -169,18 +178,18 @@ mod tests {
     #[test]
     fn every_path_form_of_the_call_is_a_site_at_its_line() {
         let t = "fn f() {\n    std::fs::hard_link(a, b).unwrap();\n    fs::hard_link(a, b)?;\n    hard_link(a, b).ok();\n}\n";
-        assert_eq!(scan(t), vec![2, 3, 4]);
+        assert_eq!(scan(t).unwrap(), vec![2, 3, 4]);
     }
 
     #[test]
     fn a_method_of_another_name_a_string_and_a_comment_are_not_sites() {
         let t = "fn f() {\n    let _ = e.is_hard_link();\n    let _ = \"hard_link(a, b)\";\n    // hard_link(a, b)\n}\n";
-        assert!(scan(t).is_empty());
+        assert!(scan(t).unwrap().is_empty());
     }
 
     #[test]
-    fn a_file_that_does_not_parse_has_no_sites() {
-        assert!(scan("fn f( { hard_link(").is_empty());
+    fn a_file_that_does_not_parse_is_an_error() {
+        assert!(scan("fn f( { hard_link(").is_err());
     }
 
     #[test]

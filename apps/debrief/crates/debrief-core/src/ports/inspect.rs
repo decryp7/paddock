@@ -1,12 +1,8 @@
 //! What the Store pane shows (UX audit C1, ADR 0014 amendment in ADR 0030): read-only reports about the store
 //! itself (its folder, segments, fields, full-text index and memory) and the maintenance it can run. Everything is
-//! computed by the store; the UI only formats it. camelCase on the wire; with the `ts` feature the types derive
-//! ts-rs and the app writes them to `app/src/app/core/generated/store.ts`.
+//! computed by the store; the UI only formats it. camelCase on the wire.
 
 use serde::{Deserialize, Serialize};
-
-#[cfg(feature = "ts")]
-use ts_rs::TS;
 
 /// Resident memory the store worker may use while importing (ADR 0014 §2).
 pub const IMPORT_BUDGET_BYTES: u64 = 768 << 20;
@@ -21,7 +17,6 @@ pub const SEGMENT_SOURCES: usize = 8;
 pub const MAX_FIELD_ROWS: usize = 2_000;
 
 /// What the store is doing now.
-#[cfg_attr(feature = "ts", derive(TS), ts(rename = "StoreActivity"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StoreActivity {
@@ -32,21 +27,15 @@ pub enum StoreActivity {
 }
 
 /// The last import of this store (kept in its catalog, so it survives reopening).
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LastImport {
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub events: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub bytes: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub elapsed_ms: u64,
     /// Events per second over the whole import (0 when it took no measurable time).
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub events_per_second: u64,
     /// When it ended (Unix ms).
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub finished_ms: i64,
 }
 
@@ -65,37 +54,29 @@ impl LastImport {
 }
 
 /// The Store pane's overview.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoreOverview {
     /// The store folder.
     pub dir: String,
     /// Everything in the folder (database, segments, index, spill files).
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub size_bytes: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub events: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub sources: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub segments: u64,
     /// Bumped by every change to the events (cached analyses belong to one version).
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub data_version: u64,
     /// The database layout version.
     pub format_version: u32,
     pub activity: StoreActivity,
     pub last_import: Option<LastImport>,
     /// Segments the next compaction rewrites (rows of removed sources, or too many small segments).
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub pending_compaction: u64,
 }
 
 /// A page of the segment list, in id order.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-#[cfg_attr(feature = "ts", derive(TS))]
 pub struct SegmentsRequest {
     pub offset: usize,
     /// At most [`MAX_SEGMENT_ROWS`] (0: that many).
@@ -113,33 +94,24 @@ impl SegmentsRequest {
 }
 
 /// One Parquet segment.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SegmentRow {
     pub file: String,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub first_id: u64,
     /// One past the last id it may hold.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub end_id: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub rows: u64,
     /// Rows of sources that are still in the store (the rest go at the next compaction).
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub live: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub size_bytes: u64,
     /// Earliest and latest event time (Unix ms), to the minute.
-    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub from: Option<i64>,
-    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub to: Option<i64>,
     /// The Parquet compression codec (e.g. `ZSTD`).
     pub compression: String,
     /// The first [`SEGMENT_SOURCES`] source ids of its rows.
     pub sources: Vec<u32>,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub source_count: u64,
     /// In the full-text index.
     pub indexed: bool,
@@ -149,18 +121,15 @@ pub struct SegmentRow {
     pub pending_compaction: bool,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SegmentsPage {
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub total: u64,
     pub offset: usize,
     pub rows: Vec<SegmentRow>,
 }
 
 /// How a field is stored.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FieldStorage {
@@ -175,7 +144,6 @@ pub enum FieldStorage {
 }
 
 /// The value type of a field, as the store sees it.
-#[cfg_attr(feature = "ts", derive(TS), ts(rename = "StoreFieldType"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FieldType {
@@ -186,7 +154,6 @@ pub enum FieldType {
 }
 
 /// One field of the store.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoreField {
@@ -195,25 +162,19 @@ pub struct StoreField {
     pub ty: FieldType,
     pub storage: FieldStorage,
     /// Segments in which it has its own column, and segments that hold it at all.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub promoted_segments: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub segments: u64,
     /// Events that have it.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub events: u64,
     /// `events` over all events, 0..=1.
     pub fill_rate: f64,
     /// Approximate distinct values: the largest per-segment estimate (a lower bound across segments).
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub approx_distinct: u64,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoreFields {
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub events: u64,
     pub fields: Vec<StoreField>,
     /// More fields than [`MAX_FIELD_ROWS`]: the rarest were left out.
@@ -221,29 +182,21 @@ pub struct StoreFields {
 }
 
 /// The full-text index (Tantivy).
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoreIndex {
     /// Documents in the index, and events in the store.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub docs: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub events: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub size_bytes: u64,
     /// Tantivy's segments.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub index_segments: u64,
     /// Store segments not indexed yet (search does not see their events).
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub pending_segments: u64,
     pub catching_up: bool,
     /// The last commit (Unix ms).
-    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub last_commit_ms: Option<i64>,
     /// The index writer's heap and threads.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub writer_heap_bytes: u64,
     pub writer_threads: u32,
     /// Why the index is unavailable, or the last indexing failure.
@@ -251,7 +204,6 @@ pub struct StoreIndex {
 }
 
 /// A job running for the window, as the Store pane lists it.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunningJob {
@@ -260,53 +212,41 @@ pub struct RunningJob {
 }
 
 /// The store worker process, as the worker reports it.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerMemory {
     pub pid: u32,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub rss_bytes: u64,
     /// Started in Low memory mode.
     pub low_memory: bool,
 }
 
 /// Memory and work of the store against its budgets.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoreMemory {
     /// The worker process (absent when the store runs in the app's process, as in tests).
     pub worker: Option<WorkerMemory>,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub import_budget_bytes: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub query_budget_bytes: u64,
     /// DuckDB's memory limit (as configured, e.g. `192MB`) and in bytes.
     pub duck_limit: String,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub duck_limit_bytes: u64,
     /// What DuckDB's buffer manager holds now, and what it spilled to the store's `tmp` folder.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub duck_used_bytes: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub duck_spilled_bytes: u64,
     pub duck_threads: u32,
     /// The SQL console's own memory limit (inside the query budget).
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub console_limit_bytes: u64,
     pub importing: bool,
     /// Jobs of the window now (filled by the app).
     pub running_jobs: Vec<RunningJob>,
     /// Analyses kept for the current data version, and their size.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub cached_analyses: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub cached_bytes: u64,
 }
 
 /// Maintenance the Store pane offers. Each runs as a confirmed job and is refused (busy) while an import runs.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MaintenanceAction {
@@ -344,7 +284,6 @@ impl MaintenanceAction {
 }
 
 /// What a maintenance action did, in one line.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MaintenanceReport {

@@ -1,5 +1,8 @@
 # Amendment to ADR 0081 (2026-11-11): zombies, process groups and `tools/heavy` go through the one look
 
+> Cut on the day it was accepted, 11 November 2026: see [2026-11-11-windows-liveness-cut.md](2026-11-11-windows-liveness-cut.md). Only shared helpers were
+> built. ADR 0081 itself is not on main. The text below is history.
+
 - Status: Accepted 2026-11-11 (user), all decisions as recommended (D-Z1, D-Z2). The user accepted it on 2026-11-11 in chat, as relayed by the coordinator on 2026-11-11 (the user's words are not in
   the repository; ADR 0097's signed approvals are not built). History: Proposed
   2026-11-11; revision 2 (`f3d313123`) answered the independent review of revision 1 (`dbd7028a1`: see "Review answers")

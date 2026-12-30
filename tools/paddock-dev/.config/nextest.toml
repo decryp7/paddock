@@ -61,9 +61,6 @@ test-group = "whole-tree"
 threads-required = 2
 
 [profile.ci]
-# The parked merge queue (user, 2026-11-24; src/queue/mod.rs, src/pr/mod.rs): the tick's and the ledger's tests are not CI's. Every
-# filterset of a CI run (`-E`) is intersected with this one; `--ignore-default-filter` runs them by hand.
-default-filter = "not (test(/^queue::tests::/) | test(/^pr::/))"
 # ADR 0103 (D2): a test whose child still holds its output 500 ms after the test ended is reported as LEAK. Report-only (ER-41):
 # result = "pass" until the first green CI run with it on main, recorded here by run id; then "fail" (nextest 0.9.95 or later).
 leak-timeout = { period = "500ms", result = "pass" }
@@ -76,10 +73,10 @@ failure-output = "immediate-final"
 # Written to <target>/nextest/ci/junit.xml.
 path = "junit.xml"
 
-# The member audits: the repository-wide tests of tests/it, run by the member gate of `./dev merge check --gates` (`--member-gate`) on the
-# merged tree (src/pre_push/gates/audits.rs, `member_audits`). This filter is the one list of them (ER-42); `--no-tests=fail` makes a selection
-# of nothing a failure, and tests/it/member_audits.rs checks that every clause below selects at least one test of the binary , so a renamed audit shrinks nothing silently. They read every tracked file, so a clash between two members' changes
-# shows here and not first in the train-wide run (ER-8). Measured 2026-11-17 (docs/benchmarks.md): the whole `it` binary minus the replay
+# The member audits: the repository-wide tests of tests/it, run by the push check
+# (src/pre_push/gates/audits.rs, `member_audits`). This filter is the one list of them (ER-42); `--no-tests=fail` makes a selection
+# of nothing a failure, and tests/it/member_audits.rs checks that every clause below selects at least one test of the binary , so a renamed audit shrinks nothing silently. They read every tracked file, so a clash between two branches' changes
+# shows here and not first in the landing run (ER-8). Measured 2026-11-17 (docs/benchmarks.md): the whole `it` binary minus the replay
 # takes 130 s warm on the merged tree (over the 2 minutes the user was told to expect, with a 120 s stop on one test under load), so the
 # list stays positive. The source audits are selected by one rule, a test name (the last clause, outside the `binary(it)` group): every
 # test of the tool's own modules named `no_source_file_*` reads the tool's `src` and fails on a source file that breaks a rule of the tool
@@ -105,7 +102,7 @@ default-filter = '''
 (binary(it) & (
     (test(/^(dev_bin|cargo_target_lint|dev_tool_workflow|parity_corpus|tree|golden|check_allow_list|check_test_filters|role_single_reader|safe_remove_lint|download_lint|fixture_inputs_lint|folder_time_lint|removed_names|golden_machine_values|dev_kit_steps|build_cost)::/))
     | test(/^(ci_step_switch|contracts|dev_prebuild_job|gate_rows_in_ci|job_credentials|job_permissions|launched_commands|run_test_workflow|test_markers|test_results_producers|workflow_steps|write_jobs)::/)
-    | test(/^(browser_tests_in_ci|check_lex|command_rules|deny_flags|doctests_off|dyno_release_units|installer_upload_if|job_model|landing_base_single_reader|lean_checkout|member_audits|merge_attributes|node_caches_guard|one_wait_for_a_lock|os_watch_class|report_only_ends|says_none)::/)
+    | test(/^(browser_tests_in_ci|check_lex|command_rules|deny_flags|doctests_off|job_model|landing_base_single_reader|lean_checkout|member_audits|merge_attributes|node_caches_guard|one_wait_for_a_lock|os_watch_class|report_only_ends|says_none)::/)
     | test(/^build_jobs::no_job_thread_or_worker_number_/)
     | test(/^check_c[0-9]+::c[0-9]+_is_registered_/)
     | test(/^check_c20[34]::/)
@@ -120,7 +117,6 @@ default-filter = '''
     | test(/^locks::every_tracked_lockfile_/)
     | test(/^locks_guard::the_real_tree_/)
     | test(/^old_versions::every_job_of_ci_yml_/)
-    | test(/^plan_graph_ci::the_real_tree_/)
     | test(/^plan_loops::(a_test_plans|the_audit)_/)
     | test(/^check::(tree_)?live_/)
     | test(/^check_c[0-9]+::(tree_)?(live_|this_working_tree_)/)
@@ -133,6 +129,7 @@ default-filter = '''
 | test(/::no_source_file_/)
 | (kind(lib) & test(/^repo_model::tests::graph_every_tracked_file_of_the_tree_has_an_owner/))
 | (kind(lib) & test(/^ci_setup_rust::tests::the_pins_are_the_ci_images$/))
+| (kind(lib) & test(/^cli::named_commands_tests::/))
 | (kind(lib) & test(/^ci_runs::results_adapt::tests::a_job_that_runs_nextest_more_than_once_/))
 '''
 # Every failure of the run is listed, as in the ci profile.

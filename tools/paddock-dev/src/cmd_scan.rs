@@ -9,6 +9,7 @@
 //! under LTO) and still need a `mod` line per file; `build.rs` is the standard cargo mechanism, is already here (it writes the check
 //! registry the same way) and works the same on every OS. The command name is the file name with `_` as `-` and a trailing `_` dropped
 //! (`self_.rs` is `self`, which is a Rust keyword), so help lists the commands in name order.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use std::path::{Path, PathBuf};
 

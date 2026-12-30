@@ -4,6 +4,7 @@
 //! `CARGO_BUILD_TARGET_DIR`: sccache 0.19 puts every `CARGO_*` variable into its cache key, so a per-worktree folder in the
 //! environment gives 0% hits across worktrees, while the same folder as configuration gives 82% (docs/research/sccache-basedirs-2026-11-16.md,
 //! docs/lessons.md "Test and build speed"). The folder is the same one as before; only how it is passed changes (ADR 0014 §1).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use std::path::Path;
 
@@ -74,7 +75,8 @@ pub fn takes_config(args: &[String]) -> bool {
 }
 
 /// `args` (of a cargo call, without the program) with the build folder passed as configuration, once: arguments that already
-/// name `build.target-dir` are left as they are, and so is a call [`takes_config`] refuses.
+/// name `build.target-dir` are left as they are, and so is a call [`takes_config`] refuses. It picks no
+/// folder: whoever calls it has asked for one ([`crate::kept_names::For`]).
 pub fn with_target_dir(args: &[String], dir: &str) -> Vec<String> {
     let Some(at) = subcommand_end(args).filter(|_| !names_target_dir(args)) else {
         return args.to_vec();

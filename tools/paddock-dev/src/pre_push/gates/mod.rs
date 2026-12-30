@@ -1,7 +1,7 @@
 //! The gates of one push, as data: which of ER-9's fast gates the change reaches (the planner's answer) and the exact command of each.
 //! Pure: no process is started and no file is read here, so every verdict is tested with a plan and a list of files.
 //!
-//! Extension point for the per-commit gate (`./dev check --commits`, ADR 0038's 2026-11-08 amendment, X-3 in
+//! Extension point for the per-commit gate (ADR 0038's 2026-11-08 amendment, X-3 in
 //! docs/plans/ci-in-rust.md; it needs the user's yes and is not built): it calls [`plan_gates`] once per commit with that commit's
 //! files and no ranges, in a worktree of its own. Nothing in this file depends on the push as a whole.
 
@@ -10,15 +10,15 @@ mod audits;
 mod clippy;
 mod commit_lint;
 mod conformance;
+mod dropped_errors;
 mod goldens;
-mod job_model;
 mod locks_guard;
+mod main_reads;
 mod merge_check;
 mod moved_paths;
 mod not_run;
 mod port_claims;
 mod registrations;
-mod rule54;
 mod secrets;
 mod tests_rows;
 mod text_audits;
@@ -33,19 +33,17 @@ pub(super) use clippy::windows_skip_reason;
 use clippy::{host_clippy_row, inactive_windows_unreached, windows_clippy_row};
 use commit_lint::commit_lint;
 use conformance::{approval_stage_env, conformance, conformance_tests};
+use dropped_errors::dropped_errors;
 use goldens::goldens;
-use job_model::job_model;
 use locks_guard::locks_guard;
+use main_reads::main_reads;
 use merge_check::merge_check;
 use moved_paths::moved_paths;
 pub use not_run::NOT_RUN;
 use port_claims::port_claims;
 use registrations::registrations;
-use rule54::rule54;
 use secrets::{keychain, secrets};
-pub use tests_rows::test_cache_command;
-pub use tests_rows::with_filter;
-use tests_rows::{member_tests, overlap_tests, tests_gate};
+use tests_rows::{member_tests, tests_gate};
 use text_audits::text_audits;
 use unresolved_imports::unresolved_imports;
 pub use whole_tree::{COST_CLASS_WORKSPACES, WHOLE_TREE_INPUTS};
@@ -95,31 +93,19 @@ pub struct Gate {
     /// The cargo build folder it uses, relative to the repository root or absolute (`None`: not a cargo build, or not known): a step
     /// whose folder holds no build yet is COLD, and the history keeps cold and warm apart.
     pub build_dir: Option<String>,
-    /// The row runs CI's own tests (the member gate's `tests <ws>`): its child gets CI's job environment
+    /// The row runs CI's own tests (`tests <ws>`): its child gets CI's job environment
     /// ([`crate::ci_run::job_env`]) less the secrets, not the [`crate::child_env::PASS`] list of the other rows.
     pub ci_env: bool,
     /// The row is a `./dev` child that builds (`gen check`): its exit 6 says that it did not look, and no such row starts after a red static
-    /// one. It is never [`Gate::heavy`] itself: the child gives each build its own step.
+    /// one. It is [`Gate::heavy`] itself only when the child doesn't give its build a step of its own (`dropped-errors`).
     pub child_builds: bool,
-    /// The row runs nextest (`tests <ws>`, `overlap-tests <ws>`): the executor names a not-measured file for it
+    /// The row runs nextest (`tests <ws>`): the executor names a not-measured file for it
     /// ([`paddock_env::not_measured`]) and reads it after the run. A test that recorded itself there could not look: the row is
     /// reported `not measured`, never passed (ER-33; nextest has no such state).
     pub reads_not_measured: bool,
     /// The row runs the host tests and grades a FLAKY test against the change's reach ([`super::flaky`], user decision 292): the
     /// workspace and the reach. `None` for every other row.
     pub flaky: Option<Box<super::flaky::Grading>>,
-    /// The row may be split between an idle CI runner and this machine ([`crate::gate_rows::Remote::Split`]): its workspace and nextest
-    /// filterset, so the split reads them from here and never from the argument list. `None` for every other row.
-    pub remote: Option<Box<RemoteInfo>>,
-}
-
-/// What a splittable row needs to be asked of the runner: the Cargo workspace and the nextest filterset it ran with.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteInfo {
-    /// The Cargo workspace folder.
-    pub workspace: String,
-    /// The nextest filterset (empty: every test).
-    pub filter: String,
 }
 
 impl Gate {
@@ -185,22 +171,23 @@ pub enum Planned {
 /// What the plan alone cannot say; read from the repository once by the caller.
 #[derive(Debug, Clone)]
 pub struct Facts {
-    /// The conformance command's arguments after `node`, read from conformance/paddock.ci.json, or why that failed.
-    pub conformance: Option<Result<Vec<String>, String>>,
+    /// The conformance command's arguments after `node`, read from conformance/paddock.ci.json (`None`: every check runs in the Rust host), or
+    /// why that failed.
+    pub conformance: Option<Result<Option<Vec<String>>, String>>,
     /// Why conformance's npm dependencies are not installed (the environment is not ready), or None when they are.
     pub conformance_env: Option<String>,
     /// Workspace folders whose CI lints Windows too (`apps/<app>`, from `windowsClippy`); `crates` always does.
     pub windows_clippy: BTreeSet<String>,
-    /// Pitwall's script tests (`scripts/ci/*.test.mjs`, relative to `apps/pitwall`): no shell expands a glob here.
-    pub pitwall_tests: Vec<String>,
     /// This program, for the checks `./dev` runs itself ([`crate::tool_cache::self_exe`]), or why it cannot be started again (a test
     /// program is never started as paddock-dev: its harness would run its tests again).
     pub dev_exe: Result<String, String>,
     /// The checked tree's own tool (`--tree-tool`, decision 766 a): the self-check rows ([`crate::gate_rows::runs_with_tree_tool`]) run
     /// with it instead of [`Facts::dev_exe`]. `None`: every row runs with this program.
     pub tree_exe: Option<String>,
-    /// The run is the member gate of `./dev merge check --gates` (`--member-gate`): the repository-wide audits run too.
-    pub member_gate: bool,
+    /// The run is the push check of `./dev land` (`--set land`) or a push to main: what lacks the user's approval stops it.
+    pub landing: bool,
+    /// This program is the build that `origin/main` holds. `false` also when that is not known: the `main-reads` row then runs and says why.
+    pub is_mains_tool: bool,
     /// Where each workspace builds when the caller sets no `CARGO_TARGET_DIR`.
     pub builds: BuildsIn,
     /// The caller's `CARGO_TARGET_DIR`: the Windows lint gets `<it>/xwin` (ADR 0021 §3).
@@ -211,8 +198,6 @@ pub struct Facts {
     /// The nextest filterset of the packages each workspace's change reaches, as CI's member run narrows it
     /// ([`crate::plan_ci::package_filter`], the one copy); a workspace with none (or an empty one) runs every test.
     pub test_filters: std::collections::BTreeMap<String, String>,
-    /// The nextest configuration file an app's contract names (`nextestConfig`, repository-relative), by workspace.
-    pub nextest_config: std::collections::BTreeMap<String, String>,
     /// The packages each workspace's change reaches, where [`Facts::test_filters`] narrows to them (absent: every package).
     pub reached: std::collections::BTreeMap<String, BTreeSet<String>>,
     /// The ids of the generator entries of `docs/generators.toml` the change reaches ([`crate::generators::row_due_in`]), or why they
@@ -221,24 +206,20 @@ pub struct Facts {
     /// What a FLAKY test of a host-test row is graded against ([`super::flaky`]): the change's reach from the plan the row's narrowing
     /// also comes from, or why it cannot be told.
     pub flaky_reach: Result<crate::ci_runs::green::Touched, String>,
-    /// The packages both the member and main changed, when `merge sync-member` asked (`--overlap-since`; [`super::overlap`]).
-    pub overlap: super::overlap::Overlap,
-    /// What rule 54 says of the pushed branch (user decision 340): read only for a developer's push.
-    pub rule54: Rule54Fact,
     /// The declared inputs of `docs/repo-graph.toml`, read through [`crate::repo_inputs`] (ER-42), or why they cannot be: the inputs that
     /// bring the whole-tree test classes back into a developer's push ([`whole_tree::reaches_whole_tree`]).
     pub repo_inputs: Result<paddock_repo_graph::model::inputs::Inputs, String>,
 }
 
-/// The `rule54` row's input: the apps the pushed branch reaches through a shared crate or an inactive app and whether a green apps-on trial
-/// of its head is held ([`crate::merge_check::member_rule54::reach_in_plan`]).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum Rule54Fact {
-    /// Not a developer's push (a landing, a scratch ref, the member gate): the row is skipped with the reason.
-    #[default]
-    NotAsked,
-    /// What was read, or why it could not be.
-    Read(Result<crate::merge_check::member_rule54::Reach, String>),
+impl Facts {
+    /// Where this run is for the approvals: the landing's push check or a push of a branch.
+    pub fn approval_stage(&self) -> paddock_approvals::Stage {
+        if self.landing {
+            paddock_approvals::Stage::Landing
+        } else {
+            paddock_approvals::Stage::BranchPush
+        }
+    }
 }
 
 /// The reason of every row an inactive app's set leaves out: a skip with this reason is never a pass ([`super::render_timed`]
@@ -332,7 +313,6 @@ pub(crate) fn gate(id: String, cwd: &str, program: &str, args: &[&str], rank: u8
         child_builds: false,
         reads_not_measured: false,
         flaky: None,
-        remote: None,
     }
 }
 
@@ -341,7 +321,7 @@ fn strs(v: &[&str]) -> Vec<String> {
 }
 
 /// Whether a Cargo workspace is one the push gate lints and tests: not one with a CI job of its own ([`OWN_JOB`]: a cargo-fuzz
-/// workspace has no nextest `ci` profile). The one definition for `tests <ws>` and `overlap-tests <ws>` (ER-22).
+/// workspace has no nextest `ci` profile).
 pub fn is_gate_workspace(ws: &str) -> bool {
     !OWN_JOB.iter().any(|s| ws.contains(s))
 }
@@ -449,6 +429,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
         out.push(host_clippy_row(&ws, all_features, facts));
         out.push(windows_clippy_row(&ws, all_features, facts));
     }
+    out.extend(dropped_errors(plan, &own, facts));
     if workspaces(plan).is_empty() {
         out.push(skip::not_reached(
             &proof,
@@ -467,49 +448,27 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
             reason: SkipReason::NotHere(NotHere::CiCoversDependents(dependents.clone())),
         });
     }
-    out.push(rule54(facts));
     out.extend(inactive_windows_unreached(plan, facts));
     out.extend(active_apps_row(facts));
     out.push(conformance(facts));
     out.push(conformance_tests(plan, facts));
-    out.extend(commit_lint(change));
+    out.extend(commit_lint(change, facts));
     out.extend(secrets(change, facts));
     out.push(keychain(plan, facts));
     out.extend(port_claims(change, facts));
     out.extend(unresolved_imports(change, facts));
+    out.push(main_reads(change, facts));
     out.push(member_audits(change, facts));
-    out.push(job_model(facts));
     out.push(goldens(facts));
-    out.extend(overlap_tests(facts));
     out.extend(member_tests(plan, change, facts));
     out.extend(text_audits(plan, facts));
     let reaches_pitwall = plan["apps"].as_array().is_some_and(|a| a.iter().any(|x| x == "pitwall"));
     if reaches_pitwall && app_inactive(facts, "pitwall") {
         out.push(Planned::Skip {
-            id: "pitwall-scripts, pitwall-deny".into(),
+            id: "pitwall-deny".into(),
             reason: SkipReason::InactiveApp("pitwall".into()),
         });
     } else if reaches_pitwall {
-        let mut args = vec!["--test".to_string()];
-        args.extend(facts.pitwall_tests.iter().cloned());
-        let mut g = gate(
-            "pitwall-scripts".into(),
-            "apps/pitwall",
-            "node",
-            &[],
-            0,
-            "run `cd apps/pitwall && node --test scripts/ci/*.test.mjs` and fix the test it names".into(),
-        );
-        g.args = args;
-        out.push(if facts.pitwall_tests.is_empty() {
-            Planned::Broken {
-                id: "pitwall-scripts".into(),
-                cause: "apps/pitwall/scripts/ci has no *.test.mjs file".into(),
-                next: "restore the script tests or remove this gate from pre_push/gates/".into(),
-            }
-        } else {
-            Planned::Run(g)
-        });
         let mut d = gate("pitwall-deny".into(), "apps/pitwall", "cargo", &[], 1, String::new());
         let scope = super::deny::scope(change, "apps/pitwall");
         d.id = scope.label(&d.id);
@@ -523,7 +482,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
         out.push(Planned::Run(d));
     } else {
         out.push(Planned::Skip {
-            id: "pitwall-scripts, pitwall-deny".into(),
+            id: "pitwall-deny".into(),
             reason: SkipReason::Untouched(Untouched::Pitwall),
         });
     }
@@ -566,7 +525,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
                 "sh",
                 &["apps/dyno/scripts/regen-wire-fixtures.sh"],
                 1,
-                "update the *.contract.spec.ts the script names and commit the regenerated *.wire.json with it".into(),
+                "read the change of each *.wire.json, then commit the files with the types that changed them".into(),
             )
         }));
     } else {
@@ -581,7 +540,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
 /// The workspace of the developer tool itself.
 pub const DEV_TOOL_WORKSPACE: &str = "tools/paddock-dev";
 
-/// The workspaces the member gate tests: every Cargo workspace with a changed file of its own (documentation aside), `crates` when only
+/// The workspaces whose host tests are due: every Cargo workspace with a changed file of its own (documentation aside), `crates` when only
 /// `.cargo/` (which every build of it reads) changed, and every workspace the plan reaches in full. Pure.
 pub fn touched_workspaces(
     plan: &Value,

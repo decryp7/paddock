@@ -8,9 +8,10 @@
 use super::reads::Read;
 use super::test_reads::Declared;
 use super::ts::{Parsed, Specifiers};
+use crate::fan_out::held;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 /// How many answers one kind keeps before it starts again (this repository has about 17,000 files).
 const MAX_ENTRIES: usize = 100_000;
@@ -36,11 +37,11 @@ impl<K, V> Default for Kept<K, V> {
 
 impl<K: std::hash::Hash + Eq, V: Clone> Kept<K, V> {
     fn get(&self, key: &K) -> Option<V> {
-        self.of.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned()
+        held(&self.of).get(key).cloned()
     }
 
     fn put(&self, key: K, value: V) {
-        let mut of = self.of.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut of = held(&self.of);
         if of.len() >= MAX_ENTRIES {
             of.clear();
         }
@@ -137,7 +138,7 @@ impl Memo {
         declared: BTreeMap<String, Vec<String>>,
         make: impl FnOnce(&BTreeMap<String, Vec<String>>) -> BTreeMap<String, Declared>,
     ) -> Arc<BTreeMap<String, Declared>> {
-        if let Some((f, d, kept)) = &*self.test_reads.lock().unwrap_or_else(PoisonError::into_inner)
+        if let Some((f, d, kept)) = &*held(&self.test_reads)
             && f == files
             && *d == declared
         {
@@ -145,7 +146,7 @@ impl Memo {
         }
         let made = Arc::new(make(&declared));
         self.test_reads_made.fetch_add(1, Ordering::Relaxed);
-        *self.test_reads.lock().unwrap_or_else(PoisonError::into_inner) = Some((files.to_vec(), declared, made.clone()));
+        *held(&self.test_reads) = Some((files.to_vec(), declared, made.clone()));
         made
     }
 }

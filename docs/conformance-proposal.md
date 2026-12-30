@@ -3,6 +3,9 @@
 Status: proposal (2026-10-24). Nothing here is implemented. Closes the "enforced by memory" gaps of the
 [problem catalogue](problem-catalogue.md). Rule 40 applies: the class is made impossible or checked, not patched per app.
 
+> As it was written in October 2026. The checks of a release (C07 with `--preflight`, C08) and the release scripts named here went with
+> the web apps (roadmap 1706); what they checked comes back with the bundler and the release job of the GPUI apps (roadmap 1597).
+
 ## Problem
 
 Today every guard is a per-app copy (`check-index`, `check-icons`, `macos-verify-bundle`, key strip, `publish.mjs`,

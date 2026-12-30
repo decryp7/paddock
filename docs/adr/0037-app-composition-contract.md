@@ -2,6 +2,10 @@
 
 - Status: Accepted (2026-11-03), by the user, who approved this redesign on 2026-11-03, after the independent review
   approved it (round 1 and a delta re-review, 2026-11-03).
+- Remark of 30 December 2026, proposed: the contract as written, with check C50, went with the web part; what stays is in [the table](amendments/web-part-and-tauri-gone-2026-12-30.md) (roadmap 1706).
+- Correction (decided by the user, 28 December 2026: correct the text, do not build the checks). Checks C67 and C68, `paddock_shell::testing::composition`,
+  `partNotConfigured` and the shared dialog harness were never built. Read those parts below as history. If such a fault is seen twice, the
+  check is built.
 - Date: 2026-11-03
 - Related: ER-14, ER-21 / rule 40 (recurring bugs mean a missing design rule), ER-22 / rules 42, 43 (share first, test
   shared behaviour once, one real-app smoke per release), rule 34 (windows share state by commands and events), rule 55

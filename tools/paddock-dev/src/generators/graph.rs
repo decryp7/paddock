@@ -41,11 +41,22 @@ pub fn stale_after_merge(world: &World, reg: &Registry, a: &[String], b: &[Strin
     nodes::stale_after_merge(&world.model, &decls(reg), a, b)
 }
 
-/// The ids due for `changed` through the model of `root`'s tree. `Err` says why the model could not be built; the caller then
-/// treats every generator as due (a check that could not look is never a pass, ER-33).
+/// The ids due for `changed` through the model of `root`'s tree. `Err` says why the model could not be built, or
+/// which file it lacks; the caller then treats every generator as due (a check that could not look is never a pass, ER-33).
 pub fn due_ids(root: &Path, history: &dyn History, reg: &Registry, changed: &[String]) -> Result<BTreeSet<String>, String> {
     let graph: RepoGraph = crate::plan::read_graph(root, history).map_err(|e| e.to_string())?;
-    let mut world = build_world(root, history, &graph, None)?;
+    due_in(root, history, &graph, reg, changed)
+}
+
+/// [`due_ids`] on a graph already read.
+pub fn due_in(
+    root: &Path,
+    history: &dyn History,
+    graph: &RepoGraph,
+    reg: &Registry,
+    changed: &[String],
+) -> Result<BTreeSet<String>, String> {
+    let mut world = build_world(root, history, graph, None)?.into_world();
     with_generators(&mut world, reg);
     Ok(due(&world, reg, changed).into_iter().map(|d| d.id).collect())
 }

@@ -10,19 +10,29 @@ use std::time::Duration;
 /// The variable that names the file the helper writes its identity to.
 pub(crate) const FILE_VAR: &str = PADDOCK_TEST_SLEEPER_FILE.name;
 /// Where the helper test is, for the re-executed `--exact` filter.
+#[cfg(unix)]
 const TEST: &str = "test_sleeper::the_sleeper_helper";
 /// The helper never outlives this, so a failing test cannot leave it behind (ER-14).
 const LIFETIME: Duration = Duration::from_secs(120);
 
 /// The shell words that start the helper in the background of a script, its output discarded (the file is the report).
+#[cfg(unix)]
 pub(crate) fn shell_command() -> String {
     format!("{} >/dev/null 2>&1", this_test_alone(TEST))
 }
 
 /// The shell words that run `test` of this test binary alone, as a program of its own.
+#[cfg(unix)]
 pub(crate) fn this_test_alone(test: &str) -> String {
     let exe = std::env::current_exe().expect("the test binary has a path");
     format!("'{}' --exact {test} --nocapture", exe.display())
+}
+
+/// The command that runs `test` of this test binary alone.
+pub(crate) fn this_test_alone_as_a_command(test: &str) -> paddock_testkit::TestCommand {
+    let mut c = paddock_testkit::TestCommand::new(std::env::current_exe().expect("the test binary has a path"));
+    c.args(["--exact", test, "--nocapture"]);
+    c
 }
 
 /// The identity the helper reported to `file`: `None` until the file is complete.

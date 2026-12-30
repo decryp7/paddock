@@ -5,6 +5,7 @@
 
 use super::commands::{core, WindowStore};
 use super::error::{AiCmdError, AiResult};
+use crate::app::App;
 use crate::jobs::{JobCtx, JobLink, JobProgress};
 use crate::windows::{CurrentWindow, WindowState};
 use debrief_ai::assistant::{Assistant, Narrative};
@@ -17,7 +18,6 @@ use serde::Serialize;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Runtime};
 
 /// Images a window keeps open (clean copies, a few MB each).
 pub const MAX_OPEN_IMAGES: usize = 8;
@@ -162,13 +162,7 @@ fn listed_in_workspace(win: &WindowState, raw: &str) -> bool {
 }
 
 /// Opens an image file the user chose (dialog, drag-and-drop) or the Explorer lists, as a clean copy.
-#[tauri::command]
-pub async fn ai_image_open<R: Runtime>(
-    app: AppHandle<R>,
-    win: CurrentWindow,
-    grants: crate::paths::WindowGrants,
-    path: String,
-) -> Ai<ImageDto> {
+pub async fn ai_image_open(app: App, win: CurrentWindow, grants: crate::paths::WindowGrants, path: String) -> Ai<ImageDto> {
     core(&app)?;
     let w = win.arc().clone();
     let granted = grants.read_or_listed(&path, SourceFormat::EXTENSIONS, |raw| listed_in_workspace(&w, raw))?;
@@ -202,8 +196,7 @@ pub async fn ai_image_open<R: Runtime>(
 }
 
 /// Opens pasted or dropped image bytes (base64 from the clipboard or a drop; the webview does not decode them).
-#[tauri::command]
-pub async fn ai_image_paste<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, data: String, name: Option<String>) -> Ai<ImageDto> {
+pub async fn ai_image_paste(app: App, win: CurrentWindow, data: String, name: Option<String>) -> Ai<ImageDto> {
     use base64::Engine as _;
     core(&app)?;
     let max = ImageLimits::default().max_file_bytes;
@@ -230,7 +223,6 @@ pub async fn ai_image_paste<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, d
 }
 
 /// Forgets an open image.
-#[tauri::command]
 pub async fn ai_image_close(win: CurrentWindow, id: u32) -> Ai<bool> {
     Ok(win.arc().ai.images.remove(id))
 }

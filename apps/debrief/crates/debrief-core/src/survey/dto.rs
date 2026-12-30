@@ -1,4 +1,4 @@
-//! Wire types of the folder survey and its proposals (mirrored in `app/src/app/ai/folder-setup/folder-setup.types.ts`).
+//! Wire types of the folder survey and its proposals (camelCase JSON).
 
 use crate::condition::ConditionCfg;
 use crate::model::Level;

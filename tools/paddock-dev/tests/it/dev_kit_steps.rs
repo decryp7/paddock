@@ -14,7 +14,6 @@ const JOB_COMMANDS: &[&str] = &[
     "step",
     "run-test",
     "test-cache",
-    "gate-run",
     "setup-rust",
     "setup-windows-tests",
     "rule54",
@@ -29,7 +28,6 @@ const NOT_KIT: &[&str] = &[
     "job-model",
     "job-record",
     "test-results",
-    "dyno-linux-units",
     "deny-flags",
     "nextest-args",
     "old-versions",
@@ -49,6 +47,8 @@ const NOT_KIT: &[&str] = &[
     "fix-items",
     "cache-audit",
     "role",
+    "board",
+    "run-page",
     "schedule-skip",
     "scope",
     "reuse",
@@ -56,7 +56,6 @@ const NOT_KIT: &[&str] = &[
     "trial-prune",
     "rerun-check",
     "nightly-ack",
-    "gate-yield",
     "installers-plan",
 ];
 

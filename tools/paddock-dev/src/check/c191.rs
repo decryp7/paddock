@@ -282,7 +282,7 @@ pub struct RunScript {
     pub first_line: usize,
 }
 
-/// `${{ .. }}` made `X` plus filler of the same width, so a column and a line stay where they were and the shell sees one word.
+/// `${{ .. }}` made `X` plus filler of as many bytes, so a column and a line stay where they were and the shell sees one word.
 fn mask_expressions(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -293,7 +293,7 @@ fn mask_expressions(text: &str) -> String {
             Some(j) => {
                 let span = &after[..j + 2];
                 out.push('X');
-                out.extend(span.chars().skip(1).map(|c| if c == '\n' { '\n' } else { '_' }));
+                out.extend(span.bytes().skip(1).map(|c| if c == b'\n' { '\n' } else { '_' }));
                 rest = &after[j + 2..];
             }
             None => {
@@ -352,6 +352,7 @@ fn collect_runs(node: Node, src: &str, out: &mut Vec<RunScript>) {
 /// The `run:` scripts of a YAML file (a workflow or a composite action), read with tree-sitter-yaml; `None` when the YAML does not parse.
 pub fn run_scripts(yaml: &str) -> Option<Vec<RunScript>> {
     let mut parser = Parser::new();
+    // conformance: dropped-error — the grammar is built in; without it the file counts as not parsed, and the check says so
     parser.set_language(&tree_sitter_yaml::LANGUAGE.into()).ok()?;
     let tree = parser.parse(yaml, None)?;
     if tree.root_node().has_error() {
@@ -514,9 +515,12 @@ impl<'ast> Visit<'ast> for RustWalk {
     }
 }
 
-/// The sites of one Rust file in production code, `(line, statement line)` before the waivers; `Err` when it does not parse.
-pub fn scan_rust(text: &str) -> Result<Vec<(usize, usize)>, String> {
-    let file = syn::parse_file(text).map_err(|e| e.to_string())?;
+/// The sites of one Rust file in production code, `(line, statement line)` before the waivers.
+///
+/// # Errors
+/// The text is no Rust.
+pub fn scan_rust(text: &str) -> Result<Vec<(usize, usize)>, syn::Error> {
+    let file = syn::parse_file(text)?;
     let mut w = RustWalk {
         frames: Vec::new(),
         sites: Vec::new(),
@@ -570,7 +574,10 @@ fn rust_empty_waivers(text: &str) -> Vec<usize> {
 }
 
 /// The findings of one Rust file: its sites and its waivers with no reason, as sorted lines.
-pub fn rust_findings(text: &str) -> Result<Vec<(usize, &'static str)>, String> {
+///
+/// # Errors
+/// The text is no Rust.
+pub fn rust_findings(text: &str) -> Result<Vec<(usize, &'static str)>, syn::Error> {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out: Vec<(usize, &'static str)> = Vec::new();
     for (line, stmt) in scan_rust(text)? {
@@ -700,13 +707,12 @@ impl Check for C191 {
                             shell_findings(f, &s.text, s.first_line, &mut findings);
                         }
                     }
-                    None => findings.push(Finding::error(
+                    None => findings.push(Finding::not_looked_at(
                         "C191",
                         RULE,
                         f,
                         1,
-                        "not measured: the YAML does not parse, so its run steps were not read",
-                        "Fix the YAML.",
+                        "the YAML does not parse, so its run steps were not read",
                     )),
                 }
             } else if text.contains(".output(") || text.contains(".status(") || text.contains(MARK) {
@@ -721,14 +727,7 @@ impl Check for C191 {
                             findings.push(Finding::error("C191", RULE, f, line, msg, fix));
                         }
                     }
-                    Err(e) => findings.push(Finding::error(
-                        "C191",
-                        RULE,
-                        f,
-                        1,
-                        format!("not measured: the Rust file does not parse ({e})"),
-                        "Fix the syntax.",
-                    )),
+                    Err(e) => findings.push(Finding::no_rust("C191", RULE, f, &e)),
                 }
             }
         }
@@ -843,7 +842,9 @@ mod tests {
         assert_eq!(scan_shell(&scripts[0].text).sites, vec![2]);
         assert_eq!(scripts[1].first_line, 7);
         assert_eq!(scan_shell(&scripts[1].text).sites, vec![1]);
-        assert_eq!(mask_expressions("a ${{ x }} b").len(), "a ${{ x }} b".len());
+        for run in ["a ${{ x }} b", "a ${{ 'é—' }} b"] {
+            assert_eq!(mask_expressions(run).len(), run.len());
+        }
     }
 
     fn rust(text: &str) -> Vec<usize> {

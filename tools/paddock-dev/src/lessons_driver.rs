@@ -9,6 +9,7 @@
 //! a markdown heading of any level (the `## ` rule conformance C145 checks), and the first line of a block either side added after a
 //! blank line (a section that starts with a plain paragraph line, "Measuring and reporting (2026-11-24)", lost its blank line in
 //! train 2026-11-25-a). A clone without the driver set gets git's plain merge, which conflicts: loud, never a silent drop.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::check::c145;
 use paddock_cli::{CliError, Exit, Report};

@@ -216,46 +216,37 @@ fn a_program_of_a_test_deletes_nothing_outside_the_temp_folder_whatever_named_it
     }
 }
 
-/// The scratch branches of a landing, in a repository outside the temp folder of the test: a made-up one, with a remote that holds them.
+/// The branch of a worktree that goes, in a repository outside the temp folder of the test: a made-up one, with a remote that holds the
+/// branch. The worktree itself lies in the temp folder, so it goes, and the branch is what has to stay.
 #[test]
 fn a_program_of_a_test_deletes_no_branch_of_a_repository_outside_the_temp_folder() {
     let fx = Fixture::new();
     let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let repo = PathBuf::from(paddock_env::winpath::real_for_tools(outside.path()).unwrap());
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "one",
-        ],
-        &["update-ref", "refs/remotes/origin/main", "HEAD"],
-        &["branch", "train/x"],
-        &["branch", "sync/a"],
-    ] {
-        fx.git(&repo, args);
-    }
-    let args = ["worktree", "clean", "--landed", "train/x", "--member", "a"];
-    let r = super::run_of(fx.cmd(&repo, &args).output().unwrap());
-    assert_eq!(
-        fx.git(&repo, &["branch", "--list", "sync/a"]).trim(),
-        "sync/a",
-        "{} {}",
-        r.json,
-        r.err
-    );
+    let done = fx.wt.join("done");
+    let one = [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "one",
+    ];
+    fx.git(&repo, &["init", "-q", "-b", "main"]);
+    fx.git(&repo, &one);
+    fx.git(&repo, &["worktree", "add", "-q", "-b", "done", s(&done)]);
+    fx.git(&done, &one);
+    fx.git(&repo, &["update-ref", "refs/remotes/origin/main", "done"]);
+    let r = super::run_of(fx.cmd(&repo, &["worktree", "clean"]).output().unwrap());
+    let said = format!("{} {}", r.json, r.err);
     assert!(
-        format!("{} {}", r.json, r.err).contains("is outside the temp folder, and this is a test run"),
-        "{} {}",
-        r.json,
-        r.err
+        !done.try_exists().unwrap(),
+        "the control: the clean came as far as the branch: {said}"
     );
+    assert_eq!(fx.git(&repo, &["branch", "--list", "done"]), "done", "{said}");
 }
 
 #[test]

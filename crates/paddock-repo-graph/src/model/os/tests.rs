@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::model::extract::{MemoryRead, build};
+use crate::model::mounts::PathMod;
 
 /// A tiny lexer for the tests: `//` and `/* */` comments, `"` strings, and `#[cfg(test)]` items to the matching brace or `;`.
 struct Lex;
@@ -17,24 +18,24 @@ impl RustLex for Lex {
     }
 
     fn production(&self, masked: &str) -> String {
-        let mut out: Vec<char> = masked.chars().collect();
-        let chars = out.clone();
+        let mut out = masked.as_bytes().to_vec();
+        let bytes = out.clone();
         let mut i = 0;
         while let Some(at) = masked[i..].find("#[cfg(test)]") {
             let start = i + at;
             let mut j = start;
             let mut depth = 0usize;
-            while j < chars.len() {
-                match chars[j] {
-                    '{' => depth += 1,
-                    '}' => {
+            while j < bytes.len() {
+                match bytes[j] {
+                    b'{' => depth += 1,
+                    b'}' => {
                         depth -= 1;
                         if depth == 0 {
                             j += 1;
                             break;
                         }
                     }
-                    ';' if depth == 0 => {
+                    b';' if depth == 0 => {
                         j += 1;
                         break;
                     }
@@ -42,14 +43,40 @@ impl RustLex for Lex {
                 }
                 j += 1;
             }
-            for c in &mut out[start..j.min(chars.len())] {
-                if *c != '\n' {
-                    *c = ' ';
+            for c in &mut out[start..j.min(bytes.len())] {
+                if *c != b'\n' {
+                    *c = b' ';
                 }
             }
             i = j.min(masked.len());
         }
-        out.into_iter().collect()
+        String::from_utf8(out).unwrap()
+    }
+
+    fn path_mods(&self, text: &str) -> Result<PathMods, String> {
+        let mut all = PathMods::default();
+        for line in text.lines().filter(|l| l.contains("#[path = \"")) {
+            let (_, rest) = line.split_once("#[path = \"").unwrap();
+            let (path, rest) = rest.split_once("\"]").unwrap();
+            match rest.trim().strip_prefix("mod ") {
+                Some(name) => all.mods.push(PathMod {
+                    path: path.into(),
+                    inside: vec![],
+                    name: name.trim_end_matches(';').into(),
+                }),
+                None => all.hidden += 1,
+            }
+        }
+        Ok(all)
+    }
+}
+
+/// One blank for each byte of `c`, so that every place stays; a line break stays itself.
+fn blank_of(c: char) -> String {
+    if c == '\n' {
+        c.into()
+    } else {
+        " ".repeat(c.len_utf8())
     }
 }
 
@@ -61,12 +88,12 @@ fn blank(text: &str, keep_strings: bool) -> String {
     while i < c.len() {
         if c[i] == '/' && c.get(i + 1) == Some(&'/') {
             while i < c.len() && c[i] != '\n' {
-                out.push(' ');
+                out.push_str(&blank_of(c[i]));
                 i += 1;
             }
         } else if c[i] == '/' && c.get(i + 1) == Some(&'*') {
             while i < c.len() && !(c[i] == '*' && c.get(i + 1) == Some(&'/')) {
-                out.push(if c[i] == '\n' { '\n' } else { ' ' });
+                out.push_str(&blank_of(c[i]));
                 i += 1;
             }
             out.push_str("  ");
@@ -75,11 +102,11 @@ fn blank(text: &str, keep_strings: bool) -> String {
             out.push('"');
             i += 1;
             while i < c.len() && c[i] != '"' {
-                out.push(if keep_strings || c[i] == '\n' {
-                    c[i]
+                if keep_strings {
+                    out.push(c[i]);
                 } else {
-                    ' '
-                });
+                    out.push_str(&blank_of(c[i]));
+                }
                 i += 1;
             }
             out.push('"');
@@ -90,6 +117,17 @@ fn blank(text: &str, keep_strings: bool) -> String {
         }
     }
     out
+}
+
+/// The lexer of these tests keeps places as the real one does.
+#[test]
+fn a_blanked_copy_keeps_every_place() {
+    let text = "// —\n/* é */ f(\"😀\"); #[cfg(test)] fn é() {}\nfn after() {}\n";
+    let masked = Lex.mask(text);
+    for copy in [Lex.uncommented(text), Lex.production(&masked), masked] {
+        assert_eq!(copy.len(), text.len(), "{copy}");
+        assert_eq!(copy.find("fn after"), text.find("fn after"), "{copy}");
+    }
 }
 
 const MANIFEST: &str = "[package]\nname = \"x\"\n";
@@ -574,6 +612,35 @@ fn a_test_file_of_a_module_crate_marks_the_module_it_names() {
     ]);
     assert!(marks_of(&b, &module_id("tools/dev", "worktree")).contains("os:cfg"));
     assert!(marks_of(&b, &module_id("tools/dev", "golden::planner")).is_empty());
+}
+
+/// `x_tests.rs` is the module `x::tests`, and that name is what a filter for its tests holds. What it imports still reaches the imported module, as
+/// for every file that isn't called `tests`: else that module's tests would leave Windows and macOS without a word.
+#[test]
+fn a_file_behind_a_path_line_has_the_name_of_its_module_and_its_imports_still_count() {
+    let brings_in = "#[path = \"x_tests.rs\"] mod tests;\n";
+    let tests = "use crate::callee::go;\n#[cfg(windows)]\nfn w() { go(); }\n";
+    let b = dev(&[
+        ("tools/dev/src/x.rs", brings_in),
+        ("tools/dev/src/x_tests.rs", tests),
+        ("tools/dev/src/callee.rs", "pub fn go() {}\n"),
+    ]);
+    assert!(b.errors.is_empty(), "{:?}", b.errors);
+    let hosts = BTreeSet::from([Os::Linux, Os::Windows, Os::MacOs]);
+    for module in ["x::tests", "callee"] {
+        let id = module_id("tools/dev", module);
+        assert_eq!(select_os(&b.model, &id, &[]), hosts, "{module}");
+    }
+    let old = module_id("tools/dev", "x_tests");
+    assert!(b.model.nodes().all(|n| n.id != old));
+}
+
+#[test]
+fn a_module_crate_with_a_path_line_that_nobody_can_follow_has_no_placement() {
+    let odd = ("tools/dev/src/x.rs", "m!(#[path = \"y.rs\"] pub mod y;);\n");
+    let b = dev(&[odd, ("tools/dev/src/y.rs", "#[cfg(windows)]\nfn w() {}\n")]);
+    let said: Vec<&str> = b.errors.iter().map(|e| e.file.as_str()).collect();
+    assert_eq!(said, ["tools/dev/src/x.rs"]);
 }
 
 #[test]

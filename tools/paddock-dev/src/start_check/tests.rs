@@ -232,7 +232,7 @@ fn worktree_ready_never_runs_a_start_entry() {
 // ---- the real machine's looks ----
 
 mod real {
-    use super::super::world::{own_network_seen, results_service_seen};
+    use super::super::world::{asked, own_network_seen, results_service_seen};
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -298,6 +298,14 @@ mod real {
             panic!("no answer is the finding")
         };
         assert!(why.contains("did not answer") && !why.contains("tok-one-two"), "{why}");
+    }
+
+    /// The job stops when this check fails, so a service that is only slow may not fail it.
+    #[test]
+    fn a_slow_results_service_is_waited_for() {
+        let (args, config) = asked("http://h/route", "tok-one-two");
+        assert_eq!(args, ["-q", "-K", "-", "--speed-limit", "1", "--speed-time", "300"]);
+        assert!(!config.contains("max-time") && !config.contains("timeout"), "{config}");
     }
 
     #[test]

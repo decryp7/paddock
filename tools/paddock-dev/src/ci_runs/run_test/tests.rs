@@ -4,10 +4,11 @@ use super::*;
 use crate::ci_runs::testutil::{Fake, zip_of, zip_of_all};
 use serde_json::json;
 
-fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, max: &str) -> RunTestArgs {
+pub(super) fn args(os: Os, ws: &str, filter: &str, stress: u32, git_ref: &str, max: &str) -> RunTestArgs {
     RunTestArgs {
         os: Some(os),
         new: false,
+        mac: false,
         base: None,
         workspace: Some(ws.into()),
         filter: Some(filter.into()),
@@ -26,13 +27,19 @@ fn ok_args() -> RunTestArgs {
     args(Os::Windows, "tools/paddock-dev/", "test(=a::b)", 3, "refs/heads/fix/x", "2h")
 }
 
+/// What the Mac may run of the request's workspace, in the repository of `new`'s tests.
+fn may_run_of(r: &Request) -> MayRun {
+    let d = super::new::tests::repo();
+    MayRun::of(r.os, &crate::git::Git::new(d.path()), "fix/x", &r.workspace).unwrap()
+}
+
 #[test]
 fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
     let r = parse(&ok_args()).unwrap();
     assert_eq!(r.git_ref, "fix/x");
     assert_eq!(r.workspace, "tools/paddock-dev");
     assert_eq!(r.max, Duration::from_secs(7200));
-    let inputs = r.inputs(&Tool::Mains("ab12".into()));
+    let inputs = r.inputs(&Tool::Mains("ab12".into()), &may_run_of(&r)).unwrap();
     assert_eq!(inputs.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), INPUTS);
     assert_eq!(
         inputs,
@@ -43,10 +50,23 @@ fn a_request_is_checked_and_its_inputs_are_the_declared_ones_in_order() {
             ("stress", "3"),
             ("rehearsal", "false"),
             ("tool_hash", "ab12"),
-            ("own_tool", "")
+            ("own_tool", ""),
+            ("may_run", ""),
+            ("may_run_at", "")
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
     );
+}
+
+/// The Mac's run takes the list and the commit that it was read at.
+#[test]
+fn a_run_on_the_mac_is_sent_the_list_with_its_commit() {
+    let mac = parse(&args(Os::Macos, "ws", "test(=a)", 1, "fix/x", "1h")).unwrap();
+    let list = may_run_of(&mac);
+    let inputs = mac.inputs(&Tool::Mains("ab12".into()), &list).unwrap();
+    let value = |name: &str| inputs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()).unwrap();
+    assert_eq!((value("may_run"), value("may_run_at")), (list.input(), list.at()));
+    assert!(!list.input().is_empty() && list.at().len() >= 40, "{}", list.at());
 }
 
 /// Whose tool each kind of run gets, and what a measurement branch is told: it never runs with its own.
@@ -106,6 +126,27 @@ fn a_branch_may_ask_for_its_own_tool_and_a_measurement_branch_may_not() {
             a.git_ref = git_ref.into();
             let e = parse(&a).unwrap_err();
             assert!(e.contains(flag) && e.contains("write the proof as a test of the function"), "{e}");
+        }
+    }
+}
+
+/// The macOS runner is the user's own Mac: a branch with its guards taken out runs on no request there, and everything else does.
+#[test]
+fn a_measurement_branch_does_not_run_on_the_mac() {
+    for (os, git_ref, runs) in [
+        (Os::Macos, "measure/x", false),
+        (Os::Macos, "refs/heads/trial/measure/x", false),
+        (Os::Linux, "measure/x", true),
+        (Os::Windows, "measure/x", true),
+        (Os::Macos, "fix/x", true),
+        (Os::Macos, "fix/measure/x", true),
+    ] {
+        let got = parse(&args(os, "crates", "test(=a)", 1, git_ref, "2h"));
+        assert_eq!(got.is_ok(), runs, "{os:?} {git_ref}: {got:?}");
+        if let Err(why) = got {
+            for part in ["macOS", "user's own Mac", "without the change", "the item's own branch"] {
+                assert!(why.contains(part), "{part}: {why}");
+            }
         }
     }
 }
@@ -180,7 +221,8 @@ fn a_rehearsal_is_sent_and_a_branch_whose_workflow_does_not_know_it_is_refused()
     a.rehearsal = true;
     let req = parse(&a).unwrap();
     assert!(
-        req.inputs(&Tool::Own("why".into()))
+        req.inputs(&Tool::Own("why".into()), &may_run_of(&req))
+            .unwrap()
             .contains(&("rehearsal".to_string(), "true".to_string()))
     );
     let read = |wf: &'static str| {
@@ -206,13 +248,24 @@ fn a_rehearsal_is_sent_and_a_branch_whose_workflow_does_not_know_it_is_refused()
         let e = check_tree(&read(old), &req).unwrap_err();
         assert!(e.contains("--rehearsal"), "{e}");
     }
+    // The user's own Mac: a workflow that doesn't know what may run there would run every test of the filter.
+    let mut mac = args(Os::Macos, "tools/paddock-dev", "test(=a)", 1, "fix/x", "1h");
+    let e = check_tree(&read(both), &parse(&mac).unwrap()).unwrap_err();
+    assert!(e.contains("`may_run`"), "{e}");
+    let told = "on:\n  workflow_dispatch:\n    inputs:\n      may_run:\n        type: string\n";
+    let e = check_tree(&read(told), &parse(&mac).unwrap()).unwrap_err();
+    assert!(e.contains("`may_run_at`") && e.contains("merge origin/main"), "{e}");
+    let told = "on:\n  workflow_dispatch:\n    inputs:\n      may_run:\n        type: string\n      may_run_at:\n        type: string\n";
+    assert_eq!(check_tree(&read(told), &parse(&mac).unwrap()), Ok(false));
+    mac.os = Some(Os::Linux);
+    assert_eq!(check_tree(&read(new), &parse(&mac).unwrap()), Ok(false));
     // Without the flag such a branch still runs.
     assert_eq!(check_tree(&read("on: {}\n"), &parse(&ok_args()).unwrap()), Ok(false));
 }
 
 #[test]
-fn main_and_trains_are_refused_and_so_is_a_ref_that_is_no_branch() {
-    for r in ["main", "refs/heads/main", " main ", "train/2026-12-18-a", "refs/heads/train/x"] {
+fn main_is_refused_and_so_is_a_ref_that_is_no_branch() {
+    for r in ["main", "refs/heads/main", " main "] {
         let e = parse(&args(Os::Linux, "crates", "test(=a)", 1, r, "1h")).unwrap_err();
         assert!(e.contains("refused"), "{r}: {e}");
     }
@@ -220,8 +273,8 @@ fn main_and_trains_are_refused_and_so_is_a_ref_that_is_no_branch() {
         let e = parse(&args(Os::Linux, "crates", "test(=a)", 1, r, "1h")).unwrap_err();
         assert!(e.contains("not a branch name"), "{r:?}: {e}");
     }
-    // Positive control: a branch whose name only contains the words is fine.
-    assert!(parse(&args(Os::Linux, "crates", "test(=a)", 1, "fix/main-train", "1h")).is_ok());
+    // Positive control: a branch whose name only contains the word is fine.
+    assert!(parse(&args(Os::Linux, "crates", "test(=a)", 1, "fix/main-line", "1h")).is_ok());
 }
 
 #[test]
@@ -512,8 +565,8 @@ fn served(log: &str, conclusion: &str, artifact: bool) -> Fake {
         json!([])
     };
     f.json(
-        &format!("{api}/runs/7/artifacts?name={ARTIFACT}"),
-        json!({"total_count": 1, "artifacts": arts}),
+        &format!("{api}/runs/7/artifacts?name={ARTIFACT}&limit=50&page=1"),
+        json!({"total_count": arts.as_array().unwrap().len(), "artifacts": arts}),
     );
     f.log(70, log);
     f
@@ -689,6 +742,62 @@ fn a_test_that_could_not_look_is_named_and_the_run_is_not_green() {
     );
 }
 
+/// What `--new` reads beside the verdict: the list of what the system built, and whether blind tests are all that is wrong. A job is red
+/// for a blind test in the collecting step alone; with another red step something else is wrong too.
+#[test]
+fn a_run_gives_the_list_it_built_and_says_when_only_blind_tests_keep_it_from_green() {
+    const LIST: &str = r#"{"test-count": 1, "rust-suites": {"stressdemo": {"status": "listed", "testcases":
+        {"tests::flips": {"ignored": false, "filter-match": {"status": "matches"}}}}}}"#;
+    let record = "{\"test\":\"tests::flips\",\"package\":\"stressdemo\",\"reason\":\"no browser\",\"next\":\"\",\"group\":\"\"}\n";
+    let of = |conclusion: &str, red_steps: &[&str], blind: &str, listed: Option<&str>| {
+        let mut f = served(GREEN, conclusion, true);
+        let steps: Vec<_> = red_steps
+            .iter()
+            .map(|s| json!({"name": s, "number": 9, "conclusion": "failure"}))
+            .collect();
+        f.json(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/7/jobs?limit=50&page=1",
+            json!({"total_count": 1, "jobs": [{"id": 70, "name": "run-test (windows-latest)", "conclusion": conclusion, "runner_id": 3,
+                "html_url": "https://gitea.invalid/example/paddock/actions/runs/1/jobs/0", "steps": steps}]}),
+        );
+        let cases: String = ["tests::flips", "tests::ok_one"]
+            .map(|t| format!(r#"<testcase classname="stressdemo" name="{t}" time="0.008"/>"#).repeat(2))
+            .concat();
+        let xml = format!(r#"<testsuites><testsuite name="stressdemo">{cases}</testsuite></testsuites>"#);
+        let mut entries = vec![("junit.xml", xml.as_bytes()), (NOT_MEASURED, blind.as_bytes())];
+        entries.extend(listed.map(|t| (LISTED, t.as_bytes())));
+        f.zip(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/5/zip",
+            zip_of_all(&entries, true),
+        );
+        read(&mut client(&mut f), 7, 2).unwrap()
+    };
+    let r = of("success", &[], "", Some(LIST));
+    assert_eq!(r.built, Ok(Listing::parse(LIST).unwrap()));
+    assert!(r.built.is_ok() && !r.only_blind, "a green run is not blind");
+    assert!(
+        of("success", &[], "", None)
+            .built
+            .unwrap_err()
+            .to_string()
+            .contains("merge main into the branch")
+    );
+    assert!(matches!(of("success", &[], "", Some(&LIST[..40])).built, Err(Unlisted::Broken(_))));
+    for (conclusion, red_steps, blind, only) in [
+        ("failure", &[COLLECT_STEP][..], record, true),
+        ("success", &[], record, true),
+        ("failure", &["Tests (stress)", COLLECT_STEP], record, false),
+        ("failure", &[], record, false),
+        ("cancelled", &[COLLECT_STEP], record, false),
+        // A line that can't be read may be of any test.
+        ("failure", &[COLLECT_STEP], "half a li", false),
+    ] {
+        let r = of(conclusion, red_steps, blind, Some(LIST));
+        assert!(matches!(r.verdict, Verdict::NotMeasured(_)), "{conclusion} {red_steps:?}");
+        assert_eq!(r.only_blind, only, "{conclusion} {red_steps:?} {blind}");
+    }
+}
+
 /// A conclusion that says neither passed nor failed is no pass, however good the log looks (ER-33).
 #[test]
 fn a_job_whose_conclusion_is_neither_passed_nor_failed_is_not_measured() {
@@ -802,15 +911,12 @@ fn stress_is_optional_with_new_and_required_without_it() {
     // the ordinary run `--new` starts per workspace and system carries that count
     let sub = |extra: &[&str]| {
         let a = with(extra).unwrap().a;
-        super::new::sub_args(
-            &a,
-            Os::Linux,
-            "w",
-            "test(=t)",
-            super::new_stress(&a).unwrap(),
-            std::time::Duration::from_secs(60),
-        )
-        .stress
+        let run = super::work::Run {
+            tests: Vec::new(),
+            filter: "test(=t)".into(),
+            stress: super::new_stress(&a).unwrap(),
+        };
+        super::new::sub_args(&a, Os::Linux, &run, std::time::Duration::from_secs(60)).stress
     };
     assert_eq!(sub(&["--new"]), Some(20));
     assert_eq!(sub(&["--new", "--stress", "5"]), Some(5));
@@ -818,6 +924,209 @@ fn stress_is_optional_with_new_and_required_without_it() {
     assert!(with(&["--os", "linux", "--workspace", "crates", "--filter", "test(=a)"]).is_err());
     // `--new` still refuses the options of one named test
     assert!(with(&["--new", "--os", "linux"]).is_err());
+    // `--mac` belongs to `--new`; a hand-named run has `--os macos`
+    assert!(with(&["--new", "--mac"]).unwrap().a.mac && !new.a.mac);
+    assert!(
+        with(&[
+            "--mac",
+            "--os",
+            "linux",
+            "--workspace",
+            "crates",
+            "--filter",
+            "test(=a)",
+            "--stress",
+            "1"
+        ])
+        .is_err()
+    );
+}
+
+/// What a finished run did on a system, from its jobs and its results. "It ran nothing there" needs a proof; without one it is not known.
+#[test]
+fn what_a_run_did_on_a_system_is_read_or_not_known_and_never_guessed() {
+    let xml = r#"<testsuites><testsuite name="a"><testcase classname="a" name="t::ok" time="0.1"/><testcase classname="a" name="t::red" time="0.1"><failure type="test failure">x</failure></testcase></testsuite></testsuites>"#;
+    let of = |job: &str, step: (&str, &str), conclusion: &str, entries: Option<&[(&str, &str)]>| {
+        let mut f = served("", conclusion, entries.is_some());
+        f.json(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/7/jobs?limit=50&page=1",
+            json!({"total_count": 1, "jobs": [{"id": 70, "name": job, "conclusion": conclusion, "runner_id": 3, "html_url": "",
+                "steps": [{"name": step.0, "number": 9, "conclusion": step.1,
+                    "started_at": "2026-12-18T08:00:00Z", "completed_at": "2026-12-18T08:01:00Z"}]}]}),
+        );
+        let entries: Vec<(&str, &[u8])> = entries.unwrap_or_default().iter().map(|(n, t)| (*n, t.as_bytes())).collect();
+        f.zip(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/5/zip",
+            zip_of_all(&entries, true),
+        );
+        let mut c = client(&mut f);
+        let run = c.run(7).unwrap().unwrap();
+        super::work::before(&mut c, &run, Os::Macos)
+    };
+    let mac = "run-test (macos-latest)";
+    let failed = (TESTS_STEP, "failure");
+    let got = of(mac, failed, "failure", Some(&[("junit.xml", xml)])).unwrap().unwrap();
+    let id = |t: &str| ("a".to_string(), t.to_string());
+    assert_eq!((got.run, got.did.ran), (7, [id("t::ok"), id("t::red")].into()));
+    assert_eq!(got.red, [id("t::red")].into());
+    assert_eq!(got.passed.get(&id("t::ok")), Some(&1));
+    // It ran nothing there: another system, ended before the tests, or the tests didn't compile, so the list has no content.
+    for (job, step, conclusion, entries) in [
+        ("run-test (windows-latest)", (TESTS_STEP, "success"), "success", None),
+        (mac, (TESTS_STEP, "skipped"), "failure", None),
+        (mac, failed, "failure", Some(&[(LISTED, "")][..])),
+    ] {
+        assert_eq!(of(job, step, conclusion, entries), Ok(None), "{job} {step:?}");
+    }
+    // Nobody knows: no results at all, a run that was stopped, a list without the results, a test of the list without a result.
+    let lost = r#"{"test-count": 1, "rust-suites": {"a": {"status": "listed", "testcases": {
+        "t::lost": {"ignored": false, "filter-match": {"status": "matches"}}}}}}"#;
+    for (step, conclusion, entries) in [
+        (failed, "failure", None),
+        ((TESTS_STEP, "cancelled"), "cancelled", Some(&[(LISTED, "")][..])),
+        (failed, "failure", Some(&[(LISTED, r#"{"test-count": 0, "rust-suites": {}}"#)])),
+        (failed, "failure", Some(&[("junit.xml", xml), (LISTED, lost)])),
+    ] {
+        let why = of(mac, step, conclusion, entries).unwrap_err();
+        assert!(why.starts_with("which tests run 7 ran on macos is not known: "), "{why}");
+    }
+}
+
+/// The branch's runs of this workflow, newest first. A list that has no end, and a run that is still on the Mac, are not known.
+#[test]
+fn the_runs_of_a_branch_are_read_to_the_end_and_one_still_on_the_mac_stops_the_question() {
+    let run = |id: u64, workflow: &str, branch: &str, status: &str| json!({"id": id, "path": format!("{workflow}@refs/heads/{branch}"), "head_branch": branch, "status": status, "head_sha": "c"});
+    let of = |pages: Vec<Vec<serde_json::Value>>, going_on: &str| {
+        let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
+        let mut f = Fake::default();
+        let branch = crate::ci_runs::client::encode_path("feat/x");
+        for (i, runs) in pages.into_iter().enumerate() {
+            f.json(
+                &format!("{api}/runs?event=workflow_dispatch&branch={branch}&limit=50&page={}", i + 1),
+                json!({"total_count": 60, "workflow_runs": runs}),
+            );
+        }
+        f.json(
+            &format!("{api}/runs/3/jobs?limit=50&page=1"),
+            json!({"total_count": 1, "jobs": [{"id": 30, "name": format!("run-test ({going_on})")}]}),
+        );
+        let runs = super::work::runs_of(&mut client(&mut f), "feat/x");
+        runs.map(|r| r.iter().map(|r| r.id).collect::<Vec<_>>())
+    };
+    let full = || -> Vec<serde_json::Value> { (100..150).map(|i| run(i, "ci.yml", "feat/x", "completed")).collect() };
+    let mut first = full();
+    first[7] = run(9, WORKFLOW, "feat/x", "completed");
+    let second = vec![
+        run(12, WORKFLOW, "feat/x", "completed"),
+        run(13, WORKFLOW, "feat/other", "completed"),
+        run(3, WORKFLOW, "feat/x", "in_progress"),
+    ];
+    assert_eq!(of(vec![first.clone(), second.clone()], "ubuntu-latest"), Ok(vec![12, 9, 3]));
+    assert!(
+        of(vec![first, second], "macos-latest")
+            .unwrap_err()
+            .contains("run 3 is still going")
+    );
+    let endless = (0..21).map(|_| full()).collect();
+    assert!(of(endless, "").unwrap_err().contains("more than 1000 runs"));
+}
+
+/// The branch's runs, its commits and the user's rule together: what is done, what starts, and nothing known without the commit that ran.
+#[test]
+fn what_the_earlier_runs_did_comes_from_the_server_and_the_branchs_own_commits() {
+    let d = super::new::tests::repo();
+    let git = crate::git::Git::new(d.path());
+    let commit = |r: &str| git.text(&["rev-parse", r]).unwrap().trim().to_string();
+    let (head, old) = (commit("fix/x"), commit("fix/x~1"));
+    // `tests::extra` came with the head; `tests::same_name` stands in both commits; the third deletes things.
+    let named = |path: &str, file: &str| {
+        let mut t = super::new::tests::new_test("a", path, &["linux", "windows", "macos"]);
+        t.file = file.into();
+        t.off_mac = file.contains("disk").then_some("deletes");
+        t
+    };
+    let tests = [
+        named("tests::extra", "ws/a/src/lib.rs"),
+        named("tests::same_name", "ws/a/src/lib.rs"),
+        named("tests::del", "ws/a/src/disk.rs"),
+    ];
+    let with = |label: &str, sha: &str, mac: bool, stress: u32| {
+        let mut a = args(Os::Linux, "", "", 1, "fix/x", "1h");
+        a.mac = mac;
+        let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
+        let mut f = served("", "success", true);
+        let run = json!({"id": 7, "status": "completed", "conclusion": "success", "path": format!("{WORKFLOW}@refs/heads/fix/x"),
+            "head_branch": "fix/x", "head_sha": sha});
+        let branch = crate::ci_runs::client::encode_path("fix/x");
+        f.json(
+            &format!("{api}/runs?event=workflow_dispatch&branch={branch}&limit=50&page=1"),
+            json!({"total_count": 1, "workflow_runs": [run.clone()]}),
+        );
+        f.json(&format!("{api}/runs/7"), run);
+        f.json(
+            &format!("{api}/runs/7/jobs?limit=50&page=1"),
+            json!({"total_count": 1, "jobs": [{"id": 70, "name": format!("run-test ({label})"), "conclusion": "success", "runner_id": 3,
+                "html_url": "", "steps": [{"name": TESTS_STEP, "number": 9, "conclusion": "success",
+                    "started_at": "2026-12-18T08:00:00Z", "completed_at": "2026-12-18T08:01:00Z"}]}]}),
+        );
+        let case =
+            r#"<testcase classname="a" name="tests::extra" time="0.1"/><testcase classname="a" name="tests::same_name" time="0.1"/>"#;
+        let xml = format!(r#"<testsuites><testsuite name="a">{case}</testsuite></testsuites>"#);
+        let list = r#"{"test-count": 2, "rust-suites": {"a": {"status": "listed", "testcases": {
+            "tests::extra": {"ignored": false, "filter-match": {"status": "matches"}},
+            "tests::same_name": {"ignored": false, "filter-match": {"status": "matches"}}}}}}"#;
+        let entries: [(&str, &[u8]); 3] = [
+            ("junit.xml", xml.as_bytes()),
+            (LISTED, list.as_bytes()),
+            ("not-measured.jsonl", b""),
+        ];
+        f.zip(&format!("{api}/artifacts/5/zip"), zip_of_all(&entries, true));
+        super::work::past(&mut client(&mut f), &a, &git, "fix/x", &head, &tests, stress)
+    };
+    let of = |label: &str, sha: &str, mac: bool| with(label, sha, mac, 1);
+    let paths = |t: Vec<&super::new::NewTest>| t.iter().map(|t| t.path.clone()).collect::<Vec<_>>();
+    let start = |p: &super::work::Plan| paths(p.start.iter().map(|(t, _)| t).collect());
+    let done = |p: &super::work::Plan| paths(p.done.iter().map(|(t, _)| t).collect());
+    // On this very commit: nothing is left for the Mac, and the one that deletes is no question there.
+    let mac = of("macos-latest", &head, true).mac.unwrap();
+    assert_eq!((start(&mac), done(&mac).len()), (vec![], 2));
+    // On the commit before: only what the branch changed since.
+    let mac = of("macos-latest", &old, true).mac.unwrap();
+    assert_eq!(
+        (start(&mac), done(&mac)),
+        (vec!["tests::extra".into()], vec!["tests::same_name".into()])
+    );
+    // A commit that this checkout doesn't have.
+    let gone = of("macos-latest", &"0".repeat(40), true).mac.unwrap_err();
+    assert!(gone.contains("git fetch origin"), "{gone}");
+    // Linux: with `--mac` its results on this commit count, those of another commit never, and without `--mac` nobody asks.
+    let linux = of("ubuntu-latest", &head, true);
+    assert_eq!(
+        done(&linux.ci["linux"]).len(),
+        3,
+        "two ran, and its list says that the third isn't built"
+    );
+    let more = with("ubuntu-latest", &head, true, 2);
+    assert!(
+        !done(&more.ci["linux"]).contains(&"tests::extra".into()),
+        "it passed once and twice is asked"
+    );
+    assert_eq!(done(&linux.ci["windows"]).len(), 0);
+    assert_eq!(start(linux.mac.as_ref().unwrap()).len(), 2, "that was no run on the Mac");
+    assert_eq!(done(&of("ubuntu-latest", &old, true).ci["linux"]).len(), 0);
+    assert!(of("ubuntu-latest", &head, false).ci.is_empty());
+}
+
+/// Before the Linux run of the same command starts: the Mac is the user's own, and a proof has a guard taken out.
+#[test]
+fn a_measurement_branch_with_mac_starts_no_run_at_all() {
+    let mut a = args(Os::Linux, "", "", 1, "measure/x", "1h");
+    (a.os, a.workspace, a.filter, a.new, a.mac) = (None, None, None, true, true);
+    a.root = Some("/nowhere".into());
+    let said = |a: &RunTestArgs| super::new::command(a).unwrap_err().text();
+    assert!(said(&a).contains("the user's own Mac"), "{}", said(&a));
+    a.mac = false;
+    assert!(!said(&a).contains("the user's own Mac"), "the control: {}", said(&a));
 }
 
 // ---- the results file wins over the log (`reconcile`) ----

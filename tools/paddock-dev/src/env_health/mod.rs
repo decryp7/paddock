@@ -14,6 +14,7 @@
 //!
 //! Plugin-ready shape (decisions 806 and 810): the reader is the [`read::Machine`] trait, the effects are [`check::Ground`], the
 //! levels are data ([`config::Config`]); a plugin adds a resource by adding a finding, not a special case here.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod check;
 pub mod config;
@@ -65,12 +66,22 @@ pub struct Setup {
     pub env: HashMap<String, String>,
     /// The thresholds, or why they are not known.
     pub limits: Limits,
-    /// The dev-targets folder, when it can be derived.
-    pub dev_targets: Option<PathBuf>,
+    /// The dev-targets folder, or why it is not known; `None` in a CI job, which looks at its own kept folder only.
+    pub dev_targets: Result<Option<PathBuf>, String>,
     /// The folder whose disk is judged.
     pub disk_path: PathBuf,
     /// Said beside the disk line when the folder judged is not the one named (the build folder's parent, see [`build_folder_disk`]).
     pub disk_note: Option<String>,
+}
+
+impl Setup {
+    /// The dev-targets folder, or why there is none here.
+    fn targets(&self) -> Result<&Path, String> {
+        let found = self.dev_targets.as_ref().map_err(String::clone)?;
+        found
+            .as_deref()
+            .ok_or_else(|| "a CI job does not look at the dev-targets folder".into())
+    }
 }
 
 /// Reads the settings of this machine for a run from `cwd`.
@@ -87,9 +98,16 @@ pub fn setup(env: HashMap<String, String>, cwd: &Path, path: Option<&Path>) -> S
     };
     let limits = config::from_git(cwd).and_then(|set| config::resolve(&set, file?.as_deref()));
     // A CI job names only its own kept folder: walking the dev-targets folder is a developer machine's business (as `self_clean`).
-    let dev_targets = (!crate::disk::self_clean::in_ci(&get))
-        .then(|| crate::places::dev_targets(cwd, &get).ok())
-        .flatten();
+    let dev_targets = match crate::disk::self_clean::in_ci(&get) {
+        true => Ok(None),
+        false => crate::places::dev_targets(
+            crate::kept_names::For::Kept(crate::kept_names::Kept::HealthPruneSchedule),
+            cwd,
+            &get,
+        )
+        .map(Some)
+        .map_err(|e| e.to_string()),
+    };
     let mut disk_note = None;
     let disk_path = path
         .map(Path::to_path_buf)
@@ -102,7 +120,15 @@ pub fn setup(env: HashMap<String, String>, cwd: &Path, path: Option<&Path>) -> S
                     p
                 })
         })
-        .or_else(|| dev_targets.clone())
+        .or_else(|| match &dev_targets {
+            Ok(known) => known.clone(),
+            Err(why) => {
+                disk_note = Some(format!(
+                    "measured on the current folder, because the dev-targets folder is not known: {why}"
+                ));
+                None
+            }
+        })
         .unwrap_or_else(|| cwd.to_path_buf());
     Setup {
         env,
@@ -224,11 +250,7 @@ pub fn command(a: &HealthArgs) -> Result<Report, CliError> {
                 match prune_lock(&s) {
                     Ok(l) => {
                         // Stamped before the prune runs: a prune that cannot reach its target is not started again for six hours.
-                        let index = s
-                            .dev_targets
-                            .as_deref()
-                            .map(schedule::index_of)
-                            .ok_or_else(|| "the dev-targets folder cannot be derived".to_string());
+                        let index = s.targets().map(schedule::index_of);
                         if let Err(why) = index.and_then(|i| schedule::stamp_started(&i, now)) {
                             return Ok(Report::new(
                                 serde_json::json!({"skipped": why}),
@@ -262,26 +284,43 @@ pub fn command(a: &HealthArgs) -> Result<Report, CliError> {
             let o = check_here(&s, false, true, Some(judge::Level::Warn));
             let mut g = ground(&s);
             let kept_text = match g.kept() {
-                Ok(k) => kept_lines(&k.into_iter().map(|k| (k.path.clone(), g.size_of(&k.path))).collect::<Vec<_>>()),
+                Ok(found) => {
+                    let sized = found.kept.into_iter().map(|k| (g.size_of(&k.path), k.path)).collect();
+                    let mut text = kept_lines(sized, !found.unread.is_empty());
+                    // At a warning level the outcome has said these.
+                    let new = found.unread.iter().filter(|l| !o.notes.contains(l));
+                    text.extend(new.map(|l| format!("::warning::health: {l}")));
+                    text
+                }
                 Err(e) => vec![format!("health: kept build folders: not measured ({e})")],
             };
-            let index = s.dev_targets.as_deref().map(schedule::index_of);
-            let index = index.ok_or_else(|| "the dev-targets folder cannot be derived".to_string());
-            let done = index.and_then(|i| crate::disk::self_clean::read_stamps(&i).map(|s| s.done));
+            let done = s
+                .targets()
+                .map(schedule::index_of)
+                .and_then(|i| crate::disk::self_clean::read_stamps(&i).map(|s| s.done));
             let clean = clean_line(done, crate::worktree::note::now_secs());
             Ok(report(&o, true, &[kept_text, vec![clean, server_line()]].concat()))
         }
     }
 }
 
-fn kept_lines(kept: &[(PathBuf, u64)]) -> Vec<String> {
+/// The kept folders, those of unknown size first. `more`: something could not be looked at, and a line behind these says what.
+fn kept_lines(mut kept: Vec<(Result<u64, String>, PathBuf)>, more: bool) -> Vec<String> {
     if kept.is_empty() {
-        return vec!["health: kept build folders: none found".to_string()];
+        let none = if more {
+            "none among those that could be looked at"
+        } else {
+            "none found"
+        };
+        return vec![format!("health: kept build folders: {none}")];
     }
-    let mut v = kept.to_vec();
-    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let mut out = vec![format!("health: kept build folders ({}):", v.len())];
-    out.extend(v.iter().map(|(p, b)| format!("  {:>10}  {}", judge::gib(*b), p.display())));
+    let known = |size: &Result<u64, String>| size.as_ref().map_or(u64::MAX, |bytes| *bytes);
+    kept.sort_by(|a, b| known(&b.0).cmp(&known(&a.0)).then_with(|| a.1.cmp(&b.1)));
+    let mut out = vec![format!("health: kept build folders ({}):", kept.len())];
+    out.extend(kept.iter().map(|(size, path)| match size {
+        Ok(bytes) => format!("  {:>10}  {}", judge::gib(*bytes), path.display()),
+        Err(why) => format!("  {:>10}  {} ({why})", "not known", path.display()),
+    }));
     out
 }
 
@@ -339,13 +378,13 @@ fn report(o: &Outcome, status: bool, extra: &[String]) -> Report {
 
 /// The lock a scheduled prune holds: the disk clean's own (`self_clean::take_lock`), so a prune and a clean never run together.
 fn prune_lock(s: &Setup) -> Result<crate::wait_lock::WaitLock, String> {
-    let dt = s.dev_targets.as_ref().ok_or("the dev-targets folder cannot be derived")?;
+    let dt = s.targets()?;
     // Before the lock and the stamp: a test's prune would keep the real one from starting for six hours.
     crate::safe_remove::only_a_tests_own(&dt.join(crate::disk::config::INDEX_FILE))?;
     let dir = crate::disk::self_clean::lock_dir_of(&dt.join(crate::disk::config::INDEX_FILE));
     crate::disk::self_clean::take_lock(&dir).map_err(|e| match e {
         crate::wait_lock::LockError::Held { pid, .. } => format!("another prune or clean holds the lock (pid {pid})"),
-        crate::wait_lock::LockError::NotKnown(why) => why,
+        crate::wait_lock::LockError::NotKnown(why) => crate::wait_lock::held_unread(&why),
         crate::wait_lock::LockError::Io(e) => format!("the lock cannot be taken: {e}"),
     })
 }
@@ -353,7 +392,7 @@ fn prune_lock(s: &Setup) -> Result<crate::wait_lock::WaitLock, String> {
 /// Starts the detached prune (see [`schedule`]) from `root`, its output in its own log (overwritten by the next prune).
 #[cfg(unix)]
 fn start_prune(s: &Setup, root: &Path) -> Result<u32, String> {
-    let dt = s.dev_targets.as_ref().ok_or("the dev-targets folder cannot be derived")?;
+    let dt = s.targets()?;
     let log = dt.join(schedule::LOG_FILE);
     let out = std::fs::File::create(&log).map_err(|e| format!("the log {} cannot be written: {e}", log.display()))?;
     let err = out.try_clone().map_err(|e| format!("the log cannot be shared: {e}"))?;
@@ -374,7 +413,9 @@ fn start_prune(_: &Setup, _: &Path) -> Result<u32, String> {
 /// (`health check --scheduled`, nice 10, one at a time under the clean's lock) and this step goes on at once.
 pub fn on_heavy_step(root: &Path, env: &HashMap<String, String>) -> Option<Outcome> {
     static ASKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    ASKED.set(()).ok()?;
+    if ASKED.set(()).is_err() {
+        return None;
+    }
     let test_run = crate::ci_server::under_test(&|k: &str| env.get(k).cloned());
     let (o, said) = on_heavy_step_as(root, env, test_run)?;
     for l in said {
@@ -397,38 +438,33 @@ fn on_heavy_step_as(root: &Path, env: &HashMap<String, String>, test_run: bool) 
         .findings
         .iter()
         .any(|f| f.item == judge::Item::Disk && f.level == judge::Level::Emergency);
-    if emergency && s.dev_targets.is_some() {
-        let dir = s
-            .dev_targets
-            .as_ref()
-            .map(|dt| crate::disk::self_clean::lock_dir_of(&dt.join(crate::disk::config::INDEX_FILE)));
-        let now = crate::worktree::note::now_secs();
-        let index = s.dev_targets.as_ref().map(|dt| schedule::index_of(dt));
-        let skip = index.as_ref().and_then(|i| schedule::due(now, i).err());
-        if let Some(why) = skip {
-            said.push(format!(
-                "health: the disk is at the emergency level; no new prune is started ({why})."
-            ));
-        } else if let Some(busy) = dir.and_then(|d| match crate::disk::self_clean::lock_is_free(&d) {
-            Ok(true) => None,
-            Ok(false) => Some("health: the disk is at the emergency level; a prune or clean is already running.".to_string()),
-            Err(why) => Some(format!(
-                "::warning::health: the disk is at the emergency level; the prune is not started: {why}."
-            )),
-        }) {
-            said.push(busy);
-        } else if let Err(not) = crate::disk::self_clean::landed(root) {
-            said.push(format!(
-                "::warning::health: the disk is at the emergency level; the prune is not started: {not}."
-            ));
-        } else {
-            said.push(match start_prune(&s, root) {
-                Ok(pid) => {
-                    format!("health: the disk is at the emergency level: pruning the oldest build output in the background (pid {pid}, nice 10).")
-                }
-                Err(e) => format!("::warning::health: the prune could not be started ({e}). Next: run `./dev health check` by hand."),
-            });
-        }
+    if emergency {
+        said.push(prune_beside(&s, root));
     }
     Some((o, said))
+}
+
+/// Starts the prune at the emergency level when it is due, nobody else has the lock and this is main's tool; what happened.
+fn prune_beside(s: &Setup, root: &Path) -> String {
+    let full = "the disk is at the emergency level";
+    let not = |why: &dyn std::fmt::Display| format!("::warning::health: {full}; the prune is not started: {why}.");
+    let index = match s.targets() {
+        Ok(dt) => dt.join(crate::disk::config::INDEX_FILE),
+        Err(why) => return not(&why),
+    };
+    if let Err(why) = schedule::due(crate::worktree::note::now_secs(), &index) {
+        return format!("health: {full}; no new prune is started ({why}).");
+    }
+    match crate::disk::self_clean::lock_is_free(&crate::disk::self_clean::lock_dir_of(&index)) {
+        Ok(true) => {}
+        Ok(false) => return format!("health: {full}; a prune or clean is already running."),
+        Err(why) => return not(&why),
+    }
+    if let Err(why) = crate::disk::self_clean::landed(root) {
+        return not(&why);
+    }
+    match start_prune(s, root) {
+        Ok(pid) => format!("health: {full}: pruning the oldest build output in the background (pid {pid}, nice 10)."),
+        Err(e) => format!("::warning::health: the prune could not be started ({e}). Next: run `./dev health check` by hand."),
+    }
 }

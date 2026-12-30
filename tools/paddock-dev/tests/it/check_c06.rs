@@ -22,14 +22,9 @@ fn wf(run: &str, env: bool) -> String {
 }
 
 #[test]
-fn c06_both_keys_stripped_inline_the_shared_helper_and_a_script_the_step_calls_pass() {
+fn c06_both_keys_stripped_inline_and_a_script_the_step_calls_pass() {
     let both = format!("{STRIP_SIGN}\n{STRIP_PUB}\nnpx tauri build");
     hold("c06-inline", "C06", tree_of(&[(W, &wf(&both, true))]).path());
-    hold(
-        "c06-helper",
-        "C06",
-        tree_of(&[(W, &wf("eval \"$(node conformance/release/strip-keys.mjs)\"\nnpx tauri build", true))]).path(),
-    );
     let script = format!("{STRIP_SIGN}\n{STRIP_PUB}\n");
     hold(
         "c06-script",

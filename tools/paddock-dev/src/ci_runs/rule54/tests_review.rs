@@ -3,10 +3,13 @@
 //! Findings are numbered as the review numbered them; decision 307 (what a pass must show) and 306 (a member's trial with the apps on)
 //! are named where they apply.
 
-use super::tests::{MAX, TIP, checkout, git_in, no_history, read_shape, real_target, register, required, row, source_path, template};
+use super::tests::{
+    MAX, TIP, cli_in, git_in, no_history, read_shape, real_target, register, repo_with, required, row, template, with_workflows,
+};
 use super::*;
+use crate::ci_runs::held_dispatch::Sent;
 use crate::ci_runs::testutil::Fake;
-use crate::queue::real::GitTrain;
+use crate::ci_runs::tool_clone::ToolClone;
 use std::path::Path;
 
 // ---- 1. an accepted red is the nextest step's alone ----
@@ -98,41 +101,6 @@ fn no_gates_is_refused_for_every_app_the_tips_active_set_does_not_name() {
     );
 }
 
-/// A repository of its own with one release app (`dyno`) and `active` as its registry, committed; the command reads it at its tip.
-fn registry_repo(active: &[&str]) -> tempfile::TempDir {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path();
-    git_in(p, &["init", "-q", "-b", "main"]);
-    let put = |path: &str, text: &str| {
-        std::fs::create_dir_all(p.join(path).parent().unwrap()).unwrap();
-        std::fs::write(p.join(path), text).unwrap();
-    };
-    for f in [
-        "apps/dyno/paddock.ci.json",
-        ".gitea/workflows/dyno-release.yml",
-        "docs/ci-rule54.toml",
-    ] {
-        put(f, &std::fs::read_to_string(source_path(f)).unwrap());
-    }
-    let names: Vec<String> = active.iter().map(|a| a.to_string()).collect();
-    put(
-        "docs/ci-active-apps.toml",
-        &real::active_text(crate::active_apps::TEST_FIXTURE, &names).unwrap(),
-    );
-    git_in(p, &["add", "-A"]);
-    git_in(p, &["commit", "-q", "-m", "registry"]);
-    d
-}
-
-fn cli_in(root: &Path, args: &[&str]) -> (i32, String, String) {
-    let mut full: Vec<String> = ["ci", "rule54", "--root"].iter().map(|s| s.to_string()).collect();
-    full.push(root.to_str().unwrap().to_string());
-    full.extend(args.iter().map(|s| s.to_string()));
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = crate::run(&full, &mut out, &mut err);
-    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
-}
-
 /// The answer depends on the registry of the tip and on nothing else: with any active set (the live one is never read) an inactive app is
 /// refused `--no-gates` and an active one is not, and a member flag no longer exists.
 #[test]
@@ -143,12 +111,12 @@ fn the_command_refuses_no_gates_for_an_inactive_app_whatever_the_live_registry_s
         (vec!["dyno"], false),
         (vec!["dyno", "pitwall", "debrief"], false),
     ] {
-        let repo = registry_repo(&active);
+        let repo = repo_with(&["dyno"], &active);
         let (code, _, err) = cli_in(repo.path(), &["--train", "HEAD", "--apps", "dyno", "--no-gates", "--dry-run"]);
         if refused {
             assert_eq!(code, Exit::Usage.code(), "{active:?}: {err}");
             assert!(
-                err.contains("--no-gates is refused for dyno") && err.contains("not active"),
+                err.contains("--no-gates is refused for dyno") && err.contains("not active") && err.contains("Run it with the gates on"),
                 "{err}"
             );
         } else {
@@ -156,7 +124,7 @@ fn the_command_refuses_no_gates_for_an_inactive_app_whatever_the_live_registry_s
         }
     }
     // A member runs the trial with its apps on (decision 306), never this command: `--member` is gone.
-    let (code, _, err) = super::tests::cli(&["--member", "HEAD", "--dry-run"]);
+    let (code, _, err) = cli_in(repo_with(&[], &[]).path(), &["--member", "HEAD", "--dry-run"]);
     assert_ne!(code, 0, "{err}");
 }
 
@@ -309,7 +277,9 @@ fn a_recorded_green_run_with_the_declared_jobs_is_green_and_one_that_skipped_its
 #[test]
 fn the_declaration_is_parsed_strictly() {
     let ok = json!({"releaseProof": {"gates": {"jobs": ["gates"], "legs": ["app a ("]}, "bundles": {"legs": ["bundle ("]}}});
-    let p = Proof::parse(&ok, "a").unwrap();
+    let Declared::Shows(p) = Declared::parse(&ok, "a").unwrap() else {
+        panic!("a proof")
+    };
     assert_eq!((p.gates_jobs.len(), p.gates_legs.len(), p.bundle_legs.len()), (1, 1, 1));
     for (bad, why) in [
         (json!({}), "no `releaseProof`"),
@@ -329,38 +299,8 @@ fn the_declaration_is_parsed_strictly() {
             "not a job name",
         ),
     ] {
-        let e = Proof::parse(&bad, "a").unwrap_err();
+        let e = Declared::parse(&bad, "a").unwrap_err();
         assert!(e.contains(why), "{bad}: {e}");
-    }
-}
-
-/// Every release app declares its proof, and each job it names exists in the workflows that make the run (ER-22: one declaration, the judge
-/// reads it; a renamed job must change it, here).
-#[test]
-fn every_release_apps_declared_jobs_exist_in_its_workflows() {
-    let release = release_workflows(&checkout()).unwrap();
-    assert!(!release.is_empty());
-    let read = |p: &str| std::fs::read_to_string(source_path(&format!(".gitea/workflows/{p}"))).unwrap();
-    for (app, t) in &release {
-        let mut names: Vec<String> = Vec::new();
-        for wf in [t.workflow.as_str(), "ci.yml", "app-release.yml"] {
-            for j in paddock_ci_config::jobs::runner_jobs(&read(wf)).unwrap() {
-                names.push(j.name.replace("${{ matrix.app }}", app));
-            }
-        }
-        for job in &t.proof.gates_jobs {
-            assert!(
-                names.iter().any(|n| n == job),
-                "{app}: no job named {job:?} in {}: {names:?}",
-                t.workflow
-            );
-        }
-        for leg in t.proof.gates_legs.iter().chain(&t.proof.bundle_legs) {
-            assert!(
-                names.iter().any(|n| n.starts_with(leg.as_str())),
-                "{app}: no job starting {leg:?}: {names:?}"
-            );
-        }
     }
 }
 
@@ -401,13 +341,13 @@ fn the_workflows_the_register_and_the_active_set_are_read_at_the_tip_not_from_th
     std::fs::remove_file(p.join("apps/zed/paddock.ci.json")).unwrap();
     let git = crate::git::Git::new(p);
     let at = AtRev { git: &git, rev: tip };
-    let release = release_workflows(&at).unwrap();
+    let release = releases(&at).unwrap().workflows;
     assert!(release["zed"].takes_gates, "the tip's workflow declared the gates input");
     assert_eq!(Register::read(&at).unwrap().last, ["zed"]);
     assert_eq!(active_apps(&at).unwrap(), required(&["zed"]));
     // Positive control: the working checkout, read the old way, sees none of it.
     assert!(Register::read(&Checkout(p.to_path_buf())).is_err());
-    assert!(release_workflows(&Checkout(p.to_path_buf())).unwrap().is_empty());
+    assert!(releases(&Checkout(p.to_path_buf())).unwrap().workflows.is_empty());
 }
 
 // ---- 6. the record, the lock and the throwaway ----
@@ -489,12 +429,12 @@ use std::path::PathBuf;
 #[test]
 fn the_same_throwaway_pushed_twice_is_the_same_commit_and_a_ref_at_another_commit_is_never_moved() {
     let (_d, origin, work, tip) = clone_of_template();
-    let g = GitTrain::for_clone(work.clone(), origin.to_str().unwrap());
+    let g = ToolClone::for_clone(work.clone(), origin.to_str().unwrap());
     let apps = vec!["dyno".to_string()];
-    let git_ref = throwaway_ref("train/x", &tip, &apps);
-    let first = real::make_throwaway(&g, "train/x", &tip, &git_ref, &apps).unwrap();
+    let git_ref = throwaway_ref("feat/x", &tip, &apps);
+    let first = real::make_throwaway(&g, "feat/x", &tip, &git_ref, &apps).unwrap();
     // A rerun of the same tip and apps makes the same commit (the tip's date, the clone's identity), so the push is a no-op.
-    let again = real::make_throwaway(&g, "train/x", &tip, &git_ref, &apps).unwrap();
+    let again = real::make_throwaway(&g, "feat/x", &tip, &git_ref, &apps).unwrap();
     assert_eq!(first, again, "deterministic");
     // The ref, put at another commit by someone else, is refused: it is not forced back.
     let other = git_in(
@@ -502,7 +442,7 @@ fn the_same_throwaway_pushed_twice_is_the_same_commit_and_a_ref_at_another_commi
         &["commit-tree", &format!("{tip}^{{tree}}"), "-p", &tip, "-m", "someone else's"],
     );
     git_in(&origin, &["update-ref", &format!("refs/heads/{git_ref}"), &other]);
-    let e = real::make_throwaway(&g, "train/x", &tip, &git_ref, &apps).unwrap_err();
+    let e = real::make_throwaway(&g, "feat/x", &tip, &git_ref, &apps).unwrap_err();
     assert!(e.contains("never moved") && e.contains(&git_ref), "{e}");
     assert_eq!(
         git_in(&origin, &["rev-parse", &format!("refs/heads/{git_ref}")]),
@@ -516,7 +456,7 @@ fn the_same_throwaway_pushed_twice_is_the_same_commit_and_a_ref_at_another_commi
 #[test]
 fn the_result_data_names_each_apps_verdict() {
     let rows = vec![row("dyno", Verdict::Green), row("pitcrew", Verdict::NotMeasured("busy".into()))];
-    let d = result_data("train/x", TIP, "throwaway/y", Some("abc"), true, false, &rows, "policy");
+    let d = result_data("feat/x", TIP, "throwaway/y", Some("abc"), true, false, &rows, "policy");
     assert_eq!(d["apps"][0]["verdict"], "green");
     assert_eq!(d["apps"][1]["verdict"], "not measured");
     assert_eq!(d["throwaway"]["sha"], "abc");
@@ -598,7 +538,7 @@ fn recorded_jobs() -> Vec<crate::ci_runs::client::TimedJob> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rule54/upload-timeout-installers");
     let mut fake = Fake::from_dir(&dir, "example/paddock");
     Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t")
-        .timed_jobs(9859)
+        .all_jobs(9859)
         .unwrap()
         .unwrap()
 }
@@ -624,7 +564,7 @@ fn an_earlier_tips_pass_is_kept_for_an_app_the_change_since_does_not_reach_and_f
     use record::Rule54State as S;
     let dir = tempfile::tempdir().unwrap();
     let (early, tip) = ("e".repeat(40), TIP.to_string());
-    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| (a.to_string(), real_target(a))).collect();
+    let release = with_workflows(["dyno", "pitcrew"].iter().map(|a| (a.to_string(), real_target(a))));
     let plan = Ok(json!({"all": false, "apps": ["dyno", "pitcrew"]}));
     // The earlier tip proved both apps; the tip's own run covered only Pitcrew.
     record::finish(dir.path(), &early, &[row("dyno", Verdict::Green), row("pitcrew", Verdict::Green)]).unwrap();

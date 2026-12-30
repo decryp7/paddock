@@ -18,6 +18,8 @@ struct Host {
     temp: PathBuf,
     env_file: PathBuf,
     tables: PathBuf,
+    /// The settings of the machine besides the usual ones ([`Host::set`]).
+    settings: Vec<(&'static str, &'static str)>,
 }
 
 impl Host {
@@ -39,7 +41,15 @@ impl Host {
             temp,
             env_file,
             tables,
+            settings: Vec::new(),
         }
+    }
+
+    /// A setting of the machine, for every command of the test. One that only a single step got left the other steps to the usual value, and
+    /// the test was right for another reason than it said (twice in roadmap 1714 and 1879), so [`Host::run`] refuses that.
+    fn set(mut self, name: &'static str, value: &'static str) -> Host {
+        self.settings.push((name, value));
+        self
     }
 
     fn exported(&self) -> HashMap<String, String> {
@@ -54,6 +64,12 @@ impl Host {
     }
 
     fn run(&self, args: &[&str], envs: &[(&str, &str)], later: bool) -> Output {
+        for (name, _) in envs {
+            assert!(
+                !["PADDOCK_CI_KEEP_SLOTS", "PADDOCK_CI_SLOTS"].contains(name),
+                "{name} is the machine's: use Host::set"
+            );
+        }
         let mut cmd = crate::dev_bin::command();
         cmd.args(["ci", "isolation"])
             .args(args)
@@ -64,13 +80,13 @@ impl Host {
             .env("PADDOCK_CI_TABLES", &self.tables)
             .env("PADDOCK_CI_SLOTS", "3")
             .env("PADDOCK_CI_KEEP_SLOTS", "1")
-            .env("PADDOCK_CI_MIN_FREE_GB", "0")
             // ER-14: `dev disk check` must not depend on the real disk of the machine running the tests.
             .env("PADDOCK_DISK_WARN_GIB", "0")
             .env("PADDOCK_DISK_REFUSE_GIB", "0")
             .env("PADDOCK_DISK_INDEX", self.home.join("disk-index.sqlite"))
             // Its default is the machine's `/tmp`, where a sweep deletes the socket folders of ended jobs.
             .env("PADDOCK_SOCKET_ROOT", &self.home);
+        cmd.envs(self.settings.iter().copied());
         if later {
             cmd.envs(self.exported());
         }
@@ -182,7 +198,7 @@ fn a_test_run_deletes_no_job_folder_outside_the_temp_folder() {
 #[test]
 fn the_amended_layouts_key_by_source_retire_old_folders_once_and_never_retire_a_current_one() {
     let d = tempfile::tempdir().unwrap();
-    let h = Host::new(d.path(), AMENDED);
+    let h = Host::new(d.path(), AMENDED).set("PADDOCK_CI_KEEP_SLOTS", "2");
     let (a, b) = (d.path().join("root-a"), d.path().join("root-b"));
     std::fs::create_dir_all(&a).unwrap();
     std::fs::create_dir_all(&b).unwrap();
@@ -218,11 +234,7 @@ fn the_amended_layouts_key_by_source_retire_old_folders_once_and_never_retire_a_
     // slot, so it goes by the slot rule, and the same-looking folder of slot 1 (held, fresh) stays.
     let old_layout = h.ci.join("target-pitwall-app-s2");
     std::fs::create_dir_all(&old_layout).unwrap();
-    let swept = h.run(
-        &["sweep-slot"],
-        &[("PADDOCK_CI_IDLE_SLOT", "s2"), ("PADDOCK_CI_KEEP_SLOTS", "2")],
-        true,
-    );
+    let swept = h.run(&["sweep-slot"], &[("PADDOCK_CI_IDLE_SLOT", "s2")], true);
     assert!(swept.status.success(), "{}", text(&swept.stderr));
     let said = text(&swept.stderr);
     assert!(said.contains("removed target-pitwall-app-s2 (retired layout"), "{said}");
@@ -311,20 +323,291 @@ fn release_gives_the_slot_back_even_when_the_tables_have_become_unreadable() {
 }
 
 #[test]
-fn a_disk_that_cannot_be_measured_is_said_so_and_the_floor_is_not_pretended_checked() {
+fn a_disk_that_cannot_be_measured_is_said_so_and_empties_no_slot() {
     let d = tempfile::tempdir().unwrap();
-    let h = Host::new(d.path(), "target target-{name}-{slot} slot\n");
+    let h = Host::new(d.path(), "target target-{name}-{slot} slot\n").set("PADDOCK_CI_KEEP_SLOTS", "3");
+    let idle = h.ci.join("target-idle-s3");
+    std::fs::create_dir_all(&idle).unwrap();
     let acq = h.run(
         &["acquire"],
-        &[("PADDOCK_DF", "/usr/bin/false"), ("PADDOCK_CI_MIN_FREE_GB", "30")],
+        &[("PADDOCK_DF", "/usr/bin/false"), ("PADDOCK_DISK_REFUSE_GIB", "50")],
         false,
     );
     assert!(acq.status.success(), "{}", text(&acq.stderr));
     let e = text(&acq.stderr);
     assert!(
-        e.contains("::warning::job-isolation: free disk on ") && e.contains("not measured (") && e.contains("the floor was not checked"),
+        e.contains("::warning::job-isolation: free disk on ") && e.contains("not measured (") && e.contains("no idle slot was emptied"),
         "{e}"
     );
+    assert!(idle.try_exists().unwrap());
+}
+
+/// A build folder of the job's own slot: unit 1 was used today, units 2 and 3 were not on any of the last days.
+struct BuildFolder {
+    path: PathBuf,
+    /// Where the files of units 1, 2 and 3 are.
+    units: [PathBuf; 3],
+}
+
+impl BuildFolder {
+    fn new(h: &Host, name: &str, days_before: u64) -> BuildFolder {
+        use paddock_env::file_time::set_modified;
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        let path = h.ci.join(name);
+        let now = SystemTime::now();
+        let day = Duration::from_secs(24 * 3600);
+        let units = ["1", "2", "3"].map(|n| path.join("debug/build/a").join(format!("{n:0>16}")));
+        for (unit, marked) in units.iter().zip([now, now - 30 * day, now - 30 * day]) {
+            let print = unit.join("fingerprint");
+            std::fs::create_dir_all(&print).unwrap();
+            for (file, text, time) in [
+                ("lib-a", "0100000000000000", marked),
+                ("lib-a.json", "{\"deps\":[]}", now - 40 * day),
+            ] {
+                std::fs::write(print.join(file), text).unwrap();
+                set_modified(&print.join(file), time).unwrap();
+            }
+            for dir in [&print, unit] {
+                set_modified(dir, now - 40 * day).unwrap();
+            }
+        }
+        std::fs::write(path.join("debug/.cargo-lock"), "").unwrap();
+        let today = now.duration_since(UNIX_EPOCH).unwrap().as_secs() / day.as_secs();
+        let days: String = (1..=days_before).map(|n| format!("{}\n", today - n)).collect();
+        std::fs::write(path.join(".devkit-used-days"), days).unwrap();
+        BuildFolder { path, units }
+    }
+
+    fn stay(&self) -> [bool; 3] {
+        self.units.each_ref().map(|u| u.join("fingerprint/lib-a").try_exists().unwrap())
+    }
+}
+
+/// One job on a host whose table says `unused`: what its release says of the build folder.
+fn job_with_a_build_folder(h: &Host, f: &BuildFolder) -> String {
+    std::fs::write(&h.env_file, "").unwrap();
+    let began = h.temp.join("build-folder-began");
+    std::fs::write(&began, "").unwrap();
+    paddock_env::file_time::set_modified(&began, std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+    assert!(h.run(&["acquire"], &[], false).status.success());
+    assert!(f.stay()[0], "the folder is there before the step that this is about");
+    let envs = [
+        ("PADDOCK_BUILD_FOLDER", f.path.to_str().unwrap()),
+        ("__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS", "nightly"),
+    ];
+    let rel = h.run(&["release"], &envs, true);
+    let said = text(&rel.stderr);
+    assert!(rel.status.success(), "a sweep never fails a job: {said}");
+    said
+}
+
+#[test]
+fn a_job_deletes_the_units_that_no_job_uses_any_more() {
+    let d = tempfile::tempdir().unwrap();
+    let h = Host::new(d.path(), "target target-{name}-{slot} slot unused-days=3 delete=on\n");
+    let f = BuildFolder::new(&h, "target-app-s1", 4);
+    let said = job_with_a_build_folder(&h, &f);
+    assert!(
+        said.contains("2 of 3 units were used on none of the last 3 days before today on which the folder was used, counted from 20")
+            && said.contains("; 2 were deleted\n")
+            && said.contains("build folder target-app-s1: 3 units, 1 used by this job, 0 of them built by it\n"),
+        "{said}"
+    );
+    assert_eq!(f.stay(), [true, false, false], "{said}");
+    assert_eq!(std::fs::read_dir(h.ci.join(".going/s1")).unwrap().count(), 0, "{said}");
+    // The same day again: only what it used.
+    let said = job_with_a_build_folder(&h, &f);
+    assert!(said.contains("1 units, 1 used by this job") && !said.contains("days"), "{said}");
+}
+
+/// Each of these keeps every unit, and the job says why.
+#[test]
+fn a_job_deletes_no_unit_without_a_reason() {
+    use paddock_env::held_lock::{HeldLock, Mode};
+    let on = "target target-{name}-{slot} slot unused-days=3 delete=on\n";
+    let off = "target target-{name}-{slot} slot unused-days=3 delete=off\n";
+    let d = tempfile::tempdir().unwrap();
+    let case = |name: &str, table: &str, folder: &str, days: u64, prepare: &dyn Fn(&BuildFolder) -> Option<HeldLock>| {
+        let root = d.path().join(name);
+        std::fs::create_dir(&root).unwrap();
+        let h = Host::new(&root, table).set("PADDOCK_CI_KEEP_SLOTS", "3");
+        let f = BuildFolder::new(&h, folder, days);
+        let _held = prepare(&f);
+        // The other slots keep their folders, so only this step could take something.
+        let said = job_with_a_build_folder(&h, &f);
+        assert_eq!(f.stay(), [true; 3], "{name}: {said}");
+        said
+    };
+    let nothing = |_: &BuildFolder| None;
+    let said = case("off", off, "target-app-s1", 4, &nothing);
+    assert!(
+        said.contains("2 of 3 units") && said.contains("Nothing was deleted (`delete=off`"),
+        "{said}"
+    );
+    let said = case("days", on, "target-app-s1", 3, &nothing);
+    assert!(
+        said.contains("it was used on 4 day(s), counted from 20") && said.contains("After 1 more such day(s) the unused"),
+        "{said}"
+    );
+    let said = case("slot", on, "target-app-s2", 4, &nothing);
+    assert!(
+        said.contains("no unused build file goes: it is no kept build folder of this job's slot"),
+        "{said}"
+    );
+    let said = case("lock", on, "target-app-s1", 4, &|f| {
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(f.path.join("debug/.cargo-lock"));
+        HeldLock::try_lock(lock.unwrap(), Mode::Exclusive).unwrap()
+    });
+    assert!(
+        said.contains("no unused build file goes: ") && said.contains("is held by a build"),
+        "{said}"
+    );
+    let said = case("days unread", on, "target-app-s1", 4, &|f| {
+        std::fs::write(f.path.join(".devkit-used-days"), "x\n").unwrap();
+        None
+    });
+    assert!(
+        said.contains("no unused build file goes: ") && said.contains("Delete it, then the days are counted"),
+        "{said}"
+    );
+}
+
+/// Idle slots are emptied below the very level at which a job is refused (roadmap 1714): they were emptied below 30 GiB only, so with
+/// 30 to 50 GiB free every job was refused and nothing went.
+#[test]
+fn a_job_is_refused_for_the_disk_only_after_the_idle_slots_are_emptied() {
+    let d = tempfile::tempdir().unwrap();
+    let h = Host::new(d.path(), "target target-{name}-{slot} slot\n").set("PADDOCK_CI_KEEP_SLOTS", "3");
+    let df = |gib: u64| {
+        paddock_testkit::StandIn::new(d.path(), &format!("df-{gib}"))
+            .stdout("Filesystem 1024-blocks Used Available Capacity Mounted on")
+            .stdout(&format!("disk 1 1 {} 1% /", gib << 20))
+            .install()
+            .unwrap()
+            .program()
+            .display()
+            .to_string()
+    };
+    let idle = h.ci.join("target-idle-s3");
+    for (free, refuse, code, stays) in [(50, "", 0, true), (49, "", 1, false), (49, "49", 0, true)] {
+        std::fs::create_dir_all(&idle).unwrap();
+        let env = [("PADDOCK_DF", &*df(free)), ("PADDOCK_DISK_REFUSE_GIB", refuse)];
+        let acq = h.run(&["acquire"], &env, false);
+        let e = text(&acq.stderr);
+        assert_eq!(
+            (acq.status.code(), idle.try_exists().unwrap()),
+            (Some(code), stays),
+            "{free} GiB free, level {refuse:?}: {e}"
+        );
+        assert_eq!(e.matches("::error::").count(), usize::from(code == 1), "one refusal: {e}");
+        if code == 0 {
+            assert!(h.run(&["release"], &[], true).status.success());
+        }
+        assert!(text(&h.run(&["status"], &[], false).stdout).contains("s1 free"));
+        std::fs::write(&h.env_file, "").unwrap();
+    }
+}
+
+/// The space may lie in the slot that the job itself has just taken: the same kind of job always gets that slot again, so without this every
+/// rerun was refused with the space still there (review of 68a51d1ebf). It goes last: not when the idle slots were enough.
+#[test]
+fn a_job_empties_its_own_slot_when_the_idle_ones_were_not_enough() {
+    use paddock_testkit::{Actions, Case, StandIn};
+    let d = tempfile::tempdir().unwrap();
+    let h = Host::new(d.path(), "target target-{name}-{slot} slot\n").set("PADDOCK_CI_KEEP_SLOTS", "3");
+    let (own, idle) = (h.ci.join("target-app-s1"), h.ci.join("target-app-s3"));
+    let free = |gib: u64| {
+        Actions::new()
+            .stdout("Filesystem 1024-blocks Used Available Capacity Mounted on")
+            .stdout(&format!("disk 1 1 {} 1% /", gib << 20))
+    };
+    // 45 GiB are free until `space` has gone.
+    let df = |name: &str, space: &Path| {
+        StandIn::new(d.path(), name)
+            .answers(free(100))
+            .when(&Case::new().file_exists(space), free(45))
+            .install()
+            .unwrap()
+            .program()
+            .display()
+            .to_string()
+    };
+    for (name, space, own_stays) in [("df-own", &own, false), ("df-idle", &idle, true)] {
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&idle).unwrap();
+        let env = [("PADDOCK_DF", &*df(name, space)), ("PADDOCK_DISK_REFUSE_GIB", "50")];
+        let acq = h.run(&["acquire"], &env, false);
+        let e = text(&acq.stderr);
+        assert_eq!(h.exported().get("PADDOCK_CI_SLOT").map(String::as_str), Some("s1"));
+        assert_eq!(
+            (acq.status.code(), own.try_exists().unwrap(), idle.try_exists().unwrap()),
+            (Some(0), own_stays, false),
+            "{name}: {e}"
+        );
+        assert!(h.run(&["release"], &[], true).status.success());
+        std::fs::write(&h.env_file, "").unwrap();
+    }
+}
+
+/// A sweep deletes a folder in a place of its slot, never under its own name: half a build folder would fail every later build. What a removal
+/// that stopped has left there goes with the slot's next sweep.
+#[test]
+fn a_swept_folder_goes_whole_or_stays_whole() {
+    let d = tempfile::tempdir().unwrap();
+    let h = Host::new(d.path(), "target target-{name}-{slot} slot\n");
+    let (folder, going) = (h.ci.join("target-app-s2"), h.ci.join(".going/s2"));
+    std::fs::create_dir_all(folder.join("inside")).unwrap();
+    std::fs::create_dir_all(going.parent().unwrap()).unwrap();
+    std::fs::write(&going, "a file in the way, so nothing can be moved there").unwrap();
+    let sweep = || {
+        let out = h.run(&["sweep-slot", "all"], &[("PADDOCK_CI_IDLE_SLOT", "s2")], false);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        text(&out.stderr)
+    };
+    let said = sweep();
+    assert!(said.contains("could not remove") && said.contains("is as it was"), "{said}");
+    assert!(folder.join("inside").try_exists().unwrap(), "{said}");
+    std::fs::remove_file(&going).unwrap();
+    std::fs::create_dir_all(going.join("1-1/inside")).unwrap();
+    let said = sweep();
+    assert!(said.contains("removed 1-1 (the rest of a removal that stopped)"), "{said}");
+    assert!(!folder.try_exists().unwrap() && !going.join("1-1").try_exists().unwrap(), "{said}");
+}
+
+/// `./dev disk clean` takes no slot, so the refusal itself says what has gone, who holds the rest and what a person can do.
+#[test]
+fn a_refused_job_says_what_was_emptied_and_which_slots_are_held() {
+    let d = tempfile::tempdir().unwrap();
+    let h = Host::new(d.path(), "target target-{name}-{slot} slot\n");
+    // Another job holds s1.
+    assert!(h.run(&["acquire"], &[], false).status.success());
+    let other = h.exported();
+    let held = h.ci.join("target-app-s1");
+    std::fs::create_dir_all(&held).unwrap();
+    std::fs::write(&h.env_file, "").unwrap();
+    let df = paddock_testkit::StandIn::new(d.path(), "df-20")
+        .stdout("Filesystem 1024-blocks Used Available Capacity Mounted on")
+        .stdout(&format!("disk 1 1 {} 1% /", 20_u64 << 20))
+        .install()
+        .unwrap();
+    let df = df.program().display().to_string();
+    let acq = h.run(&["acquire"], &[("PADDOCK_DF", &df), ("PADDOCK_DISK_REFUSE_GIB", "50")], false);
+    let e = text(&acq.stderr);
+    assert_eq!(acq.status.code(), Some(1), "{e}");
+    for part in [
+        "the idle slots and this job's own were emptied as far as possible first",
+        "s1 busy: job folder",
+        "s2 free",
+        "Free disk on this machine, then run the job again",
+    ] {
+        assert!(e.contains(part), "{part}: {e}");
+    }
+    assert!(held.try_exists().unwrap(), "another job's slot stays: {e}");
+    let back: Vec<(&str, &str)> = other.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert!(h.run(&["release"], &back, false).status.success());
 }
 
 #[test]
@@ -340,15 +623,11 @@ fn the_binary_answers_print_binary_with_its_own_path() {
 #[test]
 fn old_layout_folders_with_and_without_a_hyphen_are_retired_and_current_ones_stay() {
     let d = tempfile::tempdir().unwrap();
-    let h = Host::new(d.path(), AMENDED);
+    let h = Host::new(d.path(), AMENDED).set("PADDOCK_CI_KEEP_SLOTS", "2");
     for n in ["target-x-s2", "target-pitwall-app-s2", "target-pitwall-app-0123456789-s2"] {
         std::fs::create_dir_all(h.ci.join(n)).unwrap();
     }
-    let swept = h.run(
-        &["sweep-slot"],
-        &[("PADDOCK_CI_IDLE_SLOT", "s2"), ("PADDOCK_CI_KEEP_SLOTS", "2")],
-        false,
-    );
+    let swept = h.run(&["sweep-slot"], &[("PADDOCK_CI_IDLE_SLOT", "s2")], false);
     assert!(swept.status.success(), "{}", text(&swept.stderr));
     assert!(!h.ci.join("target-x-s2").try_exists().unwrap() && !h.ci.join("target-pitwall-app-s2").try_exists().unwrap());
     assert!(h.ci.join("target-pitwall-app-0123456789-s2").try_exists().unwrap());

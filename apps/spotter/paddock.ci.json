@@ -1,13 +1,11 @@
 {
-  "$comment": "Spotter's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (the app's script tests and icon check; fmt, clippy, nextest under a virtual display with the pinned Chrome for Testing, doc tests, deny; then the frontend: audit, lint, build, the kept unit tests; browser tests removed 23 December 2026, decision 938) and, for the code that is different there (the launch agent, Unix socket, SIGTERM stops, Keychain, SMAppService, the Windows service), the Rust gates on Windows and macOS with the same browser. Commands run from the repo root, one per line of a step; one `cd` holds for the lines after it. Installers and the release are .gitea/workflows/spotter-release.yml (a spotter-v* tag, a push to main, the nightly or a manual run), through the shared app-release.yml.",
-  "releaseProof": {"gates": {"jobs": ["gates"], "legs": ["app spotter ("]}, "bundles": {"legs": ["bundle ("]}},
+  "$comment": "Spotter's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (fmt, clippy, nextest under a virtual display with the pinned Chrome for Testing, doc tests, deny) and, for the code that is different there (the launch agent, Unix socket, SIGTERM stops, Keychain, SMAppService, the Windows service), the Rust gates on Windows and macOS with the same browser. `rustChecks` (Linux) and `hostRustChecks` (Windows, macOS) check the app's programs without the tests' dependencies, which switch features on for everything (Clippy and nextest never build that). Commands run from the repo root, one per line of a step; one `cd` holds for the lines after it. It releases nothing until its GPUI version (roadmap 1706).",
   "cargo": ".",
   "os": [
     "ubuntu-latest",
     "windows-latest",
     "macos-latest"
   ],
-  "angularDir": "app",
   "display": true,
   "testBrowser": {
     "envPrefix": "SPOTTER",
@@ -18,27 +16,17 @@
     "[/\\\\]test-browser-spotter-{slot}"
   ],
   "checks": [
-    "node conformance/bin/paddock-conformance.mjs --app spotter --root apps/spotter --only C13 --paddock .",
-    "cd apps/spotter",
-    "node --test scripts/pin-chromium.test.mjs scripts/install-test-browser.test.mjs scripts/style-guard.test.mjs scripts/ci/check-icons.test.mjs",
-    "node scripts/ci/check-icons.mjs"
+    "node conformance/bin/paddock-conformance.mjs --app spotter --root apps/spotter --only C13 --paddock ."
   ],
-  "ui": [
-    "npm run build -w ui",
-    "cd apps/spotter/app",
-    "../../../dev audit npm",
-    "npx ng build",
-    "npx ng test --watch=false"
+  "rustChecks": [
+    "cd apps/spotter",
+    "cargo check --locked --lib --bins -p spotter-app"
+  ],
+  "hostRustChecks": [
+    "cd apps/spotter",
+    "cargo check --locked --lib --bins -p spotter-app"
   ],
   "graph": {
-    "tests": {
-      "vitest": [
-        "app/src/**/*.spec.ts"
-      ],
-      "helpers": [
-        "app/src/testing/**"
-      ]
-    },
     "smoke": {
       "phases": [
         "checks"

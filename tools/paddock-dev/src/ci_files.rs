@@ -1,6 +1,8 @@
 //! The one reader of the workflow and shared action files of a checkout (ER-22): the job checks, the gate register and the tests list them here.
 //! Gitea reads both spellings and every folder below (`ListWorkflows`, modules/actions/workflows.go, v28.5.0), so a list of its own that stops at
 //! the first folder or at `.yml` passes over a file that runs.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 use std::collections::BTreeMap;
 use std::path::Path;
 

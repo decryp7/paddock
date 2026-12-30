@@ -1,5 +1,5 @@
 //! C187: a function that deletes state does not also judge a process by a bare pid or a recorded start, and a lock file is not made by
-//! `create_new(true)` (rule 105, user decision 194, 2026-12-01; ER-11, ER-21, ER-33, ER-51; ADR NEW-owned-records, package
+//! `create_new(true)` (rule 105, user decision 194, 2026-12-01; ER-11, ER-21, ER-33, ER-51; ADR 0136, package
 //! P12). ER-21 class: **a free lock or a dead pid proves that the holder is gone, not that the state is disposable**. Eleven reproduced
 //! losses had one shape (docs/lessons.md, "State that only its owner's clean exit removes": Debrief's `sweep_scratch`, the browser profile
 //! sweep, the debrief-agent lock, the status row, the sccache start lock, the toolchain lock, the sockets, the tool holds,
@@ -30,8 +30,8 @@
 //! **Blind spot, by design (a lexical check, never a flow check):** the judgement or the name made in *another* function is not seen: a
 //! helper `fn owner_alive(..)` that wraps `sys.process(p)` and is called from the sweep is a missed site, a lock name held in a `const` or
 //! a parameter outside the function is a missed site, and a call under another name is a missed site. A finding is therefore a place to
-//! read, not a proof of a loss; a site that is right says so with a `Gone` comparison in the same function, never with a waiver. Macro
-//! bodies other than for the literals and the word `Gone` are not parsed.
+//! read, not a proof of a loss; a site that is right says so with a `Gone` comparison in the same function, never with a waiver. Of a
+//! macro's arguments only the literals and the word `Gone` are read: a delete or a judgement in `assert!`, `matches!` or `json!` is not seen.
 //!
 //! Cost per run: see docs/benchmarks.md, "C187 per run". A text prefilter parses only the files that hold one of the words. Justification
 //! (PRINCIPLES, one in, one out): it replaces no check; it is justified by the reproduced rows E1 to E3, E5 to E8, E10 and E11 (a delete
@@ -47,8 +47,7 @@ use paddock_repo_graph::model::os::is_test_file;
 use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::Visit;
 
-/// The rule field: the rule is `NEW-owned-records` until the train numbers it, so the field is 0 and the message names the rule.
-const RULE: u32 = 0;
+const RULE: u32 = 105;
 
 /// Calls that delete state.
 pub const DELETES: [&str; 3] = [concat!("remove_dir", "_all"), "remove_file", "safe_remove"];
@@ -226,6 +225,7 @@ impl Walk {
                     }
                 }
                 TokenTree::Literal(l) => {
+                    // conformance: dropped-error — a literal that is no string holds none
                     if let Ok(syn::Lit::Str(s)) = syn::parse_str::<syn::Lit>(&l.to_string())
                         && let Some(f) = self.frame()
                         && is_lock_name(&s.value())
@@ -372,16 +372,19 @@ impl<'ast> Visit<'ast> for Walk {
     }
 }
 
-/// The findings of one file's text, in source order. `test_file`: the whole file is test code. A file that does not parse has none.
-pub fn scan(text: &str, test_file: bool) -> Vec<Site> {
+/// The findings of one file's text, in source order. `test_file`: the whole file is test code.
+///
+/// # Errors
+/// The text is no Rust.
+pub fn scan(text: &str, test_file: bool) -> Result<Vec<Site>, syn::Error> {
     if test_file || !WORDS.iter().any(|w| text.contains(w)) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Ok(file) = syn::parse_file(text) else { return Vec::new() };
+    let file = syn::parse_file(text)?;
     let mut w = Walk::default();
     w.visit_file(&file);
     w.sites.sort_by_key(|s| s.line);
-    w.sites
+    Ok(w.sites)
 }
 
 /// The files whose text can hold production code.
@@ -459,7 +462,14 @@ impl Check for C187 {
         for f in ctx.files().iter().filter(|f| read(f)) {
             let Some(text) = ctx.read(f) else { continue };
             probes += 1;
-            for s in scan(&text, test_file(f)) {
+            let sites = match scan(&text, test_file(f)) {
+                Ok(found) => found,
+                Err(why) => {
+                    findings.push(Finding::no_rust("C187", RULE, f, &why));
+                    continue;
+                }
+            };
+            for s in sites {
                 let (message, fix) = match s.kind {
                     Kind::Delete => (
                         format!(

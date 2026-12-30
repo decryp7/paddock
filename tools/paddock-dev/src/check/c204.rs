@@ -3,26 +3,28 @@
 //! not be read was "not merged", a setting that could not be read "not set".
 //!
 //! Read: every `.rs` file of `tools/paddock-dev/src` but `git_ask.rs`, parsed with `syn`, without test code. A finding is the start of a
-//! command, written as an array, a `vec!` or `.arg(..)`:
+//! command, written as an array, a `vec!` or `.arg(..)`, in a macro's arguments too:
 //!
 //! - `merge-base`, `symbolic-ref` or `check-ignore`;
 //! - `rev-parse` with `--verify` or `--is-shallow-repository`, `config` with a `--get..`, and `cat-file` with `-e`.
 //!
 //! Options with a value before the command (`-C <dir>`, `-c <setting>`) are passed over, and `.arg(..).arg(..)` is read as one command.
 //!
-//! **Not seen, by design:** a command put together from variables, or with its option in another array or behind an `.args(..)`; other
-//! commands whose failure is dropped, such as `config --list`, `config <key>` or `rev-parse <name>` (nothing checks those here, a review looks
-//! there: C202 reads `crates/`); other crates: `crates/paddock-run` asks one such question of its own, because it is below this tool.
+//! **Not seen, by design:** `.arg(..)` in a macro whose arguments are no list of expressions (`matches!` with a guard, `json!`; an array there is
+//! seen); a command put together from variables, or with its option in another array or behind an `.args(..)`; other
+//! commands whose failure is dropped, such as `config --list`, `config <key>` or `rev-parse <name>` (C202 sees the forms that drop it, in the
+//! modules of the tool that are held; elsewhere a review looks); other crates: `crates/paddock-run` asks one such question of its own, because it is below this tool.
 //!
 //! One in, one out (PRINCIPLES): `Git::succeeds` and the product's use of `git_text`, which read each failure as a no, went with it.
 //! **Errors, blocking from day one** (ER-41), with no list of exceptions. Rust host only.
 
 use super::finding::Finding;
-use super::outcome::Outcome;
 use super::record::Precondition;
 use super::util::test_code::only_tests;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx};
 use paddock_repo_graph::model::os::is_test_file;
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 
@@ -81,6 +83,34 @@ impl Walk {
             self.lines.push(*line);
         }
     }
+
+    /// A macro's arguments: a list of expressions, else what stands in each of its brackets (`matches!` with a guard, `json!`). `array`: the
+    /// list itself may be a command.
+    fn arguments(&mut self, tokens: TokenStream, array: bool) {
+        let list = Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated.parse2(tokens.clone());
+        // conformance: dropped-error — what is no list of expressions is read bracket by bracket
+        let Ok(parts) = list else {
+            // A bracket behind a name or another group is an index, `t["base"]`; behind a word of the language it is a list, `in ["base"]`.
+            let mut indexes = false;
+            for token in tokens {
+                indexes = match token {
+                    TokenTree::Group(g) => {
+                        self.arguments(g.stream(), g.delimiter() == Delimiter::Bracket && !indexes);
+                        g.delimiter() != Delimiter::Brace
+                    }
+                    TokenTree::Ident(name) => syn::parse2::<syn::Ident>(TokenTree::Ident(name).into()).is_ok(),
+                    TokenTree::Punct(_) | TokenTree::Literal(_) => false,
+                };
+            }
+            return;
+        };
+        if array {
+            self.words(parts.iter());
+        }
+        for part in &parts {
+            self.visit_expr(part);
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for Walk {
@@ -132,14 +162,7 @@ impl<'ast> Visit<'ast> for Walk {
     }
 
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
-        if let Ok(parts) = m.parse_body_with(Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated) {
-            if m.path.is_ident("vec") {
-                self.words(parts.iter());
-            }
-            for part in &parts {
-                self.visit_expr(part);
-            }
-        }
+        self.arguments(m.tokens.clone(), m.path.is_ident("vec"));
     }
 }
 
@@ -209,12 +232,8 @@ impl Check for C204 {
                 owner = true;
                 continue;
             }
-            let not_read = |line: usize, why: &str| {
-                let message = format!("the file was not looked at: {why}");
-                Finding::error("C204", RULE, f, line, message, "Repair the file.").with_outcome(Outcome::NotMeasured)
-            };
             let Some(text) = ctx.read(f) else {
-                findings.push(not_read(1, "it can't be read"));
+                findings.push(Finding::not_looked_at("C204", RULE, f, 1, "it can't be read"));
                 continue;
             };
             probes += 1;
@@ -224,7 +243,7 @@ impl Check for C204 {
                         "this asks git a question that can end in \"no\" with words of its own, so a git that failed can be read as a no";
                     Finding::error("C204", RULE, f, line, message, FIX)
                 })),
-                Err(why) => findings.push(not_read(why.span().start().line, &why.to_string())),
+                Err(why) => findings.push(Finding::no_rust("C204", RULE, f, &why)),
             }
         }
         CheckOutput {

@@ -11,9 +11,10 @@
 //! any phase is certainly in the hash and an unrelated edit over-invalidates, the safe direction); a build script that reads a
 //! variable by a name built at run time is not seen.
 
-use super::World;
+use super::{Whole, World};
 use crate::input_hash::{Exec, toolchain};
 use paddock_cli::CliError;
+use paddock_env::{There, there};
 use paddock_repo_graph::model::glob;
 use paddock_repo_graph::model::hash::{HashInputs, build_script_vars, canonical, dependencies, files_of, read_set};
 use sha2::{Digest, Sha256};
@@ -35,8 +36,17 @@ pub struct NodeHash {
 pub struct Tree<'a> {
     /// The tracked files.
     pub files: &'a [String],
-    /// A tracked file's text at HEAD (`None`: absent).
-    pub text: &'a dyn Fn(&str) -> Option<String>,
+    /// A tracked file's text at HEAD (`None`: absent), or why it cannot be read.
+    pub text: &'a dyn Fn(&str) -> Result<Option<String>, String>,
+}
+
+/// [`Tree::text`] of the checkout at `root`.
+fn text_in(root: &Path) -> impl Fn(&str) -> Result<Option<String>, String> + '_ {
+    move |file| match there(std::fs::read_to_string(root.join(file))) {
+        There::Yes(text) => Ok(Some(text)),
+        There::No => Ok(None),
+        There::NotKnown(why) => Err(why.to_string()),
+    }
 }
 
 /// The folder a runner configuration file configures: its own folder, without the `.config` of nextest's.
@@ -126,6 +136,27 @@ pub struct HashEnv<'a> {
     pub os: &'a str,
 }
 
+/// The hashes of `nodes` in the checkout at `root`, with the environment of this process: the one way from a checkout to a hash. It takes
+/// a [`Whole`] model: from one with a hole a file that a node reads can be missing, and a change to it would keep the hash.
+pub fn of_checkout(
+    exec: &dyn Exec,
+    root: &Path,
+    world: &Whole,
+    os: &str,
+    nodes: &[String],
+) -> Result<BTreeMap<String, NodeHash>, CliError> {
+    let ctx = HashEnv {
+        env: &crate::process_env::env_text,
+        vars: &crate::process_env::env_pairs(),
+        os,
+    };
+    let tree = Tree {
+        files: &world.files,
+        text: &text_in(root),
+    };
+    node_hashes(exec, &ctx, root, world, &tree, nodes)
+}
+
 type Build<'a> = dyn Fn(&str, &BTreeMap<String, NodeHash>) -> (String, bool) + 'a;
 
 /// The hashes of `nodes` (and, inside them, their dependencies).
@@ -198,6 +229,18 @@ pub fn node_hashes(
         .filter_map(|f| lines.get(f))
         .map(|l| format!("{l}\n"))
         .collect();
+    // Every text that goes into a hash, read before the first one: a hash without a text that cannot be read would be that of another tree.
+    let mut texts: BTreeMap<String, String> = BTreeMap::new();
+    let scripts = needed.iter().flat_map(|n| dependencies(model, n).into_iter().chain([n.clone()]));
+    let scripts = scripts.filter_map(|n| n.strip_prefix("crate:").map(|dir| format!("{dir}/build.rs")));
+    for file in scripts.chain(contracts.iter().cloned()).collect::<BTreeSet<String>>() {
+        let read = (tree.text)(&file).map_err(|why| {
+            CliError::failure(format!(
+                "::error::input hash: {file} cannot be read: {why}. Next step: make it readable, then run this again."
+            ))
+        })?;
+        texts.extend(read.map(|text| (file, text)));
+    }
     let lines_of = |paths: &[String]| -> String { paths.iter().filter_map(|p| lines.get(p)).map(|l| format!("{l}\n")).collect() };
     let mut done: BTreeMap<String, NodeHash> = BTreeMap::new();
     // Dependencies first: a node's text holds the hashes of its direct dependencies; the order is by depth, a cycle is cut at the
@@ -252,8 +295,8 @@ pub fn node_hashes(
         for c in &crates {
             if let Some(dir) = c.strip_prefix("crate:") {
                 let script = format!("{dir}/build.rs");
-                if let Some(text) = (tree.text)(&script) {
-                    for name in build_script_vars(&text) {
+                if let Some(text) = texts.get(&script) {
+                    for name in build_script_vars(text) {
                         if let Some(v) = env(&name).filter(|v| !v.is_empty()) {
                             vars_set.insert(format!("{name}={v}"));
                         }
@@ -264,7 +307,11 @@ pub fn node_hashes(
         let cfgs = runner_configs_for(&configs, &files);
         let contract: Vec<String> = runner_configs_for(&contracts, &files)
             .iter()
-            .filter_map(|c| (tree.text)(c).map(|t| format!("{c}: {}", t.split_whitespace().collect::<Vec<_>>().join(" "))))
+            .filter_map(|c| {
+                texts
+                    .get(c)
+                    .map(|t| format!("{c}: {}", t.split_whitespace().collect::<Vec<_>>().join(" ")))
+            })
             .collect();
         let inputs = HashInputs {
             node: id.to_string(),
@@ -399,9 +446,9 @@ mod tests {
     fn hashes(r: &Run, ids: &[&str]) -> BTreeMap<String, NodeHash> {
         let w = world();
         let text = |f: &str| match f {
-            "crates/a/build.rs" => Some("println!(\"cargo:rerun-if-env-changed=PADDOCK_SETUP_PRODUCT\");".to_string()),
-            "crates/a/paddock.ci.json" => Some(r.contract.to_string()),
-            _ => None,
+            "crates/a/build.rs" => Ok(Some("println!(\"cargo:rerun-if-env-changed=PADDOCK_SETUP_PRODUCT\");".to_string())),
+            "crates/a/paddock.ci.json" => Ok(Some(r.contract.to_string())),
+            _ => Ok(None),
         };
         let tree = Tree {
             files: &w.files,
@@ -494,11 +541,68 @@ mod tests {
         assert_eq!((count("ls-tree"), count("status"), count("-vV")), (1, 1, 1), "{calls:?}");
     }
 
+    /// A hash without a text that is there would be the hash of another tree, and a pass stored for that one would be reused. Crate `a`
+    /// builds on `b`, so a script of `b` that cannot be read stops the hash of `a` too.
+    #[test]
+    fn a_text_that_cannot_be_read_stops_the_hash_and_a_missing_one_does_not() {
+        let (fake, w) = (Fake::new(), world().whole().unwrap());
+        let hash = |root: &std::path::Path| of_checkout(&fake, root, &w, "macos", &["crate:crates/a".to_string()]);
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(hash(tmp.path()).is_ok(), "control: no file is there");
+        for file in ["crates/a/build.rs", "crates/b/build.rs", "crates/a/paddock.ci.json"] {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(tmp.path().join(file).parent().unwrap()).unwrap();
+            std::fs::write(tmp.path().join(file), [0xff, 0xfe]).unwrap();
+            let e = hash(tmp.path()).unwrap_err().to_string();
+            assert!(e.contains(&format!("{file} cannot be read")) && e.contains("Next step"), "{e}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_variable_that_is_not_unicode_changes_the_hash_of_a_checkout() {
+        use std::os::unix::ffi::OsStringExt;
+        const NAME: &str = "PADDOCK_SETUP_PRODUCT";
+        const ROOT: &str = "PADDOCK_TEST_HASH_ROOT";
+        // This test starts itself, once for each value: the environment is the process's own.
+        if let Some(root) = std::env::var_os(ROOT) {
+            let node = "crate:crates/a".to_string();
+            let all = of_checkout(
+                &Fake::new(),
+                Path::new(&root),
+                &world().whole().unwrap(),
+                "macos",
+                std::slice::from_ref(&node),
+            )
+            .unwrap();
+            println!("hash={}", all[&node].hash);
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("crates/a")).unwrap();
+        let script = format!("println!(\"cargo:rerun-if-env-changed={NAME}\");");
+        std::fs::write(tmp.path().join("crates/a/build.rs"), script).unwrap();
+        let hash = |value: Option<&[u8]>| {
+            let me = "repo_model::hash::tests::a_variable_that_is_not_unicode_changes_the_hash_of_a_checkout";
+            let mut own = paddock_testkit::TestCommand::new("/bin/sh");
+            own.args(["-c", &crate::test_sleeper::this_test_alone(me)]).env(ROOT, tmp.path());
+            if let Some(value) = value {
+                own.env(NAME, std::ffi::OsString::from_vec(value.to_vec()));
+            }
+            let out = own.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout).into_owned();
+            let hash = said.lines().find_map(|l| l.split_once("hash=")).map(|(_, hash)| hash.to_string());
+            hash.unwrap_or_else(|| panic!("{said}{}", String::from_utf8_lossy(&out.stderr)))
+        };
+        let hashes = [None, Some(b"plain".as_slice()), Some(&[0xff]), Some(&[0xfe])].map(hash);
+        assert_eq!(hashes.iter().collect::<BTreeSet<_>>().len(), 4, "each its own: {hashes:?}");
+    }
+
     #[test]
     fn a_node_the_model_lacks_is_an_error_naming_it() {
         let fake = Fake::new();
         let w = world();
-        let text = |_: &str| None;
+        let text = |_: &str| Ok(None);
         let tree = Tree {
             files: &w.files,
             text: &text,

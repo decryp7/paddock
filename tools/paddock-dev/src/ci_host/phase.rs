@@ -9,11 +9,12 @@
 //! ended with the phase when it is abandoned. A file-system call that hangs is abandoned and the process ends with the step.
 
 use super::Step;
+use crate::fan_out::held;
 use paddock_env::{There, there};
 use paddock_proc::gone::{self, ThisMachine, wait_gone_on};
 use paddock_proc::{Leftover, OsSource, Presence, ProcessId, ProcessSource, Progress, STALL};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// The programs a phase runs, which its caller may have to give up on: a captured [`ToolCall`](crate::ci_tool::ToolCall)
@@ -104,7 +105,7 @@ impl Held {
     /// A program started: `id` is its identity, `None` when its start time could not be read.
     pub(crate) fn note(&self, id: Option<ProcessId>) {
         let ended_at_once = {
-            let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut s = held(&self.state);
             match id {
                 Some(id) if !s.closed => s.running.push(id),
                 Some(_) => {}
@@ -113,13 +114,14 @@ impl Held {
             s.closed
         };
         if let (true, Some(id)) = (ended_at_once, id) {
-            let _ = paddock_proc::kill_tree(id);
+            // `kill_tree` itself writes the warning about what it did not see end.
+            drop(paddock_proc::kill_tree(id));
         }
     }
 
     /// Whether the phase was given up, so a program of it did not end by itself.
     pub(crate) fn given_up(&self) -> bool {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).closed
+        held(&self.state).closed
     }
 
     /// Ends every program noted so far and every one noted later; returns once they are gone, however long the machine takes for it. Those
@@ -132,7 +134,7 @@ impl Held {
     fn end_all_on(&self, on: &impl Machine, say: &mut dyn FnMut(&str)) -> EndedAll {
         let began = on.now();
         let (running, unidentified) = {
-            let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut s = held(&self.state);
             s.closed = true;
             (std::mem::take(&mut s.running), s.unidentified)
         };
@@ -323,7 +325,13 @@ pub fn bounded_marked<T: Send + 'static>(
     f: impl FnOnce(Arc<Held>) -> Result<T, String> + Send + 'static,
 ) -> (Result<T, Phase>, bool) {
     if let Some(mark) = mark {
-        let _ = std::fs::remove_file(mark.file);
+        match there(std::fs::remove_file(mark.file)) {
+            There::Yes(()) | There::No => {}
+            There::NotKnown(why) => step.warn(format!(
+                "the mark {} of an earlier phase stays ({why}), so the time of '{label}' may count from it",
+                mark.file.display()
+            )),
+        }
     }
     let mut from = Instant::now();
     step.say(format!("{}: {label} ...", step.name));
@@ -331,7 +339,9 @@ pub fn bounded_marked<T: Send + 'static>(
     let held = Arc::new(Held::default());
     let mine = held.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(f(mine));
+        if tx.send(f(mine)).is_err() {
+            // The phase was given up, and its caller has said so: nobody waits for this answer any more.
+        }
     });
     let mut quiet = Quiet::new(limit);
     let mut seen = false;
@@ -926,5 +936,13 @@ mod tests {
             "these tests bound work with a phase from its start: use `bounded_marked` with a ClockMark (`hang_flow` in kept_clone.rs) so a \
              slow-starting stand-in cannot meet the limit, or add `// conformance: no-clock-mark - <reason>` inside the test: {bad:?}"
         );
+    }
+
+    /// A folder stands in the mark's place: it can't be removed as a file.
+    #[test]
+    fn a_mark_that_stays_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, _, said) = marked(dir.path(), HUNG_TEST_GENERAL_LIMIT, |_| Ok(()));
+        assert!(r.is_ok() && said.contains("of an earlier phase stays"), "{said}");
     }
 }

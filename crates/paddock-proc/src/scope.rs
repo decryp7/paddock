@@ -1154,14 +1154,11 @@ mod unix_tests {
         let mut text = String::new();
         let mut buf = [0u8; 4096];
         let grandchild = loop {
-            let pid = text
-                .find("CHILD:pid ")
-                .and_then(|i| text[i + 10..].split_once('\n'))
-                .map(|(pid, _)| pid.trim().to_owned());
-            if let Some(pid) = pid
+            let whole_lines = text.rfind('\n').map_or("", |end| &text[..end]);
+            if let Some(id) = crate::testchild::told_in(whole_lines)
                 && text.matches("testchild::helper_main").count() >= 2
             {
-                break pid;
+                break id.pid();
             }
             let n = out.read(&mut buf).unwrap();
             assert!(

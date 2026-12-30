@@ -3,23 +3,23 @@
 //! window's workspace applies its own copy (a project can carry a different one).
 
 use crate::activity::{domain_event, privacy, OpId};
+use crate::app::App;
 use crate::jobs::{JobKind, JobSpec};
 use crate::paths::WindowGrants;
 use crate::services::profile::ProfileFiles;
 use crate::windows::CurrentWindow;
-use crate::{err, AppState, CmdResult, State};
+use crate::{err, AppState, CmdResult};
 use debrief_core::{Profile, DEFAULT_PROFILE_TOML};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Runtime};
 
 #[cfg(test)]
 use crate::services::profile::{stamp_ms, PROFILE_FILE};
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ProfileDoc {
+pub struct ProfileDoc {
     pub name: String,
     pub path: Option<String>,
     pub toml: String,
@@ -40,7 +40,7 @@ impl ProfileDoc {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ProfileValidation {
+pub struct ProfileValidation {
     ok: bool,
     error: Option<String>,
     line: Option<usize>,
@@ -51,14 +51,12 @@ fn files(app_state: &AppState) -> ProfileFiles {
     ProfileFiles::new(app_state.profile_dir.clone())
 }
 
-#[tauri::command]
-pub(crate) async fn get_profile(state: CurrentWindow) -> CmdResult<ProfileDoc> {
+pub async fn get_profile(state: CurrentWindow) -> CmdResult<ProfileDoc> {
     Ok(state.profile_doc())
 }
 
 /// Parses and compiles a profile with the window's plugins (the store checks it again when it applies it).
-#[tauri::command]
-pub(crate) async fn validate_profile(state: CurrentWindow, toml: String) -> CmdResult<ProfileValidation> {
+pub async fn validate_profile(state: CurrentWindow, toml: String) -> CmdResult<ProfileValidation> {
     let win = state.arc().clone();
     crate::sync::blocking("validating the profile", move || Ok(validate(&win.host, &toml))).await
 }
@@ -82,21 +80,14 @@ pub(crate) fn validate(host: &crate::engine::Host, toml: &str) -> ProfileValidat
 /// and Cancel in the Jobs pane; returned at once). Only when the window's workspace has swapped to it
 /// is it saved as the active one (for new windows and the next start, the previous one kept in the
 /// history) and shown as the window's profile: a failed or cancelled apply changes nothing.
-#[tauri::command]
-pub(crate) async fn save_profile<R: Runtime>(
-    app: AppHandle<R>,
-    app_state: State<'_, AppState>,
-    state: CurrentWindow,
-    op: OpId,
-    toml: String,
-) -> CmdResult<u64> {
+pub async fn save_profile(app: App, app_state: &AppState, state: CurrentWindow, op: OpId, toml: String) -> CmdResult<u64> {
     // Never replace a working profile with one that does not compile.
     let profile = ProfileFiles::check(&state.host, &toml)?;
     let compiled = state.host.compile(profile.clone()).map_err(err)?;
     let name = profile.name.clone();
     domain_event("profile.saved", op.as_deref(), &[("Profile", &name)]);
     let spec = JobSpec::new(JobKind::Import, format!("Apply the profile {name}"));
-    let (files, win) = (files(&app_state), state.arc().clone());
+    let (files, win) = (files(app_state), state.arc().clone());
     let applied = profile.clone();
     crate::engine::import::start(
         &app,
@@ -119,20 +110,17 @@ pub(crate) async fn save_profile<R: Runtime>(
 }
 
 /// Previous profile versions, newest first: `[{ file, name, savedAt, savedAtMs }]`.
-#[tauri::command]
-pub(crate) async fn profile_history(app_state: State<'_, AppState>) -> CmdResult<Vec<Value>> {
-    Ok(files(&app_state).history())
+pub async fn profile_history(app_state: &AppState) -> CmdResult<Vec<Value>> {
+    Ok(files(app_state).history())
 }
 
 /// One previous version's text (not applied until saved again).
-#[tauri::command]
-pub(crate) async fn profile_version(app_state: State<'_, AppState>, file: String) -> CmdResult<ProfileDoc> {
-    files(&app_state).version(&file)
+pub async fn profile_version(app_state: &AppState, file: String) -> CmdResult<ProfileDoc> {
+    files(app_state).version(&file)
 }
 
 /// Reads a profile file chosen by the user (not applied until saved).
-#[tauri::command]
-pub(crate) async fn import_profile(grants: WindowGrants, path: String) -> CmdResult<ProfileDoc> {
+pub async fn import_profile(grants: WindowGrants, path: String) -> CmdResult<ProfileDoc> {
     let file = grants.read_file(&path, &["toml"])?;
     let toml = std::fs::read_to_string(file.path()).map_err(err)?;
     let profile = Profile::from_toml(&toml).map_err(|e| crate::CmdError::invalid(e.message).line(e.line))?;
@@ -144,8 +132,7 @@ pub(crate) async fn import_profile(grants: WindowGrants, path: String) -> CmdRes
 }
 
 /// Writes the profile text to a file the user chose; an existing file only with `overwrite`.
-#[tauri::command]
-pub(crate) async fn export_profile(grants: WindowGrants, op: OpId, path: String, toml: String, overwrite: Option<bool>) -> CmdResult<()> {
+pub async fn export_profile(grants: WindowGrants, op: OpId, path: String, toml: String, overwrite: Option<bool>) -> CmdResult<()> {
     let target = grants.write(&path, &["toml"])?;
     debrief_core::overwrite::check_overwrite(Path::new(&path), overwrite.unwrap_or(false))?;
     std::fs::write(target.path(), &toml).map_err(err)?;
@@ -169,7 +156,6 @@ mod tests {
     use crate::test_support::Json as _;
     use crate::test_support::Now as _;
     use crate::test_support::{block, main_window, test_app, TempDir};
-    use tauri::Manager;
 
     #[test]
     fn profiles_are_validated_saved_and_reloaded() {

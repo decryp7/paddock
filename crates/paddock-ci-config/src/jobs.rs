@@ -13,13 +13,11 @@ pub type Leg = BTreeMap<String, String>;
 
 /// The ci.yml job outputs that say whether a project runs: (output name, project id, plan key). The one table: the planner writes
 /// them, and [`model`] reads a job's `if:` through it to know which project the job runs for.
-pub const PROJECT_OUTPUTS: [(&str, &str, &str); 7] = [
+pub const PROJECT_OUTPUTS: [(&str, &str, &str); 5] = [
     ("crates", "crates", "crates"),
-    ("ui", "ui", "ui"),
     ("conformance", "conformance", "conformance"),
     ("c99", "c99", "c99"),
     ("tools", "tools", "tools"),
-    ("icons", "icons", "icons"),
     ("paddock_dev", "paddock-dev", "paddockDev"),
 ];
 
@@ -31,6 +29,9 @@ pub const APPS_PROJECT: &str = "apps";
 pub struct Declared {
     /// Per job id: the projects it runs for by choice, which no `if:` shows (`[ci.jobs]` of docs/repo-graph.toml).
     pub projects: BTreeMap<String, Vec<String>>,
+    /// The ids of the declared projects (`[[project]]` of docs/repo-graph.toml). The plan output of a project is its id with `_` for `-`, so a
+    /// new workspace needs no change here before ci.yml can ask for it.
+    pub project_ids: BTreeSet<String>,
     /// The local actions whose first step restores the dev tool before any `./dev` call (the edge reads the action files).
     pub tool_cache_actions: BTreeSet<String>,
 }
@@ -62,17 +63,18 @@ pub struct Job {
     /// The raw `if:` of the job (`None` when it has none: it is not gated by the plan, like the plan job itself). The planner evaluates
     /// it against the outputs it is about to emit to know which jobs the run has ([`expr::condition`]).
     pub condition: Option<String>,
-    /// Whether its `if:` reads the plan's `webkit` output: it runs only when the planner wants WebKit (a tag, the nightly, a manual ask).
-    pub reads_webkit: bool,
     /// Whether a step that restores the dev tool comes before the first step that runs `./dev`.
     pub tool_cache_before_first_dev: bool,
     /// Whether the job's first dev-tool cache use (the one that does the work: later uses in the job do nothing) is the producer, the
     /// one writer of the runner store and the Actions cache (`with: producer: "true"` on the dev-tool-cache step, or on a declared
     /// action that hands it on; user decision 109).
     pub tool_cache_producer: bool,
-    /// The projects it runs for: derived from the plan outputs its conditions read, plus the declared ones.
+    /// The projects it runs for: derived from the plan outputs its conditions read, plus the declared ones. Empty only where `reports` holds.
     pub projects: BTreeSet<String>,
-    /// Whether the job is optional: `continue-on-error: true` on the job itself, so its failure never fails the run. An optional job
+    /// Whether it only reports on the run as a whole ([`reports_on_the_run`]).
+    pub reports: bool,
+    /// Whether the job is optional: its failure never fails the run, because `continue-on-error: true` stands on it or it calls
+    /// [`PAGE_WORKFLOW`]. An optional job
     /// need not wait for the plan job (it reads no plan output) and no scope line expects it, so a run in which it was skipped,
     /// cancelled or never scheduled is complete (ADR 0126, decision 6).
     pub optional: bool,
@@ -117,6 +119,10 @@ impl JobModel {
 /// The local action that writes a job's result record (user decision 172, 2026-11-29): the last step of every graded job.
 pub const RESULT_RECORD_ACTION: &str = "job-record";
 
+/// The workflow that makes a run's page. Its one job may fail and says so itself: Gitea 29 starts no workflow whose calling job says it.
+/// A job that calls it is therefore optional ([`Job::optional`]).
+pub const PAGE_WORKFLOW: &str = "./.gitea/workflows/run-page.yml";
+
 /// The local action that restores the dev tool; a step that uses it counts as the restore whatever [`Declared`] says.
 const TOOL_CACHE_ACTION: &str = "dev-tool-cache";
 
@@ -125,8 +131,8 @@ const PLAN_OUTPUT: &str = "needs.plan.outputs.";
 
 /// What kind of output of the plan job a name is.
 enum Output {
-    /// A project flag of the plan (one of [`PROJECT_OUTPUTS`]): the project id.
-    Project(&'static str),
+    /// A project flag of the plan (one of [`PROJECT_OUTPUTS`], or of [`Declared::project_ids`]): the project id.
+    Project(String),
     /// An app output (`any_app`, `apps`, `any_bundle`): every app.
     Apps,
     /// An output that shapes legs, filters or the rerun and adds no project.
@@ -135,13 +141,16 @@ enum Output {
     Unknown,
 }
 
-fn classify(output: &str) -> Output {
+fn classify(output: &str, project_ids: &BTreeSet<String>) -> Output {
     if let Some((_, project, _)) = PROJECT_OUTPUTS.iter().find(|(name, _, _)| *name == output) {
-        return Output::Project(project);
+        return Output::Project(project.to_string());
+    }
+    if let Some(id) = project_ids.iter().find(|id| id.replace('-', "_") == output) {
+        return Output::Project(id.clone());
     }
     match output {
         "any_app" | "apps" | "any_bundle" => Output::Apps,
-        "rerun_jobs" | "webkit" | "selection" | "partial" | "dev_tool_hash" | "dev_tool_sha256" => {
+        "rerun_jobs" | "selection" | "partial" | "dev_tool_hash" | "dev_tool_sha256" => {
             Output::Shape
         }
         o if o.ends_with("_legs") || o.ends_with("_filter") => Output::Shape,
@@ -438,6 +447,7 @@ fn legs_of(id: &str, body: &Node) -> Result<Legs, Problem> {
 fn project_reads(
     job: &str,
     node: &Node,
+    project_ids: &BTreeSet<String>,
     projects: &mut BTreeSet<String>,
     problems: &mut Vec<Problem>,
 ) {
@@ -451,9 +461,9 @@ fn project_reads(
         return;
     };
     for output in outputs {
-        match classify(&output) {
+        match classify(&output, project_ids) {
             Output::Project(p) => {
-                projects.insert(p.to_string());
+                projects.insert(p);
             }
             Output::Apps => {
                 projects.insert(APPS_PROJECT.to_string());
@@ -462,10 +472,18 @@ fn project_reads(
             Output::Unknown => problems.push(problem(
                 Some(job),
                 node.line,
-                format!("the plan output `{output}` is neither a project output, an app output nor a known leg or filter output: add it to the model"),
+                format!("the plan output `{output}` is neither a project output, an app output nor a known leg or filter output: declare its project in docs/repo-graph.toml, or add it to the model"),
             )),
         }
     }
+}
+
+/// Whether the job `id` of `jobs` is one of the run itself: it needs every other job and is optional, so it can only report what they did. It
+/// runs for no project, and what it uses says nothing about what gates a change.
+pub fn reports_on_the_run(id: &str, body: &Node, jobs: &Node) -> bool {
+    let needs = text_list(body.get("needs"));
+    let mut others = jobs.entries().iter().filter(|(other, _)| other != id);
+    optional(body) && !needs.is_empty() && others.all(|(other, _)| needs.contains(other))
 }
 
 /// Builds the model of a workflow text; every problem is reported together (ER-33: what it cannot tell is never a pass).
@@ -484,15 +502,16 @@ pub fn model(workflow_text: &str, declared: &Declared) -> Result<JobModel, Vec<P
         let steps = body.get("steps").map(Node::items).unwrap_or_default();
         let mut projects: BTreeSet<String> = BTreeSet::new();
         if let Some(c) = body.get("if") {
-            project_reads(id, c, &mut projects, &mut problems);
+            project_reads(id, c, &declared.project_ids, &mut projects, &mut problems);
         }
         for step in steps {
             if let Some(c) = step.get("if") {
-                project_reads(id, c, &mut projects, &mut problems);
+                project_reads(id, c, &declared.project_ids, &mut projects, &mut problems);
             }
         }
         projects.extend(declared.projects.get(id).into_iter().flatten().cloned());
-        if projects.is_empty() {
+        let reports = reports_on_the_run(id, body, jobs_node);
+        if projects.is_empty() && !reports {
             problems.push(problem(
                 Some(id),
                 body.line,
@@ -510,14 +529,11 @@ pub fn model(workflow_text: &str, declared: &Declared) -> Result<JobModel, Vec<P
             needs: text_list(body.get("needs")),
             asks_rerun_jobs: asks_rerun_jobs(id, body.get_text("if")),
             condition: body.get_text("if").map(str::to_string),
-            reads_webkit: body
-                .get_text("if")
-                .and_then(reads)
-                .is_some_and(|outputs| outputs.iter().any(|o| o == "webkit")),
             tool_cache_before_first_dev: !restore_applies(body)
                 || tool_cache_before_first_dev(steps, declared),
             tool_cache_producer: tool_cache_producer(steps, declared),
             projects,
+            reports,
             optional: optional(body),
             result_record: result_record(steps),
         });
@@ -623,6 +639,10 @@ pub struct RunnerJob {
     pub step_uses: Vec<String>,
     /// Whether its failure never fails the run ([`Job::optional`]).
     pub optional: bool,
+    /// What it gives a reusable workflow (`with:`): the plain values, each as the file writes it.
+    pub with: BTreeMap<String, String>,
+    /// Whether it runs only under a condition (`if:`).
+    pub conditional: bool,
 }
 
 /// What starts a workflow (`on:`).
@@ -747,6 +767,14 @@ pub fn runner_jobs(workflow_text: &str) -> Result<Vec<RunnerJob>, Vec<Problem>> 
                     .iter()
                     .filter_map(|st| st.get_text("uses").map(str::to_string))
                     .collect(),
+                with: body
+                    .get("with")
+                    .map(Node::entries)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|(key, value)| Some((key.clone(), value.text()?.to_string())))
+                    .collect(),
+                conditional: body.get("if").is_some(),
             }
         })
         .collect())
@@ -755,6 +783,7 @@ pub fn runner_jobs(workflow_text: &str) -> Result<Vec<RunnerJob>, Vec<Problem>> 
 /// Whether a job is optional ([`Job::optional`]).
 fn optional(body: &Node) -> bool {
     body.get_text("continue-on-error") == Some("true")
+        || body.get_text("uses") == Some(PAGE_WORKFLOW)
 }
 
 /// [`render`] of a raw `name:` template.

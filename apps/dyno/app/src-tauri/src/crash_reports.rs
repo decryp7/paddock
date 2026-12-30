@@ -387,6 +387,25 @@ mod tests {
     }
 
     #[test]
+    fn the_start_looks_at_the_folders_on_a_thread_of_its_own() {
+        let _ = crate::logging::testlog::lines(); // installs the capture before anything is logged
+        let dir = paddock_testkit::private_tempdir().unwrap();
+        let label = "background-probe".to_string();
+        log_at_start_in_background(
+            vec![Folder {
+                label,
+                path: dir.path().to_path_buf(),
+            }],
+            0,
+        );
+        paddock_testkit::wait::wait_until("the folder was looked at", || {
+            crate::logging::testlog::lines()
+                .iter()
+                .any(|l| l.contains("crash reports: none in background-probe"))
+        });
+    }
+
+    #[test]
     fn the_start_logs_program_and_time_without_content_or_file_names_and_names_empty_folders() {
         let _ = crate::logging::testlog::lines(); // installs the capture before anything is logged
         let dir = paddock_testkit::private_tempdir().unwrap();

@@ -19,6 +19,7 @@
 //! probe at all (a 502 is not "the run list could not be read"), says so once per change of state, and answers `Pending` so the
 //! caller's `--max` still bounds the hold. The hold takes no capacity (ER-43): it is a poll every interval, with no slot, lock or
 //! queue entry.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::wait::{Clock, Outcome, Poll, Probe, wait_for};
 use paddock_ci_config::settings::PADDOCK_SCCACHE_BACKEND;
@@ -65,6 +66,7 @@ impl Reacher for CurlReach {
     fn reach(&mut self, url: &str) -> Reach {
         let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
         let mut cmd = paddock_proc::command("curl");
+        // clock: matter — how long one look takes; a server that is too slow for it is "down", and the wait looks again
         // `-q` first: no ~/.curlrc. No `--fail`: a 403 is an answer, and the status is what is asked for.
         cmd.args([
             "-q",
@@ -97,7 +99,7 @@ pub(crate) fn read_look(out: &paddock_proc::Output) -> Reach {
     let http = match out.stdout().text() {
         Ok(text) => text.trim().parse::<u16>().unwrap_or(0),
         Err(cut) if out.success() => return Reach::Down(cut.to_string()),
-        // curl failed, so its exit code and error output say why.
+        // conformance: dropped-error — curl failed, so its exit code and error output say why
         Err(_) => 0,
     };
     classify(out.success(), exit_code(out), http, &out.stderr().shown())
@@ -324,7 +326,7 @@ impl Probe for Held<'_, '_> {
             Err(e)
                 if !self.slow_said && {
                     let policy = self.inner.policy();
-                    policy.outage_bound.is_some() && !(policy.permanent)(e) && !(policy.few_looks)(e)
+                    policy.outlasts && !(policy.permanent)(e) && !(policy.few_looks)(e)
                 } =>
             {
                 self.slow_said = true;

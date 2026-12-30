@@ -1,14 +1,19 @@
-//! C202 (the shared crates do not throw the reason of a failure away): the host over fixture trees, each form red, each way out green, and
+//! C202 (the shared crates and the developer tool do not throw the reason of a failure away): the host over fixture trees, each form red, each way out green, and
 //! this working tree. Rust only: no JavaScript twin.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::check::{LIVE_STALL, repo_root};
+use super::check::{LIVE_STALL, live_base, repo_root, split_base_findings};
 use paddock_approvals::Stage;
-use paddock_dev::check::c202::{CONVERSIONS, Form, HELPERS, scan};
+use paddock_dev::check::c202::{CONFIG, CONVERSIONS, Form, HELPERS, scan};
 use paddock_dev::check::finding::Severity;
 use paddock_dev::check::outcome::Outcome;
 use paddock_dev::check::tree::Tree;
 use paddock_dev::check::{RunOptions, RunResult, registry, run_checks_at, run_checks_in_at};
 use std::path::Path;
+
+fn git(root: &Path, args: &[&str]) {
+    let out = paddock_dev::git_env::git().args(args).current_dir(root).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
 
 const HEAD: &str = "#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]\n";
 
@@ -53,7 +58,7 @@ fn sites(body: &str) -> Vec<(usize, Form, Option<String>)> {
 #[test]
 fn each_form_is_a_site_and_names_whose_result_it_was() {
     for (body, form, of) in [
-        ("std::fs::read(p).ok()", Form::Ok, Some("read")),
+        ("std::fs::read(p).ok()", Form::Ok, Some("fs::read")),
         ("Checkout::of(tree).ok()", Form::Ok, Some("of")),
         ("child.wait().ok();", Form::Ok, Some("wait")),
         ("a.and_then(Result::ok)", Form::Ok, None),
@@ -182,6 +187,67 @@ fn each_form_is_a_site_and_names_whose_result_it_was() {
         // A cause that was only logged, or changed, is still not in the answer.
         ("look().inspect_err(|e| log(e)).ok()", Form::Ok, Some("inspect_err")),
         ("look().map_err(|_| ()).ok()", Form::Ok, Some("map_err")),
+        // The name alone says nothing: another `new` may do more.
+        ("Store::new(at).ok()", Form::Ok, Some("new")),
+        // What could not be read of a folder is left out without a word.
+        ("for e in fs::read_dir(d)?.flatten() {}", Form::Listing, Some("read_dir")),
+        (
+            "for e in d.read_dir().into_iter().flatten().flatten() {}",
+            Form::Listing,
+            Some("read_dir"),
+        ),
+        (
+            "dirs.iter().flat_map(|d| fs::read_dir(d)).flatten()",
+            Form::Listing,
+            Some("read_dir"),
+        ),
+        (
+            "let all = fs::read_dir(d)?; for e in all.flatten() {}",
+            Form::Listing,
+            Some("read_dir"),
+        ),
+        (
+            "let mut all = d.read_dir()?; all.by_ref().flatten()",
+            Form::Listing,
+            Some("read_dir"),
+        ),
+        (
+            "let all = match fs::read_dir(d) { Ok(all) => all, Err(why) => return say(why) }; all.flatten()",
+            Form::Listing,
+            Some("read_dir"),
+        ),
+        (
+            "match fs::read_dir(d) { Ok(all) => all.flatten(), Err(why) => return say(why) }",
+            Form::Listing,
+            Some("read_dir"),
+        ),
+        (
+            "if let There::Yes(all) = there(fs::read_dir(d)) { all.flatten() }",
+            Form::Listing,
+            Some("read_dir"),
+        ),
+        // "It isn't there" for every other error too.
+        (
+            "for e in crate::look::listing(d).into_iter().flatten() {}",
+            Form::Listing,
+            Some("listing"),
+        ),
+        ("let all = listing(d)?; all.iter().flatten()", Form::Listing, Some("read_dir")),
+        (
+            "fs::read_dir(d).into_iter().flat_map(|l| l.flatten())",
+            Form::Listing,
+            Some("read_dir"),
+        ),
+        ("fs::read_dir(d).map(|l| l.flatten().count())", Form::Listing, Some("read_dir")),
+        ("d.metadata().is_ok()", Form::Asked, Some("metadata")),
+        ("d.symlink_metadata().is_err()", Form::Asked, Some("symlink_metadata")),
+        ("fs::read_dir(d).is_ok()", Form::Asked, Some("read_dir")),
+        ("fs::read_link(d).is_ok()", Form::Asked, Some("read_link")),
+        ("std::fs::read(d).is_err()", Form::Asked, Some("fs::read")),
+        ("look::listing(d).is_ok()", Form::Asked, Some("listing")),
+        ("look::written(&m).is_err()", Form::Asked, Some("written")),
+        ("fs::read_to_string(d).map(f).is_ok()", Form::Asked, Some("read_to_string")),
+        ("d.try_exists().is_ok()", Form::Asked, Some("try_exists")),
     ] {
         assert_eq!(sites(body), [(2, form, of.map(String::from))], "{body}");
     }
@@ -242,6 +308,21 @@ fn a_conversion_a_borrow_and_the_error_itself_pass() {
         "let a = Err(why);",
         "say!(Err(why));",
         "match x { Some(_) | None => 1 }",
+        "Regex::new(p).ok()",
+        "regex::Regex::new(p).ok()",
+        "let Ok(m) = syn::parse2::<syn::Meta>(ts) else { return };",
+        "let Ok(n) = n.try_into() else { return };",
+        "maybe.flatten()",
+        "ws.read().is_ok()",
+        "stream.read(&mut b).is_err()",
+        "all.map(|l| l.flatten())",
+        "let l = fs::read_dir(d)?; all.map(|l| l.flatten())",
+        "all.iter().map(f).flatten()",
+        "for e in fs::read_dir(d)? { e?; }",
+        "let all = fs::read_dir(d)?; let all = maybe(); all.flatten()",
+        "let held = d.metadata(); held.is_ok()",
+        "child.wait().is_ok()",
+        "fs::write(d, b).is_err()",
     ] {
         assert_eq!(sites(body), [], "{body}");
     }
@@ -251,7 +332,12 @@ fn a_conversion_a_borrow_and_the_error_itself_pass() {
 #[test]
 fn a_call_that_is_not_on_the_list_is_refused() {
     for (name, why) in CONVERSIONS {
-        assert_eq!(sites(&format!("x.{name}().ok()")), [], "{name}");
+        let call = if name.contains("::") {
+            format!("{name}(x)")
+        } else {
+            format!("x.{name}()")
+        };
+        assert_eq!(sites(&format!("{call}.ok()")), [], "{name}");
         assert!(why.len() > 20, "{name}");
     }
     assert_eq!(sites("x.parsed().ok()").len(), 1);
@@ -289,7 +375,7 @@ fn red(files: &[(&str, &str)], stage: Stage) -> Vec<String> {
     found.into_iter().map(|f| format!("{}:{} {}", f.file, f.line, f.message)).collect()
 }
 
-const STAGES: [Stage; 3] = [Stage::BranchPush, Stage::MemberGate, Stage::Landing];
+const STAGES: [Stage; 3] = [Stage::BranchPush, Stage::Trial, Stage::Landing];
 
 /// One finding with the number of its places, on a branch as at a landing.
 #[test]
@@ -408,6 +494,177 @@ fn tests_and_their_helpers_are_not_read_and_everything_else_is() {
             "crates/a/src/testing_of_tyres.rs"
         ]
     );
+}
+
+/// A listing belongs to the function that made it.
+#[test]
+fn a_name_of_another_function_is_no_listing() {
+    let text = "fn a() {\n    let all = fs::read_dir(d)?;\n}\nfn b() {\n    all.flatten();\n}\n";
+    assert_eq!(scan(text).unwrap(), []);
+}
+
+const TOOL: &str = "tools/paddock-dev/src";
+
+/// The findings of a tool with these modules, each as its file from `src/` and its text, beside the list of those that are not held.
+fn of_the_tool(modules: &[(&str, &str)], list: Option<&str>) -> Vec<(String, usize, String)> {
+    let mut files: Vec<(String, &str)> = modules.iter().map(|(f, text)| (format!("{TOOL}/{f}"), *text)).collect();
+    files.extend(list.map(|text| (CONFIG.to_string(), text)));
+    found(&files.iter().map(|(f, text)| (f.as_str(), *text)).collect::<Vec<_>>())
+}
+
+/// Held and not held modules, against the list.
+#[test]
+fn the_modules_that_are_not_held_are_those_that_the_list_names() {
+    let (good, bad) = (format!("{HEAD}fn f() {{}}\n"), "fn f() {\n    look().ok();\n}\n");
+    let dropped = format!("{HEAD}{bad}");
+    let two = [
+        ("a.rs", good.as_str()),
+        ("b/mod.rs", bad),
+        ("b/part.rs", bad),
+        ("lib.rs", "mod a;\nmod b;\n"),
+    ];
+    assert_eq!(
+        of_the_tool(&two, Some("not_held = [\"b\", \"lib\"]\n")),
+        [],
+        "what is not held is only named"
+    );
+    let new = "that are not held and don't stand here, so they are new, renamed or lost their line: ";
+    let done = "that stand here and are held or gone: ";
+    let red = |list: Option<&str>| {
+        let got = of_the_tool(&two, list);
+        assert!(got.iter().all(|f| f.0 == CONFIG), "{list:?}: {got:?}");
+        got.into_iter().map(|f| f.2).collect::<Vec<_>>()
+    };
+    let ends = |list: Option<&str>, says: &[String]| {
+        let got = red(list);
+        let same = got.len() == says.len() && got.iter().zip(says).all(|(got, says)| got.ends_with(says));
+        assert!(same, "{list:?}: {got:?}");
+    };
+    // Only the names that are wrong are said, never all.
+    ends(Some("not_held = [\"lib\"]\n"), &[format!("{new}b")]);
+    ends(None, &[format!("{new}b, lib")]);
+    ends(Some("not_held = [\"a\", \"b\", \"gone\", \"lib\"]\n"), &[format!("{done}a, gone")]);
+    // One goes and another one comes: a number would stay right.
+    ends(Some("not_held = [\"a\", \"lib\"]\n"), &[format!("{new}b"), format!("{done}a")]);
+    for (list, says) in [
+        ("not_held = 2\n", "it lacks the list"),
+        ("not_held = [\"lib\", \"b\"]\n", "`b` stands behind `lib`"),
+        ("not_held = [\"b\", \"b\"]\n", "`b` stands behind `b`"),
+        ("held = []\n", "nothing here is called `held`"),
+        ("not_held = \n", "is not known"),
+    ] {
+        let got = red(Some(list));
+        assert!(got.len() == 1 && got[0].contains(says), "{list:?}: {got:?}");
+    }
+    // The mark stands at the head of the module's own file, nowhere below it.
+    let below = [("a/mod.rs", bad), ("a/part.rs", dropped.as_str())];
+    assert_eq!(of_the_tool(&below, Some("not_held = [\"a\"]\n")), []);
+    let held = [
+        ("a/mod.rs", good.as_str()),
+        ("a/part.rs", bad),
+        ("b.rs", good.as_str()),
+        ("b/part/deep.rs", bad),
+    ];
+    let got: Vec<(String, usize)> = of_the_tool(&held, Some("not_held = []\n"))
+        .into_iter()
+        .map(|f| (f.0, f.1))
+        .collect();
+    assert_eq!(got, [(format!("{TOOL}/a/part.rs"), 2), (format!("{TOOL}/b/part/deep.rs"), 2)]);
+    // Without its own file nobody knows whether it is held.
+    let headless = of_the_tool(&[("a/part.rs", "fn f() {}\n")], Some("not_held = []\n"));
+    assert!(
+        headless.len() == 1 && headless[0].2.contains("this module is held is not known"),
+        "{headless:?}"
+    );
+    // The whole mark taken back.
+    let lifted = format!("{HEAD}#![allow(clippy::let_underscore_must_use, reason = \"nobody waits\")]\nfn f() {{}}\n");
+    let got = of_the_tool(&[("a.rs", &lifted)], Some("not_held = []\n"));
+    assert!(
+        got.len() == 1 && got[0].1 == 2 && got[0].2.contains("for the whole module"),
+        "{got:?}"
+    );
+}
+
+/// The list of a commit is compared with the one before it: it gets no new name, also when another one goes.
+#[test]
+fn the_list_never_gets_a_new_name() {
+    let list = |names: &[&str]| format!("not_held = {names:?}\n");
+    for (before, red) in [
+        (None, Some("lacks where this branch began: a, b")),
+        (Some(vec!["a"]), Some("lacks where this branch began: b")),
+        (Some(vec!["a", "gone"]), Some("lacks where this branch began: b")),
+        (Some(vec!["a", "b"]), None),
+        (Some(vec!["a", "b", "c"]), None),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let to = d.path().join(rel);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::write(to, text).unwrap();
+        };
+        let commit = || {
+            git(d.path(), &["add", "."]);
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+            git(d.path(), &[&who[..], &["commit", "-q", "-m", "x"]].concat());
+        };
+        git(d.path(), &["init", "-q", "-b", "main"]);
+        write("a.md", "");
+        if let Some(names) = &before {
+            write(CONFIG, &list(names));
+        }
+        commit();
+        write(CONFIG, &list(&["a", "b"]));
+        for m in ["a", "b"] {
+            write(&format!("{TOOL}/{m}.rs"), "fn f() {}\n");
+        }
+        commit();
+        let mut o = options(d.path(), "fixture");
+        o.base_ref = Some("main".into());
+        let r = run_checks_at(&o, &registry(), Stage::Landing).unwrap();
+        let got: Vec<&str> = r.findings.iter().map(|f| f.message.as_str()).collect();
+        match red {
+            None => assert_eq!(got, [] as [&str; 0], "{before:?}"),
+            Some(says) => assert!(got.len() == 1 && got[0].contains(says), "{before:?}: {got:?}"),
+        }
+    }
+}
+
+/// A list that is there and can't be read (a folder in its place, for root too) is not an empty one: that is "not measured", no finding.
+#[test]
+fn a_list_that_cannot_be_read_is_not_measured() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join(CONFIG)).unwrap();
+    std::fs::create_dir_all(d.path().join(TOOL)).unwrap();
+    std::fs::write(d.path().join(TOOL).join("a.rs"), "fn f() {}\n").unwrap();
+    assert!(std::fs::read(d.path().join(CONFIG)).is_err(), "the look fails here");
+    let r = run_checks_at(&options(d.path(), "fixture"), &registry(), Stage::Landing).unwrap();
+    let said: Vec<_> = r.findings.iter().map(|f| (f.message.as_str(), f.outcome)).collect();
+    assert!(
+        matches!(said[..], [(says, Some(Outcome::NotMeasured))] if says.ends_with("is not known: the file can't be read")),
+        "{said:?}"
+    );
+}
+
+/// Asked for one file of the tool, or for the list alone, the check still counts every module.
+#[test]
+fn a_run_over_some_files_counts_every_module() {
+    let d = tempfile::tempdir().unwrap();
+    for (rel, text) in [
+        (format!("{TOOL}/a.rs"), format!("{HEAD}fn f() {{}}\n")),
+        (format!("{TOOL}/b.rs"), "fn f() {}\n".into()),
+        (CONFIG.into(), "not_held = []\n".into()),
+        ("crates/a/src/lib.rs".into(), format!("{HEAD}fn f() {{}}\n")),
+    ] {
+        let to = d.path().join(rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    for (file, red) in [(format!("{TOOL}/a.rs"), 1), (CONFIG.into(), 1), ("crates/a/src/lib.rs".into(), 0)] {
+        let mut some = options(d.path(), "fixture");
+        some.files = Some(vec![file.clone()]);
+        let run = run_checks_at(&some, &registry(), Stage::Landing).unwrap();
+        assert_eq!(run.findings.len(), red, "{file}: {:?}", run.findings);
+    }
 }
 
 /// A file that was not looked at is named, never passed over.
@@ -614,23 +871,63 @@ fn every_named_helper_is_there() {
     }
 }
 
-/// Every crate of this working tree denies the lint and drops no error without its reason.
+/// The check over this working tree.
+fn live() -> RunResult {
+    let root = repo_root();
+    paddock_testkit::guarded("C202 over the live tree", LIVE_STALL, move |progress| {
+        let tree = Tree::open(&root).with_progress(move || progress.tick());
+        let mut opts = options(&root, "paddock");
+        opts.base_ref = Some(live_base(&root));
+        run_checks_in_at(&tree, &opts, &registry(), Stage::BranchPush).unwrap()
+    })
+}
+
+/// The positive control on the real modules: with one dropped error in it, each that is held is red, and without its mark each one is counted.
+#[test]
+fn live_c202_every_held_module_of_the_tool_is_red_with_one_dropped_error() {
+    let src = repo_root().join(TOOL);
+    let mut heads = Vec::new();
+    for entry in std::fs::read_dir(&src).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        let file = if entry.file_type().unwrap().is_dir() {
+            format!("{name}/mod.rs")
+        } else {
+            name
+        };
+        match std::fs::read_to_string(src.join(&file)) {
+            Ok(text) => heads.push((file, text)),
+            // `<name>.rs` beside `<name>/` is the head then.
+            Err(why) => assert_eq!(why.kind(), std::io::ErrorKind::NotFound, "{file}"),
+        }
+    }
+    let held: Vec<&(String, String)> = heads.iter().filter(|(_, text)| text.contains(HEAD.trim_end())).collect();
+    println!("{} of {} files at the top of the tool have the mark", held.len(), heads.len());
+    assert!(!held.is_empty() && heads.len() > 100, "{} of {}", held.len(), heads.len());
+    for (file, text) in held {
+        let planted = format!("{text}\nfn planted() {{\n    look().ok();\n}}\n");
+        let line = planted.lines().count() - 1;
+        let red = of_the_tool(&[(file, &planted)], Some("not_held = []\n"));
+        assert!(red.iter().any(|f| f.0.ends_with(file) && f.1 == line), "{file}: {red:?}");
+        let unmarked = text.replace(HEAD.trim_end(), "");
+        let red = of_the_tool(&[(file, &unmarked)], Some("not_held = []\n"));
+        assert!(
+            red.iter().any(|f| f.0 == CONFIG && f.2.contains("lost their line: ")),
+            "{file}: {red:?}"
+        );
+    }
+}
+
+/// Every crate of this working tree denies the lint, the modules of the tool that the list leaves out do, and none of them drops an error
+/// without its reason.
 #[test]
 fn live_c202_no_crate_has_a_finding() {
-    let root = repo_root();
-    let r = paddock_testkit::guarded("C202 over the live tree", LIVE_STALL, {
-        let root = root.clone();
-        move |progress| {
-            let tree = Tree::open(&root).with_progress(move || progress.tick());
-            run_checks_in_at(&tree, &options(&root, "paddock"), &registry(), Stage::BranchPush).unwrap()
-        }
-    });
+    let r = live();
     let record = &r.runs.iter().find(|x| x.record.check == "C202").expect("a run record").record;
     assert!(record.control, "the control found its planted places");
     assert!(record.probes > 500, "only {} files were read", record.probes);
-    for f in &r.findings {
-        println!("C202 {}:{}: {}", f.file, f.line, f.message);
-    }
-    let left = r.findings.iter().filter(|f| f.inline_waiver.is_none()).count();
-    assert_eq!((r.errors(), left), (0, 0), "{:?}", r.findings);
+    // A shallow checkout has no base to compare the number with, and says so.
+    let own = split_base_findings(&r).1;
+    let left: Vec<_> = own.iter().filter(|f| f.inline_waiver.is_none()).collect();
+    assert!(left.is_empty(), "{left:?}");
 }

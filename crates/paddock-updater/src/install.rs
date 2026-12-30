@@ -4,7 +4,7 @@
 //!
 //! The core is pure: the elevated start, the check of the downloaded file's path, the sentences of `paddock-setup`'s exit codes
 //! and the installer lock are ports ([`Elevator`], [`SetupContract`], [`InstallerLock`]). The adapter's Windows implementation
-//! of the first is `tauri::native::ShellElevator`; the app supplies the other two from `paddock-setup`, which depends on this
+//! of the first is `crate::ShellElevator`; the app supplies the other two from `paddock-setup`, which depends on this
 //! crate (for the signature check) and so cannot be used here.
 
 use crate::error::UpdateError;
@@ -16,7 +16,6 @@ use std::time::Duration;
 
 /// Where the app is installed, declared by the app in its composition (ADR 0037).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum InstallScope {
     /// For the account that installed it (every other platform, and Windows apps not yet per machine).
@@ -28,7 +27,6 @@ pub enum InstallScope {
 
 /// What the Updates UI needs to know about installing, with the texts to show.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct InstallInfo {
     pub scope: InstallScope,
@@ -283,12 +281,7 @@ pub fn on_worker_thread<T: Send + 'static>(
 }
 
 fn log_line(line: String) {
-    // The core has no logger of its own: the line is logged when the adapter (the `tauri` feature, which has `log`) is built, and
-    // dropped otherwise.
-    #[cfg(feature = "tauri")]
     log::info!("{line}");
-    #[cfg(not(feature = "tauri"))]
-    let _ = line;
 }
 
 #[cfg(test)]
@@ -561,5 +554,25 @@ mod tests {
     fn a_panic_on_the_worker_is_a_failure_not_a_second_panic() {
         let e = on_worker_thread::<()>("paddock-elevate", || panic!("boom")).unwrap_err();
         assert!(e.contains("stopped"), "{e}");
+    }
+
+    #[test]
+    fn every_hand_off_with_raised_rights_is_in_the_log_with_its_outcome_in_every_build() {
+        let manifest = serde_json::json!({});
+        for (outcome, said) in [
+            (ElevatedOutcome::Exited(0), "exit 0"),
+            (ElevatedOutcome::Declined, "declined"),
+            (ElevatedOutcome::StillRunning, "still running"),
+            (ElevatedOutcome::Failed("error 5".into()), "error 5"),
+        ] {
+            let (h, _) = handoff(outcome);
+            // Every outcome but the first is an error too, and other tests judge that.
+            let (_, lines) = crate::kept_log::lines_of(|| {
+                h.install(&package(Path::new(r"C:\u\a.exe"), &manifest), true)
+            });
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            assert!(lines[0].contains("version 1.2.0"), "{lines:?}");
+            assert!(lines[1].contains(said), "{lines:?}");
+        }
     }
 }

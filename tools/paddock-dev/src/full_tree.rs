@@ -3,6 +3,7 @@
 //! It looks at the paths, never at the `core.sparseCheckout` key: the host kept clones of CI (lean and bundle profiles,
 //! `dev ci kept-clone`) set that key with a non-cone pattern and still have `tools/`, `conformance/` and `.gitea/`, so the key says
 //! nothing about what a test needs.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_env::{There, there};
 use std::path::Path;

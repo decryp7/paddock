@@ -29,10 +29,23 @@ defaults:
     working-directory: apps/debrief
 
 jobs:
-  # A scheduled run ends early while a train's dispatch run is in CI (./dev ci schedule-skip; ADR 0093 amendment 2026-11-12).
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs: [gate, fuzz]
+    if: always()
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+  # A scheduled run ends early while a landing's dispatch run is in CI (./dev ci schedule-skip; ADR 0093 amendment 2026-11-12).
   # Only scheduled runs have it; the jobs below run when it was skipped (any other event) or said run, never when it failed or was cancelled.
   gate:
-    name: gate (no train in CI?)
+    name: gate (no landing in CI?)
     if: github.event_name == 'schedule'
     permissions:
       contents: read
@@ -49,7 +62,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - id: train
+      - id: landing
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: debrief-fuzz.yml
@@ -58,7 +71,7 @@ jobs:
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
       - id: decide
         env:
-          SKIP: ${{ steps.train.outputs.skip }}
+          SKIP: ${{ steps.landing.outputs.skip }}
         run: if [ "$SKIP" = true ]; then echo "run=false" >> "$GITHUB_OUTPUT"; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
 
   # Six shards of up to nine targets instead of one job per target: each shard compiles the fuzz workspace once

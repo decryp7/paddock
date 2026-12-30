@@ -7,7 +7,10 @@ faced are addressed across all apps"); rule 40 applies: a class that recurs gets
 Sources: [lessons.md](lessons.md), [rules.md](rules.md) (40 rules), each app's `docs/suite-lessons.md` and `AGENTS.md`, the
 owner's notes (memory and briefs), and `git log main` of Debrief (213 fix/ci commits), Pitcrew (35), Pitwall (23), Spotter (23)
 and Dyno (28). The per-app results are in [audits/](audits/); the shared check that closes most gaps is proposed in
-[conformance-proposal.md](conformance-proposal.md) (check ids `C01` to `C27` below refer to it).
+[conformance-proposal.md](conformance-proposal.md) (check ids `C01` to `C27` below refer to it). C07, C08 and the scripts
+that built, checked and published the installers (`check-bundle.sh`, `tauri-bundle.sh`, `macos-verify-bundle.sh`, `publish.mjs`,
+`latest-json.mjs`) went with the web apps' release workflows (roadmap 1706). Where a row below calls one of them today's check, nothing
+checks it now; the bundler and the release job of the GPUI apps bring back what they checked (roadmap 1597).
 
 ## How to read the tables
 
@@ -31,7 +34,7 @@ and Dyno (28). The per-app results are in [audits/](audits/); the shared check t
 | B05 | Tauri build fails per target (`macos-private-api`) | Feature list and `macOSPrivateApi` must agree | lessons | **S** `C12` (config consistency). proposed |
 | B06 | Frameless window cannot be moved | Missing `core:window:allow-start-dragging` | lessons | **A** unit test on the capability (Pitcrew); Dyno `check-capabilities.mjs`. `C12`. partial |
 | B07 | Sidecar cannot find its native library | No rpath (`@executable_path/../Resources/lib`, `$ORIGIN`) or a build-dir rpath | lessons | **A** Dyno `check-bundle.sh` (reads every Mach-O/ELF rpath). `C05`. partial |
-| B08 | Blank app icon (Pitwall 1.0.0: art covered 10% of the canvas) | Placeholder icon shipped | rule 25; lessons: Releasing | **A** `check-icons.mjs` (Debrief, Pitwall, Spotter; missing in Pitcrew and Dyno). `C03`. partial |
+| B08 | Blank app icon (Pitwall 1.0.0: art covered 10% of the canvas) | Placeholder icon shipped | rule 25; lessons: Releasing | nothing since roadmap 1706 (`check-icons.mjs` of Debrief, Pitwall and Spotter went with the web apps). `C03`. proposed |
 | B09 | Bundle fails with base64 "Invalid symbol 10" | Trailing newline in `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_UPDATER_PUBKEY` | rule 25 | **A** strip step in Debrief, Pitwall (`tauri-bundle.sh`), Spotter, Dyno; **missing in Pitcrew**. `C06`. partial |
 | B10 | A release built from a `[skip ci]` commit, never verified | Gitea skips the tag run for such commits; docs-only skips hide broken code | rule 9; lessons: Releasing | **S** `C07` tag preflight refuses a tag whose commit is `[skip ci]` or has no green full run. Today only `needs:` in the release job (all apps except Pitwall's separate `release.yml`). partial |
 | B11 | A fix exists but the next release ships without it (Debrief: 86 commits incl. the macOS fix only on `fix/macos-store-and-dialogs`, main is already "1.0.2") | Fix lives on a side branch; the version bump lands on main first | new lesson (below) | **S** `C07`: preflight fails when a `fix/*` or `release/*` branch has commits newer than the last tag and not in main, unless listed in `docs/release-waivers.md`. proposed |
@@ -86,7 +89,7 @@ and Dyno (28). The per-app results are in [audits/](audits/); the shared check t
 | U02 | Three notifications for one failure; "X not running" pointing at the page it is shown on | No single notification/health model | rules 19, 40 | **ADR 0010**. ADR |
 | U03 | Each layout fix squeezes the next pane (AI pane 180 px, one-letter titles) | No declared min/preferred sizes | rules 18, 40 | **ADR 0011**. ADR |
 | U04 | Overflow/clipping at narrow widths; paths cut at the end | Viewport media queries; no truncation rule | rule 18 | **A** Debrief overflow e2e; container queries: Debrief 6 files, Dyno 4, Pitwall 2, Pitcrew/Spotter 0. **S** `paddock-ui` truncation component + `C11`. partial |
-| U05 | Suite UI mistakes repeated in all apps (filled button per row, cards for tables, mono headings, native selects) | Standard lived in a brief | ui-review-2 patterns (20 rules) | **A** Debrief `lint-styles`, Spotter `style-guard`, units/count guard. **S** `paddock-ui` components + stylelint/ESLint rules (proposed, `C09`); the rest **R** (design review) |
+| U05 | Suite UI mistakes repeated in all apps (filled button per row, cards for tables, mono headings, native selects) | Standard lived in a brief | ui-review-2 patterns (20 rules) | **A** Spotter `style-guard`, units/count guard. **S** `paddock-ui` components + stylelint/ESLint rules (proposed, `C09`); the rest **R** (design review) |
 | U06 | Search cannot find an identifier written differently | Tokenisation | rule 20 | **A** Debrief tests; **R** elsewhere (Pitwall/Spotter/Dyno search boxes). |
 | U07 | Skeleton waits forever; failed load shows "No watches yet" | No request status union | rules 30, 38 | **S** `withRequestStatus` in `paddock-ui` (not yet built; 35 `loading:` flags in Debrief). `C09`. proposed |
 | U08 | Mock backend hides a feature that does not work (pasted sources, version `0.1.0`) | Mock drifts from the engine | AGENTS "The mock backend" | **A** Debrief mock derives version from the changelog; others hard-code. `C16`, `C19b`. partial |
@@ -115,6 +118,8 @@ and Dyno (28). The per-app results are in [audits/](audits/); the shared check t
 | T16 | Time-dependent tests (live tail, throttles, watchers) flaky | Real clocks | test-architecture-after-v1 | **S** `paddock-jobs::clock`; Angular fake clock (Debrief 43 files). partial |
 
 ## 6. Angular and SignalStore (rules 27-39)
+
+Of these rules only 28, 30, 34, 35 and 39 are left (decision of 30 December 2026, roadmap 1959).
 
 | ID | Symptom | Root cause | Rule | Enforcement |
 |---|---|---|---|---|

@@ -12,6 +12,15 @@ use std::time::Duration;
 
 /// Warn below this much free space (GiB).
 pub const DEFAULT_WARN_GIB: u64 = declared_default(PADDOCK_DISK_WARN_GIB);
+/// The free space, in bytes, under which `./dev disk check` refuses. Below the same level a CI job
+/// first empties the idle slots and then its own (`ci_isolation/slotflow.rs`, `make_room`).
+pub fn refuse_bytes(args: &CommonArgs, env: &dyn Fn(&str) -> Option<String>) -> u64 {
+    let gib = args
+        .refuse_gib
+        .or_else(|| EnvSettings::new(&EnvFn(env)).number(PADDOCK_DISK_REFUSE_GIB));
+    gib.unwrap_or(DEFAULT_REFUSE_GIB) * GIB
+}
+
 /// Refuse below this much free space (GiB).
 pub const DEFAULT_REFUSE_GIB: u64 = declared_default(PADDOCK_DISK_REFUSE_GIB);
 /// A folder used within this many hours is live.
@@ -93,11 +102,11 @@ const fn declared_default(d: &Decl) -> u64 {
 
 impl Settings {
     /// Flags over environment over defaults; the defaults of the roots and the index come from the dev-targets folder of the
-    /// repository the command runs in.
-    pub fn resolve(args: &CommonArgs, env: &dyn Fn(&str) -> Option<String>) -> Settings {
+    /// repository the command runs in, which is asked for the `purpose` named.
+    pub fn resolve(purpose: crate::kept_names::For, args: &CommonArgs, env: &dyn Fn(&str) -> Option<String>) -> Settings {
         let derive = || {
             let cwd = std::env::current_dir().map_err(|e| format!("the current folder cannot be read: {e}"))?;
-            crate::places::dev_targets(&cwd, env).map_err(|e| format!("{e:?}"))
+            crate::places::dev_targets(purpose, &cwd, env).map_err(|e| format!("{e:?}"))
         };
         Settings::resolve_with(args, env, &derive)
     }
@@ -136,6 +145,7 @@ impl Settings {
             .jobs
             .or_else(|| st.number(PADDOCK_DISK_JOBS).and_then(|n| usize::try_from(n).ok()))
             .filter(|n| *n > 0)
+            // conformance: dropped-error — how many read at once decides only how long it takes
             .unwrap_or_else(|| std::thread::available_parallelism().map_or(2, std::num::NonZero::get));
         Settings {
             warn_bytes: args
@@ -143,11 +153,7 @@ impl Settings {
                 .or_else(|| st.number(PADDOCK_DISK_WARN_GIB))
                 .unwrap_or(DEFAULT_WARN_GIB)
                 * GIB,
-            refuse_bytes: args
-                .refuse_gib
-                .or_else(|| st.number(PADDOCK_DISK_REFUSE_GIB))
-                .unwrap_or(DEFAULT_REFUSE_GIB)
-                * GIB,
+            refuse_bytes: refuse_bytes(args, env),
             roots,
             containers: DEFAULT_CONTAINERS.iter().map(|s| (*s).to_string()).collect(),
             index,

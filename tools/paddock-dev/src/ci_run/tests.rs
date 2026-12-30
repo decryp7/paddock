@@ -21,7 +21,7 @@ impl Repo {
     fn root(&self) -> &Path {
         self.dir.path()
     }
-    fn run(&self, project: &str, phase: &str, extra: impl FnOnce(&mut RunArgs), env: &[(&str, &str)]) -> (i32, String) {
+    fn args(&self, project: &str, phase: &str, extra: impl FnOnce(&mut RunArgs)) -> RunArgs {
         let mut args = RunArgs {
             project: project.into(),
             phase: phase.into(),
@@ -33,6 +33,10 @@ impl Repo {
             root: Some(self.root().to_path_buf()),
         };
         extra(&mut args);
+        args
+    }
+    fn run(&self, project: &str, phase: &str, extra: impl FnOnce(&mut RunArgs), env: &[(&str, &str)]) -> (i32, String) {
+        let args = self.args(project, phase, extra);
         let mut e: HashMap<String, String> = ["PATH", "HOME", "TMPDIR", "SystemRoot", "ComSpec"]
             .iter()
             .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
@@ -93,8 +97,8 @@ impl Records for Stuck {
 /// It was stuck and not too long at work, and the log says which, with the code that `ci step` and `run` have for it.
 #[test]
 fn a_line_that_the_judge_ended_is_hung_and_not_timed_out() {
-    let r = Repo::new("ui", &json(&["true"]));
-    let (code, log) = r.run("ui", "checks", |_| {}, &[(RECORDER, "stuck")]);
+    let r = Repo::new("tools", &json(&["true"]));
+    let (code, log) = r.run("tools", "checks", |_| {}, &[(RECORDER, "stuck")]);
     assert_eq!(code, paddock_run::exit::HUNG, "{log}");
     assert!(log.contains("hung: stuck? nothing printed") && log.contains("for 1800 s"), "{log}");
     assert!(!log.contains("timed out"), "{log}");
@@ -103,8 +107,8 @@ fn a_line_that_the_judge_ended_is_hung_and_not_timed_out() {
 /// A record is about a line and never decides whether it runs.
 #[test]
 fn a_line_that_cannot_be_recorded_still_runs() {
-    let r = Repo::new("ui", &json(&["echo ran > here", "exit 7"]));
-    let (code, log) = r.run("ui", "checks", |_| {}, &[(RECORDER, NO_ROOM)]);
+    let r = Repo::new("tools", &json(&["echo ran > here", "exit 7"]));
+    let (code, log) = r.run("tools", "checks", |_| {}, &[(RECORDER, NO_ROOM)]);
     assert_eq!(code, 7, "{log}");
     assert!(r.root().join("here").try_exists().unwrap(), "{log}");
 }
@@ -117,8 +121,8 @@ fn json(lines: &[&str]) -> String {
 
 #[test]
 fn the_failing_line_names_itself_stops_there_and_a_cd_holds_for_the_lines_after_it() {
-    let r = Repo::new("ui", &json(&["cd sub", "pwd > here", "printf x", "exit 7", "touch never"]));
-    let (code, log) = r.run("ui", "checks", |_| {}, &[]);
+    let r = Repo::new("tools", &json(&["cd sub", "pwd > here", "printf x", "exit 7", "touch never"]));
+    let (code, log) = r.run("tools", "checks", |_| {}, &[]);
     assert_eq!(code, 7, "the failing command's exit code: {log}");
     assert!(
         log.contains("::error::command failed (exit 7): exit 7 (in sub)"),
@@ -135,16 +139,16 @@ fn the_failing_line_names_itself_stops_there_and_a_cd_holds_for_the_lines_after_
 #[test]
 fn shell_expansion_pipes_and_blank_lines_work_as_in_the_old_bash_c() {
     let r = Repo::new(
-        "ui",
+        "tools",
         &json(&[
             "echo one > o",
-            "E2E_INDEX=2 bash -c 'echo $((4359 + E2E_INDEX))' > n",
+            "X_INDEX=2 bash -c 'echo $((4359 + X_INDEX))' > n",
             "",
             "  ",
             "echo a | tr a b > p",
         ]),
     );
-    let (code, log) = r.run("ui", "checks", |_| {}, &[]);
+    let (code, log) = r.run("tools", "checks", |_| {}, &[]);
     assert_eq!(code, 0, "{log}");
     assert_eq!(std::fs::read_to_string(r.root().join("n")).unwrap().trim(), "4361");
     assert_eq!(std::fs::read_to_string(r.root().join("p")).unwrap().trim(), "b");
@@ -152,8 +156,8 @@ fn shell_expansion_pipes_and_blank_lines_work_as_in_the_old_bash_c() {
 
 #[test]
 fn a_cd_to_a_missing_folder_fails() {
-    let r = Repo::new("ui", &json(&["cd nowhere"]));
-    let (code, log) = r.run("ui", "checks", |_| {}, &[]);
+    let r = Repo::new("tools", &json(&["cd nowhere"]));
+    let (code, log) = r.run("tools", "checks", |_| {}, &[]);
     assert_eq!(code, 1);
     assert!(log.contains("command failed (exit 1): cd nowhere"), "{log}");
 }
@@ -161,24 +165,24 @@ fn a_cd_to_a_missing_folder_fails() {
 #[test]
 fn every_line_runs_with_errexit_nounset_and_pipefail_like_the_script() {
     // set -e inside the line: the first failing command of `a; b` ends the line.
-    let r = Repo::new("ui", &json(&["false; touch after-false", "touch ok"]));
-    let (code, _) = r.run("ui", "checks", |_| {}, &[]);
+    let r = Repo::new("tools", &json(&["false; touch after-false", "touch ok"]));
+    let (code, _) = r.run("tools", "checks", |_| {}, &[]);
     assert_ne!(code, 0);
     assert!(!r.root().join("after-false").try_exists().unwrap(), "set -e");
     // set -u: an unset variable is an error
-    let r = Repo::new("ui", &json(&["echo $NOT_SET_ANYWHERE > u"]));
-    assert_ne!(r.run("ui", "checks", |_| {}, &[]).0, 0, "set -u");
+    let r = Repo::new("tools", &json(&["echo $NOT_SET_ANYWHERE > u"]));
+    assert_ne!(r.run("tools", "checks", |_| {}, &[]).0, 0, "set -u");
     // pipefail: a failing first stage of a pipeline fails the line
-    let r = Repo::new("ui", &json(&["false | cat > /dev/null"]));
-    assert_ne!(r.run("ui", "checks", |_| {}, &[]).0, 0, "pipefail");
+    let r = Repo::new("tools", &json(&["false | cat > /dev/null"]));
+    assert_ne!(r.run("tools", "checks", |_| {}, &[]).0, 0, "pipefail");
 }
 
 // ---- what the executor adds ----
 
 #[test]
 fn keep_going_runs_every_line_and_exits_1_with_one_error_per_failure() {
-    let r = Repo::new("ui", &json(&["exit 3", "touch second", "exit 4"]));
-    let (code, log) = r.run("ui", "checks", |a| a.keep_going = true, &[]);
+    let r = Repo::new("tools", &json(&["exit 3", "touch second", "exit 4"]));
+    let (code, log) = r.run("tools", "checks", |a| a.keep_going = true, &[]);
     assert_eq!(code, 1);
     assert!(r.root().join("second").try_exists().unwrap());
     assert_eq!(log.matches("::error::").count(), 2, "{log}");
@@ -187,17 +191,17 @@ fn keep_going_runs_every_line_and_exits_1_with_one_error_per_failure() {
 
 #[test]
 fn every_line_is_logged_with_its_duration_and_how_it_ended() {
-    let r = Repo::new("ui", &json(&["true", "exit 2"]));
-    let (_, log) = r.run("ui", "checks", |_| {}, &[]);
+    let r = Repo::new("tools", &json(&["true", "exit 2"]));
+    let (_, log) = r.run("tools", "checks", |_| {}, &[]);
     assert!(log.contains("::group::true") && log.contains("ran: true (exit 0, "), "{log}");
     assert!(log.contains("ran: exit 2 (exit 2, "), "{log}");
 }
 
 #[test]
 fn a_line_that_overruns_is_ended_at_the_limit_with_its_whole_tree() {
-    let r = Repo::new("ui", &json(&["sleep 30 & wait; touch never"]));
+    let r = Repo::new("tools", &json(&["sleep 30 & wait; touch never"]));
     let started = Instant::now();
-    let (code, log) = r.run("ui", "checks", |a| a.max_secs = 1, &[]);
+    let (code, log) = r.run("tools", "checks", |a| a.max_secs = 1, &[]);
     assert_eq!(code, 124, "{log}");
     assert!(started.elapsed() < Duration::from_secs(20), "bounded");
     assert!(log.contains("timed out after 1 s"), "{log}");
@@ -206,8 +210,8 @@ fn a_line_that_overruns_is_ended_at_the_limit_with_its_whole_tree() {
 
 #[test]
 fn an_unknown_phase_or_project_is_an_error_never_a_pass() {
-    let r = Repo::new("ui", &json(&["true"]));
-    let (code, log) = r.run("ui", "typo", |_| {}, &[]);
+    let r = Repo::new("tools", &json(&["true"]));
+    let (code, log) = r.run("tools", "typo", |_| {}, &[]);
     assert_eq!(code, 1);
     assert!(log.contains("has no phase `typo` (phases: checks)"), "{log}");
     let (code, log) = r.run("nosuch", "checks", |_| {}, &[]);
@@ -218,8 +222,8 @@ fn an_unknown_phase_or_project_is_an_error_never_a_pass() {
 #[test]
 fn an_unholdable_cd_is_refused_when_the_phase_is_read() {
     for bad in ["cd $X", "cd \"a b\"", "cd a && ls", "cd ..", "cd /tmp", "cd sub/../../x"] {
-        let r = Repo::new("ui", &json(&[bad]));
-        let (code, log) = r.run("ui", "checks", |_| {}, &[]);
+        let r = Repo::new("tools", &json(&[bad]));
+        let (code, log) = r.run("tools", "checks", |_| {}, &[]);
         assert_eq!(code, 1, "{bad}: {log}");
         assert!(log.contains("::error::"), "{bad}: {log}");
     }
@@ -227,11 +231,45 @@ fn an_unholdable_cd_is_refused_when_the_phase_is_read() {
 
 #[test]
 fn list_prints_the_lines_with_their_folders_and_runs_nothing() {
-    let r = Repo::new("ui", &json(&["touch a", "cd sub", "touch b", "cd ../sub", "touch c"]));
-    let (code, log) = r.run("ui", "checks", |a| a.list = true, &[]);
+    let r = Repo::new("tools", &json(&["touch a", "cd sub", "touch b", "cd ../sub", "touch c"]));
+    let (code, log) = r.run("tools", "checks", |a| a.list = true, &[]);
     assert_eq!(code, 0);
     assert_eq!(log, "[.] touch a\ncd sub\n[sub] touch b\ncd sub\n[sub] touch c\n");
     assert!(!r.root().join("a").try_exists().unwrap());
+}
+
+/// The list is the answer: half of it must not look like all of it.
+#[test]
+fn a_list_that_cannot_be_written_whole_is_an_error() {
+    /// Takes the first line and then nothing more, as a reader that has gone.
+    struct Gone(Vec<u8>);
+    impl Write for Gone {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.0.contains(&b'\n') {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            self.0.extend(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let lines = expand(&["echo a".into(), "echo b".into()]).unwrap();
+    let mut out = Gone(Vec::new());
+    let r = Repo::new("tools", &json(&["echo a", "echo b"]));
+    let (mut err, args) = (Vec::new(), r.args("tools", "checks", |a| a.list = true));
+    let stop = Arc::new(AtomicBool::new(false));
+    let code = run_with(&args, &HashMap::new(), &stop, &|_, _| None, NOBODY_ASKS, &mut out, &mut err);
+    assert_eq!((code, out.0.as_slice()), (1, &b"[.] echo a\n"[..]));
+    let said = String::from_utf8(err).unwrap();
+    assert!(said.contains("the list of its lines is cut off"), "{said}");
+    let mut out = Gone(Vec::new());
+    assert!(print_lines(&lines, &mut out).is_err());
+    assert_eq!(out.0, b"[.] echo a\n");
+    let mut whole = Vec::new();
+    print_lines(&lines, &mut whole).unwrap();
+    assert_eq!(whole, b"[.] echo a\n[.] echo b\n");
 }
 
 /// `--list` prints the contract's lines whatever the run's selection keeps: it answers what the phase declares (the ESLint wiring test
@@ -239,13 +277,13 @@ fn list_prints_the_lines_with_their_folders_and_runs_nothing() {
 /// found no `npm run lint:report` line). A run without `--list` still skips the phase the selection leaves out.
 #[test]
 fn list_prints_the_declared_lines_even_when_the_runs_selection_skips_the_phase() {
-    let r = Repo::new("ui", &json(&["touch a", "cd sub", "touch b"]));
-    let sel = [(select::ENV, r#"{"ui": {"phases": ["build"]}}"#)];
-    let (code, log) = r.run("ui", "checks", |a| a.list = true, &sel);
+    let r = Repo::new("tools", &json(&["touch a", "cd sub", "touch b"]));
+    let sel = [(select::ENV, r#"{"tools": {"phases": ["build"]}}"#)];
+    let (code, log) = r.run("tools", "checks", |a| a.list = true, &sel);
     assert_eq!(code, 0);
     assert_eq!(log, "[.] touch a\ncd sub\n[sub] touch b\n");
     // The control: without --list the same selection skips the phase and runs nothing.
-    let (code, log) = r.run("ui", "checks", |_| {}, &sel);
+    let (code, log) = r.run("tools", "checks", |_| {}, &sel);
     assert_eq!(code, 0);
     assert!(log.contains("skipped, not run: this run's selection"), "{log}");
     assert!(!r.root().join("a").try_exists().unwrap());
@@ -273,45 +311,37 @@ fn the_conformance_field_becomes_the_argument_variable_of_every_line() {
 }
 
 #[test]
-fn the_end_to_end_index_comes_from_the_shard() {
-    let r = Repo::new("ui", &json(&["echo $E2E_INDEX > i"]));
-    let (code, _) = r.run("ui", "checks", |_| {}, &[("E2E_SHARD", "2/2")]);
-    assert_eq!(code, 0);
-    assert_eq!(std::fs::read_to_string(r.root().join("i")).unwrap().trim(), "2");
-}
-
-#[test]
-fn the_end_to_end_index_is_empty_without_a_shard_and_the_download_token_is_not_passed_on() {
-    let r = Repo::new("ui", &json(&["echo \"[$E2E_INDEX][${PADDOCK_DEV_TOKEN-gone}]\" > i"]));
-    let (code, log) = r.run("ui", "checks", |_| {}, &[("PADDOCK_DEV_TOKEN", "secret")]);
-    assert_eq!(code, 0, "set -u must not meet E2E_INDEX unset: {log}");
-    assert_eq!(std::fs::read_to_string(r.root().join("i")).unwrap().trim(), "[][gone]");
+fn the_download_token_is_not_passed_on() {
+    let r = Repo::new("tools", &json(&["echo \"[${PADDOCK_DEV_TOKEN-gone}]\" > i"]));
+    let (code, log) = r.run("tools", "checks", |_| {}, &[("PADDOCK_DEV_TOKEN", "secret")]);
+    assert_eq!(code, 0, "{log}");
+    assert_eq!(std::fs::read_to_string(r.root().join("i")).unwrap().trim(), "[gone]");
 }
 
 #[test]
 fn an_export_does_not_carry_to_the_next_line() {
     // Documented: every line is its own shell (as `run-commands.sh`'s `( set -e; eval line )` was).
-    let r = Repo::new("ui", &json(&["export X_ONE=1", "echo \"[${X_ONE-unset}]\" > x"]));
-    assert_eq!(r.run("ui", "checks", |_| {}, &[]).0, 0);
+    let r = Repo::new("tools", &json(&["export X_ONE=1", "echo \"[${X_ONE-unset}]\" > x"]));
+    assert_eq!(r.run("tools", "checks", |_| {}, &[]).0, 0);
     assert_eq!(std::fs::read_to_string(r.root().join("x")).unwrap().trim(), "[unset]");
 }
 
 #[test]
 fn the_job_environment_reaches_the_lines_and_nothing_is_cleared() {
-    let r = Repo::new("ui", &json(&["echo \"$GITHUB_STEP_SUMMARY_FAKE-$PW_PORT\" > e"]));
-    let (code, _) = r.run("ui", "checks", |_| {}, &[("GITHUB_STEP_SUMMARY_FAKE", "x"), ("PW_PORT", "4300")]);
+    let r = Repo::new("tools", &json(&["echo \"$GITHUB_STEP_SUMMARY_FAKE-$PW_PORT\" > e"]));
+    let (code, _) = r.run("tools", "checks", |_| {}, &[("GITHUB_STEP_SUMMARY_FAKE", "x"), ("PW_PORT", "4300")]);
     assert_eq!(code, 0);
     assert_eq!(std::fs::read_to_string(r.root().join("e")).unwrap().trim(), "x-4300");
 }
 
 #[test]
 fn a_contract_line_sees_no_credential_of_the_job() {
-    let r = Repo::new("ui", &json(&["env | grep -c 'secret-of-the-job' > seen || true"]));
+    let r = Repo::new("tools", &json(&["env | grep -c 'secret-of-the-job' > seen || true"]));
     let given: Vec<(&str, &str)> = ["PADDOCK_DEV_TOKEN", "BUILD_INPUTS_TOKEN", "ACTIONS_RUNTIME_TOKEN"]
         .map(|k| (k, "secret-of-the-job"))
         .to_vec();
     let seen = |env: &[(&str, &str)]| {
-        assert_eq!(r.run("ui", "checks", |_| {}, env).0, 0);
+        assert_eq!(r.run("tools", "checks", |_| {}, env).0, 0);
         std::fs::read_to_string(r.root().join("seen")).unwrap().trim().to_string()
     };
     assert_eq!(seen(&given), "0");
@@ -324,9 +354,9 @@ fn a_contract_line_sees_no_credential_of_the_job() {
 
 #[test]
 fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
-    let r = Repo::new("ui", &json(&["touch one", "touch two"]));
+    let r = Repo::new("tools", &json(&["touch one", "touch two"]));
     let mut args = RunArgs {
-        project: "ui".into(),
+        project: "tools".into(),
         phase: "checks".into(),
         keep_going: false,
         kind: paddock_run::programs::Work::Other,
@@ -347,9 +377,9 @@ fn a_set_stop_flag_ends_the_phase_before_the_next_line() {
 /// A stop while a line runs ends it, long before its limit.
 #[test]
 fn a_stop_ends_the_line_that_runs() {
-    let r = Repo::new("ui", &json(&["touch one && exec sleep 100", "touch two"]));
+    let r = Repo::new("tools", &json(&["touch one && exec sleep 100", "touch two"]));
     let args = RunArgs {
-        project: "ui".into(),
+        project: "tools".into(),
         phase: "checks".into(),
         keep_going: true,
         kind: paddock_run::programs::Work::Other,
@@ -377,7 +407,7 @@ fn a_stop_ends_the_line_that_runs() {
 // ---- parity with what CI ran before the executor (golden from the YAML and scripts at 11c365fc4) ----
 
 /// The root jobs of ci.yml the golden covers.
-const JOBS: [&str; 4] = ["ui", "conformance", "tools", "crates"];
+const JOBS: [&str; 3] = ["conformance", "tools", "crates"];
 
 /// The commands of the root jobs of ci.yml and of the app legs' contract lists, as the CI model reads them from the real tree.
 fn modelled_commands() -> std::collections::BTreeSet<String> {
@@ -388,17 +418,19 @@ fn modelled_commands() -> std::collections::BTreeSet<String> {
 /// The golden rows of a CI model's sources. Only the value of the conformance line's `--only` (every check Paddock runs, from
 /// conformance/paddock.ci.json) is written as `$ONLY`: that list has its own generator (`conformance-check-lists`), so adding a
 /// check changes no row here, while the rest of the line (`--app`, `--root`, `--strict`) stays literal and a change to it does.
-/// The rows are ci.yml's only, so the model is built from ci.yml alone (with every action and contract): walking the other workflows
+/// The rows are ci.yml's only, so the model is built from it and what it calls (with every action and contract): walking the other workflows
 /// was about 70% of each build and added no row (docs/benchmarks.md, 2026-11-24; `adding_a_check_...` keeps one full build as the
 /// control).
 fn rows_of(src: &crate::gates::ci::Sources) -> std::collections::BTreeSet<String> {
     rows_of_model(&crate::gates::ci::build(&ci_yml_only(src)), src)
 }
 
-/// The sources with ci.yml as their only workflow (it calls no reusable workflow).
+/// The sources with ci.yml and the workflows that it calls: without them the model says that they are not in the checkout.
 fn ci_yml_only(src: &crate::gates::ci::Sources) -> crate::gates::ci::Sources {
     let mut s = src.clone();
-    s.workflows.retain(|path, _| path == CI_YML);
+    let ci = src.workflows[CI_YML].to_string();
+    s.workflows
+        .retain(|path, _| path == CI_YML || ci.contains(&format!("    uses: ./{path}\n")));
     s
 }
 
@@ -408,17 +440,17 @@ const CI_YML: &str = ".gitea/workflows/ci.yml";
 fn rows_of_model(model: &crate::gates::ci::CiModel, src: &crate::gates::ci::Sources) -> std::collections::BTreeSet<String> {
     assert!(model.problems.is_empty(), "{:?}", model.problems);
     let contract: serde_json::Value = serde_json::from_str(src.root_contracts.get("conformance").expect("a conformance contract")).unwrap();
-    let args = contract::conformance_args(&contract).unwrap();
+    let args = contract::conformance_args(&contract).unwrap().unwrap_or_default();
     let only = args
         .iter()
         .position(|a| a == "--only")
         .and_then(|i| args.get(i + 1))
-        .expect("the conformance line has --only");
+        .map_or("none", String::as_str);
     let only = format!("--only {only}");
     // The Rust host's list is hand-kept (conformance.rust; a test holds it to the registry): its value is `$RUST_ONLY` here too.
     let rust_args = contract::conformance_rust_args(&contract).unwrap();
     let rust_only = format!("--only {}", rust_args[rust_args.iter().position(|a| a == "--only").unwrap() + 1]);
-    let jobs = ["ui", "conformance", "tools", "crates"];
+    let jobs = ["conformance", "tools", "crates"];
     let mut out = std::collections::BTreeSet::new();
     for l in model.lines.iter().filter(|l| l.root == CI_YML) {
         let text = match l.text.find(&only) {
@@ -636,11 +668,12 @@ fn tree_adding_a_check_changes_no_golden_row_but_the_rest_of_the_conformance_lin
 fn tree_the_parity_probe_sees_a_changed_contract_line() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut src = crate::gates::edge::load_sources(&root).unwrap();
-    let ui = src.root_contracts.get_mut("ui").unwrap();
-    *ui = ui.replace("npm run test:tokens", "npm run test:tokens -- --changed");
+    let line = "bash .claude/hooks/run-tests.sh";
+    let tools = src.root_contracts.get_mut("tools").unwrap();
+    *tools = tools.replace(line, &format!("{line} --changed"));
     let model = crate::gates::ci::build(&src);
-    assert!(model.lines.iter().any(|l| l.text == "npm run test:tokens -- --changed"));
-    assert!(!model.lines.iter().any(|l| l.job == "ui" && l.text == "npm run test:tokens"));
+    assert!(model.lines.iter().any(|l| l.text == format!("{line} --changed")));
+    assert!(!model.lines.iter().any(|l| l.job == "tools" && l.text == line));
 }
 
 #[test]
@@ -654,11 +687,8 @@ fn tree_every_phase_the_workflows_call_exists_in_its_contract() {
 #[test]
 fn the_conformance_list_has_one_copy_the_contract() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let args = contract::conformance_args_at(&root).unwrap();
-    assert!(
-        args.contains(&"--strict".to_string()) && args.iter().any(|a| a.starts_with("C23,")),
-        "{args:?}"
-    );
+    let args = contract::conformance_rust_args_at(&root).unwrap();
+    assert!(args.iter().any(|a| a.starts_with("C06,")), "{args:?}");
     let ci = std::fs::read_to_string(root.join(".gitea/workflows/ci.yml")).unwrap();
     assert!(!ci.contains("--only C06"), "ci.yml holds no copy of the list");
     assert!(!ci.contains("PADDOCK_CONFORMANCE_ARGS:"), "ci.yml sets no copy of the list");
@@ -712,10 +742,7 @@ fn no_ci_line_runs_a_plain_cargo_test() {
         .as_object_mut()
         .unwrap()
         .values_mut()
-        .find_map(|x| {
-            x.as_array_mut()
-                .filter(|a| a.iter().any(|c| c == "node scripts/check-capabilities.mjs"))
-        })
+        .find_map(|x| x.as_array_mut().filter(|a| a.iter().any(|c| c == "node scripts/check-wording.mjs")))
         .expect("the contract's command list");
     list.push("cargo test --locked -p dyno-agent --test planted".into());
     list.push("cargo test --locked -p dyno-agent --doc".into());

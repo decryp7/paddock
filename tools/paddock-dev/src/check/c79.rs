@@ -25,8 +25,7 @@ use std::sync::LazyLock;
 
 /// Mains that reach paddock-proc and do not call the guardian yet, each with why; adoption is per app, in its release window. The list
 /// only shrinks (ER-46): a main that calls the guardian leaves it in the same change, and growth needs the user.
-pub const ADOPTING: [(&str, &str); 44] = [
-    ("apps/debrief/app/src-tauri/src/main.rs", "Debrief app: adopts in 1.2"),
+pub const ADOPTING: [(&str, &str); 36] = [
     ("apps/debrief/crates/cargo-debrief-plugin/src/main.rs", "Debrief: adopts in 1.2"),
     (
         "apps/debrief/crates/debrief-agent/src/bin/debrief-agent.rs",
@@ -96,7 +95,6 @@ pub const ADOPTING: [(&str, &str); 44] = [
         "apps/debrief/examples/plugins/transform-example/src/main.rs",
         "Debrief example plugin: adopts in 1.2",
     ),
-    ("apps/dyno/app/src-tauri/src/main.rs", "Dyno app: adopts in its next release"),
     ("apps/dyno/crates/dyno-agent/src/main.rs", "Dyno: adopts in its next release"),
     ("apps/dyno/crates/dyno-cli/src/main.rs", "Dyno: adopts in its next release"),
     (
@@ -111,9 +109,7 @@ pub const ADOPTING: [(&str, &str); 44] = [
         "apps/dyno/plugins/dyno-plugin-example/src/main.rs",
         "Dyno example plugin: adopts in its next release",
     ),
-    ("apps/pitcrew/app/src-tauri/src/main.rs", "Pitcrew app: adopts in 1.1"),
     ("apps/pitcrew/crates/pitcrew-service/src/main.rs", "Pitcrew: adopts in 1.1"),
-    ("apps/pitwall/app/src-tauri/src/main.rs", "Pitwall app: adopts in 1.1"),
     ("apps/pitwall/crates/pitwall-cli/src/main.rs", "Pitwall: adopts in 1.1"),
     (
         "apps/pitwall/crates/pitwall-server/src/fake_engine_main.rs",
@@ -122,19 +118,6 @@ pub const ADOPTING: [(&str, &str); 44] = [
     (
         "apps/pitwall/crates/pitwall-server/src/main.rs",
         "Pitwall (async main, needs a plain fn main first): adopts in 1.1",
-    ),
-    (
-        "apps/shell-demo/src-tauri/agent/src/main.rs",
-        "shell demo: adopts with the next shared batch",
-    ),
-    (
-        "apps/shell-demo/src-tauri/src/main.rs",
-        "shell demo: adopts with the next shared batch",
-    ),
-    ("apps/spotter/app/src-tauri/src/main.rs", "Spotter app: adopts in its next release"),
-    (
-        "apps/workbench-demo/src-tauri/src/main.rs",
-        "workbench demo: adopts with the next shared batch",
     ),
     (
         "crates/cargo-paddock-plugin/src/main.rs",

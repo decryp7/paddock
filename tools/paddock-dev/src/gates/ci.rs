@@ -96,6 +96,9 @@ pub struct CiModel {
     pub workflows: Reach,
     /// Local actions reachable from a root, by folder (`.gitea/actions/licences`).
     pub actions: Reach,
+    /// The local actions and workflows that a job uses which only reports on the run. One that is in here and neither in [`CiModel::actions`] nor
+    /// in [`CiModel::called`] checks nothing.
+    pub reporting: BTreeSet<String>,
     /// Workflows reached through a `uses:` of a reachable job (a root that nobody calls is not in here).
     pub called: Reach,
     /// The root workflows.
@@ -153,6 +156,8 @@ struct Job {
     coe: Option<String>,
     outputs: Vec<(String, String)>,
     needs: Vec<String>,
+    /// It only reports what the other jobs did ([`paddock_ci_config::jobs::reports_on_the_run`]).
+    reports: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -334,6 +339,9 @@ fn parse_workflow(path: &str, text: &str) -> Result<Workflow, String> {
                     coe: job.get_text("continue-on-error").map(str::to_string),
                     outputs: scalar_pairs(job.get("outputs")),
                     needs: list_of_text(job.get("needs")),
+                    reports: doc
+                        .get("jobs")
+                        .is_some_and(|jobs| paddock_ci_config::jobs::reports_on_the_run(id, job, jobs)),
                 })
                 .collect()
         })
@@ -386,14 +394,10 @@ pub const LEG_KEYS: &[&str] = &[
     "os",
     "dir",
     "cargo",
-    "nextest_config",
     "prepare",
     "checks",
     "rust_checks",
     "host_rust_checks",
-    "ui_checks",
-    "angular_dir",
-    "last_packages",
     "windows_clippy",
     "notices",
     "process_patterns",
@@ -402,14 +406,9 @@ pub const LEG_KEYS: &[&str] = &[
     "test_browser_no_sandbox",
     "display",
     "rust",
-    "ui",
     "filter",
     "host_packages",
     "host_filter",
-    "e2e_checks",
-    "e2e_shard",
-    "e2e_leg",
-    "e2e_artifacts",
 ];
 
 const LINUX: &str = "ubuntu-latest";
@@ -421,9 +420,8 @@ fn join_lines(v: &Json, key: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The legs of one app: every half the change can reach (the model assumes the planner marks them, §2.4), the end-to-end
-/// legs per shard, and the WebKit leg when `webkit`.
-fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<String, String>>, String> {
+/// The legs of one app: every half the change can reach (the model assumes the planner marks them, §2.4).
+fn app_legs(app: &str, contract: &Json) -> Result<Vec<BTreeMap<String, String>>, String> {
     let has = |k: &str| {
         contract
             .get(k)
@@ -432,7 +430,7 @@ fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<Str
     if contract.get("workflow").is_some_and(|w| !w.is_null()) {
         return Ok(Vec::new());
     }
-    if !(contract.get("cargo").and_then(Json::as_str).is_some_and(|s| !s.is_empty()) || has("prepare") || has("checks") || has("ui")) {
+    if !(contract.get("cargo").and_then(Json::as_str).is_some_and(|s| !s.is_empty()) || has("prepare") || has("checks")) {
         return Ok(Vec::new());
     }
     let oses: Vec<String> = match contract.get("os").and_then(Json::as_array) {
@@ -449,7 +447,6 @@ fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<Str
         .filter(|c| !c.is_empty())
         .map(|c| shell::normalise(&format!("{dir}/{c}")).unwrap_or_default())
         .unwrap_or_default();
-    let s = |k: &str| contract.get(k).and_then(Json::as_str).unwrap_or("").to_string();
     let tb = |k: &str| {
         contract
             .get("testBrowser")
@@ -475,7 +472,6 @@ fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<Str
             ("os", os.clone()),
             ("dir", dir.clone()),
             ("cargo", cargo.clone()),
-            ("nextest_config", s("nextestConfig")),
             ("prepare", if linux { join_lines(contract, "prepare") } else { String::new() }),
             ("checks", if linux { join_lines(contract, "checks") } else { String::new() }),
             (
@@ -492,23 +488,6 @@ fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<Str
             ),
             ("host_packages", host_scope.packages.join(" ")),
             ("host_filter", host_scope.filter.clone()),
-            ("ui_checks", if linux { join_lines(contract, "ui") } else { String::new() }),
-            (
-                "angular_dir",
-                if linux && !s("angularDir").is_empty() {
-                    format!("{dir}/{}", s("angularDir"))
-                } else {
-                    String::new()
-                },
-            ),
-            (
-                "last_packages",
-                contract
-                    .get("lastPackages")
-                    .and_then(Json::as_array)
-                    .map(|a| a.iter().filter_map(Json::as_str).collect::<Vec<_>>().join(" "))
-                    .unwrap_or_default(),
-            ),
             (
                 "windows_clippy",
                 flag(contract.get("windowsClippy").and_then(Json::as_bool).unwrap_or(false)),
@@ -536,44 +515,12 @@ fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<Str
                 flag(linux && contract.get("display").and_then(Json::as_bool).unwrap_or(false)),
             ),
             ("rust", "true".to_string()),
-            ("ui", flag(linux)),
             ("filter", String::new()),
-            ("e2e_checks", String::new()),
-            ("e2e_shard", String::new()),
-            ("e2e_leg", String::new()),
-            ("e2e_artifacts", if linux { s("e2eArtifacts") } else { String::new() }),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
         legs.push(m);
-    }
-    let base = legs.iter().find(|l| l["os"] == LINUX).cloned().unwrap_or_default();
-    let blank = |mut b: BTreeMap<String, String>, checks: String, shard: String, leg: String| {
-        for k in ["prepare", "checks", "ui_checks"] {
-            b.insert(k.to_string(), String::new());
-        }
-        for (k, v) in [("rust", "false"), ("ui", "false"), ("display", "false"), ("notices", "false")] {
-            b.insert(k.to_string(), v.to_string());
-        }
-        b.insert("e2e_checks".into(), checks);
-        b.insert("e2e_shard".into(), shard);
-        b.insert("e2e_leg".into(), leg);
-        b
-    };
-    if has("e2e") {
-        let shards = contract.get("e2eShards").and_then(Json::as_u64).unwrap_or(1).max(1);
-        for i in 1..=shards {
-            legs.push(blank(
-                base.clone(),
-                join_lines(contract, "e2e"),
-                format!("{i}/{shards}"),
-                format!("e2e-{i}"),
-            ));
-        }
-    }
-    if webkit && has("e2eWebkit") {
-        legs.push(blank(base, join_lines(contract, "e2eWebkit"), String::new(), "e2e-webkit".into()));
     }
     Ok(legs)
 }
@@ -595,6 +542,8 @@ struct Acc {
     unresolved: bool,
     report_only: bool,
     planned: BTreeSet<String>,
+    /// Within a job that only reports on the run: the actions it uses are no checks there. Its commands are lines like any other.
+    reports: bool,
 }
 
 struct Scope<'a> {
@@ -653,8 +602,8 @@ impl Lookup for Scope<'_> {
                     }
                     // The jobs a manual rerun of an earlier run's failures names (`since_run`): empty on every other run, which is
                     // what the model decides ("a branch run"); each job's `if` then reads its own name from the default list. The
-                    // same for an app workflow's narrowing outputs of such a rerun (debrief.yml's `rust_test_filter`,
-                    // `frontend_include`; plan_since::SincePlan::app_outputs): empty, so every step runs whole.
+                    // same for an app workflow's narrowing outputs of such a rerun (debrief.yml's `rust_test_filter`;
+                    // plan_since::SincePlan::app_outputs): empty, so every step runs whole.
                     (Some(_), Some("outputs"), Some("rerun_jobs")) => Val::Null,
                     (Some(_), Some("outputs"), Some(out))
                         if !out.ends_with("_shards") && crate::plan_since::app_output_names().iter().any(|o| o == out) =>
@@ -717,6 +666,7 @@ struct Walker<'a> {
     lines: BTreeMap<LineKey, RunLine>,
     workflows: Reach,
     action_reach: Reach,
+    reporting: BTreeSet<String>,
     called: Reach,
     problems: Vec<(String, String)>,
     /// `defaults.run.shell` of the job or workflow being walked.
@@ -845,7 +795,7 @@ impl Walker<'_> {
             return;
         }
         // The matrix: every combination, or one empty one.
-        let combos = self.combos(job, ctx);
+        let combos = self.combos(job);
         for combo in combos {
             let mut acc = outer.clone();
             let matrix_ref = combo.as_ref();
@@ -895,8 +845,9 @@ impl Walker<'_> {
                 continue;
             }
             Self::coe(&mut acc, job.coe.as_deref(), &scope);
+            acc.reports |= job.reports;
             if let Some(uses) = &job.uses {
-                // `./.paddock/…` is the same repository checked out a second time (app-release.yml): the same file.
+                // `./.paddock/…` is the same repository checked out a second time: the same file.
                 let Some(callee) = uses.strip_prefix("./").map(|d| d.strip_prefix(".paddock/").unwrap_or(d)) else {
                     continue;
                 };
@@ -911,7 +862,11 @@ impl Walker<'_> {
                     let i = expr::interpolate(v, &scope);
                     bound.insert(k.clone(), if i.unresolved { Val::Unknown } else { Val::Str(i.text) });
                 }
-                Self::mark(&mut self.called, callee, ctx.level, Self::status(&acc, false, false, false));
+                if acc.reports {
+                    self.reporting.insert(callee.to_string());
+                } else {
+                    Self::mark(&mut self.called, callee, ctx.level, Self::status(&acc, false, false, false));
+                }
                 self.walk_workflow(callee, ctx, &bound, &acc, depth + 1);
                 continue;
             }
@@ -941,7 +896,7 @@ impl Walker<'_> {
         }
     }
 
-    fn combos(&mut self, job: &Job, ctx: &Context) -> Vec<Option<BTreeMap<String, String>>> {
+    fn combos(&mut self, job: &Job) -> Vec<Option<BTreeMap<String, String>>> {
         let Some(m) = &job.matrix else { return vec![None] };
         let mut out: Vec<BTreeMap<String, String>> = Vec::new();
         if !m.axes.is_empty() {
@@ -962,10 +917,8 @@ impl Walker<'_> {
         }
         out.extend(m.include.iter().cloned());
         if m.app_legs {
-            // The WebKit legs: a tag, the nightly and a manual ask (plan_ci::wants_webkit), never a branch or a push to main.
-            let webkit = !matches!(ctx.level, Level::Branch | Level::Main);
             for (name, c) in self.contracts {
-                match app_legs(name, c, webkit) {
+                match app_legs(name, c) {
                     Ok(legs) => out.extend(legs),
                     Err(e) => self.problems.push((format!("apps/{name}/paddock.ci.json"), e)),
                 }
@@ -1020,12 +973,12 @@ impl Walker<'_> {
                     let i = expr::interpolate(v, &step_scope);
                     inputs.insert(k.clone(), if i.unresolved { Val::Unknown } else { Val::Str(i.text) });
                 }
-                Self::mark(
-                    &mut self.action_reach,
-                    dir,
-                    scope.ctx.level,
-                    Self::status(&acc, false, false, false),
-                );
+                if acc.reports {
+                    self.reporting.insert(dir.clone());
+                } else {
+                    let status = Self::status(&acc, false, false, false);
+                    Self::mark(&mut self.action_reach, dir, scope.ctx.level, status);
+                }
                 if depth > 8 {
                     continue;
                 }
@@ -1152,11 +1105,18 @@ impl Walker<'_> {
                     let origin = crate::ci_run::contract::repo_path_of(&project);
                     let mut env = env.clone();
                     if project == "conformance"
-                        && let Some(a) = contract.and_then(|c| crate::ci_run::contract::conformance_args(c).ok())
+                        && let Some(c) = contract
                     {
-                        env.insert(PADDOCK_CONFORMANCE_ARGS.name.into(), a[1..].join(" "));
-                        if let Some(r) = contract.and_then(|c| crate::ci_run::contract::conformance_rust_args(c).ok()) {
-                            env.insert(PADDOCK_CONFORMANCE_RUST_ARGS.name.into(), r.join(" "));
+                        let js = crate::ci_run::contract::conformance_args(c).map(|a| a.map(|a| a[1..].join(" ")));
+                        let rust = crate::ci_run::contract::conformance_rust_args(c).map(|a| Some(a.join(" ")));
+                        for (name, args) in [(PADDOCK_CONFORMANCE_ARGS.name, js), (PADDOCK_CONFORMANCE_RUST_ARGS.name, rust)] {
+                            match args {
+                                Ok(Some(args)) => {
+                                    env.insert(name.into(), args);
+                                }
+                                Ok(None) => {}
+                                Err(why) => self.problems.push((origin.clone(), format!("{name} is not known: {why}"))),
+                            }
                         }
                     }
                     for c in shell::commands(&list.join("\n"), Some(String::new())) {
@@ -1256,10 +1216,10 @@ fn base_scope_clone<'a>(s: &Scope<'a>) -> Scope<'a> {
     }
 }
 
-/// The workflows that a branch or a train runs by dispatch. No workflow runs on a pull request (pull requests are the branch
-/// ledger, docs/plans/merge-queue.md; the contract test `no_workflow_runs_on_a_pull_request`), so a branch run of these is a dispatch on the branch's ref, and ADR 0060 §2.4
+/// The workflows that a branch or a train runs by dispatch. No workflow runs on a pull request (the contract test
+/// `no_workflow_runs_on_a_pull_request`), so a branch run of these is a dispatch on the branch's ref, and ADR 0060 §2.4
 /// counts it at the `branch` level ("pull requests and branch runs"). Every other dispatch stays `manual`. These are the
-/// workflows that had the `pull_request` trigger until the ledger; a test checks each one has `workflow_dispatch`.
+/// workflows that had the `pull_request` trigger until 2026-11-12; a test checks each one has `workflow_dispatch`.
 pub const BRANCH_DISPATCH: &[&str] = &[".gitea/workflows/ci.yml", ".gitea/workflows/debrief.yml"];
 
 fn contexts(wf: &Workflow) -> Vec<Context> {
@@ -1406,6 +1366,7 @@ pub fn build(src: &Sources) -> CiModel {
                 lines: BTreeMap::new(),
                 workflows: Reach::new(),
                 action_reach: Reach::new(),
+                reporting: BTreeSet::new(),
                 called: Reach::new(),
                 problems: Vec::new(),
                 default_shell: None,
@@ -1437,6 +1398,7 @@ pub fn build(src: &Sources) -> CiModel {
                     }
                 }
             }
+            model.reporting.extend(walker.reporting);
             model.problems.extend(walker.problems);
         }
     }
@@ -1456,9 +1418,9 @@ mod tests {
     #[test]
     fn a_malformed_host_tests_is_an_error_of_the_model_not_a_silent_unscoped_leg() {
         let ok = serde_json::json!({"cargo": ".", "hostTests": {"add": [{"name": "a", "reason": "a reason here"}]}});
-        assert!(app_legs("x", &ok, false).is_ok());
+        assert!(app_legs("x", &ok).is_ok());
         let bad = serde_json::json!({"cargo": ".", "hostTests": {"ad": []}});
-        let e = app_legs("x", &bad, false).unwrap_err();
+        let e = app_legs("x", &bad).unwrap_err();
         assert!(e.contains("apps/x/paddock.ci.json") && e.contains("unknown `hostTests.ad`"), "{e}");
     }
 
@@ -1530,7 +1492,7 @@ jobs:
 
     #[test]
     fn a_reusable_workflow_input_binds_a_check_good_and_bad() {
-        // dyno-release.yml passes `bundle-check: apps/dyno/scripts/check-bundle.sh` to app-release.yml, which runs it.
+        // As dyno-release.yml passed `bundle-check: apps/dyno/scripts/check-bundle.sh` to app-release.yml, which ran it (gone, roadmap 1706).
         let good = "on:\n  push:\n    tags: [\"dyno-v*\"]\njobs:\n  installers:\n    uses: ./.gitea/workflows/app-release.yml\n    with:\n      bundle-check: apps/dyno/scripts/check-bundle.sh\n";
         let m = build(&sources(&[
             (".gitea/workflows/dyno-release.yml", good),
@@ -1751,7 +1713,7 @@ jobs:
 
     #[test]
     fn an_app_workflows_rerun_outputs_read_as_a_normal_run_every_step_and_one_shard() {
-        let wf = "on:\n  pull_request:\njobs:\n  plan:\n    runs-on: ubuntu-latest\n    outputs:\n      rerun_jobs: ${{ steps.plan.outputs.rerun_jobs }}\n      rust_test_filter: ${{ steps.plan.outputs.rust_test_filter }}\n      frontend_include: ${{ steps.plan.outputs.frontend_include }}\n      e2e_shards: ${{ steps.plan.outputs.e2e_shards }}\n    steps:\n      - id: plan\n        run: node plan.mjs\n  f:\n    needs: [plan]\n    if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"f\"]'), 'f') }}\n    runs-on: ubuntu-latest\n    steps:\n      - if: needs.plan.outputs.frontend_include == ''\n        run: node lint.mjs\n      - if: ${{ !cancelled() && needs.plan.outputs.rust_test_filter == '' }}\n        run: node doc.mjs\n  e:\n    needs: [plan]\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}\n    steps:\n      - run: node e2e.mjs\n      - if: needs.plan.outputs.other_filter == ''\n        run: node other.mjs\n";
+        let wf = "on:\n  pull_request:\njobs:\n  plan:\n    runs-on: ubuntu-latest\n    outputs:\n      rerun_jobs: ${{ steps.plan.outputs.rerun_jobs }}\n      rust_test_filter: ${{ steps.plan.outputs.rust_test_filter }}\n      e2e_shards: ${{ steps.plan.outputs.e2e_shards }}\n    steps:\n      - id: plan\n        run: node plan.mjs\n  f:\n    needs: [plan]\n    if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"f\"]'), 'f') }}\n    runs-on: ubuntu-latest\n    steps:\n      - if: needs.plan.outputs.rust_test_filter == ''\n        run: node lint.mjs\n      - if: ${{ !cancelled() && needs.plan.outputs.rust_test_filter == '' }}\n        run: node doc.mjs\n  e:\n    needs: [plan]\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}\n    steps:\n      - run: node e2e.mjs\n      - if: needs.plan.outputs.other_filter == ''\n        run: node other.mjs\n";
         let m = build(&sources(&[(".gitea/workflows/app.yml", wf)]));
         assert_eq!(only(&m, "lint.mjs").levels[&Level::Branch], Status::Gated);
         assert_eq!(only(&m, "doc.mjs").levels[&Level::Branch], Status::Gated);

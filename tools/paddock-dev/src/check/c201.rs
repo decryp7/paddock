@@ -34,6 +34,9 @@
 //!
 //! **Shipped code** in `product_areas` is read by [`product`], with a marker of its own.
 //!
+//! **A shipped file has no name of a test.** Many checks and the planner go by the name (`paddock_repo_graph::model::os::is_test_file`) and leave
+//! such a file out, so it would be read by none of them. In the whole tree, by [`built`].
+//!
 //! **Config** is `conformance/c201.toml`, optional: `areas` (path prefixes; default the whole tree), `product_areas` (the same; default none), `hang_guard` (the words that mark a
 //! hang bound), `fake_clock` (the one list of clock-port words), `real_world_also`, `fix` (the advice a finding carries). No path or name
 //! of one repository is in the code (ER-62). Rust host only.
@@ -43,14 +46,15 @@ use super::jsre::rx;
 use super::lex::rust::{mask, production_lines};
 use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
+use paddock_repo_graph::model::os::is_test_file;
 use regex::Regex;
 use std::sync::LazyLock;
 
 mod built;
 mod product;
 
-/// The rule field: the clock rules of decision 852 (number given when the train lands).
-const RULE: u32 = 852;
+/// A wait ends when the thing ends (docs/rules.md, from decision 852).
+const RULE: u32 = 138;
 
 /// The config file, relative to the root.
 pub const CONFIG: &str = "conformance/c201.toml";
@@ -59,7 +63,10 @@ pub const CONFIG: &str = "conformance/c201.toml";
 const FIX: &str = "Judge by progress or an event, not a wall clock (ER-12); a limit the test needs to run out carries `// clock: expires — <the peer that never answers>`.";
 
 /// The advice of a finding in shipped code.
-const PRODUCT_FIX: &str = "End it when nothing moves (`Limits::hang_guarded`), or wait for the end itself (`wait_gone`, `waiting_lock`), and answer \"not known\" at the last end; where the time is the matter, say why beside it: `// clock: matter — <why>`.";
+const PRODUCT_FIX: &str = "End it when nothing moves (`Limits::hang_guarded`), or wait for the end itself (`wait_gone`, `waiting_lock`), and answer \"not known\" at the last end; where the time is the matter, say beside it what follows when it is over: `// clock: matter — <why>` (\"it failed\" is no answer). A text that only names a limit says `it ends nothing`.";
+
+/// The advice for a shipped file whose name says test.
+const NAME_FIX: &str = "Rename it, so that its name says neither `tests` nor `*_tests` (a command can end in `_`: `setup_tests_.rs` is `setup-tests`), or declare it below `#[cfg(test)]` when it is a test.";
 
 static LITERAL: LazyLock<Regex> = LazyLock::new(|| rx(r"Duration::(from_(secs|millis|micros|nanos|secs_f64|secs_f32|mins|hours)|new)\("));
 static DURATION_STRING: LazyLock<Regex> = LazyLock::new(|| rx(r#""(?:--?[A-Za-z-]+[= ])?[0-9]+(?:\.[0-9]+)?(?:ms|s|m|h)""#));
@@ -205,12 +212,12 @@ fn marked(raw: &[&str], i: usize, marker: &Regex) -> bool {
     false
 }
 
-/// Whether the `{` at char `c` of masked line `j` opens a block or a closure body, not a struct literal: a type name before it (an
+/// Whether the `{` at byte `c` of masked line `j` opens a block or a closure body, not a struct literal: a type name before it (an
 /// upper-case word) is a literal unless the line is an `if`, `while`, `match` or `for`; a `)`, `|`, `=>`, `->`, `else`, `loop` or a
 /// lower-case word is a block. A brace alone on its line takes the line above.
 fn opens_block(m: &[&str], j: usize, c: usize) -> bool {
     let mut line = j;
-    let mut before = m[j].chars().take(c).collect::<String>();
+    let mut before = m[j][..c].to_string();
     while before.trim().is_empty() && line > 0 {
         line -= 1;
         before = m[line].to_string();
@@ -271,7 +278,7 @@ fn covered(raw: &[&str], m: &[&str], depth: &[usize], i: usize, marker: &Regex) 
                 let t = m[k].trim_end();
                 t.ends_with(';')
                     || t.ends_with('}')
-                    || (t.ends_with('{') && opens_block(m, k, t.chars().count() - 1))
+                    || (t.ends_with('{') && opens_block(m, k, t.len() - 1))
                     || (t.trim_start().starts_with("#[") && t.ends_with(']'))
             }
         }
@@ -292,7 +299,7 @@ fn covered(raw: &[&str], m: &[&str], depth: &[usize], i: usize, marker: &Regex) 
     // A block opened between the statement's first line and line `i` that is still open at `i` hides `i` from the marker.
     let mut open: Vec<bool> = Vec::new(); // true: a block
     for (j, line) in m.iter().enumerate().take(i).skip(start) {
-        for (c, ch) in line.chars().enumerate() {
+        for (c, ch) in line.char_indices() {
             match ch {
                 '{' => open.push(opens_block(m, j, c)),
                 '(' | '[' => open.push(false),
@@ -655,6 +662,38 @@ fn read(rel: &str) -> bool {
     rel.ends_with(".rs") && !rel.split('/').any(|s| s == "target" || s == "node_modules")
 }
 
+/// The files of this run that a build for users holds and whose name says test.
+fn misnamed(ctx: &Ctx) -> Vec<Finding> {
+    let asked = ctx.files();
+    let named: Vec<&String> = asked
+        .iter()
+        .filter(|f| read(f) && is_test_file(f) && !built::in_tests_folder(f))
+        .collect();
+    if named.is_empty() {
+        return Vec::new();
+    }
+    // How a file is built stands in the others, so all of them are read, also for one file.
+    let mut unread = Vec::new();
+    let mut texts = Vec::new();
+    for f in ctx.tree_files().iter().filter(|f| read(f)) {
+        match ctx.read(f) {
+            Some(text) => texts.push((f.clone(), text)),
+            None => unread.push(f.clone()),
+        }
+    }
+    let texts: Vec<(&str, &str)> = texts.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect();
+    let for_tests = built::only_in_a_test_build(&texts);
+    let unread = unread.into_iter().map(|f| {
+        let message = "the file can't be read, so nobody knows which files it declares for tests only";
+        Finding::error("C201", RULE, &f, 1, message, "Repair the file.").with_outcome(super::outcome::Outcome::NotMeasured)
+    });
+    let shipped = named.into_iter().filter(|f| !for_tests.contains(*f)).map(|f| {
+        let message = "this file is shipped, and its name says test: the checks that go by the name do not read it";
+        Finding::error("C201", RULE, f, 1, message, NAME_FIX)
+    });
+    unread.chain(shipped).collect()
+}
+
 /// The check.
 pub struct C201;
 
@@ -694,7 +733,7 @@ impl Check for C201 {
                     "hang_guard = [\"HANG_GUARD\"]\nproduct_areas = [\"crates/a/\"]\n",
                 ),
                 ("crates/a/src/wait.rs", "fn w() {\n    rx.recv_timeout(LIMIT);\n}\n"),
-                // Shipped, whatever its name says (as `ci_setup_windows_tests.rs`), beside one that only tests have.
+                // Shipped, whatever its name says, beside one that only tests have.
                 ("crates/a/src/lib.rs", "pub mod setup_tests;\n#[cfg(test)]\nmod kind;\n"),
                 ("crates/a/src/setup_tests.rs", "fn w() {\n    rx.recv_timeout(LIMIT);\n}\n"),
                 ("crates/a/src/kind.rs", "fn w() {\n    rx.recv_timeout(LIMIT);\n}\n"),
@@ -702,6 +741,7 @@ impl Check for C201 {
                 ("crates/b/tests/it/good.rs", good),
             ],
             expect: vec![
+                ("crates/a/src/setup_tests.rs", 1),
                 ("crates/a/src/setup_tests.rs", 2),
                 ("crates/a/src/wait.rs", 2),
                 ("crates/a/tests/it/bad.rs", 3),
@@ -714,6 +754,7 @@ impl Check for C201 {
 
     fn run(&self, ctx: &Ctx) -> CheckOutput {
         let settings = match ctx.read(CONFIG).map(|t| Settings::parse(&t)) {
+            // Not there. One that can't be read is an error of the run (`Tree::read`).
             None => Settings::default(),
             Some(Ok(s)) => s,
             Some(Err(why)) => {
@@ -788,6 +829,7 @@ impl Check for C201 {
                 )
             }));
         }
+        findings.extend(misnamed(ctx));
         CheckOutput {
             findings,
             probes,
@@ -877,6 +919,22 @@ mod tests {
         );
         let inner = "fn t() {\n    std::thread::scope(|s| {\n        // clock: expires — the peer never answers\n        a.call(b, Duration::from_millis(300));\n    });\n}\n";
         assert!(hits(inner).is_empty(), "{:?}", hits(inner));
+    }
+
+    /// Where a brace stands is counted in bytes, by who finds it and by who looks at what is before it. The name is as long as `Limits {`: counted
+    /// in letters, the look would end in front of the type.
+    #[test]
+    fn a_marker_covers_the_same_behind_letters_of_two_bytes() {
+        let block = "fn t() {\n    // clock: expires — the peer never answers\n    let r = f(|| {\n        if éé {\n            l.accept(Duration::from_millis(300));\n        }\n    });\n}\n";
+        assert_eq!(hits(block), vec![(5, Rule::R1)], "inside a block");
+        let literal = "fn t() {\n    // clock: expires — the peer never answers\n    let éééééééé = Limits {\n        probe: Duration::from_millis(5),\n    };\n}\n";
+        assert!(
+            hits(literal).is_empty(),
+            "a struct literal is part of its statement: {:?}",
+            hits(literal)
+        );
+        let deeper = "fn t() {\n    // clock: expires — the peer never answers\n    let éééééééé = Limits {\n        probe: Some(\n            Duration::from_millis(5),\n        ),\n    };\n}\n";
+        assert!(hits(deeper).is_empty(), "{:?}", hits(deeper));
     }
 
     #[test]

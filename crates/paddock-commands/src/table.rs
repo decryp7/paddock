@@ -19,7 +19,6 @@ pub const MAX_LIMIT: usize = 64 * MIB;
 pub const MAX_NAME_LEN: usize = 64;
 
 /// How a command is logged and what it does.
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CommandKind"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -162,7 +161,6 @@ impl Spec {
 }
 
 /// What the UI knows of a command: its kind, the window classes that may call it and its largest request in bytes.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CommandInfo {
     pub kind: Kind,
@@ -191,7 +189,7 @@ pub enum DialogCallableKind {
     Command(&'static str),
     /// Every command of a table whose name starts with this (`settings_*`); at least one is open to dialogs.
     Prefix(&'static str),
-    /// A Tauri plugin's command (`plugin:<plugin>|<command>`): scoped by the plugin's own permissions, checked against
+    /// A plugin's command (`plugin:<plugin>|<command>`): scoped by the plugin's own permissions, checked against
     /// the plugin's permission list by a unit test in the owner.
     Plugin {
         plugin: &'static str,
@@ -470,7 +468,7 @@ impl Table {
             .is_some_and(|s| s.windows.contains(WindowClass::Dialog))
     }
 
-    /// How `command` is logged. Plugin commands (`plugin:<name>|<cmd>`, Tauri's own plugins as the app's activity log
+    /// How `command` is logged. Plugin commands (`plugin:<name>|<cmd>`, as the app's activity log
     /// sees them): the log plugin's forwarding and event subscriptions are quiet, native dialogs are user actions, the
     /// rest are queries. Unknown commands are mutations, so nothing new goes unlogged.
     pub fn kind_of(&self, command: &str) -> Kind {

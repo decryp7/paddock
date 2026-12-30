@@ -2,7 +2,9 @@
 //! (the graphs, the apps, the request). The plan itself is the repository model's (`repo_model`, `plan_graph`; user decision 178,
 //! 2026-11-30: one planner); the rule tables this file once held are deleted. The CI matrix, the nextest narrowing and `--ci` are in
 //! `plan_ci` and `plan_cmd`.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use paddock_env::{There, there};
 use paddock_repo_graph::{CargoCli, FileSource, Graph, GraphError, History, cargo_graph, npm_graph};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -27,7 +29,7 @@ pub fn app_of_workflow<'a>(path: &str, apps: &'a BTreeSet<String>) -> Option<&'a
 }
 
 /// The project that owns a folder (`crates`, `paddock-dev`, `app:<name>`, `tools`, `ui`, ...), for the callers that map a workspace to
-/// its project (the overlap test row, the warm run).
+/// its project (the warm run).
 pub(crate) fn project_of_dir(dir: &str) -> Option<String> {
     let path = format!("{dir}/x");
     if let Some(rest) = path.strip_prefix("apps/")
@@ -35,9 +37,8 @@ pub(crate) fn project_of_dir(dir: &str) -> Option<String> {
     {
         return Some(format!("app:{app}"));
     }
-    let table: [(&str, &str); 8] = [
+    let table: [(&str, &str); 7] = [
         ("crates/", "crates"),
-        ("ui/", "ui"),
         ("conformance/", "conformance"),
         ("tools/paddock-dev/", "paddock-dev"),
         ("tools/", "tools"),
@@ -59,15 +60,14 @@ pub(crate) fn project_of_dir(dir: &str) -> Option<String> {
 pub struct Placements {
     root: PathBuf,
     files: Vec<String>,
-    /// By workspace folder: its contract's path, and the answer once it was asked for.
-    of: BTreeMap<String, (String, OnceLock<Result<crate::host_tests::Derived, String>>)>,
+    /// By workspace folder: the answer once it was asked for.
+    of: BTreeMap<String, OnceLock<Result<crate::host_tests::Derived, String>>>,
 }
 
 impl Placements {
     /// The placement of `workspace` is `derived` (a graph built by hand).
     pub fn insert(&mut self, workspace: String, derived: crate::host_tests::Derived) {
-        let contract = format!("{workspace}/paddock.ci.json");
-        self.of.insert(workspace, (contract, OnceLock::from(Ok(derived))));
+        self.of.insert(workspace, OnceLock::from(Ok(derived)));
     }
 
     /// The workspaces that declare `hostTests`.
@@ -77,11 +77,11 @@ impl Placements {
 
     /// How many placements were derived so far (a budget test reads it).
     pub fn derivations(&self) -> usize {
-        self.of.values().filter(|(_, cell)| cell.get().is_some()).count()
+        self.of.values().filter(|cell| cell.get().is_some()).count()
     }
 
     fn of(&self, workspace: &str) -> Result<crate::host_tests::Derived, GraphError> {
-        let Some((contract, cell)) = self.of.get(workspace) else {
+        let Some(cell) = self.of.get(workspace) else {
             return Ok(crate::host_tests::Derived::default());
         };
         cell.get_or_init(|| {
@@ -89,10 +89,7 @@ impl Placements {
             crate::os_placement::derive(workspace, &self.files, &bulk).map(|p| p.derived)
         })
         .clone()
-        .map_err(|reason| GraphError::Read {
-            path: contract.clone(),
-            reason,
-        })
+        .map_err(GraphError::Model)
     }
 }
 
@@ -185,16 +182,22 @@ fn graph_root(resolved: &Path, os: paddock_env::Os) -> Result<(PathBuf, String),
     Ok((PathBuf::from(&text), text))
 }
 
-/// The `cargo metadata` port with the cost-class charge in front of every run (ADR 0121).
+/// The `cargo metadata` port with the cost-class charge in front of the runs, one for each (ADR 0121).
 struct Charged<'a>(&'a dyn paddock_repo_graph::CargoMetadata);
 
 impl paddock_repo_graph::CargoMetadata for Charged<'_> {
-    fn metadata(&self, manifest: &str) -> Result<String, GraphError> {
-        crate::test_cost::charge(crate::test_cost::Class::Graph, "plan::read_graph").map_err(|reason| GraphError::Metadata {
-            manifest: manifest.to_string(),
-            reason,
-        })?;
-        self.0.metadata(manifest)
+    fn metadata(&self, manifests: &[String]) -> Vec<Result<String, GraphError>> {
+        let charge = |_: &String| crate::test_cost::charge(crate::test_cost::Class::Graph, "plan::read_graph");
+        match manifests.iter().try_for_each(charge) {
+            Ok(()) => self.0.metadata(manifests),
+            Err(reason) => {
+                let refused = |manifest: &String| GraphError::Metadata {
+                    manifest: manifest.clone(),
+                    reason: reason.clone(),
+                };
+                manifests.iter().map(|m| Err(refused(m))).collect()
+            }
+        }
     }
 }
 
@@ -234,19 +237,23 @@ pub fn read_graph(root: &Path, history: &dyn History) -> Result<RepoGraph, Graph
     for (ws, contract) in crate::os_placement::workspaces(&files) {
         let declared = match ws.strip_prefix("apps/") {
             Some(app) => configs.get(app).is_some_and(|c: &Value| c.get("hostTests").is_some()),
-            None => match disk.read_to_string(&contract) {
-                Ok(text) => crate::ci_run::contract::parse_text(&text)
-                    .map_err(|reason| GraphError::Read {
-                        path: contract.clone(),
-                        reason,
-                    })?
-                    .get("hostTests")
-                    .is_some(),
-                Err(_) => false,
-            },
+            None => {
+                let unread = |reason: String| GraphError::Read {
+                    path: contract.clone(),
+                    reason,
+                };
+                match there(std::fs::read_to_string(root.join(&contract))) {
+                    There::Yes(text) => crate::ci_run::contract::parse_text(&text)
+                        .map_err(unread)?
+                        .get("hostTests")
+                        .is_some(),
+                    There::No => false,
+                    There::NotKnown(why) => return Err(unread(why.to_string())),
+                }
+            }
         };
         if declared {
-            host.of.insert(ws, (contract, OnceLock::new()));
+            host.of.insert(ws, OnceLock::new());
         }
     }
     let npm = npm_graph(&files, &disk)?;
@@ -280,7 +287,7 @@ pub struct Request {
 }
 
 /// THE planner entry (user decision 178, 2026-11-30: one planner): the graph planner's plan for a request against the repository at
-/// `root`. Every reader of a plan (the FLAKY grade, the push and member gate, overlap-tests, warm, the gate register's marks, the
+/// `root`. Every reader of a plan (the FLAKY grade, the push gate, warm, the gate register's marks, the
 /// command line) takes its answer from here.
 pub fn planned(root: &Path, history: &dyn History, req: &Request) -> Result<Value, GraphError> {
     planned_with_graph(root, history, req).map(|(_, plan)| plan)
@@ -303,10 +310,7 @@ pub fn planned_on_graph(root: &Path, history: &dyn History, req: &Request, graph
             return Err(GraphError::CommittedPath { path: path.clone() });
         }
     }
-    let unreadable = |e: String| GraphError::Read {
-        path: "the repository model".into(),
-        reason: e,
-    };
+    let unreadable = GraphError::Model;
     let planner = crate::repo_inputs::load_planner(root).map_err(unreadable)?;
     // The changed files first, so that a base git cannot read keeps its own error (`GraphError::History`).
     let changed = if req.all {
@@ -326,12 +330,9 @@ pub fn planned_on_graph(root: &Path, history: &dyn History, req: &Request, graph
 /// The graph planner's plan for each file of `files` changed alone, on a graph already read: the world is built once and the reach is
 /// read per file over one reader (the gate register's marks, which ask per file and give no content: a workflow names every job).
 pub fn planned_each(root: &Path, history: &dyn History, graph: &RepoGraph, files: &[String]) -> Result<Vec<Value>, GraphError> {
-    let unreadable = |e: String| GraphError::Read {
-        path: "the repository model".into(),
-        reason: e,
-    };
+    let unreadable = GraphError::Model;
     let planner = crate::repo_inputs::load_planner(root).map_err(unreadable)?;
-    let world = crate::repo_model::build_world(root, history, graph, None).map_err(unreadable)?;
+    let world = crate::repo_model::build_world_in_part(root, history, graph, None).map_err(unreadable)?;
     Ok(crate::repo_model::reach_each(&world, root, graph, files)
         .iter()
         .map(|reached| crate::plan_graph::plan(reached, &world, graph, root, &planner.lint_phases))
@@ -352,14 +353,6 @@ pub enum Members {
 }
 
 impl Members {
-    /// What both reach: `All` with `All` is `All`, `All` with `Named` the named ones.
-    pub fn intersect(&self, other: &Members) -> Members {
-        match (self, other) {
-            (Members::All, o) | (o, Members::All) => o.clone(),
-            (Members::Named(a), Members::Named(b)) => Members::Named(a.intersection(b).cloned().collect()),
-        }
-    }
-
     /// The names, or `None` for every package.
     pub fn names(&self) -> Option<&BTreeSet<String>> {
         match self {
@@ -450,7 +443,7 @@ pub fn reach_workspace_in_full(plan: &mut Value, ws: &str) {
 
 /// The Cargo workspaces `plan` reaches and the packages of each: the one reader of the plan's package lists (ER-21, twice: readers took
 /// the graph's `"packages": {}` for a change to a crate's test files only to mean "no workspace", first in the push gate's format and
-/// Clippy rows, then in the `overlap-tests` row; `no_source_file_reads_the_plans_packages_outside_the_accessor` keeps every other reader
+/// Clippy rows, then in a row for tests; `no_source_file_reads_the_plans_packages_outside_the_accessor` keeps every other reader
 /// off the field). It reads the plan alone, never the changed files:
 /// - a plan that reaches everything reaches each workspace in full, unless every project it names is graded (`packageGraded`): then
 ///   the `gradePackages` of each workspace, the dependents of the changed crates' code;
@@ -550,16 +543,6 @@ mod tests {
         assert!(!reached_workspaces(&json!({})).listed);
     }
 
-    /// `All` meets `Named` as the named ones; `Named` meets `Named` as the common ones.
-    #[test]
-    fn members_intersect_as_sets_with_all_as_the_identity() {
-        assert_eq!(Members::All.intersect(&Members::All), Members::All);
-        assert_eq!(Members::All.intersect(&named(&["a"])), named(&["a"]));
-        assert_eq!(named(&["a"]).intersect(&Members::All), named(&["a"]));
-        assert_eq!(named(&["a", "b"]).intersect(&named(&["b", "c"])), named(&["b"]));
-        assert!(named(&["a"]).intersect(&named(&["b"])).is_none());
-    }
-
     /// The lines of `text` that read a plan's package list directly (`plan["packages"]`, `plan.get("packages")`, `plan_json[..]`), with
     /// their 1-based numbers: only [`reached_workspaces`] and [`recorded_packages`] may (ER-21, twice). A plan being built (`out[..]`)
     /// and another file's `packages` (cargo metadata, a lockfile) are not plans and are not named.
@@ -592,7 +575,7 @@ mod tests {
     }
 
     /// Every source file but this one reads the plan's package lists through [`reached_workspaces`]: the class is a reader that takes an
-    /// empty list for "no Cargo workspace" (the push gate's rows, then the overlap row).
+    /// empty list for "no Cargo workspace" (the push gate's rows, then another one).
     #[test]
     fn no_source_file_reads_the_plans_packages_outside_the_accessor() {
         fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -703,6 +686,33 @@ mod tests {
         assert!(matches!(err, GraphError::Read { .. }) && err.to_string().contains("ui/package.json"));
     }
 
+    /// The contract was read: the line that nobody can follow stands in the code, and the last word is not about the contract.
+    #[test]
+    fn a_placement_that_cannot_be_derived_names_the_code_and_not_the_contract() {
+        let d = tempfile::tempdir().unwrap();
+        let files = [
+            ("w/Cargo.toml", "[workspace]\n[package]\nname = \"w\"\n"),
+            ("w/src/lib.rs", "macro_rules! m { () => { #[path = \"b.rs\"] mod a; } }\nm!();\n"),
+            ("w/src/b.rs", "#[cfg(windows)]\nfn b() {}\n"),
+        ];
+        for (at, text) in files {
+            let at = d.path().join(at);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        let host = Placements {
+            root: d.path().to_path_buf(),
+            files: files.iter().map(|(at, _)| at.to_string()).collect(),
+            of: BTreeMap::from([("w".into(), OnceLock::new())]),
+        };
+        let said = host.of("w").unwrap_err().to_string();
+        assert!(
+            said.contains("w/src/lib.rs") && said.contains("by a `mod` line of its own"),
+            "{said}"
+        );
+        assert!(!said.contains("paddock.ci.json") && !said.contains("tracked"), "{said}");
+    }
+
     #[test]
     fn the_planner_refuses_a_contract_that_holds_a_key_twice_with_its_path_and_both_lines() {
         // Dyno's contract as it was on main until 2026-12-20, for an app and for a project of the root.
@@ -720,6 +730,27 @@ mod tests {
                 other => panic!("{contract}: {other:?}"),
             }
         }
+    }
+
+    /// Only a contract that is missing says that the project places no test on a system of its own.
+    #[test]
+    fn a_contract_of_the_root_that_cannot_be_read_stops_the_plan() {
+        let contract = "crates/paddock.ci.json";
+        let read = |make: &dyn Fn(&Path)| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(d.path().join("crates")).unwrap();
+            make(&d.path().join(contract));
+            read_graph(d.path(), &Tracked(vec![contract.into()])).err()
+        };
+        for make in [&(|p: &Path| std::fs::create_dir(p).unwrap()) as &dyn Fn(&Path), &|p| {
+            std::fs::write(p, [0xff, 0xfe]).unwrap()
+        }] {
+            match read(make) {
+                Some(GraphError::Read { path, .. }) => assert_eq!(path, contract),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(read(&|_| {}).is_none(), "control: a missing one is no exception");
     }
 
     /// A repository whose HEAD commits `.gitea/workflows/ci.yml`.

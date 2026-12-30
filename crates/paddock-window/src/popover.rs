@@ -10,9 +10,7 @@
 //! - Linux: a transparent window with the page's own CSS radius; without a compositor it is simply square.
 //!
 //! Labels are the shell's: `tray` for the icon's popover and `tray-<item>` for other items' (`paddock_commands`, class
-//! `Tray`). The page learns what it is from `<html>` attributes set before it boots: `data-platform`, `data-material`,
-//! `data-popover="true"` and `data-popover-open` (`true` once shown, `false` while closing). It reports its measured
-//! content height with `tray_fit_height`; Escape calls `tray_close`.
+//! `Tray`).
 
 use paddock_commands::Label;
 use paddock_commands::labels::{TRAY_LABEL, TRAY_PREFIX, valid_tray_item};
@@ -242,18 +240,9 @@ impl Material {
             _ => Material::None,
         }
     }
-
-    /// The `data-material` value.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Material::Vibrancy => "vibrancy",
-            Material::Acrylic => "acrylic",
-            Material::None => "none",
-        }
-    }
 }
 
-/// The OS facts the page needs before it boots.
+/// How the popover looks on this system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Style {
     /// `std::env::consts::OS`: `macos`, `windows`, `linux`.
@@ -275,29 +264,6 @@ impl Style {
         self.material != Material::None || self.os == "linux"
     }
 }
-
-/// The OS identifier as the page sees it (a safe constant: letters only, so it can sit in the script).
-fn safe(text: &str) -> String {
-    text.chars().filter(char::is_ascii_lowercase).collect()
-}
-
-/// The script run in a popover page before the app: the `<html>` attributes, the open flag (set on the first frame, so
-/// the page's CSS transition fades it in) and Escape to close.
-pub fn init_script(style: Style) -> String {
-    format!(
-        "(function(){{var set=function(){{var d=document.documentElement;if(!d)return false;\
-d.dataset.platform='{os}';d.dataset.material='{m}';d.dataset.popover='true';d.dataset.popoverOpen='false';return true;}};\
-if(!set()){{var o=new MutationObserver(function(){{if(set())o.disconnect();}});o.observe(document,{{childList:true}});}}\
-var show=function(){{requestAnimationFrame(function(){{document.documentElement.dataset.popoverOpen='true';}});}};\
-if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',show);else show();\
-document.addEventListener('keydown',function(e){{if(e.key==='Escape'&&!e.defaultPrevented){{window.__TAURI_INTERNALS__.invoke('tray_close');}}}});}})();",
-        os = safe(style.os),
-        m = style.material.as_str()
-    )
-}
-
-/// The script that starts the fade-out before the window is destroyed.
-pub const CLOSING_SCRIPT: &str = "document.documentElement.dataset.popoverOpen='false'";
 
 #[cfg(test)]
 mod tests {
@@ -464,39 +430,10 @@ mod tests {
     }
 
     #[test]
-    fn the_init_script_sets_the_attributes_and_closes_on_escape() {
-        let s = init_script(Style {
-            os: "macos",
-            material: Material::Vibrancy,
-        });
-        for needle in [
-            "dataset.platform='macos'",
-            "dataset.material='vibrancy'",
-            "dataset.popover='true'",
-            "popoverOpen",
-            "'Escape'",
-            "tray_close",
-        ] {
-            assert!(s.contains(needle), "{needle}");
-        }
-        let odd = init_script(Style {
-            os: "x';alert(1)//",
-            material: Material::None,
-        });
-        assert!(
-            odd.contains("dataset.platform='xalert'"),
-            "only letters reach the script"
-        );
-        assert!(CLOSING_SCRIPT.contains("popoverOpen='false'"));
-    }
-
-    #[test]
     fn the_material_is_per_platform() {
         assert_eq!(Material::for_os("macos"), Material::Vibrancy);
         assert_eq!(Material::for_os("windows"), Material::Acrylic);
         assert_eq!(Material::for_os("linux"), Material::None);
-        assert_eq!(Material::Acrylic.as_str(), "acrylic");
-        assert_eq!(Material::None.as_str(), "none");
         let linux = Style {
             os: "linux",
             material: Material::None,

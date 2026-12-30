@@ -6,7 +6,7 @@ use paddock_cli::{CliError, Exit, Report};
 pub const ORDER: u32 = 530;
 
 /// Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red
-/// nightly holds trains' landings until each red job has one or a later nightly is green (user decision 359). The branch must be
+/// nightly holds landings until each red job has one or a later nightly is green (user decision 359). The branch must be
 /// pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read.
 #[derive(clap::Args)]
 pub(crate) struct Args {
@@ -53,7 +53,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
                     .with_hint("Name the run the landing's hold printed."),
             );
         };
-        let state = crate::git::state_dir(&root);
+        let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), &root);
         return match nightly_hold::record_unmeasured(&state, run, why) {
             Ok(()) => Ok(Report::new(
                 serde_json::json!({"run": run, "unmeasured": why}),
@@ -74,7 +74,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         Ok(n) => n,
         Err(r) => return Ok(r),
     };
-    let state = crate::git::state_dir(&root);
+    let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), &root);
     match nightly_hold::record_ack(&state, "nightly", &n, &job, &ack) {
         Ok(()) => Ok(Report::new(
             serde_json::json!({"run": n.run, "job": job, "fix_branch": ack.branch, "commit": ack.commit}),

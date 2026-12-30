@@ -192,3 +192,21 @@ fn live_c131_tree_run_is_sound() {
 fn c131_hosts_agree_on_the_shared_parity_corpus() {
     super::parity_corpus::assert_no_divergence("C131", &[("x/tests/golden/first.json", "uid=1\n")]);
 }
+
+/// A golden in UTF-16 holds nothing for this check, and the run goes on. The goldens beside it are read as ever.
+#[test]
+fn c131_a_golden_that_is_no_text_is_passed_over() {
+    let d = tree_of(&[
+        ("conformance/c131-allow.json", "{\"allow\": []}"),
+        ("x/tests/golden/a.json", "{\n  \"uid\": 501\n}\n"),
+    ]);
+    let export: Vec<u8> = [0xff, 0xfe]
+        .into_iter()
+        .chain("uid 501".encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    std::fs::write(d.path().join("x/tests/golden/export.txt"), export).unwrap();
+    let r = run_checks(&options(d.path(), "fixture"), &registry()).unwrap();
+    let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
+    assert_eq!(got, [("x/tests/golden/a.json", 2)], "{:?}", r.findings);
+    assert_eq!(r.runs[0].record.probes, 1, "the export is no probe");
+}

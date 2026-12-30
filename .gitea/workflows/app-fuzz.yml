@@ -1,6 +1,6 @@
 # Reusable (plan X41): nightly fuzzing of an app's parsers with cargo-fuzz (libFuzzer, a dated nightly toolchain). Each shard
 # compiles the fuzz workspace once and fuzzes its targets one after another; a crash fails the shard and the reproducers are
-# uploaded. Triage: the app's docs/fuzzing.md. Every parser crate has a target or a never-panics test (conformance check C34).
+# uploaded. Triage: the app's docs/fuzzing.md. Every parser crate has a target or a never-panics test (conformance check C36).
 #
 #   on: { schedule: [{ cron: "13 15 * * *" }], workflow_dispatch: {} }
 #   jobs:

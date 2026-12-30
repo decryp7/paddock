@@ -5,7 +5,7 @@
 //! (`v<schema>/selfcheck/<token>/`) and is deleted at the end, whatever happened (ER-45); a key left behind is reported.
 
 use super::key::{RunnerClass, SCHEMA};
-use super::s3::{Block, PARALLEL, REQUEST_SECS, S3Store, WRITE_PARALLEL, WRITE_REQUEST_SECS};
+use super::s3::{Block, PARALLEL, REQUEST_SECS, S3Store, WRITE_PARALLEL, WRITE_REQUEST_SECS, body_of, discard};
 use super::store::Record;
 use std::path::PathBuf;
 
@@ -153,8 +153,8 @@ impl Probe<'_> {
         let mut blocks = Vec::new();
         for i in 0..n {
             let up = self.file(&dir, "up");
-            if std::fs::write(&up, body).is_err() {
-                self.lines.push(format!("probe {name}: cannot write {}", up.display()));
+            if let Err(why) = std::fs::write(&up, body) {
+                self.lines.push(format!("probe {name}: cannot write {}: {why}", up.display()));
                 return;
             }
             let key = self.key(&format!("{}-{i}.json", name.replace(' ', "-")));
@@ -162,9 +162,9 @@ impl Probe<'_> {
         }
         let r = self.timed(&blocks, parallel);
         for b in &blocks {
-            let _ = std::fs::remove_file(&b.1);
+            discard(&b.1);
             if let Some(up) = &b.2 {
-                let _ = std::fs::remove_file(up);
+                discard(up);
             }
         }
         self.say(name, r, &format!("; parallel {parallel}, body {} bytes", body.len()));
@@ -175,7 +175,7 @@ impl Probe<'_> {
         let blocks: Vec<Block> = keys.iter().map(|k| (self.s.url(k), self.file(&dir, "get"), None, "GET")).collect();
         let r = self.timed(&blocks, parallel);
         for b in &blocks {
-            let _ = std::fs::remove_file(&b.1);
+            discard(&b.1);
         }
         self.say(name, r, &format!("; parallel {parallel}"));
     }
@@ -190,7 +190,7 @@ impl Probe<'_> {
             .collect();
         let r = self.timed(&blocks, WRITE_PARALLEL);
         for b in &blocks {
-            let _ = std::fs::remove_file(&b.1);
+            discard(&b.1);
         }
         self.say("cleanup deletes", r, "");
         match self.s.list(&self.prefix) {
@@ -232,7 +232,7 @@ pub fn run(s: &S3Store, token: &str) -> (Vec<String>, Vec<String>) {
         p.lines.push(format!("probe: {} cannot be made: {e}", s.scratch.display()));
         return (p.lines, Vec::new());
     }
-    let real = serde_json::to_string(&real_record().json()).unwrap_or_default();
+    let real = real_record().json().to_string();
     let small = format!("{{\"probe\":\"{token}\"}}");
     let dir = s.scratch.clone();
 
@@ -243,7 +243,9 @@ pub fn run(s: &S3Store, token: &str) -> (Vec<String>, Vec<String>) {
     // (2) one PUT, GET and DELETE of a small record, as selfcheck does.
     let k = p.key("small.json");
     let (out_put, up) = (p.file(&dir, "out"), p.file(&dir, "up"));
-    if std::fs::write(&up, &small).is_ok() {
+    if let Err(why) = std::fs::write(&up, &small) {
+        p.lines.push(format!("probe 2: cannot write {}: {why}", up.display()));
+    } else {
         let put = p.timed(&[(s.url(&k), out_put.clone(), Some(up.clone()), "PUT")], 1);
         p.say("2 put small", put, &format!("; body {} bytes", small.len()));
         p.gets("2 get small", std::slice::from_ref(&k), 1);
@@ -251,7 +253,7 @@ pub fn run(s: &S3Store, token: &str) -> (Vec<String>, Vec<String>) {
         let del = p.timed(&[(s.url(&k), out_del.clone(), None, "DELETE")], 1);
         p.say("2 delete small", del, "");
         for f in [&out_put, &up, &out_del] {
-            let _ = std::fs::remove_file(f);
+            discard(f);
         }
     }
 
@@ -275,28 +277,32 @@ pub fn run(s: &S3Store, token: &str) -> (Vec<String>, Vec<String>) {
 
     // (6) a key and a scratch path with a space and a backslash (the Windows escaping of the curl config).
     let odd = s.scratch.join("sp ace").join("back\\slash");
-    if std::fs::create_dir_all(&odd).is_ok() {
+    if let Err(why) = std::fs::create_dir_all(&odd) {
+        p.lines.push(format!("probe 6: {} cannot be made: {why}", odd.display()));
+    } else {
         let key = p.key("esc ape\\back.json");
         let url = s.url(&encode_key(&key));
         let (out_put, up, out_get, out_del) = (p.file(&odd, "out"), p.file(&odd, "up"), p.file(&odd, "got"), p.file(&odd, "del"));
-        let ok = std::fs::write(&up, &small).is_ok();
+        let wrote = std::fs::write(&up, &small);
         let note = format!("; path {}", odd.display());
-        if ok {
+        if let Err(why) = wrote {
+            p.lines.push(format!("probe 6: cannot write {}: {why}", up.display()));
+        } else {
             let put = p.timed(&[(url.clone(), out_put.clone(), Some(up.clone()), "PUT")], 1);
             p.say("6 put odd name", put, &note);
             let get = p.timed(&[(url.clone(), out_get.clone(), None, "GET")], 1);
-            let same = std::fs::read_to_string(&out_get).map(|t| t == small).unwrap_or(false);
-            p.say(
-                "6 get odd name",
-                get,
-                &format!("; body back {}", if same { "identical" } else { "DIFFERENT" }),
-            );
+            let same = match body_of(&out_get) {
+                Ok(body) if body == small => "identical".to_string(),
+                Ok(_) => "DIFFERENT".into(),
+                Err(why) => format!("not known: {why}"),
+            };
+            p.say("6 get odd name", get, &format!("; body back {same}"));
             let del = p.timed(&[(url, out_del.clone(), None, "DELETE")], 1);
             p.say("6 delete odd name", del, "");
-        } else {
-            p.lines.push(format!("probe 6: cannot write {}", up.display()));
         }
-        let _ = crate::safe_remove::remove(&s.scratch.join("sp ace"), std::slice::from_ref(&s.scratch));
+        if let Err(why) = crate::safe_remove::remove(&s.scratch.join("sp ace"), std::slice::from_ref(&s.scratch)) {
+            p.lines.push(format!("probe 6: its scratch folder stays: {why}"));
+        }
     }
 
     // (7) the same as (4), one at a time.

@@ -40,6 +40,7 @@ fn find(path: &str, text: &str) -> Option<Found> {
 
 fn shell(text: &str) -> Option<Found> {
     let mut parser = tree_sitter::Parser::new();
+    // conformance: dropped-error — without a reader the text counts as changed
     parser.set_language(&tree_sitter_bash::LANGUAGE.into()).ok()?;
     let tree = parser.parse(text, None)?;
     let root = tree.root_node();
@@ -86,6 +87,7 @@ impl<'a> Visit<'a> for Literals {
 }
 
 fn javascript(path: &str, text: &str) -> Option<Found> {
+    // conformance: dropped-error — as above
     let source_type = SourceType::from_path(path).ok()?;
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, text, source_type).parse();

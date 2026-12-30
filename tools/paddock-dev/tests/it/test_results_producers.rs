@@ -1,6 +1,5 @@
 //! Every test tool of the family writes the report the results reader needs (user decision 398, ER-33): the nextest `ci` profiles write
-//! JUnit, every app's and the UI workspace's vitest target writes the JSON report the `job-record` action collects, and every Playwright
-//! config adds the JSON reporter. A tool whose config drops it would leave its job read from the log, which is a fallback and not a pass.
+//! JUnit. A profile that drops it would leave its job read from the log, which is a fallback and not a pass.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
@@ -27,8 +26,7 @@ fn tracked(pattern_end: &str, under: &[&str]) -> Vec<PathBuf> {
 fn every_nextest_ci_profile_writes_junit() {
     let mut files = tracked(".config/nextest.toml", &["apps", "tools"]);
     files.push(repo().join("crates/.config/nextest.toml"));
-    files.push(repo().join("crates/.config/nextest-demos.toml"));
-    assert!(files.len() >= 8, "{files:?}");
+    assert!(files.len() >= 7, "{files:?}");
     for f in files {
         let doc: toml::Value = toml::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
         let path = doc
@@ -45,39 +43,10 @@ fn every_nextest_ci_profile_writes_junit() {
     }
 }
 
-#[test]
-fn every_vitest_target_writes_its_json_report_under_the_folder_the_action_collects() {
-    let mut files = tracked("app/angular.json", &["apps"]);
-    files.push(repo().join("ui/angular.json"));
-    let mut targets = 0;
-    for f in files {
-        let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
-        for (name, project) in doc["projects"].as_object().unwrap() {
-            let test = &project["architect"]["test"];
-            if test["builder"] != "@angular/build:unit-test" {
-                continue;
-            }
-            targets += 1;
-            let want = format!(".angular/vitest-results/vitest-{name}.json");
-            let found = test["options"]["reporters"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|r| r[0] == "json" && r[1]["outputFile"] == want.as_str());
-            assert!(
-                found,
-                "{} project {name}: reporters must hold [\"json\", {{ \"outputFile\": \"{want}\" }}]",
-                f.display()
-            );
-        }
-    }
-    assert!(targets >= 7, "{targets} vitest targets found");
-}
-
 // The reach of the search that finds these reports (`ci_runs::results_find`): a Cargo workspace's `target` within `TARGET_DEPTH` folders of
-// the checkout root and an Angular project's `.angular` within `ANGULAR_DEPTH`. A new app layout that goes deeper would lose its reports
-// without a word (the job would read as "no tests"), so these tests say so.
-use paddock_dev::ci_runs::results_find::{ANGULAR_DEPTH, TARGET_DEPTH};
+// the checkout root. A new app layout that goes deeper would lose its reports without a word (the job would read as "no tests"), so this
+// test says so.
+use paddock_dev::ci_runs::results_find::TARGET_DEPTH;
 use serde_json::Value;
 
 fn root() -> PathBuf {
@@ -89,7 +58,7 @@ fn depth(folder: &str) -> usize {
     folder.split('/').filter(|c| !c.is_empty() && *c != ".").count()
 }
 
-/// The folders whose child (`target`, `.angular`) would lie deeper than `max`.
+/// The folders whose child `target` would lie deeper than `max`.
 fn too_deep(folders: &[String], max: usize) -> Vec<String> {
     folders.iter().filter(|f| depth(f) + 1 > max).cloned().collect()
 }
@@ -116,16 +85,6 @@ fn cargo_workspaces() -> Vec<String> {
         .collect()
 }
 
-/// Every folder of a tracked `angular.json` outside the tests' fixtures.
-fn angular_folders() -> Vec<String> {
-    git_tracked("*angular.json")
-        .iter()
-        .filter(|f| !f.contains("/tests/") && f.ends_with("/angular.json") || *f == "angular.json")
-        .map(|f| f.trim_end_matches("angular.json").trim_end_matches('/').to_string())
-        .filter(|f| !f.starts_with("tsconfig"))
-        .collect()
-}
-
 #[test]
 fn every_cargo_workspace_of_a_contract_keeps_its_target_within_the_search() {
     let folders = cargo_workspaces();
@@ -144,22 +103,4 @@ fn every_cargo_workspace_of_a_contract_keeps_its_target_within_the_search() {
     assert_eq!(depth(&at) + 1, TARGET_DEPTH);
     assert!(too_deep(std::slice::from_ref(&at), TARGET_DEPTH).is_empty());
     assert_eq!(too_deep(&[format!("{at}/deeper")], TARGET_DEPTH), vec![format!("{at}/deeper")]);
-}
-
-#[test]
-fn every_angular_project_keeps_its_dot_angular_within_the_search() {
-    let folders = angular_folders();
-    assert!(
-        folders.len() >= 6,
-        "the test saw {} angular.json files: the reader is broken ({folders:?})",
-        folders.len()
-    );
-    assert_eq!(
-        too_deep(&folders, ANGULAR_DEPTH),
-        Vec::<String>::new(),
-        "their `.angular` lies deeper than ci_runs::results_find::ANGULAR_DEPTH"
-    );
-    let at = "apps/x/app".to_string();
-    assert!(too_deep(std::slice::from_ref(&at), ANGULAR_DEPTH).is_empty());
-    assert_eq!(too_deep(&[format!("{at}/deeper")], ANGULAR_DEPTH).len(), 1);
 }

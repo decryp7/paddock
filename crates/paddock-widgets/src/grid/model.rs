@@ -8,7 +8,6 @@ use crate::id::PlacementId;
 /// Most rows a grid surface has (ADR 0044 §1).
 pub const MAX_ROWS: u16 = 512;
 
-ts! {
 /// A placement's rectangle in cells: `x + w <= columns`, `y + h <= MAX_ROWS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,7 +85,6 @@ pub enum Block {
     Smallest,
     /// The gesture leaves the arrangement as it is (already first, already last, dropped where it was).
     Unchanged,
-}
 }
 
 impl GridGesture {

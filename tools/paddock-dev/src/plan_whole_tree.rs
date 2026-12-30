@@ -14,6 +14,7 @@
 //! and without the lint steps (`part_extra` false) only when this module made the paddock-dev entry itself: no paddock-dev file
 //! changed, so Format, Clippy and Deny would only repeat main's. When paddock-dev was already narrowed to affected tests, the class is
 //! joined to that selection and the leg stays whole with its lint steps, as before.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::test_cost::{AUDIT_BLIND, Class};
 use serde_json::{Value, json};
@@ -33,7 +34,6 @@ pub const WALKERS: &[&str] = &[
     "locks::every_tracked_lockfile_outside_the_golden_fixture_is_a_target",
     "job_model::the_check_reads_the_real_tree_and_finds_no_model_problem",
     "test_results_producers::every_nextest_ci_profile_writes_junit",
-    "test_results_producers::every_vitest_target_writes_its_json_report_under_the_folder_the_action_collects",
 ];
 
 /// The nextest filterset of the class: every cost class's filter and the [`WALKERS`] by exact name, one clause each.

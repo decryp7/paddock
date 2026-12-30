@@ -1,27 +1,21 @@
 {
   "name": "@decryp7/paddock-conformance",
   "version": "0.2.0",
-  "description": "One shared conformance check every Paddock app runs in CI (checks, waivers that expire, findings, job summary), the repo baseline and doc-block sync, the shared release and CI scripts, window budgets and the third-party notices generator.",
+  "description": "One shared conformance check every Paddock app runs in CI (checks, waivers that expire, findings, job summary), the repo baseline and doc-block sync, the shared CI scripts and the third-party notices generator.",
   "type": "module",
   "license": "MIT OR Apache-2.0",
   "bin": {
     "paddock-conformance": "bin/paddock-conformance.mjs",
-    "paddock-notices": "bin/paddock-notices.mjs",
-    "paddock-sidecar": "bin/paddock-sidecar.mjs"
+    "paddock-notices": "bin/paddock-notices.mjs"
   },
   "exports": {
     ".": "./src/index.mjs",
     "./commit-lint": "./src/commit-lint.mjs",
-    "./release/publish": "./release/publish.mjs",
-    "./release/latest-json": "./release/latest-json.mjs",
-    "./release/strip-keys": "./release/strip-keys.mjs",
-    "./notices": "./src/notices/generate.mjs",
-    "./sidecar": "./src/sidecar/sidecar.mjs"
+    "./notices": "./src/notices/generate.mjs"
   },
   "files": [
     "bin",
     "src",
-    "release",
     "ci"
   ],
   "engines": {

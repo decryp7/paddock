@@ -1,8 +1,8 @@
-// ci-runs-reader: ci dispatch's guards read a train's full runs and failed-only rounds, and main's newest nightly and push run
+// ci-runs-reader: ci dispatch's guards read a branch's full runs and failed-only rounds, and main's newest nightly and push run
 //! The guard `./dev ci dispatch` runs before a full dispatch (user, 2026-11-24; decision 932 of 2026-12-23: the green-main and train-audits
-//! guards are deleted, they acted only on `train/*` refs, which no longer exist).
+//! guards are deleted).
 //!
-//! - **failed-first** (ER-10): on any branch (user decision 759; only `train/*` refs before trains ended, decision 709), a full dispatch
+//! - **failed-first** (ER-10): on any branch (user decision 759; before trains ended (decision 709) only on theirs), a full dispatch
 //!   of a workflow that takes `since_run` is refused while the branch's last full run of that workflow is red and no failed-only round
 //!   is green on the branch's current head. The refusal prints the
 //!   exact failed-only command (`--input since_run=<the newest red run>`). The coordinator's override is `--full-anyway "<reason>"`,
@@ -87,7 +87,7 @@ pub fn decide(guard: Guard, finding: &Finding, override_reason: Option<&str>, lo
     let row = |result: &str, detail: &str, overridden: Option<&str>| serde_json::json!({"guard": name, "result": result, "detail": detail, "overridden": overridden});
     let (result, why, next) = match finding {
         Finding::Pass(seen) => {
-            let _ = writeln!(log, "dispatch guard {name}: pass: {seen}");
+            paddock_cli::note(log, &format!("dispatch guard {name}: pass: {seen}"));
             return Decision::Go(row("pass", seen, None));
         }
         Finding::Refuse { why, next } => ("refuse", why.clone(), next.clone()),
@@ -98,15 +98,17 @@ pub fn decide(guard: Guard, finding: &Finding, override_reason: Option<&str>, lo
         ),
     };
     if let Some(reason) = override_reason {
-        let _ = writeln!(
+        paddock_cli::note(
             log,
-            "::warning::dispatch guard {name}: overridden by the coordinator ({} \"{reason}\"): {why}",
-            guard.override_flag()
+            &format!(
+                "::warning::dispatch guard {name}: overridden by the coordinator ({} \"{reason}\"): {why}",
+                guard.override_flag()
+            ),
         );
         return Decision::Go(row(result, &why, Some(reason)));
     }
     let message = format!("dispatch: refused by guard {name}: {why}. Next: {next}.");
-    let _ = writeln!(log, "::error::{message}");
+    paddock_cli::note(log, &format!("::error::{message}"));
     Decision::Stop {
         not_measured: matches!(finding, Finding::NotMeasured(_)),
         message,
@@ -145,10 +147,10 @@ pub fn applies(kind: RunKind, takes_since: bool) -> Applies {
     }
 }
 
-/// The guards of one dispatch, the one entry point of `ci dispatch` and the landing queue, as [`applies`] picks them: failed-first for a
+/// The guards of one dispatch, the one entry point of `ci dispatch` and `./dev land`, as [`applies`] picks them: failed-first for a
 /// full run of a workflow that takes `since_run` on any branch, decided by its finding and its override. The JSON rows of the guards that let it go, or the stop.
 #[allow(clippy::too_many_arguments)]
-pub fn check_train(
+pub fn check(
     http: &mut dyn Http,
     target: &Target<'_>,
     root: &std::path::Path,
@@ -175,7 +177,7 @@ pub fn check_train(
     if applies.failed_first {
         let mut client = Client::new(http, server, repo, token);
         let finding = match client.branch_head(&branch) {
-            Ok(Some(head)) => match read_train(&mut client, &req.workflow, &branch) {
+            Ok(Some(head)) => match read_runs(&mut client, &req.workflow, &branch) {
                 Ok(runs) => {
                     let finding = failed_first(&runs, &head, &req.workflow, &branch);
                     match (&finding, red_chain(&runs)) {
@@ -199,9 +201,9 @@ pub fn check_train(
     Ok(rows)
 }
 
-/// One run of a train's workflow, newest first, as the failed-first guard needs it.
+/// One run of a branch's workflow, newest first, as the failed-first guard needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrainRun {
+pub struct PastRun {
     /// The run's id.
     pub id: u64,
     /// The commit it ran on.
@@ -214,21 +216,32 @@ pub struct TrainRun {
     pub kind: Option<RunKind>,
 }
 
+impl PastRun {
+    /// Whether it says something about its commit.
+    fn counted(&self) -> bool {
+        self.finished && !self.conclusion.is_empty() && !passed_over(&self.conclusion)
+    }
+}
+
+/// Whether a run that ended so says nothing about its commit, so that the one before it still counts.
+pub fn passed_over(conclusion: &str) -> bool {
+    matches!(conclusion, "cancelled" | "skipped")
+}
+
 fn short(sha: &str) -> &str {
     sha.get(..10).unwrap_or(sha)
 }
 
-/// The failed-first guard over a train's runs of `workflow` (newest first) and the branch's current head.
-pub fn failed_first(runs: &[TrainRun], head: &str, workflow: &str, git_ref: &str) -> Finding {
-    let counted = |r: &TrainRun| r.finished && !matches!(r.conclusion.as_str(), "cancelled" | "skipped" | "");
+/// The failed-first guard over a branch's runs of `workflow` (newest first) and the branch's current head.
+pub fn failed_first(runs: &[PastRun], head: &str, workflow: &str, git_ref: &str) -> Finding {
     let mut last_full = None;
     for r in runs {
         match &r.kind {
-            Some(RunKind::Full) if counted(r) => {
+            Some(RunKind::Full) if r.counted() => {
                 last_full = Some(r);
                 break;
             }
-            None if counted(r) => {
+            None if r.counted() => {
                 return Finding::NotMeasured(format!(
                     "run {} of {workflow} on {git_ref} has no dispatch token and no readable plan mode line: it may be a newer full run",
                     r.id
@@ -243,7 +256,7 @@ pub fn failed_first(runs: &[TrainRun], head: &str, workflow: &str, git_ref: &str
     if full.conclusion == "success" {
         return Finding::Pass(format!("the last full run {} of {workflow} on {git_ref} is green", full.id));
     }
-    let rounds: Vec<&TrainRun> = runs
+    let rounds: Vec<&PastRun> = runs
         .iter()
         .filter(|r| r.id > full.id && matches!(r.kind, Some(RunKind::Since(_))))
         .collect();
@@ -284,18 +297,17 @@ pub fn failed_first(runs: &[TrainRun], head: &str, workflow: &str, git_ref: &str
 }
 
 /// A builder's trial after a red trial (user decision 759 (3)): the red run whose failed-only round the next trial dispatch is, or `None`
-/// for the whole trial. `runs` are the trial ref's runs of the workflow, newest first ([`read_train`] on `trial/<branch>`): the last
+/// for the whole trial. `runs` are the trial ref's runs of the workflow, newest first ([`read_runs`] on `trial/<branch>`): the last
 /// finished trial (a member run) decides; when it is red and no finished failed-only round after it is green, the round reruns the
 /// newest red run of that chain. A cancelled or skipped run counts as neither.
-pub fn trial_round(runs: &[TrainRun]) -> Option<u64> {
-    let counted = |r: &TrainRun| r.finished && !matches!(r.conclusion.as_str(), "cancelled" | "skipped" | "");
-    let last = runs.iter().find(|r| r.kind == Some(RunKind::Member) && counted(r))?;
+pub fn trial_round(runs: &[PastRun]) -> Option<u64> {
+    let last = runs.iter().find(|r| r.kind == Some(RunKind::Member) && r.counted())?;
     if last.conclusion == "success" {
         return None;
     }
-    let rounds: Vec<&TrainRun> = runs
+    let rounds: Vec<&PastRun> = runs
         .iter()
-        .filter(|r| r.id > last.id && matches!(r.kind, Some(RunKind::Since(_))) && counted(r))
+        .filter(|r| r.id > last.id && matches!(r.kind, Some(RunKind::Since(_))) && r.counted())
         .collect();
     if rounds.iter().any(|r| r.conclusion == "success") {
         return None;
@@ -305,9 +317,8 @@ pub fn trial_round(runs: &[TrainRun]) -> Option<u64> {
 
 /// The red full run the failed-first guard measures from, and the newest red run of its chain (the full run, or a failed-only round
 /// after it): `None` when the last finished full run is green or there is none.
-pub fn red_chain(runs: &[TrainRun]) -> Option<(&TrainRun, u64)> {
-    let counted = |r: &TrainRun| r.finished && !matches!(r.conclusion.as_str(), "cancelled" | "skipped" | "");
-    let full = runs.iter().find(|r| r.kind == Some(RunKind::Full) && counted(r))?;
+pub fn red_chain(runs: &[PastRun]) -> Option<(&PastRun, u64)> {
+    let full = runs.iter().find(|r| r.kind == Some(RunKind::Full) && r.counted())?;
     if full.conclusion == "success" {
         return None;
     }
@@ -326,18 +337,58 @@ pub fn red_chain(runs: &[TrainRun]) -> Option<(&TrainRun, u64)> {
 /// changes; the full run before landing stays mandatory whatever this says (ER-10).
 pub fn without_round(finding: Finding, revert: Result<Option<String>, String>, round_full: Result<Option<String>, String>) -> Finding {
     let Finding::Refuse { why, .. } = &finding else { return finding };
-    let allowed = match (revert, round_full) {
-        (Ok(Some(w)), _) => w,
-        (_, Ok(Some(w))) => w,
-        _ => return finding,
+    let mut unread = Vec::new();
+    let mut allowed = None;
+    for said in [revert, round_full] {
+        match said {
+            Ok(found) => allowed = allowed.or(found),
+            Err(e) => unread.push(e),
+        }
+    }
+    let Some(allowed) = allowed else {
+        if unread.is_empty() {
+            return finding;
+        }
+        let Finding::Refuse { why, next } = finding else { return finding };
+        return Finding::Refuse {
+            why: format!("{why} (whether the round would add nothing is not known: {})", unread.join("; ")),
+            next,
+        };
     };
     Finding::Pass(format!(
         "{why}, but no failed-only round is needed: {allowed}; the full run before landing is this run (ER-10)"
     ))
 }
 
+/// How many first-parent commits the walk looks at: a branch is a few commits plus its merges of main, and the walk ends at the first
+/// commit that is not a merge of main.
+const MAX_WALK: usize = 400;
+
+/// The head and the commits it differs from only by merges of `base`, newest first: the walk down the first-parent line from `head`,
+/// continuing past a commit while it is a merge whose second parent is already in `base`. The last one is the
+/// branch's own tip.
+fn chain(git: &crate::git::Git, head: &str, base: &str) -> Result<Vec<String>, String> {
+    let log = git
+        .text(&["rev-list", "--first-parent", "--parents", &format!("--max-count={MAX_WALK}"), head])
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for line in log.lines() {
+        let ids: Vec<&str> = line.split_whitespace().collect();
+        let Some(commit) = ids.first() else { continue };
+        out.push((*commit).to_string());
+        let [_, _, second, ..] = ids.as_slice() else { break };
+        if !git.is_ancestor(second, base)?.known()? {
+            break;
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("git lists no commit for {head}"));
+    }
+    Ok(out)
+}
+
 /// Whether `to` differs from `from` only by merges of `origin/main`: the one answer of `./dev land` (it skips the failed-only round then)
-/// and of the failed-first guard (it lets the full run go then), read with [`rule54::member::chain`] (decision 932 of 2026-12-23: the
+/// and of the failed-first guard (it lets the full run go then), read with [`chain`] (decision 932 of 2026-12-23: the
 /// guard refused five landings on 22 December that the landing had decided to send at once). `Ok(Some(why))` when it holds, `Ok(None)`
 /// when the branch changed something of its own, `Err` when git cannot tell.
 pub fn only_main_merges(root: &std::path::Path, from: &str, to: &str) -> Result<Option<String>, String> {
@@ -346,7 +397,7 @@ pub fn only_main_merges(root: &std::path::Path, from: &str, to: &str) -> Result<
         return Ok(None);
     }
     let git = crate::git::Git::new(root);
-    let chain = super::rule54::member::chain(&git, to, &["refs/remotes/origin/main".to_string()])?;
+    let chain = chain(&git, to, "refs/remotes/origin/main")?;
     Ok(chain
         .iter()
         .any(|c| c == from)
@@ -367,9 +418,9 @@ pub fn round_not_needed(root: &std::path::Path, from: &str, to: &str) -> Result<
 }
 
 /// Whether every commit of `from..to` (first parent) cleanly reverts a member's merge: a commit with one parent that names the merge
-/// it pulls (git's `This reverts commit <sha>` line, or the train's own `(merge <sha>)` in the subject) and whose change is exactly the
+/// it pulls (git's `This reverts commit <sha>` line, or a train's own `(merge <sha>)` in the subject) and whose change is exactly the
 /// inverse of that merge's change against its first parent (the same files, the same removed and added lines). `Ok(None)` when one is
-/// not, or there is no commit; `Err` when git cannot tell (a commit missing here: fetch the train first).
+/// not, or there is no commit; `Err` when git cannot tell (a commit missing here: fetch the branch first).
 pub fn clean_reverts(root: &std::path::Path, from: &str, to: &str) -> Result<Option<String>, String> {
     let git = crate::git::Git::new(root);
     let range = format!("{from}..{to}");
@@ -394,7 +445,7 @@ pub fn clean_reverts(root: &std::path::Path, from: &str, to: &str) -> Result<Opt
             return Ok(None);
         }
         let message = git.text(&["log", "-1", "--format=%B", c])?;
-        let mut named = crate::merge_check::reverted_base::trailer_targets(&message);
+        let mut named = crate::trailers::trailer_targets(&message);
         named.extend(merge_named(&message));
         let undone = format!("{c}^");
         let mut clean = None;
@@ -403,8 +454,16 @@ pub fn clean_reverts(root: &std::path::Path, from: &str, to: &str) -> Result<Opt
             if parents(&x)? < 2 {
                 continue;
             }
-            let merged_diff = git.text(&["diff", "--binary", "--no-color", &format!("{x}^1"), &x])?;
-            let put_back_diff = git.text(&["diff", "--binary", "--no-color", c, &undone])?;
+            let merged_diff = git.text(&[
+                "diff",
+                "--binary",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                &format!("{x}^1"),
+                &x,
+            ])?;
+            let put_back_diff = git.text(&["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", c, &undone])?;
             let (merged, put_back) = (changed_lines(&merged_diff), changed_lines(&put_back_diff));
             if !merged.is_empty() && merged == put_back {
                 clean = Some(x);
@@ -419,7 +478,7 @@ pub fn clean_reverts(root: &std::path::Path, from: &str, to: &str) -> Result<Opt
     Ok(Some(said.join("; ")))
 }
 
-/// The merges a train's own pull-out names in its subject: `revert: pull <branch> (merge <sha>) from <train>`.
+/// The merges an old train's own pull-out names in its subject: `revert: pull <branch> (merge <sha>) from <train>`.
 fn merge_named(message: &str) -> Vec<String> {
     let first = message.lines().next().unwrap_or("");
     first
@@ -446,7 +505,7 @@ fn changed_lines(diff: &str) -> Vec<&str> {
 /// failed job this ci.yml cannot gate alone), so a full run on the same head is the same run.
 pub fn round_is_full(http: &mut dyn Http, target: &Target<'_>, run: u64, read: ReadWorkflow<'_>) -> Result<Option<String>, String> {
     let mut runs = crate::plan_since::GiteaRuns::new(http, target.server, target.repo, target.token.to_string());
-    let plan = crate::plan_since::since_run(&mut runs, run, read, &mut |_| {})?;
+    let plan = crate::plan_since::since_run(&mut runs, super::client::rerun_jobs, run, read, &mut |_| {})?;
     Ok(plan
         .everything
         .map(|why| format!("the failed-only round of run {run} would rerun everything ({why})")))
@@ -552,7 +611,7 @@ pub(super) fn newest_night(client: &mut Client, scheduled: bool) -> Result<Optio
                 Fate::Running | Fate::Judge => {}
             }
             let jobs = client
-                .timed_jobs(r.id)
+                .all_jobs(r.id)
                 .map_err(&at)?
                 .ok_or_else(|| at(format!("run {} has no job list", r.id)))?;
             let red = !failed_jobs(&jobs).is_empty();
@@ -589,9 +648,9 @@ pub(super) fn newest_night(client: &mut Client, scheduled: bool) -> Result<Optio
     Ok(ended_red)
 }
 
-/// The train's runs of `workflow` on `branch`, newest first, down to and including its last finished full run; each run's kind read
+/// The runs of `workflow` on `branch`, newest first, down to and including its last finished full run; each run's kind read
 /// from its token, else from its plan job's mode line.
-pub fn read_train(client: &mut Client, workflow: &str, branch: &str) -> Result<Vec<TrainRun>, String> {
+pub fn read_runs(client: &mut Client, workflow: &str, branch: &str) -> Result<Vec<PastRun>, String> {
     let mut out = Vec::new();
     let query = format!("event=workflow_dispatch&branch={}", encode_path(branch));
     for page in 1..=PAGES {
@@ -603,9 +662,9 @@ pub fn read_train(client: &mut Client, workflow: &str, branch: &str) -> Result<V
                 None if !r.finished() => Some(RunKind::Part),
                 None => kind_from_plan_log(client, r.id),
             };
-            let full = kind == Some(RunKind::Full) && r.finished() && !matches!(r.conclusion.as_str(), "cancelled" | "skipped");
+            let full = kind == Some(RunKind::Full) && r.finished() && !passed_over(&r.conclusion);
             let unknown = kind.is_none() && r.finished();
-            out.push(TrainRun {
+            out.push(PastRun {
                 id: r.id,
                 head: r.head_sha.clone(),
                 finished: r.finished(),
@@ -626,21 +685,17 @@ pub fn read_train(client: &mut Client, workflow: &str, branch: &str) -> Result<V
 /// A run's kind from its plan job's `plan mode: full=` line: `full=true` a full run, `false` a narrowed one; `None` when the job or
 /// its log cannot be read or has no such line.
 fn kind_from_plan_log(client: &mut Client, run: u64) -> Option<RunKind> {
-    let jobs = client.timed_jobs(run).ok()??;
+    let not_known = format!("whether run {run} was a full one is not known");
+    let jobs = crate::log_text::or_warn(client.all_jobs(run), &not_known)??;
     let plan = jobs.iter().find(|j| j.name.starts_with("plan"))?;
-    let log = client.log(plan.id).ok()??;
-    match read_marker(&log)? {
-        Ok(true) => Some(RunKind::Full),
-        Ok(false) => Some(RunKind::Part),
-        Err(_) => None,
-    }
+    let log = crate::log_text::or_warn(client.log(plan.id), &not_known)??;
+    let full = crate::log_text::or_warn(read_marker(&log)?, &not_known)?;
+    Some(if full { RunKind::Full } else { RunKind::Part })
 }
 
 /// Whether `workflow` takes the `since_run` input (its failures can be rerun alone): only such a workflow has the failed-first guard.
 pub fn takes_since_run(workflow: &str, read: ReadWorkflow<'_>) -> bool {
-    read(workflow)
-        .and_then(|text| paddock_ci_config::jobs::triggers(&text).ok())
-        .is_some_and(|t| t.takes_input("since_run"))
+    super::dispatch::takes_input(workflow, read, "since_run")
 }
 
 /// The apps of main (`apps/<app>/paddock.ci.json` at `origin/main`): a nightly ran on main, so the hold reads main's apps, whatever

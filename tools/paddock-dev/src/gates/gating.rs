@@ -73,6 +73,7 @@ fn packages(tree: &dyn Tree) -> Packages {
         if f.contains("node_modules/") {
             continue;
         }
+        // conformance: dropped-error — `checks::unread_packages` names it, and a script that is not known gates nothing
         let Some(j) = tree.read(f).and_then(|t| serde_json::from_str::<Json>(&t).ok()) else {
             continue;
         };
@@ -257,7 +258,7 @@ pub struct Gating {
 
 /// The plan job outputs the planner models (`gates::edge::outputs_of`). An output outside this list (an app workflow's `run`) is
 /// not verified.
-const KNOWN_OUTPUTS: &[&str] = &["crates", "ui", "conformance", "tools", "icons", "paddock_dev", "c99", "any_app"];
+const KNOWN_OUTPUTS: &[&str] = &["crates", "conformance", "tools", "paddock_dev", "c99", "any_app"];
 
 /// Levels at which a pull request or a push is planned from a diff; tags and the nightly run everything.
 const PLANNED_LEVELS: &[Level] = &[Level::Branch, Level::Main];
@@ -333,8 +334,8 @@ impl Gating {
 /// The facts about the apps that per-app checks need.
 #[derive(Debug, Default, Clone)]
 pub struct AppFacts {
-    /// Apps and whether each has Rust and a UI, from `paddock.ci.json`.
-    pub apps: BTreeMap<String, (bool, bool)>,
+    /// Apps and whether each has Rust, from `paddock.ci.json`.
+    pub apps: BTreeMap<String, bool>,
 }
 
 impl AppFacts {
@@ -342,12 +343,12 @@ impl AppFacts {
     pub fn from_contracts(contracts: &BTreeMap<String, String>) -> AppFacts {
         let mut apps = BTreeMap::new();
         for (name, text) in contracts {
+            // conformance: dropped-error — the CI model reads the same contract and has a finding with the reason
             let Ok(j) = crate::ci_run::contract::parse_text(text) else {
                 continue;
             };
             let rust = j.get("cargo").and_then(Json::as_str).is_some_and(|c| !c.is_empty());
-            let ui = j.get("ui").and_then(Json::as_array).is_some_and(|a| !a.is_empty()) || j.get("angularDir").is_some();
-            apps.insert(name.clone(), (rust, ui));
+            apps.insert(name.clone(), rust);
         }
         AppFacts { apps }
     }
@@ -356,10 +357,9 @@ impl AppFacts {
     pub fn applicable(&self, needs: Needs) -> Vec<String> {
         self.apps
             .iter()
-            .filter(|(_, (rust, ui))| match needs {
+            .filter(|(_, rust)| match needs {
                 Needs::All => true,
-                Needs::Rust => *rust,
-                Needs::Ui => *ui,
+                Needs::Rust => **rust,
             })
             .map(|(n, _)| n.clone())
             .collect()
@@ -394,7 +394,7 @@ fn conformance_run(inv: &Invocation) -> Option<ConfRun> {
         .or_else(|| tokens.windows(2).position(|w| is_dev(w[0]) && w[1] == "conformance").map(|i| i + 1))?;
     let rest = &tokens[at + 1..];
     if rest.first().is_some_and(|t| !t.starts_with("--")) {
-        return None; // a subcommand: commit-lint, sync, run, list, window-weight
+        return None; // a subcommand: commit-lint, sync, run, list
     }
     let flag = |name: &str| {
         rest.iter()
@@ -541,7 +541,7 @@ fn token_paths_of(text: &str, cwd: &str) -> Vec<String> {
         .map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == ';'))
         .filter(|t| !t.starts_with('-') && (t.contains('/') || [".mjs", ".sh", ".ps1", ".js", ".cjs"].iter().any(|e| t.ends_with(e))))
         .filter_map(|t| shell::join(cwd, t))
-        // `.paddock/` is the same repository checked out a second time (app-release.yml).
+        // `.paddock/` is the same repository checked out a second time.
         .map(|p| p.strip_prefix(".paddock/").map_or(p.clone(), str::to_string))
         .collect()
 }
@@ -605,6 +605,7 @@ fn gate_npm(check: &Check, idx: &Index, tree: &dyn Tree, sat: &Option<BTreeSet<S
     } else {
         format!("{dir}/package.json")
     };
+    // conformance: dropped-error — `checks::unread_packages` names it, and the check is then gated by less, never by more
     let body = tree.read(&pkg).and_then(|t| serde_json::from_str::<Json>(&t).ok()).and_then(|j| {
         j.get("scripts")
             .and_then(|s| s.get(script))
@@ -959,6 +960,12 @@ mod tests {
         let mut c39 = check(Kind::Conformance, "C39");
         c39.scope = Scope::Root;
         assert_eq!(ask(&w, &c39).gated, BTreeSet::from([Level::Branch]));
+        // As the action `keychain` writes it.
+        let quoted = ci.replace("run: ./dev conformance", "run: |\n          \"$PADDOCK/dev\" conformance");
+        assert_eq!(
+            ask(&world(&[(".gitea/workflows/ci.yml", &quoted)], &[], &[]), &c39).gated,
+            BTreeSet::from([Level::Branch])
+        );
         let mut c06 = check(Kind::Conformance, "C06");
         c06.scope = Scope::Root;
         assert!(ask(&w, &c06).gated.is_empty(), "an id the line does not name");
@@ -1066,6 +1073,91 @@ mod tests {
         assert!(!ask(&w, &check(Kind::NpmCheck, "conformance:test")).gated.is_empty());
         assert!(ask(&w, &check(Kind::NpmCheck, "ui:test:visual")).gated.is_empty());
         assert!(!ask(&w, &check(Kind::Script, "conformance/test/a.test.mjs")).gated.is_empty());
+    }
+
+    /// The page of a run (roadmap 1704). What its job uses says nothing about the checks; a check that runs there is still no gate.
+    #[test]
+    fn a_job_that_only_reports_on_the_run_counts_for_no_action_and_gates_no_command() {
+        let step = |run: &str| format!("runs:\n  using: composite\n  steps:\n    - run: {run}\n      shell: bash\n");
+        let (check_it, tool) = (step("node conformance/test/a.test.mjs"), step("echo"));
+        let ask_of = |last: &str| {
+            let ci = format!(
+                "on:\n  pull_request:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.gitea/actions/tool\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n  last:\n    runs-on: ubuntu-latest\n{last}    steps:\n      - uses: ./.gitea/actions/tool\n      - uses: ./.gitea/actions/page\n      - run: node conformance/test/b.test.mjs\n"
+            );
+            world(
+                &[
+                    (".gitea/workflows/ci.yml", &ci),
+                    (".gitea/actions/tool/action.yml", &tool),
+                    (".gitea/actions/page/action.yml", &check_it),
+                ],
+                &[],
+                &[("conformance/test/a.test.mjs", ""), ("conformance/test/b.test.mjs", "")],
+            )
+        };
+        let branch = BTreeSet::from([Level::Branch]);
+        let reports = ask_of("    needs: [a, b]\n    continue-on-error: true\n");
+        assert_eq!(
+            ask(&reports, &check(Kind::Action, "action:tool")).gated,
+            branch,
+            "the job `a` still gates it"
+        );
+        assert!(!reports.model.actions.contains_key(".gitea/actions/page"));
+        assert!(reports.model.reporting.contains(".gitea/actions/page"));
+        // A real check that was moved there, into the job itself or into its action.
+        for file in ["conformance/test/a.test.mjs", "conformance/test/b.test.mjs"] {
+            let found = ask(&reports, &check(Kind::Script, file));
+            assert!(found.gated.is_empty() && found.report_only == branch, "{file}: {found:?}");
+        }
+        // An optional job that does not need every other one is judged as before, and so is one that can fail the run.
+        let part = ask_of("    needs: [a]\n    continue-on-error: true\n");
+        for action in ["action:tool", "action:page"] {
+            let found = ask(&part, &check(Kind::Action, action));
+            assert!(found.gated.is_empty() && found.report_only == branch, "{action}: {found:?}");
+        }
+        // The same with the job in a workflow of its own, which the last job of the run calls.
+        let calls = |last: &str, file: &str| {
+            let ci = format!(
+                "on:\n  pull_request:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n  last:\n    needs: [a]\n{last}    uses: ./.gitea/workflows/{file}\n"
+            );
+            // The real run-page.yml says inside that its job may fail.
+            let may_fail = if file == "run-page.yml" {
+                "    continue-on-error: true\n"
+            } else {
+                ""
+            };
+            let page = format!(
+                "on:\n  workflow_call:\njobs:\n  page:\n    runs-on: ubuntu-latest\n{may_fail}    steps:\n      - uses: ./.gitea/actions/page\n      - run: node conformance/test/b.test.mjs\n"
+            );
+            world(
+                &[
+                    (".gitea/workflows/ci.yml", &ci),
+                    (&format!(".gitea/workflows/{file}"), &page),
+                    (".gitea/actions/page/action.yml", &check_it),
+                ],
+                &[],
+                &[("conformance/test/a.test.mjs", ""), ("conformance/test/b.test.mjs", "")],
+            )
+        };
+        // The caller says that it may fail, or it calls the workflow of a run's page, whose job says it: Gitea 29 takes no such line at a caller.
+        for (says, name) in [("    continue-on-error: true\n", "page.yml"), ("", "run-page.yml")] {
+            let page = calls(says, name);
+            for used in [".gitea/actions/page", &format!(".gitea/workflows/{name}")] {
+                assert!(page.model.reporting.contains(used), "{used}");
+            }
+            assert!(page.model.actions.is_empty() && page.model.called.is_empty());
+            for file in ["conformance/test/a.test.mjs", "conformance/test/b.test.mjs"] {
+                let found = ask(&page, &check(Kind::Script, file));
+                assert!(found.gated.is_empty() && found.report_only == branch, "{name}, {file}: {found:?}");
+            }
+        }
+        let fatal = calls("", "page.yml");
+        assert!(fatal.model.reporting.is_empty());
+        let mut called = check(Kind::Workflow, "workflow:page.yml");
+        called.file = Some(".gitea/workflows/page.yml".into());
+        assert_eq!(ask(&fatal, &called).gated, branch);
+        let graded = ask_of("    needs: [a, b]\n");
+        assert_eq!(ask(&graded, &check(Kind::Action, "action:page")).gated, branch);
+        assert!(graded.model.reporting.is_empty());
     }
 
     #[test]

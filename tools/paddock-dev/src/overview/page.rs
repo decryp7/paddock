@@ -4,16 +4,16 @@
 //! - What is not known stands in its own place with its reason, through [`not_known`] only; nothing else on the page gets shorter by it. The
 //!   head counts these marks, so that it can't call a page complete that has one.
 //! - A list shows its first lines and folds the others: nothing that was read is left out.
-//! - A text from outside is a [`Safe`] and gets onto the page through [`said`] only, which sets it apart from the words around it.
+//! - A text from outside is a [`Shown`] and gets onto the page through [`said`] only, which sets it apart from the words around it.
 
 use super::facts::{
-    Cause, Commands, Entry, EntryBranch, Errors, Facts, Flaky, Going, Known, Landing, LandingEnd, LandingNow, Landings, Mentions, Night,
-    Part, Place, RedJob, Run, RunState, Server, Today, Waiting,
+    Cause, Commands, Entry, EntryBranch, Errors, Facts, Flaky, Going, Landing, LandingEnd, LandingNow, Landings, Mentions, Night, Part,
+    Place, RedJob, Run, RunState, Server, Today, Waiting,
 };
 use super::open::{About, Folded, MOST_READ, OpenRun, RedRuns, branch, open_errors};
 use crate::runs::model::Micros;
+use crate::shown::{Known, Shown, count, length, mark, moment, number, said};
 use devkit_roadmap::{Attribute, Frame, Html, Script};
-use paddock_run::safe::Safe;
 use std::collections::BTreeMap;
 
 /// The first line of every overview, by which a file is known to be one.
@@ -30,8 +30,6 @@ pub const BARS: usize = 20;
 const FIRST: usize = 5;
 
 const SECOND: Micros = 1_000_000;
-const MINUTE: Micros = 60 * SECOND;
-const HOUR: Micros = 60 * MINUTE;
 
 /// Writes how old the page is beside its date, and again every half minute. Without it the date still stands there.
 const AGE: Script = Script {
@@ -93,13 +91,13 @@ pub fn page(facts: &Facts) -> Page {
 }
 
 /// The sources that could not be read, each with its reason. The page's head names them; the command prints them too.
-pub fn not_read(facts: &Facts) -> Vec<(&'static str, &Safe)> {
+pub fn not_read(facts: &Facts) -> Vec<(&'static str, &Shown)> {
     let failed = |(name, why): (_, Option<_>)| Some((name, why?));
     sources(facts).into_iter().filter_map(failed).collect()
 }
 
 /// Every source of the page, with the reason when it could not be read.
-fn sources(facts: &Facts) -> [(&'static str, Option<&Safe>); 10] {
+fn sources(facts: &Facts) -> [(&'static str, Option<&Shown>); 10] {
     // Without `..`: a new source does not compile until it is counted here.
     let Facts {
         now: _,
@@ -142,7 +140,7 @@ struct Show<'a> {
 }
 
 impl Show<'_> {
-    fn head(&self, facts: &Facts, sorted: &Result<RedRuns<'_>, &Safe>, not_known: usize) -> Html {
+    fn head(&self, facts: &Facts, sorted: &Result<RedRuns<'_>, &Shown>, not_known: usize) -> Html {
         let made = [(Attribute::Id, "made"), (Attribute::DateTime, &moment(self.now))];
         let errors = match sorted {
             Ok(red) => {
@@ -153,6 +151,7 @@ impl Show<'_> {
                     n => format!("{all}, {} of them runs of single tests", number(n)),
                 })
             }
+            // conformance: dropped-error — the page's own part about errors says why
             Err(_) => Html::fixed("Errors still open: not known"),
         };
         let for_you = match &facts.roadmap {
@@ -174,11 +173,14 @@ impl Show<'_> {
     }
 
     fn what_ran(&self, facts: &Facts) -> Html {
-        let landings = facts.landings.as_ref();
+        // The list below its heading says why it is not known.
+        let landings = facts.landings.as_ref().ok();
         let ended = facts
             .runs
             .as_ref()
             .map(|runs| runs.iter().filter(|r| r.state != RunState::Going).count());
+        // conformance: dropped-error — the list below its heading says why
+        let ended = ended.ok();
         section(
             "ran",
             "What ran",
@@ -187,9 +189,9 @@ impl Show<'_> {
                 labelled("CI: ", known(&facts.going, |g| self.going(g))),
                 labelled("This Mac: ", known(&facts.commands, |c| self.commands(c))),
                 labelled("Landing: ", known(&facts.landing, |l| self.landing_now(l.as_ref()))),
-                heading("h3", newest("Landings", LANDINGS, landings.ok().map(|l| l.ended.len()))),
+                heading("h3", newest("Landings", LANDINGS, landings.map(|l| l.ended.len()))),
                 known(&facts.landings, |l| self.landings(l)),
-                heading("h3", newest("CI runs", RUNS, ended.ok())),
+                heading("h3", newest("CI runs", RUNS, ended)),
                 known(&facts.runs, |runs| self.runs(runs, &facts.lengths)),
                 Html::fixed("<h3>Nightly</h3>\n"),
                 known(&facts.nightly, |n| self.nightly(n.as_ref())),
@@ -330,7 +332,7 @@ impl Show<'_> {
         out
     }
 
-    fn errors(&self, facts: &Facts, sorted: &Result<RedRuns<'_>, &Safe>) -> Html {
+    fn errors(&self, facts: &Facts, sorted: &Result<RedRuns<'_>, &Shown>) -> Html {
         let flaky = labelled("Flaky tests noted at landings: ", known(&facts.flaky, |f| self.flaky(f.as_ref())));
         let red = match sorted {
             Err(why) => return section("errors", "Errors still open", [paragraph(not_known(why)), flaky]),
@@ -405,7 +407,7 @@ impl Show<'_> {
 
     /// What may have settled it, one line for each reason why that is not known.
     fn doubts(&self, open: &OpenRun<'_>) -> Html {
-        let mut later: BTreeMap<&str, (&Safe, Vec<u64>)> = BTreeMap::new();
+        let mut later: BTreeMap<&str, (&Shown, Vec<u64>)> = BTreeMap::new();
         let mut out = Html::new();
         for d in &open.doubts {
             match d.about {
@@ -527,7 +529,7 @@ impl Show<'_> {
         )
     }
 
-    fn waiting(&self, waiting: &Waiting, runs: Result<&[Run], &Safe>) -> Html {
+    fn waiting(&self, waiting: &Waiting, runs: Result<&[Run], &Shown>) -> Html {
         let Waiting {
             broken,
             for_you,
@@ -554,7 +556,7 @@ impl Show<'_> {
         out
     }
 
-    fn entry(&self, e: &Entry, runs: Result<&[Run], &Safe>) -> Html {
+    fn entry(&self, e: &Entry, runs: Result<&[Run], &Shown>) -> Html {
         let mut title: Html = [words(format!("{} ", e.id)), said(&e.title)].into();
         if let Some(hours) = e.hours {
             title.push(words(format!(", about {hours} h of work")));
@@ -567,7 +569,7 @@ impl Show<'_> {
         out
     }
 
-    fn branch(&self, b: &EntryBranch, runs: Result<&[Run], &Safe>) -> Html {
+    fn branch(&self, b: &EntryBranch, runs: Result<&[Run], &Shown>) -> Html {
         if b.elsewhere {
             return soft([said(&b.name), Html::fixed(": in another repository, whose server nobody asked")]);
         }
@@ -614,6 +616,7 @@ impl Show<'_> {
             Ok(landings) => landings,
         };
         let landed = landings.ended.iter().filter(|l| l.end == LandingEnd::Landed).count();
+        // conformance: dropped-error — the line of the landing says why its length is not known
         let took = |l: &Landing| l.ci.as_ref().ok()?.as_ref()?.length.as_ref().ok().copied();
         let longest = bars(&landings.ended).filter_map(took).max().unwrap_or(0).max(1);
         let lines = bars(&landings.ended).map(|l| {
@@ -650,7 +653,7 @@ impl Show<'_> {
     }
 
     /// A run by its number, its workflow and what it ran on. All of it is the link, so that a thumb hits it.
-    fn run_name(&self, id: u64, workflow: &Safe, place: &Place) -> Html {
+    fn run_name(&self, id: u64, workflow: &Shown, place: &Place) -> Html {
         let of = match place {
             Place::Branch(b) => said(b),
             Place::Trial(b) => [Html::fixed("trial of "), said(b)].into(),
@@ -817,7 +820,7 @@ const NOT_KNOWN: &str = "<span class=\"mark you\">not known</span>";
 /// Why something is not known that should have been asked for and is not in the facts.
 const NOT_READ: &str = "it was not read";
 
-fn not_known(why: &Safe) -> Html {
+fn not_known(why: &Shown) -> Html {
     [Html::fixed(NOT_KNOWN), Html::fixed(": "), said(why)].into()
 }
 
@@ -842,18 +845,9 @@ fn how_much_was_read(facts: &Facts, missing: usize) -> Html {
     out
 }
 
-/// A text from outside. `bdi` keeps one that is written from right to left from turning the words around it.
-fn said(text: &Safe) -> Html {
-    Html::element("bdi", &[], Html::text(text.as_str()))
-}
-
 /// Words and numbers of ours.
 fn words(text: impl AsRef<str>) -> Html {
     Html::text(text.as_ref())
-}
-
-fn mark(look: &'static str, text: impl AsRef<str>) -> Html {
-    Html::element("span", &[(Attribute::Class, &format!("mark {look}"))], words(text))
 }
 
 fn paragraph(inner: impl Into<Html>) -> Html {
@@ -941,20 +935,15 @@ fn fold(summary: Html, inner: Html) -> Html {
 }
 
 /// What of a source could not be read, behind what was.
-fn unread(what: &[Safe]) -> Html {
+fn unread(what: &[Shown]) -> Html {
     if what.is_empty() {
         return Html::new();
     }
     [Html::fixed(" "), listed(what.iter().map(not_known))].into()
 }
 
-fn unread_line(what: &[Safe]) -> Html {
+fn unread_line(what: &[Shown]) -> Html {
     if what.is_empty() { Html::new() } else { soft(unread(what)) }
-}
-
-/// A moment as a program reads it.
-fn moment(at: Micros) -> String {
-    jiff::Timestamp::from_microsecond(at).map_or_else(|_| String::new(), |t| t.to_string())
 }
 
 /// `UTC+8` or `UTC-3:30`.
@@ -965,32 +954,6 @@ fn zone(offset: i64) -> String {
         0 => format!("UTC{sign}{}", minutes / 60),
         m => format!("UTC{sign}{}:{m:02}", minutes / 60),
     }
-}
-
-/// How long it took: `42 s`, `10.9 min`, `2 h 05 min`.
-fn length(took: Micros) -> String {
-    match took.max(0) {
-        t @ ..MINUTE => format!("{} s", t / SECOND),
-        t @ ..HOUR => format!("{}.{} min", t / MINUTE, t % MINUTE / (MINUTE / 10)),
-        t => format!("{} h {:02} min", t / HOUR, t % HOUR / MINUTE),
-    }
-}
-
-/// `n` with its thousands apart: `8,877`.
-fn number(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
-fn count(n: usize, one: &str, many: &str) -> String {
-    format!("{} {}", number(n), if n == 1 { one } else { many })
 }
 
 #[cfg(test)]

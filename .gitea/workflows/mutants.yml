@@ -2,7 +2,7 @@
 # over the Rust functions of tools/paddock-dev and crates/ that a landing changed, to find a test or a guard that never reaches the code
 # it claims to check (`./dev mutants gate`, tools/paddock-dev/src/mutants_gate.rs).
 #
-# It is NOT part of ci.yml: its eight shards took about 55 minutes each in trial 9349, held the Linux runner and made trains queue
+# It is NOT part of ci.yml: its eight shards took about 55 minutes each in trial 9349, held the Linux runner and made landings queue
 # 43 to 62 minutes. It runs once a night after the nightly's window (a schedule, decision 432: it ran after each landing before) and by dispatch, report-only (ER-41, review 2026-12-11): a MISSED mutant is a
 # `::warning::` annotation naming the function and the mutation, and the run stays green. A shard whose positive control fails, and a run
 # that measured nothing, end red (rule 113: exit 7 or 6 from `./dev mutants gate` and `./dev mutants record`).
@@ -17,14 +17,14 @@
 #           NEXTEST_EXTRA and MUTANTS_ENV; docs/benchmarks.md, "Mutation testing: the per-mutant cost").
 #   record  per shard, measured, in part or NOT MEASURED (`./dev mutants record`: the result lines, read through the Actions API).
 #
-# How it yields to trains, and never holds capacity one needs (ER-43): the Linux runner's capacity is its own configuration.
-#   1. The plan job and every shard first ask `./dev ci schedule-skip --any-event`: while a train's dispatch run on `train/*` is queued or
-#      running, the part ends at once, measures nothing and says so (`::notice::skipped: train ...`). Nothing WAITS, so no job of this
-#      workflow sits on a slot while a train needs it. The skipped diff is named in
+# How it yields to landings, and never holds capacity one needs (ER-43): the Linux runner's capacity is its own configuration.
+#   1. The plan job and every shard first ask `./dev ci schedule-skip --any-event`: while a landing's dispatch run is queued or
+#      running, the part ends at once, measures nothing and says so (`::notice::skipped: landing ...`). Nothing WAITS, so no job of this
+#      workflow sits on a slot while a landing needs it. The skipped diff is named in
 #      the record line: dispatch this workflow again with `base` set to it.
 #   2. The shards are not capped (user decision 652): every shard starts as soon as the runners have capacity, and each one asks the check
-#      above when it starts, so a shard that starts after a train was queued ends at once and measures nothing. A shard that is already
-#      running is not stopped: a train job that needs its slot waits for it, at most one shard (SHARD_TARGET mutants, about 35 minutes
+#      above when it starts, so a shard that starts after a landing was queued ends at once and measures nothing. A shard that is already
+#      running is not stopped: a landing's job that needs its slot waits for it, at most one shard (SHARD_TARGET mutants, about 35 minutes
 #      expected, `timeout-minutes` below). No job of this workflow waits on a slot (ER-43).
 #   3. A newer landing queues behind a running run (`concurrency`, no cancel: cancelling would lose the older diff).
 # A run that cannot read the Actions runs proceeds (fail open, with a warning), as the scheduled runs do.
@@ -44,7 +44,7 @@ on:
         required: false
         default: ""
       base:
-        description: "Diff from this commit (empty: the commit's first parent). Use it for a diff a run skipped for a train."
+        description: "Diff from this commit (empty: the commit's first parent). Use it for a diff a run skipped for a landing."
         required: false
         default: ""
 
@@ -62,6 +62,19 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs: [plan, shards, record]
+    if: always()
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
   plan:
     name: plan
     permissions:
@@ -95,20 +108,20 @@ jobs:
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
       # The scheduled run asks as every scheduled workflow does (the schedule-skip action: never skipped twice in a row, nor past 36 h since its
       # last measured run); the step below asks for any event, a manual run too, as the shards do.
-      - id: train
+      - id: landing
         if: github.event_name == 'schedule'
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: mutants.yml
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      - name: Yield to a train
+      - name: Yield to a landing
         id: yield
         env:
           PLAN_TOKEN: ${{ github.token }}
-          ACTION_SKIP: ${{ steps.train.outputs.skip }}
+          ACTION_SKIP: ${{ steps.landing.outputs.skip }}
         run: |
           out=$(mktemp)
-          if [ "$ACTION_SKIP" = true ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "::notice::skipped: a train is in CI (schedule-skip action)"; exit 0; fi
+          if [ "$ACTION_SKIP" = true ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "::notice::skipped: a landing is in CI (schedule-skip action)"; exit 0; fi
           if GITHUB_OUTPUT="$out" ./dev ci schedule-skip --any-event --workflow mutants.yml; then skip=$(sed -n 's/^skip=//p' "$out"); else echo "::warning::mutants: ./dev ci schedule-skip did not run; this run proceeds (fail open)"; skip=false; fi
           echo "skip=${skip:-false}" >> "$GITHUB_OUTPUT"
       - name: The base of the diff
@@ -167,7 +180,7 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     # Every shard starts when the runners have capacity (user decision 652: no number of shards at once); each shard
-    # yields at its start while a train is queued or running. A shard is about SHARD_TARGET mutants, at most MAX_PER_SHARD.
+    # yields at its start while a landing is queued or running. A shard is about SHARD_TARGET mutants, at most MAX_PER_SHARD.
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -190,8 +203,8 @@ jobs:
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
-      # A train may have been dispatched since the plan: this shard then ends here, before it builds anything.
-      - name: Yield to a train
+      # A landing may have been dispatched since the plan: this shard then ends here, before it builds anything.
+      - name: Yield to a landing
         id: yield
         env:
           PLAN_TOKEN: ${{ github.token }}
@@ -226,7 +239,7 @@ jobs:
 
   # The record the coordinator reads: what was planned (or why nothing ran) and, per planned shard, whether it measured all of its slice,
   # part of it, or nothing (`./dev mutants record`, src/mutants_gate/record.rs: each shard's result line, read from its job log through the
-  # Actions API). A shard that yielded to a train, was cancelled or refused its slice is NOT MEASURED there by name, with the base to dispatch
+  # Actions API). A shard that yielded to a landing, was cancelled or refused its slice is NOT MEASURED there by name, with the base to dispatch
   # again (runs 9393 and 9400 lost ten and eleven shards behind a green "shards success"). The findings are the `::warning file=...::mutants:
   # MISSED in ...` annotations of each shard job.
   record:
@@ -250,7 +263,7 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
           PLAN: ${{ needs.plan.result }}
         run: |
-          line="mutants record: $HEAD_SHA NOT MEASURED: the plan did not run its diff (plan $PLAN): yielded to a train or failed. Next step: dispatch mutants.yml with base set to the previous main tip"
+          line="mutants record: $HEAD_SHA NOT MEASURED: the plan did not run its diff (plan $PLAN): yielded to a landing or failed. Next step: dispatch mutants.yml with base set to the previous main tip"
           echo "::warning::$line"
           echo "$line" >> "$GITHUB_STEP_SUMMARY"
           # Rule 113: a run that measured nothing is not measured (6), never green.

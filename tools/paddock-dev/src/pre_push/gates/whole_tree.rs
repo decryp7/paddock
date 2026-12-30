@@ -1,7 +1,7 @@
 //! Which tests a developer's push leaves out of `tests tools/paddock-dev` (user decision 450, 2026-12-16; build decision 481b; cost-vs-catch
 //! item 4): the whole-repository cost classes of ADR 0121 (`graph_` runs `cargo metadata`, `tree_` reads every tracked file). They are 36%
-//! of the row's test time. The member gate (and `ready-check`) keeps them, so a whole-tree red still stops a train; a developer's push
-//! runs them again only when the change reaches what they judge.
+//! of the row's test time. CI's `paddock-dev` job runs them all; a run here
+//! has them only when the change reaches what they judge.
 
 use super::{Change, Facts, Gate};
 use paddock_repo_graph::model::inputs::{Input, Inputs, Target};
@@ -47,6 +47,7 @@ fn reaches_dev(i: &Input) -> bool {
 /// True when `file` is a declared input that reaches the project `paddock-dev` itself (not merely every project), or when the declarations
 /// cannot be read (fail closed).
 pub fn reaches_dev_project(file: &str, declared: &Result<Inputs, String>) -> bool {
+    // conformance: dropped-error — the tests run then, and they read the same declarations
     let Ok(declared) = declared else { return true };
     declared
         .inputs_of(file)
@@ -58,6 +59,7 @@ pub fn reaches_dev_project(file: &str, declared: &Result<Inputs, String>) -> boo
 /// delete, declarations that cannot be read): then the classes run (ER-33, fail closed). A file counts when it is one of
 /// [`WHOLE_TREE_INPUTS`], a manifest, or a file of a declared input of `docs/repo-graph.toml` that reaches paddock-dev, Cargo or all.
 pub fn reaches_whole_tree(change: &Change, declared: &Result<Inputs, String>) -> bool {
+    // conformance: dropped-error — the tests run then, and they read the same declarations
     let Ok(declared) = declared else { return true };
     change.base.is_none()
         || change.files.is_empty()
@@ -83,12 +85,12 @@ pub fn without_classes(filter: &str) -> String {
 /// The filter the `tests <ws>` row runs under: narrowed in a developer's push of a workspace with the classes when the change reaches no
 /// input of theirs, and the line the push prints for it (a narrowed row is never a plain pass, ER-33).
 pub fn narrowed(ws: &str, filter: &str, change: &Change, facts: &Facts) -> Option<(String, String)> {
-    if facts.member_gate || !COST_CLASS_WORKSPACES.contains(&ws) || reaches_whole_tree(change, &facts.repo_inputs) {
+    if !COST_CLASS_WORKSPACES.contains(&ws) || reaches_whole_tree(change, &facts.repo_inputs) {
         return None;
     }
     let names: Vec<&str> = crate::test_cost::Class::ALL.iter().map(|c| c.prefix()).collect();
     let note = format!(
-        "tests {ws}: the {} whole-repository test classes (ADR 0121) are left out of this push, since no planner, graph or manifest input changed (user decision 450); the member gate runs them",
+        "tests {ws}: the {} whole-repository test classes (ADR 0121) are left out of this push, since no planner, graph or manifest input changed (user decision 450); CI's paddock-dev job runs them",
         names.join(" and ")
     );
     Some((without_classes(filter), note))

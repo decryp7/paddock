@@ -7,16 +7,18 @@
 # worktree: its owner record names that worktree (`link`), `./dev worktree drop` and `clean` remove it (kept_folders::evict_for_worktree)
 # and `./dev disk clean` finds it once the worktree is gone.
 #
-# `sites` are the production files that derive the folder's root. The test in kept_folders/tests.rs scans the code for the functions
-# and variables that do (RUST_MARKERS, TEXT_MARKERS) and fails when a file does so that this register does not name, or names and no
-# longer does. A file that only derives a root for others, reads one, or is the resolver itself is a [[derivation]], with the reason.
+# In Rust the code itself says which entry a folder belongs to: whoever asks for a root (places.rs, git::state_dir, tool_cache::home,
+# worktree::ops) names it (kept_names::For), and a caller that only reads, or keeps nothing, says why there. `Kept` holds one name for
+# each id here; the test in kept_folders/tests.rs compares them. `sites` are the shell scripts that make such a root, which the test finds by the
+# variables they name (TEXT_MARKERS); one that only reads is a [[derivation]], with the reason. crates/ is not asked: a library there
+# knows nothing of this register, and what it keeps for `./dev` stands in ELSEWHERE (kept_folders/register_tests.rs) with the place.
 #
 # An entry with no `cap` or no `eviction` says why in `gap`; the number of gaps only shrinks (kept_folders::MAX_GAPS, ER-46).
 # Review date: 2027-01-31 (ER-41): an entry that no longer exists in code is deleted, a gap that is closed lowers MAX_GAPS.
 #
 # Audit of 2026-11-29 (agent shared-folders, class seen twice: a kept folder shared across worktrees with no per-worktree key and
 # no lock): the gen-check folder (poisoned by cargo's mtime check across trees, train ai) and, now, the trial clone (one clone for
-# every agent's trial, sync-member and trial-prune, fetched, merged and moved by all of them with no lock). Both are fixed here.
+# every agent's trial and trial-prune, fetched, merged and moved by all of them with no lock). Both are fixed here.
 
 [[entry]]
 id = "recurring-guard"
@@ -27,19 +29,37 @@ lock = "none: each write is a temporary file renamed into place, so a reader nev
 owner = "the hook, .claude/hooks/recurring-guard.py"
 cap = "200 hashes per file (the newest are kept; 200 hashes are about 4 KB)"
 eviction = "after each write the hook removes the state files and leftover `.rg-*` temporary files of other sessions that are 30 days old; the whole folder dies with the clone; without a git common dir it keeps no state"
-sites = []
 
 [[entry]]
 id = "worktrees"
 path = "<dev-targets>/wt/<name>"
-shared_by = "one agent (its own worktree); `merge ready-check` keeps up to four stable lanes `ready-check-lane-<k>` (each held under one lock for its whole use, reset between branches, reused by the next run; removed with `./dev worktree release` and `drop` when unwanted)"
+shared_by = "one agent (its own worktree)"
 key = "the folder name; git's worktree list and the owner map name the owner"
 lock = "git's worktree lock (the owner note) and the owner map's file lock, held while a worktree is added, claimed or dropped"
 owner = "./dev worktree (owner record kind worktree)"
 cap = "none per worktree; ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB"
 eviction = "./dev worktree drop (its own or a free one) and ./dev worktree clean (merged, clean, unlocked); a locked one too when its owner's session is proven gone (the lock note's `session=<pid>@<start>`, paddock_proc identity) or unknown for 7+ days AND its HEAD is on a remote, it is clean, has no stash and no process inside (user decision 380, 2026-12-11: 215 of 235 were locked); `./dev disk clean` never removes one, it lists those that are 7 days old; never --force"
 per_worktree = true
-sites = ["tools/paddock-dev/src/worktree/mod.rs", "tools/paddock-dev/src/worktree/ops.rs", "tools/paddock-dev/src/merge_check/ready_check/mod.rs", "tools/paddock-dev/src/merge_check/ready_check/command.rs"]
+
+[[entry]]
+id = "new-toolchain"
+path = "<rustup's home>/.paddock-new-<version>"
+shared_by = "the runs of `./dev` that install this version of the compiler, one after the other"
+key = "the version of the compiler"
+lock = "the install lock of this version (`toolchain_lock`, on Windows `toolchain_under_lock`), held from before it is made until it is gone or left for the next run"
+owner = "`install_beside` in dev"
+cap = "one toolchain and its downloads, about 1.5 GB, per version"
+eviction = "removed by the run that made it, also after a failed install; a run that was ended, or that could not move the finished toolchain, leaves it, and the next install of the same version uses it or removes it. Where nobody installs that version again it stays until a person deletes it"
+
+[[entry]]
+id = "own-toolchain"
+path = "<rustup's home>/.paddock-own"
+shared_by = "every run of `./dev` on this machine that finds the pinned compiler half-made in rustup's own place"
+key = "the version of the compiler and its host (`toolchains/<version>-<host>`)"
+lock = "the install lock of this version (`toolchain_lock`, on Windows `toolchain_under_lock`), held while one is made or gets a part it lacks; its use takes no lock, because a finished one is never replaced"
+owner = "`toolchain_install_checked` in dev"
+cap = "one toolchain, about 0.8 GB, per pinned version that was ever half-made in rustup's place"
+eviction = "never removed automatically, because programs use it by its path and nobody can see for certain that none does; when rustup's own is finished and no job runs, a person deletes the folder"
 
 [[entry]]
 id = "gen-check"
@@ -48,58 +68,42 @@ shared_by = "one worktree (its `./dev gen check` and generator checks)"
 key = "the worktree: its folder name and a hash of its resolved path (kept_folders::worktree_key), so a tree of another age never meets this tree's build.rs outputs (cargo's mtime check, train ai)"
 lock = "cargo's own build lock for one build; one worktree runs its generators one at a time"
 owner = "dev:gen-check (owner record kind build, link = the worktree)"
-cap = "none per folder; it goes 7 days after the last build (roadmap 1116), and ./dev health prunes the oldest build output at 85% (decision 805)"
+cap = "none per folder; it goes 7 days after the last build (roadmap 1116), and `./dev health check` prunes the oldest build output at 85% (decision 805)"
 eviction = "./dev worktree drop and clean remove it through the owner record; a push removes the one of its own throw-away worktree when it ends, and those of runs that crashed (pre_push/mod.rs, remove_tree); ./dev disk clean removes it after 7 days without a write, never while its worktree is locked, claimed or in use (safe_remove/leftover.rs)"
 per_worktree = true
-sites = ["tools/paddock-dev/src/generators/run.rs"]
 
 [[entry]]
 id = "worktree-build"
-path = "<dev-targets>/<worktree key>-<workspace> (printed by `./dev worktree build-dir <workspace>`; with `--windows-lint` the folder `xwin` in it), and any folder directly in <dev-targets> that a `./dev run -- cargo ...` names as its build folder"
+path = "<dev-targets>/<worktree key>-<workspace> (printed by `./dev worktree build-dir <workspace>`; with `--windows-lint` the folder `xwin` in it; the look for dropped errors by type builds in `dropped-errors` in it), and any folder directly in <dev-targets> that a `./dev run -- cargo ...` names as its build folder"
 shared_by = "one worktree and one workspace of it (the folder an agent hands cargo as `--config build.target-dir`)"
 key = "the worktree (kept_folders::worktree_key: its folder name and a hash of its resolved path) and the workspace name"
 lock = "cargo's own build lock for one build; one agent builds in its worktree; rows of a push check that share a folder take turns through the push's folder lock"
 owner = "./dev worktree build-dir, the push check of a worktree's clean HEAD or of its working tree (pre_push/build_folders.rs), or ./dev run for a folder named by hand that has no record yet (owner record kind build, link = the worktree)"
-cap = "none per folder; ./dev health warns at 70% disk naming the biggest kept folders and prunes the oldest build output at 85% (decision 805); ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB; the landing step drops a train's worktrees with their folders (user decision 235, 2026-12-03: 267 of 280 were never dropped, about 520 GiB went by hand)"
+cap = "none per folder; `./dev health check` warns at 70% disk naming the biggest kept folders and prunes the oldest build output at 85% (decision 805); ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB; the landing step drops a landed branch's worktree with its folders (user decision 235, 2026-12-03: 267 of 280 were never dropped, about 520 GiB went by hand)"
 eviction = "./dev worktree drop, clean and `clean --landed` remove it through the owner record (kept_folders::evict_for_worktree); ./dev disk clean removes it after 7 days without a write (safe_remove/leftover.rs)"
 per_worktree = true
-sites = ["tools/paddock-dev/src/worktree/build_dir.rs", "tools/paddock-dev/src/pre_push/build_folders.rs"]
-
-[[entry]]
-id = "ready-check-lane-builds"
-path = "a `merge ready-check` lane's build folders, one per workspace: its `worktree build-dir` folders (entry worktree-build), where its rows build, and its gen-check workspace folders (entry gen-check), both found by their owner records; and <dev-targets>/wt/ready-check-lane-<k>/<workspace>/target, where the rows built before roadmap 1783"
-shared_by = "one lane and one workspace: the branches one `merge ready-check` run checks in that lane, then the next run that takes the lane (user decision 368: only a lane's first build is cold)"
-key = "the lane and the workspace; never shared by the lanes, because cargo judges a path crate fresh by mtimes and `reset --hard` keeps the mtime of a file it does not rewrite, so a folder another lane built could pass for this lane's tree (the gen-check defect, train ai)"
-lock = "the lane's lock (`<git common dir>/paddock/ready-check/lane-<k>.lock`, paddock_proc::InstanceLock), held by the run for the lane's whole use: the reset, the merge, every row's build and use, and the cap; cargo's own lock beneath it"
-owner = "./dev merge ready-check (merge_check/ready_check/scratch.rs)"
-cap = "20 GiB per workspace (scratch::CAP_BYTES, the push gates' kept-folder cap; measured 2026-12-12: crates 9.3 to 20 GiB, tools/paddock-dev 11 to 15 GiB, apps/dyno 7.3 GiB; docs/benchmarks.md, \"ready-check lane build folders\"), applied by Lane::cap_builds when the lane is done, still under its lock: the incremental caches first, then the folder"
-eviction = "`./dev worktree drop` removes the lane with all of them (the in-tree ones inside it, the others through their owner records); `./dev disk clean` removes each after 7 days without a write, only under the lane's lock, never while a run holds it (safe_remove/leftover.rs)"
-per_worktree = false
-sites = ["tools/paddock-dev/src/merge_check/ready_check/mod.rs", "tools/paddock-dev/src/merge_check/ready_check/command.rs"]
 
 [[entry]]
 id = "land-slot-builds"
 path = "a landing slot's build folders: <dev-targets>/wt/land-<k> (the checkout), its gen-check workspace folders and its `worktree build-dir` folders (entries gen-check and worktree-build, found by their owner records), for the slots land-1 .. land-<paddock.landSlots> (default 2)"
 shared_by = "one slot: the branches `./dev land` lands in it, one after the other (docs/benchmarks.md, \"land slots\"); they REPLACE the per-branch `land-<slug>` worktrees and `gen-check/land-<slug>-...` folders, which land no longer makes"
-key = "the slot; never shared by the slots, for the reason of ready-check-lane-builds (cargo judges a path crate fresh by mtimes); the path stays in the compile cache's base list, so a build is warm"
+key = "the slot; never shared by the slots, because cargo judges a path crate fresh by mtimes, so a folder that another slot built could pass for this slot's tree; the path stays in the compile cache's base list, so a build is warm"
 lock = "the slot's lock (`<git common dir>/paddock/land/slot-<k>.lock`, paddock_proc::InstanceLock), held by the landing for the whole use, the switch, the merge, every row, the push and the cap; the kernel drops it with the process, so a killed landing frees it"
 owner = "./dev land (land/slot.rs); the record `slot-<k>.record` beside the lock says what a landing did there, and the owner record of each folder links it to the slot's worktree"
 cap = "20 GiB per build folder of a slot (each gen-check workspace folder and each `worktree build-dir` folder is cut to it on its own, not their sum; slot::BUILD_CAP_BYTES, applied by Slot::finish, or its drop, when a landing ends, green or red, and printed line by line; measured 2026-12-20: one landing's gen-check folder 22.6 GiB and 13.2 GiB, its build folder 2 to 3 GiB, its checkout 12.4 GiB; the disk is at 71%)"
-eviction = "the incremental caches go first when a landing ends above the cap (Slot::finish, scratch::cap_builds_of); `./dev disk clean` removes each after 7 days without a write, only under the slot's lock; `./dev worktree drop` removes a slot with its folders when a person wants it gone, and the next landing makes it again"
+eviction = "the incremental caches go first when a landing ends above the cap (Slot::finish, cap_builds_of); `./dev disk clean` removes each after 7 days without a write, only under the slot's lock; `./dev worktree drop` removes a slot with its folders when a person wants it gone, and the next landing makes it again"
 per_worktree = false
-sites = []
 
 [[entry]]
 id = "worktree-ready"
 path = "<git dir of the worktree>/paddock-ready/ (ready.lock, and one <prerequisite id>.key stamp: the content key of that prerequisite's last good setup, and set-up.log: what the last setup that ran has printed)"
-shared_by = "one worktree: its `worktree add`, `merge sync-member` and `worktree ready` runs (ADR NEW-worktree-ready, user decision 263)"
+shared_by = "one worktree: its `worktree add` and `worktree ready` runs and the push check (ADR 0134, user decision 263)"
 key = "the worktree: the folder is inside that worktree's own git dir (<common dir>/worktrees/<name>/), so no other worktree meets it"
 lock = "ready.lock, a kernel file lock (File::try_lock) held for a whole ready run and waited for through paddock_proc::waiting_lock, never while holding a cache's per-key lock (ER-43); a stamp is written only under it"
 owner = "./dev worktree ready (prerequisites/mod.rs)"
 cap = "one hash line per prerequisite (a few hundred bytes in all) and an empty lock file; set-up.log is emptied before each setup, so it holds the output of one, with no limit of its own"
 eviction = "git removes the folder with the worktree's git dir (`git worktree remove`, which `./dev worktree drop` and `clean` run); no owner record is needed because nothing is kept outside that git dir"
 per_worktree = false
-sites = ["tools/paddock-dev/src/prerequisites/mod.rs"]
 
 [[entry]]
 id = "test-tmp"
@@ -111,30 +115,16 @@ owner = "dev:test-tmp (owner record kind build, link = the worktree)"
 cap = "none per folder: tests remove their own temp folders; a leftover is bounded by the worktree's life and the disk thresholds of ./dev disk check (warns under 200 GiB free, refuses a heavy step under 50 GiB)"
 eviction = "./dev worktree drop, clean and `clean --landed` remove it through the owner record (kept_folders::evict_for_worktree); ./dev disk clean removes it after 7 days without a write, unless a repository in it leads outside (a server, a path, a worktree) or cannot be read (safe_remove/leftover.rs)"
 per_worktree = true
-sites = ["tools/paddock-dev/src/kept_folders.rs"]
-
-[[entry]]
-id = "gen-check-legacy"
-path = "<dev-targets>/gen-check/<workspace> (no worktree in the name)"
-shared_by = "nobody: the shared folders every worktree's gen check used before a8bf00c14 (dd1eb47af)"
-key = "none (that was the defect)"
-lock = "none"
-owner = "none: no code writes them any more and they have no owner record"
-cap = ""
-eviction = ""
-gap = "orphaned: no code reads or removes them and they are no worktree's; `./dev disk report` lists them as orphans and the user decides (measured size in the hand-off of the commit that adds this entry)"
-sites = []
 
 [[entry]]
 id = "pre-push-targets"
-path = "<worktree root>/pre-push/targets/<workspace> (and <workspace>/xwin for the Windows lint)"
+path = "<worktree root>/pre-push/targets/<workspace> (and <workspace>/xwin for the Windows lint, <workspace>/dropped-errors for the look for dropped errors by type)"
 shared_by = "the push gate of every commit that is not a worktree's clean HEAD"
 key = "the workspace; such a push builds a throw-away checkout of the pushed commit, so its files are newer than any earlier build and cargo's mtime check always rebuilds them (the gen-check defect cannot occur)"
 lock = "one lock file per build folder (build-locks/), taken for the whole row, waited for outside the heavy slot (exec.rs lock_build_folder); cargo's own lock beneath it"
 owner = "./dev check --pre-push (pre_push/kept.rs)"
 cap = "20 GiB per folder (kept::CAP_GB, the CI host runners' cap_folder: incremental caches first, then the folder)"
 eviction = "after a gate run, at most once an hour: incremental folders not written for 3 days, then the cap; a folder a build holds is skipped and said"
-sites = ["tools/paddock-dev/src/pre_push/mod.rs", "tools/paddock-dev/src/pre_push/gates/clippy.rs"]
 
 [[entry]]
 id = "pre-push-trees"
@@ -145,18 +135,16 @@ lock = "none needed: nobody else uses a run's tree; a later run sweeps a tree wh
 owner = "./dev check --pre-push (Detached)"
 cap = "one checkout per running push"
 eviction = "removed when the run ends; sweep_stale removes those of runs that ended"
-sites = []
 
 [[entry]]
 id = "pre-push-state"
-path = "<git common dir>/paddock-pre-push/ (logs, records, reuse, slow-rows, slow-runs, rule54, build-locks, target-locks, test-cache, land, land-records.jsonl)"
+path = "<git common dir>/paddock-pre-push/ (logs, records, reuse, rule54, build-locks, target-locks, test-cache, land, land-records.jsonl)"
 shared_by = "every worktree of the repository, by design (one verdict per commit, one queue of build locks)"
 key = "commit and tree ids, step ids and a lock file per build folder: content or id, never a time"
 lock = "per-file locks and atomic writes; the build-lock files are the locks of pre-push-targets"
 owner = "./dev check --pre-push, ./dev ci test-cache"
-cap = "land-records.jsonl: one line of about 400 bytes per branch that ended in `./dev land`, at most 1 MiB (land::records::CAP_BYTES); 20 run logs per gate (prune_run_logs); a record store with an age and a count limit (reuse::evict); the test-cache store evicts after its age limit (FsStore::evict); slow-runs: one registry entry per remote ref and the newest 20 logs of detached slow runs (detached_slow::KEEP_LOGS); land: the newest 20 run folders of `./dev land` always, older ones for 14 days while all together take at most 4 GiB (land::real::RETENTION, decisions 618 and 834)"
-eviction = "prune_run_logs, reuse::evict and FsStore::evict at the end of a run; detached_slow::prune at each developer push (a gone run's entry, logs beyond the newest 20 except a live run's); a run removes its own registry entry however it ends (EntryGuard); `land-records.jsonl` is cut to its newest whole lines (about half the cap) by the next `./dev land` record written past 1 MiB (land::records::append); `./dev land` claims its run folder and prunes the older ones with prune_run_logs_aged at each start (a live run's folder is kept)"
-sites = ["tools/paddock-dev/src/git.rs", "tools/paddock-dev/src/test_cache/cmd.rs", "tools/paddock-dev/src/ci_runs/rule54.rs", "tools/paddock-dev/src/merge_check/member_slow.rs", "tools/paddock-dev/src/land/real.rs", "tools/paddock-dev/src/land/records.rs"]
+cap = "land-records.jsonl: one line of about 400 bytes per branch that ended in `./dev land`, at most 1 MiB (land::records::CAP_BYTES); 20 run logs per gate (prune_run_logs); a record store with an age and a count limit (reuse::evict); a record of the test cache goes after 30 days (test_cache::store::EVICT_AFTER); land: the newest 20 run folders of `./dev land` always, older ones for 14 days while all together take at most 4 GiB (land::real::RETENTION, decisions 618 and 834)"
+eviction = "prune_run_logs at the start and reuse::evict at the end of a push check; FsStore::evict whenever a record of the test cache is written; `land-records.jsonl` is cut to its newest whole lines (about half the cap) by the next `./dev land` record written past 1 MiB (land::records::append); `./dev land` claims its run folder and prunes the older ones with prune_run_logs_aged at each start (a live run's folder is kept)"
 
 [[entry]]
 id = "land-fix-notes"
@@ -167,7 +155,6 @@ lock = "fix-items.lock beside the file, held for the read and the write together
 owner = "./dev ci fix-items --note (the landing's fix-items step)"
 cap = "256 KiB (ci_runs::fix_items::NOTE_CAP_BYTES)"
 eviction = "past the cap the oldest whole bullets are dropped as a new one is added (append_note); the fix branch that copies the bullets into docs/lessons.md removes the file"
-sites = ["tools/paddock-dev/src/ci_runs/fix_items.rs"]
 
 [[entry]]
 id = "dev-tool-cache"
@@ -190,7 +177,6 @@ owner = "./dev (the wrapper)"
 cap = ""
 eviction = "a folder of a compiler no longer installed goes a week after its last build; the folder of a dropped worktree goes with the worktree"
 gap = "no size limit: one rustc folder per worktree and compiler (about 1 to 2 GiB); reclaimed with the worktree or a week after the compiler changes"
-sites = []
 
 [[entry]]
 id = "deps-cache"
@@ -201,7 +187,6 @@ lock = "one kernel file lock per key, exclusive while an entry is built and clon
 owner = "./dev deps (owner.json beside the entries says so)"
 cap = "10 GiB (PADDOCK_DEPS_CACHE_MAX_GIB)"
 eviction = "least recently used first, never the entry just used and never one whose lock is held"
-sites = ["tools/paddock-dev/src/deps_cache.rs"]
 
 [[entry]]
 id = "sccache-local"
@@ -212,7 +197,6 @@ lock = "one sccache server per cache folder owns the disk; the wrapper starts it
 owner = "sccache (started and stopped by local_sccache.rs)"
 cap = "SCCACHE_CACHE_SIZE (DEFAULT_SIZE when unset)"
 eviction = "sccache's own LRU"
-sites = ["tools/paddock-dev/src/local_sccache.rs"]
 
 [[entry]]
 id = "sccache-launcher"
@@ -222,8 +206,17 @@ key = "the pinned sccache release and the hash of the wrapper's text (local_scca
 lock = "none: written beside under a process-unique name and renamed over (atomic), so a shim that runs it keeps its inode"
 owner = "tools/paddock-dev/src/local_sccache.rs (record_own_launch), by the tool that pins the release"
 cap = "one folder for each text of the wrapper that was used on this machine, each about the size of one ./dev binary"
-eviction = "`./dev sccache restart` replaces the copy (the one that the file `launcher` names only in the main checkout); the folder leaves with its release folder when the tools folder is cleaned"
-sites = ["tools/paddock-dev/src/local_sccache.rs"]
+eviction = "`./dev sccache restart` replaces the copy (the one that the file `launcher` names only in the main checkout); nothing deletes the folder of an older sccache version (a server may still run from it); a person can, once no server of it runs"
+
+[[entry]]
+id = "sccache-run"
+path = "<PADDOCK_DEV_HOME or ~/.paddock-dev>/sccache-run/ (the local compile cache server's current and temporary folder, its log sccache.log and the events of its starts events.jsonl; beside them the small files of its starts: launcher, start-stamp, start-format, start.out, start.lock, probe*, bypass-<port>*, down-<port>*)"
+shared_by = "every worktree of the user (one local server)"
+key = "the user"
+lock = "start.lock for a start of the server by the wrapper, one at a time: a starter that lives keeps it however long it takes, the lock of a dead one is taken at once, and one without a process id goes after two minutes; none for the rest: the server writes its own log, and an event is one appended line"
+owner = "tools/paddock-dev/src/local_sccache.rs (run_folder)"
+cap = "64 MiB for the log (LOG_LIMIT), looked at only when `./dev` starts the server, so it grows past that while one server runs, and 1 MiB for the events (local_sccache/probe.rs EVENTS_LIMIT); each with one older copy"
+eviction = "past its limit a file is moved over its older copy: the log at a start of the server by `./dev`, the events at the next one; the folder itself stays, because the server runs in it"
 
 [[entry]]
 id = "sccache-lane"
@@ -234,7 +227,6 @@ lock = "the lane's slot lock under <mount>/lanes, held by the job's slot holder 
 owner = "ci_setup_rust (the Rust command) and the shell twin in .gitea/actions/setup-rust/action.yml"
 cap = "10G a folder (LANE_SCCACHE_SIZE), two folders a lane, so 20G a lane; the mount holds as many lanes as jobs ever ran at once (bound 64: 1280G)"
 eviction = "sccache's own LRU inside a lane; an idle lane is not removed yet (a sweep of a lane unused for 14 days, taken by lock first, is planned)"
-sites = []
 
 [[entry]]
 id = "cargo-downloads"
@@ -245,18 +237,16 @@ lock = "the lane's slot lock under <mount>/lanes, held by the job's slot holder 
 owner = "tools/paddock-dev/src/ci_cargo_downloads.rs, started by ci_setup_rust (the Rust command only: a release or tag run keeps the shell steps and downloads as before)"
 cap = "3 GiB a lane (ci_cargo_downloads::CAP_BYTES), measured at the start of a job"
 eviction = "the whole folder is cleared at the start of a job that finds it over the cap (safe_remove::remove_in_mount, logged as outcome=cleared); an idle lane is not removed yet, as sccache-lane (the same planned sweep)"
-sites = []
 
 [[entry]]
 id = "trial-clone"
 path = "<dev-targets>/trials/{merge,trusted,clone.lock}"
-shared_by = "every agent's `ci dispatch --trial`, `merge sync-member` and `ci trial-prune`, and the parked queue"
+shared_by = "every agent's `ci dispatch --trial` and `ci trial-prune`, and `ci rule54`"
 key = "none: one clone on purpose (a clone of the repository costs minutes); the lock is what keeps the sharers apart"
-lock = "one advisory file lock (clone.lock) taken by GitTrain::open and held for the whole use of the clone: the fetch, the merge, the merge check and the push; released before the dispatch waits for a runner (ER-43) and taken again to delete a trial ref; a waiter names the holder and gives up when the same one has held it for 60 minutes (paddock_proc::waiting_lock)"
-owner = "./dev ci (queue/real.rs GitTrain)"
+lock = "one advisory file lock (clone.lock) taken by ToolClone::open and held for the whole use of the clone: the fetch, the merge, the merge check and the push; released before the dispatch waits for a runner (ER-43) and taken again to delete a trial ref; a waiter names the holder and gives up when the same one has held it for 60 minutes (paddock_proc::waiting_lock)"
+owner = "./dev ci (ci_runs/tool_clone.rs ToolClone)"
 cap = "one clone and one worktree of main (the size of the repository's objects)"
 eviction = "the trial refs it pushed are deleted by `ci trial-prune`; the clone itself is not removed"
-sites = ["tools/paddock-dev/src/merge_check/trial_dispatch.rs", "tools/paddock-dev/src/merge_check/sync_member.rs", "tools/paddock-dev/src/ci_runs/mod.rs", "tools/paddock-dev/src/cmd/ci/dispatch.rs", "tools/paddock-dev/src/cmd/ci/nightly_ack.rs", "tools/paddock-dev/src/cmd/ci/trial_prune.rs", "tools/paddock-dev/src/ci_runs/rule54/real.rs"]
 
 [[entry]]
 id = "mutants-scratch"
@@ -267,7 +257,6 @@ lock = "none needed: the folder is the run's alone"
 owner = "dev:mutants-gate (owner record kind scratch)"
 cap = "one copy of the changed workspace"
 eviction = "removed through safe_remove when the run ends, whatever its outcome; the CI job's temp folder is removed by the runner"
-sites = ["tools/paddock-dev/src/mutants_gate.rs"]
 
 [[entry]]
 id = "run-state"
@@ -278,7 +267,6 @@ lock = "none: the history is replaced whole by an atomic rename (of two steps th
 owner = "./dev run (crates/paddock-run)"
 cap = "the history's newest lines (history::MAX_LINES); the troubleshooting log keeps the days of the last 14 days"
 eviction = "the history is cut by the next write; a mark goes with its run, or with the first run that finds it dead; the log's old days go when the run logs are cleaned (capture::clean_own_logs)"
-sites = []
 
 [[entry]]
 id = "run-logs"
@@ -289,7 +277,6 @@ lock = "none needed: each file is written by one `run`"
 owner = "./dev run (crates/paddock-run)"
 cap = "none (decision 1676 of 2026-12-23); logs not written to for 14 days go (capture::MAX_AGE)"
 eviction = "capture::clean once a day, beside the first run that finds it due: every agent's old logs, the folders it emptied and those empty for a day, never a log whose run lives"
-sites = []
 
 [[entry]]
 id = "disk-clean-schedule"
@@ -300,7 +287,6 @@ lock = "a pid-and-start-time lock file (wait_lock) taken by the clean itself for
 owner = "./dev disk clean --scheduled (disk/self_clean.rs)"
 cap = "the log is one file, overwritten by the next clean; the lock is one small file; the stamps are two rows"
 eviction = "the log is overwritten, the lock file is removed when the clean ends; the stamps are rows of the index, which `disk scan` rebuilds when it is damaged (a missing stamp reads as never cleaned, so a clean is then due; one is due a day after the last)"
-sites = ["tools/paddock-dev/src/disk/self_clean.rs"]
 
 [[entry]]
 id = "health-prune-schedule"
@@ -311,7 +297,6 @@ lock = "the disk clean's own lock (`disk-clean-lock`, wait_lock), taken by the p
 owner = "./dev health check --scheduled (env_health/mod.rs, env_health/schedule.rs); the set-aside folder is made and deleted by env_health/folders.rs"
 cap = "the log is one file, overwritten by the next prune; the stamp is one row; at most one set-aside folder per prune"
 eviction = "the log is overwritten; the stamp is a row of the index, which `disk scan` rebuilds; a set-aside leftover is a build folder with its record, found and removed by `./dev health check` and `./dev disk clean`"
-sites = ["tools/paddock-dev/src/env_health/mod.rs"]
 
 [[entry]]
 id = "orphan-build-outputs"
@@ -322,7 +307,6 @@ lock = "cargo's own lock files in it, held from the first question until everyth
 owner = "./dev disk clean, started by the first heavy `./dev` step of the day (disk/self_clean.rs; roadmap 1116 and 1734; no CI job and no machine path in CI, ER-62)"
 cap = "none: it goes 7 days after the last write, however full the disk is"
 eviction = "an unrecorded direct child of a root that holds nothing but cargo's output and has cargo's mark (safe_remove/made_again.rs), with nothing written in it for 7 days, not open in any process and no repository in it; never CI slots, runners, sccache, VMs, Docker or the caches in this register (PROTECTED in safe_remove/leftover.rs); what cannot be read keeps it"
-sites = []
 
 [[entry]]
 id = "ci-runner-kept"
@@ -331,20 +315,18 @@ shared_by = "the jobs of one runner, one slot at a time"
 key = "the slot (sN) and the job; the sccache folder per lane"
 lock = "an exclusive OS file lock per slot, held by a detached holder for the whole job (`dev ci slot`); a job's own home on a Linux container"
 owner = "the CI kit (`./dev ci isolation`, ci_host/*)"
-cap = "per-folder caps by the CI host's prune (ci_host/prune.rs cap_folder) and sccache's LRU"
-eviction = "the slot sweep at the job's end (sweep_slot) and the host prune; `disk clean` never touches a slot"
-sites = []
+cap = "no fixed cap for a build folder: `./dev health check` warns at 70 % disk and takes incremental data at 85 %, and the slot acquire empties slots below PADDOCK_DISK_REFUSE_GIB; sccache's LRU for its folders"
+eviction = "the slot sweep at each job's start and end (sweep_slot): folders unused for 14 days, and, when a job would find less disk free than it needs (PADDOCK_DISK_REFUSE_GIB), all of the idle slots and then of its own; the host prune; in a build folder, at the end of the job that used it, the units that no job used on the last 3 days before today on which the folder was used (ci_isolation/unused.rs; the days, and whether anything is deleted, are in conformance/ci/kept-folders.txt: `delete=off` only says how much it would be); `disk clean` never touches a slot"
 
 [[entry]]
-id = "script-build-outputs"
-path = "apps/<app>/src-tauri/target, <repo>/target (tools/bootstrap.sh)"
-shared_by = "the one checkout the script runs in"
-key = "the checkout (the default is inside it) or the caller's CARGO_TARGET_DIR"
-lock = "cargo's own lock; one script run at a time per checkout"
-owner = "the script"
-cap = "one build's outputs"
-eviction = "removed with the worktree"
-sites = ["scripts/setup-dev.sh"]
+id = "ci-runner-going"
+path = "<ci home>/.going/s<n> (folders of a slot while they are deleted)"
+shared_by = "the sweeps of one slot, one at a time"
+key = "the slot (sN), then process and time"
+lock = "the slot's lock, held for the whole sweep"
+owner = "the slot's sweep (ci_isolation/slotflow.rs empty, safe_remove/whole.rs)"
+cap = "the folders that one sweep deletes"
+eviction = "the sweep that moved it deletes it at once; what a stopped one left goes first in the slot's next sweep, at each job's start and end"
 
 # Files that match a marker without creating a kept folder of their own: the resolvers, the readers and the helpers.
 
@@ -357,7 +339,6 @@ lock = "the worktree lock is a kernel lock (paddock_proc::InstanceLock) held by 
 owner = "./dev wait (wait_lock.rs: acquire, acquire_worktree)"
 cap = "one lock per target and one per worktree root, each a few bytes; the number of live ones is the number of running waits"
 eviction = "a waiter removes its own per-target lock file and its own worktrees/ description when its wait ends (only if they still name it); the empty kernel-lock files (`.take`, `worktrees/*.lock`) stay on purpose, because removing one would let a second waiter lock a new file while the first holds the old one"
-sites = []
 
 [[entry]]
 id = "command-rules"
@@ -368,7 +349,6 @@ lock = "the lock of the front folder it is installed with (entry `run-front`); i
 owner = "`run front install <folder> --rules <checkout>` (crates/paddock-run/src/rules/copy.rs: Ready::take), which `./dev land` runs after every landing"
 cap = "256 KiB, the largest rules file that is read"
 eviction = "each renewal replaces it; it dies with the clone"
-sites = []
 
 [[entry]]
 id = "run-front"
@@ -379,18 +359,26 @@ lock = "a kernel lock on `front.lock` from the first look to the last file of an
 owner = "`run front install` and `run front remove` (crates/paddock-run/src/front/install.rs), started by a person or by `./dev land`; an agent's shell is refused"
 cap = "one copy of the program (about 36 MiB); on Windows also an older one that still runs"
 eviction = "each install deletes the copy before it, last of all; `run front remove` deletes the folder's own files. The empty lock file stays on purpose: deleting it would let two installs hold two locks"
-sites = []
 
 [[entry]]
 id = "land-lock"
 path = "<git common dir>/paddock-pre-push/land.lock and land.lock.info (the state folder, `git::state_dir`); PADDOCK_PREPUSH_STATE in a test"
-shared_by = "every `./dev land` and every dispatch of a trial, a member or a stress run on this machine, by design (the dispatch must see the landing)"
+shared_by = "every `./dev land` and every dispatch of a trial or a stress run on this machine, by design (the dispatch must see the landing)"
 key = "one file per repository (the state folder is the git common dir's)"
 lock = "a kernel lock (paddock_proc::InstanceLock) held by `./dev land` for the whole landing and freed by the kernel on any exit; a dispatch probes it by taking it and letting it go at once, never waiting; the `.info` text names the branches and is read only to name the holder in a log line"
 owner = "./dev land (land_hold.rs: hold) and the dispatch guard (land_hold.rs: probe)"
 cap = "two files of a few bytes"
 eviction = "none: the files stay on purpose, the kernel lock is the state; the `.info` text is rewritten by the next landing"
-sites = ["tools/paddock-dev/src/land_hold.rs"]
+
+[[entry]]
+id = "next-watch"
+path = "<git common dir>/paddock-pre-push/next/ (place.json, record.json, log.txt and log.txt.old, hook.err with what the hooks of `./dev next` said last, place.lock with its .holder note, watch.lock, a file put aside as <name>.damaged or <name>.old, and .<name>.<pid>.<n>.tmp while one is written); PADDOCK_PREPUSH_STATE in a test"
+shared_by = "the watcher of `./dev next` and every session that may be watched, by design: one place and one record per repository"
+key = "one folder per repository; place.json names the watched process by its number and start time"
+lock = "place.lock (paddock_proc::waiting_lock) for each change of place.json; watch.lock (paddock_proc::InstanceLock) for as long as a watcher may read and write record.json; the kernel frees both when their holder ends"
+owner = "tools/paddock-dev/src/next/folder.rs"
+cap = "place.json is under 1 KiB; record.json holds only the findings that stand or were said in the last 2 hours; a file over 1 MiB counts as damaged; log.txt goes to log.txt.old at 500 KiB, over the one before; each hook empties hook.err; one file put aside of each name and kind; a writer that is killed leaves its .tmp file of a few KiB, which nothing clears"
+eviction = "none: both files are replaced whole, each time in the same place; a newer file put aside replaces the older one, and a person removes the last one"
 
 [[entry]]
 id = "run-latest"
@@ -401,7 +389,6 @@ lock = "one kernel lock (flock through perl) per folder on <folder>.flock, held 
 owner = "the launcher, scripts/run-latest.sh"
 cap = "3 exports per folder (a hook folder is under 1 MiB) and a log of at most 256 KiB, cut to its last 500 lines"
 eviction = "after each fill the launcher removes all but the 3 most recently used exports, never the one it runs, and temporary folders a day old; the whole folder dies with the clone"
-sites = []
 
 [[entry]]
 id = "run-latest-launcher"
@@ -412,75 +399,21 @@ lock = "none needed: the file and the stamp are each replaced by an atomic renam
 owner = "./dev hooks install-launcher (tools/paddock-dev/src/hook/launcher.rs)"
 cap = "one script of a few KiB and a stamp of a few lines"
 eviction = "none: rerunning `./dev hooks install-launcher` replaces both; the dev wrapper's prune_cache only removes folders, never this file"
-sites = ["tools/paddock-dev/src/hook/launcher.rs"]
 
 [[entry]]
 id = "windows-git-copy"
 path = "<Windows runner folder>/paddock-git/git-<16 hex of the key>/ (a whole copy of the installed Git, its /tmp inside it)"
 shared_by = "every job of one Windows runner that is not a release, signing or publishing job (those make a copy in their own job folder, `scope: job`, which the runner deletes with the job)"
-key = "the Git version, the size and time of msys-2.0.dll and git.exe, and the tag of the fstab edit; computed only by .gitea/actions/git-private/git-private.ps1"
+key = "the Git version, the size and time of msys-2.0.dll, git.exe and etc\\gitconfig, and the tag of the fstab edit; computed only by .gitea/actions/git-private/git-private.sh"
 lock = "<folder name>.lock, opened exclusively while a copy is made and checked (Windows frees it when the process ends; a job waits 5 minutes, then goes on with the installed Git and one warning); a published copy is never changed apart from its `used` file and its `tmp`"
 owner = ".gitea/actions/git-private (owner file paddock-git-owner); cleaned by ./dev ci isolation tmpdir sweep (ci_isolation/git_copies.rs)"
-cap = "one copy of 404 MB (9,574 files) per Git version in use; a copy is made only when the disk has twice its size free"
+cap = "one copy of 404 MB (9,574 files) per Git version in use; a copy is made only when the disk has 1 GB free"
 eviction = "a copy of another key, not used for 2 days, is removed when it can be renamed (Windows refuses while a program runs in it); entries of the job's copy's tmp older than 7 days go, the folder stays; only folders with the owner file are touched"
-sites = []
-
-[[derivation]]
-file = "tools/paddock-dev/src/places.rs"
-why = "the resolver of the dev-targets folder, the trial folder and the tool paths; it creates nothing"
-
-[[derivation]]
-file = "tools/paddock-dev/src/svg_drift.rs"
-why = "`./dev svg-drift` exports into one tempfile folder per run under the repository's state folder (`SVG_DRIFT_TMP` replaces it) and removes it on every exit; it keeps nothing"
-
-[[derivation]]
-file = "tools/paddock-dev/src/cargo_target.rs"
-why = "passes a folder it is given to cargo as `--config build.target-dir`; it picks none"
-
-[[derivation]]
-file = "tools/paddock-dev/src/cmd/runs/open.rs"
-why = "`./dev runs open` reads the kept landing folders under the state folder's `land` (the folders of `land::real`) to find the landing that waited on a run; it writes only the trace file it is given and removes nothing"
-
-[[derivation]]
-file = "tools/paddock-dev/src/cmd/runs/why.rs"
-why = "`./dev runs why` reads the kept landing folders under the state folder's `land` (the folders of `land::real`) for the times of the landings; it writes and removes nothing"
-
-[[derivation]]
-file = "tools/paddock-dev/src/cmd/overview.rs"
-why = "`./dev overview` reads the kept landing folders under the state folder's `land` (the folders of `land::real`) for how the landings ended; it writes only its page and removes nothing"
-
-[[derivation]]
-file = "tools/paddock-dev/src/load.rs"
-why = "reads the free space of the dev-targets folder's disk; it creates nothing"
-
-[[derivation]]
-file = "tools/paddock-dev/src/pre_push/open_records.rs"
-why = "reads the pass-record store in the state folder for `./dev branches open`; it creates nothing"
-
-[[derivation]]
-file = "tools/paddock-dev/src/setup.rs"
-why = "`./dev setup` sets `git config paddock.worktreeRoot` from the folder the caller names and checks it is writable with one probe file it removes at once; it keeps no folder"
-
-[[derivation]]
-file = "tools/paddock-dev/src/run_step.rs"
-why = "hands the dev-targets folder to `run` (entries run-logs and run-state); it creates nothing"
-
-[[derivation]]
-file = "crates/paddock-run/src/config.rs"
-why = "puts the folders together that `run` is told or finds; it creates nothing"
-
-[[derivation]]
-file = "crates/paddock-run/src/places.rs"
-why = "finds the state folder of a program that is told none; it creates nothing"
-
-[[derivation]]
-file = "tools/paddock-dev/src/disk/config.rs"
-why = "the roots `./dev disk` tracks and cleans; it creates nothing"
 
 [[derivation]]
 file = "conformance/ci/dev-tool-cache.sh"
 why = "reads the tool home (PADDOCK_DEV_HOME) to find a cached `./dev` binary for a CI step; it creates nothing (entry dev-tool-cache)"
 
 [[derivation]]
-file = "tools/paddock-dev/src/secrets/control.rs"
-why = "tells the search in the control's own repository where this repository's kept gitleaks is; it puts and removes nothing there"
+file = "scripts/setup-dev.sh"
+why = "it only prints the line that sets SCCACHE_DIR in a shell profile"

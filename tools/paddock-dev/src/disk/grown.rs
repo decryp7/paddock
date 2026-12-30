@@ -21,12 +21,14 @@ const THREADS: usize = 4;
 pub struct Grown {
     /// The folder.
     pub path: PathBuf,
-    /// Its owner record; `None` for a folder without one: nobody can clean it up safely.
-    pub record: Option<Record>,
+    /// Its owner record; `None` for a folder without one: nobody can clean it up safely. `Err`: there is one that can't be read, and why.
+    pub record: Result<Option<Record>, String>,
     /// Its size now.
     pub now: Size,
     /// What its record kept.
     pub before: Option<Measured>,
+    /// Whether this size is in the record now, where it belongs there; `Err` says why not.
+    pub kept: Result<(), String>,
     /// How long measuring took.
     pub took: Duration,
 }
@@ -49,20 +51,23 @@ pub fn measure(folders: &[PathBuf], limit: Duration) -> Vec<Grown> {
         .into_iter()
         .zip(found)
         .map(|(path, (now, took))| {
-            let record = record::read(&path).ok().flatten();
-            let before = record.as_ref().and_then(|r| r.measured);
+            let record = record::read(&path);
+            let known = record.as_ref().ok().and_then(Option::as_ref);
+            let before = known.and_then(|r| r.measured);
             // Half a size kept would show as growth the next time.
-            if !now.partial
-                && let Some(r) = &record
-            {
-                let measured = Some(Measured { bytes: now.bytes, at });
-                let _ = record::write(&path, &Record { measured, ..r.clone() });
-            }
+            let kept = match known {
+                Some(r) if !now.partial => {
+                    let measured = Some(Measured { bytes: now.bytes, at });
+                    record::write(&path, &Record { measured, ..r.clone() })
+                }
+                _ => Ok(()),
+            };
             Grown {
                 path,
                 record,
                 now,
                 before,
+                kept,
                 took,
             }
         })
@@ -74,8 +79,10 @@ pub fn measure(folders: &[PathBuf], limit: Duration) -> Vec<Grown> {
 impl Grown {
     /// Whose it is: the worktree it serves with that one's owner, else the owner in its own record.
     fn owner(&self) -> String {
-        let Some(r) = &self.record else {
-            return "without an owner record".into();
+        let r = match &self.record {
+            Ok(Some(r)) => r,
+            Ok(None) => return "without an owner record".into(),
+            Err(why) => return format!("whose it is is not known ({why})"),
         };
         if r.link.is_empty() {
             return format!("of {}", r.owner);
@@ -84,7 +91,8 @@ impl Grown {
         let name = link.file_name().map_or_else(|| r.link.clone(), |n| n.to_string_lossy().into());
         match record::read(link) {
             Ok(Some(w)) => format!("of worktree {name} ({})", w.owner),
-            _ => format!("of worktree {name}"),
+            Ok(None) => format!("of worktree {name}"),
+            Err(why) => format!("of worktree {name} (whose that is is not known: {why})"),
         }
     }
 
@@ -93,19 +101,28 @@ impl Grown {
         let more = if self.now.partial { "over " } else { "" };
         let change = match self.before {
             _ if self.now.partial => "not measured to the end".into(),
-            None => Looked::at(&self.record, "owner record", "owner records").none("earlier size"),
+            None => Looked::at(self.record.iter().flatten(), "owner record", "owner records").none("earlier size"),
             Some(b) if self.now.bytes >= b.bytes => format!("{} more than on {}", gib(self.now.bytes - b.bytes), format_utc(b.at)),
             Some(b) => format!("{} less than on {}", gib(b.bytes - self.now.bytes), format_utc(b.at)),
         };
         let name = self.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into());
-        let kind = self.record.as_ref().map_or("folder", |r| match r.kind {
-            Kind::Slot => "kept folder",
-            Kind::Build => "build folder",
-            Kind::Worktree => "worktree",
-            Kind::Scratch => "scratch folder",
-        });
+        let kind = self
+            .record
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map_or("folder", |r| match r.kind {
+                Kind::Slot => "kept folder",
+                Kind::Build => "build folder",
+                Kind::Worktree => "worktree",
+                Kind::Scratch => "scratch folder",
+            });
+        let unkept = match &self.kept {
+            Ok(()) => String::new(),
+            Err(why) => format!("; this size is not kept for the next time ({why})"),
+        };
         format!(
-            "{more}{} ({change}), {kind} {name}, {}, read in {:.1} s",
+            "{more}{} ({change}), {kind} {name}, {}, read in {:.1} s{unkept}",
             gib(self.now.bytes),
             self.owner(),
             self.took.as_secs_f64()
@@ -162,6 +179,37 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert!(found[0].text().contains("without an owner record"));
         assert_eq!(record::read(&dir), Ok(None));
+    }
+
+    /// A folder in the place of the record can't be read as one, root neither: that is not "without an owner record".
+    #[test]
+    fn a_record_that_cannot_be_read_is_not_a_missing_one() {
+        let root = tempfile::tempdir().unwrap();
+        let tree = folder(root.path(), "tree", None);
+        std::fs::create_dir(record::path_of(&tree)).unwrap();
+        assert!(record::read(&tree).is_err(), "the look fails here");
+        let mut own = Record::new(Kind::Build, "worktree-build");
+        own.link = tree.to_string_lossy().into();
+        let build = folder(root.path(), "tree-1-crates", Some(own));
+        for dir in [tree, build] {
+            let text = measure(&[dir], LONG)[0].text();
+            assert!(text.contains("is not known") && text.contains("cannot read"), "{text}");
+        }
+    }
+
+    /// The size could not be written into the record, so the next look compares with an older one: it says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_size_that_could_not_be_kept_is_said() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may write into a folder without the right to", "run it as another user");
+        }
+        let root = tempfile::tempdir().unwrap();
+        let dir = folder(root.path(), "b", Some(Record::new(Kind::Build, "x")));
+        let shut = paddock_testkit::shut_folder(&dir, 0o555);
+        let text = measure(std::slice::from_ref(&dir), LONG)[0].text();
+        drop(shut);
+        assert!(text.contains("not kept for the next time (cannot write"), "{text}");
     }
 
     #[test]

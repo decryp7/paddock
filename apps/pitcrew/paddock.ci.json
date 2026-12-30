@@ -1,33 +1,26 @@
 {
-  "$comment": "Pitcrew's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (fmt, clippy, tests, doc tests, deny; then the frontend: audit, lint, build, unit tests) and, for the code that is different there (launch agent, Unix socket, Keychain, SMAppService, named pipe, service), the Rust gates on Windows and macOS. Commands run from the repo root, one per line of a step; one `cd` holds for the lines after it. Installers and the release are .gitea/workflows/pitcrew-release.yml (a pitcrew-v* tag, a push to main, the nightly or a manual run), through the shared app-release.yml.",
-  "releaseProof": {"gates": {"jobs": ["gates"], "legs": ["app pitcrew ("]}, "bundles": {"legs": ["bundle ("]}},
+  "$comment": "Pitcrew's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (fmt, clippy, tests, doc tests, deny) and, for the code that is different there (launch agent, Unix socket, Keychain, SMAppService, named pipe, service), the Rust gates on Windows and macOS. `rustChecks` (Linux) and `hostRustChecks` (Windows, macOS) check the app's programs without the tests' dependencies, which switch features on for everything (Clippy and nextest never build that). Commands run from the repo root, one per line of a step; one `cd` holds for the lines after it. It releases nothing until its GPUI version (roadmap 1706).",
   "cargo": ".",
   "windowsClippy": true,
   "os": ["ubuntu-latest", "windows-latest", "macos-latest"],
-  "angularDir": "app",
   "checks": [
     "node conformance/bin/paddock-conformance.mjs --app pitcrew --root apps/pitcrew --only C13 --paddock ."
+  ],
+  "rustChecks": [
+    "cd apps/pitcrew",
+    "cargo check --locked --lib --bins -p pitcrew-app",
+    "cargo check --locked --lib --bins -p pitcrew-service"
+  ],
+  "hostRustChecks": [
+    "cd apps/pitcrew",
+    "cargo check --locked --lib --bins -p pitcrew-app",
+    "cargo check --locked --lib --bins -p pitcrew-service"
   ],
   "processPatterns": [
     "{tmp}[/\\\\]pitcrew-it-[^/\\\\]+[/\\\\]runner[/\\\\]bin[/\\\\]gitea-runner",
     "{build}[/\\\\]debug[/\\\\]examples[/\\\\]fake_runner(\\.exe)?( |$)"
   ],
-  "ui": [
-    "npm run build -w ui",
-    "cd apps/pitcrew/app",
-    "../../../dev audit npm",
-    "npx ng build",
-    "npx ng test --watch=false"
-  ],
   "graph": {
-    "tests": {
-      "vitest": [
-        "app/src/**/*.spec.ts"
-      ],
-      "helpers": [
-        "app/src/testing/**"
-      ]
-    },
     "smoke": {
       "phases": [
         "checks"

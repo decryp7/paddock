@@ -1,6 +1,7 @@
 //! Which typed commands get a record on this machine, and which do not: what a view says beside its list, so that nobody takes a command that
 //! is not in it for one that never ran.
 
+use super::questions;
 use super::resolve::tool_in;
 use super::shim::{FRONTED, NO_CODE, NOT_RECORDED};
 use crate::config::Config;
@@ -106,6 +107,13 @@ impl Coverage {
                     self.bare.join(", ")
                 ));
             }
+            let asked = self.questions();
+            if !asked.is_empty() {
+                out.push(format!(
+                    "  not on record, because they only ask: {}",
+                    asked.join(", ")
+                ));
+            }
         }
         if self.off.is_none() && !self.unknown.is_empty() {
             out.push(format!(
@@ -143,10 +151,15 @@ impl Coverage {
         out
     }
 
+    /// The commands of the recorded tools that only ask: no record is kept of them.
+    fn questions(&self) -> Vec<String> {
+        self.fronted.iter().flat_map(|t| questions::of(t)).collect()
+    }
+
     /// The same for a program.
     pub fn json(&self) -> Value {
         json!({
-            "records": self.off.is_none(), "whyOff": self.off, "recorded": self.fronted, "notRecorded": self.bare, "recordedNotKnown": self.unknown,
+            "records": self.off.is_none(), "whyOff": self.off, "recorded": self.fronted, "notRecorded": self.bare, "onlyAsk": self.questions(), "recordedNotKnown": self.unknown,
             "missing": self.gaps.as_ref().ok().map(|g| g.missing), "missingWhy": self.gaps.as_ref().ok().and_then(|g| g.last.as_ref()),
             "withoutExitCode": self.gaps.as_ref().ok().map(|g| g.no_code),
             "missingNotMeasured": self.gaps.as_ref().err(), "damagedLines": self.gaps.as_ref().ok().map(|g| g.damaged),
@@ -267,6 +280,20 @@ mod tests {
             ("cargo".into(), "npm git".into())
         );
         assert_eq!(found.gaps, Ok(Gaps::default()));
+        // Every question of a recorded tool is named, and none of a tool that has no front here.
+        let asked: Vec<String> = questions::of("cargo").collect();
+        let line = format!(
+            "  not on record, because they only ask: {}",
+            asked.join(", ")
+        );
+        assert!(asked.len() > 5 && found.text("x").contains(&line), "{line}");
+        assert_eq!(found.json()["onlyAsk"], json!(asked));
+        assert!(
+            !of(&["after"], None, &cfg)
+                .text("x")
+                .join("\n")
+                .contains("only ask")
+        );
         let said = found.text("run front install").join("\n");
         assert!(
             said.contains("also when a script starts them: npm, git"),

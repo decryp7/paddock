@@ -1,5 +1,8 @@
 # Releasing Pitwall (and signed updates)
 
+> Releases nothing until its GPUI version (roadmap 1706). The workflows, actions and scripts named below that built, checked and published the installers are
+> gone; the bundler of the GPUI apps brings the checks back (roadmap 1597). This page tells how it was done.
+
 A `pitwall-v*` tag on `main` runs `.gitea/workflows/pitwall-release.yml` (repo root): Pitwall's legs of `ci.yml` gate the tag
 (Rust on Linux, Windows and macOS, the frontend with the Chromium and WebKit e2e), then the shared `app-release.yml` builds
 the installers (Windows NSIS, the macOS `.dmg` sealed ad hoc and verified, Linux `.deb` and AppImage) and publishes a Gitea
@@ -13,7 +16,7 @@ git tag pitwall-v1.1.0 && git push origin pitwall-v1.1.0
 ```
 
 The version in the tag must match `app/src-tauri/tauri.conf.json`, `app/package.json` and the workspace `Cargo.toml`
-(`check-tag.mjs` fails the run before the bundles are built). Updaters read the `latest.json` of the `pitwall-latest`
+(the tag request refuses another version). Updaters read the `latest.json` of the `pitwall-latest`
 release; pre-releases are not offered.
 
 **Release notes and changelog.** The notes of a release are the git-cliff changelog (`apps/pitwall/cliff.toml`, tags
@@ -104,13 +107,13 @@ reinstall from the releases page and replace the secrets. Because the key is sha
 Installing and running on Windows and Linux, and CUDA and Vulkan engine builds, have not been verified on real
 machines yet; say so in the release notes of any early build. See [roadmap.md](roadmap.md).
 
-<!-- paddock:block releasing rev=b41eea16 -->
+<!-- paddock:block releasing rev=e85faa9d -->
 ## Releasing from a tag
 
 Releases are made by CI from the tag `pitwall-vX.Y.Z`, never from a workstation (rule 9). A local build for you to try is
 fine; it is never published.
 
-1. Make sure `main` is green in CI and the version in `tauri.conf.json`, `Cargo.toml` and `package.json` agree. The release
+1. Make sure `main` is green in CI and the version in `Cargo.toml` is the new one. The release
    notes are generated from the commits since the previous `pitwall-v*` tag (git-cliff); there is no committed changelog
    file to update.
 2. Before tagging (rule 25): `cargo deny check advisories`, one CI build with bundles (the workflow's manual run), the
@@ -125,7 +128,7 @@ fine; it is never published.
    push to main, or a run whose plan job logged `plan mode: full=true`), and the commit must be on `main` or `release/*`. The tag workflow runs the gates
    again, builds the installers on all platforms, verifies the macOS bundle (`codesign --verify --deep --strict` on the .app
    and the DMG), publishes the release with its notes and `latest.json`.
-4. After the release: install the published build (not the CI artifact) and run the app's installed-app verify script.
+4. After the release: install the published build (not the CI artifact) and go through the hand list of the release.
 <!-- /paddock:block releasing -->
 
 <!-- paddock:block first-launch rev=e18d3f38 -->

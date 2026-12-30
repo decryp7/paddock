@@ -1,5 +1,5 @@
 //! A sparse checkout is named by one `::error::` line in `dev gates check` and `dev plan` (local runs), never an ENOENT or a plan
-//! made from a tree with folders missing. The check itself is `conformance/src/util/full-checkout.mjs`, copied into the fixture.
+//! made from a tree with folders missing.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 #![cfg(unix)]
 // windows-twin: none: owed; the test came Unix-only with the worktree gates profile (73fad2308) and has no Windows run yet
@@ -24,17 +24,11 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// A repository with the real check script, a `ui` folder and a `crates` folder; sparse on `crates` and the script's folders.
+/// A repository with the folders `conformance`, `ui` and `crates`; sparse on `crates` and `conformance`.
 fn sparse_fixture() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for f in ["full-checkout.mjs", "is-main.mjs"] {
-        let to = root.join("conformance/src/util").join(f);
-        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-        std::fs::copy(repo.join("conformance/src/util").join(f), to).unwrap();
-    }
-    for d in ["crates", "ui"] {
+    for d in ["conformance", "crates", "ui"] {
         std::fs::create_dir_all(root.join(d)).unwrap();
         std::fs::write(root.join(d).join("f.txt"), "x").unwrap();
     }
@@ -84,9 +78,7 @@ fn a_sparse_checkout_without_conformance_says_so_in_one_line_too() {
     let fx = sparse_fixture();
     git(fx.path(), &["sparse-checkout", "set", "--cone", "crates"]);
     let out = dev(fx.path(), &["gates", "check"]);
+    assert_one_line(&out);
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.contains("::error::conformance/ is not in this checkout") && err.lines().filter(|l| !l.trim().is_empty()).count() == 1,
-        "{err}"
-    );
+    assert!(err.contains("lacks conformance, ui"), "{err}");
 }

@@ -26,6 +26,7 @@
 //! job-summary table (nextest hides a passing test's output, so stderr alone would be seen by nobody). Nothing refuses until the step that
 //! records its first green CI run on the real tree by run id fills [`ENFORCED_PROFILES`].
 //! `ci test-cost` exits 0 unless `--fail-on-findings`.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_ci_config::settings::PADDOCK_TEST_COST_REPORT;
 use paddock_env::{There, there};
@@ -199,7 +200,7 @@ fn append(path: &Path, line: &str) {
 /// Charges `class` to the running test, for the work `call` names (`plan::read_graph`): records the charge in the report, and when the
 /// test is misplaced prints the finding to stderr and returns `Err` with the next step under an enforcing profile. Call it before the work.
 pub fn charge(class: Class, call: &str) -> Result<(), String> {
-    let get = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let get = |k: &str| crate::process_env::var(k).filter(|v| !v.is_empty());
     charge_in(class, call, &get, ENFORCED_PROFILES)
 }
 
@@ -253,6 +254,7 @@ pub struct ReportRead {
 pub fn read_report(text: &str) -> ReportRead {
     let mut out = ReportRead::default();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        // conformance: dropped-error — it is counted, and the reader of the report is told the number
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             out.malformed += 1;
             continue;
@@ -484,9 +486,9 @@ pub struct WallAssert {
 }
 
 /// The asserts on elapsed wall time inside the `#[test]` functions of one Rust source: an assert macro whose tokens read `.elapsed()`,
-/// `duration_since(` or `Instant::now()`, or a local bound from one of those. A source that does not parse gives none (a parse error is
-/// the compiler's finding). Helpers outside the test function are not followed.
-pub fn wall_asserts(file: &str, source: &str) -> Vec<WallAssert> {
+/// `duration_since(` or `Instant::now()`, or a local bound from one of those. `Err`: the source does not
+/// parse, and why. Helpers outside the test function are not followed.
+pub fn wall_asserts(file: &str, source: &str) -> Result<Vec<WallAssert>, String> {
     use syn::visit::Visit;
     fn timed(text: &str) -> bool {
         let t: String = text.chars().filter(|c| !c.is_whitespace()).collect();
@@ -569,10 +571,10 @@ pub fn wall_asserts(file: &str, source: &str) -> Vec<WallAssert> {
             syn::visit::visit_item_fn(self, f);
         }
     }
-    let Ok(parsed) = syn::parse_file(source) else { return Vec::new() };
+    let parsed = syn::parse_file(source).map_err(|e| format!("{file} is no Rust that can be read: {e}. Next step: correct the file."))?;
     let mut f = Find { file, out: Vec::new() };
     f.visit_file(&parsed);
-    f.out
+    Ok(f.out)
 }
 
 /// [`wall_asserts`] over every `.rs` file under `dirs` (sorted, so the list is stable). `Err`: what could not be read.
@@ -590,14 +592,24 @@ pub fn wall_asserts_in(root: &Path, dirs: &[&str]) -> Result<Vec<WallAssert>, St
     }
     let mut files = Vec::new();
     for d in dirs {
-        walk(&root.join(d), &mut files).map_err(|e| format!("{} cannot be read whole: {e}", root.join(d).display()))?;
+        walk(&root.join(d), &mut files).map_err(|e| {
+            format!(
+                "{} cannot be read whole: {e}. Next step: give this user the right to read it.",
+                root.join(d).display()
+            )
+        })?;
     }
     files.sort();
     let mut out = Vec::new();
     for f in files {
-        let text = std::fs::read_to_string(&f).map_err(|e| format!("{} cannot be read: {e}", f.display()))?;
+        let text = std::fs::read_to_string(&f).map_err(|e| {
+            format!(
+                "{} cannot be read: {e}. Next step: make it UTF-8 text that this user may read.",
+                f.display()
+            )
+        })?;
         let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
-        out.extend(wall_asserts(&rel, &text));
+        out.extend(wall_asserts(&rel, &text)?);
     }
     Ok(out)
 }
@@ -838,7 +850,7 @@ fn no_clock() { assert_eq!(1 + 1, 2); }
 #[test]
 fn unused_clock() { let t = Instant::now(); work(); println!("{:?}", t.elapsed()); assert!(ok()); }
 "#;
-        let found: Vec<(usize, String)> = wall_asserts("x.rs", src).into_iter().map(|w| (w.line, w.test)).collect();
+        let found: Vec<(usize, String)> = wall_asserts("x.rs", src).unwrap().into_iter().map(|w| (w.line, w.test)).collect();
         assert_eq!(
             found,
             vec![
@@ -847,7 +859,28 @@ fn unused_clock() { let t = Instant::now(); work(); println!("{:?}", t.elapsed()
                 (18, "since".to_string())
             ]
         );
-        assert!(wall_asserts("x.rs", "fn broken(").is_empty());
+        let e = wall_asserts("x.rs", "fn broken(").unwrap_err();
+        assert!(e.contains("x.rs is no Rust") && e.contains("correct the file"), "{e}");
+    }
+
+    /// What can't be read is no "0 asserts", and each refusal says what to do.
+    #[test]
+    fn a_source_that_cannot_be_read_ends_the_search_with_a_next_step() {
+        let d = tempfile::tempdir().unwrap();
+        let look = || wall_asserts_in(d.path(), &["src"]);
+        let e = look().unwrap_err();
+        assert!(
+            e.contains("src cannot be read whole") && e.contains("Next step: give this user the right"),
+            "{e}"
+        );
+        std::fs::create_dir(d.path().join("src")).unwrap();
+        assert!(look().unwrap().is_empty(), "control");
+        std::fs::write(d.path().join("src/a.rs"), b"// \xff\n").unwrap();
+        let e = look().unwrap_err();
+        assert!(
+            e.contains("a.rs cannot be read") && e.contains("Next step: make it UTF-8 text"),
+            "{e}"
+        );
     }
 
     // Positive control (ER-33): a planted misplaced charge lands in the report file as a JSON line, a placed one is counted, and the

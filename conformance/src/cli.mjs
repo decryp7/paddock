@@ -6,22 +6,20 @@ import { checks } from './checks/index.mjs';
 import { fullCheckoutProblem } from './util/full-checkout.mjs';
 import { formatText, writeOutputs } from './report.mjs';
 import { runChecks } from './runner.mjs';
+import { leftOut } from './util/fs.mjs';
 import { exitStatus } from './outcome.mjs';
 import { ownPaddock } from './sync/paddock-root.mjs';
 import { syncMain } from './sync/main.mjs';
-import { windowWeightMain } from './window-weight/cli.mjs';
 
 const USAGE = `usage: paddock-conformance --app <name> [--root <dir>] [--only C06,C15] [--json] [--out file] [--summary file]
-                           [--strict C30,C36] [--no-graph] [--scope apps/<app>] [--artifacts <dir>] [--paddock <dir>] [--version vX.Y.Z] [--rules-md <file>]
-                           [--preflight vX.Y.Z]
+                           [--strict C30,C36] [--no-graph] [--scope apps/<app>] [--paddock <dir>] [--rules-md <file>]
        paddock-conformance commit-lint --subject <text> | --file <path> | --range <rev-range>
        paddock-conformance sync --app <name> [--root <dir>] [--paddock <dir>] [--write] [--blocks-only]   # C28 baseline files and C23 doc blocks
-       paddock-conformance window-weight [kind...] [--root <dir>] [--stats <file>] [--max <kB>] [--record]   # rule 35
        paddock-conformance list [--json]       # --json: id, scope, mode, needs, file of every check (ADR 0060)
        paddock-conformance commands --json      # the subcommands, for docs that name them (ADR 0060)`;
 
 /** The subcommands, in one place: USAGE, `commands --json` and the docs check read this list. */
-export const COMMANDS = ['list', 'commands', 'window-weight', 'sync', 'commit-lint'];
+export const COMMANDS = ['list', 'commands', 'sync', 'commit-lint'];
 
 const CHECKS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), 'checks');
 
@@ -39,7 +37,7 @@ export function listChecks(registry = checks, dir = CHECKS_DIR) {
   }));
 }
 
-const VALUE = new Set(['stats', 'max', 'app', 'root', 'only', 'out', 'summary', 'artifacts', 'paddock', 'version', 'preflight', 'api', 'repo', 'strict', 'scope', 'rules-md']);
+const VALUE = new Set(['app', 'root', 'only', 'out', 'summary', 'paddock', 'strict', 'scope', 'rules-md']);
 
 /** Parses `--key value` / `--flag` into an object; throws on anything unknown. */
 export function parseArgs(argv) {
@@ -48,7 +46,7 @@ export function parseArgs(argv) {
     const a = argv[i];
     if (!a.startsWith('--')) throw new Error(`unexpected argument: ${a}`);
     const k = a.slice(2);
-    if (k === 'json' || k === 'write' || k === 'blocks-only' || k === 'record' || k === 'no-graph') o[k] = true;
+    if (k === 'json' || k === 'write' || k === 'blocks-only' || k === 'no-graph') o[k] = true;
     else if (VALUE.has(k)) {
       if (argv[i + 1] === undefined) throw new Error(`--${k} needs a value`);
       o[k] = argv[++i];
@@ -82,17 +80,6 @@ export async function main(argv, { log = console.log, err = console.error, env =
       log(JSON.stringify(COMMANDS));
       return 0;
     }
-    if (cmd === 'window-weight') {
-      const kinds = [];
-      const flags = [];
-      for (let i = 0; i < rest.length; i++) {
-        if (rest[i].startsWith('--')) {
-          flags.push(rest[i]);
-          if (!['--record'].includes(rest[i])) flags.push(rest[++i] ?? '');
-        } else kinds.push(rest[i]);
-      }
-      return windowWeightMain(parseArgs(flags), kinds, { log, err });
-    }
     if (cmd === 'sync') {
       const o = parseArgs(rest);
       // In the monorepo `sync --write` from the root writes the per-repository template baseline (renovate.json, lefthook.yml, deny.toml,
@@ -117,13 +104,7 @@ export async function main(argv, { log = console.log, err = console.error, env =
       app: o.app,
       only: o.only ? o.only.split(',').map((s) => s.trim().toUpperCase()) : null,
       options: {
-        artifacts: o.artifacts && resolve(o.artifacts),
         paddock: o.paddock ? resolve(o.paddock) : ownPaddock(),
-        version: o.version,
-        preflight: o.preflight,
-        api: o.api,
-        repo: o.repo,
-        token: env.GITEA_TOKEN,
         // Offline local runs only (C99 layers 3 and 4 need the registry); CI never passes it. The run says so (a warning).
         graph: o['no-graph'] ? 'skipped' : undefined,
         // C99 only: judge one app's workspaces and crates/ (a release of that app, ER-31).
@@ -136,6 +117,9 @@ export async function main(argv, { log = console.log, err = console.error, env =
     const { outcomes: _outcomes, ...report } = result;
     writeOutputs(report, { out: o.out, summary: o.summary, env });
     log(o.json ? JSON.stringify(report, null, 2) : formatText(report));
+    // Beside the report, whose form both hosts share.
+    const left = leftOut(resolve(o.root ?? '.'));
+    if (left) err(left);
     // `--strict C36`: the warnings of these checks fail the run too (a check that is a warning for apps may block in one repo).
     const strict = new Set((o.strict ?? '').split(',').map((x) => x.trim().toUpperCase()).filter(Boolean));
     // 7 a check is broken, 1 findings, 6 a check did not look (outcome.mjs); `--strict` makes the named checks' warnings fail too.

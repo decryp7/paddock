@@ -1,21 +1,24 @@
 //! The half of C201 for shipped code (roadmap 1807): what can end a wait after a fixed time says why it does. On a slow machine such an end
 //! turns "slow" into "failed", unless the time is the matter itself, such as the longest that a person gave.
 //!
-//! Read are the areas in `product_areas`, test code aside, and four forms:
+//! Read are the areas in `product_areas`, test code aside, and five forms:
 //! - a time for a program: `Limits::new(..)`, `.timeout(..)`;
-//! - a wait with a time: `recv_timeout(..)`, `wait_timeout(..)`, `park_timeout(..)`;
+//! - a wait with a time: `recv_timeout(..)`, `wait_timeout(..)`, `park_timeout(..)`, `connect_timeout(..)`;
 //! - a moment to come: `Instant::now() + ..`;
-//! - a comparison with the time that has passed: `.elapsed() > ..`, `.duration_since(..) >= ..`.
+//! - a comparison with the time that has passed: `.elapsed() > ..`, `.duration_since(..) >= ..`;
+//! - curl's and ssh's limits in a text that goes to them: `connect-timeout`, `max-time`, `ConnectTimeout`. Their limits for
+//!   a server that sends nothing (`--speed-time`, git's `http.lowSpeedTime`) end nothing that still moves, so they need no reason.
 //!
 //! `// clock: matter — <why>` answers it, in the places where the marker of a test may stand. What ends when nothing moves needs none:
 //! `Limits::hang_guarded()`, `.stall(..)`, `LockWait`.
 //!
-//! Not seen: a time in a form of its own (`now > until`), one that an argument of a program holds (`curl --max-time`), the areas that are
-//! not listed, `Instant::now().checked_add(..)`, a pause times a count of tries, and a constant that goes to a function of our own
-//! (`find_run(.., FIND_MAX, ..)` in `ci_runs/dispatch.rs`): such a constant says why where it stands.
+//! Not seen: a time in a form of its own (`now > until`), one in an argument with another name (`cargo mutants --timeout`, curl's `-m`), the areas that are
+//! not listed, `Instant::now().checked_add(..)`, a pause times a count of tries, and a constant that goes to a function of our own:
+//! such a constant says why where it stands.
 
 use super::super::jsre::rx;
-use super::super::lex::rust::{mask, production_lines};
+use super::super::lex::blank_ranges;
+use super::super::lex::rust::{comment_ranges, mask, production_lines};
 use super::{covered, depths, fn_marked, fn_spans};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -23,19 +26,27 @@ use std::sync::LazyLock;
 static MARKER: LazyLock<Regex> = LazyLock::new(|| rx(r"//\s*clock: matter — \S"));
 static ENDS_A_WAIT: LazyLock<Regex> = LazyLock::new(|| {
     rx(concat!(
-        r"\bLimits::new\(|\.timeout\(|\b(?:recv|wait|park)_timeout(?:_while)?\(",
+        r"\bLimits::new\(|\.timeout\(|\b(?:recv|wait|park|connect)_timeout(?:_while)?\(",
         r"|\bInstant::now\(\)\s*\+",
         r"|\.elapsed\(\)\s*(?:[<>]|\.(?:lt|gt|le|ge)\()|\.duration_since\([^;]*\)\s*[<>]",
         r"|[<>]=?\s*[a-z_.]+\.elapsed\(\)",
     ))
 });
-/// A definition of such a function ends nothing.
-static DEFINES: LazyLock<Regex> = LazyLock::new(|| rx(r"\bfn\s+\w*timeout"));
+/// A limit of a program in the text that it is given.
+static IN_A_TEXT: LazyLock<Regex> = LazyLock::new(|| {
+    // In two pieces, so that this file does not hold what it looks for.
+    rx(concat!(r"(?:connect-", r"timeout|max-", r"time)\b|Connect", r"Timeout"))
+});
+/// A definition of such a function ends nothing, and neither does the question whether somebody else gave a limit.
+static ENDS_NOTHING: LazyLock<Regex> = LazyLock::new(|| rx(r"\bfn\s+\w*timeout|\.has_arg\("));
 
 /// The 1-based lines of shipped code in `text` that end a wait after a time and don't say why.
 pub fn scan(text: &str) -> Vec<usize> {
     let masked = mask(text);
     let shipped = production_lines(text);
+    // The insides of texts are blank in `masked`.
+    let told = blank_ranges(text, &comment_ranges(text));
+    let told: Vec<&str> = told.split('\n').collect();
     let m: Vec<&str> = masked.split('\n').collect();
     let raw: Vec<&str> = text.split('\n').collect();
     let depth = depths(&m);
@@ -47,7 +58,8 @@ pub fn scan(text: &str) -> Vec<usize> {
     };
     (0..m.len().min(raw.len()))
         .filter(|&i| shipped.get(i).is_some_and(|l| !l.trim().is_empty()))
-        .filter(|&i| ENDS_A_WAIT.is_match(m[i]) && !DEFINES.is_match(m[i]))
+        .filter(|&i| ENDS_A_WAIT.is_match(m[i]) || told.get(i).is_some_and(|t| IN_A_TEXT.is_match(t)))
+        .filter(|&i| !ENDS_NOTHING.is_match(m[i]))
         .filter(|&i| !covered(&raw, &m, &depth, i, &MARKER) && !whole_function(i))
         .map(|i| i + 1)
         .collect()
@@ -65,6 +77,13 @@ mod tests {
             "rx.recv_timeout(left);",
             "cv.wait_timeout_while(g, t, f);",
             "std::thread::park_timeout(t);",
+            "let s = TcpStream::connect_timeout(&a, t);",
+            "cmd.args([\"--connect-timeout\", \"4\"]);",
+            "cmd.args([\"--max-time\", LOOK]);",
+            "config.push_str(\"silent\\nmax-time = 20\\n\");",
+            "cmd.args([\"-o\", \"ConnectTimeout=5\"]);",
+            "cmd.arg(\"-oConnectTimeout=5\");",
+            "cmd.args([\"-o\", \"ConnectTimeout 5\"]);",
             "let until = Instant::now() + LIMIT;",
             "if began.elapsed() > LIMIT { return; }",
             "while LIMIT > began.elapsed() {}",
@@ -85,6 +104,8 @@ mod tests {
             "fn f() {\n    let l = Limits::hang_guarded().stall(t);\n}\n",
             "fn f() {\n    println!(\"{} s\", began.elapsed().as_secs());\n}\n",
             "pub fn timeout(mut self, t: Duration) -> Self {\n    self\n}\n",
+            "fn f() {\n    // curl's `--max-time` is not set\n    cmd.args([\"--speed-limit\", \"1\", \"--speed-time\", \"300\"]);\n}\n",
+            "fn f() {\n    if base.has_arg(\"--connect-timeout\") {}\n}\n",
             "// clock: matter — a stranger's place\nfn f() {\n    g();\n    rx.recv_timeout(t);\n}\n",
         ] {
             assert!(scan(text).is_empty(), "{text}");

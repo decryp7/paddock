@@ -2,6 +2,7 @@
 
 - Status: Overtaken by the removal of the nightly check that read the files (user, 28 December 2026); the code that is left goes with roadmap 1556. Proposed 2026-11-27, as the user decided on 2026-11-27. Amends ADR 0117 §8 and D13 (the escape monitor's store); branch
   `fix/plan-records-artifact`, based on main 7da64dedb.
+- Code gone 2026-12-29 (roadmap 1556): the list of what a change reaches. The artifact `plan-record` stays and holds only the scope line of its run, which the readers of a run use when a log is cut.
 - Why: §8 saved each plan's selection record as a blob under `refs/paddock/plan-records/*` and the plan job pushed it. ci.yml is
   read-only by design (`permissions: contents: read`: no job writes to the repository), so Gitea refused the push ("User permission
   denied for writing", train y; earlier run 8976 failed for the missing credentials). Every commit was therefore `not measured` at

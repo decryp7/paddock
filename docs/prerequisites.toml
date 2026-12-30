@@ -1,8 +1,8 @@
-# The register of worktree prerequisites (ADR NEW-worktree-ready, option B; user decision 263, 2026-12-04; ER-21, ER-22, ER-45, ER-51).
+# The register of worktree prerequisites (ADR 0134, option B; user decision 263, 2026-12-04; ER-21, ER-22, ER-45, ER-51).
 #
 # A fresh worktree lacks what only a hand-run step prepares on one machine, so a check reports NOT MEASURED on a tree that is fine
 # (five instances before this register: docs/lessons.md, "A fresh worktree lacks what the gates need"). Each prerequisite is declared
-# here once; `./dev worktree ready` makes what is missing. `worktree add` and `merge sync-member` call it and `./dev worktree ready` runs it by
+# here once; `./dev worktree ready` makes what is missing. `worktree add` and the push check call it and `./dev worktree ready` runs it by
 # hand. A check never prepares anything (ER-45): a generator's `needs` in docs/generators.toml names entries of this file, and a
 # NOT MEASURED line says `./dev worktree ready --needs <ids>`. Read through tools/paddock-dev/src/prerequisites/registry.rs, which
 # refuses an unknown key, a repeated id, a machine path (ER-62) and a `requires` that is not declared earlier.
@@ -20,13 +20,12 @@
 #             a cache that has its own entry in docs/kept-folders.toml; "machine-tool": a tool outside the repository, checked and its
 #             `setup` printed as the next step, never run (ER-14: nothing here touches the user's toolchains).
 #   when      "eager": every `worktree add` makes it (cheap); "on-demand": only a caller that names it (or a generator whose `needs`
-#             names it, for sync-member) makes it, because it downloads or builds.
+#             names it, for the push check) makes it, because it downloads or builds.
 #   cost      "fast" or "heavy".
 #   provides  repository-relative files it leaves.
 #   keys      repository-relative files (or folders: their committed tree id) whose content decides whether `provides` is still current;
 #             the last good setup's key is kept in `<git dir of the worktree>/paddock-ready/<id>.key`, so a changed lockfile or pin makes it
-#             run again and an unchanged one never does. A folder's tree id is the committed one: an uncommitted edit does not change it
-#             (the ui build guard still refuses a stale ui/dist at load).
+#             run again and an unchanged one never does. A folder's tree id is the committed one: an uncommitted edit does not change it.
 #   check     "files" (provides exist and the key matches), "setup" (the command is its own idempotent check and always runs) or a
 #             command array with `expect` (a machine tool's version; the output must contain it).
 #   requires  ids that are made first; each is declared earlier in this file.
@@ -67,20 +66,6 @@ check = "setup"
 setup = "./dev sccache env"
 lock = "the sccache server's own port; the command is idempotent, so a repeat run only reads"
 owner = "tools/paddock-dev local_sccache; writes the tool cache and <worktree root>/.cargo/config.toml (kept folders dev-tool-cache, sccache-local)"
-
-[[prerequisite]]
-id = "ui-dist"
-what = "ui/dist and the generated css (@decryp7/paddock-ui), cloned from the shared cache (or built once, then stored)"
-scope = "worktree"
-when = "on-demand"
-cost = "heavy"
-provides = ["ui/dist/paddock-ui/package.json", "ui/projects/paddock-ui/css/tokens.css"]
-keys = ["package-lock.json", "ui"]
-check = "files"
-requires = ["node-modules"]
-setup = "./dev deps ui"
-lock = "the cache's per-key kernel lock (deps_cache.rs), held by `./dev deps` for the whole clone or build, never by this register's caller"
-owner = "tools/paddock-dev deps_cache; writes ui/dist and the css in the worktree and the cache (kept folder deps-cache)"
 
 [[prerequisite]]
 id = "libduckdb"

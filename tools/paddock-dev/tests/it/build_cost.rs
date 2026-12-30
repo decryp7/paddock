@@ -130,7 +130,7 @@ fn code_files(root: &Path) -> Vec<String> {
         .unwrap();
     String::from_utf8_lossy(&out.stdout)
         .split('\0')
-        .filter(|f| !f.is_empty() && !f.contains("/fixtures/") && !f.starts_with("templates/") && !f.starts_with("spikes/"))
+        .filter(|f| !f.is_empty() && !f.contains("/fixtures/") && !f.starts_with("templates/"))
         .map(String::from)
         .collect()
 }

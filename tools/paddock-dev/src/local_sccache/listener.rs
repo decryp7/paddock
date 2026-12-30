@@ -33,8 +33,7 @@ pub(super) fn listener_has_children(port: u16) -> bool {
 
 /// An answer, or a line in the log that says why there is none.
 fn known<T, E: std::fmt::Display>(look: Result<T, E>) -> Option<T> {
-    look.inspect_err(|why| eprintln!("sccache: which program listens is not known: {why}"))
-        .ok()
+    crate::log_text::or_warn(look, "local-sccache: which program listens is not known")
 }
 
 /// The process below `proc` that holds a listening socket on `port`, the one with the lowest number when several share it. `Ok(None)`: nobody
@@ -60,18 +59,22 @@ fn holder(proc: &Path, port: u16) -> Result<Option<u32>, String> {
         pids.extend(name.to_str().and_then(|n| n.parse::<u32>().ok()));
     }
     pids.sort_unstable();
-    let mut closed = 0;
+    let (mut closed, mut first) = (0, None);
     for pid in pids {
         match holds(&proc.join(pid.to_string()).join("fd"), &sockets) {
             Ok(true) => return Ok(Some(pid)),
             Ok(false) => {}
             // Gone since the listing: it holds nothing any more.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => closed += 1,
+            Err(e) => {
+                closed += 1;
+                first.get_or_insert_with(|| format!(", the first is {pid}: {e}"));
+            }
         }
     }
+    let first = first.unwrap_or_default();
     Err(format!(
-        "no process shows the socket that listens on port {port}; the open files of {closed} processes may not be read"
+        "no process shows the socket that listens on port {port}; the open files of {closed} processes cannot be read{first}"
     ))
 }
 
@@ -169,6 +172,11 @@ mod tests {
         std::fs::write(proc.join("net/tcp"), TCP).unwrap();
         assert_eq!(holder(proc, 4227), Ok(None), "nobody listens, and no IPv6 table is no fault");
         assert!(holder(proc, 4226).unwrap_err().contains("no process shows the socket"));
+        // One whose open files cannot be listed may be the one: it is named with the reason.
+        std::fs::create_dir(proc.join("8")).unwrap();
+        std::fs::write(proc.join("8/fd"), "").unwrap();
+        let why = holder(proc, 4226).unwrap_err();
+        assert!(why.contains("of 1 processes cannot be read, the first is 8: "), "{why}");
         for (pid, socket) in [("9", 5003), ("30", 5001), ("7", 5002), ("200", 5001)] {
             let fd = proc.join(pid).join("fd");
             std::fs::create_dir_all(&fd).unwrap();

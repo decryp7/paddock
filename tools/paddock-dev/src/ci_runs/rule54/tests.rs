@@ -1,9 +1,10 @@
 // ci-runs-reader: the tests of ./dev ci rule54 read recorded run shapes of its own dispatches
 use super::real::{active_text, make_throwaway};
 use super::*;
+use crate::ci_runs::held_dispatch::Sent;
 use crate::ci_runs::testutil::Fake;
-use crate::git::Git;
-use crate::queue::real::GitTrain;
+use crate::ci_runs::tool_clone::ToolClone;
+use crate::wait::Until;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
@@ -22,49 +23,123 @@ const DEMO_FILES: [&str; 5] = [
     REGISTER,
 ];
 
-/// Where a test reads `path`: the recorded demo file, or the repository's.
-pub(crate) fn source_path(path: &str) -> PathBuf {
-    if DEMO_FILES.contains(&path) {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rule54-demos").join(path)
-    } else {
-        repo_root().join(path)
+/// What rule 54 reads of a product: its contract's `workflow` (else `<app>-release.yml`), the input its release workflow takes, and the
+/// jobs and legs of its `releaseProof`. Recorded on 30 December 2026, before the web part went and the release workflows with it (roadmap
+/// 1706): the recorded runs these tests replay are theirs.
+const PRODUCTS: [Product; 5] = [
+    Product {
+        app: "debrief",
+        workflow: Some("debrief.yml"),
+        input: "bundles",
+        jobs: &["rust format + clippy", "rust tests", "frontend build, lint + unit tests"],
+        legs: &[],
+    },
+    in_ci_yml("dyno", &["app dyno ("]),
+    in_ci_yml("pitcrew", &["app pitcrew ("]),
+    in_ci_yml("pitwall", &["app pitwall ("]),
+    in_ci_yml("spotter", &["app spotter ("]),
+];
+
+struct Product {
+    app: &'static str,
+    workflow: Option<&'static str>,
+    input: &'static str,
+    jobs: &'static [&'static str],
+    legs: &'static [&'static str],
+}
+
+/// A product whose tests are legs of ci.yml, released by its `<app>-release.yml`.
+const fn in_ci_yml(app: &'static str, legs: &'static [&'static str]) -> Product {
+    Product {
+        app,
+        workflow: None,
+        input: "gates",
+        jobs: &["gates"],
+        legs,
     }
 }
 
-/// The repository's working tree with [`DEMO_FILES`] laid over it, as a [`Source`] (the command itself reads a commit, [`AtRev`]).
-pub(super) struct WithDemos;
+/// The contract or the release workflow of a product, as far as rule 54 reads it; `None` for any other path.
+fn recorded_product(path: &str) -> Option<String> {
+    PRODUCTS.iter().find_map(|p| {
+        let Product {
+            app,
+            workflow,
+            input,
+            jobs,
+            legs,
+        } = p;
+        if path == format!("apps/{app}/paddock.ci.json") {
+            let mut contract = json!({"releaseProof": {"gates": {"jobs": jobs, "legs": legs}, "bundles": {"legs": ["bundle ("]}}});
+            if let Some(workflow) = workflow {
+                contract["workflow"] = json!(workflow);
+            }
+            return Some(contract.to_string());
+        }
+        let own = workflow.map_or(format!("{app}-release.yml"), str::to_string);
+        (path == format!(".gitea/workflows/{own}"))
+            .then(|| format!("on:\n  workflow_dispatch:\n    inputs:\n      {input}:\n        type: boolean\njobs: {{}}\n"))
+    })
+}
 
-impl Source for WithDemos {
+/// The repository's working tree with the recorded files of the demos and the products laid over it: the source of these tests (the command
+/// itself reads a commit, [`AtRev`]).
+pub(super) struct WithRecorded;
+
+impl Source for WithRecorded {
     fn read(&self, path: &str) -> Result<Option<String>, String> {
         if DEMO_FILES.contains(&path) {
-            std::fs::read_to_string(source_path(path))
-                .map(Some)
-                .map_err(|e| format!("{path}: {e}"))
-        } else {
-            Checkout(repo_root()).read(path)
+            let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rule54-demos").join(path);
+            return std::fs::read_to_string(file).map(Some).map_err(|e| format!("{path}: {e}"));
+        }
+        match recorded_product(path) {
+            Some(text) => Ok(Some(text)),
+            None => Checkout(repo_root()).read(path),
         }
     }
 
+    /// The folders of the checkout and the recorded apps, whether their folders are still there or not.
     fn apps(&self) -> Result<Vec<String>, String> {
-        Checkout(repo_root()).apps()
+        let mut apps: BTreeSet<String> = Checkout(repo_root()).apps()?.into_iter().collect();
+        apps.extend(PRODUCTS.iter().map(|p| p.app.to_string()));
+        apps.extend(
+            DEMO_FILES
+                .iter()
+                .filter_map(|f| f.strip_prefix("apps/")?.split('/').next())
+                .map(str::to_string),
+        );
+        Ok(apps.into_iter().collect())
     }
 
     fn describe(&self) -> String {
-        "the checkout with the recorded demo files".into()
+        "the checkout with the recorded files of the demos and the products".into()
     }
 }
 
-pub(super) fn checkout() -> WithDemos {
-    WithDemos
+pub(super) fn checkout() -> WithRecorded {
+    WithRecorded
+}
+
+/// The text of `path` in [`checkout`].
+pub(super) fn source_text(path: &str) -> String {
+    checkout().read(path).unwrap().unwrap_or_else(|| panic!("{path} is not there"))
+}
+
+/// What the contracts say when `workflows` are the only release workflows.
+pub(super) fn with_workflows(workflows: impl IntoIterator<Item = (String, Target)>) -> Releases {
+    Releases {
+        workflows: workflows.into_iter().collect(),
+        nothing: BTreeMap::new(),
+    }
 }
 
 pub(super) fn register() -> Register {
     Register::read(&checkout()).expect("the repository's own register")
 }
 
-/// The real target of `app`: its workflow and declared proof, read from the repository's own contract.
+/// The recorded target of `app`: its workflow and declared proof.
 pub(super) fn real_target(app: &str) -> Target {
-    release_workflows(&checkout()).expect("the repository's release workflows")[app].clone()
+    releases(&checkout()).expect("the recorded release workflows").workflows[app].clone()
 }
 
 /// Reads a recorded shape (`tests/rule54/<shape>`) as the command would: returns the read and the URLs the reader asked for.
@@ -512,7 +587,7 @@ fn the_reached_apps_are_dispatched_in_order_with_pitcrew_last_and_an_app_without
 
 #[test]
 fn the_planner_names_the_apps_and_a_whole_tree_plan_names_every_release_app() {
-    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true)).collect();
+    let release = with_workflows(["dyno", "pitcrew"].iter().map(|a| target(a, true)));
     let apps = json!({"all": false, "apps": ["dyno", "shell-demo"]});
     assert_eq!(
         reached_apps(&apps, &release),
@@ -527,8 +602,8 @@ fn the_planner_names_the_apps_and_a_whole_tree_plan_names_every_release_app() {
 }
 
 #[test]
-fn the_release_workflows_come_from_each_apps_declared_contract_and_the_five_are_found() {
-    let release = release_workflows(&Checkout(repo_root())).unwrap();
+fn the_release_workflows_come_from_each_apps_declared_contract() {
+    let release = releases(&checkout()).unwrap().workflows;
     for app in ["dyno", "pitcrew", "pitwall", "spotter"] {
         assert!(release[app].takes_gates, "{app} takes gates");
         assert_eq!(release[app].workflow, format!("{app}-release.yml"));
@@ -543,7 +618,7 @@ fn the_release_workflows_come_from_each_apps_declared_contract_and_the_five_are_
     );
     assert_eq!(
         release.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]
+        ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
     );
     assert!(!release.contains_key("app"), "app-release.yml is the shared workflow, not an app");
     assert!(
@@ -552,30 +627,119 @@ fn the_release_workflows_come_from_each_apps_declared_contract_and_the_five_are_
     );
 }
 
+/// `landing-held` stops when one contract can't be read, so the repository's own are read here as they are. No app releases until its GPUI version
+/// (roadmap 1706). Debrief still has a workflow of its own, so its contract says that this one releases nothing.
 #[test]
-fn the_throwaway_is_named_by_the_train_its_tip_and_its_app_set() {
+fn the_repositorys_own_contracts_say_that_they_release_nothing() {
+    let read = releases(&Checkout(repo_root())).unwrap();
+    assert_eq!(read.workflows.keys().collect::<Vec<_>>(), Vec::<&String>::new());
+    assert_eq!(read.nothing.keys().map(String::as_str).collect::<Vec<_>>(), ["debrief"]);
+}
+
+/// One app `a` with this contract, and `workflow` as the text of a.yml and a-release.yml.
+struct OneApp(serde_json::Value, Option<&'static str>);
+
+impl Source for OneApp {
+    fn read(&self, path: &str) -> Result<Option<String>, String> {
+        Ok(match path {
+            "apps/a/paddock.ci.json" => Some(self.0.to_string()),
+            ".gitea/workflows/a.yml" | ".gitea/workflows/a-release.yml" => self.1.map(str::to_string),
+            _ => None,
+        })
+    }
+    fn apps(&self) -> Result<Vec<String>, String> {
+        Ok(vec!["a".into()])
+    }
+    fn describe(&self) -> String {
+        "a written example".into()
+    }
+}
+
+/// An app that has no release and one that lost its proof by mistake are not the same.
+#[test]
+fn an_app_can_say_that_it_releases_nothing_and_a_lost_proof_stays_an_error() {
+    let wf = Some("on:\n  workflow_dispatch:\njobs: {}\n");
+    let proof = json!({"gates": {"jobs": ["gates"]}, "bundles": {"legs": ["bundle ("]}});
+    let none = json!({"none": "no installer until its GPUI version"});
+    let read = |contract, wf| releases(&OneApp(contract, wf));
+
+    // A release workflow and its proof.
+    assert!(read(json!({"releaseProof": proof}), wf).unwrap().workflows.contains_key("a"));
+    // Neither a workflow nor a proof: no release workflow, and nothing to say about it.
+    let r = read(json!({}), None).unwrap();
+    assert!(r.workflows.is_empty() && r.nothing.is_empty());
+    // A workflow for its tests, and the word that it releases nothing.
+    let r = read(json!({"workflow": "a.yml", "releaseProof": none}), wf).unwrap();
+    assert!(r.workflows.is_empty(), "{r:?}");
+    assert_eq!(r.nothing["a"], "no installer until its GPUI version");
+    // A workflow, and the proof is gone: an error that names both ways out.
+    for contract in [json!({"workflow": "a.yml"}), json!({})] {
+        let e = read(contract, wf).unwrap_err();
+        assert!(
+            e.contains("no `releaseProof`") && e.contains("what a pass must show") && e.contains("`{\"none\": \"<why>\"}`"),
+            "{e}"
+        );
+    }
+    // `none` without a reason, or beside a proof.
+    for (bad, why) in [
+        (json!({"none": ""}), "gives no reason"),
+        (json!({"none": true}), "gives no reason"),
+        (json!({"none": "x", "gates": {"jobs": ["gates"]}}), "unknown key"),
+        (json!({"none": "x", "bundles": {"legs": ["b"]}}), "unknown key"),
+    ] {
+        let e = read(json!({"workflow": "a.yml", "releaseProof": bad}), wf).unwrap_err();
+        assert!(e.contains(why), "{e}");
+    }
+}
+
+/// `ci rule54` and `landing-held` ask nothing of such an app, whatever the plan reaches, and name its reason.
+#[test]
+fn an_app_that_releases_nothing_is_left_out_of_rule_54_with_its_reason() {
+    let mut all = with_workflows(["dyno"].iter().map(|a| target(a, true)));
+    all.nothing.insert("debrief".into(), "no installer until its GPUI version".into());
+    for plan in [json!({"all": true}), json!({"apps": ["debrief", "dyno"]})] {
+        let (asked, left) = all.split(reached_apps(&plan, &all));
+        assert_eq!(asked, required(&["dyno"]), "{plan}");
+        assert_eq!(
+            left,
+            [(
+                "debrief".to_string(),
+                "releases nothing: no installer until its GPUI version".to_string()
+            )],
+            "{plan}"
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        landing_state_with(dir.path(), TIP, &all, Ok(json!({"apps": ["debrief"]})), &no_history()),
+        record::Rule54State::NotApplicable
+    );
+}
+
+#[test]
+fn the_throwaway_is_named_by_the_branch_its_tip_and_its_app_set() {
     let tip = "0123456789abcdef0123456789abcdef01234567";
     let set = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(
-        throwaway_ref("train/2026-12-04-az", tip, &set(&["pitcrew", "dyno"])),
-        "throwaway/rule54-2026-12-04-az-012345678-dyno_pitcrew",
+        throwaway_ref("fix/az", tip, &set(&["pitcrew", "dyno"])),
+        "throwaway/rule54-fix-az-012345678-dyno_pitcrew",
         "the apps are sorted into the name"
     );
     assert_eq!(
-        throwaway_ref("origin/train/x y", tip, &set(&["dyno"])),
+        throwaway_ref("origin/x y", tip, &set(&["dyno"])),
         "throwaway/rule54-x-y-012345678-dyno"
     );
     assert_ne!(
-        throwaway_ref("train/a", tip, &set(&["dyno"])),
-        throwaway_ref("train/a", "f123456789abcdef0123456789abcdef01234567", &set(&["dyno"]))
+        throwaway_ref("feat/a", tip, &set(&["dyno"])),
+        throwaway_ref("feat/a", "f123456789abcdef0123456789abcdef01234567", &set(&["dyno"]))
     );
     // A run of other apps on the same tip never names (so never moves) the ref of an earlier run.
     assert_ne!(
-        throwaway_ref("train/a", tip, &set(&["dyno"])),
-        throwaway_ref("train/a", tip, &set(&["dyno", "pitcrew"]))
+        throwaway_ref("feat/a", tip, &set(&["dyno"])),
+        throwaway_ref("feat/a", tip, &set(&["dyno", "pitcrew"]))
     );
     assert!(crate::ci_runs::trial::valid_branch(&throwaway_ref(
-        "train/we!rd..name",
+        "feat/we!rd..name",
         tip,
         &set(&["dyno", "shell-demo"])
     )));
@@ -663,10 +827,10 @@ fn the_throwaway_commit_is_the_tip_plus_one_change_to_the_active_file_and_is_pus
     let text = std::fs::read_to_string(&cfg).unwrap();
     std::fs::write(&cfg, text.replace(&escaped(&t.join("origin.git")), &escaped(&origin))).unwrap();
     let tip = git_in(&work, &["rev-parse", "HEAD"]);
-    let g = GitTrain::for_clone(work.clone(), origin.to_str().unwrap());
+    let g = ToolClone::for_clone(work.clone(), origin.to_str().unwrap());
     let apps = vec!["dyno".to_string(), "pitcrew".to_string()];
-    let git_ref = throwaway_ref("train/x", &tip, &apps);
-    let head = make_throwaway(&g, "train/x", &tip, &git_ref, &apps).unwrap();
+    let git_ref = throwaway_ref("feat/x", &tip, &apps);
+    let head = make_throwaway(&g, "feat/x", &tip, &git_ref, &apps).unwrap();
     assert_eq!(
         git_in(&origin, &["rev-parse", &format!("refs/heads/{git_ref}")]),
         head,
@@ -709,10 +873,10 @@ fn the_tip_of_an_origin_train_is_fetched_never_read_from_a_stale_tracking_ref() 
         old,
         "control: the tracking ref is stale"
     );
-    assert_eq!(train_tip(&work, "origin/main").unwrap(), new, "the tip origin has now");
+    assert_eq!(tip_of(&work, "origin/main").unwrap(), new, "the tip origin has now");
     // A local ref is read as the checkout has it (nothing to fetch).
-    assert_eq!(train_tip(&work, "main").unwrap(), old);
-    assert!(train_tip(&work, "origin/no-such-branch").is_err());
+    assert_eq!(tip_of(&work, "main").unwrap(), old);
+    assert!(tip_of(&work, "origin/no-such-branch").is_err());
 }
 
 // ---- the run of the whole command, with scripted ports ----
@@ -732,17 +896,56 @@ pub(super) struct Script {
     pub(super) clock: std::time::Duration,
     /// The time each wait was given.
     pub(super) given: Vec<std::time::Duration>,
+    /// The tokens of the dispatches whose run is not listed yet, with the search that finds it (`None`: none does).
+    pub(super) late: Vec<(String, Option<usize>)>,
+    /// The searches so far.
+    pub(super) searches: usize,
 }
 
 /// The `--max` the scripted runs are given.
 pub(super) const MAX: std::time::Duration = std::time::Duration::from_secs(3 * 3600);
 
 impl Ports for Script {
-    fn dispatch(&mut self, t: &Target, _git_ref: &str, gates: bool) -> Sent {
+    fn dispatch(&mut self, t: &Target, _git_ref: &str, gates: bool) -> Posted {
         self.calls += 1;
         self.dispatched.push((t.app.clone(), gates));
         self.order.push(format!("dispatch {}", t.app));
-        self.sent.pop_front().expect("a scripted dispatch")
+        let token = |id: String, doubt: Option<String>| {
+            Posted::Sent(Token {
+                workflow: t.workflow.clone(),
+                id,
+                doubt,
+            })
+        };
+        match self.sent.pop_front().expect("a scripted dispatch") {
+            Sent::Yes { run } => token(run.to_string(), None),
+            // "never": it is never listed. Else its answer got lost, and there may be no run.
+            Sent::Lost(why) => token(t.app.clone(), (why != "never").then_some(why)),
+            Sent::Busy(why) => Posted::Busy(why),
+            Sent::Refused { why, measured } => Posted::Refused { why, measured },
+        }
+    }
+    fn find(&mut self, wanted: &[Token], enough: Enough) -> Result<FoundRuns, String> {
+        self.calls += 1;
+        self.searches += 1;
+        self.order.push(format!("find {}", wanted.len()));
+        let mut found = FoundRuns::new();
+        for t in wanted {
+            let late = self.late.iter().find(|(id, _)| *id == t.id).map_or(Some(0), |(_, search)| *search);
+            if let Ok(run) = t.id.parse::<u64>()
+                && late.is_some_and(|search| search < self.searches)
+            {
+                found.insert(t.id.clone(), Ok(run));
+            }
+        }
+        let over = match enough {
+            Enough::All if found.len() == wanted.len() => self.clock,
+            Enough::All => self.clock + crate::wait::UNUSUAL_AFTER,
+            Enough::One if !found.is_empty() => self.clock,
+            Enough::One => MAX,
+        };
+        self.clock = over.min(MAX);
+        Ok(found)
     }
     fn wait(&mut self, run: u64, within: std::time::Duration) -> Waited {
         self.calls += 1;
@@ -827,8 +1030,8 @@ fn every_app_is_dispatched_waited_and_read_in_order_one_at_a_time_and_a_green_ru
         "the run ids are held"
     );
     assert!(rows.iter().all(|r| r.verdict == Verdict::Green && r.reran.is_none()));
-    // Budget (rule 85): per app one dispatch, one wait, one read; no rerun, no extra look.
-    assert_eq!(s.calls, 6);
+    // Budget (rule 85): one search for all, and per app one dispatch, one wait, one read; no rerun, no extra look.
+    assert_eq!(s.calls, 7);
     assert_eq!(exit_of(&rows), Exit::Ok);
     assert_eq!(rows[0].line(), "dyno: green [run 11]");
 }
@@ -853,6 +1056,7 @@ fn every_reached_app_is_dispatched_before_the_first_wait_and_each_held_run_is_th
             "dispatch dyno",
             "dispatch spotter",
             "dispatch pitcrew",
+            "find 3",
             "wait 31",
             "wait 32",
             "wait 33"
@@ -861,7 +1065,54 @@ fn every_reached_app_is_dispatched_before_the_first_wait_and_each_held_run_is_th
     );
     assert_eq!(rows.iter().map(|r| r.run).collect::<Vec<_>>(), [Some(31), Some(32), Some(33)]);
     assert!(rows.iter().all(|r| r.verdict == Verdict::Green));
-    assert_eq!(s.calls, 9, "per app one dispatch, one wait, one read (rule 85)");
+    assert_eq!(s.calls, 10, "one search, and per app one dispatch, one wait, one read (rule 85)");
+}
+
+/// A run that the server doesn't list holds up no other: the others are waited for and judged first, then it is looked for again until the one
+/// end of the command.
+#[test]
+fn a_run_that_nobody_finds_blocks_no_other_app() {
+    let green = |runs: &[u64]| {
+        runs.iter()
+            .map(|r| read_of(*r, 1, "success", vec![], true))
+            .collect::<VecDeque<_>>()
+    };
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Lost("never".into()), Sent::Yes { run: 3 }]),
+        reads: green(&[3]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "pitcrew"]);
+    assert_eq!(s.order, ["dispatch dyno", "dispatch pitcrew", "find 2", "wait 3", "find 1"]);
+    assert_eq!(rows[1].verdict, Verdict::Green);
+    let line = rows[0].line();
+    assert!(
+        line.contains("dispatch id dyno was not found") && line.contains("do not dispatch it again"),
+        "{line}"
+    );
+    assert_eq!(s.given, [MAX - crate::wait::UNUSUAL_AFTER], "what is left of the one --max");
+    assert_eq!(s.clock, MAX);
+    // One that is listed late still counts, and another late one is looked for after it.
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 1 }, Sent::Yes { run: 2 }, Sent::Yes { run: 3 }]),
+        reads: green(&[3, 1, 2]),
+        late: vec![("1".into(), Some(1)), ("2".into(), Some(2))],
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "spotter", "pitcrew"]);
+    assert_eq!(s.order[3..], ["find 3", "wait 3", "find 2", "wait 1", "find 1", "wait 2"]);
+    assert!(rows.iter().all(|r| r.verdict == Verdict::Green), "{rows:?}");
+    // Where only an answer got lost there may be no run at all: some minutes are enough, and nothing is sent again.
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Lost("HTTP 502".into()), Sent::Yes { run: 3 }]),
+        reads: green(&[3]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "pitcrew"]);
+    assert_eq!(s.clock, crate::wait::UNUSUAL_AFTER * 2, "{:?}", s.order);
+    assert_eq!(s.dispatched.len(), 2);
+    let line = rows[0].line();
+    assert!(line.contains("whether it was sent is not known (HTTP 502)"), "{line}");
 }
 
 #[test]
@@ -1041,7 +1292,7 @@ fn a_dispatch_that_did_not_start_a_known_run_is_not_measured_and_the_next_app_st
     let mut s = Script {
         sent: VecDeque::from([
             Sent::Busy("run 9 holds the Mac runner".into()),
-            Sent::Lost("no run showed it".into()),
+            Sent::Lost("never".into()),
             Sent::Refused {
                 why: "guard".into(),
                 measured: false,
@@ -1055,7 +1306,7 @@ fn a_dispatch_that_did_not_start_a_known_run_is_not_measured_and_the_next_app_st
     let words: Vec<&str> = rows.iter().map(Row::word).collect();
     assert_eq!(words, ["not measured", "not measured", "not measured", "green"]);
     assert!(rows[1].line().contains("do not dispatch it again"), "{}", rows[1].line());
-    assert_eq!(exit_of(&rows), Exit::NotMeasured);
+    assert_eq!(exit_of(&rows), Exit::PerhapsDone, "the landing must not send that app again");
 }
 
 #[test]
@@ -1073,11 +1324,135 @@ fn the_exit_is_red_before_not_measured_before_ok_and_skipped_and_accepted_pass()
     ];
     assert_eq!(exit_of(&ok), Exit::Ok);
     assert_eq!(exit_of(&[ok[0].clone(), nm.clone()]), Exit::NotMeasured);
+    let lost = row(Verdict::PerhapsSent("l".into()));
+    assert_eq!(exit_of(&[nm.clone(), lost.clone()]), Exit::PerhapsDone);
+    assert_eq!(exit_of(&[lost, red.clone()]), Exit::Findings);
     assert_eq!(exit_of(&[nm, red]), Exit::Findings);
     assert_eq!(exit_of(&[]), Exit::Ok);
 }
 
 // ---- the rerun call and the dry run ----
+
+#[derive(Default)]
+struct FakeClock(std::time::Duration);
+impl crate::wait::Clock for FakeClock {
+    fn elapsed(&self) -> std::time::Duration {
+        self.0
+    }
+    fn sleep(&mut self, d: std::time::Duration) {
+        self.0 += d;
+    }
+}
+
+/// The real searches and waits of the command: the first search is over after some minutes, everything else with the command, and nothing
+/// begins its `--max` anew.
+#[test]
+fn the_real_search_and_wait_end_with_the_command() {
+    use crate::ci_runs::rule54::real::HttpPorts;
+    let at = |step: &dyn Fn(&mut HttpPorts<'_>)| {
+        let mut fake = Fake::default();
+        fake.json(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs?event=workflow_dispatch&limit=50&page=1",
+            json!({"total_count": 0, "workflow_runs": []}),
+        );
+        fake.json(
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/77",
+            json!({"id": 77, "status": "in_progress", "conclusion": "", "run_attempt": 1, "path": "dyno-release.yml@refs/heads/x"}),
+        );
+        let mut clock = FakeClock(MAX / 3);
+        step(&mut HttpPorts {
+            http: &mut fake,
+            server: "https://gitea.invalid",
+            repo: "example/paddock",
+            token: "t",
+            root: Path::new("."),
+            clock: &mut clock,
+            until: Until::test(MAX),
+            record: None,
+        });
+        clock.0
+    };
+    let wanted = [Token {
+        workflow: "dyno-release.yml".into(),
+        id: "0123456789abcdef.full".into(),
+        doubt: None,
+    }];
+    let find = |enough| at(&|p| assert!(p.find(&wanted, enough).unwrap().is_empty()));
+    assert_eq!(find(Enough::All), MAX / 3 + crate::wait::UNUSUAL_AFTER);
+    assert_eq!(find(Enough::One), MAX);
+    let wait = |within| at(&|p| assert!(matches!(p.wait(77, within), Waited::Unfinished(_))));
+    assert_eq!(wait(MAX / 3), MAX / 3 * 2);
+    assert_eq!(wait(MAX * 9), MAX);
+}
+
+/// A server that shows the next attempt from the look `shows` on, and gives `answer` to the question for the rerun.
+struct Reruns {
+    answer: Result<(), &'static str>,
+    shows: Option<usize>,
+    asked: usize,
+    looks: usize,
+}
+
+impl crate::http::Http for Reruns {
+    fn get_json(&mut self, _url: &str, _token: &str) -> Result<serde_json::Value, String> {
+        self.looks += 1;
+        let attempt = if self.shows.is_some_and(|at| self.looks >= at) { 2 } else { 1 };
+        Ok(json!({"id": 77, "status": "queued", "conclusion": "", "run_attempt": attempt, "path": "ci.yml@refs/heads/x"}))
+    }
+    fn post_json(&mut self, _url: &str, _token: &str, _body: &serde_json::Value) -> Result<serde_json::Value, String> {
+        self.asked += 1;
+        self.answer.map(|()| json!(null)).map_err(str::to_string)
+    }
+}
+
+/// The new attempt is looked for until the command's one last moment, however much of it was used before; a rerun is asked for once.
+#[test]
+fn a_rerun_is_seen_whenever_it_starts_until_the_commands_last_moment() {
+    const LOST: &str = "curl exited with exit status: 52: Empty reply from server";
+    const END: std::time::Duration = std::time::Duration::from_secs(60);
+    let go = |answer, shows, begun: u64, until| {
+        let mut http = Reruns {
+            answer,
+            shows,
+            asked: 0,
+            looks: 0,
+        };
+        let mut clock = FakeClock(std::time::Duration::from_secs(begun));
+        let r = rerun_failed_jobs(&mut http, "s", "o/r", "t", 77, 1, None, &mut clock, Until::test(until));
+        assert_eq!(http.asked, 1, "asked for once");
+        (r, clock.0.as_secs(), http.looks)
+    };
+    assert_eq!(go(Ok(()), Some(1), 0, END), (Ok(()), 0, 1), "at once");
+    // In a minute there are 44 looks, the last one at its end.
+    let (r, at, _) = go(Ok(()), Some(43), 0, END);
+    assert!(r.is_ok() && (57..60).contains(&at), "just before the end: {at}");
+    assert_eq!(go(Ok(()), Some(44), 0, END), (Ok(()), 60, 44), "at the end");
+    let (r, at, _) = go(Ok(()), Some(45), 0, END);
+    assert!(
+        r.unwrap_err().contains("did not show it within 1m") && at == 60,
+        "just after the end"
+    );
+    assert_eq!(go(Ok(()), Some(45), 0, END * 10).0, Ok(()), "with ten times the time");
+    let (r, at, _) = go(Ok(()), None, 20, END);
+    assert!(
+        r.unwrap_err().contains("within 40s") && at == 60,
+        "never, and 20 s were used before"
+    );
+    // The answer got lost: it may have started, and some minutes are enough to see it.
+    assert_eq!(go(Err(LOST), Some(3), 0, MAX).0, Ok(()));
+    let (r, at, _) = go(Err(LOST), None, 0, MAX);
+    let e = r.unwrap_err();
+    assert!(e.contains("is not known") && e.contains("Empty reply"), "{e}");
+    assert_eq!(at, crate::wait::UNUSUAL_AFTER.as_secs());
+    // A clear no is one.
+    let (r, _, looks) = go(
+        Err("curl exited with exit status: 22: The requested URL returned error: 409"),
+        Some(1),
+        0,
+        END,
+    );
+    assert!(r.is_err() && looks == 0);
+}
 
 #[test]
 fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
@@ -1094,8 +1469,8 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
         repo: "example/paddock",
         token: "t",
         root: Path::new("."),
-        max: std::time::Duration::from_secs(5),
-        started: std::time::Instant::now(),
+        clock: &mut FakeClock::default(),
+        until: Until::test(MAX),
         record: None,
     };
     ports.rerun_failed(77, 1, None).unwrap();
@@ -1110,18 +1485,57 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
     );
 }
 
-pub(super) fn cli(args: &[&str]) -> (i32, String, String) {
+/// Runs the command on the repository at `root`, never on the checkout under test: which branches of origin hold its commit is the server's
+/// business. Without a token, so that it takes one path on every machine: with one it goes on to ask the server for the counting run of
+/// that commit, and the transport of a test build refuses that (ER-14).
+pub(super) fn cli_in(root: &Path, args: &[&str]) -> (i32, String, String) {
+    let mut env = paddock_testkit::env_lock();
+    env.remove("GITEA_TOKEN");
     let mut full: Vec<String> = ["ci", "rule54", "--root"].iter().map(|s| s.to_string()).collect();
-    full.push(repo_root().to_str().unwrap().to_string());
+    full.push(root.to_str().unwrap().to_string());
     full.extend(args.iter().map(|s| s.to_string()));
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = crate::run(&full, &mut out, &mut err);
     (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
 }
 
+/// A copy of the [`template`]'s repository, committed on top of it: the contracts and release workflows of `apps`, the rule 54 register, and
+/// `active` as the set of active apps.
+pub(super) fn repo_with(apps: &[&str], active: &[&str]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path();
+    paddock_testkit::git_fixture::copy_tree(&template().join("work"), work);
+    let mut files = vec![REGISTER.to_string()];
+    for app in apps {
+        let contract = format!("apps/{app}/paddock.ci.json");
+        let own: Value = serde_json::from_str(&source_text(&contract)).unwrap();
+        let workflow = own["workflow"].as_str().map_or(format!("{app}-release.yml"), str::to_string);
+        files.push(contract);
+        // Pacenotes has none.
+        let workflow = format!(".gitea/workflows/{workflow}");
+        if checkout().read(&workflow).unwrap().is_some() {
+            files.push(workflow);
+        }
+    }
+    for file in files {
+        std::fs::create_dir_all(work.join(&file).parent().unwrap()).unwrap();
+        std::fs::write(work.join(&file), source_text(&file)).unwrap();
+    }
+    let active: Vec<String> = active.iter().map(|a| a.to_string()).collect();
+    std::fs::write(
+        work.join(crate::active_apps::FILE),
+        active_text(crate::active_apps::TEST_FIXTURE, &active).unwrap(),
+    )
+    .unwrap();
+    git_in(work, &["add", "-A"]);
+    git_in(work, &["commit", "-q", "-m", "the release files"]);
+    dir
+}
+
 #[test]
 fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_no_token() {
-    let (code, out, err) = cli(&["--train", "HEAD", "--apps", "pitcrew,dyno,debrief", "--dry-run"]);
+    let repo = repo_with(&["pitcrew", "dyno", "debrief", "pacenotes"], &[]);
+    let (code, out, err) = cli_in(repo.path(), &["--train", "HEAD", "--apps", "pitcrew,dyno,debrief", "--dry-run"]);
     assert_eq!(code, 0, "{err}{out}");
     let (dyno, pitcrew) = (out.find("1. debrief").expect(&out), out.find("3. pitcrew").expect(&out));
     assert!(out.contains("2. dyno"), "{out}");
@@ -1131,7 +1545,7 @@ fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_
         out.contains("debrief.yml"),
         "Debrief is a target through its declared workflow: {out}"
     );
-    let (code, out2, _) = cli(&["--train", "HEAD", "--apps", "pacenotes", "--dry-run"]);
+    let (code, out2, _) = cli_in(repo.path(), &["--train", "HEAD", "--apps", "pacenotes", "--dry-run"]);
     assert_eq!(code, 0);
     assert!(
         out2.contains("pacenotes: skipped"),
@@ -1141,41 +1555,35 @@ fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_
     assert!(out.contains("dry run: nothing was pushed or dispatched"), "{out}");
 }
 
+/// `--all` and `--apps` name an app whose contract says it releases nothing, with the contract's reason; it is never planned.
+#[test]
+fn the_command_names_an_app_that_releases_nothing_with_its_reason() {
+    let repo = repo_with(&["dyno", "debrief"], &[]);
+    let file = repo.path().join("apps/debrief/paddock.ci.json");
+    let mut contract: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    contract["releaseProof"] = json!({"none": "no installer until its GPUI version"});
+    std::fs::write(&file, contract.to_string()).unwrap();
+    git_in(repo.path(), &["commit", "-q", "-a", "-m", "debrief releases nothing"]);
+    for args in [&["--all"][..], &["--apps", "debrief"]] {
+        let (code, out, err) = cli_in(repo.path(), &[&["--train", "HEAD", "--dry-run"], args].concat());
+        assert_eq!(code, 0, "{args:?}: {err}{out}");
+        assert!(
+            out.contains("debrief: skipped: releases nothing: no installer until its GPUI version"),
+            "{args:?}: {out}"
+        );
+        assert!(!out.contains("1. debrief"), "{args:?}: {out}");
+    }
+}
+
 /// At a real commit whose active-apps file names dyno: the active product is planned with its gates on (no counting run exists for
 /// this commit).
 #[test]
 fn at_a_tip_with_an_active_product_the_command_keeps_its_gates_on() {
-    let dir = tempfile::tempdir().unwrap();
-    let work = dir.path().join("work");
-    paddock_testkit::git_fixture::copy_tree(&template().join("work"), &work);
-    for file in [
-        "apps/dyno/paddock.ci.json",
-        ".gitea/workflows/dyno-release.yml",
-        "docs/ci-rule54.toml",
-    ] {
-        std::fs::create_dir_all(work.join(file).parent().unwrap()).unwrap();
-        std::fs::copy(source_path(file), work.join(file)).unwrap();
-    }
-    let active = active_text(crate::active_apps::TEST_FIXTURE, &["dyno".to_string()]).unwrap();
-    std::fs::write(work.join(crate::active_apps::FILE), active).unwrap();
-    git_in(&work, &["add", "-A"]);
-    git_in(&work, &["commit", "-q", "-m", "dyno is active"]);
+    let repo = repo_with(&["dyno"], &["dyno"]);
     let plan = |app: &str| {
-        let args = [
-            "ci",
-            "rule54",
-            "--root",
-            work.to_str().unwrap(),
-            "--train",
-            "HEAD",
-            "--apps",
-            app,
-            "--dry-run",
-        ];
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = crate::run(&args.map(String::from), &mut out, &mut err);
-        assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
-        String::from_utf8(out).unwrap()
+        let (code, out, err) = cli_in(repo.path(), &["--train", "HEAD", "--apps", app, "--dry-run"]);
+        assert_eq!(code, 0, "{err}");
+        out
     };
     let product = plan("dyno");
     assert!(product.contains("dyno-release.yml gates=true"), "{product}");
@@ -1206,7 +1614,8 @@ fn a_declared_bundles_input_is_sent_true_and_a_gates_input_only_where_declared()
 
 #[test]
 fn the_dry_run_shows_debrief_with_bundles_true() {
-    let (code, out, err) = cli(&["--train", "HEAD", "--apps", "debrief", "--dry-run"]);
+    let repo = repo_with(&["debrief"], &[]);
+    let (code, out, err) = cli_in(repo.path(), &["--train", "HEAD", "--apps", "debrief", "--dry-run"]);
     assert_eq!(code, 0, "{err}{out}");
     assert!(out.contains("bundles=true"), "{out}");
     assert!(!out.contains("debrief.yml (no"), "{out}");
@@ -1214,6 +1623,8 @@ fn the_dry_run_shows_debrief_with_bundles_true() {
 
 #[test]
 fn bad_arguments_are_refused_before_anything_runs() {
+    let repo = repo_with(&["dyno"], &[]);
+    let cli = |args: &[&str]| cli_in(repo.path(), args);
     let (code, _, err) = cli(&["--train", "HEAD", "--apps", "not-an-app", "--dry-run"]);
     assert_eq!(code, Exit::Usage.code(), "{err}");
     assert!(err.contains("not an app"), "{err}");
@@ -1261,7 +1672,7 @@ fn a_running_record_whose_owner_is_gone_is_read_from_the_dispatched_runs_and_a_l
     use paddock_proc::{Presence, ProcessId, StartTime};
     use record::Rule54State as S;
     let dir = tempfile::tempdir().unwrap();
-    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| (a.to_string(), real_target(a))).collect();
+    let release = with_workflows(["dyno", "pitcrew"].iter().map(|a| (a.to_string(), real_target(a))));
     let plan = || Ok(json!({"all": false, "apps": ["dyno", "pitcrew"]}));
     let owner = ProcessId::new(4242, StartTime::from_micros(7));
     record::start_owned(dir.path(), TIP, &["dyno".to_string(), "pitcrew".to_string()], owner).unwrap();
@@ -1324,6 +1735,16 @@ fn a_running_record_whose_owner_is_gone_is_read_from_the_dispatched_runs_and_a_l
     let r = record::running(dir.path(), TIP).unwrap();
     assert_eq!(r.owner.map(|o| o.pid()), Some(std::process::id()));
     assert!(r.going(&ProcessId::presence));
+}
+
+/// A running file that can't be read may belong to a run that goes on.
+#[test]
+fn a_running_file_that_cannot_be_read_counts_as_running() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(record::running(dir.path(), TIP), None);
+    std::fs::create_dir_all(record::running_path(dir.path(), TIP)).unwrap();
+    let r = record::running(dir.path(), TIP).expect("not known is no `none`");
+    assert!(r.runs.is_empty() && r.going(&|_| paddock_proc::Presence::Gone));
 }
 
 pub(super) const TIP: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -1390,7 +1811,7 @@ fn the_record_says_not_held_until_the_run_finished_and_holds_each_verdict_by_the
 fn a_landing_asks_rule_54_only_when_the_train_reaches_an_app_with_a_release_workflow() {
     use record::Rule54State as S;
     let dir = tempfile::tempdir().unwrap();
-    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true)).collect();
+    let release = with_workflows(["dyno", "pitcrew"].iter().map(|a| target(a, true)));
     let plan = |apps: &[&str]| Ok(json!({"all": false, "apps": apps}));
     assert_eq!(
         landing_state_with(dir.path(), TIP, &release, plan(&[]), &no_history()),
@@ -1441,7 +1862,7 @@ fn a_gates_off_pass_holds_for_an_app_the_counting_run_tested_and_for_no_other() 
     // User decision 382: the train's counting ci.yml run tests the apps the train reaches, so an installer-only run (gates off) of such an
     // app is held; an app whose tests did not run in it keeps needing its own gates-on run (ER-33).
     let dir = tempfile::tempdir().unwrap();
-    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true)).collect();
+    let release = with_workflows(["dyno", "pitcrew"].iter().map(|a| target(a, true)));
     let plan = Ok(json!({"all": false, "apps": ["dyno", "pitcrew"]}));
     let off = |app: &str| {
         let mut r = row(app, Verdict::Green);
@@ -1566,7 +1987,7 @@ fn a_landing_needs_both_the_green_counting_run_and_the_green_bundles_only_record
     use crate::pre_push::train_split::{Ci, Landing, landing_with};
     use record::Rule54State as S;
     let reg = register();
-    let release = reg.release_in_phase(["dyno", "shell-demo"].iter().map(|a| target(a, true)).collect());
+    let release = with_workflows(reg.release_in_phase(["dyno", "shell-demo"].iter().map(|a| target(a, true)).collect()));
     let plan = || Ok(json!({"all": false, "apps": ["shell-demo"]}));
     let off = |v: Verdict| {
         let mut r = row("shell-demo", v);
@@ -1609,339 +2030,6 @@ fn a_landing_needs_both_the_green_counting_run_and_the_green_bundles_only_record
     // Rule 54 missing: not held.
     let missing = state(&[], &["shell-demo"]);
     assert!(matches!(landing_with(&Ci::Green, &missing), Landing::NotHeld(_)));
-}
-
-// ---- rule 54 for a member (decision 281) ----
-
-use super::member::{MemberState, chain, required_apps};
-
-pub(super) fn release_of(apps: &[&str]) -> BTreeMap<String, Target> {
-    apps.iter().map(|a| target(a, true)).collect()
-}
-
-#[test]
-fn the_planners_reach_names_the_required_apps_through_shared_crates_or_inactive_apps() {
-    let release = release_of(&["debrief", "dyno", "pitcrew"]);
-    let active = required(&["dyno"]);
-    let plan = |crates: bool, apps: &[&str]| json!({"all": false, "crates": crates, "apps": apps});
-    // Only an app's own files: the active one is covered by its own CI, the inactive ones are not.
-    assert_eq!(
-        required_apps(&plan(false, &["dyno", "pitcrew"]), &release, &active),
-        required(&["pitcrew"])
-    );
-    // A shared crate reaches every app the plan names, active or not.
-    assert_eq!(
-        required_apps(&plan(true, &["dyno", "pitcrew"]), &release, &active),
-        required(&["dyno", "pitcrew"])
-    );
-    // An app without a release workflow is never required; nothing reached asks nothing.
-    assert!(required_apps(&plan(true, &["pacenotes"]), &release, &active).is_empty());
-    assert!(required_apps(&plan(false, &[]), &release, &active).is_empty());
-    // A plan that runs everything reaches every release app.
-    assert_eq!(
-        required_apps(&json!({"all": true, "crates": true, "apps": []}), &release, &active),
-        required(&["debrief", "dyno", "pitcrew"])
-    );
-}
-
-/// A repository with `main` and a member branch with one commit; returns (repo, member tip).
-fn member_repo() -> (tempfile::TempDir, String) {
-    let repo = tempfile::tempdir().unwrap();
-    let p = repo.path();
-    git_in(p, &["init", "-q", "-b", "main"]);
-    std::fs::write(p.join("a.txt"), "a\n").unwrap();
-    git_in(p, &["add", "-A"]);
-    git_in(p, &["commit", "-q", "-m", "base"]);
-    git_in(p, &["checkout", "-q", "-b", "member"]);
-    std::fs::write(p.join("m.txt"), "m\n").unwrap();
-    git_in(p, &["add", "-A"]);
-    git_in(p, &["commit", "-q", "-m", "member work"]);
-    let tip = git_in(p, &["rev-parse", "HEAD"]);
-    (repo, tip)
-}
-
-#[test]
-fn a_head_that_only_merged_main_walks_back_to_its_own_tip_and_one_with_a_new_commit_does_not() {
-    let (repo, tip) = member_repo();
-    let p = repo.path();
-    let bases = ["main".to_string()];
-    // Main moves on; the member merges it.
-    git_in(p, &["checkout", "-q", "main"]);
-    std::fs::write(p.join("main.txt"), "main\n").unwrap();
-    git_in(p, &["add", "-A"]);
-    git_in(p, &["commit", "-q", "-m", "main moves"]);
-    git_in(p, &["checkout", "-q", "member"]);
-    git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge main into member", "main"]);
-    let merged = git_in(p, &["rev-parse", "HEAD"]);
-    let git = Git::new(p);
-    let c = chain(&git, &merged, &bases).unwrap();
-    assert_eq!(
-        c,
-        [merged.clone(), tip.clone()],
-        "the walk passes the merge of main and ends at the member's own tip"
-    );
-    // A new commit of the member's own is another head.
-    std::fs::write(p.join("m2.txt"), "m2\n").unwrap();
-    git_in(p, &["add", "-A"]);
-    git_in(p, &["commit", "-q", "-m", "more member work"]);
-    let newer = git_in(p, &["rev-parse", "HEAD"]);
-    let c = chain(&git, &newer, &bases).unwrap();
-    assert_eq!(c, std::slice::from_ref(&newer));
-    // A merge of another branch (not main, not the train) is not a merge of main either.
-    git_in(p, &["checkout", "-q", "-b", "side", &tip]);
-    std::fs::write(p.join("side.txt"), "s\n").unwrap();
-    git_in(p, &["add", "-A"]);
-    git_in(p, &["commit", "-q", "-m", "side work"]);
-    git_in(p, &["checkout", "-q", "member"]);
-    git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge side", "side"]);
-    let with_side = git_in(p, &["rev-parse", "HEAD"]);
-    assert_eq!(
-        chain(&git, &with_side, &bases).unwrap(),
-        std::slice::from_ref(&with_side),
-        "only merges of the named bases count"
-    );
-    // The train counts when it is named as a base (a sync tip merges the train).
-    assert_eq!(chain(&git, &with_side, &["side".to_string()]).unwrap().len(), 2);
-}
-
-// ---- the merge check step ----
-
-mod step_tests {
-    use super::*;
-    use crate::merge_check::member_rule54::{Look, step};
-
-    struct Says(MemberState, std::cell::Cell<usize>);
-    impl Look for Says {
-        fn required(&self, _: &Path, _: &str, _: &[String]) -> Result<BTreeSet<String>, String> {
-            Ok(BTreeSet::new())
-        }
-        fn state(&self, _: &Path, _: &str, _: Option<&str>, _: &[String]) -> MemberState {
-            self.1.set(self.1.get() + 1);
-            self.0.clone()
-        }
-    }
-    fn run(state: MemberState, no_rule54: Option<&str>) -> (crate::merge_check::generator_step::Step, usize) {
-        let look = Says(state, std::cell::Cell::new(0));
-        let s = step(
-            Path::new("."),
-            "feat/x",
-            TIP,
-            Some("sync/x/abc"),
-            &["origin/main".into()],
-            no_rule54,
-            &look,
-        );
-        (s, look.1.get())
-    }
-
-    #[test]
-    fn a_member_with_no_trial_with_the_apps_on_is_refused_with_the_exact_command() {
-        let (s, _) = run(MemberState::Missing(required(&["pitcrew", "pitwall"])), None);
-        assert_eq!(s.exit, Exit::Findings);
-        let text = s.text.join("\n");
-        assert!(text.contains("./dev merge sync-member <train>"), "{text}");
-        assert!(
-            text.contains("pitcrew, pitwall") && text.contains("--no-rule54") && text.contains("decision 306"),
-            "{text}"
-        );
-        assert!(
-            !text.contains("ci rule54"),
-            "a member no longer runs the train's installer run: {text}"
-        );
-    }
-
-    #[test]
-    fn a_held_member_and_one_that_reaches_nothing_pass_and_a_red_or_unread_one_does_not() {
-        assert_eq!(run(MemberState::NotApplicable, None).0.exit, Exit::Ok);
-        let held = MemberState::Held {
-            run: Some(9901),
-            required: required(&["pitcrew"]),
-        };
-        let (s, _) = run(held, None);
-        assert_eq!(s.exit, Exit::Ok);
-        assert!(
-            s.text.join("\n").contains("green trial (run 9901) with pitcrew switched on"),
-            "{:?}",
-            s.text
-        );
-        assert_eq!(run(MemberState::Red(vec!["pitcrew".into()]), None).0.exit, Exit::Findings);
-        assert_eq!(
-            run(MemberState::NotHeld("planner down".into()), None).0.exit,
-            Exit::NotMeasured,
-            "never a pass (ER-33)"
-        );
-    }
-
-    #[test]
-    fn the_override_is_logged_and_the_trial_is_not_read() {
-        let (s, reads) = run(
-            MemberState::Missing(required(&["pitcrew"])),
-            Some("docs-only, reaches no release app"),
-        );
-        assert_eq!(s.exit, Exit::Ok);
-        let text = s.text.join("\n");
-        assert!(
-            text.contains("--no-rule54") && text.contains("docs-only, reaches no release app"),
-            "{text}"
-        );
-        assert_eq!(reads, 0, "the override reads nothing");
-    }
-}
-
-// ---- a member built on a train plans only its own change (decision 296) ----
-
-mod on_a_train {
-    use super::*;
-    use crate::ci_runs::rule54::member::{plan_base, required_for};
-
-    /// A planner over the fixture repository: what `git diff base..tip` touches. A path under `crates/` is a shared crate (reaches every release
-    /// app), one under `apps/pitwall/` reaches Pitwall, anything else (tools/, docs/) reaches no app.
-    fn planner(repo: &Path) -> impl Fn(&str, &str) -> Result<serde_json::Value, String> + '_ {
-        move |base, tip| {
-            let names = git_in(repo, &["diff", "--name-only", &format!("{base}..{tip}")]);
-            let any = |p: &str| names.lines().any(|n| n.starts_with(p));
-            Ok(
-                json!({"all": false, "crates": any("crates/"), "apps": if any("crates/") || any("apps/pitwall/") { vec!["pitwall"] } else { vec![] }}),
-            )
-        }
-    }
-
-    fn commit_file(p: &Path, file: &str) -> String {
-        let path = p.join(file);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, format!("{file}\n")).unwrap();
-        git_in(p, &["add", "-A"]);
-        git_in(p, &["commit", "-q", "-m", &format!("add {file}")]);
-        git_in(p, &["rev-parse", "HEAD"])
-    }
-
-    /// main with one commit; a train branched from it that holds a member touching a shared crate; the base of both is `origin/main` (a ref
-    /// named so in the fixture).
-    fn world() -> (tempfile::TempDir, String) {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path();
-        git_in(p, &["init", "-q", "-b", "main"]);
-        commit_file(p, "README.md");
-        git_in(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        git_in(p, &["checkout", "-q", "-b", "train"]);
-        commit_file(p, "crates/paddock-proc/src/lib.rs");
-        let train = git_in(p, &["rev-parse", "HEAD"]);
-        (d, train)
-    }
-
-    fn required_of(p: &Path, member_tip: &str, train: &str) -> BTreeSet<String> {
-        let git = Git::new(p);
-        let bases = ["origin/main".to_string(), train.to_string()];
-        let chain = chain(&git, member_tip, &bases).unwrap();
-        let release = release_of(&["pitwall"]);
-        required_for(&git, &chain, &bases, &release, &BTreeSet::new(), &planner(p)).unwrap()
-    }
-
-    #[test]
-    fn a_member_built_on_the_train_that_touches_only_tools_is_not_required() {
-        let (d, train) = world();
-        let p = d.path();
-        let member = commit_file(p, "tools/paddock-dev/src/x.rs");
-        // The defect: planned from main, the train's shared crate is the member's too.
-        let from_main = planner(p)("origin/main", &member).unwrap();
-        assert_eq!(from_main["crates"], true, "planning from main inherits the train's reach");
-        assert_eq!(
-            plan_base(&Git::new(p), &member, &["origin/main".into(), train.clone()]).unwrap(),
-            train,
-            "the base is the train tip"
-        );
-        let unread = plan_base(&Git::new(p), &member, &["origin/main".into(), "f".repeat(40)]);
-        assert!(unread.is_err(), "a base that git can't answer for is not left out: {unread:?}");
-        assert!(required_of(p, &member, &train).is_empty(), "only the member's own change counts");
-    }
-
-    #[test]
-    fn a_member_built_on_the_train_that_touches_a_shared_crate_is_required() {
-        let (d, train) = world();
-        let p = d.path();
-        let member = commit_file(p, "crates/paddock-shell/src/lib.rs");
-        assert_eq!(required_of(p, &member, &train), required(&["pitwall"]));
-    }
-
-    #[test]
-    fn a_member_that_merged_the_train_or_main_still_plans_its_own_change() {
-        let (d, train) = world();
-        let p = d.path();
-        // A member branched from main (tools only) that merges the train: the fork point is main, the train's crate is not its own.
-        git_in(p, &["checkout", "-q", "-b", "member", "origin/main"]);
-        commit_file(p, "tools/paddock-dev/src/y.rs");
-        git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge train into member", &train]);
-        let synced = git_in(p, &["rev-parse", "HEAD"]);
-        assert!(required_of(p, &synced, &train).is_empty());
-        // The same member with a shared-crate change of its own is required.
-        commit_file(p, "crates/paddock-slots/src/lib.rs");
-        let with_crate = git_in(p, &["rev-parse", "HEAD"]);
-        assert_eq!(required_of(p, &with_crate, &train), required(&["pitwall"]));
-    }
-
-    /// The real walk under `state_over_chain`: a sync commit that only merged main reaches the member's own head, a sync commit with a
-    /// change of its own does not (so its older trial does not count).
-    #[test]
-    fn the_chain_reaches_the_members_own_head_past_a_merge_of_main_and_stops_at_its_own_change() {
-        use crate::ci_runs::rule54::member::MemberState;
-        use crate::merge_check::member_rule54::state_over_chain;
-        let (d, train) = world();
-        let p = d.path();
-        git_in(p, &["checkout", "-q", "-b", "m3", "origin/main"]);
-        let own = commit_file(p, "crates/paddock-proc/src/mine.rs");
-        git_in(p, &["checkout", "-q", "main"]);
-        commit_file(p, "docs/main-moves-again.md");
-        git_in(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        git_in(p, &["checkout", "-q", "m3"]);
-        git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge main into m3", "origin/main"]);
-        let only_main = git_in(p, &["rev-parse", "HEAD"]);
-        let with_change = commit_file(p, "crates/paddock-proc/src/more.rs");
-        let git = Git::new(p);
-        let bases = ["origin/main".to_string(), train];
-        let req = required(&["pitwall"]);
-        let read = |branch: &str, sha: &str| {
-            if branch == "m3" && sha == own {
-                crate::merge_check::member_rule54::trial_answer_for_test("green", 0, 10062)
-            } else {
-                crate::merge_check::member_rule54::trial_answer_for_test("no-run", 6, 0)
-            }
-        };
-        let none = MemberState::Missing(req.clone());
-        let synced = format!("sync/m3/{}", &only_main[..9]);
-        let held = state_over_chain(&read, &synced, &chain(&git, &only_main, &bases).unwrap(), &req, none.clone());
-        assert!(matches!(held, MemberState::Held { run: Some(10062), .. }), "{held:?}");
-        let synced = format!("sync/m3/{}", &with_change[..9]);
-        let missing = state_over_chain(&read, &synced, &chain(&git, &with_change, &bases).unwrap(), &req, none.clone());
-        assert_eq!(missing, none);
-    }
-
-    #[test]
-    fn the_rule_for_merges_of_main_is_unchanged() {
-        let (d, train) = world();
-        let p = d.path();
-        git_in(p, &["checkout", "-q", "-b", "m2", "origin/main"]);
-        let own = commit_file(p, "crates/paddock-proc/src/other.rs");
-        // Main moves on; the member merges it.
-        git_in(p, &["checkout", "-q", "main"]);
-        commit_file(p, "docs/main-moves.md");
-        git_in(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        git_in(p, &["checkout", "-q", "m2"]);
-        git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge main into m2", "origin/main"]);
-        let merged = git_in(p, &["rev-parse", "HEAD"]);
-        let git = Git::new(p);
-        let bases = ["origin/main".to_string(), train.clone()];
-        let c = chain(&git, &merged, &bases).unwrap();
-        assert_eq!(
-            c,
-            [merged.clone(), own.clone()],
-            "the walk passes the merge of main and ends at the member's own tip"
-        );
-        assert_eq!(
-            required_of(p, &merged, &train),
-            required(&["pitwall"]),
-            "its own shared-crate change is still required"
-        );
-    }
 }
 
 /// C169 / rule 55 (the ER-21 class "writers that share one temporary name lose data"): the record is written through
@@ -2071,7 +2159,7 @@ fn the_repositorys_register_is_in_the_foundation_phase_and_asks_no_app() {
 #[test]
 fn the_phase_keys_are_all_or_nothing_and_a_bad_one_is_an_error_never_the_full_rule() {
     let bad = |extra: &str| {
-        let base = std::fs::read_to_string(source_path(REGISTER)).unwrap();
+        let base = source_text(REGISTER);
         let cut = base.find("phase = ").unwrap();
         Register::parse(&format!("{}{extra}", &base[..cut])).unwrap_err()
     };
@@ -2082,7 +2170,7 @@ fn the_phase_keys_are_all_or_nothing_and_a_bad_one_is_an_error_never_the_full_ru
     assert!(bad("phase = \"foundation\"\nphase_apps = [\"a\"]\nphase_decided = \"2026-12-16\"\n").contains("phase_decision"));
     assert!(bad("phase_apps = [\"a\"]\n").contains("without `phase`"));
     // No phase at all asks the full rule 54.
-    let base = std::fs::read_to_string(source_path(REGISTER)).unwrap();
+    let base = source_text(REGISTER);
     let cut = base.find("# The foundation phase").unwrap();
     let end = base.find("\n[[accepted]]\n").unwrap();
     let full = Register::parse(&format!("{}{}", &base[..cut], &base[end..])).unwrap();
@@ -2098,7 +2186,7 @@ fn the_phase_keys_are_all_or_nothing_and_a_bad_one_is_an_error_never_the_full_ru
 #[test]
 fn a_trains_rule_54_plans_only_the_demos_while_the_phase_is_set_and_says_what_it_left_out() {
     let reg = register();
-    let release = release_workflows(&checkout()).unwrap();
+    let release = releases(&checkout()).unwrap();
     // A train that reaches the shared crates reaches every release app: the plan names the two demos only.
     let reached = reached_apps(&json!({"all": true}), &release);
     assert!(
@@ -2114,7 +2202,7 @@ fn a_trains_rule_54_plans_only_the_demos_while_the_phase_is_set_and_says_what_it
         left.iter()
             .any(|(a, why)| a == "debrief" && why.contains("decision 431") && why.contains("nightly"))
     );
-    let (targets, _) = select(&kept, &release, &reg);
+    let (targets, _) = select(&kept, &release.workflows, &reg);
     assert_eq!(
         targets.iter().map(|t| t.app.as_str()).collect::<Vec<_>>(),
         ["shell-demo", "workbench-demo"]
@@ -2126,7 +2214,7 @@ fn a_landing_needs_a_record_for_the_demos_only_and_a_demo_only_record_holds() {
     use record::Rule54State as S;
     let reg = register();
     let dir = tempfile::tempdir().unwrap();
-    let release = reg.release_in_phase(["dyno", "debrief", "shell-demo"].iter().map(|a| target(a, true)).collect());
+    let release = with_workflows(reg.release_in_phase(["dyno", "debrief", "shell-demo"].iter().map(|a| target(a, true)).collect()));
     let plan = |apps: &[&str]| Ok(json!({"all": false, "apps": apps}));
     assert_eq!(
         landing_state_with(dir.path(), TIP, &release, plan(&["dyno", "debrief"]), &no_history()),
@@ -2147,79 +2235,11 @@ fn a_landing_needs_a_record_for_the_demos_only_and_a_demo_only_record_holds() {
         "the demo-only record holds"
     );
     // Control: without the phase the same train and record are not held (dyno is asked and missing).
-    let full: BTreeMap<String, Target> = ["dyno", "debrief", "shell-demo"].iter().map(|a| target(a, true)).collect();
+    let full = with_workflows(["dyno", "debrief", "shell-demo"].iter().map(|a| target(a, true)));
     assert!(matches!(
         landing_state_with(dir.path(), TIP, &full, plan(&["dyno", "shell-demo"]), &no_history()),
         S::NotHeld(w) if w.contains("dyno")
     ));
-}
-
-#[test]
-fn a_members_gate_asks_the_demos_only_while_the_phase_is_set() {
-    let reg = register();
-    let release: BTreeMap<String, Target> = ["dyno", "shell-demo"].iter().map(|a| target(a, true)).collect();
-    // Inactive apps are the ones a member's gate asks (an active app's legs run in ci.yml): both are inactive here.
-    let active: BTreeSet<String> = BTreeSet::new();
-    let plan = json!({"all": false, "apps": ["dyno", "shell-demo"]});
-    let phased_out = reg.release_in_phase(release.clone());
-    assert_eq!(
-        member::required_apps(&plan, &phased_out, &active)
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        ["shell-demo"]
-    );
-    assert_eq!(
-        member::required_apps(&plan, &release, &active).len(),
-        2,
-        "control: the unphased gate asks both"
-    );
-}
-
-fn commit_register(dir: &Path, text: &str) -> String {
-    let git = |args: &[&str]| {
-        let out = paddock_testkit::TestCommand::new("git")
-            .current_dir(dir)
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    };
-    git(&["init", "-q", "-b", "main"]);
-    std::fs::create_dir_all(dir.join("docs")).unwrap();
-    std::fs::write(dir.join(REGISTER), text).unwrap();
-    git(&["add", "-A"]);
-    git(&["commit", "-q", "-m", "register"]);
-    git(&["rev-parse", "HEAD"])
-}
-
-#[test]
-fn no_member_trial_is_asked_only_while_the_phase_is_set_read_from_a_real_commit() {
-    // User decision 432 (with the real git a sync-member and a member gate read the register through): the committed register decides.
-    let real = std::fs::read_to_string(source_path(REGISTER)).unwrap();
-    let on = tempfile::tempdir().unwrap();
-    let tip = commit_register(on.path(), &real);
-    let why = phase_trial_skip(on.path(), &tip).expect("the phase is set in the repository's register");
-    assert!(why.contains("decision 432") && why.contains("no per-member CI trials"), "{why}");
-    // Control: the same register without its phase keys asks for the trial as before.
-    let cut = real.find("# The foundation phase").unwrap();
-    let end = real.find("\n[[accepted]]\n").unwrap();
-    let off = tempfile::tempdir().unwrap();
-    let tip = commit_register(off.path(), &format!("{}{}", &real[..cut], &real[end..]));
-    assert_eq!(phase_trial_skip(off.path(), &tip), None);
-    // An unreadable register skips nothing (ER-33): the trial is asked.
-    let bad = tempfile::tempdir().unwrap();
-    let tip = commit_register(bad.path(), "this is not = [toml");
-    assert_eq!(phase_trial_skip(bad.path(), &tip), None);
 }
 
 #[test]
@@ -2245,4 +2265,71 @@ fn mutation_testing_runs_once_a_night_after_the_nightly_window_and_not_after_eac
         "the shards keep their own guard"
     );
     assert!(text.contains("uses: ./.gitea/actions/schedule-skip\n        with:\n          workflow: mutants.yml\n"));
+}
+
+/// Refused before anything is read or sent: the installers of a measurement branch would be built on the user's own Mac.
+#[test]
+fn a_measurement_branch_gets_no_release_run() {
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: Rule54Args,
+    }
+    let said = |train: &str| {
+        let cli = <Cli as clap::Parser>::try_parse_from(["x", "--root", "/nowhere", "--train", train]).unwrap();
+        command(&cli.args).unwrap_err().text()
+    };
+    for train in ["measure/x", "origin/measure/x"] {
+        assert!(said(train).contains("is a measurement branch"), "{}", said(train));
+    }
+    assert!(!said("fix/x").contains("measurement"), "{}", said("fix/x"));
+}
+
+/// `HEAD` and a commit say nothing of the branch: the branches that hold the commit are asked, before anything is read or sent.
+#[test]
+fn a_commit_that_only_a_measurement_branch_holds_gets_no_release_run() {
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: Rule54Args,
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    paddock_testkit::git_fixture::copy_tree(&template().join("work"), &work);
+    git_in(&work, &["checkout", "-q", "-b", "measure/x"]);
+    let base = git_in(&work, &["rev-parse", "HEAD"]);
+    git_in(&work, &["commit", "-q", "--allow-empty", "-m", "the guard is out"]);
+    let proof = git_in(&work, &["rev-parse", "HEAD"]);
+    git_in(&work, &["commit", "-q", "--allow-empty", "-m", "a note"]);
+    let said = |train: &str| {
+        let cli =
+            <Cli as clap::Parser>::try_parse_from(["x", "--root", work.to_str().unwrap(), "--apps", "nobody", "--train", train]).unwrap();
+        command(&cli.args).unwrap_err()
+    };
+    let hint = said("HEAD").hint;
+    assert!(hint.contains("give --train origin/<that branch>"), "the way out is said: {hint}");
+    let nowhere = checkout_of(None, None).unwrap_err();
+    assert!(nowhere.hint.contains("Pass --root <checkout>"), "{nowhere:?}");
+    assert_eq!(checkout_of(None, Some("here".into())).unwrap(), Path::new("here"));
+    assert_eq!(checkout_of(Some("named".into()), Some("here".into())).unwrap(), Path::new("named"));
+    let said = |train: &str| said(train).text();
+    let refused = |train: &str| said(train).contains("of the measurement branch");
+    assert!(refused("HEAD"), "{}", said("HEAD"));
+    assert!(refused(&proof), "an older commit of it: {}", said(&proof));
+    // Pushed, and gone here: origin's copy says it, and so does a trial of it. A throwaway of the tool frees nothing.
+    git_in(&work, &["checkout", "-q", "--detach", &proof]);
+    git_in(&work, &["branch", "-q", "-D", "measure/x"]);
+    assert!(!refused("HEAD"), "no branch holds it, so nobody can say so: {}", said("HEAD"));
+    for pushed in ["measure/x", "trial/measure/x"] {
+        let at = format!("refs/remotes/origin/{pushed}");
+        git_in(&work, &["update-ref", &at, &proof]);
+        git_in(&work, &["update-ref", "refs/remotes/origin/throwaway/rule54-x", &proof]);
+        assert!(refused("HEAD"), "{pushed}: {}", said("HEAD"));
+        // The ref goes back to a commit before the proof, so it holds it no longer.
+        git_in(&work, &["update-ref", &at, &base]);
+    }
+    // A branch that measures a pushed commit as it is holds nothing up.
+    git_in(&work, &["update-ref", "refs/heads/measure/time", &base]);
+    git_in(&work, &["update-ref", "refs/remotes/origin/feat/x", &base]);
+    assert!(!refused(&base), "{}", said(&base));
 }

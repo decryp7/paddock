@@ -619,7 +619,7 @@ mod tests {
         let mut s = Session::start(child(Mode::Answer), limits()).unwrap();
         ask(&mut s, "warm").unwrap();
         s.limits.stall = Duration::from_millis(300);
-        let pid = s.child.id();
+        let id = ProcessId::of(s.child.id()).unwrap();
         s.send(b"quiet\n").unwrap();
         let e = s.read_line().unwrap_err();
         assert!(
@@ -628,7 +628,7 @@ mod tests {
         );
         assert!(e.to_string().contains("did not answer"), "{e}");
         assert!(
-            crate::testchild::is_gone(pid),
+            crate::testchild::is_gone(id),
             "the child is ended, not left running"
         );
     }
@@ -664,9 +664,9 @@ mod tests {
     #[test]
     fn dropping_a_session_ends_its_child() {
         let s = Session::start(child(Mode::Answer), limits()).unwrap();
-        let pid = s.child.id();
+        let id = ProcessId::of(s.child.id()).unwrap();
         drop(s);
-        assert!(crate::testchild::is_gone(pid));
+        assert!(crate::testchild::is_gone(id));
     }
 
     #[test]

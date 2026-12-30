@@ -11,13 +11,14 @@
 //!   `sccache-s3-secret-access-key` in its `with:`, each `${{ secrets.<name> }}`, and the store's `sccache-s3-endpoint` and
 //!   `sccache-s3-bucket`, each `${{ vars.<name> }}` ([`VARS`]: a composite action cannot read `vars` either, run 9416); a step with
 //!   `sccache-backend: local` never reads the store and passes none of them (a key there is a finding);
-//! - every job that calls the reusable `./.gitea/workflows/app-fuzz.yml` or `app-release.yml` passes both secrets in its `secrets:`
+//! - every job that calls a reusable workflow of [`REUSABLE`] passes both secrets in its `secrets:`
 //!   (`secrets: inherit` counts);
 //! - those two reusable workflows declare both under `on.workflow_call.secrets`;
 //! - no other line of a workflow, and no action other than setup-rust, names either secret (a job `env:`, a `run:`);
 //! - the jobs and workflows in [`NO_SECRET`] hold no secret at all: a gates job that must run without any (conformance test
-//!   `the_local_gates_are_the_first_jobs_of_a_trains_dispatch_run_and_run_without_a_token`) and the release path, whose kit steps
-//!   run in the shell, where the `s3` backend is the local disk (a key passed there is exposure for nothing);
+//!   `the_local_gates_are_the_first_jobs_of_a_trains_dispatch_run_and_run_without_a_token`) and a release path, whose kit steps
+//!   run in the shell, where the `s3` backend is the local disk (a key passed there is exposure for nothing). None exists until the apps'
+//!   GPUI versions release (roadmap 1706);
 //! - the test-result cache's own key (user decision 2026-11-26, ADR 0116 §4: a separate RustFS key for CI's test cache), the two secrets
 //!   [`TEST_CACHE_SECRETS`], appears only in a step that runs `./dev ci test-cache`, and nowhere else (not a workflow- or job-level
 //!   `env:`, not another step, not an action file): [`test_cache_strays`];
@@ -74,23 +75,16 @@ const WORKFLOWS: &str = ".gitea/workflows";
 const ACTION: &str = ".gitea/actions/setup-rust/action.yml";
 /// How a workflow names the action: from this repository, or from the kit checked out at `.paddock` (the reusable workflows).
 const SETUP_USES: [&str; 2] = ["./.gitea/actions/setup-rust", "./.paddock/.gitea/actions/setup-rust"];
-/// The reusable workflows whose setup-rust steps read the secrets their callers pass (app-release.yml does not: it is on the release
-/// path, [`NO_SECRET`]).
+/// The reusable workflows whose setup-rust steps read the secrets their callers pass.
 const REUSABLE: [&str; 2] = ["app-fuzz.yml", "setup-windows-tests.yml"];
 const RULE: u32 = 79;
 
 /// The workflows (`file.yml`) and jobs (`file.yml:job`) that hold no S3 key. Only ever shrinks: a new entry is a decision of the
 /// user (ER-46), and the test `the_no_secret_list_only_shrinks` pins its content so a growing list shows in a diff.
-pub const NO_SECRET: [&str; 5] = [
-    "app-release.yml",
-    "dyno-release.yml",
-    "pitcrew-release.yml",
-    "pitwall-release.yml",
-    "spotter-release.yml",
-];
+pub const NO_SECRET: [&str; 0] = [];
 
-fn no_secret(workflow: &str, job: &str) -> bool {
-    NO_SECRET.iter().any(|e| *e == workflow || *e == format!("{workflow}:{job}"))
+fn no_secret(list: &[&str], workflow: &str, job: &str) -> bool {
+    list.iter().any(|e| *e == workflow || *e == format!("{workflow}:{job}"))
 }
 
 /// Whether a setup-rust step says `sccache-backend: local`, the plain word: it never reads the store, so it passes no key, and a key
@@ -224,6 +218,11 @@ fn ensure_entries(
 
 /// The spots one workflow lacks, and the lines (0-based) of secret entries that are already right.
 pub fn plan(name: &str, text: &str) -> Result<(Vec<Edit>, BTreeSet<usize>), String> {
+    plan_without(&NO_SECRET, name, text)
+}
+
+/// [`plan`] with the list of the workflows and jobs that hold no key.
+fn plan_without(list: &[&str], name: &str, text: &str) -> Result<(Vec<Edit>, BTreeSet<usize>), String> {
     let doc = yaml::parse(text)?;
     let lines: Vec<&str> = text.split('\n').collect();
     let mut edits: Vec<Edit> = Vec::new();
@@ -236,7 +235,7 @@ pub fn plan(name: &str, text: &str) -> Result<(Vec<Edit>, BTreeSet<usize>), Stri
     let passed: Vec<(String, String)> = KEYS.iter().map(|(_, s)| (s.to_string(), secret_value(s))).collect();
 
     for (job_id, job) in doc.get("jobs").map(Node::entries).unwrap_or_default() {
-        if no_secret(name, job_id) {
+        if no_secret(list, name, job_id) {
             continue;
         }
         for step in job.get("steps").map(Node::items).unwrap_or_default() {
@@ -495,15 +494,6 @@ impl Check for C141 {
                     ".gitea/workflows/unwired.yml",
                     "jobs:\n  a:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n      - run: echo hi\n",
                 ),
-                // On the no-secret list: unwired is right here (no finding) and a key passed is a stray line.
-                (
-                    ".gitea/workflows/app-release.yml",
-                    "jobs:\n  a:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n",
-                ),
-                (
-                    ".gitea/workflows/dyno-release.yml",
-                    "jobs:\n  a:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n        with:\n          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}\n",
-                ),
                 (
                     ".gitea/actions/setup-rust/action.yml",
                     "name: setup-rust\nruns:\n  using: composite\n  steps:\n    - name: one\n      env:\n        K: ${{ inputs.sccache-s3-access-key-id }}\n        S: ${{ inputs.sccache-s3-secret-access-key }}\n      run: echo hi\n    - name: leak\n      run: echo \"K=${{ inputs.sccache-s3-secret-access-key }}\" >> \"$GITHUB_ENV\"\n",
@@ -522,7 +512,6 @@ impl Check for C141 {
             expect: vec![
                 (".gitea/actions/setup-rust/action.yml", 10),
                 (".gitea/actions/setup-rust/action.yml", 10),
-                (".gitea/workflows/dyno-release.yml", 6),
                 (".gitea/workflows/tc.yml", 4),
                 (".gitea/workflows/tc.yml", 9),
                 (".gitea/workflows/unwired.yml", 4),
@@ -688,7 +677,7 @@ mod tests {
     use super::*;
 
     const STEP_WITHOUT_WITH: &str = "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: ./.gitea/actions/setup-rust\n      - name: Build\n        run: cargo build\n";
-    const STEP_WITH_WITH: &str = "jobs:\n  a:\n    steps:\n      - name: Rust\n        uses: ./.gitea/actions/setup-rust\n        with:\n          tauri-linux-deps: \"true\"\n      - run: echo hi\n";
+    const STEP_WITH_WITH: &str = "jobs:\n  a:\n    steps:\n      - name: Rust\n        uses: ./.gitea/actions/setup-rust\n        with:\n          targets: wasm32-unknown-unknown\n      - run: echo hi\n";
     const PAIR: &str = "sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}";
 
     #[test]
@@ -743,7 +732,7 @@ mod tests {
 
     #[test]
     fn a_step_on_the_local_disk_cache_passes_no_key_and_one_there_is_a_stray_line() {
-        let local = STEP_WITH_WITH.replace("tauri-linux-deps: \"true\"", "sccache-backend: local");
+        let local = STEP_WITH_WITH.replace("targets: wasm32-unknown-unknown", "sccache-backend: local");
         assert!(plan("x.yml", &local).unwrap().0.is_empty(), "nothing to paste");
         // The four lines beside `local` are an exposure for nothing: each secret line is a stray one.
         let keys: String = KEYS.iter().map(|(i, s)| format!("          {i}: {}\n", secret_value(s))).collect();
@@ -761,9 +750,9 @@ mod tests {
     #[test]
     fn a_wired_step_has_no_finding_and_its_lines_are_its_own() {
         let wired = STEP_WITH_WITH.replace(
-            "tauri-linux-deps: \"true\"\n",
+            "targets: wasm32-unknown-unknown\n",
             &format!(
-                "tauri-linux-deps: \"true\"\n          {PAIR}\n          sccache-s3-secret-access-key: ${{{{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}}}\n          sccache-s3-endpoint: ${{{{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}}}\n          sccache-s3-bucket: ${{{{ vars.PADDOCK_SCCACHE_S3_BUCKET }}}}\n"
+                "targets: wasm32-unknown-unknown\n          {PAIR}\n          sccache-s3-secret-access-key: ${{{{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}}}\n          sccache-s3-endpoint: ${{{{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}}}\n          sccache-s3-bucket: ${{{{ vars.PADDOCK_SCCACHE_S3_BUCKET }}}}\n"
             ),
         );
         let (edits, owned) = plan("ci.yml", &wired).unwrap();
@@ -841,7 +830,7 @@ mod tests {
 
     #[test]
     fn a_caller_of_a_reusable_workflow_passes_the_secrets_and_inherit_counts() {
-        let caller = "jobs:\n  rel:\n    uses: ./.gitea/workflows/app-fuzz.yml\n    with:\n      app-id: dyno\n  other:\n    uses: ./.gitea/workflows/app-fuzz.yml\n    secrets: inherit\n  release:\n    uses: ./.gitea/workflows/app-release.yml\n";
+        let caller = "jobs:\n  rel:\n    uses: ./.gitea/workflows/app-fuzz.yml\n    with:\n      app-id: dyno\n  other:\n    uses: ./.gitea/workflows/app-fuzz.yml\n    secrets: inherit\n  other-flow:\n    uses: ./.gitea/workflows/run-page.yml\n";
         let (edits, _) = plan("nightly.yml", caller).unwrap();
         assert_eq!(
             edits,
@@ -853,7 +842,7 @@ mod tests {
                     "      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}".into(),
                 ]
             )],
-            "only the app-fuzz caller is told to pass the key: app-release is on the release path and takes none"
+            "only the app-fuzz caller is told to pass the key: run-page is not one of REUSABLE"
         );
     }
 
@@ -872,16 +861,7 @@ mod tests {
     #[test]
     fn the_no_secret_list_only_shrinks() {
         // Pinned: a longer list shows in this diff and needs the user's yes (ER-46).
-        assert_eq!(
-            NO_SECRET,
-            [
-                "app-release.yml",
-                "dyno-release.yml",
-                "pitcrew-release.yml",
-                "pitwall-release.yml",
-                "spotter-release.yml"
-            ]
-        );
+        assert_eq!(NO_SECRET, [""; 0]);
     }
 
     #[test]
@@ -889,19 +869,20 @@ mod tests {
         // The list names whole workflows since ci.yml's train-gates job was removed (chore/cut-ci-and-gates): every job of one is a
         // no-secret job; the same jobs in a workflow off the list are each told to pass the key.
         let two = "jobs:\n  gates:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n  other:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n";
-        let (edits, _) = plan("dyno-release.yml", two).unwrap();
+        let list = ["x-release.yml"];
+        let (edits, _) = plan_without(&list, "x-release.yml", two).unwrap();
         assert!(
             edits.is_empty(),
             "no job of a no-secret workflow is told to pass the key: {edits:?}"
         );
-        let (edits, _) = plan("ci.yml", two).unwrap();
+        let (edits, _) = plan_without(&list, "ci.yml", two).unwrap();
         assert_eq!(
             edits.len(),
             2,
             "both jobs of a workflow off the list are told to pass the key: {edits:?}"
         );
         let with_key = "jobs:\n  gates:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n        with:\n          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}\n";
-        let (edits, owned) = plan("dyno-release.yml", with_key).unwrap();
+        let (edits, owned) = plan_without(&list, "x-release.yml", with_key).unwrap();
         assert!(edits.is_empty());
         assert_eq!(stray_lines(with_key, &owned), vec![5], "the key in a no-secret job is a stray line");
     }

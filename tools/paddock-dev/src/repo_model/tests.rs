@@ -89,8 +89,8 @@ mod declared {
     #[test]
     fn the_gaps_close_on_the_declared_inputs() {
         let i = inputs();
-        // G3: a spike is not built, an unknown root file fails closed.
-        let s = run(&["spikes/dialog-hidden/Cargo.lock"], &i, &none);
+        // G3: a file that no build reads reaches nothing, an unknown root file fails closed.
+        let s = run(&[".gitea/ISSUE_TEMPLATE/bug.yaml"], &i, &none);
         assert!(s.nodes.is_empty() && !s.everything);
         assert!(run(&["mystery.cfg"], &i, &none).everything);
         // G7 and G8: a README under .gitea and a check-id reservation reach no project's tests.
@@ -125,7 +125,7 @@ mod declared {
         // The true globals reach every project.
         assert!(run(&["rust-toolchain.toml"], &i, &none).nodes.len() >= i.projects.len());
         assert!(
-            !run(&["ui/package.json"], &i, &none).nodes.contains_key("tools"),
+            !run(&["conformance/package.json"], &i, &none).nodes.contains_key("tools"),
             "a leading slash anchors package.json at the root"
         );
     }
@@ -134,10 +134,8 @@ mod declared {
     fn each_additive_input_adds_its_reader_and_the_control_removes_it() {
         let cases = [
             ("c99-reads", "crates/paddock-proc/src/lib.rs", "c99"),
-            ("cause-code-scan", "crates/paddock-proc/src/lib.rs", "ui"),
             ("c100-reads", "apps/x/AGENTS.md", "conformance"),
             ("conformance-parity", "conformance/src/checks/c1.mjs", "paddock-dev"),
-            ("hooks-parity", "tools/paddock-dev/src/places.rs", "tools"),
             (
                 "app-capabilities",
                 "apps/dyno/app/src-tauri/capabilities/default.json",
@@ -145,9 +143,7 @@ mod declared {
             ),
             ("per-machine", "apps/dyno/app/src-tauri/windows/hooks.nsh", "conformance"),
             ("notices", "scripts/notices.sh", "app:dyno"),
-            ("generated-bindings", "ui/projects/paddock-ui/src/generated/health.ts", "crates"),
             ("templates", "templates/brief-template.toml", "paddock-dev"),
-            ("gitea-labels", ".gitea/labels.toml", "paddock-dev"),
         ];
         for (name, file, reader) in cases {
             let all = inputs();
@@ -573,7 +569,7 @@ fn graph_every_declared_smoke_set_names_real_packages_and_phases() {
         }
         checked += 1;
     }
-    assert!(checked >= 8, "only {checked} smoke sets checked");
+    assert!(checked >= 6, "only {checked} smoke sets checked");
     // Positive control: a package that does not exist is found.
     assert_eq!(missing("crates", "package(=paddock-no-such-crate)"), ["paddock-no-such-crate"]);
 }
@@ -596,6 +592,20 @@ fn a_plan_of_ref_names_asks_git_once_per_revision_whatever_the_number_of_files()
         let (through_git, the_same) = trips(GitBulk::through_git(d.path(), Some("HEAD")));
         assert!(through_git > 2 * n, "control: {through_git} requests for {n} files");
         assert_eq!(reached, the_same);
+    }
+}
+
+/// Where git can't be asked at all, the plan goes on with the name and says so.
+#[test]
+fn a_revision_that_git_cannot_be_asked_about_is_said() {
+    let d = tempfile::tempdir().unwrap();
+    let (req, said) = crate::log_text::heard(|| pinned(d.path(), &request("main", "HEAD")));
+    assert_eq!((req.base.as_deref(), req.head.as_str()), (Some("main"), "HEAD"));
+    for name in ["main", "HEAD"] {
+        assert!(
+            said.contains(&format!("::warning::plan: which commit {name} is is not known")),
+            "{said}"
+        );
     }
 }
 
@@ -920,4 +930,14 @@ fn a_second_plan_on_a_graph_parses_only_the_files_that_changed() {
     graph.memo = Default::default();
     assert_eq!(plan(&graph), edited);
     assert_ne!(again, edited);
+}
+
+/// A plan goes on with the name of a revision that git could not be asked about, and says so; the step that uses it then stops.
+#[test]
+fn a_commit_that_git_could_not_be_asked_about_is_not_one_it_does_not_know() {
+    let known = GitBulk::new(&repo_root(), None);
+    assert!(matches!(known.commit_of("HEAD"), Ok(Some(_))));
+    assert_eq!(known.commit_of("no-such-name"), Ok(None), "control");
+    let d = tempfile::tempdir().unwrap();
+    assert!(GitBulk::new(d.path(), None).commit_of("HEAD").is_err());
 }

@@ -1,4 +1,4 @@
-//! A gate row leaves the required local set (`--set fast`) only when it names a CI job and step that runs the same thing for the same
+//! A gate row leaves a developer's push only when it names a CI job and step that runs the same thing for the same
 //! reach (ER-33, ER-42; user decision 550, branch `perf/land-on-ci-verdict`): the slow rows are the host tests CI runs, and a row CI does
 //! not run (`text-audits`, `member-audits`, `goldens`) stays local.
 //! The homes are read from `.gitea/workflows/ci.yml` through the YAML parser, never a text match.
@@ -88,6 +88,61 @@ fn a_row_is_slow_only_where_ci_runs_the_same_thing() {
             k.name
         );
     }
+}
+
+/// What only the former member gate ran in full, and the job and step of CI that run it now. The third row, `conformance-tests` whatever changed, has
+/// its home in [`LANDING_CI_HOMES`].
+const ONLY_THE_MEMBER_GATE_RAN: [CiHome; 2] = [
+    // The check of ci.yml's layout.
+    CiHome {
+        kind: "job-model",
+        workspace: "",
+        job: "plan",
+        step: "Job model check",
+    },
+    // The audits of the `graph_` and `tree_` classes, which a push leaves out.
+    CiHome {
+        kind: "member-audits",
+        workspace: "tools/paddock-dev",
+        job: "paddock-dev",
+        step: "Tests",
+    },
+];
+
+/// The problems of [`ONLY_THE_MEMBER_GATE_RAN`] in `workflow`, with the contract of the tool: the plan job runs its check in every run, and the
+/// tool's whole suite runs whenever the plan reaches it.
+fn member_gate_home_problems(workflow: &str, contract: &str) -> Vec<String> {
+    let [layout, audits] = &ONLY_THE_MEMBER_GATE_RAN;
+    let doc = &YamlLoader::load_from_str(workflow).unwrap()[0];
+    let mut out = home_problems(doc, layout, true);
+    out.extend(home_problems(doc, audits, false));
+    if !doc["jobs"][layout.job]["if"].is_badvalue() {
+        out.push(format!("{}: the job has an `if:`, so a run can leave it out", layout.job));
+    }
+    let contract: serde_json::Value = serde_json::from_str(contract).unwrap();
+    if contract["graph"]["whole"] != true {
+        out.push(format!(
+            "{}: `graph.whole` is not declared, so a plan can narrow its tests",
+            audits.workspace
+        ));
+    }
+    out
+}
+
+#[test]
+fn what_only_the_member_gate_ran_has_a_job_and_step_in_ci() {
+    let (ci, contract) = (ci_yml(), include_str!("../../paddock.ci.json"));
+    assert_eq!(member_gate_home_problems(&ci, contract), Vec::<String>::new());
+    let problems = |ci: &str, contract: &str| member_gate_home_problems(ci, contract).len();
+    let renamed = ci.replace("- name: Job model check", "- name: Something else");
+    assert_eq!(problems(&renamed, contract), 1, "the step is gone");
+    let skipped = with_step_line(&ci, "plan", "Job model check", "if: ${{ false }}");
+    assert_eq!(problems(&skipped, contract), 1, "the step can be skipped");
+    assert_eq!(
+        problems(&ci, &contract.replace("\"whole\": true", "\"whole\": false")),
+        1,
+        "narrowed"
+    );
 }
 
 /// The whole condition of the `conformance` job: the plan's flag (always true, `conformance always runs`) and the failed-only round list.

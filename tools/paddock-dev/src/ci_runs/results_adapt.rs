@@ -1,5 +1,5 @@
-//! The adapters from each runner's native report to the results lines of [`super::results`] (user decision 398): nextest's JUnit XML,
-//! Playwright's JSON report and vitest's JSON report. `./dev ci test-results write` runs them as the `job-record` action's step, so the
+//! The adapters from each runner's native report to the results lines of [`super::results`] (user decision 398): nextest's JUnit XML
+//! and Playwright's JSON report. `./dev ci test-results write` runs them as the `job-record` action's step, so the
 //! job uploads one `results.jsonl` ([`super::results::RESULTS_FILE`]) and the readers never see a native format. Each report is read
 //! through a parser (roxmltree, serde_json), never a text match (ER-42). A report that cannot be read whole becomes a `problem` line
 //! with its tool's `end` line, so the readers say not measured (ER-33); a tool with no report writes no lines (its log is the fallback).
@@ -7,6 +7,7 @@
 use super::results::{Line, Outcome, RESULTS_FILE, Tool, artifact_name, write_lines};
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -16,7 +17,8 @@ pub fn adapt(tool: Tool, text: &str) -> Vec<Line> {
     let mut tests = match tool {
         Tool::Nextest => junit(text, &mut problems),
         Tool::Playwright => playwright(text, &mut problems),
-        Tool::Vitest => vitest(text, &mut problems),
+        // The readers still know its lines in the results of older runs.
+        Tool::Vitest => Err("no job runs vitest any more".into()),
     }
     .unwrap_or_else(|why| {
         problems.push(format!("the report cannot be read: {why}"));
@@ -132,30 +134,6 @@ fn walk(suite: &Value, titles: &mut Vec<String>, out: &mut Tests, problems: &mut
     if pushed {
         titles.pop();
     }
-}
-
-/// vitest's JSON report (the jest shape): each `testResults` entry is a spec file, failed when its status is `failed`.
-fn vitest(text: &str, problems: &mut Vec<String>) -> Result<Tests, String> {
-    let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let files = v["testResults"].as_array().ok_or("the report has no `testResults`")?;
-    let out: Tests = files
-        .iter()
-        .map(|r| {
-            let name = r["name"].as_str().unwrap_or("(unnamed file)").to_string();
-            (
-                name,
-                if r["status"] == "failed" {
-                    Outcome::Failed
-                } else {
-                    Outcome::Passed
-                },
-            )
-        })
-        .collect();
-    if v["success"] == false && !out.iter().any(|(_, o)| *o == Outcome::Failed) {
-        problems.push("the report says the run failed but names no failed file".into());
-    }
-    Ok(out)
 }
 
 /// Arguments of `dev ci test-results`.
@@ -403,9 +381,6 @@ pub struct WriteArgs {
     /// Playwright's JSON report files; a missing file is skipped.
     #[arg(long)]
     pub playwright: Vec<PathBuf>,
-    /// vitest's JSON report files; a missing file is skipped.
-    #[arg(long)]
-    pub vitest: Vec<PathBuf>,
     /// The folder `results.jsonl` is written to.
     #[arg(long)]
     pub dir: PathBuf,
@@ -419,8 +394,7 @@ pub struct WriteArgs {
     /// Also read every `playwright-*.json` of [`crate::ci_build_jobs::test_results_folder`] below `$RUNNER_TEMP` (the reporter's folder).
     #[arg(long)]
     pub runner_reports: bool,
-    /// The checkout to search for the job's reports ([`super::results_find`]): nextest's `junit*.xml` of every `target/nextest/ci` and vitest's
-    /// `vitest-*.json` of every `.angular/vitest-results`, none of it inside `node_modules` or `.git`. Added to the files named above.
+    /// The checkout to search for the job's reports ([`super::results_find`]): nextest's `junit*.xml` of every `target/nextest/ci`, none of it inside `node_modules` or `.git`. Added to the files named above.
     #[arg(long)]
     pub discover: Option<PathBuf>,
     /// With `--discover`: the job's build folder (`$PADDOCK_BUILD_FOLDER`), whose `nextest/ci` is searched as well.
@@ -441,18 +415,22 @@ pub struct WriteArgs {
 /// marker is missing, so nothing proves it fresh (ER-33).
 fn stale(file: &std::path::Path, marker: Option<&std::path::Path>) -> Option<String> {
     let marker = marker?;
-    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let Some(start) = modified(marker) else {
-        return Some(format!(
-            "{} left out: no job start marker ({}), so nothing proves it is this job's",
-            file.display(),
-            marker.display()
-        ));
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified());
+    let start = match modified(marker) {
+        Ok(start) => start,
+        Err(e) => {
+            return Some(format!(
+                "{} left out: no job start marker ({}: {e}), so nothing proves it is this job's",
+                file.display(),
+                marker.display()
+            ));
+        }
     };
-    match modified(file) {
-        Some(t) if t >= start => None,
-        Some(_) => Some(format!("{} left out: older than the job's start", file.display())),
-        None => None, // not there: the read below skips it
+    match there(modified(file)) {
+        There::Yes(t) if t >= start => None,
+        There::Yes(_) => Some(format!("{} left out: older than the job's start", file.display())),
+        There::No => None, // the read below skips it
+        There::NotKnown(e) => Some(format!("{} left out: whether it is this job's is not known: {e}", file.display())),
     }
 }
 
@@ -469,18 +447,26 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
     if a.runner_reports
         && let Some(folder) = runner_temp.map(crate::ci_build_jobs::test_results_folder)
     {
-        let mut found: Vec<PathBuf> = std::fs::read_dir(folder)
-            .map(|d| {
-                d.flatten()
-                    .map(|e| e.path())
-                    .filter(|p| {
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.starts_with("playwright-") && n.ends_with(".json"))
-                    })
-                    .collect()
+        let listed = match there(crate::look::listing(&folder)) {
+            There::Yes(entries) => entries,
+            There::No => Vec::new(),
+            There::NotKnown(e) => {
+                crate::log_text::eline(&format!(
+                    "::warning::test-results: the browser reports in {} are not in the results: {e}",
+                    folder.display()
+                ));
+                Vec::new()
+            }
+        };
+        let mut found: Vec<PathBuf> = listed
+            .iter()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("playwright-") && n.ends_with(".json"))
             })
-            .unwrap_or_default();
+            .collect();
         found.sort();
         playwright.extend(found);
     }
@@ -497,7 +483,6 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
             .with_hint("The job's result is unaffected; the readers read the job's log for the tests of this job.")
     };
     let mut nextest = a.nextest.clone();
-    let mut vitest = a.vitest.clone();
     // Seconds and folders of the search, and bytes and milliseconds of each file, are in the step's output (ER-27): a slow step names its cost.
     let mut timing = Vec::new();
     // A folder of the search that exists and could not be listed: its reports are unknown, so the tool's results carry a `problem` line.
@@ -506,16 +491,14 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
         let started = std::time::Instant::now();
         let found = super::results_find::find_reports(root, a.build_folder.as_deref());
         timing.push(format!(
-            "test results: searched {} in {} ms ({} folder(s) read): {} nextest, {} vitest report(s)\n",
+            "test results: searched {} in {} ms ({} folder(s) read): {} nextest report(s)\n",
             root.display(),
             started.elapsed().as_millis(),
             found.folders,
-            found.nextest.len(),
-            found.vitest.len()
+            found.nextest.len()
         ));
-        let (have_n, have_v) = (nextest.clone(), vitest.clone());
-        nextest.extend(found.nextest.into_iter().filter(|f| !have_n.contains(f)));
-        vitest.extend(found.vitest.into_iter().filter(|f| !have_v.contains(f)));
+        let have = nextest.clone();
+        nextest.extend(found.nextest.into_iter().filter(|f| !have.contains(f)));
         for p in found.problems {
             timing.push(format!("::warning::test-results: {}\n", p.why));
             search_problems.push(p);
@@ -524,7 +507,7 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
     let mut lines = Vec::new();
     let mut seen = Vec::new();
     let mut left_out = Vec::new();
-    for (tool, files) in [(Tool::Nextest, &nextest), (Tool::Playwright, &playwright), (Tool::Vitest, &vitest)] {
+    for (tool, files) in [(Tool::Nextest, &nextest), (Tool::Playwright, &playwright)] {
         let mut mine: Vec<Line> = Vec::new();
         let mut read_any = false;
         for f in files {
@@ -655,23 +638,6 @@ mod tests {
         );
     }
 
-    /// A real report of vitest 5.0.5 through `ng test` (`--reporters=json`), workbench-demo's one spec file, times zeroed and the path made
-    /// relative to ui/.
-    #[test]
-    fn a_real_vitest_json_report_is_read() {
-        let lines = adapt(Tool::Vitest, include_str!("../../tests/ci-runs/vitest-json-passed.json"));
-        let (f, present) = findings_of(&Parsed {
-            lines: lines.clone(),
-            cut: None,
-        });
-        assert_eq!(present, vec![Tool::Vitest]);
-        assert!(f.broken.is_none() && !f.any(), "{f:?}");
-        assert!(
-            matches!(&lines[0], Line::Test { id, outcome: Outcome::Passed, .. } if id == "projects/workbench-demo/src/app/demo.contributions.spec.ts"),
-            "{lines:?}"
-        );
-    }
-
     /// A report older than the job's start marker belongs to an earlier job on this host (the build folder is kept between jobs): it is
     /// never read, and a job with no marker proves nothing about its files, so none is read either (ER-33).
     #[test]
@@ -694,7 +660,6 @@ mod tests {
         let args = |files: Vec<PathBuf>, marker: Option<PathBuf>, out: &str| WriteArgs {
             nextest: files,
             playwright: vec![],
-            vitest: vec![],
             dir: d.join(out),
             job_name: None,
             attempt: None,
@@ -718,6 +683,10 @@ mod tests {
             "{}",
             r.text
         );
+        // One whose time cannot be read is not taken for fresh, and the report says so.
+        let no_name = std::path::Path::new("a\0b.xml");
+        assert!(stale(no_name, Some(&d.join(".job-start"))).is_some_and(|w| w.contains("is not known")));
+        assert_eq!(stale(&d.join("none.xml"), Some(&d.join(".job-start"))), None, "the read skips it");
     }
 
     #[test]
@@ -731,7 +700,6 @@ mod tests {
         let a = WriteArgs {
             nextest: vec![junit, dir.join("junit-missing.xml")],
             playwright: vec![dir.join("none.json")],
-            vitest: vec![],
             dir: out.clone(),
             newer_than: None,
             since_job_start: false,
@@ -757,7 +725,6 @@ mod tests {
         let none = WriteArgs {
             nextest: vec![],
             playwright: vec![],
-            vitest: vec![],
             dir: dir.join("o2"),
             newer_than: None,
             since_job_start: false,
@@ -794,7 +761,6 @@ mod tests {
         let args = |files: Vec<PathBuf>, out: &str| WriteArgs {
             nextest: files,
             playwright: vec![],
-            vitest: vec![],
             dir: d.join(out),
             job_name: None,
             attempt: None,
@@ -847,7 +813,6 @@ mod tests {
         let a = WriteArgs {
             nextest: vec![],
             playwright: vec![],
-            vitest: vec![],
             dir: tmp.path().join("out"),
             newer_than: None,
             since_job_start: false,
@@ -867,7 +832,7 @@ mod tests {
         };
         let search = line("test results: searched");
         assert!(
-            search.contains(" ms (") && search.contains("folder(s) read): 1 nextest, 0 vitest report(s)"),
+            search.contains(" ms (") && search.contains("folder(s) read): 1 nextest report(s)"),
             "{search}"
         );
         let file = r
@@ -913,7 +878,6 @@ mod tests {
         let args = |discover: PathBuf, out: &str| WriteArgs {
             nextest: vec![],
             playwright: vec![],
-            vitest: vec![],
             dir: tmp.path().join(out),
             newer_than: None,
             since_job_start: false,
@@ -957,7 +921,6 @@ mod tests {
         let a = WriteArgs {
             nextest: vec![],
             playwright: vec![],
-            vitest: vec![],
             dir: tmp.path().join("out"),
             newer_than: None,
             since_job_start: false,
@@ -997,7 +960,6 @@ mod tests {
         let args = |out: &str| WriteArgs {
             nextest: vec![],
             playwright: vec![],
-            vitest: vec![],
             dir: tmp.path().join(out),
             newer_than: None,
             since_job_start: false,
@@ -1019,7 +981,7 @@ mod tests {
             !tmp.path().join("none").join(RESULTS_FILE).try_exists().unwrap(),
             "a job with no report has no results file"
         );
-        // A nextest report beside it: nextest is broken by the unknown folder, vitest (which did not run) has no lines at all.
+        // A nextest report beside it: nextest is broken by the unknown folder, Playwright (which did not run) has no lines at all.
         let place = root.join("crates/target/nextest/ci");
         std::fs::create_dir_all(&place).unwrap();
         std::fs::write(place.join("junit.xml"), include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
@@ -1095,7 +1057,6 @@ mod tests {
                 &WriteArgs {
                     nextest: reports,
                     playwright: vec![],
-                    vitest: vec![],
                     dir: out.clone(),
                     job_name: None,
                     attempt: None,

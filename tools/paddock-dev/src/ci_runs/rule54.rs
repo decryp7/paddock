@@ -1,31 +1,28 @@
 //! `ci rule54`: rule 54 in one command (user decision 271, 2026-12-05). A change that touches an app's release path or the shared
-//! crates builds that app's installers before it lands, once per train. An integrator did this by hand: push a throwaway ref (the train
+//! crates builds that app's installers before it lands, once per landing. An integrator did this by hand: push a throwaway ref (the branch
 //! tip plus one commit that makes every app active, because `docs/ci-active-apps.toml` has `active = []`), dispatch each
 //! `<app>-release.yml` on it with gates on and the bundle built, Pitcrew last, wait on each run id and read the verdicts.
 //!
 //! The pieces already existed and are reused, never copied (ER-22): the planner names the reached apps (`./dev plan`,
-//! [`crate::queue::real::run_planner`]), the throwaway is made and pushed in the tool's own clone as a trial ref is
-//! ([`crate::queue::real::GitTrain`], hooks off), the dispatch is [`crate::queue::real::dispatch_held`] (runner-busy guard, dispatch
+//! [`crate::ci_runs::tool_clone::run_planner`]), the throwaway is made and pushed in the tool's own clone as a trial ref is
+//! ([`crate::ci_runs::tool_clone::ToolClone`], hooks off), the dispatch is [`crate::ci_runs::held_dispatch::dispatch_held`] (runner-busy guard, dispatch
 //! token, the run found by that token: the handle held, ER-51), the wait is [`crate::wait::CiRunProbe`] and the jobs and logs are
 //! read through [`super::client::Client`].
 //!
 //! Every reached app's run at once (user decision 381): all are dispatched in the declared order (`last` in the register; Pitcrew),
-//! each run id held, then each is waited on; the runs of the one throwaway ref are one integration branch's CI, so ER-24 holds and the
-//! dispatcher counts them as one reservation. A run that fails only in jobs [`super::infra::classify`] calls infra (the artifact upload timing out, or the runner stalling
+//! each run id held, then each is waited on; the runs of the one throwaway ref are one branch's CI, so ER-24
+//! holds. A run that fails only in jobs [`super::infra::classify`] calls infra (the artifact upload timing out, or the runner stalling
 //! in its teardown, user decision 289) is an infra fault: its failed jobs are rerun once (`rerun-failed-jobs` on the same run), never more. Every other red stays red. A red the register accepts
 //! ([`REGISTER`], ER-46) reads `accepted:` with its user decision. One line per app: `green`, `red: <job>: <first error>`,
 //! `accepted: <reason>`, `not measured: <why>` (never a pass, ER-33). Exit 5 on a red, 6 on a not-measured, else 0. The throwaway ref
 //! is never deleted here: it is listed at the end and the user removes it.
 //!
-//! It runs inside the integrator's train sequence, which holds the train's CI reservation, so it does not wait on that reservation
-//! itself (user, 2026-12-05). It never waits for the nightly (decision 926 of 2026-12-23), and it records its result for `./dev ci landing-held` ([`record`], one record per train tip, merged per app): a
+//! It never waits for the nightly (decision 926 of 2026-12-23), and it records its result for `./dev ci landing-held` ([`record`], one record per tip, merged per app): a
 //! landing needs rule 54 green or accepted when it applies. What a pass must show is declared by each app ([`proof`]); the workflows,
-//! the register and the active apps are read at the train tip, never from the working checkout. A member branch (user decision 306)
-//! no longer runs this command: it runs one `ci.yml` trial with the apps it reaches switched on ([`member`]).
+//! the register and the active apps are read at the tip, never from the working checkout.
 //!
 //! This is a tool, not a check: it has no report-only phase (ER-41).
 
-pub mod member;
 pub mod proof;
 mod real;
 pub mod record;
@@ -37,13 +34,14 @@ mod tests_installers;
 mod tests_review;
 
 use paddock_env::{There, there};
-pub use proof::Proof;
+pub use proof::{Declared, Proof};
 pub use real::{active_tree, rerun_failed_jobs};
 
 use super::client::{Client, TimedJob};
+use super::dispatch::{Enough, FoundRuns, Token};
 pub use super::step_log::first_error;
+use crate::ci_runs::held_dispatch::Posted;
 use crate::job_outcome::JobOutcome;
-use crate::queue::ports::Sent;
 use clap::Args;
 use paddock_ci_config::jobs::triggers;
 use paddock_cli::{CliError, Exit, Report};
@@ -89,21 +87,21 @@ pub struct Register {
     pub last: Vec<String>,
     /// The accepted reds.
     pub accepted: Vec<Accepted>,
-    /// The phase switch (user decision 431): `Some` while a train's rule 54 builds only the phase's apps.
+    /// The phase switch (user decision 431): `Some` while a landing's rule 54 builds only the phase's apps.
     pub phase: Option<Phase>,
     /// The apps in release preparation (user decisions 731 and 736): the only apps whose installers a run other than a release tag
     /// builds. Private: read only through [`Register::installers_planned`] (ER-22).
     release_preparation: BTreeSet<String>,
 }
 
-/// The foundation phase (user decision 431, 2026-12-16): until the foundation is done, each train's rule 54 builds only the demo apps; the
+/// The foundation phase (user decision 431, 2026-12-16): until the foundation is done, each landing's rule 54 builds only the demo apps; the
 /// product apps' release builds run once a night on main (a red one stops the line, decision 410), and a product tag still needs a full
 /// rule 54 on its exact commit. One switch, in [`REGISTER`]: `phase = "foundation"` with the apps it builds, the decision and the day.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Phase {
     /// The phase's name (`foundation`).
     pub name: String,
-    /// The only apps a train's rule 54 plans and a landing requires while it is set.
+    /// The only apps a landing's rule 54 plans and a landing requires while it is set.
     pub apps: BTreeSet<String>,
     /// The user decision number.
     pub decision: u32,
@@ -112,10 +110,10 @@ pub struct Phase {
 }
 
 impl Phase {
-    /// Why an app outside the phase is not built by a train, for the `skipped` line and the notes.
+    /// Why an app outside the phase is not built by a landing, for the `skipped` line and the notes.
     pub fn why_not_built(&self) -> String {
         format!(
-            "phase {} (user decision {}): a train builds only {}; a product app is tested by {} while it is inactive and by the nightly while it is active, and a tag still needs a full rule 54 on its commit",
+            "phase {} (user decision {}): a landing builds only {}; a product app is tested by {} while it is inactive and by the nightly while it is active, and a tag still needs a full rule 54 on its commit",
             self.name,
             self.decision,
             self.apps.iter().cloned().collect::<Vec<_>>().join(", "),
@@ -290,7 +288,7 @@ impl Register {
         })
     }
 
-    /// The register of the tree `src` reads (the train tip's, never the working checkout's).
+    /// The register of the tree `src` reads (the tip's, never the working checkout's).
     pub fn read(src: &dyn Source) -> Result<Register, String> {
         let text = src
             .read(REGISTER)?
@@ -323,7 +321,7 @@ impl Register {
     /// The apps whose installers a run on `git_ref` builds (user decisions 731 and 736): on an app's release tag
     /// (`refs/tags/<app>-v<version>`) that app, whatever the list says; on any other ref only the apps in release preparation, so an
     /// empty list builds none (a release-path edit neither). The one reader of `release_preparation` (ER-22): `./dev ci
-    /// installers-plan` prints it for the nightly and debrief.yml.
+    /// installers-plan` prints it for the workflow that builds installers (none until the GPUI apps', roadmap 1706).
     pub fn installers_planned(&self, git_ref: &str) -> BTreeSet<String> {
         if let Some(app) = release_tag_app(git_ref) {
             return [app.to_string()].into();
@@ -340,7 +338,7 @@ impl Register {
         (kept, left.into_iter().map(|a| (a, p.why_not_built())).collect())
     }
 
-    /// `release` less the apps the phase leaves to the nightly: what a train's rule 54, a landing and a member's gate ask of.
+    /// `release` less the apps the phase leaves to the nightly: what a landing and its rule 54 ask of.
     pub fn release_in_phase(&self, release: BTreeMap<String, Target>) -> BTreeMap<String, Target> {
         match &self.phase {
             None => release,
@@ -359,27 +357,13 @@ fn release_tag_app(git_ref: &str) -> Option<&str> {
     ok.then_some(app)
 }
 
-/// [`release_workflows`] as the phase leaves it ([`Register::release_in_phase`]), the register read from the same tree `src`.
-pub fn release_workflows_in_phase(src: &dyn Source) -> Result<BTreeMap<String, Target>, String> {
+/// [`releases`] as the phase leaves them ([`Register::release_in_phase`]), the register read from the same tree `src`.
+pub fn releases_in_phase(src: &dyn Source) -> Result<Releases, String> {
     let register = Register::read(src)?;
-    Ok(register.release_in_phase(release_workflows(src)?))
-}
-
-/// The reason a member's own CI trial is not dispatched or required while the foundation phase is set (user decision 432: no per-member CI
-/// trials; the train's own full run covers the members), `None` when no phase is set or the register of `rev`'s tree cannot be read (then
-/// the trial is asked as before: nothing is skipped by accident, ER-33). The same switch as [`Register::phase`].
-pub fn phase_trial_skip(root: &std::path::Path, rev: &str) -> Option<String> {
-    let git = crate::git::Git::new(root);
-    let register = Register::read(&AtRev {
-        git: &git,
-        rev: rev.to_string(),
-    })
-    .ok()?;
-    register.phase.map(|p| {
-        format!(
-            "phase {} (user decision 432, switch decided in decision {}): no per-member CI trials, the train's own full run covers the members",
-            p.name, p.decision
-        )
+    let all = releases(src)?;
+    Ok(Releases {
+        workflows: register.release_in_phase(all.workflows),
+        nothing: all.nothing,
     })
 }
 
@@ -410,7 +394,7 @@ impl Target {
     }
 }
 
-/// Where the repository's files are read: a commit's tree (the train tip, never the working checkout), so a checkout that moved or
+/// Where the repository's files are read: a commit's tree (the tip, never the working checkout), so a checkout that moved or
 /// has uncommitted edits cannot change what is judged.
 pub trait Source {
     /// The text of `path`, `None` when the tree has no such file.
@@ -475,13 +459,39 @@ impl Source for Checkout {
     }
 }
 
+/// What the apps' contracts say about releases ([`releases`]).
+#[derive(Debug, Default)]
+pub struct Releases {
+    /// The release workflow of each app that has one.
+    pub workflows: BTreeMap<String, Target>,
+    /// The apps whose contract says that they release nothing, and why.
+    pub nothing: BTreeMap<String, String>,
+}
+
+impl Releases {
+    /// Every app whose contract answers for its release: with a workflow, or that it releases nothing.
+    fn all(&self) -> BTreeSet<String> {
+        self.workflows.keys().chain(self.nothing.keys()).cloned().collect()
+    }
+
+    /// `reached` less the apps that release nothing, and those with why (they are shown, never silently dropped).
+    pub fn split(&self, reached: BTreeSet<String>) -> (BTreeSet<String>, Vec<(String, String)>) {
+        let (left, asked): (BTreeSet<String>, BTreeSet<String>) = reached.into_iter().partition(|a| self.nothing.contains_key(a));
+        let why = |app: String| {
+            let why = format!("releases nothing: {}", self.nothing[&app]);
+            (app, why)
+        };
+        (asked, left.into_iter().map(why).collect())
+    }
+}
+
 /// The release workflow of each app, from the app's declared contract: `workflow` in `apps/<app>/paddock.ci.json` (Debrief's
 /// `debrief.yml`) or else the app's own `<app>-release.yml` (AGENTS.md, "Workflows are named after their app": an app whose gates
 /// fit one Linux job, or that is a leg of ci.yml, releases through it). An app with neither has no release workflow. The inputs it
 /// takes are read through the job model's trigger reader, never by matching text (ER-42), and what a pass must show is its
-/// `releaseProof` ([`Proof`]). All of it is read from `src`.
-pub fn release_workflows(src: &dyn Source) -> Result<BTreeMap<String, Target>, String> {
-    let mut out = BTreeMap::new();
+/// `releaseProof` ([`Declared`]), which can also say that the app releases nothing. All of it is read from `src`.
+pub fn releases(src: &dyn Source) -> Result<Releases, String> {
+    let mut out = Releases::default();
     for app in src.apps()? {
         let Some(text) = src.read(&format!("apps/{app}/paddock.ci.json"))? else {
             continue;
@@ -498,16 +508,23 @@ pub fn release_workflows(src: &dyn Source) -> Result<BTreeMap<String, Target>, S
             None if src.read(&format!(".gitea/workflows/{own}"))?.is_some() => own,
             None => continue,
         };
+        let proof = match Declared::parse(&contract, &app)? {
+            Declared::Shows(proof) => proof,
+            Declared::Nothing(why) => {
+                out.nothing.insert(app, why);
+                continue;
+            }
+        };
         let wf = src
             .read(&format!(".gitea/workflows/{workflow}"))?
             .ok_or_else(|| format!("{workflow} (the release workflow of {app}) does not exist in {}", src.describe()))?;
         let t = triggers(&wf).map_err(|_| format!("workflow file {workflow} is not read by the CI job model"))?;
-        out.insert(
+        out.workflows.insert(
             app.clone(),
             Target {
                 takes_gates: t.takes_input("gates"),
                 takes_bundles: t.takes_input("bundles"),
-                proof: Proof::parse(&contract, &app)?,
+                proof,
                 own_workflow: declared_own,
                 app,
                 workflow,
@@ -525,10 +542,11 @@ pub fn active_apps(src: &dyn Source) -> Result<BTreeSet<String>, String> {
     Ok(crate::active_apps::ActiveApps::parse(&text)?.active)
 }
 
-/// The apps the planner's answer (`dev plan <base> <head>`) reaches: its `apps`, or every release app when it runs everything.
-pub fn reached_apps(plan: &Value, release: &BTreeMap<String, Target>) -> BTreeSet<String> {
+/// The apps the planner's answer (`dev plan <base> <head>`) reaches: its `apps`, or every app whose contract speaks of releases when it
+/// runs everything.
+pub fn reached_apps(plan: &Value, releases: &Releases) -> BTreeSet<String> {
     if plan["all"] == Value::Bool(true) {
-        return release.keys().cloned().collect();
+        return releases.all();
     }
     plan["apps"]
         .as_array()
@@ -596,6 +614,7 @@ pub fn sole_nextest(failed_steps: &[String], log: Option<&str>) -> bool {
     let [_] = failed_steps else { return false };
     match crate::plan_since::composite_annotations(log) {
         Ok(errs) => matches!(errs.as_slice(), [e] if e.starts_with("failed (exit ") && e.contains("cargo nextest run")),
+        // conformance: dropped-error — the job is then not accepted, and its red stands
         Err(_) => false,
     }
 }
@@ -630,7 +649,7 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
         info.conclusion.clone()
     };
     let jobs = client
-        .timed_jobs(run)?
+        .all_jobs(run)?
         .ok_or_else(|| format!("the server has no job list for run {run}"))?;
     let mut failed_jobs: Vec<&TimedJob> = jobs.iter().filter(|j| j.outcome == JobOutcome::Failed && !j.is_caller()).collect();
     if failed_jobs.is_empty() {
@@ -657,6 +676,7 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
     let any_infra = faults.iter().any(Fault::is_infra);
     let mut failed = Vec::new();
     for ((j, log, note), classified) in read_jobs.into_iter().zip(faults) {
+        // conformance: dropped-error — a job whose tests are not known is never accepted, so its red stands
         let nextest = log.as_deref().and_then(|l| crate::nextest_log::read(l).ok());
         let flaky = nextest.as_ref().is_some_and(|n| !n.flaky.is_empty());
         let tests = nextest.map(|n| n.failed.into_iter().collect::<Vec<_>>());
@@ -730,6 +750,8 @@ pub enum Verdict {
     Accepted(String),
     /// Nothing proves a pass or a failure.
     NotMeasured(String),
+    /// Not measured either: its run was sent, or may have been, and nobody has seen it. Another one could be a second run.
+    PerhapsSent(String),
     /// Nothing to dispatch for this app.
     Skipped(String),
 }
@@ -863,7 +885,7 @@ impl Row {
             Verdict::Green => format!("{}: green{run}{reran}", self.app),
             Verdict::Red { job, error } => format!("{}: red: {job}: {error}{run}{reran}", self.app),
             Verdict::Accepted(why) => format!("{}: accepted: {why}{run}{reran}", self.app),
-            Verdict::NotMeasured(why) => format!("{}: not measured: {why}{run}{reran}", self.app),
+            Verdict::NotMeasured(why) | Verdict::PerhapsSent(why) => format!("{}: not measured: {why}{run}{reran}", self.app),
             Verdict::Skipped(why) => format!("{}: skipped: {why}", self.app),
         }
     }
@@ -873,16 +895,19 @@ impl Row {
             Verdict::Green => "green",
             Verdict::Red { .. } => "red",
             Verdict::Accepted(_) => "accepted",
-            Verdict::NotMeasured(_) => "not measured",
+            Verdict::NotMeasured(_) | Verdict::PerhapsSent(_) => "not measured",
             Verdict::Skipped(_) => "skipped",
         }
     }
 }
 
-/// The exit of the answer: 5 when an app is red, else 6 when one is not measured, else 0 (green, accepted and skipped pass).
+/// The exit of the answer: 5 when an app is red, else 8 when a run may have been sent that nobody has seen, else 6 when one is not measured,
+/// else 0 (green, accepted and skipped pass).
 pub fn exit_of(rows: &[Row]) -> Exit {
     if rows.iter().any(|r| matches!(r.verdict, Verdict::Red { .. })) {
         Exit::Findings
+    } else if rows.iter().any(|r| matches!(r.verdict, Verdict::PerhapsSent(_))) {
+        Exit::PerhapsDone
     } else if rows.iter().any(|r| matches!(r.verdict, Verdict::NotMeasured(_))) {
         Exit::NotMeasured
     } else {
@@ -914,8 +939,11 @@ pub fn dispatch_inputs(t: &Target, gates: bool) -> Vec<(String, String)> {
 
 /// What [`execute`] needs from the world: the real ones are in `real.rs`, a test's are a script.
 pub trait Ports {
-    /// Dispatches `t` on `git_ref` (with `gates` when it takes them) and holds the run it started.
-    fn dispatch(&mut self, t: &Target, git_ref: &str, gates: bool) -> Sent;
+    /// Dispatches `t` on `git_ref` (with `gates` when it takes them): the token its run is found by.
+    fn dispatch(&mut self, t: &Target, git_ref: &str, gates: bool) -> Posted;
+    /// Looks for the runs of these dispatches. With [`Enough::All`] it gives back after a few minutes what it has by then; with
+    /// [`Enough::One`] it goes on until one is found or `--max` is over.
+    fn find(&mut self, wanted: &[Token], enough: Enough) -> Result<FoundRuns, String>;
     /// Waits for `run` to finish, for at most `within` (what is left of the one `--max` of the whole wait phase).
     fn wait(&mut self, run: u64, within: std::time::Duration) -> Waited;
     /// Time since the command started, on a monotonic clock ([`execute`] sets the one deadline of the wait phase from it; a test's is
@@ -931,14 +959,14 @@ pub trait Ports {
     fn sent(&mut self, _t: &Target, _run: u64, _gates: bool) {}
 }
 
-/// Runs the targets at once (user decision 381): every target is dispatched first, in the declared order (`last`: Pitcrew), and its run
-/// id held; then each held run is waited on, read, and rerun at most once for an infra fault. The runs of one throwaway ref are one
+/// Runs the targets at once (user decision 381): every target is dispatched first, in the declared order (`last`: Pitcrew); then their runs
+/// are looked for together, and each one found is waited on, read, and rerun at most once for an infra fault. The runs of one throwaway ref are one
 /// integration branch's CI (ER-24): the dispatcher waits for no run on a runner (decision 783), so a later dispatch never waits for an
 /// earlier app's run. The slowest app, not the sum, sets the time. Rows keep the targets' order.
 ///
-/// `max` is ONE deadline for the whole wait phase (least astonishment): set once when the last dispatch is sent, each later wait gets
-/// only what is left, and a run reached after the deadline is `not measured` without another wait. Stalled runs end at `max`, never at
-/// apps x `max`.
+/// `max` is ONE deadline for the whole command (least astonishment): each wait gets only what is left, and a run reached after the deadline
+/// is `not measured` without another wait. Stalled runs end at `max`, never at apps x `max`. A run that the server never lists holds up no
+/// other: it is looked for again when the ones that were found are done.
 #[allow(clippy::too_many_arguments)]
 pub fn execute(
     targets: &[Target],
@@ -950,88 +978,142 @@ pub fn execute(
     log: &mut dyn Write,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
+    let mut missing: Vec<(usize, Token)> = Vec::new();
     // Phase 1. per-item: one release run per reached app is the command's job.
     for t in targets {
         let mut row = Row::new(&t.app, Some(&t.workflow), Verdict::NotMeasured("not started".into()));
         row.gates = t.gates_on(gates);
-        let _ = writeln!(log, "rule54: {}: dispatching {} on {git_ref}", t.app, t.workflow);
+        paddock_cli::note(log, &format!("rule54: {}: dispatching {} on {git_ref}", t.app, t.workflow));
         match ports.dispatch(t, git_ref, gates && t.takes_gates) {
-            Sent::Yes { run } => {
-                row.run = Some(run);
-                let _ = writeln!(log, "rule54: {}: run {run}", t.app);
-                ports.sent(t, run, row.gates);
-            }
-            Sent::Busy(why) => row.verdict = Verdict::NotMeasured(format!("not dispatched: the runner stayed busy ({why})")),
-            Sent::Refused { why, .. } => row.verdict = Verdict::NotMeasured(format!("not dispatched: {why}")),
-            Sent::Lost(why) => {
-                row.verdict = Verdict::NotMeasured(format!("dispatched but its run was not found ({why}); do not dispatch it again"))
-            }
+            Posted::Sent(token) => missing.push((rows.len(), token)),
+            Posted::Busy(why) => row.verdict = Verdict::NotMeasured(format!("not dispatched: {why}")),
+            Posted::Refused { why, .. } => row.verdict = Verdict::NotMeasured(format!("not dispatched: {why}")),
         }
         rows.push(row);
     }
-    // Phase 2. per-item: each held run id is waited on through its handle (ER-51); the runs already run side by side.
-    let deadline = ports.elapsed() + max;
-    for (row, t) in rows.iter_mut().zip(targets) {
-        let Some(run) = row.run else { continue };
-        let mut rerun_done = false;
-        row.verdict = loop {
-            let left = deadline.saturating_sub(ports.elapsed());
-            if left.is_zero() {
-                break Verdict::NotMeasured(format!(
-                    "run {run} did not finish within --max {} (one deadline for every run)",
-                    crate::wait::fmt_duration(max)
-                ));
+    // Phase 2: the runs that were found, then again what is still missing.
+    let mut enough = Enough::All;
+    let mut seen = "no time was left to look for it".to_string();
+    // clock: matter — the longest that a person gave (`--max`); a run that is not found by then is "not measured"
+    while !missing.is_empty() && ports.elapsed() < max {
+        let wanted: Vec<Token> = missing.iter().map(|(_, token)| token.clone()).collect();
+        let found = match ports.find(&wanted, enough) {
+            Ok(found) => found,
+            Err(why) => {
+                seen = why;
+                break;
             }
-            if let Waited::Unfinished(last) = ports.wait(run, left) {
-                break Verdict::NotMeasured(format!("run {run} did not finish: {last}"));
-            }
-            let read = match ports.read(run) {
-                Ok(r) => r,
-                Err(e) => break Verdict::NotMeasured(format!("run {run} could not be read: {e}")),
-            };
-            let verdict = judge(&read, t, gates, register);
-            if matches!(verdict, Verdict::Red { .. }) && !rerun_done && infra_only(&read, &t.app, register) {
-                rerun_done = true;
-                let why = read
-                    .failed
-                    .iter()
-                    .find_map(|j| j.fault.is_infra().then(|| j.fault.to_string()))
-                    .unwrap_or_default();
-                // A state mismatch (user decision 388) or a lost runner (393) on the run's one failed job: that job alone is rerun; any
-                // other infra fault reruns the run's failed jobs, all of them infra.
-                let alone = match read.failed.as_slice() {
-                    [j] if j.fault.reruns_alone() => Some(j.id),
-                    _ => None,
-                };
-                let what = alone.map_or_else(|| "its failed jobs".to_string(), |id| format!("job {id} alone"));
-                let _ = writeln!(
-                    log,
-                    "rule54: {}: run {run} failed only on an infra fault ({why}); rerunning {what} once",
-                    t.app
-                );
-                if let Err(e) = ports.rerun_failed(run, read.attempt, alone) {
-                    break Verdict::NotMeasured(format!(
-                        "run {run} hit an infra fault ({why}) and the rerun could not be started: {e}"
-                    ));
-                }
-                row.reran = Some(why);
-                continue;
-            }
-            break verdict;
         };
-        let _ = writeln!(log, "rule54: {}", row.line());
+        seen = "no run showed it".into();
+        let mut runs = Vec::new();
+        missing.retain(|(at, token)| match found.get(&token.id) {
+            None => true,
+            Some(Ok(run)) => {
+                runs.push((*at, *run));
+                false
+            }
+            Some(Err(why)) => {
+                rows[*at].verdict = lost(token, why);
+                false
+            }
+        });
+        for (at, run) in &runs {
+            let (row, t) = (&mut rows[*at], &targets[*at]);
+            row.run = Some(*run);
+            paddock_cli::note(log, &format!("rule54: {}: run {run}", t.app));
+            ports.sent(t, *run, row.gates);
+        }
+        let none = runs.is_empty();
+        for (at, _) in runs {
+            wait_and_judge(&mut rows[at], &targets[at], gates, max, ports, register, log);
+        }
+        // Where the answer to the dispatch got lost there may be no run: some minutes are enough for those.
+        enough = match missing.iter().all(|(_, token)| token.doubt.is_some()) {
+            true if none => break,
+            true => Enough::All,
+            false => Enough::One,
+        };
+    }
+    for (at, token) in &missing {
+        rows[*at].verdict = lost(token, &seen);
     }
     for row in rows.iter().filter(|r| r.run.is_none()) {
-        let _ = writeln!(log, "rule54: {}", row.line());
+        paddock_cli::note(log, &format!("rule54: {}", row.line()));
     }
     rows
 }
 
+fn lost(token: &Token, why: &str) -> Verdict {
+    Verdict::PerhapsSent(format!("{}; do not dispatch it again", token.lost(why)))
+}
+
+/// Waits for the run of `row` through its handle (ER-51), reads it, and reruns it at most once for an infra fault. `max` is the command's.
+fn wait_and_judge(
+    row: &mut Row,
+    t: &Target,
+    gates: bool,
+    max: std::time::Duration,
+    ports: &mut dyn Ports,
+    register: &Register,
+    log: &mut dyn Write,
+) {
+    let Some(run) = row.run else { return };
+    let mut rerun_done = false;
+    row.verdict = loop {
+        let left = max.saturating_sub(ports.elapsed());
+        if left.is_zero() {
+            break Verdict::NotMeasured(format!(
+                "run {run} did not finish within --max {} (one deadline for every run)",
+                crate::wait::fmt_duration(max)
+            ));
+        }
+        if let Waited::Unfinished(last) = ports.wait(run, left) {
+            break Verdict::NotMeasured(format!("run {run} did not finish: {last}"));
+        }
+        let read = match ports.read(run) {
+            Ok(r) => r,
+            Err(e) => break Verdict::NotMeasured(format!("run {run} could not be read: {e}")),
+        };
+        let verdict = judge(&read, t, gates, register);
+        if matches!(verdict, Verdict::Red { .. }) && !rerun_done && infra_only(&read, &t.app, register) {
+            rerun_done = true;
+            let why = read
+                .failed
+                .iter()
+                .find_map(|j| j.fault.is_infra().then(|| j.fault.to_string()))
+                .unwrap_or_default();
+            // A state mismatch (user decision 388) or a lost runner (393) on the run's one failed job: that job alone is rerun; any
+            // other infra fault reruns the run's failed jobs, all of them infra.
+            let alone = match read.failed.as_slice() {
+                [j] if j.fault.reruns_alone() => Some(j.id),
+                _ => None,
+            };
+            let what = alone.map_or_else(|| "its failed jobs".to_string(), |id| format!("job {id} alone"));
+            paddock_cli::note(
+                log,
+                &format!(
+                    "rule54: {}: run {run} failed only on an infra fault ({why}); rerunning {what} once",
+                    t.app
+                ),
+            );
+            if let Err(e) = ports.rerun_failed(run, read.attempt, alone) {
+                break Verdict::NotMeasured(format!(
+                    "run {run} hit an infra fault ({why}) and the rerun could not be started: {e}"
+                ));
+            }
+            row.reran = Some(why);
+            continue;
+        }
+        break verdict;
+    };
+    paddock_cli::note(log, &format!("rule54: {}", row.line()));
+}
+
 // ---- what a landing asks ----
 
-/// The earlier tips of the train whose records a landing may reuse for an app (user decision 305), and the planner between two commits.
+/// The earlier tips of the branch whose records a landing may reuse for an app (user decision 305), and the planner between two commits.
 pub struct History<'a> {
-    /// Earlier commits of the train that have a record, nearest first.
+    /// Earlier commits of the branch that have a record, nearest first.
     pub earlier: Vec<String>,
     /// The apps whose tests ran green in the tip's counting `ci.yml` run (user decision 382): a pass of one of them with the gates off
     /// holds, because its tests are that run's. Empty when the run is unknown or tested none of them.
@@ -1054,18 +1136,19 @@ pub fn untouched_since(plan: &Result<Value, String>, app: &str) -> bool {
                 && p["crates"] != Value::Bool(true)
                 && !p["apps"].as_array().into_iter().flatten().any(|a| a.as_str() == Some(app))
         }
+        // conformance: dropped-error — a no: the app is then built again
         Err(_) => false,
     }
 }
 
-/// Rule 54's answer for a train tip, for `ci landing-held`: whether it applies (the planner reaches an app that has a release workflow),
+/// Rule 54's answer for a tip, for `ci landing-held`: whether it applies (the planner reaches an app that has a release workflow),
 /// and if so what the recorded run says ([`record`]). `plan` is the planner's answer for `base..tip`, `Err` when it could not run (not
-/// held: nothing is assumed, ER-33). An app the tip's own record does not hold is looked for in the train's earlier records
+/// held: nothing is assumed, ER-33). An app the tip's own record does not hold is looked for in the branch's earlier records
 /// ([`History`]): the nearest pass of it counts when nothing since reaches that app ([`untouched_since`]).
 pub fn landing_state_with(
     state: &std::path::Path,
     tip: &str,
-    release: &BTreeMap<String, Target>,
+    releases: &Releases,
     plan: Result<Value, String>,
     history: &History<'_>,
 ) -> record::Rule54State {
@@ -1074,10 +1157,12 @@ pub fn landing_state_with(
         Ok(p) => p,
         Err(e) => return Rule54State::NotHeld(format!("rule 54: the planner could not say whether it applies ({e})")),
     };
-    let required: BTreeSet<String> = reached_apps(&plan, release)
-        .into_iter()
-        .filter(|a| release.contains_key(a))
-        .collect();
+    let release = &releases.workflows;
+    let (reached, left_out) = releases.split(reached_apps(&plan, releases));
+    for (app, why) in left_out {
+        eprintln!("rule54: {app}: skipped: {why}");
+    }
+    let required: BTreeSet<String> = reached.into_iter().filter(|a| release.contains_key(a)).collect();
     if required.is_empty() {
         return Rule54State::NotApplicable;
     }
@@ -1110,7 +1195,10 @@ pub fn landing_state_with(
             continue;
         }
         for earlier in &history.earlier {
-            let Ok(Some(old)) = record::entries(state, earlier) else { continue };
+            let not_used = format!("the rule 54 record of the earlier tip {} is not used", crate::git::short(earlier));
+            let Some(Some(old)) = crate::log_text::or_warn(record::entries(state, earlier), &not_used) else {
+                continue;
+            };
             let Some(entry) = old.get(app).filter(|e| e.holds()) else {
                 continue;
             };
@@ -1129,17 +1217,18 @@ pub fn landing_state_with(
             ""
         };
         return Rule54State::NotHeld(format!(
-            "rule 54 applies and no run of it is recorded for {tip}{stopped}: run `./dev ci rule54 --train <train>` on it"
+            "rule 54 applies and no run of it is recorded for {tip}{stopped}: run `./dev ci rule54 --train <branch>` on it"
         ));
     }
     record::judge(&all, &required, running, tip)
 }
 
-/// The earlier first-parent commits of the train (`origin/main..tip`, at most [`MAX_HISTORY`]) that have a record, nearest first.
+/// The earlier first-parent commits of the branch (`origin/main..tip`, at most [`MAX_HISTORY`]) that have a record, nearest first.
 fn earlier_tips(root: &std::path::Path, state: &std::path::Path, tip: &str) -> Vec<String> {
     let git = crate::git::Git::new(root);
     let range = format!("origin/main..{tip}");
-    let Ok(log) = git.text(&["rev-list", "--first-parent", &format!("--max-count={MAX_HISTORY}"), &range]) else {
+    let log = git.text(&["rev-list", "--first-parent", &format!("--max-count={MAX_HISTORY}"), &range]);
+    let Some(log) = crate::log_text::or_warn(log, "the earlier tips are not known, so none of their rule 54 records is used") else {
         return Vec::new();
     };
     log.lines()
@@ -1150,23 +1239,23 @@ fn earlier_tips(root: &std::path::Path, state: &std::path::Path, tip: &str) -> V
         .collect()
 }
 
-/// How many first-parent commits of the train [`earlier_tips`] looks at.
+/// How many first-parent commits of the branch [`earlier_tips`] looks at.
 pub const MAX_HISTORY: usize = 200;
 
 /// [`landing_state_with`] for the checkout at `root`: the planner is run for `origin/main..tip`, the workflows are read at `tip`, and
 /// the record read from the state folder. `tested` are the apps the tip's counting `ci.yml` run tested ([`History::tested`]).
 pub fn landing_state(server: &str, repo: &str, root: &std::path::Path, tip: &str, tested: &BTreeSet<String>) -> record::Rule54State {
     let git = crate::git::Git::new(root);
-    let release = match release_workflows_in_phase(&AtRev {
+    let releases = match releases_in_phase(&AtRev {
         git: &git,
         rev: tip.to_string(),
     }) {
         Ok(r) => r,
         Err(e) => return record::Rule54State::NotHeld(format!("rule 54: the release workflows could not be read ({e})")),
     };
-    let plan = crate::queue::real::run_planner(root, "origin/main", tip);
-    let state = crate::git::state_dir(root);
-    let between = |from: &str, to: &str| crate::queue::real::run_planner(root, from, to);
+    let plan = crate::ci_runs::tool_clone::run_planner(root, "origin/main", tip);
+    let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root);
+    let between = |from: &str, to: &str| crate::ci_runs::tool_clone::run_planner(root, from, to);
     let register = Register::read(&AtRev {
         git: &git,
         rev: tip.to_string(),
@@ -1179,7 +1268,7 @@ pub fn landing_state(server: &str, repo: &str, root: &std::path::Path, tip: &str
         presence: &paddock_proc::ProcessId::presence,
         finished: &finished,
     };
-    landing_state_with(&state, tip, &release, plan, &history)
+    landing_state_with(&state, tip, &releases, plan, &history)
 }
 
 // ---- the command ----
@@ -1187,12 +1276,12 @@ pub fn landing_state(server: &str, repo: &str, root: &std::path::Path, tip: &str
 /// Arguments of `ci rule54`.
 #[derive(Args)]
 pub struct Rule54Args {
-    /// The train: a branch or ref whose tip is what is built (it must be on origin; the throwaway is made on top of it, and the record
-    /// is keyed by that tip). A member branch does not run this (user decision 306): it runs one `ci.yml` trial with the apps it
-    /// reaches switched on, `./dev merge sync-member`.
+    /// The branch that lands: a branch or ref whose tip is what is built (it must be on origin; the throwaway is made on top of it, and the record
+    /// is keyed by that tip). A branch that is not landing yet runs one `ci.yml` trial instead, with the apps it
+    /// reaches switched on (user decision 306): `./dev ci dispatch ci.yml --trial <branch> --onto origin/main --activate <apps> --max 2h`.
     #[arg(long, value_name = "REF")]
     train: String,
-    /// Only these apps (comma separated), instead of the apps the planner says the train reaches.
+    /// Only these apps (comma separated), instead of the apps the planner says the branch reaches.
     #[arg(long, value_name = "APPS", value_delimiter = ',', conflicts_with = "all")]
     apps: Vec<String>,
     /// Every app that has a release workflow.
@@ -1213,7 +1302,7 @@ pub struct Rule54Args {
     /// Print the plan (apps, workflows, order, inputs, the throwaway ref) and dispatch nothing; pushes nothing.
     #[arg(long)]
     dry_run: bool,
-    /// The base the planner compares the train with.
+    /// The base the planner compares the branch with.
     #[arg(long, default_value = "origin/main")]
     base: String,
     /// The scratch folder of the tool's own clone, instead of `paddock.trialDir`, PADDOCK_TRIAL_DIR or `<dev-targets>/trials`.
@@ -1230,12 +1319,11 @@ pub struct Rule54Args {
     root: Option<PathBuf>,
 }
 
-/// The ref name of the throwaway of a train tip and an app set: one per tip sha and per set of apps, so a train that moved gets a new
+/// The ref name of the throwaway of a tip and an app set: one per tip sha and per set of apps, so a branch that moved gets a new
 /// one, a run of other apps never moves the ref of an earlier one, and an old one is never reused.
 pub fn throwaway_ref(train: &str, tip: &str, apps: &[String]) -> String {
     let name = train.strip_prefix("origin/").unwrap_or(train);
     let name = name.strip_prefix("refs/heads/").unwrap_or(name);
-    let name = name.strip_prefix("train/").unwrap_or(name);
     let slug = |s: &str| -> String {
         s.chars()
             .map(|c| if c.is_ascii_alphanumeric() || "_-".contains(c) { c } else { '-' })
@@ -1253,6 +1341,7 @@ pub fn throwaway_ref(train: &str, tip: &str, apps: &[String]) -> String {
     )
 }
 
+/// A wrong call with no better next step than the help. One that has a step of its own is a plain [`CliError::usage`]: the first hint stays.
 fn usage(msg: impl Into<String>) -> CliError {
     CliError::usage(msg).with_hint("Run `./dev ci rule54 --help`.")
 }
@@ -1260,7 +1349,7 @@ fn usage(msg: impl Into<String>) -> CliError {
 /// The commit `train` names: for `origin/<branch>` the branch is fetched from origin first (that one ref, prompts off), so a
 /// stale remote-tracking ref never names an old tip (2026-12-18: `--dry-run` printed c33636d35 for a branch already at b1ff00c316);
 /// any other ref is read as the checkout at `root` has it.
-pub fn train_tip(root: &std::path::Path, train: &str) -> Result<String, String> {
+pub fn tip_of(root: &std::path::Path, train: &str) -> Result<String, String> {
     if let Some(branch) = train.strip_prefix("origin/") {
         let spec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
         let mut cmd = crate::git_env::git();
@@ -1353,58 +1442,101 @@ pub fn result_data(
     })
 }
 
+/// Refuses the commit of a measurement branch that `train` names in another way (`HEAD` in its worktree, a commit): one that a measurement
+/// branch holds, here or on origin as fetched last, and no other branch on origin does. A branch that only measures a pushed commit takes
+/// nothing out of it, so it holds no release run up. What the tool pushed itself for such a commit (a trial, a throwaway) is no other branch.
+fn refuse_proof(git: &crate::git::Git<'_>, train: &str, tip: &str) -> Result<(), CliError> {
+    let held = git
+        .text(&[
+            "for-each-ref",
+            "--format=%(refname)",
+            &format!("--contains={tip}"),
+            crate::trailers::MEASURE_PREFIX,
+            "refs/remotes/origin/",
+        ])
+        .map_err(|why| {
+            CliError::new(
+                Exit::NotMeasured,
+                format!(
+                    "::error::rule54: not dispatched: which branches hold {tip} is not known, so it may be a measurement branch's: {why}"
+                ),
+            )
+            .with_hint("Repair what git names, then run it again.")
+        })?;
+    let (proofs, others): (Vec<&str>, Vec<&str>) = held
+        .lines()
+        .filter(|r| !r.starts_with("refs/remotes/origin/throwaway/"))
+        .partition(|r| crate::trailers::measurement_refusal(r).is_some());
+    let Some(proof) = proofs.first().filter(|_| others.is_empty()) else {
+        return Ok(());
+    };
+    Err(CliError::usage(format!(
+        "not dispatched: {train} is the commit {tip} of the measurement branch {proof}, and no other branch on origin has it: a guard may be \
+         taken out in it, and the release runs go to macOS too, the user's own Mac."
+    ))
+    .with_hint("Push the work without the change under the item's own branch name, and give --train origin/<that branch>."))
+}
+
+/// The checkout that `--root` names, else the one the command runs in (`here`).
+fn checkout_of(named: Option<PathBuf>, here: Option<PathBuf>) -> Result<PathBuf, CliError> {
+    named
+        .or(here)
+        .ok_or_else(|| CliError::usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))
+}
+
 /// `ci rule54`.
 pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
-    let root = a
-        .root
-        .clone()
-        .or_else(|| std::env::current_dir().ok().and_then(|d| super::find_root(&d)))
-        .ok_or_else(|| usage("not inside a repository checkout.").with_hint("Pass --root <checkout>."))?;
-    let max = crate::wait::parse_duration(&a.max).map_err(usage)?;
-    if max.is_zero() || max > crate::wait::MAX_LIMIT {
-        return Err(usage(format!("--max {} is out of range: use 1s to 24h.", a.max)));
+    // Its release runs go to the macOS runner too, the user's own Mac, and under a name that no longer says what the branch is.
+    if let Some(why) = crate::trailers::measurement_refusal(&a.train) {
+        return Err(usage(format!("not dispatched: {why}")));
     }
+    let root = checkout_of(a.root.clone(), super::root_here())?;
+    let max = super::dispatch::max_of(&a.max).map_err(usage)?;
     let git = crate::git::Git::new(&root);
-    let tip = train_tip(&root, &a.train).map_err(|e| {
-        CliError::failure(format!("the tip of the train {} cannot be read: {e}", a.train))
-            .with_hint("Push the train to origin, or give a ref of this checkout; nothing was dispatched.")
+    let tip = tip_of(&root, &a.train).map_err(|e| {
+        CliError::failure(format!("the tip of the branch {} cannot be read: {e}", a.train))
+            .with_hint("Push the branch to origin, or give a ref of this checkout; nothing was dispatched.")
     })?;
-    eprintln!("rule54: the train {} is at {tip}", a.train);
+    refuse_proof(&git, &a.train, &tip)?;
+    eprintln!("rule54: the branch {} is at {tip}", a.train);
     // Everything the judgement rests on is read at the tip, never from the working checkout.
     let src = AtRev {
         git: &git,
         rev: tip.clone(),
     };
     let register = Register::read(&src).map_err(|e| CliError::failure(e).with_hint("Restore docs/ci-rule54.toml."))?;
-    let release = release_workflows(&src).map_err(CliError::failure)?;
+    let releases = releases(&src).map_err(CliError::failure)?;
+    let release = &releases.workflows;
     let active = active_apps(&src).map_err(CliError::failure)?;
     // An explicit `--apps` list is asked for by name (the full rule 54 a product tag needs, decision 431); the planner's reach and `--all`
-    // are what a train asks, which the phase narrows.
+    // are what a landing asks, which the phase narrows.
     let explicit = !a.apps.is_empty() && !a.all;
     let reached: BTreeSet<String> = if a.all {
-        release.keys().cloned().collect()
+        releases.all()
     } else if explicit {
         a.apps.iter().cloned().collect()
     } else {
-        let plan = crate::queue::real::run_planner(&root, &a.base, &tip).map_err(|e| {
+        let plan = crate::ci_runs::tool_clone::run_planner(&root, &a.base, &tip).map_err(|e| {
             CliError::new(
                 Exit::NotMeasured,
-                format!("::error::rule54: the planner could not say which apps the train reaches: {e}"),
+                format!("::error::rule54: the planner could not say which apps the branch reaches: {e}"),
             )
             .with_hint("Fix the cause the planner printed, or name the apps with --apps; nothing was dispatched.")
         })?;
-        reached_apps(&plan, &release)
+        reached_apps(&plan, &releases)
     };
     let known = src.apps().map_err(CliError::failure)?;
     if let Some(bad) = reached.iter().find(|app| !known.contains(app)) {
         return Err(usage(format!("{bad} is not an app (no apps/{bad}/paddock.ci.json).")));
     }
+    let (reached, left_out) = releases.split(reached);
     let (reached, phased_out) = if explicit {
         (reached, Vec::new())
     } else {
         register.in_phase(&reached)
     };
-    let (targets, mut skipped) = select(&reached, &release, &register);
+    let (targets, mut skipped) = select(&reached, release, &register);
+    skipped.extend(left_out);
     skipped.extend(phased_out);
     // The apps the tip's counting `ci.yml` run tested (read only when it could change the answer): their gates are that run's.
     let tested = if a.gates {
@@ -1420,7 +1552,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     if a.no_gates {
         let inactive = no_gates_refused(&targets, &active, &tested);
         if !inactive.is_empty() {
-            return Err(usage(format!(
+            return Err(CliError::usage(format!(
                 "--no-gates is refused for {}: not active in {} at the tip, not a phase app and not tested by the counting run, so no ci.yml run of it runs their gates (rule 54 (a3)).",
                 inactive.join(", "),
                 crate::active_apps::FILE
@@ -1455,7 +1587,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     }
     if targets.is_empty() {
         let rows = skipped_rows;
-        let text = format!("{plan}no app of the train has a release workflow to dispatch");
+        let text = format!("{plan}no app of the branch has a release workflow to dispatch");
         return Ok(Report::new(data(&rows, None), text).with_exit(Exit::Ok));
     }
     real::run(a, &root, &tip, &git_ref, &targets, gates, max, &register, skipped_rows, &plan)

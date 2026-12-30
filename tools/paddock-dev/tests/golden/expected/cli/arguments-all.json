@@ -3,7 +3,6 @@
  "stdout": {
   "all": true,
   "crates": true,
-  "ui": true,
   "conformance": true,
   "c99": true,
   "tools": true,
@@ -22,16 +21,13 @@
   ],
   "kinds": {
    "x": [
-    "rust",
-    "ui"
+    "rust"
    ],
    "y": [
-    "rust",
-    "ui"
+    "rust"
    ],
    "z": [
-    "rust",
-    "ui"
+    "rust"
    ]
   },
   "packages": {

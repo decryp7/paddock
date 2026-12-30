@@ -10,9 +10,8 @@
 //! | `Reservation` (only check-id blobs) | none | no | all |
 //! | `DeleteOnly` (no commit is sent) | none | no | all |
 //! | `Main` (any line names `refs/heads/main`) | only the rows CI does not run for their reach | yes | the rest ([`rows::runs_at_main_push`]) |
-//! | `Scratch` (`sync/*`, `trial/sync/*` only) | fast rows | no | [`rows::scratch_leaves`] |
 //! | `RedProof` (`measure/*` only) | rows that only read, with main's tool (`proof_guard`) | no | all but [`rows::runs_on_red_proof`] |
-//! | `Developer` (commits to `refs/heads/*` only, none scratch) | fast rows | no | [`rows::is_slow`] (CI runs them) |
+//! | `Developer` (commits to `refs/heads/*` only) | fast rows | no | [`rows::is_slow`] (CI runs them) |
 //! | `Branch` (anything else: an unreadable line, a tag, a mix) | full | no | none |
 //!
 //! A run by hand (`./dev check --pre-push`, no lines) is a `Developer` one, and a `Branch` one when it says itself which rows it wants
@@ -20,8 +19,9 @@
 //!
 //! A push to main (user decision 550, branch `perf/land-on-ci-verdict`) is judged by the guard (`ci landing-held`: the complete green CI run
 //! on that exact commit, and rule 54 when due) and runs only the rows CI does not run for their reach and that are due (`text-audits`,
-//! `goldens`, `member-audits` when CI plans no paddock-dev, the tests of a workspace CI does not test; [`rows::runs_at_main_push`]), measured from main's old tip.
-//! The rest ran on the branch and the train, so a second run of them at the push cost 7.5 to 10 minutes for nothing (ER-49). A row that is
+//! `goldens`, `member-audits` when CI plans no paddock-dev, the tests of a workspace CI does not test; [`rows::runs_at_main_push`]), measured from main's old tip, and
+//! `conformance`, whose judgement of what ever stood on main CI leaves to the landing.
+//! The rest ran on the branch and in CI, so a second run of them at the push cost 7.5 to 10 minutes for nothing (ER-49). A row that is
 //! due and not measured refuses the push (ER-33); a push that carries main and another ref is refused (`main_guard`).
 //!
 //! A `./dev land` push check (`--set land`) leaves a pass record of scope `land` for its commit (`known::Scope`): the `Developer` push of that
@@ -31,25 +31,12 @@
 //! A `Developer` push runs the fast rows and no host test: CI runs the host tests (`tests <ws>` with a [`rows::CI_HOMES`] entry) on the
 //! landing commit. The detached run of decision 323 is not started any more (its record is no longer read by a landing); the push
 //! names the workspaces whose tests it did not run, with the command to run them (`mod.rs`).
-//!
-//! A `Scratch` push (user decision 171, 2026-11-29) skips the slow rows (`member-audits` and the host tests) because the train's
-//! member gate runs them on the merged tree minutes later and landing still needs the full green run (ER-49). The skipped rows are
-//! shown as skipped with that reason (never as passes, ER-33), and such a run leaves no pass record (a record means every row passed).
 
 use super::gates::Planned;
 use super::main_guard::MAIN_REF;
 use super::skip::{NotHere, SkipReason};
 use crate::gate_rows as rows;
 use crate::trailers::MEASURE_PREFIX;
-
-/// The remote refs that get the fast rows only: the ones `./dev merge sync-member` creates for the integrator's trial (the sync tip and
-/// the trial of it).
-pub const SCRATCH_PREFIXES: &[&str] = &["refs/heads/sync/", "refs/heads/trial/sync/"];
-
-/// The refs of remote gate rows (user decision 481a): `gate/<branch>/<short sha>`, pushed by the tool from inside a gate run, carrying a
-/// commit whose rows that run already judges. A push of nothing else runs no gate (a nested gate would queue behind its own parent); a
-/// gate ref beside any other ref is the full gate (fail closed, ER-33). Such a ref never lands: the main guard and landing-held read none.
-pub const GATE_PREFIX: &str = "refs/heads/gate/";
 
 /// The prefixes of the reservation refs (blobs, no commit): the check ids of `check new-id` and the port claims of `port claim`, both taken
 /// with a push that only one builder can make ([`crate::check_ids::take_ref`]).
@@ -66,13 +53,9 @@ pub enum Shape {
     DeleteOnly(Vec<String>),
     /// Names `refs/heads/main` on any line (a delete of it included).
     Main,
-    /// Sends commits only to scratch refs ([`SCRATCH_PREFIXES`]).
-    Scratch,
     /// Sends commits only to measurement branches ([`MEASURE_PREFIX`], decision 939), which never land and may have guards taken out.
     RedProof,
-    /// Sends commits only to `gate/*` refs ([`GATE_PREFIX`]): the tool's own push for a remote gate job; no gate runs.
-    Gate,
-    /// Sends commits only to `refs/heads/*` branches that are neither `main` nor scratch: the fast rows only; the host tests are CI's (decision 550).
+    /// Sends commits only to `refs/heads/*` branches other than `main` and `measure/*`: the fast rows only; the host tests are CI's (decision 550).
     Developer,
     /// Every other push.
     Branch,
@@ -100,10 +83,9 @@ impl Shape {
     /// The shape's rule: the one table.
     pub fn rule(&self) -> Rule {
         let (gate, main_guard, skip_slow) = match self {
-            Shape::Nothing | Shape::Reservation | Shape::DeleteOnly(_) | Shape::Gate => (false, false, false),
+            Shape::Nothing | Shape::Reservation | Shape::DeleteOnly(_) => (false, false, false),
             Shape::Main => (true, true, true),
-            Shape::Scratch | Shape::RedProof => (true, false, true),
-            Shape::Developer => (true, false, true),
+            Shape::RedProof | Shape::Developer => (true, false, true),
             Shape::Branch => (true, false, false),
         };
         Rule {
@@ -128,8 +110,7 @@ pub fn cut(input: &str) -> Option<&'static str> {
     }
 }
 
-/// The shape of a run by hand: what a developer's push runs, or what the run asks for itself (`names_its_rows`: `--set`, `--only`,
-/// `--member-gate`).
+/// The shape of a run by hand: what a developer's push runs, or what the run asks for itself (`names_its_rows`: `--set`, `--only`).
 pub fn by_hand(names_its_rows: bool) -> Shape {
     if names_its_rows { Shape::Branch } else { Shape::Developer }
 }
@@ -170,40 +151,16 @@ pub fn classify(input: &str, is_blob: &dyn Fn(&str) -> bool) -> Shape {
     if lines.iter().all(|(_, _, del)| *del) {
         return Shape::DeleteOnly(lines.iter().map(|(_, r, _)| r.to_string()).collect());
     }
-    if lines.iter().filter(|(_, _, del)| !*del).all(|(_, r, _)| r.starts_with(GATE_PREFIX)) {
-        return Shape::Gate;
-    }
-    if lines
-        .iter()
-        .filter(|(_, _, del)| !*del)
-        .all(|(_, r, _)| SCRATCH_PREFIXES.iter().any(|p| r.starts_with(p)))
-    {
-        return Shape::Scratch;
-    }
-    if lines
-        .iter()
-        .filter(|(_, _, del)| !*del)
-        .all(|(_, r, _)| r.starts_with(MEASURE_PREFIX))
-    {
+    let sends: Vec<&str> = lines.iter().filter(|(_, _, del)| !*del).map(|(_, r, _)| *r).collect();
+    if sends.iter().all(|r| r.starts_with(MEASURE_PREFIX)) {
         return Shape::RedProof;
     }
-    // A branch of `refs/heads/` that is not scratch, on every commit line (a tag, a reservation ref that holds a commit or a scratch
-    // ref beside a branch is the full gate: fail closed, ER-33).
-    let sends: Vec<&str> = lines.iter().filter(|(_, _, del)| !*del).map(|(_, r, _)| *r).collect();
-    if !sends.is_empty()
-        && sends.iter().all(|r| {
-            let own = [GATE_PREFIX, MEASURE_PREFIX].iter().chain(SCRATCH_PREFIXES);
-            r.starts_with("refs/heads/") && !own.into_iter().any(|p| r.starts_with(p))
-        })
-    {
+    // A branch on every commit line. A tag, or a reservation ref that holds a commit, beside it is the full gate, and so is a
+    // measurement branch (fail closed, ER-33).
+    if sends.iter().all(|r| r.starts_with("refs/heads/") && !r.starts_with(MEASURE_PREFIX)) {
         return Shape::Developer;
     }
     Shape::Branch
-}
-
-/// Whether a scratch push leaves the row `id` to the train's member gate.
-pub fn skipped_row(id: &str) -> bool {
-    rows::scratch_leaves(id)
 }
 
 /// Whether a developer's push leaves the row `id` to CI: exactly the slow rows (`member-audits` stays in the push).
@@ -235,18 +192,13 @@ pub fn skip_for_main(planned: Vec<Planned>, paddock_dev_in_ci: bool) -> Vec<Plan
         .collect()
 }
 
-/// `planned` with the rows a scratch push leaves out turned into skips that say why; the other rows as they were. Returns how many
-/// rows it turned (0: nothing was left out, so the run is still a complete one).
-pub fn skip_for_scratch(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
-    skip_rows(planned, skipped_row, NotHere::ScratchPush)
-}
-
-/// [`skip_for_scratch`] for a developer's push: the slow rows only, with the reason that names CI.
+/// `planned` with the rows a developer's push leaves out, the slow ones, turned into skips that name CI; the other rows as they were.
+/// Returns how many rows it turned.
 pub fn skip_for_developer(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
     skip_rows(planned, detached_row, NotHere::DeveloperPush)
 }
 
-/// [`skip_for_scratch`] for a red proof: every row that may start something of the checked tree, with the line that names them.
+/// [`skip_for_developer`] for a red proof: every row that may start something of the checked tree, with the line that names them.
 pub fn skip_for_red_proof(planned: Vec<Planned>) -> (Vec<Planned>, String) {
     let (planned, _) = skip_rows(planned, |id| !rows::runs_on_red_proof(id), NotHere::RedProof);
     let left_out: Vec<&str> = planned
@@ -270,8 +222,12 @@ pub fn skip_for_red_proof(planned: Vec<Planned>) -> (Vec<Planned>, String) {
     (planned, line)
 }
 
+/// Runs what a branch's push leaves untested and the landing's Windows job may leave out: its own new and changed tests (rule 49 (f)). It
+/// works as it stands in the worktree of the branch.
+pub const NEW_TESTS: &str = "./dev ci run-test --new --ref \"$(git branch --show-current)\" --max 2h";
+
 /// The one line a developer's push prints for the host tests it left to CI: each workspace whose tests did NOT run here and the command
-/// that runs them now. `None` when no test row was left out (a docs-only change, an inactive app).
+/// that runs them now, and first the command for the branch's own new tests. `None` when no test row was left out (a docs-only change, an inactive app).
 pub fn untested_line(planned: &[Planned]) -> Option<String> {
     let ids: Vec<&str> = planned
         .iter()
@@ -288,7 +244,7 @@ pub fn untested_line(planned: &[Planned]) -> Option<String> {
     }
     let only: Vec<String> = ids.iter().map(|id| format!("--only '{id}'")).collect();
     Some(format!(
-        "developer push: NOT tested here: {} (CI runs them on the landing commit, user decision 550). Run them now: ./dev check --pre-push --set slow {}",
+        "developer push: NOT tested here: {} (CI runs them on the landing commit, user decision 550). The branch's new and changed tests, on CI's Linux and Windows, once it is pushed: {NEW_TESTS}. All of these rows here, on this machine: ./dev check --pre-push --set slow {}",
         ids.join(", "),
         only.join(" ")
     ))
@@ -417,9 +373,10 @@ mod tests {
                     skip_slow: true,
                 },
             ),
+            // The names that the trains and the remote rows used are branches like any other.
             (
                 line("refs/heads/sync/feat/x/abcdef123", &sha()),
-                Shape::Scratch,
+                Shape::Developer,
                 Rule {
                     gate: true,
                     main_guard: false,
@@ -427,22 +384,12 @@ mod tests {
                 },
             ),
             (
-                line("refs/heads/trial/sync/feat/x/abcdef123", &sha()),
-                Shape::Scratch,
-                Rule {
-                    gate: true,
-                    main_guard: false,
-                    skip_slow: true,
-                },
-            ),
-            (
-                // Remote gate rows (decision 481a): the tool's own `gate/<branch>/<sha>` ref carries a commit the push gate already judged.
                 line("refs/heads/gate/feat/x/abcdef123456", &sha()),
-                Shape::Gate,
+                Shape::Developer,
                 Rule {
-                    gate: false,
+                    gate: true,
                     main_guard: false,
-                    skip_slow: false,
+                    skip_slow: true,
                 },
             ),
             (
@@ -476,20 +423,17 @@ mod tests {
         for (input, shape, rule) in cases {
             assert_eq!(classify(&input, &blob), shape, "{input:?}");
             assert_eq!(shape.rule(), rule, "{shape:?}");
-            // Only a complete run leaves a record: a scratch run skipped rows, a no-gate shape ran none.
+            // Only a complete run leaves a record: a developer's push skipped rows, a no-gate shape ran none.
             assert_eq!(shape.rule().leaves_record(), matches!(shape, Shape::Branch), "{shape:?}");
         }
     }
 
-    /// A push that mixes shapes takes the stricter one: a scratch ref beside a normal branch, a commit beside a delete, a main line
-    /// anywhere, a reservation ref that holds a commit, or a line it cannot read all get the full gate.
+    /// A push that mixes shapes takes the stricter one: a tag or a measurement branch beside a branch, a main line anywhere, a reservation
+    /// ref that holds a commit, or a line it cannot read.
     #[test]
     fn a_mixed_or_unreadable_push_gets_the_stricter_shape() {
-        let scratch = line("refs/heads/sync/m/abcdef123", &sha());
         let branch = line("refs/heads/feat/x", &sha());
         let del = format!("(delete) {} refs/heads/old {}\n", z(), sha());
-        assert_eq!(classify(&(scratch.clone() + &branch), &blob), Shape::Branch);
-        assert_eq!(classify(&(scratch.clone() + &del), &blob), Shape::Scratch, "a delete sends nothing");
         assert_eq!(
             classify(&(branch.clone() + &del), &blob),
             Shape::Developer,
@@ -500,12 +444,9 @@ mod tests {
             Shape::Branch,
             "a tag beside a branch is the full gate"
         );
-        // A gate ref beside any other ref is the full gate; a gate ref and a delete is still a gate ref.
-        let gate = line("refs/heads/gate/feat/x/abcdef123456", &sha());
-        assert_eq!(classify(&(gate.clone() + &branch), &blob), Shape::Branch);
-        assert_eq!(classify(&(gate.clone() + &scratch), &blob), Shape::Branch);
-        assert_eq!(classify(&(gate + &del), &blob), Shape::Gate);
-        assert_eq!(classify(&(scratch + &line(MAIN_REF, &sha())), &blob), Shape::Main);
+        let measure = line("refs/heads/measure/x", &sha());
+        assert_eq!(classify(&(branch.clone() + &measure), &blob), Shape::Branch);
+        assert_eq!(classify(&(branch + &line(MAIN_REF, &sha())), &blob), Shape::Main);
         assert_eq!(classify(&line("refs/paddock/check-ids/C9", &sha()), &blob), Shape::Branch);
         assert_eq!(classify("refs/heads/x only three\n", &blob), Shape::Branch);
         // Decision 268: an unreadable line beside a main line still sends the push through the main guard, which refuses it.
@@ -513,14 +454,12 @@ mod tests {
             classify(&(line(MAIN_REF, &sha()) + "refs/heads/x only three\n"), &blob),
             Shape::Main
         );
-        // A ref that merely contains the scratch name is not one.
-        assert_eq!(classify(&line("refs/heads/feat/sync/x", &sha()), &blob), Shape::Developer);
     }
 
     /// Decision 550: a developer's push leaves out the slow rows and nothing else (member-audits and text-audits stay),
-    /// each skip names the detached run, and a scratch push still leaves the wider set.
+    /// and each skip names CI.
     #[test]
-    fn a_developer_push_lists_only_the_fast_rows_and_names_the_detached_run() {
+    fn a_developer_push_lists_only_the_fast_rows_and_names_ci() {
         use crate::pre_push::gates::gate as make;
         let gate = |id: &str| Planned::Run(make(id.into(), "", "true", &[], 0, String::new()));
         let plan = vec![
@@ -528,7 +467,6 @@ mod tests {
             gate("tests crates"),
             gate("text-audits apps/pitwall"),
             gate("member-audits"),
-            gate("overlap-tests crates"),
         ];
         let (out, n) = skip_for_developer(plan.clone());
         let line = untested_line(&out).unwrap();
@@ -536,28 +474,23 @@ mod tests {
             line.contains("NOT tested here: tests crates") && line.contains("--only 'tests crates'"),
             "{line}"
         );
+        assert!(line.contains(NEW_TESTS), "{line}");
+        let words = ["dev", "ci", "run-test", "--new", "--ref", "feat/x", "--max", "2h"];
+        let shown = NEW_TESTS
+            .replace("\"$(git branch --show-current)\"", "feat/x")
+            .replace("./dev", "dev");
+        assert_eq!(shown.split(' ').collect::<Vec<_>>(), words);
+        <crate::cli::Cli as clap::Parser>::try_parse_from(words).expect("the tool takes the command it prints");
         assert_eq!(untested_line(&plan), None, "nothing left out, nothing to say");
         assert_eq!(n, 1, "text-audits has no CI home, so it stays in the push");
         let ran: Vec<&str> = out
             .iter()
             .filter_map(|p| if let Planned::Run(g) = p { Some(g.id.as_str()) } else { None })
             .collect();
-        assert_eq!(
-            ran,
-            ["fmt crates", "text-audits apps/pitwall", "member-audits", "overlap-tests crates"]
-        );
+        assert_eq!(ran, ["fmt crates", "text-audits apps/pitwall", "member-audits"]);
         assert!(out.iter().any(|p| matches!(
             p,
             Planned::Skip { id, reason: SkipReason::NotHere(NotHere::DeveloperPush) } if id == "tests crates"
-        )));
-        let (scratch, m) = skip_for_scratch(plan);
-        assert_eq!(m, 3, "a scratch push also leaves member-audits to the train");
-        assert!(scratch.iter().all(|p| !matches!(
-            p,
-            Planned::Skip {
-                reason: SkipReason::NotHere(NotHere::DeveloperPush),
-                ..
-            }
         )));
     }
 
@@ -603,25 +536,6 @@ mod tests {
         );
         assert!(matches!(&out[2], Planned::Run(g) if g.id == "tests tools/x"));
     }
-
-    #[test]
-    fn a_scratch_push_leaves_out_member_audits_and_the_host_tests_and_nothing_else() {
-        for id in ["member-audits", "tests", "tests crates", "tests apps/dyno"] {
-            assert!(skipped_row(id), "{id}");
-        }
-        for id in [
-            "fmt crates",
-            "clippy crates",
-            "clippy-windows crates",
-            "conformance",
-            "conformance-tests",
-            "gates-register",
-            "commit-lint",
-            "overlap-tests crates",
-        ] {
-            assert!(!skipped_row(id), "{id}");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -648,7 +562,6 @@ mod measure_tests {
         let (proof, line) = skip_for_red_proof(plan());
         assert_eq!(ran(proof), [true, false, false]);
         assert!(line.contains("NOT run here: a-new-row, clippy crates."), "{line}");
-        assert_eq!(ran(skip_for_scratch(plan()).0), [true, true, true]);
         assert_eq!(ran(skip_for_developer(plan()).0), [true, true, true]);
     }
 }

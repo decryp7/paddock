@@ -13,10 +13,6 @@ pub(crate) struct Args {
     /// The Cargo workspace folder, relative to the repository root (crates, tools/paddock-dev, apps/<app>).
     #[arg(long)]
     workspace: String,
-    /// Also print the contract's `nextestConfig` as `--config-file <path>`, relative to the workspace folder (for a caller the plan
-    /// does not give it to: `run-test.yml`).
-    #[arg(long)]
-    with_config: bool,
     /// The repository root (default: the folder containing .git, found from the current folder).
     #[arg(long)]
     root: Option<PathBuf>,
@@ -27,27 +23,84 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
         Ok(r) => r,
         Err(e) => return Flow::Report(Err(e)),
     };
-    match crate::ci_run::contract::nextest_args(&root, &args.workspace, args.with_config) {
+    match crate::ci_run::contract::nextest_args(&root, &args.workspace) {
         Ok(flags) => {
-            let _ = writeln!(io.out, "{}", flags.join(" "));
-            let _ = writeln!(
-                io.err,
-                "nextest-args: {}: {}",
-                args.workspace,
-                if flags.is_empty() {
-                    "no build flags".to_string()
-                } else {
-                    flags.join(" ")
+            let shown = if flags.is_empty() {
+                "no build flags".to_string()
+            } else {
+                flags.join(" ")
+            };
+            paddock_cli::note(io.err, &format!("nextest-args: {}: {shown}", args.workspace));
+            // The caller builds with what it reads here: without the line it would build something else, so that is a failure.
+            match crate::log_text::write_line(io.out, &flags.join(" ")) {
+                Ok(()) => Flow::Exit(0),
+                Err(e) => {
+                    paddock_cli::note(
+                        io.err,
+                        &format!(
+                            "::error::ci nextest-args: the flags could not be written to standard output: {e}. Next step: look at what reads them."
+                        ),
+                    );
+                    Flow::Exit(1)
                 }
-            );
-            Flow::Exit(0)
+            }
         }
         Err(why) => {
-            let _ = writeln!(
+            paddock_cli::note(
                 io.err,
-                "::error::ci nextest-args: {why}. Next step: fix the workspace's paddock.ci.json (`nextestArgs`, `nextestConfig`) or the --workspace value."
+                &format!(
+                    "::error::ci nextest-args: {why}. Next step: fix the workspace's paddock.ci.json (`nextestArgs`) or the --workspace value."
+                ),
             );
             Flow::Exit(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pipe that nobody reads any more.
+    struct Closed;
+    impl std::io::Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The caller builds with what it reads: without the flags it would build something else.
+    #[test]
+    fn flags_that_could_not_be_written_are_a_failure() {
+        let ask = |out: &mut dyn std::io::Write| {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let mut err = Vec::new();
+            let args = Args {
+                workspace: "crates".into(),
+                root: Some(root),
+            };
+            let flow = run(
+                args,
+                &mut Io {
+                    out,
+                    err: &mut err,
+                    json: false,
+                    args: &[],
+                },
+            );
+            let Flow::Exit(code) = flow else { panic!("a report") };
+            (code, String::from_utf8(err).unwrap())
+        };
+        let mut read = Vec::new();
+        assert_eq!(ask(&mut read).0, 0);
+        assert!(read.starts_with(b"--all-features"));
+        let (code, said) = ask(&mut Closed);
+        assert!(
+            code == 1 && said.contains("::error::ci nextest-args: the flags could not be written"),
+            "{said}"
+        );
     }
 }

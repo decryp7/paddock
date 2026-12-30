@@ -30,10 +30,9 @@
 //! - [`perf`]: the Performance section (startup phases, the slowest recent operations, machine facts) and the recorder apps call.
 //! - [`logging`]: the "Diagnostics > Logging" settings section over `paddock-log`'s `LogSettings`.
 //! - [`export`]: the same report without a window (`--export-diagnostics`), for a window that failed to start.
-//! - `tauri` (feature): the adapter the shell plugin installs: state, the preview/save/cancel commands, the save as a job
-//!   with a native picker, the `paddock://diagnostics` outcome event, and the webview's log command.
+//! - [`Diagnostics`]: the reports of an app: the preview the user saw, and one save at a time as a job, over a [`SavePicker`].
 //!
-//! The core is pure Rust with no Tauri dependency, so services and command-line tools can write the same report.
+//! Nothing here needs a window, so services and command-line tools can write the same report.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
@@ -47,6 +46,7 @@ pub mod perf;
 mod personal;
 mod redact;
 mod report;
+mod save;
 mod secrets;
 mod section;
 pub mod window;
@@ -63,43 +63,9 @@ pub use report::{
     MAX_NAME_CHARS, MAX_NOTE, MAX_TOTAL_BYTES, Preview, PreviewFile, Report, ReportFile, Saved,
     TRUNCATION_NOTE, cap_description, suggested_name, valid_entry_name, validate_destination,
 };
+pub use save::{
+    DiagCommandError, DiagErrorCode, Diagnostics, JOB_KIND, PendingSave, PreviewReply, SaveOutcome,
+    SavePicker, Setup,
+};
 pub use secrets::{REDACTED, luhn_ok, redact_secrets};
 pub use section::{Content, Context, Section, SectionFile, SectionOutput, builtin};
-
-/// The event the outcome of a save is sent on, to every window (a `SaveOutcome` of the adapter).
-pub const EVENT_NAME: &str = "paddock://diagnostics";
-
-paddock_commands::command_table! {
-    /// The commands of the report adapter (`paddock_diag::tauri::invoke_handler` serves them; the shell plugin folds them
-    /// into its table). The three report commands are for the Report a Problem dialog; any window may forward log lines.
-    pub static COMMANDS;
-    /// Collects and redacts the report and answers with the preview and a token for saving.
-    Mutation [DIALOG] => tauri::diagnostics_preview,
-    /// Asks where to save (a native dialog) and writes the previewed report as a job; returns at once.
-    Mutation [DIALOG] => tauri::diagnostics_save,
-    /// Cancels the save in progress.
-    Mutation [DIALOG] => tauri::diagnostics_cancel,
-    /// A line the webview logged (an error of the page, a warning); it carries the window it came from.
-    Quiet [WINDOW | TRAY] limit 64 * paddock_commands::KIB => tauri::log_from_webview,
-}
-
-paddock_dialogs::dialogs! {
-    /// The diagnostics dialogs (ADR 0026 §3): Report a problem is a modeless form (a text area, a report that loads and
-    /// saves; the user may look at the app while writing).
-    pub static DIALOGS;
-    "pd.report-problem" => Form(Modeless) {
-        width: Some(Wide),
-        commands: &[
-            dialog_callable::diagnostics_preview,
-            dialog_callable::diagnostics_save,
-            dialog_callable::diagnostics_cancel,
-            dialog_callable::log_from_webview,
-        ],
-    },
-}
-
-#[cfg(feature = "tauri")]
-pub mod tauri;
-
-#[cfg(test)]
-mod generated;

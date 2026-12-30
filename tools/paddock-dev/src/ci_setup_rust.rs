@@ -1,5 +1,5 @@
-//! `dev ci setup-rust`: the compile cache and the Tauri Linux libraries of a CI job, the port of the shell steps "Install
-//! sccache", "sccache" and "Linux dependencies for Tauri" of `.gitea/actions/setup-rust/action.yml` (docs/plans/ci-in-rust.md,
+//! `dev ci setup-rust`: the compile cache of a CI job, the port of the shell steps "Install
+//! sccache" and "sccache" of `.gitea/actions/setup-rust/action.yml` (docs/plans/ci-in-rust.md,
 //! step 1). The action keeps two steps in YAML, on purpose: the host-load line (the build-jobs script) and the Rust toolchain.
 //! `./dev` needs `rustc` to compute its input hash and to build itself, and every later `./dev` of the job must see the same
 //! compiler, so the toolchain is installed and made the default before the first `./dev` of the action runs.
@@ -15,7 +15,6 @@
 //!    port on Windows: [`crate::sccache_endpoint`], user decision 677), the local folder and size (the slot's kept folder on a host; in a container the job's lane folder
 //!    `<mount>/sccache-<lane>`, never the mount itself: ADR 0111, a fixed [`LANE_SCCACHE_SIZE`]; on a host the budget divided between its slots), a fresh server for this job, and `RUSTC_WRAPPER=sccache` with the settings in
 //!    `$GITHUB_ENV`. A server that does not start leaves the wrapper unset: the cache may slow a build, never fail it.
-//! 3. **Tauri libraries** (`--tauri-linux-deps true`, Linux only): `apt-get update` and `apt-get install` of the libraries.
 //!
 //! Messages and `::warning::`/`::notice::` lines go to standard output, as the shell's `echo` did; a failure is one
 //! `::error::` line with the next step, and exit 1. The Redis endpoint is read from `PADDOCK_SCCACHE_REDIS_ENDPOINT` (never
@@ -24,14 +23,17 @@
 //! Test hooks: `PADDOCK_SCCACHE_MOUNT` (the container mount, as in the shell) and `PADDOCK_SCCACHE_RELEASES` (the download
 //! base, so a test never reaches the network; the pinned checksum still decides).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 use crate::ci_isolation::{self, Ctx, Sinks, home};
-use crate::ci_tool::{NETWORK_ENV, Output, TAIL_LINES, ToolCall, tail};
+use crate::ci_tool::{NETWORK_ENV, TAIL_LINES, ToolCall, tail};
 use crate::local_sccache::{server_env, start_server};
 use crate::log_text::error_line;
+use crate::look::done_with;
 use crate::sccache_answer::{self, Answer};
 use crate::sccache_endpoint::{self, Endpoint};
 use clap::Args;
-use paddock_ci_config::settings::sccache::{S3Ci, S3Off, release_run};
+use paddock_ci_config::settings::sccache::{IdleEnd, S3Ci, S3Off, release_run, survival_vars};
 use paddock_ci_config::settings::{
     PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_BUILD_FOLDER_KEPT, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_SCCACHE_GB,
     PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT, PADDOCK_SCCACHE_REDIS_ENDPOINT,
@@ -106,6 +108,7 @@ fn newest_folder_mtime(dir: &Path, depth: u32, budget: &mut u32) -> Result<std::
 /// Whether nothing touched the legacy folder `dir` for [`LEGACY_IDLE`]. A time in the future is no such proof.
 fn legacy_is_idle(dir: &Path) -> Result<bool, String> {
     let newest = newest_folder_mtime(dir, 4, &mut 20_000)?;
+    // conformance: dropped-error — the one error is a time in the future, which is no proof that nobody uses it
     Ok(newest.elapsed().is_ok_and(|age| age >= LEGACY_IDLE))
 }
 
@@ -128,8 +131,12 @@ pub fn server_conf_text() -> String {
 pub const STATE_VAR: &str = PADDOCK_SCCACHE_STATE.name;
 
 /// What an sccache child gets from the job's environment besides the base list (paddock_proc::KEPT_ENV): its own settings,
-/// cargo's and rustup's.
-const SCCACHE_PASS: [&str; 3] = ["SCCACHE_*", "CARGO_*", "RUSTUP_*"];
+/// cargo's and rustup's, and the runner's mark. By that one the runner ends at the end of a job what the job left (on the Mac it has no
+/// other way, ADR 0112). None of our own marks: the server has to outlive its step.
+const SCCACHE_PASS: [&str; 4] = ["SCCACHE_*", "CARGO_*", "RUSTUP_*", "RUNNER_TRACKING_ID"];
+
+/// The net under it, for a runner that dies with its job: without work for longer than any job lasts, a job's server ends by itself.
+const JOBS_SERVER: IdleEnd = IdleEnd::AfterSecs(crate::slots::DEFAULT_MAX_HOLD_SECS);
 
 /// `call` with [`SCCACHE_PASS`] from `env`, less cargo's credentials (`CARGO_REGISTRIES_<name>_TOKEN`), which the patterns would pass: the
 /// server lives until the job ends and downloads no crate.
@@ -138,16 +145,6 @@ fn pass_sccache(call: ToolCall, env: &HashMap<String, String>) -> ToolCall {
         .filter(|k| !k.starts_with("SCCACHE_") && crate::child_env::is_secret(k))
         .fold(call.pass(SCCACHE_PASS), |c, k| c.without(k))
 }
-/// The packages Tauri needs on Linux.
-const TAURI_LINUX_PACKAGES: [&str; 6] = [
-    "libwebkit2gtk-4.1-dev",
-    "libgtk-3-dev",
-    "librsvg2-dev",
-    "libayatana-appindicator3-dev",
-    "patchelf",
-    "cmake",
-];
-
 /// `dev ci setup-rust`.
 #[derive(Args, Debug)]
 pub struct SetupRustArgs {
@@ -159,9 +156,6 @@ pub struct SetupRustArgs {
     /// The Redis database number for sccache (empty: 5, the shared server's database for sccache).
     #[arg(long, default_value = "")]
     pub sccache_redis_db: String,
-    /// "true": install the Linux libraries Tauri needs (ignored on other systems).
-    #[arg(long, default_value = "false")]
-    pub tauri_linux_deps: String,
 }
 
 /// A release asset of the pinned version.
@@ -285,6 +279,7 @@ pub const S3_HEALTH_MAX: u64 = 5;
 
 /// The one health check of the S3 store, CI's step and the developer's `./dev sccache env` alike (ER-22): curl with a connect limit of
 /// [`S3_HEALTH_CONNECT`] seconds (the DNS lookup included) and a total limit of [`S3_HEALTH_MAX`], proxies off, a non-2xx answer a failure.
+// clock: matter — a store that is slow at once would slow every compile; it is left out, and the job goes on with its local disk
 pub fn s3_health_call(url: &str) -> ToolCall {
     ToolCall::new("curl").args(["-fsS", "--noproxy", "*", "--connect-timeout"]).args([
         S3_HEALTH_CONNECT.to_string(),
@@ -318,6 +313,7 @@ pub fn s3_write_probe_config(object_url: &str, key: (&str, &str), body: Option<&
     let mut c = line("url", object_url);
     c.push_str("aws-sigv4 = \"aws:amz:auto:s3\"\n");
     c.push_str(&line("user", &format!("{}:{}", key.0, key.1)));
+    // clock: matter — it ends the probe only; what the store does then is "not known", and the job goes on
     c.push_str("silent\nshow-error\nconnect-timeout = 3\nmax-time = 20\nwrite-out = \"\\n%{http_code}\"\n");
     match body {
         Some(f) => c.push_str(&line("upload-file", &f.display().to_string())),
@@ -326,17 +322,47 @@ pub fn s3_write_probe_config(object_url: &str, key: (&str, &str), body: Option<&
     c
 }
 
-/// What the probe's PUT answered: `Ok` for a 2xx, else one sentence with the store's own reason (its S3 `Code` and `Message`, never the key).
-pub fn s3_write_probe_verdict(curl_stdout: &str) -> Result<(), String> {
+/// What the probe of the store's writes found, each with one sentence.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WriteProbe {
+    /// The store took it.
+    Took,
+    /// The store said no, with its own reason (its S3 `Code` and `Message`, never the key).
+    Refused(String),
+    /// The store gave no answer, or nobody could ask: it may take the next write.
+    NotKnown(String),
+}
+
+/// The log's line about the probe: what the PUT to `url` in `bucket` said and, when the store took it, what the DELETE of it said.
+fn write_probe_line(put: &WriteProbe, removed: Option<&WriteProbe>, url: &str, bucket: &str) -> String {
+    let size = S3_WRITE_PROBE_BYTES / 1024;
+    match (put, removed) {
+        (WriteProbe::Took, Some(WriteProbe::Refused(why) | WriteProbe::NotKnown(why))) => {
+            format!("::notice::sccache: S3 write probe ok ({size} KiB put), and it may stay in the store as {url}: {why}")
+        }
+        (WriteProbe::Took, _) => format!("sccache: S3 write probe ok ({size} KiB put and removed)"),
+        (WriteProbe::NotKnown(why), _) => format!(
+            "::warning::sccache: whether the S3 store takes writes is not known: {why}; the job goes on, and `sccache-stats` says at its end what was refused."
+        ),
+        (WriteProbe::Refused(why), _) => format!(
+            "::warning::sccache: S3 writes refused: {why}; this job reads from S3 but its writes will fail. Free space or raise the quota on the bucket {bucket}."
+        ),
+    }
+}
+
+/// What the store answered to `asked`, one of the probe's two requests.
+fn s3_write_probe_verdict(asked: &str, curl_stdout: &str) -> WriteProbe {
     let (body, status) = curl_stdout.trim_end().rsplit_once('\n').unwrap_or(("", curl_stdout.trim()));
     match status.trim().parse::<u16>() {
-        Ok(200..=299) => Ok(()),
-        Ok(code) => Err(format!(
-            "the store answered {code} to a write of {} KiB{}",
-            S3_WRITE_PROBE_BYTES / 1024,
+        Ok(200..=299) => WriteProbe::Took,
+        // curl's status when no answer came.
+        Ok(0) => WriteProbe::NotKnown(format!("the store gave no answer to {asked}")),
+        Ok(code) => WriteProbe::Refused(format!(
+            "the store answered {code} to {asked}{}",
             crate::local_sccache::s3_error(body)
         )),
-        Err(_) => Err("the store gave no status to a write probe".to_string()),
+        // What is no number is no answer, and that is what the text says
+        Err(_) => WriteProbe::NotKnown(format!("the store gave no status to {asked}")),
     }
 }
 
@@ -352,7 +378,7 @@ pub fn s3_server_settings(s3: &S3Ci, dir: &str, size: &str) -> Vec<(String, Stri
 }
 
 /// The settings every later step of the job gets in `$GITHUB_ENV` when the S3 level is on: the local disk only, the two that keep
-/// a server a build starts itself alive and off the metadata lookup, and where the server writes its errors. No chain, no bucket, no
+/// a server a build starts itself alive as long as the job and off the metadata lookup, and where the server writes its errors. No chain, no bucket, no
 /// key: a server started by a later rustc (ours ended) then serves from the local disk instead of failing 10 s into the build for
 /// lack of keys (measured in review of 534918839: exit 2 in 2 of 2 runs).
 pub fn s3_build_settings(dir: &str, size: &str, error_log: &str) -> Vec<(String, String)> {
@@ -361,7 +387,7 @@ pub fn s3_build_settings(dir: &str, size: &str, error_log: &str) -> Vec<(String,
         ("SCCACHE_CACHE_SIZE".to_string(), size.to_string()),
         ("SCCACHE_ERROR_LOG".to_string(), error_log.to_string()),
     ];
-    v.extend(paddock_ci_config::settings::sccache::survival_vars(true));
+    v.extend(survival_vars(true, JOBS_SERVER));
     v
 }
 
@@ -392,45 +418,54 @@ pub fn choose_backend(backend: &str, endpoint: &str, db: &str) -> Result<Backend
     Ok(Backend::Local)
 }
 
-/// A host slot's share of the host's sccache budget: `total_gb` (`PADDOCK_CI_SCCACHE_GB`; 40 when unset or not digits)
-/// divided by the slots, at least 2 GB.
-pub fn slot_cache_size(total_gb: Option<&str>, slots: u64) -> String {
-    let total = total_gb
-        .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|t| t.parse::<u64>().ok())
-        .unwrap_or(40);
-    let per = (total / slots.max(1)).max(2);
+/// The host's sccache budget in GB when `PADDOCK_CI_SCCACHE_GB` names none.
+const HOST_SCCACHE_GB: u64 = 40;
+
+/// A host slot's share of the host's sccache budget `total_gb`: divided by the slots, at least 2 GB.
+pub fn slot_cache_size(total_gb: u64, slots: u64) -> String {
+    let per = (total_gb / slots.max(1)).max(2);
     format!("{per}G")
 }
 
 /// What a job sees of its machine when it starts its cache, for the one log line per job (ER-27). The cores it may use, and its memory
 /// as far as it can be read: with a numeric cgroup `memory.max` that limit, else (`max`, or no cgroup v2) the memory of the OUTER
 /// machine from /proc/meminfo, said so and never called free memory of the job, because a container inside an LXC does not see the
-/// runner's own limit. `memory.current` is the job's own use. `unknown` for what cannot be read: said, never guessed. The shell
-/// twin of this text is the `SEEN` variable of setup-rust's action.yml.
+/// runner's own limit. `memory.current` is the job's own use. `unknown` and the reason for what cannot be read: said, never guessed. The
+/// shell twin of this text is the `SEEN` variable of setup-rust's action.yml.
 pub fn seen_by_the_job() -> String {
-    let cores = std::thread::available_parallelism().map_or_else(|_| "unknown".to_string(), |n| n.get().to_string());
-    let cgroup = |file: &str| {
-        std::fs::read_to_string(format!("/sys/fs/cgroup/{file}"))
-            .ok()
-            .and_then(|t| t.trim().parse::<u64>().ok())
-            .map(|b| b / 1_048_576)
+    seen_below(Path::new("/"))
+}
+
+/// [`seen_by_the_job`] of the machine whose files stand below `root`.
+fn seen_below(root: &Path) -> String {
+    let cores = std::thread::available_parallelism().map_or_else(|e| format!("unknown ({e})"), |n| n.get().to_string());
+    // The megabytes of a cgroup file. No file is no cgroup v2, and `max` is no limit.
+    let cgroup = |file: &str| match there(std::fs::read_to_string(root.join("sys/fs/cgroup").join(file))) {
+        There::Yes(t) if t.trim() == "max" => Ok(None),
+        There::Yes(t) => t.trim().parse::<u64>().map(|b| Some(b / 1_048_576)).map_err(|e| e.to_string()),
+        There::No => Ok(None),
+        There::NotKnown(e) => Err(e.to_string()),
     };
     let memory = match cgroup("memory.max") {
-        Some(limit) => format!("cgroup memory.max {limit} MB"),
-        None => {
-            let outer = std::fs::read_to_string("/proc/meminfo")
-                .ok()
+        Ok(Some(limit)) => format!("cgroup memory.max {limit} MB"),
+        Err(why) => format!("cgroup memory.max unknown ({why})"),
+        Ok(None) => {
+            let outer = std::fs::read_to_string(root.join("proc/meminfo"))
+                .map_err(|e| e.to_string())
                 .and_then(|t| {
-                    t.lines()
-                        .find_map(|l| l.strip_prefix("MemAvailable:"))
-                        .and_then(|r| r.split_whitespace().next()?.parse::<u64>().ok())
+                    let kb = t.lines().find_map(|l| l.strip_prefix("MemAvailable:")).unwrap_or_default();
+                    let kb = kb.split_whitespace().next().unwrap_or_default();
+                    kb.parse::<u64>().map_err(|e| format!("MemAvailable {kb:?}: {e}"))
                 })
-                .map_or_else(|| "unknown".to_string(), |kb| format!("{} MB", kb / 1024));
+                .map_or_else(|why| format!("unknown ({why})"), |kb| format!("{} MB", kb / 1024));
             format!("memory of the outer machine (/proc/meminfo) {outer} (this job cannot see the limit of the runner itself)")
         }
     };
-    let used = cgroup("memory.current").map_or_else(String::new, |m| format!(", memory.current of this job {m} MB"));
+    let used = match cgroup("memory.current") {
+        Ok(None) => String::new(),
+        Ok(Some(m)) => format!(", memory.current of this job {m} MB"),
+        Err(why) => format!(", memory.current of this job unknown ({why})"),
+    };
     format!("cores {cores}, {memory}{used}")
 }
 
@@ -534,7 +569,19 @@ impl Step<'_> {
     }
 
     fn say(&mut self, text: impl AsRef<str>) {
-        let _ = writeln!(self.io.out, "{}", text.as_ref());
+        paddock_cli::note(self.io.out, text.as_ref());
+    }
+
+    /// The answer of a look, or `None` after a warning that says what is not known now, and why. The cache must slow a build down, never
+    /// fail it, so the step goes on.
+    fn or_say<T>(&mut self, said: Result<T, impl std::fmt::Display>, not_known: &str) -> Option<T> {
+        match said {
+            Ok(answer) => Some(answer),
+            Err(why) => {
+                self.say(format!("::warning::{not_known}: {why}"));
+                None
+            }
+        }
     }
 
     fn fail(&mut self, line: String) -> i32 {
@@ -615,7 +662,9 @@ impl Step<'_> {
                 err: &mut err,
             },
         );
-        let _ = self.io.err.write_all(&err);
+        if !err.is_empty() {
+            paddock_cli::note(self.io.err, String::from_utf8_lossy(&err).trim_end());
+        }
         if code != 0 {
             return Err(code);
         }
@@ -656,6 +705,7 @@ impl Step<'_> {
         let took = started.elapsed().as_secs_f64();
         match r {
             Ok(()) => self.say(format!("setup-rust: {name}: done in {took:.1} s")),
+            // conformance: dropped-error — the phase has said why, and its code is the answer below
             Err(_) => self.say(format!("setup-rust: {name}: failed after {took:.1} s")),
         }
         r
@@ -693,9 +743,12 @@ impl Step<'_> {
     fn sccache_version(&mut self, exe: &Path) -> Option<String> {
         let call = ToolCall::new(exe.to_string_lossy()).args(["--version"]);
         let call = pass_sccache(call, &self.ctx.env_snapshot());
-        let ran = self.run(&call).ok()?;
+        let said = self.run(&call).and_then(answer);
         // `sccache 0.19.0`: the second field, as `awk '{print $2}'`.
-        ran.stdout.ok()?.split_whitespace().nth(1).map(str::to_string)
+        self.or_say(said, &format!("the version of {} is not known", exe.display()))?
+            .split_whitespace()
+            .nth(1)
+            .map(str::to_string)
     }
 
     /// Downloads, checks and places the pinned release: `Ok(false)` when the download failed (a warning, the job goes on).
@@ -708,7 +761,8 @@ impl Step<'_> {
             )));
         }
         let r = self.fetch_and_place(pin, &dl, dest, bin);
-        let _ = crate::safe_remove::delete_folder(&dl);
+        let deleted = crate::safe_remove::delete_folder(&dl);
+        self.or_say(deleted, &format!("the download folder {} may stay", dl.display()));
         r
     }
 
@@ -764,7 +818,7 @@ impl Step<'_> {
             .and_then(|()| make_executable(&part))
             .and_then(|()| std::fs::rename(&part, bin));
         let Err(e) = placed else { return Ok(true) };
-        let _ = std::fs::remove_file(&part);
+        done_with(&part);
         // Windows cannot replace a program that a concurrent job is running: that job put the same release there, which is
         // as good when it answers with the pinned version.
         if is_executable(bin) && self.sccache_version(bin).as_deref() == Some(SCCACHE_VERSION) {
@@ -974,21 +1028,32 @@ impl Step<'_> {
             let c = pass_sccache(c, &job_env);
             // One shared way to start a server that may serve S3 (local_sccache.rs, also the agents' server).
             let s3 = !s3_keys.is_empty();
-            server_env(c, server_settings.as_deref().unwrap_or(&settings), s3, &s3_keys)
+            server_env(c, server_settings.as_deref().unwrap_or(&settings), s3, JOBS_SERVER, &s3_keys)
         };
-        if let Ok(r) = self.run(&call("--version")) {
-            let v = r.stdout.unwrap_or_else(|cut| cut).trim().to_string();
-            self.say(v);
+        let version = self.run(&call("--version")).and_then(answer);
+        if let Some(v) = self.or_say(version, "sccache's version is not known") {
+            self.say(v.trim());
         }
-        // A server left on this port by an earlier job would keep that job's backend: start it fresh with this job's settings.
-        let _ = self.run(&call("--stop-server"));
+        // A server left on this port by an earlier job would keep that job's backend: start it fresh with this job's settings. With no
+        // server there the call fails, which is as good and is shown; one that could not run or did not end says nothing about a server.
+        let stop = |step: &mut Self| {
+            let stopped = sccache_answer::stopped(step.run(&call("--stop-server")));
+            if let Some(said) = stopped.said {
+                step.say(said);
+            }
+            step.or_say(
+                stopped.not_known.map_or(Ok(()), Err),
+                "whether an sccache server is left on this job's address is not known",
+            );
+        };
+        stop(self);
         // Two tries: a slow storage check at the start (run 9274) is not a reason to build uncached.
         let mut cause = "start-failed-twice";
         let mut answers = false;
         for attempt in 0..2 {
             if attempt == 1 {
                 self.say("sccache: the server did not start; stopping it and starting it once more.");
-                let _ = self.run(&call("--stop-server"));
+                stop(self);
             }
             let log = self
                 .temp_base()
@@ -1006,11 +1071,10 @@ impl Step<'_> {
                 Some(Answer::NotKnown(_)) => "answer-not-known",
                 Some(_) => "no-answer-after-start",
             };
-            if let Ok(r) = &started
-                && !r.success
-            {
-                let t = tail(&r.stderr, TAIL_LINES);
-                self.say(t);
+            match started {
+                Ok(r) if r.success => {}
+                Ok(r) => self.say(tail(&r.stderr, TAIL_LINES)),
+                Err(why) => self.say(format!("sccache: the server could not be started: {why}")),
             }
             match answer {
                 Some(Answer::NoServer) => self.say("sccache: the server started, and now nobody answers."),
@@ -1021,7 +1085,7 @@ impl Step<'_> {
         if !answers {
             // The cache must slow a build down, never fail it: RUSTC_WRAPPER and the port stay unset (plainly uncached, never half
             // wired) and the state says why, so the stats step reports "not measured" instead of asking some other server.
-            let _ = self.run(&call("--stop-server"));
+            stop(self);
             if let Some(port) = guard_port {
                 crate::ci_s3_guard::stop(port);
             }
@@ -1040,7 +1104,7 @@ impl Step<'_> {
         }
         // The start call has them too ([`server_env`]); with the store the settings hold them already ([`s3_build_settings`]).
         if server_settings.is_none() {
-            settings.extend(paddock_ci_config::settings::sccache::survival_vars(false));
+            settings.extend(survival_vars(false, JOBS_SERVER));
         }
         self.append("GITHUB_ENV", &env_lines(&listen, &settings, windows, incremental))
     }
@@ -1069,7 +1133,14 @@ impl Step<'_> {
             std::process::id()
         );
         let body = self.temp_base().join(format!("s3-write-probe-{}", std::process::id()));
-        if std::fs::write(&body, vec![0u8; S3_WRITE_PROBE_BYTES]).is_err() {
+        let made = std::fs::write(&body, vec![0u8; S3_WRITE_PROBE_BYTES]);
+        if self
+            .or_say(
+                made,
+                "sccache: whether the S3 store takes writes is not known, its probe could not be made",
+            )
+            .is_none()
+        {
             return;
         }
         let key = (s3.key.0.expose(), s3.key.1.expose());
@@ -1078,24 +1149,21 @@ impl Step<'_> {
             cmd.args(["-q", "-K", "-"]);
             run_bounded_with_input(cmd, config.into_bytes(), Limits::hang_guarded())
         };
-        let verdict = match curl(s3_write_probe_config(&url, key, Some(&body))) {
-            Ok(out) => match out.stdout().text() {
-                Ok(text) => s3_write_probe_verdict(&text),
-                Err(cut) => Err(cut.to_string()),
-            },
-            Err(e) => Err(format!("the write probe could not run curl: {e}")),
-        };
-        let _ = std::fs::remove_file(&body);
-        match verdict {
-            Ok(()) => {
-                let _ = curl(s3_write_probe_config(&url, key, None));
-                self.say(format!("sccache: S3 write probe ok ({} KiB put and removed)", S3_WRITE_PROBE_BYTES / 1024));
+        let write = format!("a write of {} KiB", S3_WRITE_PROBE_BYTES / 1024);
+        let asked = |body: Option<&Path>| {
+            let what = if body.is_some() { &write } else { "its removal" };
+            match curl(s3_write_probe_config(&url, key, body)) {
+                Ok(out) => match out.stdout().text() {
+                    Ok(text) => s3_write_probe_verdict(what, &text),
+                    Err(cut) => WriteProbe::NotKnown(cut.to_string()),
+                },
+                Err(e) => WriteProbe::NotKnown(format!("curl could not be run for {what}: {e}")),
             }
-            Err(why) => self.say(format!(
-                "::warning::sccache: S3 writes refused: {why}; this job reads from S3 but its writes will fail. Free space or raise the quota on the bucket {}.",
-                s3.bucket
-            )),
-        }
+        };
+        let verdict = asked(Some(&body));
+        done_with(&body);
+        let removed = matches!(verdict, WriteProbe::Took).then(|| asked(None));
+        self.say(write_probe_line(&verdict, removed.as_ref(), &url, &s3.bucket));
     }
 
     /// Starts the timeout guard in front of the store ([`crate::ci_s3_guard`]): detached, so it outlives this step; its port comes on
@@ -1111,24 +1179,21 @@ impl Step<'_> {
         let log = self.temp_base().join("s3-guard.log").display().to_string();
         let mut child =
             spawn_s3_guard(&exe, &s3.endpoint, &log).map_err(|e| off(format!("the timeout guard could not be started: {e}")))?;
-        let line = crate::slots::first_line(&mut child, GUARD_START);
-        let port = line
-            .as_deref()
-            .and_then(|l| l.trim().strip_prefix("PORT "))
-            .and_then(|p| p.trim().parse::<u16>().ok());
+        let line = crate::slots::first_line(child.stdout.take(), GUARD_START);
+        let port = line.and_then(|l| match l.trim().strip_prefix("PORT ").map(|p| p.trim().parse::<u16>()) {
+            Some(Ok(port)) => Ok(port),
+            _ if l.is_empty() => Err("ended without naming its port".to_string()),
+            _ => Err(format!("named no port but said {:?}", l.trim())),
+        });
         match port {
-            Some(port) => {
+            Ok(port) => {
                 // The guard lives on by itself; reap nothing, wait for nothing.
                 drop(child);
                 Ok(GuardStarted { port, log })
             }
-            None => {
-                let _ = child.kill();
-                let _ = child.wait();
-                Err(off(format!(
-                    "the timeout guard did not report its port within {} s",
-                    GUARD_START.as_secs()
-                )))
+            Err(why) => {
+                let left = crate::slots::stop(&mut child).map_or_else(|e| format!(", and {e}"), |()| String::new());
+                Err(off(format!("the timeout guard {why}{left}")))
             }
         }
     }
@@ -1156,30 +1221,45 @@ impl Step<'_> {
                     self,
                     "a release or tag build keeps no compile cache a branch job can write (ADR 0085)",
                 )
-            } else if dir_writable(Path::new(&mount)) {
-                match self.lane(&mount) {
-                    Ok(lane) => {
-                        self.keep_cargo_downloads(&mount, &lane);
-                        (
-                            lane_sccache_dir(&mount, &lane),
-                            LANE_SCCACHE_SIZE.to_string(),
-                            lane_s3_dir(&mount, &lane),
-                        )
-                    }
-                    Err(why) => {
-                        self.summary_line(&format!("- sccache lane: NOT taken ({why}); job-private folder"));
-                        own(self, &format!("no lane of {mount} could be taken ({why})"))
-                    }
-                }
             } else {
-                own(self, "no /sccache mount in this container")
+                match there(write_try(Path::new(&mount))) {
+                    There::No => own(self, "no /sccache mount in this container"),
+                    There::NotKnown(why) => own(self, &format!("this job cannot write to {mount} ({why})")),
+                    There::Yes(()) => match self.lane(&mount) {
+                        Ok(lane) => {
+                            self.keep_cargo_downloads(&mount, &lane);
+                            (
+                                lane_sccache_dir(&mount, &lane),
+                                LANE_SCCACHE_SIZE.to_string(),
+                                lane_s3_dir(&mount, &lane),
+                            )
+                        }
+                        Err(why) => {
+                            self.summary_line(&format!("- sccache lane: NOT taken ({why}); job-private folder"));
+                            own(self, &format!("no lane of {mount} could be taken ({why})"))
+                        }
+                    },
+                }
             }
         } else {
             // sccache's local storage "only supports a single sccache server at a time" (docs/Local.md): one folder per slot.
             let dir = self.isolation(&["path", "sccache"])?;
             let slots = self.isolation(&["slots"])?;
-            let slots: u64 = slots.parse().unwrap_or(1);
-            let size = slot_cache_size(self.get(PADDOCK_CI_SCCACHE_GB.name), slots);
+            let slots = self.or_say(
+                slots.parse(),
+                &format!("the number of slots {slots:?} is no number, so it counts as 1"),
+            );
+            let asked = self
+                .get(PADDOCK_CI_SCCACHE_GB.name)
+                .filter(|t| !t.is_empty())
+                .map(|t| (t.to_string(), t.parse()));
+            let total = asked.map_or(Some(HOST_SCCACHE_GB), |(text, gb)| {
+                self.or_say(
+                    gb,
+                    &format!("{} is {text:?}, so {HOST_SCCACHE_GB} GB hold", PADDOCK_CI_SCCACHE_GB.name),
+                )
+            });
+            let size = slot_cache_size(total.unwrap_or(HOST_SCCACHE_GB), slots.unwrap_or(1));
             let dir = paddock_env::winpath::from_git_bash(&dir, home::os_of(self.ctx.windows));
             let tier = s3_tier_of(&dir);
             (dir, size, tier)
@@ -1215,9 +1295,14 @@ impl Step<'_> {
         let workspace = self
             .path_var("GITHUB_WORKSPACE")
             .map(PathBuf::from)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_default();
-        let (expected, lockfiles) = crate::ci_cargo_downloads::lock_checksums(&workspace);
+            .map_or_else(std::env::current_dir, Ok);
+        let read = workspace
+            .map_err(|why| format!("GITHUB_WORKSPACE is not set and the current folder is not known: {why}"))
+            .and_then(|w| crate::ci_cargo_downloads::lock_checksums(&w).map(|found| (w, found)));
+        let (workspace, (expected, lockfiles)) = match read {
+            Ok(found) => found,
+            Err(why) => return self.downloads_not_kept(lane, &format!("which crates the lockfiles name is not known: {why}")),
+        };
         self.say(format!(
             "cargo-downloads: {} crate hashes from {lockfiles} Cargo.lock file(s) below {}",
             expected.len(),
@@ -1247,19 +1332,23 @@ impl Step<'_> {
                 self.say(report.line(lane, &dir));
                 self.summary_line(&report.summary(lane));
             }
-            Err(why) => {
-                self.say(format!(
-                    "::warning::cargo-downloads: not measured ({why}); this job downloads into the container."
-                ));
-                self.summary_line(&format!("- cargo downloads (lane {lane}): NOT kept ({why})"));
-            }
+            Err(why) => self.downloads_not_kept(lane, &why),
         }
+    }
+
+    /// Says why this job uses no kept crates.
+    fn downloads_not_kept(&mut self, lane: &str, why: &str) {
+        self.say(format!(
+            "::warning::cargo-downloads: not measured ({why}); this job downloads into the container."
+        ));
+        self.summary_line(&format!("- cargo downloads (lane {lane}): NOT kept ({why})"));
     }
 
     /// One line for the job summary (`$GITHUB_STEP_SUMMARY`), where a notice alone would scroll away; a missing file is not an error.
     fn summary_line(&mut self, text: &str) {
         if self.get("GITHUB_STEP_SUMMARY").is_some() {
-            let _ = self.append("GITHUB_STEP_SUMMARY", &[text.to_string()]);
+            // `append` has said it; the page is for reading, and nothing is decided by it
+            if self.append("GITHUB_STEP_SUMMARY", &[text.to_string()]).is_err() {}
         }
     }
 
@@ -1273,9 +1362,11 @@ impl Step<'_> {
         let mut removed = Vec::new();
         for name in legacy_mount_entries() {
             let path = root.join(&name);
-            if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            // conformance: dropped-error — `legacy_is_idle` looks at it again in the next step, and says what it can't see
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_dir()) {
                 continue;
             }
+            // One that is gone counts as idle: it can have left a rest, which the removal takes.
             match legacy_is_idle(&path) {
                 Ok(true) => {}
                 Ok(false) => continue,
@@ -1334,47 +1425,15 @@ impl Step<'_> {
         self.clean_legacy_mount(mount);
         Ok(slot)
     }
-
-    // ---- 3. Tauri libraries ------------------------------------------------------------------------------------------
-
-    fn tauri_linux_deps(&mut self) -> Phase {
-        let sudo = self.find("sudo", &[]);
-        let apt = |args: &[&str]| {
-            let c = match &sudo {
-                Some(s) => ToolCall::new(s.to_string_lossy()).args(["apt-get"]),
-                None => ToolCall::new("apt-get"),
-            };
-            c.args(args.iter().copied())
-                .pass(NETWORK_ENV.iter().copied())
-                .pass(["DEBIAN_FRONTEND"])
-                .output(Output::Stream)
-                .builds()
-        };
-        let mut install = vec!["install", "-y"];
-        install.extend(TAURI_LINUX_PACKAGES);
-        for call in [apt(&["update"]), apt(&install)] {
-            match self.run(&call) {
-                Ok(r) if r.success => {}
-                Ok(r) => {
-                    return Err(self.fail(error_line(
-                        &format!("`{}` failed ({}); its output is above.", call.display(), r.how),
-                        "rerun the job; if it repeats, check the container image's package sources.",
-                    )));
-                }
-                Err(e) => return Err(self.fail(error_line(&e, "use the Paddock CI image, which has apt-get."))),
-            }
-        }
-        Ok(())
-    }
 }
 
 /// `dev ci setup-rust` for the real process. Returns the exit code.
 pub fn run(args: &SetupRustArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let tables = ci_isolation::find_tables(None, &env, &cwd);
-    let exe = crate::tool_cache::self_exe().unwrap_or_default();
-    let mut ctx = Ctx::new(env, tables, exe);
+    let mut ctx = match Ctx::here(env, None) {
+        Ok(ctx) => ctx,
+        Err(stop) => return ci_isolation::said(stop, &mut Sinks { out, err }),
+    };
     ctx.windows |= ctx.get(PADDOCK_CI_ASSUME_WINDOWS.name) == Some("1");
     run_with(ctx, args, out, err)
 }
@@ -1387,24 +1446,28 @@ pub fn run_with(ctx: Ctx, args: &SetupRustArgs, out: &mut dyn Write, err: &mut d
     };
     let result = step
         .phase("install sccache", Step::install)
-        .and_then(|()| step.phase("configure sccache", |s| s.configure(args)))
-        .and_then(|()| {
-            if step.os() == "Linux" && args.tauri_linux_deps == "true" {
-                step.phase("Linux libraries for Tauri", Step::tauri_linux_deps)
-            } else {
-                Ok(())
-            }
-        });
+        .and_then(|()| step.phase("configure sccache", |s| s.configure(args)));
     match result {
         Ok(()) => 0,
         Err(code) => code,
     }
 }
 
+/// What a program printed when it ended well, or why there is no answer.
+fn answer(ran: crate::ci_tool::Ran) -> Result<String, String> {
+    if ran.success {
+        return ran.stdout;
+    }
+    let said = tail(&ran.stderr, TAIL_LINES);
+    Err(format!("it ended with {}. {}", ran.how, said.trim()).trim_end().to_string())
+}
+
+/// Makes a file's name this attempt's own.
 fn nanos() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
+        // With a clock before 1970 the process number in the name is enough
         .unwrap_or(0)
 }
 
@@ -1424,6 +1487,7 @@ pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
 
 /// `[ -x path ]` for a file: it exists and (Unix) has an execute bit.
 fn is_executable(p: &Path) -> bool {
+    // conformance: dropped-error — like the shell's `-x`: one that can't be looked at can't be started either, and the caller says what is missing
     let Ok(m) = std::fs::metadata(p) else { return false };
     #[cfg(unix)]
     {
@@ -1449,21 +1513,55 @@ fn make_executable(p: &Path) -> std::io::Result<()> {
     }
 }
 
-/// `[ -w dir ]`: this process can create a file in it (also false on a read-only mount). The probe file is removed at once.
-fn dir_writable(dir: &Path) -> bool {
+/// Makes a file in `dir` and removes it at once.
+///
+/// # Errors
+/// This process can't make one: there is no such folder, or it is read-only or full.
+fn write_try(dir: &Path) -> std::io::Result<()> {
     let probe = dir.join(format!(".paddock-write-probe-{}-{}", std::process::id(), nanos()));
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
-        Ok(_) => {
-            let _ = std::fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
+    drop(std::fs::OpenOptions::new().write(true).create_new(true).open(&probe)?);
+    done_with(&probe);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A job without work for its whole life keeps its server, and with it the numbers that its last step reads.
+    #[test]
+    fn a_jobs_server_ends_by_itself_and_not_before_its_job_can() {
+        let IdleEnd::AfterSecs(secs) = JOBS_SERVER else {
+            panic!("it never ends");
+        };
+        assert!(secs > crate::slots::RUNNER_JOB_TIMEOUT_SECS, "{secs}");
+    }
+
+    /// Without the lockfiles every kept crate would look like one that nothing names, and those are removed.
+    #[test]
+    fn the_kept_crates_stay_when_the_lockfiles_cannot_be_read() {
+        let d = tempfile::tempdir().unwrap();
+        let at = |p: &str| d.path().join(p).display().to_string();
+        let mount = at("sccache");
+        let lane = crate::ci_cargo_downloads::lane_cargo_dir(&mount, "l1");
+        let kept = Path::new(&lane).join("registry/cache/index.crates.io-x/a-1.0.0.crate");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, "a").unwrap();
+        // A file is no checkout.
+        std::fs::write(at("checkout"), "").unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        Step {
+            ctx: crate::ci_isolation::testkit::ctx(&[("CARGO_HOME", &at("cargo")), ("GITHUB_WORKSPACE", &at("checkout"))]),
+            io: Sinks {
+                out: &mut out,
+                err: &mut err,
+            },
+        }
+        .keep_cargo_downloads(&mount, "l1");
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("which crates the lockfiles name is not known: cannot read"), "{out}");
+        assert!(paddock_testkit::path::is_file(&kept));
+    }
 
     /// The guard serves until the job ends, so it must not hold what the step that started it was given (review N1): the step has the
     /// download token, the runner's token and the store's keys, and any process of the same user can read a live one's environment.
@@ -1548,19 +1646,80 @@ mod tests {
     #[test]
     fn the_write_probe_names_the_stores_reason_and_never_the_key() {
         let quota = "<?xml version=\"1.0\"?><Error><Code>InvalidRequest</Code><Message>Bucket quota exceeded. Current usage 5, limit 5</Message></Error>\n400";
-        let why = s3_write_probe_verdict(quota).unwrap_err();
+        let WriteProbe::Refused(why) = s3_write_probe_verdict("a write of 256 KiB", quota) else {
+            panic!("the store said no")
+        };
         assert!(
             why.contains("answered 400") && why.contains("256 KiB") && why.contains("Bucket quota exceeded. Current usage 5, limit 5"),
             "{why}"
         );
-        assert_eq!(s3_write_probe_verdict("\n200"), Ok(()));
-        assert!(s3_write_probe_verdict("").unwrap_err().contains("no status"));
+        assert_eq!(s3_write_probe_verdict("a write", "\n200"), WriteProbe::Took);
+        // A store that is only slow refused nothing.
+        for (told, said) in [("", "no status"), ("\n000", "no answer")] {
+            assert!(
+                matches!(s3_write_probe_verdict("a write", told), WriteProbe::NotKnown(why) if why.contains(said)),
+                "{told:?}"
+            );
+        }
         let put = s3_write_probe_config("http://192.0.2.10:15000/b/p/o", ("kid", "ksecret"), Some(Path::new("probe-body")));
         assert!(
             put.contains("upload-file = \"probe-body\"") && put.contains("user = \"kid:ksecret\"") && !put.contains("DELETE"),
             "{put}"
         );
         assert!(s3_write_probe_config("http://h/b/o", ("k", "s"), None).contains("request = \"DELETE\""));
+    }
+
+    #[test]
+    fn a_probe_that_may_stay_in_the_store_is_not_called_removed() {
+        let line = |put: WriteProbe, removed: Option<WriteProbe>| write_probe_line(&put, removed.as_ref(), "http://h/b/o", "b");
+        assert!(line(WriteProbe::Took, Some(WriteProbe::Took)).ends_with("put and removed)"));
+        for stays in [
+            WriteProbe::Refused("AccessDenied".into()),
+            WriteProbe::NotKnown("AccessDenied".into()),
+        ] {
+            let said = line(WriteProbe::Took, Some(stays));
+            assert!(
+                said.contains("may stay in the store as http://h/b/o: AccessDenied") && !said.contains("removed"),
+                "{said}"
+            );
+        }
+        assert!(line(WriteProbe::Refused("QuotaExceeded".into()), None).contains("writes refused: QuotaExceeded"));
+        assert!(line(WriteProbe::NotKnown("no answer".into()), None).contains("not known: no answer"));
+    }
+
+    /// `unknown` has its reason, and a limit that can't be read is not "no limit".
+    #[test]
+    fn what_a_job_cannot_see_of_its_machine_is_said_with_the_reason() {
+        let d = tempfile::tempdir().unwrap();
+        let cgroup = d.path().join("sys/fs/cgroup");
+        std::fs::create_dir_all(&cgroup).unwrap();
+        std::fs::create_dir(d.path().join("proc")).unwrap();
+        let none = seen_below(d.path());
+        assert!(
+            none.contains("(/proc/meminfo) unknown (") && !none.contains("memory.current"),
+            "{none}"
+        );
+        std::fs::write(d.path().join("proc/meminfo"), "MemTotal: 9 kB\nMemAvailable:   2048 kB\n").unwrap();
+        std::fs::write(cgroup.join("memory.max"), "max\n").unwrap();
+        std::fs::write(cgroup.join("memory.current"), "3145728\n").unwrap();
+        let outer = seen_below(d.path());
+        assert!(
+            outer.contains("(/proc/meminfo) 2 MB (") && outer.ends_with("memory.current of this job 3 MB"),
+            "{outer}"
+        );
+        std::fs::write(cgroup.join("memory.max"), "4194304\n").unwrap();
+        assert!(seen_below(d.path()).contains("cgroup memory.max 4 MB,"));
+        for file in ["memory.max", "memory.current"] {
+            std::fs::remove_file(cgroup.join(file)).unwrap();
+            std::fs::create_dir(cgroup.join(file)).unwrap();
+        }
+        let said = seen_below(d.path());
+        assert!(
+            said.contains("cgroup memory.max unknown (")
+                && said.contains("memory.current of this job unknown (")
+                && !said.contains("meminfo"),
+            "{said}"
+        );
     }
 
     fn s3_health_url_of(s3: &S3Ci) -> String {
@@ -1677,7 +1836,7 @@ mod tests {
         }
         for want in [
             "SCCACHE_DIR=/sccache",
-            "SCCACHE_IDLE_TIMEOUT=0",
+            "SCCACHE_IDLE_TIMEOUT=12600",
             "AWS_EC2_METADATA_DISABLED=true",
             "SCCACHE_ERROR_LOG=/tmp/sccache-error.log",
         ] {
@@ -1738,11 +1897,9 @@ mod tests {
 
     #[test]
     fn a_slot_gets_its_share_of_the_budget_and_at_least_two_gigabytes() {
-        assert_eq!(slot_cache_size(None, 4), "10G");
-        assert_eq!(slot_cache_size(Some("60"), 3), "20G");
-        assert_eq!(slot_cache_size(Some("x1"), 4), "10G", "not a number: the default 40");
-        assert_eq!(slot_cache_size(Some(""), 4), "10G");
-        assert_eq!(slot_cache_size(Some("3"), 4), "2G");
+        assert_eq!(slot_cache_size(HOST_SCCACHE_GB, 4), "10G");
+        assert_eq!(slot_cache_size(60, 3), "20G");
+        assert_eq!(slot_cache_size(3, 4), "2G");
     }
 
     #[test]
@@ -1921,6 +2078,27 @@ mod tests {
         assert!(dockerfile.contains(&format!("SCCACHE_VERSION={SCCACHE_VERSION}")));
         assert!(dockerfile.contains(pin_for("Linux", "x86_64").unwrap().sha256));
         assert!(dockerfile.contains(pin_for("Linux", "aarch64").unwrap().sha256));
+    }
+
+    /// Nobody makes such a folder again, so what a stopped removal left of one goes when the next job looks.
+    #[test]
+    fn the_rest_of_a_legacy_folder_goes_also_when_the_folder_is_gone() {
+        let d = crate::ci_host::canonical_tempdir();
+        let mount = d.path().join("ci/mount");
+        let (rest, lanes) = (mount.join("npm.going"), mount.join("lanes"));
+        std::fs::create_dir_all(rest.join("half")).unwrap();
+        std::fs::create_dir_all(&lanes).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut step = Step {
+            ctx: crate::ci_isolation::testkit::ctx(&[]),
+            io: Sinks {
+                out: &mut out,
+                err: &mut err,
+            },
+        };
+        step.clean_legacy_mount(&mount.display().to_string());
+        assert!(!rest.try_exists().unwrap() && lanes.try_exists().unwrap());
+        assert!(out.is_empty() && err.is_empty());
     }
 
     /// An old folder goes only when it is known that no job touched it for a day.

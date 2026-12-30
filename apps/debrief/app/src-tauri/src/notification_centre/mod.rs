@@ -12,10 +12,11 @@
 //! Events: `debrief://notifications` (the window's list and the message just posted, for its toast) and
 //! `debrief://notifications-open` (an OS notification was clicked: open that message).
 
+use crate::app::App;
 pub mod centre;
 pub mod persist;
 
-use crate::jobs::{Clock, SystemClock};
+use crate::jobs::Clock;
 use crate::notify::NotificationKind;
 use crate::windows::CurrentWindow;
 use centre::{Centre, NewNotice, Notice, NoticeId, NoticeScope, Posted, APP_CAP, PROJECT_CAP};
@@ -27,15 +28,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, Runtime};
 
 pub const NOTIFICATIONS_EVENT: &str = "debrief://notifications";
 pub const OPEN_EVENT: &str = "debrief://notifications-open";
 /// An OS notification clicked (Debrief focused) within this time opens its message.
 const OPEN_WITHIN_MS: i64 = 120_000;
-const FILE_NAME: &str = "notifications.json";
+pub(crate) const FILE_NAME: &str = "notifications.json";
 /// How long changes to the app list wait before they are written (bursts are written once).
-const SAVE_DELAY: Duration = Duration::from_millis(250);
+pub(crate) const SAVE_DELAY: Duration = Duration::from_millis(250);
 
 /// A window's messages: its project's and the app's, newest first.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -62,7 +62,7 @@ struct PendingOpen {
     at: i64,
 }
 
-/// Managed state: the app's messages and each window's project messages.
+/// The app's messages and each window's project messages.
 pub struct NotificationCentre {
     app: Mutex<Centre>,
     projects: Mutex<HashMap<String, Centre>>,
@@ -77,16 +77,17 @@ use crate::sync::lock;
 
 impl NotificationCentre {
     /// Loads the app's messages from `file` (missing or damaged: none).
-    pub fn new(file: Option<PathBuf>, clock: Arc<dyn Clock>) -> NotificationCentre {
-        let saved = file.as_deref().map(persist::load_file).unwrap_or_default();
+    pub fn new(file: Option<PathBuf>, clock: Arc<dyn Clock>, save_delay: Duration) -> NotificationCentre {
+        let store = file.as_deref().map(persist::AppFile::new);
+        let saved = store.as_ref().map(persist::AppFile::load).unwrap_or_default();
         let app = Centre::with(APP_CAP, saved);
         NotificationCentre {
             next: AtomicU64::new(app.max_id() + 1),
             app: Mutex::new(app),
             projects: Mutex::new(HashMap::new()),
-            writer: file.map(|path| {
-                crate::config_store::Debounced::new(SAVE_DELAY, move |notices: Vec<Notice>| {
-                    if let Err(e) = persist::save_file(&path, &notices) {
+            writer: store.map(|store| {
+                crate::config_store::Debounced::new(save_delay, move |notices: Vec<Notice>| {
+                    if let Err(e) = store.save(&notices) {
                         log::warn!("The notifications could not be saved: {e}");
                     }
                 })
@@ -107,11 +108,10 @@ impl NotificationCentre {
         }
     }
 
-    /// Writes what is pending now (Debrief is closing; tests).
-    pub fn flush(&self) {
-        if let Some(w) = &self.writer {
-            w.flush(Duration::from_secs(2));
-        }
+    /// Writes what is pending now (Debrief is closing; tests). `false`: a slow disk was not done after two seconds, and it goes on.
+    #[must_use]
+    pub fn flush(&self) -> bool {
+        self.writer.as_ref().is_none_or(|w| w.flush(Duration::from_secs(2)))
     }
 
     /// Posts a message: app-scoped ones to the app list, project-scoped ones to `window`'s (without a
@@ -250,18 +250,12 @@ impl NotificationCentre {
     }
 }
 
-/// Creates the centre (app messages from the data folder). Call from `setup`.
-pub fn init<R: Runtime>(app: &AppHandle<R>) {
-    let file = crate::app_dirs::data(app).ok().map(|d| d.join(FILE_NAME));
-    app.manage(NotificationCentre::new(file, Arc::new(SystemClock)));
-}
-
 /// Whether some Debrief window has the focus (the user sees in-app toasts).
-fn debrief_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
-    app.windows().iter().any(|(_, w)| w.is_focused().unwrap_or(false))
+fn debrief_focused(app: &App) -> bool {
+    app.desk().windows().iter().any(|w| app.desk().look(w).is_some_and(|l| l.focused))
 }
 
-fn emit_snapshot<R: Runtime>(app: &AppHandle<R>, centre: &NotificationCentre, label: &str, posted: Option<&Notice>) {
+fn emit_snapshot(app: &App, centre: &NotificationCentre, label: &str, posted: Option<&Notice>) {
     let event = NoticesEvent {
         snapshot: centre.snapshot(label),
         posted: posted.cloned(),
@@ -269,17 +263,19 @@ fn emit_snapshot<R: Runtime>(app: &AppHandle<R>, centre: &NotificationCentre, la
     crate::windows::emit_to_window(app, label, NOTIFICATIONS_EVENT, event);
 }
 
-fn labels<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
-    app.try_state::<crate::windows::Windows>()
-        .map(|w| w.all().iter().map(|s| s.label().to_string()).collect())
-        .unwrap_or_default()
+fn labels(app: &App) -> Vec<String> {
+    app.state::<crate::windows::Windows>()
+        .all()
+        .iter()
+        .map(|s| s.label().to_string())
+        .collect()
 }
 
 /// Posts a message for producers and tells the windows that show it. `os` raises an OS notification of
 /// that kind when no Debrief window is focused (the user's notification setting and the rate limit apply).
 /// Never fails: without the centre nothing happens.
-pub fn post<R: Runtime>(app: &AppHandle<R>, window: Option<&str>, new: NewNotice, os: Option<NotificationKind>) -> Option<Notice> {
-    let centre = app.try_state::<NotificationCentre>()?;
+pub fn post(app: &App, window: Option<&str>, new: NewNotice, os: Option<NotificationKind>) -> Option<Notice> {
+    let centre = app.state::<NotificationCentre>();
     let quiet = new.quiet;
     let posted = centre.post(window, new);
     let notice = posted.notice;
@@ -291,61 +287,51 @@ pub fn post<R: Runtime>(app: &AppHandle<R>, window: Option<&str>, new: NewNotice
     match notice.scope {
         NoticeScope::App => {
             for label in labels(app) {
-                emit_snapshot(app, &centre, &label, toast);
+                emit_snapshot(app, centre, &label, toast);
             }
         }
-        NoticeScope::Project => emit_snapshot(app, &centre, window.unwrap_or_default(), toast),
+        NoticeScope::Project => emit_snapshot(app, centre, window.unwrap_or_default(), toast),
     }
     if let Some(kind) = os {
         // Focus is a window getter, which waits for the main thread: decided there, never here.
         let (shown, window) = (notice.clone(), window.map(str::to_string));
-        crate::ui_dispatch::run(app, move |app| {
-            if crate::notify::notify(app, kind, debrief_focused(app), &shown.title, &shown.body) {
-                if let Some(centre) = app.try_state::<NotificationCentre>() {
-                    centre.note_shown(shown.id, window.as_deref());
-                }
-            }
-        });
+        if crate::notify::notify(app, kind, debrief_focused(app), &shown.title, &shown.body) {
+            app.state::<NotificationCentre>().note_shown(shown.id, window.as_deref());
+        }
     }
     Some(notice)
 }
 
 /// The cause cleared: removes the message with this cause (if any) and tells every window. Never fails.
-pub fn resolve_cause<R: Runtime>(app: &AppHandle<R>, cause: &str) {
-    let Some(centre) = app.try_state::<NotificationCentre>() else {
-        return;
-    };
+pub fn resolve_cause(app: &App, cause: &str) {
+    let centre = app.state::<NotificationCentre>();
     if centre.resolve(cause) {
         for label in labels(app) {
-            emit_snapshot(app, &centre, &label, None);
+            emit_snapshot(app, centre, &label, None);
         }
     }
 }
 
 /// A window got the focus: if it was an OS notification's click, the window opens that message.
-pub fn on_focus<R: Runtime>(app: &AppHandle<R>, label: &str) {
-    let Some(centre) = app.try_state::<NotificationCentre>() else {
-        return;
-    };
+pub fn on_focus(app: &App, label: &str) {
+    let centre = app.state::<NotificationCentre>();
     if let Some((id, window)) = centre.take_pending() {
-        let target = window.filter(|w| app.get_window(w).is_some()).unwrap_or_else(|| label.to_string());
+        let target = window.filter(|w| app.desk().look(w).is_some()).unwrap_or_else(|| label.to_string());
         crate::windows::emit_to_window(app, &target, OPEN_EVENT, id);
     }
 }
 
 /// A window closed: its project messages go with it.
-pub fn forget_window<R: Runtime>(app: &AppHandle<R>, label: &str) {
-    if let Some(c) = app.try_state::<NotificationCentre>() {
-        c.forget_window(label);
-    }
+pub fn forget_window(app: &App, label: &str) {
+    let c = app.state::<NotificationCentre>();
+    c.forget_window(label);
 }
 
-fn centre<'a, R: Runtime>(app: &'a AppHandle<R>) -> crate::CmdResult<tauri::State<'a, NotificationCentre>> {
-    app.try_state::<NotificationCentre>()
-        .ok_or_else(|| crate::CmdError::unavailable("Debrief is not ready yet"))
+fn centre(app: &App) -> crate::CmdResult<&NotificationCentre> {
+    Ok(app.state::<NotificationCentre>())
 }
 
-fn changed<R: Runtime>(app: &AppHandle<R>, centre: &NotificationCentre, label: &str, app_wide: bool) {
+fn changed(app: &App, centre: &NotificationCentre, label: &str, app_wide: bool) {
     if app_wide {
         for l in labels(app) {
             emit_snapshot(app, centre, &l, None);
@@ -355,38 +341,33 @@ fn changed<R: Runtime>(app: &AppHandle<R>, centre: &NotificationCentre, label: &
     }
 }
 
-#[tauri::command]
-pub async fn notifications_list<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> crate::CmdResult<NoticesSnapshot> {
+pub async fn notifications_list(app: App, win: CurrentWindow) -> crate::CmdResult<NoticesSnapshot> {
     Ok(centre(&app)?.snapshot(win.label()))
 }
 
-#[tauri::command]
-pub async fn notifications_mark_read<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: u64) -> crate::CmdResult<bool> {
+pub async fn notifications_mark_read(app: App, win: CurrentWindow, id: u64) -> crate::CmdResult<bool> {
     let c = centre(&app)?;
     let done = c.mark_read(win.label(), NoticeId(id));
-    changed(&app, &c, win.label(), true);
+    changed(&app, c, win.label(), true);
     Ok(done)
 }
 
-#[tauri::command]
-pub async fn notifications_mark_all_read<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> crate::CmdResult<usize> {
+pub async fn notifications_mark_all_read(app: App, win: CurrentWindow) -> crate::CmdResult<usize> {
     let c = centre(&app)?;
     let n = c.mark_all_read(win.label());
-    changed(&app, &c, win.label(), true);
+    changed(&app, c, win.label(), true);
     Ok(n)
 }
 
-#[tauri::command]
-pub async fn notifications_dismiss<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: u64) -> crate::CmdResult<bool> {
+pub async fn notifications_dismiss(app: App, win: CurrentWindow, id: u64) -> crate::CmdResult<bool> {
     let c = centre(&app)?;
     let done = c.dismiss(win.label(), NoticeId(id));
-    changed(&app, &c, win.label(), true);
+    changed(&app, c, win.label(), true);
     Ok(done)
 }
 
 /// The window's project messages for saving (`NoticesRecord` v1).
-#[tauri::command]
-pub async fn notifications_record<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> crate::CmdResult<NoticesRecord> {
+pub async fn notifications_record(app: App, win: CurrentWindow) -> crate::CmdResult<NoticesRecord> {
     Ok(centre(&app)?.record(win.label()))
 }
 
@@ -398,15 +379,10 @@ pub struct RestoredNotices {
 }
 
 /// Replaces the window's project messages with saved ones (a damaged or newer record gives none).
-#[tauri::command]
-pub async fn notifications_restore<R: Runtime>(
-    app: AppHandle<R>,
-    win: CurrentWindow,
-    record: Option<Value>,
-) -> crate::CmdResult<RestoredNotices> {
+pub async fn notifications_restore(app: App, win: CurrentWindow, record: Option<Value>) -> crate::CmdResult<RestoredNotices> {
     let c = centre(&app)?;
     let warning = c.restore(win.label(), record.as_ref());
-    changed(&app, &c, win.label(), false);
+    changed(&app, c, win.label(), false);
     Ok(RestoredNotices {
         snapshot: c.snapshot(win.label()),
         warning,
@@ -421,7 +397,6 @@ mod tests {
     use crate::test_support::{test_app_with_commands, window, TempDir};
     use crate::tools::tests::ipc;
     use serde_json::json;
-    use tauri::Listener;
 
     fn alert(n: u32) -> NewNotice {
         NewNotice::new(
@@ -438,7 +413,7 @@ mod tests {
         let tmp = TempDir::new("centre-scopes");
         let file = tmp.0.join("notifications.json");
         let clock = Arc::new(ManualClock::default());
-        let c = NotificationCentre::new(Some(file.clone()), clock.clone());
+        let c = NotificationCentre::new(Some(file.clone()), clock.clone(), SAVE_DELAY);
         c.post(Some("main"), alert(1));
         clock.advance(10);
         c.post(Some("main"), alert(1));
@@ -470,28 +445,28 @@ mod tests {
         assert_eq!(main.notices.iter().find(|n| n.source == NoticeSource::LiveAlert).unwrap().count, 2);
         assert_eq!(c.snapshot("w-2").notices.len(), 3);
         // App messages are in the data file; project ones are not.
-        c.flush();
-        let saved = persist::load_file(&file);
+        settled(&c);
+        let saved = persist::AppFile::new(&file).load();
         assert_eq!(saved.len(), 2);
         assert!(saved.iter().all(|n| n.scope == NoticeScope::App));
         assert!(c.mark_read("main", update.notice.id), "app messages are reachable from any window");
         assert_eq!(c.snapshot("w-2").unread, 2);
         assert_eq!(c.mark_all_read("main"), 2);
-        c.flush();
-        assert!(persist::load_file(&file).iter().all(|n| n.read));
+        settled(&c);
+        assert!(persist::AppFile::new(&file).load().iter().all(|n| n.read));
         assert!(c.dismiss("w-2", update.notice.id));
         assert!(!c.dismiss("w-2", update.notice.id));
         assert!(!c.mark_read("main", NoticeId(999)));
-        c.flush();
+        settled(&c);
         // A restart reads the app file back, with fresh ids after the saved ones.
-        let again = NotificationCentre::new(Some(file), clock);
+        let again = NotificationCentre::new(Some(file), clock, SAVE_DELAY);
         assert_eq!(again.snapshot("main").notices.len(), 1);
         assert!(again.post(None, alert(3)).notice.id.0 > update.notice.id.0);
     }
 
     #[test]
     fn project_records_round_trip_and_damage_gives_an_empty_list() {
-        let c = NotificationCentre::new(None, Arc::new(ManualClock::default()));
+        let c = NotificationCentre::new(None, Arc::new(ManualClock::default()), SAVE_DELAY);
         c.post(Some("main"), alert(1));
         let record = serde_json::to_value(c.record("main")).unwrap();
         assert_eq!(record["version"], 1);
@@ -508,7 +483,7 @@ mod tests {
     #[test]
     fn a_clicked_os_notification_opens_its_message_once_and_only_soon_after() {
         let clock = Arc::new(ManualClock::default());
-        let c = NotificationCentre::new(None, clock.clone());
+        let c = NotificationCentre::new(None, clock.clone(), SAVE_DELAY);
         c.note_shown(NoticeId(4), Some("main"));
         assert_eq!(c.take_pending(), Some((NoticeId(4), Some("main".to_string()))));
         assert_eq!(c.take_pending(), None, "once");
@@ -579,20 +554,13 @@ mod tests {
         window(&app, "main").listen(OPEN_EVENT, move |ev| *lock(&o) = serde_json::from_str(ev.payload()).ok());
         on_focus(app.handle(), "main");
         assert!(lock(&opened).is_some());
-        // Without the centre, producers are not affected.
-        let bare = tauri::test::mock_builder()
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
-            .unwrap();
-        assert!(post(bare.handle(), Some("main"), failed(), None).is_none());
-        on_focus(bare.handle(), "main");
-        forget_window(bare.handle(), "main");
     }
 
     #[test]
     fn a_recovered_crash_and_safe_mode_are_app_messages() {
         let app = crate::test_support::test_app(None);
-        crate::session_notices(app.handle(), true, true);
-        crate::session_notices(app.handle(), true, false);
+        crate::start::session_notices(app.handle(), true, true);
+        crate::start::session_notices(app.handle(), true, false);
         let list = app.state::<NotificationCentre>().snapshot("main");
         let titles: Vec<&str> = list.notices.iter().map(|n| n.title.as_str()).collect();
         assert_eq!(titles.len(), 2, "one per session: {titles:?}");
@@ -601,5 +569,83 @@ mod tests {
             .notices
             .iter()
             .all(|n| n.scope == NoticeScope::App && n.source == NoticeSource::Session));
+    }
+
+    /// Returns when the messages are on the disk, however slow it is.
+    fn settled(c: &NotificationCentre) {
+        paddock_testkit::wait_until("the messages to be written", || c.flush());
+    }
+
+    /// A centre on `file`, which then gets a message and saves it.
+    fn saved_over(file: &std::path::Path) {
+        let c = NotificationCentre::new(Some(file.to_path_buf()), Arc::new(ManualClock::default()), SAVE_DELAY);
+        assert!(c.snapshot("main").notices.is_empty(), "{} can't be used", file.display());
+        let crash = "Debrief did not close properly";
+        c.post(
+            None,
+            NewNotice::new(
+                "session:crash",
+                NoticeSource::Session,
+                NoticeSeverity::Warning,
+                crash,
+                NoticeScope::App,
+            ),
+        );
+        settled(&c);
+    }
+
+    #[test]
+    fn a_damaged_messages_file_is_kept_beside_the_new_one() {
+        for damaged in ["{ damaged".to_string(), " ".repeat(4 * 1024 * 1024 + 1)] {
+            let dir = TempDir::new("messages-damaged");
+            let file = dir.0.join("notifications.json");
+            std::fs::write(&file, &damaged).unwrap();
+            saved_over(&file);
+            let texts: Vec<String> = std::fs::read_dir(&dir.0)
+                .unwrap()
+                .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+                .collect();
+            assert!(
+                texts.contains(&damaged),
+                "the damaged one ({} bytes) is gone, {} files are left",
+                damaged.len(),
+                texts.len()
+            );
+            assert!(
+                std::fs::read_to_string(&file).unwrap().contains("session:crash"),
+                "the new one is written"
+            );
+        }
+    }
+
+    #[test]
+    fn a_messages_file_that_is_newer_or_cannot_be_read_stays_as_it_is() {
+        let dir = TempDir::new("messages-newer");
+        let newer = dir.0.join("newer.json");
+        let text = r#"{"version":9,"notices":[{"written":"another way"}]}"#;
+        std::fs::write(&newer, text).unwrap();
+        saved_over(&newer);
+        assert_eq!(std::fs::read_to_string(&newer).unwrap(), text);
+        // Nobody can read a folder as a file, an administrator neither.
+        let folder = dir.0.join("folder.json");
+        std::fs::create_dir(&folder).unwrap();
+        saved_over(&folder);
+        assert!(folder.metadata().unwrap().is_dir());
+    }
+
+    /// As the version before this one wrote it, in one line, with one damaged message.
+    #[test]
+    fn a_messages_file_as_it_is_written_today_reads_as_before() {
+        let dir = TempDir::new("messages-today");
+        let file = dir.0.join("notifications.json");
+        let text = r#"{"version":1,"notices":[{"id":7,"source":"update","severity":"info","title":"Debrief 1.2 is available","body":"","at":5,"firstAt":5,"count":1,"read":true,"primary":{"type":"installUpdate"},"secondary":null,"tertiary":null,"link":{"window":null,"jobId":null,"recordId":null,"pluginId":null,"path":null},"cause":"update:1.2","scope":"app"},{"id":8}]}"#;
+        std::fs::write(&file, text).unwrap();
+        let c = NotificationCentre::new(Some(file), Arc::new(ManualClock::default()), SAVE_DELAY);
+        let list = c.snapshot("main").notices;
+        assert_eq!(list.len(), 1, "the damaged one alone is left out");
+        let n = &list[0];
+        assert_eq!((n.id, n.at, n.count, n.read), (NoticeId(7), 5, 1, true));
+        assert_eq!((n.title.as_str(), n.cause.as_str()), ("Debrief 1.2 is available", "update:1.2"));
+        assert_eq!(n.primary, Some(NoticeAction::InstallUpdate));
     }
 }

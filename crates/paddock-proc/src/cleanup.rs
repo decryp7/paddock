@@ -28,7 +28,7 @@ pub fn logged<T, E: Display>(what: &str, result: Result<T, E>) -> bool {
 }
 
 /// The message of a panic payload (`panic!("..")` carries a `&str` or a `String`).
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     payload
         .downcast_ref::<&str>()
         .map(|s| (*s).to_owned())

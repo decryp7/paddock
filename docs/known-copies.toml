@@ -12,15 +12,15 @@
 #            the literal). Without symbols, any counted change to a matching file touches the member. Only non-test source
 #            files count (no tests, fixtures, manifests, lockfiles, docs or generated files).
 #
-# The copies check (ADR 0034 §3, follow-up WP-1; never built, its gate-register entry was deleted 2026-12-07, user decision 299). It would:
+# C58 checks this file: ids, files that exist, the form of delete_by, declared markers (rule 55 (e)). A copy whose owner's app has reached the tag
+# in its delete_by is a warning, not a tag block (user, 2026-11-11: this register is a to-do list). The check of a change
+# (ADR 0034 §3, follow-up WP-1) was never built (user decision 299). It would have said:
 #   - a change that touches one member of a mechanism touches every other copy and a built canonical, or waives a member
 #     in a commit that touches the mechanism:  Copies-waived: <mechanism-id> <member-path>: <reason>
 #     (`*` for the member path only when the mechanism has at most two members besides wiring)
 #   - an entry leaves the register only with its copy's files, or with:  Copies-removed: <mechanism-id> <path>: <reason>
 #   - a delete_by date moves only with:  Copies-date: <mechanism-id> <path>: <old> -> <new>: approved: <coordinator|user>: <reason>
 #     (rule 55(d); a move to a later release line needs approved: user)
-#   - a copy owned by an app whose tag `<app>-vX.Y.Z` reaches its delete_by version is a warning, not a tag block
-#     (user, 2026-11-11: this register is a to-do list).
 #
 # Seeded 2026-10-31 from the family survey (family-redesign-and-sharing-2026-10-31) and from the shared crates' own
 # "Taken from" / "Ported from" / "Extracted from" doc comments in crates/ and ui/, at origin/main c3404cdc7. Paths are
@@ -67,28 +67,6 @@ canonical = "paddock-service"
 paths = ["crates/paddock-service/src/login.rs", "crates/paddock-service/src/login/**", "crates/paddock-service/src/launch.rs", "crates/paddock-service/src/apple_event.rs"]
 status = "built"
 adr = "0034"
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src-tauri/src/lib.rs", "apps/spotter/app/src-tauri/src/commands.rs"]
-  symbols = ["text:tauri_plugin_autostart"]
-  kind = "wiring"
-  owner = "spotter"
-  delete_by = "spotter-v1.1.0"
-  note = "MacosLauncher::LaunchAgent: translocated path and an unidentified Login Items row (Dyno F1/F3), no restore detection (B3)."
-
-  [[mechanism.copy]]
-  paths = ["apps/pitwall/app/src-tauri/src/lib.rs", "apps/pitwall/app/src-tauri/src/start_at_login.rs"]
-  symbols = ["text:tauri_plugin_autostart"]
-  kind = "wiring"
-  owner = "pitwall"
-  delete_by = "pitwall-v1.2.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src-tauri/src/lib.rs", "apps/pitcrew/app/src-tauri/src/commands.rs"]
-  symbols = ["text:tauri_plugin_autostart"]
-  kind = "wiring"
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
 
 # =====================================================================================================================
 # IPC and the plugin platform (ADR 0001)
@@ -236,7 +214,7 @@ adr = "0033"
 id = "launch-plan"
 title = "What a launch asks for, single instance, and where files and links from outside go (openFilesIn)"
 canonical = "paddock-window"
-paths = ["crates/paddock-window/src/launch.rs", "crates/paddock-window/src/tauri/instance.rs"]
+paths = ["crates/paddock-window/src/launch.rs"]
 status = "built"
 adr = "0012"
 
@@ -246,26 +224,11 @@ adr = "0012"
   delete_by = "debrief-v1.2.0"
   note = "The canonical launch.rs was ported from this file (openFilesIn, --new-instance, safe mode, RunEvent::Opened)."
 
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/lib.rs"]
-  symbols = ["text:tauri_plugin_single_instance::init(|"]
-  kind = "wiring"
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src-tauri/src/lib.rs"]
-  symbols = ["text:tauri_plugin_single_instance::init(|"]
-  kind = "wiring"
-  owner = "spotter"
-  delete_by = "spotter-v1.0.0"
-  note = "Spotter 1.0 uses paddock_window::tauri::second_instance."
-
 [[mechanism]]
 id = "window-manager"
 title = "Opening, listing, revealing and closing windows; what closing the last window does"
 canonical = "paddock-window"
-paths = ["crates/paddock-window/src/tauri/manager.rs", "crates/paddock-window/src/close.rs"]
+paths = ["crates/paddock-window/src/places.rs", "crates/paddock-window/src/close.rs"]
 status = "built"
 adr = "0012"
 
@@ -279,7 +242,7 @@ adr = "0012"
 id = "run-lifecycle"
 title = "The run lifecycle: running marker, unclean-shutdown detection, restore offer, exit teardown"
 canonical = "paddock-startup"
-paths = ["crates/paddock-startup/src/lifecycle.rs", "crates/paddock-window/src/exit.rs", "crates/paddock-window/src/tauri/lifecycle.rs"]
+paths = ["crates/paddock-startup/src/lifecycle.rs", "crates/paddock-window/src/exit.rs"]
 status = "built"
 adr = "0012"
 
@@ -291,7 +254,7 @@ adr = "0012"
 
 [[mechanism]]
 id = "startup-watchdog"
-title = "The start-up contract: window_ready, reload once, ask, ping and pause gaps"
+title = "The start-up contract: a window reports that it is ready, reload once, ask, ping and pause gaps"
 canonical = "paddock-startup"
 paths = ["crates/paddock-startup/src/watchdog.rs"]
 status = "built"
@@ -307,13 +270,13 @@ adr = "0012"
 id = "tray"
 title = "The tray or menu-bar icon: building it, its menu and its actions"
 canonical = "paddock-window"
-paths = ["crates/paddock-window/src/tray.rs", "crates/paddock-window/src/tauri/tray.rs"]
+paths = ["crates/paddock-window/src/tray.rs"]
 status = "built"
 adr = "0012"
 
   [[mechanism.copy]]
   paths = ["apps/debrief/app/src-tauri/src/tray.rs"]
-  symbols = ["item:MenuEntry", "item:TrayAction", "item:parse_action", "item:create", "item:build", "item:to_menu", "item:refresh_now"]
+  symbols = ["item:MenuEntry", "item:TrayAction", "item:parse_action"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
   note = "The canonical tray.rs was ported from this file. Debrief's menu content (windows, recent projects, tasks) stays Debrief's."
@@ -325,47 +288,20 @@ adr = "0012"
   delete_by = "pitwall-v1.2.0"
   note = "Its own menu-entry and view types beside paddock-window's TrayEntry and TrayView; Pitwall 1.1 keeps them."
 
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src-tauri/src/tray.rs"]
-  symbols = ["item:build_menu", "item:create", "item:update"]
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
-  note = "Builds the tray by hand with TrayIconBuilder; Pitcrew 1.1 builds it through paddock-window and drops these items."
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src-tauri/src/tray.rs"]
-  symbols = ["item:build_menu", "item:create"]
-  owner = "spotter"
-  delete_by = "spotter-v1.0.0"
-  note = "Builds the tray by hand with TrayIconBuilder; Spotter 1.0 builds it through paddock-window and drops these items. Its menu model (MenuEntry, menu_model) is Spotter's own content."
-
 [[mechanism]]
 id = "tray-popover"
 title = "The popover window opened from the tray icon: position, height, toggle"
 canonical = "paddock-window"
-paths = ["crates/paddock-window/src/popover.rs", "crates/paddock-window/src/tauri/popover.rs"]
+paths = ["crates/paddock-window/src/popover.rs"]
 status = "built"
 adr = "0012"
 
   [[mechanism.copy]]
   paths = ["apps/spotter/app/src-tauri/src/tray.rs"]
-  symbols = ["item:popup_position", "item:fitted_height", "item:fitted_top", "item:toggle_popup", "item:fit_popup"]
+  symbols = ["item:popup_position", "item:fitted_height", "item:fitted_top"]
   owner = "spotter"
   delete_by = "spotter-v1.0.0"
   note = "Spotter 1.0 drops these items for paddock-window's popover (itself ported from Dyno's popover)."
-
-[[mechanism]]
-id = "window-feel"
-title = "Native feel of a desktop window on the Rust side (webview defaults, context menu, zoom)"
-canonical = "paddock-window"
-paths = ["crates/paddock-window/src/feel.rs"]
-status = "built"
-adr = "0012"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/native_feel.rs"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
 
 [[mechanism]]
 id = "command-table"
@@ -375,11 +311,6 @@ paths = ["crates/paddock-commands/src/**"]
 status = "built"
 adr = "0012"
 
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/commands.rs", "apps/debrief/app/src-tauri/src/generated_types.rs"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
 [[mechanism]]
 id = "dialog-windows"
 title = "Dialog contracts, placement and dialog windows"
@@ -387,7 +318,7 @@ canonical = "paddock-dialogs"
 paths = ["crates/paddock-dialogs/src/**"]
 status = "built"
 adr = "0026"
-# ADR 0043 (2026-11-03): the canonical sizing is now `paddock_dialogs::size` and `tauri/sizing.rs`. Debrief's copy is frozen: it takes no sizing
+# ADR 0043 (2026-11-03): the canonical sizing is now `paddock_dialogs::size`. Debrief's copy is frozen: it takes no sizing
 # change except a fix with the rule 55 trailer, and adopts the shared dialogs on this model in 1.2 (docs/plans/debrief-1-2-api-dialogs.md).
 
   [[mechanism.copy]]
@@ -483,15 +414,17 @@ adr = "0012"
 
   [[mechanism.copy]]
   paths = ["apps/spotter/app/src-tauri/src/updater.rs"]
+  symbols = ["item:resolve_pubkey", "item:looks_like_public_key"]
   owner = "spotter"
   delete_by = "spotter-v1.0.0"
-  note = "Spotter 1.0 deletes it."
+  note = "The key of the build. Spotter's GPUI version takes the shared updater's UpdateKey."
 
   [[mechanism.copy]]
   paths = ["apps/pitcrew/app/src-tauri/src/updater.rs"]
+  symbols = ["item:resolve_pubkey", "item:looks_like_public_key"]
   owner = "pitcrew"
   delete_by = "pitcrew-v1.1.0"
-  note = "Pitcrew 1.1 deletes it."
+  note = "The key of the build. Pitcrew's GPUI version takes the shared updater's UpdateKey."
 
 [[mechanism]]
 id = "model-download"
@@ -656,217 +589,8 @@ status = "planned"
   note = "Debrief's own job queue holds the key (JobSpec::keyed, and keyed_while_queued for work that must run again after a trigger that arrives while it runs). Plan J1 puts the key in paddock-jobs, adopted by Debrief with M2a (jobs move to paddock-jobs); the canonical must keep both modes."
 
 # =====================================================================================================================
-# UI (@decryp7/paddock-ui)
-# =====================================================================================================================
-
-[[mechanism]]
-id = "request-status"
-title = "Request status of a store and the retry of a failed read (withRequestStatus, rule 30, ADR 0058)"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/shell/store/src/request-status.ts", "ui/projects/paddock-ui/shell/store/src/read-retry.ts"]
-status = "built"
-adr = "docs/adr/0058-failed-reads-retry.md"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/shared/store/with-request-status.ts"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "Debrief's own feature (11 stores, no read retry). User decision D1 (2026-11-08): Debrief 1.2 moves onto the shared one, service-health first, and deletes this file."
-
-[[mechanism]]
-id = "native-feel"
-title = "Native feel in the page: text selection, context menu, drag and keyboard defaults of a desktop app"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/shell/feel/src/native-feel.ts"]
-status = "built"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/core/native-feel.ts"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src/app/core/native-feel.ts"]
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src/app/core/native-feel.ts"]
-  owner = "spotter"
-  delete_by = "spotter-v1.0.0"
-  note = "Spotter 1.0 deletes it."
-
-[[mechanism]]
-id = "copy-menu"
-title = "The Copy context menu (right click, release, keyboard)"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/src/lib/copy-menu.ts"]
-status = "built"
-
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src/app/shared/ui/copy-menu.ts"]
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
-  note = "87 lines against the canonical's 88. Two copy-menu mechanisms blocked a merge before (SP8)."
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src/app/shared/ui/copy-menu.ts"]
-  owner = "spotter"
-  delete_by = "spotter-v1.0.0"
-  note = "Spotter 1.0 deletes it."
-
-[[mechanism]]
-id = "sparkline"
-title = "The sparkline chart"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/src/lib/sparkline.ts"]
-status = "built"
-
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src/app/shared/ui/sparkline.ts"]
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/share/dashboard/dashboard-tile.ts"]
-  symbols = ["item:sparkPoints"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "sparkPoints draws a polyline for the dashboard tile; Debrief 1.2 uses pd-sparkline."
-
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src/app/shared/geometry.ts"]
-  symbols = ["item:sparkPaths"]
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
-  note = "sparkPaths is the geometry of Pitcrew's sparkline copy above; it goes with it. runners/usage-chart.ts (line 93) uses sparkPaths too and moves to pd-sparkline with it."
-
-[[mechanism]]
-id = "schedule-editors"
-title = "Schedule and pause editors (days, times, quiet hours)"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/schedule/src/pause-editor.ts", "ui/projects/paddock-ui/schedule/src/schedule-editor.ts"]
-status = "built"
-
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src/app/shared/policy/pause-editor.ts"]
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.1.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src/app/features/editor/schedule-editor.ts"]
-  owner = "spotter"
-  delete_by = "spotter-v1.1.0"
-
-[[mechanism]]
-id = "clipboard"
-title = "Writing text to the clipboard"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/src/lib/clipboard.ts"]
-status = "built"
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src/app/shared/clipboard.ts"]
-  owner = "spotter"
-  delete_by = "spotter-v1.1.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/tools/clipboard.ts"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
-[[mechanism]]
-id = "workbench-dock"
-title = "The workbench dock: layout, placement, persistence, auto-hide, keys"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/workbench/dock/**"]
-status = "built"
-adr = "0013"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/dock/**"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "The approved shared workbench move (docs/plans/2026-10-29-shared-workbench-move.md, Debrief 1.2 Track U)."
-
-[[mechanism]]
-id = "palette-ranking"
-title = "Ranking the command palette's entries and the did-you-mean suggestion"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/workbench/palette/src/match.ts"]
-status = "built"
-adr = "0013"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/palette/palette-match.ts", "apps/debrief/app/src/app/palette/did-you-mean.ts"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
-[[mechanism]]
-id = "palette-recent"
-title = "The commands last run from the palette"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/workbench/palette/src/recent.ts"]
-status = "built"
-adr = "0013"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/palette/palette-recent.ts"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
-[[mechanism]]
-id = "shell-regions"
-title = "The frame's regions and the F6 / Shift+F6 cycle"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/shell/src/frame/regions.ts"]
-status = "built"
-adr = "0012"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/shell/regions.ts"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
-[[mechanism]]
-id = "ui-locale"
-title = "The UI language and the locale every formatter uses"
-canonical = "@decryp7/paddock-ui"
-paths = ["ui/projects/paddock-ui/locale/src/locale.ts"]
-status = "built"
-adr = "0012"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/app/i18n/locale.ts"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-
-# =====================================================================================================================
 # Scripts
 # =====================================================================================================================
-
-[[mechanism]]
-id = "icon-check-script"
-title = "Checking an app's icon set (sizes, formats, the family style)"
-canonical = "icons"
-paths = ["icons/check.mjs"]
-status = "planned"
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/scripts/ci/check-icons.mjs"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "Has drifted from the Pitwall and Spotter copies, which are identical."
-
-  [[mechanism.copy]]
-  paths = ["apps/pitwall/scripts/ci/check-icons.mjs"]
-  owner = "pitwall"
-  delete_by = "pitwall-v1.2.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/scripts/ci/check-icons.mjs"]
-  owner = "spotter"
-  delete_by = "spotter-v1.1.0"
 
 [[mechanism]]
 id = "diagram-export-script"
@@ -935,7 +659,6 @@ adr = "0041"
     "crates/paddock-ipc/tests/it/clocked.rs",
     "crates/paddock-jobs/tests/it/parallel.rs",
     "crates/paddock-download/tests/it/http.rs",
-    "crates/paddock-window/src/tauri/tests.rs",
   ]
   owner = "paddock"
   delete_by = "v0.5.0"
@@ -966,54 +689,6 @@ adr = "0041"
   delete_by = "pitwall-v1.3.0"
   note = "A test-only async wait helper inside the commands module's tests."
 
-[[mechanism]]
-id = "ts-test-settle"
-title = "Settling a component fixture in a spec on a fake clock, not on real time"
-canonical = "@decryp7/paddock-ui/testing"
-paths = ["ui/projects/paddock-ui/testing/**"]
-status = "planned"
-adr = "0041"
-
-  [[mechanism.copy]]
-  paths = ["apps/dyno/app/src/testing/settle.ts"]
-  owner = "dyno"
-  delete_by = "dyno-v1.3.0"
-  note = "The fake-clock settle (settle, useSettleClock, untilResolved); it moves to @decryp7/paddock-ui/testing (ADR 0041 WP-3, and ADR 0082 §3 `settleUntil`/`untilState`) and the apps then call it. `untilResolved` is the `until` copy: audit 2026-11-22."
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/testing/helpers.ts"]
-  symbols = ["item:settleUntil"]
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "Debrief's `settleUntil` (a fixture settled until a condition holds): the `until` copy that ADR 0082 §3 names as the shared `settleUntil`/`untilState` in @decryp7/paddock-ui/testing. Registered 2026-11-22 (ADR audit)."
-
-  [[mechanism.copy]]
-  paths = ["apps/pitcrew/app/src/testing/test-helpers.ts"]
-  symbols = ["item:settle"]
-  owner = "pitcrew"
-  delete_by = "pitcrew-v1.2.0"
-  note = "The app's own settle (flush promises and render). One shared settle goes to @decryp7/paddock-ui/testing (ADR 0041 WP-3); Dyno's fake-clock file moves there too, and the copies then call it."
-
-  [[mechanism.copy]]
-  paths = ["apps/pitwall/app/src/testing/render.ts"]
-  symbols = ["item:settle"]
-  owner = "pitwall"
-  delete_by = "pitwall-v1.3.0"
-  note = "As Pitcrew's."
-
-  [[mechanism.copy]]
-  paths = ["apps/spotter/app/src/testing/test-helpers.ts"]
-  symbols = ["item:settle"]
-  owner = "spotter"
-  delete_by = "spotter-v1.2.0"
-  note = "As Pitcrew's."
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src/testing/helpers.ts"]
-  symbols = ["item:settle"]
-  owner = "debrief"
-  delete_by = "debrief-v1.3.0"
-  note = "As Pitcrew's."
 # Per-machine Windows install (family ADR 0053)
 # =====================================================================================================================
 
@@ -1023,22 +698,6 @@ title = "The updater's per-machine hand-off wired into an app (install_with, ado
 canonical = "paddock-setup"
 paths = ["crates/paddock-setup/src/wiring.rs"]
 status = "planned"
-
-  [[mechanism.copy]]
-  paths = ["apps/dyno/app/src-tauri/src/lib.rs"]
-  symbols = ["item:install_with", "item:adopt_handoff"]
-  kind = "wiring"
-  owner = "dyno"
-  delete_by = "dyno-v1.2.0"
-  note = "paddock-updater's tauri adapter cannot depend on paddock-setup (paddock-setup depends on the updater for the signature check), so each app wires it in itself; what can be shared is (paddock_setup::wiring: the contract, the lock, the folder and handoff_for, which builds the hand-off), and what is left of the copy is the adapter lines: install_with's builder calls (ShellElevator, is_administrator, install_scope, installer_lock) and adopt_handoff. Follow-up: a builder step in paddock-setup behind a feature that links the adapter, so an app calls one function; Pitcrew is the third member and takes that route, not a third copy."
-
-  [[mechanism.copy]]
-  paths = ["apps/pitwall/app/src-tauri/src/lib.rs"]
-  symbols = ["item:install_with", "item:adopt_handoff"]
-  kind = "wiring"
-  owner = "pitwall"
-  delete_by = "pitwall-v1.2.0"
-  note = "The same wiring as Dyno's (B6b). Follow-up as in Dyno's note."
 
 # =====================================================================================================================
 # CI kit: job isolation (ADR 0025, ADR 0022 R1; Rust tooling plan RT-1)
@@ -1158,7 +817,7 @@ adr = "docs/adr/0022-rust-developer-and-ci-tool.md"
   symbols = ["text:boot-volume"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "boot-volume.sh stays for job-tmpdir.sh (sourced), paddock_testkit::boot_volume and Dyno's check-bundle.sh, and `ci boot-volume` is the same rule in Rust (job-tmpdir's rule in process delegates to it); tools/paddock-dev/tests/it/host_steps.rs holds the two equal. The answers of the other host steps are recorded in tools/paddock-dev/tests/golden/host-steps."
+  note = "boot-volume.sh stays for job-tmpdir.sh (sourced), paddock_testkit::boot_volume, and `ci boot-volume` is the same rule in Rust (job-tmpdir's rule in process delegates to it); tools/paddock-dev/tests/it/host_steps.rs holds the two equal. The answers of the other host steps are recorded in tools/paddock-dev/tests/golden/host-steps."
 
 # =====================================================================================================================
 # Environment overrides in a shipped build
@@ -1359,13 +1018,6 @@ canonical = "tools/paddock-dev"
 paths = ["tools/paddock-dev/src/places.rs"]
 status = "built"
 
-  [[mechanism.copy]]
-  paths = [".claude/hooks/lib/paddockpaths.py"]
-  symbols = ["text:worktreeRoot", "text:PADDOCK_DEV_TARGETS", "text:dev_targets_of"]
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "The guard hooks' copy (dev_targets_of, dev_targets, main_checkout): Python, because the hooks run before any binary is built; scripts call `./dev places` instead. .claude/hooks/paddockpaths-parity.test.sh runs both on one table (named, root-level, relative, `..`, blank and whitespace values). Goes when the guards move onto `./dev hook pre-tool-use` (ADR 0083)."
-
 # =====================================================================================================================
 # The npm audit report reader (`npm audit --json` text to advisories, and "did not look" cases)
 # =====================================================================================================================
@@ -1392,7 +1044,7 @@ status = "built"
 id = "reland-rule"
 title = "What a re-land subject is and which `This reverts commit <sha>` line names what it reverts"
 canonical = "tools/paddock-dev"
-paths = ["tools/paddock-dev/src/merge_check/reland.rs", "tools/paddock-dev/src/merge_check/reverted_base.rs"]
+paths = ["tools/paddock-dev/src/trailers.rs"]
 symbols = ["item:is_reland_subject", "item:trailer_targets"]
 status = "built"
 
@@ -1401,7 +1053,35 @@ status = "built"
   symbols = ["item:isRelandSubject", "item:revertsTargets"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The commit-msg hook, `commit-lint --range` and C23 run in Node before any binary is built. One case table, conformance/reland-cases.json, is read by both test suites (the Rust test the_shared_case_table_gives_the_same_answers_as_the_javascript_rule and the c23-commit-lint test 're-land rule'), so a case one side fails is a drift. Goes when commit-lint moves into `./dev` (docs/plans/ci-in-rust.md, WP-9)."
+  note = "Part of the copy `commit-lint` below and goes with it. One case table, conformance/reland-cases.json, is read by both test suites (the Rust test the_shared_case_table_gives_the_same_answers_as_the_javascript_rule and the c23-commit-lint test 're-land rule'), so a case one side fails is a drift."
+
+[[mechanism]]
+id = "commit-lint"
+title = "The rules on a commit message: Conventional Commits, no co-author or AI attribution, a re-land names what it reverts"
+canonical = "tools/paddock-dev"
+paths = ["tools/paddock-dev/src/check/commit_lint.rs"]
+symbols = ["item:lint", "item:messages_in_range", "item:main"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["conformance/src/commit-lint.mjs"]
+  symbols = ["item:lint", "item:messagesInRange", "item:commitLintMain"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "C23 (conformance/src/checks/C23-process.mjs) and `paddock-conformance commit-lint` still read it. The Rust test both_programs_say_the_same_of_every_kind_of_message holds both to the same words. Goes with roadmap 1705."
+
+[[mechanism]]
+id = "doc-blocks"
+title = "The shared doc blocks in the apps' documents: what the text of a block is, how a copy stands against it and how it is written"
+canonical = "tools/paddock-dev"
+paths = ["tools/paddock-dev/src/check/sync/**"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["conformance/src/sync/blocks.mjs", "conformance/src/sync/fill.mjs", "conformance/src/sync/plan.mjs"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "C23 (conformance/src/checks/C23-process.mjs) reads it. The Rust test both_programs_find_and_make_the_same_for_every_app compares both over every app's documents. Goes with roadmap 1705."
 
 [[mechanism]]
 id = "contract-key-twice"
@@ -1437,13 +1117,14 @@ adr = "0022"
     "conformance/src/util/mask-rust.mjs",
     "conformance/src/util/workflows.mjs",
     "conformance/src/util/windows-bash.mjs",
-    "conformance/src/util/version.mjs",
     "conformance/src/util/scope.mjs",
     "conformance/src/util/full-checkout.mjs",
+    "conformance/src/util/keychain-graph.mjs",
+    "conformance/src/checks/C99-no-keychain.mjs",
   ]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The helpers of the JavaScript host, which still runs the checks that have no Rust port (`node conformance/bin/paddock-conformance.mjs`). The checks C39, C53, C120, C123, C131 and C139 have no JavaScript module any more, nor C15, C16, C31, C57 and C112 (C139 on 2026-12-11; C15, C16, C31, C57 and C112 by decision 371, 2026-12-11; C119, C122, C124, C125, C129 and C130 were retired on 2026-11-24, C121 on 2026-11-25): `./dev conformance` runs them (conformance.rust of conformance/paddock.ci.json) and tools/paddock-dev/tests/it holds them to the answers the JavaScript host recorded (tests/fixtures/check). tests/it/check_util.rs, check.rs (the mask) and check_allow_list.rs run both helper sets on the same inputs; the inline waiver and the shell and YAML lexers have no JavaScript copy left. Goes with the engine and the other checks (docs/plans/ci-in-rust.md, WP-10)."
+  note = "The helpers of the JavaScript host, which still runs the checks that have no Rust port (`node conformance/bin/paddock-conformance.mjs`). The checks C39, C53, C120, C123, C131 and C139 have no JavaScript module any more, nor C15, C16, C31, C57 and C112 (C139 on 2026-12-11; C15, C16, C31, C57 and C112 by decision 371, 2026-12-11; C119, C122, C124, C125, C129 and C130 were retired on 2026-11-24, C121 on 2026-11-25): `./dev conformance` runs them (conformance.rust of conformance/paddock.ci.json) and tools/paddock-dev/tests/it holds them to the answers the JavaScript host recorded (tests/fixtures/check). tests/it/check_util.rs, check.rs (the mask) and check_allow_list.rs run both helper sets on the same inputs; the inline waiver and the shell and YAML lexers have no JavaScript copy left. C99 runs on both hosts: `./dev conformance` in the push check and in ci.yml's job `quick`, the JavaScript module in the release workflows (roadmap 1921, until 1706 step 3); tests/it/check_c99.rs holds the two to the same answers without the dependency graph, and their tables of reviewed crates to the same entries. Goes with the engine and the other checks (docs/plans/ci-in-rust.md, WP-10)."
 
 # =====================================================================================================================
 # File identity (which file a path names: device and inode, volume serial and file index)
@@ -1618,14 +1299,6 @@ status = "built"
   note = "C71's own test-region function. Moves to `withoutTestItems`."
 
   [[mechanism.copy]]
-  paths = ["conformance/src/checks/C85-features-register.mjs"]
-  symbols = ["item:rustProduction"]
-  kind = "copy"
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "C85 `rustProduction`: its own test-item blanker. Moves to `withoutTestItems`."
-
-  [[mechanism.copy]]
   paths = ["tools/paddock-dev/src/check/c120.rs"]
   symbols = ["item:TEST_MODULE"]
   kind = "copy"
@@ -1690,13 +1363,6 @@ status = "built"
   note = "a private item-by-item blanker in a test (c199::EXCEPTIONS)."
 
   [[mechanism.copy]]
-  paths = ["ui/projects/paddock-ui/shell/notify/src/cause-codes.spec.ts"]
-  kind = "copy"
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "a private item-by-item blanker in a UI spec, which cannot import conformance (c199::EXCEPTIONS)."
-
-  [[mechanism.copy]]
   paths = ["apps/dyno/scripts/check-wording.mjs"]
   kind = "copy"
   owner = "dyno"
@@ -1730,21 +1396,6 @@ status = "built"
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
   note = "app self-scan: hides 2 files (c199::EXCEPTIONS)."
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/src/commands.rs"]
-  symbols = ["item:production_part"]
-  kind = "copy"
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "app self-scan: `production_part` stops at the first inline test module (not seen by C199: a function, not a landmark text)."
-
-  [[mechanism.copy]]
-  paths = ["apps/debrief/app/src-tauri/tests/it/window_commands.rs"]
-  kind = "copy"
-  owner = "debrief"
-  delete_by = "debrief-v1.2.0"
-  note = "app self-scan (c199::EXCEPTIONS)."
 
   [[mechanism.copy]]
   paths = ["apps/pitwall/crates/pitwall-server/tests/it/privacy.rs"]

@@ -2,6 +2,7 @@
 
 use super::config::{Config, Limits};
 use super::read::Reading;
+use crate::local_sccache::Listening;
 
 /// What a finding says about one resource, worst last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,8 +85,15 @@ fn f(item: Item, level: Level, text: String) -> Finding {
 }
 
 /// The machine limit of the load: the setting, else the one `./dev load` stops at for this core count.
-pub fn load_limit(c: &Config, cores: usize) -> f64 {
-    c.load_warn.unwrap_or_else(|| super::config::machine_load_limit(cores))
+///
+/// # Errors
+/// There is no setting, and how many cores there are is not known.
+pub fn load_limit(c: &Config, cores: &Result<usize, String>) -> Result<f64, String> {
+    match (c.load_warn, cores) {
+        (Some(set), _) => Ok(set),
+        (None, Ok(cores)) => Ok(super::config::machine_load_limit(*cores)),
+        (None, Err(why)) => Err(format!("how many cores this machine has is not known: {why}")),
+    }
 }
 
 /// Judges one reading. Every resource gets a finding, `Ok` ones too, so the status shows what was looked at. Without known limits a figure
@@ -125,10 +133,17 @@ pub fn judge_by(r: &Reading, limits: &Limits) -> Vec<Finding> {
     });
     out.push(match &r.load {
         Err(why) => unread(Item::Load, why),
-        Ok((l1, l5)) => judged(Item::Load, format!("{l1:.1} (1 min), {l5:.1} (5 min) on {} cores", r.cores), &|c| {
-            let limit = load_limit(c, r.cores);
-            (warn_if(*l5 > limit), format!("; the limit is {limit:.1}"))
-        }),
+        Ok((l1, l5)) => {
+            let on = r.cores.as_ref().map_or_else(|_| String::new(), |n| format!(" on {n} cores"));
+            judged(
+                Item::Load,
+                format!("{l1:.1} (1 min), {l5:.1} (5 min){on}"),
+                &|c| match load_limit(c, &r.cores) {
+                    Ok(limit) => (warn_if(*l5 > limit), format!("; the limit is {limit:.1}")),
+                    Err(why) => (Level::NotMeasured, format!("; its limit is not known, because {why}")),
+                },
+            )
+        }
     });
     out.push(match &r.idle_percent {
         Err(why) => unread(Item::Cpu, why),
@@ -170,19 +185,17 @@ pub fn judge_by(r: &Reading, limits: &Limits) -> Vec<Finding> {
             (warn_if(*n < c.open_files_min), format!(" (warns under {})", c.open_files_min))
         }),
     });
-    out.push(f(
-        Item::Sccache,
-        // The wrapper starts the server on the first build: not listening at the start of a job is the normal state.
-        Level::Ok,
-        if r.sccache_listening {
-            format!("a server listens on port {}", r.sccache_port)
-        } else {
-            format!(
-                "no server listens on port {} yet; the wrapper starts one on the first build (`./dev sccache env` sets it up)",
-                r.sccache_port
-            )
-        },
-    ));
+    let port = &r.sccache_port;
+    // The wrapper starts the server on the first build: not listening at the start of a job is the normal state.
+    out.push(match &r.sccache_listening {
+        Listening::NotKnown(why) => unread(Item::Sccache, why),
+        Listening::Yes => f(Item::Sccache, Level::Ok, format!("a server listens on port {port}")),
+        Listening::No => f(
+            Item::Sccache,
+            Level::Ok,
+            format!("no server listens on port {port} yet; the wrapper starts one on the first build (`./dev sccache env` sets it up)"),
+        ),
+    });
     out
 }
 

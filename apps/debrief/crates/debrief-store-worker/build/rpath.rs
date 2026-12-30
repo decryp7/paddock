@@ -5,17 +5,16 @@
 //!
 //! Shared by `build.rs` (which passes them to the linker) and the crate's tests.
 
-/// The app's `productName` (app/src-tauri/tauri.conf.json): Linux packages install resources into
+/// The app's name in its installers: Linux packages install resources into
 /// `/usr/lib/<productName>/`.
 pub const PRODUCT_NAME: &str = "Debrief";
 
 /// The run paths for a Cargo `target_os`, most specific location first:
 ///
-/// - next to the worker (`@executable_path`, `$ORIGIN`): `cargo run`/dev builds, where build-sidecars.mjs copies
-///   the library beside the built worker;
-/// - the installed resource folder `lib/` (tauri.sidecars.conf.json): `Debrief.app/Contents/Resources/lib` from
+/// - next to the worker (`@executable_path`, `$ORIGIN`): a build whose library lies beside the worker;
+/// - the installed resource folder `lib/`: `Debrief.app/Contents/Resources/lib` from
 ///   `Contents/MacOS/`, and `/usr/lib/Debrief/lib` from `/usr/bin/` in the deb and rpm packages (and the AppImage's
-///   `usr/` tree), as Tauri's `resource_dir` resolves them.
+///   `usr/` tree).
 ///
 /// `libduckdb.dylib` is installed as `@rpath/libduckdb.dylib` and `libduckdb.so` has the SONAME `libduckdb.so`
 /// (official 2.0.0 release), so both are found through these paths with no `install_name_tool`/`patchelf` step.

@@ -1,15 +1,13 @@
 # The weekly run of the apps (user decision 892 of 2026-12-22, recorded in the decision register; docs/ci-schedules.md, "Active apps").
-# The nightly tests the foundation and the apps docs/ci-active-apps.toml names; every other app is tested here (the demos have no CI since 23 December 2026; decision 907 of
-# 2026-12-22), once a week, with the nightly's scope (every package on every OS): one call of ci.yml per app, which asks for the app by
-# name (`app`: only that app's legs, whatever the set says). The jobs of ci.yml that run whatever the plan says (`ui` with its steps skipped,
-# the test cache's shadow report, gitleaks, the quick checks) run once per call; they test no app and count for none. Debrief is not a leg of ci.yml: debrief.yml's own
+# The nightly tests the foundation and the apps docs/ci-active-apps.toml names; every other app is tested here (decision 907 of 2026-12-22), once a week, with the nightly's scope (every package on every OS): one call of ci.yml per app, which asks for the app by
+# name (`app`: only that app's legs, whatever the set says). The jobs of ci.yml that run whatever the plan says (the test cache's shadow report, gitleaks, the quick checks) run once per call; they test no app and count for none. Debrief is not a leg of ci.yml: debrief.yml's own
 # schedule is its weekly full run.
 #
 # This file is not nightly.yml on purpose. Every reader of "the newest nightly" (the red-nightly landing hold, the nightly hold,
 # `ci fix-items --nightly` without `--run`, the base search, the streak) reads runs of nightly.yml only, so a weekly run, red or green, is
 # never the newest nightly and never makes a night green or red. A failure here is a fix item of its app, listed with
 # `./dev ci fix-items --weekly` (nightly_hold::latest_weekly: it finds this week's run of this workflow and of debrief.yml, and says not
-# measured, never green, when one gave way to a landing or did not start); it never stops a train.
+# measured, never green, when one gave way to a landing or did not start); it never stops a landing.
 # A run of this workflow is not a complete run of anything a landing or a tag reads: it declares one app's legs and nothing of the foundation.
 #
 # Time: Sunday 20:30 UTC+8. The Windows legs are the ones the Proxmox backup (00:00-04:00) must not meet: they took 59 min one after another
@@ -35,6 +33,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The page of this run: the last job, written first so that its line stands on top of the summary. See run-page.yml.
+  run-page:
+    name: run page
+    needs: [gate, dyno, pitcrew, pitwall, spotter]
+    if: always()
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.gitea/workflows/run-page.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
   gate:
     name: gate (a landing in CI?)
     runs-on: ubuntu-latest
@@ -47,7 +58,7 @@ jobs:
         with:
           persist-credentials: false
       # A scheduled run ends early while a landing is in CI, never twice in a row. The 192 h bound is looked at only when the cron fires, so a week that yields twice means two weeks at most: a test failure that a shared change causes in an inactive app shows up here at worst after two weeks.
-      - id: train
+      - id: landing
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: weekly-apps.yml
@@ -56,11 +67,11 @@ jobs:
       - id: decide
         shell: bash
         env:
-          SKIP: ${{ steps.train.outputs.skip }}
+          SKIP: ${{ steps.landing.outputs.skip }}
         run: |
           if [ "$SKIP" = true ]; then echo "run=false" >> "$GITHUB_OUTPUT"; else echo "run=true" >> "$GITHUB_OUTPUT"; fi
 
-  # One call per app that is a leg of ci.yml (a `cargo` contract); the demos are left out (the move to GPUI, 23 December 2026). Pacenotes and Sighter have no
+  # One call per app that is a leg of ci.yml (a `cargo` contract). Pacenotes and Sighter have no
   # contract yet and plan no leg: a call for them would run nothing and show green (ER-33), so there is none until they have one. tools/paddock-dev/tests/it/contracts.rs fails
   # when an app is missing here, so a new app cannot go unmeasured (ER-33).
   dyno:

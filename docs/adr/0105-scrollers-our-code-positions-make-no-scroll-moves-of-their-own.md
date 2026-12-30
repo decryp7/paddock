@@ -4,6 +4,7 @@
   0.5-1 agent-day. Amended the same day after the review of 8e06ec809: the user narrowed the scope to scrollers whose position our code
   computes (virtual lists, grids and tails); chat and assistant logs keep the browser's anchoring (decision 2). Built on
   `feat/scroller-no-auto-scroll`.
+- Remark of 30 December 2026, proposed: its opt-out and check C138 went with the web part; what stays is in [the table](amendments/web-part-and-tauri-gone-2026-12-30.md) (roadmap 1706).
 - Date: 2026-11-17
 - Related: ER-21 (a class seen twice gets a redesign), ER-22 (share first), ER-33 (a check counts only when its probe can see the thing),
   ER-37 / rule 76 (common practice and cost), ER-41 (new checks start report-only); Debrief ADR 0072 (live-tail grid, scroll ownership).

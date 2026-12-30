@@ -61,8 +61,6 @@ pub enum Needs {
     All,
     /// Apps with a Cargo workspace (`cargo` in `paddock.ci.json`).
     Rust,
-    /// Apps with a UI (`ui` commands or `angularDir`).
-    Ui,
 }
 
 /// One check.
@@ -164,8 +162,7 @@ pub fn conformance_checks(list_json: &str) -> Result<Vec<Check>, String> {
         let needs = match item.get("needs").and_then(Json::as_str) {
             None | Some("all") => Needs::All,
             Some("rust") => Needs::Rust,
-            Some("ui") => Needs::Ui,
-            Some(other) => return Err(format!("check {id}: needs {other:?} is not all, rust or ui")),
+            Some(other) => return Err(format!("check {id}: needs {other:?} is not all or rust")),
         };
         let mut c = Check::new(Kind::Conformance, id, item.get("file").and_then(Json::as_str), 1);
         c.scope = scope;
@@ -193,7 +190,7 @@ const SCRIPT_ROOTS: &[&str] = &["scripts/**", "conformance/**", "apps/*/scripts/
 const SCRIPT_NAMES: &[&str] = &["check-*.mjs", "check-*.sh", "check-*.ps1", "*.test.mjs"];
 
 fn ignored_path(p: &str) -> bool {
-    ["/node_modules/", "/fixtures/", "/vendor/", "/target/", "/spikes/"]
+    ["/node_modules/", "/fixtures/", "/vendor/", "/target/"]
         .iter()
         .any(|x| p.contains(x))
         || p.starts_with("node_modules/")
@@ -215,6 +212,18 @@ pub fn script_checks(tree: &dyn Tree) -> Vec<Check> {
         .collect()
 }
 
+/// Every tracked `package.json` that is no JSON, with why: which scripts it has is not known, and the readers of this module, of the
+/// docs and of the gating find none in it.
+pub fn unread_packages(tree: &dyn Tree) -> Vec<(String, String)> {
+    let packages = tree
+        .files()
+        .iter()
+        .filter(|p| (p.as_str() == "package.json" || p.ends_with("/package.json")) && !ignored_path(p));
+    packages
+        .filter_map(|p| Some((p.clone(), serde_json::from_str::<Json>(&tree.read(p)?).err()?.to_string())))
+        .collect()
+}
+
 /// `check*`, `test*` and `lint*` scripts of every tracked `package.json`.
 pub fn npm_checks(tree: &dyn Tree) -> Vec<Check> {
     let mut out = Vec::new();
@@ -224,6 +233,7 @@ pub fn npm_checks(tree: &dyn Tree) -> Vec<Check> {
         .filter(|p| (p.as_str() == "package.json" || p.ends_with("/package.json")) && !ignored_path(p))
     {
         let Some(text) = tree.read(p) else { continue };
+        // conformance: dropped-error — `unread_packages` names it
         let Ok(json) = serde_json::from_str::<Json>(&text) else { continue };
         let dir = p.strip_suffix("/package.json").unwrap_or("root");
         if let Some(scripts) = json.get("scripts").and_then(Json::as_object) {

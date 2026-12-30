@@ -21,7 +21,7 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
         &args,
         io.out,
         io.err,
-        &|k| std::env::var(k).ok(),
+        &crate::process_env::var,
         crate::ci_runs::role::on_main_env(),
     ))
 }

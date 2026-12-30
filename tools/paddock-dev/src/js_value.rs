@@ -1,5 +1,6 @@
 //! How JavaScript reads and prints numbers, for the ports of scripts whose output a test compares byte for byte with the script's
 //! (user decision 379): `Number(text)`, `toFixed(2)` and a number in a template string.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 /// JavaScript's `Number(text)` for the cases a coverage file or a command line holds: surrounding white space is ignored, empty is 0,
 /// anything that is not a decimal number is NaN.

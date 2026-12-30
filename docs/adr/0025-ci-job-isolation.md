@@ -111,9 +111,11 @@ Two kinds of per-host state, one mechanism, declared lists:
    every acquire and release: the folders of idle slots above `PADDOCK_CI_KEEP_SLOTS` (default `PADDOCK_CI_SLOTS`, the pool
    maximum; jobs take the lowest free slot, so higher slots exist only after that many ran at once), and folders no job
    asked for in `PADDOCK_CI_ORPHAN_DAYS` (14; `path` renews a folder's time stamp, so folders no workflow names any more,
-   and old-layout folders nobody took over, age out). At acquire, a **free-disk floor** (`PADDOCK_CI_MIN_FREE_GB`, 30;
-   ER-24): below it, idle slots' folders go from the highest slot down; if that is not enough the job fails with what to
-   do. sccache's per-slot cap is the host budget divided by the slots (`PADDOCK_CI_SCCACHE_GB` 40 / 4 = 10 GB); build
+   and old-layout folders nobody took over, age out). At acquire, below the free disk that a job needs
+   (`PADDOCK_DISK_REFUSE_GIB`, 50 GiB; ER-24), idle slots' folders go from the highest slot down, and last those of the job's own slot,
+   which the next job of its kind would get again; if that is not enough, `./dev disk check` refuses the job and says what to do. (Until 28 December 2026 idle slots were emptied below 30 GB only,
+   a level of its own, so between the two every job was refused and nothing went: roadmap 1714.)
+   Each folder is renamed into `<ci home>/.going/s<n>` and deleted there, so a sweep that is stopped leaves no half folder under a name that a build uses; the slot's next sweep takes the rest. sccache's per-slot cap is the host budget divided by the slots (`PADDOCK_CI_SCCACHE_GB` 40 / 4 = 10 GB); build
    folders are capped by `prune-build-folder` (20 GB). The first job in `s1` renames a kept folder of the old unslotted
    layout to its `-s1` name (warm, no second copy).
 7. **Host-wide state outside the CI home is per job too.** The Tart VM smoke takes a host-wide VM slot (the same Rust lock

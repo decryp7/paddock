@@ -8,7 +8,7 @@ pub const ORDER: u32 = 440;
 /// `ci verdict` compares. ci.yml's plan prints its own (`dev plan --ci`).
 #[derive(clap::Args)]
 pub(crate) struct Args {
-    /// The workflow file whose plan job declares the scope (`debrief.yml`, `dyno-release.yml`).
+    /// The workflow file whose plan job declares the scope (`debrief.yml`).
     #[arg(long)]
     workflow: String,
     /// The app the workflow gates.
@@ -17,7 +17,7 @@ pub(crate) struct Args {
     /// Whether the run has the workflow's full scope (`true` or `false`: a tag, a push to main, a dispatch with its full input).
     #[arg(long)]
     full: String,
-    /// Whether the plan ran its jobs at all (`true` or `false`; a schedule skipped for a train or an unchanged main ran none).
+    /// Whether the plan ran its jobs at all (`true` or `false`; a schedule skipped for a landing or an unchanged main ran none).
     #[arg(long, default_value = "true")]
     run: String,
     /// The `since_run` input of a rerun of failures (empty: not a rerun).
@@ -67,11 +67,11 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         &engines,
     );
     // The active apps (crate::active_apps): an inactive app's run names it, so its verdict never reads as the app's (`--app`).
-    let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let root = crate::repo_root::here()?;
     let expected = scope_expected(&root, &a.workflow, &a.legs)?;
     let d = d.with_expected(expected);
     let set = crate::active_apps::ActiveApps::load(&root).map_err(CliError::failure)?;
-    let env = |k: &str| std::env::var(k).ok();
+    let env = crate::process_env::var;
     let tag = env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"));
     let d = if !crate::active_apps::own_full_run(&env) && !tag && !set.active.contains(&a.app) {
         d.with_inactive([a.app.clone()].into())

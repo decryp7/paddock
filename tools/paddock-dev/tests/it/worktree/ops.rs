@@ -1443,6 +1443,38 @@ fn add_warns_for_unlanded_commits_and_for_the_same_topic_and_is_silent_otherwise
     assert!(!c.err.contains("overlap"), "{}", c.err);
 }
 
+/// Whether something has the name can't be looked at (a file stands where the folder around it should be, for root too): nothing is made.
+#[cfg(unix)]
+#[test]
+fn add_makes_nothing_where_it_cannot_look() {
+    let fx = Fixture::new();
+    let file = fx.root.join("a-file");
+    std::fs::write(&file, "x").unwrap();
+    let look = file.join("w1").symlink_metadata();
+    assert!(look.is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound), "the look fails here");
+    let r = fx.dev(&[
+        "worktree",
+        "add",
+        "w1",
+        "--base",
+        "origin/main",
+        "--owner",
+        "a:b",
+        "--root",
+        p(&file),
+    ]);
+    assert_ne!(r.code, 0, "{}", r.json);
+    assert!(
+        r.err.contains("already exists is not known") && r.err.contains("--root"),
+        "{}",
+        r.err
+    );
+    assert!(
+        !fx.git_ok(&fx.primary, &["rev-parse", "--verify", "-q", "refs/heads/w1"]),
+        "no branch either"
+    );
+}
+
 #[test]
 fn add_ignores_an_unlocked_worktree() {
     let fx = Fixture::new();

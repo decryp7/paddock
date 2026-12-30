@@ -8,6 +8,7 @@
 //!
 //! Fail closed: a lock that is missing on either side or cannot be read gives `None`, and the planner then treats the lockfile as a
 //! change that reaches the whole workspace, as before.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use std::collections::{BTreeMap, BTreeSet};
 

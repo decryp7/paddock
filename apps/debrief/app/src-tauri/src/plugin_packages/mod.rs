@@ -3,12 +3,11 @@
 //! trusted publisher keys). The package format, verification and the install folder are `debrief-plugin-package` and
 //! `debrief_plugin_host::installed`; this module is the edge: it checks the webview's arguments (paths only from
 //! grants), keeps the run's state and converts errors.
-//!
-//! Wire contract: `app/src/app/core/generated/plugins.ts` (re-exported by `api.types.ts`).
 
-mod commands;
+use crate::app::App;
+pub mod commands;
 pub mod dto;
-mod trust_section;
+pub mod trust_section;
 
 pub use commands::*;
 pub use trust_section::TrustSection;
@@ -102,9 +101,8 @@ impl Installed {
 }
 
 /// Registers the "Plugin trust" settings section, which keeps [`Installed::trust`].
-pub fn init<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    use tauri::Manager;
-    let Some(state) = app.try_state::<crate::AppState>() else { return };
+pub fn init(app: &App) {
+    let state = app.state::<crate::AppState>();
     let section = TrustSection {
         trust: state.installed.trust.clone(),
     };

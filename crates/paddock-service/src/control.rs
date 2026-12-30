@@ -2,8 +2,7 @@
 //! lock, runs every slow step on its own thread (rule 10: a command returns at once and the outcome arrives as a
 //! [`ServiceUpdate`]), answers status from the last look while a repair holds the manager, keeps `paddock-health`'s
 //! entry current ([`ServiceStatus::health`]) and is the health registry's repair (rule 19: it is the OS registration,
-//! never the service). No Tauri here: the adapter (`tauri` feature) only turns its calls into commands and its updates
-//! into events, so everything is tested without a runtime.
+//! never the service).
 
 use crate::error::ServiceError;
 use crate::manager::{Manager, Started};
@@ -19,7 +18,6 @@ use std::time::Duration;
 
 /// Why a service command was refused or failed. On the wire `{ code, message, retryable }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceCommandError {
     /// What kind.
@@ -32,7 +30,6 @@ pub struct ServiceCommandError {
 
 /// The kinds of [`ServiceCommandError`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum ServiceErrorCode {
     /// The app has no background service set up.
@@ -85,7 +82,6 @@ impl ServiceCommandError {
 
 /// What every window hears after the service changed (a repair's step or end, a status look).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceUpdate {
     /// The service now.
@@ -103,7 +99,7 @@ pub enum Request {
     Install,
 }
 
-/// Where updates go (the adapter emits them to every window).
+/// Where updates go (the app shows them in its windows).
 pub type Emit = Arc<dyn Fn(&ServiceUpdate) + Send + Sync>;
 
 /// The app's background service, shared by its commands, its health entry and the start-up checks.
@@ -192,7 +188,7 @@ impl ServiceControl {
     }
 
     /// The service now. While a repair holds the manager, the last look with the repair's live progress (bounded: the
-    /// OS is never asked while it works). Blocking (bounded helper calls): call it off the IPC thread.
+    /// OS is never asked while it works). Blocking (bounded helper calls): never on the main thread.
     pub fn status(&self) -> Option<ServiceStatus> {
         match self.manager.try_lock() {
             Ok(mut m) => {
@@ -330,7 +326,7 @@ impl ServiceControl {
             .code("service.switchOn"));
         }
         self.run(Request::Repair).map(drop).map_err(|e| {
-            // Literal codes, so the cause-code scan (cause-codes.spec.ts) sees both.
+            // Literal codes, so a search for a code finds both.
             if matches!(e, ServiceError::Busy) {
                 Cause::new(e.to_string()).code("service.busy")
             } else {

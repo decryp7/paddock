@@ -1,4 +1,4 @@
-// ci-runs-reader: the real adapters of ./dev ci rule54: it waits for and reads the runs it dispatched on its throwaway ref (the verdict of a train is ./dev ci verdict)
+// ci-runs-reader: the real adapters of ./dev ci rule54: it waits for and reads the runs it dispatched on its throwaway ref (the verdict of a landing is ./dev ci verdict)
 //! The real world of `ci rule54`: the throwaway ref made and pushed in the tool's own clone, and the Gitea Actions API behind
 //! [`super::Ports`]. No decision lives here; they are in the parent module.
 
@@ -6,10 +6,10 @@ use super::{Ports, Register, Row, Rule54Args, Target, Waited, execute, exit_of, 
 use crate::active_apps::{ActiveApps, FILE as ACTIVE_FILE};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::dispatch;
+use crate::ci_runs::held_dispatch::{HeldDispatch, Posted, post_held};
+use crate::ci_runs::tool_clone::{Child, ToolClone};
 use crate::http::Http;
-use crate::queue::ports::Sent;
-use crate::queue::real::{Child, GitTrain, HeldDispatch, dispatch_held};
-use crate::wait::{CurlHttp, Outcome, Poll, Probe, wait_for};
+use crate::wait::{Clock, CurlHttp, Outcome, Poll, Probe, Until, wait_for};
 use paddock_cli::{CliError, Exit, Report};
 use serde_json::json;
 use std::path::Path;
@@ -17,10 +17,6 @@ use std::time::Duration;
 
 /// How often a run is looked at while it runs.
 const INTERVAL: Duration = Duration::from_secs(30);
-
-/// How long a rerun may take to show its next attempt: the server answers within seconds, so this only ends a hang.
-// clock: matter — the answer is then that it is not known whether the rerun started
-const RERUN_START_MAX: Duration = Duration::from_secs(120);
 
 /// The text of `docs/ci-active-apps.toml` with `apps` active, everything else as `original` has it. Written whole from the parsed
 /// fields (JSON strings are valid TOML basic strings) and read back through the one accessor before it is used (ER-42, ER-33).
@@ -46,7 +42,7 @@ pub fn active_text(original: &str, apps: &[String]) -> Result<String, String> {
 }
 
 /// Runs git in the clone with `input` on standard input (a blob or a tree listing), bounded.
-fn git_input(g: &GitTrain, args: &[&str], input: Vec<u8>) -> Result<String, String> {
+fn git_input(g: &ToolClone, args: &[&str], input: Vec<u8>) -> Result<String, String> {
     let mut cmd = g.command(None, Child::Local);
     cmd.args(args);
     let out = paddock_proc::run_bounded_with_input(cmd, input, g.limits).map_err(|e| format!("cannot run git: {e}"))?;
@@ -60,7 +56,7 @@ fn git_input(g: &GitTrain, args: &[&str], input: Vec<u8>) -> Result<String, Stri
     Ok(out.stdout().text()?.trim().to_string())
 }
 
-fn git(g: &GitTrain, kind: Child, args: &[&str]) -> Result<String, String> {
+fn git(g: &ToolClone, kind: Child, args: &[&str]) -> Result<String, String> {
     let (ok, out) = g.run_git(kind, args)?;
     if ok {
         Ok(out.trim().to_string())
@@ -94,8 +90,8 @@ fn replace_entry(entries: &str, name: &str, sha: &str) -> Result<String, String>
 
 /// The tree of `treeish` (a commit or a tree) with `apps` active in its `docs/ci-active-apps.toml`: the one place that rewrites the
 /// file ([`active_text`]). Written through git's own object commands in the clone; nothing is checked out. A trial of a member that
-/// reaches inactive apps (user decision 306) and the throwaway of a train both make their tree here (ER-22).
-pub fn active_tree(g: &GitTrain, treeish: &str, apps: &[String]) -> Result<String, String> {
+/// reaches inactive apps (user decision 306) and the throwaway of a landing both make their tree here (ER-22).
+pub fn active_tree(g: &ToolClone, treeish: &str, apps: &[String]) -> Result<String, String> {
     let (dir, file) = ACTIVE_FILE.rsplit_once('/').ok_or("the active-apps file has no folder")?;
     let original = git(g, Child::Local, &["cat-file", "blob", &format!("{treeish}:{ACTIVE_FILE}")])?;
     let text = active_text(&original, apps)?;
@@ -110,9 +106,9 @@ pub fn active_tree(g: &GitTrain, treeish: &str, apps: &[String]) -> Result<Strin
 /// commit is the same for the same tip and apps (the tip's own commit date, the clone's fixed identity), and the push is a plain one,
 /// never forced: a throwaway ref that exists at another commit is not moved, it is refused (user decision 305). Returns the commit.
 /// The clone's lock is held by the caller's `g`.
-pub fn make_throwaway(g: &GitTrain, train: &str, tip: &str, git_ref: &str, apps: &[String]) -> Result<String, String> {
+pub fn make_throwaway(g: &ToolClone, train: &str, tip: &str, git_ref: &str, apps: &[String]) -> Result<String, String> {
     let root = active_tree(g, tip, apps)?;
-    // tool-merge: one parent, not a merge (the train tip plus the active-apps switch).
+    // tool-merge: one parent, not a merge (the tip plus the active-apps switch).
     let message = crate::trailers::with_block(
         &format!(
             "chore: rule 54 throwaway of {} ({}): {} active",
@@ -135,7 +131,7 @@ pub fn make_throwaway(g: &GitTrain, train: &str, tip: &str, git_ref: &str, apps:
     let target = format!("refs/heads/{git_ref}");
     g.push(&[], &head, &target).map_err(|said| {
         format!(
-            "{git_ref} was not pushed ({}): a throwaway ref that already exists at another commit is never moved. Next step: delete it (`git push origin --delete {git_ref}`) if it is yours, or run again on the new train tip",
+            "{git_ref} was not pushed ({}): a throwaway ref that already exists at another commit is never moved. Next step: delete it (`git push origin --delete {git_ref}`) if it is yours, or run again on the branch's new head",
             said.trim()
         )
     })?;
@@ -151,16 +147,15 @@ struct AttemptProbe<'a, 'b> {
 
 impl Probe for AttemptProbe<'_, '_> {
     fn policy(&self) -> crate::wait::Policy {
-        crate::wait::Policy::count()
+        crate::wait::Policy::soon()
     }
     fn describe(&self) -> String {
         format!("run {} to start attempt {}", self.run, self.after + 1)
     }
     fn poll(&mut self) -> Result<Poll, String> {
-        let r = self
-            .client
-            .run(self.run)?
-            .ok_or_else(|| format!("the server has no run {}", self.run))?;
+        let Some(r) = self.client.run(self.run)? else {
+            return Ok(Poll::Failed(format!("the server has no run {}", self.run)));
+        };
         Ok(if r.run_attempt > self.after {
             Poll::Done(format!("attempt {}", r.run_attempt))
         } else {
@@ -187,10 +182,10 @@ pub struct HttpPorts<'a> {
     pub token: &'a str,
     /// The checkout whose workflow files are read.
     pub root: &'a Path,
-    /// The longest one wait takes.
-    pub max: Duration,
-    /// When the command started (monotonic): the wait phase's one deadline is counted from it.
-    pub started: std::time::Instant,
+    /// The command's clock and its one last moment, for every dispatch, search, wait and rerun.
+    pub clock: &'a mut dyn Clock,
+    /// See `clock`.
+    pub until: Until,
     /// The state folder and the tip whose running record names each dispatched run ([`super::record::dispatched`]).
     pub record: Option<(&'a Path, &'a str)>,
 }
@@ -207,7 +202,7 @@ impl Ports for HttpPorts<'_> {
         }
     }
 
-    fn dispatch(&mut self, t: &Target, git_ref: &str, gates: bool) -> Sent {
+    fn dispatch(&mut self, t: &Target, git_ref: &str, gates: bool) -> Posted {
         let d = HeldDispatch {
             target: dispatch::Target {
                 server: self.server,
@@ -216,31 +211,43 @@ impl Ports for HttpPorts<'_> {
             },
             root: self.root,
             git_ref,
-            max_wait: self.max,
-            find_max: dispatch::FIND_MAX,
-            find_interval: dispatch::FIND_INTERVAL,
+            until: self.until,
         };
         let inputs = crate::ci_runs::rule54::dispatch_inputs(t, gates);
-        let mut clock = dispatch::system_clock();
         let mut reach = crate::health::CurlReach;
         let mut health = crate::health::Health::new(crate::health::real_services(self.server, "rule54", false), &mut reach);
-        match dispatch_held(
+        match post_held(
             self.http,
             &d,
             &t.workflow,
             &inputs,
-            &mut clock,
+            self.clock,
             Some(&mut health),
             &mut std::io::stderr(),
         ) {
-            Ok(sent) => sent,
-            Err(e) => Sent::Refused { why: e, measured: false },
+            Ok(posted) => posted,
+            Err(e) => Posted::Refused { why: e, measured: false },
         }
+    }
+
+    fn find(&mut self, wanted: &[dispatch::Token], enough: dispatch::Enough) -> Result<dispatch::FoundRuns, String> {
+        let target = dispatch::Target {
+            server: self.server,
+            repo: self.repo,
+            token: self.token,
+        };
+        let until = match enough {
+            // So that a run that nobody finds holds up no other.
+            dispatch::Enough::All => self.until.sooner(self.clock, crate::wait::UNUSUAL_AFTER),
+            dispatch::Enough::One => self.until,
+        };
+        dispatch::find_runs(self.http, &target, wanted, enough, self.clock, until, &mut std::io::stderr())
     }
 
     fn wait(&mut self, run: u64, within: Duration) -> Waited {
         let mut probe = crate::wait::CiRunProbe::new(self.http, self.server, self.repo, run, self.token.to_string());
-        match wait_for(&mut probe, &mut dispatch::system_clock(), within, INTERVAL, &mut std::io::stderr()) {
+        let until = self.until.sooner(self.clock, within).on_clock();
+        match wait_for(&mut probe, self.clock, until, INTERVAL, &mut std::io::stderr()) {
             // A run that finished badly is read by `read`; only a wait that did not see it finish is unfinished.
             Outcome::Done { .. } | Outcome::Failed { .. } => Waited::Finished,
             Outcome::TimedOut { last, max } => Waited::Unfinished(format!("{last} after {} (--max)", crate::wait::fmt_duration(max))),
@@ -249,7 +256,7 @@ impl Ports for HttpPorts<'_> {
     }
 
     fn elapsed(&mut self) -> Duration {
-        self.started.elapsed()
+        self.clock.elapsed()
     }
 
     fn read(&mut self, run: u64) -> Result<super::RunRead, String> {
@@ -257,12 +264,22 @@ impl Ports for HttpPorts<'_> {
     }
 
     fn rerun_failed(&mut self, run: u64, after_attempt: u64, job: Option<u64>) -> Result<(), String> {
-        rerun_failed_jobs(self.http, self.server, self.repo, self.token, run, after_attempt, job)
+        rerun_failed_jobs(
+            self.http,
+            self.server,
+            self.repo,
+            self.token,
+            run,
+            after_attempt,
+            job,
+            self.clock,
+            self.until,
+        )
     }
 }
 
 /// Reruns the failed jobs of `run` (or `job` alone) through the run's own rerun URL, and returns once the server shows the next attempt
-/// (at most [`RERUN_START_MAX`]). The one rerun of an infra fault, shared by `ci rule54` and `./dev land` (ER-22): only this run's own
+/// (at most until the caller's last moment). The one rerun of an infra fault, shared by `ci rule54` and `./dev land` (ER-22): only this run's own
 /// URL on the configured server is posted to (ER-51: the handle, never "the newest run").
 #[allow(clippy::too_many_arguments)]
 pub fn rerun_failed_jobs(
@@ -273,27 +290,32 @@ pub fn rerun_failed_jobs(
     run: u64,
     after_attempt: u64,
     job: Option<u64>,
+    clock: &mut dyn Clock,
+    until: Until,
 ) -> Result<(), String> {
     let url = super::super::rerun_url(server, repo, run, job);
-    http.post_json(&url, token, &json!({}))?;
+    // An answer that got lost: the next attempt shows whether it was asked for, and nothing is asked for twice.
+    let (until, doubt) = match http.post_json(&url, token, &json!({})) {
+        Ok(_) => (until, None),
+        Err(why) if crate::wait::surely_not_done(&why) => return Err(why),
+        Err(why) => (until.sooner(clock, crate::wait::UNUSUAL_AFTER), Some(why)),
+    };
+    let begun = clock.elapsed();
     let mut client = Client::new(http, server, repo, token);
     let mut probe = AttemptProbe {
         client: &mut client,
         run,
         after: after_attempt,
     };
-    match wait_for(
-        &mut probe,
-        &mut dispatch::system_clock(),
-        RERUN_START_MAX,
-        Duration::from_secs(5),
-        &mut std::io::stderr(),
-    ) {
+    match wait_for(&mut probe, clock, until.on_clock(), dispatch::FIND_INTERVAL, &mut std::io::stderr()) {
         Outcome::Done { .. } => Ok(()),
         Outcome::Failed { detail, .. } => Err(detail),
         Outcome::TimedOut { last, .. } => Err(format!(
-            "whether the rerun started is not known, the server did not show it within {}: {last}",
-            crate::wait::fmt_duration(RERUN_START_MAX)
+            "whether the rerun started is not known, the server did not show it within {}: {last}{}",
+            crate::wait::fmt_duration(clock.elapsed().saturating_sub(begun)),
+            doubt
+                .map(|why| format!(" (the answer to asking for it got lost: {why})"))
+                .unwrap_or_default()
         )),
         Outcome::Broken { error, .. } => Err(error),
     }
@@ -313,21 +335,26 @@ pub fn run(
     skipped: Vec<Row>,
     plan: &str,
 ) -> Result<Report, CliError> {
-    let token = super::super::token_from(std::env::var("GITEA_TOKEN").ok())
-        .map_err(|e| e.with_hint("The dispatch needs a token that can write Actions and push the throwaway ref."))?;
-    let scratch = crate::places::trial_dir(root, a.trial_dir.as_deref(), &|k| std::env::var(k).ok())?;
+    let mut begun = crate::wait::begin(max);
+    let token = super::super::token_that_can(crate::process_env::var("GITEA_TOKEN"), "write Actions and push the throwaway ref")?;
+    let scratch = crate::places::trial_dir(
+        crate::kept_names::For::Kept(crate::kept_names::Kept::TrialClone),
+        root,
+        a.trial_dir.as_deref(),
+        &crate::process_env::var,
+    )?;
     let url = format!("{}/{}.git", a.server.trim_end_matches('/'), a.repo);
     let fail = |why: String| {
         eprintln!("::error::rule54: {why}");
-        CliError::failure(why).with_hint("Check GITEA_TOKEN's write scope, that the train is pushed to origin, and the network.")
+        CliError::failure(why).with_hint("Check GITEA_TOKEN's write scope, that the branch is pushed to origin, and the network.")
     };
-    let state = crate::git::state_dir(root);
+    let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root);
     // One lock per tip for the whole run (ER-51): a second run on this tip is refused, and the record has one writer.
     let _held = super::record::lock(&state, tip).map_err(fail)?;
     let apps: Vec<String> = targets.iter().map(|t| t.app.clone()).collect();
     super::record::start(&state, tip, &apps).map_err(fail)?;
-    let mut g = GitTrain::open_at_most(&url, &scratch, Some(token.clone()), max).map_err(fail)?;
-    let train_branch = a.train.strip_prefix("origin/").unwrap_or(&a.train);
+    let mut g = ToolClone::open_at_most(&url, &scratch, Some(token.clone()), max).map_err(|e| fail(e.to_string()))?;
+    let branch = a.train.strip_prefix("origin/").unwrap_or(&a.train);
     git(
         &g,
         Child::Authed,
@@ -336,33 +363,32 @@ pub fn run(
             "--quiet",
             "--no-tags",
             "origin",
-            &format!("+refs/heads/{train_branch}:refs/remotes/origin/{train_branch}"),
+            &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"),
         ],
     )
     .map_err(fail)?;
     let origin_tip = g
         .asked(Child::Local, |run| {
-            crate::git_ask::known_commit(run, &format!("refs/remotes/origin/{train_branch}"))
+            crate::git_ask::known_commit(run, &format!("refs/remotes/origin/{branch}"))
         })
         .map_err(fail)?;
     if origin_tip != tip {
         return Err(fail(format!(
-            "origin/{train_branch} is {origin_tip}, not the local tip {tip}: push the train (or fetch) so the throwaway sits on the commit that lands"
+            "origin/{branch} is {origin_tip}, not the local tip {tip}: push the branch (or fetch) so the throwaway sits on the commit that lands"
         )));
     }
     let head = make_throwaway(&g, &a.train, tip, git_ref, &apps).map_err(fail)?;
     // The clone is done with: the dispatches below wait for runners and another agent's trial must not wait behind them (ER-43).
     g.release_clone();
     eprintln!("rule54: pushed {git_ref} at {}", head.get(..9).unwrap_or(&head));
-    let mut http = CurlHttp;
     let mut ports = HttpPorts {
-        http: &mut http,
+        http: &mut begun.http,
         server: &a.server,
         repo: &a.repo,
         token: &token,
         root,
-        max,
-        started: std::time::Instant::now(),
+        clock: &mut begun.clock,
+        until: begun.until,
         record: Some((&state, tip)),
     };
     let mut rows = execute(targets, git_ref, gates, max, &mut ports, register, &mut std::io::stderr());
@@ -384,7 +410,7 @@ pub fn run(
     data["exit"] = json!(exit.code());
     if exit != Exit::Ok {
         eprintln!(
-            "::error::rule54: {} app(s) are not green; see the lines above. Next: fix what the red job's first error says on the train, or record the user's decision in {}",
+            "::error::rule54: {} app(s) are not green; see the lines above. Next: fix what the red job's first error says on the branch, or record the user's decision in {}",
             rows.iter()
                 .filter(|r| !matches!(
                     r.verdict,
@@ -404,7 +430,7 @@ pub fn finished(server: &str, repo: &str, register: Result<&Register, &String>, 
     let mut row = Row::new(&t.app, Some(&t.workflow), super::Verdict::NotMeasured(String::new()));
     row.run = Some(run);
     row.gates = gates;
-    row.verdict = match (super::super::token_from(std::env::var("GITEA_TOKEN").ok()), register) {
+    row.verdict = match (super::super::token_from(crate::process_env::var("GITEA_TOKEN")), register) {
         (Err(e), _) => super::Verdict::NotMeasured(format!("run {run} not read: {}", e.message)),
         (_, Err(e)) => super::Verdict::NotMeasured(format!("run {run} not judged: the rule 54 register cannot be read ({e})")),
         (Ok(token), Ok(register)) => match read_run(&mut Client::new(&mut CurlHttp, server, repo, &token), run) {

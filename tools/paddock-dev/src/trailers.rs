@@ -1,21 +1,19 @@
-//! The reasons a merge message can give for a deliberate drop (ADR 0089: a reason is data, never prose the check guesses at).
+//! What a commit message says to our tools: the reasons a merge message can give for a deliberate drop (ADR 0089: a reason is data, never prose the check guesses at).
 //!
 //! - `Tests-removed: <test name>: <reason>`
 //! - `Hunks-dropped: <path>: <reason>` (a folder with a trailing slash covers the files under it)
 //! - `Reverted: <path>: <reason>` (answers a backwards finding; `Hunks-dropped` does too)
 //!
-//! and the facts `./dev merge member` writes into a train merge it makes (a user decision of 2026-11-27: readers had parsed
+//! and the facts a tool writes into a merge it makes (a user decision of 2026-11-27: readers had parsed
 //! the free-text merge subject, and that needed three fix rounds):
 //!
 //! - `Paddock-Member: <member branch>`, `Paddock-Sync-Ref: sync/<member>/<short sha>` (a sync ref was merged), `Paddock-Sync-Sha:
 //!   <full sha of the member commit>` and `Paddock-Reland: <revert sha>` (one per re-landed revert).
 //!
-//! [`merge_member`] is the ONE reader of them: every reader of a train merge (the sync-member own-revert logic, the trial reader,
-//! the stale-base check, `--write-reverted`) calls it. The trailers come from git's own parser (`%(trailers:only,unfold)` in the
+//! [`merge_member`] is the ONE reader of them: every reader of such a merge calls it. The trailers come from git's own parser (`%(trailers:only,unfold)` in the
 //! `--format` of the call that reads the commit, [`TRAILERS_FORMAT`], so no process is started for them and no regex reads the text);
 //! only a merge made by hand, without them, falls back to the old reading of its subject.
-
-use crate::git::short;
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 /// The `--format` placeholder that gives a commit's trailer block, as git's own parser reads it: `Key: value` lines of the last
 /// paragraph when it is a trailer block, unfolded; empty when there is none.
@@ -31,6 +29,33 @@ pub const RELAND: &str = "Paddock-Reland";
 
 /// `Paddock-Trial-Activate`: the apps a trial merge switches on in `docs/ci-active-apps.toml` (user decision 306).
 pub const TRIAL_ACTIVATE: &str = "Paddock-Trial-Activate";
+
+/// Whether a subject says the commit re-applies work (any case): `revert: reapply ...` (scope and `!` allowed), git's `Reapply "..."`, or the default
+/// subject of `git revert` of a revert, `Revert "Revert ..."` (what a refused author is told to run).
+pub fn is_reland_subject(subject: &str) -> bool {
+    let s = subject.trim().to_ascii_lowercase();
+    if s.starts_with("reapply \"") || s.starts_with("revert \"revert ") {
+        return true;
+    }
+    // `revert: reapply ...`, with an optional `(scope)` and `!` (what conformance/src/commit-lint.mjs accepts).
+    let Some(mut rest) = s.strip_prefix("revert") else { return false };
+    if let Some(scoped) = rest.strip_prefix('(') {
+        let Some((_, after)) = scoped.split_once(')') else { return false };
+        rest = after;
+    }
+    rest.strip_prefix('!').unwrap_or(rest).starts_with(": reapply")
+}
+
+/// The commit names a message reverts, from git's own line `This reverts commit <hex>` (7 to 64 hex digits, as written).
+pub fn trailer_targets(message: &str) -> Vec<String> {
+    const KEY: &str = "This reverts commit ";
+    message
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix(KEY))
+        .map(|rest| rest.chars().take_while(char::is_ascii_hexdigit).collect::<String>())
+        .filter(|h| (7..=64).contains(&h.len()))
+        .collect()
+}
 
 /// The apps the commit message's `Paddock-Trial-Activate` trailers name (comma separated), read as every other trailer is.
 pub fn trial_activated(message: &str) -> Vec<String> {
@@ -68,7 +93,7 @@ fn values<'t>(trailers: &'t str, key: &str) -> impl Iterator<Item = &'t str> {
 }
 
 /// The member of a train merge: the trailers first (`trailers` is the output of [`TRAILERS_FORMAT`] for the merge commit), the old
-/// reading of the merge `subject` only when `Paddock-Member` is missing (a merge made by hand, or before `merge member`).
+/// reading of the merge `subject` only when `Paddock-Member` is missing (a merge made by hand).
 pub fn merge_member(subject: &str, trailers: &str) -> MergeMember {
     let from = values(trailers, MEMBER).next();
     MergeMember {
@@ -84,26 +109,10 @@ pub fn merge_member(subject: &str, trailers: &str) -> MergeMember {
     }
 }
 
-/// The scratch ref the sync tip is pushed to for the trial: `sync/<member>/<short sha of the synced commit>`. A new commit is a new
-/// ref, so no push replaces one. `merge check --gates` finds the trial by the same name ([`crate::merge_check`]'s member trial).
-pub fn sync_ref(member: &str, synced_sha: &str) -> String {
-    format!("sync/{member}/{}", short(synced_sha))
-}
-
-/// `sync/<member>/<sha>` as `(member, sha)`: a last component of 7 to 40 hex digits (a short sha as git prints it, up to a full one;
-/// [`sync_ref`] writes nine). A flat `sync/<member>` (no sha) is `None`.
+/// `sync/<member>/<sha>` as `(member, sha)`: a last component of 7 to 40 hex digits (a short sha as git prints it, up to a full one). A flat `sync/<member>` (no sha) is `None`.
 pub fn split_sync_ref(reference: &str) -> Option<(&str, &str)> {
     let (member, sha) = reference.strip_prefix("sync/")?.rsplit_once('/')?;
     ((7..=40).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit()) && !member.is_empty()).then_some((member, sha))
-}
-
-/// Whether `arg` (a branch, with or without `origin/`) is in the `sync/` namespace but is not `sync/<member>/<sha>`: a flat
-/// `sync/<member>`, which clashes with the nested ref (git cannot hold a ref and a folder of one name) and, given as a member, would
-/// be written into `Paddock-Member` as it is. [`named`] and [`member_key`](crate::merge_check::trial_dispatch::member_key) read only
-/// the nested form as a sync ref.
-pub fn is_flat_sync_ref(arg: &str) -> bool {
-    let name = arg.strip_prefix("origin/").unwrap_or(arg);
-    name.starts_with("sync/") && split_sync_ref(name).is_none()
 }
 
 /// The member a ref names: the branch (`origin/` dropped), and for `sync/<member>/<hex>` the member's own branch and the ref.
@@ -118,7 +127,6 @@ pub struct Named {
 /// What `arg` (a branch, a remote branch or a `sync/<member>/<hex>` ref) names.
 pub fn named(arg: &str) -> Named {
     let name = arg.strip_prefix("origin/").unwrap_or(arg);
-    // `sync/<member>/<short sha>` is the one spelling [`sync_ref`] writes and reads.
     match split_sync_ref(name) {
         Some((member, _)) => Named {
             branch: member.to_string(),
@@ -131,7 +139,7 @@ pub fn named(arg: &str) -> Named {
     }
 }
 
-/// The trailer lines every tool-made train merge carries (`merge member`, the trial's merge, the queue's): the writer side of
+/// The trailer lines every tool-made merge carries (a landing's, a trial's): the writer side of
 /// [`merge_member`], so they cannot drift.
 pub fn member_lines(who: &Named, sha: &str, relands: &[String]) -> Vec<String> {
     let mut lines = vec![format!("{MEMBER}: {}", who.branch)];
@@ -144,7 +152,7 @@ pub fn member_lines(who: &Named, sha: &str, relands: &[String]) -> Vec<String> {
 }
 
 /// The `Reverted:` lines for a re-land: one per file the revert changed, so the merge check accepts the member's re-add of work the
-/// target took out. The one generator of them (`merge member --reland` and the trial's merge).
+/// target took out. The trial's merge writes them.
 pub fn reland_lines(revert: &str, files: &[String]) -> Vec<String> {
     files
         .iter()
@@ -162,7 +170,7 @@ pub fn with_block(subject: &str, lines: &[String]) -> String {
     format!("{subject}\n\n{}\n", lines.join("\n"))
 }
 
-/// The branch a merge commit's subject names: `Merge branch 'x'`, `... merge x into train N`, `Merge x (hex) into trial of y`;
+/// The branch a merge commit's subject names: `Merge branch 'x'`, `Merge remote-tracking branch 'origin/x'`, `... merge x into train N`, `Merge x (hex) into trial of y`;
 /// a trailing `(hex)` is dropped; else the subject itself. The fallback of [`merge_member`], for merges made by hand.
 pub(super) fn branch_of(subject: &str) -> String {
     let subject = strip_hex_suffix(subject.trim());
@@ -170,6 +178,12 @@ pub(super) fn branch_of(subject: &str) -> String {
         && let Some((name, _)) = rest.split_once('\'')
     {
         return name.to_string();
+    }
+    // Git writes the remote's name in front: whatever the remote is called, the branch is what follows.
+    if let Some(rest) = subject.split("Merge remote-tracking branch '").nth(1)
+        && let Some((name, _)) = rest.split_once('\'')
+    {
+        return name.split_once('/').map_or(name, |(_, branch)| branch).to_string();
     }
     let named = subject
         .split(": merge ")
@@ -240,7 +254,7 @@ pub fn is_measurement(branch: &str) -> bool {
     MEASURE_PREFIX.strip_prefix("refs/heads/").is_some_and(|p| branch.starts_with(p))
 }
 
-/// Why `name` cannot land or join a train, when it is a measurement branch: it was pushed with the fast rows only (ER-33). `name` is a
+/// Why `name` cannot land or be merged, when it is a measurement branch: it was pushed with the fast rows only (ER-33). `name` is a
 /// branch or ref as a person or a merge writes it: `measure/x`, `origin/measure/x`, `refs/heads/measure/x` or `sync/measure/x/<sha>`.
 pub fn measurement_refusal(name: &str) -> Option<String> {
     let mut rest = name;
@@ -260,24 +274,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_sync_name_that_is_not_member_slash_sha_is_flat() {
-        for flat in [
-            "sync/feat/x",
-            "origin/sync/feat/x",
-            "sync/feat/x/notasha",
-            "sync/x",
-            "sync/feat/x/abc123",
+    fn a_reland_subject_is_reapply_in_either_form_and_nothing_else() {
+        for yes in [
+            "revert: reapply \"feat: x\"",
+            "Reapply \"feat: x\"",
+            "REAPPLY \"x\"",
+            "  revert: Reapply x",
+            "Revert \"Revert \"feat: x\"\"",
         ] {
-            assert!(is_flat_sync_ref(flat), "{flat}");
+            assert!(is_reland_subject(yes), "{yes}");
         }
-        for fine in [
-            "feat/x",
-            "origin/feat/x",
-            "synced/x",
-            "sync/feat/x/012345678",
-            "origin/sync/feat/x/0123456",
+        for no in [
+            "Revert \"feat: x\"",
+            "feat: reapply x",
+            "fix: reapplying",
+            "revert: x",
+            "reapply: x",
         ] {
-            assert!(!is_flat_sync_ref(fine), "{fine}");
+            assert!(!is_reland_subject(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn the_trailer_is_read_not_the_subject_and_short_shas_and_indents_count() {
+        let full = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            trailer_targets(&format!("Revert \"x\"\n\nThis reverts commit {full}.\n")),
+            vec![full.to_string()]
+        );
+        assert_eq!(
+            trailer_targets("Revert \"x\"\n\n  This reverts commit abc1234, reversing\n"),
+            vec!["abc1234".to_string()]
+        );
+        assert!(trailer_targets("Revert \"x\"\n\nbecause").is_empty());
+        assert!(
+            trailer_targets("This reverts commit abc12").is_empty(),
+            "too short to name a commit"
+        );
+    }
+
+    /// The table `conformance/src/commit-lint.mjs` reads too (docs/known-copies.toml, mechanism `reland-rule`).
+    const CASES: &str = include_str!("../../../conformance/reland-cases.json");
+
+    #[test]
+    fn the_shared_case_table_gives_the_same_answers_as_the_javascript_rule() {
+        let table: serde_json::Value = serde_json::from_str(CASES).unwrap();
+        let subjects = table["subjects"].as_array().unwrap();
+        let trailers = table["trailers"].as_array().unwrap();
+        // The table is not empty and has both outcomes: a table read as nothing would pass every loop below.
+        assert!(subjects.len() > 10 && trailers.len() > 5);
+        assert!(subjects.iter().any(|c| c["reland"] == true) && subjects.iter().any(|c| c["reland"] == false));
+        for c in subjects {
+            let subject = c["subject"].as_str().unwrap();
+            assert_eq!(is_reland_subject(subject), c["reland"].as_bool().unwrap(), "{subject}");
+        }
+        for c in trailers {
+            let message = c["message"].as_str().unwrap();
+            let want: Vec<&str> = c["targets"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
+            assert_eq!(trailer_targets(message), want, "{message}");
         }
     }
 
@@ -289,8 +343,6 @@ mod tests {
         assert_eq!(split_sync_ref("sync/feat/012345"), None, "six digits are not a short sha");
         assert_eq!(split_sync_ref(&format!("sync/feat/{}", "a".repeat(41))), None);
         assert_eq!(split_sync_ref("feat/x/012345678"), None);
-        let made = sync_ref("feat/x", "0123456789abcdef0123456789abcdef01234567");
-        assert_eq!(split_sync_ref(&made), Some(("feat/x", "012345678")));
     }
 
     #[test]
@@ -356,6 +408,8 @@ mod tests {
     fn a_merge_without_the_trailer_is_read_from_its_subject_as_before() {
         for (s, want) in [
             ("Merge branch 'feat/x' into main", "feat/x"),
+            ("Merge remote-tracking branch 'origin/feat/x' into main", "feat/x"),
+            ("Merge remote-tracking branch 'other/measure/x' into feat/y", "measure/x"),
             ("chore(train): merge feat/x into train 12", "feat/x"),
             ("chore(train): merge feat/x (abc1234) into train 12", "feat/x"),
             ("Merge feat/x (abc1234def) into trial of main", "feat/x"),

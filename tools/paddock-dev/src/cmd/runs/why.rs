@@ -37,12 +37,11 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
 
 fn execute(a: &Args) -> Result<Report, CliError> {
     let token = token()?;
-    let root = std::env::current_dir()
-        .ok()
-        .and_then(|d| crate::ci_runs::find_root(&d))
+    let root = crate::ci_runs::root_here()
         .ok_or_else(|| CliError::usage("runs why runs inside the repository: it reads its settings and its landing files."))?;
     let settings = Settings::read(&root).map_err(|e| CliError::failure(format!("::error::runs why: {e}.")))?;
-    let files = why::landing_files(&crate::git::state_dir(&root).join("land"));
+    let files =
+        why::landing_files(&crate::git::state_dir(crate::kept_names::For::Reading("the times of the landings"), &root).join("land"));
     let mut http = CurlHttp;
     let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
     let not_measured = |e: String| {

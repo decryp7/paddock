@@ -5,7 +5,7 @@
 //! `target/<profile>/`; `DUCKDB_LIB_DIR` (a cache folder) is not. So the build script links (or copies) the
 //! runtime library from `DUCKDB_LIB_DIR` into its `OUT_DIR`, which is inside, and names that folder as a search
 //! path. That works for every profile and target folder and survives `cargo clean`. Shipped builds do not depend on
-//! it: the installers bundle the library as a resource (app/scripts/build-sidecars.mjs).
+//! it: the installers bundle the library as a resource.
 
 use std::path::{Path, PathBuf};
 

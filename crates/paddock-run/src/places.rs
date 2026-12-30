@@ -2,7 +2,8 @@
 //!
 //! Precedence: (1) the environment, `DEVKIT_RUN_DIR`; (2) the `dir` key of the user's `config.toml`; (3) the folder of the program around it;
 //! (4) the per-user state folder of the platform. A process with no `HOME` (a launchd daemon with `UserName`, a service) finds the home
-//! through the user database. The core here is pure: the machine is the [`Host`].
+//! through the user database. The core here is pure: the machine is the [`Host`],
+//! and nothing is created here.
 
 use crate::program::Around;
 use paddock_env::{Os, There, there};

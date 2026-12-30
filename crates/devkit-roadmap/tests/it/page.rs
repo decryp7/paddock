@@ -24,10 +24,10 @@ fn a_text_stays_a_text_on_every_way_into_a_page() {
     assert_eq!(
         body(Html::element(
             "p",
-            &[(Attribute::Title, HOSTILE)],
+            &[(Attribute::DataOf, "1 2"), (Attribute::Title, HOSTILE)],
             Html::text(HOSTILE)
         )),
-        format!("<p title=\"{ESCAPED}\">{ESCAPED}</p>")
+        format!("<p data-of=\"1 2\" title=\"{ESCAPED}\">{ESCAPED}</p>")
     );
     let address = format!("https://ci.invalid/{HOSTILE}");
     assert_eq!(

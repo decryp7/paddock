@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 /// The most characters a search text may have.
 pub const MAX_QUERY_CHARS: usize = 200;
-/// Where a search goes. Chosen for not tracking the person; the address is built here, never in the webview.
+/// Where a search goes. Chosen for not tracking the person; the address is built here, never in a window.
 pub const SEARCH_BASE: &str = "https://duckduckgo.com/?q=";
 /// Where a hash lookup goes (the public file page; nothing is uploaded).
 pub const VIRUSTOTAL_BASE: &str = "https://www.virustotal.com/gui/file/";

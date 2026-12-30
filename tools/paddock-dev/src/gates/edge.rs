@@ -1,8 +1,9 @@
 //! The thin edge of C100: reads the checkout into the pure core's inputs.
 
 use super::ci::Sources;
+pub use crate::check::base_register::register_read;
+use crate::check::base_register::register_to_compare;
 use crate::ci_files;
-use crate::git::Git;
 use paddock_env::{There, there};
 use std::fs;
 use std::path::Path;
@@ -70,12 +71,15 @@ pub fn load_sources(root: &Path) -> Result<Sources, String> {
 use super::register::Version;
 use super::tree::Tree;
 use crate::input_hash::{Exec, Real};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// The tracked files of a checkout, read from disk on demand.
 pub struct GitTree {
     root: PathBuf,
     names: Vec<String>,
+    unread: RefCell<BTreeMap<String, String>>,
 }
 
 impl GitTree {
@@ -88,6 +92,7 @@ impl GitTree {
         Ok(GitTree {
             root: root.to_path_buf(),
             names,
+            unread: RefCell::default(),
         })
     }
 }
@@ -98,31 +103,44 @@ impl Tree for GitTree {
     }
 
     fn read(&self, path: &str) -> Option<String> {
-        fs::read_to_string(self.root.join(path)).ok()
+        match there(fs::read_to_string(self.root.join(path))) {
+            There::Yes(text) => Some(text),
+            There::No => None,
+            There::NotKnown(why) => {
+                self.unread.borrow_mut().insert(path.to_string(), why.to_string());
+                None
+            }
+        }
+    }
+
+    fn unread(&self) -> Vec<(String, String)> {
+        self.unread.borrow().iter().map(|(file, why)| (file.clone(), why.clone())).collect()
     }
 }
 
 /// `Some(::error:: line)` when `root` is a sparse checkout that lacks folders the gates read (local runs only: CI checks out sparse
-/// on purpose). One implementation, `conformance/src/util/full-checkout.mjs`, which also serves conformance and `dev plan`.
+/// on purpose). One implementation, [`crate::check::util::full_checkout`], which also serves conformance and `dev plan`.
 pub fn sparse_problem(root: &Path) -> Option<String> {
-    let script = "conformance/src/util/full-checkout.mjs";
-    if matches!(there(root.join(script).metadata()), There::No) {
-        return sparse_checkout_on(root).then(|| MISSING_CONFORMANCE.to_string());
-    }
-    match Real.run("node", &[script, "."], root, None) {
-        Ok(_) => None,
-        Err(e) => error_line(&e.message),
-    }
+    crate::check::util::full_checkout::problem(root, &|n| crate::process_env::var(n))
 }
 
-const MISSING_CONFORMANCE: &str = "::error::conformance/ is not in this checkout (a sparse checkout without it), and the gates run it. Fix: run `git sparse-checkout disable` for a full checkout; new worktrees from `./dev worktree add` are full checkouts.";
+const JS_HOST: &str = "conformance/bin/paddock-conformance.mjs";
 
-/// Whether git left folders out here. The folder that is missing is the finding, so without an answer it is told as well.
-fn sparse_checkout_on(root: &Path) -> bool {
-    std::env::var("GITHUB_ACTIONS").map_or(true, |v| v != "true")
-        && Git::new(root)
-            .setting(&[], "core.sparseCheckout")
-            .map_or(true, |v| v.as_deref() == Some("true"))
+const MISSING_CONFORMANCE: &str = "::error::conformance/ is not in this checkout, or not whole, and its contract gives the JavaScript host checks to run. Fix: run `git sparse-checkout disable` for a full checkout, or restore the folder; new worktrees from `./dev worktree add` are full checkouts.";
+
+/// Whether the JavaScript host is asked. It is gone for good only when the contract gives it nothing to run; a file that is merely
+/// missing is an error, never an empty answer. One that cannot be looked at is asked, and node says why.
+fn has_js_host(root: &Path) -> Result<bool, String> {
+    if !matches!(there(root.join(JS_HOST).metadata()), There::No) {
+        return Ok(true);
+    }
+    if matches!(there(crate::ci_run::contract::path_of(root, "conformance").metadata()), There::No) {
+        return Err(MISSING_CONFORMANCE.to_string());
+    }
+    match crate::ci_run::contract::conformance_args_at(root)? {
+        None => Ok(false),
+        Some(_) => Err(MISSING_CONFORMANCE.to_string()),
+    }
 }
 
 /// The `::error::` line inside a failed run's message (tool name and exit text around it dropped), if there is one.
@@ -130,31 +148,32 @@ pub fn error_line(message: &str) -> Option<String> {
     message.find("::error::").map(|i| message[i..].trim().to_string())
 }
 
-/// `paddock-conformance` output (`list --json`, `commands --json`) through node. A failure that printed an `::error::` line returns
-/// just that line; the node hint is added only when node could not be started or printed nothing useful.
-///
-/// `list` is the JavaScript host's list plus the checks only the Rust host has (pair P3, ADR 0022 amendment 2026-11-19: `./dev
-/// conformance list` holds them, their source is `tools/paddock-dev/src/check/c<n>.rs`): C100 counts them as checks like any other.
-pub fn conformance_json(root: &Path, sub: &str) -> Result<String, String> {
-    // One that cannot be looked at goes to node, which says why.
-    if matches!(there(root.join("conformance/bin/paddock-conformance.mjs").metadata()), There::No) {
-        return Err(MISSING_CONFORMANCE.to_string());
-    }
-    let js = Real
-        .run("node", &["conformance/bin/paddock-conformance.mjs", sub, "--json"], root, None)
-        .map_err(|e| error_line(&e.message).unwrap_or_else(|| format!("{} (node must be on PATH)", e.message)))?;
-    if sub != "list" {
-        return Ok(js);
-    }
+/// Every conformance check as JSON (`list --json`): the JavaScript host's list, while there is one, plus the checks only the Rust host has
+/// (pair P3, ADR 0022 amendment 2026-11-19: their source is `tools/paddock-dev/src/check/c<n>.rs`). C100 counts them as checks like any
+/// other. A failure that printed an `::error::` line returns just that line; the node hint is added only when node could not be started or
+/// printed nothing useful.
+pub fn conformance_list(root: &Path) -> Result<String, String> {
+    let js = if has_js_host(root)? {
+        Real.run("node", &[JS_HOST, "list", "--json"], root, None)
+            .map_err(|e| error_line(&e.message).unwrap_or_else(|| format!("{} (node must be on PATH)", e.message)))?
+    } else {
+        "[]".to_string()
+    };
     Ok(with_rust_checks(
         &js,
         &crate::check::conformance::list_checks(&crate::check::registry()),
     ))
 }
 
+/// The subcommands of `./dev conformance` as JSON, for the docs that name them.
+pub fn conformance_commands() -> String {
+    serde_json::json!(crate::check::conformance::COMMANDS).to_string()
+}
+
 /// `js` (the JavaScript host's `list --json`) with the entries of `rust` whose id it lacks, in id order. Text that is not a JSON
 /// array is returned as it is: the reader names that problem.
 fn with_rust_checks(js: &str, rust: &serde_json::Value) -> String {
+    // conformance: dropped-error — the reader of the list says what is wrong with this text
     let Ok(serde_json::Value::Array(mut all)) = serde_json::from_str::<serde_json::Value>(js) else {
         return js.to_string();
     };
@@ -184,7 +203,8 @@ pub fn new_entry_findings(
     register_text: Option<&str>,
     base_text: Option<&str>,
 ) -> std::collections::BTreeMap<String, super::register::Count> {
-    let parse = |t: Option<&str>| t.map(|t| super::register::parse_base(t).0);
+    // conformance: dropped-error — `evaluate` reports a register that can't be compared, the branch's and the base's; without one no entry is new
+    let parse = |t: Option<&str>| t.and_then(|t| super::register::parse_base(t).ok());
     let (reg, base) = (parse(register_text), parse(base_text));
     let Some(reg) = reg else { return Default::default() };
     super::register::new_report_only_ids(&reg, base.as_ref())
@@ -203,7 +223,7 @@ fn count_findings(root: &Path, id: &str) -> super::register::Count {
         .map(|s| s.to_string())
         .collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let env = |n: &str| std::env::var(n).ok();
+    let env = |n: &str| crate::process_env::var(n);
     let code = crate::check::conformance::run(&argv, &mut out, &mut err, &env, false);
     let (out, err) = (
         String::from_utf8_lossy(&out).into_owned(),
@@ -212,7 +232,11 @@ fn count_findings(root: &Path, id: &str) -> super::register::Count {
     // 0 clean, 1 findings: it looked. 2 is usage: an id the Rust host lacks goes to the JavaScript host, which says "unknown check" for
     // an id that is no check at all (a register or port entry).
     if code == 2 && err.contains("unknown check") {
-        return count_findings_js(root, id);
+        return match has_js_host(root) {
+            Ok(true) => count_findings_js(root, id),
+            Ok(false) => super::register::Count::NotACheck,
+            Err(why) => super::register::Count::NotMeasured(why),
+        };
     }
     parse_count(code, &out, &err)
 }
@@ -222,15 +246,7 @@ fn count_findings(root: &Path, id: &str) -> super::register::Count {
 fn count_findings_js(root: &Path, id: &str) -> super::register::Count {
     use super::register::Count;
     let mut cmd = paddock_proc::command("node");
-    cmd.args([
-        "conformance/bin/paddock-conformance.mjs",
-        "--app",
-        "paddock",
-        "--only",
-        id,
-        "--json",
-    ])
-    .current_dir(root);
+    cmd.args([JS_HOST, "--app", "paddock", "--only", id, "--json"]).current_dir(root);
     let out = match paddock_proc::run_bounded(cmd, paddock_proc::Limits::hang_guarded()) {
         Ok(o) => o,
         Err(e) => return Count::NotMeasured(first_line(&e.to_string())),
@@ -265,34 +281,11 @@ pub fn parse_count(code: i32, out: &str, err: &str) -> super::register::Count {
     if !matches!(code, 0 | 1) {
         return Count::NotMeasured(format!("exit {code}: {}", first_line(err)));
     }
-    match serde_json::from_str::<serde_json::Value>(out.trim())
-        .ok()
-        .and_then(|v| v["findings"].as_array().map(Vec::len))
-    {
-        Some(n) => Count::Findings(n),
-        None => Count::NotMeasured("its --json report has no findings list".to_string()),
+    match serde_json::from_str::<serde_json::Value>(out.trim()).map(|v| v["findings"].as_array().map(Vec::len)) {
+        Ok(Some(n)) => Count::Findings(n),
+        Ok(None) => Count::NotMeasured("its --json report has no findings list".to_string()),
+        Err(why) => Count::NotMeasured(format!("its --json report is no JSON: {why}")),
     }
-}
-
-/// The register at a revision: `Ok(None)` only when the revision's tree really has no `docs/gates.toml` (it was never made, or deleted).
-/// A register the tree lists but whose contents cannot be read (a `blob:none` clone whose remote cannot be reached, a pruned object)
-/// is an error naming the object and the next step: unreadable is never "absent" (ER-33).
-pub fn register_read(root: &Path, rev: &str) -> Result<Option<String>, String> {
-    let listing = Real
-        .run("git", &["ls-tree", rev, "--", "docs/gates.toml"], root, None)
-        .map_err(|e| format!("the register at {rev} cannot be listed: {}", first_line(&e.message)))?;
-    let Some(entry) = listing.lines().next() else { return Ok(None) };
-    // `<mode> blob <object>\t<path>`
-    let object = entry.split_whitespace().nth(2).unwrap_or("?");
-    Real.run("git", &["show", &format!("{rev}:docs/gates.toml")], root, None)
-        .map(Some)
-        .map_err(|e| {
-            format!(
-                "the register at {rev} is NOT MEASURED: its file object {object} is missing from this clone and could not be fetched ({}). \
-                 Next: fetch the old file versions (`./dev ci old-versions`) or use a clone with full history",
-                first_line(&e.message)
-            )
-        })
 }
 
 /// The merge base of what `base` means now ([`crate::base_ref::resolve`]: never a stale local ref, user decision 336) and HEAD, or
@@ -378,11 +371,11 @@ pub fn register_history(root: &Path, base: &str) -> Result<Vec<Version>, String>
 /// What the planner said per file, or why it could not.
 type Answers = Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>, String>;
 
-/// The names of ci.yml's plan job outputs a plan turns on (what C100 compares with a check's planned lines): `crates`, `ui`,
-/// `conformance`, `tools`, `icons`, `paddock_dev`, `c99` and `any_app`.
+/// The names of ci.yml's plan job outputs a plan turns on (what C100 compares with a check's planned lines): `crates`,
+/// `conformance`, `tools`, `paddock_dev`, `c99` and `any_app`.
 pub fn outputs_of(plan: &serde_json::Value) -> std::collections::BTreeSet<String> {
     let on = |k: &str| plan[k].as_bool().unwrap_or(false);
-    let mut out: std::collections::BTreeSet<String> = ["crates", "ui", "conformance", "tools", "icons"]
+    let mut out: std::collections::BTreeSet<String> = ["crates", "conformance", "tools"]
         .into_iter()
         .filter(|k| on(k))
         .map(String::from)
@@ -442,6 +435,7 @@ impl super::gating::Planner for RustPlanner {
     fn marks(&self, file: &str) -> Option<std::collections::BTreeSet<String>> {
         match self.answers.borrow().as_ref()? {
             Ok(m) => m.get(file).cloned(),
+            // conformance: dropped-error — `failure` gives it to the caller, whose finding names it
             Err(_) => None,
         }
     }
@@ -455,25 +449,13 @@ pub fn planner(root: &Path) -> RustPlanner {
 /// The register at the merge base of `base` and HEAD, so that a branch is compared with the commit it started from and a growing
 /// ratchet is caught before the merge (on main itself the base is HEAD, and the nightly has nothing to compare). Falls back to the
 /// register at `base` itself when there is no merge base.
-pub fn base_register(root: &Path, base: &str) -> Option<String> {
-    let rev = match merge_base(root, base) {
-        Ok(rev) => rev,
-        Err(why) => {
-            // Not measured, said aloud: `None` alone reads as "the branch creates the register" (ER-33). `register_history` carries the
-            // same cause to the check's own report.
-            crate::log_text::eline(&format!("::warning::gates: the register at the base {base} is NOT MEASURED: {why}"));
-            return None;
-        }
-    };
-    match register_read(root, &rev) {
-        Ok(Some(text)) => Some(text),
-        // A revision that exists but has no register: the branch creates it, so there is no list that could have grown.
-        Ok(None) => Some("version = 1\n".to_string()),
-        Err(why) => {
-            crate::log_text::eline(&format!("::warning::gates: {why}"));
-            None
-        }
-    }
+///
+/// # Errors
+/// It is not known what stands there, and why.
+pub fn base_register(root: &Path, base: &str) -> Result<String, String> {
+    let rev = merge_base(root, base)?;
+    // A revision that exists but has no register: the branch creates it, so there is no list that could have grown.
+    Ok(register_to_compare(root, &rev)?.unwrap_or_else(|| "version = 1\n".to_string()))
 }
 
 #[cfg(test)]
@@ -492,6 +474,23 @@ mod tests {
     }
 
     #[test]
+    fn a_file_of_the_tree_that_cannot_be_read_is_remembered_with_the_reason() {
+        let d = tempfile::tempdir().unwrap();
+        let tree = GitTree {
+            root: d.path().to_path_buf(),
+            names: Vec::new(),
+            unread: Default::default(),
+        };
+        std::fs::create_dir(d.path().join("folder")).unwrap();
+        std::fs::write(d.path().join("bytes"), [0xff, 0xfe]).unwrap();
+        assert_eq!(tree.read("gone"), None);
+        assert!(tree.unread().is_empty(), "control: a missing one is no error");
+        assert_eq!((tree.read("folder"), tree.read("bytes")), (None, None));
+        let names: Vec<String> = tree.unread().into_iter().map(|(file, _)| file).collect();
+        assert_eq!(names, ["bytes", "folder"]);
+    }
+
+    #[test]
     fn a_hosts_report_is_counted_only_when_it_looked() {
         use crate::gates::register::Count;
         assert_eq!(parse_count(0, r#"{"findings":[]}"#, ""), Count::Findings(0));
@@ -502,7 +501,12 @@ mod tests {
                 "exit {code} did not look"
             );
         }
-        assert!(matches!(parse_count(0, "not json", ""), Count::NotMeasured(_)));
+        let of = |report: &str| match parse_count(0, report, "") {
+            Count::NotMeasured(why) => why,
+            other => panic!("{other:?}"),
+        };
+        assert!(of("not json").contains("is no JSON"));
+        assert!(of("{}").contains("no findings list"));
     }
 
     #[test]
@@ -533,8 +537,8 @@ mod tests {
     }
 
     fn git(root: &Path, args: &[&str]) {
-        Real.run("git", args, root, None)
-            .unwrap_or_else(|e| panic!("git {args:?}: {}", e.message));
+        let out = crate::git_env::git().arg("-C").arg(root).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
     /// A register with one ratchet whose target release is `target`: the one thing a commit may move only with the user's trailer.
@@ -547,12 +551,33 @@ mod tests {
     #[test]
     fn a_checkout_without_conformance_is_told_to_disable_the_sparse_checkout_not_given_a_node_error() {
         let dir = tempfile::tempdir().unwrap();
-        let e = conformance_json(dir.path(), "list").unwrap_err();
+        let e = conformance_list(dir.path()).unwrap_err();
         assert!(
             e.contains("::error::") && e.contains("conformance/") && e.contains("git sparse-checkout disable"),
             "{e}"
         );
         assert!(!e.contains("node must be on PATH"), "{e}");
+    }
+
+    /// Without the JavaScript host the Rust host's checks are the list, but only when the contract gives the other one nothing to run.
+    #[test]
+    fn the_rust_host_answers_alone_only_when_the_contract_gives_the_other_one_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("conformance")).unwrap();
+        let contract = |only: &str| {
+            let text = format!(r#"{{"conformance": {{"app": "p", "root": ".", "only": [{only}], "strict": [], "rust": ["C39"]}}}}"#);
+            std::fs::write(dir.path().join("conformance/paddock.ci.json"), text).unwrap();
+        };
+        contract("");
+        let list = conformance_list(dir.path()).unwrap();
+        assert!(list.contains(r#""id":"C39""#) && !list.contains(".mjs"), "{list}");
+        assert_eq!(count_findings(dir.path(), "C9999"), super::super::register::Count::NotACheck);
+        contract(r#""C23""#);
+        assert!(conformance_list(dir.path()).unwrap_err().contains("not in this checkout"));
+        let count = count_findings(dir.path(), "C9999");
+        assert!(matches!(count, super::super::register::Count::NotMeasured(_)), "{count:?}");
+        contract("7");
+        assert!(conformance_list(dir.path()).unwrap_err().contains("invalid check id"));
     }
 
     #[test]
@@ -750,6 +775,47 @@ mod tests {
         );
     }
 
+    /// Main's register got broken: the branch that repairs it is compared with the one before, not with a text that no reader knows.
+    #[test]
+    fn the_base_of_a_repair_is_the_newest_register_that_can_be_read() {
+        use paddock_testkit::git_fixture;
+        let built = git_fixture::template("gates-broken-base", include_str!("edge.rs"), |b, _| {
+            let commit = |message: &str| {
+                let me = [
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ];
+                git(b, &[&me[..], &["commit", "-q", "-m", message]].concat());
+            };
+            git(b, &["init", "-q", "-b", "main"]);
+            git_fixture::lf_only(b);
+            std::fs::create_dir_all(b.join("docs")).unwrap();
+            for text in ["version = 1\n# whole\n", "[["] {
+                std::fs::write(b.join("docs/gates.toml"), text).unwrap();
+                git(b, &["add", "."]);
+                commit("register");
+            }
+            git(b, &["checkout", "-q", "--orphan", "broken"]);
+            commit("broken from the start");
+            git(b, &["checkout", "-q", "-b", "repair", "main"]);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_fixture::copy_tree(&built, root);
+        let (base, said) = crate::log_text::heard(|| base_register(root, "main"));
+        assert_eq!(base.as_deref(), Ok("version = 1\n# whole\n"));
+        assert!(said.contains("::warning::") && said.contains("not valid TOML"), "{said}");
+        assert!(said.contains("can grow back unseen"), "{said}");
+        // No version that can be read: an error, and never an empty register.
+        git(root, &["checkout", "-q", "broken"]);
+        let why = base_register(root, "broken").unwrap_err();
+        assert!(why.contains("so is every version before it"), "{why}");
+    }
+
     #[test]
     fn a_branch_is_compared_with_its_merge_base_not_with_the_moved_target() {
         let dir = tempfile::tempdir().unwrap();
@@ -779,14 +845,14 @@ mod tests {
         // bad (what the plain base would give): main's later text
         assert_eq!(register_read(root, "main").unwrap().unwrap(), "version = 1\n# main moved\n");
         // no such revision: nothing to compare with, the caller reports "not measured"
-        assert!(base_register(root, "nope").is_none());
+        assert!(base_register(root, "nope").is_err());
         // a revision without a register (the branch creates it): an empty register, nothing could have grown
         git(root, &["checkout", "-q", "--orphan", "bare"]);
         git(root, &["rm", "-rfq", "."]);
         std::fs::write(root.join("x"), "x").unwrap();
         git(root, &["add", "x"]);
         git(root, &[&init[..], &["commit", "-q", "-m", "bare"]].concat());
-        assert_eq!(base_register(root, "bare").as_deref(), Some("version = 1\n"));
+        assert_eq!(base_register(root, "bare").as_deref(), Ok("version = 1\n"));
         git(root, &["checkout", "-q", "topic"]);
         // the history: the base's commits one by one, then HEAD with the messages of the branch's commits together
         std::fs::write(root.join("docs/gates.toml"), "version = 1\n# topic one\n").unwrap();
@@ -857,6 +923,26 @@ mod tests {
         git(&clone, &["remote", "set-url", "origin", "file:///no/such/server"]);
         let why = register_history(&clone, &tip).expect_err("two of three versions are unreadable: not measured, not a shorter history");
         assert!(why.contains("NOT MEASURED") && why.contains("ci old-versions"), "{why}");
+        // The branch's own version is missing, and those of main are there.
+        let write = |text: &str| {
+            std::fs::write(origin.join("docs/gates.toml"), text).unwrap();
+            commit("docs: register");
+        };
+        write(&entry("debrief-v1.4.0"));
+        let reachable = dir.path().join("reachable");
+        git(&reachable, &["fetch", "-q", "origin"]);
+        git(&reachable, &["remote", "set-url", "origin", "file:///no/such/server"]);
+        git(&reachable, &["update-ref", "HEAD", "refs/remotes/origin/main"]);
+        let why = register_history(&reachable, &tip).expect_err("the branch's version is unreadable");
+        assert!(why.contains("the register at HEAD is NOT MEASURED"), "{why}");
+        // The version before a broken one can't be read: which list was there is not known, and the one before that is not taken for it.
+        write("[[ # one");
+        write("[[ # two");
+        git(dir.path(), &["clone", "-q", "--filter=blob:none", &url, "broken"]);
+        let broken = dir.path().join("broken");
+        git(&broken, &["remote", "set-url", "origin", "file:///no/such/server"]);
+        let why = register_to_compare(&broken, "HEAD").unwrap_err();
+        assert!(why.contains("NOT MEASURED"), "{why}");
     }
 
     /// A commit that really deleted the register has no version: that is not an error.

@@ -10,12 +10,15 @@
 //! Dry run unless `--apply`. With `--apply` a process list that cannot be read is a refusal, as in `disk clean`. The decision is the
 //! pure [`plan`]; [`run`] does the reading and removing.
 
+use crate::look::written;
+use crate::worktree::note::now_secs;
 use crate::worktree::procs;
 use clap::Args;
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use serde_json::json;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 /// The declaration, compiled in (the one copy; tests read it through [`declared`]).
 const DECLARED: &str = include_str!("temp-prefixes.toml");
@@ -133,8 +136,9 @@ pub fn declared() -> Result<Decl, String> {
 }
 
 impl Decl {
-    /// The prefix that claims `name`, if one does.
+    /// The prefix that claims `name`, if one does; also what a stopped removal left of such an entry.
     pub fn claim(&self, name: &str) -> Option<&Prefix> {
+        let name = crate::safe_remove::before_going(name);
         self.prefix.iter().find(|p| {
             name.strip_prefix(p.name.as_str()).is_some_and(|rest| match p.suffix {
                 Suffix::Any => !rest.is_empty(),
@@ -251,27 +255,40 @@ pub fn run_with(
             ))
             .with_hint("Run `./dev disk temp --apply` where they can be read (Linux, macOS); without --apply it only lists."));
         }
-        (Err(_), false) => Vec::new(),
+        (Err(why), false) => {
+            note(&format!(
+                "disk temp: the folders of the running programs cannot be read ({why}), so an entry that is in use may be in this list"
+            ));
+            Vec::new()
+        }
     };
     let listing = std::fs::read_dir(&root).map_err(|e| CliError::failure(format!("{} cannot be read: {e}.", root.display())))?;
-    let now = SystemTime::now();
+    let now = now_secs();
     let mut total = 0u64;
+    let mut unread: Vec<String> = Vec::new();
     let mut ours: Vec<Vec<Entry>> = vec![Vec::new(); decl.prefix.len()];
-    for item in listing.flatten() {
+    for item in listing {
         total += 1;
+        let item = match item {
+            Ok(item) => item,
+            Err(e) => {
+                unread.push(format!("an entry without a name ({e})"));
+                continue;
+            }
+        };
         let name = item.file_name().to_string_lossy().into_owned();
         let Some(i) = decl.claim(&name).and_then(|p| decl.prefix.iter().position(|q| std::ptr::eq(q, p))) else {
             continue;
         };
-        let Ok(meta) = std::fs::symlink_metadata(item.path()) else {
-            continue;
-        };
-        let age_secs = meta
-            .modified()
-            .ok()
-            .and_then(|m| now.duration_since(m).ok())
-            .map_or(0, |d| d.as_secs());
         let path = item.path();
+        let age_secs = match there(path.symlink_metadata().and_then(|m| written(&m))) {
+            There::Yes(at) => now.saturating_sub(at),
+            There::No => continue,
+            There::NotKnown(e) => {
+                unread.push(format!("{name} ({e})"));
+                continue;
+            }
+        };
         let in_use = folders.iter().any(|f| f.starts_with(&path));
         ours[i].push(Entry { name, age_secs, in_use });
     }
@@ -307,7 +324,7 @@ pub fn run_with(
         }
     }
     let text = format!(
-        "disk temp: {} ({}): {total} entries, {} of ours past their limits{}{}.",
+        "disk temp: {} ({}): {total} entries, {} of ours past their limits{}{}{}.",
         root.display(),
         if a.apply { "APPLY" } else { "dry run, nothing is removed" },
         removed.len(),
@@ -316,11 +333,16 @@ pub fn run_with(
         } else {
             format!(", {} could not be removed", failed.len())
         },
+        if unread.is_empty() {
+            String::new()
+        } else {
+            format!(", {} could not be looked at and stay: {}", unread.len(), unread.join(", "))
+        },
         if warn { "; over the warning threshold" } else { "" }
     );
     Ok(Report::new(
         json!({"root": root.display().to_string(), "apply": a.apply, "entries": total, "warn_entries": decl.warn_entries, "warn": warn,
-            "prefixes": per_prefix, "removed": removed, "failed": failed}),
+            "prefixes": per_prefix, "removed": removed, "failed": failed, "unread": unread}),
         text,
     ))
 }
@@ -328,6 +350,7 @@ pub fn run_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::SystemTime;
 
     fn decl(max_count: usize, max_gib: u64, min_age_hours: u64) -> Decl {
         Decl {
@@ -360,19 +383,26 @@ mod tests {
             "paddock-test-cmd-a1B2c3",
             "paddock-isolation-Xy12Ab",
             "paddock-sccache-123-456",
-            "icons-AbCdEf",
+            "full-checkout-AbCdEf",
         ] {
             assert!(d.claim(ours).is_some(), "{ours}");
+            for rest in crate::safe_remove::rests(std::path::Path::new(ours)) {
+                let rest = rest.to_str().unwrap();
+                assert_eq!(d.claim(rest).map(|p| &p.name), d.claim(ours).map(|p| &p.name), "{rest}");
+            }
         }
         for foreign in [
-            "icons",
-            "icons-toolong1",
-            "icons-ab_cde",
+            "full-checkout",
+            "full-checkout-toolong1",
+            "full-checkout-ab_cde",
             ".tmpAbCdEf",
             "com.apple.xyz",
             "x9-fixture-",
             "paddock-",
-            "publish-ab",
+            "sparse-ab",
+            "sparse-ab.going",
+            "full-checkout-AbCdEf.4.going",
+            "full-checkout-AbCdEf.2",
         ] {
             assert!(d.claim(foreign).is_none(), "{foreign}");
         }
@@ -493,6 +523,38 @@ mod tests {
         assert!(notes.iter().any(|n| n.starts_with("::warning::disk temp:")), "{notes:?}");
     }
 
+    /// An entry whose age can't be read stays and is named, and the others are swept.
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_that_cannot_be_looked_at_stays_and_is_named() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may look into a folder without the right to", "run it as another user");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("t");
+        let old = root.join("x9-fixture-old001");
+        std::fs::create_dir_all(&old).unwrap();
+        paddock_testkit::file_time::set_folder_time(&old, SystemTime::now() - Duration::from_secs(48 * 3600));
+        let args = TempArgs {
+            apply: true,
+            dry_run: false,
+            root: Some(root.clone()),
+        };
+        // The names may be read, and nothing about them.
+        let shut = paddock_testkit::shut_folder(&root, 0o444);
+        assert!(old.symlink_metadata().is_err(), "the look fails here");
+        let r = run_with(&args, &decl(0, 100, 24), &|_| None, Ok(Vec::new()), &mut |_| {}).unwrap();
+        drop(shut);
+        assert!(
+            r.text.contains("1 could not be looked at and stay: x9-fixture-old001 ("),
+            "{}",
+            r.text
+        );
+        assert!(old.try_exists().unwrap());
+        run_with(&args, &decl(0, 100, 24), &|_| None, Ok(Vec::new()), &mut |_| {}).unwrap();
+        assert!(!old.try_exists().unwrap(), "the control: with the right it goes");
+    }
+
     #[test]
     fn without_apply_nothing_is_removed_and_an_unreadable_process_list_refuses_apply() {
         let dir = tempfile::tempdir().unwrap();
@@ -504,7 +566,15 @@ mod tests {
             dry_run: true,
             root: Some(dir.path().to_path_buf()),
         };
-        let r = run_with(&dry, &decl(0, 100, 24), &|_| None, Err("no list".into()), &mut |_| {}).unwrap();
+        let mut notes = Vec::new();
+        let r = run_with(&dry, &decl(0, 100, 24), &|_| None, Err("no list".into()), &mut |n| {
+            notes.push(n.to_string())
+        })
+        .unwrap();
+        assert!(
+            notes.iter().any(|n| n.contains("no list") && n.contains("may be in this list")),
+            "{notes:?}"
+        );
         assert_eq!(r.json()["removed"][0]["removed"], false);
         assert!(p.try_exists().unwrap());
         let apply = TempArgs {

@@ -20,7 +20,7 @@
    "file": "docs/rules.md",
    "line": 5,
    "message": "rule number 90 is used 3 times (lines 3, 5, 6)",
-   "fix": "Write a new rule as `NEW-<slug>.`; the integrator numbers it at landing."
+   "fix": "Write a new rule as `NEW-<slug>.`; `./dev land` numbers it."
   }
  ],
  "waived": [],

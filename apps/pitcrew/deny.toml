@@ -9,11 +9,8 @@ all-features = false
 # Renovate's job.
 unmaintained = "workspace"
 yanked = "deny"
-# An accepted finding that no longer applies turns the check red, so the entry below cannot outlive its cause.
+# No finding is accepted today. One that is (an entry in `ignore`) turns the check red when it no longer applies, so it cannot outlive its cause.
 unused-ignored-advisory = "deny"
-ignore = [
-  { id = "RUSTSEC-2026-0724", reason = "zbus 5: a message on D-Bus can cut a program off from it until the program restarts; only on Linux, and nothing is read or changed. zbus 5.19.1 repairs it and is in our lock file. Accepted only until RustSec's list names 5.19.1 as repaired (advisory-db PR 3841); then this entry turns the audit red and is removed: user decision of 28 December 2026 (roadmap 1847)." },
-]
 
 [licenses]
 confidence-threshold = 0.9
@@ -38,8 +35,7 @@ allow = [
 ]
 
 [bans]
-# Duplicate versions are reported, not fatal: most come from the Tauri stack (wry, tao, gtk-rs on Linux), which pins
-# older releases. Look at a new duplicate in the change that introduces it.
+# Duplicate versions are reported, not fatal. Look at a new duplicate in the change that introduces it.
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true

@@ -1,7 +1,6 @@
 //! The dialog contracts as static Rust tables (ADR 0026 §3; ADR 0022 decision 5): the owner of a dialog declares it with
 //! [`dialogs!`](crate::dialogs) beside its `command_table!`, and the app registers the tables it uses with
-//! [`Contracts::from_tables`](crate::Contracts::from_tables). Rust is the one source: the TypeScript side reads a file
-//! generated from these tables ([`crate::ts`]) and adds only what TypeScript alone knows (title, result type, loader).
+//! [`Contracts::from_tables`](crate::Contracts::from_tables).
 //!
 //! What the compiler checks:
 //!

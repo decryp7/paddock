@@ -71,50 +71,6 @@
   }
  },
  {
-  "name": "no-secret-job-holds-none",
-  "app": "paddock",
-  "now": null,
-  "files": [
-   [
-    ".gitea/workflows/dyno-release.yml",
-    "jobs:\n  gates:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n"
-   ]
-  ],
-  "result": {
-   "findings": [],
-   "waived": [],
-   "errors": 0,
-   "warnings": 0
-  }
- },
- {
-  "name": "no-secret-job-holding-a-key",
-  "app": "paddock",
-  "now": null,
-  "files": [
-   [
-    ".gitea/workflows/dyno-release.yml",
-    "jobs:\n  gates:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n        with:\n          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}\n"
-   ]
-  ],
-  "result": {
-   "findings": [
-    {
-     "check": "C141",
-     "severity": "error",
-     "rule": 79,
-     "file": ".gitea/workflows/dyno-release.yml",
-     "line": 6,
-     "message": "names an S3 key secret outside a setup-rust step's `with:` or a reusable workflow's `secrets:`",
-     "fix": "Remove it here: the key reaches only the setup-rust step (least privilege; docs/research/2026-11-19-sccache.md section 8)."
-    }
-   ],
-   "waived": [],
-   "errors": 1,
-   "warnings": 0
-  }
- },
- {
   "name": "key-in-a-job-env",
   "app": "paddock",
   "now": null,

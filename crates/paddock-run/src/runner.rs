@@ -302,18 +302,9 @@ pub fn step(h: &Session, req: &Request, given: Given<'_>, opts: RunOpts, stop: S
         reason = "its lock ends with this process at the latest, so a mark that stays misleads nobody; a disk that is silent is said below"
     )]
     let _ = h.log.on_disk(move || drop(mark));
-    if h.log.is_silent() {
-        let root = h.cfg.root.display();
+    if let Some(why) = h.log_lacks() {
         (h.say)(&format!(
-            "a write into {root} was not done in time (a slow disk or a busy machine): a part of what happened in this run is not in its troubleshooting log. The command itself is not affected"
-        ));
-    } else if let Some(why) = h.log.fault() {
-        let file = h
-            .log
-            .file()
-            .map_or_else(String::new, |f| f.display().to_string());
-        (h.say)(&format!(
-            "the troubleshooting log of this run is not whole: {file}: {why}. The command itself is not affected"
+            "the troubleshooting log of this run is not whole: {why}. The command itself is not affected"
         ));
     }
     over

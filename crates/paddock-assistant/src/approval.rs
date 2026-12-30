@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 
 /// What the user chose on an approval card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum ApprovalChoice {
     /// Run this call only.
@@ -29,7 +28,6 @@ pub enum ApprovalChoice {
 
 /// How a call that ran was approved, shown on its card and kept with the conversation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum Approval {
     /// The policy let it run without asking.

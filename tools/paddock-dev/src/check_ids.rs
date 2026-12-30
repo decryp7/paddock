@@ -14,9 +14,12 @@
 //! one `git cat-file --batch-check`, at most one `git fetch`, one `git ls-tree` per distinct tip and one `git cat-file --batch` for
 //! the distinct blobs; no checkout. A remote that cannot be read is an error, never a scan of the cache. It is bounded
 //! ([`MAX_REFS`]) and logs what it read and how long it took on standard error (ER-27). The id printed is the highest taken plus one.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::input_hash::{Exec, Real};
+use crate::look::listing;
 use paddock_cli::{CliError, Report};
+use paddock_env::{There, there};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -174,6 +177,19 @@ fn git(exec: &dyn Exec, root: &Path, args: &[&str], stdin: Option<&[u8]>) -> Res
     exec.run("git", args, root, stdin)
 }
 
+/// A look at this checkout, which may lack what is looked at. An id in what could not be read would be given out a second time.
+fn look<T>(at: &Path, said: std::io::Result<T>) -> Result<Option<T>, CliError> {
+    match there(said) {
+        There::Yes(found) => Ok(Some(found)),
+        There::No => Ok(None),
+        There::NotKnown(e) => Err(CliError::failure(format!(
+            "::error::check new-id: {} cannot be read: {e}. An id that stands there may be taken, so none is given out.",
+            at.display()
+        ))
+        .with_hint("Make it readable for this user and run it again.")),
+    }
+}
+
 /// What one scan read, for the log line.
 pub struct Scan {
     /// The ids found and where.
@@ -191,20 +207,20 @@ pub fn scan(exec: &dyn Exec, root: &Path) -> Result<Scan, CliError> {
     let mut taken = Taken::default();
     // The working tree: what this checkout has, committed or not.
     for dir in [CHECKS_DIR, RUST_DIR, RESERVED_DIR] {
-        if let Ok(rd) = std::fs::read_dir(root.join(dir)) {
-            for e in rd.flatten() {
-                let path = format!("{dir}/{}", e.file_name().to_string_lossy());
-                if let Some(id) = id_of_path(&path) {
-                    taken.add(id, "working tree");
-                    if dir == RESERVED_DIR {
-                        taken.reserved.entry(id).or_default().insert(path);
-                    }
+        let at = root.join(dir);
+        for e in look(&at, listing(&at))?.unwrap_or_default() {
+            let path = format!("{dir}/{}", e.file_name().to_string_lossy());
+            if let Some(id) = id_of_path(&path) {
+                taken.add(id, "working tree");
+                if dir == RESERVED_DIR {
+                    taken.reserved.entry(id).or_default().insert(path);
                 }
             }
         }
     }
     for rel in [format!("{CHECKS_DIR}/index.mjs"), README.to_string(), GATES.to_string()] {
-        if let Ok(text) = std::fs::read_to_string(root.join(&rel)) {
+        let at = root.join(&rel);
+        if let Some(text) = look(&at, std::fs::read_to_string(&at))? {
             taken.add_file(&rel, &text, "working tree");
         }
     }
@@ -333,7 +349,7 @@ pub fn take_ref(exec: &dyn Exec, root: &Path, refname: &str, text: &str) -> Resu
             if existing.trim().is_empty() {
                 return Err(
                     CliError::failure(format!("::error::the reservation {refname} could not be pushed to {REMOTE}: {e}"))
-                        .with_hint("Check the network and your push rights on origin, then run it again; no id was taken. If the push was cut, the server can still take it; the next run then takes the next number."),
+                        .with_hint("Git's own reason stands above: repair that, then run it again; no id was taken and no claim made. If the push was cut, the server can still take it; a later run then finds it taken."),
                 );
             }
             Ok(RefTaken::Held)
@@ -413,7 +429,40 @@ pub(crate) fn fetch_missing(exec: &dyn Exec, root: &Path, tips: &BTreeMap<String
     })
 }
 
-/// The text of each blob, by one `git cat-file --batch`.
+/// The id of `path` in each of `commits`, by one `git cat-file --batch-check`: many commits hold few versions of a file, so whoever reads the
+/// texts asks for the ids first and gives each to [`read_blobs`] once. A commit without that file is left out. One that can't be read, or whose
+/// file can't, is an error: nobody knows what stands in it.
+pub(crate) fn blobs_at(exec: &dyn Exec, root: &Path, commits: &[&String], path: &str) -> Result<BTreeSet<String>, CliError> {
+    let mut ids = BTreeSet::new();
+    if commits.is_empty() {
+        return Ok(ids);
+    }
+    let unknown =
+        |commit: &str, why: String| CliError::failure(format!("what {path} holds in the commit {commit:.10} is not known: {why}"));
+    let input: String = commits.iter().map(|c| format!("{c}:{path}\n")).collect();
+    let out = git(exec, root, &["cat-file", "--batch-check"], Some(input.as_bytes()))?;
+    let mut lines = out.lines();
+    for commit in commits {
+        let line = lines.next().ok_or_else(|| unknown(commit, "git gave no answer for it".into()))?;
+        match line.split(' ').collect::<Vec<_>>()[..] {
+            [id, "blob", _] => {
+                ids.insert(id.to_string());
+            }
+            // The same word for a file that the commit doesn't have and for one that this clone has lost: the commit's own list tells.
+            [.., "missing"] => {
+                // per-item: only for commits without the file, which are few and old.
+                let listed = git(exec, root, &["ls-tree", commit, "--", path], None).map_err(|e| unknown(commit, e.text()))?;
+                if !listed.trim().is_empty() {
+                    return Err(unknown(commit, "the commit has the file, and this clone lacks its text".into()));
+                }
+            }
+            _ => return Err(unknown(commit, format!("git says {line:?}"))),
+        }
+    }
+    Ok(ids)
+}
+
+/// The text of each blob, by one `git cat-file --batch`. One that this clone lacks is not in the answer.
 pub(crate) fn read_blobs(exec: &dyn Exec, root: &Path, blobs: &[&String]) -> Result<BTreeMap<String, String>, CliError> {
     let mut texts = BTreeMap::new();
     if blobs.is_empty() {
@@ -491,14 +540,12 @@ pub fn command_with(exec: &dyn Exec, root: Option<PathBuf>, reserve: Option<Stri
                     .with_hint("Pass the branch that will add the check."));
             }
             let dir = root.join(RESERVED_DIR);
-            let mine = std::fs::read_dir(&dir).ok().and_then(|rd| {
-                rd.flatten().find_map(|e| {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    let path = format!("{RESERVED_DIR}/{name}");
-                    (reservation_slug(&path) == Some(slug.as_str()))
-                        .then(|| id_of_path(&path))
-                        .flatten()
-                })
+            let mine = look(&dir, listing(&dir))?.unwrap_or_default().iter().find_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let path = format!("{RESERVED_DIR}/{name}");
+                (reservation_slug(&path) == Some(slug.as_str()))
+                    .then(|| id_of_path(&path))
+                    .flatten()
             });
             if let Some(id) = mine {
                 (id, true)
@@ -593,6 +640,38 @@ mod tests {
             log: RefCell::default(),
         };
         assert_eq!(reserve(&s).unwrap().json()["id"], "C1");
+    }
+
+    /// What stands in this checkout and can't be read may hold an id: none is given out, and nothing is pushed.
+    #[test]
+    fn a_file_that_cannot_be_read_gives_out_no_id() {
+        let files = [format!("{CHECKS_DIR}/index.mjs"), README.to_string(), GATES.to_string()];
+        let folders = [CHECKS_DIR, RUST_DIR, RESERVED_DIR].map(str::to_string);
+        for rel in files.iter().chain(&folders) {
+            let s = Scripted {
+                pushes: RefCell::new(vec![true]),
+                existing: String::new(),
+                log: RefCell::default(),
+            };
+            let d = tempfile::tempdir().unwrap();
+            let at = d.path().join(rel);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            // Each is the other kind: a folder where the file should be, a file where the folder should be.
+            if folders.contains(rel) {
+                std::fs::write(&at, "a file").unwrap();
+            } else {
+                std::fs::create_dir(&at).unwrap();
+            }
+            let e = command_with(&s, Some(d.path().to_path_buf()), Some("feat/x".into()), "2026-11-16");
+            let e = e.err().unwrap_or_else(|| panic!("{rel}: an id was given out"));
+            assert!(
+                e.message.contains("cannot be read") && e.message.contains("none is given out"),
+                "{rel}: {e}"
+            );
+            // The next step is the one of what failed, not "run it inside a clone": this is one.
+            assert!(e.text().ends_with("Make it readable for this user and run it again."), "{rel}: {e}");
+            assert!(!s.log.borrow().iter().any(|l| l.starts_with("push")), "{rel}");
+        }
     }
 
     /// A refusal with no ref behind it (network, rights) is an error, and takes no id.

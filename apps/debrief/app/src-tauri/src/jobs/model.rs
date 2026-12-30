@@ -3,7 +3,7 @@
 //! [`JobState::step`], so an illegal transition (a finished job running again, a cancelled job
 //! finishing) cannot happen.
 //!
-//! Wire contract: `app/src/app/jobs/jobs.types.ts` (camelCase JSON). Saved jobs use the same shape.
+//! The types go to the UI as camelCase JSON. Saved jobs use the same shape.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

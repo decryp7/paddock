@@ -92,7 +92,7 @@ pub enum CaptureState {
     Cancelled,
 }
 
-/// A capture (the `status` DTO, `NativeCaptureStatus` in api.types.ts).
+/// A capture (the `status` DTO).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureStatus {

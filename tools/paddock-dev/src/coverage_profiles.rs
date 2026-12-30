@@ -16,6 +16,8 @@
 //! (4 to 5 s for 7100 files of 2.2 GB on the Linux runner; docs/benchmarks.md). It says nothing about empty files, so those are read from their size.
 //!
 //! A program that was ended before it began to write leaves no file. Nobody can count those here, and the line says so.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 use clap::Args;
 use paddock_cli::{CliError, Exit, Report};
 use paddock_env::command::no_prompts;

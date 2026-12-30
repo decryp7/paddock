@@ -5,10 +5,10 @@
 use super::*;
 use crate::disk::record::Record;
 use crate::env_health::folders::LOCK_FILES;
-use crate::kept_folders::lanes;
+use crate::kept_folders::land_slots;
 use crate::worktree::git::Repo;
 use paddock_env::held_lock::{HeldLock, Mode};
-use paddock_testkit::git_fixture::{LF_CONFIG, copy_tree, template};
+use paddock_testkit::git_fixture::{REPO_CONFIG, copy_tree, template};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 #[cfg(unix)]
@@ -38,7 +38,7 @@ fn world(name: &str) -> World {
         let config = std::fs::read_to_string(build.join(".git/config")).unwrap();
         std::fs::write(
             build.join(".git/config"),
-            config + LF_CONFIG + "[user]\n\tname = t\n\temail = t@example.invalid\n",
+            config + REPO_CONFIG + "[user]\n\tname = t\n\temail = t@example.invalid\n",
         )
         .unwrap();
         put(&build.join(".gitignore"), "target/\nnode_modules\n.paddock-owner.toml\n");
@@ -483,6 +483,16 @@ fn the_folders_of_run_stay_whatever_is_in_them() {
         check(What::Build, at, std::slice::from_ref(&root), &look)
     };
     assert!(asked(&root.join("somebodys")).is_ok());
+    // What a stopped removal left goes, whatever is still in it; the same under another name is somebody's.
+    let half = |name: &str| {
+        let at = root.join(name);
+        std::fs::create_dir_all(at.join("debug/x")).unwrap();
+        std::fs::write(at.join("notes"), "x").unwrap();
+        age(&at, 8);
+        check(What::Build, &at, std::slice::from_ref(&root), &look)
+    };
+    assert!(half("w-0123-crates.going").is_ok());
+    assert!(matches!(half("w-0123-crates"), Err(Stays::NotOurs(_))));
     let own: Vec<PathBuf> = around.state.into_iter().chain(around.runs).chain(around.earlier).collect();
     assert_eq!(own.len(), 3, "{own:?}");
     for at in own {
@@ -567,7 +577,7 @@ fn a_unit_test_moves_nothing_outside_the_temp_folder() {
         bytes: 0,
         parts: Vec::new(),
         locks: CargoLocks::default(),
-        lane: None,
+        slot: None,
         free: &|_| Ok(()),
         step: &|_| {},
     };
@@ -631,24 +641,52 @@ fn one_new_file_at_any_depth_or_a_checkout_keeps_the_folder() {
     }
 }
 
+/// The log of checkouts can't be looked at (a file stands where its folder was, for root too): how old the worktree is, is not known. One that
+/// keeps no log has only its `HEAD` (the control).
+#[cfg(unix)]
+#[test]
+fn a_log_of_checkouts_that_cannot_be_read_keeps_the_folder() {
+    let w = world("w");
+    let git = w.primary.join(".git/worktrees/w");
+    std::fs::rename(git.join("logs"), git.join("elsewhere")).unwrap();
+    assert!(last_checkout(&w.wt()).is_ok());
+    put(&git.join("logs"), "");
+    let look = git.join("logs/HEAD").symlink_metadata();
+    assert!(look.is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound), "the look fails here");
+    let got = w.remove(TARGET);
+    assert!(
+        matches!(&got, Err(Stays::Kept(why)) if why.contains("its age is not known")),
+        "{got:?}"
+    );
+    assert!(w.at(TARGET).try_exists().unwrap());
+    // Its git folder is gone: without its `HEAD` nothing says when it was last used.
+    std::fs::write(w.wt().join(".git"), "gitdir: gone\n").unwrap();
+    let why = idle_worktree(&w.wt(), &w.wt(), crate::worktree::note::now_secs()).unwrap_err();
+    assert!(why.contains("HEAD cannot be read") && why.contains("its age is not known"), "{why}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_folder_or_lock_that_cannot_be_read_is_not_known_to_be_old_or_free() {
     if !paddock_testkit::file_rights_hold() {
         paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
     }
-    for (kind, shut) in [
-        (TARGET, "wt/w/web"),
-        (ORPHAN, "no-record/debug/out"),
-        (TESTS, "tt/keyed/.tmpA/clone"),
+    // With 0o600 the names in it can be read, and nothing about them; with 0o300 the other way round.
+    for (kind, shut, mode, words) in [
+        (TARGET, "wt/w/web", 0o000, "its age is not known"),
+        (ORPHAN, "no-record/debug/out", 0o000, "its age is not known"),
+        (ORPHAN, "no-record/debug/out", 0o600, "its age is not known"),
+        (TESTS, "tt/keyed/.tmpA/clone", 0o000, "its age is not known"),
+        (ORPHAN, "no-record", 0o300, "what is in it is not known"),
+        (TARGET, "wt/w/crates/target", 0o300, "what is in it is not known"),
     ] {
         let w = world("w");
-        let closed = paddock_testkit::shut_folder(&w.root.join(shut), 0o000);
+        let closed = paddock_testkit::shut_folder(&w.root.join(shut), mode);
         let got = w.remove(kind);
         drop(closed);
         assert!(
-            matches!(&got, Err(Stays::Kept(why)) if why.contains("not known")),
-            "{kind}: {got:?}"
+            matches!(&got, Err(Stays::Kept(why)) if why.contains(words)),
+            "{kind}, {shut} {mode:o}: {got:?}"
         );
     }
     for lock in LOCK_FILES {
@@ -702,7 +740,7 @@ fn locked(file: &Path) -> HeldLock {
 }
 
 #[test]
-fn a_running_build_and_a_run_that_holds_the_lane_keep_their_folders() {
+fn a_running_build_and_a_run_that_holds_the_slot_keep_their_folders() {
     let w = world("land-1");
     for kind in [TARGET, ORPHAN, RECORDED] {
         for lock in LOCK_FILES {
@@ -715,7 +753,7 @@ fn a_running_build_and_a_run_that_holds_the_lane_keep_their_folders() {
             drop(build);
         }
     }
-    let lock = lanes::land_lock_path(&Repo::discover(&w.primary).unwrap(), 1);
+    let lock = land_slots::land_lock_path(&Repo::discover(&w.primary).unwrap(), 1);
     put(&lock, "");
     let run = match paddock_proc::InstanceLock::claim(&lock).unwrap() {
         paddock_proc::Claim::Acquired(l) => l,
@@ -785,7 +823,10 @@ fn nothing_is_held_any_more_when_the_delete_begins() {
         let gone = w.remove_with(kind, &|| Ok(Vec::new()), &|p| {
             // `it` is told twice: before the last question and before its delete. By then the place of the parts is known.
             if p.ends_with("it") && looked.replace(looked.get() + 1) % 2 == 1 {
-                assert!(matches!(lanes::hold(&w.wt()), Ok(lanes::Hold::Taken(_))), "{kind}: the slot");
+                assert!(
+                    matches!(land_slots::hold(&w.wt()), Ok(land_slots::Hold::Taken(_))),
+                    "{kind}: the slot"
+                );
                 drop(locked(&lock));
             }
             // The record goes last: what a removal that ends here leaves is known by it.
@@ -839,6 +880,15 @@ fn a_test_leftover_stays_when_a_repository_in_it_leads_outside() {
     assert!(outside_of(&repo, &roots).unwrap().unwrap().contains("/srv/a"));
     std::fs::remove_file(repo.join("worktrees/a/gitdir")).unwrap();
     assert!(outside_of(&repo, &roots).is_err());
+    // Neither its list of worktrees nor where it leads can be looked at (a file for a folder, a zero byte in a name: for root too).
+    std::fs::rename(repo.join("worktrees"), repo.join("elsewhere")).unwrap();
+    assert_eq!(outside_of(&repo, &roots), Ok(None), "the control: nothing leads outside");
+    put(&repo.join("worktrees"), "");
+    assert!(std::fs::read_dir(repo.join("worktrees")).is_err(), "the look fails here");
+    assert!(outside_of(&repo, &roots).unwrap_err().contains("cannot be listed"));
+    std::fs::rename(repo.join("worktrees"), repo.join("a-file")).unwrap();
+    put(&repo.join("config"), "[remote \"o\"]\n\turl = ../a\0b\n");
+    assert!(outside_of(&repo, &roots).unwrap_err().contains("is not known"));
     let linked = repo.join("linked/.git");
     put(&linked, "gitdir: /srv/work/.git/worktrees/a\n");
     assert!(outside_of(&linked, &roots).unwrap().unwrap().contains("/srv/work"));
@@ -1075,6 +1125,31 @@ fn what_turns_out_to_be_used_after_the_move_is_put_back() {
     });
     assert!(matches!(&got, Err(Stays::Kept(why)) if why.contains("cannot be moved")), "{got:?}");
     before.remove(&last.join("lib.rlib")).unwrap();
+    assert_eq!(w.content(TARGET), before);
+}
+
+/// Whether a build has started since can't be told: a new profile is there that nobody can look into. Everything is put back.
+#[cfg(unix)]
+#[test]
+fn a_new_profile_that_cannot_be_read_puts_everything_back() {
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+    }
+    let w = world("w");
+    let before = w.content(TARGET);
+    let new = w.at(TARGET).join("release");
+    let shut = std::cell::RefCell::new(None);
+    let got = w.remove_with(TARGET, &|| Ok(Vec::new()), &|p| {
+        if p.ends_with("it") && shut.borrow().is_none() {
+            std::fs::create_dir(&new).unwrap();
+            *shut.borrow_mut() = Some(paddock_testkit::shut_folder(&new, 0o000));
+        }
+    });
+    drop(shut);
+    assert!(
+        matches!(&got, Err(Stays::Kept(why)) if why.contains("whether a build has started is not known")),
+        "{got:?}"
+    );
     assert_eq!(w.content(TARGET), before);
 }
 

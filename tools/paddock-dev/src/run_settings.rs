@@ -2,6 +2,7 @@
 //! counts as hung, what each program is for, and what the views need to know of the CI's jobs and logs. The code names no tool; the file does, so another repository brings a file of its own.
 //!
 //! Strict: a missing file, section or key, an unknown one, or a value outside its bounds is an error that names it, never a default.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;

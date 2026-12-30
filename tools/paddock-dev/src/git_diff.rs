@@ -1,4 +1,5 @@
 //! A parser for `git diff -U0` (and `git log -p -U0`) output: per file, the hunks with their added and removed lines.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 /// One hunk: the lines it adds and removes.
 #[derive(Debug, Default, Clone)]

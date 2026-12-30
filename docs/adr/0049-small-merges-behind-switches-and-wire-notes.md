@@ -382,7 +382,7 @@ or a hot file overlaps; **fail** when unlanded is over twice the line caps (50 c
 merged more than 72 hours ago. C81 is a thin conformance entry that runs `./dev drift --json` (one implementation, rule 55).
 It runs in the push check, in `--pre-push` and in the steward's landing step.
 
-**Amendment to ADR 0042 §3:** "a feature branch's own pushes are not landings and are not checked against the caps"
+**Amendment to ADR 0042 §3** (without effect: the caps were never built, and that part of ADR 0042 is withdrawn, decision 917)**:** "a feature branch's own pushes are not landings and are not checked against the caps"
 becomes "a feature branch's pushes are checked by C81 against the line caps; the batch caps (C73) still apply only at
 landing."
 

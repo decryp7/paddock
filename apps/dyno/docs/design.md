@@ -1,12 +1,14 @@
 # Dyno design
 
-The design diagrams, one page. The sources are generated from [`docs/diagrams/src`](diagrams/src) into draw.io files in
-[`../diagrams/`](../diagrams) and exported to SVG there; they follow [`diagrams/STYLE.md`](../diagrams/STYLE.md). Dashed boxes and ellipses are
+The design diagrams, one page. The sources are draw.io files in [`../diagrams/`](../diagrams), exported to SVG there; they follow [`diagrams/STYLE.md`](../diagrams/STYLE.md). Dashed boxes and ellipses are
 planned (not built). The text companion is [architecture.md](architecture.md).
+
+> **The web window is gone (30 December 2026, roadmap 1706).** The diagrams show the web version, with its Angular pages in a Tauri shell. They are drawn anew with the GPUI version;
+> the agent, the core, the adapters and the helper are as shown.
 
 ## Overview
 
-Dyno is a per-user **agent** that measures the machine and keeps its history, an **app** (Tauri shell plus Angular UI)
+Dyno is a per-user **agent** that measures the machine and keeps its history, an **app**
 that shows it, a pure Rust **core** that holds every decision, and OS **adapters** behind the core's ports. Everything runs with the user's own rights; an optional administrator helper reads what needs administrator rights, sets Dyno's own scheduled wakes (macOS, Linux) and installs the pinned disk-health tool on request (Windows), with an audit log ([ADR 0027](adr/0027-helper-for-1-1-0.md)). Power actions run as the owner sets them up ([ADR 0032](adr/0032-power-keep-awake-wake-on-lan-idle-actions-energy.md)).
 
 ![Dyno at a glance](../diagrams/dyno-overview.svg)
@@ -27,7 +29,7 @@ updates. Debrief (open a time window) and Pitwall (explain on click) are planned
 
 ![Containers](../diagrams/svg/c4-2-containers.svg)
 
-The app (Angular UI in a Tauri shell) and the agent run as the user; Dyno's processes talk over `paddock-ipc`, and the agent asks the optional administrator helper, a system service. The Tauri app also serves MCP to local AI clients while it is open. The agent is the single writer of the data folder. Plugins run out of process.
+The app and the agent run as the user; Dyno's processes talk over `paddock-ipc`, and the agent asks the optional administrator helper, a system service. The app also serves MCP to local AI clients while it is open. The agent is the single writer of the data folder. Plugins run out of process.
 
 ### Level 3 — core components
 

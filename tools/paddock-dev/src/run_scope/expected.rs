@@ -5,12 +5,12 @@
 #[cfg(test)]
 use super::Scope;
 use paddock_ci_config::expr::{self, Lookup, Tri, Val};
-use paddock_ci_config::jobs::{self, Declared as ModelDeclared, Job, JobModel, Leg, Legs};
+use paddock_ci_config::jobs::{self, Job, JobModel, Leg, Legs};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The leg keys the line keeps (a leg value that is empty is left out).
-pub const LEG_KEYS: [&str; 7] = ["os", "app", "e2e_leg", "part_label", "test_packages", "part_extra", "shard"];
+pub const LEG_KEYS: [&str; 6] = ["os", "app", "part_label", "test_packages", "part_extra", "shard"];
 
 /// A job a run is expected to have, by display name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -39,15 +39,8 @@ pub struct PlannedLegs<'a> {
 
 /// The job model of a workflow text with the declared projects of the inputs file text.
 pub fn load_model_from(workflow_text: &str, inputs_text: &str) -> Result<JobModel, String> {
-    let projects = crate::repo_inputs::ci_jobs(inputs_text)?;
-    jobs::model(
-        workflow_text,
-        &ModelDeclared {
-            projects,
-            ..ModelDeclared::default()
-        },
-    )
-    .map_err(|p| {
+    let declared = crate::repo_inputs::job_model_declared(inputs_text)?;
+    jobs::model(workflow_text, &declared).map_err(|p| {
         let lines: Vec<String> = p
             .iter()
             .map(|p| format!("{} (line {}): {}", p.job.as_deref().unwrap_or("-"), p.line, p.message))
@@ -256,20 +249,16 @@ pub fn expected_of(model: &JobModel, outputs: &[(String, String)], planned: &Pla
     Ok(out)
 }
 
-/// The plan outputs a test's `ran` scope stands for: each project flag true when its plan key ran (`ui` also when a reference-app job
-/// did), `webkit` when a reference-app job did, `any_app` when an app leg did; no `rerun_jobs` (a full run).
+/// The plan outputs a test's `ran` scope stands for: each project flag true when its plan key ran, `any_app` when an app leg did; no `rerun_jobs` (a full run).
 #[cfg(test)]
 pub fn test_outputs(ran: &Scope) -> Vec<(String, String)> {
-    let webkit = ran.jobs.contains("e2e") || ran.jobs.contains("e2e-webkit");
     let mut out: Vec<(String, String)> = jobs::PROJECT_OUTPUTS
         .iter()
         .map(|(output, project, key)| {
-            // The reference-app jobs run for a UI.
-            let on = ran.jobs.contains(*key) || ran.jobs.contains(*project) || (webkit && *project == "ui");
+            let on = ran.jobs.contains(*key) || ran.jobs.contains(*project);
             (output.to_string(), on.to_string())
         })
         .collect();
-    out.push(("webkit".into(), webkit.to_string()));
     out.push(("any_app".into(), (!ran.apps.is_empty()).to_string()));
     out
 }
@@ -277,6 +266,7 @@ pub fn test_outputs(ran: &Scope) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_ci_config::jobs::Declared as ModelDeclared;
     use serde_json::json;
 
     fn model() -> JobModel {
@@ -386,8 +376,8 @@ mod tests {
             "the finder sees an action that starts with the tool cache: {actions:?}"
         );
         let declared = ModelDeclared {
-            projects: crate::repo_inputs::ci_jobs(&read("docs/repo-graph.toml")).unwrap(),
             tool_cache_actions: actions,
+            ..crate::repo_inputs::job_model_declared(&read("docs/repo-graph.toml")).unwrap()
         };
         let model = jobs::model(&read(".gitea/workflows/ci.yml"), &declared).unwrap();
         let producers: Vec<&str> = model.jobs.iter().filter(|j| j.tool_cache_producer).map(|j| j.id.as_str()).collect();
@@ -429,24 +419,24 @@ mod tests {
     }
 
     #[test]
-    fn an_app_leg_with_an_e2e_leg_renders_the_format_call_and_a_main_leg_does_not() {
+    fn an_app_leg_is_expected_under_its_name_and_an_empty_value_of_it_is_not_stored() {
         let apps = vec![
-            json!({"app": "dyno", "os": "ubuntu-latest", "e2e_leg": "e2e-1"}),
-            json!({"app": "dyno", "os": "macos-latest", "e2e_leg": ""}),
+            json!({"app": "dyno", "os": "ubuntu-latest", "filter": "package(=a)"}),
+            json!({"app": "dyno", "os": "macos-latest", "part_label": ""}),
         ];
         let planned = PlannedLegs {
             apps: &apps,
             ..PlannedLegs::default()
         };
         let scope = Scope {
-            apps: ["dyno@ubuntu-latest:e2e-1".to_string(), "dyno@macos-latest".to_string()].into(),
+            apps: ["dyno@ubuntu-latest".to_string(), "dyno@macos-latest".to_string()].into(),
             ..Scope::default()
         };
         let map = expected_of(&model(), &test_outputs(&scope), &planned).unwrap();
-        assert_eq!(map["app dyno (ubuntu-latest, e2e-1)"].leg["e2e_leg"], "e2e-1");
+        assert_eq!(map["app dyno (ubuntu-latest)"].leg["os"], "ubuntu-latest");
         assert_eq!(map["app dyno (macos-latest)"].leg["app"], "dyno");
         assert!(
-            !map["app dyno (macos-latest)"].leg.contains_key("e2e_leg"),
+            !map["app dyno (macos-latest)"].leg.contains_key("part_label"),
             "an empty value is not stored"
         );
     }
@@ -459,12 +449,9 @@ mod tests {
             map.keys().any(|n| n.starts_with("quick checks (")),
             "quick runs for conformance: {map:?}"
         );
-        // `ui` and the test-cache shadow have no project gate of their own (their steps are gated), so a full run lists them; the jobs
+        // The test-cache shadow has no project gate of its own (its steps are gated), so a full run lists it; the jobs
         // gated by a project output the plan did not set are not listed.
-        assert!(
-            map.keys().any(|n| n.starts_with("ui (")) && map.keys().any(|n| n.starts_with("test cache")),
-            "{map:?}"
-        );
+        assert!(map.keys().any(|n| n.starts_with("test cache")), "{map:?}");
         assert!(
             !map.keys()
                 .any(|n| n.starts_with("crate") || n.starts_with("reference apps") || n.starts_with("app ")),
@@ -477,11 +464,12 @@ mod tests {
         // ci.yml has no static matrix of its own (the reference-app shards went with decision 938): one is added to the real file.
         let yaml = format!(
             "{}{}",
-            include_str!("../../../../.gitea/workflows/ci.yml"),
-            "\n  sharded:\n    needs: [plan]\n    if: ${{ needs.plan.outputs.ui == 'true' }}\n    name: sharded (shard ${{ matrix.shard }}/2)\n    strategy:\n      matrix:\n        shard: [1, 2]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n"
+            // The page's job needs every other one.
+            include_str!("../../../../.gitea/workflows/ci.yml").replacen("needs: [plan,", "needs: [sharded, plan,", 1),
+            "\n  sharded:\n    needs: [plan]\n    if: ${{ needs.plan.outputs.tools == 'true' }}\n    name: sharded (shard ${{ matrix.shard }}/2)\n    strategy:\n      matrix:\n        shard: [1, 2]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n"
         );
         let model = load_model_from(&yaml, include_str!("../../../../docs/repo-graph.toml")).unwrap();
-        let map = expected_of(&model, &test_outputs(&ran(&["sharded", "ui"])), &PlannedLegs::default()).unwrap();
+        let map = expected_of(&model, &test_outputs(&ran(&["sharded", "tools"])), &PlannedLegs::default()).unwrap();
         assert!(
             map.contains_key("sharded (shard 1/2)") && map.contains_key("sharded (shard 2/2)"),
             "{map:?}"

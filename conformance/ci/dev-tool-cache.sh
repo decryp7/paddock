@@ -115,7 +115,7 @@ cmd_probe() {
   # A lookup of a key that does not exist: the service answers 204 (or an error status); only no answer in time is a down service.
   code="$(curl -sS -o /dev/null -m "$max" -w '%{http_code}' "${url%/}/_apis/artifactcache/cache?keys=paddock-probe&version=paddock-probe")" || code=000
   if [ -z "$code" ] || [ "$code" = 000 ]; then
-    echo "::warning::dev-tool-cache: the Actions cache service ${url} did not answer within ${max} s, so every actions/cache step of this job is skipped (the ./dev tool comes from the runner store or is built, npm and Angular caches start cold). Next step: check the runner's cache server (act_runner cache, RustFS); the job goes on."
+    echo "::warning::dev-tool-cache: the Actions cache service ${url} did not answer within ${max} s, so every actions/cache step of this job is skipped (the ./dev tool comes from the runner store or is built, npm starts cold). Next step: check the runner's cache server (act_runner cache, RustFS); the job goes on."
     if [ -n "${GITHUB_ENV:-}" ]; then echo "PADDOCK_ACTIONS_CACHE_DOWN=1" >> "$GITHUB_ENV"; fi
     echo "- Actions cache service: NOT answering within ${max} s; the job's cache steps were skipped" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
     diagnose_down || true
@@ -196,7 +196,7 @@ cmd_verify() {
   log="$(mktemp)"
   hash="$("${dev[@]}" --wrapper-hash 2>"$log" | sed -n 1p)"
   [[ "$hash" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::dev-tool-cache: ./dev gave no hash: $(tail -n 5 "$log" | tr '\n' ' '). Next step: run ./dev --wrapper-hash in the job to see why."; exit 1; }
-  # ./dev runs the binary only when it runs and is for this hash; otherwise it downloads or builds one (and says so).
+  # The wrapper runs the binary only when it runs and is for this hash; otherwise it downloads or builds one (and says so).
   said="$("${dev[@]}" self hash --json 2>"$log")" || { cat "$log" >&2; echo "::error::dev-tool-cache: ./dev self hash failed (above). Next step: ./dev cannot build the tool in this job; fix that first."; exit 1; }
   cat "$log" >&2
   # `dev self hash` has a text form of several lines (hash, wrapper, embedded, dirty) and a JSON form; the JSON field is its contract

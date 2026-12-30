@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 /// The state of a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum State {
-    /// Locked, owned, a train, or used within the live window: never touched.
+    /// Locked, owned, an integrator's, or used within the live window: never touched.
     Live,
-    /// Its branch is merged into main or a train, and nothing in it is unsaved.
+    /// Its branch is merged into main, and nothing in it is unsaved.
     Merged,
     /// Clean, and every commit is on a remote.
     StalePushed,
@@ -59,7 +59,7 @@ impl State {
 pub struct Facts {
     /// The folder has an owner record.
     pub has_record: bool,
-    /// Locked, claimed by an agent, a train worktree, or used within the live window.
+    /// Locked, claimed by an agent, an integrator's, or used within the live window.
     pub live: bool,
     /// The folder is a git worktree of a repository that could be read.
     pub git_ok: bool,
@@ -67,7 +67,7 @@ pub struct Facts {
     pub dirty: Option<bool>,
     /// Commits that are on no remote (`None`: not established).
     pub unpushed: Option<bool>,
-    /// HEAD is in main or a train (`None`: not established).
+    /// HEAD is in main (`None`: not established).
     pub merged: Option<bool>,
     /// The folder holds no git work at all (a build folder or scratch with nothing linked): there is nothing to lose.
     pub no_git_work: bool,
@@ -100,8 +100,8 @@ pub struct Context {
     pub now: u64,
     /// The live window in seconds.
     pub live_secs: u64,
-    /// The current folders of running processes (`None`: could not be read).
-    pub process_folders: Option<Vec<PathBuf>>,
+    /// The current folders of running processes (`Err`: why they could not be read).
+    pub process_folders: Result<Vec<PathBuf>, String>,
 }
 
 /// The state, the last-used time and a reason for a folder.
@@ -113,15 +113,13 @@ pub struct Inspected {
     pub last_used: u64,
     /// The facts the state came from.
     pub facts: Facts,
-    /// What about the folder, or the worktree it serves, could not be looked at, and why. No state that a removal takes then.
+    /// What about the folder, or the worktree it serves, could not be looked at, why, and the next step. No state that a removal takes then.
     pub unread: Option<String>,
 }
 
 /// When something was last made or removed directly in `dir`. `Err`: that is not known, which is not "long ago".
 pub(crate) fn mtime(dir: &Path) -> std::io::Result<u64> {
-    let time = std::fs::metadata(dir)?.modified()?;
-    // A time before 1970 is as old as it gets.
-    Ok(time.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
+    crate::look::written(&std::fs::metadata(dir)?)
 }
 
 /// What git says about a worktree folder.
@@ -131,7 +129,12 @@ struct GitFacts {
     dirty: Option<bool>,
     unpushed: Option<bool>,
     merged: Option<bool>,
+    /// The first thing that could not be found out, and why.
+    unread: Option<String>,
 }
+
+/// The way out where this user may not look.
+const LOOK: &str = "Next step: give this user the right to look there";
 
 fn git_facts(dir: &Path, rec: &Record, ctx: &Context) -> GitFacts {
     let mut f = GitFacts {
@@ -140,47 +143,55 @@ fn git_facts(dir: &Path, rec: &Record, ctx: &Context) -> GitFacts {
         dirty: None,
         unpushed: None,
         merged: None,
+        unread: None,
     };
-    let Ok(repo) = Repo::discover(dir) else { return f };
+    let not_told = |why: &dyn std::fmt::Display| Some(format!("git does not say what is in {}: {why}", dir.display()));
     let me = key(dir);
-    let Ok(list) = worktrees(&repo) else { return f };
+    let (repo, list) = match Repo::discover(dir).and_then(|repo| worktrees(&repo).map(|list| (repo, list))) {
+        Ok(both) => both,
+        Err(why) => {
+            f.unread = not_told(&why);
+            return f;
+        }
+    };
     let Some(entry) = list.iter().find(|w| key(Path::new(&w.path)) == me) else {
         return f;
     };
     f.git_ok = true;
     let git = git_at(dir);
-    let branch = entry.branch.clone().unwrap_or_default();
-    // Locked, claimed by an agent (an unreadable owner map counts as claimed), or a train: never touched.
-    let owned = OwnerStore::open(&repo.common_dir).read().map_or(true, |m| m.get(&me).is_some());
-    f.live = entry.locked.is_some() || owned || branch.starts_with("train/") || rec.owner.starts_with("integrator");
-    f.dirty = git
-        .text(&[
-            "status",
-            "--porcelain",
-            "--untracked-files=normal",
-            "--",
-            ".",
-            &format!(":(exclude){}", record::FILE),
-        ])
-        .ok()
-        .map(|s| !s.trim().is_empty());
-    f.unpushed = git
-        .text(&["rev-list", "--count", "HEAD", "--not", "--remotes"])
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .map(|n| n > 0);
-    f.merged = git
-        .text(&[
-            "for-each-ref",
-            "--contains",
-            "HEAD",
-            "--format=%(refname)",
-            "refs/remotes/origin/main",
-            "refs/remotes/origin/train",
-        ])
-        .ok()
-        .map(|s| !s.trim().is_empty());
-    if let Some(folders) = &ctx.process_folders {
+    // Locked, claimed by an agent (an unreadable owner map counts as claimed), or an integrator's: never touched.
+    let owned = match OwnerStore::open(&repo.common_dir).read() {
+        Ok(owners) => owners.get(&me).is_some(),
+        Err(why) => {
+            f.unread = Some(format!("whether an agent has claimed {} is not known: {why}", dir.display()));
+            true
+        }
+    };
+    f.live = entry.locked.is_some() || owned || rec.owner.starts_with("integrator");
+    match git.uncommitted(&["--", ".", &format!(":(exclude){}", record::FILE)]) {
+        Ok(lines) => f.dirty = Some(!lines.is_empty()),
+        Err(why) => f.unread = f.unread.take().or_else(|| not_told(&why)),
+    }
+    let unread = &mut f.unread;
+    let mut ask = |args: &[&str]| match git.text(args) {
+        Ok(text) => Some(text.trim().to_string()),
+        Err(why) => {
+            *unread = unread.take().or_else(|| not_told(&why));
+            None
+        }
+    };
+    let unpushed = ask(&["rev-list", "--count", "HEAD", "--not", "--remotes"]);
+    let merged = ask(&[
+        "for-each-ref",
+        "--contains",
+        "HEAD",
+        "--format=%(refname)",
+        "refs/remotes/origin/main",
+    ]);
+    f.unpushed = unpushed.and_then(|s| s.parse::<u64>().ok()).map(|n| n > 0);
+    f.merged = merged.map(|s| !s.is_empty());
+    // Where they can't be read, the caller has said so (`Context`).
+    if let Ok(folders) = &ctx.process_folders {
         f.live |= crate::worktree::procs::any_inside(folders, dir);
     }
     f
@@ -191,7 +202,7 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
     // 0 is shown as "-", and `unread` says why.
     let (written, mut unread) = match mtime(dir) {
         Ok(t) => (t, None),
-        Err(e) => (0, Some(format!("when it was last written to cannot be read ({e})"))),
+        Err(e) => (0, Some(format!("when it was last written to cannot be read ({e}). {LOOK}"))),
     };
     let Some(rec) = rec else {
         return Inspected {
@@ -216,15 +227,28 @@ pub fn inspect(dir: &Path, rec: Option<&Record>, ctx: &Context) -> Inspected {
             There::Yes(m) if m.is_dir() => Some(PathBuf::from(&rec.link)),
             There::Yes(_) | There::No => None,
             There::NotKnown(e) => {
-                unread = Some(format!("the worktree it serves, {}, could not be looked at ({e})", rec.link));
+                unread = Some(format!(
+                    "the worktree it serves, {}, could not be looked at ({e}). {LOOK}",
+                    rec.link
+                ));
                 None
             }
         },
     };
     match judged {
         Some(wt) => {
-            let linked = if wt == dir { None } else { record::read(&wt).ok().flatten() };
+            let linked = if wt == dir { Ok(None) } else { record::read(&wt) };
+            let linked = linked.unwrap_or_else(|why| {
+                unread = unread.take().or_else(|| {
+                    Some(format!(
+                        "whose the worktree it serves is, {}, is not known: {why}. {LOOK}",
+                        wt.display()
+                    ))
+                });
+                None
+            });
             let g = git_facts(&wt, linked.as_ref().unwrap_or(rec), ctx);
+            unread = unread.or(g.unread);
             facts.live |= g.live;
             facts.git_ok = g.git_ok;
             facts.dirty = g.dirty;
@@ -269,7 +293,7 @@ mod tests {
         let ctx = Context {
             now: u64::MAX,
             live_secs: 1,
-            process_folders: Some(Vec::new()),
+            process_folders: Ok(Vec::new()),
         };
         for (link, state) in [("a\0b", State::Unsaved), (gone.as_str(), State::StalePushed)] {
             let mut rec = Record::new(Kind::Build, "builder:test");
@@ -290,7 +314,7 @@ mod tests {
         let ctx = Context {
             now: u64::MAX,
             live_secs: 1,
-            process_folders: Some(Vec::new()),
+            process_folders: Ok(Vec::new()),
         };
         let rec = Record::new(Kind::Build, "builder:test");
         for (dir, record, state) in [
@@ -333,13 +357,72 @@ mod tests {
         let ctx = Context {
             now: u64::MAX,
             live_secs: 1,
-            process_folders: Some(Vec::new()),
+            process_folders: Ok(Vec::new()),
         };
         let mut rec = Record::new(Kind::Build, "builder:test");
         rec.link = d.path().display().to_string();
         for (dir, state) in [(d.path(), State::Merged), (Path::new("a\0b"), State::Unsaved)] {
             assert_eq!(inspect(dir, Some(&rec), &ctx).state, state, "{dir:?}");
         }
+    }
+
+    /// The list of claims, the worktree's record or git itself can't be read: no state that a removal takes, and the reason. A folder in the
+    /// place of a file does it on every system, for root too. Without the fault the same folder is merged (the control).
+    #[test]
+    fn a_worktree_that_tells_only_a_part_is_not_a_finished_one() {
+        let d = tempfile::tempdir().unwrap();
+        let git = git_at(d.path());
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        ] {
+            git.text(args).unwrap();
+        }
+        let ctx = Context {
+            now: u64::MAX,
+            live_secs: 1,
+            process_folders: Ok(Vec::new()),
+        };
+        let build = tempfile::tempdir().unwrap();
+        let mut rec = Record::new(Kind::Build, "builder:test");
+        rec.link = d.path().display().to_string();
+        let see = || inspect(build.path(), Some(&rec), &ctx);
+        assert_eq!((see().state, see().unread), (State::Merged, None));
+        let owners = OwnerStore::open(&d.path().join(".git")).file();
+        for (fault, state, says) in [
+            (owners, State::Live, "claimed"),
+            (record::path_of(d.path()), State::Unsaved, "whose the worktree"),
+            (d.path().join(".git/index"), State::Unsaved, "git does not say"),
+        ] {
+            let away = fault.with_extension("away");
+            let was = fault.try_exists().unwrap();
+            if was {
+                std::fs::rename(&fault, &away).unwrap();
+            }
+            std::fs::create_dir(&fault).unwrap();
+            assert!(std::fs::read(&fault).is_err(), "the look fails here");
+            let seen = see();
+            assert_eq!(seen.state, state, "{}", fault.display());
+            assert!(seen.unread.as_deref().is_some_and(|why| why.contains(says)), "{:?}", seen.unread);
+            std::fs::rename(&fault, tempfile::tempdir_in(build.path()).unwrap().keep().join("fault")).unwrap();
+            if was {
+                std::fs::rename(&away, &fault).unwrap();
+            }
+        }
+        assert_eq!(see().state, State::Merged, "each fault is gone again");
     }
 
     #[test]

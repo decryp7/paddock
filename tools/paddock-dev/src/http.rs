@@ -1,6 +1,7 @@
-//! The HTTP port of the Gitea readers and writers: what the planner's run reader, the CI-run clients and the queue ask of the
+//! The HTTP port of the Gitea readers and writers: what the planner's run reader, and the CI-run clients ask of the
 //! network, so each can be driven by a fake in a test (ports and adapters). The real adapter ([`crate::wait::CurlHttp`]) lives in the
 //! host layer; this trait is core because the repo layer's planner ([`crate::plan_since`]) reads runs through it too.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use serde_json::Value;
 
@@ -35,7 +36,7 @@ pub trait Http {
         Err("this reader fetches JSON only".into())
     }
     /// Sends `body` (or nothing) with `method` (`POST`, `PUT`, `PATCH`, `DELETE`) and returns the JSON answer (`null` for an
-    /// empty one); errors are texts without the token. Only writers (`./dev pr`) use it.
+    /// empty one); errors are texts without the token. Only writers use it.
     fn send_json(&mut self, method: &str, url: &str, token: &str, body: Option<&Value>) -> Result<Value, String> {
         let _ = (method, url, token, body);
         Err("this reader cannot write".into())

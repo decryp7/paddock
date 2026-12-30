@@ -1,5 +1,9 @@
 # Releasing Debrief (and signed updates)
 
+> Releases nothing until its GPUI version (roadmap 1706). The `bundle` and `release` jobs of `debrief.yml` that built, checked and
+> published the installers are gone; the bundler of the GPUI apps brings the checks back. This page tells how it was done; the scripts
+> it names are at commit `d4a3f7b985`.
+
 A `v*` tag on `main` runs `.gitea/workflows/debrief.yml (repo root)`: the `bundle` jobs build the installers on Linux,
 Windows and macOS, and the `release` job publishes a Gitea release with the installers, release notes
 (`RELEASE_NOTES.md`, from git-cliff), SBOMs and `latest.json`, the release information Debrief's updater reads.
@@ -113,21 +117,7 @@ from the releases page; revoke the old secrets.
 
 - [ ] **`debrief.yml` dispatch with bundles green** (Actions > debrief > Run workflow, `bundles` on): open the run and check that the three `bundle (...)` jobs ran and passed (Debrief has no verdict job yet). A green run whose `bundle` jobs were skipped proves nothing about the release path (rule 54).
 
-- [ ] **macOS start-up benchmark, run by hand** (Paddock rule 16; user decision 2026-11-25). CI no longer runs it: the CI Mac
-  is a LaunchDaemon with no window server (ADR 0120), where the app cannot start. On a Mac with a login session (not over
-  SSH), with no heavy build running, from the repository root at the commit to be tagged:
-
-  ```sh
-  npm ci && npm run build -w ui
-  (cd apps/debrief/app && DEBRIEF_CARGO_PROFILE=debug npx tauri build --debug --bundles app --config src-tauri/tauri.sidecars.conf.json)
-  cd apps/debrief
-  app=$(find target/debug/bundle/macos -maxdepth 1 -name '*.app' | head -n 1)   # or <your build.target-dir>/debug/bundle/macos
-  node scripts/ci/startup-bench.mjs "$app" --runs 5 --out startup-timings.json
-  ```
-
-  It checks the medians against `scripts/ci/startup-budgets.json`. Exit 0 passes; 1 means a mark is over its budget (fix it
-  before tagging); 6 means not measured (the app did not start or logged no timings), which is never a pass. The same
-  checkout can run the other half of the macOS smoke: `bash scripts/ci/macos-smoke.sh "$app"` (launch and quit within 10 s).
+The start-up benchmark for macOS that stood here started the web version. The start-up is measured again with the GPUI app.
 
 Debrief builds its installers in `debrief.yml` (not through `app-release.yml`), so there is no verdict job there yet: read the `bundle` jobs of the run instead.
 
@@ -166,13 +156,13 @@ from the built `.app` and the DMG copy, so a load failure fails the job.
 
 The apps are not signed or notarized: updates are protected by the family update key, and paid certificates would be needed to remove the OS warnings (decision 2026-11-05). The release workflow appends a "First launch" section to every release's notes (and so to `latest.json`) explaining **Open Anyway** (macOS) and **More info > Run anyway** (Windows SmartScreen).
 
-<!-- paddock:block releasing rev=b41eea16 -->
+<!-- paddock:block releasing rev=e85faa9d -->
 ## Releasing from a tag
 
 Releases are made by CI from the tag `debrief-vX.Y.Z`, never from a workstation (rule 9). A local build for you to try is
 fine; it is never published.
 
-1. Make sure `main` is green in CI and the version in `tauri.conf.json`, `Cargo.toml` and `package.json` agree. The release
+1. Make sure `main` is green in CI and the version in `Cargo.toml` is the new one. The release
    notes are generated from the commits since the previous `debrief-v*` tag (git-cliff); there is no committed changelog
    file to update.
 2. Before tagging (rule 25): `cargo deny check advisories`, one CI build with bundles (the workflow's manual run), the
@@ -187,7 +177,7 @@ fine; it is never published.
    push to main, or a run whose plan job logged `plan mode: full=true`), and the commit must be on `main` or `release/*`. The tag workflow runs the gates
    again, builds the installers on all platforms, verifies the macOS bundle (`codesign --verify --deep --strict` on the .app
    and the DMG), publishes the release with its notes and `latest.json`.
-4. After the release: install the published build (not the CI artifact) and run the app's installed-app verify script.
+4. After the release: install the published build (not the CI artifact) and go through the hand list of the release.
 <!-- /paddock:block releasing -->
 
 <!-- paddock:block first-launch rev=e18d3f38 -->

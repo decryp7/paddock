@@ -1,14 +1,15 @@
 //! The CI half of the planner: the matrix legs of the affected apps, the base of a run, the `--ci` outputs and summary and
-//! the command line. The port of the rest of the retired `scripts/affected.mjs` (`matrix`, `onlyApp`, `wantsWebkit`,
+//! the command line. The port of the rest of the retired `scripts/affected.mjs` (`matrix`, `onlyApp`,
 //! `chooseBase`, `ciOutputs`, `summary`, `commitLintRange`, `parseArgs` and `ci`); the rules that decide which projects a change
 //! reaches are in [`crate::plan`].
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::host_tests::{HostTests, and_filters};
 use crate::plan::RepoGraph;
 use paddock_repo_graph::join_normalized;
 use serde_json::{Map, Value, json};
 
-/// The runner that carries an app's UI half, prepare steps and checks (the others run only the Rust gates).
+/// The runner that carries an app's prepare steps and checks (the others run only the Rust gates).
 pub const LINUX: &str = "ubuntu-latest";
 
 /// What `matrix` was asked.
@@ -17,8 +18,6 @@ pub struct MatrixOpts {
     /// A member run (a pull request, or a dispatch with a `base`, see [`member_run`]): narrow nextest to the reached crates of
     /// the app's workspace.
     pub narrow: bool,
-    /// The run wants the WebKit tests.
-    pub webkit: bool,
     /// The run tests every package on every OS, whatever `hostTests` says (the nightly, a tag's or an app's release gates: see
     /// [`full_os`]).
     pub full_os: bool,
@@ -98,8 +97,7 @@ pub fn package_filter(plan: &Value, graph: &RepoGraph, cargo_dir: &str, project:
     }
 }
 
-/// The nextest filterset (`package(=a) | package(=b)`) of the named packages: the one spelling of it ([`package_filter`] and the
-/// `overlap-tests` row of `check --pre-push`).
+/// The nextest filterset (`package(=a) | package(=b)`) of the named packages: the one spelling of it ([`package_filter`]).
 pub fn package_filterset(names: &[String]) -> String {
     names.iter().map(|n| format!("package(={n})")).collect::<Vec<_>>().join(" | ")
 }
@@ -128,7 +126,7 @@ pub fn full_os(env: &dyn Fn(&str) -> Option<String>) -> bool {
         || env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"))
 }
 
-/// Whether this run measures coverage: the nightly (`os_full`), a release's gates and a tag. A train, a branch, a pull request and a push
+/// Whether this run measures coverage: the nightly (`os_full`), a release's gates and a tag. A landing, a branch, a pull request and a push
 /// to main run plain nextest, so the Linux tests of the `crate` job are cacheable like every other leg (user decision 2026-11-26, ADR 0116
 /// D4 amended; ci.yml's `crates` job guards its coverage step with the same three conditions, and a conformance test keeps them equal).
 pub fn coverage_run(env: &dyn Fn(&str) -> Option<String>) -> bool {
@@ -271,8 +269,7 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
     for name in apps {
         let app = graph.config(name);
         // An app with a workflow of its own is not a leg; an app with nothing to run (docs only) is no leg either.
-        let runs = !truthy(app.get("workflow"))
-            && (truthy(app.get("cargo")) || has_len(app.get("prepare")) || has_len(app.get("checks")) || has_len(app.get("ui")));
+        let runs = !truthy(app.get("workflow")) && (truthy(app.get("cargo")) || has_len(app.get("prepare")) || has_len(app.get("checks")));
         if !runs {
             continue;
         }
@@ -282,7 +279,7 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
         }
         if !oses.iter().any(|o| o == LINUX) {
             return Err(format!(
-                "apps/{name}/paddock.ci.json: \"os\" must include {LINUX} (it carries the UI half and the checks)"
+                "apps/{name}/paddock.ci.json: \"os\" must include {LINUX} (it carries the checks)"
             ));
         }
         let dir = text(app, "dir");
@@ -300,7 +297,6 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
         )?;
         let kinds = kinds_of(plan, name);
         let rust = kinds.iter().any(|k| k == "rust");
-        let ui = kinds.iter().any(|k| k == "ui");
         let join = |key: &str, sep: &str| strings(app, key).join(sep);
         let mut legs: Vec<Value> = Vec::new();
         for os in oses.iter().filter(|os| *os == LINUX || (rust && truthy(app.get("cargo")))) {
@@ -311,7 +307,6 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
             leg.insert("os".into(), json!(os));
             leg.insert("dir".into(), json!(dir));
             leg.insert("cargo".into(), json!(cargo_dir));
-            leg.insert("nextest_config".into(), json!(text(app, "nextestConfig")));
             leg.insert("prepare".into(), json!(if linux { join("prepare", "\n") } else { String::new() }));
             leg.insert("checks".into(), json!(if linux { join("checks", "\n") } else { String::new() }));
             leg.insert(
@@ -322,97 +317,33 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
                 "host_rust_checks".into(),
                 json!(if linux { String::new() } else { join("hostRustChecks", "\n") }),
             );
-            leg.insert("ui_checks".into(), json!(if linux { join("ui", "\n") } else { String::new() }));
-            leg.insert(
-                "angular_dir".into(),
-                json!(if linux && truthy(app.get("angularDir")) {
-                    join_normalized(&dir, &text(app, "angularDir")).unwrap_or_default()
-                } else {
-                    String::new()
-                }),
-            );
-            leg.insert("last_packages".into(), json!(join("lastPackages", " ")));
             leg.insert("windows_clippy".into(), flag(truthy(app.get("windowsClippy"))));
-            leg.insert("notices".into(), flag(linux && truthy(app.get("notices")) && (rust || ui)));
+            leg.insert("notices".into(), flag(linux && truthy(app.get("notices"))));
             leg.insert("process_patterns".into(), json!(join("processPatterns", "\n")));
             leg.insert("test_browser_prefix".into(), json!(text(&tb, "envPrefix")));
             leg.insert("test_browser_catalogue".into(), json!(text(&tb, "catalogue")));
             leg.insert("test_browser_no_sandbox".into(), flag(linux && truthy(tb.get("noSandboxOnLinux"))));
             leg.insert("display".into(), flag(linux && truthy(app.get("display"))));
             leg.insert("rust".into(), json!(rust));
-            leg.insert("ui".into(), json!(linux && ui));
             leg.insert("filter".into(), json!(filter));
             // The packages (`-p`) and the nextest filterset this host leg tests, empty on Linux and for an app with no `hostTests`.
             let scope = host.as_ref().filter(|_| !opts.full_os).map(|h| h.scope(os)).unwrap_or_default();
             leg.insert("host_packages".into(), json!(scope.packages.join(" ")));
             leg.insert("host_filter".into(), json!(scope.filter));
-            leg.insert("e2e_checks".into(), json!(""));
-            leg.insert("e2e_shard".into(), json!(""));
-            leg.insert("e2e_leg".into(), json!(""));
-            leg.insert(
-                "e2e_artifacts".into(),
-                json!(if linux && ui { text(app, "e2eArtifacts") } else { String::new() }),
-            );
             legs.push(Value::Object(leg));
-        }
-        // `e2e` (commands) with `e2eShards` (default 1): the end-to-end tests are legs of their own on Linux, one per shard `i/N`
-        // (the command reads $E2E_SHARD and $E2E_INDEX), running at the same time; the main leg keeps the other UI lines.
-        let shards = if ui && has_len(app.get("e2e")) {
-            app.get("e2eShards").and_then(Value::as_u64).unwrap_or(1).max(1)
-        } else {
-            0
-        };
-        let base = legs.iter().find(|l| l["os"] == LINUX).cloned().unwrap_or(Value::Null);
-        let derived = |checks: String, shard: String, leg: String| -> Value {
-            let mut l = base.clone();
-            for (k, v) in [
-                ("prepare", json!("")),
-                ("checks", json!("")),
-                ("ui_checks", json!("")),
-                ("rust", json!(false)),
-                ("ui", json!(false)),
-                ("display", json!("false")),
-                ("notices", json!("false")), // the main leg checks them once
-                ("e2e_checks", json!(checks)),
-                ("e2e_shard", json!(shard)),
-                ("e2e_leg", json!(leg)),
-            ] {
-                l[k] = v;
-            }
-            l
-        };
-        for i in 1..=shards {
-            legs.push(derived(join("e2e", "\n"), format!("{i}/{shards}"), format!("e2e-{i}")));
-        }
-        // `e2eWebkit` (commands): the WebKit end-to-end tests, a leg of their own when the run asks for WebKit.
-        if ui && opts.webkit && has_len(app.get("e2eWebkit")) {
-            legs.push(derived(join("e2eWebkit", "\n"), String::new(), "e2e-webkit".to_string()));
         }
         legs_out.extend(legs);
     }
     Ok(legs_out)
 }
 
-/// Whether this run wants the WebKit tests and the reference apps' end-to-end jobs: a tag, the nightly, or a manual run that asked for
-/// them (`PLAN_WEBKIT`, from ci.yml's `webkit` input). Never a branch, a train or a push to main (user, 2026-11-24: the nightly is
-/// their net; a complete train run does not need them).
-pub fn wants_webkit(env: &dyn Fn(&str) -> Option<String>) -> bool {
-    if env("PLAN_WEBKIT").is_some_and(|v| !v.is_empty()) {
-        return true;
-    }
-    let reference = env("GITHUB_REF").unwrap_or_default();
-    let event = env("GITHUB_EVENT_NAME").unwrap_or_default();
-    event == "schedule" || (event != "pull_request" && reference.starts_with("refs/tags/"))
-}
-
-/// The plan of one app only (`--ci` with PLAN_APP, from ci.yml's `app` input): that app's legs with both halves and no other
+/// The plan of one app only (`--ci` with PLAN_APP, from ci.yml's `app` input): that app's legs with the Rust half and no other
 /// project. A release run gates a tag with exactly the legs the app's own changes would run.
 pub fn only_app(plan: &Value, app: &str) -> Value {
     let mut out = plan.clone();
     for k in [
         "all",
         "crates",
-        "ui",
         "conformance",
         "c99",
         "tools",
@@ -424,7 +355,7 @@ pub fn only_app(plan: &Value, app: &str) -> Value {
         out[k] = json!(false);
     }
     out["apps"] = json!([app]);
-    out["kinds"] = json!({ app: ["rust", "ui"] });
+    out["kinds"] = json!({ app: ["rust"] });
     out["packages"] = json!({});
     out["cargoOnly"] = json!([]);
     out
@@ -440,10 +371,10 @@ pub struct BaseInput<'a> {
     pub reference: &'a str,
     /// The `base` input of a manual run.
     pub input_base: &'a str,
-    /// The `landing_base` input of a train's landing run (ADR 0117 WP-8): the base `./dev ci dispatch --landing` chose (a complete green run or a green landing run of its own diff), which
+    /// The `landing_base` input of a landing run (ADR 0117 WP-8): the base `./dev ci dispatch --landing` chose (a complete green run or a green landing run of its own diff), which
     /// the run's diff starts at. Unlike `input_base` it does not make the run a member run.
     pub landing_base: &'a str,
-    /// Whether the run is a landing by its role ([`crate::ci_runs::role::of_env`]: a train ref, or a dispatch of a branch whose token
+    /// Whether the run is a landing by its role ([`crate::ci_runs::role::of_env`]: a dispatch of a branch whose token
     /// declares one). Only `./dev ci dispatch --landing` computes a `landing_base`, and only it declares a landing, so a `landing_base`
     /// on any other run was typed by hand and is not a base (decision 884 follow-up).
     pub landing: bool,
@@ -523,15 +454,12 @@ pub fn ci_outputs(plan: &Value, legs: &[Value]) -> Vec<(String, String)> {
     let b = |k: &str| plan[k].as_bool().unwrap_or(false).to_string();
     let mut out: Vec<(String, String)> = PROJECT_OUTPUTS.iter().map(|(name, _, key)| (name.to_string(), b(key))).collect();
     out.extend(vec![
-        // Whether the WebKit tests and the reference apps' end-to-end jobs run (plan_ci::wants_webkit): the `e2e` and `e2e-webkit` jobs
-        // and the declared scope read this one value.
-        ("webkit".into(), plan["webkit"].as_bool().unwrap_or(false).to_string()),
         ("crates_filter".into(), plan["filters"]["crates"].as_str().unwrap_or("").to_string()),
         (
             "paddock_dev_filter".into(),
             plan["filters"]["paddockDev"].as_str().unwrap_or("").to_string(),
         ),
-        ("apps".into(), serde_json::to_string(legs).unwrap_or_default()),
+        ("apps".into(), json!(legs).to_string()),
         ("any_app".into(), (!legs.is_empty()).to_string()),
     ]);
     out
@@ -549,24 +477,36 @@ pub const MATRIX_OUTPUTS: [(&str, &str, &str); 3] = [
     ("any_app", "apps", "app"),
 ];
 
-/// Whether the job's matrix list is empty: no text, or an empty JSON list.
-fn no_legs(list: &str) -> bool {
-    let t = list.trim();
-    t.is_empty() || serde_json::from_str::<Value>(t).is_ok_and(|v| v.as_array().is_some_and(Vec::is_empty))
+/// Why the job's matrix list gives it no legs: no text, an empty JSON list, or a text that is no list. `None` when it has some.
+fn no_legs(list: &str) -> Option<String> {
+    if list.trim().is_empty() {
+        return Some("is empty".into());
+    }
+    match serde_json::from_str::<Vec<Value>>(list) {
+        Ok(legs) => legs.is_empty().then(|| "is empty".into()),
+        Err(why) => Some(format!("is no JSON list ({why})")),
+    }
 }
 
 /// The one sentence the plan job fails with when a job that runs has no legs; `Ok` when every job that runs has some. A job runs when its
 /// switch is on and `rerun_jobs` is empty or names it, or when `rerun_jobs` names it; a job a rerun leaves out is not asked.
 pub fn matrix_gaps(outputs: &[(String, String)]) -> Result<(), String> {
     let get = |k: &str| outputs.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.as_str()).unwrap_or("");
-    let rerun: Vec<String> = serde_json::from_str(get("rerun_jobs")).unwrap_or_default();
+    let rerun: Vec<String> = match get("rerun_jobs").trim() {
+        "" => Vec::new(),
+        text => serde_json::from_str(text)
+            .map_err(|why| format!("which jobs rerun is not known: the plan's output rerun_jobs is no JSON list of names ({why})"))?,
+    };
     let gaps: Vec<String> = MATRIX_OUTPUTS
         .iter()
-        .filter(|(switch, list, job)| {
-            let named = rerun.iter().any(|j| j == job);
-            (named || (get(switch) == "true" && rerun.is_empty())) && no_legs(get(list))
+        .filter(|(switch, _, job)| rerun.iter().any(|j| j == job) || (get(switch) == "true" && rerun.is_empty()))
+        .filter_map(|(switch, list, job)| {
+            let why = no_legs(get(list))?;
+            Some(format!(
+                "job {job} runs ({switch}={}) but its matrix output {list} {why}",
+                get(switch)
+            ))
         })
-        .map(|(switch, list, job)| format!("job {job} runs ({switch}={}) but its matrix output {list} is empty", get(switch)))
         .collect();
     if gaps.is_empty() {
         Ok(())
@@ -576,6 +516,11 @@ pub fn matrix_gaps(outputs: &[(String, String)]) -> Result<(), String> {
             gaps.join("; ")
         ))
     }
+}
+
+/// The sentence about a changed icon, which no job tests (roadmap 1706 took the icon tools' tests); `None` when the plan reaches none.
+pub fn icons_not_measured(plan: &Value) -> Option<&'static str> {
+    (plan["icons"].as_bool() == Some(true)).then_some("icons: NOT MEASURED, no job tests it since roadmap 1706")
 }
 
 /// A short Markdown summary of a plan for the job summary. `contracts` are the graph's, for who tests each inactive app.
@@ -589,34 +534,12 @@ pub fn summary(plan: &Value, reason: &str, legs: &[Value], contracts: &std::coll
         "| Project | Runs |".into(),
         "|---|---|".into(),
     ];
-    for p in ["crates", "ui", "conformance", "c99", "tools", "paddockDev"] {
+    for p in ["crates", "conformance", "c99", "tools", "paddockDev"] {
         lines.push(format!("| {p} | {} |", yes(plan[p].as_bool().unwrap_or(false))));
     }
     for l in legs {
         let os = l["os"].as_str().unwrap_or("");
-        let leg = l["e2e_leg"].as_str().unwrap_or("");
-        let shard = l["e2e_shard"].as_str().unwrap_or("");
-        let runs = if !leg.is_empty() {
-            format!(
-                "{}{}",
-                leg.replacen('-', " ", 1),
-                if shard.is_empty() { String::new() } else { format!(" {shard}") }
-            )
-        } else {
-            let halves: Vec<&str> = [
-                ("rust", l["rust"].as_bool().unwrap_or(false)),
-                ("ui", l["ui"].as_bool().unwrap_or(false)),
-            ]
-            .into_iter()
-            .filter(|(_, on)| *on)
-            .map(|(n, _)| n)
-            .collect();
-            if halves.is_empty() {
-                "checks only".to_string()
-            } else {
-                halves.join(" + ")
-            }
-        };
+        let runs = if l["rust"].as_bool() == Some(true) { "rust" } else { "checks only" };
         let filter = l["filter"].as_str().unwrap_or("");
         lines.push(format!(
             "| app {}{} | {runs}{} |",
@@ -639,11 +562,11 @@ pub fn summary(plan: &Value, reason: &str, legs: &[Value], contracts: &std::coll
             crate::active_apps::tested_by_each(&names, contracts)
         ));
     }
-    if plan["docs"].as_bool().unwrap_or(false)
-        && legs.is_empty()
-        && !plan["crates"].as_bool().unwrap_or(false)
-        && !plan["ui"].as_bool().unwrap_or(false)
-    {
+    if let Some(l) = icons_not_measured(plan) {
+        lines.push(String::new());
+        lines.push(l.into());
+    }
+    if plan["docs"].as_bool().unwrap_or(false) && legs.is_empty() && !plan["crates"].as_bool().unwrap_or(false) {
         lines.push(String::new());
         lines.push("Docs only: nothing to build.".into());
     }
@@ -880,7 +803,7 @@ mod tests {
         let g = graph_with(
             vec![(
                 "x",
-                json!({"cargo": "src-tauri", "nextestConfig": "n.toml", "prepare": ["p1", "p2"], "checks": ["c1"], "lastPackages": ["l1", "l2"], "windowsClippy": true, "notices": {}}),
+                json!({"cargo": "src-tauri", "prepare": ["p1", "p2"], "checks": ["c1"], "windowsClippy": true, "notices": {}}),
             )],
             cargo,
         );
@@ -890,31 +813,16 @@ mod tests {
         assert_eq!(
             row(
                 &legs[0],
-                &[
-                    "app",
-                    "cargo",
-                    "nextest_config",
-                    "prepare",
-                    "checks",
-                    "last_packages",
-                    "windows_clippy",
-                    "notices",
-                    "rust",
-                    "ui",
-                    "filter"
-                ]
+                &["app", "cargo", "prepare", "checks", "windows_clippy", "notices", "rust", "filter"]
             ),
             vec![
                 json!("x"),
                 json!("apps/x/src-tauri"),
-                json!("n.toml"),
                 json!("p1\np2"),
                 json!("c1"),
-                json!("l1 l2"),
                 json!("true"),
                 json!("true"),
                 json!(true),
-                json!(false),
                 json!("")
             ]
         );
@@ -923,20 +831,18 @@ mod tests {
             &g,
             MatrixOpts {
                 narrow: true,
-                webkit: false,
                 ..MatrixOpts::default()
             },
         )
         .unwrap();
         assert_eq!(narrowed[0]["filter"], "package(=x-a)");
-        let all = json!({"all": true, "apps": ["x"], "kinds": {"x": ["rust", "ui"]}, "packages": {"apps/x/src-tauri": ["x-a"]}});
+        let all = json!({"all": true, "apps": ["x"], "kinds": {"x": ["rust"]}, "packages": {"apps/x/src-tauri": ["x-a"]}});
         assert_eq!(
             matrix(
                 &all,
                 &g,
                 MatrixOpts {
                     narrow: true,
-                    webkit: false,
                     ..MatrixOpts::default()
                 }
             )
@@ -950,7 +856,6 @@ mod tests {
                 &g,
                 MatrixOpts {
                     narrow: true,
-                    webkit: false,
                     ..MatrixOpts::default()
                 }
             )
@@ -964,7 +869,7 @@ mod tests {
         let g = graph_with(
             vec![(
                 "x",
-                json!({"cargo": ".", "os": [LINUX, "windows-latest", "macos-latest"], "prepare": ["p"], "ui": ["ng build"], "angularDir": "app", "display": true, "testBrowser": {"envPrefix": "DEMO", "catalogue": "c.toml", "noSandboxOnLinux": true}}),
+                json!({"cargo": ".", "os": [LINUX, "windows-latest", "macos-latest"], "prepare": ["p"], "display": true, "testBrowser": {"envPrefix": "DEMO", "catalogue": "c.toml", "noSandboxOnLinux": true}}),
             )],
             Graph::new(),
         );
@@ -973,57 +878,32 @@ mod tests {
             rust.iter()
                 .map(|l| row(
                     l,
-                    &[
-                        "os",
-                        "rust",
-                        "ui",
-                        "test_browser_prefix",
-                        "test_browser_no_sandbox",
-                        "display",
-                        "prepare",
-                        "ui_checks",
-                        "angular_dir"
-                    ]
+                    &["os", "rust", "test_browser_prefix", "test_browser_no_sandbox", "display", "prepare"]
                 ))
                 .collect::<Vec<_>>(),
             vec![
-                vec![
-                    json!(LINUX),
-                    json!(true),
-                    json!(false),
-                    json!("DEMO"),
-                    json!("true"),
-                    json!("true"),
-                    json!("p"),
-                    json!("ng build"),
-                    json!("apps/x/app")
-                ],
+                vec![json!(LINUX), json!(true), json!("DEMO"), json!("true"), json!("true"), json!("p")],
                 vec![
                     json!("windows-latest"),
                     json!(true),
-                    json!(false),
                     json!("DEMO"),
                     json!("false"),
                     json!("false"),
-                    json!(""),
-                    json!(""),
                     json!("")
                 ],
                 vec![
                     json!("macos-latest"),
                     json!(true),
-                    json!(false),
                     json!("DEMO"),
                     json!("false"),
                     json!("false"),
-                    json!(""),
-                    json!(""),
                     json!("")
                 ],
             ]
         );
-        let ui = matrix(&plan(&["x"], json!({"x": ["ui"]}), json!({})), &g, MatrixOpts::default()).unwrap();
-        assert_eq!(ui.len(), 1, "a UI-only change adds no host leg");
+        let checks = matrix(&plan(&["x"], json!({"x": []}), json!({})), &g, MatrixOpts::default()).unwrap();
+        assert_eq!(checks.len(), 1, "a change that reaches no Rust adds no host leg");
+        assert_eq!((&checks[0]["rust"], &checks[0]["prepare"]), (&json!(false), &json!("p")));
         let bad = graph_with(vec![("x", json!({"cargo": ".", "os": ["macos-latest"]}))], Graph::new());
         let err = matrix(&plan(&["x"], json!({"x": ["rust"]}), json!({})), &bad, MatrixOpts::default()).unwrap_err();
         assert!(err.contains("must include ubuntu-latest"), "{err}");
@@ -1171,90 +1051,22 @@ mod tests {
 
     #[test]
     fn the_notices_check_runs_on_exactly_one_linux_leg_of_an_app_that_has_the_block() {
-        // Cases of the retired affected.test.mjs: the block, the leg that runs Rust or UI on Linux, never a host leg, an e2e shard or the WebKit leg.
-        let with = json!({"cargo": ".", "os": [LINUX, "windows-latest"], "ui": ["npm test"], "e2e": ["pw"], "e2eShards": 2,
-            "e2eWebkit": ["pw --project=webkit"], "notices": {"name": "X", "manifests": []}});
+        // Cases of the retired affected.test.mjs: the block, the Linux leg, never a host leg.
+        let with = json!({"cargo": ".", "os": [LINUX, "windows-latest"], "notices": {"name": "X", "manifests": []}});
         let mut without = with.clone();
         without.as_object_mut().unwrap().remove("notices");
-        let p = plan(&["x"], json!({"x": ["rust", "ui"]}), json!({}));
+        let p = plan(&["x"], json!({"x": ["rust"]}), json!({}));
         let opts = MatrixOpts {
             narrow: false,
-            webkit: true,
             ..MatrixOpts::default()
         };
         let legs = matrix(&p, &graph_with(vec![("x", with)], Graph::new()), opts).unwrap();
-        assert!(legs.len() > 3, "the main leg, a host leg, the shards and WebKit: {}", legs.len());
+        assert!(legs.len() == 2, "the main leg and a host leg: {}", legs.len());
         let checked: Vec<&Value> = legs.iter().filter(|l| l["notices"] == "true").collect();
         assert_eq!(checked.len(), 1, "exactly one leg checks the notices");
-        assert!(checked[0]["os"] == LINUX && checked[0]["e2e_leg"] == "", "the Linux main leg");
+        assert!(checked[0]["os"] == LINUX, "the Linux main leg");
         let none = matrix(&p, &graph_with(vec![("x", without)], Graph::new()), opts).unwrap();
         assert!(none.iter().all(|l| l["notices"] == "false"), "no block, no check");
-    }
-
-    #[test]
-    fn e2e_shards_and_the_webkit_leg_are_legs_of_their_own() {
-        let g = graph_with(
-            vec![(
-                "x",
-                json!({"cargo": ".", "ui": ["npm test"], "e2e": ["pw"], "e2eShards": 2, "e2eWebkit": ["pw --project=webkit"], "e2eArtifacts": "res"}),
-            )],
-            Graph::new(),
-        );
-        let p = plan(&["x"], json!({"x": ["ui"]}), json!({}));
-        let legs = matrix(
-            &p,
-            &g,
-            MatrixOpts {
-                narrow: false,
-                webkit: true,
-                ..MatrixOpts::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            legs.iter()
-                .map(|l| row(l, &["e2e_leg", "e2e_shard", "e2e_checks", "ui_checks", "e2e_artifacts"]))
-                .collect::<Vec<_>>(),
-            vec![
-                vec![json!(""), json!(""), json!(""), json!("npm test"), json!("res")],
-                vec![json!("e2e-1"), json!("1/2"), json!("pw"), json!(""), json!("res")],
-                vec![json!("e2e-2"), json!("2/2"), json!("pw"), json!(""), json!("res")],
-                vec![
-                    json!("e2e-webkit"),
-                    json!(""),
-                    json!("pw --project=webkit"),
-                    json!(""),
-                    json!("res")
-                ],
-            ]
-        );
-        assert_eq!(
-            matrix(&p, &g, MatrixOpts::default()).unwrap().len(),
-            3,
-            "no WebKit leg unless asked"
-        );
-        let rust_only = plan(&["x"], json!({"x": ["rust"]}), json!({}));
-        assert_eq!(
-            matrix(
-                &rust_only,
-                &g,
-                MatrixOpts {
-                    narrow: false,
-                    webkit: true,
-                    ..MatrixOpts::default()
-                }
-            )
-            .unwrap()
-            .len(),
-            1
-        );
-        let one = graph_with(vec![("x", json!({"cargo": ".", "e2e": ["pw"]}))], Graph::new());
-        let shards: Vec<Value> = matrix(&p, &one, MatrixOpts::default())
-            .unwrap()
-            .iter()
-            .map(|l| l["e2e_shard"].clone())
-            .collect();
-        assert_eq!(shards, vec![json!(""), json!("1/1")]);
     }
 
     #[test]
@@ -1272,50 +1084,14 @@ mod tests {
     }
 
     #[test]
-    fn webkit_is_wanted_on_tags_the_nightly_and_a_manual_ask_never_on_main_or_a_plain_pull_request() {
-        let env =
-            |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
-        assert!(!wants_webkit(&env(&[
-            ("GITHUB_EVENT_NAME", "pull_request"),
-            ("GITHUB_REF", "refs/pull/1/merge")
-        ])));
-        assert!(!wants_webkit(&env(&[
-            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
-            ("GITHUB_REF", "refs/heads/topic")
-        ])));
-        assert!(wants_webkit(&env(&[
-            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
-            ("GITHUB_REF", "refs/heads/topic"),
-            ("PLAN_WEBKIT", "1")
-        ])));
-        assert!(!wants_webkit(&env(&[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/heads/main")
-        ])));
-        assert!(wants_webkit(&env(&[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/tags/spotter-v1.0.0")
-        ])));
-        assert!(wants_webkit(&env(&[
-            ("GITHUB_EVENT_NAME", "schedule"),
-            ("GITHUB_REF", "refs/heads/main")
-        ])));
-        assert!(!wants_webkit(&env(&[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/heads/topic")
-        ])));
-    }
-
-    #[test]
-    fn only_app_keeps_one_app_both_halves_and_no_other_project() {
-        let full = json!({"all": true, "crates": true, "ui": true, "conformance": true, "c99": true, "tools": true, "icons": true, "ciImage": true, "paddockDev": true, "docs": true, "apps": ["a", "b"], "kinds": {"a": ["rust"]}, "packages": {"p": ["x"]}});
+    fn only_app_keeps_one_app_whole_and_no_other_project() {
+        let full = json!({"all": true, "crates": true, "conformance": true, "c99": true, "tools": true, "icons": true, "ciImage": true, "paddockDev": true, "docs": true, "apps": ["a", "b"], "kinds": {"a": ["rust"]}, "packages": {"p": ["x"]}});
         let only = only_app(&full, "b");
         assert_eq!(only["apps"], json!(["b"]));
-        assert_eq!(only["kinds"], json!({"b": ["rust", "ui"]}));
+        assert_eq!(only["kinds"], json!({"b": ["rust"]}));
         for k in [
             "all",
             "crates",
-            "ui",
             "conformance",
             "c99",
             "tools",
@@ -1353,7 +1129,7 @@ mod tests {
         let with = |input_base: &str, landing_base: &str, event: &str| {
             choose_base(&BaseInput {
                 event,
-                reference: "refs/heads/train/x",
+                reference: "refs/heads/feat/x",
                 input_base,
                 landing_base,
                 landing: true,
@@ -1407,21 +1183,18 @@ mod tests {
 
     #[test]
     fn the_job_outputs_and_summary_name_every_leg() {
-        let plan =
-            json!({"crates": true, "ui": false, "conformance": true, "tools": false, "icons": false, "paddockDev": true, "docs": false});
+        let plan = json!({"crates": true, "conformance": true, "tools": false, "paddockDev": true, "docs": false});
         let legs = vec![
-            json!({"app": "x", "os": LINUX, "rust": true, "ui": true, "filter": "package(=a)", "e2e_leg": "", "e2e_shard": ""}),
-            json!({"app": "x", "os": "macos-latest", "rust": true, "ui": false, "filter": "", "e2e_leg": "", "e2e_shard": ""}),
-            json!({"app": "y", "os": LINUX, "rust": false, "ui": false, "filter": "", "e2e_leg": "e2e-webkit", "e2e_shard": ""}),
-            json!({"app": "y", "os": LINUX, "rust": false, "ui": false, "filter": "", "e2e_leg": "e2e-1", "e2e_shard": "1/2"}),
-            json!({"app": "z", "os": LINUX, "rust": false, "ui": false, "filter": "", "e2e_leg": "", "e2e_shard": ""}),
+            json!({"app": "x", "os": LINUX, "rust": true, "filter": "package(=a)"}),
+            json!({"app": "x", "os": "macos-latest", "rust": true, "filter": ""}),
+            json!({"app": "z", "os": LINUX, "rust": false, "filter": ""}),
         ];
         let out = ci_outputs(&plan, &legs);
         let get = |k: &str| out.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap();
         assert_eq!(
             (
                 get("crates").as_str(),
-                get("ui").as_str(),
+                get("tools").as_str(),
                 get("paddock_dev").as_str(),
                 get("any_app").as_str(),
             ),
@@ -1431,20 +1204,26 @@ mod tests {
         assert_eq!(ci_outputs(&json!({}), &[]).iter().find(|(n, _)| n == "any_app").unwrap().1, "false");
         let md = summary(&plan, "the reason", &legs, &Default::default());
         assert!(
-            md.starts_with("### Affected\n\nBase: the reason\n\n| Project | Runs |\n|---|---|\n| crates | yes |\n| ui | no |"),
+            md.starts_with("### Affected\n\nBase: the reason\n\n| Project | Runs |\n|---|---|\n| crates | yes |\n| conformance | yes |"),
             "{md}"
         );
         for needle in [
-            "| app x | rust + ui (`package(=a)`) |",
+            "| app x | rust (`package(=a)`) |",
             "| app x (macos-latest) | rust |",
-            "| app y | e2e webkit |",
-            "| app y | e2e 1 1/2 |",
             "| app z | checks only |",
         ] {
             assert!(md.contains(needle), "{needle}\n{md}");
         }
         let docs = summary(&json!({"docs": true}), "r", &[], &Default::default());
         assert!(docs.ends_with("\nDocs only: nothing to build.\n"), "{docs}");
+    }
+
+    #[test]
+    fn a_changed_icon_is_named_as_not_measured() {
+        let said = |plan: Value| summary(&plan, "r", &[], &Default::default()).contains("icons: NOT MEASURED, no job tests it");
+        assert!(said(json!({"icons": true})));
+        assert!(!said(json!({"icons": false, "crates": true})));
+        assert!(!said(json!({"crates": true})));
     }
 
     fn args(a: &[&str]) -> Result<PlanArgs, String> {
@@ -1513,12 +1292,12 @@ mod coverage_run_tests {
     }
 
     #[test]
-    fn coverage_runs_in_the_nightly_a_release_and_a_tag_and_never_on_a_train_or_a_push() {
+    fn coverage_runs_in_the_nightly_a_release_and_a_tag_and_never_on_a_branch_or_a_push() {
         assert!(coverage_run(&env(&[("PLAN_FULL_OS", "true")])), "the nightly");
         assert!(coverage_run(&env(&[("PLAN_RELEASE", "true")])), "a release's gates");
         assert!(coverage_run(&env(&[("GITHUB_REF", "refs/tags/v1.0.0")])), "a tag");
         assert!(!coverage_run(&env(&[
-            ("GITHUB_REF", "refs/heads/train/2026-11-26-p"),
+            ("GITHUB_REF", "refs/heads/feat/2026-11-26-p"),
             ("GITHUB_EVENT_NAME", "workflow_dispatch")
         ])));
         assert!(!coverage_run(&env(&[
@@ -1678,6 +1457,12 @@ mod partition_tests {
         // A rerun that names a job with no legs is red whatever the switch says (a failed-only round after a failed `app` leg that planned none).
         let named = on(&[("any_app", "false"), ("apps", "[]"), ("rerun_jobs", r#"["app"]"#)]);
         assert!(matrix_gaps(&named).unwrap_err().contains("job app runs"));
+        // Lists that nobody can read say neither which jobs rerun nor that there are legs.
+        let unread = on(&[("any_app", "false"), ("apps", "[]"), ("rerun_jobs", r#"["app""#)]);
+        assert!(matrix_gaps(&unread).unwrap_err().contains("rerun_jobs"));
+        let unread = on(&[("crates", "true"), ("crate_legs", "[{")]);
+        let e = matrix_gaps(&unread).unwrap_err();
+        assert!(e.contains("job crate runs") && e.contains("no JSON list"), "{e}");
     }
 
     /// Every matrix ci.yml reads from the plan has its guard entry: a new `fromJSON(needs.plan.outputs.<list>)` matrix without one fails here.

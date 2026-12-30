@@ -3,7 +3,7 @@
 //!
 //! A section is a [`Configurable`]: its schema (asked once, when it is registered) and how its values take effect. The
 //! service validates every change in Rust ([`crate::validate`]), however it arrives (a window, the app's own code, a
-//! stored file), applies it, writes the file atomically and tells every listener ([`ChangeSink`]; the Tauri adapter sends
+//! stored file), applies it, writes the file atomically and tells every listener ([`ChangeSink`]; the app sends
 //! it to every window). Values reach the app only as [`ValidValues`] (parse, don't validate).
 
 use crate::file::{self, LoadProblem, Loaded, SettingsFile};
@@ -72,17 +72,15 @@ where
 /// A change that took effect: what every window hears.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SettingsChanged {
     pub section: String,
     /// The section's values now, every field present.
-    #[cfg_attr(test, ts(type = "Record<string, SettingValue>"))]
     pub values: Value,
     /// A change made in this run takes effect after a restart.
     pub restart_pending: bool,
 }
 
-/// Hears every change that took effect (the Tauri adapter emits it to every window).
+/// Hears every change that took effect (the app tells every window).
 pub trait ChangeSink: Send + Sync {
     fn changed(&self, change: &SettingsChanged);
 }
@@ -90,20 +88,16 @@ pub trait ChangeSink: Send + Sync {
 /// A section as a settings page shows it: the schema and the current values.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SectionView {
     #[serde(flatten)]
-    #[cfg_attr(test, ts(flatten))]
     pub section: SettingsSection,
     /// Every field present.
-    #[cfg_attr(test, ts(type = "Record<string, SettingValue>"))]
     pub values: Value,
 }
 
 /// Every section with its values: what a Settings window loads.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SettingsOverview {
     /// In registration order.
     pub sections: Vec<SectionView>,
@@ -116,7 +110,6 @@ pub struct SettingsOverview {
 /// What a change did.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SetResult {
     /// False when validation refused the values (see `errors`); nothing changed then.
     pub applied: bool,
@@ -125,7 +118,6 @@ pub struct SetResult {
     /// One per refused field (`key` empty: the whole set).
     pub errors: Vec<FieldError>,
     /// The section's values now.
-    #[cfg_attr(test, ts(type = "Record<string, SettingValue>"))]
     pub values: Value,
 }
 
@@ -148,13 +140,12 @@ pub enum SettingsError {
 /// The stable codes of [`SettingsError`] on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub enum SettingsErrorCode {
     UnknownSection,
     UnknownField,
     ApplyFailed,
     SaveFailed,
-    /// The app did not set up the settings state (Tauri adapter).
+    /// The app did not set up the settings state.
     NotSetUp,
 }
 
@@ -207,7 +198,6 @@ impl std::error::Error for SettingsError {}
 
 /// On the wire: `{ code, message, retryable }`, like every shell command error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SettingsCommandError {
     pub code: SettingsErrorCode,
     pub message: String,
@@ -275,7 +265,7 @@ impl State {
     }
 }
 
-/// The app's settings: managed once per app (the Tauri adapter puts it in the app state).
+/// The app's settings: one per app.
 pub struct Settings {
     path: Option<PathBuf>,
     problem: Option<LoadProblem>,
@@ -348,7 +338,7 @@ impl Settings {
         self.path.as_deref()
     }
 
-    /// Why the file was not used at start-up: report it once (the Tauri adapter posts one notification).
+    /// Why the file was not used at start-up: report it once (the app posts one notification).
     pub fn problem(&self) -> Option<&LoadProblem> {
         self.problem.as_ref()
     }

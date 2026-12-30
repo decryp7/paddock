@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 /// A folder with a stand-in tool `built` that prints its arguments and what it was handed, and ends with 3.
 fn tool(at: &Path, name: &str) -> PathBuf {
     std::fs::create_dir_all(at).unwrap();
-    let says = "{args} held={env:DEVKIT_RUN_HELD} tmp={env:TMPDIR} dt={env:PADDOCK_DEV_TARGETS}\n";
+    let says = "{args} held={env:DEVKIT_RUN_HELD} tmp={env:TMPDIR} dt={env:PADDOCK_DEV_TARGETS} rust={env:RUSTUP_TOOLCHAIN}\n";
     let tool = StandIn::new(at, name)
         .answers(Actions::new().stdout_with(says).exit(3))
         .install()
@@ -20,6 +20,8 @@ fn dev(cwd: &Path, dev_targets: &Path, args: &[&str]) -> (i32, String, String) {
         .args(args)
         .current_dir(cwd)
         .env("PADDOCK_DEV_TARGETS", dev_targets)
+        // As `dev` hands it to this tool where it goes around a half-made compiler.
+        .env("RUSTUP_TOOLCHAIN", "/of/dev")
         .output()
         .unwrap();
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
@@ -78,7 +80,7 @@ fn a_command_runs_with_its_exit_code_and_its_log_in_the_dev_targets_folder() {
             out.contains("--json --help -- x held=") && !out.contains("held= "),
             "{line:?}: {out}"
         );
-        assert!(out.contains(&format!("dt={}", dt.display())), "{line:?}: {out}");
+        assert!(out.contains(&format!("dt={} rust=/of/dev", dt.display())), "{line:?}: {out}");
         assert_eq!(err.contains("is now `./dev run"), line[0] == "throttle", "{line:?}: {err}");
         assert_eq!(err.contains("--high"), line.contains(&"--high"), "{line:?}: {err}");
     }
@@ -134,7 +136,7 @@ fn typed_step(installed: bool) -> (String, String) {
         .answers(Actions::new().appends_with(&order, "step\n"))
         .install()
         .unwrap();
-    let port = paddock_testkit::net::HeldPort::refusing();
+    let port = paddock_testkit::net::refused_port();
     let out = crate::dev_bin::command()
         .args(["run", "--"])
         .arg(step.program())
@@ -145,12 +147,23 @@ fn typed_step(installed: bool) -> (String, String) {
         .env("PADDOCK_DEV_HOME", d.path().join("home"))
         .env("PADDOCK_SCCACHE_BACKEND", "local")
         .env("SCCACHE_DIR", d.path().join("cache"))
-        .env("SCCACHE_SERVER_PORT", port.port().to_string())
+        .env("SCCACHE_SERVER_PORT", port.to_string())
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{said}");
     (std::fs::read_to_string(&order).unwrap(), said.into_owned())
+}
+
+/// A step in a repository that git cannot read runs, and what it goes without is said once.
+#[test]
+fn a_worktree_that_is_not_known_is_said_once() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join(".git"), "no git file").unwrap();
+    let step = tool(&d.path().join("bin"), "built");
+    let (code, _, err) = dev(d.path(), &d.path().join("dt"), &["run", "--", step.to_str().unwrap()]);
+    assert_eq!(code, 3, "{err}");
+    assert_eq!(err.matches("without the folders of its worktree").count(), 1, "{err}");
 }
 
 #[test]
@@ -276,7 +289,8 @@ fn an_argument_that_is_no_text_is_refused() {
     assert!(err.contains("argument 4 is not valid text"), "{err}");
 }
 
-/// A push check of many rows names the variables that have no effect any more once, and where a person reads it.
+/// A push check of many rows names the variables that have no effect any more once, and where a person reads it. And each step finds the
+/// settings in the home folder that its environment names.
 #[cfg(unix)]
 #[test]
 fn old_variables_are_named_once_in_a_call() {
@@ -304,7 +318,15 @@ fn old_variables_are_named_once_in_a_call() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let out = paddock_testkit::TestCommand::new(std::env::current_exe().unwrap())
+    let mut own = paddock_testkit::TestCommand::new(std::env::current_exe().unwrap());
+    let settings = own.home().join(if cfg!(target_os = "macos") {
+        "Library/Application Support/devkit-run"
+    } else {
+        ".config/devkit-run"
+    });
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("config.toml"), "wait_max = often\n").unwrap();
+    let out = own
         .args(["--exact", "--nocapture", "run::old_variables_are_named_once_in_a_call"])
         .env(INNER, dir.path())
         .env("THROTTLE_STALL", "7200")
@@ -314,4 +336,5 @@ fn old_variables_are_named_once_in_a_call() {
     assert!(out.status.success(), "{said}");
     let warned = said.lines().filter(|l| l.starts_with("::warning::run: THROTTLE_STALL: no effect"));
     assert_eq!(warned.count(), 1, "{said}");
+    assert_eq!(said.matches("wait_max = \"often\" is no number").count(), 2, "{said}");
 }

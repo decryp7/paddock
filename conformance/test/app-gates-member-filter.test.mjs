@@ -1,6 +1,5 @@
-// A member run's nextest filter (app-gates `filter`) can select no test in one of the two nextest runs (the workspace, the last
-// packages). That half is skipped with a notice, never run with --no-tests=pass, which would also pass a filter that matches nothing
-// by mistake (ER-33); a `nextest list` that fails is not an empty selection, and the run after it fails visibly.
+// A member run's nextest filter (app-gates `filter`) can select no test of the workspace. The tests are then skipped with a notice,
+// never run with --no-tests=pass, which would also pass a filter that matches nothing by mistake (ER-33); a `nextest list` that fails is not an empty selection, and the run after it fails visibly.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
@@ -18,7 +17,7 @@ const LAUNCH = 'if [ "$1 $2" = "ci step" ]; then while [ "$1" != -- ]; do shift;
  * Runs the Rust step with a fake `cargo` that logs its calls; `list` is what `cargo nextest list` prints (or "FAIL"). A fake `dev`
  * at the workspace root logs its calls too and exits with `devExit` (the rerun check's verdict).
  */
-function run({ filter = '', testsOnly = '', last = '', list = '', lastList = '', graph = '', devExit = 0, nextestArgs = '' }) {
+function run({ filter = '', testsOnly = '', list = '', graph = '', devExit = 0, nextestArgs = '' }) {
   const dir = makeTempDir('app-gates-');
   const calls = join(dir, 'calls');
   // `ci nextest-args` prints the workspace contract's build flags (FAKE_NEXTEST_ARGS); every other call ends with `devExit`.
@@ -34,7 +33,7 @@ function run({ filter = '', testsOnly = '', last = '', list = '', lastList = '',
       `echo "cargo $*" >> "${calls}"`,
       'if [ "$1 $2" = "nextest list" ]; then',
       '  if [ "$FAKE_LIST" = FAIL ]; then exit 2; fi',
-      '  case " $* " in *" -p "*) printf "%s" "$FAKE_LAST";; *) printf "%s" "$FAKE_LIST";; esac',
+      '  printf "%s" "$FAKE_LIST"',
       'fi',
       'exit 0',
       '',
@@ -45,8 +44,8 @@ function run({ filter = '', testsOnly = '', last = '', list = '', lastList = '',
     encoding: 'utf8',
     cwd: dir,
     env: {
-      PATH: `${dir}:${process.env.PATH}`, RUNNER_OS: 'Linux', GITHUB_WORKSPACE: dir, RUNNER_TEMP: dir, FAKE_LIST: list, FAKE_LAST: lastList,
-      NEXTEST_CONFIG: '', CARGO_DIR: 'apps/x', FAKE_NEXTEST_ARGS: nextestArgs, FILTER: filter, TESTS_ONLY: testsOnly, GRAPH_FILTER: graph, DISPLAY_TESTS: '', LAST_PACKAGES: last, WINDOWS_CLIPPY: '',
+      PATH: `${dir}:${process.env.PATH}`, RUNNER_OS: 'Linux', GITHUB_WORKSPACE: dir, RUNNER_TEMP: dir, FAKE_LIST: list,
+      CARGO_DIR: 'apps/x', FAKE_NEXTEST_ARGS: nextestArgs, FILTER: filter, TESTS_ONLY: testsOnly, GRAPH_FILTER: graph, DISPLAY_TESTS: '', WINDOWS_CLIPPY: '',
     },
   });
   let log = '';
@@ -56,7 +55,7 @@ function run({ filter = '', testsOnly = '', last = '', list = '', lastList = '',
 
 const runs = (r) => r.calls.filter((c) => c.startsWith('cargo nextest run'));
 
-test('a member filter that selects tests runs the workspace half with the filter', () => {
+test('a member filter that selects tests runs the workspace with the filter', () => {
   const r = run({ filter: 'package(=x-a)', list: 'x-a tests::one\n' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(runs(r).length, 1, r.calls.join('\n'));
@@ -64,21 +63,11 @@ test('a member filter that selects tests runs the workspace half with the filter
   assert.doesNotMatch(runs(r)[0], /no-tests/);
 });
 
-test('a member filter that selects nothing skips that half with a notice, and is not run as a pass', () => {
+test('a member filter that selects nothing skips the tests with a notice, and is not run as a pass', () => {
   const r = run({ filter: 'package(=x-a)', list: '' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(runs(r).length, 0, r.calls.join('\n'));
-  assert.match(r.stdout, /::notice::nextest: no test of the workspace matches the member filter \(package\(=x-a\)\); this half is skipped, not passed/);
-});
-
-test('the last packages are listed apart: an empty one is skipped with a notice, the workspace half still runs', () => {
-  const r = run({ filter: 'package(=x-a)', last: 'x-agent', list: 'x-a tests::one\n', lastList: '' });
-  assert.equal(runs(r).length, 1, r.calls.join('\n'));
-  assert.doesNotMatch(runs(r)[0], /-p x-agent/);
-  assert.match(r.stdout, /no test of the last packages \(x-agent\) matches the member filter/);
-  // Positive control: when the last packages select a test too, both halves run.
-  const both = run({ filter: 'package(=x-agent)', last: 'x-agent', list: 'x-a tests::one\n', lastList: 'x-agent t\n' });
-  assert.equal(runs(both).length, 2, both.calls.join('\n'));
+  assert.match(r.stdout, /::notice::nextest: no test of the workspace matches the member filter \(package\(=x-a\)\); the tests are skipped, not passed/);
 });
 
 test('a nextest list that fails is not an empty selection: the run goes on and fails visibly', () => {
@@ -116,7 +105,7 @@ test('a rerun of failed tests checks each named test before it runs them, and a 
   assert.ok(!run({}).calls.some((c) => c.startsWith('dev ci rerun-check')));
 });
 
-test("the graph's filterset (graph-filter) that selects no test in either half fails, never passes (review round 2 P2-2)", () => {
+test("the graph's filterset (graph-filter) that selects no test fails, never passes (review round 2 P2-2)", () => {
   const none = run({ filter: 'binary_id(=x-a::it)', graph: 'true', list: '' });
   assert.equal(none.status, 1, none.stdout + none.stderr);
   assert.match(none.stdout, /::error::the graph's selection \(binary_id\(=x-a::it\)\) selects no test of this workspace/);
@@ -132,7 +121,7 @@ test("the graph's filterset (graph-filter) that selects no test in either half f
 // ER-62: the workspace's build flags come from its contract through `./dev ci nextest-args --workspace <cargo>` and reach every nextest
 // command of the step, the listing included (run-test.yml builds with the same flags; tools/paddock-dev/tests/it/run_test_workflow.rs).
 test('the contract build flags from ci nextest-args reach every nextest command of the workspace', () => {
-  const r = run({ filter: 'package(=x-a)', list: 'x-a tests::one\n', last: 'x-z', lastList: 'x-z tests::two\n', nextestArgs: '--features=probe' });
+  const r = run({ filter: 'package(=x-a)', list: 'x-a tests::one\n', nextestArgs: '--features=probe' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.ok(r.calls.includes('dev ci nextest-args --workspace apps/x'), r.calls.join('\n'));
   const nextest = r.calls.filter((c) => c.startsWith('cargo nextest'));

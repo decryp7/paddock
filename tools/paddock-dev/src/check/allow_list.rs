@@ -23,15 +23,16 @@
 //! (a folder git accepts as a work tree): a tree in memory (a control) or a fixture folder has nothing to compare, and says nothing. In a checkout
 //! where git cannot give a merge base it warns that the rule is not enforced, and in CI it is a not-measured error (ADR 0089), never
 //! silence. The base is the target ref ([`baseline::target_ref`], the one reader of `PADDOCK_BASE_REF`). The growth finding is a
-//! warning for a report-only user (ER-41) and an error for a blocking one ([`Spec::growth_blocks`]: C131); the blocking
+//! warning for a report-only user (ER-41) and an error for a blocking one ([`Spec::growth_blocks`]: C131, C173, C186); the blocking
 //! baselines (C53, C71, C104, C115) use the same target ref and stay errors.
 
 use super::baseline::{self, Growth, Renames};
 use super::finding::Finding;
-use super::growth_approval::{self, Standing};
+use super::growth_approval::{self, Reverts, Standing};
 use super::outcome::Outcome;
 use super::record::Precondition;
-use super::{CheckOutput, Ctx};
+use super::tree::Read;
+use super::{CheckOutput, Ctx, undone};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -53,6 +54,9 @@ pub struct Spec {
     /// Whether growth against the merge base is an error (a blocking check, ER-41) rather than a warning (a report-only one); the
     /// JavaScript reader's `growth: 'error'`.
     pub growth_blocks: bool,
+    /// Whether an entry that comes back by undoing a commit of main exactly needs no approval ([`super::undone`]). Never for a list of
+    /// secrets, known security holes or rights (ER-41).
+    pub revert_counts: bool,
 }
 
 /// The allow list of check `spec` read through `ctx`, with what `parse` reads beside its entries; or, when the file is missing, not
@@ -108,6 +112,22 @@ pub struct Entry {
     pub reason: String,
     /// How many sites of the file the entry covers.
     pub count: usize,
+}
+
+impl Entry {
+    /// The key the growth check compares.
+    fn key(&self) -> String {
+        format!("{}\u{0}{}", self.path, self.site)
+    }
+
+    fn into_row(self) -> undone::Row {
+        undone::Row {
+            key: self.key(),
+            file: self.path,
+            words: self.reason,
+            count: self.count,
+        }
+    }
 }
 
 /// Reads the allow list `file` (its JSON `text`): its entries, or why it cannot be read.
@@ -173,10 +193,7 @@ fn whole(f: f64) -> u64 {
 
 /// Every entry as `count` copies of its key `path NUL site`: the multiset the merge base's list is compared with.
 fn expand(entries: &[Entry]) -> Vec<String> {
-    entries
-        .iter()
-        .flat_map(|e| std::iter::repeat_n(format!("{}\u{0}{}", e.path, e.site), e.count))
-        .collect()
+    entries.iter().flat_map(|e| std::iter::repeat_n(e.key(), e.count)).collect()
 }
 
 /// What [`AllowList::admit`] says about one site.
@@ -228,11 +245,16 @@ impl AllowList {
     }
 
     /// The text of `path`, a file the check looks at, or, when it cannot be read, a not-measured error at that file, which the check
-    /// reports in its place (the file is then neither scanned nor a reason to call an entry stale).
-    pub fn read(&mut self, ctx: &Ctx, path: &str) -> Result<Rc<String>, Box<Finding>> {
-        if let Some(text) = ctx.read(path) {
-            self.scanned.insert(path.to_string());
-            return Ok(text);
+    /// reports in its place (the file is then neither scanned nor a reason to call an entry stale). `None` for data that is no text: it is
+    /// passed over, so an entry for it names a file the check does not read, and it is no probe.
+    pub fn read(&mut self, ctx: &Ctx, path: &str) -> Result<Option<Rc<String>>, Box<Finding>> {
+        match ctx.look(path) {
+            Read::Text(text) => {
+                self.scanned.insert(path.to_string());
+                return Ok(Some(text));
+            }
+            Read::NoText => return Ok(None),
+            Read::Nothing => {}
         }
         self.unread.insert(path.to_string());
         let Spec { id, rule, unseen, .. } = *self.spec;
@@ -248,12 +270,6 @@ impl AllowList {
             .unwaivable()
             .with_outcome(Outcome::NotMeasured),
         ))
-    }
-
-    /// Passes over `path` after reading it (C131: a file with a NUL byte is not text): it is not scanned, so an entry for it names a
-    /// file the check does not read, and it is no probe.
-    pub fn skip(&mut self, path: &str) {
-        self.scanned.remove(path);
     }
 
     /// The check's output: its `findings`, then the warnings of the entries; every file the run read is a probe.
@@ -297,6 +313,7 @@ impl AllowList {
             rule,
             file,
             growth_blocks,
+            revert_counts,
             ..
         } = *self.spec;
         let severity = |id: &str, rule: u32, file: &str, line: usize, message: String, fix: String| {
@@ -310,7 +327,7 @@ impl AllowList {
             return Vec::new();
         }
         let current = expand(&self.entries);
-        let entries_of = |text: &str| parse(text, file).ok().map(|e| expand(&e));
+        let entries_of = |text: &str| parse(text, file).map(|e| expand(&e));
         let exact = |k: &String| k.clone();
         // An entry key is `path NUL site`: its path follows the file's rename on both sides of the comparison.
         let rekey = |k: String, map: &Renames| match k.split_once('\0') {
@@ -318,10 +335,24 @@ impl AllowList {
             None => k,
         };
         match baseline::growth_following(ctx.root(), &ctx.base_ref(), file, &current, &entries_of, &exact, None, Some(&rekey)) {
-            Growth::Unmeasured(why) => vec![baseline::unmeasured_finding(ctx.in_ci(), id, rule, file, "the allow list", &why)],
+            Growth::Unmeasured(why) => vec![baseline::unmeasured_finding(
+                ctx.must_see_its_target(),
+                id,
+                rule,
+                file,
+                "the allow list",
+                &why,
+            )],
             Growth::Added { added: 0, .. } => growth_approval::stale_finding(ctx, id, rule).into_iter().collect(),
             Growth::Added { base, added, fresh, .. } => {
-                let (detail, ask, stage_severity) = match growth_approval::standing(ctx, id, &fresh) {
+                let rows = |text: &str| parse(text, file).map(|e| e.into_iter().map(Entry::into_row).collect());
+                let list = undone::List { file, rows: &rows };
+                let reverts = if revert_counts {
+                    Reverts::Count(&list)
+                } else {
+                    Reverts::NeedTheUser
+                };
+                let (detail, ask, stage_severity) = match growth_approval::standing(ctx, id, &fresh, &reverts) {
                     Standing::Approved => return Vec::new(),
                     Standing::Stands { detail, ask, severity } => (detail, ask, severity),
                 };
@@ -353,7 +384,7 @@ impl AllowList {
     pub fn warnings(&self, ctx: &Ctx) -> Vec<Finding> {
         let Spec { id, rule, file, .. } = *self.spec;
         let mut out = self.growth_findings(ctx);
-        let looked = |p: &str| self.scanned.contains(p) || (!self.unread.contains(p) && ctx.read(p).is_none());
+        let looked = |p: &str| self.scanned.contains(p) || (!self.unread.contains(p) && matches!(ctx.look(p), Read::Nothing));
         let moved = |a: &Entry| self.at(a) != a.path;
         let files = ctx.files();
         let run: HashSet<&str> = files.iter().map(String::as_str).collect();
@@ -415,6 +446,7 @@ mod tests {
         unseen: "a site",
         restore: "Restore it.",
         growth_blocks: false,
+        revert_counts: false,
     };
 
     fn list(entries: &str) -> AllowList {
@@ -555,7 +587,7 @@ mod tests {
             let Ok((mut l, ())) = read(ctx, &SPEC, entries_only(FILE)) else {
                 panic!("the allow file is read")
             };
-            assert_eq!(l.read(ctx, "a/b.rs").unwrap().as_str(), "x");
+            assert_eq!(l.read(ctx, "a/b.rs").unwrap().unwrap().as_str(), "x");
             let out = l.output(ctx, Vec::new());
             assert_eq!(out.probes, 1);
             let said: Vec<String> = out.findings.into_iter().map(|f| f.message).collect();

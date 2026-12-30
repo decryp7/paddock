@@ -31,7 +31,7 @@ does not restate them. Steward-log citations are `merge-steward.md:<line>` in `/
   batch ref and `inputs.base` set to the merge base with origin/main, and dispatches the app's own workflow too when the plan marks
   the app (for example `debrief.yml`). A stale run on an older head is cancelled first. It lands by fast-forward when the runs are
   green. Source: src: `merge-steward.md:3` (the POST), `merge-steward.md:118` (two workflows), `merge-steward.md:644` (cancel the stale run, dispatch on the new head), `merge-steward.md:279` (fast-forward landing).
-- A change that touches an app's release path needs a manual `<app>-release.yml` run that builds the installers before it lands:
+- A change that touches an app's release path needs a run that builds the installers before it lands (none exists until the app's GPUI version, roadmap 1706):
   [Release path](../rules.md#release-path-user-2026-10-30). See [releasing](releasing.md).
 - Caches: host runners check out into a per-job hashed folder and sccache keys a compile on its folder, so the
   `stable-workspace` action builds every time from the same physical path. Source: [ci.yml](../../.gitea/workflows/ci.yml) (comment above the `stable-workspace` step).
@@ -62,4 +62,4 @@ does not restate them. Steward-log citations are `merge-steward.md:<line>` in `/
   (2026-10-28, `merge-steward.md:10`), 6988 (`merge-steward.md:78`), 7010 (`merge-steward.md:88`); of those two only the plan job failed, and the runs lasted 11 and 13 minutes. Source: src: `merge-steward.md:10, 78, 88`; src: reviewer's check of the run durations, 2026-10-31.
 
 ## See also
-[releasing](releasing.md), [test-isolation](test-isolation.md), [open-decisions](open-decisions.md).
+[releasing](releasing.md), [test-isolation](test-isolation.md).

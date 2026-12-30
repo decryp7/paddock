@@ -1,6 +1,6 @@
 //! Why a gate row was skipped: a closed reason, never a bare skip (decision 221, 2026-12-02; ER-33).
 //!
-//! Every row of the push gate, the member gate and `merge sync-member` ends in exactly one of passed, failed, not measured or skipped
+//! Every row of the push gate ends in exactly one of passed, failed, not measured or skipped
 //! with a [`SkipReason`] (`Row::skipped` takes nothing else). The reason is an enum so that "skipped" always says which of the known
 //! causes it is, and the text a person reads comes from one place ([`SkipReason::text`]).
 //!
@@ -50,7 +50,7 @@ enum Unreach {
 pub enum Untouched {
     /// The change does not reach Pitwall.
     Pitwall,
-    /// The change does not reach the conformance project (the member gate runs them whatever changed).
+    /// The change does not reach the conformance project (CI runs them in every run).
     Conformance,
     /// No file under `apps/dyno/crates/dyno-core/src` changed.
     DynoCore,
@@ -66,8 +66,6 @@ pub enum Untouched {
     NoMergeToRead,
     /// No file that a declared text audit of an inactive app reads changed (the `text-audits` row).
     TextAudits,
-    /// The change reaches no app with a release workflow through a shared crate or an inactive app (the `rule54` row).
-    ReleaseReach,
     /// The plan does not reach conformance C99 (the `keychain` row).
     Keychain,
 }
@@ -80,16 +78,8 @@ pub const LANDING_CI_PREFIX: &str = "left to the landing CI run";
 pub enum NotHere {
     /// Doctests are off for the family.
     DoctestsOff,
-    /// Only `./dev merge sync-member` asks for the overlap tests.
-    SyncMemberOnly,
-    /// The member and main changed disjoint packages.
-    OverlapDisjoint,
-    /// The job model runs in the member gate and in ci.yml, not in a developer's push.
-    MemberGateOnly,
     /// Workspaces reached through dependencies only: CI covers their Clippy (the names are listed).
     CiCoversDependents(Vec<String>),
-    /// A push to a scratch ref leaves the slow rows to the train.
-    ScratchPush,
     /// A red proof (`measure/*`) runs only rows that start nothing of the checked tree.
     RedProof,
     /// `./dev land`'s own push check (`--set land`) leaves the host tests and `conformance-tests` to the landing CI run, which runs them once on the exact commit.
@@ -100,8 +90,10 @@ pub enum NotHere {
     DeveloperPush,
     /// A push to main leaves out the rows CI runs on the landing commit.
     CiRunsIt,
-    /// The member's own slow-row record (a finished green run of the host tests on its head, `--slow-held-by`) already holds this row.
-    SlowHeld(String),
+    /// `./dev land` and a push to main are judged by main's tool anyway (the `main-reads` row).
+    MainJudges,
+    /// This program is main's own tool, so every other row is its answer already (the `main-reads` row).
+    MainsToolRuns,
     /// `--only` names a known row kind this change plans no row for.
     NoRowPlanned(String),
     /// `--warm-linux` has no Cargo workspace to warm.
@@ -110,8 +102,6 @@ pub enum NotHere {
     NoWindowsLint(String),
     /// Only Tauri crates are left in the workspace for the container.
     TauriOnly,
-    /// The `rule54` row is asked only of a developer's push and of `merge ready-check`.
-    Rule54Elsewhere,
     /// A cheap static row (the named one) is red: no heavy row starts after it (speed lever 4, 2026-12-17).
     StaticRed(String),
 }
@@ -140,7 +130,7 @@ impl SkipReason {
     pub fn text(&self) -> String {
         match self {
             SkipReason::DocsOnly => "nothing but documentation, or no Cargo workspace of its own, changed".into(),
-            SkipReason::ProseOnly => "every changed file is prose no audit reads (docs/adr, research, plans, planned, wiki); the member gate runs them whatever changed".into(),
+            SkipReason::ProseOnly => "every changed file is prose no audit reads (docs/adr, research, plans, planned, wiki)".into(),
             SkipReason::InactiveApp(app) => gates::inactive_reason(app),
             SkipReason::NotReached(Unreached(u)) => match u {
                 Unreach::NoCargoWorkspace => "the change reaches no Cargo workspace".into(),
@@ -148,40 +138,35 @@ impl SkipReason {
             },
             SkipReason::Untouched(u) => match u {
                 Untouched::Pitwall => "the change does not reach Pitwall".into(),
-                Untouched::Conformance => "the change does not reach the conformance project (the member gate runs them whatever changed)".into(),
+                Untouched::Conformance => "the change does not reach the conformance project (CI runs them in every run)".into(),
                 Untouched::DynoCore => "no file under apps/dyno/crates/dyno-core/src changed".into(),
                 Untouched::Manifests => "no Cargo.toml, Cargo.lock, hakari.toml or docs/shared-crate-features.toml changed".into(),
                 Untouched::Renames => "the push renames and deletes no file (git rename detection against the base)".into(),
                 Untouched::Goldens => "no generator's declared inputs changed (the entries of docs/generators.toml: lockfiles, notices, catalogues and goldens, and their paths)".into(),
                 Untouched::OwnCommits => "no commit of its own since the base".into(),
                 Untouched::NoMergeToRead => "no commit of its own since the base, so no merge to read".into(),
-                Untouched::ReleaseReach => "the change reaches no app with a release workflow through a shared crate or an inactive app's build inputs (rule 54, decision 306): no apps-on trial is asked".into(),
                 Untouched::Keychain => "the change reaches nothing that conformance C99 reads (`c99-reads` in docs/repo-graph.toml)".into(),
                 Untouched::TextAudits => "no file changed that a declared text audit of an inactive app reads (`textAudits` in apps/<app>/paddock.ci.json)".into(),
             },
             SkipReason::NotHere(n) => match n {
                 NotHere::DoctestsOff => gates::DOCTESTS_OFF.into(),
-                NotHere::SyncMemberOnly => "only `./dev merge sync-member` asks for it (`--overlap-since`): the tests of the packages the member and main both changed".into(),
-                NotHere::OverlapDisjoint => "the member and main changed disjoint packages (or only workspaces with a CI job of their own, such as cargo-fuzz): nothing both of them touched that the push gate tests".into(),
-                NotHere::MemberGateOnly => "it runs in the member gate of `./dev merge check --gates` (`--member-gate`) and in ci.yml's plan job, not in a developer's push".into(),
                 NotHere::CiCoversDependents(names) => format!(
                     "{} workspace(s) reached through dependencies, none with a changed file of its own ({}): CI covers their Clippy (ER-9 overlap)",
                     names.len(),
                     names.join(", ")
                 ),
-                NotHere::ScratchPush => "a push to a scratch ref (sync/*, trial/sync/*) leaves the slow rows to the train's member gate, which runs them on the merged tree, and to the full green run landing needs (user decision 171, 2026-11-29; ER-49)".into(),
                 NotHere::RedProof => "NOT run: this is a red proof (measure/*), whose guards may be taken out, and the row starts programs, scripts, build scripts or tests of the checked tree; run them on a CI machine: `./dev ci run-test` (roadmap 1810)".into(),
                 NotHere::LandingCi => format!("{LANDING_CI_PREFIX}: the row runs once, in the landing CI run on this exact commit (the host tests and `conformance-tests`; ER-8: a check runs once per input; `./dev land`'s push check runs the other rows only); not passed here, run it by hand with `./dev check --pre-push` (the host tests: `--set slow`)"),
-                NotHere::CiRunsIt => "a push to main runs only the rows CI does not run for their reach (`text-audits`, `goldens`, `member-audits` when paddock-dev is not planned); this row ran on the branch and the train, and CI runs it on the landing commit (user decision 550)".into(),
+                NotHere::CiRunsIt => "a push to main runs only the rows CI does not run for their reach (`text-audits`, `goldens`, `member-audits` when paddock-dev is not planned); this row ran at the branch's push, and CI runs it on the landing commit (user decision 550)".into(),
                 NotHere::LandingRecord(id) => format!("`./dev land`'s push check passed this row on this exact commit (pass record {id}, scope land, measured from main's old tip or older): a check runs once per input (ER-8)"),
-                NotHere::DeveloperPush => "a developer's push runs only the fast rows; CI runs the host tests (`tests <ws>`) on the landing commit and landing reads only that run (user decision 550; ER-33): run them now with `./dev check --pre-push --set slow`".into(),
-                NotHere::SlowHeld(sha) => format!("a finished green slow-row run is recorded for the member's head {}: the host tests of its own change already passed (decision 323); `overlap-tests` still runs on the combined tree", sha.get(..9).unwrap_or(sha)),
+                NotHere::DeveloperPush => format!("a developer's push runs only the fast rows; CI runs the host tests (`tests <ws>`) on the landing commit and landing reads only that run (user decision 550; ER-33). The branch's new and changed tests: `{}`; all of them here: `./dev check --pre-push --set slow`", super::push_shape::NEW_TESTS),
+                NotHere::MainJudges => "at a landing main's own tool judges the branch, so there is nothing to warn of".into(),
+                NotHere::MainsToolRuns => "this push is checked by the same build as main's tool, which would give the same answers".into(),
                 NotHere::NoRowPlanned(w) => format!("this change plans no `{w}` row: nothing it touches reaches one"),
                 NotHere::NothingToWarm => "no Cargo workspace to warm".into(),
                 NotHere::NoWindowsLint(ws) => gates::windows_skip_reason(ws),
                 NotHere::TauriOnly => "only Tauri crates are left in this workspace: the container cannot lint them and CI's Linux legs do".into(),
                 NotHere::StaticRed(row) => format!("{row} is red: no heavy row starts while a cheap static row has failed (fix {row} first; the heavy rows run on the next push)"),
-                NotHere::Rule54Elsewhere => "only a developer's push and `merge ready-check` ask whether a branch that reaches a release app holds its apps-on trial; the member gate and `merge sync-member` read it for a train member (decision 306), and a landing or scratch push has no branch trial to read".into(),
             },
             SkipReason::Held(what) => what.clone(),
         }

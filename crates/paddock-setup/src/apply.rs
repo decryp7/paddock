@@ -360,12 +360,13 @@ pub trait UpdatePort {
     fn copy_source(&mut self, dest: &str, limit: u64) -> Result<u64, Refusal>;
     /// Reopens `dest` read-only with read-only sharing and keeps the handle until [`UpdatePort::release`].
     fn hold_copy(&mut self, dest: &str) -> Result<(), Refusal>;
-    /// Verifies the held copy against the key (`verify_file`), requiring the signed version to be `announced`; returns the
-    /// signed trusted comment.
+    /// Verifies the held copy against the key (`verify_file`), requiring it to be signed as a package of `product` for `announced`;
+    /// returns the signed trusted comment.
     fn verify(
         &mut self,
         dest: &str,
         signature: &str,
+        product: &str,
         announced: &Version,
     ) -> Result<String, Refusal>;
     /// Starts `dest` with [`INSTALLER_ARGS`] and `TEMP`/`TMP` set to `run.tmp`.
@@ -465,7 +466,7 @@ fn locked(
         &format!("copied {copied} bytes into the protected folder"),
     );
     port.hold_copy(&dest)?;
-    let comment = port.verify(&dest, &req.signature, &req.version)?;
+    let comment = port.verify(&dest, &req.signature, &req.product, &req.version)?;
     log.line(
         "apply-update",
         "signature and signed version verified on the held copy",
@@ -836,6 +837,7 @@ mod tests {
             &mut self,
             _dest: &str,
             signature: &str,
+            _product: &str,
             announced: &Version,
         ) -> Result<String, Refusal> {
             self.ev(&format!("verify {announced} {signature}"));

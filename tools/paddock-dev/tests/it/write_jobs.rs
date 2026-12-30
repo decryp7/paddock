@@ -88,25 +88,13 @@ fn our_images() -> String {
 }
 
 /// The places that are open (decision 829 of 2026-12-20): file, job, why, and what closes it. What each
-/// holds is in [`OPEN_LIST`]. A fifth place is a new decision. (`app-release.yml` `release` was the fifth: it ran no foreign code beside the release token once it stopped running setup-rust, 670, review of 90480eafdc P2-3.)
-const OPEN: [(&str, &str, &str, &str); 4] = [
-    (
-        "app-release.yml",
-        "bundle",
-        "on a tag the step that installs packages and runs `tauri build` gets the updater's key",
-        "the signing job of its own (decision 819 of 2026-12-20)",
-    ),
+/// holds is in [`OPEN_LIST`]. A third place is a new decision. (The two jobs that built and signed the installers went with them, roadmap 1706.)
+const OPEN: [(&str, &str, &str, &str); 2] = [
     (
         "ci.yml",
         "dev-tool-prebuild",
         "builds ./dev on the Windows machine; the token is in a later step",
         "an upload job of its own (after this branch)",
-    ),
-    (
-        "debrief.yml",
-        "bundle",
-        "as in app-release.yml",
-        "the signing job of its own (decision 819 of 2026-12-20)",
     ),
     (
         "publish.yml",
@@ -160,7 +148,7 @@ fn publishing(text: &str) -> BTreeSet<String> {
 }
 
 /// Whether a job can write or publish: it names a write permission or such a secret, in its own text or in the workflow's `env`.
-fn can_publish(doc: &Yaml, job: &Yaml) -> bool {
+pub(crate) fn can_publish(doc: &Yaml, job: &Yaml) -> bool {
     let granted = if job["permissions"].is_badvalue() {
         &doc["permissions"]
     } else {
@@ -325,7 +313,6 @@ fn foreign(script: &str, folder: Option<&str>, dev_binary: bool) -> Vec<String> 
             || name == "$DEV_BINARY" && dev_binary && !s.values.contains_key("DEV_BINARY")
             // The two modes that compare and upload; `--plan` and `--build` compile.
             || name == "bash" && ours(arg(1), folder, &s.values) && arg(1).ends_with("dev-tool-publish.sh") && ["--upload", "--ci-tier"].contains(&arg(2))
-            || name == "bash" && ours(arg(1), folder, &s.values) && arg(1).ends_with("first-release-notes.sh")
             // Prints the hash and stops, or names a file; a build beside a secret is refused by ./dev itself.
             || name == "./dev" && arg(1) == "--wrapper-hash";
         // git runs what a hook or an alias names only from the checkout's own configuration, which a checkout does not bring.
@@ -512,14 +499,14 @@ fn a_job_that_can_write_installs_and_compiles_nothing() {
     );
     let places: BTreeSet<String> = OPEN.iter().map(|(f, j, _, _)| format!("{f} {j}")).collect();
     let of_lines: BTreeSet<String> = listed.iter().map(|l| l.split(": ").next().unwrap().to_string()).collect();
-    assert_eq!(of_lines, places, "the list holds these four places and no other");
+    assert_eq!(of_lines, places, "the list holds these two places and no other");
 }
 
 /// One command less and a worse one instead: the number is the same, the list is not.
 #[test]
 fn another_command_in_the_place_of_a_listed_one_is_red() {
     let all: BTreeMap<String, String> = workflows().into_iter().collect();
-    let (name, from) = ("app-release.yml".to_string(), "node --version");
+    let (name, from) = ("ci.yml".to_string(), "bash dev ci build-jobs 1");
     let was = found_in([(&name, &all[&name])]);
     let now = found_in([(&name, &all[&name].replace(from, "npx someone-else"))]);
     assert_eq!(was.len(), now.len());
@@ -566,7 +553,7 @@ fn a_part_of_a_right_is_no_new_right() {
 }
 
 /// The places against the merge base, with the function every shrink-only list uses. Without a merge base (CI's shallow checkout) it is recorded as
-/// not measured; the push and member gates have one.
+/// not measured; the push check has one.
 #[test]
 fn the_open_places_never_grow_and_a_listed_line_may() {
     use paddock_dev::check::baseline::{Growth, growth};
@@ -578,7 +565,7 @@ fn the_open_places_never_grow_and_a_listed_line_may() {
             &base,
             OPEN_LIST,
             &never_grows(list),
-            &|t| Some(never_grows(t)),
+            &|t| Ok(never_grows(t)),
             &String::clone,
             None,
         )
@@ -594,21 +581,22 @@ fn the_open_places_never_grow_and_a_listed_line_may() {
     let before = paddock_dev::git::Git::new(&root)
         .text(&["ls-tree", "--name-only", &commit, OPEN_LIST])
         .unwrap();
-    if !before.trim().is_empty() {
+    if !before.trim().is_empty() && !fresh.is_empty() {
+        let user = paddock_dev::check::growth_approval::approved_for_a_test(&root, "write_jobs_open", &fresh);
         assert!(
-            fresh.is_empty(),
-            "a new place, or a new right of one, is a new decision: {}",
+            user.is_ok(),
+            "a new place, or a new right of one, is a new decision: {}. {user:?}",
             fresh.join(", ")
         );
     }
-    // Controls: a sixth place is seen, a new line of a listed place is not.
+    // Controls: a new place is seen, a new line of a listed place is not.
     let with = |line: &str| match added(&format!("{list}{line}\n")) {
         Growth::Added { fresh: now, .. } => now.into_iter().filter(|p| !fresh.contains(p)).collect::<Vec<_>>(),
         Growth::Unmeasured(why) => panic!("{}", why.reason()),
     };
     assert_eq!(with("x.yml y: z"), ["x.yml y"]);
-    assert_eq!(with("app-release.yml bundle: a new command"), [""; 0]);
-    let stronger = "holds app-release.yml bundle: RELEASE_TOKEN";
+    assert_eq!(with("ci.yml dev-tool-prebuild: a new command"), [""; 0]);
+    let stronger = "holds ci.yml dev-tool-prebuild: RELEASE_TOKEN";
     assert_eq!(with(stronger), [stronger]);
 }
 
@@ -619,27 +607,27 @@ fn an_open_place_holds_exactly_what_is_listed() {
     let (_, listed) = problems_and_rights(&file(OPEN_LIST));
     let with = |from: &str, to: &str| {
         let mut all = all.clone();
-        let yml = all.get_mut("app-release.yml").unwrap();
+        let yml = all.get_mut("ci.yml").unwrap();
         *yml = yml.replace("\r\n", "\n");
         assert!(yml.contains(from), "the control's text is gone: {from}");
         *yml = yml.replace(from, to);
         differences(&held_in(&all), &listed)
     };
-    let bundle = "\n  bundle:\n";
+    let job = "\n  dev-tool-prebuild:\n";
     let token = "${{ secrets.RELEASE_TOKEN }}";
     for (to, right) in [
-        (format!("{bundle}    x-env: {{ T: '{token}' }}\n"), "RELEASE_TOKEN"),
-        (format!("{bundle}    permissions: {{ contents: write }}\n"), "contents write"),
-        (format!("{bundle}    permissions: write-all\n"), "write-all"),
+        (format!("{job}    x-env: {{ T: '{token}' }}\n"), "RELEASE_TOKEN"),
+        (format!("{job}    permissions: {{ contents: write }}\n"), "contents write"),
+        (format!("{job}    permissions: write-all\n"), "write-all"),
     ] {
-        assert_eq!(with(bundle, &to), [format!("not listed: holds app-release.yml bundle: {right}")]);
+        assert_eq!(with(job, &to), [format!("not listed: holds ci.yml dev-tool-prebuild: {right}")]);
     }
     let in_workflow = with("\nenv:\n", &format!("\nenv:\n  T: {token}\n"));
-    assert_eq!(in_workflow, ["not listed: holds app-release.yml bundle: RELEASE_TOKEN"]);
-    let gone = with("secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "vars.NOTHING");
+    assert_eq!(in_workflow, ["not listed: holds ci.yml dev-tool-prebuild: RELEASE_TOKEN"]);
+    let gone = with("secrets.DEV_TOOL_CI_PUBLISH_TOKEN", "vars.NOTHING");
     assert_eq!(
         gone,
-        ["repaired, leaves the list: holds app-release.yml bundle: TAURI_SIGNING_PRIVATE_KEY_PASSWORD"]
+        ["repaired, leaves the list: holds ci.yml dev-tool-prebuild: DEV_TOOL_CI_PUBLISH_TOKEN"]
     );
 }
 
@@ -647,9 +635,9 @@ fn an_open_place_holds_exactly_what_is_listed() {
 #[test]
 fn a_new_command_is_red_until_its_line_is_in_the_list() {
     let all: BTreeMap<String, String> = workflows().into_iter().collect();
-    let name = "app-release.yml".to_string();
+    let name = "ci.yml".to_string();
     let was = found_in([(&name, &all[&name])]);
-    let from = "node --version";
+    let from = "bash dev ci build-jobs 1";
     let now = found_in([(&name, &all[&name].replace(from, &format!("{from}; npx new-one")))]);
     let said = differences(&now, &was);
     assert!(
@@ -794,7 +782,7 @@ fn the_launcher_knows_every_name_a_publishing_secret_has_beside_code_that_may_co
     let known = launcher_names();
     let steps = secret_steps();
     assert!(
-        steps.len() > 5,
+        steps.len() > 3,
         "only {} steps with a secret found: the scan is broken",
         steps.len()
     );
@@ -929,38 +917,23 @@ fn the_control_goes_red_on_the_real_workflows_with_one_thing_put_back() {
             "    needs: [gates]\n    defaults: { run: { shell: 'ui/x {0}' } }\n",
             "a shell of its own",
         ),
-        ("debrief.yml", "cat artifacts/latest.json", "npx --yes tool", "npx --yes"),
-        (
-            "debrief.yml",
-            "cat artifacts/latest.json",
-            "node ../../app/x.mjs",
-            "node ../../app/x.mjs",
-        ),
+        ("publish.yml", publish, "npx --yes tool", "npx --yes"),
+        ("publish.yml", publish, "node ../../app/x.mjs", "node ../../app/x.mjs"),
         // A fallback install, and what stands behind it on the same line.
         (
-            "debrief.yml",
-            "cat artifacts/latest.json",
+            "publish.yml",
+            publish,
             "command -v t >/dev/null || cargo install t && npm ci",
             "npm ci",
         ),
         (
-            "debrief.yml",
-            "cat artifacts/latest.json",
+            "publish.yml",
+            publish,
             "command -v t >/dev/null || cargo install t",
             "cargo install t",
         ),
-        (
-            "debrief.yml",
-            "cat artifacts/latest.json",
-            "(cd ui; npm --silent install x)",
-            "npm --silent install",
-        ),
-        (
-            "debrief.yml",
-            "cat artifacts/latest.json",
-            "find . -name x -exec npx y {} +",
-            "npx y",
-        ),
+        ("publish.yml", publish, "(cd ui; npm --silent install x)", "npm --silent install"),
+        ("publish.yml", publish, "find . -name x -exec npx y {} +", "npx y"),
     ];
     for (file, from, to, said) in cases {
         let yml = &all[file];
@@ -968,7 +941,7 @@ fn the_control_goes_red_on_the_real_workflows_with_one_thing_put_back() {
         let found = problems(&yml.replacen(from, to, 1));
         assert!(found.iter().any(|(_, p)| p.contains(said)), "{file}: {to}: {found:?}");
     }
-    for file in ["publish.yml", "debrief.yml", "app-release.yml"] {
+    for file in ["publish.yml", "ci-image.yml"] {
         // Putting the token back on disk is seen.
         let without = all[file].replace("persist-credentials: false", "persist-credentials: true");
         assert!(problems(&without).iter().any(|(_, p)| p.contains("git token")), "{file}");
@@ -1009,7 +982,6 @@ fn the_control_counts_a_new_secret_a_new_action_and_a_local_action_that_compiles
         }
     }
     for good in [
-        "uses: ./.gitea/actions/publish-release",
         "run: echo npm ci",
         "run: \"node conformance/release/publish.mjs --tag x\"",
         "run: \"(cd release && ls); node conformance/release/publish.mjs --tag x\"",

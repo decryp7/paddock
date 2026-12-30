@@ -77,7 +77,6 @@ impl Hint for Discovery {
 
 /// What the settings page shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ListenerView {
     /// This app has no listener.

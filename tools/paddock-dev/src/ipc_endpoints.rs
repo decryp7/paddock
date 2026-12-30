@@ -9,13 +9,13 @@
 //! tree with one production-style site per primitive and the skipped forms (ER-33): a test asserts that the scan reports every
 //! fixture site by its call, so a call the parser stops seeing turns that test red.
 //!
-//! The tag refusal: [`blocked_by`] answers which ratchet entries block a tag (`dyno-v1.2.0` against `dyno-v*`). The release
-//! path calls `./dev check ipc-endpoints --tag <tag>` on the tag path of `dyno-release.yml` and `pitcrew-release.yml` (ADR 0072,
-//! "M0 plan" item 2 and D8). The copies check (ADR 0034's, never built) does not exist, so the call is declared in those
-//! workflows directly; it would move into that check's tag run if it were built.
+//! The tag refusal: [`blocked_by`] answers which ratchet entries block a tag (`dyno-v1.2.0` against `dyno-v*`). `tag.yml`
+//! calls `./dev check ipc-endpoints --tag <tag>` before it sets a tag (ADR 0072, "M0 plan" item 2 and D8). The app release workflows called it once
+//! more; they are gone until the next release path (roadmap 1706). The copies check (ADR 0034's) was never built, so the call stands on its own.
 //!
 //! The scan walks the files git knows (`git ls-files`, tracked and not ignored), not the file system, and fails closed: a
 //! macro whose tokens do not parse as expressions but name a listen identifier is reported as a site of its own kind.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
@@ -386,11 +386,13 @@ impl<'ast> Visit<'ast> for Walker<'_> {
                     self.visit_expr(e);
                 }
             }
+            // conformance: dropped-error — its tokens are no list of expressions, which says nothing alone: they are searched instead
             Err(_) if !self.collect_uses => {
                 if let Some(span) = first_listen_ident(m.tokens.clone()) {
                     self.add(span, prim("macro-naming-a-listen-identifier"));
                 }
             }
+            // conformance: dropped-error — the same, and this pass collects only names
             Err(_) => {}
         }
     }
@@ -513,6 +515,7 @@ fn source_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     // walk is used: it sees every file git would and more, so it can only add sites, never hide one.
     // Names are NUL-separated (`-z`), so a path with spaces, quotes or non-ASCII characters is listed verbatim. A name that is not
     // valid UTF-8 cannot be read back from the lossy text: that too takes the file system walk, never a silent drop.
+    // conformance: dropped-error — why git gave no answer changes nothing here
     let Ok(listed) = listed.and_then(|l| {
         if l.contains('\u{fffd}') {
             Err(paddock_cli::CliError::failure("git listed a path that is not valid UTF-8"))
@@ -909,12 +912,16 @@ pub fn findings(root: &Path, sites: &[Site], register: &Register, ratchet: &[Rat
             }
         }
         let (test_file, test_fn) = e.ending_test.split_once("::").unwrap_or((e.ending_test.as_str(), ""));
-        match std::fs::read_to_string(root.join(test_file)) {
-            Err(_) => out.push(format!(
+        match there(std::fs::read_to_string(root.join(test_file))) {
+            There::No => out.push(format!(
                 "{REGISTER}: the ending test of `{}` is in {test_file}, which does not exist.",
                 e.id
             )),
-            Ok(text) => {
+            There::NotKnown(why) => out.push(format!(
+                "{REGISTER}: the ending test of `{}` is in {test_file}, which cannot be read: {why}. Make it readable and run this again.",
+                e.id
+            )),
+            There::Yes(text) => {
                 let has_fn = !test_fn.is_empty() && text.contains(&format!("fn {test_fn}("));
                 if !has_fn {
                     out.push(format!(

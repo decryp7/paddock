@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: ./.gitea/actions/plan
   ui:
-    if: ${{ needs.plan.outputs.ui == 'true' }}
+    if: ${{ needs.plan.outputs.tools == 'true' }}
     steps:
       - uses: ./.gitea/actions/cache
       - run: ./dev ci run ui specs
@@ -297,13 +297,9 @@ fn on_the_real_tree_a_shared_action_that_runs_dev_ci_reaches_every_app() {
     let b = build(&files, &read, &adapters);
     assert!(b.errors.is_empty(), "{:?}", b.errors);
     let r = projects(&b.model, ".gitea/actions/build-folder/action.yml");
-    // An input of an app's gates in full, release where a release job runs it (build-folder is not declared setup-only).
+    // An input of an app's gates in full (build-folder is not declared setup-only).
     assert!(r.get("app:debrief").is_some_and(|k| k.contains(&Reach::Code)), "{r:?}");
-    assert!(
-        r.get("app:dyno")
-            .is_some_and(|k| k.contains(&Reach::Release) && k.contains(&Reach::Code)),
-        "{r:?}"
-    );
+    assert!(r.get("app:dyno").is_some_and(|k| k.contains(&Reach::Code)), "{r:?}");
 }
 
 /// Review of 59e5f7ec3, P1-4: the shell forms a step runs a script by, the data a script reads, and unresolved paths.
@@ -424,6 +420,44 @@ fn a_caller_of_a_reusable_workflow_runs_its_app_only_when_the_callee_releases() 
     assert!(m.node("job:dyno-release.yml#installers").unwrap().release);
     let p = projects(&m, "conformance/ci/kit.sh");
     assert!(p.contains_key("conformance") && !p.contains_key("app:dyno"), "{p:?}");
+}
+
+/// A branch brings a workspace and its job: the adapter of main's tool, which has never heard of it, reads the workflow by the declaration.
+#[test]
+fn a_workflow_that_asks_for_a_declared_project_fails_the_adapter_only_without_the_declaration() {
+    let with = |projects: &[&str]| {
+        let mut a = adapter();
+        a.projects = projects.iter().map(|p| p.to_string()).collect();
+        a.decl.job_projects = BTreeMap::from([("plan".to_string(), ["crates".to_string()].into())]);
+        let workflow = "on: [push]\njobs:\n  plan:\n    steps: []\n  new:\n    needs: [plan]\n    if: ${{ needs.plan.outputs.new_place == 'true' }}\n    steps: []\n";
+        let m = MemoryRead::new().with(".gitea/workflows/ci.yml", workflow);
+        build(&m.paths(), &m, &[Box::new(a) as Box<dyn Extractor>]).errors
+    };
+    let errors = with(&["crates", "new-place"]);
+    assert!(errors.is_empty(), "{errors:?}");
+    let errors = with(&["crates"]);
+    assert!(
+        errors.len() == 1 && format!("{:?}", errors[0]).contains("the plan output `new_place`"),
+        "control: without the declaration: {errors:?}"
+    );
+}
+
+/// Which projects a job runs is read from the model of its workflow; one that does not model fails, or the job would reach none.
+#[test]
+fn a_workflow_whose_declared_jobs_do_not_model_fails_the_adapter() {
+    let with = |projects: &[&str]| {
+        let mut a = adapter();
+        let projects = projects.iter().map(|p| p.to_string()).collect();
+        a.decl.job_projects = BTreeMap::from([("ui".to_string(), projects)]);
+        let m = MemoryRead::new().with(".gitea/workflows/ci.yml", "on: [push]\njobs:\n  ui:\n    steps: []\n");
+        build(&m.paths(), &m, &[Box::new(a) as Box<dyn Extractor>]).errors
+    };
+    assert!(with(&["ui"]).is_empty(), "control: a job with a project");
+    let errors = with(&[]);
+    assert!(
+        errors.len() == 1 && format!("{:?}", errors[0]).contains("its jobs do not model"),
+        "{errors:?}"
+    );
 }
 
 #[test]

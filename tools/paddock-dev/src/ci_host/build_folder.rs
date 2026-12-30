@@ -23,8 +23,10 @@
 use super::Step;
 use crate::cargo_target::{REMAP_TABLE, REMAP_TARGET};
 use clap::Args as ClapArgs;
-use paddock_ci_config::settings::PADDOCK_BUILD_FOLDER_KEPT;
-use paddock_env::{Os, winpath};
+use devkit_build_sweep::units::{Count, Units};
+use paddock_ci_config::settings::sccache::release_run;
+use paddock_ci_config::settings::{EnvMap, PADDOCK_BUILD_FOLDER_KEPT};
+use paddock_env::{Os, There, there, winpath};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -57,6 +59,35 @@ pub fn ci_toml_text(target_dir: Option<&str>, build_folder: &str) -> String {
 pub fn includes_ci_toml(config: &str) -> bool {
     // The pattern is a constant, so it always compiles; a failure would read as "does not include", which fails the step safely.
     regex::Regex::new(r#"(?m)^include = \[.*\{ *path *= *"ci\.toml", *optional *= *true *\}"#).is_ok_and(|re| re.is_match(config))
+}
+
+/// The file whose time says since when this job uses its kept build folder.
+pub(crate) fn began_file(temp: Option<&str>) -> Option<PathBuf> {
+    temp.map(|temp| Path::new(temp).join("build-folder-began"))
+}
+
+/// What this job used of its kept build folder `name`, for its log. `began` is the job's [`began_file`].
+pub(crate) fn used_line(name: &str, units: &Units, began: Option<&Path>) -> String {
+    let since = began.map(|file| (file, file.metadata().and_then(|m| m.modified())));
+    let why = match since {
+        Some((_, Ok(since))) => return said(name, &units.count(since)),
+        Some((file, Err(why))) => format!("{}: {why}", file.display()),
+        None => "RUNNER_TEMP is not set".to_string(),
+    };
+    format!("build folder {name}: what this job used of it is not measured: when it began to use it is not known: {why}")
+}
+
+/// The line for `count`. A build mostly uses units of the builds before it, so a job that marked none of them says what that can mean.
+fn said(folder: &str, count: &Count) -> String {
+    let Count { units, used, built } = count;
+    let line = format!("build folder {folder}: {units} units, {used} used by this job, {built} of them built by it");
+    if units == built || used > built {
+        return line;
+    }
+    format!(
+        "{line}. No unit of an earlier build carries a mark of this job: no cargo build ran here, everything was built again (a new compiler), \
+         or cargo sets no marks any more (crates/devkit-build-sweep/src/marks.rs, \"When a new cargo drops it\")"
+    )
 }
 
 /// The command over the real machine.
@@ -120,7 +151,17 @@ pub fn run_with(
         }
     };
     let config = ws.join(".cargo").join("config.toml");
-    if !std::fs::read_to_string(&config).is_ok_and(|t| includes_ci_toml(&t)) {
+    let included = match there(std::fs::read_to_string(&config)) {
+        There::Yes(text) => includes_ci_toml(&text),
+        There::No => false,
+        There::NotKnown(why) => {
+            return step.fail(
+                format!("{} cannot be read: {why}", config.display()),
+                "make it a text file that the runner's user can read.",
+            );
+        }
+    };
+    if !included {
         return step.fail(
             format!(
                 "{} must include the job's build folder: include = [{{ path = \"ci.toml\", optional = true }}]",
@@ -170,6 +211,19 @@ pub fn run_with(
     {
         return step.fail(e, "run this step in a runner job.");
     }
+    // Cargo marks what this job uses of the folder, so that the rest can go one day. Not in a release, which a plain cargo builds.
+    if os != "Linux" && release_run(&EnvMap(env)).is_none() {
+        let (name, value) = devkit_build_sweep::marks::VARIABLE;
+        if let Err(e) = step.append_to("GITHUB_ENV", &format!("{name}={value}")) {
+            return step.fail(e, "run this step in a runner job.");
+        }
+        // A missing file costs one line of the log, which then says so.
+        if let Some(file) = began_file(step.var("RUNNER_TEMP"))
+            && let Err(why) = std::fs::write(&file, "")
+        {
+            step.warn(format!("{} cannot be written: {why}", file.display()));
+        }
+    }
     step.say(format!("build folder: {dir}"));
     0
 }
@@ -201,6 +255,10 @@ mod tests {
     }
 
     fn go(d: &Path, ws: &Path, os: &str, name: &str, slot: &str) -> (i32, String, String, Option<String>) {
+        go_with(d, ws, os, name, slot, &[])
+    }
+
+    fn go_with(d: &Path, ws: &Path, os: &str, name: &str, slot: &str, more: &[(&str, &str)]) -> (i32, String, String, Option<String>) {
         let mut env: HashMap<String, String> = [
             ("RUNNER_OS", os.to_string()),
             ("HOME", d.join("home").display().to_string()),
@@ -209,6 +267,7 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
+        env.extend(more.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         if !slot.is_empty() {
             env.insert("PADDOCK_CI_SLOT".into(), slot.into());
         }
@@ -254,8 +313,11 @@ mod tests {
         );
         assert_eq!(
             env,
-            format!("PADDOCK_BUILD_FOLDER={kept}\n{}=1\n", PADDOCK_BUILD_FOLDER_KEPT.name),
-            "a kept folder says so: incremental builds pay there"
+            format!(
+                "PADDOCK_BUILD_FOLDER={kept}\n{}=1\n__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS=nightly\n",
+                PADDOCK_BUILD_FOLDER_KEPT.name
+            ),
+            "a kept folder says so: incremental builds pay there, and cargo marks what it uses"
         );
         assert!(paddock_testkit::path::is_dir(Path::new(&kept)));
         assert_eq!(out, format!("build folder: {kept}\n"));
@@ -264,6 +326,75 @@ mod tests {
             env2.contains("/.paddock-ci/target-spotter-rust-s2\n"),
             "a concurrent job builds in its own slot: {env2}"
         );
+    }
+
+    /// The line of a job's log: the number, or why there is none.
+    #[test]
+    fn a_job_says_what_it_used_of_its_kept_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("target-a-s1");
+        let began = began_file(Some(d.path().to_str().unwrap())).unwrap();
+        let line = |began: Option<&Path>| {
+            let units = Units::read(&folder, std::time::Duration::from_secs(60)).unwrap();
+            used_line("target-a-s1", &units, began)
+        };
+        for (file, says) in [(None, "RUNNER_TEMP is not set"), (Some(&*began), "build-folder-began")] {
+            let said = line(file);
+            assert!(
+                said.contains("is not measured: when it began to use it is not known") && said.contains(says),
+                "{said}"
+            );
+        }
+        std::fs::write(&began, "").unwrap();
+        assert_eq!(
+            line(Some(&began)),
+            "build folder target-a-s1: 0 units, 0 used by this job, 0 of them built by it"
+        );
+        let unit = folder.join("debug/build/a/0123456789abcdef/fingerprint");
+        std::fs::create_dir_all(&unit).unwrap();
+        for file in ["lib-a", "lib-a.json"] {
+            std::fs::write(unit.join(file), "x").unwrap();
+        }
+        assert_eq!(
+            line(Some(&began)),
+            "build folder target-a-s1: 1 units, 1 used by this job, 1 of them built by it"
+        );
+    }
+
+    /// A job that finds units of earlier builds and marks none says so, whether it built something or not.
+    #[test]
+    fn a_job_without_a_mark_on_an_older_unit_says_what_that_can_mean() {
+        let none = |units, used, built| said("t", &Count { units, used, built }).contains("No unit of an earlier build");
+        assert!(none(5, 0, 0) && none(5, 2, 2));
+        assert!(!none(5, 3, 2) && !none(5, 5, 0) && !none(2, 2, 2) && !none(0, 0, 0));
+    }
+
+    /// The first step leaves the file that the last one asks for its time.
+    #[test]
+    fn the_first_step_of_a_job_notes_when_it_began() {
+        let (d, ws) = fixture(true);
+        let temp = d.path().display().to_string();
+        let (code, out, ..) = go_with(d.path(), &ws, "macOS", "dyno", "s1", &[("RUNNER_TEMP", &temp)]);
+        assert_eq!(code, 0, "{out}");
+        assert!(began_file(Some(&temp)).unwrap().try_exists().unwrap());
+    }
+
+    /// What is released or signed is built by a plain stable cargo.
+    #[test]
+    fn a_release_in_a_kept_folder_does_not_open_cargos_unstable_options() {
+        let (d, ws) = fixture(true);
+        for release in [
+            ("GITHUB_REF", "refs/tags/dyno-v1.0.0"),
+            ("PADDOCK_TAG_REHEARSAL", "1"),
+            ("PADDOCK_DEV_DOWNLOAD", "0"),
+        ] {
+            let (code, out, env, _) = go_with(d.path(), &ws, "macOS", "dyno", "s1", &[release]);
+            assert_eq!(code, 0, "{out}");
+            assert!(
+                env.contains(PADDOCK_BUILD_FOLDER_KEPT.name) && !env.contains("__CARGO"),
+                "{release:?}: {env}"
+            );
+        }
     }
 
     #[test]
@@ -358,5 +489,15 @@ mod tests {
         assert_eq!(code, 1);
         assert_eq!(out.lines().filter(|l| l.starts_with("::error::build-folder:")).count(), 1, "{out}");
         assert!(out.contains("Next step:"), "{out}");
+    }
+
+    /// A folder stands in the file's place, because no user can read that as a file.
+    #[test]
+    fn a_cargo_config_that_cannot_be_read_is_not_one_without_the_include() {
+        let (d, ws) = fixture(true);
+        std::fs::remove_file(ws.join(".cargo/config.toml")).unwrap();
+        std::fs::create_dir(ws.join(".cargo/config.toml")).unwrap();
+        let (code, out, _, _) = go(d.path(), &ws, "macOS", "spotter-rust", "s1");
+        assert!(code != 0 && out.contains("config.toml cannot be read"), "{out}");
     }
 }

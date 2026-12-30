@@ -269,9 +269,8 @@ fn no_worktree_entry_runs_a_bare_npm_install() {
             e.setup
         );
     }
-    // npm and ui/dist go through the shared cache's commands.
+    // npm goes through the shared cache's command.
     assert_eq!(r.get("node-modules").unwrap().setup, "./dev deps install");
-    assert_eq!(r.get("ui-dist").unwrap().setup, "./dev deps ui");
 }
 
 // ---- the ready step ------------------------------------------------------------------------------------------------------------
@@ -603,6 +602,26 @@ fn what_a_set_up_says_is_heard_while_it_runs_and_again_when_it_fails() {
         assert_eq!(ran.is_ok(), ends, "{ran:?}");
         assert!(ends || ran.as_ref().is_err_and(|e| e.contains("held by pid 7")), "{ran:?}");
     }
+}
+
+/// A failed set-up whose output can't be read any more says so, and doesn't look like one that said nothing.
+#[cfg(unix)]
+#[test]
+fn a_failed_set_up_whose_output_is_gone_says_that() {
+    use paddock_testkit::{Actions, StandIn};
+    let d = tempfile::tempdir().unwrap();
+    let (file, moved) = (d.path().join("set-up.log"), d.path().join("moved.log"));
+    // It goes on, and fails, only when its output has been moved away.
+    let actions = Actions::new().stderr("here").waits_for_file(moved.to_str().unwrap()).exit(3);
+    let deps = StandIn::new(d.path(), "deps").answers(actions).install().unwrap();
+    let log = |line: &str| {
+        if line.contains("here") {
+            std::fs::rename(&file, &moved).unwrap();
+        }
+    };
+    let cmd = paddock_proc::command(deps.program());
+    let why = super::run_followed(cmd, &file, "`deps`", &AtomicBool::new(false), &log).unwrap_err();
+    assert!(why.contains("ended with") && why.contains("what it wrote is not known"), "{why}");
 }
 
 /// A person's stop ends the set-up that runs with what it started, starts no other, and ends the wait for the worktree's lock.

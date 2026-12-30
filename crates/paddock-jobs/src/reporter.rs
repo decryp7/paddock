@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub const DEFAULT_MIN_INTERVAL_MS: u64 = 100;
 const NEVER: u64 = u64::MAX;
 
-/// Where snapshots go (Tauri: `app.emit(EVENT_NAME, snapshot)`). Called with the reporter's lock held so events arrive in `seq`
+/// Where snapshots go. Called with the reporter's lock held so events arrive in `seq`
 /// order: it must be quick and must not call back into the reporter. A panic in a sink is contained, the event dropped and the panic counted ([`Reporter::sink_panics`]).
 pub trait EventSink: Send + Sync {
     fn emit(&self, snapshot: &JobSnapshot);

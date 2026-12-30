@@ -1,10 +1,11 @@
 //! One waiter per target for `dev wait` (ER-32's second instance: stacked waiters on one event held the machine's load).
 //!
 //! A waiter takes a small lock file per target under `<git-common-dir>/paddock/waits/`, holding its pid and start time. A
-//! second waiter on the same target exits at once with the first one's pid and the next step. The file is removed when the
-//! waiter ends; a file whose process is proven gone (pid and start time, rule 53) is taken over. A holder that cannot be
+//! second waiter on the same target, of any worktree, queues behind the first and ends with the same event (`wait.rs`,
+//! `queue_for_target`). The file is removed when the waiter ends; a file whose process is proven gone (pid and start time, rule 53) is taken over. A holder that cannot be
 //! looked at counts as running, so a lock is never taken from a process that might still wait. The takeover itself is guarded
 //! by a kernel lock on a second file (rule 105 (2)), never by that file's existence or age.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_ci_config::settings::PADDOCK_WAIT_STATE;
 use paddock_env::{There, there};
@@ -33,22 +34,19 @@ pub struct WaitLock {
 /// Why a lock was not taken.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LockError {
-    /// Another waiter holds it (`pid` 0: a lock file without a holder in it that is seconds old, or a takeover in progress).
+    /// Another waiter holds it (`pid` 0: a takeover is in progress).
     Held {
         /// Its pid.
         pid: u32,
         /// The lock file, for the hint.
         path: PathBuf,
     },
-    /// The lock file or its age cannot be read, so whether somebody holds it is not known: it counts as held. The text names the file, the cause and what
-    /// a person can do.
+    /// The lock file cannot be read, or its text names no process, so whether somebody holds it is not known: it counts as held. The text names the file and
+    /// the cause; [`held_unread`] adds what a person can do.
     NotKnown(String),
     /// The lock folder or file could not be written.
     Io(String),
 }
-
-/// An empty lock file older than this was left by a crashed writer and is taken over.
-pub const EMPTY_STALE: Duration = Duration::from_secs(5);
 
 /// The lock file name for a target: a hash, so any target text is a safe file name.
 pub fn file_name(target: &str) -> String {
@@ -64,18 +62,6 @@ fn parse(text: &str) -> Option<ProcessId> {
     Some(ProcessId::new(pid, StartTime::from_micros(start)))
 }
 
-/// Whether `path` was written longer than `d` ago. `Err`: that is not known, also for a time that lies further ahead than `d`.
-fn older_than(path: &Path, d: Duration) -> std::io::Result<bool> {
-    match std::fs::metadata(path)?.modified()?.elapsed() {
-        Ok(age) => Ok(age > d),
-        Err(ahead) if ahead.duration() <= d => Ok(false),
-        Err(ahead) => Err(std::io::Error::other(format!(
-            "its time lies {} s ahead of the clock",
-            ahead.duration().as_secs()
-        ))),
-    }
-}
-
 /// Creates `path` with `content` in one atomic step (write a private file, then hard-link it to `path`), so a reader never sees
 /// an empty or half-written lock and two creators never both succeed.
 fn create_atomic(path: &Path, content: &str) -> std::io::Result<()> {
@@ -83,20 +69,47 @@ fn create_atomic(path: &Path, content: &str) -> std::io::Result<()> {
     let written = std::fs::write(&tmp, content);
     // conformance: not-a-program — a lock file, published by a link so two creators never both succeed; never run
     let linked = written.and_then(|_| std::fs::hard_link(&tmp, path));
-    let _ = std::fs::remove_file(&tmp);
+    // It changes nothing about the lock, which stands or doesn't.
+    if let There::NotKnown(why) = there(std::fs::remove_file(&tmp)) {
+        warn(&format!("the temporary file {} stays ({why}); delete it", tmp.display()));
+    }
     linked
+}
+
+/// Says something that changes nothing about the answer.
+fn warn(what: &str) {
+    paddock_cli::note(&mut std::io::stderr(), &format!("::warning::wait: {what}."));
+}
+
+/// Removes `path` at the end of a wait when it still holds `mine`: another wait may have taken it over. Gives the sentence for a file that stays
+/// though it may be this wait's.
+fn let_go(path: &Path, mine: &str) -> Option<String> {
+    let gone = match there(std::fs::read_to_string(path)) {
+        There::Yes(text) if text == mine => there(std::fs::remove_file(path)),
+        There::Yes(_) | There::No => return None,
+        There::NotKnown(why) => There::NotKnown(why),
+    };
+    match gone {
+        There::NotKnown(why) => Some(format!("{} of this wait stays ({why}); delete it", path.display())),
+        There::Yes(()) | There::No => None,
+    }
+}
+
+/// What a caller that stops at a [`LockError::NotKnown`] says: the lock counts as held, and what a person can do.
+pub fn held_unread(why: &str) -> String {
+    format!("{why}, so it counts as held; when no `./dev wait` and no clean or prune runs, delete it and try again")
 }
 
 /// Takes the lock for `target`, or says who holds it.
 ///
-/// A stale lock (its process proven gone, or an empty file older than [`EMPTY_STALE`]) is taken over under a kernel lock on a
+/// A stale lock (its process proven gone, or an empty file: a lock is written whole, so nobody is about to fill it) is taken over under a kernel lock on a
 /// second file, `<lock>.take` (`paddock_proc::InstanceLock`, held by the open file and dropped by the kernel when its holder
 /// ends, so a paused holder keeps it and a crashed one loses it, whatever the file's age): of two waiters that both found the lock
 /// stale only one removes it, and the other reports the lock as held, so a fresh lock is never removed by the loser. The takeover
 /// file is never removed: removing it would let a second waiter lock a new file while the first still holds the old one.
 ///
 /// A lock file that is gone when it is looked at was let go or taken over by somebody else: the round starts again, and nothing is removed.
-/// One that cannot be read is held ([`LockError::NotKnown`]), whatever its age.
+/// One that cannot be read, or that names no process in a way this tool knows, is held ([`LockError::NotKnown`]).
 pub fn acquire(locks: &Locks<'_>, target: &str) -> Result<WaitLock, LockError> {
     acquire_reading(locks, target, &|p| std::fs::read_to_string(p))
 }
@@ -113,7 +126,7 @@ fn acquire_reading(locks: &Locks<'_>, target: &str, read: &dyn Fn(&Path) -> std:
             There::Yes(t) => Ok(Some(t)),
             There::No => Ok(None),
             There::NotKnown(e) => Err(LockError::NotKnown(format!(
-                "whether somebody holds the lock {} is not known, it cannot be read ({e}), so it counts as held; when no `./dev wait` and no clean or prune runs, delete it and try again",
+                "whether somebody holds the lock {} is not known, it cannot be read ({e})",
                 path.display()
             ))),
         }
@@ -127,13 +140,13 @@ fn acquire_reading(locks: &Locks<'_>, target: &str, read: &dyn Fn(&Path) -> std:
         let Some(text) = seen(&path, read(&path))? else { continue };
         match parse(&text) {
             Some(id) if (locks.presence)(id) != Presence::Gone => return Err(held(id.pid())),
-            // No holder in it: a writer of an older version may be mid-write; after EMPTY_STALE it was left behind.
-            None => match seen(&path, older_than(&path, EMPTY_STALE))? {
-                Some(true) => {}
-                Some(false) => return Err(held(0)),
-                None => continue,
-            },
-            Some(_) => {}
+            None if !text.is_empty() => {
+                return Err(LockError::NotKnown(format!(
+                    "whether somebody holds the lock {} is not known, its text names no process",
+                    path.display()
+                )));
+            }
+            Some(_) | None => {}
         }
         // Stale: take it over under the takeover lock, held until the stale file is removed.
         let take = path.with_extension("take");
@@ -153,15 +166,20 @@ fn acquire_reading(locks: &Locks<'_>, target: &str, read: &dyn Fn(&Path) -> std:
             Some(_) => return Err(held(0)),
             None => continue,
         }
-        let _ = std::fs::remove_file(&path);
+        if let There::NotKnown(why) = there(std::fs::remove_file(&path)) {
+            return Err(LockError::Io(format!(
+                "nobody holds {} any more, but the file can't be removed: {why}",
+                path.display()
+            )));
+        }
     }
     Err(held(0))
 }
 
 impl Drop for WaitLock {
     fn drop(&mut self) {
-        if std::fs::read_to_string(&self.path).is_ok_and(|t| t == self.mine) {
-            let _ = std::fs::remove_file(&self.path);
+        if let Some(stays) = let_go(&self.path, &self.mine) {
+            warn(&stays);
         }
     }
 }
@@ -248,11 +266,11 @@ pub struct WorktreeLock {
 /// Why the worktree's lock was not taken.
 #[derive(Debug, PartialEq, Eq)]
 pub enum WorktreeError {
-    /// Another waiter in this worktree holds it. `holder` is what it wrote about itself; `None` when that is not readable yet
-    /// (it has just taken the lock) or names a process that is gone.
+    /// Another waiter in this worktree holds it. `holder` is what it wrote about itself; `None` when that is not there yet
+    /// (it has just taken the lock), or names a process that is gone; an error when it can't be read.
     Held {
         /// The running waiter, if known.
-        holder: Option<Holder>,
+        holder: Result<Option<Holder>, String>,
         /// The lock file, for the hint.
         path: PathBuf,
     },
@@ -267,16 +285,16 @@ pub enum WorktreeError {
 /// holder's description sits beside it (`.info`, written after the claim) and is only read to name the holder in a refusal; one
 /// naming a process that is gone (rule 53: pid and start time) is not shown as running.
 pub fn acquire_worktree(l: &WorktreeLocks<'_>, target: &str, max_secs: u64) -> Result<WorktreeLock, WorktreeError> {
-    let folder = l.dir.join("worktrees");
-    let path = folder.join(file_name(&l.root.display().to_string()));
+    let path = worktree_lock(&l.dir, &l.root);
     let info = path.with_extension("info");
     let held = match InstanceLock::claim(&path) {
         Ok(Claim::Acquired(h)) => h,
         Ok(Claim::Held) => {
-            let holder = std::fs::read_to_string(&info)
-                .ok()
-                .and_then(|t| Holder::parse(&t))
-                .filter(|h| (l.presence)(h.id) != Presence::Gone);
+            let holder = match there(std::fs::read_to_string(&info)) {
+                There::Yes(text) => Ok(Holder::parse(&text).filter(|h| (l.presence)(h.id) != Presence::Gone)),
+                There::No => Ok(None),
+                There::NotKnown(why) => Err(why.to_string()),
+            };
             return Err(WorktreeError::Held { holder, path });
         }
         Ok(Claim::Unsupported) => {
@@ -334,8 +352,18 @@ impl WorktreeLock {
 }
 
 /// The result `holder` shared for `target`, if it did (a result of another holder or target is not this one's).
-fn shared_by(result: &Path, holder: &Holder, target: &str) -> Option<Shared> {
-    let text = std::fs::read_to_string(result).ok()?;
+///
+/// # Errors
+/// The file that would hold it can't be read.
+fn shared_by(result: &Path, holder: &Holder, target: &str) -> std::io::Result<Option<Shared>> {
+    match there(std::fs::read_to_string(result)) {
+        There::Yes(text) => Ok(parse_shared(&text, holder, target)),
+        There::No => Ok(None),
+        There::NotKnown(why) => Err(why),
+    }
+}
+
+fn parse_shared(text: &str, holder: &Holder, target: &str) -> Option<Shared> {
     let mut lines = text.lines();
     if parse(lines.next()?)? != holder.id || lines.next()? != target {
         return None;
@@ -366,10 +394,14 @@ pub const LOCK_LOOK: Duration = Duration::from_secs(5);
 pub enum Said<'h> {
     /// The running wait has the same target: this one joins it (`None`: it could not be named yet).
     Joining(&'h Holder),
-    /// The running wait has another target (or cannot be named yet): this one waits for the lock first.
-    Waiting(Option<&'h Holder>),
+    /// The running wait has another target: this one waits for the lock first.
+    Waiting(&'h Holder),
+    /// The running wait cannot be named, with why its description can't be read when that is so: this one waits for the lock first.
+    WaitingForSomebody(Option<&'h str>),
     /// The joined wait ended with nothing to share: this one looks itself.
     NothingShared(&'h Holder),
+    /// The joined wait ended and what it shared can't be read, and why: this one looks itself.
+    ResultUnread(&'h Holder, &'h str),
     /// The joined wait ended on an event from before this wait began (the caller's `accepts` refused its result): this one looks itself.
     OldEvent(&'h Holder),
 }
@@ -421,54 +453,60 @@ pub fn acquire_worktree_waiting(
     pause: &mut dyn FnMut(Duration) -> bool,
     say: &mut dyn FnMut(Said<'_>),
 ) -> Result<Slot, WaitingError> {
-    let path = l.dir.join("worktrees").join(file_name(&l.root.display().to_string()));
+    let path = worktree_lock(&l.dir, &l.root);
     let result = path.with_extension("result");
     let mut waited_for: Option<Holder> = None;
     let mut joined = false;
     let mut said = false;
     let mut refused = false;
     loop {
-        if joined
-            && !refused
-            && let Some(h) = &waited_for
-            && let Some(r) = shared_by(&result, h, target)
-        {
-            if accepts(&r) {
-                return Ok(Slot::Joined {
-                    holder: h.clone(),
-                    result: r,
-                });
+        // Read at every look, and once more after the lock is free: the joined wait may have ended in between.
+        let mut unread = None;
+        let mut look = |refused: &mut bool| -> Option<Slot> {
+            let h = waited_for.as_ref().filter(|_| joined && !*refused)?;
+            unread = None;
+            match shared_by(&result, h, target) {
+                Ok(Some(r)) if accepts(&r) => {
+                    return Some(Slot::Joined {
+                        holder: h.clone(),
+                        result: r,
+                    });
+                }
+                Ok(Some(_)) => *refused = true,
+                Ok(None) => {}
+                Err(why) => unread = Some(why.to_string()),
             }
-            refused = true;
+            None
+        };
+        if let Some(slot) = look(&mut refused) {
+            return Ok(slot);
         }
         match acquire_worktree(l, target, max_secs) {
             Ok(lock) => {
-                // The joined wait may have ended between the read above and the claim: its result is read once more.
-                if joined
-                    && !refused
-                    && let Some(h) = &waited_for
-                    && let Some(r) = shared_by(&result, h, target)
-                {
-                    if accepts(&r) {
-                        return Ok(Slot::Joined {
-                            holder: h.clone(),
-                            result: r,
-                        });
-                    }
-                    refused = true;
+                if let Some(slot) = look(&mut refused) {
+                    return Ok(slot);
                 }
                 if joined && let Some(h) = &waited_for {
-                    say(if refused { Said::OldEvent(h) } else { Said::NothingShared(h) });
+                    say(match &unread {
+                        _ if refused => Said::OldEvent(h),
+                        Some(why) => Said::ResultUnread(h, why),
+                        None => Said::NothingShared(h),
+                    });
                 }
                 return Ok(Slot::Taken { lock, waited_for });
             }
             Err(WorktreeError::Held { holder, path: held }) => {
+                let (holder, unread) = match holder {
+                    Ok(holder) => (holder, None),
+                    Err(why) => (None, Some(why)),
+                };
                 if !said {
                     said = true;
                     joined = holder.as_ref().is_some_and(|h| h.target == target);
                     say(match &holder {
                         Some(h) if joined => Said::Joining(h),
-                        h => Said::Waiting(h.as_ref()),
+                        Some(h) => Said::Waiting(h),
+                        None => Said::WaitingForSomebody(unread.as_deref()),
                     });
                     waited_for = holder;
                 }
@@ -487,9 +525,23 @@ pub fn acquire_worktree_waiting(
 impl Drop for WorktreeLock {
     fn drop(&mut self) {
         // Only this waiter's own description is removed; the lock file stays (removing it would split the lock in two).
-        if std::fs::read_to_string(&self.info).is_ok_and(|t| t == self.mine) {
-            let _ = std::fs::remove_file(&self.info);
+        if let Some(stays) = let_go(&self.info, &self.mine) {
+            warn(&stays);
         }
+    }
+}
+
+/// The lock file of the waits in the worktree at `root`.
+pub(crate) fn worktree_lock(dir: &Path, root: &Path) -> PathBuf {
+    dir.join("worktrees").join(file_name(&root.display().to_string()))
+}
+
+/// Whether a `./dev wait` runs in the worktree at `root` (its real path), with the locks in `dir`.
+pub fn waits_in(dir: &Path, root: &Path) -> std::io::Result<bool> {
+    match std::fs::OpenOptions::new().read(true).write(true).open(worktree_lock(dir, root)) {
+        Ok(file) => paddock_env::held_lock::is_held(file, paddock_env::held_lock::Mode::Exclusive),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -583,7 +635,41 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_lock_file_is_held_while_fresh_and_taken_over_after_five_seconds() {
+    fn an_empty_lock_file_is_taken_over_at_once_and_one_with_unknown_words_is_not() {
+        let d = tempfile::tempdir().unwrap();
+        let running = |_: ProcessId| Presence::Running;
+        let a = Locks {
+            dir: d.path().into(),
+            me: me(10),
+            presence: &running,
+        };
+        let file = d.path().join(file_name("t"));
+        // Its time plays no part: written just now, long ago, or by a clock that ran ahead.
+        for at in [Duration::ZERO, Duration::from_secs(30)] {
+            for ahead in [false, true] {
+                std::fs::write(&file, "").unwrap();
+                let now = std::time::SystemTime::now();
+                let f = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+                f.set_modified(if ahead { now + at } else { now - at }).unwrap();
+                drop(f);
+                let l = acquire(&a, "t").unwrap();
+                assert!(std::fs::read_to_string(&file).unwrap().starts_with("10 "));
+                drop(l);
+            }
+        }
+        std::fs::write(&file, "somebody\n").unwrap();
+        set_age(&file, 30);
+        let taken = acquire(&a, "t");
+        assert!(
+            matches!(&taken, Err(LockError::NotKnown(why)) if why.contains("names no process") && why.contains(&*file.to_string_lossy())),
+            "{taken:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "somebody\n", "it stays");
+    }
+
+    /// An empty file is taken over under the same second lock as one whose holder is gone.
+    #[test]
+    fn an_empty_lock_that_somebody_else_takes_over_right_now_is_held() {
         let d = tempfile::tempdir().unwrap();
         let running = |_: ProcessId| Presence::Running;
         let a = Locks {
@@ -593,19 +679,20 @@ mod tests {
         };
         let file = d.path().join(file_name("t"));
         std::fs::write(&file, "").unwrap();
-        let e = acquire(&a, "t").unwrap_err();
+        let other = match InstanceLock::claim(&file.with_extension("take")).unwrap() {
+            Claim::Acquired(l) => l,
+            other => panic!("{other:?}"),
+        };
         assert_eq!(
-            e,
+            acquire(&a, "t").unwrap_err(),
             LockError::Held {
                 pid: 0,
                 path: file.clone()
-            },
-            "the error carries the lock path"
+            }
         );
-        set_age(&file, 30);
-        let l = acquire(&a, "t").unwrap();
-        assert!(std::fs::read_to_string(&file).unwrap().starts_with("10 "));
-        drop(l);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "", "it stays");
+        drop(other);
+        assert!(acquire(&a, "t").is_ok());
     }
 
     /// A lock file that cannot be read is held, however old it is, at the first look and at the one right before it is removed. The reader is the
@@ -634,7 +721,7 @@ mod tests {
             let Err(LockError::NotKnown(why)) = acquire_reading(&a, "t", &read) else {
                 panic!("look {fails_at}: it is not held");
             };
-            for part in [&*file.to_string_lossy(), "the disk is slow", "delete it and try again"] {
+            for part in [&*file.to_string_lossy(), "the disk is slow", "is not known"] {
                 assert!(why.contains(part), "{part}: {why}");
             }
             assert_eq!(std::fs::read_to_string(&file).unwrap(), "", "look {fails_at}: the file stays");
@@ -673,6 +760,37 @@ mod tests {
         assert!(std::fs::read_to_string(&file).unwrap().starts_with("10 "), "the fresh lock stays");
     }
 
+    /// The holder is gone and its file can't be removed: that is said with the reason, and the lock is not taken.
+    #[test]
+    fn a_stale_lock_that_cannot_be_removed_is_not_taken_and_says_why() {
+        let d = tempfile::tempdir().unwrap();
+        let gone = |_: ProcessId| Presence::Gone;
+        let locks = Locks {
+            dir: d.path().into(),
+            me: me(20),
+            presence: &gone,
+        };
+        let file = d.path().join(file_name("t"));
+        std::fs::write(&file, "10 1\nt\n").unwrap();
+        // After the last look a folder takes its place, which no removal of a file takes away.
+        let looks = std::cell::Cell::new(0);
+        let read = |p: &Path| {
+            looks.set(looks.get() + 1);
+            let text = std::fs::read_to_string(p);
+            if looks.get() == 2 {
+                std::fs::remove_file(p)?;
+                std::fs::create_dir(p)?;
+            }
+            text
+        };
+        let taken = acquire_reading(&locks, "t", &read);
+        assert!(
+            matches!(&taken, Err(LockError::Io(why)) if why.contains("nobody holds") && why.contains("can't be removed")),
+            "{taken:?}"
+        );
+        assert_eq!(looks.get(), 2);
+    }
+
     /// A lock that its holder lets go before the first look is free.
     #[test]
     fn a_lock_that_is_gone_at_the_first_look_is_free() {
@@ -690,29 +808,6 @@ mod tests {
             std::fs::read_to_string(p)
         };
         assert!(acquire_reading(&a, "t", &read).is_ok());
-    }
-
-    /// An empty lock whose time lies ahead of the clock has no age: that is said, and a few seconds ahead count as fresh.
-    #[test]
-    fn an_empty_lock_from_the_future_is_not_known_and_one_just_ahead_is_fresh() {
-        let d = tempfile::tempdir().unwrap();
-        let running = |_: ProcessId| Presence::Running;
-        let a = Locks {
-            dir: d.path().into(),
-            me: me(10),
-            presence: &running,
-        };
-        let file = d.path().join(file_name("t"));
-        for (ahead, known) in [(3600, false), (4, true)] {
-            std::fs::write(&file, "").unwrap();
-            let f = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
-            f.set_modified(std::time::SystemTime::now() + Duration::from_secs(ahead)).unwrap();
-            match acquire(&a, "t") {
-                Err(LockError::Held { pid: 0, .. }) if known => {}
-                Err(LockError::NotKnown(why)) if !known => assert!(why.contains("ahead of the clock"), "{why}"),
-                other => panic!("{ahead} s ahead: {other:?}"),
-            }
-        }
     }
 
     /// The same through the real reader: an old file that is no text.
@@ -836,7 +931,7 @@ mod tests {
             ..wt(d.path(), "/w/one", 11, &running)
         };
         for _ in 0..2 {
-            let WorktreeError::Held { holder: Some(h), .. } = acquire_worktree(&later, "pid:8", 60).unwrap_err() else {
+            let WorktreeError::Held { holder: Ok(Some(h)), .. } = acquire_worktree(&later, "pid:8", 60).unwrap_err() else {
                 panic!("the second wait names the first");
             };
             assert_eq!((h.id, h.target.as_str(), h.max_secs, h.began_unix), (me(10), "pid:7", 300, 1_000));
@@ -870,7 +965,7 @@ mod tests {
         // The kernel lock above is still held by this test process, so the taker is refused, but a description naming a gone
         // process is not reported as a running waiter.
         let err = acquire_worktree(&wt(d.path(), "/w/one", 11, &gone), "new", 60).unwrap_err();
-        assert!(matches!(err, WorktreeError::Held { holder: None, .. }), "{err:?}");
+        assert!(matches!(err, WorktreeError::Held { holder: Ok(None), .. }), "{err:?}");
         assert_eq!(std::fs::read_to_string(&info).unwrap(), left);
         // Another worktree's lock folder, with only the left-behind description (nobody holds the lock): taken over.
         let e = tempfile::tempdir().unwrap();
@@ -880,6 +975,50 @@ mod tests {
         let taken = acquire_worktree(&wt(e.path(), "/w/one", 12, &gone), "new", 60).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), taken.mine);
         assert!(taken.mine.starts_with("12 "), "{}", taken.mine);
+    }
+
+    /// A folder where the file belongs can't be read, on any system and for any user.
+    fn unreadable(file: &Path) {
+        std::fs::remove_file(file).unwrap();
+        std::fs::create_dir(file).unwrap();
+    }
+
+    #[test]
+    fn a_running_wait_whose_description_cannot_be_read_is_not_one_that_has_said_nothing_yet() {
+        let d = tempfile::tempdir().unwrap();
+        let running = |_: ProcessId| Presence::Running;
+        let first = acquire_worktree(&wt(d.path(), "/w/one", 10, &running), "t", 60).unwrap();
+        unreadable(&first.info);
+        let (end, said) = waiting(&wt(d.path(), "/w/one", 11, &running), "t", &mut |_| false);
+        assert!(matches!(end, Err(WaitingError::GaveUp { holder: None, .. })), "{end:?}");
+        assert!(said[0].starts_with("waiting for somebody: Some("), "{said:?}");
+        let stays = let_go(&first.info, &first.mine).unwrap();
+        assert!(
+            stays.contains(&first.info.display().to_string()) && stays.ends_with("delete it"),
+            "{stays}"
+        );
+        // The controls: nothing written yet, and a file of another wait.
+        crate::safe_remove::delete_folder(&first.info).unwrap();
+        let (_, said) = waiting(&wt(d.path(), "/w/one", 11, &running), "t", &mut |_| false);
+        assert_eq!(said, ["waiting for somebody: None"]);
+        std::fs::write(&first.info, "another wait's").unwrap();
+        assert_eq!(let_go(&first.info, &first.mine), None);
+        assert!(paddock_testkit::path::is_file(&first.info), "it is not this wait's to remove");
+    }
+
+    #[test]
+    fn a_joined_wait_whose_result_cannot_be_read_says_so_and_looks_itself() {
+        let d = tempfile::tempdir().unwrap();
+        let running = |_: ProcessId| Presence::Running;
+        let mut first = Some(acquire_worktree(&wt(d.path(), "/w/one", 10, &running), "t", 60).unwrap());
+        let (end, said) = waiting(&wt(d.path(), "/w/one", 11, &running), "t", &mut |_| {
+            if let Some(first) = first.take() {
+                std::fs::create_dir(&first.result).unwrap();
+            }
+            true
+        });
+        assert!(matches!(end, Ok(Slot::Taken { .. })), "{end:?}");
+        assert!(said[1].starts_with("the result of pid 10 can't be read"), "{said:?}");
     }
 
     #[test]
@@ -907,7 +1046,9 @@ mod tests {
         let r = acquire_worktree_waiting(l, target, 60, accepts, pause, &mut |s| {
             said.push(match s {
                 Said::Joining(h) => format!("joining pid {}", h.id.pid()),
-                Said::Waiting(h) => format!("waiting for this worktree's running wait: pid {}", h.map_or(0, |h| h.id.pid())),
+                Said::Waiting(h) => format!("waiting for this worktree's running wait: pid {}", h.id.pid()),
+                Said::WaitingForSomebody(why) => format!("waiting for somebody: {why:?}"),
+                Said::ResultUnread(h, why) => format!("the result of pid {} can't be read: {why}", h.id.pid()),
                 Said::NothingShared(h) => format!("no result to share from pid {}", h.id.pid()),
                 Said::OldEvent(h) => format!("old event from pid {}", h.id.pid()),
             })

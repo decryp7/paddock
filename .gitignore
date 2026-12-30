@@ -1,15 +1,10 @@
 # The root npm workspace (ADR 0014 §1): every package's dependencies, hoisted or nested, are never source.
 node_modules
+# The rest of a delete that was stopped: safe_remove gives a folder this ending first, and nothing else has it, so it hides no source folder.
+# Without this rule it would make a worktree look changed.
+*.going/
 
 # Anchored on purpose: an unanchored rule can hide source folders.
-/ui/node_modules/
-/ui/dist/
-/ui/.angular/
-/ui/out-tsc/
-/ui/coverage/
-/ui/test-results/
-# Generated from scss/ by `npm run build:css`.
-/ui/projects/paddock-ui/css/
 /crates/target/
 # The paddock-dev tool's local build folder (./dev builds it there on a cache miss).
 /tools/paddock-dev/target/
@@ -17,31 +12,16 @@ node_modules
 /tools/paddock-dev/.cargo/ci.toml
 .DS_Store
 
-# Icon set build deps
-/icons/node_modules/
-
-# The shell demo app (apps/shell-demo): its Tauri CLI, Tauri's generated schemas, a local build folder and bundles.
-/apps/shell-demo/node_modules/
-/apps/shell-demo/src-tauri/gen/
-/apps/shell-demo/src-tauri/target/
-/apps/shell-demo/dist/
-# The agent copied for Tauri's externalBin (scripts/shell-demo/sidecar.mjs) or the build step's empty placeholder.
-/apps/shell-demo/src-tauri/binaries/
-/eslint/node_modules
 
 # Coverage data (a test child that outlives its parent leaves one in its working folder).
 *.profraw
 *.profdata
 
-# The workbench demo app (apps/workbench-demo): its Tauri CLI, Tauri's generated schemas, a local build folder and bundles.
-/apps/workbench-demo/node_modules/
-/apps/workbench-demo/src-tauri/gen/
-/apps/workbench-demo/src-tauri/target/
-/apps/workbench-demo/dist/
 /apps/dyno/app/src-tauri/windows/paddock-setup.exe
 /apps/pitwall/app/src-tauri/windows/paddock-setup.exe
 /apps/pitwall/app/src-tauri/windows/vc_redist.x64.exe
-/crates/paddock-setup/nsis/test/*.exe
 /engineering-playbook/
 /.claude/hooks/__pycache__/
-/.claude/hooks/lib/__pycache__/
+# A person's own settings of Claude Code, which can hold secrets, and the new ones before they take that place (`./dev next settings`).
+/.claude/settings.local.json
+/.claude/new.json

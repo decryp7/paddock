@@ -19,6 +19,8 @@ enum Reply {
     Body(Vec<u8>),
     /// A body with one more header line.
     With(&'static str, Vec<u8>),
+    /// Its first ten bytes come one by one, 300 ms apart, the rest at once.
+    Slow(Vec<u8>),
     /// Accepts the connection and never answers.
     Hang,
     /// Answers with this status line (for example `401 Unauthorized`) and no body.
@@ -68,6 +70,15 @@ impl Server {
                         );
                         let _ = c.write_all(&body);
                     }
+                    Some(Reply::Slow(body)) => {
+                        let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                        for byte in &body[..10] {
+                            let _ = c.write_all(&[*byte]);
+                            // conformance: hang-guard — a slow server is what is tested; the client gives up only one that is silent for 300 s
+                            std::thread::sleep(std::time::Duration::from_millis(300));
+                        }
+                        let _ = c.write_all(&body[10..]);
+                    }
                     Some(Reply::Hang) => hung.push(c),
                     Some(Reply::Status(line)) => {
                         let _ = write!(c, "HTTP/1.1 {line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -115,7 +126,12 @@ fn downloaded_tool(hash: &str) -> StandIn {
     StandIn::new(Path::new(""), "paddock-dev")
         .stdout("downloaded-binary")
         .when_args(&["--version"], Actions::new().stdout("0"))
-        .when_args(&["self"], Actions::new().stdout(&format!("embedded {hash}")))
+        .when_args(
+            &["self"],
+            Actions::new()
+                .stderr("a word of the downloaded tool")
+                .stdout(&format!("embedded {hash}")),
+        )
 }
 
 fn sha256_of(bytes: &[u8], scratch: &Path) -> String {
@@ -311,10 +327,26 @@ fn a_download_built_for_another_hash_is_refused_and_built_instead() {
 fn a_server_that_never_answers_ends_at_the_timeout_and_the_tool_is_built() {
     let s = setup();
     let server = Server::start(vec![(s.route("paddock-dev-test-host.sha256"), Reply::Hang)]);
-    let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_DOWNLOAD_TIMEOUT", "1")]);
+    let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "1"), ("PADDOCK_DEV_DOWNLOAD_SILENCE", "1")]);
     assert_eq!((code, out.trim()), (0, "built-by-shim"), "{err}");
     assert!(err.contains("::warning::") && err.contains("could not download"), "{err}");
     s.assert_clean();
+}
+
+/// A slow line is no fault: a file whose first bytes take three seconds comes through, because nothing limits the whole of it. The silence that is
+/// allowed is the ordinary one, so a machine that stands still for a while turns nothing red here.
+#[test]
+fn a_slow_download_is_not_given_up() {
+    let s = setup();
+    let body = published_tool(&s.hash);
+    let sha = sha256_of(&body, s.scratch.path());
+    let sum = format!("{sha}  paddock-dev-test-host\n").into_bytes();
+    let server = Server::start(vec![
+        (s.route("paddock-dev-test-host.sha256"), Reply::Slow(sum)),
+        (s.route("paddock-dev-test-host"), Reply::Slow(body)),
+    ]);
+    let (code, out, err) = s.run(&server, &[("PADDOCK_DEV_DOWNLOAD", "1")]);
+    assert_eq!((code, out.trim()), (0, "downloaded-binary"), "{err}");
 }
 
 #[test]
@@ -594,6 +626,12 @@ fn a_named_tool_that_cannot_be_had_ends_the_run_and_nothing_is_built() {
             "{err}"
         );
         assert!(!s.built(), "{want}: {err}");
+        let asked = want == "is not for hash";
+        assert_eq!(
+            err.contains("a word of the downloaded tool"),
+            asked,
+            "what the tool itself says is shown: {err}"
+        );
     }
     assert_eq!(ci.requests(), Vec::<String>::new());
 }
@@ -792,7 +830,7 @@ fn a_ci_tier_that_never_answers_ends_at_the_timeout_and_the_tool_is_built() {
         &Server::start(vec![]),
         &[
             ("PADDOCK_DEV_DOWNLOAD", "1"),
-            ("PADDOCK_DEV_DOWNLOAD_TIMEOUT", "1"),
+            ("PADDOCK_DEV_DOWNLOAD_SILENCE", "1"),
             ("PADDOCK_DEV_CI_PACKAGES", &ci.base()),
         ],
     );

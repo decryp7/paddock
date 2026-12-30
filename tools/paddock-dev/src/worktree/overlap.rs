@@ -97,7 +97,7 @@ pub fn render(found: &[Overlap]) -> String {
 pub type RunGit<'a> = &'a dyn Fn(&Path, &[&str]) -> Result<String, String>;
 
 /// The `-z` entries of `git status --porcelain -z`: the path of each, the old name of a rename or copy skipped.
-fn status_paths(out: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn status_paths(out: &str) -> impl Iterator<Item = &str> {
     let mut skip = false;
     out.split('\0').filter(|t| !t.is_empty()).filter_map(move |t| {
         if std::mem::take(&mut skip) {

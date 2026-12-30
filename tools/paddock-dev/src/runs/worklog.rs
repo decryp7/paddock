@@ -31,20 +31,57 @@ impl Kinds {
     }
 }
 
-/// The time each kind of work took in a job that ran from `start` to `end`. The time before the first matching line is [`REST`].
+/// A piece of a job's time with one kind of work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    /// The kind: a name of the settings, or [`REST`].
+    pub kind: String,
+    /// When it began.
+    pub from: Micros,
+    /// When it was over.
+    pub to: Micros,
+}
+
+/// The lines with each step's beginning put in, by time.
+pub fn with_steps(lines: &[(Micros, String)], steps: &[(Micros, String)]) -> Vec<(Micros, String)> {
+    let begun = steps.iter().map(|(at, name)| (*at, format!("{}{name}", STEP)));
+    let mut out: Vec<(Micros, String)> = begun.chain(lines.iter().cloned()).collect();
+    out.sort_by_key(|(at, _)| *at);
+    out
+}
+
+/// The time each kind of work took in a job that ran from `start` to `end`.
 pub fn split(lines: &[(Micros, String)], kinds: &Kinds, start: Micros, end: Micros) -> BTreeMap<String, Micros> {
     let mut out: BTreeMap<String, Micros> = BTreeMap::new();
+    for s in spans(lines, kinds, start, end) {
+        *out.entry(s.kind).or_default() += s.to - s.from;
+    }
+    out
+}
+
+/// The pieces of work of a job that ran from `start` to `end`, one after the other and without a gap. The time before the first matching
+/// line is [`REST`].
+pub fn spans(lines: &[(Micros, String)], kinds: &Kinds, start: Micros, end: Micros) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::new();
+    let mut add = |kind: &str, from: Micros, to: Micros| {
+        if to > from {
+            out.push(Span {
+                kind: kind.into(),
+                from,
+                to,
+            });
+        }
+    };
     let (mut kind, mut from) = (REST, start);
     for (at, line) in lines {
         if let Some(next) = kinds.of(line).filter(|k| *k != kind) {
             // A log may lag behind the job's own times, and lines may be out of order by a moment.
             let at = (*at).clamp(from, end.max(from));
-            *out.entry(kind.to_string()).or_default() += at - from;
+            add(kind, from, at);
             (kind, from) = (next, at);
         }
     }
-    *out.entry(kind.to_string()).or_default() += (end - from).max(0);
-    out.retain(|_, t| *t > 0);
+    add(kind, from, end);
     out
 }
 

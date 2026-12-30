@@ -1,11 +1,11 @@
 //! The CI contract of a project (`paddock.ci.json`): ADR 0038 §1, the one source of CI's commands. An app's is
-//! `apps/<app>/paddock.ci.json`, a root project's (`crates`, `ui`, `conformance`, `tools`, `icons`, `eslint`) is
+//! `apps/<app>/paddock.ci.json`, a root project's (`crates`, `conformance`, `tools`, `icons`) is
 //! `<project>/paddock.ci.json`.
 //!
 //! A *phase* is a top-level field whose value is an array of strings: the commands of that phase, one per line, run from the
 //! repository root; a `cd <folder>` line holds for the lines after it (the `run-commands.sh` rules). Every other field is the
 //! project's own data (`cargo`, `os`, `notices`, ...); the conformance project's `conformance` object holds the checks Paddock runs
-//! on itself, the one copy that CI's conformance step, the merge queue's train gates and `./dev check --pre-push` all read.
+//! on itself, the one copy that CI's conformance step and `./dev check --pre-push` both read.
 
 use paddock_env::{There, there};
 use serde_json::Value;
@@ -21,7 +21,7 @@ pub fn app_of(path: &str) -> Option<&str> {
 }
 
 /// The projects that are not apps: a folder of the repository root with its own contract.
-pub const ROOT_PROJECTS: [&str; 5] = ["crates", "ui", "conformance", "tools", "icons"];
+pub const ROOT_PROJECTS: [&str; 4] = ["crates", "conformance", "tools", "icons"];
 
 /// The contract file of `project` under `root`: a root project's own folder, else the app's.
 pub fn path_of(root: &Path, project: &str) -> PathBuf {
@@ -61,12 +61,14 @@ pub fn parse_text(text: &str) -> Result<Value, String> {
                 let token = &text[at..at + len];
                 at += len;
                 if text[at..].trim_start().starts_with(':')
-                    && let (Some(keys), Ok(key)) = (open.last_mut(), serde_json::from_str::<String>(token))
-                    && let Some(first) = keys.insert(key, line)
+                    && let Some(keys) = open.last_mut()
                 {
-                    return Err(format!(
-                        "line {line}: the key {token} is already on line {first} of the same object; JSON takes the last one, so the first never counts. Next step: join the two"
-                    ));
+                    let key = serde_json::from_str(token).map_err(|e| format!("line {line}: the key {token} cannot be read: {e}"))?;
+                    if let Some(first) = keys.insert(key, line) {
+                        return Err(format!(
+                            "line {line}: the key {token} is already on line {first} of the same object; JSON takes the last one, so the first never counts. Next step: join the two"
+                        ));
+                    }
                 }
                 continue;
             }
@@ -149,7 +151,7 @@ pub fn phases(contract: &Value) -> Vec<&str> {
 pub const DATA_LISTS: [&str; 4] = ["os", "processPatterns", "$comment", NEXTEST_ARGS];
 
 /// The field of a contract that holds the cargo build flags of every nextest run of its Cargo workspace's tests (`["--all-features"]`
-/// in `crates`): CI's test leg of the workspace, the push and member gates' `tests <ws>` row (`ci test-cache run`) and `ci run-test`
+/// in `crates`): CI's test leg of the workspace, the push gate's `tests <ws>` row (`ci test-cache run`) and `ci run-test`
 /// all read it through [`nextest_args`], so the tests are built one way everywhere (ER-62; run-test run 10955 built `crates` without
 /// `--all-features` and could not compile a test that needs the `test-seams` feature).
 pub const NEXTEST_ARGS: &str = "nextestArgs";
@@ -188,10 +190,9 @@ pub fn of_workspace(root: &Path, workspace: &str) -> Result<Option<(String, Valu
 }
 
 /// The cargo arguments every nextest run of the tests of the Cargo workspace `workspace` passes besides its selection and profile: the
-/// `nextestArgs` of the contract that names it (none when no contract does), and with `with_config` its `nextestConfig` as
-/// `--config-file <path>`, relative to the workspace folder (the folder nextest runs in). The one reader of both fields for a test run
+/// `nextestArgs` of the contract that names it (none when no contract does). The one reader of the field for a test run
 /// (ER-22); `ci nextest-args` prints it for the workflows. Each flag is one word that starts with `-` (the line is split on spaces).
-pub fn nextest_args(root: &Path, workspace: &str, with_config: bool) -> Result<Vec<String>, String> {
+pub fn nextest_args(root: &Path, workspace: &str) -> Result<Vec<String>, String> {
     let Some((dir, contract)) = of_workspace(root, workspace)? else {
         return Ok(Vec::new());
     };
@@ -213,18 +214,6 @@ pub fn nextest_args(root: &Path, workspace: &str, with_config: bool) -> Result<V
             out.push(flag.to_string());
         }
     }
-    if with_config && let Some(cfg) = contract.get("nextestConfig").and_then(Value::as_str).filter(|c| !c.is_empty()) {
-        if !cfg
-            .split('/')
-            .all(|p| !p.is_empty() && p != ".." && !p.chars().any(char::is_whitespace))
-        {
-            return Err(format!(
-                "{dir}/{FILE}: `nextestConfig` `{cfg}` is not a repository path of plain names"
-            ));
-        }
-        let up = "../".repeat(workspace.trim_end_matches('/').split('/').count());
-        out.extend(["--config-file".to_string(), format!("{up}{cfg}")]);
-    }
     Ok(out)
 }
 
@@ -233,12 +222,12 @@ pub fn nextest_args(root: &Path, workspace: &str, with_config: bool) -> Result<V
 pub const NEXTEST_ARGS_SPLICE: &str = "${nextest_args[@]+\"${nextest_args[@]}\"}";
 
 /// `line` of a workflow script that runs in the Cargo workspace `workspace`, with [`NEXTEST_ARGS_SPLICE`] replaced by that workspace's
-/// [`nextest_args`] (without the config file): what the command runs with on the runner. A line without the splice is returned as it is.
+/// [`nextest_args`]: what the command runs with on the runner. A line without the splice is returned as it is.
 pub fn expand_nextest_args(root: &Path, workspace: &str, line: &str) -> Result<String, String> {
     if !line.contains(NEXTEST_ARGS_SPLICE) {
         return Ok(line.to_string());
     }
-    let flags = nextest_args(root, workspace, false)?;
+    let flags = nextest_args(root, workspace)?;
     Ok(line
         .replace(NEXTEST_ARGS_SPLICE, &flags.join(" "))
         .split_whitespace()
@@ -252,8 +241,9 @@ fn is_flag_word(f: &str) -> bool {
 }
 
 /// The arguments after `node` of the conformance command Paddock runs on itself, from `conformance/paddock.ci.json`'s
-/// `conformance` object: `conformance/bin/paddock-conformance.mjs --app <app> --root <root> --only <ids> [--strict <ids>]`.
-pub fn conformance_args(contract: &Value) -> Result<Vec<String>, String> {
+/// `conformance` object: `conformance/bin/paddock-conformance.mjs --app <app> --root <root> --only <ids> [--strict <ids>]`. `None` when
+/// `only` is empty and `rust` is not: every check runs in the Rust host, and nothing starts Node.
+pub fn conformance_args(contract: &Value) -> Result<Option<Vec<String>>, String> {
     let c = contract
         .get("conformance")
         .and_then(Value::as_object)
@@ -278,10 +268,10 @@ pub fn conformance_args(contract: &Value) -> Result<Vec<String>, String> {
             .collect()
     };
     let only = ids("only")?;
-    if only.is_empty() {
-        return Err("conformance/paddock.ci.json: `conformance.only` is empty (no check would run: ER-33)".into());
-    }
     let rust: Vec<String> = if c.contains_key("rust") { ids("rust")? } else { Vec::new() };
+    if only.is_empty() && rust.is_empty() {
+        return Err("conformance/paddock.ci.json: `conformance.only` and `conformance.rust` are empty (no check would run: ER-33)".into());
+    }
     let mut strict = ids("strict")?;
     if let Some(lost) = strict.iter().find(|s| !only.contains(s) && !rust.contains(s)) {
         return Err(format!(
@@ -290,12 +280,16 @@ pub fn conformance_args(contract: &Value) -> Result<Vec<String>, String> {
     }
     // A strict id that only the Rust host runs goes to the Rust host (`conformance_rust_args`), not to the JavaScript one.
     strict.retain(|s| only.contains(s));
+    let (app, root) = (text("app")?, text("root")?);
+    if only.is_empty() {
+        return Ok(None);
+    }
     let mut args = vec![
         "conformance/bin/paddock-conformance.mjs".to_string(),
         "--app".into(),
-        text("app")?.into(),
+        app.into(),
         "--root".into(),
-        text("root")?.into(),
+        root.into(),
         "--only".into(),
         only.join(","),
     ];
@@ -303,7 +297,7 @@ pub fn conformance_args(contract: &Value) -> Result<Vec<String>, String> {
         args.push("--strict".into());
         args.push(strict.join(","));
     }
-    Ok(args)
+    Ok(Some(args))
 }
 
 /// The arguments after `./dev conformance` of the checks the Rust host runs on Paddock itself (pair P3, ADR 0022 amendment
@@ -311,7 +305,7 @@ pub fn conformance_args(contract: &Value) -> Result<Vec<String>, String> {
 /// JavaScript module any more; one in `conformance.only` as well would run in both hosts, so that is an error, and an empty list is
 /// one too (no check would run: ER-33).
 pub fn conformance_rust_args(contract: &Value) -> Result<Vec<String>, String> {
-    let js = conformance_args(contract)?;
+    let js = conformance_args(contract)?.unwrap_or_default();
     let c = &contract["conformance"];
     let ids: Vec<String> = c
         .get("rust")
@@ -369,7 +363,7 @@ pub fn conformance_rust_args_at(root: &Path) -> Result<Vec<String>, String> {
 }
 
 /// [`conformance_args`] read from the repository at `root`.
-pub fn conformance_args_at(root: &Path) -> Result<Vec<String>, String> {
+pub fn conformance_args_at(root: &Path) -> Result<Option<Vec<String>>, String> {
     conformance_args(&load(root, "conformance")?)
 }
 
@@ -392,11 +386,11 @@ mod tests {
     fn the_conformance_arguments_are_built_from_the_fields() {
         let c = json!({"conformance": {"app": "paddock", "root": ".", "only": ["C06", "C14", "C36"], "strict": ["C36"]}});
         assert_eq!(
-            conformance_args(&c).unwrap().join(" "),
+            conformance_args(&c).unwrap().unwrap().join(" "),
             "conformance/bin/paddock-conformance.mjs --app paddock --root . --only C06,C14,C36 --strict C36"
         );
         let no_strict = json!({"conformance": {"app": "p", "root": ".", "only": ["C06"], "strict": []}});
-        assert!(!conformance_args(&no_strict).unwrap().contains(&"--strict".to_string()));
+        assert!(!conformance_args(&no_strict).unwrap().unwrap().contains(&"--strict".to_string()));
     }
 
     #[test]
@@ -424,7 +418,7 @@ mod tests {
     fn a_strict_id_goes_to_the_host_that_runs_it_and_one_in_neither_list_is_an_error() {
         let c = json!({"conformance": {"app": "p", "root": ".", "only": ["C06", "C36"], "strict": ["C36", "C39"], "rust": ["C39", "C53"]}});
         assert_eq!(
-            conformance_args(&c).unwrap().join(" "),
+            conformance_args(&c).unwrap().unwrap().join(" "),
             "conformance/bin/paddock-conformance.mjs --app p --root . --only C06,C36 --strict C36"
         );
         assert_eq!(
@@ -434,6 +428,21 @@ mod tests {
         let lost = json!({"conformance": {"app": "p", "root": ".", "only": ["C06"], "strict": ["C99"], "rust": ["C39"]}});
         assert!(conformance_args(&lost).unwrap_err().contains("C99, which is in neither"));
         assert!(conformance_rust_args(&lost).unwrap_err().contains("C99, which is in neither"));
+    }
+
+    /// The state after the last check has left the JavaScript host.
+    #[test]
+    fn without_a_check_for_the_javascript_host_only_the_rust_host_runs() {
+        let c = json!({"conformance": {"app": "p", "root": ".", "only": [], "strict": ["C39"], "rust": ["C39", "C53"]}});
+        assert_eq!(conformance_args(&c), Ok(None));
+        assert_eq!(
+            conformance_rust_args(&c).unwrap().join(" "),
+            "--app p --root . --only C39,C53 --strict C39"
+        );
+        let nothing = json!({"conformance": {"app": "p", "root": ".", "only": [], "strict": [], "rust": []}});
+        assert!(conformance_args(&nothing).unwrap_err().contains("ER-33"));
+        let no_app = json!({"conformance": {"root": ".", "only": [], "strict": [], "rust": ["C39"]}});
+        assert!(conformance_rust_args(&no_app).unwrap_err().contains("`conformance.app`"));
     }
 
     #[test]
@@ -447,7 +456,7 @@ mod tests {
 
     #[test]
     fn root_projects_and_apps_have_their_own_paths() {
-        assert_eq!(repo_path_of("ui"), "ui/paddock.ci.json");
+        assert_eq!(repo_path_of("tools"), "tools/paddock.ci.json");
         assert_eq!(repo_path_of("dyno"), "apps/dyno/paddock.ci.json");
     }
 }

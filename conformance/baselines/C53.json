@@ -7,11 +7,6 @@
    "hash": "838846096f9e4c57"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/engine/mod.rs",
-   "line": 446,
-   "hash": "47706c5a2530c14a"
-  },
-  {
    "file": "apps/debrief/app/src-tauri/src/health/commands/tests.rs",
    "line": 198,
    "hash": "47706c5a2530c14a"
@@ -25,11 +20,6 @@
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
    "line": 232,
    "hash": "f027b71c43d6f655"
-  },
-  {
-   "file": "apps/debrief/app/src-tauri/src/storage.rs",
-   "line": 242,
-   "hash": "47706c5a2530c14a"
   },
   {
    "file": "apps/debrief/crates/chromium-driver/src/launch.rs",
@@ -235,11 +225,6 @@
    "file": "crates/paddock-startup/src/lifecycle.rs",
    "line": 96,
    "hash": "ee768c80f322b855"
-  },
-  {
-   "file": "crates/paddock-run/src/probe.rs",
-   "line": 17,
-   "hash": "39d9704acaf0a279"
   }
  ]
 }

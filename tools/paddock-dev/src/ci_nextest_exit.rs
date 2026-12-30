@@ -9,6 +9,7 @@
 //! [`paddock_cli::Exit::CheckBroken`], never green.
 //!
 //! Used by Debrief's `Memory budget` step, a known failing test until Debrief 1.2 WP D-0 (`.gitea/workflows/debrief.yml`).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::locks_guard::{Mode, Seen};
 use clap::Args;

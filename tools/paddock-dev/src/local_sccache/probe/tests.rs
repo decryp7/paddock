@@ -261,6 +261,7 @@ fn prepare_with_kids(
         Install::Never,
         None,
         &Look {
+            listening: &crate::local_sccache::listening,
             program_of: &who,
             has_children: &kids,
             say: &say,
@@ -352,6 +353,7 @@ fn a_fresh_start_clears_a_bypass_that_has_run_out() {
 /// A look for a restart: the listener is this process, `children` says whether a compile runs.
 fn restart_look<'a>(who: &'a dyn Fn(u16) -> Option<String>, kids: &'a dyn Fn(u16) -> bool, say: &'a dyn Fn(&str)) -> Look<'a> {
     Look {
+        listening: &crate::local_sccache::listening,
         program_of: who,
         has_children: kids,
         say,
@@ -403,7 +405,7 @@ fn restart_with_a_fresh_bypass(listening: bool) {
     let who = |_: u16| Some(program.clone());
     let (kids, say) = (|_: u16| false, |_: &str| {});
     let look = restart_look(&who, &kids, &say);
-    let done = crate::local_sccache::restart_with(&env, paddock_testkit::wait::HANG_GUARD, &look, Duration::ZERO);
+    let done = crate::local_sccache::restart_with(&env, paddock_testkit::wait::HANG_GUARD, &look);
     // The restart is over: a thread still waiting for a start that never came ends (a red run is quick, never a hang).
     cancel.store(true, Ordering::SeqCst);
     let _server = thread.join().unwrap();
@@ -442,9 +444,9 @@ fn a_stop_that_does_not_end_the_server(bypass: bool) {
     let (kids, say) = (|_: u16| false, |_: &str| {});
     let err = crate::local_sccache::restart_with(
         &w.env,
-        paddock_testkit::wait::HANG_GUARD,
-        &restart_look(&who, &kids, &say),
+        // clock: expires — a server that never ends after its stop
         Duration::ZERO,
+        &restart_look(&who, &kids, &say),
     )
     .unwrap_err();
     assert!(
@@ -515,20 +517,13 @@ fn a_restart_that_does_not_happen_keeps_the_bypass_and_one_that_cannot_ask_names
     // Busy for longer than it waits: nothing was restarted, so the bypass about the server stays.
     let busy = |_: u16| true;
     // clock: expires — a server whose compile never ends
-    let err = crate::local_sccache::restart_with(&w.env, Duration::from_millis(300), &restart_look(&who, &busy, &say), Duration::ZERO)
-        .unwrap_err();
+    let err = crate::local_sccache::restart_with(&w.env, Duration::from_millis(300), &restart_look(&who, &busy, &say)).unwrap_err();
     assert!(err.contains("still busy"), "{err}");
     assert!(w.bypass(), "a restart that did not happen does not end the bypass");
     // Statistics that cannot be read while a bypass is fresh: the server is stuck, a person ends its process (this tool never does).
     std::fs::write(install_path(&w.env).unwrap().with_file_name("failstats"), "").unwrap();
     let idle = |_: u16| false;
-    let err = crate::local_sccache::restart_with(
-        &w.env,
-        paddock_testkit::wait::HANG_GUARD,
-        &restart_look(&who, &idle, &say),
-        Duration::ZERO,
-    )
-    .unwrap_err();
+    let err = crate::local_sccache::restart_with(&w.env, paddock_testkit::wait::HANG_GUARD, &restart_look(&who, &idle, &say)).unwrap_err();
     assert!(
         err.contains("end its process") && err.contains(&format!("{:?}", me().unwrap())),
         "the process is named: {err}"
@@ -1077,4 +1072,17 @@ fn events_written_at_the_same_time_keep_their_own_lines() {
         .filter(|l| serde_json::from_str::<serde_json::Value>(l).is_err())
         .count();
     assert_eq!((broken, text.lines().count()), (0, 1200));
+}
+
+/// A server is not asked again only when the record is this very process's and new enough. One that took the port since is asked.
+#[test]
+fn an_answer_counts_for_a_while_and_only_for_the_server_that_gave_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (this, other) = (me().unwrap(), ProcessId::of(1).unwrap());
+    let lately = |id, reuse| answered_lately(dir.path(), id, reuse);
+    let long = Duration::from_secs(24 * 3600);
+    assert!(!lately(this, long), "nothing is written yet");
+    std::fs::write(ok_file(dir.path()), format!("{this:?}\n")).unwrap();
+    assert_eq!((lately(this, long), lately(other, long)), (true, false));
+    assert!(!lately(this, Duration::ZERO), "an answer from before the window is none");
 }

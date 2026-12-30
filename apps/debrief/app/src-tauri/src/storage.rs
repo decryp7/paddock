@@ -12,17 +12,17 @@
 //! inside each category's canonical root, never follows links, skips and reports files in use, and keeps
 //! today's log and this run's sessions ([`plan`]).
 //!
-//! Commands: `storage_usage`, `storage_clear`, `storage_reveal`. The wire contract is
-//! `app/src/app/settings/storage/storage.types.ts`.
+//! Commands: `storage_usage`, `storage_clear`, `storage_reveal`.
 
-mod model;
-mod plan;
-mod stores;
-pub(crate) mod walk;
+use crate::app::App;
+pub mod model;
+pub mod plan;
+pub mod stores;
+pub mod walk;
 
 use crate::activity::{domain_event, OpId};
 use crate::jobs::{Controls, Done, JobKind, JobProgress, JobResult, JobSpec};
-use crate::lifecycle::SessionUnread;
+use crate::lifecycle::{Lifecycle, NeededStores, SessionUnread};
 use crate::{err, CmdResult};
 use model::{CategoryClearResult, CategoryId, StorageClearResult, StorageUsage};
 use plan::{Category, Folders};
@@ -30,7 +30,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager, Runtime};
 use walk::Budget;
 
 /// When this process started (whole seconds, rounded down), so files of this run are recognised.
@@ -41,7 +40,7 @@ fn session_start() -> Option<SystemTime> {
 }
 
 /// Resolves every folder of the categories (see the module docs).
-fn folders<R: Runtime>(app: &AppHandle<R>) -> Folders {
+fn folders(app: &App) -> Folders {
     let log = crate::app_dirs::log(app).ok();
     Folders {
         bundles: crate::share::bundles_root(),
@@ -50,13 +49,9 @@ fn folders<R: Runtime>(app: &AppHandle<R>) -> Folders {
         active_log: log.as_deref().map(crate::logging::active_log_file),
         log,
         session_start: session_start(),
-        main_instance: app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0),
-        // Without the lifecycle (tests) assume the worst: keep the previous run's sessions.
-        previous_crash: app.try_state::<crate::lifecycle::Lifecycle>().is_none_or(|l| l.previous_crash),
-        // As in [`kept_stores`].
-        bundle_sources: app
-            .try_state::<crate::lifecycle::Lifecycle>()
-            .map_or_else(|| Ok(Vec::new()), |l| l.session_sources()),
+        main_instance: Some(app.state::<crate::instance::SingleInstance>().0),
+        previous_crash: Some(app.state::<Lifecycle>().previous_crash),
+        bundle_sources: app.state::<Lifecycle>().session_sources(),
     }
 }
 
@@ -99,21 +94,18 @@ fn clear_all(categories: &[Category], ids: &[CategoryId], cancel: &AtomicBool, p
 
 /// The single clear slot (one clear at a time), managed on first use.
 #[derive(Default)]
-struct StorageJobs {
+pub struct StorageJobs {
     running: Mutex<bool>,
 }
 
 /// Holds the slot while a clear runs; releases it when dropped. The clear itself is a maintenance job.
-struct Job<R: Runtime> {
-    app: AppHandle<R>,
+struct Job {
+    app: App,
     cancel: Arc<AtomicBool>,
 }
 
-impl<R: Runtime> Job<R> {
-    fn begin(app: &AppHandle<R>) -> CmdResult<Job<R>> {
-        if app.try_state::<StorageJobs>().is_none() {
-            app.manage(StorageJobs::default());
-        }
+impl Job {
+    fn begin(app: &App) -> CmdResult<Job> {
         let jobs = app.state::<StorageJobs>();
         let mut running = crate::sync::lock(&jobs.running);
         if *running {
@@ -127,19 +119,17 @@ impl<R: Runtime> Job<R> {
     }
 }
 
-impl<R: Runtime> Drop for Job<R> {
+impl Drop for Job {
     fn drop(&mut self) {
-        if let Some(jobs) = self.app.try_state::<StorageJobs>() {
-            *crate::sync::lock(&jobs.running) = false;
-        }
+        let jobs = self.app.state::<StorageJobs>();
+        *crate::sync::lock(&jobs.running) = false;
     }
 }
 
 /// What Debrief stores, per category (sizes are lower bounds when `capped`).
-#[tauri::command]
-pub async fn storage_usage<R: Runtime>(app: AppHandle<R>) -> CmdResult<StorageUsage> {
+pub async fn storage_usage(app: App) -> CmdResult<StorageUsage> {
     crate::error::lift(
-        tauri::async_runtime::spawn_blocking(move || {
+        crate::runtime::spawn_blocking(move || {
             let folders = folders(&app);
             usage_of(&plan::categories(&folders), &mut Budget::standard())
         })
@@ -151,8 +141,7 @@ pub async fn storage_usage<R: Runtime>(app: AppHandle<R>) -> CmdResult<StorageUs
 /// Starts clearing the categories `ids` (validated here) as a background maintenance job and returns it at
 /// once: Settings may be closed meanwhile. What was freed and what stayed, per category, is the job's result
 /// (`jobs_wait`; "Finished · View" opens Settings ▸ Storage with it).
-#[tauri::command]
-pub async fn storage_clear<R: Runtime>(app: AppHandle<R>, op: OpId, ids: Vec<String>) -> CmdResult<u64> {
+pub async fn storage_clear(app: App, op: OpId, ids: Vec<String>) -> CmdResult<u64> {
     let ids = plan::parse_ids(&ids)?;
     let job = Job::begin(&app)?;
     let started = Instant::now();
@@ -206,10 +195,9 @@ fn cleared_line(freed: u64, skipped: u64) -> String {
 }
 
 /// Shows a category's folder in the OS file manager; returns its path.
-#[tauri::command]
-pub async fn storage_reveal<R: Runtime>(app: AppHandle<R>, id: String) -> CmdResult<String> {
+pub async fn storage_reveal(app: App, id: String) -> CmdResult<String> {
     let id = CategoryId::parse(&id).ok_or_else(|| "unknown storage category".to_string())?;
-    let dir = tauri::async_runtime::spawn_blocking(move || {
+    let dir = crate::runtime::spawn_blocking(move || {
         let folders = folders(&app);
         plan::categories(&folders).into_iter().find(|c| c.id == id).and_then(|c| c.shown)
     })
@@ -246,33 +234,24 @@ fn process_alive(pid: u32) -> bool {
     pid == std::process::id() || paddock_proc::presence(pid).may_be_alive()
 }
 
-/// Store folders the windows have open.
-fn open_stores<R: Runtime>(app: &AppHandle<R>) -> Vec<PathBuf> {
-    app.try_state::<crate::windows::Windows>()
-        .map(|w| {
-            w.all()
-                .iter()
-                .filter_map(|win| win.engine.opened())
-                .map(|s| s.store_dir())
-                .collect()
-        })
-        .unwrap_or_default()
+/// Store folders the windows have open; `None` when there is nobody to ask, which is not "none".
+fn open_stores(app: &App) -> Option<Vec<PathBuf>> {
+    let windows = app.state::<crate::windows::Windows>();
+    let open = windows.all();
+    Some(open.iter().filter_map(|win| win.engine.opened()).map(|s| s.store_dir()).collect())
 }
 
 /// Store folders autosaved sessions reopen.
-fn kept_stores<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<PathBuf>, SessionUnread> {
-    app.try_state::<crate::lifecycle::Lifecycle>()
-        // Set up before the first window, so before any command: without it (a test) there is no session.
-        .map_or_else(|| Ok(Vec::new()), |l| l.session_stores())
+fn kept_stores(app: &App) -> Result<NeededStores, SessionUnread> {
+    app.state::<Lifecycle>().session_stores()
 }
 
-fn store_root_of<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
-    app.try_state::<crate::AppState>().map(|s| s.store_root.clone())
+fn store_root_of(app: &App) -> Option<PathBuf> {
+    Some(app.state::<crate::AppState>().store_root.clone())
 }
 
 /// The store folders: size, last use and why each is kept or may go.
-#[tauri::command]
-pub async fn storage_stores<R: Runtime>(app: AppHandle<R>) -> CmdResult<stores::StoreFolders> {
+pub async fn storage_stores(app: App) -> CmdResult<stores::StoreFolders> {
     let Some(root) = store_root_of(&app) else {
         return Ok(stores::StoreFolders::default());
     };
@@ -280,8 +259,8 @@ pub async fn storage_stores<R: Runtime>(app: AppHandle<R>) -> CmdResult<stores::
     crate::sync::blocking("listing the stores", move || {
         let needs = stores::Needs {
             root: &root,
-            open: &open,
-            kept: kept.as_deref(),
+            open: open.as_deref(),
+            kept: kept.as_ref(),
             alive: &process_alive,
         };
         stores::list(&needs, &mut Budget::standard()).map_err(|e| {
@@ -296,8 +275,7 @@ pub async fn storage_stores<R: Runtime>(app: AppHandle<R>) -> CmdResult<stores::
 }
 
 /// Removes the orphaned store folders `ids` (folder names from `storage_stores`); anything still needed stays, with why.
-#[tauri::command]
-pub async fn storage_stores_clear<R: Runtime>(app: AppHandle<R>, op: OpId, ids: Vec<String>) -> CmdResult<stores::StoreClearResult> {
+pub async fn storage_stores_clear(app: App, op: OpId, ids: Vec<String>) -> CmdResult<stores::StoreClearResult> {
     let job = Job::begin(&app)?;
     let Some(root) = store_root_of(&app) else {
         return Ok(stores::StoreClearResult::default());
@@ -306,8 +284,8 @@ pub async fn storage_stores_clear<R: Runtime>(app: AppHandle<R>, op: OpId, ids: 
     let result = crate::sync::blocking("removing the stores", move || {
         let needs = stores::Needs {
             root: &root,
-            open: &open,
-            kept: kept.as_deref(),
+            open: open.as_deref(),
+            kept: kept.as_ref(),
             alive: &process_alive,
         };
         let r = stores::clear(&needs, &ids, &job.cancel);
@@ -326,19 +304,17 @@ pub async fn storage_stores_clear<R: Runtime>(app: AppHandle<R>, op: OpId, ids: 
     Ok(result)
 }
 
-fn policy_store<R: Runtime>(app: &AppHandle<R>) -> crate::config_store::ConfigStore {
+fn policy_store(app: &App) -> crate::config_store::ConfigStore {
     crate::config_store::ConfigStore::new(crate::app_dirs::config(app).ok())
 }
 
 /// The automatic clean-up policy (off by default).
-#[tauri::command]
-pub async fn storage_policy<R: Runtime>(app: AppHandle<R>) -> CmdResult<stores::StoragePolicy> {
+pub async fn storage_policy(app: App) -> CmdResult<stores::StoragePolicy> {
     Ok(policy_store(&app).load(POLICY_FILE, POLICY_VERSION))
 }
 
 /// Sets the automatic clean-up policy; refused with what to enter when out of range.
-#[tauri::command]
-pub async fn storage_set_policy<R: Runtime>(app: AppHandle<R>, policy: stores::StoragePolicy) -> CmdResult<stores::StoragePolicy> {
+pub async fn storage_set_policy(app: App, policy: stores::StoragePolicy) -> CmdResult<stores::StoragePolicy> {
     let policy = policy.checked().map_err(crate::CmdError::invalid)?;
     policy_store(&app)
         .save(POLICY_FILE, POLICY_VERSION, &policy)
@@ -346,20 +322,30 @@ pub async fn storage_set_policy<R: Runtime>(app: AppHandle<R>, policy: stores::S
     Ok(policy)
 }
 
-/// At start-up: removes the store folders a crash left, then the orphaned ones the automatic clean-up may take. While a saved session
-/// cannot be read, none is removed: that session may need any of them.
-pub(crate) fn clean_stores_at_start(config: Option<PathBuf>, root: &std::path::Path, kept: Result<Vec<PathBuf>, SessionUnread>) {
-    match kept {
-        Ok(kept) => {
-            crate::engine::sweep_scratch(root, &kept);
-            auto_clean_stores(config, root, &kept);
+/// At start-up: removes the store folders a crash left, then the orphaned ones the automatic clean-up may take, on a thread of its own.
+/// Which stores the saved sessions need is asked first, here: when that is not known, any store may be one of them, so nothing is
+/// started and the answer is `None`.
+pub(crate) fn clean_stores_at_start(
+    config: Option<PathBuf>,
+    root: &std::path::Path,
+    life: &Lifecycle,
+) -> Option<std::thread::JoinHandle<()>> {
+    let kept = match life.session_stores() {
+        Ok(kept) => kept,
+        Err(unread) => {
+            unread.log_kept_at_start("left-over store");
+            return None;
         }
-        Err(unread) => log::warn!("No left-over store was removed at this start: {unread}"),
-    }
+    };
+    let root = root.to_path_buf();
+    Some(std::thread::spawn(move || {
+        crate::engine::sweep_scratch(&root, &kept);
+        auto_clean_stores(config, &root, &kept);
+    }))
 }
 
 /// At start-up, after the sweep: removes orphaned store folders unused for the policy's number of days.
-fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path, kept: &[PathBuf]) {
+fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path, kept: &NeededStores) {
     let policy: stores::StoragePolicy = crate::config_store::ConfigStore::new(config).load(POLICY_FILE, POLICY_VERSION);
     if policy.auto_clean_days == 0 {
         return;
@@ -367,7 +353,8 @@ fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path, kept: &[Pa
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let needs = stores::Needs {
         root,
-        open: &[],
+        // A store that a window opens meanwhile has the number of this process in its name, so it stays.
+        open: Some(&[]),
         kept: Ok(kept),
         alive: &process_alive,
     };

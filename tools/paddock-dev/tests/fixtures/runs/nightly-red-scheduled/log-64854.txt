@@ -1,0 +1,57 @@
+2026-12-09T21:04:24.1710240Z Job: bundle
+2026-12-09T21:04:24.1735830Z ::group::Run if [ "$PADDOCK_REF" != "$SHA" ]; then
+2026-12-09T21:04:24.1767270Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T21:04:30.4884700Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-09T21:04:30.4892030Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-09T21:04:30.4907930Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/d1c7f96566e7b3b0/hostexecutor/.gitea/actions/build-jobs/../../../conformance/ci/kit.sh" build-jobs "$SPLIT"
+2026-12-09T21:04:31.2769720Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-09T21:04:31.2772030Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/d1c7f96566e7b3b0/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-09T21:04:32.9129260Z ::group::Run ./.gitea/actions/kept-clone
+2026-12-09T21:04:32.9131780Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/d1c7f96566e7b3b0/hostexecutor/.gitea/actions/kept-clone/../../../conformance/ci/kit.sh" host kept-clone "$NAME" "$PROFILE" "$FRESH"
+2026-12-09T21:04:45.5311220Z ::group::Run ./.gitea/actions/build-folder
+2026-12-09T21:04:45.5314300Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/d1c7f96566e7b3b0/hostexecutor/.gitea/actions/build-folder/../../../conformance/ci/kit.sh" host build-folder "$WORKSPACE" "$NAME"
+2026-12-09T21:04:45.6484990Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-09T21:04:45.6488750Z ::group::Run set -euo pipefail
+2026-12-09T21:04:55.9469340Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-09T21:04:55.9480590Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/Volumes/disk/gitea-runners/runner-1/work/d1c7f96566e7b3b0/hostexecutor/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-12-09T21:04:55.9521190Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-12-09T21:04:56.0956400Z ::group::Run set -euo pipefail
+2026-12-09T21:04:56.1071330Z ::group::Run set -euo pipefail
+2026-12-09T21:04:56.1885730Z ::group::Run want=$(tr -d ' v\r\n' < "$NVMRC" | cut -d. -f1)
+2026-12-09T21:04:56.2251880Z ::group::Run ./.gitea/actions/node-caches
+2026-12-09T21:04:56.2255490Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-09T21:04:56.2264910Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/d1c7f96566e7b3b0/hostexecutor/.gitea/actions/node-caches/../../../conformance/ci/kit.sh" host node-caches "$ANGULAR_DIR" "$NAME"
+2026-12-09T21:04:56.4942200Z ::group::Run ./.gitea/actions/build-env
+2026-12-09T21:04:56.4945320Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/d1c7f96566e7b3b0/hostexecutor/.gitea/actions/build-env/../../../conformance/ci/kit.sh" build-env
+2026-12-09T21:04:56.5968880Z ::group::Run ./.gitea/actions/tauri-bundle
+2026-12-09T21:04:56.5974060Z ::group::Run args=(--app-dir "$APP_DIR" --root "${ROOT:-$APP_DIR}")
+2026-12-09T21:06:54.4786940Z ::group::Run ./.gitea/actions/macos-verify
+2026-12-09T21:06:54.4793480Z ::group::Run set -euo pipefail
+2026-12-09T21:06:59.6030740Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-09T21:06:59.6034760Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/d1c7f96566e7b3b0/hostexecutor/.gitea/actions/sccache-stats/../../../conformance/ci/kit.sh" host sccache-stats || echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
+2026-12-09T21:06:59.6909570Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-09T21:07:02.0995970Z ::group::Run ./.gitea/actions/host-cleanup
+2026-12-09T21:07:02.0999440Z ::group::Run args=(--id "$APP_ID")
+2026-12-09T21:07:02.1826150Z ::group::Run ./.gitea/actions/prune-build-folder
+2026-12-09T21:07:02.1828720Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/d1c7f96566e7b3b0/hostexecutor/.gitea/actions/prune-build-folder/../../../conformance/ci/kit.sh" host prune-build-folder "$MAX_GB" "$DROP_BUNDLES" || echo "::warning::prune-build-folder did not run (exit $?); it never fails a job."
+2026-12-09T21:07:07.9258750Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-09T21:07:07.9262030Z ::group::Run bash "/Volumes/disk/gitea-runners/runner-1/work/d1c7f96566e7b3b0/hostexecutor/.gitea/actions/job-isolation/../../../conformance/ci/kit.sh" isolation "$MODE"
+2026-12-09T21:07:08.9495220Z Success - Post ./.gitea/actions/job-isolation
+2026-12-09T21:07:08.9498850Z Success - Post ./.gitea/actions/prune-build-folder
+2026-12-09T21:07:08.9502400Z Success - Post ./.gitea/actions/host-cleanup
+2026-12-09T21:07:08.9504890Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-09T21:07:08.9513580Z Success - Post ./.gitea/actions/macos-verify
+2026-12-09T21:07:08.9522600Z Success - Post ./.gitea/actions/tauri-bundle
+2026-12-09T21:07:08.9526960Z Success - Post ./.gitea/actions/build-env
+2026-12-09T21:07:08.9530890Z Success - Post ./dev tool cache
+2026-12-09T21:07:08.9532370Z Success - Post ./.gitea/actions/node-caches
+2026-12-09T21:07:08.9535580Z Success - Post ./dev tool cache
+2026-12-09T21:07:08.9537010Z Success - Post ./.gitea/actions/setup-rust
+2026-12-09T21:07:08.9539690Z Success - Post ./.gitea/actions/build-folder
+2026-12-09T21:07:08.9542280Z Success - Post ./.gitea/actions/kept-clone
+2026-12-09T21:07:08.9544350Z Success - Post ./.gitea/actions/job-isolation
+2026-12-09T21:07:08.9547410Z Success - Post ./dev tool cache
+2026-12-09T21:07:08.9548500Z Success - Post ./.gitea/actions/build-jobs
+2026-12-09T21:07:09.4263030Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T21:07:09.4271400Z Cleaning up container for job bundle (macos-latest)
+2026-12-09T21:07:09.4429770Z Job succeeded

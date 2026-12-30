@@ -1,6 +1,5 @@
 //! Reuse of a gate row's green result (common practice: Bazel's action cache, nx and turborepo's local task cache). An agent's own
-//! `./dev check --pre-push` pass is not checked again when the same inputs are pushed (the hook) or member-gated
-//! (`./dev merge check --gates`, which runs `check --pre-push --member-gate`): a row whose key matches an earlier green run of that
+//! `./dev check --pre-push` pass is not checked again when the same inputs are pushed (the hook): a row whose key matches an earlier green run of that
 //! row on this machine is not run, and the table says `reused (green at <time>)`.
 //!
 //! **The key** (SHA-256 over length-prefixed fields) is the row's input hash plus the tool version:
@@ -18,15 +17,12 @@
 //!   other rows of [`class_of`]) keys on the whole tree, the base it compares with (`PADDOCK_BASE_REF` or `origin/main`: its TIP for a row
 //!   that reads the base's files (`Reads::Base` in the row table, [`crate::gate_rows::ROWS`]), and `merge-base(HEAD, base)` for a row that reads only the tree,
 //!   `Reads::Tree`), the CI markers it reads and the day (waivers expire by date);
-//! - the member gate's tests (`tests <ws>`): a Cargo row's inputs plus what the tests read outside them ([`TEST_READS`]); a workspace
+//! - the host tests (`tests <ws>`): a Cargo row's inputs plus what the tests read outside them ([`TEST_READS`]); a workspace
 //!   whose tests read the whole repository ([`TESTS_READ_REPO`]) keys on the whole tree.
 //!
-//! **A train** (user, 2026-11-25): the integrator's member gate on a train head (`./dev merge check --gates`) reuses each member's own
-//! green rows, stored when the member's author ran the same gate on the member branch. A row hits when the train's inputs of that row
-//! are the ones the member passed: a workspace (and its path dependencies) that only one member touched. It runs again when its
-//! inputs differ from every member's: a workspace two members touched, a conflict resolution or a train fix commit in it, a change to
-//! what its tests read, another tool version, or a member whose own row did not pass (only passes are stored). Repository-wide rows
-//! key on the whole tree, so they always run on the combined tree (ER-8). CI's full run still covers the whole train.
+//! **A merged tree** (user, 2026-11-25): a landing's push check reuses the green rows that a branch's author stored, when the merged
+//! tree's inputs of that row are the ones that passed: a workspace (and its path dependencies) that only this branch touched. A row runs
+//! again when its inputs differ. Repository-wide rows key on the whole tree, so they always run on the merged tree (ER-8).
 //!
 //! **What is stored**: only a green result that ran: a `Clean` row this run measured (never a reused row, a failure, "not measured",
 //! a broken check, an excused row or a skipped one, inactive rows included: ADR 0089). Rows that are never [`Planned::Run`] (skipped,
@@ -34,25 +30,27 @@
 //! verdict again; anything else is a miss.
 //!
 //! **Soundness limits, said plainly**: an input counts only when git tracks it. A change to an ignored or untracked file
-//! (`node_modules`, `ui/dist`) is not seen; a tracked input with uncommitted changes (or any untracked file under it) makes the row
+//! (`node_modules`) is not seen; a tracked input with uncommitted changes (or any untracked file under it) makes the row
 //! run and not be stored. A row this module does not know is never reused. A probe that fails turns reuse off for that row (it
 //! runs, with the cause printed). Probes never change what they check (ER-45: `RUSTUP_AUTO_INSTALL=0`).
 //!
 //! **Storage**: `<git common dir>/paddock-pre-push/reuse/<key>.json`, beside the gate's step history (`step-history.jsonl`) and
-//! pass records, so every worktree of the repository sees it: a member's worktree writes, the train's worktree reads. A shared cache
+//! pass records, so every worktree of the repository sees it. A shared cache
 //! (ER-51): its owner is this module (no other code writes or removes there), its size is bounded by [`KEEP`] records of under 1 KB
 //! each, and it is evicted after every run by age ([`MAX_AGE`]) and count ([`KEEP`]). One small file per record, written by temp file
 //! and rename.
 //!
-//! **Switch**: `--no-reuse`, or `PADDOCK_NO_REUSE=1` (which also reaches the member gate's child through the environment).
+//! **Switch**: `--no-reuse`, or `PADDOCK_NO_REUSE=1`.
 
 use super::exec::Row;
 use super::gates::Gate;
+use crate::fan_out::held;
 use crate::gate_rows::{Reads, reads_of};
 use crate::git::Git;
 use crate::input_hash::is_hashed_var;
 use crate::input_hash::{digest, hex};
 use paddock_ci_config::settings::{PADDOCK_BASE_REF, PADDOCK_NO_REUSE};
+use paddock_env::{There, there};
 use paddock_repo_graph::Graph;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -100,14 +98,13 @@ const CARGO_PER_WORKSPACE: &[&str] = &[
     ".clippy.toml",
 ];
 
-/// What the member gate's tests read outside their Cargo inputs, found by reading the tests (2026-11-25): crates' and Dyno's tests
-/// compare against the shared UI package's generated files, tokens and format cases (`ui/projects/paddock-ui/...`), and Dyno's and
+/// What the host tests read outside their Cargo inputs, found by reading the tests (2026-11-25): Dyno's and
 /// Pitwall's tests read their release workflows (`.gitea/workflows/<app>-release.yml`). A tests row also keys on these, so another
 /// member's change there runs it again.
-pub const TEST_READS: &[&str] = &["ui/projects/paddock-ui", ".gitea"];
+pub const TEST_READS: &[&str] = &[".gitea"];
 
 /// Workspaces whose tests read the whole repository (the developer tool's contracts, goldens and workflow tests): their tests rows
-/// key on the whole tree, so on a train they always run.
+/// key on the whole tree, so they run again after any change.
 pub const TESTS_READ_REPO: &[&str] = &["tools/paddock-dev"];
 
 /// The variables a repository-wide row reads besides the tree (conformance's base ref and its CI markers).
@@ -249,6 +246,7 @@ impl Reused {
     pub fn time(&self) -> String {
         i64::try_from(self.at)
             .ok()
+            // conformance: dropped-error — a time that no calendar has is shown as the number it is
             .and_then(|s| jiff::Timestamp::from_second(s).ok())
             .map_or_else(|| format!("unix {}", self.at), |t| t.to_string())
     }
@@ -278,7 +276,8 @@ impl Record {
 
     /// The record out of its file text, when it is a green record for exactly this key and row.
     pub fn parse(text: &str, key: &str, row: &str) -> Option<Record> {
-        let v: Value = serde_json::from_str(text).ok()?;
+        let read = serde_json::from_str(text);
+        let v: Value = crate::log_text::or_warn(read, &format!("pre-push: the last green result of {row} is not known, so it runs"))?;
         let ok = v["schema"] == json!(SCHEMA) && v["key"] == json!(key) && v["row"] == json!(row) && v["verdict"] == json!("clean");
         ok.then(|| Record {
             row: row.to_string(),
@@ -398,7 +397,7 @@ impl Reuse {
 
     fn probe(&self, cmdline: &[String]) -> Result<String, String> {
         let name = cmdline.join(" ");
-        if let Some(r) = self.probes.lock().ok().and_then(|m| m.get(&name).cloned()) {
+        if let Some(r) = held(&self.probes).get(&name).cloned() {
             return r;
         }
         // The probe's child sees what the row's child sees: the run's variables through the gates' named policy, never this
@@ -413,9 +412,7 @@ impl Reuse {
             Ok(o) => Err(format!("`{name}` exited with an error: {}", o.stderr.trim())),
             Err(e) => Err(format!("`{name}` could not run: {e}")),
         };
-        if let Ok(mut m) = self.probes.lock() {
-            m.insert(name, r.clone());
-        }
+        held(&self.probes).insert(name, r.clone());
         r
     }
 
@@ -541,10 +538,7 @@ impl Reuse {
                 return Lookup::Miss(None);
             }
         };
-        match std::fs::read_to_string(self.path_of(&prep.key))
-            .ok()
-            .and_then(|t| Record::parse(&t, &prep.key, &g.id))
-        {
+        match crate::look::text(&self.path_of(&prep.key)).and_then(|t| Record::parse(&t, &prep.key, &g.id)) {
             Some(rec) => Lookup::Hit(rec.green),
             None => Lookup::Miss(Some(prep)),
         }
@@ -572,34 +566,53 @@ impl Reuse {
 
     /// Drops records older than [`MAX_AGE`] and all but the newest [`KEEP`]; returns how many went.
     pub fn evict(&self) -> usize {
-        evict(&self.store, std::time::SystemTime::now(), MAX_AGE, KEEP)
+        let (gone, stays) = evict(&self.store, std::time::SystemTime::now(), MAX_AGE, KEEP);
+        for line in &stays {
+            crate::log_text::eline(line);
+        }
+        gone
     }
 }
 
 /// Evicts by age and count from `store`; the temporary files of crashed writers (`.<name>.<pid>.<n>.tmp`, from
-/// [`paddock_env::write_atomic`]) go with the old ones. Returns how many files went.
-pub fn evict(store: &Path, now: std::time::SystemTime, max_age: Duration, keep: usize) -> usize {
-    let Ok(rd) = std::fs::read_dir(store) else { return 0 };
-    let mut files: Vec<(std::time::SystemTime, PathBuf)> = rd
-        .flatten()
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .filter(|(_, p)| {
-            p.extension().is_some_and(|x| x == "json")
-                || p.file_name().is_some_and(|n| {
-                    let n = n.to_string_lossy();
-                    n.starts_with('.') && n.ends_with(".tmp")
-                })
-        })
-        .collect();
+/// [`paddock_env::write_atomic`]) go with the old ones. Returns how many files went, and a
+/// line for each that stays for an error.
+pub fn evict(store: &Path, now: std::time::SystemTime, max_age: Duration, keep: usize) -> (usize, Vec<String>) {
+    let line =
+        |path: &Path, why: &std::io::Error| format!("::warning::pre-push: {} stays in the store of green results: {why}", path.display());
+    let mut stays = Vec::new();
+    let entries = match there(crate::look::listing(store)) {
+        There::Yes(entries) => entries,
+        There::No => return (0, stays),
+        There::NotKnown(e) => return (0, vec![line(store, &e)]),
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for e in entries {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if !name.ends_with(".json") && !(name.starts_with('.') && name.ends_with(".tmp")) {
+            continue;
+        }
+        match there(e.metadata().and_then(|m| m.modified())) {
+            There::Yes(time) => files.push((time, e.path())),
+            There::No => {}
+            There::NotKnown(why) => stays.push(line(&e.path(), &why)),
+        }
+    }
     files.sort_by_key(|(m, _)| std::cmp::Reverse(*m));
     let mut gone = 0;
     for (i, (m, p)) in files.iter().enumerate() {
         let old = now.duration_since(*m).is_ok_and(|d| d > max_age);
-        if (old || i >= keep) && std::fs::remove_file(p).is_ok() {
-            gone += 1;
+        if !old && i < keep {
+            continue;
+        }
+        match there(std::fs::remove_file(p)) {
+            There::Yes(()) => gone += 1,
+            There::No => {}
+            There::NotKnown(why) => stays.push(line(p, &why)),
         }
     }
-    gone
+    (gone, stays)
 }
 
 #[cfg(test)]

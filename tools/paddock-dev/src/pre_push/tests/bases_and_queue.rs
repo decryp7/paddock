@@ -435,49 +435,39 @@ fn a_branch_stacked_on_a_local_train_checks_the_trains_unpushed_commits_too() {
     assert_eq!(change.files, ["f1", "t3"].map(String::from).to_vec());
 }
 
-/// 2026-11-17: the remote's train was amended after the local train was cut (the two share t1, then differ), so `--merged` dropped
-/// the remote train and the base fell back to main: 162 commits of unrelated work. The merge base of the pushed commit and a
-/// remote main or train is on the remote too, so it is a candidate: the nearest one wins.
+/// Main that moved on since the branch was cut isn't held by the pushed commit, but the point where they part is on the remote too: it is the
+/// base (2026-11-17: with only the refs that the pushed commit holds, 162 commits of unrelated work were checked). Another branch that
+/// parted from it is no candidate.
 #[test]
-fn a_remote_train_that_diverged_still_gives_its_merge_base_as_the_base() {
+fn a_main_that_moved_on_still_gives_the_point_where_they_part_as_the_base() {
     let r = Repo::new();
     let c1 = r.commit("a");
-    r.remote("main", &c1);
-    r.git(&["checkout", "-q", "-b", "train/x"]);
-    let t1 = r.commit("t1");
-    let t2 = r.commit("t2");
-    r.git(&["checkout", "-q", "-b", "train-remote", &t1]);
-    let rt = r.commit("t2-amended");
-    r.remote("train/2026-11-17-14", &rt);
-    r.git(&["checkout", "-q", "-b", "fix", &t2]);
+    r.git(&["checkout", "-q", "-b", "fix"]);
     let f1 = r.commit("f1");
+    r.git(&["checkout", "-q", "-b", "newer", &c1]);
+    let moved = r.commit("m2");
+    r.remote("main", &moved);
     let (base, why) = r.choose(&new_ref("fix", &f1));
-    assert_eq!(base, t1, "{why}");
+    assert_eq!(base, c1, "{why}");
     assert!(
-        why.contains("merge base with origin/train/2026-11-17-14") && why.contains("fewest new commits, 2"),
+        why.contains("merge base with origin/main") && why.contains("fewest new commits, 1"),
         "{why}"
     );
-    // Positive control: without the merge-base candidates (only refs the pushed commit contains) the base is the far one, main.
-    let contained = r.git(&[
-        "for-each-ref",
-        &format!("--merged={f1}"),
-        "--format=%(refname)",
-        "refs/remotes/origin/",
-    ]);
-    assert_eq!(contained.trim(), "refs/remotes/origin/main", "the old selection sees only main");
-    // A diverged remote branch that is neither main nor a train is no candidate.
-    let r2 = Repo::new();
-    let c = r2.commit("a");
-    r2.remote("main", &c);
-    r2.git(&["checkout", "-q", "-b", "feat/x"]);
-    let x1 = r2.commit("x1");
-    r2.git(&["checkout", "-q", "-b", "feat/y", &c]);
-    let y1 = r2.commit("y1");
-    r2.remote("feat/x", &x1);
-    r2.git(&["checkout", "-q", "-b", "fix", &y1]);
-    let f = r2.commit("f");
-    let (base, why) = r2.choose(&new_ref("fix", &f));
-    assert_eq!(base, c, "{why}");
+    // A diverged remote branch that is not main is no candidate, whatever its name.
+    for other in ["feat/x", "train/x"] {
+        let r = Repo::new();
+        let c = r.commit("a");
+        r.remote("main", &c);
+        r.git(&["checkout", "-q", "-b", "shared"]);
+        let shared = r.commit("s");
+        r.git(&["checkout", "-q", "-b", "other"]);
+        let tip = r.commit("x1");
+        r.remote(other, &tip);
+        r.git(&["checkout", "-q", "-b", "fix", &shared]);
+        let f = r.commit("f");
+        let (base, why) = r.choose(&new_ref("fix", &f));
+        assert_eq!(base, c, "{other}: {why}");
+    }
 }
 
 #[test]
@@ -534,30 +524,43 @@ fn a_persons_run_is_measured_from_the_nearest_base_like_its_push() {
     assert_eq!(super::super::person_base(&r.root, None, "origin/main", &r.live()).0, f1);
 }
 
+/// A push shows what its green rows warned about: up to five lines for a row, only their number above that, and what several rows say alike
+/// once.
 #[test]
-fn a_gate_ref_push_has_its_own_message_and_is_accepted_only_while_a_slow_run_is_under_way_for_its_commit() {
-    use super::super::push_shape::Shape;
-    let zero = "0".repeat(40);
-    let sha = "0123456789abcdef0123456789abcdef01234567";
-    let line = format!("refs/heads/feat/x {sha} refs/heads/gate/feat/x/0123456789ab {zero}\n");
-    let d = tempfile::tempdir().unwrap();
-    // No slow run for the commit: the hook does not accept the push (the caller runs the full gate).
-    assert!(!super::super::gate_push_started(d.path(), &line));
-    crate::ci_runs::slow_record::start(d.path(), sha).unwrap();
-    assert!(super::super::gate_push_started(d.path(), &line));
-    // A second commit with no run, an unreadable line and an empty push are never accepted.
-    let other = "ffffffffffffffffffffffffffffffffffffffff";
-    let two = format!("{line}refs/heads/feat/y {other} refs/heads/gate/feat/y/ffffffffffff {zero}\n");
-    assert!(!super::super::gate_push_started(d.path(), &two));
-    assert!(!super::super::gate_push_started(d.path(), "garbage"));
-    assert!(!super::super::gate_push_started(d.path(), ""));
-    // The message names a gate ref, not a reservation.
-    let gate = super::super::nothing_to_check(&Shape::Gate);
-    assert!(
-        gate.text.contains("gate ref") && !gate.text.contains("reservations"),
-        "{}",
-        gate.text
-    );
-    let reservation = super::super::nothing_to_check(&Shape::Reservation);
-    assert!(reservation.text.contains("reservations"));
+fn the_table_shows_the_warnings_of_a_green_row_or_how_many_there_are() {
+    let done = crate::pre_push::exec::Done {
+        success: true,
+        how: "exit 0".into(),
+        tail: String::new(),
+        log: None,
+        timing: None,
+        ending: crate::pre_push::exec::Ending::Exited,
+    };
+    let row = |warnings: Vec<String>| {
+        let mut r = Row::from_run("fmt crates", &test_subject(), &done, "", 1.0);
+        r.warnings = warnings;
+        r.log = Some("/logs/one.log".into());
+        r
+    };
+    let shown = |rows: Vec<Vec<String>>| {
+        let rows: Vec<(String, Row)> = rows.into_iter().map(|w| ("fmt crates".to_string(), row(w))).collect();
+        let report = render("h", &rows);
+        let lines: Vec<String> = report
+            .text
+            .lines()
+            .filter(|l| l.contains("warning"))
+            .map(|l| l.trim().to_string())
+            .collect();
+        (lines, report.json()["gates"].clone())
+    };
+    let of = |n: usize| (0..n).map(|n| format!("::warning::number {n}")).collect::<Vec<_>>();
+    assert_eq!(shown(vec![of(1)]).0, of(1));
+    assert_eq!(shown(vec![of(5)]).0, of(5));
+    let (lines, gates) = shown(vec![of(6), of(1)]);
+    assert_eq!(lines, ["6 warnings in /logs/one.log", "::warning::number 0"]);
+    assert_eq!(gates[0]["warnings"], json!(["6 warnings in /logs/one.log"]));
+    assert_eq!(shown(vec![of(1), of(2)]).0, of(2));
+    // What a branch wrote can't move the cursor or colour what follows.
+    let (lines, _) = shown(vec![vec!["::warning::a\u{1b}[2Jb\u{7}".into()]]);
+    assert_eq!(lines, ["::warning::a [2Jb"]);
 }

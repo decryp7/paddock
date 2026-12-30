@@ -5,6 +5,7 @@
 //!
 //! A question takes whoever starts git ([`Run`]): the ordinary reader ([`crate::git::Git`]), or a place with a login, a masking, a guard or a
 //! test seam of its own.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 /// How git ended by itself, and what it printed.
 #[derive(Debug, Clone, Default)]
@@ -230,6 +231,39 @@ pub fn settings_like(run: &mut Run<'_>, from: &[&str], pattern: &str) -> Result<
     names(&[pattern])?;
     let (_, values) = yes_no(run, &[&["config"], from, &["--get-regexp", pattern]].concat())?;
     Ok(values)
+}
+
+/// The settings that [`own_settings`] asks for: this repository's tools' own.
+const OWN: [&str; 2] = ["devkit", "paddock"];
+
+/// Whether [`own_settings`] has the setting `key`.
+pub fn is_own(key: &str) -> bool {
+    key.split_once('.')
+        .is_some_and(|(section, _)| OWN.iter().any(|own| own.eq_ignore_ascii_case(section)))
+}
+
+/// One value of a setting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Value {
+    /// The key, its section and its name in small letters.
+    pub key: String,
+    /// What stands there; empty for a key alone.
+    pub value: String,
+}
+
+/// Every value of our tools' own settings in one question, in the order in which git reads them.
+pub fn own_settings(run: &mut Run<'_>) -> Result<Vec<Value>, String> {
+    let ours = format!("^({})\\.", OWN.join("|"));
+    let args = ["config", "--null", "--get-regexp", &ours];
+    let (_, all) = yes_no(run, &args)?;
+    let value = |set: &str| {
+        let (key, value) = set.split_once('\n').unwrap_or((set, ""));
+        Value {
+            key: key.into(),
+            value: value.into(),
+        }
+    };
+    Ok(all.split_terminator('\0').map(value).collect())
 }
 
 /// Whether git ignores `path`, tracked or not.

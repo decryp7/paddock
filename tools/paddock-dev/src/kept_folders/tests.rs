@@ -1,4 +1,4 @@
-//! The register and the eviction (ER-51): the register names every file that derives a kept folder's root, and a dropped worktree's
+//! The register and the eviction (ER-51): the register names every script that derives a kept folder's root, and a dropped worktree's
 //! own folders go, through their owner record, with nothing else.
 
 use super::register_tests::*;
@@ -15,7 +15,7 @@ fn register() -> Register {
 }
 
 #[test]
-fn the_register_names_every_file_that_derives_a_kept_folders_root_and_no_other() {
+fn the_register_names_every_script_that_derives_a_kept_folders_root_and_no_other() {
     let root = repo_root();
     let found = marker_files(&root);
     assert!(!found.is_empty(), "the scan found no file at all: it cannot see the tree");
@@ -24,30 +24,23 @@ fn the_register_names_every_file_that_derives_a_kept_folders_root_and_no_other()
 }
 
 #[test]
-fn a_new_file_that_derives_a_kept_folder_is_found_and_refused() {
-    // The positive control: a tree with one registered file and one new file that picks a root itself.
+fn a_new_script_that_derives_a_kept_folder_is_found_and_refused() {
+    // The positive control: a tree with one registered script and one new script that picks a root itself.
     let d = tempfile::tempdir().unwrap();
-    let src = d.path().join("tools/paddock-dev/src");
+    let src = d.path().join("scripts");
     std::fs::create_dir_all(&src).unwrap();
-    std::fs::write(src.join("known.rs"), "fn f() { let _ = crate::places::dev_targets(a, b); }\n").unwrap();
-    std::fs::write(
-        src.join("new_cache.rs"),
-        "fn g() { let r = places::dev_targets(a, b); r.join(\"mine\"); }\n",
-    )
-    .unwrap();
+    std::fs::write(src.join("known.sh"), "x=\"$SCCACHE_DIR\"\n").unwrap();
+    std::fs::write(src.join("new_cache.sh"), "mkdir \"$PADDOCK_DEV_HOME/mine\"\n").unwrap();
     std::fs::write(d.path().join("dev"), "tbase=${PADDOCK_DEV_TARGET_DIR:-$tool/target}\n").unwrap();
     let found = marker_files(d.path());
-    assert_eq!(
-        found,
-        ["dev", "tools/paddock-dev/src/known.rs", "tools/paddock-dev/src/new_cache.rs"]
-    );
+    assert_eq!(found, ["dev", "scripts/known.sh", "scripts/new_cache.sh"]);
     let reg = parse(
-        "[[entry]]\nid='k'\npath='p'\nshared_by='s'\nkey='k'\nlock='l'\nowner='o'\ncap='c'\neviction='e'\nsites=['tools/paddock-dev/src/known.rs', 'dev']\n",
+        "[[entry]]\nid='k'\npath='p'\nshared_by='s'\nkey='k'\nlock='l'\nowner='o'\ncap='c'\neviction='e'\nsites=['scripts/known.sh', 'dev']\n",
     )
     .unwrap();
     let p = problems(&reg, &found);
     assert_eq!(p.len(), 1, "{p:?}");
-    assert!(p[0].contains("new_cache.rs") && p[0].contains("does not name it"), "{p:?}");
+    assert!(p[0].contains("new_cache.sh") && p[0].contains("does not name it"), "{p:?}");
 }
 
 #[test]
@@ -62,21 +55,51 @@ fn a_register_line_for_a_file_that_no_longer_derives_a_root_is_refused() {
 }
 
 #[test]
-fn test_code_comments_and_strings_do_not_count_as_deriving_a_root() {
-    assert!(
-        !matches_rust("// dev_targets(a)\nfn f() { let s = \"dev_targets(x)\"; }\n"),
-        "a comment and a string"
-    );
-    assert!(
-        !matches_rust("fn f() {}\n#[cfg(test)]\nmod tests { fn t() { dev_targets(a); } }\n"),
-        "a test module"
-    );
-    assert!(
-        matches_rust("#[cfg(test)]\nmod tests { fn t() {} }\nfn f() { dev_targets(a); }\n"),
-        "code after a test module still counts"
-    );
-    assert!(!matches_text("# PADDOCK_DEV_TARGET_DIR is read below\n"), "a script comment");
+fn a_comment_of_a_script_does_not_count_as_deriving_a_root() {
+    assert!(!matches_text("# PADDOCK_DEV_TARGET_DIR is read below\n"));
     assert!(matches_text("x=\"${SCCACHE_DIR:-t}\"\n"));
+}
+
+/// Both ways: an entry nobody can name, and a name for a folder that is nowhere described.
+#[test]
+fn the_code_and_the_register_name_the_same_kept_folders() {
+    let register = register();
+    let ids: Vec<&str> = crate::kept_names::Kept::ALL.iter().map(|k| k.id()).collect();
+    assert_eq!(unequal(&register, &ids), Vec::<String>::new());
+    let one_less = unequal(&register, &ids[1..]);
+    assert!(one_less.len() == 1 && one_less[0].contains(ids[0]), "{one_less:?}");
+    let one_more = unequal(&register, &[&ids[..], &["no-such-folder"]].concat());
+    assert!(one_more.len() == 1 && one_more[0].contains("no-such-folder"), "{one_more:?}");
+}
+
+/// An entry and a name can stay behind when the code that made the folder goes. The names' own file and the tests don't count as use.
+#[test]
+fn every_kept_folder_is_still_asked_for_by_somebody() {
+    let register = register();
+    let ids: Vec<(String, &str)> = crate::kept_names::Kept::ALL.iter().map(|k| (format!("{k:?}"), k.id())).collect();
+    let sources = sources(&repo_root());
+    assert!(sources.len() > 300, "only {} files were read", sources.len());
+    assert_eq!(nobodys(&register, &ids, ELSEWHERE, &sources), Vec::<String>::new());
+
+    let of = |elsewhere: &[(&str, &str, &str)], code: &str| {
+        nobodys(
+            &register,
+            &[("Worktrees".to_string(), "worktrees")],
+            elsewhere,
+            &[("a.rs".to_string(), code.to_string())],
+        )
+    };
+    let line = [("worktrees", "a.rs", "\"wt\"")];
+    assert!(of(&[], "For::Kept(Kept::Worktrees)").is_empty() && of(&line, "join(\"wt\")").is_empty());
+    for (elsewhere, code, says) in [
+        (&[][..], "Kept::WorktreesOfOthers", "nothing asks"),
+        (&line[..], "join(\"other\")", "holds no"),
+        (&line[..], "Kept::Worktrees, \"wt\"", "take its line out"),
+        (&[("gone", "a.rs", "x")][..], "Kept::Worktrees", "no entry"),
+    ] {
+        let said = of(elsewhere, code);
+        assert!(said.len() == 1 && said[0].contains(says), "{code}: {said:?}");
+    }
 }
 
 #[test]
@@ -301,6 +324,52 @@ fn a_folder_that_stays_is_named_with_its_reason_in_the_plan_and_the_eviction() {
     );
 }
 
+/// A record that can't be read is not a missing one, and the folders over the limit are counted.
+#[test]
+fn a_lookalike_with_an_unreadable_record_says_so_and_the_rest_is_counted() {
+    let d = tempfile::tempdir().unwrap();
+    let wt = d.path().join("wt/notify-9");
+    std::fs::create_dir_all(&wt).unwrap();
+    let odd = d.path().join("notify-9-a");
+    std::fs::create_dir_all(&odd).unwrap();
+    std::fs::write(record::path_of(&odd), "= = =").unwrap();
+    assert!(record::read(&odd).is_err(), "the look fails here");
+    let kept = lookalikes(d.path(), &wt);
+    assert!(
+        matches!(&kept[..], [(p, why)] if *p == odd && why.contains("is unreadable") && why.contains("is not known")),
+        "{kept:?}"
+    );
+    for n in 0..MAX_LOOKALIKES + 2 {
+        std::fs::create_dir_all(d.path().join(format!("notify-9-b{n}"))).unwrap();
+    }
+    let kept = lookalikes(d.path(), &wt);
+    assert_eq!(kept.len(), MAX_LOOKALIKES + 1);
+    assert!(kept.last().unwrap().1.starts_with("3 more folders"), "{kept:?}");
+}
+
+/// The names in a container can be read, and nothing about them: the folder with this worktree's key may be there.
+#[cfg(unix)]
+#[test]
+fn a_keyed_folder_that_cannot_be_looked_at_is_listed() {
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let wt = d.path().join("wt/notify-9");
+    // Before its key is asked for: that is made from the real path, and a temp folder can be named through a link (/var on macOS).
+    std::fs::create_dir_all(&wt).unwrap();
+    let keyed = d.path().join("gen-check").join(worktree_key(&wt));
+    std::fs::create_dir_all(&keyed).unwrap();
+    let shut = paddock_testkit::shut_folder(&d.path().join("gen-check"), 0o600);
+    let ev = plan_for_worktree(d.path(), &wt);
+    drop(shut);
+    assert!(ev.removed.is_empty(), "{ev:?}");
+    assert!(
+        ev.kept.iter().any(|(p, why)| *p == keyed && why.contains("it cannot be looked at")),
+        "{ev:?}"
+    );
+}
+
 /// What cannot be looked at is listed as kept, with the reason: the folder of everything (a name with a zero byte, for root too), and on Unix
 /// one with the worktree's name (a link to itself).
 #[test]
@@ -400,4 +469,25 @@ fn the_test_temp_folder_stays_short_for_sockets_and_a_too_long_root_is_refused()
     let err = test_tmp(&d.path().join("wt/alpha"), &env).unwrap_err();
     assert!(err.contains("104-byte") && err.contains("shorter folder"), "{err}");
     assert!(!deep.try_exists().unwrap(), "a refused folder is not made");
+}
+
+/// The folder can be read and not written in: its last use stays as it was, and that is said.
+#[cfg(unix)]
+#[test]
+fn a_last_use_that_cannot_be_written_down_is_said() {
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (dir, wt) = (d.path().join("build"), d.path().join("wt"));
+    record_owner(&dir, "me", &wt).unwrap();
+    let mut record = record::read(&dir).unwrap().unwrap();
+    record.last_used = 1;
+    record::write(&dir, &record).unwrap();
+    let shut = paddock_testkit::shut_folder(&dir, 0o500);
+    let why = record_owner(&dir, "me", &wt).unwrap_err();
+    assert!(why.contains("check that this user may write there"), "{why}");
+    drop(shut);
+    record_owner(&dir, "me", &wt).unwrap();
+    assert!(record::read(&dir).unwrap().unwrap().last_used > 1);
 }

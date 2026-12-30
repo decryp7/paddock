@@ -170,9 +170,12 @@ pub fn parse_deny(source: &str, text: &str) -> Measure {
     let mut summary_notes: Option<u64> = None;
     let mut last_error_log = String::new();
     for line in text.lines().filter(|l| l.trim_start().starts_with('{')) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
+        let v = match serde_json::from_str::<Value>(line) {
+            Ok(v) => v,
             // A line that may be an advisory and cannot be read: the run is not measured (decision 268).
-            return Measure::NotMeasured(format!("cargo deny printed a JSON line that cannot be read: {}", line.trim()).into());
+            Err(e) => {
+                return Measure::NotMeasured(format!("cargo deny printed a JSON line that cannot be read: {} ({e})", line.trim()).into());
+            }
         };
         let fields = v.get("fields");
         match v.get("type").and_then(Value::as_str) {
@@ -351,8 +354,9 @@ fn npm_was_not_reached(answer: &Value) -> bool {
 
 /// `npm audit --json` (npm 7 and later), the advisories at `level` or above.
 pub fn parse_npm(source: &str, text: &str, level: &str) -> Measure {
-    let Ok(v) = serde_json::from_str::<Value>(text) else {
-        return Measure::NotMeasured(format!("npm audit printed no JSON ({})", last_lines(text)).into());
+    let v = match serde_json::from_str::<Value>(text) {
+        Ok(v) => v,
+        Err(e) => return Measure::NotMeasured(format!("npm audit printed no JSON ({}): {e}", last_lines(text)).into()),
     };
     if let Some(e) = v.get("error") {
         let named = [e.get("summary"), e.get("code"), v.get("message")];

@@ -1,0 +1,135 @@
+2026-12-29T07:05:01.2742044Z ::group::Runner Information
+2026-12-29T07:05:01.2742106Z Job: app
+2026-12-29T07:05:01.2742150Z ::group::Inputs
+2026-12-29T07:05:01.2742252Z ::group::Operating System
+2026-12-29T07:05:01.2878713Z ::group::Starting job container
+2026-12-29T07:05:02.6568564Z ::group::Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-29T07:05:02.7926201Z ::group::Getting Git version info
+2026-12-29T07:05:02.8046715Z ::group::Initializing the repository
+2026-12-29T07:05:02.8131572Z ::group::Disabling automatic garbage collection
+2026-12-29T07:05:02.8161247Z ::group::Setting up auth
+2026-12-29T07:05:02.8930835Z ::group::Fetching the repository
+2026-12-29T07:05:03.1966466Z ::group::Determining the checkout info
+2026-12-29T07:05:03.1968190Z ::group::Setting up sparse checkout
+2026-12-29T07:05:03.2014791Z ::group::Checking out the ref
+2026-12-29T07:05:10.1595378Z ::group::Removing auth
+2026-12-29T07:05:14.3895172Z ::group::Run ./.gitea/actions/git-private
+2026-12-29T07:05:14.4600787Z ::group::Run ./.gitea/actions/build-jobs
+2026-12-29T07:05:14.4755745Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-29T07:05:14.4919326Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" probe
+2026-12-29T07:05:14.6362043Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-12-29T07:05:15.3325490Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" store-restore "eb9f5a70206f956863b63740b045fe7b174b66a2"
+2026-12-29T07:05:15.5256700Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" verify "true" "dev-tool-v1-Linux-X64-eb9f5a70206f956863b63740b045fe7b174b66a2"
+2026-12-29T07:05:16.2190571Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" summary "hit" "false" "" "true" "dev-tool-v1-Linux-X64-eb9f5a70206f956863b63740b045fe7b174b66a2"
+2026-12-29T07:05:16.4407772Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/build-jobs/../../../dev" ci build-jobs "$SPLIT"
+2026-12-29T07:05:16.8364383Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-29T07:05:16.8469667Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-29T07:05:17.0009077Z ::group::Run ./.gitea/actions/setup-rust
+2026-12-29T07:05:17.0163562Z ::group::Run set -euo pipefail
+2026-12-29T07:05:17.2637019Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-29T07:05:17.3064511Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev" ci build-jobs
+2026-12-29T07:05:17.7293032Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-12-29T07:05:18.1318936Z ::group::Run if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "/workspace/***/paddock/.gitea/actions/setup-rust/../../../dev"); fi
+2026-12-29T07:05:18.4753466Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3): the
+2026-12-29T07:05:29.5622162Z ::group::Run ./.gitea/actions/node-caches
+2026-12-29T07:05:29.5899791Z ::group::Run case "$REF" in
+2026-12-29T07:05:29.7318672Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-12-29T07:05:29.8075723Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/node-caches/../../../dev" ci node-caches --angular-dir "$ANGULAR_DIR" --name "$NAME"
+2026-12-29T07:05:30.1805961Z ::group::Run # probe-quiet: no node answers `none`, which the cache key records
+2026-12-29T07:05:30.4548518Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-29T07:05:33.3778081Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-12-29T07:05:34.0116999Z ::group::Run # One reader of the cache steps' outputs (ADR 0115): exact, partial or miss from cache-hit and cache-matched-key. The save is
+2026-12-29T07:05:34.5261629Z ::group::Run ./dev ci step --name "Install" --kind setup -- npm ci
+2026-12-29T07:05:58.1107651Z ::group::Run ./.gitea/actions/app-gates
+2026-12-29T07:05:58.1659489Z ::group::Run ./dev ci run "$APP" checks
+2026-12-29T07:05:58.3828809Z ::group::git fetch --no-tags --depth=1 origin '+refs/tags/pitwall-v*:refs/tags/pitwall-v*'
+2026-12-29T07:05:59.5035787Z ::group::node conformance/bin/paddock-conformance.mjs --app pitwall --root apps/pitwall --only C13,C85 --paddock .
+2026-12-29T07:05:59.7067895Z ::group::node --test scripts/ci/*.test.mjs docs/diagrams/src/*.test.mjs
+2026-12-29T07:06:11.4769709Z ::group::node scripts/ci/check-icons.mjs
+2026-12-29T07:06:11.5967813Z ::group::bash scripts/ci/privacy-check.sh
+2026-12-29T07:06:11.8103104Z ::group::Run taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32
+2026-12-29T07:06:11.9177887Z ::group::Run bail() {
+2026-12-29T07:06:13.4758775Z ::group::Run bash "/workspace/***/paddock/.gitea/actions/app-gates/../../../scripts/notices.sh" "$APP" --check
+2026-12-29T07:07:29.3912663Z ::group::Run ./dev ci run "$APP" rustChecks
+2026-12-29T07:07:29.7175021Z ::group::cargo llvm-cov clean --workspace
+2026-12-29T07:07:30.1894383Z ::group::cargo llvm-cov nextest -p pitwall-core --profile ci --no-report
+2026-12-29T07:07:31.2287886Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2026-12-29T07:08:04.3592711Z [32;1m    Starting[0m [1m327[0m tests across [1m1[0m binary
+2026-12-29T07:08:05.4670522Z [32;1m     Summary[0m [   1.108s] [1m327[0m tests run: [1m327[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-29T07:08:05.4976885Z ::group::../../dev coverage-profiles target/llvm-cov-target
+2026-12-29T07:08:06.4140675Z ::group::cargo llvm-cov report -p pitwall-core --failure-mode all --summary-only --fail-under-lines 99
+2026-12-29T07:08:07.3795861Z ::group::TZ=Pacific/Auckland cargo nextest run -p pitwall-core -p pitwall-server --profile ci
+2026-12-29T07:08:08.3838634Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2026-12-29T07:09:17.4470441Z [32;1m    Starting[0m [1m605[0m tests across [1m5[0m binaries
+2026-12-29T07:09:21.0382514Z [32;1m     Summary[0m [   3.591s] [1m605[0m tests run: [1m605[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-29T07:09:21.1185948Z ::group::Run set -uo pipefail
+2026-12-29T07:09:21.3215528Z nextest-args: apps/pitwall: no build flags
+2026-12-29T07:09:21.3225207Z ::group::cargo fmt --all --check
+2026-12-29T07:09:28.5072314Z ::group::cargo clippy --workspace --all-targets -- -D warnings
+2026-12-29T07:09:31.9159638Z run: Clippy waited 3 s for room; other waiting steps are not seen: this runner's settings name no folder for its jobs in DEVKIT_RUN_DIR
+2026-12-29T07:09:33.8989659Z [1m[92m   Compiling[0m proc-macro2 v1.0.107
+2026-12-29T07:10:49.2004161Z ::group::cargo nextest run --workspace --exclude pitwall-app --profile ci
+2026-12-29T07:10:51.3340756Z [1m[92m   Compiling[0m tokio v1.54.1
+2026-12-29T07:11:10.2895139Z [32;1m    Starting[0m [1m670[0m tests across [1m10[0m binaries
+2026-12-29T07:11:16.0611369Z [32;1m     Summary[0m [   5.772s] [1m670[0m tests run: [1m670[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-29T07:11:16.1405929Z ::group::cargo nextest run -p pitwall-app --profile ci --no-tests=pass
+2026-12-29T07:11:17.8957861Z [1m[92m   Compiling[0m serde_core v1.0.230
+2026-12-29T07:13:02.4860902Z [32;1m    Starting[0m [1m242[0m tests across [1m4[0m binaries
+2026-12-29T07:13:08.4647355Z [32;1m     Summary[0m [   5.979s] [1m242[0m tests run: [1m242[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-29T07:13:09.8960429Z ::group::cargo deny --all-features --workspace check --hide-inclusion-graph licenses bans sources
+2026-12-29T07:13:12.7754633Z ::group::Run ./dev ci run "$APP" ui
+2026-12-29T07:13:13.0601485Z ::group::npm run build -w ui
+2026-12-29T07:14:04.9486508Z ::group::../../../dev audit npm
+2026-12-29T07:14:14.3541206Z ::group::npx ng build
+2026-12-29T07:14:38.4856704Z ::group::npm run check:index
+2026-12-29T07:14:38.7041784Z ::group::npx ng test --watch=false
+2026-12-29T07:15:02.0050023Z [1m[30m[46m RUN [49m[39m[22m [36mv5.0.5 [39m[90m/workspace/***/paddock/apps/pitwall/app[39m
+2026-12-29T07:15:54.3741439Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/tray/status-pill.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 348[2mms[22m[39m
+2026-12-29T07:15:55.6306752Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/window-control.spec.ts [2m([22m[2m16 tests[22m[2m)[22m[33m 331[2mms[22m[39m
+2026-12-29T07:15:56.6869589Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/quit/quit-dialog.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 595[2mms[22m[39m
+2026-12-29T07:15:56.8148373Z  [32m✓[39m [30m[43m app [49m[39m src/app/shell/contributions.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 138[2mms[22m[39m
+2026-12-29T07:15:57.0047620Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/requests/requests.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 279[2mms[22m[39m
+2026-12-29T07:15:57.1920834Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/live.store.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 207[2mms[22m[39m
+2026-12-29T07:15:57.2069221Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/apps/apps.store.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 511[2mms[22m[39m
+2026-12-29T07:15:57.2194728Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/tauri-backend.spec.ts [2m([22m[2m124 tests[22m[2m)[22m[33m 2244[2mms[22m[39m
+2026-12-29T07:15:57.3106699Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/updates/updates.store.spec.ts [2m([22m[2m17 tests[22m[2m)[22m[33m 508[2mms[22m[39m
+2026-12-29T07:15:57.3566572Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/quit/quit-flow.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 504[2mms[22m[39m
+2026-12-29T07:15:57.3607362Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/jobs.spec.ts [2m([22m[2m18 tests[22m[2m)[22m[33m 351[2mms[22m[39m
+2026-12-29T07:15:57.5428194Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/playground/chat-backend.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 42[2mms[22m[39m
+2026-12-29T07:15:57.5767855Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/models/models.store.spec.ts [2m([22m[2m18 tests[22m[2m)[22m[33m 337[2mms[22m[39m
+2026-12-29T07:15:57.5974685Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/models/presets.store.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 480[2mms[22m[39m
+2026-12-29T07:15:57.7095775Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/tray/tray-widgets.store.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 681[2mms[22m[39m
+2026-12-29T07:15:57.8444067Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/dashboard/pairing-card.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 936[2mms[22m[39m
+2026-12-29T07:15:58.0025399Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/service/service.store.spec.ts [2m([22m[2m24 tests[22m[2m)[22m[33m 517[2mms[22m[39m
+2026-12-29T07:15:58.0049513Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/service/service-consent.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 1269[2mms[22m[39m
+2026-12-29T07:15:58.0377550Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/settings/settings.store.spec.ts [2m([22m[2m39 tests[22m[2m)[22m[33m 523[2mms[22m[39m
+2026-12-29T07:15:58.2661395Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/updates/update-banner.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[33m 1050[2mms[22m[39m
+2026-12-29T07:15:58.3045740Z  [32m✓[39m [30m[43m app [49m[39m src/app/shell/main-window.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 475[2mms[22m[39m
+2026-12-29T07:15:58.6860578Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/apps/app-dialogs.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 1649[2mms[22m[39m
+2026-12-29T07:15:58.8717936Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/apps/permissions-editor.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 1940[2mms[22m[39m
+2026-12-29T07:15:59.0391352Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/playground/playground-chat.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 1993[2mms[22m[39m
+2026-12-29T07:15:59.7377409Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/models/slots-panel.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[33m 2686[2mms[22m[39m
+2026-12-29T07:16:00.3828521Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/engines/engine-pins.spec.ts [2m([22m[2m12 tests[22m[2m)[22m[33m 2856[2mms[22m[39m
+2026-12-29T07:16:01.2034602Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/engines/engines.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[33m 3955[2mms[22m[39m
+2026-12-29T07:16:04.7024837Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/apps/apps-page.spec.ts [2m([22m[2m19 tests[22m[2m)[22m[33m 6678[2mms[22m[39m
+2026-12-29T07:16:06.0871358Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/models/models-page.spec.ts [2m([22m[2m21 tests[22m[2m)[22m[33m 7965[2mms[22m[39m
+2026-12-29T07:16:06.4628836Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/models/presets-tab.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 9120[2mms[22m[39m
+2026-12-29T07:16:08.7047428Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/settings/settings-page.spec.ts [2m([22m[2m38 tests[22m[2m)[22m[33m 11334[2mms[22m[39m
+2026-12-29T07:16:08.7162946Z [2m Test Files [22m [1m[32m31 passed[39m[22m[90m (31)[39m
+2026-12-29T07:16:13.3520423Z ::group::Run echo "::notice::$APP: browser tests removed 23 December (decision 938): this run does not test the UI in a browser"
+2026-12-29T07:16:13.5758672Z ::group::Run ./.gitea/actions/sccache-stats
+2026-12-29T07:16:13.5928835Z ::group::Run # Without sccache there are no statistics, so no tool is fetched or built for it.
+2026-12-29T07:16:16.3129770Z ::group::Run # The slot holder is detached with its pipes cleared, so a lost lane reaches the job only here. It never fails the job: the
+2026-12-29T07:16:16.5627983Z ::group::Run ./.gitea/actions/job-isolation
+2026-12-29T07:16:16.5808702Z ::group::Run # Nothing to isolate in a Linux container (its slot is the container), so no tool is fetched or built for it.
+2026-12-29T07:16:16.7042231Z ::group::Run ./.gitea/actions/job-record
+2026-12-29T07:16:16.7163059Z ::group::Run # The dev tool is restored by the job's own earlier steps (every graded job keeps the dev-tool-cache convention, ci_job_model).
+2026-12-29T07:16:16.9546040Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-29T07:16:18.2179033Z ::group::Run root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
+2026-12-29T07:16:18.8464654Z ::group::Run ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+2026-12-29T07:16:21.2400564Z Success - Post Angular build cache
+2026-12-29T07:16:21.6324141Z Success - Post npm download cache
+2026-12-29T07:16:21.6835915Z Success - Post ./.gitea/actions/node-caches
+2026-12-29T07:16:22.0838124Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-29T07:16:22.0839758Z Cleaning up container for job app pitwall (ubuntu-latest)
+2026-12-29T07:16:31.7669950Z Job succeeded

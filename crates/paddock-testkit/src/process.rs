@@ -32,7 +32,8 @@
 //! **captured** `PATH` (with the captured `PATHEXT` on Windows), except `cargo`, `rustc` and `rustup`, which start through the
 //! toolchain links (`cargo` is the cargo that runs the tests: `CARGO`, else the toolchain's own from `rustc --print sysroot`),
 //! never rustup's proxy, which puts all of `$CARGO_HOME/bin` in front of its child's PATH. [`TestCommand::path_first`] and `env("PATH", ..)` change only the child's own lookups, never which program
-//! starts: to start a stand-in, name it by its path.
+//! starts: to start a stand-in, name it by its path. A folder of fronts ([`paddock_env::fronts`]) is passed over: a front finds its real
+//! tool on the `PATH` of its caller, and the curated one may not have it.
 //!
 //! A child [`TestCommand::spawn`] starts is a [`TestChild`], which ends that child through its handle when it drops. What the child
 //! starts below it is not the testkit's to end (it has no `paddock_proc`): start the command through
@@ -47,6 +48,14 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::Arc;
 
 use crate::ambient::{Ambient, ambient};
+
+/// The number of a process that surely doesn't run: 2147483647. That of a process that has ended is no substitute: Windows gives it to
+/// somebody else a moment later (CI run 13247).
+///
+/// macOS counts to 99,999, and Linux to 4,194,304 at most. Windows gives out multiples of 4, and this is none. Should it leave out the last
+/// two bits when it looks a number up, it looks for 2147483644, which would need over 500 million numbers in use. Each system answers here as
+/// for a process that is gone: "no such process" (Unix), "invalid parameter" (Windows, where that means the same).
+pub const NOBODY: u32 = i32::MAX.unsigned_abs();
 
 /// Variables copied from the test process when it has them: the toolchain cargo and rustup need to find themselves, and what
 /// Windows needs to start any program. Nothing ambient (no tokens, proxies, `CI`, `GITHUB_*`, `PADDOCK_*`, user variables), except
@@ -101,7 +110,7 @@ const FIXED: &[(&str, &str)] = &[
 ];
 
 /// The private global git config: no background maintenance or gc, a test identity, every folder trusted (see the module), and LF
-/// checkouts whatever the machine's git converts to (ER-61; [`crate::git_fixture::LF_CONFIG`] for the repositories a fixture makes).
+/// checkouts whatever the machine's git converts to (ER-61; [`crate::git_fixture::REPO_CONFIG`] for the repositories a fixture makes).
 /// A fixture that names its own file in `GIT_CONFIG_GLOBAL` hides this one, so it starts its file with this text: without it each
 /// `git commit` leaves a background maintenance behind that holds the folder it ran in.
 pub const GITCONFIG: &str = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[user]\n\tname = Paddock Test\n\temail = test@example.invalid\n[safe]\n\tdirectory = *\n[core]\n\tautocrlf = false\n\teol = lf\n";
@@ -294,21 +303,13 @@ impl TestCommand {
         }
         // With every folder trusted, git must not look for a repository above the temp root (CVE-2022-24765: a `.git` another user
         // planted in a shared `/tmp`); a repository a test made below it is still found.
-        let vars: [(&str, PathBuf); 12] = [
+        let vars = [
             ("GIT_CEILING_DIRECTORIES", machine.temp_dir.clone()),
-            ("HOME", home.clone()),
-            ("USERPROFILE", home.clone()),
-            ("APPDATA", home.join("AppData/Roaming")),
-            ("LOCALAPPDATA", home.join("AppData/Local")),
-            ("XDG_CONFIG_HOME", home.join(".config")),
-            ("XDG_DATA_HOME", home.join(".local/share")),
-            ("XDG_CACHE_HOME", home.join(".cache")),
-            ("XDG_STATE_HOME", home.join(".local/state")),
             ("TMPDIR", tmp.clone()),
             ("TEMP", tmp.clone()),
             ("TMP", tmp),
         ];
-        for (k, v) in vars {
+        for (k, v) in crate::env::home_vars(&home).into_iter().chain(vars) {
             // Every folder the redirection names exists (except the ceiling, the machine's temp root): Windows resolves a known
             // folder (`SHGetKnownFolderPath`, which the `directories` and `dirs` crates call with no flags) through this environment
             // and fails for an absent folder unless `KF_FLAG_DONT_VERIFY` is passed, so a child that asks for its config folder
@@ -1314,6 +1315,19 @@ fn count_look() {
     LOOKS.with(|c| c.set(c.get() + 1));
 }
 
+/// Whether a program found in `dir` is a front, which finds the real one on its caller's `PATH` only. The child has a shorter one, so the
+/// search goes on. A folder of which that is not known counts as one, and is said.
+fn holds_fronts(dir: &Path) -> bool {
+    count_look();
+    paddock_env::fronts::are_in(dir).unwrap_or_else(|why| {
+        log_once(&format!(
+            "TestCommand: passes over {}: whether its programs are fronts is not known: {why}",
+            dir.display()
+        ));
+        true
+    })
+}
+
 /// [`resolve`] on `machine`'s `PATH` and `PATHEXT`.
 pub(crate) fn resolve_on(program: &OsStr, machine: &Ambient) -> OsString {
     resolve(program, machine.path.as_deref(), machine.var("PATHEXT"))
@@ -1384,6 +1398,9 @@ pub(crate) fn resolve_all(
                 let candidate = dir.join(&name);
                 count_look();
                 if finds_file(&candidate) {
+                    if holds_fronts(&dir) {
+                        break;
+                    }
                     out[i] = Some(candidate.into_os_string());
                     break;
                 }

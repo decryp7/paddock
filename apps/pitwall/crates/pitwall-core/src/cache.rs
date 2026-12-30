@@ -21,7 +21,7 @@ use std::sync::{Mutex, MutexGuard};
 /// A cache key: SHA-256 of the fingerprint and the canonical request.
 pub type Key = [u8; 32];
 
-/// What the response cache did for a request (`X-Pitwall-Cache`, `CacheOutcome` in `api.types.ts`).
+/// What the response cache did for a request (`X-Pitwall-Cache`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Outcome {
@@ -232,7 +232,7 @@ impl Expiry {
     }
 }
 
-/// One cache as the UI shows it (`CacheKindInfo` in `api.types.ts`).
+/// One cache as the UI shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KindInfo {
@@ -256,7 +256,7 @@ pub struct KindInfo {
     pub disk_error: Option<String>,
 }
 
-/// Both caches (`CacheInfo` in `api.types.ts`).
+/// Both caches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Info {
@@ -272,7 +272,7 @@ pub struct Info {
     pub next_sweep_at: Millis,
 }
 
-/// What the UI asks to clear (`CacheClearScope` in `api.types.ts`).
+/// What the UI asks to clear.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ClearRequest {
@@ -321,7 +321,7 @@ pub struct Limits {
 /// Most entries one sweep pass removes, so a pass stays short.
 pub const SWEEP_BATCH: u64 = 5000;
 
-/// What a cache holds now (`CacheKindInfo` in `api.types.ts`).
+/// What a cache holds now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KindStats {

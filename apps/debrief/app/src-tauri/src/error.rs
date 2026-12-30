@@ -1,5 +1,5 @@
 //! The one error every command rejects with (ADR 0016): [`CmdError`] `{ code, message, retryable, field?,
-//! line?, hint?, detail? }`, camelCase on the wire and mirrored as `CmdError` in api.types.ts. The UI shows
+//! line?, hint?, detail? }`, camelCase on the wire. The UI shows
 //! `message` (and `hint`, the next step), and reacts to `code` and `retryable`, never to the text.
 //!
 //! Domain errors keep their own types inside the shell and the libraries (`debrief_ai::Error`,
@@ -10,7 +10,6 @@ use serde::Serialize;
 
 /// What kind of failure an error is (camelCase on the wire). One list for every command, so a code means
 /// the same everywhere; domain codes (the AI's, profiling's, the updater's) are part of it.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ErrorCode {
@@ -98,7 +97,6 @@ impl ErrorCode {
 }
 
 /// The error of every command.
-#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "CmdErrorDto"))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CmdError {
@@ -109,30 +107,24 @@ pub struct CmdError {
     pub retryable: bool,
     /// The request field the error is about (a form highlights it).
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub field: Option<String>,
     /// The 1-based line of a text the error is about (a profile, a query).
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub line: Option<usize>,
     /// What to do next, for the user.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub hint: Option<String>,
     /// Technical detail (shown on demand, logged).
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub detail: Option<String>,
     /// The service failure this error is a symptom of (`health:store`): the engine reports that once through service
     /// health, so the UI does not show it again as an error of the request. (A one-byte enum: the error stays small.)
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub cause: Option<ServiceCause>,
 }
 
 /// A service whose outage an error is a symptom of; serialised as the notification cause key (`health:<service>`). One per service of
 /// [`crate::health`]; set on an error only while that service is not working (see [`CmdError::in_outage_of`]).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ServiceCause {
     #[serde(rename = "health:store")]

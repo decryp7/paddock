@@ -53,11 +53,10 @@ pub fn scan(text: &str, test_file: bool) -> Vec<Site> {
         if prod.trim().is_empty() || !raw.contains("\"PADDOCK_") {
             continue;
         }
-        let code: Vec<char> = m.chars().collect();
         for c in LITERAL.captures_iter(raw) {
-            let at = raw[..c.get(0).map_or(0, |g| g.start())].chars().count();
+            let at = c.get(0).map_or(0, |g| g.start());
             // A literal inside a comment is blanked by the mask: only a quote the mask kept is code.
-            if code.get(at) == Some(&'"') {
+            if m.as_bytes().get(at) == Some(&b'"') {
                 sites.push(Site {
                     line: i + 1,
                     name: c[1].to_string(),

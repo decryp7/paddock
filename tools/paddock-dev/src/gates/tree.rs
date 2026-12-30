@@ -7,8 +7,12 @@ use std::collections::BTreeMap;
 pub trait Tree {
     /// Every path (slash separated, from the repository root), sorted.
     fn files(&self) -> &[String];
-    /// The text of a file; `None` when it is missing or not UTF-8.
+    /// The text of a file; `None` when it is missing, or when it cannot be read ([`Tree::unread`] then names it).
     fn read(&self, path: &str) -> Option<String>;
+    /// The files that [`Tree::read`] could not read so far, each with why.
+    fn unread(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 /// An in-memory tree (tests).

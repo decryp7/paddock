@@ -99,8 +99,7 @@ pub fn scan(text: &str, test_file: bool) -> Vec<Site> {
             let Some(at) = line.find(r.path) else { continue };
             // A name inside a literal the mask kept as code: its opening quote survives in the masked line, a comment's does not.
             let Some(open) = line[..at].rfind('"') else { continue };
-            let open_char = line[..open].chars().count();
-            if code[i].chars().nth(open_char) != Some('"') {
+            if code[i].as_bytes().get(open) != Some(&b'"') {
                 continue;
             }
             if INCLUDE.is_match(code[i]) {

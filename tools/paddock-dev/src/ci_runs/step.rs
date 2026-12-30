@@ -46,6 +46,11 @@ pub struct StepArgs {
     /// measured). Without it a step of the kind test only names them.
     #[arg(long)]
     pub must_look: bool,
+    /// As --must-look, but this test (its name as nextest prints it inside the package) may say that it could not look, and why the machine
+    /// can't show what it checks. The step then passes whatever reason the test gives: the page of the run is what shows a new one. When it
+    /// doesn't say so, a note names it, so that it can leave the list. May be given more than once.
+    #[arg(long, value_name = "TEST=WHY", value_parser = looks::MayNot::read)]
+    pub may_not_look: Vec<looks::MayNot>,
     /// The system refuses the command what the rights of a file forbid, also where the job is root on Linux, which else may read and write every
     /// file. The tests of a lost right need it. The files stay root's. For a user, and on another system, it changes nothing.
     #[arg(long)]
@@ -53,6 +58,13 @@ pub struct StepArgs {
     /// The command and its arguments, as they are: no shell reads them.
     #[arg(last = true, required = true)]
     pub command: Vec<String>,
+}
+
+impl StepArgs {
+    /// Whether a success counts only when the tests looked.
+    fn must(&self) -> bool {
+        self.must_look || !self.may_not_look.is_empty()
+    }
 }
 
 /// Whether the steps of a job with this role wait for room. A run that goes first (a landing's, rule 54's) does not: it holds a runner
@@ -88,6 +100,7 @@ impl Recorder {
             Err(why) => {
                 launch::say(&format!("this step is not recorded: {why}"));
                 // Also where the records are read, when the job says where that is.
+                // conformance: dropped-error — it doesn't, and the line above has said why there is no record
                 if let (Ok(temp), Ok(trace)) = (var(get, "RUNNER_TEMP"), trace(get)) {
                     let folder = Path::new(&temp).join(super::job_record::ARTIFACT_PREFIX);
                     if let Err(why) = launch::not_recorded(&folder, &trace, step, &why, &secrets()) {
@@ -294,6 +307,7 @@ fn measured(files: Vec<(Asked, PathBuf)>, sum: impl Fn(&Path) -> Sum + Send + 's
     });
     let got = gather(files.len(), || {
         // clock: matter — checksums must not hold the job; one that is missing is said
+        // conformance: dropped-error — "it was not read in time" below is this error
         answers.recv_timeout(until.saturating_duration_since(Instant::now())).ok()
     });
     let mut out = Vec::new();
@@ -315,6 +329,7 @@ fn measured(files: Vec<(Asked, PathBuf)>, sum: impl Fn(&Path) -> Sum + Send + 's
             });
             continue;
         };
+        // conformance: dropped-error — said above
         let answer = answer.and_then(Result::ok);
         out.push(Made::File {
             file: name,
@@ -341,12 +356,13 @@ pub fn asking(kind: Work, get: &dyn Fn(&str) -> Option<String>, phase: &mut dyn 
         kind: if in_job { Work::Test } else { kind },
         made: Vec::new(),
         must_look: false,
+        may_not_look: Vec::new(),
         obey_file_rights: false,
         command: Vec::new(),
     };
     let looks = Looks::of(&asked, get).unwrap_or_else(|why| {
         // It gives a code only to a step that must look.
-        looks::cannot_ask(&why, asked.must_look);
+        looks::cannot_ask(&why, asked.must());
         None
     });
     let code = phase(&|command| {
@@ -359,7 +375,7 @@ pub fn asking(kind: Work, get: &dyn Fn(&str) -> Option<String>, phase: &mut dyn 
 
 /// What no line of a record may hold: a step of a job is a process of its own, whose environment is the job's.
 fn secrets() -> Secrets {
-    Secrets::of(paddock_env::vars())
+    Secrets::of_process()
 }
 
 /// What the job's environment says of the run: its commit, and what it is for when nobody said so (a landing, a trial, the nightly).
@@ -413,8 +429,8 @@ fn tree_key(root: &Path, title: &Title, argv: &[String], dir: &Path) -> Option<R
 
 /// `dev ci step`: the exit code of the command, whatever became of its record.
 pub fn run(args: &StepArgs) -> i32 {
-    let get = |name: &str| std::env::var(name).ok();
-    let dir = std::env::current_dir().unwrap_or_default();
+    let get = crate::process_env::var;
+    let dir = crate::log_text::or_warn(std::env::current_dir(), "the folder of this step is not known").unwrap_or_default();
     let held = |argv: &[String]| {
         if args.obey_file_rights {
             crate::child_env::obeying_file_rights(argv)
@@ -426,7 +442,7 @@ pub fn run(args: &StepArgs) -> i32 {
     let title = Title::given(args.name.as_deref());
     let looks = match Looks::of(args, &get) {
         Ok(looks) => looks,
-        Err(why) => match looks::cannot_ask(&why, args.must_look) {
+        Err(why) => match looks::cannot_ask(&why, args.must()) {
             Some(code) => return code,
             None => None,
         },
@@ -439,17 +455,9 @@ pub fn run(args: &StepArgs) -> i32 {
         command
     };
     let after = |code| looks.as_ref().map_or(code, |looks| looks.after(code));
-    // Without a record this process becomes the command, and nobody is left to read which tests could not look: only a step that needs the
-    // answer waits for it.
-    let unrecorded = |command| {
-        if args.must_look {
-            after(waited(command, &program))
-        } else {
-            bare(command, &program)
-        }
-    };
+    let unrecorded = |command, told| unrecorded(command, &program, told, args.must(), &after);
     let Some(recorder) = Recorder::here(&get, crate::ci_run::find_root(&dir).as_deref(), title.as_str()) else {
-        return unrecorded(command(&args.command));
+        return unrecorded(command(&args.command), None);
     };
     let told = Told::listen();
     let stopped = Cell::new(None);
@@ -477,13 +485,29 @@ pub fn run(args: &StepArgs) -> i32 {
         }
         Err(NotRun::Unrecorded(step, why)) => {
             launch::say(&format!("this step is not recorded: {why}"));
-            unrecorded(step.command)
+            unrecorded(step.command, Some(told))
         }
         Err(NotRun::NoStart(code, why)) => {
             launch::say(&why);
             code
         }
     }
+}
+
+/// Runs a command that has no record. This process becomes it, and nobody is left to read which tests could not look: only a step that needs
+/// the answer (`must_look`) waits for the command, and `after` turns its code into the step's.
+#[cfg_attr(not(unix), expect(unused_variables, reason = "only a Unix process can become its command"))]
+fn unrecorded(command: Command, program: &str, told: Option<Told>, must_look: bool, after: &dyn Fn(i32) -> i32) -> i32 {
+    // One that came while the record was tried: the command has not started, so it never does.
+    if let Some(signal) = told.as_ref().and_then(Told::next) {
+        Told::end_by(signal);
+        return paddock_run::exit::SIGNAL + signal;
+    }
+    #[cfg(unix)]
+    if !must_look {
+        return bare(command, program);
+    }
+    after(waited(command, program, &told.unwrap_or_else(Told::listen)))
 }
 
 /// The code a shell reports for how a step ended; a step that the judge ended is hung, whatever its command left behind.
@@ -498,7 +522,7 @@ fn code_of(ended: &Ended) -> i32 {
 fn command_of(argv: &[String]) -> Command {
     let (program, args) = argv.split_first().map_or(("", argv), |(p, a)| (p.as_str(), a));
     let found = cfg!(windows).then(|| {
-        let env = |name: &str| std::env::var(name).ok();
+        let env = crate::process_env::var;
         let extensions = crate::pathfind::extensions(env("PATHEXT").as_deref());
         let bare = Path::new(program).extension().is_none() && !program.contains(['/', '\\']);
         bare.then(|| crate::pathfind::find_program(&env("PATH")?, program, true, &extensions))?
@@ -521,17 +545,28 @@ fn bare(mut command: Command, program: &str) -> i32 {
     code
 }
 
-/// See the Unix version. Windows cannot replace a process.
-#[cfg(windows)]
-fn bare(command: Command, program: &str) -> i32 {
-    waited(command, program)
-}
-
-/// Runs the command with nothing around it, and waits for its end. On Windows a Ctrl+C, which reaches both, is left to the command.
-fn waited(mut command: Command, program: &str) -> i32 {
-    #[cfg(windows)]
-    let _told = Told::listen();
-    match command.status() {
+/// Runs the command with nothing around it, and waits for its end. A stop is passed on to it, and then ends this process too; on Windows a
+/// Ctrl+C reaches both and is left to the command. Windows can't replace a process, so there this is the way of every step without a record.
+fn waited(mut command: Command, program: &str, told: &Told) -> i32 {
+    let mut stopped = None;
+    let ended = command.spawn().and_then(|mut child| {
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            if let Some(signal) = told.next()
+                && cfg!(unix)
+            {
+                stopped = stopped.or(Some(signal));
+                pass_on(&child, signal);
+            }
+            std::thread::sleep(launch::TURN);
+        }
+    });
+    if let Some(signal) = stopped {
+        Told::end_by(signal);
+    }
+    match ended {
         Ok(status) => paddock_run::exit::describe_status(Some(status)).0,
         Err(e) => {
             let (code, why) = launch::no_start(program, &e);
@@ -541,11 +576,74 @@ fn waited(mut command: Command, program: &str) -> i32 {
     }
 }
 
+/// Passes `signal` on to a child that was not waited for yet, so that its number is still its own.
+fn pass_on(child: &std::process::Child, signal: i32) {
+    let reached = paddock_proc::ProcessId::of(child.id()).is_some_and(|id| paddock_proc::pass_on(id, signal).root);
+    if !reached {
+        launch::say(&format!("the stop {signal} did not reach the command of this step"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::role::Role;
     use super::*;
     use std::time::Duration;
+
+    /// The file that the command of [`unrecorded_child`] writes; set for that process alone.
+    #[cfg(unix)]
+    const RAN: &str = "PADDOCK_STEP_CHILD_RAN";
+    /// Set when it stops itself before the command starts.
+    #[cfg(unix)]
+    const STOPPED: &str = "PADDOCK_STEP_CHILD_STOPPED";
+    /// Set when its step has to look.
+    #[cfg(unix)]
+    const LOOKS: &str = "PADDOCK_STEP_CHILD_LOOKS";
+
+    /// The child half of `a_step_stopped_before_it_starts_never_starts`: a process of its own, so the stop it raises reaches nobody else.
+    #[cfg(unix)]
+    #[test]
+    fn unrecorded_child() {
+        let Ok(ran) = std::env::var(RAN) else {
+            return;
+        };
+        let told = Told::listen();
+        if std::env::var_os(STOPPED).is_some() {
+            // In this process alone, and it has come before this returns.
+            signal_hook::low_level::raise(signal_hook::consts::SIGTERM).unwrap();
+        }
+        let command = command_of(&["sh", "-c", "echo ran > \"$0\"", &ran].map(String::from));
+        let code = unrecorded(command, "sh", Some(told), std::env::var_os(LOOKS).is_some(), &|code| code);
+        std::process::exit(code);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_step_stopped_before_it_starts_never_starts() {
+        use std::os::unix::process::ExitStatusExt;
+        for (looks, stopped) in [(false, false), (false, true), (true, false), (true, true)] {
+            let folder = tempfile::tempdir().unwrap();
+            let ran = folder.path().join("ran");
+            let mut child = crate::test_sleeper::this_test_alone_as_a_command("ci_runs::step::tests::unrecorded_child");
+            child.env(RAN, &ran);
+            if looks {
+                child.env(LOOKS, "1");
+            }
+            if stopped {
+                child.env(STOPPED, "1");
+            }
+            let out = child.output().unwrap();
+            let when = format!("looks {looks}, stopped {stopped}: {out:?}");
+            let written = std::fs::read_to_string(&ran).map_err(|e| e.kind());
+            let wanted = if stopped {
+                Err(std::io::ErrorKind::NotFound)
+            } else {
+                Ok("ran\n".into())
+            };
+            assert_eq!(written, wanted, "{when}");
+            assert_eq!(out.status.signal(), stopped.then_some(signal_hook::consts::SIGTERM), "{when}");
+        }
+    }
 
     /// What its command left behind can look like a success; the step was hung.
     #[test]
@@ -612,11 +710,12 @@ mod tests {
         )
         .unwrap();
         let temp = dir.path().to_string_lossy().into_owned();
+        let home = paddock_testkit::home_env(&dir.path().join("home"));
         let get = move |name: &str| match name {
             "RUNNER_TEMP" => Some(temp.clone()),
             "GITHUB_RUN_ID" => Some("3".to_string()),
             "GITHUB_JOB" => Some("parts".to_string()),
-            _ => None,
+            _ => home.get(name).cloned(),
         };
         let mut recorder = Recorder::of(&get, Some(&root)).unwrap().unwrap();
         recorder.run = None;

@@ -14,9 +14,11 @@ use crate::ci_host::prune;
 #[cfg(all(test, unix))]
 use crate::env_health::folders::LOCK_FILES;
 use crate::env_health::folders::hold_locks;
+use crate::look::listing;
 use crate::safe_remove;
 #[cfg(all(test, unix))]
 use paddock_env::held_lock::{HeldLock, Mode};
+use paddock_env::{There, there};
 use std::collections::HashMap;
 #[cfg(all(test, unix))]
 use std::fs::OpenOptions;
@@ -31,6 +33,9 @@ pub const STALE: Duration = Duration::from_secs(3 * 24 * 3600);
 
 /// The cap of one kept folder, in GiB. The largest part that is not incremental state measured on 2026-11-19 was 6.7 GiB (Dyno:
 /// 17.8 GiB in all, 11.1 GiB incremental); 20 leaves about three times that, so the cap removes only runaway growth.
+///
+/// The CI jobs' folders lose what nobody uses instead (`ci_isolation/unused.rs`, roadmap 1879). Here the cap stays until that delete is
+/// switched on in CI: these folders need a lock for their whole use first.
 pub const CAP_GB: u64 = 20;
 
 /// The pass runs at most this often (the time of the last one is in [`STAMP`]): the folders grow by days, and a pass walks every
@@ -43,28 +48,47 @@ const STAMP: &str = ".last-prune";
 
 /// Whether a pass ran less than [`MIN_INTERVAL`] before `now` (an unreadable or future stamp counts as no pass).
 fn pruned_recently(targets: &Path, now: SystemTime) -> bool {
-    let last = std::fs::read_to_string(targets.join(STAMP))
-        .ok()
+    let last = crate::look::text(&targets.join(STAMP))
         .and_then(|t| t.trim().parse::<u64>().ok())
         .map(|s| SystemTime::UNIX_EPOCH + Duration::from_secs(s));
     last.and_then(|l| now.duration_since(l).ok()).is_some_and(|age| age < MIN_INTERVAL)
 }
 
+/// Says that `path` was not looked into, so nothing in it goes.
+fn stays(out: &mut dyn Write, path: &Path, why: &std::io::Error) {
+    let line = format!(
+        "::warning::kept build folder: {} stays, it cannot be looked at: {why}",
+        path.display()
+    );
+    paddock_cli::note(out, &line);
+}
+
 /// Prunes every kept folder under `targets` (see the module), at most once per [`MIN_INTERVAL`]. Messages go to `out`, one line
 /// each; nothing here fails a push.
 pub fn prune_all(env: &HashMap<String, String>, targets: &Path, now: SystemTime, out: &mut dyn Write) {
-    let Ok(entries) = std::fs::read_dir(targets) else { return };
+    let entries = match there(listing(targets)) {
+        There::Yes(entries) => entries,
+        There::No => return,
+        There::NotKnown(e) => return stays(out, targets, &e),
+    };
     if pruned_recently(targets, now) {
         return;
     }
     if let Ok(since) = now.duration_since(SystemTime::UNIX_EPOCH) {
-        let _ = std::fs::write(targets.join(STAMP), since.as_secs().to_string());
+        let stamped = std::fs::write(targets.join(STAMP), since.as_secs().to_string());
+        crate::log_text::or_warn(
+            stamped,
+            "kept build folders: when they were last looked at is not kept, so the next push looks again",
+        );
     }
-    let mut folders: Vec<PathBuf> = entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| e.path())
-        .collect();
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for e in entries {
+        match e.file_type() {
+            Ok(kind) if kind.is_dir() => folders.push(e.path()),
+            Ok(_) => {}
+            Err(why) => stays(out, &e.path(), &why),
+        }
+    }
     folders.sort();
     for ws in folders {
         prune_one(env, &ws, now, CAP_GB, out);
@@ -76,46 +100,69 @@ pub fn prune_one(env: &HashMap<String, String>, ws: &Path, now: SystemTime, cap:
     let _held = match hold_locks(ws) {
         Ok(held) => held,
         Err(busy) => {
-            let _ = writeln!(out, "kept build folder {} is in use ({}); not pruned this time", ws.display(), busy);
+            paddock_cli::note(
+                out,
+                &format!("kept build folder {} is in use ({}); not pruned this time", ws.display(), busy),
+            );
             return;
         }
     };
     let home = env.get("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
     let mut removed = 0usize;
-    for inc in prune::incremental_folders(ws) {
-        let Ok(crates) = std::fs::read_dir(&inc) else { continue };
-        for c in crates.flatten() {
-            let old = c
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|m| now.duration_since(m).ok())
-                .is_some_and(|age| age > STALE);
-            if !old {
+    let (caches, unread) = prune::incremental_folders(ws);
+    for why in unread {
+        paddock_cli::note(
+            out,
+            &format!("::warning::kept build folder: {why}, so an incremental folder in it stays"),
+        );
+    }
+    for inc in caches {
+        let crates = match there(listing(&inc)) {
+            There::Yes(crates) => crates,
+            There::No => continue,
+            There::NotKnown(e) => {
+                stays(out, &inc, &e);
+                continue;
+            }
+        };
+        for c in crates {
+            let written = match there(c.metadata().and_then(|m| m.modified())) {
+                There::Yes(written) => written,
+                There::No => continue,
+                There::NotKnown(e) => {
+                    stays(out, &c.path(), &e);
+                    continue;
+                }
+            };
+            if !now.duration_since(written).is_ok_and(|age| age > STALE) {
                 continue;
             }
             match safe_remove::remove_under(&inc, &c.path(), home.as_deref()) {
                 Ok(true) => removed += 1,
                 Ok(false) => {}
                 Err(e) => {
-                    let _ = writeln!(out, "::warning::kept build folder: could not remove {}: {e}", c.path().display());
+                    paddock_cli::note(
+                        out,
+                        &format!("::warning::kept build folder: could not remove {}: {e}", c.path().display()),
+                    );
                 }
             }
         }
     }
     if removed > 0 {
-        let _ = writeln!(
+        paddock_cli::note(
             out,
-            "kept build folder {}: removed {removed} incremental folder(s) not written for {} days",
-            ws.display(),
-            STALE.as_secs() / 86_400
+            &format!(
+                "kept build folder {}: removed {removed} incremental folder(s) not written for {} days",
+                ws.display(),
+                STALE.as_secs() / 86_400
+            ),
         );
     }
     if let Err(e) = prune::cap_folder(env, ws, cap, out) {
-        let _ = writeln!(
+        paddock_cli::note(
             out,
-            "::warning::kept build folder {}: the cap could not remove it: {e}",
-            ws.display()
+            &format!("::warning::kept build folder {}: the cap could not remove it: {e}", ws.display()),
         );
     }
 }
@@ -244,5 +291,33 @@ mod tests {
         assert!(second.try_exists().unwrap(), "a pass 59 minutes after the last one does nothing");
         prune_all(&HashMap::new(), &targets, now + MIN_INTERVAL + Duration::from_secs(60), &mut out);
         assert!(!second.try_exists().unwrap(), "a pass an hour later runs again");
+    }
+
+    /// What cannot be looked at stays and is named, and the others go all the same.
+    #[test]
+    fn a_folder_that_cannot_be_looked_at_stays_and_never_keeps_the_others() {
+        if !paddock_testkit::file_rights_hold() {
+            paddock_testkit::not_measured!("this user may pass over the rights of a folder", "run it as another user");
+        }
+        let (d, ws) = kept();
+        let targets = d.path().join("ci/targets");
+        let age = STALE + Duration::from_secs(3600);
+        let old = crate_folder(&ws, "a-1", age);
+        let shut = ws.join("release/incremental");
+        std::fs::create_dir_all(shut.join("b-1")).unwrap();
+        let mut out = Vec::new();
+        {
+            let _rights = paddock_testkit::shut_folder(&shut, 0o300);
+            prune_one(&kb_env(), &ws, SystemTime::now(), 1_000_000, &mut out);
+        }
+        let said = String::from_utf8(std::mem::take(&mut out)).unwrap();
+        assert!(!old.try_exists().unwrap() && shut.join("b-1").try_exists().unwrap(), "{said}");
+        assert!(said.contains("release/incremental stays, it cannot be looked at"), "{said}");
+        {
+            let _rights = paddock_testkit::shut_folder(&targets, 0o300);
+            prune_all(&kb_env(), &targets, SystemTime::now(), &mut out);
+        }
+        let said = String::from_utf8(out).unwrap();
+        assert!(said.contains("ci/targets stays, it cannot be looked at"), "{said}");
     }
 }

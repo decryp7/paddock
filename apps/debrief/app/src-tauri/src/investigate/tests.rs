@@ -1,4 +1,4 @@
-//! The investigation commands through the real IPC path (`tauri::test`): known issues from knowledge files, the
+//! The investigation commands by their names: known issues from knowledge files, the
 //! incident summary with its notes, the AI commands without a model, and playbooks (library, runs, validation).
 
 use crate::test_support::{main_window, samples, test_app_with_commands, window};

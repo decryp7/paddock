@@ -1,5 +1,5 @@
 //! `./dev worktree ready`: a worktree is made ready in one step from one register (`docs/prerequisites.toml`), and a check never prepares
-//! anything (ADR NEW-worktree-ready, option B; user decision 263, 2026-12-04; ER-21, ER-45).
+//! anything (ADR 0134, option B; user decision 263, 2026-12-04; ER-21, ER-45).
 //!
 //! Before it, five places prepared a worktree each their own way: `worktree add` cloned `node_modules`, `sccache env` was run by hand,
 //! generators printed `setup` strings that said `npm ci`, `cargo xtask libduckdb` was run by hand, and `debrief test-setup` was the sixth.
@@ -7,7 +7,7 @@
 //! this module holds the one per-worktree lock, the real commands and the callers' entry points:
 //!
 //! - `worktree add` makes the eager entries ([`ready_note`]; a failure is a warning with the next step, never a failed `add`);
-//! - `merge sync-member` makes the eager entries and what the generators its change makes due `need` ([`crate::merge_check::sync_member`]);
+//! - the push gate makes the eager entries and what the generators its change makes due `need` ([`before_rows`]);
 //! - `./dev worktree ready [--needs <id>,...]` by hand.
 //!
 //! The lock is `<git dir of the worktree>/paddock-ready/ready.lock` (kernel file lock, [`std::fs::File::try_lock`]), held for a whole run so
@@ -15,6 +15,7 @@
 //! never taken while holding a cache's per-key lock (ER-43): a setup takes those inside its own process. Stamps (the content key of
 //! the last good setup) live beside it. Commands inherit the caller's environment (ER-47); a machine tool is checked and named, never
 //! installed (ER-14); nothing is written outside the worktree or a cache that has its own entry (ER-51).
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod before_rows;
 pub mod registry;
@@ -118,7 +119,7 @@ fn run_followed(cmd: std::process::Command, file: &Path, what: &str, stop: &Atom
     let ran = ran
         .map_err(|_| format!("{what}: the wait for it panicked"))?
         .map_err(|e| format!("cannot start {what}: {e}"))?;
-    let said = || crate::ci_tool::read_tail(file, 600).trim().to_string();
+    let said = || crate::ci_tool::tail_or_why(file, 600).trim().to_string();
     match ran.outcome {
         _ if ran.cancelled => Err(format!("{what} was {STOPPED}")),
         Outcome::Exited(s) if s.success() => Ok(()),
@@ -225,6 +226,7 @@ impl Host for Real<'_> {
     }
 
     fn stamp(&self, id: &str) -> Option<String> {
+        // conformance: dropped-error — without a stamp the setup counts as due and runs again
         std::fs::read_to_string(self.stamp_file(id)).ok().map(|t| t.trim().to_string())
     }
 
@@ -354,6 +356,7 @@ mod tests;
 /// have keys and no stamp): files an earlier commit's inputs made. Never runs a setup; a key that cannot be read counts as stale (ER-33).
 /// `land`'s slot switch removes these so `worktree ready` makes them again from the new commit instead of keeping them.
 pub fn stale_provides(root: &Path, reg: &Registry) -> Vec<String> {
+    // conformance: dropped-error — every one with keys then counts as stale and is made again
     let Ok(state) = state_dir(root) else {
         return reg
             .entries
@@ -373,6 +376,7 @@ pub fn stale_provides(root: &Path, reg: &Registry) -> Vec<String> {
         .filter(|e| !e.keys.is_empty())
         .filter(|e| {
             host.key_of(&e.keys)
+                // conformance: dropped-error — it then counts as stale and is made again
                 .ok()
                 .is_none_or(|k| host.stamp(&e.id).as_deref() != Some(k.as_str()))
         })

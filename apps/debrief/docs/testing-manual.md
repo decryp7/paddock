@@ -1,10 +1,11 @@
 # Manual tests
 
-Some behaviour depends on the operating system and cannot be tested in the browser build
-(Playwright and the mock backend) or with Tauri's mock runtime: the system tray, a second
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build from this source. The
+> steps below are written for the web version; they say what the GPUI version has to do as well.
+
+Some behaviour depends on the operating system and cannot be tested without a real desktop: the system tray, a second
 launch handing over to the running instance, OS file associations and desktop notifications.
-Run this checklist on each platform (Windows, macOS, Linux) before a release, against a
-release build (`cd app && npx tauri build`) or `cargo build -p debrief-app` plus `npm run start`.
+Run this checklist on each platform (Windows, macOS, Linux) before a release, against a release build.
 
 Write down the platform, build and anything that differs from the expected result.
 
@@ -185,71 +186,15 @@ Needs Edge, Chrome or Chromium (or the download in Settings ▸ Web browser) and
 | 89 | *Search the web for this error* and a link card's *Open*. | The pages open in your default browser, not in Debrief. |
 | 90 | Quit Debrief while a research is running. | No Chromium process remains. |
 
-## Smoke tests of the real app (WebdriverIO + tauri-driver)
-
-`app/e2e-tauri/` holds a few automated smoke tests of the real app: the Rust engine, the Tauri shell and the
-production UI build, no mock backend. WebdriverIO v9 (local runner, mocha) talks to `tauri-driver`, which starts
-`debrief-app` with `samples/serilog-clef` on its command line and forwards to the platform's WebDriver: Microsoft
-Edge WebDriver (`msedgedriver`) for WebView2 on Windows, `WebKitWebDriver` for WebKitGTK on Linux. macOS has no
-WKWebView driver, so they do not run there. One app session per spec file, in order; each test has a two-minute
-budget and waits for conditions (no sleeps):
-
-1. `01-start`: the main window shows with no crash/safe-mode banner and no `role=alert`; Help ▸ About Debrief shows the version from `tauri.conf.json`.
-2. `02-open-samples`: the samples import; the grid has rows, the status bar an event count, the timeline lanes.
-3. `03-query`: `level >= Error` narrows the grid to ERR/FTL rows; Clear restores the total.
-4. `04-settings-tools`: Settings switches the theme (and puts the user's theme back); View ▸ Tools ▸ Process Monitor opens the view.
-5. `05-quit`: File ▸ Close window ▸ Quit exits the process and removes `running.marker`; the next start shows no crash banner.
-
-Every spec ends with a clean quit (the config's `after` hook), so a later spec never starts after a "crash".
-
-CI's macOS leg of `real-app smoke` checks the debug `.app` (`scripts/ci/macos-verify-bundle.sh`) and starts its sidecars
-(`scripts/ci/macos-smoke.sh` with `SMOKE_LAUNCH=0`). The script's other half, launching the app and asking it to quit, needs a
-window server, which the CI Mac (a LaunchDaemon since ADR 0120, user decision 2026-11-25) does not have: run
-`bash scripts/ci/macos-smoke.sh <Debrief.app>` on a Mac with a login session for it.
-
-One-time setup:
-
-```sh
-cargo install tauri-driver --locked
-cd app && npm ci
-node e2e-tauri/scripts/fetch-msedgedriver.mjs   # Windows: msedgedriver matching the installed WebView2
-sudo apt-get install webkit2gtk-driver xvfb      # Linux
-```
-
-The Edge driver must match the WebView2 runtime version exactly. The script reads it from the registry
-(EdgeUpdate client `{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}`), downloads
-`https://msedgedriver.microsoft.com/<version>/edgedriver_win64.zip` into `app/e2e-tauri/.drivers/` and skips the
-download when that version is already there. Run it again after WebView2 updates (a mismatch fails the session
-with "session not created"); pass a version to pin one.
-
-Build and run (from `app/`):
-
-```sh
-npm run e2e:tauri:build      # sidecars (debrief-ai-worker, debrief-plugins, debrief-store-worker, with libduckdb) + tauri build --debug --no-bundle, in <target>/debug
-npm run e2e:tauri            # Windows
-xvfb-run -a npm run e2e:tauri   # Linux (CI also wraps it in dbus-run-session)
-```
-
-The binary is looked up in `$CARGO_TARGET_DIR/debug` (else `target/debug`); `DEBRIEF_E2E_APP`, `TAURI_DRIVER` and
-`DEBRIEF_E2E_NATIVE_DRIVER` override the binary, tauri-driver and the native driver. Don't run it while Debrief is open:
-the single-instance lock would hand the launch to the running app.
+## Starting a debug build for a test
 
 Debug-build overrides (read only when `debug_assertions` is on; release builds never look at them; a
 malformed value stops the app with exit code 2 naming the variable), see `app/src-tauri/src/dev_overrides.rs`:
 
-- `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`: merged into every window's WebView2 arguments through the API (wry's
-  defaults kept, `--disable-features` lists combined). msedgedriver uses it to turn on remote debugging; WebView2
-  ignores the variable itself for elevated hosts, so this is what lets the tests run from an elevated terminal
-  and on Windows CI runners.
-- `DEBRIEF_DATA_DIR=<absolute root>`: the app's data, config and log folders and the WebView2 user data folder
-  move under `<root>/data`, `/config`, `/logs` and `/local` (`app/src-tauri/src/app_dirs.rs`).
-- `DEBRIEF_OPEN_PATHS`: absolute paths (separated like `PATH`, at most 16) opened at start-up. msedgedriver turns
-  launch arguments into switches on Windows, so the samples path is passed this way there.
+- `DEBRIEF_DATA_DIR=<absolute root>`: the app's data, config and log folders move under
+  `<root>/data`, `/config`, `/logs` and `/local` (`app/src-tauri/src/app_dirs.rs`).
+- `DEBRIEF_OPEN_PATHS`: absolute paths (separated like `PATH`, at most 16) opened at start-up.
 
-Isolation: every run gets a fresh temporary folder as `DEBRIEF_DATA_DIR` (on Linux the XDG folders point into it
-too), removed when the run ends; `DEBRIEF_E2E_KEEP_DATA=1` keeps it for inspection. A failed test saves a screenshot
-and the page HTML to `app/e2e-tauri/.artifacts/`. The single-instance lock is not covered by `DEBRIEF_DATA_DIR`:
-close any running Debrief first.
+`DEBRIEF_DATA_DIR` doesn't cover the single-instance lock: close any running Debrief first.
 
-CI: the `tauri-smoke` job in `.gitea/workflows/debrief.yml (repo root)` runs this on `windows-latest` and `ubuntu-latest`;
-both legs are required, and failure artifacts are uploaded.
+The automatic smoke tests of the web version (`app/e2e-tauri/`) went with it; they are at commit `d4a3f7b985`.

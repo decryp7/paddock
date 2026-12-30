@@ -14,16 +14,19 @@
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
 use super::slot;
-use super::{CiState, Due, Faults, Front, Gates, Held, Merge, Numbering, Ports, RecordStart, Released, Rule54, preflight};
+use super::{CiState, Due, Faults, Front, Gates, Held, Merge, NoRun, Numbering, Ports, RecordStart, Released, Rule54, preflight};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::ci_tool::build_limits;
 use crate::git_ask;
 use crate::input_hash;
+use crate::roadmap::Cleared;
 use crate::wait::CurlHttp;
+use crate::worktree::git::Repo;
+use paddock_cli::Exit;
 use paddock_env::{There, there};
 use paddock_proc::waiting_lock::{LockWait, NamedLock};
-use paddock_proc::{Limits, Outcome as ProcOutcome, Sink, run_waited};
+use paddock_proc::{Limits, Outcome as ProcOutcome, RunError, Sink, Waited, run_waited};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -51,6 +54,8 @@ pub struct Real {
     front: Option<PathBuf>,
     /// The landing worktree of the branch being landed.
     worktree: Option<PathBuf>,
+    /// Main as the last [`Ports::fetch`] found it: what the branch is made ready for when its run is dispatched.
+    on_main: Option<String>,
     seq: u32,
     /// The log of the last child, named in its error.
     last_log: Option<PathBuf>,
@@ -66,6 +71,8 @@ pub struct Real {
     tree: Option<(String, PathBuf, String)>,
     /// No line on the console for a step ([`Real::quietly`]).
     quiet: bool,
+    /// Where a warning of a long step goes while the step runs: this console.
+    console: fn(&str),
 }
 
 /// A child's end: its exit code (`None` when we ended it, with the reason in `ended`) and its log.
@@ -87,6 +94,33 @@ impl Ran {
         std::fs::read(&self.log)
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .map_err(|e| format!("what it printed cannot be read: {}: {e}", self.log.display()))
+    }
+
+    /// How the step `name` ended. `Err` only when it never started.
+    fn of(name: &str, waited: Result<Waited, RunError>, log: PathBuf) -> Result<Ran, String> {
+        let (code, ended) = match waited {
+            Ok(waited) => (
+                match waited.outcome {
+                    ProcOutcome::Exited(s) => Some(s.code().unwrap_or(-1)),
+                    ProcOutcome::TimedOut | ProcOutcome::OutputCap => None,
+                },
+                waited
+                    .not_known
+                    .unwrap_or_else(|| "was ended, because it did not get on within its limits".to_string()),
+            ),
+            Err(e @ RunError::Wait(..)) => (None, format!("was started, and how it ended is not known: {e}")),
+            Err(e) => return Err(format!("{name} could not start: {e}")),
+        };
+        Ok(Ran { code, ended, log })
+    }
+
+    /// Whether a command that sends something may have sent it, although nobody can name the run: by its own exit code. One that did not come
+    /// to its own end (it was ended, it crashed) has none, and nobody knows how far it came.
+    fn perhaps_sent(&self) -> bool {
+        matches!(
+            self.code.and_then(Exit::of_code),
+            None | Some(Exit::PerhapsDone | Exit::Interrupted)
+        )
     }
 
     /// The end of what it printed, to show.
@@ -121,6 +155,19 @@ pub fn push_check_args(tree_tool: &str) -> Vec<String> {
     ["check", "--pre-push", "--set", "land", "--tree-tool", tree_tool]
         .map(String::from)
         .into()
+}
+
+/// The answer of [`Ports::merges_cleared`] outside a landing, for the roadmap.
+///
+/// # Errors
+/// Git could not say it.
+pub fn merges_cleared(repo: &Repo, asked: Cleared<'_>) -> Result<bool, String> {
+    let logs = tempfile::tempdir().map_err(|e| format!("no place for the logs: {e}"))?;
+    let tool = crate::tool_cache::self_exe().map_err(|e| format!("this tool cannot name its own binary: {e}"))?;
+    let names = (String::new(), String::new());
+    Real::new(repo.primary.clone(), Duration::MAX, logs.path().to_path_buf(), names, tool, None)
+        .quietly()
+        .merges_cleared(asked.at, asked.cleared, asked.main, asked.branch)
 }
 
 /// The two parents of `head` in the one line `git rev-list --parents -n 1 <head>` prints (`<head> <parent> <parent>`); `None` for a commit
@@ -200,15 +247,91 @@ pub fn push_check_detail(log: &str) -> String {
 }
 
 /// The run a successful `ci dispatch` printed (its last `run <id>` line).
-fn run_of(ran: &Ran) -> Option<u64> {
+fn run_of(ran: &Ran, what: &str) -> Result<u64, NoRun> {
+    let no = || NoRun {
+        why: ran.why(what),
+        perhaps_sent: ran.perhaps_sent(),
+    };
     if ran.code != Some(0) {
-        return None;
+        return Err(no());
     }
-    ran.whole()
-        .ok()?
-        .lines()
-        .rev()
-        .find_map(|l| l.trim().strip_prefix("run ").and_then(|n| n.trim().parse::<u64>().ok()))
+    let run = |l: &str| l.trim().strip_prefix("run ").and_then(|n| n.trim().parse::<u64>().ok());
+    let text = ran.whole().map_err(|why| NoRun { why, perhaps_sent: true })?;
+    // It ended well, so it was sent.
+    text.lines().rev().find_map(run).ok_or_else(|| NoRun {
+        perhaps_sent: true,
+        ..no()
+    })
+}
+
+/// How long a step may take.
+#[derive(Clone, Copy)]
+enum Time {
+    /// These limits.
+    Limits(Limits),
+    /// It waits on the server and is told this `--max`. It ends itself with its reason; its warnings are shown at once.
+    Told(Duration),
+}
+
+impl From<Limits> for Time {
+    fn from(limits: Limits) -> Time {
+        Time::Limits(limits)
+    }
+}
+
+impl Time {
+    fn limits(self) -> Limits {
+        match self {
+            Time::Limits(limits) => limits,
+            // clock: matter — the command's own `--max`, and time for it to say so
+            Time::Told(max) => Limits::new(max.saturating_add(Duration::from_secs(600))),
+        }
+    }
+
+    /// The `--max` that the command itself gets, so that it always is the first of the two to end.
+    fn told(self) -> Vec<String> {
+        match self {
+            Time::Limits(_) => Vec::new(),
+            Time::Told(max) => vec!["--max".into(), crate::wait::fmt_duration(max)],
+        }
+    }
+}
+
+/// Runs `run`, whose output goes to `log`, and shows each warning in it on this console at once: such a step can take hours.
+fn warned_of<T>(log: &Path, say: &(dyn Fn(&str) + Sync), run: impl FnOnce() -> T) -> T {
+    use std::io::Read as _;
+    let (ended, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            let (mut seen, mut file) = (super::Warnings::default(), None);
+            loop {
+                // An error of this channel is its end.
+                // clock: matter — how often the log is read; it ends nothing
+                let last = wait.recv_timeout(Duration::from_secs(1)) != Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+                if file.is_none() {
+                    // conformance: dropped-error — the step makes the file; who reads the whole log afterwards says what is wrong with it
+                    file = std::fs::File::open(log).ok();
+                }
+                let mut more = Vec::new();
+                if let Some(Err(e)) = file.as_mut().map(|f| f.read_to_end(&mut more)) {
+                    say(&format!(
+                        "::warning::{} cannot be read, so its warnings are not shown here: {e}",
+                        log.display()
+                    ));
+                    return;
+                }
+                for line in seen.in_piece(&String::from_utf8_lossy(&more)) {
+                    say(&line);
+                }
+                if last {
+                    return;
+                }
+            }
+        });
+        let out = run();
+        drop(ended);
+        out
+    })
 }
 
 /// The arguments of `ci fix-items` for a landing: the note outside every worktree (`--note`), never docs/lessons.md of the landing's
@@ -233,11 +356,10 @@ pub fn slug(branch: &str) -> String {
         .collect()
 }
 
-/// The remote refs a landed `branch` leaves, from `git ls-remote --heads` lines: the branch, its trials, its sync refs and its rule 54
+/// The remote refs a landed `branch` leaves, from `git ls-remote --heads` lines: the branch, its trial and its rule 54
 /// throwaways. Listed for the user's delete script; this tool never deletes a ref.
 pub fn leftover_refs(ls_remote: &str, branch: &str) -> Vec<String> {
     let exact = [format!("refs/heads/{branch}"), format!("refs/heads/trial/{branch}")];
-    let prefixes = [format!("refs/heads/sync/{branch}/"), format!("refs/heads/trial/sync/{branch}/")];
     // `throwaway/rule54-<slug>-<the tip's 9 hex digits>-<apps>` ([`crate::ci_runs::rule54::throwaway_ref`]): the digits tell this branch's
     // throwaways from those of a branch whose name only starts with this one.
     let throwaway = format!(
@@ -252,7 +374,7 @@ pub fn leftover_refs(ls_remote: &str, branch: &str) -> Vec<String> {
     let mut out: Vec<String> = ls_remote
         .lines()
         .filter_map(|l| l.split_whitespace().nth(1))
-        .filter(|r| exact.iter().any(|e| e == r) || prefixes.iter().any(|p| r.starts_with(p.as_str())) || is_throwaway(r))
+        .filter(|r| exact.iter().any(|e| e == r) || is_throwaway(r))
         .map(str::to_string)
         .collect();
     out.sort();
@@ -309,6 +431,7 @@ impl Real {
             tool,
             front,
             worktree: None,
+            on_main: None,
             slot: None,
             notes: Vec::new(),
             seq: 0,
@@ -317,6 +440,7 @@ impl Real {
             lock_wait: None,
             tree: None,
             quiet: false,
+            console: |line| eprintln!("land: {line}"),
         }
     }
 
@@ -325,6 +449,11 @@ impl Real {
     pub fn quietly(mut self) -> Real {
         self.quiet = true;
         self
+    }
+
+    /// The call that starts a run of this landing, or with `since` its failed-only round: both name the main that the branch was made ready for.
+    fn landing_run(&self, branch: &str, since: Option<u64>) -> Vec<String> {
+        super::dispatch_args(branch, self.on_main.as_deref(), since)
     }
 
     /// The one repository-wide lock of what reads or updates the remote's refs from this repository: the fetch of the landing thread and
@@ -351,6 +480,14 @@ impl Real {
         Ok(held)
     }
 
+    /// Puts the landing worktree back after `why`, so the next landing finds it clean. The answer is `why`, and what stayed if that failed too.
+    fn put_back(&mut self, step: &str, wt: &Path, why: String) -> String {
+        match self.git_ok(step, wt, &["reset", "--hard", "HEAD"]) {
+            Ok(_) => why,
+            Err(e) => format!("{why}; the landing worktree {} could not be put back either: {e}", wt.display()),
+        }
+    }
+
     /// Tells the slot a commit was made in it (the merge of main, the numbering, the growth release), so its next use knows it for land's own.
     fn note_commit(&mut self) {
         if let Some(s) = self.slot.as_mut() {
@@ -373,7 +510,11 @@ impl Real {
     /// Runs `program args` in `cwd`, its whole output into the next step log, within `limits`. Prompts are off (a fetch or push never
     /// waits on a password prompt); the environment is the caller's, so `GITEA_TOKEN` reaches the tool's own commands and never a
     /// command line.
-    fn child(&mut self, name: &str, program: &Path, args: &[&str], cwd: &Path, limits: Limits) -> Result<Ran, String> {
+    fn child(&mut self, name: &str, program: &Path, args: &[&str], cwd: &Path, time: impl Into<Time>) -> Result<Ran, String> {
+        let time = time.into();
+        let limits = time.limits();
+        let mut args: Vec<String> = args.iter().map(ToString::to_string).collect();
+        args.extend(time.told());
         self.seq += 1;
         std::fs::create_dir_all(&self.logs).map_err(|e| format!("{}: {e}", self.logs.display()))?;
         let log = self.logs.join(format!("{:02}-{name}.log", self.seq));
@@ -383,7 +524,7 @@ impl Real {
         } else {
             paddock_proc::command(program)
         };
-        cmd.args(args)
+        cmd.args(&args)
             .current_dir(cwd)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GCM_INTERACTIVE", "never")
@@ -407,16 +548,14 @@ impl Real {
                 log.display()
             );
         }
-        let waited = run_waited(cmd, limits, Sink::File(log.clone())).map_err(|e| format!("{name} could not start: {e}"))?;
-        self.last_log = Some(log.clone());
-        let code = match waited.outcome {
-            ProcOutcome::Exited(s) => Some(s.code().unwrap_or(-1)),
-            ProcOutcome::TimedOut | ProcOutcome::OutputCap => None,
+        let run = || run_waited(cmd, limits, Sink::File(log.clone()));
+        let waited = match time {
+            Time::Told(_) => warned_of(&log, &self.console, run),
+            Time::Limits(_) => run(),
         };
-        let ended = waited
-            .not_known
-            .unwrap_or_else(|| "was ended, because it did not get on within its limits".to_string());
-        Ok(Ran { code, ended, log })
+        let ran = Ran::of(name, waited, log)?;
+        self.last_log = Some(ran.log.clone());
+        Ok(ran)
     }
 
     fn git(&mut self, name: &str, cwd: &Path, args: &[&str], limits: Limits) -> Result<Ran, String> {
@@ -444,14 +583,14 @@ impl Real {
         crate::git::push_settled(&ran.why(what), reference, head, has)
     }
 
-    fn own(&mut self, name: &str, cwd: &Path, args: &[&str], limits: Limits) -> Result<Ran, String> {
+    fn own(&mut self, name: &str, cwd: &Path, args: &[&str], time: impl Into<Time>) -> Result<Ran, String> {
         let tool = self.tool.clone();
         self.used(format!(
             "this run's own tool (main's) {} ({})",
             input_hash::EMBEDDED.unwrap_or("of unknown hash"),
             tool.display()
         ));
-        self.child(name, &tool, args, cwd, limits)
+        self.child(name, &tool, args, cwd, time)
     }
 
     fn used(&mut self, what: String) {
@@ -497,9 +636,9 @@ impl Real {
     }
 
     /// Runs the merged tree's own tool (decision 766 a).
-    fn tree_run(&mut self, name: &str, cwd: &Path, args: &[&str], limits: Limits) -> Result<Ran, String> {
+    fn tree_run(&mut self, name: &str, cwd: &Path, args: &[&str], time: impl Into<Time>) -> Result<Ran, String> {
         let bin = self.tree_tool()?;
-        self.child(name, &bin, args, cwd, limits)
+        self.child(name, &bin, args, cwd, time)
     }
 
     fn rev(&mut self, rev: &str) -> Result<String, String> {
@@ -543,7 +682,13 @@ impl Real {
     /// The worktree root, through the worktree tool's own resolver (`paddock.worktreeRoot`, then its setting).
     fn worktree_root(&mut self) -> Result<PathBuf, String> {
         let repo = crate::worktree::git::Repo::discover(&self.root).map_err(|e| format!("the repository cannot be found: {e}"))?;
-        crate::worktree::ops::resolve_root(&repo, None, &|k| std::env::var(k).ok()).map_err(|e| e.text().to_string())
+        crate::worktree::ops::resolve_root(
+            crate::kept_names::For::Kept(crate::kept_names::Kept::LandSlotBuilds),
+            &repo,
+            None,
+            &crate::process_env::var,
+        )
+        .map_err(|e| e.text().to_string())
     }
 }
 
@@ -563,7 +708,9 @@ impl Ports for Real {
         let root = self.root.clone();
         let _remote = self.remote_lock()?;
         self.git_ok("fetch", &root, &["fetch", "--quiet", "origin"])?;
-        self.rev("refs/remotes/origin/main")
+        let main = self.rev("refs/remotes/origin/main")?;
+        self.on_main = Some(main.clone());
+        Ok(main)
     }
 
     fn head(&mut self, branch: &str) -> Result<String, String> {
@@ -718,7 +865,7 @@ impl Ports for Real {
     }
 
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String> {
-        use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran as GitRan};
+        use crate::merge_check::tool_merge::{self, MergeMaker, Merged, Ran as GitRan};
         let wt = self.wt()?.to_path_buf();
         // The one entry for a tool's merge (user decision 337): its message, the branch's own `Reverted:` answers read from the merge as
         // made, and the merge drivers of `.gitattributes`. The member trailer names origin/main, as the subject did for merges by hand.
@@ -732,18 +879,20 @@ impl Ports for Real {
             cmd.args(args).current_dir(&wt).env("GIT_TERMINAL_PROMPT", "0");
             let out = paddock_proc::run_bounded(cmd, limits).map_err(|e| format!("git could not run: {e}"))?;
             let note = format!("$ git {}\n{}{}\n", args.join(" "), out.stdout().shown(), out.stderr().shown());
-            // silent: the step log is a record; the answer goes back to the caller either way
-            let _ = std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|mut f| {
+            // The answer goes back to the caller either way.
+            let logged = std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|mut f| {
                 use std::io::Write;
                 f.write_all(note.as_bytes())
             });
+            if let Err(e) = logged {
+                eprintln!("::warning::land: the log {} cannot be written: {e}", log.display());
+            }
             Ok(GitRan::of(&out))
         };
         let mut maker = MergeMaker {
             drivers,
             git: run,
             member_sha: main.to_string(),
-            how: MessageArg::Inline,
             quiet: true,
         };
         eprintln!(
@@ -759,14 +908,12 @@ impl Ports for Real {
                 Ok(Merge::Made(head))
             }
             Merged::Refused(ran) => {
-                let conflicted = self
-                    .git_ok("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"])
-                    .unwrap_or_default();
+                let conflicted = self.git_ok("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"]);
                 // The merge is undone, so the worktree is left as it was: the queue goes on past a conflict (user decision 772 b), and
                 // the next landing uses this worktree again only when it is clean.
                 let aborted = self.git_ok("merge-abort", &wt, &["merge", "--abort"]);
                 let left = left_clean(self, &wt);
-                match (conflicted.is_empty(), aborted, left) {
+                match (conflicted, aborted, left) {
                     (_, Err(e), _) => Err(format!(
                         "git merge refused ({}) and `git merge --abort` failed: {e}; the landing worktree {} needs a look",
                         ran.err.trim(),
@@ -776,8 +923,15 @@ impl Ports for Real {
                         "the merge was aborted but the landing worktree {} is not clean: {e}",
                         wt.display()
                     )),
-                    (true, Ok(_), Ok(())) => Err(format!("git merge refused: {} (log {})", ran.err.trim(), log.display())),
-                    (false, Ok(_), Ok(())) => Ok(Merge::Conflict(conflicted.lines().collect::<Vec<_>>().join(", "))),
+                    (Err(e), Ok(_), Ok(())) => Err(format!(
+                        "git merge refused: {} (log {}); whether files conflict is not known: {e}",
+                        ran.err.trim(),
+                        log.display()
+                    )),
+                    (Ok(files), Ok(_), Ok(())) if files.is_empty() => {
+                        Err(format!("git merge refused: {} (log {})", ran.err.trim(), log.display()))
+                    }
+                    (Ok(files), Ok(_), Ok(())) => Ok(Merge::Conflict(files.lines().collect::<Vec<_>>().join(", "))),
                 }
             }
         }
@@ -841,10 +995,14 @@ impl Ports for Real {
 
     fn pass_record(&mut self, head: &str, main: &str) -> Result<Option<String>, String> {
         let root = self.root.clone();
-        let state = crate::git::state_dir(&root);
+        let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), &root);
         let Some(reuse) = crate::pre_push::known::reusable_rows(&root, &state, head, main, crate::pre_push::known::Scope::Land) else {
             return Ok(None);
         };
+        // A push judges a missing approval as a warning: only a record of the landing's own strictness stands for this check.
+        if reuse.stage != Some(paddock_approvals::Stage::Landing) {
+            return Ok(None);
+        }
         // A record is made by one tool's rows (it does not hold the tool's hash yet): a branch whose tool inputs differ from main's, the
         // tool's folder and the shared crates it lists, gets its push check. The hash is the one `./dev self hash` reports for a commit.
         let (theirs, ours) = (self.tool_hash_at(head)?, self.tool_hash_at(main)?);
@@ -878,11 +1036,7 @@ impl Ports for Real {
         drop(remote);
         let plan = match numbered {
             Ok((plan, _)) => plan,
-            Err(e) => {
-                // silent: the numbering's own error is returned; the tree is put back so the next landing finds it clean
-                let _ = self.git_ok("number-reset", &wt, &["reset", "--hard", "HEAD"]);
-                return Err(e);
-            }
+            Err(e) => return Err(self.put_back("number-reset", &wt, e)),
         };
         if plan.numbered.is_empty() {
             return Ok(Numbering {
@@ -907,11 +1061,7 @@ impl Ports for Real {
         };
         match finish(self) {
             Ok(h) => Ok(Numbering { head: h, assigned }),
-            Err(e) => {
-                // silent: the failure above is returned; the tree is put back so the next landing finds it clean
-                let _ = self.git_ok("number-reset", &wt, &["reset", "--hard", "HEAD"]);
-                Err(e)
-            }
+            Err(e) => Err(self.put_back("number-reset", &wt, e)),
         }
     }
 
@@ -940,7 +1090,7 @@ impl Ports for Real {
         if tree.growth.is_empty() {
             return Ok(nothing());
         }
-        let on_main = self.git_ok("main-gates", &wt, &["show", &format!("{main}:{register}")])?;
+        let on_main = crate::check::base_register::register_to_compare(&wt, main)?.unwrap_or_default();
         let main_records = paddock_approvals::parse_gates(&on_main)
             .map_err(|e| format!("{register} of {main}: {e}"))?
             .growth;
@@ -967,11 +1117,7 @@ impl Ports for Real {
         };
         match finish(self) {
             Ok(h) => Ok(Released { head: h, removed }),
-            Err(e) => {
-                // silent: the failure above is returned; the tree is put back so the next landing finds it clean
-                let _ = self.git_ok("release-reset", &wt, &["reset", "--hard", "HEAD"]);
-                Err(e)
-            }
+            Err(e) => Err(self.put_back("release-reset", &wt, e)),
         }
     }
 
@@ -1041,25 +1187,26 @@ impl Ports for Real {
         }
     }
 
-    fn dispatch(&mut self, branch: &str, _head: &str) -> Result<u64, String> {
+    fn dispatch(&mut self, branch: &str, _head: &str) -> Result<u64, NoRun> {
         // What the landing made in the slot so far is its own; a file that appears while CI runs is foreign.
         if let Some(s) = self.slot.as_mut() {
             s.record_untracked();
         }
         let wt = self.wt()?.to_path_buf();
-        let max = crate::wait::fmt_duration(self.max);
-        let args = super::dispatch_args(branch, &max, None);
+        let args = self.landing_run(branch, None);
         let ran = self.own(
             "dispatch",
             &wt,
             &args.iter().map(String::as_str).collect::<Vec<_>>(),
-            self.at_most(),
+            Time::Told(self.max),
         )?;
-        // The dispatch's output goes to its log file; the one warning that says the landing's base is old is also for this console.
-        for line in super::stale_base_lines(&ran.shown()) {
-            eprintln!("land: {line}");
-        }
-        run_of(&ran).ok_or_else(|| ran.why("ci dispatch"))
+        run_of(&ran, "ci dispatch")
+    }
+
+    fn cancel(&mut self, run: u64) -> Result<String, String> {
+        let token = self.client_token()?;
+        let sent = crate::ci_runs::cancel::cancel_run(&mut CurlHttp, &self.server, &self.repo, &token, run)?;
+        Ok(sent.line())
     }
 
     fn wait_budget(&self) -> Duration {
@@ -1074,16 +1221,14 @@ impl Ports for Real {
 
     fn wait(&mut self, run: u64, budget: Duration) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
-        let max = crate::wait::fmt_duration(budget);
         let ran = self.own(
             &format!("wait-{run}"),
             &wt,
-            &["wait", "--ci-run", &run.to_string(), "--max", &max],
-            // clock: matter — the wait's own `--max`, and time for it to say so
-            Limits::new(budget + Duration::from_secs(120)),
+            &["wait", "--ci-run", &run.to_string()],
+            Time::Told(budget),
         )?;
         // A run that ended red ends the wait non-zero too: it ended, and the verdict reader judges it.
-        if ran.whole().is_ok_and(|text| text.contains(&format!("run {run} finished:"))) {
+        if ran.whole()?.contains(&format!("run {run} finished:")) {
             let args = ["runs", "log", &run.to_string(), "--warnings"];
             // clock: matter — the landing goes on without the warnings; they are only shown
             let said = self.own(&format!("warnings-{run}"), &wt, &args, Limits::new(WARNINGS_MOST));
@@ -1106,7 +1251,7 @@ impl Ports for Real {
         let mut http = CurlHttp;
         let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
         // The failed-first guard's own reading of the branch's runs (ER-22): a round is due when it would refuse a full run.
-        let runs = dispatch_guards::read_train(&mut client, "ci.yml", branch)?;
+        let runs = dispatch_guards::read_runs(&mut client, "ci.yml", branch)?;
         match dispatch_guards::failed_first(&runs, head, "ci.yml", branch) {
             dispatch_guards::Finding::Refuse { .. } => Ok(dispatch_guards::red_chain(&runs).map(|(full, newest_red)| Due {
                 run: newest_red,
@@ -1124,16 +1269,20 @@ impl Ports for Real {
         Ok(held.is_some())
     }
 
-    fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, String> {
+    fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, NoRun> {
         // What the landing made in the slot so far is its own; a file that appears while CI runs is foreign.
         if let Some(s) = self.slot.as_mut() {
             s.record_untracked();
         }
         let wt = self.wt()?.to_path_buf();
-        let max = crate::wait::fmt_duration(self.max);
-        let args = super::dispatch_args(branch, &max, Some(since));
-        let ran = self.own("round", &wt, &args.iter().map(String::as_str).collect::<Vec<_>>(), self.at_most())?;
-        run_of(&ran).ok_or_else(|| ran.why("ci dispatch (failed-only round)"))
+        let args = self.landing_run(branch, Some(since));
+        let ran = self.own(
+            "round",
+            &wt,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            Time::Told(self.max),
+        )?;
+        run_of(&ran, "ci dispatch (failed-only round)")
     }
 
     fn run_green(&mut self, run: u64) -> Result<bool, String> {
@@ -1189,9 +1338,9 @@ impl Ports for Real {
 
     fn rerun(&mut self, run: u64) -> Result<(), String> {
         let token = self.client_token()?;
-        let mut http = CurlHttp;
+        let mut begun = crate::wait::begin(self.max);
         let (attempt, alone) = {
-            let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
+            let mut client = Client::new(&mut begun.http, &self.server, &self.repo, &token);
             let info = client.run(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
             let read = rule54::read_run(&mut client, run)?;
             // A job whose own state or runner was at fault is rerun alone (Gitea's per-job rerun), as `ci rule54` does.
@@ -1201,7 +1350,17 @@ impl Ports for Real {
             };
             (info.run_attempt, alone)
         };
-        rule54::rerun_failed_jobs(&mut http, &self.server, &self.repo, &token, run, attempt, alone)
+        rule54::rerun_failed_jobs(
+            &mut begun.http,
+            &self.server,
+            &self.repo,
+            &token,
+            run,
+            attempt,
+            alone,
+            &mut begun.clock,
+            begun.until,
+        )
     }
 
     fn rule54_gates(&mut self, branch: &str, _head: &str, run: u64) -> Result<Gates, String> {
@@ -1222,6 +1381,7 @@ impl Ports for Real {
             .rev()
             .find_map(|l| {
                 serde_json::from_str::<serde_json::Value>(l.trim())
+                    // conformance: dropped-error — the other lines are no JSON; without a line that is, the error below shows what there was
                     .ok()
                     .filter(serde_json::Value::is_object)
             })
@@ -1243,18 +1403,11 @@ impl Ports for Real {
             Err(e) => return Rule54::NotMeasured(e),
         };
         let train = format!("origin/{branch}");
-        let max = crate::wait::fmt_duration(self.max);
         let flag = match gates {
             Gates::On => "--gates",
             Gates::Off => "--no-gates",
         };
-        let ran = match self.tree_run(
-            "rule54",
-            &wt,
-            &["ci", "rule54", "--train", &train, "--max", &max, flag],
-            // clock: matter — the command's own `--max`, and time for it to say so
-            Limits::new(self.max + Duration::from_secs(600)),
-        ) {
+        let ran = match self.tree_run("rule54", &wt, &["ci", "rule54", "--train", &train, flag], Time::Told(self.max)) {
             Ok(r) => r,
             Err(e) => return Rule54::NotMeasured(e),
         };
@@ -1276,6 +1429,7 @@ impl Ports for Real {
         match ran.code {
             Some(0) => Rule54::Held(summary),
             Some(5) => Rule54::Red(summary),
+            _ if ran.perhaps_sent() => Rule54::PerhapsSent(summary),
             _ => Rule54::NotMeasured(summary),
         }
     }
@@ -1344,9 +1498,9 @@ impl Ports for Real {
     }
 
     fn front_there(&self) -> Option<PathBuf> {
-        // Where that cannot be looked at, the landing tries it and says why it did not go.
         self.front
             .clone()
+            // conformance: dropped-error — then the landing tries it, and says why it did not go
             .filter(|dir| paddock_run::front::is_installed(dir).unwrap_or(true))
     }
 
@@ -1437,11 +1591,17 @@ impl Ports for Real {
     }
 
     fn tool_hash_at(&mut self, rev: &str) -> Result<String, String> {
-        let env = |k: &str| std::env::var(k).ok();
-        let vars: Vec<(String, String)> = crate::process_env::vars().collect();
-        input_hash::compute_at(&input_hash::Real, &env, &vars, &self.root, "tools/paddock-dev", rev)
-            .map(|h| h.hash)
-            .map_err(|e| format!("the hash of the tool at {rev} could not be computed: {}", e.text()))
+        let vars = crate::process_env::env_pairs();
+        input_hash::compute_at(
+            &input_hash::Real,
+            &crate::process_env::env_text,
+            &vars,
+            &self.root,
+            "tools/paddock-dev",
+            rev,
+        )
+        .map(|h| h.hash)
+        .map_err(|e| format!("the hash of the tool at {rev} could not be computed: {}", e.text()))
     }
 
     fn leftover_worktree(&mut self) -> Option<String> {
@@ -1495,7 +1655,9 @@ pub const RETENTION: crate::pre_push::exec::Retention = crate::pre_push::exec::R
 
 /// Where a run's step logs and events go: `<state>/land/<run id>/`.
 pub fn run_folder(root: &Path, id: &str) -> PathBuf {
-    crate::git::state_dir(root).join("land").join(id)
+    crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), root)
+        .join("land")
+        .join(id)
 }
 
 /// Claims this run's folder (its owner file holds this process's pid, so no prune takes it while it runs) and prunes the folders beyond
@@ -1537,7 +1699,69 @@ mod tests {
         let gone = d.path().join("gone.log");
         assert!(ran(Some(0), &gone).whole().unwrap_err().contains("gone.log"));
         assert!(ran(Some(0), &gone).shown().contains("cannot be read"));
-        assert_eq!(run_of(&ran(Some(0), &gone)), None);
+        assert!(run_of(&ran(Some(0), &gone), "ci dispatch").unwrap_err().why.contains("gone.log"));
+        std::fs::write(&log, "run 7\n").unwrap();
+        assert_eq!(run_of(&ran(Some(0), &log), "ci dispatch"), Ok(7));
+        assert!(
+            run_of(&ran(Some(1), &log), "ci dispatch").is_err(),
+            "a dispatch that ended badly has started no run to wait for"
+        );
+        // Whether it may have been sent all the same: by the command's own word, or because it had none.
+        let perhaps = |code, text: &str| {
+            std::fs::write(&log, text).unwrap();
+            run_of(&ran(code, &log), "ci dispatch").unwrap_err().perhaps_sent
+        };
+        for surely_not in [1, 2, 3, 4, 5, 6, 7] {
+            assert!(!perhaps(Some(surely_not), "::error::dispatch: not dispatched\n"), "{surely_not}");
+        }
+        let says_so = crate::ci_runs::dispatch::perhaps_sent("no run").exit.code();
+        assert!(perhaps(Some(says_so), "whatever the words are\n"));
+        assert!(perhaps(Some(101), "it panicked\n") && perhaps(Some(-1), "a signal\n") && perhaps(Some(130), "Ctrl+C\n"));
+        assert!(perhaps(None, "dispatch: waiting\n"), "it was ended");
+        assert!(perhaps(Some(0), "dispatched\n"), "it ended well, without a run");
+        assert!(
+            run_of(&ran(Some(0), &gone), "ci dispatch").unwrap_err().perhaps_sent,
+            "it was sent, and nobody can read the run"
+        );
+    }
+
+    /// Only a program that never started has surely done nothing.
+    #[test]
+    fn an_error_after_the_start_is_not_a_start_that_failed() {
+        let broken = || std::io::Error::other("broken");
+        let of = |e| Ran::of("dispatch", Err(e), "x.log".into());
+        let e = of(RunError::Spawn("tool".into(), broken())).err().unwrap();
+        assert!(e.contains("dispatch could not start"), "{e}");
+        let ran = of(RunError::Wait("tool".into(), broken())).unwrap();
+        assert!(ran.perhaps_sent() && ran.ended.contains("was started"), "{}", ran.ended);
+    }
+
+    /// A warning is on the console while the step still runs, not hours later.
+    #[test]
+    fn a_warning_of_a_step_is_shown_while_the_step_runs() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("01-dispatch.log");
+        let shown = std::sync::Mutex::new(Vec::new());
+        let say = |line: &str| shown.lock().unwrap().push(line.to_string());
+        let out = warned_of(&log, &say, || {
+            std::fs::write(&log, "dispatched\n::warning::wait: the run is late\n").unwrap();
+            paddock_testkit::wait::wait_until("the warning", || !shown.lock().unwrap().is_empty());
+            7
+        });
+        assert_eq!(out, 7);
+        assert_eq!(*shown.lock().unwrap(), ["::warning::wait: the run is late"]);
+        // One that comes with the end is shown too.
+        warned_of(&log, &say, || std::fs::write(&log, "::warning::last\n").unwrap());
+        assert_eq!(shown.lock().unwrap().last().unwrap(), "::warning::last");
+    }
+
+    #[test]
+    fn a_step_with_a_max_of_its_own_gets_time_to_say_why_it_ended() {
+        let most = |t: Time| t.limits().timeout;
+        let told = Time::Told(Duration::from_secs(3600));
+        assert!(most(told) > Duration::from_secs(3600));
+        assert_eq!(told.told(), ["--max", "1h"]);
+        assert_eq!(most(Limits::new(Duration::from_secs(9)).into()), Duration::from_secs(9));
     }
 
     /// `main` with `a.txt` changed after the branch `fix/x` (which changed `b.txt`) and `fix/y` (which changed `a.txt` the other way)
@@ -1582,6 +1806,61 @@ mod tests {
         );
         r.worktree = Some(dir.to_path_buf());
         r
+    }
+
+    /// What the tool is really started with: the main that the branch was made ready for in both, and the red run in a failed-only round.
+    #[cfg(unix)]
+    #[test]
+    fn the_two_starts_of_a_run_hand_the_tool_their_main_and_the_red_run() {
+        let (d, beside) = (repo(), tempfile::tempdir().unwrap());
+        let mut p = ports_at(d.path(), &beside.path().join("logs"));
+        p.tool = beside.path().join("tool");
+        let asked = beside.path().join("asked");
+        let text = format!("#!/bin/sh\necho \"$*\" >> '{}'\necho 'run 7'\n", asked.display());
+        paddock_testkit::exe::write_program(&p.tool, text).unwrap();
+        p.on_main = Some("abc1234".into());
+        assert_eq!(p.dispatch("fix/x", "head"), Ok(7));
+        assert_eq!(p.dispatch_round("fix/x", "head", 41), Ok(7));
+        assert!(p.wait(7, Duration::from_secs(60)).is_err(), "it says nothing of an end");
+        p.tree = Some((git_in(d.path(), &["rev-parse", "HEAD"]), p.tool.clone(), "hash".into()));
+        assert!(matches!(p.rule54("fix/x", "head", Gates::On), Rule54::Held(_)));
+        let start = "ci dispatch ci.yml --ref fix/x --landing --main abc1234";
+        let said = std::fs::read_to_string(&asked).unwrap();
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                format!("{start} --max 2m"),
+                format!("{start} --input since_run=41 --max 2m"),
+                "wait --ci-run 7 --max 1m".into(),
+                "ci rule54 --train origin/fix/x --gates --max 2m".into()
+            ]
+        );
+        // What rule 54's own exit code says.
+        for (code, perhaps) in [(6, false), (8, true)] {
+            paddock_testkit::exe::write_program(&p.tool, format!("#!/bin/sh\necho 'dyno: not measured: x'\nexit {code}\n")).unwrap();
+            let said = p.rule54("fix/x", "head", Gates::On);
+            assert_eq!(matches!(said, Rule54::PerhapsSent(_)), perhaps, "{said:?}");
+            assert_eq!(matches!(said, Rule54::NotMeasured(_)), !perhaps, "{said:?}");
+        }
+    }
+
+    /// The dispatch, the wait and rule 54 can take hours: what they warn of comes to the console of the landing. A short step's doesn't.
+    #[cfg(unix)]
+    #[test]
+    fn a_long_step_warns_on_the_landings_console() {
+        static SHOWN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let mut p = ports_at(d.path(), logs.path());
+        p.console = |line| SHOWN.lock().unwrap().push(line.to_string());
+        p.tool = logs.path().join("tool");
+        paddock_testkit::exe::write_program(&p.tool, "#!/bin/sh\necho \"::warning::$1: late\"\n").unwrap();
+        let (tool, cwd) = (p.tool.clone(), d.path().to_path_buf());
+        p.child("short", &tool, &["short"], &cwd, build_limits()).unwrap();
+        p.child("long", &tool, &["long"], &cwd, Time::Told(Duration::from_secs(60)))
+            .unwrap();
+        assert_eq!(*SHOWN.lock().unwrap(), ["::warning::long: late"]);
     }
 
     #[test]
@@ -1974,6 +2253,10 @@ mod tests {
             "",
             "the merge was undone"
         );
+        // Which files conflict is not known: git reads the file order only when it shows a difference.
+        git_in(dir, &["config", "diff.orderFile", "no-such-file"]);
+        let why = p.merge_main("fix/y", &main).unwrap_err();
+        assert!(why.contains("whether files conflict is not known"), "{why}");
     }
 
     /// Decision 811 through the real path: a landing tree whose register carries a record that main carries too, and one of its own.
@@ -2028,6 +2311,22 @@ mod tests {
             (got.head.as_str(), 0),
             "nothing more to remove"
         );
+        // Main's register got broken, and the branch repairs it: what the one before it had is used up.
+        let commit = |text: &str| {
+            std::fs::write(dir.join("docs/gates.toml"), text).unwrap();
+            git_in(dir, &["commit", "-qam", "chore: the register"]);
+            git_in(dir, &["rev-parse", "HEAD"])
+        };
+        let broken = commit("[[");
+        let repaired = commit(&register(&[("C139", "bb"), ("C1", "cc")]));
+        let got = p.release_growth("fix/x", &broken, &repaired).unwrap();
+        assert_eq!(got.removed, vec![("C139".to_string(), "bb".to_string())]);
+        // No version of main's that can be read: which are used up is not known, and that is no "none".
+        git_in(dir, &["checkout", "-q", "--orphan", "never"]);
+        let never = commit("[[");
+        let own = commit(&register(&[("C139", "bb")]));
+        let why = p.release_growth("fix/x", &never, &own).unwrap_err();
+        assert!(why.contains("every version before it"), "{why}");
     }
 
     /// A clone with a real `origin` (a bare repository in a temporary folder) that has a branch whose `docs/rules.md` numbers rule 130.
@@ -2051,6 +2350,20 @@ mod tests {
         git_in(dir, &["push", "-q", "origin", "fix/other"]);
         git_in(dir, &["checkout", "-q", "main"]);
         (d, origin)
+    }
+
+    /// Both runs of a landing name the main it fetched: `ci dispatch --landing` judges by that one whether land would still add a commit.
+    #[test]
+    fn the_run_and_the_failed_only_round_name_the_main_that_was_fetched() {
+        let (d, _origin) = repo_with_origin();
+        let logs = tempfile::tempdir().unwrap();
+        let mut p = ports_at(d.path(), logs.path());
+        let main = p.fetch().unwrap();
+        for since in [None, Some(7)] {
+            let args = p.landing_run("fix/x", since);
+            let at = args.iter().position(|a| a == "--main").expect("--main");
+            assert_eq!(args[at + 1], main, "{args:?}");
+        }
     }
 
     /// The nightly ran on main, so its red jobs are sorted with main's apps, not with those of the tree that is about to land.
@@ -2152,12 +2465,11 @@ mod tests {
     }
 
     #[test]
-    fn the_leftover_refs_are_the_branch_its_trials_syncs_and_throwaways_and_nothing_else() {
+    fn the_leftover_refs_are_the_branch_its_trial_and_throwaways_and_nothing_else() {
         let ls = "\
 a1\trefs/heads/ci/one-command-land
 a2\trefs/heads/trial/ci/one-command-land
 a3\trefs/heads/throwaway/rule54-ci-one-command-land-8396815f1-shell-demo
-a4\trefs/heads/sync/ci/one-command-land/abc1234
 a5\trefs/heads/ci/one-command-land-2
 a6\trefs/heads/throwaway/rule54-ci-one-command-land-2-123456789-x
 a7\trefs/heads/main
@@ -2167,7 +2479,6 @@ a7\trefs/heads/main
             got,
             [
                 "refs/heads/ci/one-command-land",
-                "refs/heads/sync/ci/one-command-land/abc1234",
                 "refs/heads/throwaway/rule54-ci-one-command-land-8396815f1-shell-demo",
                 "refs/heads/trial/ci/one-command-land",
             ],
@@ -2354,7 +2665,7 @@ a7\trefs/heads/main
         git_in(dir, &["add", "tools/paddock-dev/src/x.rs"]);
         git_in(dir, &["commit", "-q", "-m", "feat: the tool changes"]);
         let tool_head = git_in(dir, &["rev-parse", "HEAD"]);
-        let state = crate::git::state_dir(dir);
+        let state = crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::PrePushState), dir);
         let pass = |sha: &str| {
             paddock_cli::measure(
                 paddock_cli::CheckId::new("pre-push"),
@@ -2366,9 +2677,20 @@ a7\trefs/heads/main
         };
         let mut r = ports_at(dir, logs.path());
         assert_eq!(r.pass_record(&head, &newer).unwrap(), None, "no record");
-        let known = crate::pre_push::known::write_record_scoped;
-        let land = crate::pre_push::known::Scope::Land;
-        known(dir, &state, &head, &newer, &[], 1, &pass(&head), land).unwrap();
+        let write = |sha: &str, scope, stage: &str| {
+            let extra = serde_json::json!({ crate::pre_push::known::STAGE: stage });
+            crate::pre_push::known::write_record_with(dir, &state, sha, &newer, &[], 1, &pass(sha), scope, extra).unwrap();
+        };
+        let (full, land) = (crate::pre_push::known::Scope::Full, crate::pre_push::known::Scope::Land);
+        crate::pre_push::known::write_record_scoped(dir, &state, &head, &newer, &[], 1, &pass(&head), land).unwrap();
+        assert_eq!(r.pass_record(&head, &newer).unwrap(), None, "an older record names no stage");
+        write(&head, full, "branch-push");
+        assert_eq!(
+            r.pass_record(&head, &newer).unwrap(),
+            None,
+            "a push took a missing approval for a warning"
+        );
+        write(&head, land, "landing");
         let said = r.pass_record(&head, &newer).unwrap().expect("the landing's own record counts");
         assert!(said.contains("record"), "{said}");
         assert_eq!(
@@ -2376,7 +2698,7 @@ a7\trefs/heads/main
             None,
             "a record measured from a newer base does not stand for an older one"
         );
-        known(dir, &state, &tool_head, &newer, &[], 1, &pass(&tool_head), land).unwrap();
+        write(&tool_head, land, "landing");
         assert_eq!(
             r.pass_record(&tool_head, &newer).unwrap(),
             None,
@@ -2419,10 +2741,10 @@ a7\trefs/heads/main
     }
 
     #[cfg(unix)]
-    const GENERATOR_G: &str = "version = 1\n\n[[generator]]\nid = \"g\"\nwhat = \"x\"\ncheck = [\"true\"]\nregenerate = \"none: x\"\npaths = [\"docs/g/**\"]\ncost = \"fast\"\nneeds = [\"ui-dist\"]\n";
+    const GENERATOR_G: &str = "version = 1\n\n[[generator]]\nid = \"g\"\nwhat = \"x\"\ncheck = [\"true\"]\nregenerate = \"none: x\"\npaths = [\"docs/g/**\"]\ncost = \"fast\"\nneeds = [\"libduckdb\"]\n";
 
     /// The paths of a long change are read in full and a rename counts under both names (the merge check's own lister): 1,300 files whose
-    /// marked one sorts first (a tail of 64 KiB of `git diff --name-only` cut it silently, so `ui-dist` was never asked for), and a file
+    /// marked one sorts first (a tail of 64 KiB of `git diff --name-only` cut it silently, so `libduckdb` was never asked for), and a file
     /// moved out of a marked folder, whose old path only a rename-aware diff hides.
     #[cfg(unix)]
     #[test]
@@ -2453,14 +2775,14 @@ a7\trefs/heads/main
         r.tool = dir.join("stand-in-tool");
         let said = r.prerequisites_ready(&base, &head).unwrap();
         assert!(
-            said.contains("--needs ui-dist"),
+            said.contains("--needs libduckdb"),
             "the marked file of a long list was not seen: {said}"
         );
         assert!(
             std::fs::read_to_string(&calls)
                 .unwrap()
                 .lines()
-                .any(|l| l.trim() == "worktree ready --needs ui-dist")
+                .any(|l| l.trim() == "worktree ready --needs libduckdb")
         );
         // The rename: the old path is in the marked folder, the new one is not.
         let d = repo();
@@ -2477,7 +2799,7 @@ a7\trefs/heads/main
         let mut r = ports_at(dir, logs.path());
         r.tool = dir.join("stand-in-tool");
         let said = r.prerequisites_ready(&base, &head).unwrap();
-        assert!(said.contains("--needs ui-dist"), "the old name of a rename was not seen: {said}");
+        assert!(said.contains("--needs libduckdb"), "the old name of a rename was not seen: {said}");
     }
 
     /// A register that cannot be read is no ready tree: the step ends not measured with the reason, never as "ready". Control: the same

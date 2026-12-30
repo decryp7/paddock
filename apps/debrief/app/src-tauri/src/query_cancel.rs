@@ -7,6 +7,8 @@
 //! on IPC). A cancelled run answers `{ "cancelled": true }`: a normal outcome, not an error. `run_query`
 //! stays as it was for callers that need neither.
 
+use crate::app::App;
+use crate::app::Channel;
 use crate::jobs::{Controls, JobProgress};
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
@@ -17,13 +19,11 @@ use serde::Serialize;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tauri::ipc::Channel;
-use tauri::{AppHandle, Runtime};
 
 /// How often progress is sent while a query runs.
 pub const PROGRESS_EVERY: Duration = Duration::from_millis(150);
 
-/// What a run's channel carries (`kind`-tagged on the wire; mirrored as `QueryStreamEvent` in api.types.ts).
+/// What a run's channel carries (`kind`-tagged on the wire).
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum QueryStreamEvent {
@@ -103,8 +103,8 @@ pub fn outcome(out: Result<QlResult, StoreError>) -> CmdResult<QueryOutcome> {
 
 /// Runs `request` as an analysis job (Cancel in the Jobs pane, or `jobs_cancel` with the id sent first on
 /// `on_progress`, cancels the run), streaming progress to `on_progress`.
-pub async fn run_controlled<R: Runtime>(
-    app: &AppHandle<R>,
+pub async fn run_controlled(
+    app: &App,
     state: &CurrentWindow,
     control: QueryControl,
     request: QueryRequest,
@@ -148,10 +148,9 @@ pub async fn run_controlled<R: Runtime>(
 }
 
 /// Like `run_query`, as a job the UI cancels with `jobs_cancel` (the id is the channel's first event),
-/// with progress on `onProgress`. See `api.types.ts` (`StreamedQueryOutcome`, `QueryStreamEvent`).
-#[tauri::command]
-pub async fn run_query_stream<R: Runtime>(
-    app: AppHandle<R>,
+/// with progress on `onProgress`.
+pub async fn run_query_stream(
+    app: App,
     state: CurrentWindow,
     request: QueryRequest,
     on_progress: Channel<QueryStreamEvent>,
@@ -171,19 +170,15 @@ mod tests {
     use crate::test_support::{block, main_window, samples, test_app};
     use debrief_core::query::Query;
     use serde_json::{json, Value};
-    use tauri::ipc::InvokeResponseBody;
-    use tauri::Manager;
 
     fn recorder(on: impl Fn(&Value) + Send + Sync + 'static) -> (Channel<QueryStreamEvent>, Arc<StdMutex<Vec<Value>>>) {
         let seen = Arc::new(StdMutex::new(Vec::new()));
         let sink = seen.clone();
-        let channel = Channel::new(move |body| {
-            if let InvokeResponseBody::Json(text) = body {
-                let v: Value = serde_json::from_str(&text).unwrap();
-                on(&v);
-                sink.lock().unwrap().push(v);
-            }
-            Ok(())
+        let channel = Channel::new(move |piece: QueryStreamEvent| {
+            let v = serde_json::to_value(piece).unwrap();
+            on(&v);
+            sink.lock().unwrap().push(v);
+            true
         });
         (channel, seen)
     }
@@ -197,7 +192,7 @@ mod tests {
         }
     }
 
-    fn opened() -> tauri::App<tauri::test::MockRuntime> {
+    fn opened() -> App {
         let app = test_app(None);
         main_window(&app).queue(crate::instance::existing(&[samples().join("serilog-clef")]));
         let pending = crate::workspace_commands::take_pending_open(main_window(&app), crate::paths::WindowGrants::of(app.handle(), "main"))
@@ -252,7 +247,7 @@ mod tests {
         let app = opened();
         // Cancelling the announced job stops the run's control.
         let control = QueryControl::new();
-        let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         let (channel, _) = recorder(move |e| {
             if e["kind"] == "started" {
                 let _ = jobs.cancel(crate::jobs::JobId(e["jobId"].as_u64().unwrap()));

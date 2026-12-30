@@ -31,7 +31,7 @@
 {"@t":"2026-12-22T08:30:47.532432Z","Event":"start","EventId":"land-20261222082805-72264.16","Step":"dispatch","Branch":"fix/slots-no-clock-bounds"}
 {"@t":"2026-12-22T08:31:03.913340Z","Event":"end","EventId":"land-20261222082805-72264.16","Step":"dispatch","Branch":"fix/slots-no-clock-bounds","Outcome":"ok"}
 {"@t":"2026-12-22T08:31:03.913454Z","Event":"run","Branch":"fix/slots-no-clock-bounds","Run":11687}
-{"@t":"2026-12-22T08:31:03.913491Z","Event":"start","EventId":"land-20261222082805-72264.17","Step":"wait","Branch":"fix/slots-no-clock-bounds"}
+{"@t":"2026-12-22T08:31:03.913491Z","Event":"start","EventId":"land-20261222082805-72264.17","Step":"wait","Branch":"fix/slots-no-clock-bounds","What":"wait --ci-run 11687"}
 {"@t":"2026-12-22T08:51:29.890075Z","Event":"end","EventId":"land-20261222082805-72264.17","Step":"wait","Branch":"fix/slots-no-clock-bounds","Outcome":"ok"}
 {"@t":"2026-12-22T08:51:29.890481Z","Event":"start","EventId":"land-20261222082805-72264.18","Step":"verdict","Branch":"fix/slots-no-clock-bounds"}
 {"@t":"2026-12-22T08:51:42.297756Z","Event":"end","EventId":"land-20261222082805-72264.18","Step":"verdict","Branch":"fix/slots-no-clock-bounds","Outcome":"ok"}

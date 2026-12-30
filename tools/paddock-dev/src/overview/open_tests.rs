@@ -5,8 +5,8 @@ use crate::ci_runs::role::Role;
 
 const HOUR: i64 = 3_600_000_000;
 
-fn safe(text: &str) -> Safe {
-    Safe::from(&*text.to_string().leak())
+fn safe(text: &str) -> Shown {
+    Shown::from(&*text.to_string().leak())
 }
 
 /// The jobs in the words of a case: `crates red, docs green`. A job that did not end green or red is not in the list of a run.

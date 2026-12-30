@@ -1,0 +1,31 @@
+2026-11-25T22:03:16.6327059Z Job: fuzz
+2026-11-25T22:03:17.4689028Z ::group::Run actions/checkout@v4
+2026-11-25T22:03:25.7640676Z ::group::Run actions/checkout@v4
+2026-11-25T22:03:34.3065087Z ::group::Run ./.paddock/.gitea/actions/setup-rust
+2026-11-25T22:03:34.3164556Z ::group::Run set -euo pipefail
+2026-11-25T22:03:59.7427292Z ::group::Run ./.gitea/actions/dev-tool-cache
+2026-11-25T22:03:59.7529546Z ::group::Run bash "/workspace/example/paddock/.gitea/actions/dev-tool-cache/../../../conformance/ci/dev-tool-cache.sh" key
+2026-11-25T22:03:59.8469450Z ::group::Run if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "/workspace/example/paddock/.paddock/.gitea/actions/setup-rust/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+2026-11-25T22:06:21.8670687Z ::group::Run # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
+2026-11-25T22:06:21.9701227Z ::group::Run if [ -z "${PADDOCK_DEV:-}" ]; then
+2026-11-25T22:06:22.0817098Z ::group::Run # Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+2026-11-25T22:06:23.1048038Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-11-25T22:06:28.7868277Z ::group::Run ./.gitea/actions/cache-report
+2026-11-25T22:06:28.7940079Z ::group::Run r="/workspace/example/paddock/.gitea/actions/cache-report/../../../conformance/ci/cache-report.sh"
+2026-11-25T22:06:28.9863445Z ::group::Run actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-11-25T22:06:29.3648477Z ::group::Run ./.gitea/actions/cache-report
+2026-11-25T22:06:29.3716131Z ::group::Run r="/workspace/example/paddock/.gitea/actions/cache-report/../../../conformance/ci/cache-report.sh"
+2026-11-25T22:06:29.4551649Z ::group::Run command -v cargo-fuzz || cargo install cargo-fuzz --locked
+2026-11-25T22:06:29.4990753Z ::group::Run cargo fuzz build
+2026-11-25T22:06:54.2654462Z ::group::Run failed=()
+2026-11-25T22:08:55.7226145Z ::group::Run {
+2026-11-25T22:08:55.9481497Z Success - Post ./.gitea/actions/cache-report
+2026-11-25T22:08:56.5757078Z Success - Post actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-11-25T22:08:56.7136910Z Success - Post ./.gitea/actions/cache-report
+2026-11-25T22:08:56.9991261Z Success - Post actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+2026-11-25T22:08:57.0386207Z Success - Post ./dev tool cache
+2026-11-25T22:08:57.0759802Z Success - Post ./.paddock/.gitea/actions/setup-rust
+2026-11-25T22:08:57.3231909Z Success - Post actions/checkout@v4
+2026-11-25T22:08:57.5931945Z Success - Post actions/checkout@v4
+2026-11-25T22:08:57.7252484Z Cleaning up container for job fuzz (shard 1)
+2026-11-25T22:08:59.5953218Z Job succeeded

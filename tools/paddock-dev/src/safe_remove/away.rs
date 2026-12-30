@@ -44,8 +44,8 @@ pub struct Going<'a> {
     pub parts: Vec<PathBuf>,
     /// Cargo's locks in it.
     pub locks: CargoLocks,
-    /// The lock of the lane or landing slot it belongs to; it goes with cargo's.
-    pub lane: Option<paddock_proc::InstanceLock>,
+    /// The lock of the landing slot it belongs to; it goes with cargo's.
+    pub slot: Option<paddock_proc::InstanceLock>,
     /// The last question, for the folder and the place its parts are in by then: `Err` says who uses it, or why that is not known.
     pub free: &'a dyn Fn(&[&Path]) -> Result<(), String>,
     /// Called with each part right before it is moved, with the place of the moved ones before the last question, and with each path right
@@ -105,7 +105,7 @@ impl Going<'_> {
         }
         let (path, root, step) = (self.path, self.root, self.step);
         let went = bytes_in(path).map(|stays| self.bytes.saturating_sub(stays));
-        drop((self.locks, self.lane));
+        drop((self.locks, self.slot));
         if let Err(why) = away.delete(root, home_dir().as_deref(), step) {
             let rest = bytes_in(away.path());
             return Err(Stays::Partly {

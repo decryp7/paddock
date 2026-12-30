@@ -33,7 +33,7 @@
 //! gitleaks = ["conformance"]     # read by `ci_jobs`; the job model derives the rest from the workflow
 //!
 //! [hash]                         # what an input hash reads besides a node's files (ADR 0117 §5)
-//! runner_configs = ["**/.config/nextest.toml", "**/vitest.config.*", "**/playwright.config.*"]
+//! runner_configs = ["**/.config/nextest.toml", "**/playwright.config.*"]
 //! contracts = ["paddock.ci.json"]
 //! image_files = ["ci-image/VERSION"]
 //!
@@ -41,6 +41,7 @@
 //! paths = ["spikes/**"]
 //! node = "none"                  # none | doc | project:<id>
 //! ```
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_repo_graph::model::Reach;
 use paddock_repo_graph::model::inputs::{HashDecl, Input, Inputs, Owner, OwnerRule, Paths, ProjectDecl, Prose, Target};
@@ -102,10 +103,7 @@ pub fn ci_jobs(text: &str) -> Result<std::collections::BTreeMap<String, Vec<Stri
         return Ok(std::collections::BTreeMap::new());
     };
     let jobs = table(jobs, "[ci.jobs]")?;
-    let known: Vec<String> = tables(&t, "project")?
-        .iter()
-        .filter_map(|p| p.get("id").and_then(toml::Value::as_str).map(str::to_string))
-        .collect();
+    let known = project_ids(&t)?;
     let mut out = std::collections::BTreeMap::new();
     for (job, v) in jobs {
         let what = format!("{FILE}: [ci.jobs] {job}");
@@ -115,7 +113,7 @@ pub fn ci_jobs(text: &str) -> Result<std::collections::BTreeMap<String, Vec<Stri
         }
         if let Some(bad) = projects
             .iter()
-            .find(|p| !known.contains(p) && !matches!(p.as_str(), "everything" | "apps"))
+            .find(|p| !known.contains(p.as_str()) && !matches!(p.as_str(), "everything" | "apps"))
         {
             return Err(format!(
                 "{what} names {bad}, which is not a declared project, `everything` or `apps`"
@@ -126,10 +124,26 @@ pub fn ci_jobs(text: &str) -> Result<std::collections::BTreeMap<String, Vec<Stri
     Ok(out)
 }
 
-/// [`ci_jobs`] of the inputs file under `root`.
-pub fn load_ci_jobs(root: &Path) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+/// The ids of the `[[project]]` entries.
+fn project_ids(t: &toml::Table) -> Result<std::collections::BTreeSet<String>, String> {
+    let ids = tables(t, "project")?.into_iter().map(|p| p.get("id").and_then(toml::Value::as_str));
+    Ok(ids.flatten().map(str::to_string).collect())
+}
+
+/// What the inputs file text declares for the job model of ci.yml: the `[ci.jobs]` table and the ids of the projects.
+pub fn job_model_declared(text: &str) -> Result<paddock_ci_config::jobs::Declared, String> {
+    let t: toml::Table = text.parse().map_err(|e| format!("{FILE} is not TOML: {e}"))?;
+    Ok(paddock_ci_config::jobs::Declared {
+        projects: ci_jobs(text)?,
+        project_ids: project_ids(&t)?,
+        ..Default::default()
+    })
+}
+
+/// [`job_model_declared`] of the inputs file under `root`.
+pub fn load_job_model_declared(root: &Path) -> Result<paddock_ci_config::jobs::Declared, String> {
     let text = std::fs::read_to_string(root.join(FILE)).map_err(|e| format!("{FILE} cannot be read: {e}"))?;
-    ci_jobs(&text)
+    job_model_declared(&text)
 }
 
 fn strings(v: Option<&toml::Value>, what: &str) -> Result<Vec<String>, String> {
@@ -448,6 +462,9 @@ mod tests {
         let jobs = ci_jobs(&doc("[ci.jobs]\nplan = [\"everything\"]\nquick = [\"tools\", \"apps\"]\n")).unwrap();
         assert_eq!(jobs["plan"], ["everything"]);
         assert_eq!(jobs["quick"], ["tools", "apps"]);
+        let declared = job_model_declared(&doc("[ci.jobs]\nplan = [\"everything\"]\n")).unwrap();
+        assert_eq!(declared.projects["plan"], ["everything"]);
+        assert!(declared.project_ids.contains("tools"), "{:?}", declared.project_ids);
         // The table is also part of the whole file the other reader takes: `[ci]` knows the key.
         assert!(parse(&doc("[ci.jobs]\nplan = [\"everything\"]\n")).is_ok());
     }

@@ -28,10 +28,13 @@
 //! - [`not_measured`]: the channel a test that could not look uses to tell its gate (`PADDOCK_NOT_MEASURED_FILE`), so the run never counts as
 //!   a pass (ER-33); written by `paddock_testkit::not_measured`, read by the push gate and `ci test-cache run`.
 //! - [`program_file`]: the one way to put a program file in place to run it (a copy on macOS, else a hard link).
+//! - [`patience`]: how long our programs go on with what does not get on (`STALL`), and the pauses between the tries.
 //! - [`text_busy`]: the bounded retry of `ETXTBSY` for a program that was written or ended a moment ago (shared by `paddock-proc`
 //!   and the test kit).
 //! - [`shown_address`]: an address in a message, without its login, query and fragment; the one place that says where a login ends.
 //! - [`RepeatedFailure`]: a failure that comes back at every look is said once per cause.
+//! - [`fronts`]: which folder on `PATH` holds fronts instead of the tools themselves.
+//! - [`tauri_folders()`]: where Tauri kept an app's files, for whoever reads what an old app left.
 //! - [`there()`]: the one way to ask whether something is there; a look that failed is [`There::NotKnown`], never "not there".
 //!
 //! Tests use temporary folders only and never read or write the user's real folders.
@@ -52,6 +55,7 @@ mod error;
 pub mod file_identity;
 pub mod file_time;
 mod folder;
+pub mod fronts;
 pub mod handle_info;
 pub mod hang_guard;
 pub mod held_lock;
@@ -59,12 +63,14 @@ pub mod home_guard;
 pub mod lifeline;
 mod nobody_waits;
 pub mod not_measured;
+pub mod patience;
 pub mod private;
 mod process_vars;
 pub mod program_file;
 mod repeated;
 pub mod secret_names;
 pub mod starts;
+mod tauri_folders;
 pub mod test_fixture;
 #[cfg(test)]
 mod test_log;
@@ -95,6 +101,7 @@ pub use private::{
 };
 pub use process_vars::{var, vars, vars_skipping};
 pub use repeated::RepeatedFailure;
+pub use tauri_folders::{FolderNotKnown, TauriFolders, tauri_folders};
 pub use there::{There, there};
 pub use versioned::{
     DEFAULT_KEEP_CORRUPT, DEFAULT_MAX_BYTES, FIRST_VERSION, Loaded, Migration, Problem,

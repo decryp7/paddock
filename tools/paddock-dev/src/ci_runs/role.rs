@@ -1,6 +1,6 @@
 //! The role of a CI run: landing, trial, main, scheduled, rule 54 or other (ER-21: the class, not the instances).
 //!
-//! Five mechanisms depended on a run being a train's, read from the branch name (`refs/heads/train/*`): the test-cache pass records,
+//! Five mechanisms depended on the branch name of a run (`refs/heads/train/*`): the test-cache pass records,
 //! the CI-tier publish of the tool, the landing scope, the yielding of scheduled runs and trials, and the dispatch guards' first-green register (`guard-record`, deleted by decision 932 of 2026-12-23). Landings moved to
 //! `./dev land` (one branch, one full `ci.yml` run of the exact merged commit) and all five went silently off. A run's role is now read
 //! here and only here, from facts the run carries:
@@ -8,16 +8,18 @@
 //! - a **declared landing**: `./dev ci dispatch --landing` (what `./dev land` sends) puts `.landing` after the kind in the dispatch token
 //!   ([`super::dispatch::DispatchTag`]), which is the run's title and the `dispatch_id` input, so both the API and the run's own steps
 //!   (`PADDOCK_DISPATCH_ID`) read the same words;
-//! - a train ref (`train/*`) is a landing too, until the train code is deleted;
 //! - the ref (`main`, `trial/...`, the rule-54 throwaway) and the event (`schedule`) for the other roles.
 //!
-//! No other module tests a branch name for a train: `tests/it/role_single_reader.rs` fails on a new `train/` test outside this file.
+//! No module reads a role from a branch name of its own: `tests/it/role_single_reader.rs` fails on a new `train/` test.
 
 use super::client::RunInfo;
 use super::dispatch::{DispatchTag, RULE54_PREFIX};
 
 /// The environment variable that carries a run's dispatch token to the tool inside the run (ci.yml sets it from the `dispatch_id` input).
 pub const DISPATCH_ID_ENV: &str = paddock_ci_config::settings::PADDOCK_DISPATCH_ID.name;
+
+/// The CI workflow that a landing runs and whose complete green run counts.
+pub const CI_WORKFLOW: &str = "ci.yml";
 
 /// What a CI run is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,18 +67,9 @@ fn branch(git_ref: &str) -> &str {
     git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref)
 }
 
-/// Whether a ref is a train's (`train/...`, also spelled `refs/heads/train/...`). A train is a landing until the train code is deleted;
-/// only the train code that remains asks this (`tests/it/role_single_reader.rs` lists it and the list only shrinks).
-pub fn is_train(git_ref: &str) -> bool {
-    branch(git_ref).starts_with("train/")
-}
-
 /// The role of a run from its ref, its event and the dispatch token it carries (`None`: no token).
 pub fn of_facts(git_ref: &str, event: &str, token: Option<&DispatchTag>) -> Role {
     let b = branch(git_ref);
-    if is_train(git_ref) {
-        return Role::Landing;
-    }
     if b.starts_with(RULE54_PREFIX) {
         return Role::Rule54;
     }
@@ -111,7 +104,7 @@ pub fn of_env(env: &dyn Fn(&str) -> Option<String>) -> Role {
 
 /// Whether the run this process is in is the main role's (a push to main): what the check layer, which cannot use this module, is told.
 pub fn on_main_env() -> bool {
-    of_env(&|k| std::env::var(k).ok()) == Role::Main
+    of_env(&crate::process_env::var) == Role::Main
 }
 
 /// The line the plan job logs: the role the run was read as and the facts it was read from.
@@ -154,6 +147,7 @@ mod tests {
             head_sha: "a".repeat(40),
             head_branch: String::new(),
             created_at: String::new(),
+            completed_at: String::new(),
             run_attempt: 1,
             title: title.into(),
         }
@@ -193,11 +187,12 @@ mod tests {
         assert_eq!(of_run(&run("nightly.yml@refs/heads/ci/x", "schedule", "")), Role::Scheduled);
     }
 
+    /// Only the token makes a landing: the branch names of the old trains (`train/*`) say nothing any more.
     #[test]
-    fn a_train_is_a_landing_until_the_train_code_is_deleted() {
-        assert_eq!(of_facts("refs/heads/train/x", "workflow_dispatch", None), Role::Landing);
-        assert_eq!(of_facts("train/x", "workflow_dispatch", None), Role::Landing);
-        assert_eq!(of_facts("refs/heads/trial/train/x", "workflow_dispatch", None), Role::Trial);
+    fn a_branch_name_makes_no_landing() {
+        assert_eq!(of_facts("refs/heads/train/x", "workflow_dispatch", None), Role::Other);
+        assert_eq!(of_dispatch("train/x", false), Role::Other);
+        assert_eq!(of_dispatch("train/x", true), Role::Landing);
     }
 
     #[test]
@@ -260,6 +255,5 @@ mod tests {
         assert_eq!(of_dispatch("ci/x", true), Role::Landing);
         assert_eq!(of_dispatch("ci/x", false), Role::Other);
         assert_eq!(of_dispatch("main", true), Role::Main);
-        assert_eq!(of_dispatch("train/x", false), Role::Landing);
     }
 }

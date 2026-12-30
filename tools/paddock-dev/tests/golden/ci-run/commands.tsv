@@ -6,62 +6,69 @@
 # here as added and removed rows in the same commit. Regenerate:
 #   PADDOCK_UPDATE_GOLDEN=1 cargo nextest run --lib --no-capture ci_run::tests::tree_the_contracts_run_exactly_the_commands_in_the_golden   # in tools/paddock-dev
 # kind<TAB>job or app<TAB>os<TAB>folder<TAB>command
-app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper
+app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-agent
+app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-app
+app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-bench
+app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-bench-gpu
+app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-cli
+app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-helper
+app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform
 app	dyno	ubuntu-latest		echo "Open files for the tests (ulimit -n, ER-27; CI run 7763): soft $(ulimit -Sn), hard $(ulimit -Hn)"
 app	dyno	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app dyno --root apps/dyno --only C13 --paddock .
-app	dyno	ubuntu-latest		npm run build -w ui
 app	dyno	ubuntu-latest		tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper
+app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-agent
+app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-app
+app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-bench
+app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-bench-gpu
+app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-cli
+app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-helper
+app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform
 app	dyno	ubuntu-latest	apps/dyno	cargo fetch --locked --target aarch64-apple-darwin
 app	dyno	ubuntu-latest	apps/dyno	cargo fetch --locked --target x86_64-apple-darwin
 app	dyno	ubuntu-latest	apps/dyno	cargo fetch --locked --target x86_64-pc-windows-msvc
 app	dyno	ubuntu-latest	apps/dyno	cargo nextest run --locked --profile ci -p dyno-agent --test helper_wiring
 app	dyno	ubuntu-latest	apps/dyno	cargo nextest run --locked --profile ci -p dyno-platform --test no_ungated_doubles
-app	dyno	ubuntu-latest	apps/dyno	node --test docs/diagrams/src/*.test.mjs
-app	dyno	ubuntu-latest	apps/dyno	node --test scripts/check-capabilities.test.mjs
-app	dyno	ubuntu-latest	apps/dyno	node --test scripts/check-pe-subsystem.test.mjs
-app	dyno	ubuntu-latest	apps/dyno	node --test scripts/check-release-notes.test.mjs
 app	dyno	ubuntu-latest	apps/dyno	node --test scripts/check-shipped.test.mjs
 app	dyno	ubuntu-latest	apps/dyno	node --test scripts/check-wording.test.mjs
-app	dyno	ubuntu-latest	apps/dyno	node scripts/check-capabilities.mjs
-app	dyno	ubuntu-latest	apps/dyno	node scripts/check-release-notes.mjs
 app	dyno	ubuntu-latest	apps/dyno	node scripts/check-shipped.mjs
 app	dyno	ubuntu-latest	apps/dyno	node scripts/check-wording.mjs
-app	dyno	ubuntu-latest	apps/dyno/app	../../../dev audit npm
-app	dyno	ubuntu-latest	apps/dyno/app	node ../../../conformance/ci/check-index.mjs dist/dyno-app/browser/index.html
-app	dyno	ubuntu-latest	apps/dyno/app	npx ng build
-app	dyno	ubuntu-latest	apps/dyno/app	npx ng test --watch=false
-app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper
+app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-agent
+app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-app
+app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-bench
+app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-bench-gpu
+app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-cli
+app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-helper
+app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform
+app	pitcrew	macos-latest	apps/pitcrew	cargo check --locked --lib --bins -p pitcrew-app
+app	pitcrew	macos-latest	apps/pitcrew	cargo check --locked --lib --bins -p pitcrew-service
 app	pitcrew	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app pitcrew --root apps/pitcrew --only C13 --paddock .
-app	pitcrew	ubuntu-latest		npm run build -w ui
-app	pitcrew	ubuntu-latest	apps/pitcrew/app	../../../dev audit npm
-app	pitcrew	ubuntu-latest	apps/pitcrew/app	npx ng build
-app	pitcrew	ubuntu-latest	apps/pitcrew/app	npx ng test --watch=false
+app	pitcrew	ubuntu-latest	apps/pitcrew	cargo check --locked --lib --bins -p pitcrew-app
+app	pitcrew	ubuntu-latest	apps/pitcrew	cargo check --locked --lib --bins -p pitcrew-service
+app	pitcrew	windows-latest	apps/pitcrew	cargo check --locked --lib --bins -p pitcrew-app
+app	pitcrew	windows-latest	apps/pitcrew	cargo check --locked --lib --bins -p pitcrew-service
+app	pitwall	macos-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-app
+app	pitwall	macos-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-cli
+app	pitwall	macos-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-server
 app	pitwall	ubuntu-latest		git fetch --no-tags --depth=1 origin '+refs/tags/pitwall-v*:refs/tags/pitwall-v*'
-app	pitwall	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app pitwall --root apps/pitwall --only C13,C85 --paddock .
-app	pitwall	ubuntu-latest		npm run build -w ui
+app	pitwall	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app pitwall --root apps/pitwall --only C13 --paddock .
 app	pitwall	ubuntu-latest	apps/pitwall	../../dev coverage-profiles target/llvm-cov-target
 app	pitwall	ubuntu-latest	apps/pitwall	TZ=Pacific/Auckland cargo nextest run -p pitwall-core -p pitwall-server --profile ci
 app	pitwall	ubuntu-latest	apps/pitwall	bash scripts/ci/privacy-check.sh
+app	pitwall	ubuntu-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-app
+app	pitwall	ubuntu-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-cli
+app	pitwall	ubuntu-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-server
 app	pitwall	ubuntu-latest	apps/pitwall	cargo llvm-cov clean --workspace
 app	pitwall	ubuntu-latest	apps/pitwall	cargo llvm-cov nextest -p pitwall-core --profile ci --no-report
 app	pitwall	ubuntu-latest	apps/pitwall	cargo llvm-cov report -p pitwall-core --failure-mode all --summary-only --fail-under-lines 99
-app	pitwall	ubuntu-latest	apps/pitwall	node --test scripts/ci/*.test.mjs docs/diagrams/src/*.test.mjs
-app	pitwall	ubuntu-latest	apps/pitwall	node scripts/ci/check-icons.mjs
-app	pitwall	ubuntu-latest	apps/pitwall/app	../../../dev audit npm
-app	pitwall	ubuntu-latest	apps/pitwall/app	npm run check:index
-app	pitwall	ubuntu-latest	apps/pitwall/app	npx ng build
-app	pitwall	ubuntu-latest	apps/pitwall/app	npx ng test --watch=false
-app	shell-demo	ubuntu-latest		npm run shell-demo:build -w ui
+app	pitwall	ubuntu-latest	apps/pitwall	node --test scripts/ci/*.test.mjs
+app	pitwall	windows-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-app
+app	pitwall	windows-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-cli
+app	pitwall	windows-latest	apps/pitwall	cargo check --locked --lib --bins -p pitwall-server
+app	spotter	macos-latest	apps/spotter	cargo check --locked --lib --bins -p spotter-app
 app	spotter	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app spotter --root apps/spotter --only C13 --paddock .
-app	spotter	ubuntu-latest		npm run build -w ui
-app	spotter	ubuntu-latest	apps/spotter	node --test scripts/pin-chromium.test.mjs scripts/install-test-browser.test.mjs scripts/style-guard.test.mjs scripts/ci/check-icons.test.mjs
-app	spotter	ubuntu-latest	apps/spotter	node scripts/ci/check-icons.mjs
-app	spotter	ubuntu-latest	apps/spotter/app	../../../dev audit npm
-app	spotter	ubuntu-latest	apps/spotter/app	npx ng build
-app	spotter	ubuntu-latest	apps/spotter/app	npx ng test --watch=false
-app	workbench-demo	ubuntu-latest		npm run workbench-demo:build -w ui
-job	conformance			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
+app	spotter	ubuntu-latest	apps/spotter	cargo check --locked --lib --bins -p spotter-app
+app	spotter	windows-latest	apps/spotter	cargo check --locked --lib --bins -p spotter-app
+job	conformance			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db ""
 job	conformance			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "conformance (checks, release scripts)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
 job	conformance			"${DEVCMD[@]}" start-check --needs "own-network"
 job	conformance			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
@@ -84,7 +91,7 @@ job	conformance			bash "conformance/ci/dev-tool-cache.sh" verify "${{ steps.stor
 job	conformance			bash "dev" ci build-jobs
 job	conformance			bash "dev" ci sccache-stats
 job	conformance			bash "dev" ci setup-rust --help >/dev/null
-job	conformance			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
+job	conformance			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db ""
 job	conformance			cargo --version
 job	conformance			cargo nextest run --manifest-path tools/paddock-dev/Cargo.toml --profile ci --no-tests=fail -E 'test(/^contracts::/) | test(/^audit::tests::(every_shared_|the_rust_reader_and_the_script_agree|the_families_real_list)/)'
 job	conformance			continue
@@ -108,6 +115,7 @@ job	conformance			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | aw
 job	conformance			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
 job	conformance			missing=0
 job	conformance			missing=1
+job	conformance			node --test scripts/*.test.mjs
 job	conformance			node conformance/bin/paddock-conformance.mjs --app paddock --root . --only $ONLY --strict C36
 job	conformance			npm ci --ignore-scripts -w conformance
 job	conformance			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
@@ -115,13 +123,13 @@ job	conformance			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	conformance			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	conformance			rustc --version
 job	conformance			rustup default ""
-job	conformance			settle ""
 job	conformance			settle "$name"
-job	conformance			sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
+job	conformance			settle "$used"
 job	conformance			then
 job	conformance			toolchains=$(rustup toolchain list 2>/dev/null || true
+job	conformance			used=$(sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
 job	conformance		conformance	npm test
-job	crates			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
+job	crates			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db ""
 job	crates			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "crates (fmt, workspace hack, unused deps, coverage, deny)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
 job	crates			"${DEVCMD[@]}" start-check --needs "own-network"
 job	crates			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "crates (fmt, workspace hack, unused deps, coverage, deny)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
@@ -142,7 +150,7 @@ job	crates			bash "conformance/ci/dev-tool-cache.sh" verify "${{ steps.store.out
 job	crates			bash "dev" ci build-jobs
 job	crates			bash "dev" ci sccache-stats
 job	crates			bash "dev" ci setup-rust --help >/dev/null
-job	crates			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
+job	crates			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db ""
 job	crates			cargo --version
 job	crates			cargo hakari remove-deps --yes
 job	crates			cargo package --workspace --exclude paddock-workspace-hack --all-features --allow-dirty --registry decryp7
@@ -179,13 +187,13 @@ job	crates			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	crates			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	crates			rustc --version
 job	crates			rustup default ""
-job	crates			settle ""
 job	crates			settle "$name"
-job	crates			sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
+job	crates			settle "$used"
 job	crates			tar -x -C "$copy"
 job	crates			then
 job	crates			toolchains=$(rustup toolchain list 2>/dev/null || true
 job	crates			trap 'rm -rf "$copy"' EXIT
+job	crates			used=$(sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
 job	crates		crates	../dev coverage-gate lcov.info 90
 job	crates		crates	../dev coverage-profiles target/llvm-cov-target
 job	crates		crates	bash ../dev ci guardian-as-user
@@ -196,9 +204,9 @@ job	crates		crates	cargo hakari manage-deps --dry-run
 job	crates		crates	cargo hakari verify
 job	crates		crates	cargo llvm-cov clean --workspace
 job	crates		crates	cargo llvm-cov nextest --profile ci --workspace --all-features --no-report
-job	crates		crates	cargo llvm-cov report --failure-mode all --ignore-filename-regex '(paddock-window/src/tauri|paddock-panels/src/tauri|paddock-updater/src/tauri|paddock-secrets/src/os|paddock-diag/src/tauri|paddock-files/src/tauri|paddock-service/src|paddock-watch/src|paddock-metrics/src|paddock-health/src/tauri|paddock-siblings/src|paddock-power/src)/native\.rs$|paddock-proc/src/testchild\.rs$|paddock-setup/src/(main\.rs|native/.*)$|paddock-chromium/src/fake\.rs$|paddock-ipc/src/bin/test_child\.rs$|paddock-ipc/src/testing/.*\.rs$|paddock-dialogs/src/probe\.rs$|paddock-plugin-test/src/bin/(fixture|fixture_v1|misbehaving)\.rs$|paddock-plugin-api/src/entry\.rs$|paddock-plugin-test/src/process\.rs$|cargo-paddock-plugin/src/main\.rs$|paddock-ipc/src/endpoint/(unix|windows)\.rs$|paddock-service/src/privileged/trust_real/windows\.rs$' --lcov --output-path lcov.info
+job	crates		crates	cargo llvm-cov report --failure-mode all --ignore-filename-regex '(paddock-updater/src|paddock-secrets/src/os|paddock-service/src|paddock-watch/src|paddock-metrics/src|paddock-siblings/src|paddock-power/src)/native\.rs$|paddock-proc/src/testchild\.rs$|paddock-setup/src/(main\.rs|native/.*)$|paddock-chromium/src/fake\.rs$|paddock-ipc/src/bin/test_child\.rs$|paddock-ipc/src/testing/.*\.rs$|paddock-plugin-test/src/bin/(fixture|fixture_v1|misbehaving)\.rs$|paddock-plugin-api/src/entry\.rs$|paddock-plugin-test/src/process\.rs$|cargo-paddock-plugin/src/main\.rs$|paddock-ipc/src/endpoint/(unix|windows)\.rs$|paddock-service/src/privileged/trust_real/windows\.rs$' --lcov --output-path lcov.info
 job	crates		crates	cargo machete $(ls -d paddock-*/ | grep -v '^paddock-workspace-hack/$'
-job	tools			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
+job	tools			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db ""
 job	tools			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "tools and shared scripts" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
 job	tools			"${DEVCMD[@]}" start-check --needs "own-network"
 job	tools			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
@@ -219,7 +227,7 @@ job	tools			bash "conformance/ci/dev-tool-cache.sh" verify "${{ steps.store.outp
 job	tools			bash "dev" ci build-jobs
 job	tools			bash "dev" ci sccache-stats
 job	tools			bash "dev" ci setup-rust --help >/dev/null
-job	tools			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
+job	tools			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db ""
 job	tools			bash .claude/hooks/run-tests.sh
 job	tools			bash ci-image/fetch-verified.sh "https://github.com/jgraph/drawio-desktop/releases/download/v${v}/drawio-amd64-${v}.deb" "$sum" "$RUNNER_TEMP/drawio.deb"
 job	tools			cargo --version
@@ -249,94 +257,18 @@ job	tools			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{pr
 job	tools			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
 job	tools			missing=0
 job	tools			missing=1
-job	tools			node --test scripts/new-app.test.mjs scripts/shell-demo/*.test.mjs
 job	tools			node --test tools/test/*.test.mjs
 job	tools			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
 job	tools			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	tools			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
 job	tools			rustc --version
 job	tools			rustup default ""
-job	tools			settle ""
 job	tools			settle "$name"
-job	tools			sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
+job	tools			settle "$used"
 job	tools			sum=$(sed -n 's/^ARG DRAWIO_SHA256_AMD64=//p' ci-image/Dockerfile
 job	tools			sum=${sum%%$'\n'*
 job	tools			then
 job	tools			toolchains=$(rustup toolchain list 2>/dev/null || true
+job	tools			used=$(sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
 job	tools			v=$(sed -n 's/^ARG DRAWIO_VERSION=//p' ci-image/Dockerfile
 job	tools			v=${v%%$'\n'*
-job	ui			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	ui			"$root/dev" ci test-results write --discover "$root" ${args[@]+"${args[@]}"} --job-name "ui (tokens, contrast, kept specs, library build, icons)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
-job	ui			"${DEVCMD[@]}" start-check --needs "own-network"
-job	ui			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
-job	ui			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "ui (tokens, contrast, kept specs, library build, icons)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
-job	ui			DEVCMD=("$PADDOCK_DEV"
-job	ui			DEVCMD=(bash "dev"
-job	ui			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
-job	ui			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
-job	ui			TOOLCHAIN=${TOOLCHAIN:-stable
-job	ui			args+=(--build-folder "$PADDOCK_BUILD_FOLDER"
-job	ui			args=(
-job	ui			bash "$r" line Angular "‹steps.angular-cache.outputs.cache-primary-key›" "‹steps.angular-cache.outputs.cache-hit›" "‹steps.angular-cache.outputs.cache-matched-key›" pending
-job	ui			bash "$r" line npm "‹steps.npm-cache.outputs.cache-primary-key›" "‹steps.npm-cache.outputs.cache-hit›" "‹steps.npm-cache.outputs.cache-matched-key›" pending
-job	ui			bash "conformance/ci/dev-tool-cache.sh" key
-job	ui			bash "conformance/ci/dev-tool-cache.sh" probe
-job	ui			bash "conformance/ci/dev-tool-cache.sh" store-restore "‹steps.key.outputs.hash›"
-job	ui			bash "conformance/ci/dev-tool-cache.sh" summary "not run" "‹steps.verify.outputs.save›" "‹steps.confirm.outputs.cache-hit›" "${{ steps.store.outputs.hit == 'true' && 'true' || steps.restore.outputs.cache-hit }}" "${{ steps.store.outputs.hit == 'true' && steps.key.outputs.key || steps.restore.outputs.cache-matched-key }}"
-job	ui			bash "conformance/ci/dev-tool-cache.sh" verify "${{ steps.store.outputs.hit == 'true' && 'true' || steps.restore.outputs.cache-hit }}" "${{ steps.store.outputs.hit == 'true' && steps.key.outputs.key || steps.restore.outputs.cache-matched-key }}"
-job	ui			bash "dev" ci build-jobs
-job	ui			bash "dev" ci node-caches --angular-dir "ui" --name "${{ github.job }}"
-job	ui			bash "dev" ci sccache-stats
-job	ui			bash "dev" ci setup-rust --help >/dev/null
-job	ui			bash "dev" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	ui			cargo --version
-job	ui			case "refs/heads/main" in
-job	ui			case "refs/heads/topic" in
-job	ui			case "refs/tags/vx" in
-job	ui			continue
-job	ui			do
-job	ui			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-job	ui			echo "- sccache lane $PADDOCK_CI_SLOT: not confirmed as held to the end ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-job	ui			echo "::error::rustup is not installed on this runner"
-job	ui			echo "::error::sccache lane $PADDOCK_CI_SLOT: not confirmed as held to the end: $(printf '%s' "$out" | tr '\n' ' ')"
-job	ui			echo "::warning::job result record not written (exit $?): the readers will say not measured for this job if its report is lost."
-job	ui			echo "::warning::sccache-stats did not run (exit $?); it never fails a job."
-job	ui			echo "::warning::test results not written (exit $?): the readers read the log for this job's tests."
-job	ui			echo "PADDOCK_DEV_TOOL_CACHE_DONE=1" >> "$GITHUB_ENV"
-job	ui			echo "Rust toolchain  (from rust-toolchain.toml)"
-job	ui			echo "Rust toolchain $name from the Paddock CI image (components: ${COMPONENTS:-none})"
-job	ui			echo "node-caches: tag refs/heads/main: the Actions cache is neither restored nor saved (rule 78)"
-job	ui			echo "node-caches: tag refs/heads/topic: the Actions cache is neither restored nor saved (rule 78)"
-job	ui			echo "node-caches: tag refs/tags/vx: the Actions cache is neither restored nor saved (rule 78)"
-job	ui			echo "tag=false" >> "$GITHUB_OUTPUT"
-job	ui			echo "tag=true" >> "$GITHUB_OUTPUT"
-job	ui			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
-job	ui			else
-job	ui			exit 0
-job	ui			exit 1
-job	ui			for c in 
-job	ui			for name in "" stable
-job	ui			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
-job	ui			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
-job	ui			missing=0
-job	ui			missing=1
-job	ui			node icons/tools/install.mjs --check
-job	ui			npm ci
-job	ui			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
-job	ui			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
-job	ui			r="conformance/ci/cache-report.sh"
-job	ui			root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
-job	ui			rustc --version
-job	ui			rustup default ""
-job	ui			settle ""
-job	ui			settle "$name"
-job	ui			sh "<ws>/.gitea/actions/setup-rust/../../../dev" --install-toolchain "" "" ""
-job	ui			tee -a "$GITHUB_STEP_SUMMARY"
-job	ui			then
-job	ui			toolchains=$(rustup toolchain list 2>/dev/null || true
-job	ui			{
-job	ui		icons	npm test
-job	ui		ui	npm run build
-job	ui		ui	npm run test:scripts
-job	ui		ui	npm run test:tokens
-job	ui		ui	npm test

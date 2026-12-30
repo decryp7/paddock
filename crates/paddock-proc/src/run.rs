@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 /// Most bytes kept of each output stream unless [`Limits::max_output`] says otherwise.
 pub const DEFAULT_MAX_OUTPUT: usize = 4 * 1024 * 1024;
 /// No output, no CPU and no bytes read or written in the whole process tree for this long is a hang (user decision 699).
-pub const STALL: Duration = Duration::from_secs(5 * 60);
+pub use paddock_env::patience::STALL;
 /// This much processor time with no new output and no bytes read or written is a program that spins (user decision 707). It is not the time
 /// that passes: a slow machine gives a healthy program little of it. The same for every outside program and step; nothing sets a shorter one.
 /// Tests have nextest's 15 minutes of wall time instead.
@@ -35,7 +35,8 @@ pub(crate) const PIPE_GRACE: Duration = Duration::from_secs(2);
 /// How far a run may go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// The run is ended after this long ([`Duration::MAX`] in [`Limits::hang_guarded`]: no wall clock).
+    /// The run is ended after this long ([`Duration::MAX`] in [`Limits::hang_guarded`]: no wall clock). A program file
+    /// that is still busy is tried again for this long too, and for [`STALL`] at most.
     pub timeout: Duration,
     /// End the run when the tree wrote no output, used no CPU and read or wrote no bytes for this long ([`crate::hang`]). The same time ends a
     /// run whose program nobody could look at ([`Output::not_known`]), and, after the program's own end, one whose output another program
@@ -643,7 +644,8 @@ fn run_bounded_inner(
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
     crate::sys::own_group(&mut cmd);
-    let mut child = crate::command::spawn_retrying(&mut cmd).map_err(|e| match e.kind() {
+    let start = crate::command::spawn_retrying_within(&mut cmd, limits.timeout);
+    let mut child = start.map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => RunError::NotFound(name.clone()),
         std::io::ErrorKind::PermissionDenied => RunError::PermissionDenied(name.clone()),
         _ => RunError::Spawn(name.clone(), e),
@@ -1631,15 +1633,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(o.outcome, Outcome::TimedOut);
-        let pid: u32 = lines(&o.stdout().shown())
-            .iter()
-            .find_map(|l| l.strip_prefix("pid "))
-            .and_then(|p| p.parse().ok())
+        let helper = crate::testchild::told_in(&o.stdout().shown())
             .expect("the child told its grandchild's pid before the timeout");
         // The pipes reach EOF, and the run returns, a moment before the killed grandchild stops showing as running (Windows
         // ends a process asynchronously): wait on that state with a deadline, as the other tree tests do.
         assert!(
-            crate::testchild::is_gone(pid),
+            crate::testchild::is_gone(helper),
             "the grandchild survived the timeout"
         );
     }
@@ -1750,14 +1749,10 @@ mod tests {
             "the program itself exited cleanly: {:?}",
             o.outcome
         );
-        let pid: u32 = lines(&o.stdout().shown())
-            .iter()
-            .find_map(|l| l.strip_prefix("pid "))
-            .and_then(|p| p.parse().ok())
-            .unwrap();
+        let helper = crate::testchild::told_in(&o.stdout().shown()).unwrap();
         // The pipes reach EOF a moment before the killed helper shows as a zombie: wait for that state (a deadline, not a sleep).
         assert!(
-            crate::testchild::is_gone(pid),
+            crate::testchild::is_gone(helper),
             "the helper that held the pipes was ended with the tree"
         );
         // The limit really ended the helper (after it is gone: one that ran out its lifetime, nothing ended it, writes this file first).

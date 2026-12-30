@@ -66,7 +66,7 @@ pub fn tooling_files(t: &dyn Tree, olds: &[String], apply: bool) -> Result<Vec<F
     drop_allow(t, TOOLING, "tooling-files", olds, apply, 2)
 }
 
-/// Every `conformance/c<n>-allow.json` (c186, c131, c135, c140, c30...): the same shape, the same rule.
+/// Every `conformance/c<n>-allow.json` (c186, c131, c140, c30...): the same shape, the same rule.
 pub fn allow_lists(t: &dyn Tree, olds: &[String], apply: bool) -> Result<Vec<Finding>, CliError> {
     let mut out = vec![];
     for f in t
@@ -371,8 +371,8 @@ impl Tree for Disk {
 /// The old files a retire argument names: a check id (`C06`) is every `conformance/src/checks/C06-*.mjs` and `conformance/test/c06-*.test.mjs`
 /// still tracked or already gone, so it names the two patterns' tracked and registered paths; a path is itself.
 pub fn olds_of(t: &dyn Tree, what: &str) -> Vec<String> {
-    let key = port::key_of(what).unwrap_or_default();
-    let Some(n) = key.strip_prefix('C').filter(|n| n.chars().all(|c| c.is_ascii_digit())) else {
+    let id = port::key_of_id(what);
+    let Some(n) = id.as_deref().and_then(|id| id.strip_prefix('C')) else {
         return vec![what.trim_start_matches("./").to_string()];
     };
     let (m, tn) = (format!("conformance/src/checks/C{n}-"), format!("conformance/test/c{n}-"));

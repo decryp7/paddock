@@ -11,7 +11,7 @@ pub const ORDER: u32 = 20;
 /// starter; in another worktree those stay as they are.
 #[derive(clap::Args)]
 pub(crate) struct Args {
-    /// The longest to wait for the server to be idle, for example 10m.
+    /// The longest to wait for the server to be idle, for example 10m, and then as long again for its end after the stop.
     #[arg(long, value_name = "DURATION", default_value = "10m")]
     max: String,
 }

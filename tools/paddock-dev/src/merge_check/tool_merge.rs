@@ -1,17 +1,16 @@
-//! The one entry for every merge a tool makes (user decision 337): the trial's merge (`ci dispatch --trial`, which `merge sync-member`
-//! and the active-apps switch-on reach through `--trial` and `--activate`), the train merge of `merge member` and the parked queue's
-//! merge of a pull request. [`merge`] writes the message (the subject, the member's trailers, the `Reverted:` lines known before, other
+//! The one entry for every merge a tool makes (user decision 337): the trial's merge (`ci dispatch --trial`, with
+//! `--activate` too) and the parked queue's merge of a pull request. [`merge`] writes the message (the subject, the member's trailers, the `Reverted:` lines known before, other
 //! trailers), makes the merge through a [`Maker`], reads the branch's own answers from the merge as made (the one generator,
 //! [`super::answer_lines`]), rewrites the message when they add lines, and runs the caller's merge check on the result.
 //!
 //! Before this, each tool wrote its message its own way, and the queue's merge carried no answers at all, so a member whose own
 //! commits delete lines passed its trial and stopped the queue (rule 114, decision 322). How a merge is made stays the maker's:
 //! [`TreeMaker`] writes the commit from a merged tree with `commit-tree` (no checkout, no hooks: the trial's clone), [`MergeMaker`] runs
-//! `git merge --no-ff` in a checkout (hooks on for `merge member`, the queue's clone has them off). The audit
+//! `git merge --no-ff` in a checkout (the queue's clone has hooks off). The audit
 //! `no_source_file_writes_a_merge_message_outside_the_entry` fails when a tool makes a merge or writes its message anywhere else.
 
 use crate::trailers;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// What reads a merge commit made in a repository (its root and the commit) and returns lines for its message: the `Reverted:` lines
 /// [`super::answer_lines`] gives in production.
@@ -19,7 +18,7 @@ pub type Answers<'a> = dyn Fn(&Path, &str) -> Result<Vec<String>, String> + 'a;
 
 /// What the merge is and what its message says before the merge is read.
 pub struct Spec<'a> {
-    /// What makes the merge, for the error text (`trial`, `queue`, `merge member`).
+    /// What makes the merge, for the error text (`trial`, `queue`).
     pub what: &'a str,
     /// The subject line.
     pub subject: String,
@@ -182,22 +181,12 @@ impl<F: FnMut(&[&str]) -> Result<Ran, String>> Maker for TreeMaker<F> {
     }
 }
 
-/// How [`MergeMaker`] hands git the message.
-pub enum MessageArg {
-    /// `-m <message>`.
-    Inline,
-    /// `-F <file>`: written before the call, removed after it (`merge member`: under the checkout's own git folder).
-    File(PathBuf),
-}
-
 /// The merge made by `git merge --no-ff <member>` in a checkout, HEAD on the target; a rewrite is `git commit --amend`.
 pub struct MergeMaker<F> {
     /// git in the checkout: the arguments after `git`, its answer; an error is a git that could not run.
     pub git: F,
     /// The member's commit.
     pub member_sha: String,
-    /// How the message reaches git.
-    pub how: MessageArg,
     /// Pass `--quiet`.
     pub quiet: bool,
     /// The `-c` pairs of the merge drivers, put before `merge` ([`crate::merge_drivers::merge_prefix`]: checked, never the clone's own
@@ -217,36 +206,11 @@ impl<F: FnMut(&[&str]) -> Result<Ran, String>> MergeMaker<F> {
         Ok(ran.out?.trim().to_string())
     }
 
-    /// Runs `lead` with the message and `tail` after it, the way [`MessageArg`] says.
+    /// Runs `lead` with the message (`-m`) and `tail` after it.
     fn with_message(&mut self, lead: &[&str], message: &str, tail: &[&str]) -> Result<Ran, String> {
         let quiet: &[&str] = if self.quiet { &["--quiet"] } else { &[] };
-        match &self.how {
-            MessageArg::Inline => {
-                let args: Vec<&str> = lead
-                    .iter()
-                    .chain(quiet)
-                    .copied()
-                    .chain(["-m", message])
-                    .chain(tail.iter().copied())
-                    .collect();
-                (self.git)(&args)
-            }
-            MessageArg::File(file) => {
-                let file = file.clone();
-                std::fs::write(&file, message).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-                let name = file.to_string_lossy().into_owned();
-                let args: Vec<&str> = lead
-                    .iter()
-                    .chain(quiet)
-                    .copied()
-                    .chain(["-F", &name])
-                    .chain(tail.iter().copied())
-                    .collect();
-                let ran = (self.git)(&args);
-                let _ = std::fs::remove_file(&file);
-                ran
-            }
-        }
+        let args = [lead, quiet, &["-m", message], tail].concat();
+        (self.git)(&args)
     }
 }
 
@@ -462,7 +426,7 @@ mod tests {
         assert_eq!(merge_writer_lines(sample), [2, 3, 4, 5]);
     }
 
-    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
             if paddock_testkit::path::is_dir(&p) {

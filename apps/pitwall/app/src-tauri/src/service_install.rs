@@ -74,7 +74,7 @@ pub struct ServiceInstall {
 /// The server program's file name.
 pub const SERVER_EXE: &str = if cfg!(windows) { "pitwall-server.exe" } else { "pitwall-server" };
 
-/// The server program in `dir` (Tauri puts sidecars next to the app's executable), if it is really there.
+/// The server program in `dir` (the installer puts it next to the app's executable), if it is really there.
 pub fn server_exe_in(dir: &Path) -> Result<PathBuf, CommandError> {
     let p = dir.join(SERVER_EXE);
     if p.metadata().is_ok_and(|m| m.len() > 0) {

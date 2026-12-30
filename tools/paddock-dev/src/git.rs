@@ -1,6 +1,7 @@
 //! Running git for the rest of paddock-dev (core layer). [`Git`] is the bounded reader of the merge check: a failure names the
 //! command and git's own words (ER-27), so a caller can turn it into "not measured" (ADR 0089) instead of an empty answer;
 //! [`git_text`] is the planner's lighter one (no answer on any failure) and [`state_dir`] finds the folder of a checkout's gate logs.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::git_ask;
 use paddock_ci_config::settings::PADDOCK_PREPUSH_STATE;
@@ -8,7 +9,7 @@ use paddock_env::{There, there};
 use paddock_proc::{Limits, run_bounded};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// The most any read may print (256 MiB): the larger of the two caps the readers had (the merge check's 256 MiB and the worktree
@@ -117,6 +118,7 @@ pub fn merge_tree_args(exe: Option<&str>, a: &str, b: &str, flags: &[&str]) -> V
 
 /// The tool's own program for a merge driver: this process's executable, `None` in a test program (see `tool_cache::self_exe`).
 pub fn driver_exe() -> Option<String> {
+    // conformance: dropped-error — without the drivers the files they are for conflict, and a conflict is said
     crate::tool_cache::self_exe().ok().and_then(|p| p.to_str().map(String::from))
 }
 
@@ -190,6 +192,9 @@ pub fn parse_moves(bytes: &[u8]) -> Result<Vec<Moved>, String> {
     Ok(out)
 }
 
+/// What git answered during one look, by the folder and the words of the question.
+pub type Answers = std::sync::Arc<std::sync::Mutex<HashMap<(PathBuf, Vec<String>), git_ask::Said>>>;
+
 /// A repository folder to run git in.
 pub struct Git<'a> {
     root: Cow<'a, Path>,
@@ -199,10 +204,14 @@ pub struct Git<'a> {
     /// Whether the child keeps the caller's environment and git configuration (a lookup that leaves the machine needs the user's
     /// own credentials); the default removes both ([`crate::child_env::scrub`]).
     own_environment: bool,
+    /// An index of our own in place of the checkout's ([`Git::work_a_delete_takes`]). This git keeps the person's settings, not the secrets.
+    index: Option<PathBuf>,
     /// Texts already read, by full object id and path: the detectors read the same file at the same revision more than once.
     texts: RefCell<HashMap<(String, String), Option<String>>>,
     /// Answers of the reads [`cacheable`] allows, by arguments: they depend only on immutable objects.
     memo: RefCell<HashMap<MemoKey, Vec<u8>>>,
+    /// Every answer of one look, shared by its readers ([`Git::in_a_look`]).
+    look: Option<Answers>,
     /// How many git processes this reader started (tests read it).
     starts: Cell<usize>,
     /// Blobs and trees through one shared reader (ADR 0108 G2: in process with gix, else one `cat-file` process), made on first use.
@@ -315,8 +324,10 @@ impl<'a> Git<'a> {
             max_output: MAX_OUTPUT,
             optional_locks: true,
             own_environment: false,
+            index: None,
             texts: RefCell::new(HashMap::new()),
             memo: RefCell::new(HashMap::new()),
+            look: None,
             starts: Cell::new(0),
             objects: RefCell::new(None),
             walks: RefCell::new(HashMap::new()),
@@ -333,6 +344,13 @@ impl<'a> Git<'a> {
     /// machine (`ls-remote`) with the user's own credentials.
     pub fn with_own_environment(mut self) -> Git<'a> {
         self.own_environment = true;
+        self
+    }
+
+    /// The same reader, as one of those that share `answers`: a question of [`git_ask`] that one of them has asked is not asked again, also
+    /// about a ref. So it is only for a look that changes nothing and is over soon. A question that failed is asked again.
+    pub fn in_a_look(mut self, answers: Answers) -> Git<'a> {
+        self.look = Some(answers);
         self
     }
 
@@ -373,7 +391,43 @@ impl<'a> Git<'a> {
     /// Git's own merge of two commits (`git merge-tree --write-tree`): the tree it wrote and the paths it lists as conflicted (exit
     /// status 1 is an answer here). The one test merge that needs no checkout: `./dev land`'s preflight and [`Git::auto_merge`] read it.
     pub fn merge_probe(&self, a: &str, b: &str) -> Result<MergeProbe, String> {
-        let args = merge_tree_args(driver_exe().as_deref(), a, b, &["--write-tree", "-z", "--no-messages"]);
+        self.probe(&merge_tree_args(
+            driver_exe().as_deref(),
+            a,
+            b,
+            &["--write-tree", "-z", "--no-messages"],
+        ))
+    }
+
+    /// Whether `tree` is what git gives for undoing `undone` on top of `on`: `git revert`'s merge, with `undone` as the base, of `on` and
+    /// `parent` (the undone commit's parent), without a conflict and with the repository's merge drivers ([`merge_tree_args`]). First without
+    /// looking for renames, which needs no other file contents in a clone that lacks them; then as `git revert` does it.
+    pub fn undoes(&self, undone: &str, on: &str, parent: &str, tree: &str) -> Result<bool, String> {
+        let base = format!("--merge-base={undone}");
+        let flags = ["--write-tree", "-z", "--no-messages", &base];
+        let args = merge_tree_args(driver_exe().as_deref(), on, parent, &flags);
+        let is_it = |p: MergeProbe| p.conflicted.is_empty() && p.tree == tree;
+        let plain: Vec<String> = ["-c", "merge.renames=false"]
+            .map(String::from)
+            .into_iter()
+            .chain(args.clone())
+            .collect();
+        // conformance: dropped-error — the second look decides, and its error is given back
+        if self.probe(&plain).is_ok_and(is_it) {
+            return Ok(true);
+        }
+        self.probe(&args).map(is_it)
+    }
+
+    /// The tree that undoing `undone` on top of `on` gives, as `git revert` does it, with the paths that conflict; `parent` is the undone
+    /// commit's parent. `on` may be a tree.
+    pub fn undo_on(&self, undone: &str, on: &str, parent: &str) -> Result<MergeProbe, String> {
+        let base = format!("--merge-base={undone}");
+        let flags = ["--write-tree", "-z", "--no-messages", &base];
+        self.probe(&merge_tree_args(driver_exe().as_deref(), on, parent, &flags))
+    }
+
+    fn probe(&self, args: &[String]) -> Result<MergeProbe, String> {
         let out = self.run(&args.iter().map(String::as_str).collect::<Vec<_>>(), true)?;
         let text = String::from_utf8_lossy(&out).into_owned();
         let mut tokens = text.split('\0');
@@ -404,7 +458,13 @@ impl<'a> Git<'a> {
     /// The git child of one call: stable output, hooks off, and none of the queue's credentials (`parent`: the names of this
     /// process's environment) - the merge check reads a merged tree that holds pull request code.
     pub(crate) fn command_for(&self, args: &[&str], parent: &[String]) -> std::process::Command {
-        git_command(&self.root, args, parent, self.optional_locks, self.own_environment)
+        let Some(index) = &self.index else {
+            return git_command(&self.root, args, parent, self.optional_locks, self.own_environment);
+        };
+        let mut cmd = git_command(&self.root, args, parent, self.optional_locks, true);
+        crate::child_env::scrub_secrets(&mut cmd, parent);
+        cmd.env("GIT_INDEX_FILE", index);
+        cmd
     }
 
     fn run(&self, args: &[&str], status_1_is_empty: bool) -> Result<Vec<u8>, GitError> {
@@ -421,6 +481,11 @@ impl<'a> Git<'a> {
 
     /// Runs git once: what it printed whatever its exit status, or why it could not run, did not finish or wrote too much.
     fn exec(&self, args: &[&str]) -> Result<paddock_proc::Output, GitError> {
+        self.exec_fed(args, None)
+    }
+
+    /// [`Git::exec`] with `input` as git's standard input.
+    fn exec_fed(&self, args: &[&str], input: Option<Vec<u8>>) -> Result<paddock_proc::Output, GitError> {
         self.starts.set(self.starts.get() + 1);
         let parent: Vec<String> = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).collect();
         let cmd = self.command_for(args, &parent);
@@ -428,7 +493,12 @@ impl<'a> Git<'a> {
             args: args.join(" "),
             stderr: why,
         };
-        let out = run_bounded(cmd, Limits::hang_guarded().max_output(self.max_output)).map_err(|e| fail(format!("could not run: {e}")))?;
+        let limits = Limits::hang_guarded().max_output(self.max_output);
+        let ran = match input {
+            Some(input) => paddock_proc::run_bounded_with_input(cmd, input, limits),
+            None => run_bounded(cmd, limits),
+        };
+        let out = ran.map_err(|e| fail(format!("could not run: {e}")))?;
         if let Some(why) = out.unfinished() {
             return Err(fail(why.to_string()));
         }
@@ -473,6 +543,206 @@ impl<'a> Git<'a> {
     /// Standard output as text (lossy UTF-8).
     pub fn text(&self, args: &[&str]) -> Result<String, GitError> {
         self.bytes(args).map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    /// What `git status` names in this checkout that is in no commit, one line for each. `within` narrows it. New files are named whatever the
+    /// repository's settings say, because [`crate::git_env::PLAIN`] says so to every git of ours.
+    ///
+    /// With `--branch` git always says at least where the checkout stands, so an answer without that line is no answer, and never "clean". Nor
+    /// is one with words on the error output: that is where git names a folder it could not look into, and then ends well.
+    ///
+    /// This is for a list and a first look: git leaves out a changed file that it was told not to look at. Before a delete ask
+    /// [`Git::work_a_delete_takes`].
+    pub fn uncommitted(&self, within: &[&str]) -> Result<Vec<String>, GitError> {
+        self.uncommitted_told(&[], within)
+    }
+
+    /// [`Git::uncommitted`] with `settings` (`-c`, `key=value`) for this one question.
+    pub fn uncommitted_told(&self, settings: &[&str], within: &[&str]) -> Result<Vec<String>, GitError> {
+        let ask = ["status", "--porcelain", "-z", "--branch", "--ignore-submodules=none"];
+        let args = [settings, &ask, within].concat();
+        uncommitted_in(&self.without_a_word(&args)?).map_err(|stderr| GitError {
+            args: args.join(" "),
+            stderr,
+        })
+    }
+
+    /// Every file of this checkout that a delete would take the only copy of: [`Git::uncommitted`], and what git was told not to look at.
+    ///
+    /// Such marks (`--assume-unchanged`, `--skip-worktree`, `core.ignoreStat`) and the times of the files stand in git's index. So git is asked
+    /// a second time with an index that is made new from HEAD: it has no marks, and git compares the content of each file. That takes 2 to 3
+    /// seconds for a checkout of 16,000 files (docs/benchmarks.md), so only a delete asks this way. A file that is not there is no work: a sparse
+    /// checkout leaves files out. Not seen: a change of a file's rights alone, where `core.fileMode` is off.
+    pub fn work_a_delete_takes(&self, within: &[&str]) -> Result<Vec<String>, GitError> {
+        let mut found = self.uncommitted(within)?;
+        found.extend(self.told_not_to_look(&[], within)?);
+        found.sort();
+        found.dedup();
+        Ok(found)
+    }
+
+    /// The second question of [`Git::work_a_delete_takes`]: the files whose content is not HEAD's, whatever git's index says of them.
+    /// New files are among them, because the index can also hold a list of the folders in which nothing is new. Every entry counts, except one
+    /// that is proven harmless: a file that git misses, and nothing at all lies in its place. Behind them, each with [`OTHER_BYTES`] in front:
+    /// the files that git calls unchanged and would not write again as they are ([`Git::not_written_again`]).
+    /// `settings` as for [`Git::uncommitted_told`].
+    pub fn told_not_to_look(&self, settings: &[&str], within: &[&str]) -> Result<Vec<String>, GitError> {
+        let folder = tempfile::tempdir().map_err(|e| GitError {
+            args: "read-tree HEAD".into(),
+            stderr: format!("there is no temporary folder for an index: {e}"),
+        })?;
+        let mut fresh = Git::owned(&self.root).without_optional_locks();
+        fresh.index = Some(folder.path().join("index"));
+        fresh.without_a_word(&["read-tree", "HEAD"])?;
+        let lines = fresh.uncommitted_told(settings, within)?;
+        // The names are told from the top of the checkout.
+        let up = fresh.without_a_word(&["rev-parse", "--show-cdup"])?;
+        let top = self.root.join(up.trim_end_matches(['\r', '\n']));
+        let mut found = Vec::new();
+        for line in lines {
+            let harmless = nothing_is_there(&top, &line).map_err(|stderr| GitError {
+                args: "status".into(),
+                stderr,
+            })?;
+            if !harmless {
+                found.push(line);
+            }
+        }
+        let mut at_top = Git::owned(&top).without_optional_locks();
+        at_top.index = fresh.index.clone();
+        let named: BTreeSet<&str> = found.iter().filter_map(|line| line.get(3..)).collect();
+        let lost = fresh.not_written_again(&at_top, &named, &folder.path().join("again"), settings, within)?;
+        found.extend(lost.iter().map(|name| format!("{OTHER_BYTES}{name}")));
+        Ok(found)
+    }
+
+    /// The files of HEAD whose bytes on the disk git would not write there again, told from the top of the checkout.
+    ///
+    /// Git's own comparison is about what it would store: a clean filter and the setting for line ends come first, and what they drop is no
+    /// change to it. Since 2.98 not even another size is one, and with every git it is none after `git add`. So a line that a filter drops
+    /// stands only in the file. Here the bytes themselves are compared with the stored ones. Where they differ, git writes the file anew into
+    /// the empty folder `again`, for it may have changed the line ends itself. A file with a filter of its own counts without that: the smudge
+    /// filter, which writes a file, is not started, because it may be missing, hang or fetch something. (The clean filter is: git's status
+    /// starts it.)
+    ///
+    /// `named` are the files that the status told of. `self` has the index that is made new from HEAD; `at_top` too, and it stands at the top of the checkout.
+    fn not_written_again(
+        &self,
+        at_top: &Git,
+        named: &BTreeSet<&str>,
+        again: &Path,
+        settings: &[&str],
+        within: &[&str],
+    ) -> Result<Vec<String>, GitError> {
+        let ask = ["ls-files", "-s", "-z", "--full-name"];
+        let fail = |stderr: String| GitError {
+            args: ask.join(" "),
+            stderr,
+        };
+        let listed = self.without_a_word(&[settings, &ask, within].concat())?;
+        let mut stored = Vec::new();
+        for entry in listed.split_terminator('\0') {
+            let read = entry.split_once('\t').and_then(|(about, name)| {
+                let mut about = about.split(' ');
+                Some((about.next()?, about.next()?, name))
+            });
+            let Some((mode, id, name)) = read else {
+                return Err(fail(format!("printed {entry:?}, which can't be read as a file")));
+            };
+            if name.contains(char::REPLACEMENT_CHARACTER) {
+                return Err(fail(format!(
+                    "the name {name:?} is not UTF-8, so whether that file is safe is not known. Give it another name with `git mv`, commit and \
+                     push that, and run this again"
+                )));
+            }
+            // A submodule is a repository of its own.
+            if mode == "160000" || named.contains(name) {
+                continue;
+            }
+            let path = at_top.root.join(name);
+            match there(path.symlink_metadata()) {
+                // A link too, where git writes links as plain files (`core.symlinks`).
+                There::Yes(meta) if meta.is_file() => stored.push((id, name)),
+                // Nothing is there, or a link or a folder is, and no filter goes through those: the status told of what is new.
+                There::Yes(_) | There::No => {}
+                There::NotKnown(e) => return Err(fail(format!("{} cannot be looked at: {e}", path.display()))),
+            }
+        }
+        let on_disk = at_top.ids_of_bytes(stored.iter().map(|(_, name)| (*name).to_string()))?;
+        let differ: Vec<(&str, String)> = stored
+            .iter()
+            .zip(on_disk)
+            .filter(|((id, _), now)| id != now)
+            .map(|((_, name), now)| (*name, now))
+            .collect();
+        if differ.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ends = |names: &mut dyn Iterator<Item = &str>| names.map(|name| format!("{name}\0")).collect::<String>();
+        // The name, the word "filter" and its value, for each file.
+        let ask = [settings, &["check-attr", "-z", "--stdin", "filter"]].concat();
+        let told = at_top.fed(&ask, ends(&mut differ.iter().map(|(name, _)| *name)))?;
+        let told: Vec<&str> = told.split_terminator('\0').collect();
+        if told.len() != differ.len() * 3 {
+            return Err(fail(format!("{} words about the filters of {} files", told.len(), differ.len())));
+        }
+        let (plain, mut lost): (Vec<_>, Vec<_>) = differ
+            .into_iter()
+            .zip(told.chunks(3))
+            .partition(|(_, about)| matches!(about[2], "unspecified" | "unset"));
+        let folder = again.display().to_string().replace('\\', "/");
+        let prefix = format!("--prefix={folder}/");
+        let write = [settings, &["checkout-index", "-z", "--stdin", &prefix]].concat();
+        at_top.fed(&write, ends(&mut plain.iter().map(|((name, _), _)| *name)))?;
+        let anew = at_top.ids_of_bytes(plain.iter().map(|((name, _), _)| format!("{folder}/{name}")))?;
+        lost.extend(
+            plain
+                .into_iter()
+                .zip(anew)
+                .filter(|(((_, now), _), anew)| now != anew)
+                .map(|(file, _)| file),
+        );
+        Ok(lost.into_iter().map(|((name, _), _)| name.to_string()).collect())
+    }
+
+    /// The id that git gives to the bytes of each file, as they are on the disk, in the order of `names`.
+    fn ids_of_bytes(&self, names: impl Iterator<Item = String>) -> Result<Vec<String>, GitError> {
+        // One name a line. In quotation marks a name may hold a line end too.
+        let quoted: Vec<String> = names
+            .map(|name| format!("\"{}\"\n", name.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")))
+            .collect();
+        let args = ["hash-object", "--no-filters", "--stdin-paths"];
+        let ids: Vec<String> = self.fed(&args, quoted.concat())?.lines().map(str::to_string).collect();
+        if ids.len() != quoted.len() {
+            return Err(GitError {
+                args: args.join(" "),
+                stderr: format!("told of {} files and not of {}", ids.len(), quoted.len()),
+            });
+        }
+        Ok(ids)
+    }
+
+    /// [`Git::without_a_word`] with `input` as git's standard input.
+    fn fed(&self, args: &[&str], input: String) -> Result<String, GitError> {
+        let out = self.exec_fed(args, Some(input.into_bytes()))?;
+        self.wordless(args, &out)
+    }
+
+    /// The text of a question that a delete rests on: words on git's error output make it no answer, though git ended well.
+    pub(crate) fn without_a_word(&self, args: &[&str]) -> Result<String, GitError> {
+        let out = self.exec(args)?;
+        self.wordless(args, &out)
+    }
+
+    fn wordless(&self, args: &[&str], out: &paddock_proc::Output) -> Result<String, GitError> {
+        let (stdout, stderr) = answer(out).map_err(|cut| self.cut(args, &cut))?;
+        if out.success() && stderr.trim().is_empty() {
+            return Ok(stdout);
+        }
+        Err(GitError {
+            args: args.join(" "),
+            stderr,
+        })
     }
 
     /// The NUL-separated paths `args` print. A path that is not UTF-8 is an error: decoded lossily, two such paths would become one.
@@ -526,6 +796,7 @@ impl<'a> Git<'a> {
             return Some(hit.clone());
         }
         let spec = format!("{rev}^{{tree}}");
+        // conformance: dropped-error — the caller then asks git itself, which says why when it can't either
         let entries = self.with_objects(|r| r.walk(&spec)).ok()??;
         let map: Listing = std::rc::Rc::new(entries.into_iter().map(|e| (e.path, (e.mode, e.oid))).collect());
         if is_full_id(rev) {
@@ -537,6 +808,16 @@ impl<'a> Git<'a> {
     /// Asks one of the questions of [`git_ask`] with this reader. A yes that can't change ([`cacheable`]) is remembered as in [`Git::run`].
     pub(crate) fn asked<T>(&self, question: impl FnOnce(&mut git_ask::Run<'_>) -> Result<T, String>) -> Result<T, String> {
         question(&mut |args: &[&str]| {
+            let words = || (self.root.to_path_buf(), args.iter().map(ToString::to_string).collect::<Vec<_>>());
+            let known = |look: &Answers| {
+                look.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&words())
+                    .cloned()
+            };
+            if let Some(said) = self.look.as_ref().and_then(known) {
+                return Ok(said);
+            }
             let key = cacheable(args).then(|| (args.iter().map(|a| a.to_string()).collect::<Vec<_>>(), false));
             if let Some(hit) = key.as_ref().and_then(|k| self.memo.borrow().get(k).cloned()) {
                 return Ok(git_ask::Said {
@@ -547,6 +828,10 @@ impl<'a> Git<'a> {
             }
             let out = self.exec(args)?;
             let said = git_ask::Said::of(&out).map_err(|cut| self.cut(args, &cut).to_string())?;
+            if let Some(look) = self.look.as_ref().filter(|_| matches!(said.code, Some(0 | 1))) {
+                let mut answers = look.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                answers.insert(words(), said.clone());
+            }
             if let Some(k) = key.filter(|_| said.code == Some(0)) {
                 self.memo.borrow_mut().insert(k, said.out.clone().into_bytes());
             }
@@ -591,12 +876,33 @@ impl<'a> Git<'a> {
 
     /// The value of the setting `key`, or `None` when nobody set it.
     pub fn setting(&self, from: &[&str], key: &str) -> Result<Option<String>, String> {
+        if let Some(own) = self.own(from, key)? {
+            return Ok(own.last().map(|value| value.trim().to_string()));
+        }
         self.asked(|run| git_ask::setting(run, from, key))
     }
 
     /// Every value of the setting `key`, one a line.
     pub fn settings(&self, from: &[&str], key: &str) -> Result<String, String> {
+        if let Some(own) = self.own(from, key)? {
+            return Ok(own.iter().map(|value| format!("{value}\n")).collect());
+        }
         self.asked(|run| git_ask::settings(run, from, key))
+    }
+
+    /// Every value of `key`, from the one question of a look about all settings of our tools; `None`: only a question of its own can say it.
+    ///
+    /// `--local` is such a one: git then leaves out what a file named by `include.path` says, and the question about all has it.
+    fn own(&self, from: &[&str], key: &str) -> Result<Option<Vec<String>>, String> {
+        if self.look.is_none() || !git_ask::is_own(key) || !matches!(from, [] | ["--type=path"]) {
+            return Ok(None);
+        }
+        let all = self.asked(git_ask::own_settings)?;
+        let of = |v: &git_ask::Value| v.key.eq_ignore_ascii_case(key);
+        let values: Vec<String> = all.into_iter().filter(of).map(|v| v.value).collect();
+        // Git itself puts the home folder and its own into such a path.
+        let odd = from == ["--type=path"] && values.iter().any(|v| v.starts_with(['~', ':', '%']));
+        Ok((!odd).then_some(values))
     }
 
     /// Whether git ignores `path`.
@@ -663,6 +969,38 @@ fn trusted(root: &Path) -> String {
     paddock_env::winpath::real_for_tools(root).unwrap_or_else(|_| root.display().to_string())
 }
 
+/// The entries of a `git status --porcelain -z --branch` behind its first one. An old name of a moved file is an entry of its own.
+fn uncommitted_in(answer: &str) -> Result<Vec<String>, String> {
+    let mut lines = answer.split_terminator('\0');
+    match lines.next() {
+        Some(first) if first.starts_with("## ") => Ok(lines.map(str::to_string).collect()),
+        first => Err(format!(
+            "answered {:?} and not where the checkout stands",
+            first.unwrap_or_default()
+        )),
+    }
+}
+
+/// In front of a file that git calls unchanged and would not write again as it is on the disk ([`Git::told_not_to_look`]), as the two letters
+/// of git's own status stand in front of the others.
+pub const OTHER_BYTES: &str = "~~ ";
+
+/// Whether this entry of a status is a file that is missing, with nothing in its place: a sparse checkout leaves files out. Git calls a file
+/// missing too where a folder has its name now, and names nothing of what is in that folder.
+fn nothing_is_there(top: &Path, entry: &str) -> Result<bool, String> {
+    let Some(name) = entry.strip_prefix(" D ") else { return Ok(false) };
+    // Letters that were not text became this sign, so it is not the name on the disk.
+    if name.contains(char::REPLACEMENT_CHARACTER) {
+        return Ok(false);
+    }
+    let path = top.join(name);
+    match there(path.symlink_metadata()) {
+        There::No => Ok(true),
+        There::Yes(_) => Ok(false),
+        There::NotKnown(e) => Err(format!("{} cannot be looked at: {e}", path.display())),
+    }
+}
+
 /// The git child of one merge-check call (see [`Git::command_for`]).
 fn git_command(root: &Path, args: &[&str], parent: &[String], optional_locks: bool, own_environment: bool) -> std::process::Command {
     let mut cmd = crate::git_env::git();
@@ -703,31 +1041,45 @@ pub fn git_text(root: &Path, args: &[&str]) -> Option<String> {
     Git::new(root).text(args).ok()
 }
 
-/// The folder for this checkout's gate logs and override log: `<git common dir>/paddock-pre-push`.
+/// The folder for this checkout's gate logs and override log, for the `purpose` named: `<git common dir>/paddock-pre-push`.
 ///
 /// `PADDOCK_PREPUSH_STATE` replaces it (a test's own folder, so it never waits for a build-folder lock a real gate of this checkout holds,
-/// ER-14, ER-51); the run, the test cache and the slow-row records all read it through here.
-pub fn state_dir(root: &Path) -> PathBuf {
-    if let Some(own) = state_override(PADDOCK_PREPUSH_STATE.name) {
-        return own;
-    }
-    let common = Git::new(root).text(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    let common = common.map_or_else(
-        |why| {
-            let git = root.join(".git");
-            if repository_above(root).is_some() {
-                crate::log_text::eline(&format!(
-                    "::warning::the git folder of {} is taken to be {}: {why}",
-                    root.display(),
-                    git.display()
-                ));
-            }
-            git
-        },
-        |t| PathBuf::from(t.trim()),
-    );
-    common.join("paddock-pre-push")
+/// ER-14, ER-51); the run and the test cache both read it through here.
+pub fn state_dir(purpose: crate::kept_names::For, root: &Path) -> PathBuf {
+    known_state_dir(purpose, root).unwrap_or_else(|why| {
+        let git = root.join(".git");
+        if repository_above(root).is_some() {
+            crate::log_text::eline(&format!(
+                "::warning::the git folder of {} is taken to be {}: {why}",
+                root.display(),
+                git.display()
+            ));
+        }
+        git.join(STATE_DIR)
+    })
 }
+
+/// [`state_dir`] for whoever must not guess: in a worktree `.git` is a file, and a look below it would find "nothing there".
+///
+/// # Errors
+/// What git said when it could not name its folder.
+pub fn known_state_dir(_purpose: crate::kept_names::For, root: &Path) -> Result<PathBuf, String> {
+    if let Some(own) = state_override(PADDOCK_PREPUSH_STATE.name) {
+        return Ok(own);
+    }
+    Ok(common_dir(root)?.join(STATE_DIR))
+}
+
+/// The git folder that all worktrees of the repository around `root` share.
+///
+/// # Errors
+/// What git said when it could not name it.
+pub(crate) fn common_dir(root: &Path) -> Result<PathBuf, String> {
+    let common = Git::new(root).text(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    common.map(|t| PathBuf::from(t.trim())).map_err(|why| why.to_string())
+}
+
+const STATE_DIR: &str = "paddock-pre-push";
 
 /// The folder a state-folder setting names (`PADDOCK_PREPUSH_STATE`, `PADDOCK_WAIT_STATE`: test-only rows of the settings register), when
 /// it is set and not empty. A tool's state otherwise lives under the git common dir, which every worktree shares; the test harness
@@ -749,6 +1101,22 @@ pub fn short(rev: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only an answer that says where the checkout stands can say that nothing is uncommitted. Anything else is not known, and nothing is deleted.
+    #[test]
+    fn an_answer_that_is_none_is_not_a_clean_checkout() {
+        assert_eq!(uncommitted_in("## main...origin/main\0"), Ok(vec![]));
+        assert_eq!(
+            uncommitted_in("## HEAD (no branch)\0?? a\0 M b\0"),
+            Ok(vec!["?? a".into(), " M b".into()])
+        );
+        for answer in ["", "\0", "?? a\0"] {
+            assert!(
+                uncommitted_in(answer).unwrap_err().contains("not where the checkout stands"),
+                "{answer:?}"
+            );
+        }
+    }
 
     /// Every end of git with every text: a "no" of which a part is missing is not known, and neither is a list.
     #[test]
@@ -823,6 +1191,26 @@ mod tests {
     }
 
     #[test]
+    fn the_git_children_of_the_readers_have_hooks_off_and_no_token() {
+        let root = tempfile::tempdir().unwrap();
+        let g = Git::new(root.path());
+        let parent: Vec<String> = ["GITEA_TOKEN", "QUEUE_BOT_TOKEN", "SOME_SECRET"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let c = g.command_for(&["log"], &parent);
+        let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.iter().any(|a| a == "core.hooksPath=/dev/null"), "{args:?}");
+        let envs: std::collections::BTreeMap<String, Option<String>> = c
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+            .collect();
+        for gone in ["GITEA_TOKEN", "QUEUE_BOT_TOKEN", "SOME_SECRET"] {
+            assert_eq!(envs.get(gone), Some(&None), "{gone}");
+        }
+    }
+
+    #[test]
     fn git_text_runs_with_hooks_off_and_unquoted_paths_like_every_other_reader() {
         let d = empty_repo();
         assert_eq!(
@@ -860,6 +1248,112 @@ mod tests {
         ]);
         let sha = git(&["rev-parse", "HEAD"]);
         (d, sha)
+    }
+
+    /// The one question of a look about our settings has the answers that git gives to a question for each.
+    #[test]
+    fn a_look_asks_once_and_hears_what_git_says_each_time() {
+        let (d, sha) = one_commit();
+        let config = d.path().join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        let more = d.path().join("more");
+        std::fs::write(&more, "[devkit]\n\thasno = moon\n").unwrap();
+        text.push_str("[devkit]\n\tsilence = 30m\n\tsilence = ' 45m '\n\thasno = server\n\thasno = landing\n\tquiet\n\tnotes = ~/notes\n");
+        text.push_str("[Devkit]\n\tCheckIn = \"a\\nb\"\n[paddock]\n\tworktreeRoot = /srv/wt\n[paddock \"Side\"]\n\tsilence = 1h\n");
+        text.push_str("[include]\n\tpath = ../more\n");
+        text.push_str("[extensions]\n\tworktreeConfig = true\n[core]\n\trepositoryformatversion = 1\n");
+        std::fs::write(&config, text).unwrap();
+        std::fs::write(d.path().join(".git/config.worktree"), "[devkit]\n\thasno = nightly\n").unwrap();
+        let (plain, look) = (Git::new(d.path()), Git::new(d.path()).in_a_look(Answers::default()));
+        let keys = ["silence", "hasno", "checkin", "quiet", "roadmap", "notes"].map(|k| format!("devkit.{k}"));
+        for key in keys.iter().map(String::as_str).chain(["paddock.worktreeRoot"]) {
+            assert_eq!(look.setting(&[], key), plain.setting(&[], key), "{key}");
+            assert_eq!(look.settings(&[], key), plain.settings(&[], key), "{key}");
+            if key != "devkit.notes" && key != "devkit.quiet" {
+                assert_eq!(look.settings(&["--type=path"], key), plain.settings(&["--type=path"], key), "{key}");
+            }
+        }
+        assert_eq!(look.settings(&[], "devkit.hasno").unwrap(), "server\nlanding\nmoon\nnightly\n");
+        assert_eq!(look.starts(), 1);
+        // Only this repository's own, without the file it includes: git's own answer, asked once.
+        for _ in 0..2 {
+            assert_eq!(look.settings(&["--local"], "devkit.hasno").unwrap(), "server\nlanding\n");
+        }
+        assert_eq!(look.starts(), 2);
+        // Only git knows the home folder.
+        let own = |git: Git<'_>| git.with_own_environment().settings(&["--type=path"], "devkit.notes").unwrap();
+        let shared = look.look.clone().unwrap();
+        assert_eq!(own(Git::new(d.path()).in_a_look(shared.clone())), own(Git::new(d.path())));
+        assert_eq!(look.setting(&[], "core.bare"), plain.setting(&[], "core.bare"));
+        // A ref too, by any reader of this look; one of the next look asks again.
+        let (one, two, next) = (
+            Git::new(d.path()).in_a_look(shared.clone()),
+            Git::new(d.path()).in_a_look(shared),
+            Git::new(d.path()),
+        );
+        assert_eq!(
+            (one.commit_id("HEAD"), two.commit_id("HEAD")),
+            (Ok(Some(sha.clone())), Ok(Some(sha.clone())))
+        );
+        assert_eq!((two.starts(), next.commit_id("HEAD"), next.starts()), (0, Ok(Some(sha)), 1));
+        // A question that failed is asked again: the next answer may be a good one.
+        for more in [1, 2] {
+            let before = one.starts();
+            assert!(one.asked(|run| git_ask::settings_like(run, &[], "(")).is_err());
+            assert_eq!(one.starts(), before + 1, "time {more}");
+        }
+    }
+
+    /// A tree that git wrote with a conflict in it is no undo, and one that follows a file to its new name is, as with `git revert`.
+    #[test]
+    fn an_undo_has_no_conflict_and_follows_a_renamed_file() {
+        let (d, _) = one_commit();
+        let who = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        let git = |args: &[&str]| Git::new(d.path()).text(args).unwrap().trim().to_string();
+        let commit = |name: &str, text: &str| {
+            std::fs::write(d.path().join(name), text).unwrap();
+            git(&["add", "-A"]);
+            git(&[&who[..], &["commit", "-q", "-m", "x"]].concat());
+            git(&["rev-parse", "HEAD"])
+        };
+        let lines = |changed: &str| {
+            (0..20)
+                .map(|n| if n == 9 { format!("{changed}\n") } else { format!("line {n}\n") })
+                .collect::<String>()
+        };
+        let parent = commit("list.txt", &lines("old"));
+        let undone = commit("list.txt", &lines("new"));
+        let edited = commit("list.txt", &lines("newer"));
+        let base = format!("--merge-base={undone}");
+        let conflict = Git::new(d.path())
+            .probe(&["merge-tree", "--write-tree", "-z", "--no-messages", &base, &edited, &parent].map(String::from))
+            .unwrap();
+        assert!(!conflict.conflicted.is_empty(), "the control");
+        assert_eq!(Git::new(d.path()).undoes(&undone, &edited, &parent, &conflict.tree), Ok(false));
+
+        git(&["reset", "-q", "--hard", &undone]);
+        git(&["mv", "list.txt", "other.txt"]);
+        let moved = commit("beside.txt", "x\n");
+        git(&[&who[..], &["revert", "--no-edit", &undone]].concat());
+        assert_eq!(
+            std::fs::read_to_string(d.path().join("other.txt")).unwrap(),
+            lines("old"),
+            "the control"
+        );
+        let tree = git(&["rev-parse", "HEAD^{tree}"]);
+        assert_eq!(Git::new(d.path()).undoes(&undone, &moved, &parent, &tree), Ok(true));
+        assert_eq!(
+            Git::new(d.path()).undoes(&undone, &undone, &parent, &tree),
+            Ok(false),
+            "the undo of something else"
+        );
     }
 
     /// A read whose answer depends only on object ids (a full hash, no ref or `HEAD`) runs git once per check: the detectors asked

@@ -3,8 +3,9 @@
 #
 # Source: Chrome for Testing (https://googlechromelabs.github.io/chrome-for-testing/), Google's builds of Chrome meant
 # for automation. The URLs are versioned and do not change. The JSON endpoints publish no hashes, so the SHA-256 values
-# are computed from the downloaded archives by `node scripts/pin-chromium.mjs` (which rewrites this file); review the
-# diff and the version before committing a new pin.
+# are computed from the downloaded archives by `node conformance/ci/pin-runtime.mjs <this file> --chrome-for-testing`, run
+# at the repository's root. It rewrites this file and adds each archive's `size`, which Spotter does not read. Review the diff and
+# the version before committing a new pin.
 #
 # Keys: <windows|macos|linux>-<x86_64|aarch64>.
 

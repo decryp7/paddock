@@ -14,13 +14,13 @@ fn fake_install(tree: &Path) -> Result<Vec<String>, String> {
     let nm = tree.join("node_modules");
     std::fs::create_dir_all(nm.join(".bin")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(nm.join("pkg")).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(tree.join("ui/node_modules/own")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(tree.join("app/node_modules/own")).map_err(|e| e.to_string())?;
     std::fs::write(nm.join(".package-lock.json"), "{}").map_err(|e| e.to_string())?;
     std::fs::write(nm.join("pkg/index.js"), "module.exports = 1;").map_err(|e| e.to_string())?;
-    std::fs::write(tree.join("ui/node_modules/own/x.js"), "x").map_err(|e| e.to_string())?;
+    std::fs::write(tree.join("app/node_modules/own/x.js"), "x").map_err(|e| e.to_string())?;
     #[cfg(unix)]
     std::os::unix::fs::symlink("../pkg/index.js", nm.join(".bin/tool")).map_err(|e| e.to_string())?;
-    Ok(vec!["node_modules".into(), "ui/node_modules".into()])
+    Ok(vec!["node_modules".into(), "app/node_modules".into()])
 }
 
 fn never() -> Result<Vec<String>, String> {
@@ -57,15 +57,6 @@ fn the_key_follows_the_lockfile_the_node_version_and_the_platform() {
     ] {
         assert_ne!(k, other);
     }
-    let u = ui_key("d", "c", &k, "o");
-    for other in [
-        ui_key("d2", "c", &k, "o"),
-        ui_key("d", "c2", &k, "o"),
-        ui_key("d", "c", "other-deps", "o"),
-        ui_key("d", "c", &k, "o2"),
-    ] {
-        assert_ne!(u, other);
-    }
 }
 
 #[test]
@@ -73,10 +64,14 @@ fn the_second_tree_gets_a_clone_and_no_install_runs() {
     let (d, a, b) = trees();
     let c = cache(d.path());
     assert_eq!(c.fetch("node-modules-k", MARK, &a, || fake_install(&a)).unwrap(), Fetched::Built);
+    // An earlier install here was stopped while it deleted the folder.
+    let rest = b.join("node_modules.going");
+    std::fs::create_dir_all(rest.join("half")).unwrap();
     assert_eq!(c.fetch("node-modules-k", MARK, &b, never).unwrap(), Fetched::Hit);
+    assert!(!rest.try_exists().unwrap());
     assert!(
         paddock_testkit::path::is_file(b.join("node_modules/pkg/index.js"))
-            && paddock_testkit::path::is_file(b.join("ui/node_modules/own/x.js"))
+            && paddock_testkit::path::is_file(b.join("app/node_modules/own/x.js"))
     );
     let meta = std::fs::symlink_metadata(b.join("node_modules")).unwrap();
     assert!(
@@ -218,7 +213,7 @@ fn a_damaged_or_partial_entry_is_rebuilt() {
 #[cfg(unix)]
 #[test]
 fn an_entry_that_cannot_be_looked_at_stays_and_the_tree_is_built() {
-    for hidden in ["payload/node_modules/.package-lock.json", "payload/ui/node_modules", "entry.json"] {
+    for hidden in ["payload/node_modules/.package-lock.json", "payload/app/node_modules", "entry.json"] {
         let (d, a, b) = trees();
         let c = cache(d.path());
         c.fetch("node-modules-k", MARK, &a, || fake_install(&a)).unwrap();
@@ -320,7 +315,8 @@ fn eviction_removes_the_least_recently_used_until_the_cap_holds() {
     assert!(d.path().join("cache/node-modules-old.lock").try_exists().unwrap());
 }
 
-/// One entry that stays is the oldest from then on: the next ones go all the same, and the fetch that stored its result ends well.
+/// What cannot be deleted still takes up room, so the next entry goes as well, and the fetch that stored its result ends well. Nobody finds
+/// the half entry under its name.
 #[cfg(unix)]
 #[test]
 fn eviction_passes_by_an_entry_that_cannot_be_removed() {
@@ -334,11 +330,14 @@ fn eviction_passes_by_an_entry_that_cannot_be_removed() {
     let at = |n: &str| d.path().join("cache").join(n);
     age(&at("node-modules-old"), 3000);
     age(&at("node-modules-mid"), 2000);
-    let _shut = paddock_testkit::shut_folder(&at("node-modules-old").join("payload"), 0o555);
+    let shut = paddock_testkit::shut_folder(&at("node-modules-old").join("payload"), 0o555);
     big_entry(&c, d.path(), "node-modules-new", 100);
     let there = |n: &str| at(n).try_exists().unwrap();
-    assert!(there("node-modules-old") && there("node-modules-new"));
+    let (rest, whole) = (there("node-modules-old.going/payload"), there("node-modules-old"));
+    drop(shut);
+    assert!(rest && !whole && there("node-modules-new"));
     assert!(!there("node-modules-mid"), "the next one goes instead");
+    d.close().unwrap();
 }
 
 #[test]
@@ -370,6 +369,35 @@ fn eviction_never_removes_the_entry_just_used_or_one_that_is_locked() {
     c.evict("node-modules-fresh").unwrap();
     assert!(!d.path().join("cache/node-modules-held").try_exists().unwrap(), "once free it goes");
     assert!(paddock_testkit::path::is_dir(d.path().join("cache/node-modules-fresh")));
+}
+
+#[test]
+fn eviction_takes_what_a_stopped_removal_left_a_day_later() {
+    let d = tempfile::tempdir().unwrap();
+    let c = cache(d.path());
+    big_entry(&c, d.path(), "node-modules-new", 10);
+    let [old, young] = ["node-modules-old.going", "node-modules-young.going"].map(|n| d.path().join("cache").join(n));
+    std::fs::create_dir_all(old.join("payload")).unwrap();
+    std::fs::create_dir_all(young.join("payload")).unwrap();
+    age(&old, 25 * 3600);
+    c.evict("node-modules-new").unwrap();
+    assert!(!old.try_exists().unwrap() && young.try_exists().unwrap());
+}
+
+/// Such a rest in a worktree must not look like somebody's work: `./dev worktree drop` would keep the worktree, a landing its slot. Git
+/// itself is asked, for every folder that `./dev deps` puts there.
+#[test]
+fn git_ignores_what_a_stopped_removal_leaves_in_a_worktree() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let roots = ["node_modules", "conformance/node_modules"];
+    let rests: Vec<String> = roots
+        .iter()
+        .map(|r| format!("{}/", crate::safe_remove::going(Path::new(r)).to_string_lossy().replace('\\', "/")))
+        .collect();
+    let mut asked = vec!["check-ignore", "--no-index"];
+    asked.extend(rests.iter().map(String::as_str));
+    let said = crate::git::Git::new(&repo).text(&asked).unwrap();
+    assert_eq!(said.lines().collect::<Vec<_>>(), rests);
 }
 
 #[test]
@@ -424,10 +452,10 @@ fn the_cache_declares_its_owner_cap_and_eviction_rule() {
 fn workspace_folders_come_from_package_json() {
     let d = tempfile::tempdir().unwrap();
     let r = d.path();
-    std::fs::write(r.join("package.json"), r#"{"workspaces": ["ui", "apps/*/app", "gone"]}"#).unwrap();
+    std::fs::write(r.join("package.json"), r#"{"workspaces": ["app", "apps/*/app", "gone"]}"#).unwrap();
     for dir in [
         "node_modules",
-        "ui/node_modules",
+        "app/node_modules",
         "apps/one/app/node_modules",
         "apps/two/app",
         "apps/three/app/node_modules",
@@ -437,10 +465,10 @@ fn workspace_folders_come_from_package_json() {
     assert_eq!(
         node_roots(r),
         [
+            "app/node_modules",
             "apps/one/app/node_modules",
             "apps/three/app/node_modules",
-            "node_modules",
-            "ui/node_modules"
+            "node_modules"
         ]
     );
 }
@@ -450,11 +478,11 @@ fn workspace_folders_come_from_package_json() {
 #[test]
 fn a_workspace_folder_that_cannot_be_looked_at_stays_in_the_list() {
     let d = tempfile::tempdir().unwrap();
-    std::fs::write(d.path().join("package.json"), r#"{"workspaces": ["ui", "gone"]}"#).unwrap();
-    std::fs::create_dir(d.path().join("ui")).unwrap();
-    let modules = d.path().join("ui/node_modules");
+    std::fs::write(d.path().join("package.json"), r#"{"workspaces": ["app", "gone"]}"#).unwrap();
+    std::fs::create_dir(d.path().join("app")).unwrap();
+    let modules = d.path().join("app/node_modules");
     std::os::unix::fs::symlink(&modules, &modules).unwrap();
-    assert_eq!(node_roots(d.path()), ["ui/node_modules"]);
+    assert_eq!(node_roots(d.path()), ["app/node_modules"]);
 }
 
 #[test]
@@ -483,13 +511,12 @@ fn a_set_up_by_hand_leaves_no_record_of_the_one_that_ready_made() {
     std::fs::write(tree.join("package-lock.json"), "{}").unwrap();
     let state = tree.join(".git/paddock-ready");
     std::fs::create_dir_all(&state).unwrap();
-    let (node, ui) = (state.join("node-modules.key"), state.join("ui-dist.key"));
-    for stamp in [&node, &ui] {
+    let (node, other) = (state.join("node-modules.key"), state.join("other.key"));
+    for stamp in [&node, &other] {
         std::fs::write(stamp, "key\n").unwrap();
     }
     let env: HashMap<String, String> = [("PATH".to_string(), bin.display().to_string())].into();
     StandIn::new(&bin, "node")
-        .stdout("dist\ncss\n")
         .when_args(&["--version"], Actions::new().stdout("v24.0.0\n"))
         .install()
         .unwrap();
@@ -497,95 +524,10 @@ fn a_set_up_by_hand_leaves_no_record_of_the_one_that_ready_made() {
     let cache = cache(d.path());
 
     assert!(install(&tree, &cache, &env).unwrap_err().contains("npm ci failed"));
-    assert!(!node.try_exists().unwrap() && ui.try_exists().unwrap());
-    assert!(build_ui(&tree, &cache, &env).unwrap_err().contains("the ui build failed"));
-    assert!(!ui.try_exists().unwrap());
+    assert!(!node.try_exists().unwrap() && other.try_exists().unwrap());
 
     // A record that can't be removed: nothing is started, so it stays true.
     std::fs::create_dir(&node).unwrap();
     let why = install(&tree, &cache, &env).unwrap_err();
     assert!(why.contains("not started") && why.contains("node-modules"), "{why}");
-}
-
-/// A ui build for other sources that ended half way has replaced what the last good one left, so the old sources need a build too.
-#[test]
-fn a_ui_build_that_did_not_end_well_leaves_no_stamp_of_the_one_before() {
-    use paddock_testkit::{Actions, StandIn};
-    let (d, tree, bin) = trees();
-    for (rel, text) in [
-        ("package-lock.json", "{}"),
-        ("ui/dist/.source-hash", "dist1"),
-        ("ui/projects/paddock-ui/css/.source-hash", "css1"),
-        ("ui/projects/paddock-ui/css/tokens.css", ""),
-    ] {
-        let file = tree.join(rel);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, text).unwrap();
-    }
-    git_repo(&tree);
-    let env: HashMap<String, String> = [("PATH".to_string(), bin.display().to_string())].into();
-    let sources = |hashes: &str| {
-        StandIn::new(&bin, "node")
-            .stdout(hashes)
-            .when_args(&["--version"], Actions::new().stdout("v24.0.0\n"))
-            .install()
-            .unwrap();
-    };
-    StandIn::new(&bin, "npm").exit(1).install().unwrap();
-    let cache = cache(d.path());
-    sources("dist1\ncss1\n");
-    assert_eq!(build_ui(&tree, &cache, &env).unwrap().0, Fetched::Hit, "control");
-    sources("dist2\ncss2\n");
-    assert!(build_ui(&tree, &cache, &env).unwrap_err().contains("the ui build failed"));
-    sources("dist1\ncss1\n");
-    assert!(build_ui(&tree, &cache, &env).unwrap_err().contains("the ui build failed"));
-}
-
-/// `cp` copies in any order, so what it leaves when it is stopped may hold every file but one.
-#[test]
-fn a_copy_of_the_ui_that_stopped_half_way_is_not_taken_for_a_build() {
-    use paddock_testkit::{Actions, StandIn};
-    let (d, a, b) = trees();
-    let bin = d.path().join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    for tree in [&a, &b] {
-        std::fs::write(tree.join("package-lock.json"), "{}").unwrap();
-        git_repo(tree);
-    }
-    let env: HashMap<String, String> = [("PATH".to_string(), bin.display().to_string())].into();
-    StandIn::new(&bin, "node")
-        .stdout("dist1\ncss1\n")
-        .when_args(&["--version"], Actions::new().stdout("v24.0.0\n"))
-        .install()
-        .unwrap();
-    let files = [
-        ("ui/dist/paddock-ui/package.json", "{}"),
-        ("ui/dist/paddock-ui/index.js", "x"),
-        ("ui/dist/.source-hash", "dist1"),
-        ("ui/projects/paddock-ui/css/tokens.css", ""),
-        ("ui/projects/paddock-ui/css/.source-hash", "css1"),
-    ];
-    let mut npm = StandIn::new(&bin, "npm");
-    for (rel, text) in files {
-        std::fs::create_dir_all(a.join(rel).parent().unwrap()).unwrap();
-        npm = npm.writes(&a.join(rel), text);
-    }
-    npm.install().unwrap();
-    let cache = cache(d.path());
-    let (how, name) = build_ui(&a, &cache, &env).unwrap();
-    assert_eq!(how, Fetched::Built);
-    StandIn::new(&bin, "npm").exit(1).install().unwrap();
-    assert_eq!(
-        build_ui(&a, &cache, &env).unwrap().0,
-        Fetched::Hit,
-        "the stamps of the build are back"
-    );
-
-    let payload = d.path().join("cache").join(name).join("payload/ui");
-    clone_tree(&b, &payload, &b.join("ui")).unwrap();
-    let lost = b.join("ui/dist/paddock-ui/index.js");
-    std::fs::remove_file(&lost).unwrap();
-    assert_eq!(build_ui(&b, &cache, &env).unwrap().0, Fetched::Hit);
-    assert!(lost.try_exists().unwrap(), "the copy was made again");
-    assert!(stamp_is(&b, UI_STAMPS[0], "dist1") && stamp_is(&b, UI_STAMPS[1], "css1"));
 }

@@ -20,10 +20,11 @@
 //! lexer, behind the [`RustLex`] port (the core stays free of a parser dependency; paddock-dev supplies rustc's own lexer).
 //!
 //! Granularity (ADR 0117 §7): a package for every crate and npm package; a module for the crates the caller names (paddock-dev,
-//! whose tests are selected by test-name prefix). A module that calls another (`crate::m`, production code) is an `imports` edge, and
+//! whose tests are selected by test-name prefix), which [`CrateModules`] names as their tests are called. A module that calls another (`crate::m`, production code) is an `imports` edge, and
 //! a mark on the importer reaches the importee: the host code calls it, so its tests run where the caller's do.
 
 use super::extract::{BulkRead, ExtractError, Extracted, Extractor};
+use super::mounts::{CrateModules, PathMods};
 use super::nodes::{Edge, EdgeKind, Model, ModelNode, NodeKind};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,13 +32,28 @@ use std::sync::LazyLock;
 
 /// The host's Rust lexer (rustc's own, in paddock-dev): what the extractor needs to read code and not comments or strings.
 pub trait RustLex {
-    /// `text` with comments and the insides of literals blanked (newlines and offsets kept).
+    /// `text` with comments and the insides of literals blanked, one blank a byte: newlines and byte offsets are kept.
     fn mask(&self, text: &str) -> String;
     /// `text` with comments blanked and literals kept (a build script's `"CARGO_CFG_TARGET_OS"` is a literal).
     fn uncommented(&self, text: &str) -> String;
     /// `masked` (a [`RustLex::mask`] result) with every test-only item blanked, offsets and newlines kept.
     fn production(&self, masked: &str) -> String;
+    /// The `mod name;` lines of `text` with a `path`.
+    ///
+    /// # Errors
+    ///
+    /// Why the text can't be read as Rust.
+    fn path_mods(&self, text: &str) -> Result<PathMods, String>;
 }
+
+/// Cargo's folder for a crate's code, behind the folder of the crate.
+pub(super) const SRC: &str = "/src/";
+/// The folder of our integration tests, one program for each crate.
+pub(super) const TESTS: &str = "/tests/it/";
+/// Rust's name for the file that holds the module of its folder, without the ending.
+pub(super) const FOLDER_MODULE: &str = "/mod";
+/// The ending of a Rust file.
+pub(super) const RUST: &str = ".rs";
 
 /// An operating system a test can run on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -456,45 +472,13 @@ pub fn non_member(rel: &str, text: &str) -> bool {
             .any(|s| matches!(s, "vendor" | "docs" | "fuzz"))
 }
 
-/// The module path of a file of a crate's `src/` (`ci_host/kept_clone.rs` is `ci_host::kept_clone`, `x/mod.rs` is `x`); `None` for
-/// `lib.rs` and `main.rs`. With `tests`: a test-only file (`tests.rs`, a `tests/` folder) too, else `None` for those.
-pub fn src_module(rel: &str, crate_dir: &str, tests: bool) -> Option<String> {
-    let inner = rel
-        .strip_prefix(crate_dir)?
-        .strip_prefix("/src/")?
-        .strip_suffix(".rs")?;
-    if inner == "lib" || inner == "main" {
-        return None;
-    }
-    let test_only =
-        inner.rsplit('/').next() == Some("tests") || inner.split('/').any(|s| s == "tests");
-    if test_only && !tests {
-        return None;
-    }
-    Some(
-        inner
-            .strip_suffix("/mod")
-            .unwrap_or(inner)
-            .replace('/', "::"),
-    )
-}
-
-/// The module a file of a crate's `tests/it/` belongs to (`worktree/mod.rs` is `worktree`, `golden/planner.rs` is `golden::planner`):
-/// the test-name prefix of its tests. `None` for `main.rs`.
-pub fn it_module(rel: &str, crate_dir: &str) -> Option<String> {
-    let inner = rel
-        .strip_prefix(crate_dir)?
-        .strip_prefix("/tests/it/")?
-        .strip_suffix(".rs")?;
-    if inner == "main" {
-        return None;
-    }
-    Some(
-        inner
-            .strip_suffix("/mod")
-            .unwrap_or(inner)
-            .replace('/', "::"),
-    )
+/// Whether `file` is code of the crate in `dir` whose uses count: under its `src/`, no root, and not in a `tests.rs` or a `tests/` folder.
+fn is_module_code(file: &str, dir: &str) -> bool {
+    let inner = file
+        .strip_prefix(dir)
+        .and_then(|f| f.strip_prefix(SRC))
+        .and_then(|f| f.strip_suffix(RUST));
+    inner.is_some_and(|i| !matches!(i, "lib" | "main") && i.split('/').all(|s| s != "tests"))
 }
 
 /// The id of a module's node.
@@ -554,7 +538,7 @@ impl Extractor for OsExtractor<'_> {
         &[
             "Cargo.toml",
             "package.json",
-            ".rs",
+            RUST,
             ".ts",
             ".tsx",
             ".mts",
@@ -589,6 +573,17 @@ impl Extractor for OsExtractor<'_> {
             .filter(|f| f.rsplit('/').next() == Some("package.json"))
             .map(|f| manifest_dir(f).to_string())
             .collect();
+        let unnamed = |(file, reason): (String, String)| ExtractError {
+            extractor: "os",
+            file,
+            reason,
+        };
+        let mut by_dir: BTreeMap<&str, CrateModules<'_>> = BTreeMap::new();
+        for dir in &self.module_crates {
+            let texts = text_of.iter().map(|(f, t)| (*f, *t));
+            let of = CrateModules::read(dir, texts, self.lex).map_err(unnamed)?;
+            by_dir.insert(dir, of);
+        }
         let mut found: BTreeMap<String, BTreeSet<(Signal, bool)>> = BTreeMap::new();
         let mut modules: BTreeMap<String, (String, String)> = BTreeMap::new(); // id -> (crate dir, module)
         let mut imports: Vec<(String, String)> = Vec::new(); // (importer id, target path as `a::b`) per crate
@@ -610,23 +605,19 @@ impl Extractor for OsExtractor<'_> {
                 if crates.contains(manifest_dir(f)) {
                     put(format!("crate:{}", manifest_dir(f)), manifest_sites(text));
                 }
-            } else if f.ends_with(".rs") {
+            } else if f.ends_with(RUST) {
                 let Some(dir) = deepest(f, &crates) else {
                     continue;
                 };
                 let sites = rust_sites(text, is_test_file(f), name == "build.rs", self.lex);
-                let module = self
-                    .module_crates
-                    .iter()
-                    .any(|c| c == dir)
-                    .then(|| src_module(f, dir, true).or_else(|| it_module(f, dir)))
-                    .flatten();
+                let module = by_dir.get(dir).map(|of| of.of(f)).transpose();
+                let module = module.map_err(|why| unnamed((f.clone(), why)))?.flatten();
                 match module {
                     Some(m) => {
                         let id = module_id(dir, &m);
                         modules.insert(id.clone(), (dir.to_string(), m));
                         put(id.clone(), sites);
-                        if src_module(f, dir, false).is_some() {
+                        if is_module_code(f, dir) {
                             importer_files.push((dir, id, text));
                         }
                     }

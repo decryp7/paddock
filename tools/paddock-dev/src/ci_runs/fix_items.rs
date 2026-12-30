@@ -1,29 +1,15 @@
 // ci-runs-reader: the fix items of a run that is green with fix items (ADR 0117 WP-4, ER-12)
 //! The one accessor that records the fix items of a run that is green with fix items ([`super::green::GradedResult`]).
 //!
-//! ER-12: a FLAKY test of a crate or app the change did not reach lands, and is recorded with its log as a fix item for the next train.
-//! Three places read what this module writes, and none formats it twice:
-//! - the pull request comment the queue writes before it lands ([`lines`], read back by [`already_commented`], so a retried tick
-//!   never writes it twice);
-//! - the landing comment ([`lines`] again);
-//! - the project's fix-item home, `docs/lessons.md` ([`record`]: the bullet of [`lessons_entry`], in the shape of the earlier ones,
-//!   for example f707a4965, added once whatever the number of calls). The queue cannot commit, so a landing, the queue's or an
-//!   integrator's by hand, records here with `./dev ci fix-items --workflow <file> --sha <sha>` on the landed commit.
+//! ER-12: a FLAKY test of a crate or app the change did not reach lands, and is recorded with its log as a fix item for the next fix branch.
+//! `./dev land` writes them into its note file ([`record_note`]), and `./dev ci fix-items --workflow <file> --sha <sha>` into the project's
+//! fix-item home, `docs/lessons.md` ([`record`]: the bullet of [`lessons_entry`], in the shape of the earlier ones, for example
+//! f707a4965, added once whatever the number of calls).
 
 use super::green::FixItem;
 use crate::registers::LESSONS;
 use paddock_proc::waiting_lock::LockWait;
 use std::path::Path;
-
-/// One line a comment gives for each item: workflow, run, job (with its id), test and the job's page.
-pub fn lines(workflow: &str, run: u64, items: &[FixItem]) -> Vec<String> {
-    items.iter().map(|i| format!("- {workflow}: {}", i.line(run))).collect()
-}
-
-/// Whether `existing` (the comments already on a pull request) holds exactly this comment: a retried tick writes nothing twice.
-pub fn already_commented(existing: &[String], text: &str) -> bool {
-    existing.iter().any(|c| c.trim() == text.trim())
-}
 
 fn short(sha: &str) -> &str {
     sha.get(..9).unwrap_or(sha)
@@ -56,7 +42,7 @@ pub fn add_to_lessons(text: &str, workflow: &str, run: u64, sha: &str, items: &[
     Some(crate::registers::append_entry(text, &lessons_entry(workflow, run, sha, items)))
 }
 
-/// A FLAKY test of a push or member gate's host-test row that sits outside the change's reach (user decision 292, ER-12): the one fix
+/// A FLAKY test of a push check's host-test row that sits outside the change's reach (user decision 292, ER-12): the one fix
 /// item of the local gates, beside the CI run's [`FixItem`] and filed the same way, as a bullet of the lessons file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalItem {
@@ -120,7 +106,9 @@ pub const NOTE_CAP_BYTES: usize = 256 * 1024;
 /// The one file the fix items of a landing are noted in, outside every worktree: below the repository's shared state folder
 /// ([`crate::git::state_dir`]), so a landing worktree is left clean and the next fix branch finds the note whichever worktree it works in.
 pub fn note_path(root: &Path) -> std::path::PathBuf {
-    crate::git::state_dir(root).join("fix-notes").join("fix-items.md")
+    crate::git::state_dir(crate::kept_names::For::Kept(crate::kept_names::Kept::LandFixNotes), root)
+        .join("fix-notes")
+        .join("fix-items.md")
 }
 
 /// The first line of a note file that was cut: what is missing is said where it is missing.
@@ -369,13 +357,6 @@ mod tests {
             record_note_waiting(&file, "ci.yml", 8610, SHA, &items, Some(std::time::Duration::ZERO)),
             Ok(Recorded::Added)
         );
-    }
-
-    #[test]
-    fn a_comment_already_on_the_pull_request_is_not_written_again() {
-        let text = format!("queue: x\n{}", lines("ci.yml", 8610, &[item(44761, "t::a")]).join("\n"));
-        assert!(already_commented(&["other".into(), format!("{text}\n")], &text));
-        assert!(!already_commented(&["other".into()], &text));
     }
 
     #[test]

@@ -1,4 +1,7 @@
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 use crate::cmd::{Command, Flow, Io};
+use crate::log_text::write_line;
 use clap::Parser;
 use paddock_cli::{CliError, Exit, Format, finish};
 use std::io::Write;
@@ -21,10 +24,16 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     // whichever of the two `PADDOCK_DEV` names.
     if args == ["--print-binary"] {
         return match std::env::current_exe() {
-            Ok(p) => {
-                let _ = writeln!(out, "{}", p.display());
-                Exit::Ok.code()
-            }
+            Ok(p) => match write_line(out, &p.display().to_string()) {
+                Ok(()) => Exit::Ok.code(),
+                Err(e) => finish(
+                    Format::Text,
+                    Err(CliError::failure(format!("the program's own path could not be written: {e}."))),
+                    out,
+                    err,
+                )
+                .code(),
+            },
             Err(e) => finish(
                 Format::Text,
                 Err(CliError::failure(format!("the program's own path is unknown: {e}."))),
@@ -43,8 +52,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let cli = match Cli::try_parse_from(argv) {
         Ok(cli) => cli,
         Err(e) if !e.use_stderr() => {
-            let _ = write!(out, "{e}");
-            return Exit::Ok.code();
+            return paddock_cli::print(out, err, &e.to_string()).code();
         }
         Err(e) => {
             let message = e.render().to_string();
@@ -85,6 +93,76 @@ pub(crate) fn dev_command_paths() -> std::collections::BTreeSet<String> {
     let mut out = std::collections::BTreeSet::new();
     walk(&Cli::command(), "", &mut out);
     out
+}
+
+#[cfg(test)]
+mod named_commands_tests;
+
+#[cfg(test)]
+mod print_binary_tests {
+    /// Whoever asks for the path would go on with an empty one.
+    #[test]
+    fn a_path_that_could_not_be_written_is_a_failure() {
+        let args = ["--print-binary".to_string()];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(super::run(&args, &mut out, &mut err), 0, "the control");
+        assert!(!out.is_empty() && err.is_empty());
+        let mut full = [0u8; 0];
+        assert_ne!(super::run(&args, &mut full.as_mut_slice(), &mut err), 0);
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("could not be written"), "{err}");
+    }
+
+    /// Whoever reads ten lines of an answer (`| head`) wants no more, and that is no fault. An answer lost for another reason is one, and never a pass.
+    #[test]
+    fn an_answer_that_was_not_written_fails_only_when_somebody_still_read() {
+        struct Fails(ErrorKind);
+        impl std::io::Write for Fails {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(self.0.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        use std::io::ErrorKind;
+        let (green, red) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for tree in [&green, &red] {
+            let write = |rel: &str, text: &str| {
+                let to = tree.path().join(rel);
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::write(to, text).unwrap();
+            };
+            let listed = r#"{"allow": [{"path": "scripts/a.sh", "site": "tooling file", "reason": "baseline: ported later"}]}"#;
+            write(crate::check::c173::ALLOW, listed);
+            write("scripts/a.sh", "echo\n");
+        }
+        std::fs::write(red.path().join("scripts/new.sh"), "echo\n").unwrap();
+        let at = |tree: &tempfile::TempDir| tree.path().to_str().unwrap().to_string();
+        for asked in [
+            &["--help"][..],
+            &["conformance", "list"],
+            &["conformance", "list", "--json"],
+            &["conformance", "commands"],
+            &["conformance", "--app", "x", "--root", &at(&green), "--only", "C173"],
+            &["conformance", "--app", "x", "--root", &at(&red), "--only", "C173"],
+        ] {
+            let asked: Vec<String> = asked.iter().map(|a| a.to_string()).collect();
+            let run = |kind| {
+                let mut err = Vec::new();
+                let code = super::run(&asked, &mut Fails(kind), &mut err);
+                (code, String::from_utf8(err).unwrap())
+            };
+            let mut whole = Vec::new();
+            let good = super::run(&asked, &mut whole, &mut Vec::new());
+            assert!(!whole.is_empty(), "{asked:?}");
+            assert_eq!(good, i32::from(asked.contains(&at(&red))), "{asked:?}");
+            let (code, err) = run(ErrorKind::BrokenPipe);
+            assert_eq!((code, err.contains("could not be written")), (good, false), "{asked:?}: {err}");
+            let (code, err) = run(ErrorKind::StorageFull);
+            assert!(code != 0 && err.contains("could not be written"), "{asked:?}: {code} {err}");
+        }
+    }
 }
 
 #[cfg(test)]

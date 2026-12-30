@@ -13,7 +13,7 @@ use paddock_run::runner::{Given, Over, RunOpts};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long nothing may move of a check or its build until it is ended. However long it takes, one that works is waited for.
@@ -74,8 +74,9 @@ fn resolve(program: &str) -> String {
     if !cfg!(windows) || program.contains(['/', '\\']) {
         return program.to_string();
     }
-    let path = std::env::var("PATH").or_else(|_| std::env::var("Path")).unwrap_or_default();
-    let exts = crate::pathfind::extensions(std::env::var("PATHEXT").ok().as_deref());
+    // Windows finds a variable by its name in any case.
+    let path = crate::process_env::var("PATH").unwrap_or_default();
+    let exts = crate::pathfind::extensions(crate::process_env::var("PATHEXT").as_deref());
     crate::pathfind::find_program(&path, program, true, &exts).map_or_else(|| program.to_string(), |p| p.to_string_lossy().into_owned())
 }
 
@@ -143,7 +144,12 @@ impl Real {
     pub fn new(root: &Path) -> Real {
         let env: HashMap<String, String> = crate::process_env::vars().collect();
         // The roots `./dev disk` tracks (PADDOCK_DISK_ROOTS, else its defaults): no machine path is named here.
-        let roots = crate::disk::config::Settings::resolve(&crate::disk::config::CommonArgs::default(), &|k| env.get(k).cloned()).roots;
+        let roots = crate::disk::config::Settings::resolve(
+            crate::kept_names::For::Kept(crate::kept_names::Kept::GenCheck),
+            &crate::disk::config::CommonArgs::default(),
+            &|k| env.get(k).cloned(),
+        )
+        .roots;
         let wrapper = crate::local_sccache::Lazy::on_demand(env.clone());
         Real {
             wrapper,
@@ -235,19 +241,18 @@ struct Kept {
 
 impl Kept {
     fn keep(&self, at: &Mutex<Vec<u8>>, piece: &[u8]) -> std::io::Result<()> {
-        if let Ok(mut kept) = at.lock() {
-            if kept.len() + piece.len() > MOST {
-                self.full.store(true, Ordering::SeqCst);
-            } else {
-                kept.extend_from_slice(piece);
-            }
+        let mut kept = at.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.len() + piece.len() > MOST {
+            self.full.store(true, Ordering::SeqCst);
+        } else {
+            kept.extend_from_slice(piece);
         }
         Ok(())
     }
 
     /// The errors, then the output.
     fn text(&self) -> String {
-        let of = |at: &Mutex<Vec<u8>>| at.lock().map_or(String::new(), |b| String::from_utf8_lossy(&b).into_owned());
+        let of = |at: &Mutex<Vec<u8>>| String::from_utf8_lossy(&at.lock().unwrap_or_else(PoisonError::into_inner)).into_owned();
         format!("{}\n{}", of(&self.err), of(&self.out))
     }
 }
@@ -435,7 +440,7 @@ pub fn execute(root: &Path, due: &[&Generator], runner: &dyn Runner, log: &(dyn 
         .into_iter()
         .zip(due)
         .map(|(m, g)| {
-            m.into_inner().ok().flatten().unwrap_or_else(|| Checked {
+            m.into_inner().unwrap_or_else(PoisonError::into_inner).unwrap_or_else(|| Checked {
                 id: g.id.clone(),
                 line: g.check_line(),
                 regenerate: g.regenerate_line(),
@@ -473,9 +478,7 @@ pub fn classify_failure(g: &Generator, code: Option<i32>, tail: &str, text: &str
 }
 
 fn store(slot: &Mutex<Option<Checked>>, c: Checked) {
-    if let Ok(mut s) = slot.lock() {
-        *s = Some(c);
-    }
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(c);
 }
 
 fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: &(dyn Fn(&str) + Sync)) -> Checked {
@@ -497,6 +500,7 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
         log(&format!("gen {}: NOT MEASURED, {why}", g.id));
         return done(Outcome::NotMeasured(Reason::new(why)), Duration::ZERO, None);
     }
+    // conformance: dropped-error — the same look failed above, which ended the check
     let is_missing = |p: &Path| matches!(runner.exists(p), Ok(false));
     if let Some(missing) = g.requires.iter().find(|r| is_missing(&root.join(r))) {
         let c = done(

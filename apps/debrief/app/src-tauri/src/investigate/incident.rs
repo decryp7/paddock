@@ -3,6 +3,7 @@
 use super::{knowledge_texts, now_ms};
 use crate::ai::commands::core;
 use crate::ai::error::{AiCmdError, AiResult};
+use crate::app::App;
 use crate::engine::with_store;
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
@@ -12,7 +13,6 @@ use debrief_core::known_issues::{match_known_issues, KnowledgeText};
 use debrief_core::report::Report;
 use serde::Deserialize;
 use serde_json::Value;
-use tauri::{AppHandle, Runtime};
 
 /// What the user chose for the summary.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -27,8 +27,7 @@ pub struct IncidentRequest {
 
 /// The incident summary of the open data as a report (known issues matched by the rules, the project's notes, every
 /// ranking with evidence). The UI saves it with the project's reports; export and redaction are the report pipeline's.
-#[tauri::command]
-pub async fn incident_report_build<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, request: IncidentRequest) -> CmdResult<Report> {
+pub async fn incident_report_build(app: App, win: CurrentWindow, request: IncidentRequest) -> CmdResult<Report> {
     if request.title.chars().count() > 200 {
         return Err(crate::CmdError::invalid("the title is longer than 200 characters"));
     }
@@ -64,12 +63,7 @@ pub async fn incident_report_build<R: Runtime>(app: AppHandle<R>, win: CurrentWi
 
 /// The optional narrative: written by the model from the engine's report digest, citations checked. The UI shows it
 /// as an AI-written block, clearly marked. Without a model this says so.
-#[tauri::command]
-pub async fn incident_narrative<R: Runtime>(
-    app: AppHandle<R>,
-    win: CurrentWindow,
-    report: Value,
-) -> AiResult<debrief_ai::assistant::Narrative> {
+pub async fn incident_narrative(app: App, win: CurrentWindow, report: Value) -> AiResult<debrief_ai::assistant::Narrative> {
     let report = Report::parse(report).map_err(|e| AiCmdError::invalid(format!("{e:#}")))?;
     let ai = core(&app)?;
     ai.availability()?;

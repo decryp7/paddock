@@ -23,7 +23,7 @@ fn is_report_only_line(l: &str) -> bool {
 #[test]
 fn every_report_only_thing_has_an_end_of_at_most_14_days_or_says_it_is_a_hint_by_design() {
     let root = repo_root();
-    let (markers, mut bad) = report_only::scan(&root);
+    let report_only::Scan { markers, mut bad, .. } = report_only::scan(&root);
     for d in SCAN {
         let mut all = Vec::new();
         let mut stack = vec![root.join(d)];
@@ -78,7 +78,8 @@ fn no_report_only_date_is_moved_later_against_the_merge_base() {
         paddock_testkit::not_measured!("no merge base with origin/main in this clone", "git fetch origin");
     };
     let before = report_only::at_commit(&root, &base).unwrap();
-    let (now, _) = report_only::scan(&root);
-    let moved = report_only::moved(&before, &now);
+    let now = report_only::scan(&root);
+    assert!(now.bad.is_empty(), "{:?}", now.bad);
+    let moved = report_only::moved(&before, &now.markers);
     assert!(moved.is_empty(), "{}", moved.join("\n"));
 }

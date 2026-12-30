@@ -8,6 +8,7 @@
 //! Commands (all validated here, the engine validates again): `names_accept`, `names_reject`, `names_undo`,
 //! `names_remove_alias`; `find_values` (in `search_everything`) answers through [`WindowNames::search`].
 
+use crate::app::App;
 use crate::engine::StoreId;
 use crate::error::{CmdError, ErrorCode};
 use crate::jobs::queue::JobEnd;
@@ -24,7 +25,6 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, Runtime};
 
 /// File of the name book below the configuration folder.
 pub const BOOK_FILE: &str = "names/book.json";
@@ -314,7 +314,7 @@ struct Waited<S: ?Sized> {
 /// never because a fixed time passed: a catalogue that keeps changing is waited for. A store that answers "not built"
 /// at once, without waiting, cannot signal: the wait gives up.
 fn wait_for_catalogue<S: SearchSource + ?Sized>(
-    current: impl Fn() -> Result<(StoreId, Arc<S>), String>,
+    current: impl Fn() -> Result<(StoreId, Arc<S>), WaitEnd>,
     mut gate: impl FnMut() -> Option<Stop>,
     slice: Duration,
     stall: Duration,
@@ -331,7 +331,7 @@ fn wait_for_catalogue<S: SearchSource + ?Sized>(
     };
     let (id, store) = match current() {
         Ok(c) => c,
-        Err(e) => return done(WaitEnd::Unavailable(e), None, 0, 0, now()),
+        Err(end) => return done(end, None, 0, 0, now()),
     };
     let held = || Some((id, store.clone()));
     let (mut after, mut moved_at, mut failed) = (None, now(), 0);
@@ -343,7 +343,7 @@ fn wait_for_catalogue<S: SearchSource + ?Sized>(
         }
         match current() {
             Ok((now_id, _)) if now_id != id => return done(WaitEnd::StoreChanged, held(), slices, failed, now()),
-            Err(e) => return done(WaitEnd::Unavailable(e), held(), slices, failed, now()),
+            Err(end) => return done(end, held(), slices, failed, now()),
             Ok(_) => {}
         }
         let asked = std::time::Instant::now();
@@ -453,7 +453,7 @@ impl RebuildReport {
 fn rebuild_job<S: SearchSource + Sync + ?Sized>(
     names: &WindowNames,
     ctx: &JobCtx,
-    current: impl Fn() -> Result<(StoreId, Arc<S>), String>,
+    current: impl Fn() -> Result<(StoreId, Arc<S>), WaitEnd>,
     mut gate: impl FnMut() -> Option<Stop>,
     slice: Duration,
     stall: Duration,
@@ -499,13 +499,13 @@ pub(crate) fn rebuild_spec(label: &str) -> JobSpec {
 
 /// Queues the window's rebuild job unless one is queued already (one that runs does not count: it may have read the
 /// catalogue before this request's change).
-pub fn schedule_rebuild<R: Runtime>(app: &AppHandle<R>, label: &str) {
-    let Some(jobs) = app.try_state::<Jobs>() else { return };
+pub fn schedule_rebuild(app: &App, label: &str) {
+    let jobs = app.state::<Jobs>();
     let (job_app, label_owned) = (app.clone(), label.to_string());
     let queued = jobs.submit_keyed_work(rebuild_spec(label), crate::jobs::Controls::default(), move |ctx| {
         // Nobody waits for it: background priority (ADR 0024 section 1). The job has a thread of its own.
         debrief_core::threads::lower_priority();
-        let Some(win) = job_app.try_state::<Windows>().and_then(|w| w.get(&label_owned)) else {
+        let Some(win) = job_app.state::<Windows>().get(&label_owned) else {
             log::info!(Job = ctx.id.0, Outcome = "cancelled", WaitEnd = "window gone"; "Name table rebuild cancelled");
             return JobEnd::Cancelled;
         };
@@ -515,13 +515,21 @@ pub fn schedule_rebuild<R: Runtime>(app: &AppHandle<R>, label: &str) {
             ctx.phase("Waiting for the catalogue", PhaseScale::Indeterminate, waits, 0);
             if ctx.is_cancelled() {
                 Some(Stop::Cancelled)
-            } else if job_app.try_state::<Windows>().and_then(|w| w.get(&label_owned)).is_none() {
+            } else if job_app.state::<Windows>().get(&label_owned).is_none() {
                 Some(Stop::WindowGone)
             } else {
                 None
             }
         };
-        let current = || win.engine.tagged_store().map_err(|e| e.to_string());
+        let current = || {
+            win.engine.tagged_store().map_err(|e| {
+                if e.code == crate::ErrorCode::Cancelled {
+                    WaitEnd::WindowGone
+                } else {
+                    WaitEnd::Unavailable(e.to_string())
+                }
+            })
+        };
         let report = rebuild_job(&win.names, ctx, current, gate, WATCH_SLICE, WATCH_STALL);
         report.log(ctx.id.0);
         match report.outcome {
@@ -547,7 +555,7 @@ pub fn schedule_rebuild<R: Runtime>(app: &AppHandle<R>, label: &str) {
     });
     match queued {
         Ok(sub) if !sub.created => {
-            if let Some(win) = app.try_state::<Windows>().and_then(|w| w.get(label)) {
+            if let Some(win) = app.state::<Windows>().get(label) {
                 win.names.0.joined.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
         }
@@ -558,7 +566,7 @@ pub fn schedule_rebuild<R: Runtime>(app: &AppHandle<R>, label: &str) {
 
 /// A request found the window's table out of date: queue the rebuild job (at most one waits) and carry on with the last
 /// table. Reads the workspace version, nothing else; call it off the UI thread.
-pub fn queue_if_stale<R: Runtime>(app: &AppHandle<R>, win: &WindowState) -> bool {
+pub fn queue_if_stale(app: &App, win: &WindowState) -> bool {
     let Ok((id, store)) = win.engine.tagged_store() else { return false };
     if win.names.freshness(id, store.as_ref()) != Freshness::Stale {
         return false;
@@ -568,7 +576,7 @@ pub fn queue_if_stale<R: Runtime>(app: &AppHandle<R>, win: &WindowState) -> bool
 }
 
 /// An import finished in `label`: its name table is rebuilt, in a job, once the catalogue is built.
-pub fn after_import<R: Runtime>(app: &AppHandle<R>, label: &str) {
+pub fn after_import(app: &App, label: &str) {
     schedule_rebuild(app, label);
 }
 
@@ -657,19 +665,16 @@ fn feedback(
 }
 
 /// "Yes, that is what I meant": the words now mean the entity (outranks everything, including the AI's aliases).
-#[tauri::command]
 pub async fn names_accept(state: CurrentWindow, request: NameFeedback) -> CmdResult<FactReply> {
     feedback(&state, &request, NameBook::accept)
 }
 
 /// "No, not that": the words never mean the entity again.
-#[tauri::command]
 pub async fn names_reject(state: CurrentWindow, request: NameFeedback) -> CmdResult<FactReply> {
     feedback(&state, &request, NameBook::reject)
 }
 
 /// Takes back the user's latest correction.
-#[tauri::command]
 pub async fn names_undo(state: CurrentWindow) -> CmdResult<UndoReply> {
     let undone = state.names.names().write(NameBook::undo);
     state.names.save();
@@ -677,7 +682,6 @@ pub async fn names_undo(state: CurrentWindow) -> CmdResult<UndoReply> {
 }
 
 /// Removes an AI-suggested alias (it is not suggested again by the same model).
-#[tauri::command]
 pub async fn names_remove_alias(state: CurrentWindow, request: RemoveAlias) -> CmdResult<RemovedReply> {
     let alias = phrase("the alias", &request.alias)?;
     let group = known_group(state.names.names(), &request.group)?;
@@ -980,7 +984,7 @@ mod tests {
         fn new(id: u64, gate: Gate) -> Holder {
             Holder(Mutex::new((StoreId::for_test(id), Arc::new(gate))))
         }
-        fn current(&self) -> Result<(StoreId, Arc<Gate>), String> {
+        fn current(&self) -> Result<(StoreId, Arc<Gate>), WaitEnd> {
             Ok(self.0.lock().unwrap().clone())
         }
         fn replace(&self, id: u64, gate: Gate) {
@@ -1044,7 +1048,7 @@ mod tests {
         let waited = wait_for_catalogue(|| failing.current(), || None, FAR, FAR, no_clock);
         assert_eq!((waited.end, waited.failed), (WaitEnd::Built, 2));
         // The store cannot be reached.
-        let waited = wait_for_catalogue::<Gate>(|| Err("no store".into()), || None, FAR, FAR, no_clock);
+        let waited = wait_for_catalogue::<Gate>(|| Err(WaitEnd::Unavailable("no store".into())), || None, FAR, FAR, no_clock);
         assert_eq!(waited.end, WaitEnd::Unavailable("no store".into()));
     }
 
@@ -1190,7 +1194,7 @@ mod tests {
             (RebuildOutcome::Cancelled, WaitEnd::Cancelled)
         );
         report.log(8);
-        let report = rebuild_job::<Gate>(&win, &ctx, || Err("no store".into()), || None, FAR, FAR);
+        let report = rebuild_job::<Gate>(&win, &ctx, || Err(WaitEnd::Unavailable("no store".into())), || None, FAR, FAR);
         assert_eq!(report.outcome, RebuildOutcome::Failed("no store".into()));
         report.log(9);
         let mute = Holder::new(1, Gate::new(false));

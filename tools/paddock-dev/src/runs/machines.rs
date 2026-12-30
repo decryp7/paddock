@@ -272,63 +272,126 @@ fn moments(red: &[RedTest]) -> Vec<((Micros, Micros), Vec<&RedTest>)> {
     out
 }
 
-/// How every machine of the run was while the tests `red` of the job `own` failed: as lines, and for a program.
-pub fn at_red(all: &[JobOn<'_>], own: &str, red: &[RedTest]) -> (Vec<String>, Value) {
-    let (mut text, mut rows) = (Vec::new(), Vec::new());
-    let moments = moments(red);
-    for (ran, tests) in moments.iter().take(MOMENTS) {
-        let what = match tests.as_slice() {
-            _ if red.len() == 1 => "while the test ran and failed".into(),
-            [one] => format!("while {} ran and failed", one.test),
+/// One time in which tests of a job failed, as every machine of the run was then. The texts are neither masked nor cut.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AtRed {
+    /// From when to when.
+    pub ran: (Micros, Micros),
+    /// The tests that ran then and failed.
+    pub tests: Vec<String>,
+    /// The machines; `None` after the first [`MOMENTS`] times, for which nobody works them out.
+    pub machines: Option<Machines>,
+}
+
+/// The machines of a run at one time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Machines {
+    /// Each in one line, the job's own first.
+    pub lines: Vec<String>,
+    /// The jobs that ran then and have no record, and why.
+    pub unread: Vec<String>,
+    /// What the numbers say, when they say it.
+    pub sentence: Option<String>,
+    /// Each for a program, in the order of `lines`.
+    values: Vec<Value>,
+}
+
+/// Machines with these texts, for the tests of the page.
+#[cfg(test)]
+pub fn sample(lines: &[&str], unread: &[&str], sentence: Option<&str>) -> Machines {
+    let texts = |of: &[&str]| of.iter().map(ToString::to_string).collect();
+    Machines {
+        lines: texts(lines),
+        unread: texts(unread),
+        sentence: sentence.map(Into::into),
+        values: Vec::new(),
+    }
+}
+
+/// How every machine of the run was while the tests `red` of the job `own` failed, by time.
+pub fn at_red(all: &[JobOn<'_>], own: &str, red: &[RedTest]) -> Vec<AtRed> {
+    let of = |(i, (ran, tests)): (usize, ((Micros, Micros), Vec<&RedTest>))| AtRed {
+        ran,
+        tests: tests.iter().map(|t| t.test.clone()).collect(),
+        machines: (i < MOMENTS).then(|| machines_of(all, own, ran)),
+    };
+    moments(red).into_iter().enumerate().map(of).collect()
+}
+
+fn machines_of(all: &[JobOn<'_>], own: &str, ran: (Micros, Micros)) -> Machines {
+    let (machines, unread) = side_by_side(all, ran);
+    let of = |m: &Machine<'_>| m.jobs.contains(&own);
+    let mut order: Vec<(&String, &Machine<'_>)> = machines.iter().collect();
+    order.sort_by_key(|(_, m)| !of(m));
+    let line = |(name, m): &(&String, &Machine<'_>)| {
+        let jobs = m.jobs.iter().filter(|j| **j != own).copied().collect::<Vec<_>>();
+        let more = jobs.len().saturating_sub(JOBS);
+        let this = if of(m) { vec!["this job"] } else { Vec::new() };
+        let named: Vec<&str> = this.into_iter().chain(jobs.iter().take(JOBS).copied()).collect();
+        let more = if more > 0 { format!(", {more} more") } else { String::new() };
+        format!("{name} ({}{more}): {}", named.join(", "), m.text())
+    };
+    let mine = order.iter().find(|(_, m)| of(m));
+    let was = mine.map_or(Was::NotKnown, |(_, m)| m.was(ran));
+    let unseen = mine.and_then(|(_, m)| m.unseen(ran));
+    let others: Vec<&str> = order
+        .iter()
+        .filter(|(_, m)| !of(m) && m.was(ran) == Was::Full)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    Machines {
+        lines: order.iter().map(line).collect(),
+        sentence: sentence(was, unseen, &others),
+        values: order.iter().map(|(name, m)| m.json(name)).collect(),
+        unread,
+    }
+}
+
+/// [`at_red`] as lines.
+pub fn lines(at: &[AtRed]) -> Vec<String> {
+    let mut text = Vec::new();
+    let only = at.iter().map(|a| a.tests.len()).sum::<usize>() == 1;
+    for a in at {
+        let Some(m) = &a.machines else { continue };
+        let what = match a.tests.as_slice() {
+            _ if only => "while the test ran and failed".into(),
+            [one] => format!("while {one} ran and failed"),
             many => format!("while {} of these tests ran and failed", many.len()),
         };
-        text.push(format!("the machines from {} to {} UTC, {what}:", clock(ran.0), clock(ran.1)));
-        let (machines, unread) = side_by_side(all, *ran);
-        let of = |m: &Machine<'_>| m.jobs.contains(&own);
-        let mut order: Vec<(&String, &Machine<'_>)> = machines.iter().collect();
-        order.sort_by_key(|(_, m)| !of(m));
-        for (name, m) in order.iter().take(NAMED) {
-            let jobs = m.jobs.iter().filter(|j| **j != own).copied().collect::<Vec<_>>();
-            let more = jobs.len().saturating_sub(JOBS);
-            let this = if of(m) { vec!["this job"] } else { Vec::new() };
-            let named: Vec<&str> = this.into_iter().chain(jobs.iter().take(JOBS).copied()).collect();
-            let more = if more > 0 { format!(", {more} more") } else { String::new() };
-            text.push(format!("  {name} ({}{more}): {}", named.join(", "), m.text()));
+        text.push(format!("the machines from {} to {} UTC, {what}:", clock(a.ran.0), clock(a.ran.1)));
+        text.extend(m.lines.iter().take(NAMED).map(|l| format!("  {l}")));
+        if m.lines.len() > NAMED {
+            text.push(format!("  and {} more machines", m.lines.len() - NAMED));
         }
-        if order.len() > NAMED {
-            text.push(format!("  and {} more machines", order.len() - NAMED));
-        }
-        if !unread.is_empty() {
-            let more = unread.len().saturating_sub(JOBS);
+        if !m.unread.is_empty() {
+            let more = m.unread.len().saturating_sub(JOBS);
             let more = if more > 0 { format!("; and {more} more") } else { String::new() };
             text.push(format!(
                 "  not known of {} jobs that ran then: {}{more}",
-                unread.len(),
-                unread[..unread.len().min(JOBS)].join("; ")
+                m.unread.len(),
+                m.unread[..m.unread.len().min(JOBS)].join("; ")
             ));
         }
-        let own = order.iter().find(|(_, m)| of(m));
-        let mine = own.map_or(Was::NotKnown, |(_, m)| m.was(*ran));
-        let unseen = own.and_then(|(_, m)| m.unseen(*ran));
-        let others: Vec<&str> = order
-            .iter()
-            .filter(|(_, m)| !of(m) && m.was(*ran) == Was::Full)
-            .map(|(name, _)| name.as_str())
-            .collect();
-        let said = sentence(mine, unseen, &others);
-        text.extend(said.iter().map(|s| format!("  {s}")));
-        rows.push(json!({
-            "fromMicros": ran.0, "toMicros": ran.1, "tests": tests.iter().map(|t| &t.test).collect::<Vec<_>>(),
-            "machines": order.iter().map(|(name, m)| m.json(name)).collect::<Vec<_>>(), "notKnown": unread, "sentence": said,
-        }));
+        text.extend(m.sentence.iter().map(|s| format!("  {s}")));
     }
-    if moments.len() > MOMENTS {
+    let not_shown = at.iter().filter(|a| a.machines.is_none()).count();
+    if not_shown > 0 {
         text.push(format!(
-            "tests failed at {} more times; the machines are not shown for them",
-            moments.len() - MOMENTS
+            "tests failed at {not_shown} more times; the machines are not shown for them"
         ));
     }
-    (text, json!(rows))
+    text
+}
+
+/// [`at_red`] for a program.
+pub fn json(at: &[AtRed]) -> Value {
+    let row = |a: &AtRed| {
+        let m = a.machines.as_ref()?;
+        Some(json!({
+            "fromMicros": a.ran.0, "toMicros": a.ran.1, "tests": a.tests, "machines": m.values, "notKnown": m.unread, "sentence": m.sentence,
+        }))
+    };
+    at.iter().filter_map(row).collect()
 }
 
 /// What the numbers say in a sentence; `None` when they do not say it. `unseen`: for so long nobody looked at this machine.
@@ -382,6 +445,12 @@ mod tests {
     use paddock_run::programs::{End, Judge, Left, Looks, Outcome, Unread, Used};
 
     const S: Micros = 1_000_000;
+
+    /// How the machines were, as lines and for a program.
+    fn at_red(all: &[JobOn<'_>], own: &str, red: &[RedTest]) -> (Vec<String>, Value) {
+        let at = super::at_red(all, own, red);
+        (lines(&at), super::json(&at))
+    }
 
     /// A reading: its second, the busy processors in hundredths, the free GiB.
     type R = (Micros, Option<u32>, Option<u64>);

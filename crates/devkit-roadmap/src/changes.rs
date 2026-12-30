@@ -301,6 +301,11 @@ impl Roadmap {
         if goes_on {
             return Ok(());
         }
+        self.may_begin(limits)
+    }
+
+    /// Whether something new may be built. An urgent entry takes no place, so the place beside it is free.
+    pub fn may_begin(&self, limits: &Limits) -> Result<(), Refusal> {
         self.place(State::Building, limits, None)
     }
 
@@ -696,6 +701,16 @@ fn proof(landing: &Landing) -> String {
         .as_ref()
         .map_or(String::new(), |r| format!(", run {r}"));
     format!("{} landed as {}{run}", landing.branch, landing.commit)
+}
+
+/// The branch and the commit of each landing in `evidence`, as [`proof`] writes them.
+pub(crate) fn landed_as(evidence: &str) -> impl Iterator<Item = (&str, &str)> {
+    evidence.split("; ").filter_map(|part| {
+        let (branch, rest) = part.trim().split_once(" landed as ")?;
+        let commit = rest.split(", ").next()?.trim();
+        let is_branch = !branch.is_empty() && !branch.contains(char::is_whitespace);
+        (is_branch && is_commit(commit)).then_some((branch, commit))
+    })
 }
 
 fn named(entries: &[&Entry]) -> String {

@@ -5,7 +5,7 @@
 use super::programs::{JobPrograms, StepView, size, time};
 use crate::looked::Looked;
 use paddock_cli::outcome::Measured;
-use paddock_run::programs::{Answer, Fact, Key, Made, Missing, ReuseAnswer};
+use paddock_run::programs::{Answer, Fact, Key, Made, Missing, ReuseAnswer, Unread};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -59,13 +59,18 @@ pub fn lines(facts: &[Fact]) -> Vec<String> {
                 let others = if still.others_unknown { "; of others it is not known" } else { "" };
                 out.push(format!("{} programs ran on when the step had ended{others}", still.programs));
             }
-            Fact::Leftover(Err(_)) => out.push("whether every program ended with the step is not known".into()),
+            Fact::Leftover(Err(why)) => out.push(format!("whether every program ended with the step is not known ({})", why.word())),
             Fact::Cut(cut) => out.push(format!("its output: {}", cut.word())),
             Fact::Build(b) => out.push(match (b.built, b.from_cache) {
                 // says-none: cargo's own count of the packages it built
                 (Ok(0), _) => format!("{} built 0 packages: all was there", b.program.as_str()),
                 (Ok(n), Ok(cached)) => format!("{} built {n} packages, {cached} compiler calls from the cache", b.program.as_str()),
-                (Ok(n), Err(_)) => format!("{} built {n} packages", b.program.as_str()),
+                (Ok(n), Err(Unread::NotOffered)) => format!("{} built {n} packages", b.program.as_str()),
+                (Ok(n), Err(why)) => format!(
+                    "{} built {n} packages, compiler calls from the cache: not measured ({})",
+                    b.program.as_str(),
+                    why.word()
+                ),
                 (Err(why), _) => format!("{} built: not measured ({})", b.program.as_str(), why.word()),
             }),
         }
@@ -130,6 +135,26 @@ pub fn compile_cache(metrics: &Value) -> Option<String> {
     })
 }
 
+/// What a job asked its compile cache for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    /// So many results came from it.
+    pub hits: u64,
+    /// So many it did not have.
+    pub misses: u64,
+    /// How often it was asked for something that can't be cached; `None` when nobody counted.
+    pub refused: Option<u64>,
+}
+
+/// The numbers of [`compile_cache`].
+pub fn asked(metrics: &Value) -> Option<Asked> {
+    Some(Asked {
+        hits: metrics["cache_hits"].as_u64()?,
+        misses: metrics["cache_misses"].as_u64()?,
+        refused: metrics["cache_not_cacheable"].as_u64(),
+    })
+}
+
 /// How many programs of the job the system ended because its memory was full: what looks like a crash of a compiler or a test is none then.
 pub fn out_of_memory(metrics: &Value) -> Option<String> {
     let n = metrics["oom_kill"].as_u64().filter(|n| *n > 0)?;
@@ -152,6 +177,23 @@ pub fn named(metrics: &Value, key: &str, what: &str) -> Option<String> {
         .map(|(n, v)| format!("{n} {}", v.as_str().unwrap_or("not measured")))
         .collect();
     Some(format!("{what}: {}", all.join(", ")))
+}
+
+/// Nothing of the job names a version.
+// says-none: the record was read, and it has no such entry
+pub const NO_TOOLS: &str = "the job kept no versions of its tools";
+
+/// The job's tools with their versions, for a reader who wants to run the same again.
+pub fn tools(metrics: &Value) -> Result<BTreeMap<String, Result<String, String>>, String> {
+    let kept = match metrics.get("tools") {
+        None => return Err(NO_TOOLS.into()),
+        Some(kept) => kept.as_object().ok_or("the versions of the job's tools were not measured")?,
+    };
+    let of = |(name, version): (&String, &Value)| {
+        let version = version.as_str().map(str::to_string);
+        (name.clone(), version.ok_or_else(|| "it named no version".to_string()))
+    };
+    Ok(kept.iter().map(of).collect())
 }
 
 /// What the job's build folder held at its end, from the same numbers.
@@ -293,6 +335,17 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_without_a_version_is_there_and_no_list_is_no_empty_list() {
+        let kept = json!({"tools": {"cargo": "1.100.0", "node": null}});
+        let want = [("cargo", Ok("1.100.0")), ("node", Err("it named no version"))];
+        let want = want.map(|(tool, v)| (tool.to_string(), v.map(str::to_string).map_err(str::to_string)));
+        assert_eq!(tools(&kept), Ok(BTreeMap::from(want)));
+        for none in [json!({}), json!({"tools": null})] {
+            assert!(tools(&none).is_err(), "{none}");
+        }
+    }
+
+    #[test]
     fn what_the_job_could_not_read_is_said_and_what_it_did_not_have_is_not() {
         let metrics = serde_json::json!({"caches": null});
         assert_eq!(named(&metrics, "caches", "caches").as_deref(), Some("caches: not measured"));
@@ -357,6 +410,34 @@ mod tests {
                 "node-modules: 1 of 2 reused; made again: no record 1",
                 "store asked, 2 tries, 1.5s in all: unreachable 1"
             ]
+        );
+    }
+
+    #[test]
+    fn what_was_not_measured_is_said_with_its_reason_and_what_nobody_offers_is_not() {
+        let built = |from_cache| {
+            lines(&[Fact::Build(Build {
+                program: Program::of("cargo", |_| true),
+                built: Ok(3),
+                fresh: Ok(9),
+                from_cache,
+                stale: Err(Unread::NotOffered),
+            })])
+        };
+        assert_eq!(built(Err(Unread::NotOffered)), ["cargo built 3 packages"]);
+        assert_eq!(
+            built(Err(Unread::Gone)),
+            [format!(
+                "cargo built 3 packages, compiler calls from the cache: not measured ({})",
+                Unread::Gone.word()
+            )]
+        );
+        assert_eq!(
+            lines(&[Fact::Leftover(Err(Unread::Gone))]),
+            [format!(
+                "whether every program ended with the step is not known ({})",
+                Unread::Gone.word()
+            )]
         );
     }
 

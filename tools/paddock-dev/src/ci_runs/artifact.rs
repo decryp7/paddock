@@ -1,78 +1,54 @@
-// ci-runs-reader: the plan record's artifact: finds the ci.yml runs of a commit and reads their `plan-record` artifact; judges no run
-//! Where the selection records live (ADR 0117 amendment D13, user 2026-11-27): an Actions artifact of the plan job's own run, so ci.yml
-//! stays read-only (no job writes to the repository). The plan job writes the record to a file ([`FileSink`]) and its upload step
-//! publishes it as the artifact [`ARTIFACT_NAME`] with `retention-days` [`crate::escape::RETENTION_DAYS`]; the verdict reader reads the plan's
-//! scope line from it ([`scope_of_run`]) when the job's log is lost, through the Actions API (the one [`Client`]). A missing, expired or
-//! unreadable record is `Missing` or `Unreadable`, never clean and never a guess (ER-33).
+// ci-runs-reader: the plan record's artifact: reads the scope line of a run's `plan-record` artifact; judges no run
+//! What a run says about itself in an artifact, and the reader of an artifact's zip.
+//!
+//! **The plan record** (ADR 0117 amendment D13): the plan job declares the scope of its run in one line of its log (`plan scope: {json}`).
+//! The server can lose that log or cut it short (run 10253: 7.8 KB of it), so the job also writes the line to a file ([`save_scope`]),
+//! which ci.yml uploads as the artifact [`ARTIFACT_NAME`] of the run, kept [`RETENTION_DAYS`] days. The verdict reader reads it there
+//! ([`scope_of_run`]) when the log has no line. A record that can't be read is an error, never a guess (ER-33).
+//!
+//! The name of the artifact, of its file and of its field are read by the tool on main while a branch lands: they stay as they are.
 
 use crate::ci_runs::client::Client;
-use crate::escape::{Load, Record, Sink, Store, valid_commit};
-use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::Path;
 
 /// The artifact's name, fixed: the reader asks for it by name.
 pub const ARTIFACT_NAME: &str = "plan-record";
 /// The file inside the artifact.
 pub const RECORD_FILE: &str = "record.json";
-/// The workflow whose runs hold the records.
-pub const WORKFLOW: &str = "ci.yml";
-/// The most runs of one commit the reader looks into (a commit has a push run and a few dispatches).
-pub const MAX_RUNS_PER_COMMIT: usize = 5;
+/// The field of the record that holds the scope line.
+const SCOPE_KEY: &str = "scope";
+/// How long the server keeps the record (`retention-days` in ci.yml, which a test ties to this).
+pub const RETENTION_DAYS: i64 = 14;
 /// The largest record the reader takes: a record is a few KiB; this bounds a wrong or hostile artifact.
 pub const MAX_RECORD_BYTES: u64 = 1 << 20;
+/// The variable that names the file the plan job writes its record to; the job's next step uploads it.
+pub const RECORD_FILE_ENV: &str = "PLAN_RECORD_FILE";
 
-/// The plan job's writer: the record as JSON in a file that the upload step publishes.
-pub struct FileSink {
-    /// The file (its folder is made).
-    pub path: PathBuf,
-}
-
-impl Sink for FileSink {
-    fn put(&self, r: &Record) -> Result<(), String> {
-        let text = serde_json::to_string(&r.to_json()).map_err(|e| e.to_string())?;
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        std::fs::write(&self.path, text).map_err(|e| format!("{}: {e}", self.path.display()))
+/// Writes the plan's scope `line` to the file that `env` names under [`RECORD_FILE_ENV`]. Without that name there is nothing to write:
+/// only the plan job of ci.yml gives one. It never fails the plan: the line is in the log too, and a record that wasn't written is a
+/// `::warning::` with the cause.
+pub fn save_scope(env: &dyn Fn(&str) -> Option<String>, line: &str, log: &mut dyn FnMut(&str)) {
+    let Some(file) = env(RECORD_FILE_ENV) else { return };
+    match write_record(Path::new(&file), line) {
+        Ok(()) => log("plan record: the scope line is saved for this run's artifact"),
+        Err(e) => log(&format!(
+            "::warning::the plan record was not written ({e}); if this job's log is lost too, the run's scope cannot be read and is not \
+             measured. Next: fix the cause above; nothing else is needed."
+        )),
     }
 }
 
-/// The reader of the records of the commits' ci.yml runs, through the Actions API with its own read token.
-pub struct ArtifactStore<'a> {
-    client: RefCell<Client<'a>>,
+fn write_record(file: &Path, line: &str) -> Result<(), String> {
+    let at = |e: std::io::Error| format!("{}: {e}", file.display());
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(at)?;
+    }
+    std::fs::write(file, serde_json::json!({ SCOPE_KEY: line }).to_string()).map_err(at)
 }
 
-impl<'a> ArtifactStore<'a> {
-    /// A reader over `client`.
-    pub fn new(client: Client<'a>) -> Self {
-        ArtifactStore {
-            client: RefCell::new(client),
-        }
-    }
-
-    /// The record one run's artifact holds: `Ok(None)` when the run has none (no artifact, or expired), `Err` when it cannot be read.
-    fn of_run(&self, run: u64, commit: &str) -> Result<Option<Record>, String> {
-        let mut c = self.client.borrow_mut();
-        let arts = c.run_artifacts(run, ARTIFACT_NAME)?.unwrap_or_default();
-        let Some(a) = arts.iter().find(|a| a.name == ARTIFACT_NAME && !a.expired) else {
-            return Ok(None);
-        };
-        let Some(zip) = c.artifact_zip(a.id, MAX_RECORD_BYTES)? else {
-            return Ok(None);
-        };
-        let text = unzip_one(&zip, RECORD_FILE, MAX_RECORD_BYTES)?;
-        let r = Record::parse(&String::from_utf8_lossy(&text))?;
-        if r.commit == commit {
-            Ok(Some(r))
-        } else {
-            Err(format!("the record of run {run} is for {}, not {commit}", r.commit))
-        }
-    }
-}
-
-/// The scope line (`plan scope: {json}`) that run `run`'s plan job saved in its `plan-record` artifact ([`crate::escape_ci::cmd::add_scope`]):
-/// `Ok(None)` when the run has no such artifact, or a record without the line (a run made before it was kept there). `Err` when the
-/// artifact cannot be read.
+/// The scope line (`plan scope: {json}`) that run `run`'s plan job saved in its `plan-record` artifact ([`save_scope`]): `Ok(None)` when
+/// the run has no such artifact, or a record without the line (a run made before it was kept there). `Err` when the artifact cannot be
+/// read.
 pub fn scope_of_run(client: &mut Client, run: u64) -> Result<Option<String>, String> {
     let arts = client.run_artifacts(run, ARTIFACT_NAME)?.unwrap_or_default();
     let Some(a) = arts.iter().find(|a| a.name == ARTIFACT_NAME && !a.expired) else {
@@ -83,29 +59,7 @@ pub fn scope_of_run(client: &mut Client, run: u64) -> Result<Option<String>, Str
     };
     let text = unzip_one(&zip, RECORD_FILE, MAX_RECORD_BYTES)?;
     let v: serde_json::Value = serde_json::from_slice(&text).map_err(|e| format!("the record of run {run} is not JSON: {e}"))?;
-    Ok(v[crate::escape_ci::cmd::SCOPE_KEY].as_str().map(str::to_string))
-}
-
-impl Store for ArtifactStore<'_> {
-    fn get(&self, commit: &str) -> Load {
-        if !valid_commit(commit) {
-            return Load::Unreadable(format!("{commit:?} is not a commit id"));
-        }
-        let runs = match self.client.borrow_mut().runs_page_where(1, &format!("head_sha={commit}")) {
-            Ok(p) => p.runs,
-            Err(e) => return Load::Unreadable(format!("the runs of {commit} could not be listed: {e}")),
-        };
-        // Newest first (the API's order): the first readable record wins; a bad one is reported only when no run has a good one.
-        let mut bad = None;
-        for run in runs.iter().filter(|r| r.workflow() == WORKFLOW).take(MAX_RUNS_PER_COMMIT) {
-            match self.of_run(run.id, commit) {
-                Ok(Some(r)) => return Load::Ok(Box::new(r)),
-                Ok(None) => {}
-                Err(e) => bad = bad.or(Some(format!("run {}: {e}", run.id))),
-            }
-        }
-        bad.map_or(Load::Missing, Load::Unreadable)
-    }
+    Ok(v[SCOPE_KEY].as_str().map(str::to_string))
 }
 
 fn u16_at(b: &[u8], i: usize) -> Option<usize> {
@@ -206,3 +160,6 @@ pub fn unzip_one(zip: &[u8], name: &str, max: u64) -> Result<Vec<u8>, String> {
     }
     Err(format!("the artifact holds no {name}"))
 }
+
+#[cfg(test)]
+mod tests;

@@ -245,6 +245,7 @@ impl<'ast> Visit<'ast> for Singles<'_> {
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
         let n = m.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
         if let Some(k) = Walk::checked_args(&n)
+            // conformance: dropped-error — a macro without a list of expressions holds none, and a file that does not parse is a finding
             && let Ok(args) = m.parse_body_with(Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated)
         {
             for e in args.iter().take(k) {
@@ -350,6 +351,7 @@ impl<'ast> Visit<'ast> for Walk {
             .and_then(|s| Walk::checked_args(&s.ident.to_string()))
             .filter(|_| self.in_test);
         if let Some(n) = checked {
+            // conformance: dropped-error — a macro without a list of expressions holds none, and a file that does not parse is a finding
             if let Ok(args) = m.parse_body_with(Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated) {
                 let function = self.functions.last().cloned().unwrap_or_default();
                 for e in args.iter().take(n) {
@@ -366,13 +368,15 @@ impl<'ast> Visit<'ast> for Walk {
     }
 }
 
-/// The direct lock-state reads in the assertions of one file's text. `test_file`: the whole file is test code. A file that does not
-/// parse has none.
-pub fn scan(text: &str, test_file: bool) -> Vec<Site> {
+/// The direct lock-state reads in the assertions of one file's text. `test_file`: the whole file is test code.
+///
+/// # Errors
+/// The text is no Rust.
+pub fn scan(text: &str, test_file: bool) -> Result<Vec<Site>, syn::Error> {
     if !WORDS.iter().any(|w| text.contains(w)) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Ok(file) = syn::parse_file(text) else { return Vec::new() };
+    let file = syn::parse_file(text)?;
     let mut w = Walk {
         in_test: test_file,
         functions: Vec::new(),
@@ -381,7 +385,7 @@ pub fn scan(text: &str, test_file: bool) -> Vec<Site> {
     };
     w.visit_file(&file);
     w.sites.sort_by_key(|s| s.line);
-    w.sites
+    Ok(w.sites)
 }
 
 /// The files whose text can hold test code.
@@ -469,7 +473,14 @@ impl Check for C181 {
         for f in ctx.files().iter().filter(|f| read(f)) {
             let Some(text) = ctx.read(f) else { continue };
             probes += 1;
-            for s in scan(&text, test_file(f)) {
+            let sites = match scan(&text, test_file(f)) {
+                Ok(found) => found,
+                Err(why) => {
+                    findings.push(Finding::no_rust("C181", RULE, f, &why));
+                    continue;
+                }
+            };
+            for s in sites {
                 findings.push(Finding::error(
                     "C181",
                     RULE,
@@ -500,7 +511,7 @@ mod tests {
     use super::*;
 
     fn lines(text: &str, test_file: bool) -> Vec<(usize, String)> {
-        scan(text, test_file).into_iter().map(|s| (s.line, s.read)).collect()
+        scan(text, test_file).unwrap().into_iter().map(|s| (s.line, s.read)).collect()
     }
 
     #[test]
@@ -549,8 +560,8 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_does_not_parse_has_no_sites() {
-        assert!(lines("fn t( { assert!(is_held(", true).is_empty());
+    fn a_file_that_does_not_parse_is_an_error() {
+        assert!(scan("fn t( { assert!(is_held(", true).is_err());
     }
 
     #[test]

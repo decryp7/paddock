@@ -4,7 +4,8 @@
 //! naming two new rules and a file that changed under the plan are refused. The C31 side (a hand edit is caught) is in
 //! tests/it/check_c31.rs (`c31_a_citation_of_a_placeholder_is_fine_and_one_of_a_hand_numbered_rule_is_an_error`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::rules_number::{RULES_FILE, apply, format_rust, plan, read_tree, taken_numbers};
+use paddock_dev::input_hash::Real;
+use paddock_dev::rules_number::{RULES_FILE, apply, command, format_rust, number_tree, plan, read_tree, taken_numbers};
 use paddock_testkit::TestCommand;
 use paddock_testkit::git_fixture::{copy_tree, template_with};
 use std::collections::{BTreeMap, BTreeSet};
@@ -117,6 +118,47 @@ fn two_new_rules_end_numbered_cited_and_formatted() {
     assert!(!after.values().any(|t| t.contains("rule NEW-beta") || t.contains("rule NEW-alpha ")));
 }
 
+/// Each app's documents hold a copy of the rules with the mark of the text it was made from. A number makes every one outdated, and the
+/// landing's push check refuses that, so the numbering writes them again.
+#[test]
+fn the_copies_of_the_rules_in_the_apps_are_in_order_after_a_numbering() {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let d = repo();
+    copy_tree(&from.join("docs/blocks"), &d.path().join("docs/blocks"));
+    let head = "# An app\n\n<!-- paddock:block rules rev=00000000 -->\nold\n<!-- /paddock:block rules -->\n";
+    put(d.path(), "apps/an-app/AGENTS.md", head);
+    put(d.path(), "apps/an-app/paddock.ci.json", "{}\n");
+    put(d.path(), RULES_FILE, &RULES.replacen("# Rules\n", "# Rules\n\n## All\n", 1));
+    git(d.path(), &["add", "--all"]);
+    git(d.path(), &["commit", "-q", "-m", "an app"]);
+    let origin = tempfile::tempdir().unwrap();
+    git(origin.path(), &["init", "-q", "--bare", "-b", "main"]);
+    git(d.path(), &["remote", "add", "origin", &origin.path().display().to_string()]);
+    git(d.path(), &["push", "-q", "origin", "main"]);
+    let in_order = || {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = paddock_dev::check::sync::main(d.path(), None, false, &mut out, &mut err);
+        (
+            Some(code),
+            format!("{}{}", String::from_utf8_lossy(&out), String::from_utf8_lossy(&err)),
+        )
+    };
+    let (code, said) = in_order();
+    assert!(code == Some(1) && said.contains("block rules is outdated"), "{code:?} {said}");
+    number_tree(&Real, d.path(), false).unwrap();
+    let (code, said) = in_order();
+    assert_eq!(code, Some(0), "{said}");
+    let copy = std::fs::read_to_string(d.path().join("apps/an-app/AGENTS.md")).unwrap();
+    assert!(copy.contains("\n3. **Alpha.** Cited as rule 3.\n"), "{copy}");
+    // Stopped after the numbers, before the copies: the next run finds no new rule and still writes them.
+    put(d.path(), "apps/an-app/AGENTS.md", head);
+    command(Some(d.path().to_path_buf()), true, false).unwrap();
+    assert_eq!(in_order().0, Some(1), "a dry run writes nothing");
+    command(Some(d.path().to_path_buf()), false, false).unwrap();
+    let (code, said) = in_order();
+    assert_eq!(code, Some(0), "{said}");
+}
+
 #[test]
 fn every_form_of_a_citation_is_replaced_an_adr_one_stays_and_bad_input_is_refused() {
     let p = plan(
@@ -202,6 +244,91 @@ fn the_taken_numbers_are_those_of_origin_main_and_of_every_open_origin_branch() 
     );
 }
 
+/// The real git, which counts what it was asked for and what it answered.
+#[derive(Default)]
+struct Counted {
+    starts: std::cell::Cell<usize>,
+    bytes: std::cell::Cell<usize>,
+}
+
+impl paddock_dev::input_hash::Exec for Counted {
+    fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, paddock_cli::CliError> {
+        let out = paddock_dev::input_hash::Real.run(program, args, cwd, stdin)?;
+        self.starts.set(self.starts.get() + 1);
+        self.bytes.set(self.bytes.get() + out.len());
+        Ok(out)
+    }
+}
+
+/// Hundreds of branches hold a few versions of the rules: each version is read once, whatever the number of branches. A version that can't be
+/// read is not known, and never a branch that has no rules.
+#[test]
+fn each_version_of_the_rules_is_read_once_and_one_that_is_gone_is_not_known() {
+    let origin = tempfile::tempdir().unwrap();
+    git(origin.path(), &["init", "-q", "-b", "main"]);
+    let long = "word ".repeat(20_000);
+    let commit = |rules: &str| {
+        put(origin.path(), RULES_FILE, rules);
+        git(origin.path(), &["add", "--all"]);
+        git(origin.path(), &["commit", "-q", "-m", "rules"]);
+    };
+    commit(&format!("1. **One.** {long}\n"));
+    git(origin.path(), &["checkout", "-q", "-b", "other"]);
+    commit(&format!("1. **One.** {long}\n9. **Nine.** c\n"));
+    // Forty branches, each with a commit of its own and one of the two versions.
+    let tips: String = (0..40)
+        .map(|n| {
+            let from = ["main", "other"][n % 2];
+            format!("commit refs/heads/b{n}\ncommitter t <t@example.invalid> {n} +0000\ndata 1\nb\nfrom refs/heads/{from}\n\n")
+        })
+        .collect();
+    let made = paddock_dev::input_hash::Exec::run(
+        &paddock_dev::input_hash::Real,
+        "git",
+        &["fast-import", "--quiet"],
+        origin.path(),
+        Some(tips.as_bytes()),
+    );
+    made.unwrap();
+    let clone = tempfile::tempdir().unwrap();
+    git(clone.path(), &["init", "-q", "-b", "main"]);
+    git(clone.path(), &["remote", "add", "origin", &origin.path().display().to_string()]);
+    let asked = Counted::default();
+    assert_eq!(taken_numbers(&asked, clone.path()).unwrap(), BTreeSet::from([1, 9]));
+    let (starts, bytes) = (asked.starts.get(), asked.bytes.get());
+    assert!(bytes < 3 * long.len(), "{bytes} bytes for two versions of {}", long.len());
+    assert!(starts <= 5, "{starts} starts of git");
+
+    /// The real git, whose texts get lost after it named their ids.
+    struct Loses;
+    impl paddock_dev::input_hash::Exec for Loses {
+        fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, paddock_cli::CliError> {
+            let out = paddock_dev::input_hash::Real.run(program, args, cwd, stdin)?;
+            let texts = args == ["cat-file", "--batch"];
+            Ok(if texts { "0123 missing\n".into() } else { out })
+        }
+    }
+    // Here all texts are gone, and the next guard refuses too. So only the words tell that the first one stood.
+    let why = taken_numbers(&Loses, clone.path()).unwrap_err();
+    assert!(why.contains("gave no text") && why.contains("not known"), "{why}");
+
+    let version = |of: &str| {
+        let id = paddock_dev::git_env::git()
+            .current_dir(origin.path())
+            .args(["rev-parse", of])
+            .output()
+            .unwrap();
+        String::from_utf8(id.stdout).unwrap().trim().to_string()
+    };
+    // The clone got few objects, so each has a file of its own. First the text of a version goes, then the folder that names it.
+    for lost in [version(&format!("other:{RULES_FILE}")), version("other:docs")] {
+        let object = clone.path().join(".git/objects").join(&lost[..2]).join(&lost[2..]);
+        std::fs::remove_file(&object).unwrap();
+        let why = taken_numbers(&asked, clone.path()).unwrap_err();
+        assert!(why.contains(RULES_FILE) && why.contains("not known"), "{why}");
+    }
+}
+
 #[test]
 fn a_file_that_changed_under_the_plan_stops_the_write() {
     let d = repo();
@@ -215,4 +342,31 @@ fn a_file_that_changed_under_the_plan_stops_the_write() {
         RULES,
         "no file was half written"
     );
+}
+
+/// A file that can't be read may hold a new rule: the numbering stops. One that is deleted, or is no text, is passed over.
+#[cfg(unix)]
+#[test]
+fn a_tracked_file_that_cannot_be_read_stops_the_numbering() {
+    let d = repo();
+    std::fs::write(d.path().join("AGENTS.md"), b"\xff\xfe rule NEW-alpha").unwrap();
+    std::fs::remove_file(d.path().join("crates/x/src/lib.rs")).unwrap();
+    let files = read_tree(d.path()).unwrap();
+    assert!(!files.contains_key("AGENTS.md") && !files.contains_key("crates/x/src/lib.rs"));
+    assert!(files.contains_key(RULES_FILE));
+    // A link to itself: nobody can say what is there.
+    let doc = d.path().join("AGENTS.md");
+    std::fs::remove_file(&doc).unwrap();
+    std::os::unix::fs::symlink(&doc, &doc).unwrap();
+    let why = read_tree(d.path()).unwrap_err();
+    assert!(why.contains("AGENTS.md cannot be read"), "{why}");
+    // One that is there, and this user may not read it.
+    if !paddock_testkit::file_rights_hold() {
+        paddock_testkit::not_measured!("this user may pass over the rights of a file", "run it as another user");
+    }
+    std::fs::remove_file(&doc).unwrap();
+    std::fs::write(&doc, "rule NEW-alpha").unwrap();
+    std::fs::set_permissions(&doc, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    let why = read_tree(d.path()).unwrap_err();
+    assert!(why.contains("AGENTS.md cannot be read"), "{why}");
 }

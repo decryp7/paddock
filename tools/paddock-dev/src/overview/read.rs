@@ -7,11 +7,11 @@
 //! several of them need is read once: the lists of red and of green jobs, and the notes. The jobs of a week in one list are some 120 pages;
 //! asked for run by run they would be twice as many requests (docs/benchmarks.md, "overview").
 //!
-//! **Text from outside** passes [`Place::safe`] before it is a fact, a reason included. There is no other way: a fact is a [`Safe`].
+//! **Text from outside** passes [`Place::safe`] before it is a fact, a reason included. There is no other way: a fact is a [`Shown`].
 
 use super::facts::{
-    self, Cause, Commands, Entry, EntryBranch, Errors, Facts, Flaky, Going, Job, JobsNow, Known, Landing, LandingCi, LandingEnd,
-    LandingNow, Landings, Mentions, Night, Part, RedJob, Run, RunState, Server, Today, Waiting,
+    self, Cause, Commands, Entry, EntryBranch, Errors, Facts, Flaky, Going, Job, JobsNow, Landing, LandingCi, LandingEnd, LandingNow,
+    Landings, Mentions, Night, Part, RedJob, Run, RunState, Server, Today, Waiting,
 };
 use super::open::{needs_complete, open_errors};
 use super::page::{DAYS, LANDINGS, bars, shown_runs};
@@ -20,6 +20,7 @@ use crate::ci_runs::dispatch::{DISPATCH_ID, DispatchTag, RunKind};
 use crate::ci_runs::infra::Fault;
 use crate::ci_runs::step_log::FirstError;
 use crate::ci_runs::{fix_items, nightly_hold, role, tested};
+use crate::fan_out::held;
 use crate::git::Git;
 use crate::http::Http;
 use crate::job_outcome::JobOutcome;
@@ -28,6 +29,7 @@ use crate::roadmap::{self, Machine};
 use crate::runs::landing_events::{Standing, Steps};
 use crate::runs::model::Micros;
 use crate::runs::{landing_events, log, seen, watch};
+use crate::shown::{Known, Shown, safe};
 use crate::trailers;
 use crate::wait::{self, fmt_duration};
 use crate::worktree::REMOTE_MAIN;
@@ -36,10 +38,10 @@ use devkit_roadmap::{Now, Sight, State};
 use paddock_ci_config::jobs::triggers;
 use paddock_run::capture::{opened_since, read_end_of};
 use paddock_run::mask::Secrets;
-use paddock_run::safe::Safe;
 use paddock_run::timefmt::stamp_text;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -50,8 +52,6 @@ use std::time::Duration;
 /// How many days of commits are searched for the number of a run.
 const COMMIT_DAYS: i64 = 14;
 const DAY: Micros = 86_400_000_000;
-/// The longest text from outside, in characters.
-const WIDE: usize = 240;
 /// How many runs are read at once: each asks for up to eight logs together.
 const READERS: usize = 4;
 
@@ -120,7 +120,7 @@ struct Reached<'p> {
 impl Reached<'_> {
     /// How long the next request may take, or why there is none.
     fn time(&self) -> Asked<Duration> {
-        if let Some(why) = &*self.down.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some(why) = &*held(self.down) {
             return Err(why.clone());
         }
         match TIME.saturating_sub((self.server.elapsed)()) {
@@ -176,13 +176,19 @@ struct Written {
     entries: Vec<(u32, String)>,
     notes: Vec<(String, String)>,
     commits: Vec<(String, String, String)>,
-    unread: Vec<Safe>,
+    unread: Vec<Shown>,
 }
 
 impl<'a> Place<'a> {
     /// The place, with the values of `vars` whose name says secret, and the token, hidden in every text.
-    pub fn new(repo: Repo, files: Files, server: CiServer<'a>, now: Now, vars: impl IntoIterator<Item = (String, String)>) -> Place<'a> {
-        let own = server.token.iter().map(|t| ("GITEA_TOKEN".to_string(), t.clone()));
+    pub fn new(
+        repo: Repo,
+        files: Files,
+        server: CiServer<'a>,
+        now: Now,
+        vars: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Place<'a> {
+        let own = server.token.iter().map(|t| ("GITEA_TOKEN".into(), t.into()));
         let secrets = Secrets::of(vars.into_iter().chain(own.collect::<Vec<_>>()));
         Place {
             repo,
@@ -194,23 +200,16 @@ impl<'a> Place<'a> {
         }
     }
 
-    /// A text from outside as it may stand on the page: on one line, without colours and characters that nobody sees, masked, cut. The
-    /// mask comes after what is taken out, for that can stand in the middle of a secret, and before the cut, which could leave half of one.
-    pub fn safe(&self, text: &str) -> Safe {
-        let seen = |c: char| match c {
-            '\n' | '\t' => Some(' '),
-            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' => None,
-            c => (!c.is_control()).then_some(c),
-        };
-        let line: String = crate::log_text::plain(text).chars().filter_map(seen).collect();
-        self.secrets.text(line.trim()).cut(WIDE)
+    /// [`safe`] with the secrets of this place.
+    pub fn safe(&self, text: &str) -> Shown {
+        safe(&self.secrets, text)
     }
 
     fn known<T>(&self, value: Result<T, String>) -> Known<T> {
         value.map_err(|e| self.safe(&e))
     }
 
-    fn all(&self, texts: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<Safe> {
+    fn all(&self, texts: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<Shown> {
         texts.into_iter().map(|t| self.safe(t.as_ref())).collect()
     }
 
@@ -240,7 +239,7 @@ fn each<T: Send>(items: impl IntoIterator<Item = u64>, answer: impl Fn(u64) -> T
             s.spawn(|| {
                 while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let answer = answer(*item);
-                    out.lock().unwrap_or_else(PoisonError::into_inner).insert(*item, answer);
+                    held(&out).insert(*item, answer);
                 }
             });
         }
@@ -302,8 +301,8 @@ pub fn facts(p: &Place<'_>) -> Facts {
         .collect();
     let (errors, lengths, counted) = thread::scope(|s| {
         let errors = s.spawn(|| each(to_read.iter().copied(), |run| errors(p, run, &failed)));
-        let lengths = s.spawn(|| each(shown_runs(listed).map(|r| r.id), |run| length(p, run)));
-        let counted = s.spawn(|| each(of_landings.iter().copied(), |run| (length(p, run), jobs_that_ran(p, run))));
+        let lengths = s.spawn(|| each(shown_runs(listed).map(|r| r.id), |run| size(p, run).0));
+        let counted = s.spawn(|| each(of_landings.iter().copied(), |run| size(p, run)));
         (got(errors), got(lengths), got(counted))
     });
     let mentions = to_read.iter().map(|run| (*run, mentions(p, *run, &written))).collect();
@@ -505,18 +504,33 @@ fn nightly(p: &Place<'_>) -> Known<Option<Night>> {
     }))
 }
 
-fn length(p: &Place<'_>, run: u64) -> Known<Micros> {
-    let times = p.known(p.ask(|c| c.run_times(run)))?.ok_or("the server has no such run")?;
-    match (times.started, times.completed) {
-        (Some(from), Some(to)) => Ok(to - from),
-        _ => Err("the server does not say when it started and ended".into()),
-    }
+/// How long the newest try of a run took, and how many jobs of the run a machine worked on. From one list, that of the jobs: the server's own
+/// end of the run is later, for it counts the job that makes the run's page.
+fn size(p: &Place<'_>, run: u64) -> (Known<Micros>, Known<usize>) {
+    let asked = p.known(p.ask(|c| c.job_times(run)));
+    let jobs = match asked.and_then(|jobs| jobs.ok_or("the server has no jobs of it".into())) {
+        Ok(jobs) => jobs,
+        Err(why) => return (Err(why.clone()), Err(why)),
+    };
+    let worked = jobs.iter().filter(|j| j.runner.is_some() && j.conclusion != "skipped");
+    (length(&jobs), Ok(worked.count()))
 }
 
-/// How many jobs of a run a machine worked on.
-fn jobs_that_ran(p: &Place<'_>, run: u64) -> Known<usize> {
-    let jobs = p.known(p.ask(|c| c.job_times(run)))?.ok_or("the server has no jobs of it")?;
-    Ok(jobs.iter().filter(|j| j.runner.is_some() && j.conclusion != "skipped").count())
+fn length(jobs: &[JobTimes]) -> Known<Micros> {
+    if let Some(open) = jobs.iter().find(|j| j.conclusion.is_empty()) {
+        return Err(if open.started.is_some() {
+            "a job of it still runs".into()
+        } else {
+            "a job of it has not begun".into()
+        });
+    }
+    // A job that an earlier try ran keeps the times of that one: it began before it was listed again.
+    let of_this = jobs.iter().filter(|j| j.created.is_none_or(|c| j.started.is_some_and(|s| s >= c)));
+    let times: Vec<(Micros, Micros)> = of_this.filter_map(|j| j.started.zip(j.completed)).collect();
+    let (from, to) = (times.iter().map(|t| t.0).min(), times.iter().map(|t| t.1).max());
+    from.zip(to)
+        .map(|(from, to)| to - from)
+        .ok_or("the server does not say when its jobs started and ended".into())
 }
 
 fn errors(p: &Place<'_>, run: u64, earlier: &Result<Vec<ListedJob>, String>) -> Known<Errors> {
@@ -784,7 +798,7 @@ fn waiting(p: &Place<'_>) -> (Known<Waiting>, Written) {
     written.notes = notes.into_iter().map(|t| (t.file, t.text)).collect();
     written.unread.extend(p.all(unread));
     let branches: Known<BTreeMap<String, Micros>> = p
-        .known(Machine::new(p.repo.clone()).branches())
+        .known(Machine::new(p.repo.clone(), crate::land::real::merges_cleared).branches())
         .map(|all| all.into_iter().map(|b| (b.name, b.last.saturating_mul(1_000_000))).collect());
     let entry = |e: &devkit_roadmap::Entry| Entry {
         id: e.id,

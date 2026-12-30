@@ -66,6 +66,30 @@ fn self_hash_prints_one_object_with_the_hash_and_the_compiler() {
     let (code, out, _) = dev_in(Some(&root), &["self", "hash"]);
     assert_eq!(code, 0);
     assert!(out.starts_with("hash "));
+    // A value that is not Unicode is one all the same: the hash is another one, and a compiler named so is not the usual one.
+    #[cfg(unix)]
+    let odd: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![b'-', 0xff]);
+    #[cfg(windows)]
+    let odd: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0x2D, 0xD800]);
+    let with = |name: &str| {
+        let mut cmd = crate::dev_bin::command();
+        let out = cmd
+            .args(["--json", "self", "hash"])
+            .current_dir(&root)
+            .env(name, &odd)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (serde_json::from_slice::<Value>(&out.stdout).unwrap(), said)
+    };
+    let (flags, _) = with("RUSTFLAGS");
+    assert!(flags["ok"] == true && flags["hash"] != v["hash"], "{flags}");
+    assert_eq!(with("RUSTC").0["ok"], false);
+    let (_, said) = with("CARGO_HOME");
+    assert!(
+        said.contains("CARGO_HOME is not valid Unicode") && said.contains("is not found"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -123,9 +147,6 @@ fn a_trial_with_bad_arguments_is_refused_before_anything_is_cloned_or_pushed() {
             .args(extra)
             .env("GITEA_TOKEN", "not-a-real-token")
             .env("PADDOCK_TRIAL_DIR", scratch.path())
-            // A machine with no derivable train reservation (CI's runners, run 8208): bad arguments are refused before the
-            // reservation is read, so the answer does not depend on where the tool runs.
-            .env_remove("PADDOCK_TRAIN_CI_LOCK_ROOT")
             .current_dir(scratch.path());
         let out = cmd.output().unwrap();
         (out.status.code().unwrap(), String::from_utf8_lossy(&out.stderr).into_owned())
@@ -158,12 +179,7 @@ fn self_sweep_holds_removes_a_dead_runs_hold_keeps_the_unreadable_and_answers_in
     let home = tempfile::tempdir().unwrap();
     let held = home.path().join("held");
     std::fs::create_dir_all(&held).unwrap();
-    let dead = {
-        let mut child = paddock_testkit::TestCommand::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
-        let pid = child.id();
-        child.wait().unwrap();
-        pid
-    };
+    let dead = paddock_testkit::process::NOBODY;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -197,4 +213,106 @@ fn self_sweep_holds_removes_a_dead_runs_hold_keeps_the_unreadable_and_answers_in
     assert!(foreign.try_exists().unwrap(), "a young hold of another namespace stays");
     assert!(own.try_exists().unwrap(), "a live run's hold stays (the test's own process)");
     assert!(held.join("notes.txt").try_exists().unwrap(), "an unreadable name stays");
+}
+
+/// Without a token nothing is known of the runs. The answer is "not measured" (6) and names what is missing.
+#[test]
+fn a_reader_of_runs_without_a_token_names_it() {
+    let sha = "a".repeat(40);
+    for args in [
+        &["ci", "verdict", "--workflow", "ci.yml", "--sha", &sha][..],
+        &["ci", "fix-items", "--workflow", "ci.yml", "--sha", &sha],
+        &["ci", "trial-verdict", "--branch", "feat/x", "--member-sha", &sha],
+    ] {
+        let out = crate::dev_bin::command().args(args).env_remove("GITEA_TOKEN").output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(6), "{args:?}: {said}");
+        assert!(
+            said.contains("GITEA_TOKEN is not set, so the runs cannot be read"),
+            "{args:?}: {said}"
+        );
+    }
+}
+
+/// Which run asks is not known: a finished run could be this one, so nothing is reused and the reason is said. No server is asked for it.
+#[test]
+fn a_run_number_that_cannot_be_read_reuses_nothing() {
+    let sha = "a".repeat(40);
+    let args = [
+        "ci",
+        "reuse",
+        "--workflow",
+        "ci.yml",
+        "--sha",
+        &sha,
+        "--server",
+        "http://127.0.0.1:9",
+    ];
+    let mut cmd = crate::dev_bin::command();
+    cmd.args(args).env_remove("GITHUB_OUTPUT").env_remove("GITHUB_STEP_SUMMARY");
+    let out = cmd
+        .env("GITEA_TOKEN", "not-a-real-token")
+        .env("GITHUB_RUN_ID", "8x")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("reuse=false"), "{said}");
+    assert!(said.contains("GITHUB_RUN_ID is \"8x\", no run number"), "{said}");
+}
+
+/// Started in a folder below the top, the markers of the whole checkout are read.
+#[test]
+fn the_markers_of_the_whole_checkout_are_read_from_a_folder_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let made = paddock_testkit::TestCommand::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    for scanned in paddock_dev::ci_runs::report_only::SCAN {
+        std::fs::create_dir_all(dir.path().join(scanned)).unwrap();
+    }
+    let below = dir.path().join("tools/paddock-dev/src");
+    std::fs::write(
+        below.join("x.rs"),
+        "// report-only: since 2020-01-01 until 2020-01-05 -- a test marker\nconst MODE: u8 = 0;\n",
+    )
+    .unwrap();
+    let mut cmd = crate::dev_bin::command();
+    let out = cmd.args(["ci", "fix-items", "--markers"]).current_dir(&below).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("1 report-only marker(s) in 1 files") && said.contains("1 past their end"),
+        "{said}"
+    );
+}
+
+/// A shell whose folder was deleted: a command that reads the checkout there says so, and never answers for another folder.
+#[cfg(unix)]
+#[test]
+fn a_command_in_a_folder_that_is_gone_says_so() {
+    let scratch = tempfile::tempdir().unwrap();
+    let sha = "a".repeat(40);
+    for args in [
+        &["ci", "verdict", "--workflow", "ci.yml", "--sha", &sha][..],
+        &["ci", "scope", "--workflow", "ci.yml", "--app", "dyno", "--full", "true"],
+        &["ci", "fix-items", "--markers"],
+        &["runs", "why", "1"],
+    ] {
+        let gone = scratch.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        let mut cmd = paddock_testkit::TestCommand::new("sh");
+        crate::dev_bin::harden(&mut cmd);
+        cmd.args(["-c", "rmdir \"$PWD\" && exec \"$@\"", "sh"])
+            .arg(crate::dev_bin::PATH)
+            .args(args)
+            // `runs why` asks for a token first; nothing is asked of a server, because the folder comes next.
+            .env("GITEA_TOKEN", "not-a-real-token")
+            .current_dir(&gone);
+        let out = cmd.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        assert!(!out.status.success() && said.contains("current folder"), "{args:?}: {said}");
+    }
 }

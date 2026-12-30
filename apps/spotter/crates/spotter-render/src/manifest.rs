@@ -143,6 +143,24 @@ mod tests {
         assert!(!m.is_configured("plan9-mips"));
     }
 
+    /// `conformance/ci/pin-runtime.mjs` renews the pin and writes a `size` beside each check sum. Our own file has none until then.
+    #[test]
+    fn a_size_that_the_pin_script_adds_is_no_fault() {
+        let mut lines = Vec::new();
+        for line in EMBEDDED.lines().filter(|l| !l.starts_with("size = ")) {
+            if line.starts_with("sha256 = ") {
+                lines.push("size = 209154801");
+            }
+            lines.push(line);
+        }
+        let renewed = Manifest::parse(&lines.join("\n")).unwrap();
+        let ours = Manifest::embedded();
+        assert_eq!(renewed.platform.len(), ours.platform.len());
+        for e in &ours.platform {
+            assert_eq!(renewed.pinned(&e.key).unwrap(), ours.pinned(&e.key).unwrap());
+        }
+    }
+
     #[test]
     fn configured_entries_validate() {
         let h = "AB".repeat(32);

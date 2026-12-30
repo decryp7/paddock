@@ -40,6 +40,8 @@ pub struct StepSpan {
 const CLIP: usize = 160;
 /// The runner's own line for a `run:` step that exited with a code.
 const RUNNER_EXIT: &str = "Process completed with exit code ";
+/// What the runner's group with a script begins with; the script's first line follows.
+pub const SCRIPT: &str = "::group::Run ";
 /// What `./dev` prints after a command that failed, with its exit code.
 const WRAPPER: &str = "failed (exit ";
 
@@ -78,43 +80,49 @@ pub fn step_lines(log: &str, step: &StepSpan) -> Option<Vec<String>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// The text after an annotation marker at the start of `line`.
+/// The text after an annotation marker at the edge of `line`: further in stands what a test printed.
 fn annotation(line: &str) -> Option<&str> {
-    let l = line.trim_start();
-    l.strip_prefix("::error::").or_else(|| l.strip_prefix("##[error]"))
+    line.strip_prefix("::error::").or_else(|| line.strip_prefix("##[error]"))
 }
 
-/// Whether `line` is a rustc error (`error[E0433]: ...`).
-fn rustc_error(line: &str) -> bool {
-    let l = line.trim_start();
-    l.strip_prefix("error[E").is_some_and(|code| {
+/// Whether `line` is a rustc error (`error[E0433]: ...`). The compiler writes it at the edge; nextest sets in what a test printed.
+pub fn is_rustc_error(line: &str) -> bool {
+    line.strip_prefix("error[E").is_some_and(|code| {
         let digits = code.bytes().take_while(u8::is_ascii_digit).count();
         digits > 0 && code[digits..].starts_with("]:")
     })
 }
 
-/// The first error among `lines` that a compiler or a linter gives with its place, and the place as it stands there.
+/// The first error among `lines` that a compiler or a linter gives with its place, and the place as it stands there. It begins at the edge:
+/// further in stands what a test printed, and our own tests print such errors.
 pub fn placed_error(lines: &[String]) -> Option<(&str, &str)> {
-    lines.iter().enumerate().find_map(|(at, l)| {
-        let error = l.trim_start();
+    lines.iter().enumerate().find_map(|(at, error)| {
         let starts = error.starts_with("error: ") || error.starts_with("error[");
         // A warning that begins below the error has a place of its own.
         let others = |l: &&String| !l.starts_with("warning") && !l.starts_with("error");
         let below = starts.then(|| lines[at + 1..].iter().take(2).take_while(others))?;
-        Some((error, below.into_iter().find_map(|l| l.trim_start().strip_prefix("--> "))?))
+        Some((error.as_str(), below.into_iter().find_map(|l| l.trim_start().strip_prefix("--> "))?))
     })
 }
 
-fn clip(s: &str) -> String {
+/// `s` cut to `wide` characters.
+fn clip(s: &str, wide: usize) -> String {
     let s = s.trim();
     s.char_indices()
-        .nth(CLIP)
+        .nth(wide)
         .map_or_else(|| s.into(), |(at, _)| format!("{}...", &s[..at]))
 }
 
-/// Where the runner says that a script of the step left with a code.
+/// Where the runner says that a script of the step left with a code. A test can print the same words inside a text of its own (run 13669), so
+/// the line has to be exactly the runner's.
 pub fn exit_line(lines: &[String]) -> Option<usize> {
-    lines.iter().position(|l| annotation(l).is_some_and(|t| t.starts_with(RUNNER_EXIT)))
+    let code = |l: &String| exit_code(l).is_some_and(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit()));
+    lines.iter().position(code)
+}
+
+/// What stands where the runner's line about the end of a script has the code.
+fn exit_code(line: &str) -> Option<&str> {
+    annotation(line)?.strip_prefix(RUNNER_EXIT)?.trim_end().strip_suffix('.')
 }
 
 /// The first error of a failed step, or that its log names none.
@@ -168,11 +176,42 @@ fn says_something(line: &str) -> bool {
     }
 }
 
-/// What the script of the step printed: the runner shows the script itself and its settings before that.
+/// The group in which the runner shows a script and its settings before it runs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptGroup {
+    /// The line that opens it.
+    pub at: usize,
+    /// The line where the runner names its shell: the script ends before it. Without one nobody knows what of the group is script.
+    pub shell: Option<usize>,
+    /// The first line behind the group, when it was closed.
+    pub end: Option<usize>,
+}
+
+/// The last group among `lines` in which the runner shows a script. A command can print a group that begins the same, so one that names a shell
+/// goes before one that doesn't.
+pub fn script_group(lines: &[String]) -> Option<ScriptGroup> {
+    let groups = lines.iter().enumerate().filter(|(_, l)| l.trim_start().starts_with(SCRIPT));
+    let mut groups = groups.map(|(at, _)| {
+        let after = |find: &str| lines[at + 1..].iter().position(|l| l.starts_with(find)).map(|n| at + 1 + n);
+        let end = after("::endgroup::");
+        let next = after("::group::").unwrap_or(lines.len()).min(end.unwrap_or(lines.len()));
+        ScriptGroup {
+            at,
+            shell: after("shell: ").filter(|shell| *shell < next),
+            end: end.map(|end| end + 1),
+        }
+    });
+    let last = groups.next_back()?;
+    Some(if last.shell.is_some() {
+        last
+    } else {
+        groups.rfind(|g| g.shell.is_some()).unwrap_or(last)
+    })
+}
+
+/// What the script of the step printed.
 fn printed(body: &[String]) -> &[String] {
-    let script = body.iter().rposition(|l| l.starts_with("::group::Run "));
-    let end = script.and_then(|at| body[at..].iter().position(|l| l.starts_with("::endgroup::")).map(|n| at + n + 1));
-    &body[end.unwrap_or(0)..]
+    &body[script_group(body).and_then(|g| g.end).unwrap_or(0)..]
 }
 
 /// The last line of `body` that says something. PowerShell writes the words of an error, then `At <place>` and lines that begin with `+`: the
@@ -186,7 +225,8 @@ fn last_said(body: &[String]) -> Option<&String> {
 }
 
 /// The error of one step from its own lines; `None` when they hold neither an error nor the runner's line about its end.
-fn error_in(step: &str, lines: &[String]) -> Option<FirstError> {
+fn error_in(step: &str, lines: &[String], wide: usize) -> Option<FirstError> {
+    let clip = |s: &str| clip(s, wide);
     let cause = |text: String| Some(FirstError::Cause(text));
     let failed = |text: String| Some(FirstError::Failed(text));
     let exit = exit_line(lines);
@@ -195,11 +235,12 @@ fn error_in(step: &str, lines: &[String]) -> Option<FirstError> {
         body.iter()
             .rev()
             .filter_map(|l| annotation(l))
+            .filter(|t| !t.starts_with(RUNNER_EXIT))
             .find(|t| t.trim_start().starts_with(WRAPPER) == wrapper)
     };
     if let Some(t) = own(false) {
         // `./dev ci run` names the command that failed.
-        return if t.trim_start().starts_with("command failed (") {
+        return if t.trim_start().starts_with(crate::ci_run::COMMAND_FAILED) {
             failed(clip(t))
         } else {
             cause(clip(t))
@@ -208,11 +249,10 @@ fn error_in(step: &str, lines: &[String]) -> Option<FirstError> {
     if let Some((error, place)) = placed_error(body) {
         return cause(format!("{} at {}", clip(error), clip(place)));
     }
-    if let Some(l) = body.iter().rev().find(|l| rustc_error(l)) {
+    if let Some(l) = body.iter().rev().find(|l| is_rustc_error(l)) {
         return cause(clip(l));
     }
-    let code = exit.and_then(|at| lines[at].trim_start().trim_start_matches("##[error]").strip_prefix(RUNNER_EXIT));
-    let code = code.map(|c| c.trim_end_matches('.'));
+    let code = exit.and_then(|at| exit_code(&lines[at]));
     let with_code = |said: String| match code {
         Some(code) => format!("{said} (step {step:?} exited with code {code})"),
         None => said,
@@ -228,9 +268,13 @@ fn error_in(step: &str, lines: &[String]) -> Option<FirstError> {
         return failed(with_code(clip(l)));
     }
     let code = code?;
-    Some(FirstError::NotFound(match last_said(printed(body)) {
-        Some(last) => with_code(format!("no error found; it ended with: {}", clip(last))),
-        None => format!("no error found: step {step:?} exited with code {code} and printed nothing"),
+    let printed = printed(body);
+    let none = format!("no error found: step {step:?} exited with code {code} and printed");
+    let mark = printed.iter().find(|l| !l.trim().is_empty());
+    Some(FirstError::NotFound(match (last_said(printed), mark) {
+        (Some(last), _) => with_code(format!("no error found; it ended with: {}", clip(last))),
+        (None, Some(mark)) => format!("{none} only marks for the CI, the first one {}", clip(mark)),
+        (None, None) => format!("{none} nothing"),
     }))
 }
 
@@ -245,17 +289,26 @@ pub fn not_measured(log: &str, step: &StepSpan) -> bool {
     let Some(exit) = exit_line(&lines) else { return false };
     let code = format!("{RUNNER_EXIT}{}.", paddock_cli::Exit::NotMeasured as i32);
     annotation(&lines[exit]).is_some_and(|l| l.trim_end() == code)
-        && error_in(&step.name, &lines).is_some_and(|said| said.to_string().contains("not measured"))
+        && error_in(&step.name, &lines, CLIP).is_some_and(|said| said.to_string().contains("not measured"))
 }
 
 /// The first error of a failed job: the error of its first failed step, read from that step's own lines of `log`
 /// (see the module's order). `step` is `None` when the job's step list names no failed step.
 pub fn first_error(log: Option<&str>, step: Option<&StepSpan>) -> FirstError {
+    error_of(log, step, CLIP)
+}
+
+/// The same with whole lines, for a reader that masks them before it cuts them: half of a secret is not recognised.
+pub fn whole_error(log: Option<&str>, step: Option<&StepSpan>) -> FirstError {
+    error_of(log, step, usize::MAX)
+}
+
+fn error_of(log: Option<&str>, step: Option<&StepSpan>, wide: usize) -> FirstError {
     let Some(step) = step else {
         return FirstError::NotFound("first error not found (no failed step in the job's step list)".into());
     };
     log.and_then(|l| step_lines(l, step))
-        .and_then(|lines| error_in(&step.name, &lines))
+        .and_then(|lines| error_in(&step.name, &lines, wide))
         .unwrap_or_else(|| FirstError::NotFound(format!("first error not found (step {:?})", step.name)))
 }
 
@@ -266,6 +319,46 @@ mod tests {
     /// The text of what the reader found.
     fn first_error(log: Option<&str>, step: Option<&StepSpan>) -> String {
         super::first_error(log, step).to_string()
+    }
+
+    /// Lines of run 13669: everything compiled, and a failed test had printed the text of an invented run.
+    #[test]
+    fn an_error_that_a_test_printed_is_not_the_steps() {
+        let s = step("Test", "2026-12-29T15:52:00Z", "2026-12-29T15:52:20Z");
+        let log = |printed: &str| {
+            let lines = [
+                "        FAIL [   0.043s] (152/351) paddock-dev runs::log_tests::a_quiet_time",
+                "  stderr ───",
+                "    thread 'runs::log_tests::a_quiet_time' (9063) panicked at src/runs/log_tests.rs:1016:5:",
+                printed,
+                "         --> src/a.rs:1:1",
+                "     Summary [   9.000s] 351 tests run: 338 passed, 13 failed, 0 skipped",
+                "error: test run failed",
+                "##[error]Process completed with exit code 100.",
+            ];
+            lines.map(|l| format!("2026-12-29T15:52:13.8950379Z {l}\n")).concat()
+        };
+        for printed in [
+            "      error[E0425]: cannot find value `x` in this scope",
+            "    error: an invented one",
+            "    ::error::an invented one",
+            "::error::Process completed with exit code 101.\"]",
+        ] {
+            let found = first_error(Some(&log(printed)), Some(&s));
+            assert!(found.starts_with("error: test run failed"), "{found}");
+        }
+        let own = first_error(Some(&log("error[E0425]: cannot find value `x` in this scope")), Some(&s));
+        assert!(own.starts_with("error[E0425]"), "{own}");
+    }
+
+    /// Half of a secret is not recognised, so a reader that masks takes the whole line.
+    #[test]
+    fn a_reader_that_masks_gets_the_whole_line() {
+        let s = step("Test", "2026-12-29T15:52:00Z", "2026-12-29T15:52:20Z");
+        let line = format!("error: {}", "é".repeat(2 * CLIP));
+        let log = format!("2026-12-29T15:52:13.0Z {line}\n2026-12-29T15:52:13.0Z ##[error]Process completed with exit code 1.\n");
+        assert!(super::whole_error(Some(&log), Some(&s)).to_string().starts_with(&line));
+        assert!(!first_error(Some(&log), Some(&s)).contains(&line));
     }
 
     fn step(name: &str, from: &str, to: &str) -> StepSpan {
@@ -288,8 +381,8 @@ mod tests {
 
     #[test]
     fn a_long_error_shows_where_it_was_cut() {
-        assert_eq!(clip(&"é".repeat(CLIP)), "é".repeat(CLIP));
-        assert_eq!(clip(&"é".repeat(CLIP + 1)), format!("{}...", "é".repeat(CLIP)));
+        assert_eq!(clip(&"é".repeat(CLIP), CLIP), "é".repeat(CLIP));
+        assert_eq!(clip(&"é".repeat(CLIP + 1), CLIP), format!("{}...", "é".repeat(CLIP)));
     }
 
     #[test]
@@ -619,6 +712,35 @@ mod tests {
         let silent = "2026-12-09T01:00:02.0Z ##[error]Process completed with exit code 2.\n";
         assert_eq!(
             first_error(Some(silent), Some(&s)),
+            "no error found: step \"Gates\" exited with code 2 and printed nothing"
+        );
+    }
+
+    /// A command can print what looks like the runner's own group. Only the runner's names its shell.
+    #[test]
+    fn a_group_that_the_command_printed_is_not_the_runners_script() {
+        let s = step("Gates", "2026-12-09T01:00:00Z", "2026-12-09T01:00:09Z");
+        let read = |printed: &[&str]| {
+            let script = ["::group::Run ./dev ci run", "./dev ci run", "shell: bash -e {0}", "::endgroup::"];
+            let all = script
+                .iter()
+                .chain(printed)
+                .chain(&["##[error]Process completed with exit code 2."]);
+            let log: String = all.map(|l| format!("2026-12-09T01:00:01.0Z {l}\n")).collect();
+            first_error(Some(&log), Some(&s))
+        };
+        let group = ["::group::Run the tests", "::endgroup::"];
+        assert_eq!(
+            read(&[&["3 of 7 are wrong"], &group[..]].concat()),
+            "no error found; it ended with: 3 of 7 are wrong (step \"Gates\" exited with code 2)"
+        );
+        // It printed something, only nothing that says what is wrong.
+        assert_eq!(
+            read(&group),
+            "no error found: step \"Gates\" exited with code 2 and printed only marks for the CI, the first one ::group::Run the tests"
+        );
+        assert_eq!(
+            read(&["", " "]),
             "no error found: step \"Gates\" exited with code 2 and printed nothing"
         );
     }

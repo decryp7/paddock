@@ -8,7 +8,7 @@
 //!
 //! What this guard reads: production Rust (`tools/paddock-dev/src` and every `crates/*/src`, each `#[cfg(test)]` item skipped by itself; no `tests.rs`, `tests_*.rs`, `*_tests.rs` or the
 //! test-only `replay.rs`), the workflows and actions (`.gitea`) and the CI scripts (`conformance/ci`, `scripts`). A string literal that tests a train branch name (`"train/`, `"refs/heads/train/`,
-//! `refs/heads/train/` in a workflow or script) or a call of `is_train` outside `src/ci_runs/role.rs` is a finding, unless the file is in
+//! `refs/heads/train/` in a workflow or script) or a call of `is_train` is a finding, unless the file is in
 //! [`TRAIN_CODE`]: the train machinery that remains and is deleted in its own branch (removal audit 2026-12-19, items 2b to 2d, 3a). That
 //! list only shrinks (ER-41): each file lists how many hits it may have; more hits, or a file with a hit that is not listed, fails, and
 //! so does an entry whose file has fewer hits than it lists, so a deleted train takes its line with it, and a new file needs the user.
@@ -20,42 +20,12 @@
 use regex::Regex;
 use std::path::{Path, PathBuf};
 
-/// The one file that may test a train branch name.
-const READER: &str = "tools/paddock-dev/src/ci_runs/role.rs";
-
 /// The train code that remains, each with what removes it. Shrink-only.
-const TRAIN_CODE: &[(&str, usize, &str)] = &[
-    (
-        "tools/paddock-dev/src/ci_runs/rule54.rs",
-        1,
-        "the throwaway ref's train name (audit 2b)",
-    ),
-    (
-        "tools/paddock-dev/src/ci_runs/run_test.rs",
-        1,
-        "`ci run-test` refuses a train ref (audit 2b)",
-    ),
-    ("tools/paddock-dev/src/ci_runs/trial.rs", 1, "the trial's open train (audit 2b)"),
-    ("tools/paddock-dev/src/disk/state.rs", 1, "a train worktree is live (audit 2b)"),
-    (
-        "tools/paddock-dev/src/merge_check/branches_open.rs",
-        1,
-        "the open trains of the list (audit 2b)",
-    ),
-    ("tools/paddock-dev/src/worktree/branches.rs", 1, "tool branch prefixes (audit 2b)"),
-    (
-        "tools/paddock-dev/src/merge_check/stale_base.rs",
-        3,
-        "the old-base block of a train member (audit 2b)",
-    ),
-    ("tools/paddock-dev/src/pre_push/mod.rs", 1, "the push's candidate bases (audit 2b)"),
-    ("tools/paddock-dev/src/queue/ports.rs", 1, "the parked merge queue (audit item 1)"),
-    (
-        "crates/paddock-approvals/src/stage.rs",
-        1,
-        "the approval stage of a train ref is the member gate; a landing branch is the strictest, `landing` (audit 2b)",
-    ),
-];
+const TRAIN_CODE: &[(&str, usize, &str)] = &[(
+    "tools/paddock-dev/src/worktree/branches.rs",
+    1,
+    "old `train/` branches still lie in clones; goes when they are deleted",
+)];
 
 /// A train branch name tested in `text` (0-based line numbers). `rust`: skips each `#[cfg(test)]` item and comment lines.
 fn hits(text: &str, rust: bool) -> Vec<usize> {
@@ -106,7 +76,7 @@ fn files(dir: &Path, ext: &[&str], out: &mut Vec<PathBuf>) {
     }
 }
 
-/// `(file relative to the repository, number of hits)` of every train branch test under `repo`, the reader excluded.
+/// `(file relative to the repository, number of hits)` of every train branch test under `repo`.
 fn scan(repo: &Path) -> Vec<(String, usize)> {
     let mut found = Vec::new();
     let mut dirs = vec![
@@ -128,9 +98,6 @@ fn scan(repo: &Path) -> Vec<(String, usize)> {
         files(&repo.join(&dir), ext, &mut fs);
         for f in fs {
             let rel = paddock_testkit::path::text(f.strip_prefix(repo).unwrap());
-            if rel == READER {
-                continue;
-            }
             let Ok(text) = std::fs::read_to_string(&f) else { continue };
             let n = hits(&text, rust).len();
             if n > 0 {
@@ -142,13 +109,9 @@ fn scan(repo: &Path) -> Vec<(String, usize)> {
 }
 
 #[test]
-fn no_file_tests_a_train_branch_name_outside_the_role_reader_except_the_train_code_that_remains() {
+fn no_file_tests_a_train_branch_name_except_the_train_code_that_remains() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let found = scan(&repo);
-    assert!(
-        Path::new(&repo).join(READER).try_exists().unwrap(),
-        "the reader {READER} moved: update this guard"
-    );
     let allowed = |f: &str| TRAIN_CODE.iter().find(|(a, _, _)| *a == f).map(|(_, n, _)| *n);
     let grown: Vec<String> = found
         .iter()
@@ -157,7 +120,7 @@ fn no_file_tests_a_train_branch_name_outside_the_role_reader_except_the_train_co
         .collect();
     assert!(
         grown.is_empty(),
-        "a train branch name is tested outside {READER}: {grown:?}. A run's role is read there (`ci_runs::role::of_run`, `of_env`, \
+        "a train branch name is tested: {grown:?}. A run's role is read in `ci_runs/role.rs` (`ci_runs::role::of_run`, `of_env`, \
          `of_dispatch`; `./dev ci role` in a workflow step), never from a branch name."
     );
     let shrunk: Vec<String> = TRAIN_CODE
@@ -185,7 +148,7 @@ fn the_scan_sees_each_form_a_train_test_takes_and_not_the_tests_or_comments() {
     assert_eq!(hits("case \"$GITHUB_REF\" in\n  refs/heads/train/*) ;;", false), [1]);
     // Not findings: another type's `.is_train()`, a definition, a comment,
     assert!(hits("if priority.is_train() {}\npub fn is_train(self) -> bool {", true).is_empty());
-    // a test module's fixtures, a workflow comment, the role reader's own word for it.
+    // a test module's fixtures, a workflow comment.
     assert!(hits("// a train/ ref\nlet x = 1;", true).is_empty());
     assert!(
         hits(
@@ -195,12 +158,6 @@ fn the_scan_sees_each_form_a_train_test_takes_and_not_the_tests_or_comments() {
         .is_empty()
     );
     assert!(hits("# was refs/heads/train/*\nrun: ./dev ci role", false).is_empty());
-    // The reader itself is the one file that may.
-    let reader = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(READER)).unwrap();
-    assert!(
-        !hits(&reader, true).is_empty(),
-        "the reader holds the train test this guard moved there"
-    );
 }
 
 /// Positive control on a real file (ER-33): `test_cache/mod.rs` has `#[cfg(test)] mod tests;` near its top and `write_allowed` far below

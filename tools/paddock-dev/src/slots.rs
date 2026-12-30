@@ -25,6 +25,7 @@
 //! `idle-run --slot sN -- <command>` runs a command only while no job holds slot `sN`, and holds that slot's lock until the
 //! command ends, so no job can take the slot while the command deletes its kept folders (the CI kit's disk sweep). A busy
 //! slot is skipped (exit 0, `"ran": false`). The command sees `PADDOCK_CI_IDLE_SLOT=sN`.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_CI_IDLE_SLOT, PADDOCK_CI_LANE_TOKEN};
@@ -38,6 +39,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 /// The most slots a caller may ask for.
@@ -232,7 +234,7 @@ pub fn holder_args(a: &AcquireArgs, owner: &Path) -> Vec<String> {
 /// program is refused when it lies under the job folder (a dirty `tools/paddock-dev/target` or a `PADDOCK_DEV_FRESH` build
 /// folder inside the job).
 pub fn check_program_outside_owner(exe: &Path, owner: &Path) -> Result<(), CliError> {
-    let (exe, owner) = (canonical_even_if_missing(exe), canonical_even_if_missing(owner));
+    let (exe, owner) = (canonical_even_if_missing(exe)?, canonical_even_if_missing(owner)?);
     if exe.starts_with(&owner) {
         return Err(CliError::usage(format!(
             "The dev program {} is inside the job folder {}, so the slot holder would keep that folder from being deleted.",
@@ -247,7 +249,7 @@ pub fn check_program_outside_owner(exe: &Path, owner: &Path) -> Result<(), CliEr
 /// The CI home holds the holder's working folder and the lock files; inside the job folder it would stand in the way of deleting
 /// that folder just as the program would, and the slot's own files would vanish with the job.
 pub fn check_root_outside_owner(root: &Path, owner: &Path) -> Result<(), CliError> {
-    let (root, owner) = (canonical_even_if_missing(root), canonical_even_if_missing(owner));
+    let (root, owner) = (canonical_even_if_missing(root)?, canonical_even_if_missing(owner)?);
     if root.starts_with(&owner) {
         return Err(CliError::usage(format!(
             "--root {} is inside the job folder {}, so the slot would disappear with the job and keep the folder from being deleted.",
@@ -260,19 +262,30 @@ pub fn check_root_outside_owner(root: &Path, owner: &Path) -> Result<(), CliErro
 }
 
 /// `path` with symbolic links resolved, also when its last parts do not exist yet (the nearest existing folder is resolved).
-fn canonical_even_if_missing(path: &Path) -> PathBuf {
+/// A part that is there and can't be read may be a link to anywhere, so it is an error.
+fn canonical_even_if_missing(path: &Path) -> Result<PathBuf, CliError> {
     let mut missing = Vec::new();
     let mut at = path;
     loop {
-        if let Ok(real) = winpath::real(at) {
-            return missing.iter().rev().fold(real, |acc, part| acc.join(part));
+        match there(winpath::real(at)) {
+            There::Yes(real) => return Ok(missing.iter().rev().fold(real, |acc, part| acc.join(part))),
+            There::No => {}
+            // Nothing lies below a file, so nothing there leads anywhere.
+            There::NotKnown(why) if why.kind() == std::io::ErrorKind::NotADirectory => {}
+            There::NotKnown(why) => {
+                return Err(CliError::failure(format!(
+                    "Where {} really is, is not known ({why}), so it may be inside the job folder.",
+                    at.display()
+                ))
+                .with_hint("Give this user the right to read that folder, or pass another one."));
+            }
         }
         match (at.parent(), at.file_name()) {
             (Some(parent), Some(name)) => {
                 missing.push(name.to_os_string());
                 at = parent;
             }
-            _ => return path.to_path_buf(),
+            _ => return Ok(path.to_path_buf()),
         }
     }
 }
@@ -292,22 +305,56 @@ pub fn holder_command(exe: &Path, args: &[String], root: &Path) -> std::process:
 /// `dev ci slot acquire`.
 pub fn acquire(a: &AcquireArgs) -> Result<Report, CliError> {
     // This program as the holder: never a test program (crate::tool_cache::self_exe), which would run its tests again.
-    let exe = crate::tool_cache::self_exe().unwrap_or_default();
+    let exe = crate::tool_cache::self_exe().map_err(|why| {
+        CliError::failure(format!(
+            "The slot holder was not started: where this program lies is not known ({why})."
+        ))
+    })?;
     acquire_with(a, &exe)
 }
 
-/// What the holder said first: `Some(line)` (empty when it ended without saying anything), or `None` when it said nothing within
-/// `limit`. The read happens on its own thread, which ends when the holder is stopped (its pipe closes).
-pub(crate) fn first_line(child: &mut std::process::Child, limit: Duration) -> Option<String> {
-    let out = child.stdout.take()?;
+/// What a holder said first on its output `out` (empty when it ended without saying anything). The read happens on its own thread, which ends when the holder
+/// is stopped (its pipe closes).
+///
+/// # Errors
+/// It said nothing within `limit`, or what it said can't be read: words that go on after its name.
+pub(crate) fn first_line(out: Option<impl std::io::Read + Send + 'static>, limit: Duration) -> Result<String, String> {
+    let out = out.ok_or("was started without a way to answer")?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut line = String::new();
-        let _ = BufReader::new(out).read_line(&mut line);
-        let _ = tx.send(line);
+        let read = BufReader::new(out).read_line(&mut line).map(|_| line);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "it fails when the caller's time is over, and then the caller has said so"
+        )]
+        let _ = tx.send(read);
     });
     // clock: matter — the caller's time, and the answer is that nothing was said
-    rx.recv_timeout(limit).ok()
+    match rx.recv_timeout(limit) {
+        Ok(read) => read.map_err(|why| format!("answered, but it can't be read ({why})")),
+        Err(RecvTimeoutError::Timeout) => Err(format!("said nothing within {} s", limit.as_secs())),
+        Err(RecvTimeoutError::Disconnected) => Err("could not be listened to: its reader stopped".to_string()),
+    }
+}
+
+/// Ends a child that is no use any more.
+///
+/// # Errors
+/// It may still run: a sentence that names it and what to do.
+pub(crate) fn stop(child: &mut std::process::Child) -> Result<(), String> {
+    child
+        .kill()
+        .and_then(|()| child.wait())
+        .map(|_| ())
+        .map_err(|why| format!("it could not be stopped ({why}); end the process {} by hand", child.id()))
+}
+
+/// Waits for the end of a holder that has said its last word, so that it leaves nothing behind.
+fn reap(child: &mut std::process::Child) -> String {
+    child
+        .wait()
+        .map_or_else(|why| format!(" How it ended is not known ({why})."), |_| String::new())
 }
 
 /// `acquire` with the program that will hold the slot named (the running binary in production).
@@ -351,18 +398,16 @@ fn acquire_judged(
         Ok(line) => line,
         Err(why) => {
             // It lives but is stuck: stop it, so it cannot take a slot later and keep it.
-            let _ = child.kill();
-            let _ = child.wait();
+            let left = stop(&mut child).map_or_else(|e| format!(" But {e}, or it may still take a slot."), |()| String::new());
             return Err(
-                CliError::failure(why.to_string()).with_hint("A busy machine alone does not end this wait; check the holder's log.")
+                CliError::failure(format!("{why}{left}")).with_hint("A busy machine alone does not end this wait; check the holder's log.")
             );
         }
     };
     if line.is_empty() {
-        let _ = child.wait();
-        return Err(
-            CliError::failure("The slot holder ended before it took a slot.").with_hint("Run `./dev ci slot hold` by hand to see why.")
-        );
+        let end = reap(&mut child);
+        return Err(CliError::failure(format!("The slot holder ended before it took a slot.{end}"))
+            .with_hint("Run `./dev ci slot hold` by hand to see why."));
     }
     match parse_announcement(&line)? {
         Announcement::Slot(id, token) => {
@@ -387,9 +432,9 @@ fn acquire_judged(
             ))
         }
         Announcement::None => {
-            let _ = child.wait();
+            let end = reap(&mut child);
             Err(CliError::refused(format!(
-                "All {} slots are busy (the holder kept trying for {:.1} s).",
+                "All {} slots are busy (the holder kept trying for {:.1} s).{end}",
                 a.max,
                 a.acquire_grace_ms as f64 / 1000.0
             ))
@@ -424,15 +469,25 @@ fn holder_pid(root: &Path, id: SlotId) -> Value {
 
 /// Whether the holder's lifeline still runs, asked once per look (ER-51, rule 89): `pid` is `paddock_env::lifeline`'s, the test process
 /// that started this holder through the programs above it (every test command names it; production never does, and then this always
-/// answers yes). Its identity is taken here, once, while it is waiting on the command that started this holder; a pid already gone
-/// means the test ended first, so the hold ends at its first look. From then on the identity decides, never the bare pid (rule 53):
-/// only a confirmed end counts (`has_ended`), so a process table that cannot be read keeps the slot.
+/// answers yes). Its identity is taken here, once, while it is waiting on the command that started this holder. From then on the identity
+/// decides, never the bare pid (rule 53): only a confirmed end counts (`has_ended`), so a process table that cannot be read keeps the slot.
+/// Without an identity the pid is asked about at each look: one already gone means the test ended first, so the hold ends at its first look,
+/// and one that can't be looked at keeps the slot too.
 fn lifeline(pid: Option<u32>) -> impl FnMut() -> bool {
-    let id = pid.map(paddock_proc::ProcessId::of);
-    move || match id {
+    lifeline_by(pid, paddock_proc::ProcessId::of, paddock_proc::presence)
+}
+
+/// [`lifeline`] with the reader of an identity and the look at a bare pid given (the tests' own can fail to read).
+fn lifeline_by(
+    pid: Option<u32>,
+    identity: fn(u32) -> Option<paddock_proc::ProcessId>,
+    look: fn(u32) -> paddock_proc::Presence,
+) -> impl FnMut() -> bool {
+    let held = pid.map(|pid| (pid, identity(pid)));
+    move || match held {
         None => true,
-        Some(None) => false,
-        Some(Some(id)) => !id.has_ended(),
+        Some((pid, None)) => look(pid).may_be_alive(),
+        Some((_, Some(id))) => !id.has_ended(),
     }
 }
 
@@ -654,15 +709,29 @@ mod tests {
     fn the_lifeline_is_alive_while_its_process_runs_and_absent_means_always() {
         assert!(lifeline(None)(), "no lifeline: the other ends decide");
         assert!(lifeline(Some(std::process::id()))(), "this test process runs");
-        // A child that ran and was reaped: its pid names nobody now (a new process would need the pid space to wrap meanwhile).
-        let mut done = paddock_proc::command(if cfg!(windows) { "cmd" } else { "true" });
-        if cfg!(windows) {
-            done.args(["/C", "exit"]);
+        assert!(
+            !lifeline(Some(paddock_testkit::process::NOBODY))(),
+            "a pid nobody holds: the starter is gone"
+        );
+        // An identity that was read decides alone, whatever the bare number says by then.
+        let ended = |_| {
+            let start = paddock_proc::StartTime::from_micros(1);
+            Some(paddock_proc::ProcessId::new(paddock_testkit::process::NOBODY, start))
+        };
+        assert!(!lifeline_by(Some(7), ended, |_| paddock_proc::Presence::Running)(), "it has ended");
+        use paddock_proc::Presence::{Gone, Running, Unknown};
+        for (look, alive) in [(Gone, false), (Running, true), (Unknown, true)] {
+            let seen: fn(u32) -> paddock_proc::Presence = match look {
+                Gone => |_| Gone,
+                Running => |_| Running,
+                Unknown => |_| Unknown,
+            };
+            assert_eq!(
+                lifeline_by(Some(7), |_| None, seen)(),
+                alive,
+                "its start can't be read, and the look says {look:?}"
+            );
         }
-        let mut child = done.spawn().unwrap();
-        let pid = child.id();
-        child.wait().unwrap();
-        assert!(!lifeline(Some(pid))(), "a pid nobody holds: the starter is gone");
     }
 
     #[test]
@@ -737,6 +806,32 @@ mod tests {
         assert_eq!(err.exit, paddock_cli::Exit::Usage);
         assert!(err.text().contains("inside the job folder") && err.text().contains("CI home outside"));
         assert!(check_root_outside_owner(&d.path().join("ci"), &job).is_ok());
+    }
+
+    /// A folder that can't be looked at may be a link into the job folder.
+    #[test]
+    fn a_place_that_is_not_known_counts_as_inside_the_job_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let unknown = d.path().join("a\0b").join("ci");
+        for refused in [
+            check_root_outside_owner(&unknown, d.path()),
+            check_program_outside_owner(&unknown, d.path()),
+        ] {
+            let text = refused.unwrap_err().text();
+            assert!(
+                text.contains("is not known") && text.contains("may be inside the job folder"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_first_line_that_cannot_be_read_is_not_silence() {
+        let says = |said: &'static [u8]| first_line(Some(said), Duration::from_secs(60));
+        assert_eq!(says(b"PORT 1\nmore").unwrap(), "PORT 1\n");
+        assert_eq!(says(b"").unwrap(), "");
+        assert!(says(b"\xff\n").unwrap_err().contains("can't be read"));
+        assert!(first_line(None::<&[u8]>, Duration::ZERO).is_err());
     }
 
     /// The holder lives until the job ends, so it must not hold what the step that started it was given (review N1).
@@ -814,7 +909,7 @@ mod tests {
     #[test]
     fn a_path_with_nothing_existing_in_it_is_taken_as_it_is() {
         assert_eq!(
-            canonical_even_if_missing(Path::new("no-such-relative-path")),
+            canonical_even_if_missing(Path::new("no-such-relative-path")).unwrap(),
             Path::new("no-such-relative-path")
         );
     }
@@ -850,6 +945,25 @@ mod tests {
         std::fs::write(&file, "x").unwrap();
         let err = acquire_with(&args(&file.join("ci"), &job), &d.path().join("dev")).unwrap_err();
         assert!(err.text().contains("cannot be created") && err.text().contains("--root"));
+    }
+
+    /// A lock file that can't be looked at (a link to itself) is not one that is gone.
+    #[cfg(unix)]
+    #[test]
+    fn the_end_of_a_job_says_when_its_lock_file_cannot_be_looked_at() {
+        let d = tempfile::tempdir().unwrap();
+        let file = FsLocks::new(d.path()).lock_file("s1".parse().unwrap());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let args = || CheckArgs {
+            slot: "s1".into(),
+            root: d.path().to_path_buf(),
+            lock: None,
+            token: None,
+        };
+        assert!(check(&args()).unwrap_err().message.contains("is gone"));
+        std::os::unix::fs::symlink(&file, &file).unwrap();
+        let why = check(&args()).unwrap_err().message;
+        assert!(why.contains("still holds slot s1 is not known"), "{why}");
     }
 
     #[test]

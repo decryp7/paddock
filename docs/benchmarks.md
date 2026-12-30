@@ -28,8 +28,8 @@ they are used.
 5. **Keep the build gentle.** Use `CARGO_BUILD_JOBS=2`, a private `CARGO_TARGET_DIR` per app per worktree, and at most
    one heavy job at a time through the machine's semaphore (ER-24, rule 41). Build before the measuring window, and
    never measure while compiling.
-6. **Measure real memory.** Use physical footprint on macOS (`apps/debrief/scripts/perf/procsample.py`, or
-   `paddock-proc`), PSS on Linux, and the private working set on Windows. Some older harnesses still sample RSS (see
+6. **Measure real memory.** Use physical footprint on macOS
+   (`paddock-proc`), PSS on Linux, and the private working set on Windows. Some older harnesses still sample RSS (see
    Gaps). When a result shows RSS, label it RSS.
 7. **Record the run** with the [results template](#results-template) in the app's `docs/performance.md`, newest first.
    Do this even when the run first appears in an ADR, a research note or a pull request.
@@ -49,7 +49,7 @@ that quotes a result links to the block instead of carrying the only copy.
 - **Machine:** <host, CPU, cores, RAM, OS and version> (for example Mac mini M4 Pro, 14 cores, 64 GB, macOS 27.2)
 - **Load:** 1-minute load <min–max> during the runs; <other jobs running, if any>
 - **Build:** release | debug; allocator; feature flags; library versions (for example libduckdb 1.5.6)
-- **Corpus:** <generator and arguments> (for example `gen_large.py OUT 0.3`), <events, files, bytes>; synthetic
+- **Corpus:** <generator and arguments> (for example `<script> OUT 0.3`), <events, files, bytes>; synthetic
 - **Command:** `<exact command, with every env var>`
 - **Runs:** <n> runs, interleaved A/B | single; what is reported (median, range, p95)
 - **Numbers:**
@@ -79,8 +79,8 @@ that quotes a result links to the block instead of carrying the only copy.
 
 A benchmark that gives a verdict on the shared Mac does not gate on the 1-minute load average (ER-24: it counts OrbStack and
 build threads, and run 8175 was red for starts that were not slowed), and it is never refused for a busy host (user, 2026-11-17).
-The one shared mechanism is `scripts/bench/busy-host.mjs` (tests: `busy-host.test.mjs`); Debrief's `scripts/ci/startup-bench.mjs`
-uses it, results in
+The rules below still hold. The program that applied them, `scripts/bench/busy-host.mjs`, and its one user, Debrief's
+`scripts/ci/startup-bench.mjs`, went with the web apps (roadmap 1706; both at commit `d4a3f7b985`). Results in
 [Debrief performance.md](../apps/debrief/docs/performance.md#start-up-benchmark-on-a-busy-host-2026-11-16-and-17-featbench-busy-host).
 
 - It is always taken, and the host CPU idle (`iostat`) and 1-minute load are recorded with every start.
@@ -93,11 +93,8 @@ uses it, results in
   2 to 5 times under loads that leave the app's start unmoved).
 - **Not measured** only when the app gave no timings (it did not start, or logged no "Startup timings" line): `::error::` and exit 6
   on every run (ER-33).
-- A new timing benchmark imports `verdict`, `annotations`, `readTreeCpuMs`, `readCpuIdle` and `hostSummary` from it and records its
-  thresholds the same way. Other load gates in the repo are admission gates (they decide whether to start work, they give no
-  verdict) and are not part of this: `scripts/vm-win.sh`, `scripts/vm-win/prepare.sh`, `scripts/vm-smoke/run.mjs` and
-  `tools/macos-vm-smoke.sh` (do not start a VM above a load), `tools/heavy` (the heavy-slot gate) and `./dev`'s queue reason
-  (`pre_push/exec.rs`).
+- A new timing benchmark follows the same rules and records its thresholds the same way. Other load gates in the repo are admission gates (they decide whether to start work, they give no
+  verdict) and are not part of this.
 
 ## Results of shared tooling
 
@@ -136,6 +133,26 @@ uses it, results in
   its tests, and up to three fit into it. If every test of a reading took as long as its longest, the tests of run 12822 took at most 1.2 to 2.5 %
   of the time on Linux and 2.1 to 2.4 % on Windows. The bound leaves out what the system does for the flush in threads of its own, the question for
   the free room, and the time after a step's last reading. It does not show that the share is below 1 % of one processor.
+
+### 2026-12-28, `./dev check dropped-errors` again after a change, for the push row (fix/no-lost-errors, roadmap 1835)
+
+- **Commit:** e978cda55c.
+- **Machine:** Mac mini M4 Pro, 14 cores.
+- **Load:** 27 to 58 from other work, and 34 to 202 while the jobs of a landing ran.
+- **Command:** `./dev check dropped-errors` and the same with `--tool`, each with a `--target-dir` of its own.
+- **Numbers** (seconds, single runs):
+
+  | Changed | Load | crates | tool |
+  |---|---|---|---|
+  | first run, new folder | 27 to 45 | 54 | 33 |
+  | nothing | 44 to 58 | 1 to 4 | 1 to 2 |
+  | a line in paddock-env | 32 to 36 | 3, 4 | 5 |
+  | a line in paddock-env | 161 to 194 | 23 | 60, 62 |
+  | a line in cargo-paddock-plugin | 34 | 3 | - |
+  | a line in cargo-paddock-plugin | 160 to 202 | 18, 29 | - |
+  | the tool's `lib.rs` touched | 51 to 55 | - | 7, 7, 15 |
+
+- **Notes:** the folders hold 1.2 GB (crates) and 0.7 GB (tool).
 
 ### 2026-12-26, `./dev check dropped-errors`, C202 by type (feat/c202-more-forms, roadmap 1780)
 
@@ -202,6 +219,28 @@ uses it, results in
   | plan_reach::graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev | 43.4 | 3.5 |
 
 - **Notes:** the cause was `planned_on_graph` (and, in `bundle_due`, `read_graph`) once per file: each call builds the repository model. `planned_each` builds it once. On the Windows runner the two slowest tests took 566 s and 521 s in the nightly 11286 (a first try timed out at 900 s, so FLAKY, red). No limit was raised. A guard (`plan_loops`) finds a plan or graph read inside a `for` loop without a `// per-item:` reason. The Windows time after the change is in the commit that records the run-test.
+
+### 2026-12-30, the `main-reads` push row (feat/main-tool-early; roadmap 1910, rule 135)
+
+- **Commit:** b409ee3940 with e89b1d06e4 merged in; main's tool was the one of 2844d08895
+- **Machine:** Mac mini, shared; the 1-minute load was 42 to 106 on 14 cores, so the numbers are an indication
+- **Build:** main's tool as it is published (release); the branch's own tool as a debug build
+- **Command:** `./dev check --pre-push --base <base> --only unresolved-imports`, then the same with `main-reads,unresolved-imports`, in a clone
+- **What was tried:** the three branches that stopped a landing or nearly did, made again on a commit of main. The branch's own tool had
+  readers that know the new data; main's tool did not. Each push ended with 0.
+
+  | Branch | What the row says | The row | `unresolved-imports` beside it |
+  |---|---|---|---|
+  | an ordinary change (4 runs) | nothing | 6.7, 4.6, 9.0, 7.9 s | 8.7, 5.5, 13.1, 10.1 s |
+  | a new key in `docs/ci-active-apps.toml` | warning; the plan names the row `active-apps` | 9.2 s | 5.4 s |
+  | a new key in the `graph` of a `paddock.ci.json` | warning; both questions refuse | 12.0 s | 9.4 s |
+  | a job in `ci.yml` that belongs to no project | warning; the planner's model names the line | 11.3 s | 9.0 s |
+
+- **The whole push with the row and without it,** ordinary change, in turn: 24.1 against 30.8 s, 16.0 against 16.3 s, 16.9 against 28.0 s,
+  26.7 against 27.2 s. The differences are mostly the load of the machine: the row ended before `unresolved-imports` each time.
+- **CPU:** each of the two questions uses 10 to 21 s of it, on several cores.
+- **Why it takes longer where it warns:** the branch's own tool is asked only after main's tool has refused.
+- **Not measured:** Linux and Windows, and a quiet machine.
 
 ### 2026-12-20, the `unresolved-imports` push row (fix/push-names-unresolved-imports; ER-21, landing run 11113)
 
@@ -326,7 +365,7 @@ uses it, results in
   under 2 s) in three local runs on the loaded Mac, and a busy runner ended one of them first (train bl). The limit is now 20 s from the
   register, ten times the slowest healthy phase seen; the test no longer asserts elapsed time (the one `::error::` line naming the
   phase proves the step ended by its limit).
-- **Register:** `docs/test-time-limits.json` lists the classes (`unit-spec`, `script-phase`, `stand-in-tool`) with value, what it applies to,
+- **Register** (deleted with `ui/`, roadmap 1706: no program read it any more)**:** `docs/test-time-limits.json` listed the classes (`unit-spec`, `script-phase`, `stand-in-tool`) with value, what it applies to,
   the measurement and where it is read; `ui/vitest-preset.mts` and the conformance test read it, and a spec fails when a class lacks its
   value or basis. The next limit adds a class there with its measurement here.
   *(2026-12-24: `script-phase` left the register with `stable-workspace.sh` and its hang test, the class's only user (670, part 11); the spec checks each class it finds, not a list of names.)*
@@ -1405,7 +1444,6 @@ corpora are in each app's file.
 | [`crates/paddock-download/benches/segmented.rs`](../crates/paddock-download/benches/segmented.rs) | One stream against 2, 4 and 8 segmented connections, each connection rate-limited | `cargo bench -p paddock-download --features http`; `PADDOCK_BENCH_MIB` (32), `PADDOCK_BENCH_RATE_MIB` (8) | An in-process server; no network | none | No | [lessons](lessons.md) |
 | [`crates/paddock-bench`](../crates/paddock-bench) + [`bench-nightly.yml` template](../.gitea/workflow-templates/bench-nightly.yml) | The harness for rule 16: `Recorder`, `bench/<app>.results.json`, `bench/budgets.toml` (limit, tolerance, regression), `paddock-bench check` | see [crates/README.md](../crates/README.md#paddock-bench-plan-x26) | — | Whatever an app's `budgets.toml` says | **No app uses it yet** | — |
 | `perf/proc-per-pid`: `crates/paddock-proc/examples/watch_cpu.rs` (branch, not on main) | A process watcher's own CPU: whole process table against one pid | `cargo run --release -p paddock-proc --example watch_cpu -- 60` (Unix) | A `sleep` child | none (ADR 0024 D7: ≤ 0.5% of a core) | No | branch CHANGELOG |
-| Window weight ([`conformance/src/window-weight`](../conformance/src/window-weight)) | JS each window loads before first paint (rule 35) | `ng build --stats-json`, then `paddock-conformance window-weight [kind] [--max kB] [--record]` | The build | `windowWeight` in `paddock.conformance.json`, **not configured anywhere** | none (its check C29 was retired on 2026-11-24, configured nowhere) | — |
 | `./dev hook pre-tool-use` (RT-4, [ADR 0083](adr/0083-agents-cannot-write-outside-their-own-worktree.md) §2) | Per-call time of the installed guard binary on a PreToolUse call, the shim around it, and the binary's size growth | 300 runs of `<git-common-dir>/paddock/hooks/paddock-dev hook pre-tool-use` with a JSON call on stdin, as described in the section below (the script is not kept) | A short, a 6 KB and a malformed call | none yet (the plan expects about 4 to 6 ms) | No | [results](#hook-per-call-cost-and-binary-size-rt-4-2026-11-10) |
 | `./dev gates check` (C100, [ADR 0060](adr/0060-every-check-runs-somewhere.md)) | Run time of the meta-check: 328 checks, the CI model, 3,192 Rust files scanned, the docs | `./dev gates check` (release build of `tools/paddock-dev`) | This repository | none (ADR 0060: quote it only from here; a few seconds at most) | `ci.yml` conformance job, `nightly.yml` c100 job | [results](#2026-11-08-dev-gates-check) |
 | `./dev deps ui` (shared npm and ui/dist cache) | `npm ci` plus the ui build in a fresh worktree, before against cold and warm cache | `./dev deps ui` | This repository's root workspace | none | No | [results](#2026-11-26-shared-npm-and-uidist-cache-featnpm-ui-cache) |
@@ -1424,7 +1462,7 @@ Not benchmarks, though the names suggest it:
 
 | App | Benchmarks | Where |
 |---|---|---|
-| Debrief | 16 Rust benches and measurement tests (engine criterion; store at 10M; reads; analysis, import and worker memory; idle CPU; plugin idle; evtx memory; streaming; names; spans; profile engine; layout bake-off; large folder; `fts_bench` on a branch), the start-up benchmark, first-paint JS, Angular budgets, the macOS `scripts/perf` toolkit | [apps/debrief/docs/performance.md](../apps/debrief/docs/performance.md) |
+| Debrief | 16 Rust benches and measurement tests (engine criterion; store at 10M; reads; analysis, import and worker memory; idle CPU; plugin idle; evtx memory; streaming; names; spans; profile engine; layout bake-off; large folder; `fts_bench` on a branch), first-paint JS, Angular budgets. The start-up benchmark and the macOS `scripts/perf` toolkit went with the web part (roadmap 1706) | [apps/debrief/docs/performance.md](../apps/debrief/docs/performance.md) |
 | Dyno | `dyno-agent bench` (the agent's own CPU and memory); the file finder and the maintenance status (`finder_bench`, `maintenance_bench`); Angular budgets. `dyno-bench` and the Benchmarks page are a **product feature** (benchmarking the user's machine), not a test of Dyno | [apps/dyno/docs/performance.md](../apps/dyno/docs/performance.md) |
 | Pitcrew | Angular budgets; the auto-scale simulation (branch) | [apps/pitcrew/docs/performance.md](../apps/pitcrew/docs/performance.md) |
 | Pitwall | Angular budgets. Its Benchmarks page and `pitwall-core/src/benchmarks.rs` are a **product feature** (model benchmarks) | [apps/pitwall/docs/performance.md](../apps/pitwall/docs/performance.md) |
@@ -1440,9 +1478,8 @@ Not benchmarks, though the names suggest it:
 | [`debrief-bench.yml`](../.gitea/workflows/debrief-bench.yml) | `bench`: `cargo bench -p debrief-core --bench engine -- --quick` | Push to main touching `debrief-core`, `debrief-store-duck` or `debrief-store-worker`; nightly at 22:03 local (UTC+8; [ci-schedules.md](ci-schedules.md)); dispatch | Artifact `criterion-report` |
 | `debrief-bench.yml` | `store-bench`: `bench` and `bench_reads` at 10M events (report only), and the worker memory tests with 20 copies | Nightly and dispatch (skipped while main has not changed since the last green night) | Job log only |
 | [`debrief.yml`](../.gitea/workflows/debrief.yml) | `rust-test`, step "Memory budget": `analysis_memory` (release, Linux, `continue-on-error`) | Every run | Job log |
-| `debrief.yml` | `frontend`, step "First-paint JS budget": `window-weight.mjs main --max 1355`, `about --max 480` | Every run | Job log |
 | `debrief.yml` | `tauri-smoke`, steps "Start-up benchmark" on macOS (enforced) and Linux (report only) | Nightly 00:30 and dispatch | Artifact `startup-timings-<os>` |
-| `ci.yml` and each app's gates | `ng build` budgets; nextest runs the memory tests that are not ignored (Debrief `memory.rs`, `worker.rs`, profile `perf.rs` in debug) | Every run | Job log |
+| `ci.yml` and each app's gates | nextest runs the memory tests that are not ignored (Debrief `memory.rs`, `worker.rs`, profile `perf.rs` in debug) | Every run | Job log |
 | [`bench-nightly.yml` template](../.gitea/workflow-templates/bench-nightly.yml) | `paddock-bench check` against `bench/budgets.toml` and the previous night | Not used by any app | — |
 
 ## Budgets and the ADRs that own them
@@ -1457,9 +1494,7 @@ Not benchmarks, though the names suggest it:
 | Debrief CPU, memory and idle gates | idle ≤ 0.5% of a core and ≤ 1 wake-up/s; catalogue ≤ 512 MB; import ≤ 6 s and ≤ 32 CPU-s per GB; post-import ≤ 20 CPU-s/GB; name rebuild ≤ 1 s | Debrief [research/2026-10-28-cpu-memory.md](../apps/debrief/docs/research/2026-10-28-cpu-memory.md) §4; family [ADR 0024](adr/0024-background-work-contract.md) D7 | **nothing yet** (planned `bench/budgets.toml`) |
 | Debrief plugin memory | cap 1024 MB; import ≤ 512 MB (proposed) | Debrief ADR 0031; [plugins research](research/2026-10-plugins-memory-and-manager.md) | `evtx_memory.rs` (ignored, fails today) |
 | Debrief profile operations | 100–2000 ms each | Debrief [profiling.md](../apps/debrief/docs/profiling.md#performance) | `debrief-profile` `perf.rs` (CI, debug, budgets × 20) |
-| Debrief start-up (macOS) | fails over tree CPU 600 ms (host idle median 30% or more) or 875 ms (busy), or a mark over 5 times its baseline (firstInteractive 3100 ms); baselines windowCreated 208 … firstInteractive 620 ms (2026-11-17) | Rule 16, Debrief ADR 0058 | `startup-bench.mjs` (nightly, manual and every `debrief-v` tag) |
-| First-paint JS | Debrief main 1355 kB, About 480 kB; other apps not set | Rule 35 | `window-weight.mjs` (Debrief) |
-| Angular initial bundle | Debrief 185/192 kB; Dyno 900 kB/1.5 MB; Pitcrew 1/2 MB; Pitwall 1.2/2 MB; Spotter 1/2 MB; gallery 1.5/3 MB; shell-demo 500 kB/1 MB; workbench-demo 580 kB/1 MB | Rule 35 | `ng build` in CI |
+| Debrief start-up | none until the GPUI version | Rule 16, Debrief ADR 0058 | **nothing**: `startup-bench.mjs` went with the web part (roadmap 1706) |
 | Idle process | ≤ 0.5% of a core, ≤ 1 wake-up/s | [ADR 0024](adr/0024-background-work-contract.md) D7 | **nothing** shared; Debrief's gate is planned |
 | Cancel latency | 250 ms target (`CANCEL_LATENCY_TARGET_MS`); progress at most every 100 ms | [ADR 0008](adr/0008-long-operations.md) | mechanism constants, no wall-clock test (by design) |
 | Palette search | ≤ 50 ms over 250 000 names | `paddock-names` | the bench, when someone runs it |
@@ -1519,7 +1554,7 @@ Results of shared crates (rule 48: shared code records here), newest first.
 - **Corpus:** none (bundle sizes)
 - **Command:** `npm run build -w ui`, then in `apps/<app>/app` `npx ng build --stats-json --output-path <scratch>/<name>`, then
   `node ui/scripts/first-paint-weight.mjs <scratch>/<name>/browser-stats.json src/main.ts` (Debrief: add `src/bootstrap.ts src/app/app.ts src/app/app.config.ts`).
-  The script is the static closure of the entry chunks through `measure()` of `conformance/src/window-weight/measure.mjs`; Material, CDK and paddock-ui kB are the `bytesInOutput` of their inputs in those chunks
+  The script (gone with the pages on 30 December 2026) is the static closure of the entry chunks through `measure()` of `conformance/src/window-weight/measure.mjs`; Material, CDK and paddock-ui kB are the `bytesInOutput` of their inputs in those chunks
 - **Debrief files switched for the "change" build** (6, from `apps/debrief/app/src/app/`): `extensions/command-context.ts`, `extensions/command-registry.ts`,
   `extensions/context.ts`, `extensions/contributions.ts`, `extensions/lazy-registration.ts` and `testing/contributions.ts`: `@decryp7/paddock-ui/shell` became `@decryp7/paddock-ui/shell/contributions`
 - **Runs:** single (a build is deterministic)
@@ -4491,7 +4526,7 @@ claim, ER-28). Results:
 - C187 over the live tree (tree open, file list, 3933 tracked `.rs` files read, 412 of them parsed with `syn` because they hold one of the five words): 0.72 s.
 - C181, the comparable `syn` check over the same files, in the same run: 0.96 s.
 - Added to a push: one more check in the conformance row, which already reads every `.rs` file for C174 to C181; the text prefilter keeps the parse to 10.5% of the files.
-No other check is removed. It is justified by the reproduced rows E1 to E3, E5 to E8, E10 and E11 of ADR NEW-owned-records, which no other check sees (PRINCIPLES, one in, one out).
+No other check is removed. It is justified by the reproduced rows E1 to E3, E5 to E8, E10 and E11 of ADR 0136, which no other check sees (PRINCIPLES, one in, one out).
 
 ## text-audits row and C189 per run (2026-12-05, feat/plan-text-audit-inputs, decision 270)
 What the new push and member-gate row costs, and what the completeness check costs. Method: `./dev check --pre-push --member-gate --files
@@ -5509,6 +5544,8 @@ Whether a push gets slower when git shows gitleaks everything (`--text`, no rena
 - **With the options for `git replace`, first commits and the form of a commit** (`d8c37d3e05`, 1-minute load 21): a push of 3 commits 0.66, 0.66, 0.57 s; the branch of 236 commits 1.3 s; with `--control` 1.8, 1.7 s.
 - The whole history was searched in a clone without a checkout, so without merge drivers. The command itself ends such a range after 120 s as not measured; no push and no job asks for it.
 - **Found in the history:** 18 places before, 24 now, none lost. The new ones are made-up values in tests whose files were moved, and one more line of a place that was known.
+- **`--tree` through a commit of its own** (30 December 2026, roadmap 1786, today's tree with 16,347 files, 3 rounds in turns, 1-minute load 44): 4.8, 8.8, 11.4 s; before, as a folder, 10.0, 11.3, 9.3 s.
+  At that load the difference is within the spread: it is no slower.
 
 ## What a build waits for while the clean removes its folder (2026-12-25, disk-daily-clean)
 
@@ -5600,3 +5637,123 @@ other job ran on Windows; each run started after the one before it had ended.
 - Free memory on Windows: 25.8 GB at the start of 12844, 25.7 GB at the start of 12845. Load on Linux: 7.4 at the start of 12846, 5.3 at the start of 12847.
 - The first try (run 12794, 27 December) ended after 39 s: the web server in front of the store had changed the tool on the way, and its checksum didn't
   fit. The server was repaired on 28 December.
+
+## `./dev next` against five real days (2026-12-29, roadmap 1880, part 3)
+
+- **What:** the judgement of `crates/devkit-next`, asked for every minute of 24 to 28 December 2026 (7,200 looks). The facts come from the records: 1,343 versions of the roadmap, 55
+  landings, 80 recorded ends, 394 CI runs of 45 branches, the nightlies and the commit times. Compared with a list that was written by hand before any code.
+- **Not tried by it:** the reading of the live facts by the command itself, and how many helpers a session has. No record says that, so it was "not known" at each look.
+- A finding counts after 5 minutes, a red nightly after 15.
+
+| Kind | Should be said | Said | Missed | Said wrongly |
+| --- | --- | --- | --- | --- |
+| Red nightly without a recorded fix | 2, 1 not known | 3 | 0 | 0 |
+| Building is free | 6 | 10 | 0 | 0 |
+| Cleared, and no landing runs | none proven, 5 not known | the 5 | not measured | 1 |
+| Changed after its review; landing stopped; red run; no sign of work | not known before | 7 | not measured | 3 |
+
+- **No finding where the list wants quiet:** the entry behind a stopped landing (26 December, 22:06 and 27 December, 03:08), the entry behind the red nightly (27 December, 07:22), the three
+  entries of 28 December, 07:05 to 10:47, the entry that was being repaired after its red landing (28 December, 11:48 to 13:41) and the free place from 12:13 to 12:25.
+- **The page itself: first never quiet, now mostly.** What needs a repair and isn't certain stands under MAY STAND STILL. When the replay knew no sign of work, something stood there in
+  7,133 of 7,200 looks (99%), and "Nothing is certain" was the headline in 6,089. With the signs of work it is 200 looks (2.8%), as the headline in 154. The signs come from the session records
+  of these days (when a file was written or a command of 20 s or more ran for a branch; only times and branch names were read), the CI runs of all 57 branches and the landings.
+- **No sign of work for 30 minutes, 60 in review:** named 7 times. Four were true, nobody had touched the branch for 18 to 32 minutes: 1862 on 28 December from 18:14 to 19:56, the long
+  stand-still of that day, 1800 (24 minutes), 1809 after its stopped landing (40) and 1830 (4). Three were wrong, somebody had read or asked something 1 to 12 minutes before: 1688 (30 minutes),
+  1132 twice (2 each). Whoever only reads for half an hour leaves no sign.
+- **The replay sees more than the command.** It counts each file and each long command that names the branch, wherever it ran. The command sees only the entry's checkout, and a reviewer often works in
+  a clone of his own. That is why an entry in review has twice the time: of 13 reviews that lasted over 30 minutes, 6 would have been named after 30 for 5 minutes or more, about 2 after 60.
+- **On the live project** (29 December, 03:32 to 04:35, builders at work): 16 looks, nothing under MAY STAND STILL in any of them.
+- **With the brakes** (`due`; nothing wakes anybody yet): 23 wake-ups for findings in the 5 days, at most 9 on one day, and a check-in each half hour. The same finding is said again at the earliest
+  after 2 hours, so the free places of 28 December at 09:06 (69 minutes), 12:00, 19:36 and 20:54 woke nobody: "building is free" had been said less than 2 hours before. The check-in says them.
+- **The wrong one:** 27 December, 13:06 to 13:22, entry 1821. Its landing was ended by hand at 13:05. That leaves no record, so it looked like cleared work that nobody lands.
+- **Four free places more than the list has** (27 December, 08:47; 28 December, 16:43, 19:15 and 19:36; 7 to 20 minutes): an urgent entry was being built each time. It takes no place, so
+  `./dev worktree add` would have let another entry begin. They were free; the list's own count had taken the urgent entry for a taken place. Both now ask one function, `Roadmap::may_begin`.
+- For nightly 11848 (24 December) the list says "not known", because the time of its fix isn't kept. The program said it from 05:59 to 11:37.
+- Three cleared entries lay for 5 minutes (1754, 1814, 1865), right at the limit. The list calls the last two too short; 1754 isn't on it.
+- The program and its result are in the roadmap repository, `coordinator-scripts/replay-1880`: `facts.py`, `signs.py` and `runs.py` gather the facts (650 MB, not kept), `go.sh` judges them.
+
+### 2026-12-29: how long a connection to the same machine takes to say "nobody is there" (roadmap 1855)
+
+- **Question:** how long must a look wait before "no answer" can be told from "nobody listens"?
+- **Where:** the CI machines, runs 13149 (Linux, 30 processors) and 13151 (Windows, 16 processors). "Busy" is 2 and 8 computing threads per processor. The nightly ran beside both.
+- **macOS**, asked by hand on the same day: nobody listens, refused at once; a socket that is bound and doesn't listen yet gives no answer at all.
+
+| Who is there | Linux | Windows |
+| --- | --- | --- |
+| Nobody, wait of 20 s, 900 tries | refused; median 0.01 ms, longest 1.2 ms idle and 176 ms busy | refused after 2.00 to 2.08 s, always |
+| Nobody, wait of 0.3 s, 900 tries | refused | never an answer |
+| A server that accepts, wait of 0.3 s, 2,000 busy tries | 3 without an answer | all connected, longest 44 ms |
+| A server that accepts, wait of 20 s, 2,000 busy tries | all connected, longest 1.12 s | all connected, longest 44 ms |
+| A server that listens and never accepts, wait of 3 s, 300 tries | 128 to 131 connect, the rest get no answer | the same number connects, the rest are refused after 2 s |
+
+- **Chosen:** `local_sccache` waits 5 s. That is over twice the time that Windows needs, and Linux has sent a lost first packet again twice by then. A wait that runs out is "not known". On
+  Windows a true "no" costs 2 s in place of 0.3 s, and "refused" there can also mean a full queue.
+
+### 2026-12-29: what the last question before a worktree goes costs (roadmap 1855)
+
+- **Question:** what does it cost to ask git with a new index, which compares each file's content, and to look for repositories in ignored folders?
+- **Where:** the Mac (14 processors, load 18 to 35), git 2.98.0, three runs each. `devkit-node-front` has 16,291 tracked files and 63,503 entries, `land-1` 443,211 entries.
+
+| Step | Time |
+| --- | --- |
+| `git status` with the checkout's own index | 0.08 s |
+| `git read-tree HEAD` into a new index, then `git status` with it | 2.0 to 3.5 s |
+| `git ls-files -v`, the list of the marks | 0.01 s |
+| the walk that looks for a `.git`, 63,503 entries | 0.4 to 0.6 s |
+| the same walk, 443,211 entries | 2.5 to 7.2 s |
+
+- **Chosen:** the new index, although the list of marks is quicker. It has no marks and no times of files, so the next kind of mark is seen too. Only a delete asks it; the list of worktrees doesn't.
+- **Later that day, one more step:** the bytes of each file against what git would write there again (`Git::told_not_to_look`). Git 2.98 no longer takes another size as a change, and no git does after
+  `git add`, so a line that a clean filter drops was not seen. `git hash-object --no-filters --stdin-paths` for 16,297 files takes 1.2 s (one run). Two of them differ from what is stored, both `*.cmd` with
+  CRLF, and only those git writes anew into a temporary folder.
+
+### 2026-12-29: an install of the compiler that is ended in the middle (roadmap 1855)
+
+- **Question:** what does an ended install leave, and does "make it beside, then rename" hold with the real rustup?
+- **Where:** Linux and Windows CI, a home in a temporary folder, rustup 1.29.2 and 1.29.3, toolchain 1.100.0 with rustfmt and Clippy.
+
+| What was tried | Linux | Windows |
+| --- | --- | --- |
+| rustup straight into its place, ended at many points: a plain next install never works again | 4 of 16 (run 13155) | 4 of 14 (run 13159) |
+| rustup's own commands on a toolchain that was renamed into its place (`target add`, `component add`, `uninstall`) | all work (13271) | all work (13272) |
+| `./dev --install-toolchain` ended after `bin`, after the component list, after the last file: the real home stays empty and the next run works | 3 of 3 (13286) | 3 of 3 (13287) |
+| a program has a file of the finished toolchain open | no matter | the move waits and is done after the file is closed (13287) |
+| another rustup, begun before, waits for the list of parts when ours is moved in: it says "unchanged" and leaves ours | 1 of 1 (13317) | not measured |
+| the same, it has read the list and unpacked nothing: it fails ("detected conflict") and removes ours; the next `./dev` installs it again | 2 of 2 (13324) | not measured |
+| the same, it has unpacked a part: the place is taken, `./dev` stops with an error, theirs is finished; the next `./dev` works | 5 of 5 (13317, 13324) | not measured |
+
+- **Long homes on Windows:** the linker opens no path over 259 characters. While it is checked, the toolchain lies 21 characters deeper than later. So rustup's home may
+  have at most 107 characters for an install; 102 worked, 116 failed (13287). Later the compiler is used at the same path as before, where up to 128 work. An ordinary home
+  (`C:\Users\<name>\.rustup`) has fewer than 40.
+
+### 2026-12-29: a half-made compiler: swapped or gone around (roadmap 1855)
+
+- **Question:** can `./dev` put a half-made toolchain in order by itself, while another rustup may be at work in the same folder?
+- **Where:** Linux and Windows CI, a home in a temporary folder, the real rustup, toolchain 1.100.0. Two installs at once, ours begun at a moment that moved over the whole length of theirs.
+
+| What was tried | Linux | Windows |
+| --- | --- | --- |
+| swap the folder at any moment, a half-made one there before | 20 of 26 broken | 5 of 9 broken, 1 gone |
+| swap it, theirs has made the folder | 21 of 26 gone | 6 of 9 gone |
+| going around: ours beside, used by its path, while theirs is at work | 25 of 25 work | 9 of 9 work |
+| the same build folder, first with the compiler by its name, then by its path | 0 of 17 crates compiled again | 0 of 17 |
+| sccache, by name, then by path | 15 of 15 hits | 15 of 15 hits |
+
+- **Is somebody at work there?** Nobody can know for certain: in 186 looks at an install that had begun its folder, no file was open.
+- **Chosen:** going around. It costs 0.8 GB, only where it happens.
+
+### 2026-12-30: cargo metadata of all workspaces at once (roadmap 1919)
+
+- **Question:** what does reading the Cargo graph cost when the 23 workspaces are asked at the same time and not one after the other?
+- **Where:** the Mac (Apple M4 Pro, 14 processors, load 23 to 55), the whole of `cargo_graph` on this repository, a release build, 11 readings a run. The two
+  programs ran in turn. The middle of each run:
+
+| How cargo was found | One after the other | 8 at the same time |
+| --- | --- | --- |
+| through the front on `PATH`, as each step does | 0.50 to 0.54 s (5 runs); 0.97 and 1.14 s when others built | 0.09 s (5 runs); 0.11 and 0.14 s when others built |
+| cargo itself | 0.25 to 0.26 s (3 runs) | 0.05 s (3 runs) |
+
+- An earlier measurement the same day, with cargo alone and not the whole reading: 0.58 s and 0.09 s.
+- **All 23 at the same time,** measured in turn with 8 while others built: 0.08 to 0.13 s against 0.11 to 0.14 s.
+- **Chosen:** all at the same time. It is no slower and needs no limit.
+- **Not measured:** Linux and Windows.

@@ -57,6 +57,7 @@ pub struct Site {
 
 /// The text of a node, empty when it is not UTF-8.
 fn text<'a>(node: TsNode, src: &'a str) -> &'a str {
+    // conformance: dropped-error — the source is a `str`, and a node begins and ends between its characters
     node.utf8_text(src.as_bytes()).unwrap_or("")
 }
 
@@ -214,7 +215,7 @@ fn collect<'t>(node: TsNode<'t>, src: &str, events: &mut Vec<(usize, bool)>, pip
     }
 }
 
-/// `${{ ... }}` expressions replaced by letters of the same length (newlines kept), so the shell parser sees a word.
+/// `${{ ... }}` expressions replaced by letters, one for each byte (newlines kept), so the shell parser sees a word.
 pub fn mask_expressions(run: &str) -> String {
     let mut out = String::with_capacity(run.len());
     let mut rest = run;
@@ -226,7 +227,7 @@ pub fn mask_expressions(run: &str) -> String {
             return out;
         };
         let span = &after[..close + 2];
-        out.extend(span.chars().map(|c| if c == '\n' { '\n' } else { 'X' }));
+        out.extend(span.bytes().map(|c| if c == b'\n' { '\n' } else { 'X' }));
         rest = &after[close + 2..];
     }
     out.push_str(rest);
@@ -499,6 +500,7 @@ mod tests {
     #[test]
     fn expressions_are_masked_to_words_of_the_same_length() {
         assert_eq!(mask_expressions("a ${{ x }} b\nc ${{ y\n}} d"), "a XXXXXXXX b\nc XXXXX\nXX d");
+        assert_eq!(mask_expressions("${{ 'é' }}|"), "XXXXXXXXXXX|", "one for each byte");
         assert_eq!(mask_expressions("open ${{ never"), "open ${{ never");
     }
 

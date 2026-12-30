@@ -4,13 +4,13 @@
 //! `conformance/baselines/C53.json` (file and hash of the normalised line; it may only shrink); a new justified one carries
 //! `// conformance: pid-liveness — <reason>` on the line or the line above.
 
-use super::Ctx;
 use super::baseline::{self, Growth, reconcile};
 use super::finding::Finding;
-use super::growth_approval::{self, Standing};
+use super::growth_approval::{self, Reverts, Standing};
 use super::inline_waiver::{CommentView, InlineWaiver, Kind};
 use super::jsre::{LineIndex, is_js_space, rx};
 use super::mask::mask_rust;
+use super::{Ctx, undone};
 use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -70,7 +70,6 @@ pub fn pid_liveness(text: &str, file: &str) -> Vec<Liveness> {
     if IMPLEMENTATION.contains(&file) {
         return Vec::new();
     }
-    // `mask_units` of the text, without the round trip through UTF-16 and back (`text` is valid UTF-8).
     let masked = mask_rust(text);
     let view = CommentView::of(text, Kind::Rust);
     let lines: Vec<&str> = text.split('\n').collect();
@@ -203,24 +202,36 @@ struct Entry {
     hash: String,
 }
 
-/// The baseline's entries, or `None` when the text is not JSON with a `sites` list (the run then fails closed).
-fn entries_of(raw: &str) -> Option<Vec<Entry>> {
-    let v = serde_json::from_str::<Value>(raw).ok()?;
-    let list = v.get("sites")?.as_array()?;
-    Some(
-        list.iter()
-            .map(|e| Entry {
-                file: e.get("file").and_then(Value::as_str).unwrap_or("").to_string(),
-                line: e.get("line").and_then(Value::as_u64).map(|n| n as usize),
-                hash: e.get("hash").and_then(Value::as_str).unwrap_or("").to_string(),
-            })
-            .collect(),
-    )
+/// The baseline's entries.
+///
+/// # Errors
+/// The text is not JSON with a `sites` list (the run then fails closed).
+fn entries_of(raw: &str) -> Result<Vec<Entry>, String> {
+    let v = serde_json::from_str::<Value>(raw).map_err(|e| format!("it is no JSON: {e}"))?;
+    let list = v.get("sites").and_then(Value::as_array).ok_or("it lacks the list `sites`")?;
+    Ok(list
+        .iter()
+        .map(|e| Entry {
+            file: e.get("file").and_then(Value::as_str).unwrap_or("").to_string(),
+            line: e.get("line").and_then(Value::as_u64).map(|n| n as usize),
+            hash: e.get("hash").and_then(Value::as_str).unwrap_or("").to_string(),
+        })
+        .collect())
 }
 
 /// The key of a site or an entry: its file and the hash of its line; the loose key is the hash alone.
 fn exact_key(e: &Entry) -> String {
     format!("{}\u{0}{}", e.file, e.hash)
+}
+
+/// An entry as an undo is judged; it gives no reason.
+fn row_of(e: Entry) -> undone::Row {
+    undone::Row {
+        key: exact_key(&e),
+        file: e.file,
+        words: String::new(),
+        count: 1,
+    }
 }
 
 fn loose_key(e: &Entry) -> String {
@@ -296,23 +307,25 @@ pub fn liveness_findings(ctx: &Ctx) -> LivenessRun {
     let whole_run = ctx.files().len() == ctx.tree_files().len();
     let baseline_in_scope = ctx.files().iter().any(|f| f == LIVENESS_BASELINE);
     let raw = ctx.read(LIVENESS_BASELINE).filter(|r| !r.is_empty());
-    let invalid = raw.as_ref().is_some_and(|r| entries_of(r).is_none());
-    if invalid {
-        out.push(Finding::error(
+    let listed = raw.map_or_else(|| Ok(Vec::new()), |r| entries_of(&r));
+    let entries = match listed {
+        Ok(entries) => entries,
+        Err(why) => {
+            out.push(Finding::error(
             "C53",
             53,
             LIVENESS_BASELINE,
             1,
-            format!("{LIVENESS_BASELINE} is not JSON with a `sites` list: the liveness baseline cannot be read"),
+            format!("{LIVENESS_BASELINE} is not JSON with a `sites` list: the liveness baseline cannot be read ({why})"),
             "Restore the file from git (`git checkout origin/main -- conformance/baselines/C53.json`); never rewrite it by hand to add entries.",
         ));
-        return LivenessRun {
-            findings: out,
-            baseline_probe: baseline_in_scope,
-            stale_unmeasured: false,
-        };
-    }
-    let entries = raw.map(|r| entries_of(&r).unwrap_or_default()).unwrap_or_default();
+            return LivenessRun {
+                findings: out,
+                baseline_probe: baseline_in_scope,
+                stale_unmeasured: false,
+            };
+        }
+    };
     let now: Vec<Entry> = sites
         .iter()
         .map(|s| Entry {
@@ -367,7 +380,7 @@ pub fn liveness_findings(ctx: &Ctx) -> LivenessRun {
     if (whole_run || baseline_in_scope) && !entries.is_empty() && !ctx.is_in_memory() {
         match growth(ctx.root(), &ctx.base_ref(), &entries) {
             Growth::Unmeasured(why) => out.push(baseline::unmeasured_finding(
-                ctx.in_ci(),
+                ctx.must_see_its_target(),
                 "C53",
                 53,
                 LIVENESS_BASELINE,
@@ -375,6 +388,11 @@ pub fn liveness_findings(ctx: &Ctx) -> LivenessRun {
                 &why,
             )),
             Growth::Added { base, added, moved, fresh } => {
+                let rows = |text: &str| entries_of(text).map(|all| all.into_iter().map(row_of).collect());
+                let list = undone::List {
+                    file: LIVENESS_BASELINE,
+                    rows: &rows,
+                };
                 for m in &moved {
                     let (hash, from, to) = (&m.from.hash, &m.from.file, &entries[m.current].file);
                     out.push(Finding::warn(
@@ -388,7 +406,9 @@ pub fn liveness_findings(ctx: &Ctx) -> LivenessRun {
                 }
                 if added == 0 {
                     out.extend(growth_approval::stale_finding(ctx, "C53", 53));
-                } else if let Standing::Stands { detail, ask, severity } = growth_approval::standing(ctx, "C53", &fresh) {
+                } else if let Standing::Stands { detail, ask, severity } =
+                    growth_approval::standing(ctx, "C53", &fresh, &Reverts::Count(&list))
+                {
                     out.push(growth_approval::at_severity(
                         Finding::error(
                             "C53",

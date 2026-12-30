@@ -64,6 +64,7 @@ pub fn why_json(w: &Why) -> Value {
             "lengthMicros": length, "mainMovedMicros": moved,
             "pieces": pieces.iter().map(|p| json!({"name": p.name, "micros": p.time})).collect::<Vec<_>>(),
         })),
+        "filesNotRead": w.files_not_read,
         "chain": w.chain.iter().map(|c| json!({
             "job": c.name, "micros": c.time, "waitedMicros": c.waited, "cause": c.cause,
             "phases": c.phases.json(|p| json!(p)),
@@ -139,6 +140,10 @@ pub fn why_text(w: &Why) -> String {
                     .filter(other)
                     .map(|p| (p.name.trim_start_matches("of it ").to_string(), p.time)),
             );
+            if !w.files_not_read.is_empty() {
+                let files = w.files_not_read.join("; ");
+                out.push(format!("  it may have done more: landing files not read, or only in part: {files}"));
+            }
         }
         Measured::Not(why) => out.push(format!("landing of run {}: not measured: {}", w.run.run, why.as_str())),
     }

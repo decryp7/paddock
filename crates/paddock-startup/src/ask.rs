@@ -1,6 +1,6 @@
 //! The native question the watchdog asks when a window does not recover by itself (ADR 0058; rule 17: a real OS window
 //! owned by the stuck window; rule 19: the repair never depends on the broken webview). The texts and buttons are pure;
-//! the Tauri adapter shows them (`tauri::Asker`).
+//! the app shows them.
 
 /// Which question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

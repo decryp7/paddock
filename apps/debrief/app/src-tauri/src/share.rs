@@ -5,7 +5,9 @@
 //! validated here before anything is written.
 
 use crate::activity::{domain_event, privacy, OpId};
-use crate::paths::WindowGrants;
+use crate::app::App;
+use crate::lifecycle::NeededSources;
+use crate::paths::{plain, WindowGrants};
 use crate::windows::CurrentWindow;
 use crate::{err, CmdError, CmdResult, ErrorCode};
 use base64::Engine;
@@ -20,7 +22,6 @@ use paddock_env::{there, There};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Runtime};
 
 /// Largest image a visual export writes (decoded PNG or SVG text).
 const MAX_VISUAL_BYTES: usize = 32 << 20;
@@ -40,7 +41,7 @@ static BUNDLES_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// The folder of extracted bundles below the local (not roaming) data folder, or the message that opening bundles is
 /// unavailable.
-pub(crate) fn bundles_under(local: tauri::Result<PathBuf>) -> Result<PathBuf, String> {
+pub(crate) fn bundles_under(local: Result<PathBuf, crate::app_dirs::NoFolder>) -> Result<PathBuf, String> {
     crate::app_dirs::require_data(local, "Opening bundles").map(|d| d.join("bundles"))
 }
 
@@ -48,7 +49,7 @@ pub(crate) fn bundles_under(local: tauri::Result<PathBuf>) -> Result<PathBuf, St
 const STALE_BUNDLE_AGE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 /// Resolves the folder of extracted bundles; `None` without a local folder.
-fn resolve_bundles_root(local: tauri::Result<PathBuf>) -> Option<PathBuf> {
+fn resolve_bundles_root(local: Result<PathBuf, crate::app_dirs::NoFolder>) -> Option<PathBuf> {
     match bundles_under(local) {
         Ok(root) => Some(root),
         Err(message) => {
@@ -58,10 +59,18 @@ fn resolve_bundles_root(local: tauri::Result<PathBuf>) -> Option<PathBuf> {
     }
 }
 
-/// Starts the sweep of old extractions on its own thread, in the main instance only.
-fn start_bundle_sweep(root: PathBuf, main_instance: bool) -> Option<std::thread::JoinHandle<usize>> {
+/// Marks the folders that the saved sessions need as in use now, and only then starts the sweep of old extractions on its own thread, in
+/// the main instance only. When one cannot be marked, nothing is swept.
+fn start_bundle_sweep(root: &Path, needed: &NeededSources, main_instance: bool) -> Option<std::thread::JoinHandle<usize>> {
+    match touch_session_sources(root, needed, std::time::SystemTime::now()) {
+        Ok(touched) => log::info!(Folders = touched as u64; "Bundle folders named by saved sessions were marked as in use"),
+        Err(e) => {
+            log::warn!("No old bundle folder was removed at this start: one that a saved session names could not be marked as in use ({e}). Check the rights on Debrief's data folder");
+            return None;
+        }
+    }
     crate::app_dirs::sweep_in_background(
-        root,
+        root.to_path_buf(),
         None,
         STALE_BUNDLE_AGE,
         "extracted bundles",
@@ -82,9 +91,9 @@ pub(crate) fn touch_bundle_folder(path: &Path) {
 
 /// Marks the extraction folders that saved sessions name as in use now, before the sweep can look at them: a window
 /// restored later from such a session finds its sources. Returns how many folders were touched.
-fn touch_session_sources(root: &Path, sources: &[PathBuf], now: std::time::SystemTime) -> std::io::Result<usize> {
+fn touch_session_sources(root: &Path, sources: &NeededSources, now: std::time::SystemTime) -> std::io::Result<usize> {
     let mut touched = 0;
-    for source in sources {
+    for source in sources.iter() {
         touched += usize::from(touch_folder_under(root, source, now)?);
     }
     Ok(touched)
@@ -97,10 +106,15 @@ pub(crate) fn bundle_folder_of(root: &Path, path: &Path) -> Option<PathBuf> {
             .ok()
             .and_then(|rel| rel.components().next().map(|c| root.join(c)))
     };
-    // By name as well: a source that is gone, or an entry of an archive, has no real path. A source elsewhere that cannot be resolved,
-    // such as one on a disk that is not connected, is none of ours.
-    let real = || below(&std::fs::canonicalize(root).ok()?, &std::fs::canonicalize(path).ok()?);
-    below(root, path).or_else(real)
+    // By name first: a folder that nobody may look at has no real path. On Windows only one of the two may have `\\?\` in front.
+    let by_name = below(&plain(root.to_path_buf()), &plain(path.to_path_buf()));
+    // Else by the nearest folder that has a real path: a source that is gone, or an entry of an archive, has none itself. For a
+    // source on a disk that is not connected that folder lies elsewhere, if there is one: it is none of ours.
+    let real = || {
+        let nearest = path.ancestors().find_map(|p| std::fs::canonicalize(p).ok())?;
+        below(&std::fs::canonicalize(root).ok()?, &nearest)
+    };
+    by_name.or_else(real)
 }
 
 /// [`touch_bundle_folder`] for a given root and time; true when a folder was touched.
@@ -116,44 +130,25 @@ fn touch_folder_under(root: &Path, path: &Path, now: std::time::SystemTime) -> s
     }
 }
 
-/// The start-up work on the folder of extracted bundles, in this order: the folders saved sessions name are marked as in
-/// use now, and only then the sweep of old extractions starts (in the background, main instance only). When a session cannot be read or
-/// a folder not marked, nothing is swept at this start. Returns the sweep thread, when one was started.
-fn prepare_bundles(
-    root: &Path,
-    sources: Result<Vec<PathBuf>, crate::lifecycle::SessionUnread>,
-    main_instance: bool,
-) -> Option<std::thread::JoinHandle<usize>> {
-    let sources = match sources {
-        Ok(sources) => sources,
+/// The start-up work on the folder of extracted bundles: asks what the saved sessions need and starts the sweep of the rest
+/// ([`start_bundle_sweep`]). When that is not known, nothing is swept at this start. Returns the sweep thread, when one was started.
+fn prepare_bundles(root: &Path, life: &crate::lifecycle::Lifecycle, main_instance: bool) -> Option<std::thread::JoinHandle<usize>> {
+    match life.session_sources() {
+        Ok(needed) => start_bundle_sweep(root, &needed, main_instance),
         Err(unread) => {
-            log::warn!("No old bundle folder was removed at this start: {unread}");
-            return None;
-        }
-    };
-    match touch_session_sources(root, &sources, std::time::SystemTime::now()) {
-        Ok(touched) => log::info!(Folders = touched as u64; "Bundle folders named by saved sessions were marked as in use"),
-        Err(e) => {
-            log::warn!("No old bundle folder was removed at this start: one that a saved session names could not be marked as in use ({e}). Check the rights on Debrief's data folder");
-            return None;
+            unread.log_kept_at_start("old bundle folder");
+            None
         }
     }
-    start_bundle_sweep(root.to_path_buf(), main_instance)
 }
 
 /// Fixes the folder of extracted bundles under the app's local data folder (call from `setup`, in its own step) and
 /// prepares it ([`prepare_bundles`]).
-pub(crate) fn init_bundles_root<R: Runtime>(app: &AppHandle<R>) {
-    #[cfg(not(test))]
-    use tauri::Manager as _;
+pub(crate) fn init_bundles_root(app: &App) {
     #[cfg(not(test))]
     if let Some(root) = resolve_bundles_root(crate::app_dirs::webview_data(app)) {
-        let main_instance = app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0);
-        let sources = app
-            .try_state::<crate::lifecycle::Lifecycle>()
-            // Set up before this step.
-            .map_or_else(|| Ok(Vec::new()), |life| life.session_sources());
-        prepare_bundles(&root, sources, main_instance);
+        let main_instance = app.state::<crate::instance::SingleInstance>().0;
+        prepare_bundles(&root, app.state(), main_instance);
         let _ = BUNDLES_ROOT.set(root);
     }
     #[cfg(test)]
@@ -204,8 +199,7 @@ fn parse_report(value: Value) -> CmdResult<Report> {
 /// Switches the window's redacted view on or off; returns the new summary. While it is on, every reply that shows
 /// event text (pages, facets, source context, query tables, dashboard tiles) is redacted with the profile's rules
 /// (in the engine, [`debrief_core::redact::view`]); a profile without rules refuses it with what to add.
-#[tauri::command]
-pub(crate) async fn set_redacted_view(state: CurrentWindow, op: OpId, enabled: bool) -> CmdResult<debrief_core::api::WorkspaceSummary> {
+pub async fn set_redacted_view(state: CurrentWindow, op: OpId, enabled: bool) -> CmdResult<debrief_core::api::WorkspaceSummary> {
     state.host.set_redacted_view(enabled).map_err(|e| {
         CmdError::invalid(e.to_string()).hint("Edit the profile: add detectors or [[redact.rule]] entries to its [redact] section.")
     })?;
@@ -219,8 +213,7 @@ pub(crate) async fn set_redacted_view(state: CurrentWindow, op: OpId, enabled: b
 }
 
 /// A sample redacted with the active profile's `[redact]` rules, or an unsaved profile's.
-#[tauri::command]
-pub(crate) async fn preview_redaction(state: CurrentWindow, request: RedactionPreviewRequest) -> CmdResult<RedactionPreview> {
+pub async fn preview_redaction(state: CurrentWindow, request: RedactionPreviewRequest) -> CmdResult<RedactionPreview> {
     let cfg = match &request.toml {
         None => state.host.compiled().profile.redact.clone(),
         Some(t) => match debrief_core::Profile::from_toml(t) {
@@ -240,14 +233,12 @@ pub(crate) async fn preview_redaction(state: CurrentWindow, request: RedactionPr
 
 /// What redaction would change in the events of a query (shown before exporting): hits per rule over at most
 /// 200,000 of them, with a few before/after samples (in the store, with the profile's rules).
-#[tauri::command]
-pub(crate) async fn redaction_summary(state: CurrentWindow, request: RedactionSummaryRequest) -> CmdResult<RedactionSummary> {
+pub async fn redaction_summary(state: CurrentWindow, request: RedactionSummaryRequest) -> CmdResult<RedactionSummary> {
     crate::engine::with_store(&state, move |s| s.redaction_summary(&request)).await
 }
 
 /// One dashboard tile evaluated over the window's query (in the store; annotation tiles from the plugins).
-#[tauri::command]
-pub(crate) async fn dashboard_tile(state: CurrentWindow, request: TileRequest) -> CmdResult<TileData> {
+pub async fn dashboard_tile(state: CurrentWindow, request: TileRequest) -> CmdResult<TileData> {
     let registry = state.host.registry.clone();
     let view = state.host.redacted_view();
     crate::engine::with_store(&state, move |s| {
@@ -262,7 +253,7 @@ pub(crate) async fn dashboard_tile(state: CurrentWindow, request: TileRequest) -
 
 #[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ReportExportRequest {
+pub struct ReportExportRequest {
     pub report: Value,
     /// `html` or `pdf`.
     pub format: String,
@@ -295,13 +286,7 @@ fn written(op: Option<&str>, kind: &str, target: &Path, extra: &[(&str, &str)]) 
 }
 
 /// Writes a report as self-contained HTML or PDF, redacted when asked.
-#[tauri::command]
-pub(crate) async fn export_report<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    op: OpId,
-    request: ReportExportRequest,
-) -> CmdResult<u64> {
+pub async fn export_report(app: App, state: CurrentWindow, op: OpId, request: ReportExportRequest) -> CmdResult<u64> {
     let renderer = renderer(&request.format)?;
     let target = WindowGrants::of(&app, state.label())
         .write(&request.path, &[renderer.extension()])?
@@ -351,7 +336,7 @@ fn report_line(redaction: &[debrief_core::redact::RuleHits], redacted: bool) -> 
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct VisualRequest {
+pub struct VisualRequest {
     pub path: String,
     /// `png` (a `data:image/png;base64,` URL) or `svg` (markup).
     pub kind: String,
@@ -362,7 +347,7 @@ pub(crate) struct VisualRequest {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct VisualSaved {
+pub struct VisualSaved {
     pub path: String,
     pub bytes: usize,
 }
@@ -403,9 +388,8 @@ fn visual_bytes(kind: &str, data: &str) -> anyhow::Result<Vec<u8>> {
 }
 
 /// Saves a chart or timeline image (PNG or sanitised SVG) where the user chose.
-#[tauri::command]
-pub(crate) async fn save_visual(grants: WindowGrants, op: OpId, request: VisualRequest) -> CmdResult<VisualSaved> {
-    tauri::async_runtime::spawn_blocking(move || {
+pub async fn save_visual(grants: WindowGrants, op: OpId, request: VisualRequest) -> CmdResult<VisualSaved> {
+    crate::runtime::spawn_blocking(move || {
         let target = grants.write(&request.path, &[request.kind.as_str()])?.path().to_path_buf();
         check_overwrite(Path::new(&request.path), request.overwrite)?;
         let bytes = visual_bytes(&request.kind, &request.data).map_err(err)?;
@@ -434,16 +418,14 @@ fn bundles_replaced() -> CmdError {
 }
 
 /// What a bundle with `options` would contain (sizes before compression).
-#[tauri::command]
-pub(crate) async fn estimate_bundle(state: CurrentWindow, options: BundleOptions) -> CmdResult<BundleEstimate> {
+pub async fn estimate_bundle(state: CurrentWindow, options: BundleOptions) -> CmdResult<BundleEstimate> {
     let _ = (state, options);
     Err(bundles_replaced())
 }
 
 /// Writes a shareable `.debriefz` bundle of the window's workspace (replaced by projects).
-#[tauri::command]
-pub(crate) async fn create_bundle<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn create_bundle(
+    app: App,
     state: CurrentWindow,
     op: OpId,
     options: BundleOptions,
@@ -458,14 +440,7 @@ pub(crate) async fn create_bundle<R: Runtime>(
 /// limits, no path may leave it), checks it against its manifest and opens
 /// its project read-only. A bundle without a project (rare) opens its files.
 /// One import job does it all and the command returns its id at once; the job's value is the `OpenedProject`.
-#[tauri::command]
-pub(crate) async fn open_bundle<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    grants: WindowGrants,
-    op: OpId,
-    path: String,
-) -> CmdResult<u64> {
+pub async fn open_bundle(app: App, state: CurrentWindow, grants: WindowGrants, op: OpId, path: String) -> CmdResult<u64> {
     let source = grants.read_file(&path, &["debriefz"])?.path().to_path_buf();
     // Unpacking is part of the import: the job unpacks, then opens what the bundle holds.
     let spec = crate::jobs::JobSpec::new(crate::jobs::JobKind::Import, "Open the bundle")
@@ -563,19 +538,54 @@ mod tests {
             std::fs::create_dir_all(root.path().join(name).join("logs")).unwrap();
             crate::app_dirs::set_folder_mtime(&root.path().join(name), old).unwrap();
         }
-        let sources = vec![root.path().join("named").join("logs"), PathBuf::from("/not/a/bundle/file.log")];
+        let elsewhere = tempfile::tempdir().unwrap();
+        let sources = vec![root.path().join("named").join("logs"), elsewhere.path().join("file.log")].into();
         assert_eq!(touch_session_sources(root.path(), &sources, now).unwrap(), 1);
-        let handle = start_bundle_sweep(root.path().to_path_buf(), true).unwrap();
+        let handle = start_bundle_sweep(root.path(), &sources, true).unwrap();
         assert_eq!(handle.join().unwrap(), 1);
         assert!(root.path().join("named").exists(), "named by a session: kept");
         assert!(!root.path().join("unnamed").exists());
+    }
+
+    /// A source of a saved session is named as it was opened. It may be gone, or a file in an archive, which has no path of its own.
+    #[test]
+    fn a_bundle_is_found_by_either_of_its_names() {
+        let t = crate::test_support::TempDir::new("bundle-names");
+        let root = t.0.join("bundles");
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::write(root.join("b").join("there.log"), "x").unwrap();
+        std::fs::write(root.join("b").join("logs.zip"), "x").unwrap();
+        let names = crate::test_support::both_names(&t, &root);
+        let real = std::fs::canonicalize(root.join("b")).unwrap();
+        for (root, named) in names.iter().flat_map(|a| names.iter().map(move |b| (a, b))) {
+            for source in ["there.log", "gone.log", "gone/x.log", "logs.zip!/x.log"] {
+                let found = bundle_folder_of(root, &named.join("b").join(source));
+                let found = found.map(|folder| std::fs::canonicalize(folder).unwrap());
+                assert_eq!(found, Some(real.clone()), "{root:?} {named:?} {source}");
+            }
+            assert_eq!(bundle_folder_of(root, &t.0.join("elsewhere").join("x.log")), None);
+            assert_eq!(bundle_folder_of(root, named), None, "the folder of all bundles is none");
+        }
+    }
+
+    fn life_with_a_session_naming(data: &Path, source: &Path) -> crate::lifecycle::Lifecycle {
+        let project = debrief_core::project::ProjectFile {
+            version: 1,
+            name: "saved".into(),
+            sources: vec![source.to_string_lossy().into_owned()],
+            profile: "name = 'x'".into(),
+            ..Default::default()
+        };
+        crate::lifecycle::SessionStore::new(data.to_path_buf())
+            .save("main", &project)
+            .unwrap();
+        crate::lifecycle::Lifecycle::begin(Some(data.to_path_buf()), false)
     }
 
     /// End to end: a saved session on disk names a source in an old extraction; the start-up work keeps that folder and
     /// removes the old one nobody names.
     #[test]
     fn start_up_keeps_the_extraction_a_saved_session_names_and_sweeps_the_rest() {
-        use crate::lifecycle::{Lifecycle, SessionStore};
         let data = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
@@ -583,16 +593,8 @@ mod tests {
             std::fs::create_dir_all(root.path().join(name).join("logs")).unwrap();
             crate::app_dirs::set_folder_mtime(&root.path().join(name), old).unwrap();
         }
-        let project = debrief_core::project::ProjectFile {
-            version: 1,
-            name: "saved".into(),
-            sources: vec![root.path().join("named").join("logs").to_string_lossy().into_owned()],
-            profile: "name = 'x'".into(),
-            ..Default::default()
-        };
-        SessionStore::new(data.path().to_path_buf()).save("main", &project).unwrap();
-        let life = Lifecycle::begin(Some(data.path().to_path_buf()), false);
-        let handle = prepare_bundles(root.path(), life.session_sources(), true).expect("main instance sweeps");
+        let life = life_with_a_session_naming(data.path(), &root.path().join("named").join("logs"));
+        let handle = prepare_bundles(root.path(), &life, true).expect("main instance sweeps");
         assert_eq!(handle.join().unwrap(), 1);
         assert!(root.path().join("named").exists(), "named by a saved session: kept");
         assert!(!root.path().join("unnamed").exists(), "named by nobody: removed");
@@ -607,7 +609,7 @@ mod tests {
         let saved = SessionStore::new(data.path().to_path_buf()).save("main", &project).unwrap();
         std::fs::write(saved, "{ not json").unwrap();
         let life = Lifecycle::begin(Some(data.path().to_path_buf()), false);
-        assert!(prepare_bundles(root.path(), life.session_sources(), true).is_none());
+        assert!(prepare_bundles(root.path(), &life, true).is_none());
     }
 
     #[cfg(unix)]
@@ -620,7 +622,9 @@ mod tests {
         if std::fs::read_dir(&named).is_ok() {
             paddock_testkit::not_measured!("this user (root) reads what nobody may read");
         }
-        assert!(prepare_bundles(root.path(), Ok(vec![named.join("a.log")]), true).is_none());
+        let data = tempfile::tempdir().unwrap();
+        let life = life_with_a_session_naming(data.path(), &named.join("a.log"));
+        assert!(prepare_bundles(root.path(), &life, true).is_none());
     }
 
     /// An entry of an archive in the bundle: no file has that name.
@@ -638,8 +642,9 @@ mod tests {
     #[test]
     fn a_second_instance_starts_no_bundle_sweep() {
         let root = tempfile::tempdir().unwrap();
-        assert!(start_bundle_sweep(root.path().to_path_buf(), false).is_none());
-        assert!(start_bundle_sweep(root.path().to_path_buf(), true).unwrap().join().is_ok());
+        let needed = Vec::new().into();
+        assert!(start_bundle_sweep(root.path(), &needed, false).is_none());
+        assert!(start_bundle_sweep(root.path(), &needed, true).unwrap().join().is_ok());
     }
 
     /// No data folder: no bundle folder (opening a bundle is refused with the next step), and a data folder gives
@@ -647,11 +652,11 @@ mod tests {
     #[test]
     fn without_a_data_folder_bundles_cannot_be_opened() {
         assert_eq!(
-            resolve_bundles_root(Err(tauri::Error::WindowNotFound)),
+            resolve_bundles_root(Err(crate::app_dirs::NoFolder)),
             None,
             "start-up: no folder, no bundles"
         );
-        let m = bundles_under(Err(tauri::Error::WindowNotFound)).unwrap_err();
+        let m = bundles_under(Err(crate::app_dirs::NoFolder)).unwrap_err();
         assert!(m.starts_with("Opening bundles is unavailable"), "{m}");
         assert!(m.contains("user profile folder could not be found"), "{m}");
         assert_eq!(
@@ -666,7 +671,6 @@ mod tests {
     use crate::test_support::Now as _;
     use crate::test_support::{block, job_done, main_window, samples, test_app, TempDir};
     use serde_json::json;
-    use tauri::Manager;
 
     fn tiny_png() -> String {
         let bytes = b"\x89PNG\r\n\x1a\nrest-of-image";
@@ -759,7 +763,7 @@ mod tests {
         assert!(bad("png", &tiny_png(), &svg).contains(".png"));
     }
 
-    fn opened(tag: &str) -> (tauri::App<tauri::test::MockRuntime>, TempDir) {
+    fn opened(tag: &str) -> (App, TempDir) {
         let d = TempDir::new(tag);
         let app = test_app(Some(d.0.join("profiles")));
         crate::paths::allow_under(app.handle(), "main", &d.0);
