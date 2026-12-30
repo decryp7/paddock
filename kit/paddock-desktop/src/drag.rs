@@ -7,6 +7,7 @@ use gpui::{
 
 /// A layer over everything, for as long as `who` is dragged: other parts would take the pointer. It hears the pointer also outside the
 /// window. `to` gets each place of the pointer, `end` is called when the button goes up, also when that happened where nobody heard it.
+#[expect(dead_code, reason = "the board uses it, and lands next")]
 pub(crate) fn follow<T: 'static>(who: Entity<T>, to: fn(&mut T, Point<Pixels>, &mut Context<T>), end: fn(&mut T, &mut Context<T>)) -> Div {
     let hear = canvas(
         |_, _, _| (),

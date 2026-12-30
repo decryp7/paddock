@@ -154,13 +154,23 @@ fn in_a_narrow_window_it_opens_over_the_page(cx: &mut TestAppContext) {
             },
         ];
         for (n, way) in ways.into_iter().enumerate() {
+            let focused = || {
+                app.cx
+                    .clone()
+                    .update(|cx| app.page.window().update(cx, |_, w, cx| w.focused(cx)).unwrap())
+            };
+            let before = focused();
             app.page.click("sidebar");
             assert!(app.page.shows("sidebar-over"), "{n}");
-            // Tab stays in it.
-            for _ in 0..9 {
+            // Tab stays in it: once round, and one further.
+            let inside = focused();
+            for _ in 0..entries().len() {
                 app.page.press("tab");
+                assert_ne!(focused(), before, "{n}");
             }
+            assert_eq!(focused(), inside, "{n}");
             way(&app.page);
+            assert_eq!(focused(), before, "{n}");
             assert!(!app.page.shows("sidebar-over"), "{n}");
             assert_eq!(app.chosen(), "network");
         }

@@ -5539,6 +5539,7 @@ dependencies = [
  "paddock-kit",
  "paddock-log",
  "paddock-menu",
+ "paddock-names",
  "paddock-panels",
  "paddock-settings",
  "paddock-startup",
@@ -5712,6 +5713,14 @@ dependencies = [
  "paddock-workspace-hack",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "paddock-names"
+version = "0.1.0"
+dependencies = [
+ "paddock-workspace-hack",
+ "serde",
 ]
 
 [[package]]

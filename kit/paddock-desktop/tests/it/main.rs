@@ -13,6 +13,7 @@ mod jobs;
 mod layout;
 mod menus;
 mod notices;
+mod palette;
 mod past;
 mod save;
 mod screens;

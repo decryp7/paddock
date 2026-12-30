@@ -226,7 +226,7 @@ fn the_workbench_looks_as_stored() -> Result<(), NotMeasured> {
             });
             studio.update(|_| {});
         };
-        act(&|dock, window, cx| dock.put("sample.log", dock::Place::Floating, window, cx));
+        act(&|dock, window, cx| dock.put("sample.log", dock::Place::Hidden, window, cx));
         act(&|dock, window, cx| dock.show("sample.hints", window, cx));
         is_as_stored(&format!("workbench-moved{end}"), &studio.picture(window)?)?;
         let out = studio.update(|cx| {
@@ -341,6 +341,20 @@ fn the_window_with_pages_looks_as_stored() -> Result<(), NotMeasured> {
             if name == "pages-over" {
                 studio.click(window, if cfg!(target_os = "macos") { 92.0 } else { 24.0 }, 18.0);
             }
+            is_as_stored(&format!("{name}{end}"), &studio.picture(window)?)?;
+        }
+        // The command palette, as it opens and with a text.
+        studio
+            .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(960.0), px(440.0)))))
+            .unwrap();
+        studio.update(paddock_sample::commands::start).unwrap();
+        studio.update(|cx| window.update(cx, |_, w, _| w.activate_window())).unwrap();
+        for (name, keys) in [
+            ("palette-pages", "secondary-p"),
+            ("palette", "secondary-shift-p"),
+            ("palette-found", "t h e"),
+        ] {
+            studio.press(window, keys);
             is_as_stored(&format!("{name}{end}"), &studio.picture(window)?)?;
         }
         studio.update(|cx| windows::close("pages", cx));

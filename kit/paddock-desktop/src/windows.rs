@@ -225,7 +225,8 @@ pub(crate) fn finish_now(cx: &mut App) {
     }
 }
 
-/// Ends the program with `then`, once every window may close ([`before_close`]) and every change of a setting and of the layout is stored. When one window
+/// Ends the program with `then`, once every window may close ([`before_close`]) every file that is being saved ([`crate::save`]) is
+/// there, and every change of a setting and of the layout is stored. When one window
 /// stays, or the person doesn't want to lose what can't be stored, nothing happens.
 pub fn end(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     let asks = asks(cx);
@@ -239,7 +240,8 @@ pub fn end(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
             }
         }
         cx.update(|cx| crate::settings::settled(cx)).await;
-        if crate::layout::may_end(cx).await {
+        // A file that is saved notes its folder in the layout, so the layout is last.
+        if crate::save::may_end(cx).await && crate::layout::may_end(cx).await {
             cx.update(then);
         }
     })
