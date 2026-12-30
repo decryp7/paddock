@@ -39,6 +39,8 @@ pub struct Report {
     pub repeat: Known<Repeat>,
     /// Its times beside those of earlier runs; an error is the reason why there is no fair comparison.
     pub beside: Known<Comparison>,
+    /// What would have made it shorter, and what it did more than once.
+    pub advice: Known<super::advice::Advice>,
 }
 
 /// How a run ended. Tests that could not look don't make it red, and it is no clean pass with them either; nor is it one with a job of which
@@ -995,6 +997,7 @@ mod tests {
             here: Here::NotAsked,
             repeat: Err(no()),
             beside: Err("not asked for".into()),
+            advice: Err("not asked for".into()),
         }
     }
 

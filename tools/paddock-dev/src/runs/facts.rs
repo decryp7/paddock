@@ -1,6 +1,7 @@
 // ci-runs-reader: takes the client's types; it asks no server and gives no verdict on a commit
 //! The [`Report`] of one run from what was read of it ([`Raw`]). Pure: it asks nothing and reads no clock.
 
+use super::advice::{self, Advice, NoPlace, Spent};
 use super::before::{self, Earlier};
 use super::compare;
 use super::dev_waits::{self, Did, On, Waited};
@@ -14,8 +15,8 @@ use super::programs::JobPrograms;
 use super::repeat;
 use super::report::{
     Asked, Blind, BlindTest, BusyShare, CacheUse, Cause, Chain, Counted, Curve, Failure, Gap, Here, Holder, Job, JobAt, JobLoad, Kind,
-    LastLine, LeftOut, Link, Load, Machine, NotMeasured, OtherWork, Outcome, Places, Program, Quiet, Repeat, Report, Run, Share, Step,
-    Time, TimePart, Used, Wait, WaitedFor, Warned,
+    LastLine, LeftOut, Link, Load, Machine, NotMeasured, OtherWork, Outcome, Places, Program, Quiet, Repeat, Report, Run, RunOutcome,
+    Share, Step, Time, TimePart, Used, Wait, WaitedFor, Warned,
 };
 use super::schedule;
 use super::step_begin;
@@ -205,6 +206,7 @@ pub(super) fn report(raw: &Raw) -> Report {
         here: Here::NotAsked,
         repeat: Ok(f.repeat()),
         beside: Err("it is not worked out yet".into()),
+        advice: Err("it is not worked out yet".into()),
     };
     report.beside = compare::of(&report, &raw.usual, &raw.secrets);
     let ended = report.ended();
@@ -215,6 +217,7 @@ pub(super) fn report(raw: &Raw) -> Report {
         }
         Err(why) => (Err(why.clone()), Err(why)),
     };
+    report.advice = Ok(f.advice(&report));
     report
 }
 
@@ -498,13 +501,17 @@ impl<'a> Facts<'a> {
             on: match &w.on {
                 On::Room => WaitedFor::Room,
                 On::Work(work) => WaitedFor::Other(OtherWork {
-                    // A key of 40 characters says no more to a person than its beginning.
-                    what: self.safe(&work.split(' ').map(short_key).collect::<Vec<_>>().join(" ")),
+                    what: self.work_words(work),
                     held_by: self.held_by(i, w),
                 }),
             },
         };
         Ok(d.waits.iter().map(wait).collect())
+    }
+
+    /// The words for a work. A key of 40 characters says no more to a person than its beginning.
+    fn work_words(&self, work: &str) -> Shown {
+        self.safe(&work.split(' ').map(short_key).collect::<Vec<_>>().join(" "))
     }
 
     /// The job on the same machine whose log says that it did what `i` waited for.
@@ -779,6 +786,90 @@ impl<'a> Facts<'a> {
             tools.map_err(String::as_str),
             &self.raw.secrets,
         )
+    }
+
+    /// What would have made the run shorter, and what it did more than once.
+    fn advice(&self, report: &Report) -> Advice {
+        let (keep, _) = self.keep_a_record();
+        let record = |i: &usize| {
+            // conformance: dropped-error — the section says how many records it compared, and "Not measured" names the others
+            let record = self.record(*i).ok()?;
+            Some((self.raw.jobs[*i].times.name.as_str(), record))
+        };
+        let read: Vec<(&str, &JobPrograms)> = keep.iter().filter_map(record).collect();
+        let ran = || (0..self.raw.jobs.len()).filter(|i| ran(&self.raw.jobs[*i]));
+        let log = |i: usize| {
+            // conformance: dropped-error — the same for the logs
+            let log = self.of_log(i).ok()??;
+            log.clock_off.is_none().then_some((i, log))
+        };
+        let logs = || ran().filter_map(log);
+        let passed = matches!(report.outcome(), RunOutcome::Passed | RunOutcome::PassedBut { .. });
+        Advice {
+            faster: passed.then(|| self.faster(report, ran(), logs())),
+            logs: Share {
+                read: logs().count(),
+                of: ran().count(),
+            },
+            again: advice::again(&read, |t| self.safe(t)),
+            records: Share {
+                // A step without its programs lacks what it reused as well: such a job was compared only by its steps.
+                read: read.iter().filter(|(_, p)| p.whole()).count(),
+                of: keep.len(),
+            },
+        }
+    }
+
+    fn faster<'b>(
+        &self,
+        report: &Report,
+        mut ran: impl Iterator<Item = usize>,
+        logs: impl Iterator<Item = (usize, &'b Digest)>,
+    ) -> Known<Vec<advice::Tip>> {
+        let chain = report.chain.as_ref().map_err(Clone::clone)?;
+        let lacks = |i: usize| -> Option<Shown> {
+            let needs = self.said[i].needs.as_ref().err().map(|why| self.safe(why));
+            Some([report.jobs[i].name.clone(), ": ".into(), needs.or(lost(&report.jobs[i]))?].into())
+        };
+        if let Some(why) = ran.find_map(lacks) {
+            return Err(why);
+        }
+        let mut spent = Vec::new();
+        for (job, d) in logs {
+            let waits = d.waits.iter().filter_map(|w| match &w.on {
+                On::Work(what) if dev_waits::may_be_there_before(what) => Some((what, w.to - w.from, w.said)),
+                _ => None,
+            });
+            let all = waits.chain(d.did.iter().map(|w| (&w.what, w.to - w.from, true)));
+            spent.extend(all.map(|(what, took, said)| Spent {
+                job,
+                what: what.clone(),
+                took,
+                said,
+            }));
+        }
+        let curves = report
+            .load
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|l| l.machines.as_ref().map_err(Clone::clone));
+        let place = |l: &Link| {
+            let Cause::Place { waited, .. } = l.cause else { return None };
+            let job = &self.all[l.job.0];
+            let curve = curves.clone().and_then(|all| {
+                let machine = self.safe(&job.pool);
+                // says-none: the curves of all machines were made, and this one has none
+                all.iter()
+                    .find(|c| c.machine == machine)
+                    .ok_or_else(|| "none of its jobs has a record that says it".into())
+            });
+            Some(NoPlace {
+                job: l.job.0,
+                busy: curve.and_then(|c| advice::busy_then(c, job.start - waited, job.start)),
+            })
+        };
+        let places: Vec<NoPlace> = chain.links.iter().filter_map(place).collect();
+        Ok(advice::faster(&self.all, self.raw.run.id, &spent, &places, |t| self.work_words(t)))
     }
 
     /// The jobs that ran and keep a record of their programs, and those that keep none.

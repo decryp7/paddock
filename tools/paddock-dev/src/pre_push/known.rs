@@ -28,8 +28,7 @@ use std::path::Path;
 /// record of the landing for its push check; an older record names none.
 pub const STAGE: &str = "approval_stage";
 
-/// The CI workflow whose complete green run counts.
-pub const CI_WORKFLOW: &str = "ci.yml";
+pub use crate::ci_runs::role::CI_WORKFLOW;
 
 /// What proves a commit.
 #[derive(Debug, Clone)]
