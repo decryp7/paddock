@@ -1,0 +1,12 @@
+# What is in the package of Paddock Sample. The fields: crates/paddock-bundle/src/manifest.rs.
+name = "Paddock Sample"
+id = "net.decryptology.paddock.sample"
+program = "paddock-sample"
+publisher = "decryptology.net"
+summary = "Shows every part of the kit"
+category = "developer-tools"
+links = ["paddock-sample"]
+
+[macos]
+icon = "icons/icon.icns"
+least_system = "13.0"

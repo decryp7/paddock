@@ -37,21 +37,26 @@ pub enum Fault {
 pub struct Finding {
     /// The kind.
     pub fault: Fault,
-    /// Where and what.
-    pub text: String,
+    /// Where: a file of the package, with `/`, or its name.
+    pub place: String,
+    /// What is wrong there.
+    pub what: String,
 }
 
 impl Finding {
     /// A finding about `place` in the package.
     pub fn new(fault: Fault, place: &str, what: impl fmt::Display) -> Finding {
-        let text = format!("{place}: {what}");
-        Finding { fault, text }
+        Finding {
+            fault,
+            place: place.to_string(),
+            what: what.to_string(),
+        }
     }
 }
 
 impl fmt::Display for Finding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.text)
+        write!(f, "{}: {}", self.place, self.what)
     }
 }
 
@@ -80,7 +85,7 @@ pub fn app(app: &Path, source: &Source, purpose: Purpose) -> Result<Vec<Finding>
     found.extend(
         whole
             .into_iter()
-            .filter(|f| f.fault != Fault::Extra || !f.text.starts_with(seal)),
+            .filter(|f| f.fault != Fault::Extra || f.place != seal),
     );
 
     if let Some(path) = there.get(macos::ICON) {
