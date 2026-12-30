@@ -1,12 +1,15 @@
 //! What a program does as its last work, whichever way it ends.
 
-use gpui::test_support::start;
+use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{App, AppContext, Context, IntoElement, Render, Result, Task, TestAppContext, Window};
 use paddock_desktop::frame::{Frame, window_options};
-use paddock_desktop::windows::{self, IfNot, LastWork};
+use paddock_desktop::windows::{self, LastWork, Worked};
+use paddock_desktop::{dialogs, layout, save};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 struct Main;
@@ -34,18 +37,24 @@ impl Seen {
 }
 
 /// A program with this last work.
-fn program(cx: &TestAppContext, seen: &Seen, task: impl Fn(&mut App) -> Task<Result<()>> + 'static, stays: bool) -> TestAppContext {
+fn program(cx: &TestAppContext, seen: &Seen, task: impl Fn(&mut App) -> Task<Result<()>> + 'static, must_end: bool) -> TestAppContext {
     let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
     let seen = seen.clone();
     cx.clone().update(|cx| {
         windows::before_end("the agent", cx, move |cx| {
             seen.note("work");
             let told = seen.clone();
-            let tell = move |why: &dyn std::fmt::Display| told.note(format!("not ended: {why}"));
             LastWork {
                 limit: LIMIT,
                 task: task(cx),
-                if_not: stays.then(|| Box::new(move |why, _: &mut App| tell(&why)) as IfNot),
+                must_end,
+                if_stays: Some(Box::new(move |worked, _| {
+                    told.note(match worked {
+                        Worked::Done => "stays, it is done".to_owned(),
+                        Worked::Failed(why) => format!("stays: {why}"),
+                        Worked::TooLate => "stays, it is late".to_owned(),
+                    });
+                })),
             }
         });
     });
@@ -86,8 +95,8 @@ fn one_that_fails_or_never_ends_holds_the_program_only_when_it_wants_to(cx: &mut
     for (stays, waits, why) in [
         (false, false, ""),
         (false, true, ""),
-        (true, false, "not ended: it is busy"),
-        (true, true, "not ended: it didn't end in time"),
+        (true, false, "stays: it is busy"),
+        (true, true, "stays, it is late"),
     ] {
         let seen = Seen::default();
         let cx = if waits {
@@ -164,4 +173,110 @@ fn the_last_window_ends_the_program_as_quit_does(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let all = seen.all();
     assert_eq!(all, if cfg!(target_os = "macos") { vec![] } else { vec!["work"] });
+}
+
+/// The person quits, a window asks, and before the answer the system ends the program.
+#[gpui::test]
+fn it_runs_when_the_system_ends_the_program_while_a_window_asks(cx: &mut TestAppContext) {
+    let seen = Seen::default();
+    let cx = program(cx, &seen, |_| Task::ready(Ok(())), false);
+    cx.clone().update(|cx| {
+        drop(windows::show("main", window_options(), cx, |window, cx| {
+            windows::before_close(window, cx, |_, cx| Some(cx.spawn(async |_| std::future::pending().await)));
+            cx.new(|_| Main)
+        }));
+    });
+    cx.run_until_parked();
+    end(&cx, &seen);
+    assert_eq!(seen.all(), [""; 0]);
+    cx.quit();
+    assert_eq!(seen.all(), ["work"]);
+}
+
+/// The work that an ordinary end has begun is waited for, and not begun again.
+#[gpui::test]
+fn the_system_waits_for_work_that_runs(cx: &mut TestAppContext) {
+    let seen = Seen::default();
+    let done = Arc::new(AtomicBool::new(false));
+    let tell = done.clone();
+    let task = move |cx: &mut App| {
+        let tell = tell.clone();
+        cx.background_spawn(async move {
+            gpui::test_support::many_steps().await;
+            tell.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+    };
+    let cx = program(cx, &seen, task, false);
+    let ended = seen.clone();
+    cx.clone().update(|cx| windows::end(cx, move |_| ended.note("end")));
+    while seen.0.borrow().is_empty() {
+        cx.executor().tick();
+    }
+    cx.quit();
+    assert_eq!((seen.all(), done.load(Ordering::SeqCst)), (vec!["work".to_owned()], true));
+}
+
+/// Work that takes a second of the test's clock.
+fn a_second(cx: &mut App) -> Task<Result<()>> {
+    let second = cx.background_executor().timer(Duration::from_secs(1));
+    cx.background_spawn(async move {
+        second.await;
+        Ok(())
+    })
+}
+
+/// The windows work during the last work. Here the person chooses the place of a file, and it can't be saved there.
+#[gpui::test]
+fn a_file_saved_during_the_last_work_is_waited_for(cx: &mut TestAppContext) {
+    let seen = Seen::default();
+    let cx = program(cx, &seen, a_second, false);
+    cx.clone()
+        .update(|cx| drop(windows::show("main", window_options(), cx, |_, cx| cx.new(|_| Main))));
+    cx.run_until_parked();
+    let main = cx.read(|cx| windows::get("main", cx)).unwrap();
+    let make = || Err(anyhow::anyhow!("the disk is full"));
+    let _saved = cx.clone().update(|cx| save::save(main, "week.md", make, cx));
+    cx.run_until_parked();
+    end(&cx, &seen);
+    cx.simulate_new_path_selection(|folder| Some(folder.join("week.md")));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(seen.all(), ["work"], "the person hasn't read yet that it isn't saved");
+    let said = cx.read(|cx| dialogs::blocking(main.window_id(), cx));
+    Page::new("failure", said.expect("it is said"), &cx).press("escape");
+    cx.run_until_parked();
+    assert_eq!(seen.all(), ["end"]);
+}
+
+/// The person wants to stay after all, and the program can start again what its work has ended.
+#[gpui::test]
+fn a_program_that_stays_after_its_last_work_hears_that(cx: &mut TestAppContext) {
+    let seen = Seen::default();
+    let cx = program(cx, &seen, a_second, false);
+    let folder = paddock_testkit::tempdir();
+    let config = folder.path().join("config");
+    std::fs::create_dir(&config).unwrap();
+    cx.clone().update(|cx| {
+        layout::start_with(Some(config.join("layout.json")), cx);
+        let sizes = layout::Sizes {
+            default: (900.0, 600.0),
+            min: (400.0, 300.0),
+        };
+        drop(layout::show_window("main", sizes, cx, |_, cx| cx.new(|_| Main)));
+    });
+    cx.run_until_parked();
+    let main = cx.read(|cx| windows::get("main", cx)).unwrap();
+    end(&cx, &seen);
+    // Meanwhile the window gets another size, and a file stands in the place of the folder.
+    std::fs::remove_dir_all(&config).unwrap();
+    std::fs::write(&config, "").unwrap();
+    Page::new("main", main, &cx).resize(700.0, 500.0);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let question = cx.read(|cx| dialogs::blocking(main.window_id(), cx));
+    Page::new("question", question.expect("it is asked"), &cx).press("escape");
+    cx.run_until_parked();
+    assert_eq!(seen.all(), ["work", "stays, it is done"]);
 }

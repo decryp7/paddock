@@ -30,6 +30,7 @@ paddock-bundle.workspace = true
 
 [dev-dependencies]
 paddock-bundle.workspace = true
+paddock-env.workspace = true
 paddock-testkit.workspace = true
 
 [[test]]

@@ -1,6 +1,6 @@
 //! The window with the settings.
 
-use super::{AddedPart, Finish, Parts, Started, change, get, values, waiting};
+use super::{AddedPart, OpenPart, Parts, Started, change, get, values, waiting};
 use crate::dialogs::{Choice as Answer, Question, ask};
 use crate::ending::{self, Way};
 use crate::frame::Frame;
@@ -15,7 +15,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::{Contrast, Theme};
 use gpui::{
-    AnyView, AppContext, Context, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    AppContext, Context, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     PathPromptOptions, Render, SharedString, Styled, Subscription, Task, Window, div, px,
 };
 use paddock_settings::{FieldKind, SectionView, SettingField, SettingsError, SettingsOverview};
@@ -67,7 +67,7 @@ impl Row {
 struct OwnPart {
     from: Rc<AddedPart>,
     /// Since the person first saw it.
-    open: Option<(AnyView, Finish)>,
+    open: Option<OpenPart>,
 }
 
 impl OwnPart {
@@ -362,11 +362,20 @@ impl View {
         }))
     }
 
+    /// Stores what was typed, and asks nothing.
+    pub(super) fn take_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The question about a refused value goes with the task; the changes are made.
+        drop(self.finish(window, cx));
+        for part in self.parts.iter().filter_map(|p| p.open.as_ref()) {
+            (part.take_over)(window, cx);
+        }
+    }
+
     /// The same with the parts of the program's own. All of them store what they can, also when one keeps the window open.
     fn finish_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Task<bool>> {
         let own = self.finish(window, cx);
         let parts = self.parts.iter().filter_map(|p| p.open.as_ref());
-        let parts = parts.filter_map(|(_, finish)| finish(window, cx));
+        let parts = parts.filter_map(|part| (part.finish)(window, cx));
         let all: Vec<_> = own.into_iter().chain(parts).collect();
         (!all.is_empty()).then(|| cx.spawn(async move |_, _| futures::future::join_all(all).await.into_iter().all(|may| may)))
     }
@@ -546,7 +555,11 @@ impl View {
                         .children(about.map(|a| div().text_color(t.colors.text_muted).child(a))),
                 )
                 .children(fields.into_iter().map(|f| self.setting(s, f, cx)))
-                .children(parts.into_iter().filter_map(|i| Some(self.parts.get(i)?.open.as_ref()?.0.clone())))
+                .children(
+                    parts
+                        .into_iter()
+                        .filter_map(|i| Some(self.parts.get(i)?.open.as_ref()?.view.clone())),
+                )
         });
         div()
             .max_w(t.layout.form_max)

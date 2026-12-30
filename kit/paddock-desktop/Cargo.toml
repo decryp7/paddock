@@ -34,6 +34,7 @@ paddock-log.workspace = true
 paddock-menu.workspace = true
 paddock-names.workspace = true
 paddock-panels.workspace = true
+paddock-proc.workspace = true
 paddock-service.workspace = true
 paddock-settings.workspace = true
 paddock-startup.workspace = true

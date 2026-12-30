@@ -4,7 +4,7 @@
 //! the main window: it has a name, and showing it again brings it to the front.
 
 use crate::ending::Ending;
-pub use crate::ending::{IfNot, LastWork, before_end, end, quit};
+pub use crate::ending::{IfStays, LastWork, Worked, before_end, end, quit};
 use futures::FutureExt;
 use futures::future::Shared;
 use gpui::text::t;
@@ -173,7 +173,8 @@ pub fn close(name: &str, cx: &mut App) {
 
 /// Lets the window finish before it closes: with its button, through [`ask_to_close`], or when the program ends ([`end`]). `None` closes it
 /// at once. A task first stores what is open or asks the person; with `false` the window stays, and so does the program. When the system ends
-/// the program, nobody waits for the task: whatever must not be lost is stored before `may` returns, or on its way.
+/// the program, nobody waits for the task: whatever must not be lost is stored before `may` returns, or on its way. Once the program's last work
+/// has begun ([`before_end`]) nobody asks again, though the window still works.
 pub fn before_close(window: &Window, cx: &mut App, may: impl Fn(&mut Window, &mut App) -> Option<Task<bool>> + 'static) {
     let may: MayClose = Rc::new(may);
     window.on_window_should_close(cx, {

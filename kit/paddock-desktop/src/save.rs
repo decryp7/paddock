@@ -6,7 +6,7 @@ use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::{Either, Shared, select};
 use gpui::text::t;
-use gpui::{AnyWindowHandle, App, AsyncApp, Global, Result, Task};
+use gpui::{AnyWindowHandle, App, AsyncApp, Global, PathPromptOptions, Result, Task};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -120,6 +120,21 @@ pub fn ask_where(name: &str, cx: &mut App) -> Task<Result<Option<PathBuf>>> {
             cx.update(|cx| layout::store(KEPT, json!({ "folder": folder }), cx));
         }
         Ok(place)
+    })
+}
+
+/// Asks for a folder. `None`: the person chose none. Whoever needs its name as text says so when it has none ([`Path::to_str`]).
+pub fn ask_folder(cx: &mut App) -> Task<Result<Option<PathBuf>>> {
+    let asked = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: None,
+    });
+    cx.spawn(async move |_| {
+        // Nobody answers when the program ends.
+        let Ok(answer) = asked.await else { return Ok(None) };
+        Ok(answer?.and_then(|folders| folders.into_iter().next()))
     })
 }
 
@@ -319,6 +334,33 @@ mod tests {
             }
             drop(writing);
             assert!(end().0.get(), "nothing is on its way any more");
+        }
+
+        /// Nobody can be asked then, and the file is waited for all the same.
+        #[gpui::test]
+        fn the_system_waits_for_a_file_that_is_being_written(cx: &mut gpui::TestAppContext) {
+            let cx = gpui::test_support::start(cx, gpui::theme::Look::new(gpui::theme::Accent::GRAPHITE), |_| {});
+            let there = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let ((writing, written), tell) = (oneshot::channel::<()>(), there.clone());
+            let writes = cx.executor().spawn(async move {
+                gpui::test_support::many_steps().await;
+                tell.store(true, std::sync::atomic::Ordering::SeqCst);
+                drop(writing);
+            });
+            writes.detach();
+            // The person hasn't heard of it yet, so it stays on its way.
+            let (_told, done) = oneshot::channel::<()>();
+            let file = OnItsWay {
+                done: done.shared(),
+                failed: Rc::default(),
+                written: Rc::new(RefCell::new(Some(written.shared()))),
+            };
+            cx.clone().update(|cx| {
+                crate::ending::watch(cx);
+                cx.default_global::<Running>().0.push(file);
+            });
+            cx.quit();
+            assert!(there.load(std::sync::atomic::Ordering::SeqCst));
         }
 
         /// The person is impatient, and saves once more meanwhile.

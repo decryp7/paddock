@@ -2,7 +2,7 @@
 //! of the test, whatever it names.
 
 use crate::Page;
-use futures::FutureExt;
+use crate::app::{DARK, SPEC, begin};
 use gpui::test_support::start;
 use gpui::theme::{Accent, Look};
 use gpui::{AppContext, Context, IntoElement, Render, TestAppContext, Window};
@@ -12,7 +12,7 @@ use paddock_desktop::notices::{self, FakeToaster, SharedOsSettings, SystemClock}
 use paddock_desktop::settings::store::{FieldKind, SectionOwner, SettingField, Settings, SettingsSection};
 use paddock_desktop::updates::{self, Channel, Installer, Installs, Product, UpdateKey, UpdaterConfig};
 use paddock_desktop::windows::LastWork;
-use paddock_desktop::{about, dialogs, settings, windows};
+use paddock_desktop::{about, app, settings, system, windows};
 use paddock_download::{Config, Downloader, Get, HttpConfig, HttpTransport, ProxyMode, Response, Transport, TransportError};
 use paddock_updater::{Package, UpdateError};
 use std::cell::{Cell, RefCell};
@@ -97,6 +97,8 @@ impl Transport for OnlyHere {
 #[derive(Default)]
 struct Notes {
     installed: Mutex<Vec<(String, bool)>>,
+    /// The mark that a program runs, and whether it was there when the installer began.
+    mark: Mutex<Option<(PathBuf, bool)>>,
     fails: AtomicBool,
 }
 
@@ -104,6 +106,9 @@ impl Installer for Notes {
     fn install(&self, package: &Package<'_>, relaunch: bool) -> Result<(), UpdateError> {
         assert_eq!(std::fs::read(package.file).unwrap(), std::fs::read(fixture("update.bin")).unwrap());
         self.installed.lock().unwrap().push((package.version.to_owned(), relaunch));
+        if let Some((mark, seen)) = &mut *self.mark.lock().unwrap() {
+            *seen = mark.exists();
+        }
         if self.fails.load(Ordering::SeqCst) {
             return Err(UpdateError::InstallFailed { detail: "no right".into() });
         }
@@ -366,15 +371,61 @@ fn choose_check(app: &App) {
     app.cx.run_until_parked();
 }
 
-/// The Dock's "Quit", or the end of the session: nobody goes through `windows::quit`. macOS waits for that, the others don't.
+/// The Dock's "Quit", or the end of the session: nobody goes through `windows::quit`. macOS waits for that, the others don't. Work that takes
+/// longer than storing may, and ends within its own limit, keeps no update away. An agent that said it can't end does.
 #[gpui::test]
 fn an_update_for_the_next_quit_is_installed_when_the_system_quits(cx: &mut TestAppContext) {
+    for (fails, takes) in [(false, 0), (false, 3), (false, 6), (true, 0)] {
+        let app = App::new(cx, true);
+        app.ready();
+        app.page.click("updates-on-quit");
+        app.cx.update(|cx| {
+            windows::before_end("the agent", cx, move |cx| LastWork {
+                limit: Duration::from_secs(5),
+                task: cx.background_spawn({
+                    let time = cx.background_executor().timer(Duration::from_secs(takes));
+                    async move {
+                        time.await;
+                        if fails {
+                            Err(std::io::Error::other("it is busy").into())
+                        } else {
+                            Ok(())
+                        }
+                    }
+                }),
+                must_end: true,
+                if_stays: None,
+            });
+        });
+        app.cx.quit();
+        let installed = app.installer.installed.lock().unwrap().len();
+        assert_eq!(
+            installed,
+            usize::from(cfg!(target_os = "macos") && !fails && takes < 5),
+            "fails: {fails}, takes {takes} s"
+        );
+    }
+}
+
+/// An installer may end the program itself. The next start would ask how to go on after a crash.
+#[gpui::test]
+fn an_install_is_no_crash(cx: &mut TestAppContext) {
+    let home = paddock_testkit::tempdir();
     let app = App::new(cx, true);
     app.ready();
-    app.page.click("updates-on-quit");
-    app.cx.quit();
-    let installed = app.installer.installed.lock().unwrap().len();
-    assert_eq!(installed, usize::from(cfg!(target_os = "macos")));
+    let program = begin(&[], home.path()).unwrap().unwrap();
+    let mark = program.dirs.data().join("running.json");
+    app.cx.update(|cx| {
+        let system = system::pretended(DARK, cx);
+        cx.spawn(async move |cx| drop(app::go_on(Ok(program), SPEC, system, |_| Ok(None), |_, _| {}, cx).await))
+            .detach();
+    });
+    app.cx.run_until_parked();
+    assert!(mark.exists());
+    *app.installer.mark.lock().unwrap() = Some((mark, true));
+    app.page.click("updates-restart");
+    app.installed();
+    assert!(!app.installer.mark.lock().unwrap().as_ref().unwrap().1, "the mark is there still");
 }
 
 /// An agent of the program that doesn't end still uses the files that the update would replace.
@@ -389,7 +440,8 @@ fn no_update_while_something_of_the_program_still_runs(cx: &mut TestAppContext) 
             windows::before_end("the agent", cx, |cx| LastWork {
                 limit: Duration::from_secs(5),
                 task: cx.background_spawn(std::future::pending()),
-                if_not: None,
+                must_end: false,
+                if_stays: None,
             });
         });
         let ended = app.restarted.clone();
@@ -429,7 +481,8 @@ fn the_program_ends_its_own_work_before_the_install(cx: &mut TestAppContext) {
                         Ok(())
                     }
                 }),
-                if_not: None,
+                must_end: false,
+                if_stays: None,
             }
         });
     });
@@ -507,46 +560,4 @@ fn a_download_that_fails_behind_another_window_is_told(cx: &mut TestAppContext) 
     app.until("updates-why");
     app.cx.run_until_parked();
     assert!(main.shows("Version 9.9.9 could not be downloaded or installed."));
-}
-
-/// The windows work until the end is there. Here the person chooses the place in the last moment before the install.
-#[gpui::test]
-fn a_file_saved_during_the_install_is_waited_for(cx: &mut TestAppContext) {
-    let app = App::new(cx, true);
-    app.ready();
-    app.page.click("updates-on-quit");
-    let (tell, told) = futures::channel::oneshot::channel::<()>();
-    let make = move || {
-        drop(tell);
-        Err(anyhow::anyhow!("the disk is full"))
-    };
-    let _saved = app
-        .cx
-        .update(|cx| paddock_desktop::save::save(app.page.window(), "week.md", make, cx));
-    app.cx.run_until_parked();
-    let (person, ended, told) = (app.cx.clone(), app.restarted.clone(), told.shared());
-    app.cx.update(|cx| {
-        windows::before_end("the agent", cx, move |cx| {
-            let (person, told) = (person.clone(), told.clone());
-            LastWork {
-                limit: Duration::from_secs(5),
-                task: cx.spawn(async move |_| {
-                    person.simulate_new_path_selection(|folder| Some(folder.join("week.md")));
-                    // Its sender goes when the content is made.
-                    let _ = told.await;
-                    Ok(())
-                }),
-                if_not: None,
-            }
-        });
-        windows::end(cx, move |_| ended.set(true));
-    });
-    assert_eq!(app.installed().len(), 1);
-    app.cx.run_until_parked();
-    // It wasn't saved, and the person reads that.
-    assert!(!app.restarted.get());
-    let said = app.cx.read(|cx| dialogs::blocking(app.page.window().window_id(), cx));
-    Page::new("failure", said.expect("it is said"), &app.cx).press("escape");
-    app.cx.run_until_parked();
-    assert!(app.restarted.get());
 }

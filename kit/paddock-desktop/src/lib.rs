@@ -27,6 +27,7 @@ pub mod save;
 pub mod screens;
 pub mod settings;
 pub mod sidebar;
+pub mod state;
 pub mod system;
 pub mod tray;
 pub mod updates;

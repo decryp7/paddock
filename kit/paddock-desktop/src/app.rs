@@ -109,6 +109,8 @@ pub struct Program {
     pub life: Lifecycle,
     /// Its log. Only a program started with [`run`] has one.
     pub log: Option<LogHandle>,
+    /// The file that a restart starts, when it isn't the one that runs.
+    pub restarts: Option<PathBuf>,
     first: Option<First>,
 }
 
@@ -157,6 +159,7 @@ impl Program {
             open: Open::of(args),
             life,
             log: None,
+            restarts: login::starts_again(),
             first,
         }))
     }
@@ -213,7 +216,7 @@ impl Program {
         cx: &mut App,
     ) -> Result<Option<Showing>> {
         system::start(system, cx);
-        if let Some(file) = login::starts_again() {
+        if let Some(file) = self.restarts.clone() {
             cx.set_restart_path(file);
         }
         let first = self.first.take();
@@ -306,6 +309,10 @@ pub fn run(
     start: impl FnOnce(&mut App) -> Result<Option<Showing>> + 'static,
     open: impl Fn(Open, &mut App) + Clone + 'static,
 ) -> ExitCode {
+    // Before anything is read or made: whoever checks a finished package starts the program so, and no window opens.
+    if let Some(code) = paddock_proc::self_test::handle(spec.id, spec.version, &[]) {
+        return if code == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
     let begun = match begin(&spec) {
         Ok(None) => return ExitCode::SUCCESS,
         Ok(Some(program)) => Ok(program),

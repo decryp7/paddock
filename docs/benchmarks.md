@@ -5789,6 +5789,22 @@ other job ran on Windows; each run started after the one before it had ended.
   15 columns and all rows new was not. Why those are slower is not known; a machine without other work was not measured.
 - **A limit:** the table does not scroll sideways. It leaves out the columns that find no room; the person sees them in a wider window or by hiding others.
 
+## The board of the GPUI kit with 30 widgets (2026-12-30, roadmap 1928)
+
+- **Question:** what does one frame cost when every value is new, and while somebody drags a widget?
+- **Where and how:** as the two above: the same machine and build, the sample's board in a window of 1,600 by 900 pixels in memory, 1,000 frames each, in the
+  thread's processor time, at a load of 82 to 94 on 14 cores; by the clock the medians were the same.
+- **What:** "Every value new" draws the whole board again. "Dragging" moves the pointer with a widget held, one pixel a frame. Of 30 widgets, each with a
+  number and a line of 60 readings, 28 were in view and drawn. The 9 are the sample's own, in several states.
+
+| Widgets | Every value new, median | Slowest 1 % | Dragging, median | Slowest 1 % |
+| --- | --- | --- | --- | --- |
+| 9 | 0.23 ms | from 0.77 ms | 0.34 ms | from 1.2 ms |
+| 30 | 0.97 ms | from 2.2 ms | 1.3 ms | from 4.2 ms |
+
+- **Result:** a screen with 120 pictures a second has 8.3 ms for each. With 30 widgets 99 of 100 frames took about half of it or less, also while
+  dragging. How long the slowest one took was not kept.
+
 ### 2026-12-30: cargo metadata of all workspaces at once (roadmap 1919)
 
 - **Question:** what does reading the Cargo graph cost when the 23 workspaces are asked at the same time and not one after the other?
