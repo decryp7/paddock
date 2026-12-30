@@ -28,6 +28,7 @@ pub mod linux;
 pub mod macos;
 pub mod manifest;
 pub mod packages;
+mod pinned;
 pub mod programs;
 mod ran;
 pub mod stage;

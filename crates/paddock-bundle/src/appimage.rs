@@ -5,11 +5,11 @@
 
 use crate::check::{Fault, Finding, Purpose, made_self_test, purpose_fits, tree};
 use crate::linux::{self, Linux, desktop_file, home, make_links, of, open_folders, take_links};
+use crate::pinned::Pinned;
 use crate::ran;
 use crate::stage::{BundleError, Content, Item, Source, set_rights, unread, unwritten};
 use paddock_proc::{command, self_test};
 use paddock_updater::packaging::Packaging;
-use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -82,36 +82,6 @@ const OF_THE_SYSTEM: [&str; 27] = [
     "libxkbcommon.so.0",
     "libz.so.1",
 ];
-
-/// A file of others that we use as it is.
-struct Pinned {
-    name: &'static str,
-    sha256: &'static str,
-}
-
-impl Pinned {
-    /// Where it lies in `folder`, when it is this very file.
-    fn find(&self, folder: &Path) -> Result<PathBuf, BundleError> {
-        let path = folder.join(self.name);
-        let bytes = std::fs::read(&path).map_err(unread(&path))?;
-        if !self.is(&bytes) {
-            let (path, wanted) = (path.display(), self.sha256);
-            let why = format!(
-                "{path} is not the file that we use. Fetch the one with the SHA-256 {wanted} from the package store."
-            );
-            return Err(BundleError::Refused(why));
-        }
-        Ok(path)
-    }
-
-    fn is(&self, bytes: &[u8]) -> bool {
-        let sum = Sha256::digest(bytes);
-        sum.iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-            == self.sha256
-    }
-}
 
 /// The names and hashes of the four files.
 #[cfg(test)]
@@ -278,6 +248,14 @@ pub fn pack(
     Ok(image)
 }
 
+/// The sources that [`pack`] put beside `image`, and that have to go where it goes.
+pub fn beside(image: &Path) -> Vec<PathBuf> {
+    let sources = SOURCES.iter();
+    sources
+        .map(|source| image.with_file_name(source.name))
+        .collect()
+}
+
 /// Compares the finished `image` with what `bundle.toml` says and starts it, on the system that it is made for. It is unpacked into `into`,
 /// a new folder.
 ///
@@ -298,8 +276,7 @@ pub fn check(
         let what = format!("it has to be called {}", file_name(source));
         found.push(Finding::new(Fault::Changed, &name, what));
     }
-    for wanted in &SOURCES {
-        let path = image.with_file_name(wanted.name);
+    for (wanted, path) in SOURCES.iter().zip(beside(image)) {
         match std::fs::read(&path) {
             Ok(bytes) if wanted.is(&bytes) => {}
             Ok(_) => found.push(Finding::new(
