@@ -14,8 +14,8 @@ fn ex(image: &str, reason: &str) -> StopExclusion {
 #[test]
 fn the_list_is_the_main_binary_and_every_sidecar_without_the_exclusions() {
     let list = stop_images(
-        "dyno-app",
         &s(&[
+            "dyno-app",
             "binaries/dyno-agent",
             "binaries/dyno",
             "binaries/dyno-helper",
@@ -30,17 +30,16 @@ fn the_list_is_the_main_binary_and_every_sidecar_without_the_exclusions() {
 #[test]
 fn a_name_with_exe_or_a_backslash_path_is_taken_as_the_file_name() {
     assert_eq!(
-        stop_images("a", &s(&["bin\\b.exe"]), &[]).unwrap(),
+        stop_images(&s(&["a", "bin\\b.exe"]), &[]).unwrap(),
         s(&["a.exe", "b.exe"])
     );
 }
 
 #[test]
 fn bad_input_is_refused() {
-    assert_eq!(
-        stop_images(" ", &[], &[]),
-        Err(PerMachineError::NoMainBinary)
-    );
+    for none in [s(&[]), s(&[" ", "b"])] {
+        assert_eq!(stop_images(&none, &[]), Err(PerMachineError::NoMainBinary));
+    }
     for bad in [
         "a,b",
         "a\"b",
@@ -54,30 +53,30 @@ fn bad_input_is_refused() {
         "x y/",
         "C:\\",
     ] {
-        let r = stop_images("m", &s(&[bad]), &[]);
+        let r = stop_images(&s(&["m", bad]), &[]);
         assert!(
             matches!(r, Err(PerMachineError::BadName(_))),
             "{bad:?} must be refused, not shortened to a name: {r:?}"
         );
     }
     assert!(matches!(
-        stop_images("a,b", &[], &[]),
+        stop_images(&s(&["a,b"]), &[]),
         Err(PerMachineError::BadName(_))
     ));
     assert!(matches!(
-        stop_images("m", &s(&["x\"y"]), &[]),
+        stop_images(&s(&["m", "x\"y"]), &[]),
         Err(PerMachineError::BadName(_))
     ));
     assert!(matches!(
-        stop_images("-m", &[], &[]),
+        stop_images(&s(&["-m"]), &[]),
         Err(PerMachineError::BadName(_))
     ));
     assert_eq!(
-        stop_images("m", &[], &[ex("m.exe", "  ")]),
+        stop_images(&s(&["m"]), &[ex("m.exe", "  ")]),
         Err(PerMachineError::NoReason("m.exe".into()))
     );
     assert_eq!(
-        stop_images("m", &[], &[ex("gone.exe", "why")]),
+        stop_images(&s(&["m"]), &[ex("gone.exe", "why")]),
         Err(PerMachineError::UnknownExclusion("gone.exe".into()))
     );
     for e in [
@@ -99,42 +98,35 @@ fn the_generated_file_is_a_define_with_a_comma_separated_list() {
 }
 
 #[test]
-fn the_windows_overlay_replaces_the_external_binary_list_like_tauris_merge() {
-    let base = r#"{"mainBinaryName":"app","bundle":{"externalBin":["bin/one","bin/two"]}}"#;
-    let win = r#"{"bundle":{"externalBin":["bin/three"]}}"#;
-    let t = generated_from_config(base, Some(win), None).unwrap();
-    assert!(t.contains("\"app.exe,three.exe\""), "{t}");
-    let t = generated_from_config(base, Some(r#"{"bundle":{}}"#), None).unwrap();
-    assert!(t.contains("\"app.exe,one.exe,two.exe\""), "{t}");
-    let t = generated_from_config(
-        base,
-        None,
-        Some(r#"{"stopExclusions":[{"image":"two.exe","reason":"x"}]}"#),
-    )
+fn the_list_comes_from_the_apps_own_file() {
+    let t = generated_from_config(Some(
+        r#"{"programs":["app","bin/one","bin/two"],"stopExclusions":[{"image":"two.exe","reason":"x"}]}"#,
+    ))
     .unwrap();
     assert!(t.contains("\"app.exe,one.exe\""), "{t}");
-    assert!(matches!(
-        generated_from_config("{", None, None),
-        Err(PerMachineError::Json { .. })
-    ));
-    assert!(matches!(
-        generated_from_config(base, None, Some("{\"bogus\":1}")),
-        Err(PerMachineError::Json { .. })
-    ));
-    assert_eq!(
-        generated_from_config("{}", None, None),
-        Err(PerMachineError::NoMainBinary)
-    );
+    for broken in ["{", r#"{"bogus":1}"#] {
+        assert!(matches!(
+            generated_from_config(Some(broken)),
+            Err(PerMachineError::Json { .. })
+        ));
+    }
+    for none in [None, Some("{}")] {
+        assert_eq!(
+            generated_from_config(none),
+            Err(PerMachineError::NoMainBinary)
+        );
+    }
+}
+
+fn per_machine(programs: &str) -> String {
+    format!(
+        r#"{{"programs":{programs},"survivesForcedEnd":[{{"image":"x.exe","why":"a"}},{{"image":"y.exe","why":"b"}},{{"image":"z.exe","why":"c"}}]}}"#
+    )
 }
 
 fn app(tmp: &Path) -> (PathBuf, PathBuf) {
     let src = tmp.join("apps/x/app/src-tauri");
     std::fs::create_dir_all(src.join("windows")).unwrap();
-    std::fs::write(
-        src.join("tauri.conf.json"),
-        r#"{"mainBinaryName":"x","bundle":{"externalBin":["b/y"]}}"#,
-    )
-    .unwrap();
     std::fs::write(
         src.join("windows/installer-hooks.nsh"),
         "!include \"paddock-per-machine.nsh\"\n",
@@ -142,7 +134,7 @@ fn app(tmp: &Path) -> (PathBuf, PathBuf) {
     .unwrap();
     std::fs::write(
         src.join("windows/per-machine.json"),
-        r#"{"survivesForcedEnd":[{"image":"x.exe","why":"a"},{"image":"y.exe","why":"b"},{"image":"z.exe","why":"c"}]}"#,
+        per_machine(r#"["x","b/y"]"#),
     )
     .unwrap();
     let inc = tmp.join("canonical.nsh");
@@ -179,10 +171,10 @@ fn an_adopting_app_is_found_checked_and_regenerated() {
     )
     .unwrap();
     assert!(check_app(&src, &inc).is_empty());
-    // A new sidecar makes the generated list stale until it is regenerated.
+    // A new program makes the generated list stale until it is regenerated.
     std::fs::write(
-        src.join("tauri.conf.json"),
-        r#"{"mainBinaryName":"x","bundle":{"externalBin":["b/y","b/z"]}}"#,
+        src.join("windows/per-machine.json"),
+        per_machine(r#"["x","b/y","b/z"]"#),
     )
     .unwrap();
     assert_eq!(check_app(&src, &inc).len(), 1);
@@ -201,20 +193,24 @@ fn an_adopting_app_is_found_checked_and_regenerated() {
     std::fs::write(src.join("windows/paddock-per-machine.nsh"), "edited\n").unwrap();
     assert_eq!(check_app(&src, &inc).len(), 1);
     // A broken configuration is reported, not panicked on.
-    std::fs::write(src.join("tauri.conf.json"), "{").unwrap();
+    std::fs::write(src.join("windows/per-machine.json"), "{").unwrap();
     let broken = check_app(&src, &inc);
     assert!(
-        broken[0].contains("not valid JSON") && broken[0].contains("tauri.conf.json"),
+        broken[0].contains("not valid JSON") && broken[0].contains("per-machine.json"),
         "names the file: {broken:?}"
     );
-    let err = generated_from_config("{", None, None).unwrap_err();
+    let err = generated_from_config(Some("{")).unwrap_err();
     assert!(
         std::error::Error::source(&err).is_some(),
         "keeps its cause: {err:?}"
     );
     assert!(write_app(&src, &inc).is_err());
     std::fs::remove_file(&inc).unwrap();
-    std::fs::write(src.join("tauri.conf.json"), r#"{"mainBinaryName":"x"}"#).unwrap();
+    std::fs::write(
+        src.join("windows/per-machine.json"),
+        per_machine(r#"["x"]"#),
+    )
+    .unwrap();
     assert!(write_app(&src, &inc).is_err());
 }
 
@@ -223,16 +219,17 @@ fn an_adopting_app_is_found_checked_and_regenerated() {
 fn a_file_that_cannot_be_read_is_told_and_never_taken_for_missing() {
     let tmp = tempfile::tempdir().unwrap();
     let (src, inc) = app(tmp.path());
-    let overlay = src.join("tauri.windows.conf.json");
-    std::fs::create_dir(&overlay).unwrap();
+    let config = src.join("windows/per-machine.json");
+    std::fs::remove_file(&config).unwrap();
+    std::fs::create_dir(&config).unwrap();
     let stale = check_app(&src, &inc);
     assert!(
-        stale.len() == 1 && stale[0].contains("tauri.windows.conf.json cannot be read"),
+        stale.len() == 1 && stale[0].contains("per-machine.json cannot be read"),
         "{stale:?}"
     );
     assert!(
         write_app(&src, &inc).is_err(),
-        "no list is written from half of the configuration"
+        "no list is written from a configuration nobody could read"
     );
     let hooks = src.join("windows/installer-hooks.nsh");
     std::fs::remove_file(&hooks).unwrap();

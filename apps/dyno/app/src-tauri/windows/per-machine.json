@@ -1,5 +1,6 @@
 {
-  "$comment": "Per-machine installer facts for Dyno (family ADR 0053 section 2.1 and 3). stopExclusions: programs of the bundle that stop-all must not end, each with a reason. survivesForcedEnd: the adoption's statement that every program in the stop list survives a forced end without losing more than its last unfinished write; each entry names what was checked.",
+  "$comment": "Per-machine installer facts for Dyno (family ADR 0053 section 2.1 and 3). programs: every program that the installer installs, the app's own first. stopExclusions: programs of the bundle that stop-all must not end, each with a reason. survivesForcedEnd: the adoption's statement that every program in the stop list survives a forced end without losing more than its last unfinished write; each entry names what was checked.",
+  "programs": ["dyno-app", "dyno-agent", "dyno", "dyno-helper", "dyno-bench", "dyno-bench-gpu"],
   "stopExclusions": [
     {
       "image": "dyno-helper.exe",
