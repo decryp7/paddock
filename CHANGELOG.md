@@ -4,6 +4,10 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The old Dyno's start entry is no longer looked for (roadmap 937)
+
+- `paddock-service` (breaking): `login::LegacyLaunchAgent` and `login::LegacyPlist` are gone. Only the web version of Dyno used them, and the new Dyno changes nothing of it.
+
 ### Updates without Tauri on macOS and Linux (roadmap 1928)
 
 - `paddock-updater`: `place::installs` finds out how the running app was packaged and gives its installer: the app folder of macOS and the AppImage without an administrator, a
