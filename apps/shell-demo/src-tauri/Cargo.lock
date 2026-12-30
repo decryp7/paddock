@@ -3430,6 +3430,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tauri",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
