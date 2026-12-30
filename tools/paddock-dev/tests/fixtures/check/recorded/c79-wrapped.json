@@ -6,15 +6,15 @@
  "findings": [
   {
    "check": "C79",
-   "severity": "warn",
+   "severity": "error",
    "rule": 53,
-   "file": "src/main.rs",
+   "file": "b/src/main.rs",
    "line": 1,
-   "message": "does not call the orphan guardian yet (Debrief app: adopts in 1.2)",
-   "fix": "Call `paddock_proc::guardian::run_if_requested();` first thing in `main` (ADR 0076 amendment 2026-11-09)."
+   "message": "`main` is async or wrapped by an attribute (`#[tokio::main]`, `#[async_std::main]`): a runtime starts before its first statement, so the orphan guardian cannot be called first",
+   "fix": "Write a plain `fn main` that calls `paddock_proc::guardian::run_if_requested();` first, then builds the runtime and runs the async body on it."
   }
  ],
  "waived": [],
- "errors": 0,
- "warnings": 1
+ "errors": 1,
+ "warnings": 0
 }
