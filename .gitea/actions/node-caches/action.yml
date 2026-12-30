@@ -1,18 +1,10 @@
 name: node-caches
-description: "On a tag (refs/tags/) the Linux Actions-cache steps restore and save nothing and the job summary says so (rule 78, ADR 0085 section 4: a tag reads no cache a branch run wrote and writes none a branch run could read); the guard is here, so no caller needs its own. Skips both Actions-cache steps when the job's probe (dev-tool-cache, the first step here) found the cache service not answering. Keeps npm's download cache and the Angular build cache between runs: on a host runner in the job slot's own kept folders (job-isolation: npm-<slot> and angular/<name>-<slot>); in a Linux container in the job's own folders under RUNNER_TEMP, filled and kept through actions/cache (the runners' RustFS S3): npm keyed by OS, Node and the lockfile with restore-keys, Angular by the lockfile (which holds the Angular version) and the app's sources, falling back to the same lockfile's older entry (content-addressed, so partial is safe). No folder of the shared /sccache mount is used (ADR 0111). The job summary gets each cache's key, exact hit, partial hit or miss, and the save (pending: it runs in actions/cache's post step, whose log says if it failed)."
-inputs:
-  angular-dir:
-    description: "The Angular workspace whose .angular/cache is kept (relative to the checkout); empty keeps only the npm cache."
-    default: ui
-  name:
-    description: "The Angular cache's folder: one per job (and per matrix shard; on a host the job's slot is appended), because two builds must not write one cache at once."
-    default: ${{ github.job }}
+description: "On a tag (refs/tags/) the Linux Actions-cache step restores and saves nothing and the job summary says so (rule 78, ADR 0085 section 4: a tag reads no cache a branch run wrote and writes none a branch run could read); the guard is here, so no caller needs its own. Skips the Actions-cache step when the job's probe (dev-tool-cache, the first step here) found the cache service not answering. Keeps npm's download cache between runs: on a host runner in the job slot's own kept folder (job-isolation: npm-<slot>); in a Linux container in the job's own folder under RUNNER_TEMP, filled and kept through actions/cache (the runners' RustFS S3), keyed by OS, Node and the lockfile with restore-keys. No folder of the shared /sccache mount is used (ADR 0111). The job summary gets the cache's key, exact hit, partial hit or miss, and the save (pending: it runs in actions/cache's post step, whose log says if it failed)."
 runs:
   using: composite
   steps:
-    # One guard for every caller (ER-22): a tag restores and saves nothing from or to the Actions cache (the steps below), and the kit step
-    # (`dev ci node-caches`) gives a tag a fresh npm folder and no kept Angular link on every OS, so a host leg
-    # never reads the slot folders that branch runs fill.
+    # One guard for every caller (ER-22): a tag restores and saves nothing from or to the Actions cache (the step below), and the kit step
+    # (`dev ci node-caches`) gives a tag a fresh npm folder on every OS, so a host leg never reads the slot folder that branch runs fill.
     - name: Cache guard (tag)
       id: guard
       shell: bash
@@ -26,13 +18,10 @@ runs:
     # The first ./dev call of this action is the next step (`dev ci node-caches`): the tool cache comes before it (ADR 0115).
     - name: ./dev tool cache
       uses: ./.gitea/actions/dev-tool-cache
-    - name: npm and Angular caches
+    - name: npm cache
       shell: bash
-      env:
-        ANGULAR_DIR: ${{ inputs.angular-dir }}
-        NAME: ${{ inputs.name }}
-      run: bash "${{ github.action_path }}/../../../dev" ci node-caches --angular-dir "$ANGULAR_DIR" --name "$NAME"
-    # Linux containers only (a host keeps its slot's folders): the folders node-caches made are filled from, and saved to, the Actions
+      run: bash "${{ github.action_path }}/../../../dev" ci node-caches
+    # Linux containers only (a host keeps its slot's folder): the folder node-caches made is filled from, and saved to, the Actions
     # cache. The save is actions/cache's post step at the end of the job and only for a miss on a green job.
     - name: Node version for the cache key
       id: node
@@ -51,17 +40,6 @@ runs:
         key: npm-v1-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.node.outputs.version }}-${{ hashFiles('package-lock.json') }}
         restore-keys: |
           npm-v1-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.node.outputs.version }}-
-    - name: Angular build cache
-      id: angular-cache
-      if: runner.os == 'Linux' && inputs.angular-dir != '' && env.PADDOCK_ACTIONS_CACHE_DOWN != '1' && steps.guard.outputs.tag != 'true'
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-      with:
-        path: ${{ runner.temp }}/node-caches/angular
-        # The lockfile pins the Angular version; the sources are what the cache was built from. Angular's cache is content-addressed, so a
-        # partial restore from the same job and lockfile is safe: it only misses the entries whose sources changed.
-        key: ng-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ hashFiles('package-lock.json') }}-${{ hashFiles(format('{0}/projects/**', inputs.angular-dir), format('{0}/src/**', inputs.angular-dir), format('{0}/angular.json', inputs.angular-dir)) }}
-        restore-keys: |
-          ng-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.name }}-${{ hashFiles('package-lock.json') }}-
     - name: Cache summary
       if: always() && runner.os == 'Linux' && steps.guard.outputs.tag != 'true'
       shell: bash
@@ -69,15 +47,8 @@ runs:
         NPM_KEY: ${{ steps.npm-cache.outputs.cache-primary-key }}
         NPM_HIT: ${{ steps.npm-cache.outputs.cache-hit }}
         NPM_MATCHED: ${{ steps.npm-cache.outputs.cache-matched-key }}
-        NG_KEY: ${{ steps.angular-cache.outputs.cache-primary-key }}
-        NG_HIT: ${{ steps.angular-cache.outputs.cache-hit }}
-        NG_MATCHED: ${{ steps.angular-cache.outputs.cache-matched-key }}
-        NG_DIR: ${{ inputs.angular-dir }}
       run: |
         # One reader of the cache steps' outputs (ADR 0115): exact, partial or miss from cache-hit and cache-matched-key. The save is
         # actions/cache's post step at the end of the job, so it is reported as pending; `ci cache-audit` reads whether the key got saved.
         r="${{ github.action_path }}/../../../conformance/ci/cache-report.sh"
-        {
-          bash "$r" line npm "$NPM_KEY" "$NPM_HIT" "$NPM_MATCHED" pending
-          if [ -n "$NG_KEY$NG_DIR" ]; then bash "$r" line Angular "$NG_KEY" "$NG_HIT" "$NG_MATCHED" pending; fi
-        }
+        bash "$r" line npm "$NPM_KEY" "$NPM_HIT" "$NPM_MATCHED" pending

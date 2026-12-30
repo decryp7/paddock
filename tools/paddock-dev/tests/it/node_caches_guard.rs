@@ -2,7 +2,7 @@
 //! ci.yml runs on `v*` tags, so a caller's job of any workflow with a tag trigger reaches the action. Held by reading the YAML:
 //! - every Actions-cache step of the action (`actions/cache`, `actions/cache/restore`) is guarded by the tag guard step's output;
 //! - the guard step exists, comes first, and reads `github.ref`;
-//! - no other workflow or action keeps npm or Angular caches through `actions/cache` on its own (it would need its own guard);
+//! - no other workflow or action keeps npm's cache through `actions/cache` on its own (it would need its own guard);
 //! - every input a workflow passes to a local action is one the action declares (a typo'd `node-caches:` would silently do nothing).
 //!
 //! Each check has a red proof: the same function run on a planted text that breaks it.
@@ -56,7 +56,7 @@ fn every_actions_cache_step_of_node_caches_is_behind_the_tag_guard() {
         .iter()
         .filter(|s| s["uses"].as_str().is_some_and(|u| u.starts_with("actions/cache")))
         .count();
-    assert!(cache_steps >= 2, "the scan saw {cache_steps} cache steps: it is broken");
+    assert!(cache_steps >= 1, "the scan saw {cache_steps} cache steps: it is broken");
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn the_guard_check_goes_red_on_a_step_a_tag_could_reach() {
 }
 
 #[test]
-fn no_other_file_keeps_npm_or_angular_caches_through_actions_cache_on_its_own() {
+fn no_other_file_keeps_npms_cache_through_actions_cache_on_its_own() {
     let mut bad = Vec::new();
     let (mut scanned, mut cache_steps_seen) = (0, 0);
     for (name, text) in ci_files::yaml_below(&root().join(".gitea")).unwrap() {
@@ -90,7 +90,7 @@ fn no_other_file_keeps_npm_or_angular_caches_through_actions_cache_on_its_own() 
     }
     assert!(
         bad.is_empty(),
-        "use ./.gitea/actions/node-caches (it holds the tag guard) instead of actions/cache for npm or Angular: {bad:?}"
+        "use ./.gitea/actions/node-caches (it holds the tag guard) instead of actions/cache for npm: {bad:?}"
     );
     // Read-count control: a moved folder must not turn the scan into a pass over nothing.
     assert!(scanned >= 30, "the scan read only {scanned} files below .gitea: it is broken");
@@ -100,7 +100,7 @@ fn no_other_file_keeps_npm_or_angular_caches_through_actions_cache_on_its_own() 
     );
 }
 
-/// A step that uses `actions/cache` with a path naming npm's or Angular's cache.
+/// A step that uses `actions/cache` with a path naming npm's cache.
 fn keeps_node_cache(text: &str) -> bool {
     let doc = &YamlLoader::load_from_str(text).unwrap()[0];
     let mut all: Vec<Yaml> = steps(text);
@@ -113,7 +113,7 @@ fn keeps_node_cache(text: &str) -> bool {
         s["uses"].as_str().is_some_and(|u| u.starts_with("actions/cache"))
             && s["with"]["path"]
                 .as_str()
-                .is_some_and(|p| p.contains("npm") || p.contains(".angular"))
+                .is_some_and(|p| p.contains("npm"))
     })
 }
 
@@ -191,56 +191,40 @@ fn the_check_for_a_mistyped_input_goes_red_on_a_planted_one() {
     assert_eq!(undeclared(planted, "jobs"), [("node-caches".to_string(), "node-cache".to_string())]);
 }
 
-/// The real command, on a tag and on a branch, over a workspace whose Angular cache is a link a branch run left.
+/// The real command, on a tag and on a branch: what it answered, and the variables it set.
 #[cfg(unix)]
-fn run_node_caches(git_ref: &str) -> (std::process::Output, PathBuf, PathBuf, String, impl Sized) {
+fn run_node_caches(git_ref: &str) -> (std::process::Output, String) {
     let guard = paddock_testkit::canonical_tempdir();
-    let d = guard.path().to_path_buf();
-    let (ws, kept, temp, env_file) = (d.join("ws"), d.join("kept-angular"), d.join("tmp"), d.join("github-env"));
-    std::fs::create_dir_all(ws.join("ui/.angular")).unwrap();
-    std::fs::create_dir_all(&kept).unwrap();
+    let (temp, env_file) = (guard.path().join("tmp"), guard.path().join("github-env"));
     std::fs::create_dir_all(&temp).unwrap();
-    std::os::unix::fs::symlink(&kept, ws.join("ui/.angular/cache")).unwrap();
     let out = crate::dev_bin::command()
-        .args(["ci", "node-caches", "--angular-dir", "ui", "--name", "x"])
+        .args(["ci", "node-caches"])
         .env("RUNNER_OS", "Linux")
         .env("GITHUB_REF", git_ref)
-        .env("GITHUB_WORKSPACE", &ws)
         .env("RUNNER_TEMP", &temp)
         .env("GITHUB_ENV", &env_file)
         .env("GITHUB_RUN_ID", "5")
         .output()
         .unwrap();
-    let written = std::fs::read_to_string(&env_file).unwrap_or_default();
-    (out, ws, kept, written, guard)
+    let written = std::fs::read_to_string(&env_file).unwrap();
+    (out, written)
 }
 
 #[test]
 #[cfg(unix)]
-fn on_a_tag_the_kit_step_reads_no_kept_cache_whatever_the_os_and_a_branch_does() {
-    let (out, ws, kept, written, _d) = run_node_caches("refs/tags/debrief-v1.0.0");
+fn on_a_tag_the_kit_step_reads_no_kept_cache_and_on_a_branch_it_does() {
+    let (out, written) = run_node_caches("refs/tags/debrief-v1.0.0");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(written.contains("npm-cache-tag-5"), "{written}");
-    assert!(
-        std::fs::symlink_metadata(ws.join("ui/.angular/cache")).is_err(),
-        "the kept link is removed"
-    );
-    assert!(paddock_testkit::path::is_dir(&kept), "what the link pointed at is never touched");
-    // Red proof: the same command on a branch keeps the slot's folders and (re)links the Angular cache, so this test sees the difference.
-    let (out, ws, _, written, _e) = run_node_caches("refs/heads/topic");
+    // The same command on a branch names the folder that is kept, so this test sees the difference.
+    let (out, written) = run_node_caches("refs/heads/topic");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(!written.contains("npm-cache-tag"), "{written}");
-    assert!(
-        std::fs::symlink_metadata(ws.join("ui/.angular/cache"))
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
+    assert!(written.contains("node-caches/npm") && !written.contains("npm-cache-tag"), "{written}");
 }
 
-/// What names a kept node cache of a host slot that branch runs fill (npm's download cache and the Angular build cache; rule 78: a tag
-/// reads none of them). Not every kept folder: `target` and `browser` are other kinds (a follow-up).
-const KEPT_NODE_CACHE_FOLDERS: [&str; 2] = ["isolation path npm", "isolation path angular"];
+/// What names a kept node cache of a host slot that branch runs fill (npm's download cache; rule 78: a tag
+/// reads none of it). Not every kept folder: `target` and `browser` are other kinds (a follow-up).
+const KEPT_NODE_CACHE_FOLDER: &str = "isolation path npm";
 
 /// The steps of every job of a workflow with a tag trigger (or a reusable one, which a tag's workflow calls) that name a kept node cache folder
 /// and have no `if` that turns them off on a tag: `(job, step name)`, and how many steps named one at all (the read count).
@@ -253,7 +237,7 @@ fn kept_folder_steps_a_tag_can_run(text: &str) -> (Vec<(String, String)>, usize,
         for (id, job) in jobs {
             for step in job["steps"].as_vec().cloned().unwrap_or_default() {
                 let run = step["run"].as_str().unwrap_or("");
-                if !KEPT_NODE_CACHE_FOLDERS.iter().any(|k| run.contains(k)) {
+                if !run.contains(KEPT_NODE_CACHE_FOLDER) {
                     continue;
                 }
                 seen += 1;

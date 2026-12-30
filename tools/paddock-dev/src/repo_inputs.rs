@@ -33,7 +33,7 @@
 //! gitleaks = ["conformance"]     # read by `ci_jobs`; the job model derives the rest from the workflow
 //!
 //! [hash]                         # what an input hash reads besides a node's files (ADR 0117 §5)
-//! runner_configs = ["**/.config/nextest.toml", "**/vitest.config.*", "**/playwright.config.*"]
+//! runner_configs = ["**/.config/nextest.toml", "**/playwright.config.*"]
 //! contracts = ["paddock.ci.json"]
 //! image_files = ["ci-image/VERSION"]
 //!

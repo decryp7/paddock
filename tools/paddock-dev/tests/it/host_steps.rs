@@ -538,11 +538,10 @@ fn stable_workspace_gives_a_concurrent_slot_its_own_folder_and_leaves_the_first_
 
 // ---- node-caches ----
 
-fn node_caches(os: &'static str, angular: &'static str, extra: Vec<(&'static str, String)>) -> Step {
+fn node_caches(os: &'static str, extra: Vec<(&'static str, String)>) -> Step {
     let mut env = vec![
         ("RUNNER_OS", os.to_string()),
         ("PADDOCK_CI_SLOT", "s1".into()),
-        ("GITHUB_WORKSPACE", "<ROOT>/ws".into()),
         ("RUNNER_TEMP", "<ROOT>/job-temp".into()),
         // The runner's old shared mount: it exists in one case and is never written (ADR 0111).
         ("PADDOCK_CI_MOUNT", "<ROOT>/no-mount".into()),
@@ -551,71 +550,27 @@ fn node_caches(os: &'static str, angular: &'static str, extra: Vec<(&'static str
     Step {
         // No shell twin any more (670): the answers are the recorded files of `tests/golden/host-steps`.
         shell: vec![],
-        rust: if angular.is_empty() {
-            vec!["node-caches", "--name", "e2e-1"]
-        } else {
-            vec!["node-caches", "--angular-dir", "ui", "--name", "e2e-1"]
-        },
+        rust: vec!["node-caches"],
         env,
         cwd: None,
     }
 }
 
-fn with_stale_angular(fx: &Fx) {
-    fx.write("ws/ui/.angular/cache/stale", "");
-}
-
 #[test]
-fn node_caches_keeps_npm_and_the_angular_cache_in_the_slots_folders_on_a_host() {
-    let seen = same(&with_stale_angular, &node_caches("macOS", "ui", vec![]));
+fn node_caches_keeps_npm_in_the_slots_folder_on_a_host() {
+    let seen = same(&|_| {}, &node_caches("macOS", vec![]));
     assert!(
         seen.github_env.starts_with("npm_config_cache=<ROOT>/home/.paddock-ci/npm-s1"),
         "{seen:?}"
     );
-    assert!(
-        seen.tree
-            .contains(&"l ws/ui/.angular/cache -> <ROOT>/home/.paddock-ci/angular/e2e-1-s1".to_string()),
-        "{:?}",
-        seen.tree
-    );
-    same(&with_stale_angular, &node_caches("macOS", "", vec![]));
-}
-
-/// A host job's tree is the kept clone (`PADDOCK_WORKSPACE`); the work folder (`GITHUB_WORKSPACE`) is only the bootstrap checkout on
-/// Windows. The Angular cache is linked inside the kept clone. (Moved from a JS test that read the shell's text.)
-#[test]
-fn node_caches_links_the_angular_cache_inside_the_kept_clone_not_the_bootstrap_folder() {
-    let seen = same(
-        &|fx| fx.write("kept/ui/.angular/cache/stale", ""),
-        &node_caches("macOS", "ui", vec![("PADDOCK_WORKSPACE", "<ROOT>/kept".into())]),
-    );
-    assert!(
-        seen.tree
-            .contains(&"l kept/ui/.angular/cache -> <ROOT>/home/.paddock-ci/angular/e2e-1-s1".to_string()),
-        "{:?}",
-        seen.tree
-    );
-    assert!(!seen.tree.iter().any(|l| l.starts_with("l ws/ui/.angular")), "{:?}", seen.tree);
 }
 
 #[test]
 fn node_caches_in_a_container_are_the_jobs_own_folders_and_the_mount_is_never_written() {
-    let seen = same(
-        &|fx| {
-            with_stale_angular(fx);
-            std::fs::create_dir_all(fx.p("no-mount")).unwrap();
-        },
-        &node_caches("Linux", "ui", vec![]),
-    );
+    let seen = same(&|fx| std::fs::create_dir_all(fx.p("no-mount")).unwrap(), &node_caches("Linux", vec![]));
     assert!(
         seen.github_env.contains("npm_config_cache=<ROOT>/job-temp/node-caches/npm"),
         "{seen:?}"
-    );
-    assert!(
-        seen.tree
-            .contains(&"l ws/ui/.angular/cache -> <ROOT>/job-temp/node-caches/angular".to_string()),
-        "{:?}",
-        seen.tree
     );
     assert!(
         !seen.tree.iter().any(|l| l.contains("no-mount/")),
@@ -624,47 +579,18 @@ fn node_caches_in_a_container_are_the_jobs_own_folders_and_the_mount_is_never_wr
     );
 }
 
-/// A tag run (rule 78, ADR 0085 section 4): a fresh npm folder and no kept Angular link, on every OS, starting from what a branch run left (a link to a kept folder, or a folder).
-fn tag_run(os: &'static str) -> Step {
-    node_caches(
-        os,
-        "ui",
-        vec![("GITHUB_REF", "refs/tags/debrief-v1.0.0".into()), ("GITHUB_RUN_ID", "77".into())],
-    )
-}
-
-fn with_kept_angular_link(fx: &Fx) {
-    std::fs::create_dir_all(fx.p("kept-angular")).unwrap();
-    std::fs::write(fx.p("kept-angular/entry"), "kept").unwrap();
-    std::fs::create_dir_all(fx.p("ws/ui/.angular")).unwrap();
-    std::os::unix::fs::symlink(fx.p("kept-angular"), fx.p("ws/ui/.angular/cache")).unwrap();
-}
-
+/// A tag run (rule 78, ADR 0085 section 4): a fresh npm folder on every OS.
 #[test]
-fn a_tag_run_of_node_caches_reads_no_kept_cache_on_either_side_and_either_os() {
+fn a_tag_run_of_node_caches_reads_no_kept_cache_on_either_os() {
     for os in ["macOS", "Linux"] {
-        for (what, setup) in [
-            ("a kept link", &with_kept_angular_link as &(dyn Fn(&Fx) + Sync)),
-            ("a kept folder", &with_stale_angular as &(dyn Fn(&Fx) + Sync)),
-        ] {
-            let seen = same(setup, &tag_run(os));
-            assert_eq!(seen.code, 0, "{os} {what}: {seen:?}");
-            assert!(
-                seen.github_env.contains("npm_config_cache=<ROOT>/job-temp/npm-cache-tag-77"),
-                "{os} {what}: {seen:?}"
-            );
-            assert!(!seen.github_env.contains(".paddock-ci"), "{os} {what}: no slot folder: {seen:?}");
-            assert!(
-                !seen.tree.iter().any(|l| l.contains("ws/ui/.angular/cache")),
-                "{os} {what}: the kept Angular cache is gone from the workspace: {:?}",
-                seen.tree
-            );
-            assert!(
-                !seen.tree.iter().any(|l| l.starts_with("l ")),
-                "{os} {what}: nothing is linked on a tag: {:?}",
-                seen.tree
-            );
-        }
+        let tag = vec![("GITHUB_REF", "refs/tags/debrief-v1.0.0".into()), ("GITHUB_RUN_ID", "77".into())];
+        let seen = same(&|_| {}, &node_caches(os, tag));
+        assert_eq!(seen.code, 0, "{os}: {seen:?}");
+        assert!(
+            seen.github_env.contains("npm_config_cache=<ROOT>/job-temp/npm-cache-tag-77"),
+            "{os}: {seen:?}"
+        );
+        assert!(!seen.github_env.contains(".paddock-ci"), "{os}: no slot folder: {seen:?}");
     }
 }
 

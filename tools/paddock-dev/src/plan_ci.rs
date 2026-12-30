@@ -322,14 +322,6 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
                 json!(if linux { String::new() } else { join("hostRustChecks", "\n") }),
             );
             leg.insert("ui_checks".into(), json!(if linux { join("ui", "\n") } else { String::new() }));
-            leg.insert(
-                "angular_dir".into(),
-                json!(if linux && truthy(app.get("angularDir")) {
-                    join_normalized(&dir, &text(app, "angularDir")).unwrap_or_default()
-                } else {
-                    String::new()
-                }),
-            );
             leg.insert("last_packages".into(), json!(join("lastPackages", " ")));
             leg.insert("windows_clippy".into(), flag(truthy(app.get("windowsClippy"))));
             leg.insert("notices".into(), flag(linux && truthy(app.get("notices")) && (rust || ui)));
@@ -986,7 +978,7 @@ mod tests {
         let g = graph_with(
             vec![(
                 "x",
-                json!({"cargo": ".", "os": [LINUX, "windows-latest", "macos-latest"], "prepare": ["p"], "ui": ["ng build"], "angularDir": "app", "display": true, "testBrowser": {"envPrefix": "DEMO", "catalogue": "c.toml", "noSandboxOnLinux": true}}),
+                json!({"cargo": ".", "os": [LINUX, "windows-latest", "macos-latest"], "prepare": ["p"], "ui": ["ng build"], "display": true, "testBrowser": {"envPrefix": "DEMO", "catalogue": "c.toml", "noSandboxOnLinux": true}}),
             )],
             Graph::new(),
         );
@@ -1003,8 +995,7 @@ mod tests {
                         "test_browser_no_sandbox",
                         "display",
                         "prepare",
-                        "ui_checks",
-                        "angular_dir"
+                        "ui_checks"
                     ]
                 ))
                 .collect::<Vec<_>>(),

@@ -44,9 +44,9 @@ fn every_nextest_ci_profile_writes_junit() {
 }
 
 // The reach of the search that finds these reports (`ci_runs::results_find`): a Cargo workspace's `target` within `TARGET_DEPTH` folders of
-// the checkout root and an Angular project's `.angular` within `ANGULAR_DEPTH`. A new app layout that goes deeper would lose its reports
-// without a word (the job would read as "no tests"), so these tests say so.
-use paddock_dev::ci_runs::results_find::{ANGULAR_DEPTH, TARGET_DEPTH};
+// the checkout root. A new app layout that goes deeper would lose its reports without a word (the job would read as "no tests"), so this
+// test says so.
+use paddock_dev::ci_runs::results_find::TARGET_DEPTH;
 use serde_json::Value;
 
 fn root() -> PathBuf {
@@ -58,7 +58,7 @@ fn depth(folder: &str) -> usize {
     folder.split('/').filter(|c| !c.is_empty() && *c != ".").count()
 }
 
-/// The folders whose child (`target`, `.angular`) would lie deeper than `max`.
+/// The folders whose child `target` would lie deeper than `max`.
 fn too_deep(folders: &[String], max: usize) -> Vec<String> {
     folders.iter().filter(|f| depth(f) + 1 > max).cloned().collect()
 }
@@ -85,16 +85,6 @@ fn cargo_workspaces() -> Vec<String> {
         .collect()
 }
 
-/// The folder of every `angular.json` among `files`, less the tests' fixtures and the shared preset.
-fn angular_folders(files: &[String]) -> Vec<String> {
-    files
-        .iter()
-        .filter(|f| !f.contains("/tests/") && f.ends_with("/angular.json") || *f == "angular.json")
-        .map(|f| f.trim_end_matches("angular.json").trim_end_matches('/').to_string())
-        .filter(|f| !f.starts_with("tsconfig"))
-        .collect()
-}
-
 #[test]
 fn every_cargo_workspace_of_a_contract_keeps_its_target_within_the_search() {
     let folders = cargo_workspaces();
@@ -113,26 +103,4 @@ fn every_cargo_workspace_of_a_contract_keeps_its_target_within_the_search() {
     assert_eq!(depth(&at) + 1, TARGET_DEPTH);
     assert!(too_deep(std::slice::from_ref(&at), TARGET_DEPTH).is_empty());
     assert_eq!(too_deep(&[format!("{at}/deeper")], TARGET_DEPTH), vec![format!("{at}/deeper")]);
-}
-
-#[test]
-fn every_angular_project_keeps_its_dot_angular_within_the_search() {
-    // Control: the reader finds a project and leaves out what is none. The number of real ones is not asked: they all go (roadmap 1706).
-    let files = [
-        "angular.json",
-        "ui/angular.json",
-        "tsconfig/angular.json",
-        "tools/x/tests/a/angular.json",
-    ]
-    .map(String::from);
-    assert_eq!(angular_folders(&files), ["", "ui"]);
-    let folders = angular_folders(&git_tracked("*angular.json"));
-    assert_eq!(
-        too_deep(&folders, ANGULAR_DEPTH),
-        Vec::<String>::new(),
-        "their `.angular` lies deeper than ci_runs::results_find::ANGULAR_DEPTH"
-    );
-    let at = "apps/x/app".to_string();
-    assert!(too_deep(std::slice::from_ref(&at), ANGULAR_DEPTH).is_empty());
-    assert_eq!(too_deep(&[format!("{at}/deeper")], ANGULAR_DEPTH).len(), 1);
 }

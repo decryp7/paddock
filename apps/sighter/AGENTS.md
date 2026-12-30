@@ -4,7 +4,7 @@ Sighter finds UI elements by sight: a recorder, a labelling and training studio,
 query. The stack follows the Paddock family: a Rust core, a Tauri 2 shell and an Angular UI. **No product code exists
 yet**; the design is `docs/proposal.md` (open questions pending). Read it and `docs/suite-lessons.md` before building.
 
-<!-- paddock:block rules rev=027351af -->
+<!-- paddock:block rules rev=386bde0c -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -489,7 +489,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     does. Enforced today, and nothing more:
     (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (no step
     names it while no app builds installers, roadmap 1706).
-    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder, and a kept Angular cache is taken away.
+    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
     Not enforced while no app builds installers, because the scripts went with the web apps' releases: a private key on a run that is no
     tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned, and every
     `.sig` fits the build's one public key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).

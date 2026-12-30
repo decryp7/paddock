@@ -2,9 +2,9 @@
 //!
 //! Every graded job uploads one file, `results.jsonl`, as the artifact [`artifact_name`] (the `job-record` action does it, `if: always()`).
 //! It is JSON Lines with a version: one object per line, each with `"v": 1` and a `kind`: one `test` line per test result (nextest,
-//! Playwright, vitest), one `step` line per CI step result, one `plan` line per plan record, a `problem` line when a tool's own report
+//! Playwright; vitest in runs before 2027), one `step` line per CI step result, one `plan` line per plan record, a `problem` line when a tool's own report
 //! could not be read whole and an `end` line that closes each tool's lines with their count. Each runner still writes its native file
-//! (nextest JUnit, Playwright JSON, vitest JSON); a small adapter per runner ([`super::results_adapt`], `./dev ci test-results write`)
+//! (nextest JUnit, Playwright JSON); a small adapter per runner ([`super::results_adapt`], `./dev ci test-results write`)
 //! turns it into these lines. The readers ([`super::green`], [`super::verdict`] and the trial and fix-item readers through them) read only
 //! this schema, defined once here (ER-22), through [`read_job`]; the log ([`logfind`]) is the labelled fallback for a tool with no lines.
 //!
@@ -36,7 +36,7 @@ pub enum Tool {
     Nextest,
     /// Playwright (JSON reporter).
     Playwright,
-    /// vitest (JSON reporter).
+    /// vitest: no job runs it since roadmap 1706; the results and logs of older runs still name it.
     Vitest,
 }
 
@@ -560,8 +560,8 @@ mod tests {
     }
 
     #[test]
-    fn the_playwright_and_vitest_adapters_read_their_json() {
-        // Shapes from the Playwright JSON reporter (suites, specs, tests with status and projectName) and vitest's jest-style report.
+    fn the_playwright_adapter_reads_its_json() {
+        // Shapes from the Playwright JSON reporter (suites, specs, tests with status and projectName).
         let pw = r#"{"suites":[{"title":"layout.spec.ts","file":"layout.spec.ts","specs":[],"suites":[{"title":"settings","file":"layout.spec.ts","specs":[
             {"title":"no wrap","file":"layout.spec.ts","line":271,"column":7,"tests":[{"projectName":"chromium","status":"flaky","results":[{"status":"failed"},{"status":"passed"}]}]},
             {"title":"opens","file":"layout.spec.ts","line":9,"column":3,"tests":[{"projectName":"chromium","status":"expected","results":[{"status":"passed"}]}]}]}]}],
@@ -576,16 +576,15 @@ mod tests {
             ["[chromium] › layout.spec.ts:271:7 › settings › no wrap"]
         );
         assert!(f.failed.is_empty() && f.broken.is_none(), "{f:?}");
-        let vt =
-            r#"{"success":false,"testResults":[{"name":"src/a.spec.ts","status":"failed"},{"name":"src/b.spec.ts","status":"passed"}]}"#;
-        let (f, _) = findings_of(&Parsed {
-            lines: adapt(Tool::Vitest, vt),
-            cut: None,
-        });
+        // An older run's results still say which vitest file failed.
+        let old = r#"{"v":1,"kind":"test","tool":"vitest","id":"src/a.spec.ts","outcome":"failed"}
+{"v":1,"kind":"end","tool":"vitest","tests":1}"#;
+        let (f, present) = findings_of(&parse_lines(old).unwrap());
+        assert_eq!(present, vec![Tool::Vitest]);
         assert_eq!(f.vitest_failed.iter().collect::<Vec<_>>(), ["src/a.spec.ts"]);
-        // A report that says it failed and names nothing, or stats that disagree with the suites, is not a reading.
+        // A tool no job runs, or stats that disagree with the suites, is not a reading.
         for (tool, bad) in [
-            (Tool::Vitest, r#"{"success":false,"testResults":[]}"#),
+            (Tool::Vitest, "{}"),
             (Tool::Playwright, r#"{"suites":[],"errors":[],"stats":{"unexpected":2}}"#),
             (Tool::Playwright, r#"{"suites":[],"errors":[{"message":"x"}]}"#),
         ] {

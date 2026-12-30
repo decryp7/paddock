@@ -14,7 +14,7 @@ use paddock_repo_graph::model::{Alters, NodeReach, Reach};
 fn app_contract() -> Value {
     json!({"dir": "apps/x", "cargo": "app/src-tauri", "os": ["ubuntu-latest", "macos-latest"],
            "prepare": ["npm run x:prepare"], "checks": ["node scripts/x-check.mjs"], "rustChecks": ["cargo deny check"],
-           "ui": ["cd apps/x/app", "npx ng test --watch=false --coverage"], "angularDir": "app",
+           "ui": ["cd apps/x/app", "npx ng test --watch=false --coverage"],
            "e2e": ["cd apps/x/app", "npx playwright test --shard=$E2E_SHARD"], "e2eShards": 2,
            "e2eWebkit": ["cd apps/x/app", "npx playwright test --project=webkit"]})
 }

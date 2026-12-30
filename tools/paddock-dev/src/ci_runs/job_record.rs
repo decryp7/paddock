@@ -1163,7 +1163,7 @@ mod tests {
             r#"{"memory_peak_mb": 500, "oom_kill": 1, "cache_hits": 12}"#,
         )
         .unwrap();
-        for (name, held) in [("npm", true), ("Angular", false)] {
+        for (name, held) in [("npm", true), ("browser", false)] {
             crate::ci_host::node_caches::note_cache(d.path(), name, Ok(held)).unwrap();
         }
         // `note_cache` takes the job's temp folder, in which the record's own folder lies.
@@ -1179,7 +1179,7 @@ mod tests {
             serde_json::json!({
                 "memory_peak_mb": 500, "oom_kill": 1, "cache_hits": 12, "tools": tools,
                 // What was not asked is null, which the views show as not measured.
-                "caches": {"npm": "kept on this machine", "Angular": "not found", "dev-tool": "found in part", "tauri-tools": null},
+                "caches": {"npm": "kept on this machine", "browser": "not found", "dev-tool": "found in part", "tauri-tools": null},
             })
         );
         assert_eq!(

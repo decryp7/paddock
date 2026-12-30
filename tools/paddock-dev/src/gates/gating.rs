@@ -348,7 +348,7 @@ impl AppFacts {
                 continue;
             };
             let rust = j.get("cargo").and_then(Json::as_str).is_some_and(|c| !c.is_empty());
-            let ui = j.get("ui").and_then(Json::as_array).is_some_and(|a| !a.is_empty()) || j.get("angularDir").is_some();
+            let ui = j.get("ui").and_then(Json::as_array).is_some_and(|a| !a.is_empty());
             apps.insert(name.clone(), (rust, ui));
         }
         AppFacts { apps }

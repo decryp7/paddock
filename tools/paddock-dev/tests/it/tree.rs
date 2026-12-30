@@ -1061,7 +1061,7 @@ fn graph_pitcrew_has_a_host_leg_per_os_with_the_rust_gates_only() {
         ]
     );
     for host in rust.iter().filter(|l| l["os"] != LINUX) {
-        for k in ["prepare", "checks", "ui_checks", "angular_dir"] {
+        for k in ["prepare", "checks", "ui_checks"] {
             assert_eq!(host[k], "", "the host legs carry no commands: {k}");
         }
     }
