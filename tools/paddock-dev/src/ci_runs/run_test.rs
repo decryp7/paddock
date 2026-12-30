@@ -197,8 +197,11 @@ pub struct Request {
 }
 
 impl Request {
-    /// The workflow inputs, in [`INPUTS`]' order.
-    pub fn inputs(&self, tool: &Tool, may_run: &MayRun) -> Vec<(String, String)> {
+    /// The workflow inputs, in [`INPUTS`]' order. There are none, and so no run, when the Mac may start none of the tests.
+    pub fn inputs(&self, tool: &Tool, may_run: &MayRun) -> Result<Vec<(String, String)>, paddock_cli::CliError> {
+        if let Some(left) = may_run.all_left_out(&self.filter) {
+            return Err(none_for_the_mac(&left));
+        }
         let (hash, own) = match tool {
             Tool::Mains(hash) => (hash.clone(), String::new()),
             Tool::Own(why) => (String::new(), why.clone()),
@@ -214,7 +217,7 @@ impl Request {
             may_run.input().to_string(),
             may_run.at().to_string(),
         ];
-        INPUTS.iter().map(|k| k.to_string()).zip(values).collect()
+        Ok(INPUTS.iter().map(|k| k.to_string()).zip(values).collect())
     }
 
     /// What runs, for the log lines.
@@ -1367,8 +1370,11 @@ fn kept_off(os: Os, report: &RunReport) -> Option<String> {
 /// The answer for a run on macOS that would start none of its tests, all of them in `left`.
 fn none_for_the_mac(left: &[String]) -> paddock_cli::CliError {
     let why = format!(
-        "not measured: {} tests left out on the user's Mac, so no run was started: {}. Tests of modules that delete or end something don't run there.",
-        left.len(),
+        "not measured: {} left out on the user's Mac, so no run was started: {}. Tests of modules that delete or end something don't run there.",
+        match left.len() {
+            1 => "1 test".into(),
+            n => format!("{n} tests"),
+        },
         some(left)
     );
     paddock_cli::CliError::new(Exit::NotMeasured, why).with_hint(
@@ -1436,9 +1442,7 @@ fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::C
         CliError::failure(format!("not dispatched: which tests may run on macOS is not known: {e}."))
             .with_hint("Run `git fetch origin`, then this again.")
     })?;
-    if let Some(left) = may_run.all_left_out(&req.filter) {
-        return Err(none_for_the_mac(&left));
-    }
+    let inputs = req.inputs(&tool, &may_run)?;
     // ER-27: one start and one end line, sharing the request as their key.
     let path = if req.rehearsal { " (release rehearsal)" } else { "" };
     let key = format!("{} {} on {} x{}{path}", req.os.input(), req.what(), req.git_ref, req.stress);
@@ -1476,7 +1480,7 @@ fn run_one(a: &RunTestArgs) -> Result<(Request, Tool, RunReport), paddock_cli::C
         &mut begun.http,
         &d,
         WORKFLOW,
-        &req.inputs(&tool, &may_run),
+        &inputs,
         &mut begun.clock,
         Some(&mut health),
         &mut std::io::stderr(),

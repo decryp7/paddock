@@ -940,6 +940,18 @@ mod tests {
             MayRun::of(Os::Linux, &git, "HEAD", "ws").unwrap().all_left_out("test(/^gone::/)"),
             None
         );
+        // Without inputs nobody can start the run.
+        let asked = |filter: &str| {
+            let args = super::super::tests::args(Os::Macos, "ws", filter, 1, "fix/x", "2h");
+            let tool = super::super::Tool::Mains("ab12".into());
+            super::super::parse(&args).unwrap().inputs(&tool, &list)
+        };
+        assert!(asked("test(/^part::/)").is_ok());
+        let no = asked("test(/^gone::/)").unwrap_err();
+        assert_eq!(no.exit, paddock_cli::Exit::NotMeasured);
+        let says = "not measured: 1 test left out on the user's Mac, so no run was started: d::bin/tool gone::tests::t.";
+        assert!(no.message.starts_with(says), "{}", no.message);
+        assert!(no.hint.contains("--os linux"), "{}", no.hint);
         // The list goes with the commit that it was read at, by its id: a name may point elsewhere by the time the job starts.
         let head = git.commit_id("HEAD").unwrap().unwrap();
         assert_eq!(MayRun::of(Os::Macos, &git, "HEAD", "ws").unwrap().at(), head);

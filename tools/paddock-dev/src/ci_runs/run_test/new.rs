@@ -1645,24 +1645,6 @@ pub(super) mod tests {
         assert!(said(&r).contains("not known"));
     }
 
-    /// A run that would start nothing is not begun, and that is no red.
-    #[test]
-    fn a_run_on_the_mac_that_would_start_nothing_is_not_measured() {
-        let no = super::super::none_for_the_mac(&["a disk::d".to_string()]);
-        assert_eq!(no.exit, Exit::NotMeasured);
-        assert!(
-            no.message.starts_with("not measured: 1 tests left out on the user's Mac"),
-            "{}",
-            no.message
-        );
-        assert!(
-            no.message.contains("a disk::d") && no.hint.contains("--os linux"),
-            "{} {}",
-            no.message,
-            no.hint
-        );
-    }
-
     /// A filter by hand that misses a new test says so; what isn't known is said, and never as nothing.
     #[test]
     fn a_filter_by_hand_names_the_new_tests_that_it_does_not_take() {

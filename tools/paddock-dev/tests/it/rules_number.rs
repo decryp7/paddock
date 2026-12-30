@@ -315,6 +315,18 @@ fn each_version_of_the_rules_is_read_once_and_one_that_is_gone_is_not_known() {
     assert!(bytes < 3 * long.len(), "{bytes} bytes for two versions of {}", long.len());
     assert!(starts <= 5, "{starts} starts of git");
 
+    /// The real git, whose texts get lost after it named their ids.
+    struct Loses;
+    impl paddock_dev::input_hash::Exec for Loses {
+        fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, paddock_cli::CliError> {
+            let out = paddock_dev::input_hash::Real.run(program, args, cwd, stdin)?;
+            let texts = args == ["cat-file", "--batch"];
+            Ok(if texts { "0123 missing\n".into() } else { out })
+        }
+    }
+    let why = taken_numbers(&Loses, clone.path()).unwrap_err();
+    assert!(why.contains("gave no text") && why.contains("not known"), "{why}");
+
     let version = |of: &str| {
         let id = paddock_dev::git_env::git()
             .current_dir(origin.path())
