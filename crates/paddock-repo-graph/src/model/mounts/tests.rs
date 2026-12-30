@@ -134,7 +134,10 @@ fn every_file_of_a_crate_has_the_module_that_its_tests_are_named_by() {
 #[test]
 fn a_crate_with_a_line_that_nobody_can_follow_names_no_module_at_all() {
     for (text, why) in [
-        ("path = \"a.rs\"", "in a macro or in the body of a function"),
+        (
+            "path = \"a.rs\"",
+            "in a macro or in the body of a function. Bring the file in by a `mod` line of its own",
+        ),
         ("path = \"a.rs\" a\nbroken", "does not parse"),
     ] {
         let files = [("c/src/ok.rs", "path = \"b.rs\" b"), ("c/src/odd.rs", text)];

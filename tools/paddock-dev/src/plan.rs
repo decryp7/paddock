@@ -309,10 +309,7 @@ pub fn planned_on_graph(root: &Path, history: &dyn History, req: &Request, graph
             return Err(GraphError::CommittedPath { path: path.clone() });
         }
     }
-    let unreadable = |e: String| GraphError::Read {
-        path: "the repository model".into(),
-        reason: e,
-    };
+    let unreadable = GraphError::Model;
     let planner = crate::repo_inputs::load_planner(root).map_err(unreadable)?;
     // The changed files first, so that a base git cannot read keeps its own error (`GraphError::History`).
     let changed = if req.all {
@@ -332,10 +329,7 @@ pub fn planned_on_graph(root: &Path, history: &dyn History, req: &Request, graph
 /// The graph planner's plan for each file of `files` changed alone, on a graph already read: the world is built once and the reach is
 /// read per file over one reader (the gate register's marks, which ask per file and give no content: a workflow names every job).
 pub fn planned_each(root: &Path, history: &dyn History, graph: &RepoGraph, files: &[String]) -> Result<Vec<Value>, GraphError> {
-    let unreadable = |e: String| GraphError::Read {
-        path: "the repository model".into(),
-        reason: e,
-    };
+    let unreadable = GraphError::Model;
     let planner = crate::repo_inputs::load_planner(root).map_err(unreadable)?;
     let world = crate::repo_model::build_world_in_part(root, history, graph, None).map_err(unreadable)?;
     Ok(crate::repo_model::reach_each(&world, root, graph, files)

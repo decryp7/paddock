@@ -299,6 +299,19 @@ fn tree_a_skip_over_a_module_with_os_code_goes_red_and_a_skip_over_pure_logic_do
         let said = |(f, m): &(String, String)| f.ends_with(file) && m.contains("[skipped-os-code]") && m.contains(module);
         assert!(findings.iter().any(said), "{module}: {findings:#?}");
     }
+    // Then nobody can say which modules the skip keeps, and each file says why.
+    let unknown = |text: &str, file: &str| {
+        std::fs::write(d.path().join("crates/paddock-proc/src/zz_even.rs"), text).unwrap();
+        let (findings, _) = run(d.path());
+        let said = |(_, m): &(String, String)| m.contains("for `paddock-proc` is not known") && m.contains(file);
+        assert!(findings.iter().any(said), "{text}: {findings:#?}");
+    };
+    skip(&["zz_pure::"]);
+    unknown(
+        "fn f() { #[path = \"zz_odd.rs\"] mod cases; }\n",
+        "zz_even.rs: it has a `#[path]` in a macro",
+    );
+    unknown("#[path = \"zz_even.rs\"]\nmod cases;\n", "lines lead back to");
 }
 
 #[test]

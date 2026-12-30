@@ -27,9 +27,13 @@ fn walk(items: &[syn::Item], inside: &[String], out: &mut Vec<PathMod>) -> usize
         lines += m.attrs.iter().filter_map(path_of).count();
         if let Some((_, items)) = &m.content {
             lines += walk(items, &[inside, &[name]].concat(), out);
-        } else if let Some(path) = m.attrs.iter().find_map(path_of) {
-            let inside = inside.to_vec();
-            out.push(PathMod { path, inside, name });
+        } else {
+            // One for each system may stand there: each file is this module.
+            out.extend(m.attrs.iter().filter_map(path_of).map(|path| PathMod {
+                path,
+                inside: inside.to_vec(),
+                name: name.clone(),
+            }));
         }
     }
     lines
@@ -103,13 +107,13 @@ mod tests {
     #[test]
     fn a_line_says_its_path_its_module_and_the_modules_around_it() {
         let text = "#[path = \"x_tests.rs\"]\nmod tests;\nmod plain;\nmod inner {\n    #[path = \"deep.rs\"]\n    mod a;\n}\n\
-                    #[cfg_attr(unix, path = \"u.rs\")]\nmod sys;\n";
+                    #[cfg_attr(unix, path = \"u.rs\")]\n#[cfg_attr(windows, path = \"w.rs\")]\nmod sys;\n";
         let said: Vec<String> = path_mods(text)
             .unwrap()
             .mods
             .iter()
             .map(|m| format!("{} {} {}", m.path, m.inside.join("::"), m.name))
             .collect();
-        assert_eq!(said, ["x_tests.rs  tests", "deep.rs inner a", "u.rs  sys"]);
+        assert_eq!(said, ["x_tests.rs  tests", "deep.rs inner a", "u.rs  sys", "w.rs  sys"]);
     }
 }

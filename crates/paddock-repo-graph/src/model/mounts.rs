@@ -38,6 +38,9 @@ pub struct PathMods {
 /// needs no parse.
 pub const PATH_LINE: &str = "path *= *(r#*)?\"[^\"]*\\.rs\"";
 
+/// What to do about a line that nobody can follow.
+const NEXT: &str = "Bring the file in by a `mod` line of its own, outside macros and functions";
+
 static HAS_PATH_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(PATH_LINE).unwrap_or_else(|e| panic!("bad built-in pattern {PATH_LINE}: {e}"))
 });
@@ -85,7 +88,8 @@ impl Mounts {
             PathMods::default()
         });
         if said.hidden > 0 {
-            let why = "it has a `#[path]` in a macro or in the body of a function".to_string();
+            let why = "it has a `#[path]` in a macro or in the body of a function";
+            let why = format!("{why}. {NEXT}");
             self.unknown.insert(by.to_string(), why);
         }
         let (dir, name) = by.rsplit_once('/').unwrap_or(("", by));

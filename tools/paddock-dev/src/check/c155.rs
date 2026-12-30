@@ -194,7 +194,7 @@ impl C155 {
                         "which modules `hostTests.skip` keeps on Linux for `{}` is not known: {file}: {why}",
                         e.name
                     ),
-                    "Bring the file in by a `mod` line of its own, outside macros and functions, then run the check again.".into(),
+                    "Repair the file, then run the check again.".into(),
                 )
             };
             let modules = match CrateModules::read(dir, texts.iter().map(|(f, t)| (f.as_str(), t.as_str())), &RustcLex) {
