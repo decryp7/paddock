@@ -1063,6 +1063,9 @@ fn a_test_that_looks_nowhere_any_more_is_news_although_one_place_never_could() {
     use super::report::{Before, Places};
     const LEAK: &str = "leak::a_killed_test_leaves_no_run_and_no_command_behind";
     const AS_ROOT: u64 = 94595;
+    const AS_USER: u64 = 94582;
+    // Stands for the job whose log the server lost.
+    const NO_LOG: u64 = 0;
     // What nextest writes, and with `blind` what the step writes behind it.
     let run = |blind: bool| {
         let own = "    Starting 1 test across 1 binary\n        PASS [   0.127s] (1/1) paddock-run::program ";
@@ -1080,12 +1083,15 @@ fn a_test_that_looks_nowhere_any_more_is_news_although_one_place_never_could() {
         let mut f = server(PASSED, |_| {});
         // The recording has no line of a test that passed, so the one as root gets its line back.
         let more: Vec<(u64, String)> = [(AS_ROOT, run(false))].into_iter().chain(as_user.map(|b| (job, run(b)))).collect();
-        for id in [AS_ROOT, job] {
+        for id in [AS_ROOT, if job == NO_LOG { AS_USER } else { job }] {
             let log = std::fs::read_to_string(folder(PASSED).join(format!("log-{id}.txt"))).unwrap();
             let at = log.split(' ').next().unwrap();
             let own = more.iter().filter(|(of, _)| *of == id).flat_map(|(_, m)| m.lines());
             let own: String = own.map(|l| format!("{at} {l}\n")).collect();
             f.log(id, &format!("{own}{log}"));
+        }
+        if job == NO_LOG {
+            f.forget_log(AS_USER);
         }
         let own: Value =
             serde_json::from_str(&std::fs::read_to_string(folder(PASSED).join(format!("run-{PASSED}.json"))).unwrap()).unwrap();
@@ -1107,7 +1113,10 @@ fn a_test_that_looks_nowhere_any_more_is_news_although_one_place_never_could() {
     };
     let there = Places { looked: 1, blind: 1 };
     let better = || Ok(Before::Better((PASSED - 1, there)));
-    for job in [94582, AS_ROOT] {
+    let last = page(AS_USER, Some(false), None);
+    let lost = "it looked in more places in run 13479, and a log of this run is missing";
+    assert_eq!(leaks(&page(NO_LOG, None, Some(&last))), [((0, 1), Err(lost.into()))]);
+    for job in [AS_USER, AS_ROOT] {
         let last = page(job, Some(false), None);
         let same = page(job, Some(false), Some(&last));
         assert_eq!(leaks(&same), [((1, 1), Ok(Before::Also(PASSED - 1)))], "{job}");
