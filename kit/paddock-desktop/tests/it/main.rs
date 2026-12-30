@@ -11,6 +11,7 @@ mod frame;
 mod layout;
 mod menus;
 mod notices;
+mod past;
 mod screens;
 mod settings;
 mod tray;

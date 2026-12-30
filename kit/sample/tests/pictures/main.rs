@@ -7,14 +7,15 @@ use gpui::test_support::image::RgbaImage;
 use gpui::test_support::pictures::{NotMeasured, Studio, compare, difference, run, storing};
 use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Shade, Theme};
 use gpui::{AppContext, Context, IntoElement, MouseButton, ParentElement, Render, Styled, Window, div, px, size};
+use jiff::tz::TimeZone;
 use paddock_desktop::dialogs::{Choice, Question, ask, blocking};
 use paddock_desktop::dock::{self, Dock};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
-use paddock_desktop::notices::FakeToaster;
+use paddock_desktop::notices::{self, FakeClock, FakeToaster, List, Program};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
 use paddock_desktop::{crash, settings, windows};
-use paddock_sample::{Main, Page, Tables, Workbench, workbench};
+use paddock_sample::{Charts, Main, Page, Tables, Workbench, workbench};
 use serde_json::json;
 use std::cell::OnceCell;
 use std::path::Path;
@@ -42,6 +43,8 @@ fn main() {
             ),
             ("about_and_the_news_look_as_stored", about_and_the_news_look_as_stored),
             ("the_messages_look_as_stored", the_messages_look_as_stored),
+            ("the_past_messages_look_as_stored", the_past_messages_look_as_stored),
+            ("the_charts_look_as_stored", the_charts_look_as_stored),
             ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
         ],
     );
@@ -376,6 +379,112 @@ fn the_messages_look_as_stored() -> Result<(), NotMeasured> {
             .unwrap();
         is_as_stored(&format!("messages-narrow{end}"), &studio.picture(window)?)?;
         studio.update(|cx| windows::close("main", cx));
+    }
+    Ok(())
+}
+
+/// The whole day, and one part of it with the cursor.
+/// Read and new messages with their buttons, a long text, one that came three times, and the list without any.
+fn the_past_messages_look_as_stored() -> Result<(), NotMeasured> {
+    let dark = Look::new(Accent::GRAPHITE);
+    let light = Look {
+        scheme: Scheme::Light,
+        ..dark
+    };
+    for (end, look) in [("", dark), ("-light", light)] {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        // 28 December 2026, 08:00 in UTC.
+        let clock = Arc::new(FakeClock::at_wall_ms(1_798_444_800_000));
+        let wall = clock.clone();
+        studio.update(|cx| {
+            let program = Program {
+                clock: wall,
+                ..paddock_sample::notices::program()
+            };
+            notices::start(program, Arc::<FakeToaster>::default(), cx);
+        });
+        let page = Rc::new(OnceCell::new());
+        let shown = page.clone();
+        let window = studio.open(900.0, 560.0, move |_, cx| {
+            let past = cx.new(|cx| Past(cx.new(in_utc)));
+            let _ = shown.set(past.downgrade());
+            past
+        });
+        is_as_stored(&format!("past-empty{end}"), &studio.picture(window)?)?;
+        for name in ["copied", "update", "space", "copied", "save", "copied"] {
+            studio.update(|cx| paddock_sample::notices::post(name, cx));
+            clock.advance_ms(47 * 60_000);
+            if name == "space" {
+                // The person saw these three and comes again.
+                studio.update(|cx| window.update(cx, |_, w, _| w.activate_window())).unwrap();
+                studio.picture(window)?;
+                studio.update(|cx| {
+                    let page = page.get().unwrap().upgrade().unwrap();
+                    page.update(cx, |page, cx| page.0 = cx.new(in_utc));
+                });
+            }
+        }
+        studio.update(|cx| window.update(cx, |_, w, _| w.refresh())).unwrap();
+        is_as_stored(&format!("past{end}"), &studio.picture(window)?)?;
+        studio
+            .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(420.0), px(560.0)))))
+            .unwrap();
+        is_as_stored(&format!("past-narrow{end}"), &studio.picture(window)?)?;
+        studio.update(|cx| windows::close_window(window, cx));
+    }
+    Ok(())
+}
+
+fn in_utc(cx: &mut Context<List>) -> List {
+    List::new(cx).in_zone(TimeZone::UTC)
+}
+
+/// A page with the list.
+struct Past(gpui::Entity<List>);
+
+impl Render for Past {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = Theme::get(cx);
+        div()
+            .size_full()
+            .p(t.space.s6)
+            .bg(t.colors.bg)
+            .text_color(t.colors.text)
+            .child(self.0.clone())
+    }
+}
+
+fn the_charts_look_as_stored() -> Result<(), NotMeasured> {
+    let dark = Look::new(Accent::GRAPHITE);
+    let of = |scheme, contrast| Look { scheme, contrast, ..dark };
+    let looks = [
+        ("", dark),
+        ("-light", of(Scheme::Light, Contrast::Standard)),
+        ("-contrast", of(Scheme::Dark, Contrast::More)),
+        ("-contrast-light", of(Scheme::Light, Contrast::More)),
+    ];
+    for (end, look) in looks {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        let axis = Rc::new(OnceCell::new());
+        let shown = axis.clone();
+        let window = studio.open(1200.0, 1240.0, move |_, cx| {
+            let charts = cx.new(Charts::new);
+            let _ = shown.set(charts.read(cx).axis().downgrade());
+            charts
+        });
+        studio.picture(window)?;
+        is_as_stored(&format!("charts{end}"), &studio.picture(window)?)?;
+        studio.update(|cx| {
+            let axis = axis.get().unwrap().upgrade().unwrap();
+            axis.update(cx, |axis, cx| {
+                let from = axis.seen().0;
+                axis.show(from + 7.0 * 3.6e6, from + 16.0 * 3.6e6);
+                axis.point_to(Some(from as i64 + 12 * 3_600_000));
+                cx.notify();
+            });
+        });
+        studio.picture(window)?;
+        is_as_stored(&format!("charts-part{end}"), &studio.picture(window)?)?;
     }
     Ok(())
 }

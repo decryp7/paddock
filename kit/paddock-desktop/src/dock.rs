@@ -10,7 +10,7 @@ mod window;
 pub use panel::{Content, Kind, start};
 pub use tree::Area;
 
-use crate::{layout, windows};
+use crate::{drag, layout, windows};
 use gpui::button::IconButton;
 use gpui::component::IconName;
 use gpui::component::dock::{
@@ -20,9 +20,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::{Contrast, Theme};
 use gpui::{
-    AnyWindowHandle, App, Context, DispatchPhase, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString, Size, Styled,
-    Subscription, WeakEntity, Window, canvas, div, px,
+    AnyWindowHandle, App, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Size, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use paddock_panels::MAX_POPOUTS;
 use paddock_window::bounds::SavedBounds;
@@ -832,31 +831,7 @@ impl Render for Dock {
             })
             .collect();
         let flyout = self.flyout.as_ref().and_then(|id| self.out(id, cx)).map(|out| self.flyout(out, cx));
-        // Over everything while a panel is dragged: other panels would take the pointer. The window hears the pointer also outside itself.
-        let drag = self.drag.is_some().then(|| {
-            let dock = cx.entity();
-            let hear = canvas(
-                |_, _, _| (),
-                move |_, (), window, _| {
-                    let moved = dock.clone();
-                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                        if phase == DispatchPhase::Capture {
-                            moved.update(cx, |dock, cx| match event.pressed_button {
-                                Some(_) => dock.drag_to(event.position, cx),
-                                // The button went up where nobody heard it.
-                                None => dock.drop(cx),
-                            });
-                        }
-                    });
-                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                        if phase == DispatchPhase::Capture {
-                            dock.update(cx, Self::drop);
-                        }
-                    });
-                },
-            );
-            div().absolute().inset_0().occlude().child(hear)
-        });
+        let drag = self.drag.is_some().then(|| drag::follow(cx.entity(), Self::drag_to, Self::drop));
         div()
             .relative()
             .flex()

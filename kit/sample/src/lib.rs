@@ -5,6 +5,7 @@ extern crate paddock_kit as gpui;
 
 pub mod about;
 mod card;
+mod charts;
 mod commands;
 pub mod notices;
 mod opened;
@@ -15,6 +16,7 @@ mod tables;
 pub mod tray;
 pub mod workbench;
 
+pub use charts::{Charts, READINGS};
 pub use page::Page;
 pub use shell::Main;
 pub use tables::{EVENTS, Tables};

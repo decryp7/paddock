@@ -1,0 +1,342 @@
+//! The list of past messages.
+
+use gpui::test_support::{Page, start};
+use gpui::theme::{Accent, Look};
+use gpui::{
+    AppContext, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, PlatformInput, Render, Styled,
+    TestAppContext, VisualTestContext, Window, div,
+};
+use jiff::tz::TimeZone;
+use paddock_desktop::frame::{Frame, window_options};
+use paddock_desktop::notices::{
+    self, Action, FakeToaster, List, NewNotice, NoticeAction, NoticeId, NoticeScope, NoticeSeverity, OsSettings, Program, SharedOsSettings,
+};
+use paddock_desktop::windows;
+use paddock_health::FakeClock;
+use paddock_health::notify::os::{Click, Target};
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// 28 December 2026, 08:00 in UTC.
+const START: i64 = 1_798_444_800_000;
+const ALWAYS: Duration = Duration::from_secs(60);
+
+/// A window with the list, while the person is there.
+struct Main {
+    list: Option<Entity<List>>,
+    /// How often it was drawn.
+    drawn: Rc<Cell<u32>>,
+}
+
+impl Render for Main {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.drawn.set(self.drawn.get() + 1);
+        Frame::new("Test").child(div().size_full().children(self.list.clone()))
+    }
+}
+
+struct App {
+    cx: TestAppContext,
+    main: Entity<Main>,
+    page: Page,
+    clock: Arc<FakeClock>,
+    system: Arc<FakeToaster>,
+    settings: SharedOsSettings,
+    /// How often the program was asked for the list, and "Save again" was pressed.
+    asked: Rc<Cell<u32>>,
+    saved: Rc<Cell<u32>>,
+}
+
+impl App {
+    fn new(cx: &TestAppContext, file: Option<PathBuf>) -> Self {
+        let (clock, system) = (Arc::new(FakeClock::at_wall_ms(START)), Arc::new(FakeToaster::default()));
+        let settings = SharedOsSettings::default();
+        let (asked, saved) = (Rc::<Cell<u32>>::default(), Rc::<Cell<u32>>::default());
+        let (ask, save) = (asked.clone(), saved.clone());
+        let program = Program {
+            show: Box::new(|_| {}),
+            actions: vec![Action::new("save", "Save again", move |_, _| {
+                save.set(save.get() + 1);
+                Ok(())
+            })],
+            settings: settings.clone(),
+            list: Some(Box::new(move |_| ask.set(ask.get() + 1))),
+            file,
+            clock: clock.clone(),
+        };
+        let toaster = system.clone();
+        let main = Rc::new(Cell::new(None));
+        let made = main.clone();
+        let cx = start(cx, Look::new(Accent::GRAPHITE), |cx| {
+            notices::start(program, toaster, cx);
+            drop(windows::show("main", window_options(), cx, move |_, cx| {
+                let main = cx.new(|_| Main {
+                    list: None,
+                    drawn: Rc::default(),
+                });
+                made.set(Some(main.clone()));
+                main
+            }));
+        });
+        cx.run_until_parked();
+        let page = Page::new("main", cx.read(|cx| windows::get("main", cx)).unwrap(), &cx);
+        page.resize(900.0, 700.0);
+        cx.update(|cx| windows::to_front("main", cx));
+        cx.run_until_parked();
+        Self {
+            main: main.take().unwrap(),
+            page,
+            cx,
+            clock,
+            system,
+            settings,
+            asked,
+            saved,
+        }
+    }
+
+    fn come(&self) {
+        let list = self.cx.update(|cx| cx.new(|cx| List::new(cx).in_zone(TimeZone::UTC)));
+        self.set(Some(list));
+    }
+
+    fn set(&self, list: Option<Entity<List>>) {
+        self.cx.update(|cx| {
+            self.main.update(cx, |main, cx| {
+                main.list = list;
+                cx.notify();
+            });
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn post(&self, new: NewNotice) {
+        self.cx.update(|cx| notices::post(new, cx));
+        self.cx.run_until_parked();
+        self.clock.advance_ms(60_000);
+    }
+
+    fn say(&self, cause: &str) {
+        self.post(message(cause));
+    }
+
+    /// Does it, and tells whether the window was drawn for it.
+    fn draws(&self, does: impl FnOnce()) -> bool {
+        let drawn = self.cx.read(|cx| self.main.read(cx).drawn.clone());
+        let before = drawn.get();
+        does();
+        drawn.get() > before
+    }
+
+    /// The numbers of the messages in the list, from the top.
+    fn listed(&self) -> Vec<u64> {
+        let places = (1..=120).filter_map(|id| Some((self.page.bounds(&format!("list-row-{id}"))?.top(), id)));
+        let mut places: Vec<_> = places.collect();
+        places.sort_by(|a, b| f32::from(a.0).total_cmp(&f32::from(b.0)));
+        places.into_iter().map(|(_, id)| id).collect()
+    }
+
+    fn new_ones(&self) -> Vec<u64> {
+        (1..=120).filter(|id| self.page.shows(&format!("list-new-{id}"))).collect()
+    }
+}
+
+fn message(cause: &str) -> NewNotice {
+    NewNotice::new(cause, "app", NoticeSeverity::Error, format!("About {cause}"), NoticeScope::App)
+}
+
+#[gpui::test(iterations = 20)]
+fn the_newest_is_first_and_what_the_person_saw_is_read_when_they_come_again(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.come();
+    assert!(app.page.shows("list-empty") && !app.page.shows("list-clear"));
+    app.say("a");
+    app.say("b");
+    app.say("a");
+    assert_eq!((app.listed(), app.new_ones()), (vec![1, 2], vec![1, 2]));
+    assert!(app.page.shows("About a (×2)") && app.page.shows("28 Dec 2026, 08:02"));
+    app.set(None);
+    app.come();
+    assert_eq!((app.listed(), app.new_ones()), (vec![1, 2], vec![]));
+    // Nobody sees what comes while the person is elsewhere, also not one that was read before.
+    VisualTestContext::from_window(app.page.window(), &app.cx).deactivate_window();
+    app.say("b");
+    app.say("c");
+    app.set(None);
+    app.cx.update(|cx| windows::to_front("main", cx));
+    app.come();
+    assert_eq!((app.listed(), app.new_ones()), (vec![5, 2, 1], vec![2, 5]));
+}
+
+#[gpui::test(iterations = 20)]
+fn a_message_can_be_acted_on_and_removed_alone_or_with_all(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.come();
+    app.post(message("save").primary(NoticeAction::new("save")));
+    app.say("b");
+    app.say("c");
+    let mut seen = VisualTestContext::from_window(app.page.window(), &app.cx);
+    seen.simulate_accessibility_activation();
+    app.page.shows("list");
+    let told = seen.update(|w, _| w.debug_a11y_tree_json()).unwrap();
+    assert!(told.contains("New. Error: About c. 28 Dec 2026, 08:02"), "{told}");
+    app.page.click("list-primary-1");
+    assert_eq!((app.saved.get(), app.new_ones()), (1, vec![2, 3]));
+    app.page.click("list-remove-2");
+    assert_eq!(app.listed(), [3, 1]);
+    assert!(!app.page.shows("notice-card-2"), "it leaves the corner too");
+    // A quiet one is only here.
+    assert!(app.draws(|| app.post(message("quiet").quiet())), "an open list shows it at once");
+    assert_eq!(app.listed(), [4, 3, 1]);
+    app.page.click("list-clear");
+    assert!(app.listed().is_empty() && app.page.shows("list-empty") && !app.page.shows("notices"));
+}
+
+#[gpui::test]
+fn the_messages_are_there_after_a_restart_only_with_a_file(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let file = folder.path().join("messages.json");
+    for (file, then) in [(Some(file), vec![2, 1]), (None, vec![])] {
+        let app = App::new(cx, file.clone());
+        app.post(message("a").body("It is\nso."));
+        app.say("b");
+        // The end of the program writes what is still waiting.
+        app.cx.quit();
+        app.cx.run_until_parked();
+        let app = App::new(cx, file);
+        app.come();
+        assert_eq!((app.listed(), app.new_ones().len()), (then.clone(), then.len()));
+        assert!(!app.page.shows("notices"), "what is past stays in the list");
+    }
+}
+
+#[gpui::test(iterations = 20)]
+fn what_was_held_back_leads_to_the_list(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    VisualTestContext::from_window(app.page.window(), &app.cx).deactivate_window();
+    app.settings.set(OsSettings {
+        quiet_hours: Some(crate::notices::around_now()),
+        ..OsSettings::default()
+    });
+    for cause in ["a", "b"] {
+        app.say(cause);
+    }
+    app.settings.set(OsSettings::default());
+    let ends = || {
+        app.cx.executor().advance_clock(ALWAYS);
+        app.cx.run_until_parked();
+    };
+    assert!(app.draws(ends));
+    let shown = app.system.shown();
+    assert_eq!(shown[0].title, "2 notifications held during quiet hours");
+    app.come();
+    assert_eq!(app.listed(), [2, 1], "the count itself is no message");
+    app.system.click(Click {
+        notice: NoticeId(shown[0].notice.0),
+        target: Target::Toast,
+    });
+    app.cx.run_until_parked();
+    assert_eq!(app.asked.get(), 1);
+    assert!(!app.page.shows("2 notifications held during quiet hours"));
+}
+
+#[gpui::test]
+fn the_keyboard_reaches_a_row_that_is_out_of_sight(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    for n in 0..30 {
+        app.post(message(&format!("c{n}")).quiet());
+    }
+    app.come();
+    let list = app.page.bounds("list").unwrap();
+    let bottom = || app.page.bounds("list-row-1").unwrap().bottom();
+    assert!(bottom() > list.bottom());
+    // From the last button backwards.
+    app.page.press("shift-tab");
+    assert!(app.page.shows("focus-ring"));
+    assert!(bottom() <= list.bottom() + gpui::px(1.0), "{:?} {list:?}", bottom());
+}
+
+#[gpui::test]
+fn after_a_removal_the_keyboard_stands_on_the_next_message_never_on_remove_all(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.come();
+    for cause in ["a", "b", "c", "d"] {
+        app.post(message(cause).quiet());
+    }
+    // "Remove all" is the first, then the messages.
+    app.page.press("tab").press("tab").press("tab").press("enter");
+    assert_eq!(app.listed(), [4, 2, 1]);
+    app.page.press("enter");
+    assert_eq!(app.listed(), [4, 1]);
+    // The last one has nothing below it.
+    app.page.press("enter").press("enter");
+    assert!(app.listed().is_empty());
+}
+
+#[gpui::test]
+fn what_the_person_sees_when_the_program_ends_is_read(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let file = Some(folder.path().join("messages.json"));
+    let app = App::new(cx, file.clone());
+    app.come();
+    app.say("a");
+    app.cx.quit();
+    app.cx.run_until_parked();
+    let app = App::new(cx, file);
+    app.come();
+    assert_eq!((app.listed(), app.new_ones()), (vec![1], vec![]));
+}
+
+#[gpui::test]
+fn remove_all_leaves_what_came_after_the_list_was_drawn(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.come();
+    app.say("a");
+    let at = app.page.bounds("list-clear").unwrap().center();
+    let (down, up) = (
+        MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        },
+        MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        },
+    );
+    VisualTestContext::from_window(app.page.window(), &app.cx).update(|window, cx| {
+        // All before the next picture.
+        notices::post(message("b"), cx);
+        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    });
+    app.cx.run_until_parked();
+    assert_eq!(app.listed(), [2]);
+}
+
+#[gpui::test]
+fn a_time_that_no_calendar_has_is_not_known(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.clock.advance_ms(i64::MAX as u64 / 4);
+    app.come();
+    app.say("a");
+    assert!(app.page.shows("Time not known"));
+}
+
+#[gpui::test]
+fn a_screen_reader_hears_the_limit_and_that_there_is_nothing(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    app.come();
+    let mut seen = VisualTestContext::from_window(app.page.window(), &app.cx);
+    seen.simulate_accessibility_activation();
+    app.page.shows("list-empty");
+    let told = seen.update(|w, _| w.debug_a11y_tree_json()).unwrap();
+    assert!(told.contains("No messages"), "{told}");
+    assert!(told.contains("Up to 100 messages are kept"), "{told}");
+}

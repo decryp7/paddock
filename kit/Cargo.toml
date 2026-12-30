@@ -42,7 +42,7 @@ icu_datetime = "2.4"
 icu_decimal = "2.4"
 icu_locale_core = "2.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
-jiff = { version = "0.2", default-features = false, features = ["std"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
 futures = "0.3"
 log = { version = "0.4", features = ["std"] }
 objc2 = "0.6"

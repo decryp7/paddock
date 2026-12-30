@@ -204,3 +204,32 @@ fn the_place_with_the_messages_shows_each_kind(cx: &mut TestAppContext) {
     main.click("notice-secondary-2");
     assert!(!main.shows("summary.json was not saved"));
 }
+
+#[gpui::test(iterations = 20)]
+fn the_place_with_the_charts_shows_each_kind(cx: &mut TestAppContext) {
+    let main = started(cx);
+    main.click("charts");
+    for said in ["All programs", "Expected", "No readings yet", "chart-why"] {
+        assert!(main.shows(said), "{said}");
+    }
+}
+
+#[gpui::test(iterations = 20)]
+fn the_past_messages_have_a_place_also_when_the_window_was_closed(cx: &mut TestAppContext) {
+    let main = started(cx);
+    cx.update(|cx| {
+        windows::to_front("main", cx);
+        paddock_sample::notices::post("copied", cx);
+    });
+    main.click("past");
+    assert!(main.shows("list-row-1") && main.shows("list-new-1"));
+    // Coming back makes the list anew, and what was seen is read.
+    main.click("notices").click("past");
+    assert!(main.shows("list-row-1") && !main.shows("list-new-1"));
+    main.click_close();
+    cx.update(paddock_sample::notices::show_past);
+    assert!(named("main", cx).shows("list-row-1"));
+    cx.update(paddock_sample::notices::show_past);
+    cx.run_until_parked();
+    assert!(named("main", cx).shows("list-row-1"));
+}

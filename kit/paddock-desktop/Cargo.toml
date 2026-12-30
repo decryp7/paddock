@@ -21,6 +21,7 @@ leak-detection = ["test-support", "paddock-kit/leak-detection"]
 anyhow.workspace = true
 futures.workspace = true
 image.workspace = true
+jiff.workspace = true
 log.workspace = true
 paddock-dialogs.workspace = true
 paddock-env.workspace = true

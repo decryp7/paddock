@@ -2,14 +2,19 @@
 //!
 //! `paddock-health` holds the messages and decides which of them the system shows (level, quiet hours, one for each cause). Here they are
 //! drawn. A message has a cause, and there is one for each: posted again it counts, moves to the front and starts its time over. It goes by
-//! itself after a few seconds, an error stays until somebody closes it or its cause is over.
+//! itself after a few seconds, an error stays until somebody closes it or its cause is over. [`List`] shows the ones that went too.
 
+mod list;
 mod native;
 mod showing;
 
+pub use list::List;
 pub use native::Native;
+#[cfg(feature = "test-support")]
+pub use paddock_health::FakeClock;
 pub use paddock_health::notify::centre::{NewNotice, Notice, NoticeAction, NoticeId, NoticeScope, NoticeSeverity};
 pub use paddock_health::notify::os::{FakeToaster, OsSettings, SharedOsSettings, Toaster};
+pub use paddock_health::{Clock, SystemClock};
 
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
@@ -26,6 +31,7 @@ use paddock_health::notify::NotificationCentre;
 use paddock_health::notify::os::{ActionLabels, Click, DIGEST_CAUSE, OsLevel, OsNotifier, Outcome, Skip, Slot, Target};
 use showing::{Holds, Showing, Shown};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,6 +45,9 @@ const TITLE_LINES: usize = 2;
 const BODY_LINES: usize = 3;
 /// A window narrower than this has room for one line of each message.
 const NARROW: Pixels = px(480.0);
+
+/// Shows a place of the program.
+pub type Go = Box<dyn Fn(&mut App)>;
 
 type Run = Rc<dyn Fn(&NoticeAction, &mut App) -> Result<(), SharedString>>;
 
@@ -68,16 +77,31 @@ impl Action {
 /// What the program gives.
 pub struct Program {
     /// Shows the main window.
-    pub show: Box<dyn Fn(&mut App)>,
+    pub show: Go,
     /// What the buttons of its messages do.
     pub actions: Vec<Action>,
     /// Which messages the system shows, and when.
     pub settings: SharedOsSettings,
+    /// Shows the place with the [`List`], when the program has one: "3 notifications held" leads there.
+    pub list: Option<Go>,
+    /// The file that keeps the messages over a restart. Without one they end with the program.
+    pub file: Option<PathBuf>,
+    /// What says when a message came: [`SystemClock`], or a test's own.
+    pub clock: Arc<dyn Clock>,
 }
 
 impl Program {
     fn action(&self, kind: &str) -> Option<&Action> {
         self.actions.iter().find(|a| a.kind == kind)
+    }
+
+    /// The buttons of a message, with the program's labels.
+    fn buttons(&self, notice: &Notice) -> Vec<(Slot, SharedString)> {
+        let label = |slot: Slot| Some((slot, self.action(&slot.action(notice)?.kind)?.label.clone()));
+        [Slot::Primary, Slot::Secondary, Slot::Tertiary]
+            .into_iter()
+            .filter_map(label)
+            .collect()
     }
 }
 
@@ -131,7 +155,7 @@ pub fn start(program: Program, toaster: Arc<dyn Toaster>, cx: &mut App) {
         }
     });
     cx.set_global(Notices {
-        centre: NotificationCentre::new(None, Arc::new(paddock_health::SystemClock)),
+        centre: NotificationCentre::new(program.file.clone(), program.clock.clone()),
         os: Rc::new(os),
         program: Rc::new(program),
         showing: Showing::default(),
@@ -140,6 +164,12 @@ pub fn start(program: Program, toaster: Arc<dyn Toaster>, cx: &mut App) {
         quiet: None,
         _clicks: clicks,
     });
+    cx.on_app_quit(|cx| {
+        // It says in the log itself when that failed.
+        cx.global::<Notices>().centre.flush();
+        async {}
+    })
+    .detach();
 }
 
 /// Shows a message, or counts it when one of its cause is there. A quiet one is only kept.
@@ -150,8 +180,12 @@ pub fn post(new: NewNotice, cx: &mut App) {
     let (seen, quiet) = (is_seen(cx), new.quiet);
     let notices = cx.global_mut::<Notices>();
     let posted = notices.centre.post(None, new);
-    if posted.unchanged || quiet {
+    if posted.unchanged {
         return;
+    }
+    if quiet {
+        // The list has it.
+        return cx.refresh_windows();
     }
     let notice = posted.notice;
     notices.showing.lost += posted.lost.len();
@@ -235,6 +269,7 @@ fn tell_held(cx: &mut App) -> bool {
     let notice = notices.centre.post(None, new).notice;
     // A failure stands in the log, and a second try would count the message again.
     notices.os.send_digest(&notice, seen);
+    cx.refresh_windows();
     true
 }
 
@@ -251,6 +286,12 @@ fn clicked(click: Click, cx: &mut App) {
     let there = notices.centre.find(click.notice);
     let acts = match (click.target, &there) {
         (Target::Button(slot), Some(_)) => act(click.notice, slot, cx),
+        // The held ones are in the list.
+        (Target::Toast, Some(notice)) if notice.cause == DIGEST_CAUSE && notices.program.list.is_some() => {
+            let program = notices.program.clone();
+            program.list.iter().for_each(|show| show(cx));
+            true
+        }
         (Target::Toast, Some(notice)) => {
             // Whoever asked for it reads it as long as they like.
             notices.showing.show(notice.id, false);
@@ -408,6 +449,33 @@ fn face(severity: NoticeSeverity, c: &Colors) -> (IconName, Hsla, SharedString) 
     }
 }
 
+/// Its title, with how often it came.
+fn title(notice: &Notice) -> SharedString {
+    match notice.count {
+        0 | 1 => notice.title.clone().into(),
+        n => format!("{} (×{n})", notice.title).into(),
+    }
+}
+
+/// The button with a cross, as high as a hand can hit.
+fn cross(id: SharedString, label: SharedString, focus: &FocusHandle, window: &Window, cx: &mut App) -> Plain {
+    let theme = *Theme::get(cx);
+    let c = theme.colors;
+    let ring = focus_ring(focus, px(0.0), window, cx);
+    Plain::new(id)
+        .accessibility_label(label)
+        .track_focus(focus)
+        .relative()
+        .flex_none()
+        .size(theme.layout.hit_min)
+        .rounded(theme.radius.control)
+        .text_color(c.text_muted)
+        .hover(move |s| s.bg(c.hover).text_color(c.text))
+        .active(move |s| s.bg(c.pressed))
+        .child(Icon::new(IconName::Close).size(px(14.0)))
+        .children(ring)
+}
+
 struct Card {
     notice: Notice,
     whole: bool,
@@ -417,18 +485,10 @@ struct Card {
 
 impl Card {
     fn of(notice: Notice, shown: &Shown, program: &Program) -> Option<Self> {
-        let label = |slot: Slot| {
-            let action = program.action(&slot.action(&notice)?.kind)?;
-            Some((slot, action.label.clone()))
-        };
-        let buttons = [Slot::Primary, Slot::Secondary, Slot::Tertiary]
-            .into_iter()
-            .filter_map(label)
-            .collect();
         Some(Self {
             whole: shown.whole,
             failed: shown.failed.clone(),
-            buttons,
+            buttons: program.buttons(&notice),
             notice,
         })
     }
@@ -439,10 +499,7 @@ impl Card {
         let id = self.notice.id;
         let name = |part: &str| SharedString::from(format!("notice-{part}-{}", id.0));
         let (icon, color, word) = face(self.notice.severity, c);
-        let title: SharedString = match self.notice.count {
-            0 | 1 => self.notice.title.clone().into(),
-            n => format!("{} (×{n})", self.notice.title).into(),
-        };
+        let title = title(&self.notice);
         let body: SharedString = self.notice.body.clone().into();
         // In a narrow window a message is one line until the person asks for all of it.
         let line = narrow && !self.whole;
@@ -501,24 +558,12 @@ impl Card {
             cx,
         );
 
-        let ring = focus_ring(&close, px(0.0), window, cx);
-        let close = Plain::new(name("dismiss"))
-            .accessibility_label(t("notice-dismiss"))
-            .track_focus(&close)
-            .relative()
-            .flex_none()
+        let close = cross(name("dismiss"), t("notice-dismiss"), &close, window, cx)
             .when(!line, |b| b.mt(space.s1 + (text.body.line - theme.layout.hit_min) / 2.0))
-            .size(theme.layout.hit_min)
-            .rounded(theme.radius.control)
-            .text_color(c.text_muted)
-            .hover(|s| s.bg(c.hover).text_color(c.text))
-            .active(|s| s.bg(c.pressed))
             .on_click(move |_, _, cx| {
                 cx.global_mut::<Notices>().close(id);
                 settle(cx);
-            })
-            .child(Icon::new(IconName::Close).size(px(14.0)))
-            .children(ring);
+            });
         let said: Vec<&str> = [title.as_ref(), body.as_ref()].into_iter().filter(|s| !s.is_empty()).collect();
         let role = if self.notice.severity < NoticeSeverity::Error {
             Role::Status
@@ -592,7 +637,7 @@ impl Card {
 /// Notes that somebody begins or ends to read a message, when that is new.
 fn hold(id: NoticeId, who: Holds, on: bool, window: &Window, cx: &mut App) {
     let on = on && (matches!(who, Holds::Pointer(_)) || window.is_window_active());
-    if cx.global::<Notices>().showing.is_held(id, who) != on {
+    if cx.global::<Notices>().showing.holds(id, who) != on {
         // This may be in the middle of drawing.
         cx.defer(move |cx| {
             cx.global_mut::<Notices>().showing.hold(id, who, on);

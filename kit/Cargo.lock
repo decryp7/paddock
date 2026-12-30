@@ -5524,6 +5524,7 @@ dependencies = [
  "ashpd 0.13.13",
  "futures",
  "image",
+ "jiff 0.2.46",
  "ksni",
  "log",
  "muda",

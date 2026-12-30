@@ -113,8 +113,8 @@ impl Showing {
         }
     }
 
-    /// Whether this holds the message now.
-    pub fn is_held(&self, id: NoticeId, by: Holds) -> bool {
+    /// Whether this one holds the message now.
+    pub fn holds(&self, id: NoticeId, by: Holds) -> bool {
         self.all.iter().any(|s| s.id == id && s.holds.contains(&by))
     }
 
@@ -247,7 +247,7 @@ mod tests {
         // Posted again it is still being read.
         showing.show(id, true);
         assert_eq!(settle(&mut showing, after(start, 60_000)), None);
-        assert!(showing.is_held(id, Holds::Pointer(other)));
+        assert!(showing.holds(id, Holds::Pointer(other)));
         // The other window closed. The time begins again.
         showing.keep(|window| window == one, |_| true);
         assert_eq!(settle(&mut showing, after(start, 60_000)), Some(after(start, 65_000)));

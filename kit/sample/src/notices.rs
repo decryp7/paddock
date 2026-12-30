@@ -1,10 +1,13 @@
 //! The place with the messages: one button for each kind of message.
 
 use crate::card::{card, column, row, text};
+use crate::shell::ShowPast;
 use gpui::button::{Button, Kind};
 use gpui::theme::Theme;
 use gpui::{App, IntoElement, ParentElement, SharedString, Styled};
-use paddock_desktop::notices::{self, Action, NewNotice, NoticeAction, NoticeScope, NoticeSeverity, Program, SharedOsSettings, Toaster};
+use paddock_desktop::notices::{
+    self, Action, NewNotice, NoticeAction, NoticeScope, NoticeSeverity, Program, SharedOsSettings, SystemClock, Toaster,
+};
 use std::sync::Arc;
 
 const REASON: &str = "The folder \"reports\" is on a disk that is not connected. The program tried it three times within a minute and got no answer. \
@@ -13,15 +16,22 @@ const REASON: &str = "The folder \"reports\" is on a disk that is not connected.
 
 /// Begins to show messages; `toaster` shows those of the system.
 pub(crate) fn start(toaster: Arc<dyn Toaster>, cx: &mut App) {
-    let program = Program {
+    notices::start(program(), toaster, cx);
+}
+
+/// What the messages need from this program.
+pub fn program() -> Program {
+    Program {
         show: Box::new(|cx| drop(crate::show(cx))),
         actions: vec![
             Action::new("save", "Save again", |_, _| Err("The disk is still not connected.".into())),
             Action::new("close", "Discard changes", |_, _| Ok(())),
         ],
         settings: SharedOsSettings::default(),
-    };
-    notices::start(program, toaster, cx);
+        list: Some(Box::new(show_past)),
+        file: None,
+        clock: Arc::new(SystemClock),
+    }
 }
 
 /// The message with this name.
@@ -46,6 +56,12 @@ fn message(name: &str) -> NewNotice {
 /// Shows the message with this name.
 pub fn post(name: &str, cx: &mut App) {
     notices::post(message(name), cx);
+}
+
+/// Shows the list of past messages.
+pub fn show_past(cx: &mut App) {
+    cx.set_global(ShowPast);
+    drop(crate::show(cx));
 }
 
 /// What the place shows.
