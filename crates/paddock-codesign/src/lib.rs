@@ -67,8 +67,6 @@ pub struct Seal {
     pub maker: Maker,
     /// The hardened runtime is on.
     pub hardened: bool,
-    /// It covers the files beside the program too, as an app's has to.
-    pub covers_files: bool,
 }
 
 /// Seals `parts` in the order given, then `app` with the name `identifier`, all without an identity. An older seal is replaced.
@@ -150,16 +148,11 @@ pub fn read(printed: &str) -> Result<Seal, SealError> {
     } else {
         return Err(SealError::Unreadable("maker"));
     };
-    let files = printed
-        .lines()
-        .find_map(|line| line.strip_prefix("Sealed Resources"))
-        .ok_or(SealError::Unreadable("files"))?;
     Ok(Seal {
         identifier: field("Identifier=")
             .ok_or(SealError::Unreadable("name"))?
             .to_string(),
         maker,
         hardened: has("runtime"),
-        covers_files: files != "=none",
     })
 }

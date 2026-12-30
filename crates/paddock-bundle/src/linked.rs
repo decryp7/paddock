@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 /// What one program or library asks for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Linked {
-    /// The libraries it can't start without.
+    /// The libraries it asks for.
     pub libraries: Vec<String>,
     /// The folders that stand for `@rpath`.
     pub run_paths: Vec<String>,
@@ -39,8 +39,8 @@ pub fn read(printed: &str) -> Result<Linked, String> {
                 command = value.trim();
                 commands += 1;
             }
-            // A weak library may be missing: the program looks whether it is there.
-            ("name", "LC_LOAD_DYLIB" | "LC_REEXPORT_DYLIB") => {
+            // Every way to ask for one: at once, later, or only if it is there. `LC_ID_DYLIB` is a library's own name.
+            ("name", kind) if kind.ends_with("_DYLIB") && kind != "LC_ID_DYLIB" => {
                 linked
                     .libraries
                     .push(path().ok_or("a library without a name")?);

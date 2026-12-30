@@ -27,6 +27,10 @@ Load command 16
           cmd LC_LOAD_DYLIB
       cmdsize 88
          name @rpath/libown.dylib (offset 24)
+Load command 18
+          cmd LC_ID_DYLIB
+      cmdsize 88
+         name @rpath/its-own-name.dylib (offset 24)
 Load command 17
           cmd LC_RPATH
       cmdsize 48
@@ -37,10 +41,13 @@ const OWN: &str = "@executable_path/../Resources/lib";
 #[test]
 fn the_libraries_the_run_paths_and_the_system_are_read() {
     let linked = Linked {
-        libraries: vec![
-            "/usr/lib/libobjc.A.dylib".into(),
-            "@rpath/libown.dylib".into(),
-        ],
+        libraries: [
+            "/usr/lib/libobjc.A.dylib",
+            "@rpath/may-be-missing.dylib",
+            "@rpath/libown.dylib",
+        ]
+        .map(String::from)
+        .to_vec(),
         run_paths: vec![OWN.into()],
         least_system: Some(SystemVersion(11, 0)),
     };

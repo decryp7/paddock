@@ -52,6 +52,8 @@ fn an_app_that_only_the_linker_sealed_is_red() {
     assert_eq!(faults(&found), [Fault::Seal], "{found:?}");
     let linker = |f: &&Finding| f.what.contains("only the linker");
     assert_eq!(found.iter().filter(linker).count(), 2, "{found:?}");
+    // And its files are not sealed.
+    assert!(found.iter().any(|f| f.place == "the app"), "{found:?}");
 }
 
 #[test]
@@ -121,4 +123,25 @@ fn a_try_build_is_red_as_a_release() {
 fn an_app_that_is_not_there_is_never_green() {
     let made = Try::new();
     assert!(app(&made.out(), &made.source(), Purpose::Release).is_err());
+}
+
+#[test]
+fn a_program_that_cannot_be_read_is_not_known_to_be_good() {
+    use std::os::unix::fs::PermissionsExt;
+    let made = seal(staged(|_| {}));
+    std::fs::write(made.out().join("Contents/MacOS/try-agent"), "no program").unwrap();
+    assert!(app(&made.out(), &made.source(), Purpose::Release).is_err());
+    let made = seal(staged(|_| {}));
+    let info = made.out().join("Contents/Info.plist");
+    std::fs::set_permissions(info, std::fs::Permissions::from_mode(0o0)).unwrap();
+    assert!(app(&made.out(), &made.source(), Purpose::Release).is_err());
+}
+
+#[test]
+fn a_library_named_only_as_a_file_is_red() {
+    let library = std::fs::read(env!("CARGO_BIN_EXE_paddock-bundle-test-program")).unwrap();
+    let made = seal(staged(|app| app.put("NOTICES.md", library)));
+    let found = check(&made);
+    assert_eq!(faults(&found), [Fault::Linked], "{found:?}");
+    assert!(found[0].what.contains("not known"), "{found:?}");
 }

@@ -58,12 +58,18 @@ fn a_picture_that_cannot_be_read_is_never_passed_over() {
         ("empty", Vec::new()),
         ("no picture", icns_of(&[])),
         ("only a list", icns_of(&[(b"TOC ", b"list")])),
-        ("an unknown kind", icns_of(&[(b"ic04", b"ARGB....")])),
+        (
+            "an unknown kind",
+            icns_of(&[(b"icp5", &good), (b"ic04", b"ARGB....")]),
+        ),
         ("a damaged PNG", icns(&good[..60])),
         ("cut short", whole[..whole.len() - 1].to_vec()),
         ("equal colours cut short", run(255)),
         ("plain colours cut short", run(5)),
-        ("no opacity", icns_of(&[(b"is32", &same(3))])),
+        (
+            "no opacity",
+            icns_of(&[(b"icp5", &good), (b"is32", &same(3))]),
+        ),
         (
             "too long",
             icns_of(&[(b"is32", &same(4)), (b"s8mk", &[255; 256])]),

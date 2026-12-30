@@ -28,19 +28,17 @@ Internal requirements count=1 size=68
 ";
 
 #[test]
-fn a_seal_says_who_made_it_and_what_it_covers() {
+fn a_seal_says_who_made_it() {
     let linker = Seal {
         identifier: "paddock_sample".into(),
         maker: Maker::Linker,
         hardened: false,
-        covers_files: false,
     };
     assert_eq!(read(LINKER).unwrap(), linker);
     let apple = Seal {
         identifier: "com.apple.calculator".into(),
         maker: Maker::Identity { team: None },
         hardened: false,
-        covers_files: true,
     };
     assert_eq!(read(APPLE).unwrap(), apple);
     let ours = APPLE
@@ -56,7 +54,7 @@ fn a_seal_says_who_made_it_and_what_it_covers() {
 
 #[test]
 fn a_missing_line_is_never_guessed() {
-    for line in ["Identifier=", "CodeDirectory ", "Sealed Resources"] {
+    for line in ["Identifier=", "CodeDirectory "] {
         let rest: Vec<&str> = LINKER.lines().filter(|l| !l.starts_with(line)).collect();
         assert!(read(&rest.join("\n")).is_err(), "without {line}");
     }

@@ -5,7 +5,7 @@ use crate::linked;
 use crate::macos;
 use crate::manifest::Manifest;
 use crate::stage::{BundleError, Content, Item, Source, files, unread};
-use paddock_codesign::{Maker, look, verify};
+use paddock_codesign::{Maker, SealError, look, verify};
 use paddock_proc::{Limits, Outcome, command, run_bounded, self_test};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -69,10 +69,11 @@ pub enum Purpose {
     Try,
 }
 
-/// Compares the finished `app` with what `bundle.toml` says, on a Mac.
+/// Compares the finished `app` with what `bundle.toml` says, on a Mac. The main program is not started: it would open its window.
 ///
 /// # Errors
-/// There is no such app, or something could not be looked at. Then nothing is known about it.
+/// There is no such app, or something could not be looked at: a file can't be read, `codesign` or `otool` doesn't run or says what we
+/// don't know. Then it is not known whether the app is good.
 pub fn app(app: &Path, source: &Source, purpose: Purpose) -> Result<Vec<Finding>, BundleError> {
     let items = macos::items(source)?;
     let there = files(app)?;
@@ -97,8 +98,9 @@ pub fn app(app: &Path, source: &Source, purpose: Purpose) -> Result<Vec<Finding>
         );
     }
     if let Err(why) = verify(app) {
-        found.push(Finding::new(Fault::Seal, "the app", why));
+        found.push(broken("the app", why)?);
     }
+    found.extend(unread_programs(&items));
     let names: BTreeSet<&str> = there.keys().map(String::as_str).collect();
     let manifest = &source.manifest;
     // A missing one is found above.
@@ -114,8 +116,7 @@ pub fn app(app: &Path, source: &Source, purpose: Purpose) -> Result<Vec<Finding>
             sealed,
             &place,
             &macos::identifier(source, name),
-            name == manifest.program,
-        ));
+        )?);
         let folder = place.rsplit_once('/').map_or("", |(folder, _)| folder);
         let printed = otool(path)?;
         let linked = linked::read(&printed)
@@ -200,10 +201,10 @@ fn icon_problems(bytes: &[u8]) -> Vec<String> {
 }
 
 /// What is wrong with the seal at `path`.
-fn seal_problems(path: &Path, place: &str, identifier: &str, app: bool) -> Vec<Finding> {
+fn seal_problems(path: &Path, place: &str, identifier: &str) -> Result<Vec<Finding>, BundleError> {
     let seal = match look(path) {
         Ok(seal) => seal,
-        Err(why) => return vec![Finding::new(Fault::Seal, place, why)],
+        Err(why) => return Ok(vec![broken(place, why)?]),
     };
     let mut wrong = Vec::new();
     match seal.maker {
@@ -221,13 +222,34 @@ fn seal_problems(path: &Path, place: &str, identifier: &str, app: bool) -> Vec<F
             seal.identifier
         ));
     }
-    if app && !seal.covers_files {
-        wrong.push("its seal doesn't cover the files of the app".into());
-    }
-    wrong
+    let found = wrong
         .into_iter()
-        .map(|what| Finding::new(Fault::Seal, place, what))
-        .collect()
+        .map(|what| Finding::new(Fault::Seal, place, what));
+    Ok(found.collect())
+}
+
+/// A seal that `codesign` refuses is a fault. When `codesign` didn't answer, nothing is known.
+fn broken(place: &str, why: SealError) -> Result<Finding, BundleError> {
+    match why {
+        SealError::Refused { .. } => Ok(Finding::new(Fault::Seal, place, why)),
+        SealError::NotRun(_) | SealError::Unreadable(_) => Err(why.into()),
+    }
+}
+
+/// Programs and libraries that `bundle.toml` names only as files: nobody looks what they need.
+fn unread_programs(items: &[Item]) -> impl Iterator<Item = Finding> {
+    let is_program = |bytes: &[u8]| {
+        let start = bytes.first_chunk().copied().map(u32::from_be_bytes);
+        // 64 and 32 bit, and several systems in one file.
+        matches!(start, Some(0xcffa_edfe | 0xcefa_edfe | 0xcafe_babe))
+    };
+    let what = "it is a program or a library, and what it needs is not known. Name a program in side_programs; a library can't be packed yet";
+    items.iter().filter_map(move |item| match &item.content {
+        Content::Bytes(bytes) if is_program(bytes) => {
+            Some(Finding::new(Fault::Linked, &item.to, what))
+        }
+        _ => None,
+    })
 }
 
 /// What `otool -l` prints about a program.
@@ -242,5 +264,24 @@ fn otool(path: &Path) -> Result<String, BundleError> {
             out.stdout().text().map_err(|cut| refused(cut.into()))
         }
         _ => Err(refused(out.stderr().last_words())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paddock_proc::RunError;
+
+    #[test]
+    fn a_seal_is_only_broken_when_codesign_said_so() {
+        let refused = SealError::Refused {
+            path: "Try.app".into(),
+            said: "a sealed resource is missing or invalid".into(),
+        };
+        assert_eq!(broken("the app", refused).unwrap().fault, Fault::Seal);
+        let away = RunError::NotFound("codesign".into());
+        for unknown in [SealError::NotRun(away), SealError::Unreadable("flags")] {
+            assert!(broken("the app", unknown).is_err());
+        }
     }
 }

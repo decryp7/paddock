@@ -41,6 +41,10 @@ fn make(
     for finding in &found {
         println!("{finding}");
     }
-    println!("{}: {} faults", app.display(), found.len());
+    println!(
+        "{}: {} faults. The main program was not started.",
+        app.display(),
+        found.len()
+    );
     Ok(found.is_empty())
 }

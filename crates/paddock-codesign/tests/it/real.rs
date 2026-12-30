@@ -30,8 +30,7 @@ fn an_app_is_sealed_from_the_inside_out() {
     seal(&app, "net.example.try", &[part]).unwrap();
     verify(&app).unwrap();
     let (whole, side) = (look(&app).unwrap(), look(&side).unwrap());
-    let is = (whole.maker, whole.hardened, whole.covers_files);
-    assert_eq!(is, (Maker::Nobody, false, true));
+    assert_eq!((whole.maker, whole.hardened), (Maker::Nobody, false));
     assert_eq!(whole.identifier, "net.example.try");
     assert_eq!(side.maker, Maker::Nobody);
     assert_eq!(side.identifier, "net.example.try.side");
