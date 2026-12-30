@@ -226,39 +226,20 @@ platform's archive once, measures size and SHA-256 while reading and rewrites `v
 Spotter's `pin-chromium.mjs`. `install-test-browser.mjs --catalogue <toml>` installs the build such a catalogue pins (it replaces
 Debrief's `install-test-browser.mjs`; `--pin` and `--rust-source` stay until the apps move to the catalogue).
 
-`plan.mjs`, `release-notes.mjs`, `install-test-browser.mjs` and `tauri-bundle.sh` are what the composite actions
-in `.gitea/actions/` run (see its README); they are plain Node and bash, tested here, and work from a Paddock checkout. A
-workflow that uses the actions can drop the steps they replace, and C15 accepts them.
+`plan.mjs` and `install-test-browser.mjs` are what the composite actions in `.gitea/actions/` run (see its README);
+`release-notes.mjs` writes the text of a release and is used by Dyno's check of its notes. They are plain Node, tested here, and
+work from a Paddock checkout. A workflow that uses the actions can drop the steps they replace, and C15 accepts them.
 
 `receive-artifacts.mjs` receives files of another job of the run in a job that holds a credential: named artifacts, named entries, paths the
 caller writes, a size limit, anything else refused. No download action there: an archive could replace the job's own scripts (ER-54).
 
 ## Release scripts (`release/`)
 
-`publish.mjs`, `latest-json.mjs` (the apps' copies, unified; output equals Pitwall's), `strip-keys.mjs`
-(`eval "$(node release/strip-keys.mjs)"`), `macos-verify-bundle.sh` (captures command output before matching),
-`windows-crt-imports.mjs --src-tauri <dir> --bin-dir <dir> [--config <file.json>]...` (ADR 0032: fails when a binary the
-Windows installer ships, named by the Tauri configuration, imports the VC++ runtime, VCRUNTIME140.dll, MSVCP140.dll and
-kin, or is missing; `<file-or-folder>...` checks given paths; pure Node, no dumpbin; `tauri-bundle.sh` runs it after
-every NSIS build).
-
-`ci/tauri-tools.mjs` pins the bundler tools `tauri build` would download from GitHub (ADR 0085 WP-9): linuxdeploy, AppRun and
-linuxdeploy-plugin-appimage (the dated build `1-alpha-20250213-1`) for an AppImage on Linux, the NSIS 3.13 zip and
-nsis_tauri_utils.dll for an NSIS installer on Windows (URL and SHA-256, read from tauri-bundler 2.10.3's `linuxdeploy.rs` and
-`nsis/mod.rs`). `install` empties `<build folder>/.tauri` (cargo metadata's `target_directory`, the folder `useLocalToolsDir`
-makes Tauri use), puts each verified file there (from the cache folder, else a download; a tag run reads no cache) and writes
-the manifest `<build folder>/.tauri.sha256` (the `--tauri-pins` format of `./dev ci release-isolation verify`); `key` prints
-the actions/cache key; `check` compares the folder with the manifest after the build (anything unpinned or changed warns, and
-fails a tag run). A test ties the pins to the lockfile's `@tauri-apps/cli`. `tauri-bundle.sh` and Debrief's bundle step run
-`install` and `check` around every NSIS and AppImage build.
-
-The updater key (ADR 0085 D7, rule 78): `ci/updater-key.sh` is sourced by `tauri-bundle.sh` and Debrief's bundle step; it moves
-the key out of the environment before `npm ci` and any prepare command, refuses a private key on a CI run that is not a tag
-and a tag without one, makes a throw-away key pair on other CI runs, and hands a key to `tauri build` and to the pre-sign `sign` process (`tauri-bundle.sh --pre-sign`: Dyno's macOS helper) only, by
-`export` and `exec` (`updater_key_exec`), never on a command line. `ci/before-build.mjs` runs the app's `beforeBuildCommand` before `tauri
-build`, without the key, and `tauri build` gets it emptied. `release/updater-key-check.mjs --pubkey <key> --dir <folder>`
-verifies every `.sig` against the one public key the build carries. `ci/tag-node-caches.sh [<angular dir>]` gives a tag run a
-new npm cache and removes a kept Angular cache link, in place of the node-caches action.
+The scripts that built, signed, checked and published the installers of the web apps are gone (roadmap 1706). The bundler and the
+release job of the GPUI apps bring back what they checked (roadmap 1597). Two are left until the last `src-tauri` folder goes:
+`ci/before-build.mjs` runs the app's `beforeBuildCommand` before `tauri build`, without the update key (Pitwall's configuration calls
+it), and `release/updater-key-check.mjs --pubkey <key> --dir <folder>` checks every `.sig` against one public key (the test of Dyno's
+helper signature uses it).
 
 ## Sidecars (`paddock-sidecar`, plan X34)
 

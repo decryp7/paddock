@@ -61,8 +61,7 @@ An app on the kit has no gates workflow of its own and no copy of a kit script. 
 2. **An app releases nothing until its GPUI version (roadmap 1706):** it has no release workflow. One that has a workflow of its
    own says so in its contract (`releaseProof` `{"none": "<why>"}`), and `./dev ci rule54` leaves it out with that reason. The workflow's name marks only that app in the plan (`appOfWorkflow`).
 3. **Delete the copies**, after checking each is the kit's (diff it; port any behaviour the copy has and the kit lacks into the kit as a
-   parameter or a default, with a test in `conformance/test/`, never keep the copy): `scripts/release/*` (`conformance/release/`),
-   `scripts/ci/macos-verify-bundle.sh` (`conformance/release/macos-verify-bundle.sh`), `scripts/commit-lint.mjs`
+   parameter or a default, with a test in `conformance/test/`, never keep the copy): `scripts/commit-lint.mjs`
    (`./dev conformance commit-lint`, run by the push gate and by C23 in `ci.yml`'s conformance job), `scripts/export-diagrams.sh`
    (`diagrams/scripts/export-diagrams.sh`, run from the app folder with an absolute source), `scripts/check-index.mjs`
    (`conformance/ci/check-index.mjs`, called from `tauri.conf.json`'s `beforeBuildCommand`), and the old workflow.

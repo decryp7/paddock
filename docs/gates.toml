@@ -474,7 +474,7 @@ moved_to = "icons/tools/iso-family.test.mjs checks that the artwork fills the ca
 [[retired]]
 id = "C04"
 commit = "8f044def2"
-moved_to = "conformance/release/macos-verify-bundle.sh verifies the .app, the DMG and the sidecars; nothing builds a bundle until the next release path (roadmap 1706)"
+moved_to = "the bundler of the GPUI apps, which has to check the seal of the .app and the DMG and start the programs inside (roadmap 1597); nothing builds a bundle until then"
 
 [[retired]]
 id = "C78"

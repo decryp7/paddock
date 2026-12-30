@@ -1,6 +1,6 @@
 // The release's own step that signs the macOS dyno-helper (Security review F2, ADR 0027 amendment): on macOS the helper that the one
 // password prompt copies into /Library as root sits in a user-owned bundle, so the release signs its final bytes with the family update key.
-// tauri-bundle.sh runs this as `--pre-sign`, in two parts, because the key must reach the signing and nothing that runs branch code:
+// The release runs this in two parts, because the key must reach the signing and nothing that runs branch code:
 //   node sign-helper.mjs build   builds the helper (the same build sidecar.mjs does) and seals it ad hoc; no key in the environment
 //   node sign-helper.mjs sign    signs those bytes with the key: the key is taken out of this process's environment at once and given to
 //                                the one child that needs it (`tauri signer sign`); rustc and every other child run without it
@@ -32,7 +32,7 @@ export function signHelper(ctx, secrets) {
   if (!ctx.apple) return 0;
   if (!secrets.TAURI_SIGNING_PRIVATE_KEY) {
     if (isRelease(ctx.env)) {
-      console.log('::error::sign-helper: TAURI_SIGNING_PRIVATE_KEY did not reach the helper signing step on a tag run. Next step: check that tauri-bundle.sh passed the key (updater_key_exec) and that the release job has the secret.');
+      console.log('::error::sign-helper: TAURI_SIGNING_PRIVATE_KEY did not reach the helper signing step on a tag run. Next step: check that the release job has the secret and passes it to this step.');
       return 1;
     }
     writeUnsigned(ctx);

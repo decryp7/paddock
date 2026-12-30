@@ -39,12 +39,6 @@ impl Fx {
         std::fs::write(p, text).unwrap();
     }
 
-    fn write_program(&self, rel: &str, text: &str) {
-        let p = self.p(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        paddock_testkit::exe::write_program(p, text).unwrap();
-    }
-
     /// A stand-in program at `rel` (its folder is made); install it when its answers are set.
     fn stand_in(&self, rel: &str) -> StandIn {
         let p = self.p(rel);
@@ -672,87 +666,6 @@ fn a_tag_run_of_node_caches_reads_no_kept_cache_on_either_side_and_either_os() {
             );
         }
     }
-}
-
-/// P3: on Windows a junction is a directory to git bash (`-L` is false), so the tag script asks the file system first and removes only
-/// the link (`rmdir`), never `rm -rf` through it into the kept cache. The Windows tools are stand-ins here: `cygpath` and a `cmd` that
-/// answers the PowerShell reparse-point question with `True` and records its calls; the "junction" is a folder holding what the kept cache holds.
-#[test]
-fn the_tag_script_removes_a_junction_as_a_link_and_never_walks_into_it() {
-    let fx = fixture();
-    fx.write("ws/ui/.angular/cache/kept-entry", "kept");
-    let out = tag_script(&fx, "echo True\n");
-    let calls = std::fs::read_to_string(fx.p("calls")).unwrap_or_default();
-    assert!(calls.contains("ReparsePoint"), "{calls}\n{}", String::from_utf8_lossy(&out.stdout));
-    assert!(calls.contains("rmdir"), "the junction is removed as a link: {calls}");
-    assert!(
-        paddock_testkit::path::is_file(fx.p("ws/ui/.angular/cache/kept-entry")),
-        "nothing was removed through the junction"
-    );
-}
-
-/// A host with no `.angular/cache` (a new host, a cleaned clone, the first bundle) has nothing to remove: the Rust twin does nothing there,
-/// and the script must neither ask the file system nor fail (the question on a missing path is an error, not an answer).
-#[test]
-fn the_tag_script_does_nothing_and_succeeds_when_there_is_no_angular_cache() {
-    let fx = fixture();
-    fx.write("ws/ui/package.json", "{}");
-    let out = tag_script(&fx, "echo 'Cannot find path'; exit 1\n");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(
-        !std::fs::read_to_string(fx.p("calls")).unwrap_or_default().contains("ReparsePoint"),
-        "nothing is asked about a path that is not there"
-    );
-}
-
-/// The answers a real folder gets: `False` is a real folder (removed), anything else (no PowerShell, an error, another language's text) refuses
-/// and removes nothing. The question is locale-free: `True` or `False`, never a message to match.
-#[test]
-fn the_tag_script_fails_closed_when_the_file_system_cannot_say_and_removes_a_real_folder_when_it_says_false() {
-    let fx = fixture();
-    fx.write("ws/ui/.angular/cache/entry", "x");
-    let out = tag_script(&fx, "echo 'Access is denied.'; exit 1\n");
-    assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains("cannot tell whether"),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    assert!(
-        paddock_testkit::path::is_file(fx.p("ws/ui/.angular/cache/entry")),
-        "nothing is removed when the answer is not True or False"
-    );
-    let fx = fixture();
-    fx.write("ws/ui/.angular/cache/entry", "x");
-    let out = tag_script(&fx, "echo False\n");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(!fx.p("ws/ui/.angular/cache").try_exists().unwrap(), "a real folder is removed");
-}
-
-/// Runs the tag script from `fx`'s workspace with stand-in `cygpath`, a `cmd` that records its calls (`rmdir` succeeds) and a `powershell`
-/// that records its call and answers with `answer` (a shell snippet).
-fn tag_script(fx: &Fx, answer: &str) -> std::process::Output {
-    fx.write_program("bin/cygpath", "#!/bin/sh\nfor a; do last=\"$a\"; done\necho \"$last\"\n");
-    fx.write_program(
-        "bin/cmd",
-        &format!(
-            "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in *fsutil*) echo 'The system cannot find the file specified.'; exit 1;; esac\nexit 0\n",
-            fx.p("calls").display()
-        ),
-    );
-    fx.write_program(
-        "bin/powershell",
-        &format!("#!/bin/sh\necho \"$*\" >> {}\n{answer}", fx.p("calls").display()),
-    );
-    let mut cmd = TestCommand::new("sh");
-    cmd.args(["-c", "exec 2>&1; exec bash -e -o pipefail \"$0\" ui"])
-        .arg(repo().join("conformance/ci/tag-node-caches.sh"))
-        .current_dir(fx.p("ws"))
-        .path_first(&fx.p("bin"))
-        .env("RUNNER_TEMP", fx.p("tmp"))
-        .env("GITHUB_ENV", fx.p("github-env"))
-        .env("GITHUB_RUN_ID", "9");
-    cmd.output().unwrap()
 }
 
 // ---- host-tools ----

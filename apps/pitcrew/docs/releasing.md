@@ -1,7 +1,7 @@
 # Releasing Pitcrew (and signed updates)
 
-> Releases nothing until its GPUI version (roadmap 1706). The workflows and actions named below that built and published the installers are gone; this page
-> tells how it was done.
+> Releases nothing until its GPUI version (roadmap 1706). The workflows, actions and scripts named below that built, checked and published the installers are
+> gone; the bundler of the GPUI apps brings the checks back (roadmap 1597). This page tells how it was done.
 
 A `pitcrew-v*` tag on `main` runs `.gitea/workflows/pitcrew-release.yml` (repo root): Pitcrew's legs of `ci.yml` gate the tag
 (Rust on Linux, Windows and macOS, the frontend), then the shared `app-release.yml` builds the installers on three platforms
