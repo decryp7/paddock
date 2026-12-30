@@ -140,6 +140,17 @@ pub enum Found {
     Stored,
     /// So many pixels differ. The new picture lies there.
     Differs(usize, PathBuf),
+    /// They differ, and another machine drew the stored picture: its graphics driver may round another way.
+    OtherMachine {
+        /// The new picture.
+        now: PathBuf,
+        /// So many pixels differ.
+        pixels: usize,
+        /// The machine of the stored pictures.
+        stored: String,
+        /// This one.
+        here: String,
+    },
     /// It has only so many colours: nobody drew the window.
     NotDrawn(usize),
     /// This picture isn't stored, or can't be read.
@@ -157,25 +168,72 @@ impl Found {
                 "this system has no stored pictures",
                 "store them with UPDATE_PICTURES=1 and look at them",
             )),
+            Self::OtherMachine { now, pixels, stored, here } => Err(NotMeasured::new(
+                format!(
+                    "{name}: {pixels} pixels differ, see {}, but it was drawn on {stored}, and this is {here}",
+                    now.display()
+                ),
+                "compare the two by eye, or run the test on the machine that drew them",
+            )),
             wrong => panic!("{name}: {wrong:?}. UPDATE_PICTURES=1 stores the new one; look at it then"),
         }
     }
 }
 
+/// The file beside the pictures that says which machine drew them, in its first line. What follows is for people.
+const DRAWN_ON: &str = "drawn-on.txt";
+const UNKNOWN: &str = "a machine that isn't known";
+
+/// What decides how a window is drawn here: the system, the graphics driver and the processor. `None` when one of them can't be read.
+fn machine() -> Option<String> {
+    if cfg!(target_os = "macos") {
+        let asked = ["-n", "kern.osproductversion", "machdep.cpu.brand_string"];
+        let mut sysctl = paddock_proc::command("/usr/sbin/sysctl");
+        sysctl.args(asked);
+        let said = paddock_proc::run_bounded(sysctl, paddock_proc::Limits::hang_guarded()).ok()?;
+        let said = said.stdout().text().ok()?;
+        let (version, chip) = said.trim().split_once('\n')?;
+        return Some(format!("macOS {version}, {chip}"));
+    }
+    let after = |file: &str, from: &str, key: &str| {
+        let text = std::fs::read_to_string(file).ok()?;
+        let rest = text.split_once(from)?.1;
+        let value = rest.lines().find_map(|l| l.strip_prefix(key))?;
+        Some(value.trim_matches([' ', '\t', ':', '"']).to_owned())
+    };
+    let system = after("/etc/os-release", "", "PRETTY_NAME=")?;
+    let driver = after("/var/lib/dpkg/status", "Package: mesa-vulkan-drivers\n", "Version:")?;
+    let processor = after("/proc/cpuinfo", "", "model name")?;
+    Some(format!("{system}, Mesa {driver}, {processor}"))
+}
+
 /// Compares a picture with `<folder>/<system>/<name>.png`, or stores it there. A picture that differs goes to `out`, the folder
 /// `CARGO_TARGET_TMPDIR` of the test program.
-#[expect(clippy::expect_used, reason = "a test ends at its first fault")]
 #[must_use]
 pub fn compare(folder: &Path, out: &Path, name: &str, now: &RgbaImage, store: bool) -> Found {
+    compare_on(machine(), folder, out, name, now, store)
+}
+
+#[expect(clippy::expect_used, reason = "a test ends at its first fault")]
+fn compare_on(machine: Option<String>, folder: &Path, out: &Path, name: &str, now: &RgbaImage, store: bool) -> Found {
     let colors = now.pixels().map(|p| p.0).collect::<HashSet<_>>().len();
     if colors <= 64 {
         return Found::NotDrawn(colors);
     }
     let folder = folder.join(std::env::consts::OS);
     let stored = folder.join(format!("{name}.png"));
+    let note = folder.join(DRAWN_ON);
+    let drawn_on = std::fs::read_to_string(&note)
+        .ok()
+        .and_then(|t| t.lines().next().map(str::to_owned));
     if store {
         std::fs::create_dir_all(&folder).expect("the folder for pictures can be made");
         now.save(&stored).expect("the picture can be stored");
+        let here = machine.unwrap_or_else(|| UNKNOWN.into());
+        // The same machine keeps what a person wrote below its line.
+        if drawn_on.as_ref() != Some(&here) {
+            std::fs::write(note, here + "\n").expect("the machine can be noted");
+        }
         println!("{}: stored", stored.display());
         return Found::Stored;
     }
@@ -191,7 +249,15 @@ pub fn compare(folder: &Path, out: &Path, name: &str, now: &RgbaImage, store: bo
         differs => {
             let at = out.join(format!("{name}-now.png"));
             now.save(&at).expect("the picture can be stored");
-            Found::Differs(differs, at)
+            if machine.is_some() && machine == drawn_on {
+                return Found::Differs(differs, at);
+            }
+            Found::OtherMachine {
+                now: at,
+                pixels: differs,
+                stored: drawn_on.unwrap_or_else(|| UNKNOWN.into()),
+                here: machine.unwrap_or_else(|| UNKNOWN.into()),
+            }
         }
     }
 }
@@ -272,7 +338,10 @@ mod tests {
             paddock_testkit::scratch::canonical_tempdir(),
             paddock_testkit::scratch::canonical_tempdir(),
         );
-        let compare = |name, picture: &RgbaImage, store| compare(stored.path(), out.path(), name, picture, store);
+        let on = |machine: Option<&str>, name, picture: &RgbaImage, store| {
+            compare_on(machine.map(Into::into), stored.path(), out.path(), name, picture, store)
+        };
+        let compare = |name, picture: &RgbaImage, store| on(Some("this one"), name, picture, store);
         let drawn = RgbaImage::from_fn(20, 20, |x, y| Rgba([x as u8, y as u8, 0, 255]));
         assert_eq!(compare("page", &drawn, false), Found::NoPictures);
         assert!(Found::NoPictures.check("page").is_err());
@@ -284,9 +353,29 @@ mod tests {
         let at = out.path().join("page-now.png");
         assert_eq!(compare("page", &changed, false), Found::Differs(1, at.clone()));
         assert_eq!(image::open(at).unwrap().into_rgba8(), changed);
+        // Another machine may draw it another way: that says nothing about the window, and is never a pass.
+        assert_eq!(on(Some("another"), "page", &drawn, false), Found::Same);
+        for other in [Some("another"), None] {
+            let found = on(other, "page", &changed, false);
+            assert!(matches!(found, Found::OtherMachine { pixels: 1, .. }), "{found:?}");
+            assert!(found.check("page").is_err());
+        }
         let empty = RgbaImage::new(20, 20);
         assert_eq!(compare("page", &empty, false), Found::NotDrawn(1));
         assert!(matches!(compare("other", &drawn, false), Found::Unreadable(_)));
+    }
+
+    #[test]
+    fn the_machine_is_known() {
+        if cfg!(windows) || !(cfg!(target_os = "macos") || Path::new("/var/lib/dpkg/status").exists()) {
+            paddock_testkit::not_measured!("no pictures are stored for this system", "run it on macOS or in the CI image");
+        }
+        let machine = machine().unwrap();
+        assert!(
+            machine.split(", ").all(|part| part.len() > 3) && machine.lines().count() == 1,
+            "{machine}"
+        );
+        println!("{machine}");
     }
 
     #[test]

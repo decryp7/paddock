@@ -5489,6 +5489,7 @@ dependencies = [
  "paddock-dialogs",
  "paddock-kit",
  "paddock-menu",
+ "paddock-testkit",
  "paddock-window",
  "raw-window-handle",
  "tray-icon",
@@ -5549,6 +5550,7 @@ dependencies = [
  "log",
  "objc2-foundation 0.3.2",
  "paddock-env",
+ "paddock-proc",
  "paddock-testkit",
  "serde",
  "sys-locale",
@@ -5573,6 +5575,19 @@ dependencies = [
  "paddock-workspace-hack",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "paddock-proc"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "log",
+ "paddock-env",
+ "paddock-workspace-hack",
+ "sysinfo 0.40.1",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
