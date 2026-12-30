@@ -28,7 +28,7 @@ const UNTIL_ASKED: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Budget {
     left: Duration,
-    /// Whether the person can still be asked about what isn't stored. Not when they gave it up, nobody is there, or the system ends the program.
+    /// Whether the person can still be asked about what isn't stored. Not when they gave it up, or the system ends the program.
     asks: bool,
 }
 
@@ -145,7 +145,7 @@ pub(crate) fn may_ask(cx: &mut App) -> bool {
     ending(cx).budget.asks
 }
 
-/// The person wants to end without what isn't stored, or nobody is there who could say so.
+/// The person wants to end without what isn't stored.
 pub(crate) fn give_up(cx: &mut App) {
     ending(cx).budget = Budget::give_up();
 }

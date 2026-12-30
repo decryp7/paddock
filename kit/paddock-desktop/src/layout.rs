@@ -167,11 +167,9 @@ pub(crate) async fn may_end(cx: &mut AsyncApp) -> bool {
         let choices = vec![again(), Choice::new("quit", t("layout-quit")).destroys()];
         let answer = match cx.update(|cx| ask(t("layout-quit-title"), message, choices, cx)) {
             Some(asked) => asked.await,
-            // Without a window there is nobody to ask, and an end that nobody sees refused would look like a fault.
-            None => {
-                cx.update(ending::give_up);
-                return true;
-            }
+            // Without a window there is nobody to ask, and an end that nobody sees refused would look like a fault. The time is used up, so the
+            // steps after this one don't wait again.
+            None => return true,
         };
         match answer {
             Ok(Some("again")) => cx.update(ending::again),
@@ -188,7 +186,6 @@ pub(crate) async fn may_end(cx: &mut AsyncApp) -> bool {
             }
             Err(e @ NotAsked::Window(_)) => {
                 log::error!("the program ends without storing the layout, and nobody could be asked: {e}");
-                cx.update(ending::give_up);
                 return true;
             }
         }
