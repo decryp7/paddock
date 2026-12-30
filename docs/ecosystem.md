@@ -5,7 +5,7 @@
 </picture>
 
 Eight desktop apps for people who keep systems running, built on one shared foundation. Each is useful alone and better with
-the others. All run on Windows, macOS and Linux, are written in Rust with a Tauri 2 shell and an Angular UI, and are local
+the others. All run on Windows, macOS and Linux, are written in Rust (the released ones with a web window, the next ones with GPUI), and are local
 only: no cloud, no account, no telemetry.
 
 The foundation has two layers (decided 2026-10-24, [ADR 0012](adr/0012-paddock-app-shell.md) and [ADR 0013](adr/0013-paddock-workbench.md)). The **App shell** is what every app gets: startup protection with crash recovery and

@@ -53,7 +53,7 @@ runs:
         retention-days: 14
         if-no-files-found: warn
     # The test results (user decision 398): the native reports of the job's test tools (nextest's JUnit in the build folder, the JSON files of
-    # Playwright's reporter in $RUNNER_TEMP/test-results (`--runner-reports`: the writer owns the folder name), written by `resultsReporters` of @decryp7/paddock-e2e) become one versioned
+    # Playwright's reporter in $RUNNER_TEMP/test-results (`--runner-reports`: the writer owns the folder name) become one versioned
     # `results.jsonl` (`./dev ci test-results write`, ci_runs/results_adapt.rs), uploaded as `test-results-<job>-a<attempt>`; the readers read
     # it (ci_runs/results.rs) and read the log only for a tool with no lines, saying so. A report not newer than the job's start marker (`$RUNNER_TEMP/.job-start`, made by `ci build-jobs`, the first step of every job: `build-jobs` or setup-rust)
     # is an earlier job's (the build folder is kept between jobs) and is left out (`--newer-than`). A job that ran no test tool writes nothing and uploads nothing.

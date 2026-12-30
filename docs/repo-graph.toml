@@ -358,10 +358,9 @@ reach = "release"
 adds = true
 
 [[input]]
-# The npm manifest and lockfile at the root (rule 54, decision 784 (e)): they bring @tauri-apps/cli, the program that makes the bundles, and
-# the front end the bundles hold, so a change can break a bundle. Measured on main 2026-12-20: 0 changes to either file in the last 30 days
-# (585 first-parent commits), so every one is rare and worth the Windows and macOS builds. If Renovate brings more of them, narrow this to the
-# lock lines of @tauri-apps/* (the `npm-lock` extractor) then, not now.
+# The npm manifest and lockfile at the root (rule 54, decision 784 (e)): they brought @tauri-apps/cli, the program that made the bundles, and
+# the front end in them. No bundle holds either since roadmap 1706; whether this entry goes is for the bundler of the GPUI apps (1597). Measured on main 2026-12-20: 0 changes to either file in the last 30 days
+# (585 first-parent commits), so every one is rare and worth the Windows and macOS builds.
 name = "installer-npm-tree"
 files = ["/package.json", "/package-lock.json"]
 reaches = ["apps"]

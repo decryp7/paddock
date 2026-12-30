@@ -63,7 +63,7 @@ The wiring, protocols and diagram: [integration architecture](docs/ecosystem.md#
 
 - **Local only and private.** No cloud, no telemetry. Nothing leaves your computer unless you ask for it.
 - **Windows, macOS and Linux are all first-class**, with a native feel on each.
-- **Rust engines, Angular UI, Tauri 2 shell.** The engine is the source of truth; the UI renders what it returns.
+- **Rust engines, native windows.** The engine is the source of truth; the window shows what it returns. The released apps still have a web window (Angular in Tauri 2); the new windows are written in Rust with GPUI.
 - **Pitwall is always optional.** Every app's core works without it; AI features appear when it is present.
 - **Observe before acting.** Apps that change things (Pitcrew's cleanup, Sighter's actions) do so only on a click or an enabled rule, with an undo; Dyno only observes, apart from the power actions you set up.
 - **Calm by default.** Neutral surfaces, colour for action and the one thing that needs attention.

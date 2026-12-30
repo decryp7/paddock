@@ -432,8 +432,7 @@ cleanup rules): type generic, keep the 25 most recent versions, remove versions 
   crate alone, so a dependency can be compiled again with another feature set than `cargo test --workspace` used (in Debrief, one
   `cargo build -p` inside a test recompiled 18 crates). A workspace-hack crate (`crates/paddock-workspace-hack`, settings in
   `crates/.config/hakari.toml`) depends on every such dependency with the union of its features, and every member depends
-  on it, so all builds share one compiled copy. Tauri is left out on purpose (the libraries take it without a webview
-  runtime). After adding or changing a dependency: `cargo hakari generate && cargo hakari manage-deps`; CI runs
+  on it, so all builds share one compiled copy. After adding or changing a dependency: `cargo hakari generate && cargo hakari manage-deps`; CI runs
   `cargo hakari generate --diff`, `cargo hakari manage-deps --dry-run` and `cargo hakari verify`. The crate is never
   published: `./dev packages publish` publishes with `cargo hakari publish`, which drops the dependency for the upload.
 - **A dependency added to a shared crate (`./dev locks guard`).** Twice (`toml`, then `oxc` and `syn` in `paddock-repo-graph`) a new
@@ -575,8 +574,7 @@ Esc is silence until the next turn ends normally. An open question or permission
   `main`. Never `git stash` (it is shared by all worktrees).
 - Own build folder per worktree (`./dev worktree build-dir <workspace>` names it). Seed a new one as a copy-on-write clone of a recent one
   to skip the first build: `cp -c -R <old folder> <new folder>` (APFS; no extra disk until it changes).
-- Branches: only the affected tests, Playwright in Chromium only. The combined branch: the full gate once, both
-  browsers. Everything green locally before pushing to `main` or tagging; CI confirms, it does not find failures.
+- Branches: only the affected tests. The combined branch: the full gate once. Everything green locally before pushing to `main` or tagging; CI confirms, it does not find failures.
 - Linux-only failures: run the CI image locally, for example
   `docker run --rm -v "$PWD:/src" -w /src <ci-image> cargo nextest run --workspace` (only containers you created).
 - Before starting another agent, ask `./dev load` (the coordinator's speed check, ER-24). It prints one line that starts with
