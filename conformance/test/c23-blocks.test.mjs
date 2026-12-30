@@ -54,7 +54,13 @@ test('the rules block is docs/rules.md, one level down, links absolute, and carr
   assert.match(md, /^## Paddock rules \(binding\)\n\nThe family's binding rules, copied from \[paddock\/docs\/rules\.md\]/);
   assert.match(md, /\n### Way of working\n1\. \*\*One release at a time/);
   assert.doesNotMatch(md, /\n## Way of working/);
-  assert.match(md, /\]\(https:\/\/dev\.decryptology\.net\/decryp7\/paddock\/src\/branch\/main\/docs\/research\//);
+  // Each link of the real rules is absolute; how one is written stands on a text of the test's own, so that a rule may drop its links.
+  assert.match(md, /\]\(https:/);
+  assert.doesNotMatch(md, /\]\((?!https?:|#)/);
+  assert.match(
+    renderRules('# T\n\n## One\n1. [a](research/a.md)\n'),
+    /\[a\]\(https:\/\/dev\.decryptology\.net\/decryp7\/paddock\/src\/branch\/main\/docs\/research\/a\.md\)/,
+  );
   assert.throws(() => renderRules('# T\n\nno sections'), /no "## " section/);
 });
 

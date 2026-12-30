@@ -282,7 +282,7 @@ impl Actions {
         self.step("mkdir", Value::Str(path_template.to_string()))
     }
 
-    /// Copies the file `from_template` to `to_template` (replacing it; binary content as it is), both with the call's values
+    /// Copies the file `from_template` to `to_template` (a new file that replaces what is there; binary content as it is), both with the call's values
     /// filled in: a fake `curl -o` that "downloads" an archive built by the test.
     #[must_use]
     pub fn copies_file(self, from_template: &str, to_template: &str) -> Actions {

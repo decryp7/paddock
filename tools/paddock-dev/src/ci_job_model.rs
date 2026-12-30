@@ -294,15 +294,15 @@ pub fn findings(workflow: &str, inputs: &str, actions: &BTreeMap<String, String>
         Ok(t) => t,
         Err(e) => return vec![finding(Part::Unreadable, None, format!("the action files cannot be read: {e}"))],
     };
-    let projects = match crate::repo_inputs::ci_jobs(inputs) {
-        Ok(p) => p,
+    let declared = match crate::repo_inputs::job_model_declared(inputs) {
+        Ok(d) => d,
         Err(e) => return vec![finding(Part::Unreadable, None, e)],
     };
     let model = match jobs::model(
         workflow,
         &Declared {
-            projects,
             tool_cache_actions,
+            ..declared
         },
     ) {
         Ok(m) => m,

@@ -5,7 +5,7 @@
 #[cfg(test)]
 use super::Scope;
 use paddock_ci_config::expr::{self, Lookup, Tri, Val};
-use paddock_ci_config::jobs::{self, Declared as ModelDeclared, Job, JobModel, Leg, Legs};
+use paddock_ci_config::jobs::{self, Job, JobModel, Leg, Legs};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,15 +39,8 @@ pub struct PlannedLegs<'a> {
 
 /// The job model of a workflow text with the declared projects of the inputs file text.
 pub fn load_model_from(workflow_text: &str, inputs_text: &str) -> Result<JobModel, String> {
-    let projects = crate::repo_inputs::ci_jobs(inputs_text)?;
-    jobs::model(
-        workflow_text,
-        &ModelDeclared {
-            projects,
-            ..ModelDeclared::default()
-        },
-    )
-    .map_err(|p| {
+    let declared = crate::repo_inputs::job_model_declared(inputs_text)?;
+    jobs::model(workflow_text, &declared).map_err(|p| {
         let lines: Vec<String> = p
             .iter()
             .map(|p| format!("{} (line {}): {}", p.job.as_deref().unwrap_or("-"), p.line, p.message))
@@ -273,6 +266,7 @@ pub fn test_outputs(ran: &Scope) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_ci_config::jobs::Declared as ModelDeclared;
     use serde_json::json;
 
     fn model() -> JobModel {
@@ -382,8 +376,8 @@ mod tests {
             "the finder sees an action that starts with the tool cache: {actions:?}"
         );
         let declared = ModelDeclared {
-            projects: crate::repo_inputs::ci_jobs(&read("docs/repo-graph.toml")).unwrap(),
             tool_cache_actions: actions,
+            ..crate::repo_inputs::job_model_declared(&read("docs/repo-graph.toml")).unwrap()
         };
         let model = jobs::model(&read(".gitea/workflows/ci.yml"), &declared).unwrap();
         let producers: Vec<&str> = model.jobs.iter().filter(|j| j.tool_cache_producer).map(|j| j.id.as_str()).collect();

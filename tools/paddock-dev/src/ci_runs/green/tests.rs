@@ -1808,7 +1808,7 @@ fn a_job_reaches_by_the_projects_its_runs_expected_map_gives_not_by_its_name() {
         "renamed checks (x)".to_string(),
         run_scope::Expected {
             job: "checks".into(),
-            projects: ["ui".to_string()].into(),
+            projects: ["paddock-dev".to_string()].into(),
             ..Default::default()
         },
     )]);
@@ -1817,10 +1817,33 @@ fn a_job_reaches_by_the_projects_its_runs_expected_map_gives_not_by_its_name() {
         expected: expected.clone(),
         ..Touched::default()
     };
-    assert!(with("ui").reaches("renamed checks (x)"));
+    assert!(with("paddockDev").reaches("renamed checks (x)"));
     assert!(!with("crates").reaches("renamed checks (x)"));
     // A name the line does not hold cannot be placed: reached, the safe side.
     assert!(with("crates").reaches("another name"));
+}
+
+/// Main's tool reads the run of a branch that brings a workspace: its plan has no flag for it, which is no "not reached".
+#[test]
+fn a_job_of_a_project_that_this_plan_does_not_know_is_reached() {
+    let of = |project: &str| Touched {
+        flags: ["crates".to_string()].into(),
+        expected: run_scope::ExpectedMap::from([(
+            "new".to_string(),
+            run_scope::Expected {
+                job: "new".into(),
+                projects: [project.to_string()].into(),
+                ..Default::default()
+            },
+        )]),
+        ..Touched::default()
+    };
+    assert!(of("new-place").reaches("new"));
+    assert!(
+        !of("conformance").reaches("new"),
+        "control: a known project without its flag is not reached"
+    );
+    assert!(!of("ci-image").reaches("new"), "control: also one that has no plan output");
 }
 
 /// User decision 287: a job that ran the `Test cache not held` step (a test-cache step wrote `held=false`) is listed so the verdict can show

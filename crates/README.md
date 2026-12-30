@@ -1784,8 +1784,9 @@ declared data are passed in; no file or process I/O), `publish = false`.
 - `jobs`: `model(workflow_text, &Declared) -> Result<JobModel, Vec<Problem>>`: per job its id, raw `name:` template, `legs` (`None`,
   `Static` or `Planned(output)`), `needs`, whether its `if:` asks `rerun_jobs`, whether the dev tool is restored before the first
   `./dev`, and `projects`: the union of the plan outputs its and its steps' conditions read (`PROJECT_OUTPUTS`, the planner's table,
-  moved here from `plan_ci`) plus the declared ones (`[ci.jobs]` of `docs/repo-graph.toml`). A job left with no project, an output
-  the table does not know or a condition the evaluator cannot read is a `Problem`. `render(job, leg)` evaluates the `name:` template
+  moved here from `plan_ci`, and each `[[project]]` of `docs/repo-graph.toml` under its own name) plus the declared ones (`[ci.jobs]` of
+  that file). A job left with no project, an output that neither the table nor the file knows or a condition the evaluator cannot read is
+  a `Problem`. `render(job, leg)` evaluates the `name:` template
   for one leg.
 - Used by `paddock-dev` (`gates`, `repo_model`, `plan_ci`; `tests/it/job_model.rs` keeps the model equal to `plan_gitea::CI_JOBS`
   until ADR 0117 D12). WP-2 onward moves the run readers onto it.
