@@ -12,8 +12,8 @@
 //! ghost is never left behind: it hides when the session ends, when the primary button is released without an end (a lost
 //! release), when its window loses focus with the button up, when the window is destroyed, and after a time limit.
 //!
-//! This module is the pure part (the session state machine, geometry, request parsing); the window work is in the Tauri
-//! adapter. Wayland does not let an app place its windows, so there `drag_ghost_start` answers `false` and the UI keeps
+//! This module is the pure part (the session state machine, geometry, request parsing); the window work is
+//! not here. Wayland does not let an app place its windows, so there `drag_ghost_start` answers `false` and the UI keeps
 //! its in-window preview.
 
 pub mod geometry;

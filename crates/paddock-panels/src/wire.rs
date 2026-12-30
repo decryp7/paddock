@@ -10,7 +10,6 @@ pub const PANELS_EVENT: &str = "paddock://panels";
 pub const UI_SYNC_EVENT: &str = "paddock://ui-sync";
 
 /// What happened to the pop-outs of a host; sent to the host window only.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PanelsEvent {
@@ -32,7 +31,6 @@ pub enum PanelsEvent {
 
 /// A window's place the UI asks for or reports (logical px). With a `scale`, `x`/`y` are logical px of the display with
 /// that scale factor (what the drag ghost reports), so a pop-out dropped on a second display lands there exactly.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PopOutBounds {
@@ -42,12 +40,10 @@ pub struct PopOutBounds {
     pub height: f64,
     /// The scale factor of the display `x` and `y` are logical px of.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub scale: Option<f64>,
 }
 
 /// What the UI asks for when popping a panel out.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PopOutRequest {
@@ -55,20 +51,16 @@ pub struct PopOutRequest {
     pub panel: String,
     /// The panel title (the window title is "<title> - <host title>").
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub title: Option<String>,
     /// Where to open; without it the place remembered for the view, else beside the host window.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub bounds: Option<PopOutBounds>,
     /// Stay above the host window (an owned window), not above everything.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub keep_on_top: Option<bool>,
 }
 
 /// A pop-out as the UI sees it.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PopOutInfo {
@@ -84,7 +76,6 @@ pub struct PopOutInfo {
 }
 
 /// Which windows of a host get a forwarded message.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SyncScope {
@@ -95,18 +86,15 @@ pub enum SyncScope {
 }
 
 /// A message to forward to the other windows of the sender's host.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SyncPublish {
     pub scope: SyncScope,
     /// The message (a JSON object; the receivers parse it again).
-    #[cfg_attr(test, ts(type = "unknown"))]
     pub message: Value,
 }
 
 /// The ghost of a tab dragged out of its window, as the UI asks for it.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GhostRequest {
@@ -114,15 +102,12 @@ pub struct GhostRequest {
     pub title: String,
     /// The panel's icon: the `d` of an SVG path on a 24x24 grid.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub icon: Option<String>,
     /// A snapshot of the panel taken when the drag started: `data:image/png;base64,...`.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub snapshot: Option<String>,
     /// The window's colour scheme is dark (the ghost matches it).
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub dark: Option<bool>,
     /// The size the popped-out window will get (logical px).
     pub width: f64,
@@ -133,7 +118,6 @@ pub struct GhostRequest {
 }
 
 /// The kind of a [`PanelError`].
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PanelErrorCode {
@@ -153,13 +137,9 @@ pub enum PanelErrorCode {
     NotAllowed,
     /// The platform refused (the message says how).
     Failed,
-    /// Asked for inside a Tauri plugin hook, where building a webview would deadlock (a wiring bug: open pop-outs from
-    /// commands, events or after the hook).
-    InsidePluginHook,
 }
 
 /// Why a panel command failed (the command's error).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelError {

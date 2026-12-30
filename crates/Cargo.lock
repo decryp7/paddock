@@ -4397,13 +4397,11 @@ dependencies = [
 name = "paddock-live"
 version = "0.1.0"
 dependencies = [
- "paddock-commands",
  "paddock-jobs",
  "paddock-testkit",
  "paddock-workspace-hack",
  "serde",
  "serde_json",
- "tauri",
 ]
 
 [[package]]
@@ -4535,21 +4533,15 @@ name = "paddock-panels"
 version = "0.1.0"
 dependencies = [
  "log",
- "objc2-app-kit",
  "paddock-commands",
  "paddock-dialogs",
  "paddock-env",
- "paddock-testkit",
  "paddock-window",
  "paddock-workspace-hack",
  "percent-encoding",
  "serde",
  "serde_json",
- "tauri",
- "tauri-runtime",
  "tempfile",
- "ts-rs",
- "windows",
 ]
 
 [[package]]
@@ -5075,21 +5067,11 @@ dependencies = [
 name = "paddock-workbench"
 version = "0.1.0"
 dependencies = [
- "log",
- "paddock-assistant",
- "paddock-commands",
- "paddock-dialogs",
  "paddock-env",
- "paddock-health",
- "paddock-panels",
  "paddock-workspace-hack",
  "serde",
  "serde_json",
- "tauri",
- "tauri-plugin",
- "tauri-utils",
  "tempfile",
- "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]

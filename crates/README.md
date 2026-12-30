@@ -15,7 +15,7 @@ Rules for a crate here:
   the value: a real tray icon, window effects, `RunEvent::ExitRequested`) lives in one small file per crate named
   `native.rs` under the adapter and is left out of the coverage job (`--ignore-filename-regex` in the `crates` job of
   `.gitea/workflows/ci.yml`). Native glue is never logic: each function hands over to tested code or makes one platform
-  call, and it is reviewed by hand. Today: `paddock-window/src/tauri/native.rs`, `paddock-panels/src/tauri/native.rs`, `paddock-updater/src/tauri/native.rs`, `paddock-updater/src/native.rs`, `paddock-secrets/src/os/native.rs`, `paddock-diag/src/tauri/native.rs`, `paddock-service/src/native.rs`, `paddock-metrics/src/native.rs`, `paddock-build/src/native.rs`, `paddock-siblings/src/native.rs`, `paddock-setup/src/native/` (a folder of glue modules).
+  call, and it is reviewed by hand. Today: `paddock-window/src/tauri/native.rs`, `paddock-updater/src/tauri/native.rs`, `paddock-updater/src/native.rs`, `paddock-secrets/src/os/native.rs`, `paddock-diag/src/tauri/native.rs`, `paddock-service/src/native.rs`, `paddock-metrics/src/native.rs`, `paddock-build/src/native.rs`, `paddock-siblings/src/native.rs`, `paddock-setup/src/native/` (a folder of glue modules).
 - A pure core with no Tauri dependency, and a `tauri` feature for the adapter (`src/tauri.rs`, `pub mod tauri` behind
   `#[cfg(feature = "tauri")]`). Tauri comes from `[workspace.dependencies]` without default features (the app enables
   the runtime); CI builds every crate with `--all-features` on Linux, Windows and macOS.
@@ -128,7 +128,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-files` | user files: path grants (open only paths the user chose, canonicalised), validated open/save pickers behind a port, recent lists (recorded only after a granted open, re-granted on use), reveal, open with the default program (never what runs on open) and web addresses (plan X31; from Debrief `paths.rs`, `recent.rs`, `opener.rs`) | yes (all apps; Pacenotes and Sighter from their first commit); built |
 | `paddock-git` | one batched reader of a repository's objects (blobs, trees, existence): in process with gix, else through one long-lived `git cat-file --batch-command` process, with a count of the git processes it started (ADR 0108 G2) | paddock-dev (the merge check); scaffold |
 | `paddock-storage` | what an app keeps on disk and clearing it safely: declared categories (cache the app can rebuild, the user's data), a bounded size walk (entries, time on an injected clock, depth, no links, one volume), a preview that is measured first, a re-check before every delete, confirmation for data, nothing outside the app's own folders, as jobs with progress and Cancel (plan X32; from Debrief `storage/`, Dyno `cleanup/{walk,guard}.rs`, Pitwall `leftovers.rs`, Pitcrew cache clean) | yes (all apps); built |
-| `paddock-live` | the live feed (plan X29): `Hub<S: LiveState>` holds the state and a sequence number, queues `Frame`s (snapshot, delta `from..=seq`, link) for bounded `Subscription`s (latest-wins merging, a slow consumer is given a snapshot), `run` keeps a `Source` connected with `Backoff` on the shared `Clock` and announces the `Link`; the `tauri` feature emits `paddock://live/<channel>` and answers `live_snapshot` | yes (Pitwall, Dyno, Pitcrew, Spotter, Debrief); built |
+| `paddock-live` | the live feed (plan X29): `Hub<S: LiveState>` holds the state and a sequence number, queues `Frame`s (snapshot, delta `from..=seq`, link) for bounded `Subscription`s (latest-wins merging, a slow consumer is given a snapshot), `run` keeps a `Source` connected with `Backoff` on the shared `Clock` and announces the `Link` | yes (Pitwall, Dyno, Pitcrew, Spotter, Debrief); built |
 | `paddock-metrics` | tiered metrics store and machine sampler (plan X30): generic `TieredStore<P: Series>` with a checked `Retention` (Pitwall's 4-tier table by default, Pitcrew's sparse table), `MachineSample` series (CPU, memory, free disk, own memory), `Sampler` on the shared `Clock`, free space of a path's volume, bounded `folder_size`, `StoreFile` persistence through paddock-env | yes (Pitcrew, Pitwall, Dyno, Debrief agent); built |
 | `paddock-testkit-start` | the test kit's wait for a program a test started (dev-dependency, ADR 0071): `wait_ready_or_exit` / `try_wait_ready_or_exit` / `wait_exit` (ready or ended, judged by `paddock-proc`'s start judge, a wall-clock hang guard), `Logged`, `warm_first_start(s)`, `PATIENCE` | Debrief (chromium-driver, the app's browser tests, the store worker's tests); built |
 | `paddock-testkit` | Rust test kit (dev-dependency): `Scratch` (work, home and tmp folders; tmp must be empty at the end), `env_lock()` + `EnvLock::hermetic`, `TestCommand` (the one way a test starts `./dev`, `cargo` or `node`: an empty environment plus an allow-list, a private home and temp folder, a curated `PATH`; ADR 0100, check C123), golden files (`PADDOCK_UPDATE_GOLDEN=1`), `FakeRunner` for OS-command seams, `corpus`/`never_panics`, re-exported `FakeClock` (plan X40) | yes (all apps); built |
@@ -521,7 +521,7 @@ let startup = Startup::builder().safe_mode(restart_in_safe_mode).lifecycle(life)
 ## `paddock-panels` (plan X50 W3)
 
 Pop-out panel windows: a panel of a window's dock moved into an OS window of its own. Taken from Debrief's
-`panel_windows.rs`, `drag_ghost/` and the transport half of `app/src/app/popout`. Pure core, `tauri` feature for the adapter.
+`panel_windows.rs`, `drag_ghost/` and the transport half of `app/src/app/popout`. Pure: it opens no window itself.
 
 - `panel`: `Panel::parse` for `<view>` / `<view>#<key>` (view: namespaced id; key 1 to 1024 characters), `popout_url`.
 - `place`: `place(wanted, remembered, host, monitors)` puts a pop-out on any display, clamped to that display's work area
@@ -532,50 +532,19 @@ Pop-out panel windows: a panel of a window's dock moved into an OS window of its
   (JSON object, 512 KiB) and `Limiter` (200/s, burst 100).
 - `ghost`: the drag ghost's state machine, geometry, request parsing and static page (`ghost::page::{HTML, CSS, JS}`: the
   app serves them as `drag-ghost.html|css|js`).
-- Adapter: `Panels::builder().route(..).bounds_file(..).build()` managed as state; `on_window_event` (a pop-out closing
-  docks its panel back, a host closing closes its pop-outs, a drag ends with its window); `invoke_handler()` behind
-  `Guard::new(&paddock_panels::COMMANDS)`. Events: `paddock://panels` (to the host: `returned`, `changed`, `moved`),
-  `paddock://ui-sync`. Generated TypeScript: `ui/projects/paddock-ui/workbench/panels/generated/` (`PADDOCK_WRITE_TS=1 cargo
-  test -p paddock-panels --lib generated`). OS glue (pointer, no-focus show, frameless, the tracker loop) is `tauri/native.rs`.
 
 ## `paddock-workbench` (plan X50 W2a, W7)
 
-The Rust side of the workbench (ADR 0013 §3): the dock's layout store and the workbench Tauri plugin, built exactly like
-`paddock-shell` (one guard over a composed table, generated permission sets per window class, generated TypeScript names).
+The state of the workbench (ADR 0013 §3).
 
-```rust
-let workbench = paddock_workbench::Builder::new()                 // every part optional (a missing one answers "not set up")
-    .layouts(dirs.config())                                       // <config>/workbench-layout.json
-    .panels(Panels::builder().route("index.html#/popout").bounds_file(data.join("popout-places.json")).build())
-    .window_hooks(WindowHooks::new())                             // optional: the app's steps in building a pop-out
-    .assistant(Arc::new(assistant))                               // paddock_assistant::Assistant
-    .build();
-tauri::Builder::default().plugin(shell.build()).plugin(workbench) // the shell first: the dialogs' grants are its state
-```
-
-- Plugin `paddock-workbench` (`links`): commands are `plugin:paddock-workbench|<command>`. `COMMANDS` folds `LAYOUT`
-  (`layout_get [MAIN | POPOUT]`, `layout_set [MAIN]`), `paddock_panels::COMMANDS` (11 commands) and
-  `paddock_assistant::tauri::COMMANDS` (7) behind one `Guard` (`paddock_dialogs::tauri::grant_of` for the dialog contracts)
-  over `Routes` to each crate's unguarded handler. The plugin also hooks every window's events into the panel layer
-  (a pop-out closing docks back, a host closing closes its pop-outs). The app serves the drag ghost's page
-  (`paddock_panels::ghost`) and calls `Panels::set_exiting(true)` when it quits.
-- Permissions: `build.rs` makes `allow-<command>`; `permissions/window-classes.toml` (generated from the table, checked by
-  a test; `PADDOCK_WRITE_TS=1 cargo test -p paddock-workbench --all-features --lib generated` rewrites it) holds the sets
-  `default` (= `main`), `popout` and `dialog`. An app's capabilities grant `paddock-workbench:default` to `main`/`w-*`,
-  `paddock-workbench:popout` to `p-*` and `paddock-workbench:dialog` to `d-*`. The drag ghost window (`drag-ghost`) matches
-  none of them.
-- Generated TypeScript (`ui/projects/paddock-ui/workbench/generated/`): `WORKBENCH_COMMANDS` / `WorkbenchCommand`
-  (`workbench-commands.ts`) and `WORKBENCH_PLUGIN` (`workbench.ts`), exported from `workbench/public-api.ts`.
 - `layout::LayoutStore`: a `paddock-env` `VersionedFile` (format 1). Keys `[a-z0-9._:-]{1,64}`, values JSON objects of at
   most 1 MiB, at most 128 keys and 8 MiB in all; a damaged file gives an empty store and one `Problem` (logged), a newer
-  file is left alone and saves are refused (the change stays in memory for the run). The UI owns the content (the dock's
-  versioned envelope, parsed at its edge).
-- Commands answer the one envelope of `paddock_commands::CommandError` (boxed): `invalid` with `field` for a bad key or a
-  value that is not an object, `limit` for too large or full, `io` for a refused write; file I/O runs on the blocking pool.
-- Tests: the store in temporary folders (damaged, newer, out-of-bound files); on Tauri's mock runtime through the plugin:
-  every command reaches its handler from a window of a class it is open to and is refused (by Tauri's ACL) from the
-  others, a dialog reaches only its contract, the drag ghost's label reaches nothing, parts left out answer "not set up";
-  the generated files are current.
+  file is left alone and saves are refused (the change stays in memory for the run). The window owns the content (the
+  dock's versioned envelope, parsed at its edge).
+- A refusal is a `LayoutError`: a bad key, a value that is not an object, too large, full, or a file that could not be written.
+  Reading and writing are file I/O: call them from a thread that nobody waits for. Whoever opens the store logs its
+  `problem()` once.
+- Tests: the store in temporary folders (damaged, newer, out-of-bound files).
 
 ## `paddock-window` (plan S12)
 
@@ -1860,7 +1829,7 @@ let state = Session::new(EngineChoice::Auto).state(&link);   // AiState -> Needs
 ## `paddock-live` (plan X29)
 
 Replaces Pitwall's `live.rs`, Dyno's `link.rs` pump, Pitcrew's `events.rs` forwarder, Spotter's push handling and the ordering gaps
-of Debrief's channels. The UI half is `@decryp7/paddock-ui/live` (see `ui/README.md`).
+of Debrief's channels.
 
 ```rust
 impl LiveState for Overview {                       // the app's state
@@ -1869,13 +1838,13 @@ impl LiveState for Overview {                       // the app's state
     fn merge(prev: &mut OverviewChange, next: &OverviewChange) -> bool { /* latest wins, or false */ }
 }
 let hub = Hub::new(Overview::default());
-let forwarder = paddock_live::tauri::register(app.handle(), "overview", &hub)?;   // paddock://live/overview + live_snapshot
+let frames = hub.subscribe();                       // one for each window: a snapshot, then what changes
 std::thread::spawn(move || paddock_live::run(&hub, &mut source, &clock, default_policy(), &cancel));
 // a Source: connect, `feed.seed(state)` (link becomes connected, a snapshot goes out), then `feed.publish(delta)` until it ends
 ```
 
 - Sequence: every `publish` is the next number; a frame is `from..=seq` because merged deltas stand for several numbers. A window
-  applies a delta only when `from` is next; a gap, a reload or a new window asks `live_snapshot`. Frames are camelCase JSON with a
+  applies a delta only when `from` is next; a gap or a new window asks `Hub::snapshot`. Frames are camelCase JSON with a
   `kind` tag (`snapshot`, `delta`, `link`).
 - Bounded: each `Subscription` queues at most `with_queue_cap` frames (4 to 4096, default 256). Deltas merge into the queued one when
   `LiveState::merge` says so (a memory sample replaces the last); a consumer that still falls behind has its queue replaced by one
@@ -1884,9 +1853,7 @@ std::thread::spawn(move || paddock_live::run(&hub, &mut source, &clock, default_
   reason }` before each wait, `down` when the policy gives up and `stopped` on cancel. A connection that lasted `reset_after` starts
   the delays over. Reasons are short sentences, never content.
 - A panic in an app's `apply` poisons nothing: locks recover (`PoisonError::into_inner`).
-- Channel names are `[a-z][a-z0-9-]{0,31}`; the command is `Query [WINDOW]` and async (rule 10); dialog windows reach it only through a
-  contract (`handler_with_grants`). Not covered: per-call streams to one caller (Debrief's `tauri::ipc::Channel` for search results
-  and the live tail) stay in the app; a feed is for shared state.
+- Channel names are `[a-z][a-z0-9-]{0,31}`. A feed is for shared state; a stream to one caller stays in the app.
 
 ## `paddock-assistant` (plan W6)
 

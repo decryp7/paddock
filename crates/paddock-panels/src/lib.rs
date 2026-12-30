@@ -15,7 +15,7 @@
 //! - [`wire`]: the wire types and the events (`paddock://panels`, `paddock://ui-sync`).
 //!
 //! Labels are the shell's (`paddock_commands::labels`): a pop-out is `p-<host>-<n>`, class `POPOUT`, and works for its
-//! host (it never outlives it). The adapter (`tauri` feature) applies it all to Tauri windows.
+//! host (it never outlives it).
 //!
 //! ```text
 //! use paddock_panels::panel::Panel;
@@ -45,35 +45,3 @@ pub use wire::{
     GhostRequest, PANELS_EVENT, PanelError, PanelErrorCode, PanelsEvent, PopOutBounds, PopOutInfo,
     PopOutRequest, SyncPublish, SyncScope, UI_SYNC_EVENT,
 };
-
-paddock_commands::command_table! {
-    /// The panel layer's commands (`paddock_panels::tauri::invoke_handler` serves them; the workbench plugin folds them
-    /// into its table).
-    pub static COMMANDS;
-    /// Pops a panel of the calling window out into a window of its own (or focuses the one that shows it).
-    Mutation [MAIN] limit 16 * paddock_commands::KIB => tauri::panel_pop_out,
-    /// Docks a pop-out back: the calling pop-out closes itself, or a window closes a pop-out of its own group by panel.
-    Mutation [MAIN | POPOUT] => tauri::panel_dock_back,
-    /// The pop-outs of the calling window's group (the host and its pop-outs see the same list).
-    Query [MAIN | POPOUT] => tauri::panels_list,
-    /// Brings a popped-out panel's window to the front.
-    Mutation [MAIN | POPOUT] => tauri::panel_focus,
-    /// Keeps the calling pop-out above its host window (or not); the window is rebuilt in place.
-    Mutation [POPOUT] => tauri::panel_keep_on_top,
-    /// Forwards UI state to the other windows of the caller's host (bounded size, rate-limited).
-    Quiet [MAIN | POPOUT | DIALOG] limit 640 * paddock_commands::KIB => tauri::ui_sync_publish,
-    /// Starts the drag ghost for a tab dragged out of the calling window (false where the platform cannot place it).
-    Mutation [MAIN] limit 3 * paddock_commands::MIB => tauri::drag_ghost_start,
-    /// Shows the ghost under the pointer (the drag left the window) or hides it (it came back).
-    Quiet [MAIN] => tauri::drag_ghost_show,
-    /// Ends the drag: hides the ghost and answers where it was (the place to pop the panel out at), or null.
-    Mutation [MAIN] => tauri::drag_ghost_end,
-    /// Whether the primary mouse button is held anywhere on screen (null when the platform cannot tell).
-    Query [MAIN | POPOUT] => tauri::pointer_button_down,
-}
-
-#[cfg(feature = "tauri")]
-pub mod tauri;
-
-#[cfg(test)]
-mod generated;

@@ -18,6 +18,14 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev packages publish` has the flags `--publish`, `--offline` and `--versions`. `--pack` and `--skip-build` are gone, and the table has no column `kind`. The publisher no longer asks that `paddock-shell` carries the tag's version.
 - `conformance/ci/check-tag.mjs` is gone: only the tag request used it, and compares the versions itself now.
 
+### The workbench, the panels and the live feed need no Tauri (roadmap 1706)
+
+- `paddock-workbench` is the store of the dock's layouts (`layout`) and nothing else: the plugin, its commands and permissions, `Builder` and the dialog contracts are deleted.
+- `paddock-panels` keeps panel ids, places, the record of open panels, the drag preview's state and the forwarding rules. The features `tauri` and `mock-runtime`, `COMMANDS` and
+  `PanelErrorCode::InsidePluginHook` are gone.
+- `paddock-live` keeps the hub, the frames and the source runner. The feature `tauri` with `register` and `live_snapshot` is gone.
+- The GPUI kit opens and closes the windows; what the old edge took care of is in the plan of roadmap 1706, section 9.
+
 ### Spotter's window is gone (roadmap 1706)
 
 - The program of the web version is deleted: `main.rs`, the Tauri commands, tray, popup, updater plugin and configuration. `spotter-app` is a library with what the window didn't decide by itself:
