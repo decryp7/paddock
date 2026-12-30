@@ -150,3 +150,35 @@ fn two_branches_that_each_retire_a_check_give_the_list_without_both() {
     }
     assert!(read(&scratch, README).contains("Prose.") && read(&scratch, README).contains("More prose."));
 }
+
+/// Git hands a driver its own output, so a note on it stands in the answer of `git merge-tree`, before the tree's name (roadmap 1706: main's
+/// merge check then could not read a merge that was right).
+#[test]
+fn what_the_driver_says_is_not_in_the_answer_of_merge_tree() {
+    let scratch = tempfile::tempdir().unwrap();
+    copy_tree(&template_for("lists"), scratch.path());
+    let command = format!("'{}' merge lists-driver %O %A %B %P", env!("CARGO_BIN_EXE_paddock-dev"));
+    let out = git(
+        scratch.path(),
+        &[
+            "-c",
+            &format!("merge.lists.driver={command}"),
+            "merge-tree",
+            "--write-tree",
+            "--no-messages",
+            "a",
+            "b",
+        ],
+    );
+    let (answer, said) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{said}");
+    let tree = answer.trim_end();
+    assert!(
+        tree.len() >= 40 && tree.chars().all(|c| c.is_ascii_hexdigit()),
+        "only the tree's name: {answer:?}"
+    );
+    assert!(
+        said.contains("took ours; run `./dev check lists`"),
+        "the note is said beside it: {said:?}"
+    );
+}

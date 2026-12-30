@@ -21,7 +21,14 @@ pub(crate) struct Args {
     path: String,
 }
 
-pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
+pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     let Args { base, ours, theirs, path } = args;
-    Flow::Report(lists_driver::command(&base, &ours, &theirs, &path))
+    Flow::Report(lists_driver::command(&base, &ours, &theirs, &path).map(|mut report| {
+        // `git merge-tree` prints the tree's name on the output that it hands to the driver: what the driver says goes beside it.
+        let said = std::mem::take(&mut report.text);
+        if !said.is_empty() {
+            paddock_cli::note(io.err, &said);
+        }
+        report
+    }))
 }
