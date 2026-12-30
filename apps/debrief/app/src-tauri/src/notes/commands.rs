@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 /// A note in a list, and whether its anchor is still there (the event in the store, the source in the workspace,
 /// the image in the project or on disk).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteItem {
@@ -27,7 +26,6 @@ pub struct NoteItem {
 }
 
 /// The window's notes and the limits.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotesList {
@@ -39,7 +37,6 @@ pub struct NotesList {
 }
 
 /// How many notes a restore brought back, and why saved ones were not loaded.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotesRestore {

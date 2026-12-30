@@ -28,30 +28,25 @@ const FILE: &str = "recent.json";
 const MAX_NAME: usize = 120;
 
 /// A project in the recent list.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentProject {
     pub path: String,
     pub name: String,
     /// When it was last opened or saved, in milliseconds since the Unix epoch.
-    #[cfg_attr(test, ts(type = "number"))]
     pub opened_at: u64,
 }
 
 /// A file or folder in the recent list.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentFile {
     pub path: String,
     /// When it was last opened, in milliseconds since the Unix epoch.
-    #[cfg_attr(test, ts(type = "number"))]
     pub opened_at: u64,
 }
 
 /// Both lists, newest first (camelCase on the wire; mirrored as `RecentLists` in api.types.ts).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentLists {
@@ -63,7 +58,6 @@ pub struct RecentLists {
 }
 
 /// Which list a command means.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RecentKind {
