@@ -6,6 +6,7 @@
 
 use crate::support::{MANIFEST, Try, drawing, ico};
 use paddock_bundle::Source;
+use paddock_bundle::check::Purpose;
 use paddock_bundle::installer::{Harness, check, make_with};
 use paddock_proc::{Limits, Outcome, command, run_bounded};
 use paddock_testkit::wait::wait_until;
@@ -1035,7 +1036,7 @@ fn a_file_of_the_user_stays() {
 #[test]
 fn an_installer_for_a_test_is_never_accepted() {
     let Some(pc) = pc() else { return };
-    let found = check(&pc.installer, &pc.source()).unwrap();
+    let found = check(&pc.installer, &pc.source(), Purpose::Release).unwrap();
     assert!(
         found.len() == 1 && found[0].what.contains("for a test"),
         "{found:?}"

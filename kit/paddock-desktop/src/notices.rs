@@ -16,6 +16,7 @@ pub use paddock_health::notify::centre::{NewNotice, Notice, NoticeAction, Notice
 pub use paddock_health::notify::os::{FakeToaster, OsSettings, SharedOsSettings, Toaster};
 pub use paddock_health::{Clock, SystemClock};
 
+use crate::ending::{self, Stores};
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui::base::Button as Plain;
@@ -165,17 +166,27 @@ pub fn start(program: Program, toaster: Arc<dyn Toaster>, cx: &mut App) {
         _clicks: clicks,
     });
     cx.on_app_quit(|cx| {
-        // It says in the log itself when that failed.
-        cx.global::<Notices>().centre.flush();
+        store_now(cx);
         async {}
     })
     .detach();
 }
 
+/// Writes the list of messages before the program goes. It says in the log itself when that failed.
+fn store_now(cx: &mut App) {
+    if let Some(centre) = cx.try_global::<Notices>().map(|n| n.centre.clone()) {
+        let write = move || {
+            centre.flush();
+        };
+        let all = Stores::by("messages", write, cx);
+        ending::store_now(vec![all], cx);
+    }
+}
+
 /// Shows a message, or counts it when one of its cause is there. A quiet one is only kept.
 pub fn post(new: NewNotice, cx: &mut App) {
     if !cx.has_global::<Notices>() {
-        return log::error!("a message was posted before `notices::start`: {}", new.title);
+        return log::error!("a message was posted before `notices::start`: {}", new.cause);
     }
     let (seen, quiet) = (is_seen(cx), new.quiet);
     let notices = cx.global_mut::<Notices>();
@@ -475,8 +486,8 @@ fn face(severity: NoticeSeverity, c: &Colors) -> (IconName, Hsla, SharedString) 
 /// Its title, with how often it came.
 fn title(notice: &Notice) -> SharedString {
     match notice.count {
-        0 | 1 => notice.title.clone().into(),
-        n => format!("{} (×{n})", notice.title).into(),
+        0 | 1 => notice.title.shown().to_owned().into(),
+        n => format!("{} (×{n})", notice.title.shown()).into(),
     }
 }
 
@@ -523,7 +534,7 @@ impl Card {
         let name = |part: &str| SharedString::from(format!("notice-{part}-{}", id.0));
         let (icon, color, word) = face(self.notice.severity, c);
         let title = title(&self.notice);
-        let body: SharedString = self.notice.body.clone().into();
+        let body: SharedString = self.notice.body.shown().to_owned().into();
         // In a narrow window a message is one line until the person asks for all of it.
         let line = narrow && !self.whole;
         // Beside the text stand its edge and distances, the icon and the button that closes it.

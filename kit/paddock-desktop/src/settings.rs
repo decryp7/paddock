@@ -7,6 +7,7 @@ mod values;
 mod window;
 
 use crate::app::Program;
+use crate::ending::Stores;
 use crate::system;
 use crate::windows::{self, Showing};
 use futures::channel::mpsc::{UnboundedSender, unbounded};
@@ -137,13 +138,14 @@ pub fn change(section: &str, values: Value, cx: &mut App) -> Task<Result<SetResu
 
 /// The end of the changes that were made until now. What stands in a field and isn't taken over yet is one of them; a wrong value isn't
 /// stored, as when the person leaves the field.
-pub(crate) fn settled(cx: &mut App) -> Shared<Task<()>> {
+pub(crate) fn settled(cx: &mut App) -> Stores {
     if let Some((window, view)) = cx.try_global::<Shown>().map(|s| (s.0, s.1.clone())) {
         // A window that is closed has stored what was typed.
         let _ = window.update(cx, |_, window, cx| view.update(cx, |view, cx| view.take_over(window, cx)));
     }
     let last = cx.try_global::<Started>().map(|s| s.last.borrow().clone());
-    last.unwrap_or_else(|| Task::ready(()).shared())
+    let ends = last.unwrap_or_else(|| Task::ready(()).shared());
+    Stores::new("settings", ends, cx)
 }
 
 /// Stores in the section "Appearance" what this look has other than the windows now; they follow it. What stays the same isn't stored, so a

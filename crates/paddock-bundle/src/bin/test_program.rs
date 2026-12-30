@@ -1,11 +1,17 @@
 //! The program that this crate's tests put into an app. It answers the self-test; under a name with `broken` in it, it fails it, and
-//! with `silent` it ends well without a word. With `PADDOCK_STUB_LOG` it stands in for `paddock-setup`, which an installer calls.
+//! with `silent` it ends well without a word. As `paddock-setup` it answers for that one's `self-test`. With `PADDOCK_STUB_LOG` it stands in for `paddock-setup`, which an installer calls.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+use paddock_bundle::SETUP;
 use paddock_proc::self_test::{Check, handle};
+use paddock_setup::Baked;
 use paddock_setup::appfiles::{self, Listed};
+use paddock_setup::selftest::{Published, of_app, report};
 use std::io::Write as _;
 use std::path::Path;
+
+/// A key that this test program is said to be built with. Nobody has the other half.
+const UPDATE_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA4MDcwNjA1MDQwMzAyMDEKUldRQkFnTUVCUVlIQ0FjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gK";
 
 fn main() -> std::io::Result<()> {
     paddock_proc::guardian::run_if_requested();
@@ -16,6 +22,20 @@ fn main() -> std::io::Result<()> {
     if me.contains("silent") {
         return Ok(());
     }
+    if Path::new(&me).file_stem().is_some_and(|name| name == SETUP) {
+        if std::env::args().nth(1).as_deref() == Some("self-test") {
+            let built = Baked {
+                identifier: Some("net.example.try"),
+                product: Some("Try App"),
+                main: Some(if cfg!(windows) { "try.exe" } else { "try" }),
+                update_key: Some(UPDATE_KEY),
+            };
+            for line in report(&built, true, false) {
+                println!("{line}");
+            }
+        }
+        return Ok(());
+    }
     let engine = Check::new("engine", move || {
         if me.contains("broken") {
             return Err("the engine is broken".into());
@@ -24,6 +44,9 @@ fn main() -> std::io::Result<()> {
     });
     let version = env!("CARGO_PKG_VERSION");
     if let Some(code) = handle("paddock-bundle-test-program", version, &[engine]) {
+        let from = "https://try.test/latest.json";
+        let updates = Published::new("net.example.try", Some(UPDATE_KEY), from);
+        print!("{}", of_app(updates).map_err(std::io::Error::other)?);
         std::process::exit(code);
     }
     Ok(())

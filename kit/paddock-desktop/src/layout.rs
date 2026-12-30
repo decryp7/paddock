@@ -5,8 +5,9 @@
 
 use crate::app::Program;
 use crate::dialogs::{self, Choice, NotAsked, Question};
+use crate::ending::{self, Stores};
 use crate::windows::{self, Showing};
-use crate::{frame, screens};
+use crate::{frame, screens, settings};
 use futures::FutureExt;
 use futures::future::Shared;
 use gpui::text::t;
@@ -134,13 +135,14 @@ pub(crate) fn store(name: &str, value: Value, cx: &mut App) {
 }
 
 /// Stores every part as it is now. The task ends when all is written.
-pub(crate) fn settled(cx: &mut App) -> Shared<Task<()>> {
+pub(crate) fn settled(cx: &mut App) -> Stores {
     let layout = cx.default_global::<Layout>();
     layout.soon = None;
     let sources = layout.sources.clone();
     let now = sources.into_iter().filter_map(|(name, read)| Some((name, read(cx)?)));
     let now = now.collect();
-    write(now, cx)
+    let ends = write(now, cx);
+    Stores::new("layout", ends, cx)
 }
 
 /// Why something isn't stored, once [`settled`] has ended.
@@ -149,24 +151,30 @@ fn unsaved(cx: &App) -> Option<String> {
     unsaved.unwrap_or_else(PoisonError::into_inner).why.clone()
 }
 
-/// Stores every part before the program ends. When that fails the person decides; false: the program stays. `given_up`: the person wants to
-/// end without, and isn't asked again.
-pub(crate) async fn may_end(given_up: &mut bool, cx: &mut AsyncApp) -> bool {
+/// Stores every part and what changed in the settings before the program ends. When that fails or doesn't end, the person decides; false:
+/// the program stays. Somebody who wants to end without isn't asked again.
+pub(crate) async fn may_end(cx: &mut AsyncApp) -> bool {
     loop {
-        cx.update(settled).await;
-        let Some(why) = cx.update(|cx| unsaved(cx)).filter(|_| !*given_up) else {
+        let all = cx.update(|cx| vec![settings::settled(cx), settled(cx)]);
+        let message = if ending::store(all, cx).await {
+            cx.update(|cx| unsaved(cx)).map(|why| because(t("layout-lost"), &why))
+        } else {
+            Some(t("layout-late"))
+        };
+        let Some(message) = message.filter(|_| cx.update(ending::may_ask)) else {
             return true;
         };
         let choices = vec![again(), Choice::new("quit", t("layout-quit")).destroys()];
-        let answer = match cx.update(|cx| ask(t("layout-quit-title"), t("layout-lost"), &why, choices, cx)) {
+        let answer = match cx.update(|cx| ask(t("layout-quit-title"), message, choices, cx)) {
             Some(asked) => asked.await,
-            // Without a window there is nobody to ask, and an end that nobody sees refused would look like a fault.
+            // Without a window there is nobody to ask, and an end that nobody sees refused would look like a fault. The time is used up, so the
+            // steps after this one don't wait again.
             None => return true,
         };
         match answer {
-            Ok(Some("again")) => {}
+            Ok(Some("again")) => cx.update(ending::again),
             Ok(Some(_)) => {
-                *given_up = true;
+                cx.update(ending::give_up);
                 return true;
             }
             Ok(None) => return false,
@@ -188,12 +196,13 @@ fn again() -> Choice {
     Choice::new("again", t("layout-again"))
 }
 
-fn ask(title: SharedString, text: SharedString, why: &str, choices: Vec<Choice>, cx: &mut App) -> Option<Asked> {
-    let question = Question {
-        title,
-        message: text.replace("{why}", why).into(),
-        choices,
-    };
+/// This text, with the reason in it.
+fn because(text: SharedString, why: &str) -> SharedString {
+    text.replace("{why}", why).into()
+}
+
+fn ask(title: SharedString, message: SharedString, choices: Vec<Choice>, cx: &mut App) -> Option<Asked> {
+    let question = Question { title, message, choices };
     dialogs::ask_on_top(None, question, cx)
 }
 
@@ -217,7 +226,7 @@ fn look(cx: &mut App) -> Option<Duration> {
         return Some(AGAIN);
     }
     // Without a window it is said at a later try.
-    if let Some(asked) = ask(t("layout-unsaved-title"), t("layout-unsaved"), &why, vec![again()], cx) {
+    if let Some(asked) = ask(t("layout-unsaved-title"), because(t("layout-unsaved"), &why), vec![again()], cx) {
         tell(true, cx);
         cx.spawn(async move |cx| match asked.await {
             Ok(Some(_)) => cx.update(|cx| drop(settled(cx))),

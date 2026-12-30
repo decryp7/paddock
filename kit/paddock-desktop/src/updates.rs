@@ -4,6 +4,8 @@
 //! automatically" and "Release channel".
 
 use crate::about;
+use crate::app::Spec;
+
 use crate::ending::{self, Way};
 use crate::menus::Command;
 use crate::notices;
@@ -32,16 +34,19 @@ use paddock_download::{Downloader, HttpConfig};
 use paddock_jobs::{EventSink, JobRegistry, JobSnapshot, JobState};
 use paddock_updater::next::Step;
 use paddock_updater::{ExitAction, Preferences, UpdateError, UpdateInfo, UpdatePhase, UpdateStatus, Work};
+use std::path::PathBuf;
 use std::sync::Arc;
 
-pub use paddock_setup::wiring::installs;
+pub use paddock_setup::selftest::Published;
 #[cfg(feature = "test-support")]
 pub use paddock_updater::UpdateInfo as Info;
 #[cfg(feature = "test-support")]
 pub use paddock_updater::UpdatePhase as Phase;
-pub use paddock_updater::{Channel, Installer, Installs, Product, UpdateKey, Updater, UpdaterConfig, Updates};
+pub use paddock_updater::{Channel, Installer, Updater, Updates};
 #[cfg(feature = "test-support")]
-pub use paddock_updater::{UpdateError as Error, Work as Failed, packaging, refusal};
+pub use paddock_updater::{Installs, Product, UpdateError as Error, UpdateKey, UpdaterConfig, Work as Failed, packaging, refusal};
+#[cfg(not(feature = "test-support"))]
+use paddock_updater::{Installs, Product, UpdateKey, UpdaterConfig};
 
 /// The section of the settings that [`start`] fills.
 pub const SECTION: &str = shell::UPDATES;
@@ -53,6 +58,48 @@ const SHOW: &str = "pd.update.show";
 pub fn section(channels: &[Channel]) -> SettingsSection {
     let channels: Vec<_> = channels.iter().map(|c| (c.id.as_str(), c.label.as_str())).collect();
     shell::updates(&channels).unwrap_or_else(|| SettingsSection::new(SECTION, t("updates-title"), SectionOwner::Shell))
+}
+
+/// The channel of the program `spec`, for [`section`]. None in a build without updates.
+pub fn channels(spec: &Spec) -> Vec<Channel> {
+    let channel = |from: Published| Channel::new("stable", "Stable", from.address());
+    spec.updates.map(channel).into_iter().collect()
+}
+
+/// What the updater knows about the program, and how it installs. A program gets it only by [`config`], so that the updater works with what
+/// the self-test says, and the bundler has checked.
+pub struct Config {
+    config: UpdaterConfig,
+    installs: Installs,
+}
+
+impl Config {
+    pub(crate) fn parts(self) -> (UpdaterConfig, Installs) {
+        (self.config, self.installs)
+    }
+
+    /// Any other, for a test.
+    #[cfg(feature = "test-support")]
+    pub fn of_test(config: UpdaterConfig, installs: Installs) -> Self {
+        Self { config, installs }
+    }
+}
+
+/// Takes from `spec` the program's name, its version and where its updates come from. New versions are fetched into the folder `fetched`.
+///
+/// # Errors
+/// The name can't be that of a package, or there is a key and it can't be read.
+pub fn config(spec: &Spec, fetched: PathBuf) -> Result<Config> {
+    config_by(spec, fetched, paddock_setup::wiring::installs)
+}
+
+/// [`config`], where `installs` gets the id under which the installer signals. A test looks at that id.
+pub(crate) fn config_by(spec: &Spec, fetched: PathBuf, installs: impl FnOnce(&mut UpdaterConfig, &str) -> Installs) -> Result<Config> {
+    let product = Product::new(spec.name).map_err(std::io::Error::other)?;
+    let key = UpdateKey::resolve([spec.updates.map(|from| from.key())]).map_err(std::io::Error::other)?;
+    let mut config = UpdaterConfig::new(product, spec.version, key, channels(spec), fetched);
+    let installs = installs(&mut config, spec.updates.map_or(spec.id, |from| from.identifier()));
+    Ok(Config { config, installs })
 }
 
 /// What happens on the updater's threads.
@@ -106,10 +153,9 @@ pub fn downloader() -> Result<Arc<Downloader>> {
 }
 
 /// Begins to look for new versions, as the [`section`] says, which the settings must have. It takes the place of [`about::start`]: `about`
-/// holds the program's facts and the notes on its versions. [`installs`] says how this program installs its updates.
+/// holds the program's facts and the notes on its versions.
 pub fn start(
-    config: UpdaterConfig,
-    installs: Installs,
+    config: Config,
     downloader: Arc<Downloader>,
     records: Arc<about::RecordStore>,
     about: about::About,
@@ -121,6 +167,7 @@ pub fn start(
         // A program that ends hears nothing more.
         let _ = tell.unbounded_send(News::Status);
     });
+    let (config, installs) = config.parts();
     let updater = Updater::new(config, installs, downloader, records, emit);
     let about = about::complete(about)?.updates_available(updater.available());
     let unread = notices::unread(format!("{CAUSE}.install"), cx);

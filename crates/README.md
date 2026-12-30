@@ -1395,7 +1395,7 @@ version, in `FileVersion`; 1.2.0 because Dyno 1.1.0 installed a 1.1.0 copy and `
 - **Commands** (`paddock-setup <command> [--option value]`, exit codes in `exit::Exit`): `guard` (per-user copy guard),
   `check-dir`, `same-folder`, `stop-all` (over `paddock_proc::installed::stop_all_here`), `clean-run`,
   `clean-staging`, `apply-update --file <local drive-letter path> --signature <base64 text, at most 1 KiB> --version <v> [--size <n>] --restart` (the elevated hand-off, trust model of ADR section 4.2; a path that is not a plain local drive-letter path is exit 4 before anything is opened), `hold-installing` (the installer
-  include's `Global\<identifier>.setup` mutex with its explicit descriptor), `self-test` (the ADR 0039 gate reads it).
+  include's `Global\<identifier>.setup` mutex with its explicit descriptor), `self-test` (the bundler reads it from the finished package, on every system).
 - **No console window.** `paddock-setup.exe` is a GUI-subsystem program (`windows_subsystem = "windows"`): the installer, the
   uninstaller and the updater start it, and a console program opens a command prompt there. Redirected standard handles
   (`nsExec`, a pipe, a file, the release gate's `spawnSync`) still carry its output; run by hand it attaches to the terminal's
@@ -1411,7 +1411,7 @@ version, in `FileVersion`; 1.2.0 because Dyno 1.1.0 installed a 1.1.0 copy and `
 - **One feature, `test-seams`, off in every shipped build** (user decision 313, `docs/plans/setup-vm-tests-unelevated.md`): S1 maps the program's own
   `HKEY_LOCAL_MACHINE` to a key below `HKCU\Software\PaddockSetupTest\` named by `PADDOCK_SETUP_TEST_HKLM` (`RegOverridePredefKey`), so the Windows tests need no administrator.
   `self-test` prints `seams=present` with it and `seams=absent` without; a release
-  must refuse a program that says anything but `seams=absent` (the bundler of the GPUI apps brings that check back, roadmap 1597). `stop-all` calls `paddock_proc::installed` when that module is in the tree (build.rs sets the cfg
+  must refuse a program that says anything but `seams=absent`, which `paddock-bundle` does. `stop-all` calls `paddock_proc::installed` when that module is in the tree (build.rs sets the cfg
   `has_proc_installed`), so `--workspace --all-features` builds before and after plan S1 merges.
 - **Windows tests** (`tests/vm`): every test is `#[ignore]` and refuses to run without `PADDOCK_SETUP_VM=1`; they create folders
   under Program Files and HKLM values (names `PaddockSetupTest...`), so they run only in the Windows CI job
@@ -1857,6 +1857,11 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
   seals it, `check::app` compares it again. A finding names the file and what is wrong with it.
 - `check::app` looks at: files that are missing, changed or that nobody named; each picture of the icon; the seal and who made it; libraries and run paths that
   only the building machine has; the oldest system; and whether every program, the main one too, ends its `--self-test` well when it starts from the app.
+- Every check asks the finished programs for their updates: the main program in its `--self-test` for its key, its address and its id (the kit prints
+  them from `Spec::updates`), `paddock-setup` in its `self-test` for its key. A package without a key or an address is refused, and so is a `paddock-setup` that has another key than the app, that was
+  built for another app or that has the feature `test-seams`.
+- A package to try without a key: `updates = false` in `bundle.toml`. Its file is then called `Paddock Sample (no updates)_...`, and it is refused as
+  a release.
 - `Hashes` go from one job to the next, so that a file changed on the way is found.
 - For Windows `windows::items` says which files the app's folder has, and `installer::make` packs it with NSIS 3.13. `paddock-setup` comes into the installer
   and the .deb by itself, because an update needs an administrator there; `side_programs` never names it.

@@ -20,8 +20,24 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-bundle` is new: it puts an app's folder for macOS together and compares it with `bundle.toml`. `paddock-codesign` is new: it seals the app and reads seals.
 - For Windows it makes an installer with NSIS and compares the finished one with `bundle.toml`. No installer has run on Windows yet.
 - `paddock-setup` comes into the Windows installer and the `.deb` by itself. A `bundle.toml` that names it is refused.
+- A package whose installed copy could not update itself is refused: no update key in the app or in `paddock-setup`, no address in the app, two different keys, another app's
+  `paddock-setup`, or one built with the test seams. `updates = false` in `bundle.toml` is for a package to try; its file name says "(no updates)".
 - For Linux it makes a `.deb` and an AppImage and compares each finished one with `bundle.toml`: files, owners and rights, scripts, services, libraries and the C library that the programs need.
 - `paddock-updater`: `packaging` is new. A small file in each package says how it was packaged, and the updater reads it there.
+
+### A file that is given as an address opens (roadmap 1928)
+
+- `paddock-window`: `launch::parse_address` is new. A file manager on Linux may start an app with `file:///home/x/my%20notes.md`. `parse_args` took that for a
+  relative path, found nothing there and opened nothing, without a word. It is the file's path now.
+- What can't be opened is in `LaunchArgs::not_opened`, with the file's name, where it can't hold a part of a password, and the reason: an address of another computer or of another kind (`smb://`), a damaged
+  one, or one more than the limit. `launch::real` says the same of each path that isn't there or can't be reached; `existing` gives the ones that are there, as text.
+  The apps with a web page drop such an address as before, and the log says why.
+
+### The log can't take what a message says (roadmap 1928)
+
+- `paddock-health`: the title and the text of a message are `Words`, which can hold the name of a file. `shown()` gives them for the screen. There is no `Display`, and
+  `Debug` gives only the length; `Debug` of an action or a link leaves out its values and its path. `NewNotice::new` and `body` take text as before, and the stored
+  file and the wire stay as they were.
 
 ### A tray menu can hold entries with a tick (roadmap 1928)
 
