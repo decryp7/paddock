@@ -1875,5 +1875,5 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
 - `./dev bundle make kit/sample <new folder>` builds the app and makes the packages of the system it runs on: the app for macOS, the installer for Windows, or the `.deb`
   and the AppImage for Linux. It ends with 0 when each is there and right, with 1 when one is wrong, and with 6 when a tool is missing.
 - `./dev bundle tools <new folder>` fetches the tools that no system brings from our package store, each known by its hash
-  ([packing-tools.toml](paddock-bundle/packing-tools.toml)). The workflow `installers.yml` does both, and runs the tests that need these tools.
+  ([packing-tools.toml](paddock-bundle/packing-tools.toml)).
 - The program `paddock-bundle` does the work, so nothing of the bundler is compiled into `./dev`.

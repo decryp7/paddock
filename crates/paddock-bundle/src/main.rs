@@ -3,7 +3,8 @@
 
 use paddock_bundle::packages::{Outcome, Verdict, kinds, make, verdict};
 use paddock_bundle::programs::{Places, build};
-use std::path::{Path, absolute};
+use std::ffi::OsString;
+use std::path::absolute;
 use std::process::ExitCode;
 
 const USAGE: &str = "Usage: paddock-bundle <folder of bundle.toml> <folder of the crate paddock-setup> <kept folder to build in> <new folder>";
@@ -17,12 +18,7 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let whole = [app, setup, kept, out].map(absolute);
-    let done = match whole {
-        [Ok(app), Ok(setup), Ok(kept), Ok(out)] => packages(&app, &setup, &kept, &out),
-        _ => Err("one of the four paths is empty, or the current folder is not known".into()),
-    };
-    match done {
+    match packages([app, setup, kept, out]) {
         Ok(Verdict::Good) => ExitCode::SUCCESS,
         Ok(Verdict::Bad) => ExitCode::FAILURE,
         Ok(Verdict::NotMeasured) => ExitCode::from(NOT_MEASURED),
@@ -33,12 +29,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn packages(
-    app: &Path,
-    setup: &Path,
-    kept: &Path,
-    out: &Path,
-) -> Result<Verdict, Box<dyn std::error::Error>> {
+fn packages(named: [&OsString; 4]) -> Result<Verdict, Box<dyn std::error::Error>> {
+    let whole = |path: &OsString| {
+        absolute(path).map_err(|e| format!("the path \"{}\" can't be used: {e}", path.display()))
+    };
+    let [app, setup, kept, out] = named.map(whole);
+    let (app, setup, kept, out) = (&app?, &setup?, &kept?, &out?);
     // Fails when it is there: nothing of an earlier run may be taken for one of this.
     std::fs::create_dir(out).map_err(|e| {
         format!(

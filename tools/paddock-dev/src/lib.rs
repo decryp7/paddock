@@ -3,6 +3,7 @@
 //!
 //! R0 (this package) holds the skeleton and these groups of commands:
 //!
+//! - `bundle make|tools`: the packages of an app and the tools that make them ([`bundle`], over the program `paddock-bundle`);
 //! - `self hash`: the content address of the binary ([`input_hash`]);
 //! - `ci slot acquire|release|status`: job-isolation slots over kernel file locks ([`slots`], backed by `paddock-slots`);
 //! - `ci isolation`: the CI kit's job isolation ([`ci_isolation`], ADR 0025);
@@ -52,7 +53,6 @@ pub mod active_apps;
 pub mod append_driver;
 pub mod audit;
 pub mod base_ref;
-pub mod bundle;
 pub mod cargo_target;
 pub mod check;
 pub mod check_ids;
@@ -171,6 +171,7 @@ pub mod worktree;
 // generated-mods:end
 // The modules written as `<name>.rs` beside a `<name>/` folder of submodules (no mod.rs): a `#[path]` file would look for its submodules
 // beside it, so these are declared here, plainly.
+pub mod bundle;
 pub mod debrief_test_setup;
 pub mod deps_cache;
 pub mod health;

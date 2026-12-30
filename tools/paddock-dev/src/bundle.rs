@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// Our package store.
-const STORE: &str = "https://dev.decryptology.net/api/packages/paddock-build-inputs/generic";
+/// Our package store, on our server.
+const STORE: &str = "api/packages/paddock-build-inputs/generic";
 /// Which files are fetched, and what they are.
 const LIST: &str = "crates/paddock-bundle/packing-tools.toml";
 
@@ -133,7 +133,7 @@ pub fn tools(folder: &Path, out: &mut dyn Write) -> i32 {
         let list: List = toml::from_str(&text).map_err(|e| format!("{LIST} is wrong: {e}"))?;
         let folder = std::path::absolute(folder).map_err(|e| format!("where {} is, is not known: {e}", folder.display()))?;
         let mut from = Store {
-            address: STORE,
+            address: &format!("{}/{STORE}", crate::ci_server::REAL),
             curl: ToolCall::new("curl"),
             env: &env,
             clock: &mut SystemClock::new(),
