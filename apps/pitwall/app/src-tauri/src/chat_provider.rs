@@ -459,7 +459,7 @@ impl ServerChatProvider {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::server_client::fake::FakeServer;
     use crate::server_client::BoxFuture;
@@ -948,8 +948,14 @@ mod tests {
         fn flush(&self) {}
     }
 
-    /// The `pitwall_chat` lines that mention `model` (each test uses a model name of its own).
-    fn logged(model: &str) -> Vec<String> {
+    /// Keeps the `pitwall_chat` lines from now on, for [`logged`].
+    pub(crate) fn keep_log_lines() {
+        let _ = log::set_logger(&Capture);
+        log::set_max_level(log::LevelFilter::Info);
+    }
+
+    /// The kept lines that mention `model` (each test uses a name of its own).
+    pub(crate) fn logged(model: &str) -> Vec<String> {
         LOGGED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -961,8 +967,7 @@ mod tests {
 
     #[test]
     fn every_call_logs_its_start_and_how_it_ended_without_content() {
-        let _ = log::set_logger(&Capture);
-        log::set_max_level(log::LevelFilter::Info);
+        keep_log_lines();
         let rt = runtime();
 
         let ok = Arc::new(FakeServer::new());

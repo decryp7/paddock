@@ -7,8 +7,9 @@ use crate::app_state;
 use paddock_env::{tauri_folders, FolderNotKnown, Os, TauriFolders, Vars};
 use std::path::PathBuf;
 
-/// The identifier in the old app's `tauri.conf.json`: the name of its folders.
-const IDENTIFIER: &str = "net.decryptology.pitwall";
+/// The identifier in the old app's `tauri.conf.json`: the name of its folders, and of the lock that an installer of the old
+/// app holds.
+pub const IDENTIFIER: &str = "net.decryptology.pitwall";
 
 /// The old app's folders.
 #[derive(Debug, Clone, PartialEq, Eq)]

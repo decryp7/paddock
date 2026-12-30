@@ -3,6 +3,9 @@
 //!
 //! Errors are `pitwall_core::mgmt::CommandError`. When the server is not running every command answers
 //! `ServerUnavailable` with the next step in the message.
+//!
+//! **Await these on the Tokio runtime that `App::start` got**; on another executor, such as GPUI's, the time limit of each call,
+//! [`start_chat`] and [`cancel_chat`] panic.
 
 use crate::server_client::ServerClient;
 use pitwall_core::config::UiSettings;

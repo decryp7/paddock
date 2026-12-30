@@ -1,5 +1,8 @@
 //! The app's own commands (everything that is not a management method): the service's registration, start at log-in
 //! and the long operations as jobs. Pitwall's own updates are the shell's (`paddock-updater`, About and Updates).
+//!
+//! **Call and await these on the Tokio runtime that `App::start` got**; on another executor, such as GPUI's, `tokio::task::spawn_blocking` and
+//! the timers panic.
 
 use crate::app_state::{self, AppState, FirstRun};
 use crate::commands::{forward, SharedClient};
