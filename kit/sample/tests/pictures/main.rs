@@ -22,6 +22,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod board;
+
 fn main() {
     run(
         env!("CARGO_PKG_NAME"),
@@ -46,6 +48,7 @@ fn main() {
             ("the_messages_look_as_stored", the_messages_look_as_stored),
             ("the_past_messages_look_as_stored", the_past_messages_look_as_stored),
             ("the_charts_look_as_stored", the_charts_look_as_stored),
+            ("the_board_looks_as_stored", board::the_board_looks_as_stored),
             ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
         ],
     );

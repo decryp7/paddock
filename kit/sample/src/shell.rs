@@ -3,13 +3,14 @@
 use crate::card::{card, column, row, text};
 use crate::icons::Icons;
 use crate::opened::Opened;
-use crate::{Charts, NAME, Page, Tables, Workbench};
+use crate::{Charts, NAME, Overview, Page, Tables, Workbench};
 use gpui::button::{Button, Kind};
 use gpui::component::IconName;
 use gpui::component::input::{Input, InputState};
 use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::{AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Window, div};
+use jiff::tz::TimeZone;
 use paddock_desktop::dialogs::{Choice, Question, ask, form};
 use paddock_desktop::frame::{Activity, Frame};
 use paddock_desktop::notices::List;
@@ -25,6 +26,7 @@ enum Place {
     Past,
     Charts,
     Icons,
+    Board,
 }
 
 /// The program wants the list of past messages to show.
@@ -39,6 +41,7 @@ pub struct Main {
     workbench: Entity<Workbench>,
     charts: Entity<Charts>,
     icons: Entity<Icons>,
+    board: Entity<Overview>,
     /// The past messages, while the person looks at them.
     past: Option<Entity<List>>,
     place: Place,
@@ -61,6 +64,7 @@ impl Main {
             workbench: cx.new(|cx| Workbench::new(window, cx)),
             charts: cx.new(Charts::new),
             icons: cx.new(|_| Icons::default()),
+            board: cx.new(|cx| Overview::new(TimeZone::system(), window, cx)),
             past: None,
             place: Place::Parts,
             said: Opened::text(cx),
@@ -90,6 +94,7 @@ impl Main {
             Place::Past => ("past", IconName::BookOpen, "Past messages"),
             Place::Charts => ("charts", IconName::ChartPie, "Charts"),
             Place::Icons => ("icons", IconName::PanelBottom, "Icons"),
+            Place::Board => ("board", IconName::Frame, "Board"),
         };
         let go = cx.listener(move |main, _, _, cx| main.go(place, cx));
         Activity::new(id, icon, name, go).chosen(self.place == place)
@@ -181,6 +186,7 @@ impl Render for Main {
                 .into_any_element(),
             Place::Charts => self.charts.clone().into_any_element(),
             Place::Icons => self.icons.clone().into_any_element(),
+            Place::Board => self.board.clone().into_any_element(),
         };
         // A test finds it by its words.
         let said = self.said.clone();
@@ -196,6 +202,7 @@ impl Render for Main {
                     Place::Past,
                     Place::Charts,
                     Place::Icons,
+                    Place::Board,
                 ]
                 .map(|p| self.place(p, cx)),
             )

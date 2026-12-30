@@ -5544,6 +5544,7 @@ dependencies = [
  "paddock-startup",
  "paddock-testkit",
  "paddock-updater",
+ "paddock-widgets",
  "paddock-window",
  "paddock-workbench",
  "raw-window-handle",
@@ -5760,6 +5761,8 @@ dependencies = [
  "paddock-kit",
  "paddock-proc",
  "paddock-testkit",
+ "paddock-widgets",
+ "serde",
  "serde_json",
 ]
 
@@ -5822,6 +5825,16 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "paddock-widgets"
+version = "0.1.0"
+dependencies = [
+ "paddock-workspace-hack",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

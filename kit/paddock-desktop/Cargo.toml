@@ -35,6 +35,7 @@ paddock-panels.workspace = true
 paddock-settings.workspace = true
 paddock-startup.workspace = true
 paddock-updater.workspace = true
+paddock-widgets.workspace = true
 paddock-window.workspace = true
 paddock-workbench.workspace = true
 serde.workspace = true
