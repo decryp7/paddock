@@ -786,9 +786,9 @@ Licence expressions (packages):
 - yaml-rust2 0.13.0 — MIT OR Apache-2.0 [MIT-205]
 - yoke 0.8.3 — Unicode-3.0 [Unicode-3.0-2]
 - yoke-derive 0.8.4 — Unicode-3.0 [Unicode-3.0-2]
-- zbus 5.19.1 — MIT [MIT-194]
+- zbus 5.19.2 — MIT [MIT-194]
 - zbus-secret-service-keyring-store 1.0.1 — MIT OR Apache-2.0 [MIT-221]
-- zbus_macros 5.19.1 — MIT [MIT-194]
+- zbus_macros 5.19.2 — MIT [MIT-194]
 - zbus_names 4.3.5 — MIT [MIT-194]
 - zcheapstr 1.1.0 — MIT [MIT-75]
 - zerocopy 0.8.63 — BSD-2-Clause OR Apache-2.0 OR MIT [MIT-192]
@@ -807,9 +807,9 @@ Licence expressions (packages):
 - zstd-sys 2.1.2+zstd.1.5.7 — BSD-3-Clause [BSD-3-Clause-6, BSD-3-Clause-4, BSD-3-Clause-2]
 - zune-core 0.5.3 — MIT OR Apache-2.0 OR Zlib [MIT-104]
 - zune-jpeg 0.5.15 — MIT OR Apache-2.0 OR Zlib [MIT-104]
-- zvariant 5.15.1 — MIT [MIT-194]
+- zvariant 5.15.2 — MIT [MIT-194]
 - zvariant_derive 5.15.1 — MIT [MIT-194]
-- zvariant_utils 4.2.0 — MIT [MIT-63]
+- zvariant_utils 4.2.1 — MIT [MIT-63]
 
 ## npm packages (87)
 
@@ -7324,7 +7324,7 @@ Used by (95):
   thiserror-impl 2.0.21, typed-path 0.12.3, typeid 1.0.3, typetag 0.2.23, typetag-impl 0.2.23,
   unicode-ident 1.0.27, utf8-zero 0.8.1, wasi 0.11.1+wasi-snapshot-preview1,
   wasip2 1.0.4+wasi-0.2.12, wasm-streams 0.5.0, wit-bindgen 0.57.1, x11 2.21.0, x11-dl 2.21.0,
-  zmij 1.0.23, zvariant_utils 4.2.0
+  zmij 1.0.23, zvariant_utils 4.2.1
 
     Permission is hereby granted, free of charge, to any
     person obtaining a copy of this software and associated
@@ -11088,7 +11088,7 @@ Used by (2):
 ### MIT-194
 
 Used by (5):
-  zbus 5.19.1, zbus_macros 5.19.1, zbus_names 4.3.5, zvariant 5.15.1, zvariant_derive 5.15.1
+  zbus 5.19.2, zbus_macros 5.19.2, zbus_names 4.3.5, zvariant 5.15.2, zvariant_derive 5.15.1
 
     Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 
