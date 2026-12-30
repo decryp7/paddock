@@ -3,12 +3,13 @@
  "stdout": {
   "all": true,
   "crates": true,
+  "kit": false,
   "conformance": true,
   "c99": true,
   "tools": true,
+  "paddockDev": true,
   "icons": true,
   "ciImage": true,
-  "paddockDev": true,
   "apps": [
    "x",
    "y",

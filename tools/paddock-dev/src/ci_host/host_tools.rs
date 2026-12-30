@@ -185,7 +185,7 @@ fn install_in(step: &mut Step<'_>, pin: &Pin, asset: &Asset, dest: &Path, work: 
     step.show(&log);
     match ran {
         Ok(()) => {}
-        Err(crate::download::Failed::Tries { how, stderr, tries }) => {
+        Err(crate::download::Failed::Tries { how, stderr, tries, .. }) => {
             return fail(
                 step,
                 format!(
@@ -263,7 +263,7 @@ fn tar_call(file: &Path, into: &Path) -> ToolCall {
 }
 
 /// `unzip` where it exists, else PowerShell's `Expand-Archive`; the paths go as environment variables, never into the script.
-fn unzip_call(env: &HashMap<String, String>, file: &Path, into: &Path) -> ToolCall {
+pub(crate) fn unzip_call(env: &HashMap<String, String>, file: &Path, into: &Path) -> ToolCall {
     if on_path(env, "unzip") {
         return ToolCall::new("unzip").args(["-q", &file.display().to_string(), "-d", &into.display().to_string()]);
     }

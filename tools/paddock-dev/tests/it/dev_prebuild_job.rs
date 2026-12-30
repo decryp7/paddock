@@ -349,10 +349,7 @@ fn a_prebuild_job_that_would_hold_a_leg_back_or_run_where_it_must_not_is_seen() 
 /// scheduled leaves the run complete (`check_ran` only reads the jobs the scope line expects).
 #[test]
 fn the_job_model_knows_the_job_and_the_scope_never_expects_it() {
-    let declared = paddock_ci_config::jobs::Declared {
-        projects: paddock_dev::repo_inputs::load_ci_jobs(&root()).unwrap(),
-        ..Default::default()
-    };
+    let declared = paddock_dev::repo_inputs::load_job_model_declared(&root()).unwrap();
     let m = paddock_ci_config::jobs::model(&ci_text(), &declared).unwrap_or_else(|p| panic!("ci.yml models: {p:#?}"));
     let job = m.job(JOB).expect("the model has the job");
     assert!(job.needs.is_empty(), "no needs");

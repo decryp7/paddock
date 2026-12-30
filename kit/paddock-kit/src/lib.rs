@@ -2,6 +2,7 @@
 //!
 //! This crate gives out all of GPUI and GPUI Kit at its root, and nobody else names them. A program writes
 //! `extern crate paddock_kit as gpui;`, because GPUI's macros write `::gpui::...` and find only a crate of that name.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub use gpui_kit::*;
 // The glob brings GPUI Kit's own hidden `gpui`. Without this line `use gpui::*;` in a program makes the name ambiguous for the macros.
@@ -26,6 +27,14 @@ pub mod test_support;
 pub mod text;
 pub mod theme;
 pub mod tip;
+
+/// For news to a window, a view or a listener that may be gone by now: a closed window has nothing left to show. That is the only failure of
+/// these calls, and the log has it. A result that says more than "gone" doesn't fit in.
+pub fn if_there<E: std::fmt::Display>(told: std::result::Result<(), E>) {
+    if let Err(gone) = told {
+        log::debug!("nobody is there any more: {gone}");
+    }
+}
 
 /// Prepares GPUI Kit, the fonts, the user's region and the look. Call it before the first window; again, it only changes the look.
 pub fn init(look: theme::Look, cx: &mut App) -> Result<()> {

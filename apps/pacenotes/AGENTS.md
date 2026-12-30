@@ -1,23 +1,23 @@
 # Pacenotes — engineering rules for coding agents and contributors
 
 Pacenotes understands code (main use case: understand any new codebase, in any language, in tiers: text, syntax, semantic): it indexes a repository, navigates and reviews it, draws and traces it, and serves all of
-that to local AI over MCP. The stack follows the Paddock family: a Rust core, a Tauri 2 shell and an Angular UI.
+that to local AI over MCP. The stack follows the Paddock family: a Rust core and a window in GPUI.
 **No product code exists yet**; the design is `docs/proposal.md` (open questions pending) and the structure is in
 `docs/architecture-direction.md`. Read both and `docs/suite-lessons.md` before building.
 
-<!-- paddock:block rules rev=50fde7a6 -->
+<!-- paddock:block rules rev=05e1435c -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
 
 ### Way of working
 1. **One release at a time.** Release-critical work comes first. Other apps may progress in parallel only while load and
-   CI capacity allow, and only if they don't change shared code (`crates/`, `ui/`) the release depends on; tags stay
+   CI capacity allow, and only if they don't change shared code (`crates/`, the GPUI kit) the release depends on; tags stay
    serialized (amended twice on 2026-10-28; ER-1).
-2. **Every agent works in its own git worktree** with its own build folder and its own e2e port; the main checkout
+2. **Every agent works in its own git worktree** with its own build folder; the main checkout
    stays on `main` for the coordinator.
-3. **Tests in a branch: only the affected ones** (touched crates, touched specs). The full suite runs once on the combined result before a local
-   build or release, plus CI. There are no browser tests since decision 938 of 2026-12-23. CI runs the foundation (`crates/`, `ui/`, tools) plus the active apps (the current release set); the nightly runs the foundation and the active apps (the demo apps left CI on 23 December 2026), and every app runs once a week, its failures fix items (decision 892 of 2026-12-22, replacing "the nightly runs all apps" of 2026-11-24). What a change reaches is answered by one planner, the repository graph's (`./dev plan`, `plan::planned`; user decision 178, 2026-11-30): every reader of a plan (CI's plan job, the push check, the FLAKY grade) takes it from there, and no second rule table answers the same question (lessons.md, "two readers of one question"). Doctests are off; a crate turns them on only if it is published for others or its docs become a real user guide (ER-7, 2026-11-24). Fix everything locally first; CI confirms, it is not where failures are found.
+3. **Tests in a branch: only the affected ones** (touched crates). The full suite runs once on the combined result before a local
+   build or release, plus CI. There are no browser tests since decision 938 of 2026-12-23. CI runs the foundation (`crates/`, the GPUI kit, tools) plus the active apps (the current release set); the nightly runs the foundation and the active apps (the demo apps left CI on 23 December 2026), and every app runs once a week, its failures fix items (decision 892 of 2026-12-22, replacing "the nightly runs all apps" of 2026-11-24). What a change reaches is answered by one planner, the repository graph's (`./dev plan`, `plan::planned`; user decision 178, 2026-11-30): every reader of a plan (CI's plan job, the push check, the FLAKY grade) takes it from there, and no second rule table answers the same question (lessons.md, "two readers of one question"). Doctests are off; a crate turns them on only if it is published for others or its docs become a real user guide (ER-7, 2026-11-24). Fix everything locally first; CI confirms, it is not where failures are found.
 4. **When CI fails:** fix and re-run only the failed tests locally, push once; never push fix by fix to see what CI says.
    Lint and type-check the touched files before every push.
 5. **Every bug fix starts with a failing regression test.** A test-only failure is fixed properly (deterministic, no
@@ -64,7 +64,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     conflicts in trains bn to bt, and 7 or more builders ran about as many gates an hour as 3 or 4.
 
 ### Long operations and performance
-10. **Every operation runs on a background thread or worker pool,** never on the UI thread, the Tauri main thread or an
+10. **Every operation runs on a background thread or worker pool,** never on the main thread, which draws the window, or an
     IPC handler's thread; commands return at once and report through job events.
 11. **Live, phase-labelled progress from the first moment,** each phase on its own scale (a growing count when the total
     is unknown, never a static 0); progress values never go backwards; Cancel works in every phase and leaves state
@@ -119,20 +119,20 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     signing secrets, and the release notes' First launch section (until the apps are signed).
 26. **Process memory is measured as real memory per OS:** Linux PSS (`smaps_rollup`, skipping thread entries), macOS physical footprint (`ri_phys_footprint`), Windows private working set; never RSS. Caps, budgets and displays use this one measure from `paddock-proc`.
 
-### Angular and SignalStore (approved 2026-10-23; reasons: [research](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/research/2026-10-angular-and-signalstore.md))
+### State and windows (2026-10-23, as "Angular and SignalStore"; reworded for GPUI, roadmap 1706)
 27. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (zoneless, `OnPush` written out).
-28. `effect()` is only for side effects on things outside the signal graph (DOM, IPC, storage, logging, charts). State derived from other state is `computed`, `linkedSignal` or `resource`. An effect that calls `.set()`/`patchState()` needs a one-line justification comment, and `untracked()` is allowed only around the side effect, not to hide a dependency.
+28. What can be worked out from other state is worked out, not stored a second time. A side effect touches only what is outside that state (IPC, storage, logging).
 29. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (signals are read before the first `await`).
-30. Request state is a status union (`idle | loading | loaded | error`) from one shared `withRequestStatus` feature, never separate `loading`/`error` flags.
+30. The state of a request is one value (idle, loading, loaded, failed), never separate `loading` and `error` flags.
 31. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (a store changes only through its own methods).
 32. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (where a store is provided).
 33. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (`inject()`, signal inputs and `@for`).
-34. Each OS window is its own Angular bootstrap with its own small provider set. The engine (Rust) is the single source of truth; windows share state by commands plus events and never by importing another window's store state. Dialog windows load only the providers they need.
-35. Heavy, rarely used panels are lazy (`@defer` or `loadComponent`); every release records the initial chunk size and the budget is tightened to measured size plus 10%.
+34. The engine (Rust) is the single source of truth. Windows share state through it, never by reading the state of another window.
+35. A heavy, rarely used panel is built when it is first opened. Every release records the app's start-up time and memory.
 36. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (`resource` for read-only loading).
 37. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (Signal Forms).
 38. **Retired by the decision of 30 December 2026 (roadmap 1959): it was only about the web part** (Vitest through the Angular test builder).
-39. A shared store feature or component used by two apps lives in `paddock-ui`, not copied.
+39. A part that two apps use lives in the GPUI kit or in `crates/`, not copied.
 
 ### Design (user, 2026-10-24)
 40. **Recurring bugs mean a missing design rule.** When the same kind of bug shows up again (in one area, across dialogs,
@@ -168,19 +168,19 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
 **Testing shared code (user, 2026-10-24)**
 43. **Shared behaviour is tested once, in Paddock.** A shared crate or package carries the full tests of its behaviour
     (unit, robustness, fuzz, real-OS where it matters). An app tests only its wiring, through the shared contract tests
-    (`paddock-e2e`, `paddock-testkit`, conformance), its own domain logic, and one real-app smoke per release. When an app
+    (`paddock-testkit`, conformance), its own domain logic, and one real-app smoke per release. When an app
     adopts a shared package it deletes its own copy and the tests that duplicated it, and records test count and time
     before and after.
 
 **Settings and images (user, 2026-10-27; ADRs 0016-0019, rule 40)**
 44. **Every registered settings section has at least one setting,** checked by a test or lint over every section an
     app registers (engine `SettingsSection`s in `crates/paddock-settings/src/schema.rs` and each app's sections, and
-    UI-only pages in the settings navigation). A status page with only buttons belongs elsewhere (Health, a Repair action,
+    pages that exist only in the window's settings navigation). A status page with only buttons belongs elsewhere (Health, a Repair action,
     or the feature's own view), or gains its setting. A plugin fallback section that explains why its plugin is missing
-    (Debrief's `unavailable()`) is exempt. Today Debrief's Video page (`@video`) has no setting and must move or gain one.
+    (Debrief's `unavailable()`) is exempt.
 45. **Image viewers open in fit mode by default** (the whole image visible, never upscaled past 100 %), with 100 % and
     zoom as explicit choices; the viewer fits before its first paint rather than after measuring. A shared viewer in
-    `paddock-ui` (rule 39) owns the default; `notes/image/note-image-view.ts` in Debrief starts at scale 1 and must adopt it.
+    the GPUI kit (rule 39) owns the default.
 
 **Large jobs (user, 2026-10-28; Debrief research note 2026-10-28)**
 46. **No LLM for large jobs.** Work over many items (imports, catalogues, name tables, indexing, classification, tagging
@@ -206,23 +206,16 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     machine, load or build, so they could not be compared or reproduced, and stale numbers kept being quoted.
 
 ### Test isolation (user, 2026-10-29)
-49. **Specs never wait a fixed number of event-loop turns and never leave a patch behind.** Specs of one bundle share a
-    page (the Angular builder runs Vitest with `isolate: false`), so: (a) wait on the condition, never on a count of
-    turns or timers: wait with `vi.waitFor` for a lazily loaded dialog, and
-    fail when none opens; (b) an optional chain never performs a
-    test's action (no `stack().at(-1)?.ref.close()`): a missing thing must fail the test; (c) a patch on a prototype is
-    a `vi.spyOn`, put back by `restoreMocks` and by a global `afterEach(vi.restoreAllMocks)`, never an assignment,
-    `Object.defineProperty` or `Object.assign` on it. Of (a), C71 finds real sleeps and fixed
-    waits in Rust tests; the check that faked
-    timers are put back went with the web part (roadmap 1706), and the lint that was to check (b) and (c) with the web tests
-    (decision 938), so review does. *Why:* a fixed wait and a leaked patch each made a spec
+49. **A test never waits a fixed number of rounds and never leaves anything changed behind.** (a) It waits on the condition, never on a count of
+    turns or timers. (b) A missing thing fails the test; it never makes the test skip its own action. (c) What a test replaces, it
+    puts back. Of (a), C71 finds real sleeps and fixed waits in Rust tests; review checks the rest. *Why:* a fixed wait and a leaked patch each made a test
     fail now and then, only in the full run
     ([lessons.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/lessons.md#test-isolation-debrief-2026-10-29)).
     (d) A wait or assertion over a set of elements requires the set to be non-empty, or names why empty is expected (an `every()`
     over nothing passes), and a layout check counts only when two reads agree (ER-12; 2026-11-16: Dyno's layout check passed on
     zero rows and failed 31 of 240 runs under the pinned clock).
-    (e) A claim that a timing-sensitive spec passes or is stable states its runs, workers and engines (or OS). An e2e timing fix
-    needs at least 20 runs per engine at 4 workers, or more when the measured failure rate requires it; a bare "N of N green" is
+    (e) A claim that a timing-sensitive test passes or is stable states its runs, workers and OS. A timing fix
+    of a test that drives a window needs at least 20 runs per OS at 4 workers, or more when the measured failure rate requires it; a bare "N of N green" is
     rejected in review (ER-28, user, 2026-11-17). A speed claim made on a shared machine compares CPU time or interleaved A/B runs and states the load, never elapsed time alone (ER-28, user, 2026-11-24). *Why:* on 2026-11-16 a Debrief live-tail fix was reported "3 of 3" and was 3 of 7
     red, and "12 of 12" was 4 of 150 red (`fix/debrief-events-grid-live-tail`, `fix/debrief-live-tail-adr`).
     (f) New and changed Rust tests run 20 times each on Linux and on Windows before they land (`./dev ci run-test --new`, default 20), under load
@@ -360,15 +353,15 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
 ### Release path (user, 2026-10-30)
 54. **Every change that touches an app's release path builds that app's installers before it lands on main, once per
     landing that touches it (user, 2026-11-12).** The release path is the release workflow,
-    the shared app-release workflow, the bundle and prepare steps, the Tauri config and the app's imports of shared
-    packages.
+    the shared app-release workflow, the bundle and prepare steps, the app's packaging settings and its imports of shared
+    crates.
     **Today no app has a release workflow:** they went with the web apps, and the GPUI versions bring their own (roadmap 1706). Until then
     nothing below can be dispatched, no installer is built and no app can be tagged.
     (a0) Narrowed (user, 2026-11-23): a check a release job runs (a `run:` step: the release preflight, a conformance check or
     a check script) is not the release path. A change that reaches only such a step selects the app's smoke set and its
     `checks` phase, not the installers (ADR 0117's `gate` reach; `docs/repo-graph.toml` `[ci] release_gate_phases`). The
-    installers stay for the bundle, sign, notarise and publish steps (the steps that use an action), the app's code, the
-    Tauri config and tags. A smoke run never counts as a complete verdict. Rule 87 points here.
+    installers stay for the bundle, sign, notarise and publish steps (the steps that use an action), the app's code, its
+    packaging settings and tags. A smoke run never counts as a complete verdict. Rule 87 points here.
     (a) The batch dispatches `<app>-release.yml` with gates on and the installers (bundle) built; passing tests alone is
     not enough.
     (a2) A landing dispatches an app's release gate only when the plan (`./dev plan`, over the branch's
@@ -403,14 +396,12 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     security tests run in the push check when a shared input they read changes is decided (user decision 447; it widens decision 270's
     text-audit mechanism), not built yet: roadmap 1899. Until then only the declared `textAudits` run on a push. The ADRs that assumed a product release build per train or member are named in
     [the amendment](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md); what they decided is unchanged.
-    (b) Partly enforced: the ci-actions test (added on fix/dyno-bundle-ui) checks that every release workflow whose app
-    imports `@decryp7/paddock-ui` builds the UI.
     (c) Amendment of 2026-11-09 (ADR 0080 D13, accepted by the user): the release workflow dispatched for this rule
     skips its gates only when a green `ci.yml` run on the same commit covered every gate it would run, compared job by
     job (the affected plan and ADR 0080 D12 can leave legs out of `ci.yml`, and the release workflow then runs those
     legs, rule 71); the installers are always built.
-    *Why:* Dyno's release workflow had no `prepare: npm run build -w ui`. Tests passed, but every installer build failed
-    on a clean runner; a leftover `ui/dist` had hidden it.
+    *Why:* a step was missing in Dyno's release workflow. Tests passed, but every installer build failed
+    on a clean runner; a leftover build folder had hidden it.
 
 ### Copies (user, 2026-10-31; ADR 0034, rule 40)
 55. **One implementation per mechanism; copies are registered and fixed together** (no trailers since 2026-11-12, user;
@@ -482,17 +473,17 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
 78. **A tag run reads no state that a non-tag run can write.** It builds from folders it creates, without a compile cache,
     with signing keys only after the install step, and with bundler tools fetched from pinned URLs and SHA-256 values; a
     check fails it otherwise. The real updater key reaches a step only on the app's release tag (`refs/tags/<app>-v`), and
-    inside it `tauri build` and the pre-sign `sign` process (Dyno's macOS helper) only, in their environment, never in a command line, `npm ci`, a prepare command or the app's
-    `beforeBuildCommand`; a dispatch, nightly or branch run signs with a throw-away key made in the job, and a tag never
+    inside it the command that packs and signs the app and the pre-sign `sign` process (Dyno's macOS helper) only, in their environment, never in a command line, an install
+    step, a prepare command or any other command that the packing starts before it signs; a dispatch, nightly or branch run signs with a throw-away key made in the job, and a tag never
     does. Enforced today, and nothing more:
     (a) `conformance/test/updater-key-tags.test.mjs`: a workflow step that names the key gates it with the release tag prefix (no step
     names it while no app builds installers, roadmap 1706).
-    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder, and a kept Angular cache is taken away.
+    (b) `./dev ci node-caches`: on a tag npm gets a new cache folder.
     Not enforced while no app builds installers, because the scripts went with the web apps' releases: a private key on a run that is no
     tag fails, a tag with the public key alone fails, the key reaches the signing command only, the bundler's tools are pinned and a tag
     reads no kept copy of them, every `.sig` fits the build's one public key, and `paddock-setup.exe` carries that same key. The bundler and the release job of the GPUI apps have to bring each of them back (roadmap 1597).
     Not yet enforced: the build folder, `CARGO_HOME`, the compile cache, the kept clone of a host runner and cargo build
-    scripts that still run with the key inside `tauri build`; they follow with release mode (ADR 0085 WP-1 to WP-3).
+    scripts that still run with the key inside the command that packs and signs the app; they follow with release mode (ADR 0085 WP-1 to WP-3).
     *Why:* on 2026-11-10 synthetic experiments showed that a branch run can poison what a later tag run reads (an sccache
     entry, a kept build folder, the cargo registry), and every rule 54 dispatch had given the updater key to `npm ci`
     (`tauri-bundle.sh`, gone since roadmap 1706), so every install script of every branch could read the key that signs updates.
@@ -527,7 +518,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
 Amendments of the same date, no new number: Windows tests run only on CI's own runner (ER-52, 2026-11-24); agents start on the 15-minute load and CPU idle, count container runs and run at most 5 builders while containers run (ER-24); agents never start the user's installed apps or touch `~/.rustup` and `~/.cargo` (ER-14).
 
 ### Bulk APIs (user, 2026-11-18; ER-20, PRINCIPLES "Bulk APIs")
-85. **Bulk APIs: one call for many items** (ER-20; PRINCIPLES "Bulk APIs"; ADR 0108). A function, Tauri command, port method, IPC message or HTTP endpoint that works on items takes many at once (a slice, an iterator, a stream) and returns a result per item, so a caller with N items makes one call; a single-item form, where one is needed, is a thin wrapper over the bulk one; one bad item does not fail the batch unless the operation is atomic by design; large inputs are chunked or paged (ADR 0018, bounded loading). Work over many items is one bulk call or one long-lived process or connection: one SQL statement or one transaction, one bulk IPC request, one `git cat-file --batch` reader instead of a git start per object, an in-process library. A loop that calls a command, port, process, query or endpoint per item is a review finding unless the code says why (`// per-item: <reason>`). A command's count of process starts, statements or invokes is a budget a test guards: each bulk command lands with a test that N items cost at most K, failing first with the per-item code. Status: rule and review line in force; the shared batch git reader (`crates/paddock-git`) and the stdin-taking bounded run in paddock-proc in progress on `perf/git-heavy-tests-2`; the counting seams, the per-item result type (ADR 0108). *Why:* on 2026-11-18 a git start cost about 45 ms on the Windows runner against about 6 ms on the Mac and the merge check started 33 to 75 gits per check (train 14); the inventory of that day found 65 more places across every app, the shared crates and the dev tools (docs/research/2026-11-18-bulk-api-inventory.md), after six earlier instances fixed one by one (ADR 0108).
+85. **Bulk APIs: one call for many items** (ER-20; PRINCIPLES "Bulk APIs"; ADR 0108). A function, port method, IPC message or HTTP endpoint that works on items takes many at once (a slice, an iterator, a stream) and returns a result per item, so a caller with N items makes one call; a single-item form, where one is needed, is a thin wrapper over the bulk one; one bad item does not fail the batch unless the operation is atomic by design; large inputs are chunked or paged (ADR 0018, bounded loading). Work over many items is one bulk call or one long-lived process or connection: one SQL statement or one transaction, one bulk IPC request, one `git cat-file --batch` reader instead of a git start per object, an in-process library. A loop that calls a command, port, process, query or endpoint per item is a review finding unless the code says why (`// per-item: <reason>`). A command's count of process starts, statements or invokes is a budget a test guards: each bulk command lands with a test that N items cost at most K, failing first with the per-item code. Status: rule and review line in force; the shared batch git reader (`crates/paddock-git`) and the stdin-taking bounded run in paddock-proc in progress on `perf/git-heavy-tests-2`; the counting seams, the per-item result type (ADR 0108). *Why:* on 2026-11-18 a git start cost about 45 ms on the Windows runner against about 6 ms on the Mac and the merge check started 33 to 75 gits per check (train 14); the inventory of that day found 65 more places across every app, the shared crates and the dev tools (docs/research/2026-11-18-bulk-api-inventory.md), after six earlier instances fixed one by one (ADR 0108).
 97. **Start, hold, watch, end** (ER-51; ADR [0112](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/adr/0112-job-owns-its-processes.md)). Whoever starts a process, a CI run, a container or a slot keeps the handle the start gave back (`paddock_proc::ProcessId`, the run id, the container id, the holder token), waits on it with a bound and ends it through it; nothing is found again by name or by search (`pgrep`, `pkill`, `ps | grep`, "the newest run"). Every Paddock CI job is a fixture: the shared job action `./.gitea/actions/job` prepares (health, slot, the job's process ledger, the job's one folder for temp, logs and outputs) and its post step cleans up on success, failure and cancel (ends the ledger's processes by identity, releases the slot, writes the job summary). Nothing writes outside the job's folder except declared outputs and the shared caches named in `kept-folders.txt`. Status: rule in force for new jobs and scripts; the job action, the fixture check and the handle check (both report-only first, ER-41) are planned (ADR 0112 WP-4 to WP-6). *Why:* on 2026-11-20 a host job left `vm-lock.sh` running for four days and leaked test folders filled the Mac runner's temp folder (runs 8334, 8341, 8346), after the slot-holder leak of run 8099 (82d5ee496); macOS hides the environment of Apple programs, so cleanup by marker missed the shell scripts.
 
 ### CI selection and test runs (user, 2026-11-23; ADR 0117; ER-9, ER-32, ER-49, ER-52)
@@ -586,7 +577,7 @@ Amendments of the same date, no new number: Windows tests run only on CI's own r
     enabled only from `[dev-dependencies]` (a self dev-dependency for a crate's own integration tests) or a test target's
     `required-features`; production wiring that needs the same seam calls a crate-private function, never the public hook. C170
     (`./dev check test-features`, in the conformance job on every change it plans) proves that no released binary, each app's
-    Tauri package, every `bundle.externalBin` and `paddock-setup`, is built with a test feature (`cargo tree -e normal`; it also
+    package, every program that is packed with it and `paddock-setup`, is built with a test feature (`cargo tree -e normal`; it also
     flags a stray `testing`; report-only until its first green run, ER-41). *Why:* on 2026-11-25 `paddock_ipc::Host::with_clock`
     was public with no gate, and an ADR draft copied that pattern for the privileged dyno-helper daemon; a shipped hook is an
     API anyone linking the crate can call.
@@ -600,16 +591,16 @@ Amendments of the same date, no new number: Windows tests run only on CI's own r
 ### Monorepo (ADR 0014 §10; effective for an app from its import into `paddock/apps/<app>`, for Paddock from the first import)
 Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as written. From its import, these replace them:
 - **Rule 2:** every agent works in its own git worktree of `paddock` (a full checkout: `./dev worktree add --profile gates`,
-  the default; sparse only for a `--detach` review copy), with its own build folder per app and its own e2e port; the
+  the default; sparse only for a `--detach` review copy), with its own build folder per app; the
   main checkout stays on `main` for the coordinator.
-- **Rule 3:** the affected tests are what `./dev plan` selects (the one planner, the repository graph's), plus the touched specs; otherwise unchanged
+- **Rule 3:** the affected tests are what `./dev plan` selects (the one planner, the repository graph's); otherwise unchanged
   (no browser tests since decision 938 of 2026-12-23; the full suite runs once on the combined
   result before a local build or release, plus CI).
 - **Rule 8:** rules live once, in this file and the root `AGENTS.md`; no per-app copies. Every lesson still goes into
   [lessons.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/lessons.md); no `Co-Authored-By` or AI attribution anywhere.
 - **Rule 9:** releases only from a `<app>-vX.Y.Z` tag in CI, never from a local machine; a local build for the user to
   try is fine but is never published. Never tag a `[skip ci]` commit.
-- **Rules 39 and 42:** shared code is moved to `crates/` or `ui/` and adopted by the app **in the same change**; there is
+- **Rules 39 and 42:** shared code is moved to `crates/` or the GPUI kit and adopted by the app **in the same change**; there is
   no publish-and-consume step. "Consume the published version" becomes "use the in-tree version".
 - Rule 1 is about attention, load, CI capacity and shared-code conflicts, not repos (amended 2026-10-28: one release at a
   time; other apps only within those limits).
@@ -911,10 +902,10 @@ the time limits of about 100 program calls and answers a class that came back ag
 
 ## Security and robustness
 
-- Never trust the webview. Validate every IPC argument and every API request in Rust. The server binds loopback only,
+- Never trust the window. Validate every argument where it enters, and every API request. The server binds loopback only,
   with bounded request sizes and file sizes. Open only paths the user chose; canonicalize them.
-- Tauri capabilities stay least-privilege: only the plugins and permissions the UI uses, no `fs`/`shell` wildcards, no
-  remote content. Keep the CSP free of `unsafe-eval` and remote origins. Never bind untrusted text with `[innerHTML]`.
+- The app has only the rights that it needs, no wildcards, and shows no content from the internet. Text from outside is shown as text, never as
+  markup, and is never run.
 - Local only: no telemetry and no cloud. Crash reporting, if any, is opt-in. Logs contain no source text or
   secrets by default.
 - Parsers and decoders never panic on any input and enforce limits (file size, document size, index size). No
@@ -924,22 +915,19 @@ the time limits of about 100 program calls and answers a class that came back ag
   takes down the app or the service. Large results are paged.
 - Contain failures, degrade with a clear next step, version and migrate persistent state, tolerate missing or corrupt
   files, and bound every unbounded input. Every robustness behaviour has a test that triggers the failure.
-- Never await IPC before the first paint; put a plain splash in `index.html` (see `docs/suite-lessons.md`).
+- Never wait for another process before the window shows something.
 
-<!-- paddock:block where-logic-lives rev=97246f3b -->
+<!-- paddock:block where-logic-lives rev=dfb585ad -->
 ## Where logic lives
 
 - **The Rust core is the single source of truth** for data and behaviour: parsing, rules, state machines, configuration,
-  analysis and exports. Results are computed in Rust and returned through ports and Tauri commands.
-- **Angular is the presentation layer**: layout, interaction state (selection, zoom, open panels, unsaved form edits),
-  rendering and formatting of what the engine returns. It must not re-implement domain rules. If the UI needs a
-  computation (a preview, a validation, a count), add an engine operation and a command for it instead of writing it in
-  TypeScript. Small purely visual transforms are fine.
-- **The mock backend** exists for browser development and UI tests only. It mimics the contract with plausible data; it
+  analysis and exports. Results are computed in Rust and returned through ports.
+- **The window is the presentation layer**: layout, interaction state (selection, zoom, open panels, unsaved form edits),
+  rendering and formatting of what the engine returns. It must not re-implement domain rules. If the window needs a
+  computation (a preview, a validation, a count), add an engine operation for it. Small purely visual transforms are fine.
+- **A stand-in for the engine** exists for tests of a window only. It mimics the contract with plausible data; it
   is never the reference for behaviour, and a feature is not "done" until it works against the real engine.
 - **Wire types stay apart from the logic** that produces them.
-- **Until the web part goes (roadmap 1706):** Angular components never call Tauri `invoke` directly; they go through the backend
-  injected by DI token (the real one, or the mock for browser development and tests), and state lives in SignalStores.
 - Validation that matters is done in Rust; the UI may validate early for convenience, but the engine re-validates.
 <!-- /paddock:block where-logic-lives -->
 
@@ -960,8 +948,7 @@ the time limits of about 100 program calls and answers a class that came back ag
 
 ## Testing and quality gates
 
-- Every change ships with tests; every bug fix starts with a failing regression test. Targets: core ≥ 99% lines,
-  Angular ≥ 80% overall and near 100% for stores, services and pure utilities. Coverage is necessary, not sufficient.
+- Every change ships with tests; every bug fix starts with a failing regression test. Targets: core ≥ 99% lines. Coverage is necessary, not sufficient.
 - Before committing, once the code exists, these must pass:
 
   ```sh
@@ -970,31 +957,28 @@ the time limits of about 100 program calls and answers a class that came back ag
   cargo test --workspace
   cargo deny --workspace check
   node --test scripts/release/publish.test.mjs
-  (cd app && npm audit --omit=dev --audit-level=high && npx ng build && npx ng test --watch=false)
   ```
 
 ## Dependencies, commits and releases
 
 - Prefer well-maintained, permissively licensed (MIT/Apache-2.0) dependencies; `deny.toml` lists the allowed licences.
-  Commit `Cargo.lock` and `package-lock.json`; CI uses `npm ci`. Renovate updates dependencies.
+  Commit `Cargo.lock`. Renovate updates dependencies.
 - Use Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `ci:`, `chore:`). **Never add a
   Co-Authored-By trailer or any AI attribution** to commits or PRs.
-- **Never run `npx prettier --write`**: the TypeScript is not prettier-formatted and it reformats whole files.
 - Releases are `pacenotes-v*` tags following semver, published with `scripts/release/publish.mjs`. Never tag a `[skip ci]` commit;
   read the release lessons in `docs/suite-lessons.md`.
 - Record significant architecture decisions as ADRs in `docs/adr/`.
 
-<!-- paddock:block style rev=8b0b66e1 -->
+<!-- paddock:block style rev=07d81161 -->
 ## Style
 
-- Comments only where intent isn't obvious. Rust uses `rustfmt.toml` (max_width 140). Never run `prettier --write` on TypeScript.
-- UI: standalone components, signals, OnPush, CSS custom properties for theme tokens (dark and light), real buttons
-  and labels, sentence-case copy, verb plus object on buttons.
+- Comments only where intent isn't obvious. Rust uses `rustfmt.toml` (max_width 140).
+- Windows: colours and sizes from the theme (dark and light), sentence-case texts, verb plus object on buttons.
 - No icon fonts and no icon URLs fetched at run time.
 - Status colours always come with words; keep colours readable (contrast).
 <!-- /paddock:block style -->
 
-<!-- paddock:block working-practices rev=2283c317 -->
+<!-- paddock:block working-practices rev=0126d712 -->
 ## Working practices
 
 - Flaky or platform-dependent failures cite the vendor's documentation in the commit (ER-28; the bug-fix skill has the steps).
@@ -1005,9 +989,7 @@ the time limits of about 100 program calls and answers a class that came back ag
   reading whole files; it saves context and cost.
 - Record every benchmark you quote (rule 48): first as a results block in the app's `docs/performance.md` (shared code:
   `docs/benchmarks.md`), then link it from the ADR, plan, CHANGELOG, commit or PR that quotes the number.
-- Specs never wait a fixed number of event-loop turns and never leave a patch behind (rule 49): wait on the condition
-  (`vi.waitFor`), never let an optional chain perform a test's
-  action, and patch a prototype only with `vi.spyOn` (restored after each test).
+- A test waits on the condition, never a fixed number of rounds, and leaves nothing changed behind (rule 49).
 - Spend CI only on what a change needs (rule 50): one run per branch head, none while review fixes are pending or for a
   branch already merged elsewhere, none for docs-only changes; branches run the affected plan, full gates once on main.
 - A change that touches an app's release path builds that app's installers before it lands on main (rule 54); passing tests

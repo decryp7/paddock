@@ -114,7 +114,7 @@ extractor = "npm-lock"
 [[input]]
 name = "cargo-config"
 files = [".cargo/**", "lint/**"]
-reaches = ["cargo", "project:crates", "project:paddock-dev"]
+reaches = ["cargo", "project:crates", "project:kit", "project:paddock-dev"]
 
 [[input]]
 name = "git-attributes"

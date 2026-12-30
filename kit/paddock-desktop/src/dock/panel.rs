@@ -90,7 +90,7 @@ impl<V: Content> Body for Entity<V> {
         cx.observe(self, |panel, _, cx| {
             cx.notify();
             // A panel that is just being opened has no dock yet.
-            let _ = panel.dock.update(cx, |_, cx| cx.emit(Changed));
+            gpui::if_there(panel.dock.update(cx, |_, cx| cx.emit(Changed)));
         })
     }
 }

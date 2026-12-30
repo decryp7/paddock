@@ -206,6 +206,7 @@ impl<T: Tiles> Board<T> {
             }
             serde_json::to_value(&*stored)
                 .inspect_err(|e| log::error!("{name}: the arrangement can't be stored: {e}"))
+                // conformance: dropped-error — said in the log above; without a value the file keeps what it had
                 .ok()
         };
         let last = now.clone();

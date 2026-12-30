@@ -465,7 +465,7 @@ fn the_whole_plan_runs_every_project_and_app_in_full_and_gives_the_matrix_what_e
     let g = graph();
     let whole = whole(&g, "everything (a control)");
     assert_eq!(whole["all"], true);
-    for (key, _) in PROJECT_KEYS {
+    for (key, _) in project_keys() {
         assert_eq!(whole[key], true, "{key}");
     }
     assert_eq!(whole["apps"], json!(["x", "y"]));
@@ -480,6 +480,7 @@ fn the_whole_plan_runs_every_project_and_app_in_full_and_gives_the_matrix_what_e
     };
     for id in [
         "crates",
+        "kit",
         "conformance",
         "c99",
         "tools",
@@ -495,6 +496,7 @@ fn the_whole_plan_runs_every_project_and_app_in_full_and_gives_the_matrix_what_e
     for key in [
         "all",
         "crates",
+        "kit",
         "conformance",
         "c99",
         "tools",

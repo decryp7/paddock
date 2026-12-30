@@ -16,7 +16,7 @@ pub fn first<V: 'static>(
         if window.window_handle() != mine || !focus.contains_focused(window, cx) {
             return;
         }
-        // A view that is gone takes no key.
+        // conformance: dropped-error — a view that is gone takes no key
         if let Ok(true) = view.update(cx, |view, cx| take(view, &event.keystroke, window, cx)) {
             cx.stop_propagation();
         }

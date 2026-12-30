@@ -6,6 +6,7 @@ use super::checks::{Check, Kind, Needs, Scope};
 use super::ci::{CiModel, Level, Reach, Status};
 use super::shell;
 use super::tree::{Tree, glob_regex};
+use paddock_ci_config::jobs::PROJECT_OUTPUTS;
 use regex::Regex;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -258,7 +259,9 @@ pub struct Gating {
 
 /// The plan job outputs the planner models (`gates::edge::outputs_of`). An output outside this list (an app workflow's `run`) is
 /// not verified.
-const KNOWN_OUTPUTS: &[&str] = &["crates", "conformance", "tools", "paddock_dev", "c99", "any_app"];
+fn known_outputs() -> impl Iterator<Item = &'static str> {
+    PROJECT_OUTPUTS.iter().map(|(name, _, _)| *name).chain(["any_app"])
+}
 
 /// Levels at which a pull request or a push is planned from a diff; tags and the nightly run everything.
 const PLANNED_LEVELS: &[Level] = &[Level::Branch, Level::Main];
@@ -276,7 +279,7 @@ impl Gating {
     fn add_p(&mut self, levels: &BTreeMap<Level, Status>, planned: &BTreeSet<String>) {
         let covered = planned
             .iter()
-            .all(|x| !KNOWN_OUTPUTS.contains(&x.as_str()) || self.satisfied.as_ref().is_none_or(|s| s.contains(x)));
+            .all(|x| !known_outputs().any(|k| k == x) || self.satisfied.as_ref().is_none_or(|s| s.contains(x)));
         if covered {
             return self.add(levels);
         }
@@ -885,7 +888,7 @@ mod tests {
     struct AllMarks;
     impl Planner for AllMarks {
         fn marks(&self, _: &str) -> Option<BTreeSet<String>> {
-            Some(KNOWN_OUTPUTS.iter().map(|s| s.to_string()).collect())
+            Some(known_outputs().map(String::from).collect())
         }
     }
 
@@ -1115,31 +1118,42 @@ mod tests {
             assert!(found.gated.is_empty() && found.report_only == branch, "{action}: {found:?}");
         }
         // The same with the job in a workflow of its own, which the last job of the run calls.
-        let calls = |last: &str| {
+        let calls = |last: &str, file: &str| {
             let ci = format!(
-                "on:\n  pull_request:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n  last:\n    needs: [a]\n{last}    uses: ./.gitea/workflows/page.yml\n"
+                "on:\n  pull_request:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n  last:\n    needs: [a]\n{last}    uses: ./.gitea/workflows/{file}\n"
             );
-            let page = "on:\n  workflow_call:\njobs:\n  page:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.gitea/actions/page\n      - run: node conformance/test/b.test.mjs\n";
+            // The real run-page.yml says inside that its job may fail.
+            let may_fail = if file == "run-page.yml" {
+                "    continue-on-error: true\n"
+            } else {
+                ""
+            };
+            let page = format!(
+                "on:\n  workflow_call:\njobs:\n  page:\n    runs-on: ubuntu-latest\n{may_fail}    steps:\n      - uses: ./.gitea/actions/page\n      - run: node conformance/test/b.test.mjs\n"
+            );
             world(
                 &[
                     (".gitea/workflows/ci.yml", &ci),
-                    (".gitea/workflows/page.yml", page),
+                    (&format!(".gitea/workflows/{file}"), &page),
                     (".gitea/actions/page/action.yml", &check_it),
                 ],
                 &[],
                 &[("conformance/test/a.test.mjs", ""), ("conformance/test/b.test.mjs", "")],
             )
         };
-        let page = calls("    continue-on-error: true\n");
-        for used in [".gitea/actions/page", ".gitea/workflows/page.yml"] {
-            assert!(page.model.reporting.contains(used), "{used}");
+        // The caller says that it may fail, or it calls the workflow of a run's page, whose job says it: Gitea 29 takes no such line at a caller.
+        for (says, name) in [("    continue-on-error: true\n", "page.yml"), ("", "run-page.yml")] {
+            let page = calls(says, name);
+            for used in [".gitea/actions/page", &format!(".gitea/workflows/{name}")] {
+                assert!(page.model.reporting.contains(used), "{used}");
+            }
+            assert!(page.model.actions.is_empty() && page.model.called.is_empty());
+            for file in ["conformance/test/a.test.mjs", "conformance/test/b.test.mjs"] {
+                let found = ask(&page, &check(Kind::Script, file));
+                assert!(found.gated.is_empty() && found.report_only == branch, "{name}, {file}: {found:?}");
+            }
         }
-        assert!(page.model.actions.is_empty() && page.model.called.is_empty());
-        for file in ["conformance/test/a.test.mjs", "conformance/test/b.test.mjs"] {
-            let found = ask(&page, &check(Kind::Script, file));
-            assert!(found.gated.is_empty() && found.report_only == branch, "{file}: {found:?}");
-        }
-        let fatal = calls("");
+        let fatal = calls("", "page.yml");
         assert!(fatal.model.reporting.is_empty());
         let mut called = check(Kind::Workflow, "workflow:page.yml");
         called.file = Some(".gitea/workflows/page.yml".into());

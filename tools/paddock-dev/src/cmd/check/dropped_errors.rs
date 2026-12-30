@@ -7,13 +7,16 @@ use std::path::PathBuf;
 pub const ORDER: u32 = 65;
 
 /// C202 for the forms that need the types: Clippy finds `unwrap_or`, `unwrap_or_default`, `is_ok_and` and `map_or` on a `Result` in the shared
-/// crates, or with `--tool` in this tool, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 6, "not measured", when
+/// crates, with `--kit` in the kit or with `--tool` in this tool, and C202 judges each place. It reads what this system builds. Exit 5 with a finding; exit 6, "not measured", when
 /// Clippy could not look.
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// Read the developer tool (`tools/paddock-dev`) instead of the shared crates.
     #[arg(long)]
     tool: bool,
+    /// Read the GPUI kit (`kit`) instead of the shared crates.
+    #[arg(long, conflicts_with = "tool")]
+    kit: bool,
     /// The build folder of this run alone (default: `dropped-errors` in the folder that cargo has for that workspace).
     /// In a worktree: `"$(./dev worktree build-dir crates)/dropped-errors"`, with `--tool` `paddock-dev` for `crates`.
     #[arg(long)]
@@ -29,11 +32,16 @@ pub(crate) struct Args {
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     let Args {
         tool,
+        kit,
         target_dir,
         windows,
         root,
     } = args;
-    let area = if tool { types::Area::Tool } else { types::Area::Crates };
+    let area = match (tool, kit) {
+        (true, _) => types::Area::Tool,
+        (_, true) => types::Area::Kit,
+        _ => types::Area::Crates,
+    };
     let done = types::command(area, root, target_dir, windows, &types::start);
     // CI shows a line as an annotation only when `::error::` begins it.
     if let Err(e) = &done

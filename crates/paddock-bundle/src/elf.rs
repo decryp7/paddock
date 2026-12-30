@@ -2,6 +2,7 @@
 //!
 //! What a program loads by itself later (the graphics driver, for example) doesn't stand in it, so nothing here can see it.
 
+use crate::ran;
 use crate::stage::{BundleError, unread};
 use paddock_proc::{Limits, Outcome, command, run_bounded};
 use serde::Deserialize;
@@ -244,7 +245,7 @@ pub fn owners<'a>(
     let out = run_bounded(asked, Limits::hang_guarded()).map_err(|e| refused(e.to_string()))?;
     match out.outcome {
         Outcome::Exited(status) if matches!(status.code(), Some(0 | 1)) => {}
-        ended => return Err(refused(format!("{ended:?}"))),
+        _ => return Err(refused(ran::end(&out))),
     }
     let printed = out.stdout().text().map_err(|cut| refused(cut.into()))?;
     Ok(owned(&printed, &places))
@@ -290,16 +291,12 @@ fn owned(printed: &str, places: &BTreeMap<String, [String; 2]>) -> BTreeMap<Stri
 
 /// What a program of the system printed, when it ended well.
 fn ask(mut asked: std::process::Command, name: &str) -> Result<String, BundleError> {
-    let refused = |why: String| BundleError::Refused(format!("{name} gave no answer: {why}"));
     // Without it the words that we look for come in the user's language.
     asked.env("LC_ALL", "C");
-    let out = run_bounded(asked, Limits::hang_guarded()).map_err(|e| refused(e.to_string()))?;
-    match out.outcome {
-        Outcome::Exited(status) if status.success() => {
-            out.stdout().text().map_err(|cut| refused(cut.into()))
-        }
-        _ => Err(refused(out.stderr().last_words())),
-    }
+    run_bounded(asked, Limits::hang_guarded())
+        .map_err(|e| e.to_string())
+        .and_then(ran::whole)
+        .map_err(|why| BundleError::Refused(format!("{name} gave no answer: {why}")))
 }
 
 #[cfg(test)]

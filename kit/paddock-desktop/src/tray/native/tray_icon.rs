@@ -53,14 +53,14 @@ impl Native {
             } = event
             {
                 let item = id.0.strip_prefix(pictures.id).and_then(|rest| rest.strip_prefix('/'));
-                let _ = clicks.unbounded_send(item.map_or(Event::Click, |item| Event::ClickOn(item.into())));
+                gpui::if_there(clicks.unbounded_send(item.map_or(Event::Click, |item| Event::ClickOn(item.into()))));
             }
         }));
         let ticked = Arc::new(AtomicBool::new(false));
         let tick = ticked.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             tick.store(true, Ordering::Relaxed);
-            let _ = events.unbounded_send(Event::Menu(event.id.0));
+            gpui::if_there(events.unbounded_send(Event::Menu(event.id.0)));
         })));
         Self {
             pictures,
@@ -411,6 +411,7 @@ fn place(icon: &TrayIcon) -> Option<Place> {
     // While the screen is off or locked the icon stands on none.
     let screen = window.screen()?;
     let number = screen.deviceDescription().objectForKey(ns_string!("NSScreenNumber"))?;
+    // conformance: dropped-error — the failure gives the object back: it is no number, so the display is not known
     let display = number.downcast::<NSNumber>().ok()?.as_u32();
     // AppKit counts from the lower left corner of the main display, GPUI from the upper left one of each.
     let (at, on) = (window.frame(), screen.frame());

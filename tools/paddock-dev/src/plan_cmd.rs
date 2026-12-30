@@ -33,7 +33,7 @@ use crate::plan_ci::{
 use crate::plan_since::{APP_WORKFLOWS, GiteaRuns, SincePlan};
 use crate::run_scope::{ExpectedMap, PlannedLegs, Scope, ci_scope, expected_of, load_model, scope_of};
 use crate::wait::CurlHttp;
-use paddock_ci_config::jobs::JobModel;
+use paddock_ci_config::jobs::{JobModel, WORKSPACE_JOBS, WorkspaceJob};
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
 use paddock_repo_graph::GitHistory;
@@ -646,7 +646,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     }
     let model = scope_model(root, &log);
     let os_legs = crate::plan_ci::os_legs();
-    let filter_of = |p: &Value, k: &str| p["filters"][k].as_str().unwrap_or("").to_string();
+    let filter_of = |w: &WorkspaceJob| plan["filters"][w.key()].as_str().unwrap_or("").to_string();
+    let filters: Vec<String> = WORKSPACE_JOBS.iter().map(filter_of).collect();
     let mut ran = if reused {
         Scope::default()
     } else {
@@ -655,7 +656,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             &plan,
             &legs,
             &os_legs,
-            &[filter_of(&plan, "crates").as_str(), filter_of(&plan, "paddockDev").as_str()],
+            &filters.iter().map(String::as_str).collect::<Vec<_>>(),
         )
     };
     ran.os_full = !os_scoped;
@@ -705,20 +706,18 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     )
     .map_err(fail)?;
     let mut need = scope_of(&model, &need_plan, &need_legs, &os_legs, &[]);
-    // A narrowed `crate` or `paddock-dev` job runs on the legs the selection kept, and a push's or a landing's need (its own plan)
+    // A narrowed job of a workspace runs on the legs the selection kept, and a push's or a landing's need (its own plan)
     // asks for it there only: one definition for both (ER-22; train y, run 9243). The whole tree's need is not narrowed.
     crate::plan_graph::declare_selected_legs(&mut ran, &mut need, !reused, !need_whole, &workspace_oses);
     // A push's or a landing's need is its own diff: the line names the base it was diffed from (a push reuses a landing run of
     // the same diff only, review round 2 P1-A).
     let need_base = if need_whole { None } else { base.as_deref() };
     // ADR 0123 §3: the display name of every job the run should have, rendered by the job model over the legs this plan emitted.
-    let empty: Vec<Value> = Vec::new();
     let expected = expected_names(
         &model,
         &outputs,
         &PlannedLegs {
-            crate_legs: emitted_legs.get("crate").unwrap_or(&empty),
-            paddock_dev_legs: emitted_legs.get("paddock-dev").unwrap_or(&empty),
+            workspaces: emitted_legs.iter().map(|(job, legs)| (*job, &**legs)).collect(),
             apps: &legs,
         },
         &log,
@@ -750,12 +749,12 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     ))
 }
 
-/// What the `crate` and `paddock-dev` jobs' matrices hold, as the normal plan and the rerun-everything plan both write them (one
+/// What the matrices of the workspaces' jobs ([`WORKSPACE_JOBS`]) hold, as the normal plan and the rerun-everything plan both write them (one
 /// definition, ER-22: the rerun path wrote neither list and its two jobs ran with an empty matrix, run 11185).
 struct WorkspaceLegs {
-    /// `crate_legs` and `paddock_dev_legs`, as plan job outputs.
+    /// Their legs, as plan job outputs.
     outputs: Vec<(String, String)>,
-    /// The legs by job id (`crate`, `paddock-dev`), for the expected job names.
+    /// The legs by job id, for the expected job names.
     emitted: BTreeMap<&'static str, Vec<Value>>,
     /// The runners each job's legs run on.
     oses: BTreeMap<&'static str, BTreeSet<String>>,
@@ -765,7 +764,7 @@ struct WorkspaceLegs {
     reused: BTreeMap<String, Vec<String>>,
 }
 
-/// The legs of the `crate` and `paddock-dev` jobs with what each runner tests (`hostTests` of their contracts), for `plan`.
+/// The legs of the jobs of [`WORKSPACE_JOBS`] with what each runner tests (`hostTests` of their contracts), for `plan`.
 fn workspace_legs_of(
     root: &Path,
     env: &dyn Fn(&str) -> Option<String>,
@@ -796,14 +795,13 @@ fn workspace_legs_of(
         .unwrap_or_default();
     let mut cache_reused: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut emitted_legs: BTreeMap<&'static str, Vec<Value>> = BTreeMap::new();
-    for (name, contract, key, workspace_dir) in [
-        ("crate_legs", CRATES_CONTRACT, "crates", "crates"),
-        ("paddock_dev_legs", PADDOCK_DEV_CONTRACT, "paddockDev", "tools/paddock-dev"),
-    ] {
+    for w in &WORKSPACE_JOBS {
+        let (key, workspace_dir) = (w.key(), w.dir);
+        let contract = format!("{workspace_dir}/{}", crate::ci_run::contract::FILE);
         let host = if full_os(env) {
             None
         } else {
-            read_host_tests(root, contract, &graph.derived(workspace_dir).map_err(|e| fail(e.to_string()))?).map_err(fail)?
+            read_host_tests(root, &contract, &graph.derived(workspace_dir).map_err(|e| fail(e.to_string()))?).map_err(fail)?
         };
         host_scoped |= host.is_some();
         // The packages a member run reaches in this workspace (the plan's list, when the run is narrowed to it: the member filter is set).
@@ -815,8 +813,8 @@ fn workspace_legs_of(
         });
         let member = plan["filters"][key].as_str().unwrap_or("");
         let mut legs_of = workspace_legs(&os_runners, host.as_ref(), member, reached.as_deref());
-        let id = if key == "crates" { "crates" } else { "paddock-dev" };
-        legs_of = crate::plan_graph::narrow_workspace_legs(legs_of, plan, graph, id, workspace_dir).map_err(|e| fail(e.to_string()))?;
+        legs_of =
+            crate::plan_graph::narrow_workspace_legs(legs_of, plan, graph, w.project, workspace_dir).map_err(|e| fail(e.to_string()))?;
         // The Linux tests of the `crate` job run as parallel jobs of whole packages when coverage does not run (user decision 2026-11-26):
         // a core change no longer runs as one long job. Before the reuse below, so a partition drops the packages it need not run.
         if key == "crates" && !coverage_run(env) {
@@ -834,16 +832,12 @@ fn workspace_legs_of(
             legs_of = crate::plan_whole_tree::partition_legs(plan, legs_of, crate::plan_ci::LINUX_PARTITIONS);
         }
         // Packages with a valid pass of the same key are left out of the legs' tests (never the declared filter: the run stays whole).
-        let job = if key == "crates" { "crate" } else { "paddock-dev" };
-        let applied = crate::test_cache::plan::apply(legs_of, job, &reuse_plan, key != "crates" || !coverage_run(env));
+        let applied = crate::test_cache::plan::apply(legs_of, w.job, &reuse_plan, key != "crates" || !coverage_run(env));
         legs_of = applied.legs;
         cache_reused.extend(applied.reused);
-        emitted_legs.insert(if key == "crates" { "crate" } else { "paddock-dev" }, legs_of.clone());
-        workspace_oses.insert(
-            if key == "crates" { "crate" } else { "paddock-dev" },
-            crate::plan_graph::legs_oses(&legs_of),
-        );
-        outputs.push((name.into(), serde_json::json!(legs_of).to_string()));
+        emitted_legs.insert(w.job, legs_of.clone());
+        workspace_oses.insert(w.job, crate::plan_graph::legs_oses(&legs_of));
+        outputs.push((w.legs.into(), serde_json::json!(legs_of).to_string()));
     }
     Ok(WorkspaceLegs {
         outputs,
@@ -887,11 +881,6 @@ fn graph_reach(
     let changed = crate::repo_model::changed_files(history, req)?;
     crate::repo_model::world_reach(root, history, req, graph, &changed)
 }
-
-/// The contract that declares the `hostTests` of the shared crates.
-pub(crate) const CRATES_CONTRACT: &str = "crates/paddock.ci.json";
-/// The contract that declares the `hostTests` of paddock-dev (a one-crate workspace: test-name prefixes).
-pub(crate) const PADDOCK_DEV_CONTRACT: &str = "tools/paddock-dev/paddock.ci.json";
 
 /// The `hostTests` of the contract at `path` (from the repository root); `None` when the file or the field is absent.
 pub(crate) fn read_host_tests(root: &Path, path: &str, derived: &crate::host_tests::Derived) -> Result<Option<HostTests>, String> {
@@ -1210,7 +1199,7 @@ mod tests {
             Some("true"),
             "positive control: the rerun-everything plan switches the crates on: {written}"
         );
-        for (switch, list, job) in crate::plan_ci::MATRIX_OUTPUTS {
+        for (switch, list, job) in crate::plan_ci::matrix_outputs() {
             if get(switch) == Some("true") {
                 let legs: Vec<Value> = serde_json::from_str(get(list).unwrap_or("")).unwrap_or_default();
                 assert!(!legs.is_empty(), "{job} is switched on ({switch}) and its matrix {list} is empty");

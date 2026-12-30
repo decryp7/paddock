@@ -1,4 +1,5 @@
 //! What a desktop program made with `paddock-kit` needs around its content.
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 // GPUI's macros write `::gpui::...`.
 extern crate paddock_kit as gpui;

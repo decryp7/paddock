@@ -5,6 +5,7 @@ use crate::support::{Place, broken_in_every_way, without_self_test};
 use paddock_bundle::appimage::{self, Tools};
 use paddock_bundle::check::{Fault, Finding, Purpose};
 use paddock_proc::command;
+use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -241,9 +242,12 @@ fn an_appimage_is_one_file_that_anybody_can_start_with_its_sources_beside_it() {
         image.metadata().unwrap().permissions().mode() & 0o111,
         0o111
     );
+    let own = app.new_folder();
+    std::fs::create_dir(&own).unwrap();
     let out = command(&image)
         .arg("--self-test")
         .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+        .env("TMPDIR", &own)
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -272,4 +276,76 @@ fn a_program_that_does_not_make_its_self_test_is_named_and_the_appimage_is_not_s
         has(&found, Fault::Start, &format!("{HOME}/try: ")),
         "{found:?}"
     );
+}
+
+/// Its unpacked files are right and start, so only a start of the finished file shows it.
+#[test]
+fn a_program_that_fails_only_inside_the_appimage_is_found() {
+    let tools = tools!();
+    let app = App::new().with("program = \"try\"", "program = \"try-loose\"");
+    std::fs::copy(app.built("try"), app.built("try-loose")).unwrap();
+    let image = made(&app, &tools);
+    let found = faults(&image, &app);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        has(&found, Fault::Start, "it only works outside an AppImage"),
+        "{found:?}"
+    );
+    assert!(has(&found, Fault::Start, "Try App_1.2.0_amd64.AppImage"));
+}
+
+/// By itself the runtime unpacks every start of the same file into one folder that everybody can write to, and leaves it there.
+#[test]
+fn several_are_made_and_looked_at_at_the_same_time() {
+    let tools = tools!();
+    // Each holds a text of its own, so no other test makes the same file, and a folder in the shared place would have a new name.
+    let own = |app: App| {
+        let text = app.root().display().to_string();
+        app.put("NOTICES.md", text)
+    };
+    let apps: Vec<App> = (0..8).map(|_| own(App::new())).collect();
+    let before = in_the_shared_place();
+    let together = std::sync::Barrier::new(apps.len());
+    std::thread::scope(|threads| {
+        for app in &apps {
+            threads.spawn(|| {
+                together.wait();
+                let image = made(app, &tools);
+                let into = app.new_folder();
+                let found =
+                    appimage::check(&image, &app.source("1.2.0"), Purpose::Release, &into).unwrap();
+                assert_eq!(found, []);
+                assert_eq!(names(&into), ["squashfs-root"]);
+                let left = names(&app.root());
+                assert!(
+                    !left.iter().any(|name| name.starts_with(".tmp")),
+                    "{left:?}"
+                );
+                let beside = std::fs::read_dir(image.parent().unwrap()).unwrap();
+                assert_eq!(beside.count(), 3, "the AppImage and its two sources");
+            });
+        }
+    });
+    let after = in_the_shared_place();
+    let left: Vec<_> = after.difference(&before).collect();
+    assert!(
+        left.is_empty(),
+        "everybody could have written there: {left:?}"
+    );
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(folder).unwrap();
+    entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+/// What AppImages have unpacked where every program puts its temporary files.
+fn in_the_shared_place() -> BTreeSet<String> {
+    let names = std::fs::read_dir(std::env::temp_dir()).unwrap();
+    names
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("appimage_extracted_"))
+        .collect()
 }

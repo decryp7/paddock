@@ -50,7 +50,7 @@ struct Heard(UnboundedSender<SettingsChanged>);
 impl ChangeSink for Heard {
     fn changed(&self, change: &SettingsChanged) {
         // A program that ends hears nothing more.
-        let _ = self.0.unbounded_send(change.clone());
+        gpui::if_there(self.0.unbounded_send(change.clone()));
     }
 }
 
@@ -141,7 +141,8 @@ pub fn change(section: &str, values: Value, cx: &mut App) -> Task<Result<SetResu
 pub(crate) fn settled(cx: &mut App) -> Stores {
     if let Some((window, view)) = cx.try_global::<Shown>().map(|s| (s.0, s.1.clone())) {
         // A window that is closed has stored what was typed.
-        let _ = window.update(cx, |_, window, cx| view.update(cx, |view, cx| view.take_over(window, cx)));
+        let told = window.update(cx, |_, window, cx| view.update(cx, |view, cx| view.take_over(window, cx)));
+        gpui::if_there(told.flatten());
     }
     let last = cx.try_global::<Started>().map(|s| s.last.borrow().clone());
     let ends = last.unwrap_or_else(|| Task::ready(()).shared());

@@ -2,7 +2,8 @@
 //! `scripts/coverage-gate.mjs`, which it replaces). The floor (default 90) is over everything and gates. The security code in
 //! [`SECURITY`] has a 99% target that is report-only (a `::warning::` with the files below it) until the privileged and trust tests land.
 //!
-//! Every line of the file counts.
+//! Every line of the file counts. With `--library <name>` the minimum holds for each library named, not for the whole (ADR 0050, no library
+//! below 90 %), and the rest is only shown. A library of which the file holds no line is an error, never a pass (ER-33).
 //!
 //! A minimum that is not a finite number is a usage error (ER-33); the script printed `NaN` in its error line and exited 1.
 //!
@@ -45,7 +46,7 @@ fn re(pattern: &str) -> Regex {
 static ENV_PRIVATE: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|/)paddock-env/src/private\.rs$"));
 static SERVICE_PRIVILEGED: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|/)paddock-service/src/privileged/"));
 static IPC_TRUST: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|/)paddock-ipc/src/(?:trust|identity)\.rs$"));
-static CRATES_FOLDER: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|/)crates/([^/]+)/"));
+static CRATES_FOLDER: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|/)(?:crates|kit)/([^/]+)/"));
 static FIRST_FOLDER: LazyLock<Regex> = LazyLock::new(|| re(r"^([^/]+)/"));
 
 /// Security code that keeps the strict minimum: paddock-env's private module, paddock-service's privileged side (a test double
@@ -65,7 +66,7 @@ pub const SECURITY: [Pattern; 3] = [
     },
 ];
 
-/// The crate a source path belongs to: the folder after `crates/`, else the first folder of a relative path.
+/// The crate a source path belongs to: the folder after `crates/` or `kit/`, else the first folder of a relative path.
 pub fn crate_of(path: &str) -> String {
     if let Some(c) = CRATES_FOLDER.captures(path).or_else(|| FIRST_FOLDER.captures(path)) {
         return c[1].to_string();
@@ -161,8 +162,27 @@ pub fn table(crates: &BTreeMap<String, Count>) -> String {
     out.join("\n")
 }
 
-/// Runs the gate over lcov text: the output lines and the exit code. The rule: the aggregate is at least the minimum.
-pub fn gate(lcov: &str, minimum: &str) -> (Exit, Vec<String>) {
+/// What is wrong with one library, when something is.
+fn below(library: &str, found: Option<Count>, min: f64) -> Option<String> {
+    let Some(c) = found.filter(|c| c.total > 0) else {
+        return Some(format!(
+            "::error::{library}: not measured, the file holds no line of it. Next step: check the name, and that the coverage run tests this library."
+        ));
+    };
+    let percent = percent_of(c);
+    (percent < min).then(|| {
+        format!(
+            "::error::{library}: line coverage {}% is below the minimum {}%: {} lines uncovered. Next step: add tests for this library.",
+            to_fixed2(percent),
+            js_show(min),
+            c.total - c.hit
+        )
+    })
+}
+
+/// Runs the gate over lcov text: the output lines and the exit code. The rule: the aggregate is at least the minimum, or, when
+/// `libraries` names some, each of them is.
+pub fn gate(lcov: &str, minimum: &str, libraries: &[String]) -> (Exit, Vec<String>) {
     let m = measure(lcov);
     let percent = if m.all.total == 0 {
         0.0
@@ -179,7 +199,8 @@ pub fn gate(lcov: &str, minimum: &str) -> (Exit, Vec<String>) {
         .filter(|(k, _)| !m.matched[*k])
         .map(|(_, p)| p.shown)
         .collect();
-    if m.security.total == 0 || !unmatched.is_empty() {
+    // Named libraries are those of another workspace, and the security code lies in `crates/`.
+    if libraries.is_empty() && (m.security.total == 0 || !unmatched.is_empty()) {
         let which = if unmatched.is_empty() {
             "any security pattern".to_string()
         } else {
@@ -214,6 +235,12 @@ pub fn gate(lcov: &str, minimum: &str) -> (Exit, Vec<String>) {
         }
     }
     let min = js_number(minimum);
+    if !libraries.is_empty() {
+        let faults: Vec<String> = libraries.iter().filter_map(|l| below(l, m.crates.get(l).copied(), min)).collect();
+        let exit = if faults.is_empty() { Exit::Ok } else { Exit::Failure };
+        lines.extend(faults);
+        return (exit, lines);
+    }
     let pass = m.all.total > 0 && percent >= min;
     if !pass {
         let needed = if min.is_nan() {
@@ -239,12 +266,19 @@ pub struct CoverageGateArgs {
     lcov: Option<PathBuf>,
     /// The lowest line coverage in percent that passes (default 90).
     minimum: Option<String>,
+    /// A library that has to reach the minimum itself; repeat it for each. Then no minimum holds for the whole.
+    #[arg(long = "library", value_name = "NAME")]
+    libraries: Vec<String>,
 }
 
 impl CoverageGateArgs {
     /// The arguments of a call from code.
     pub fn new(lcov: Option<PathBuf>, minimum: Option<String>) -> CoverageGateArgs {
-        CoverageGateArgs { lcov, minimum }
+        CoverageGateArgs {
+            lcov,
+            minimum,
+            libraries: Vec::new(),
+        }
     }
 }
 
@@ -267,6 +301,6 @@ pub fn command(a: &CoverageGateArgs) -> Result<Report, CliError> {
             path.display()
         ))
     })?;
-    let (exit, lines) = gate(&text, minimum);
+    let (exit, lines) = gate(&text, minimum, &a.libraries);
     Ok(Report::new(json!({ "exit": exit.code(), "lines": lines }), lines.join("\n")).with_exit(exit))
 }

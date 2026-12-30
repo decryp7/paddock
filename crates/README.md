@@ -1784,8 +1784,9 @@ declared data are passed in; no file or process I/O), `publish = false`.
 - `jobs`: `model(workflow_text, &Declared) -> Result<JobModel, Vec<Problem>>`: per job its id, raw `name:` template, `legs` (`None`,
   `Static` or `Planned(output)`), `needs`, whether its `if:` asks `rerun_jobs`, whether the dev tool is restored before the first
   `./dev`, and `projects`: the union of the plan outputs its and its steps' conditions read (`PROJECT_OUTPUTS`, the planner's table,
-  moved here from `plan_ci`) plus the declared ones (`[ci.jobs]` of `docs/repo-graph.toml`). A job left with no project, an output
-  the table does not know or a condition the evaluator cannot read is a `Problem`. `render(job, leg)` evaluates the `name:` template
+  moved here from `plan_ci`, and each `[[project]]` of `docs/repo-graph.toml` under its own name) plus the declared ones (`[ci.jobs]` of
+  that file). A job left with no project, an output that neither the table nor the file knows or a condition the evaluator cannot read is
+  a `Problem`. `render(job, leg)` evaluates the `name:` template
   for one leg.
 - Used by `paddock-dev` (`gates`, `repo_model`, `plan_ci`; `tests/it/job_model.rs` keeps the model equal to `plan_gitea::CI_JOBS`
   until ADR 0117 D12). WP-2 onward moves the run readers onto it.
@@ -1872,4 +1873,8 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
   to others gives the two source archives beside it too (LGPL-2.1).
 - The updater learns from a small file in the package how the app was packaged: `paddock_updater::packaging`.
 - `paddock-codesign` uses no identity, so it opens no keychain. The job that signs with one comes later and runs nothing else.
-- Until the command for it is there: `cargo run -p paddock-bundle --example app -- <bundle.toml> <version> <built programs> <new folder>`.
+- `./dev bundle make kit/sample <new folder>` builds the app and makes the packages of the system it runs on: the app for macOS, the installer for Windows, or the `.deb`
+  and the AppImage for Linux. It ends with 0 when each is there and right, with 1 when one is wrong, and with 6 when a tool is missing.
+- `./dev bundle tools <new folder>` fetches the tools that no system brings from our package store, each known by its hash
+  ([packing-tools.toml](paddock-bundle/packing-tools.toml)).
+- The program `paddock-bundle` does the work, so nothing of the bundler is compiled into `./dev`.

@@ -924,6 +924,7 @@ impl Extractor for CiExtractor {
                 .then(|| {
                     let declared = paddock_ci_config::jobs::Declared {
                         projects: self.decl.job_projects.clone(),
+                        project_ids: self.projects.clone(),
                         ..Default::default()
                     };
                     paddock_ci_config::jobs::model(text, &declared).map_err(|problems| {

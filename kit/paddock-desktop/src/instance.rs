@@ -35,6 +35,7 @@ impl Asked {
         let folder = std::env::current_dir().map_err(|e| log::warn!("paths given relative to a folder are not found: {e}"));
         Self {
             args: std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect(),
+            // conformance: dropped-error — said in the log above; a start without a folder still opens what has a full path
             folder: folder.ok().map(|f| f.to_string_lossy().into_owned()),
         }
     }
@@ -112,6 +113,7 @@ pub fn claim(dir: &Path, sockets: &Path, build: &str, asked: &Asked, patience: D
             log::info!("the program runs already and has taken over this start");
             return Ok(Claim::Handed);
         };
+        // clock: matter — the user has started the program and waits; the answer then says that the running one is silent, and why
         if since.elapsed() >= patience {
             return Err(InstanceError::Silent(why));
         }

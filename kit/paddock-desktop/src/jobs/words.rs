@@ -197,6 +197,7 @@ mod tests {
         let s = say(
             &Known::new(job, now),
             Some(&left),
+            // clock: data — a moment that the test makes up; nothing waits for it
             now + Duration::from_secs(after),
             &Region::new("en-GB").unwrap(),
         );

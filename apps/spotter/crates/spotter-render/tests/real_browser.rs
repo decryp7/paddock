@@ -1,4 +1,4 @@
-//! Runs the dedicated test browser (pinned Chrome for Testing; skipped cleanly when absent, never the system Chrome) against a local server.
+//! Runs the dedicated test browser (pinned Chrome for Testing; not measured when absent, never the system Chrome) against a local server.
 //! Profiles live in temp folders; nothing touches a user profile or a real host.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::await_holding_lock)] // the lock is what serialises the tests
 
@@ -47,6 +47,11 @@ fn warm(b: &Browser) {
     }
 }
 
+/// Why a test without a test browser could not measure, and what to do (`paddock_testkit::not_measured!`: a bare early return counted as a pass).
+const NO_BROWSER: &str = "no test browser was found (installed browsers are never used in tests)";
+const NO_BROWSER_NEXT: &str = "run `node conformance/ci/install-test-browser.mjs --catalogue apps/spotter/crates/spotter-render/src/chromium-manifest.toml --dir ~/.cache/spotter-test-browser` at the repository's root (pinned Chrome for Testing), or set SPOTTER_TEST_BROWSER to its executable";
+
+/// The test browser, or `None`: the test then records itself as not measured.
 fn browser() -> Option<Browser> {
     // Only the dedicated test browser, never an installed Chrome/Edge (see `find_for_tests`).
     let b = find_for_tests();
@@ -59,11 +64,6 @@ fn browser() -> Option<Browser> {
             std::env::var("SPOTTER_REQUIRE_TEST_BROWSER").map_or(true, |v| v != "1"),
             "SPOTTER_REQUIRE_TEST_BROWSER=1 but no test browser was found (SPOTTER_TEST_BROWSER_DIR={:?})",
             std::env::var("SPOTTER_TEST_BROWSER_DIR").ok()
-        );
-        eprintln!(
-            "skipped: no test browser. Run `node conformance/ci/install-test-browser.mjs --catalogue apps/spotter/crates/spotter-render/src/chromium-manifest.toml --dir ~/.cache/spotter-test-browser` at the \
-             repository's root (pinned Chrome for Testing), or set SPOTTER_TEST_BROWSER to its executable; installed browsers \
-             are never used in tests"
         );
     }
     b
@@ -111,7 +111,9 @@ fn assert_no_leftovers(marker: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn renders_a_scripted_page_and_leaves_nothing_behind() {
     let _turn = serial();
-    let Some(b) = browser() else { return };
+    let Some(b) = browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
+    };
     let port = site().await;
     let base = tempfile::tempdir().unwrap();
     let marker = base.path().to_string_lossy().to_string();
@@ -131,15 +133,18 @@ async fn renders_a_scripted_page_and_leaves_nothing_behind() {
     assert!(addresses.iter().all(|a| a.starts_with("127.0.0.1:")), "{addresses:?}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn off_screen_headful_mode_and_redirects() {
+/// A page that sends its reader on is read where it ends.
+async fn follows_a_redirect(mode: Mode) {
     let _turn = serial();
-    let Some(b) = browser() else { return };
+    let Some(b) = browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
+    };
     let port = site().await;
     let base = tempfile::tempdir().unwrap();
     let marker = base.path().to_string_lossy().to_string();
     let r = ChromiumRenderer::new(base.path(), base.path())
         .with_browser(b)
+        .with_mode(mode)
         .with_start_limit(START_GUARD)
         .with_extra_args(test_browser_flags());
     let page = r
@@ -151,10 +156,25 @@ async fn off_screen_headful_mode_and_redirects() {
     assert_no_leftovers(&marker);
 }
 
+/// Not on macOS: the runner there is a computer that somebody works on, and a real window is seen on it although it opens at -32000,-32000 (ER-14).
+#[cfg(not(target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn off_screen_headful_mode_and_redirects() {
+    follows_a_redirect(Mode::OffScreen).await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redirect_without_a_window() {
+    follows_a_redirect(Mode::Headless).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn challenges_become_needs_you() {
     let _turn = serial();
-    let Some(b) = browser() else { return };
+    let Some(b) = browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
+    };
     let port = site().await;
     let base = tempfile::tempdir().unwrap();
     let (r, log) = renderer(b, base.path());
@@ -170,7 +190,9 @@ async fn challenges_become_needs_you() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_missing_element_times_out_as_failed() {
     let _turn = serial();
-    let Some(b) = browser() else { return };
+    let Some(b) = browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
+    };
     let port = site().await;
     let base = tempfile::tempdir().unwrap();
     let marker = base.path().to_string_lossy().to_string();
@@ -193,7 +215,9 @@ async fn a_missing_element_times_out_as_failed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_server_that_never_answers_is_stopped_at_the_timeout() {
     let _turn = serial();
-    let Some(b) = browser() else { return };
+    let Some(b) = browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
+    };
     let port = site().await;
     let base = tempfile::tempdir().unwrap();
     let marker = base.path().to_string_lossy().to_string();
@@ -238,7 +262,9 @@ async fn a_server_that_never_answers_is_stopped_at_the_timeout() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_load_replaced_by_another_navigation_names_it() {
     let _turn = serial();
-    let Some(b) = browser() else { return };
+    let Some(b) = browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
+    };
     let (arrived, first_request) = std::sync::mpsc::channel();
     let port = serve(move |p| match p {
         "/held" => {
@@ -284,7 +310,9 @@ async fn a_load_replaced_by_another_navigation_names_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unexplained_abort_says_what_the_browser_reported() {
     let _turn = serial();
-    let Some(b) = browser() else { return };
+    let Some(b) = browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
+    };
     let port = serve(|_| Reply::Status(204)).await;
     let base = tempfile::tempdir().unwrap();
     let marker = base.path().to_string_lossy().to_string();
@@ -313,7 +341,9 @@ async fn an_unexplained_abort_says_what_the_browser_reported() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_download_address_is_reported_as_a_download() {
     let _turn = serial();
-    let Some(b) = browser() else { return };
+    let Some(b) = browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
+    };
     let port = serve(|_| Reply::Bytes(b"PK\x05\x06".to_vec())).await;
     let base = tempfile::tempdir().unwrap();
     let marker = base.path().to_string_lossy().to_string();
@@ -333,7 +363,9 @@ async fn a_download_address_is_reported_as_a_download() {
 #[test]
 fn the_watchdog_kills_the_whole_tree_at_the_wall_clock_limit() {
     let _turn = serial();
-    let Some(b) = browser() else { return };
+    let Some(b) = browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
+    };
     let base = tempfile::tempdir().unwrap();
     let mut opts = LaunchOptions::new(base.path());
     opts.extra_args = test_browser_flags();
@@ -362,7 +394,9 @@ fn the_watchdog_kills_the_whole_tree_at_the_wall_clock_limit() {
 #[test]
 fn the_memory_cap_kills_the_tree() {
     let _turn = serial();
-    let Some(b) = browser() else { return };
+    let Some(b) = browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
+    };
     let base = tempfile::tempdir().unwrap();
     let mut opts = LaunchOptions::new(base.path());
     opts.extra_args = test_browser_flags();
@@ -385,7 +419,9 @@ fn the_memory_cap_kills_the_tree() {
 #[test]
 fn dropping_a_running_browser_kills_it_and_removes_the_profile() {
     let _turn = serial();
-    let Some(b) = browser() else { return };
+    let Some(b) = browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
+    };
     let base = tempfile::tempdir().unwrap();
     let mut opts = LaunchOptions::new(base.path());
     opts.extra_args = test_browser_flags();
@@ -402,7 +438,9 @@ fn dropping_a_running_browser_kills_it_and_removes_the_profile() {
 #[test]
 fn closing_quits_the_browser_by_itself_before_any_kill() {
     let _turn = serial();
-    let Some(b) = browser() else { return };
+    let Some(b) = browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, NO_BROWSER_NEXT)
+    };
     let base = tempfile::tempdir().unwrap();
     let mut opts = LaunchOptions::new(base.path());
     opts.extra_args = test_browser_flags();

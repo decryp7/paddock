@@ -163,10 +163,10 @@ impl Main {
         cx.spawn(async move |main, cx| {
             let said = dialog(cx).await.unwrap_or_else(|e| e.to_string().into());
             // The main window may be closed by now.
-            let _ = main.update(cx, |main, cx| {
+            gpui::if_there(main.update(cx, |main, cx| {
                 main.said = said;
                 cx.notify();
-            });
+            }));
         })
         .detach();
     }

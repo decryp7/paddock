@@ -102,15 +102,12 @@ pub fn package_filterset(names: &[String]) -> String {
     names.iter().map(|n| format!("package(={n})")).collect::<Vec<_>>().join(" | ")
 }
 
-/// The package filters of the two workspaces that are not apps, as the plan's `filters` object (`crates`, `paddockDev`; empty: every
-/// test): [`ci_outputs`] writes them as `crates_filter` and `paddock_dev_filter`, read by the host legs of the `crate` job and the
-/// tests of the `paddock-dev` job. The Linux crate tests run whole under coverage in the `crates` job: a coverage figure of a
+/// The package filters of the workspaces that are not apps, as the plan's `filters` object by plan key (empty: every
+/// test): [`ci_outputs`] writes them as `<output>_filter`, and the legs of their jobs carry them. The Linux crate tests run whole under coverage in the `crates` job: a coverage figure of a
 /// narrowed run would not be the workspace's.
 pub fn package_filters(plan: &Value, graph: &RepoGraph, narrow: bool) -> Value {
-    json!({
-        "crates": package_filter(plan, graph, "crates", "crates", narrow),
-        "paddockDev": package_filter(plan, graph, "tools/paddock-dev", "paddock-dev", narrow),
-    })
+    let of = |w: &WorkspaceJob| json!(package_filter(plan, graph, w.dir, w.project, narrow));
+    Value::Object(WORKSPACE_JOBS.iter().map(|w| (w.key().to_string(), of(w))).collect())
 }
 
 /// Whether a run tests every package on every OS (no `hostTests` scope): the nightly (a `schedule` event, or the nightly's own
@@ -225,7 +222,7 @@ pub fn os_legs() -> Vec<String> {
     OS_LEGS.iter().map(|s| s.to_string()).collect()
 }
 
-/// The legs of one of the two jobs that are not apps (`crate`, `paddock-dev`): one object per runner of `os_legs` with the packages
+/// The legs of one of the workspaces that are not apps ([`WORKSPACE_JOBS`]): one object per runner of `os_legs` with the packages
 /// (`test_packages`, space-separated, for `-p`; empty: the workspace's) and the nextest filterset (`test_filter`) its tests run. A
 /// Windows or macOS leg tests only what the workspace's `hostTests` names (OS-scoped tests); every leg also keeps the member run's
 /// package filter, so a member run on a host leg tests the reached packages that a host tests. A workspace with no `hostTests` has
@@ -341,17 +338,8 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
 /// project. A release run gates a tag with exactly the legs the app's own changes would run.
 pub fn only_app(plan: &Value, app: &str) -> Value {
     let mut out = plan.clone();
-    for k in [
-        "all",
-        "crates",
-        "conformance",
-        "c99",
-        "tools",
-        "icons",
-        "ciImage",
-        "paddockDev",
-        "docs",
-    ] {
+    let projects = crate::plan_graph::project_keys().map(|(key, _)| key);
+    for k in projects.chain(["all", "docs"]) {
         out[k] = json!(false);
     }
     out["apps"] = json!([app]);
@@ -448,17 +436,17 @@ pub fn is_ci_yml(path: &str) -> bool {
 /// The ci.yml job outputs that say whether a project runs: the one table lives in `paddock-ci-config` (ADR 0123), where the
 /// job model reads a job's `if:` through it; [`ci_outputs`] writes them.
 pub use paddock_ci_config::jobs::PROJECT_OUTPUTS;
+use paddock_ci_config::jobs::{WORKSPACE_JOBS, WorkspaceJob};
 
 /// The ci.yml job outputs of a plan (the plan job declares and wires exactly these names), as `(name, value)` lines.
 pub fn ci_outputs(plan: &Value, legs: &[Value]) -> Vec<(String, String)> {
     let b = |k: &str| plan[k].as_bool().unwrap_or(false).to_string();
     let mut out: Vec<(String, String)> = PROJECT_OUTPUTS.iter().map(|(name, _, key)| (name.to_string(), b(key))).collect();
+    out.extend(WORKSPACE_JOBS.iter().map(|w| {
+        let filter = plan["filters"][w.key()].as_str().unwrap_or("");
+        (format!("{}_filter", w.switch()), filter.to_string())
+    }));
     out.extend(vec![
-        ("crates_filter".into(), plan["filters"]["crates"].as_str().unwrap_or("").to_string()),
-        (
-            "paddock_dev_filter".into(),
-            plan["filters"]["paddockDev"].as_str().unwrap_or("").to_string(),
-        ),
         ("apps".into(), json!(legs).to_string()),
         ("any_app".into(), (!legs.is_empty()).to_string()),
     ]);
@@ -471,11 +459,12 @@ pub fn ci_outputs(plan: &Value, legs: &[Value]) -> Vec<(String, String)> {
 /// runs when its switch is on, or when `rerun_jobs` names it whatever its switch says (`any_app` is written as "the list is
 /// not empty", so only a rerun that names `app` with no legs can show the gap there). A test reads every
 /// `fromJSON(needs.plan.outputs.<list>)` matrix of ci.yml and fails for one this table lacks.
-pub const MATRIX_OUTPUTS: [(&str, &str, &str); 3] = [
-    ("crates", "crate_legs", "crate"),
-    ("paddock_dev", "paddock_dev_legs", "paddock-dev"),
-    ("any_app", "apps", "app"),
-];
+pub fn matrix_outputs() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    WORKSPACE_JOBS
+        .iter()
+        .map(|w| (w.switch(), w.legs, w.job))
+        .chain([("any_app", "apps", "app")])
+}
 
 /// Why the job's matrix list gives it no legs: no text, an empty JSON list, or a text that is no list. `None` when it has some.
 fn no_legs(list: &str) -> Option<String> {
@@ -497,9 +486,8 @@ pub fn matrix_gaps(outputs: &[(String, String)]) -> Result<(), String> {
         text => serde_json::from_str(text)
             .map_err(|why| format!("which jobs rerun is not known: the plan's output rerun_jobs is no JSON list of names ({why})"))?,
     };
-    let gaps: Vec<String> = MATRIX_OUTPUTS
-        .iter()
-        .filter(|(switch, _, job)| rerun.iter().any(|j| j == job) || (get(switch) == "true" && rerun.is_empty()))
+    let gaps: Vec<String> = matrix_outputs()
+        .filter(|(switch, _, job)| rerun.iter().any(|j| j == *job) || (get(switch) == "true" && rerun.is_empty()))
         .filter_map(|(switch, list, job)| {
             let why = no_legs(get(list))?;
             Some(format!(
@@ -534,7 +522,7 @@ pub fn summary(plan: &Value, reason: &str, legs: &[Value], contracts: &std::coll
         "| Project | Runs |".into(),
         "|---|---|".into(),
     ];
-    for p in ["crates", "conformance", "c99", "tools", "paddockDev"] {
+    for (_, _, p) in PROJECT_OUTPUTS {
         lines.push(format!("| {p} | {} |", yes(plan[p].as_bool().unwrap_or(false))));
     }
     for l in legs {
@@ -1085,13 +1073,14 @@ mod tests {
 
     #[test]
     fn only_app_keeps_one_app_whole_and_no_other_project() {
-        let full = json!({"all": true, "crates": true, "conformance": true, "c99": true, "tools": true, "icons": true, "ciImage": true, "paddockDev": true, "docs": true, "apps": ["a", "b"], "kinds": {"a": ["rust"]}, "packages": {"p": ["x"]}});
+        let full = json!({"all": true, "crates": true, "kit": true, "conformance": true, "c99": true, "tools": true, "icons": true, "ciImage": true, "paddockDev": true, "docs": true, "apps": ["a", "b"], "kinds": {"a": ["rust"]}, "packages": {"p": ["x"]}});
         let only = only_app(&full, "b");
         assert_eq!(only["apps"], json!(["b"]));
         assert_eq!(only["kinds"], json!({"b": ["rust"]}));
         for k in [
             "all",
             "crates",
+            "kit",
             "conformance",
             "c99",
             "tools",
@@ -1204,7 +1193,9 @@ mod tests {
         assert_eq!(ci_outputs(&json!({}), &[]).iter().find(|(n, _)| n == "any_app").unwrap().1, "false");
         let md = summary(&plan, "the reason", &legs, &Default::default());
         assert!(
-            md.starts_with("### Affected\n\nBase: the reason\n\n| Project | Runs |\n|---|---|\n| crates | yes |\n| conformance | yes |"),
+            md.starts_with(
+                "### Affected\n\nBase: the reason\n\n| Project | Runs |\n|---|---|\n| crates | yes |\n| kit | no |\n| conformance | yes |"
+            ),
             "{md}"
         );
         for needle in [
@@ -1474,8 +1465,8 @@ mod partition_tests {
         assert!(used.len() >= 3, "positive control: the matrices were found: {used:?}");
         for list in used {
             assert!(
-                MATRIX_OUTPUTS.iter().any(|(_, l, _)| *l == list),
-                "ci.yml runs a matrix from plan output {list}: add it to MATRIX_OUTPUTS"
+                matrix_outputs().any(|(_, l, _)| l == list),
+                "ci.yml runs a matrix from plan output {list}: add its job to WORKSPACE_JOBS"
             );
         }
     }
