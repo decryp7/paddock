@@ -391,6 +391,11 @@ fn an_install_that_failed_is_told_once_and_is_tried_again_without_a_new_download
             "Not installed: No password was given, so nothing was changed. Click \"Try again\", and give an administrator's password."
         )
     );
+    // It can be copied, for somebody who can help.
+    let why = "Not installed: No password was given, so nothing was changed. Click \"Try again\", and give an administrator's password.";
+    app.page.drag(why, -60.0, 0.0).press("secondary-c");
+    let copied = app.cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(!copied.is_empty() && why.contains(copied.trim()), "{copied}");
     app.release("9.9.9", "update.bin.sig");
     // A package that has to be fetched would never come.
     app.shelf.holds.store(true, Ordering::SeqCst);
