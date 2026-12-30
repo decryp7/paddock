@@ -1,13 +1,16 @@
 //! What a program remembers of its windows: where they were, and how their panels stood. One file keeps it, and each part of it has a name.
 //!
-//! It is read when a window opens, and written soon after a change and when the program ends.
+//! It is read when a window opens, and written soon after a change and when the program ends. A write that failed is tried again, and the
+//! person hears of it when that doesn't help.
 
 use crate::app::Program;
+use crate::dialogs::{self, Choice, NotAsked, Question};
 use crate::windows::{self, Showing};
 use crate::{frame, screens};
 use futures::FutureExt;
 use futures::future::Shared;
-use gpui::{App, AppContext, Entity, Global, Render, Task, Window, WindowBounds, WindowOptions, px, size};
+use gpui::text::t;
+use gpui::{App, AppContext, AsyncApp, Entity, Global, Render, SharedString, Task, Window, WindowBounds, WindowOptions, px, size};
 use paddock_dialogs::placement::{Rect, TITLE_BAR};
 use paddock_window::bounds::{Restored, SavedBounds};
 use paddock_window::places::place_for;
@@ -18,16 +21,22 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 pub use paddock_window::places::Sizes;
 
 /// Changes come in rows: a window that is dragged, a border that is moved.
 const SOON: Duration = Duration::from_millis(300);
+/// While they don't pause, this is the longest that one waits.
+const LONGEST: Duration = Duration::from_secs(3);
+/// After this time a write that failed is tried again.
+const AGAIN: Duration = Duration::from_secs(30);
 
 /// Reads a part as it is now. `None`: what it read is gone.
 type Source = Rc<dyn Fn(&App) -> Option<Value>>;
+
+type Asked = Task<Result<Option<&'static str>, NotAsked>>;
 
 #[derive(Default)]
 struct Layout {
@@ -35,8 +44,28 @@ struct Layout {
     file: Option<Arc<LayoutStore>>,
     known: BTreeMap<String, Value>,
     sources: BTreeMap<String, Source>,
-    soon: Option<Task<()>>,
+    unsaved: Arc<Mutex<Unsaved>>,
+    /// Since when a change waits, and what stores it.
+    soon: Option<(Instant, Task<()>)>,
     last: Option<Shared<Task<()>>>,
+    trouble: Option<Trouble>,
+    /// Looks how the last write ended.
+    after: Option<Task<()>>,
+}
+
+/// What isn't in the file yet.
+#[derive(Default)]
+struct Unsaved {
+    parts: BTreeMap<String, Value>,
+    /// Why the last try failed.
+    why: Option<String>,
+}
+
+/// Something couldn't be stored.
+struct Trouble {
+    since: Instant,
+    /// The person knows.
+    told: bool,
 }
 
 impl Global for Layout {}
@@ -82,13 +111,16 @@ pub(crate) fn keep(name: &str, source: Source, cx: &mut App) {
     cx.default_global::<Layout>().sources.insert(name.to_owned(), source);
 }
 
-/// A part has changed. All of them are stored soon.
+/// A part has changed. All of them are stored when the changes pause, and now and then while they don't.
 pub(crate) fn changed(cx: &mut App) {
+    let now = cx.background_executor().now();
+    let since = cx.default_global::<Layout>().soon.as_ref().map_or(now, |(since, _)| *since);
+    let wait = SOON.min(LONGEST.saturating_sub(now - since));
     let soon = cx.spawn(async move |cx| {
-        cx.background_executor().timer(SOON).await;
+        cx.background_executor().timer(wait).await;
         cx.update(|cx| drop(settled(cx)));
     });
-    cx.default_global::<Layout>().soon = Some(soon);
+    cx.default_global::<Layout>().soon = Some((since, soon));
 }
 
 /// Stores this value: what it came from is going.
@@ -103,33 +135,138 @@ pub(crate) fn store(name: &str, value: Value, cx: &mut App) {
 
 /// Stores every part as it is now. The task ends when all is written.
 pub(crate) fn settled(cx: &mut App) -> Shared<Task<()>> {
-    let sources = cx.default_global::<Layout>().sources.clone();
+    let layout = cx.default_global::<Layout>();
+    layout.soon = None;
+    let sources = layout.sources.clone();
     let now = sources.into_iter().filter_map(|(name, read)| Some((name, read(cx)?)));
     let now = now.collect();
     write(now, cx)
 }
 
-/// One after the other, so that an old value never comes after a new one.
+/// Why something isn't stored, once [`settled`] has ended.
+fn unsaved(cx: &App) -> Option<String> {
+    let unsaved = cx.try_global::<Layout>()?.unsaved.lock();
+    unsaved.unwrap_or_else(PoisonError::into_inner).why.clone()
+}
+
+/// Stores every part before the program ends. When that fails the person decides; false: the program stays.
+pub(crate) async fn may_end(cx: &mut AsyncApp) -> bool {
+    loop {
+        cx.update(settled).await;
+        let Some(why) = cx.update(|cx| unsaved(cx)) else { return true };
+        let choices = vec![again(), Choice::new("quit", t("layout-quit")).destroys()];
+        let answer = match cx.update(|cx| ask(t("layout-quit-title"), t("layout-lost"), &why, choices, cx)) {
+            Some(asked) => asked.await,
+            // Without a window there is nobody to ask, and an end that nobody sees refused would look like a fault.
+            None => return true,
+        };
+        match answer {
+            Ok(Some("again")) => {}
+            Ok(Some(_)) => return true,
+            Ok(None) => return false,
+            Err(e) => {
+                log::error!("the program ends without storing the layout, and nobody could be asked: {e}");
+                return true;
+            }
+        }
+    }
+}
+
+fn again() -> Choice {
+    Choice::new("again", t("layout-again"))
+}
+
+/// Asks over the window that the person works with. `None`: there is no window.
+fn ask(title: SharedString, text: SharedString, why: &str, choices: Vec<Choice>, cx: &mut App) -> Option<Asked> {
+    let window = cx.active_window().or_else(|| cx.windows().first().copied())?;
+    let question = Question {
+        title,
+        message: text.replace("{why}", why).into(),
+        choices,
+    };
+    Some(dialogs::ask(window, question, cx))
+}
+
+/// Notes whether the person knows that something isn't stored.
+fn tell(told: bool, cx: &mut App) {
+    if let Some(trouble) = &mut cx.default_global::<Layout>().trouble {
+        trouble.told = told;
+    }
+}
+
+/// Looks how the last write ended. One that failed is tried again, and when that fails too the person learns of it, once.
+fn look(cx: &mut App) -> Option<Duration> {
+    let (why, now) = (unsaved(cx), cx.background_executor().now());
+    let layout = cx.default_global::<Layout>();
+    let Some(why) = why else {
+        layout.trouble = None;
+        return None;
+    };
+    let trouble = layout.trouble.get_or_insert(Trouble { since: now, told: false });
+    if trouble.told || now - trouble.since < AGAIN {
+        return Some(AGAIN);
+    }
+    // Without a window it is said at a later try.
+    if let Some(asked) = ask(t("layout-unsaved-title"), t("layout-unsaved"), &why, vec![again()], cx) {
+        tell(true, cx);
+        cx.spawn(async move |cx| match asked.await {
+            Ok(Some(_)) => cx.update(|cx| drop(settled(cx))),
+            Ok(None) => {}
+            // The window waits for another dialog, or has closed.
+            Err(_) => cx.update(|cx| tell(false, cx)),
+        })
+        .detach();
+    }
+    Some(AGAIN)
+}
+
+/// One after the other: when the last one ends, all is written.
 fn write(parts: BTreeMap<String, Value>, cx: &mut App) -> Shared<Task<()>> {
     let layout = cx.default_global::<Layout>();
     let new = |(name, value): &(String, Value)| layout.known.get(name) != Some(value);
     let parts: Vec<_> = parts.into_iter().filter(new).collect();
     layout.known.extend(parts.iter().cloned());
-    let (file, before) = (layout.file.clone(), layout.last.clone());
+    let (file, before, unsaved) = (layout.file.clone(), layout.last.clone(), layout.unsaved.clone());
+    if file.is_some() {
+        unsaved.lock().unwrap_or_else(PoisonError::into_inner).parts.extend(parts);
+    }
     let last = cx.background_spawn(async move {
         if let Some(before) = before {
             before.await;
         }
         let Some(file) = file else { return };
+        let mut now = unsaved.lock().unwrap_or_else(PoisonError::into_inner);
+        let (parts, known) = (std::mem::take(&mut now.parts), now.why.clone());
+        drop(now);
+        let mut failed = Unsaved::default();
         // per-item: the store takes one part at a time, and few of them change together
         for (name, value) in parts {
-            if let Err(e) = file.set(&name, Some(value)) {
-                log::error!("{name}: {e}");
+            if let Err(e) = file.set(&name, Some(value.clone())) {
+                let why = e.to_string();
+                if known.as_ref() != Some(&why) {
+                    log::error!("{name}: {why}");
+                }
+                failed.parts.insert(name, value);
+                failed.why = Some(why);
             }
         }
+        let mut now = unsaved.lock().unwrap_or_else(PoisonError::into_inner);
+        // What changed since is newer.
+        failed.parts.append(&mut now.parts);
+        *now = failed;
     });
     let last = last.shared();
-    cx.default_global::<Layout>().last = Some(last.clone());
+    let ended = last.clone();
+    let after = cx.spawn(async move |cx| {
+        ended.await;
+        if let Some(wait) = cx.update(look) {
+            cx.background_executor().timer(wait).await;
+            cx.update(|cx| drop(settled(cx)));
+        }
+    });
+    let layout = cx.default_global::<Layout>();
+    layout.last = Some(last.clone());
+    layout.after = Some(after);
     last
 }
 
@@ -169,6 +306,10 @@ impl Placed {
         let saved = SavedBounds {
             height: self.bounds.height - TITLE_BAR,
             ..self.bounds
+        };
+        let sizes = Sizes {
+            min: (sizes.min.0, sizes.min.1 - TITLE_BAR),
+            ..sizes
         };
         let at = place_for(name, Some(saved), None, &[screen.monitor], sizes)?;
         Some((at, screen))

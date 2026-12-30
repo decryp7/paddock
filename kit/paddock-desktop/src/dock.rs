@@ -46,7 +46,7 @@ const LEAST: (f32, f32) = (200.0, 120.0);
 /// The height of the title of a panel outside the dock. So much of it, and this much of its width, stays in reach.
 const TITLE: f32 = 30.0;
 const IN_REACH: f32 = 80.0;
-/// The width of a hidden panel that is shown for a moment, when it never had one.
+/// The width of a hidden panel that is shown for a moment, when it had none of its own.
 const FLYOUT: f32 = 300.0;
 
 /// Where a panel is.
@@ -159,7 +159,7 @@ struct Drag {
     resize: bool,
 }
 
-/// The arrangement changed.
+/// The arrangement changed, or what is in a panel.
 pub struct Changed;
 
 impl Dock {
@@ -310,7 +310,12 @@ impl Dock {
             let id = away.panel["id"].as_str().unwrap_or_default();
             if self.panel(id, cx).is_none() {
                 let panel = DockPanel::open(id, &away.panel["state"], window, cx);
-                self.put_out(panel, away.place, away.anchor, window, cx);
+                if away.place.place() == Place::PoppedOut && self.is_full() {
+                    self.adopt(&panel, cx);
+                    self.dock(&panel, &away.anchor, window, cx);
+                } else {
+                    self.put_out(panel, away.place, away.anchor, window, cx);
+                }
             }
         }
     }
@@ -364,6 +369,7 @@ impl Dock {
             let anchor = Anchor {
                 area,
                 sizes: vec![size],
+                width: matches!(area, Area::Left | Area::Right).then_some(size),
                 active: true,
                 ..Default::default()
             };
@@ -744,7 +750,7 @@ impl Dock {
 
     fn flyout(&self, out: &Out, cx: &Context<Self>) -> impl IntoElement + use<> {
         let theme = Theme::get(cx);
-        let width = out.anchor.sizes.first().copied().filter(|w| w.is_finite()).unwrap_or(FLYOUT);
+        let width = out.anchor.width.filter(|w| w.is_finite()).unwrap_or(FLYOUT);
         let away = |dock: &mut Self, cx: &mut Context<Self>| {
             dock.flyout = None;
             cx.notify();

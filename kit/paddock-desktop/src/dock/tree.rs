@@ -73,6 +73,8 @@ pub(super) struct Anchor {
     pub(super) side: Option<Side>,
     /// The sizes of the split it was in, its own included, or the size of its area.
     pub(super) sizes: Vec<f32>,
+    /// Its own width. `None` when it was as wide as the middle or as the panels above it.
+    pub(super) width: Option<f32>,
 }
 
 /// Notes where `panel` is. `name` gives a panel's id, as it is saved.
@@ -90,17 +92,16 @@ pub(super) fn anchor(panel: PanelId, dock: &DockArea, cx: &gpui::App, name: impl
         anchor.active = active_ix == anchor.index;
         anchor.tabs = names(panels.iter().copied().filter(|p| *p != panel).collect());
     }
-    if !anchor.tabs.is_empty() {
-        return anchor;
+    let size = dock.dock_size(placement).map(f32::from);
+    if matches!(anchor.area, Area::Left | Area::Right) {
+        anchor.width = size;
     }
-    if let Some(size) = dock.dock_size(placement) {
-        anchor.sizes = vec![size.into()];
-    }
-    let Some((neighbour, side)) = beside(tree.root(), node) else {
+    let Some((neighbour, at, side)) = beside(tree.root(), node) else {
+        if anchor.tabs.is_empty() {
+            anchor.sizes = size.into_iter().collect();
+        }
         return anchor;
     };
-    anchor.beside = names(neighbour);
-    anchor.side = Some(side);
     // What is saved has the sizes on the screen; the tree only those of the last drag.
     let saved = dock.dump(cx);
     let root = match anchor.area {
@@ -109,14 +110,21 @@ pub(super) fn anchor(panel: PanelId, dock: &DockArea, cx: &gpui::App, name: impl
         Area::Right => saved.right_dock.as_ref().map(|d| d.panel()),
         Area::Bottom => saved.bottom_dock.as_ref().map(|d| d.panel()),
     };
-    if let (Some(root), Some(name)) = (root, name(panel)) {
-        anchor.sizes = sizes_around(root, &name).unwrap_or_default();
+    let sizes = root.zip(name(panel)).and_then(|(root, name)| sizes_around(root, &name));
+    let sizes = sizes.unwrap_or_default();
+    if matches!(side, Side::Left | Side::Right) {
+        anchor.width = sizes.get(at).copied();
+    }
+    if anchor.tabs.is_empty() {
+        anchor.beside = names(neighbour);
+        anchor.side = Some(side);
+        anchor.sizes = sizes;
     }
     anchor
 }
 
-/// The panels of the part next to the group `node`, and the side of that part it is on.
-fn beside(root: &PaneNode, node: NodeId) -> Option<(Vec<PanelId>, Side)> {
+/// The panels of the part next to the group `node`, the place of the group in their split, and the side of that part it is on.
+fn beside(root: &PaneNode, node: NodeId) -> Option<(Vec<PanelId>, usize, Side)> {
     let mut found = None;
     root.walk(&mut |n| {
         let PaneRef::Split { axis, children, .. } = n.kind() else { return };
@@ -129,7 +137,7 @@ fn beside(root: &PaneNode, node: NodeId) -> Option<(Vec<PanelId>, Side)> {
             (_, Axis::Horizontal) => (at - 1, Side::Right),
             (_, Axis::Vertical) => (at - 1, Side::Bottom),
         };
-        found = children.get(next).map(|next| (panels(next), side));
+        found = children.get(next).map(|next| (panels(next), at, side));
     });
     found
 }

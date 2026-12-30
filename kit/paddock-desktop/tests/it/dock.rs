@@ -5,7 +5,7 @@ use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    Styled, TestAppContext, WeakEntity, Window, WindowOptions, div, px,
+    Styled, TestAppContext, VisualTestContext, WeakEntity, Window, WindowOptions, div, px,
 };
 use paddock_desktop::dock::{self, Area, Changed, Content, Dock, Kind, Place, Start};
 use paddock_desktop::windows;
@@ -25,6 +25,9 @@ impl Render for Counter {
         let (clicks, name) = (self.clicks, self.name.clone().unwrap_or_default());
         let click = cx.listener(|counter, _, _, cx| {
             counter.clicks += 1;
+            if counter.clicks == 3 && counter.name.is_some() {
+                counter.name = Some("many".to_owned());
+            }
             cx.notify();
         });
         div()
@@ -69,6 +72,7 @@ impl Focusable for Text {
 impl Content for Text {}
 
 const COUNTER: &str = "sample.counter";
+const TWO: &str = "sample.counter#two";
 
 fn kinds() -> Vec<Kind> {
     let text = |id, title: &'static str| Kind::new(id, title, IconName::Info, |_, _, _, cx| cx.new(|cx| Text(cx.focus_handle())));
@@ -474,6 +478,129 @@ fn reset_gives_the_first_arrangement_and_keeps_what_is_in_the_panels(cx: &mut Te
     assert_eq!(bench.cx.windows(), [bench.page.window()]);
     let clicked = start.to_string().replace("\"clicks\":0", "\"clicks\":1");
     assert_eq!(bench.save().to_string(), clicked);
+}
+
+/// The middle as a split of the counter (left) and `#two` (right).
+fn with_split(start: &Value, sizes: [f32; 2]) -> Value {
+    let mut saved = start.clone();
+    let center = &mut saved["dock"]["center"];
+    let two = center["children"][0].to_string().replace(COUNTER, TWO);
+    center["children"].as_array_mut().unwrap().push(serde_json::from_str(&two).unwrap());
+    center["info"]["stack"]["sizes"] = json!(sizes);
+    saved
+}
+
+#[gpui::test]
+fn a_panel_goes_back_beside_its_neighbour_with_the_sizes(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    let b = open(&first.cx, Some(with_split(&first.save(), [600.0, 240.0])));
+    let both = || [COUNTER, TWO].map(|id| b.page.bounds(&format!("panel-{id}")).unwrap());
+    for id in [TWO, COUNTER] {
+        let before = both();
+        for to in [Place::Floating, Place::Hidden, Place::PoppedOut] {
+            b.put(id, to).put(id, Place::Docked);
+            for (now, was) in both().iter().zip(&before) {
+                let off = (now.left() - was.left()).abs().max((now.size.width - was.size.width).abs());
+                assert!(off < px(3.0), "{id} {to:?}: {now:?} {was:?}");
+            }
+        }
+    }
+}
+
+/// Its own width, wherever it was. One that was as wide as the window, or that shared its height with others, gets the usual one.
+#[gpui::test]
+fn a_hidden_panel_shows_with_its_own_width(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    let b = open(&first.cx, Some(with_split(&first.save(), [600.0, 240.0])));
+    for id in [TWO, "sample.files"] {
+        let own = b.width(&format!("panel-{id}"));
+        assert!((200.0..400.0).contains(&own), "{own}");
+        b.put(id, Place::Hidden).page.click(&format!("hidden-{id}"));
+        assert!((b.width("flyout") - own).abs() < 3.0, "{id}: {} {own}", b.width("flyout"));
+        b.put(id, Place::Docked);
+    }
+    b.put("sample.log", Place::Hidden).page.click("hidden-sample.log");
+    assert_eq!(b.width("flyout"), 300.0);
+}
+
+#[gpui::test]
+fn a_file_opens_no_more_windows_than_may(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    first.popped_out("sample.log");
+    let mut saved = first.save();
+    let away = saved["away"].as_array_mut().unwrap();
+    let one = away.iter().find(|a| a["place"]["kind"] == "poppedOut").unwrap().to_string();
+    let more = (0..20).map(|n| serde_json::from_str(&one.replace("sample.log", &format!("{COUNTER}#{n}"))).unwrap());
+    away.extend(more);
+    first.close();
+    let again = open(&first.cx, Some(saved));
+    assert_eq!(first.cx.windows().len(), 13);
+    assert_eq!(again.place(&format!("{COUNTER}#19")), Place::Docked);
+}
+
+#[gpui::test]
+fn a_panels_window_opens_where_it_was(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    let out = first.popped_out("sample.log");
+    // The second is the least: its title bar stands above the least panel.
+    for size in [(700.0, 500.0), (240.0, 192.0)] {
+        out.resize(size.0, size.1);
+        let was = out.frame();
+        let again = open(&first.cx, Some(first.save()));
+        let window = again.window_of("sample.log").unwrap();
+        assert_eq!(Page::new("again", window, &first.cx).frame(), was);
+        again.close();
+    }
+}
+
+#[gpui::test]
+fn a_window_that_nobody_wants_any_more_closes(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.act(|dock, window, cx| {
+        dock.put(COUNTER, Place::PoppedOut, window, cx);
+        dock.put(COUNTER, Place::Docked, window, cx);
+    });
+    assert_eq!(b.cx.windows(), [b.page.window()]);
+    assert!(b.page.shows("clicks-0"));
+}
+
+/// The system can keep the end of a drag for itself, for example when another program comes to the front.
+#[gpui::test]
+fn a_drag_ends_when_nobody_heard_the_button(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.put(COUNTER, Place::Floating);
+    b.page.hold("title-sample.counter", 40.0, 40.0);
+    let held = b.page.bounds("floating-sample.counter");
+    b.page.point_at("title-sample.counter", 90.0, 90.0);
+    b.page.point_at("title-sample.counter", 120.0, 120.0);
+    assert_eq!(b.page.bounds("floating-sample.counter"), held);
+}
+
+#[gpui::test]
+fn a_click_brings_a_floating_panel_to_the_front(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.act(|dock, window, cx| dock.show(TWO, window, cx));
+    b.put(COUNTER, Place::Floating).put(TWO, Place::Floating);
+    b.page.drag(&format!("title-{TWO}"), 60.0, 60.0);
+    let both = b.page.bounds(&format!("panel-{TWO}")).unwrap().origin + gpui::point(px(40.0), px(40.0));
+    b.page.click_at(both);
+    assert!(b.page.shows("clickstwo-1") && b.page.shows("clicks-0"));
+    b.page.click("title-sample.counter").click_at(both);
+    assert!(b.page.shows("clicks-1") && b.page.shows("clickstwo-1"));
+}
+
+/// In the window, and in the system's list of windows.
+#[gpui::test]
+fn a_panels_window_takes_the_new_title_of_its_panel(cx: &mut TestAppContext) {
+    let b = bench(cx);
+    b.act(|dock, window, cx| dock.show(TWO, window, cx));
+    let out = b.popped_out(TWO);
+    let title = || VisualTestContext::from_window(out.window(), &b.cx).window_title();
+    assert_eq!(title().as_deref(), Some("two"));
+    // The third click gives the counter another name.
+    out.click("clickstwo-0").click("clickstwo-1").click("clickstwo-2");
+    b.cx.run_until_parked();
+    assert_eq!(title().as_deref(), Some("many"));
 }
 
 #[cfg(feature = "leak-detection")]

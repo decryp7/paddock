@@ -5,7 +5,9 @@ use super::{Away, Dock, Place, away_button};
 use crate::frame::{Frame, window_options};
 use crate::{screens, windows};
 use gpui::component::IconName;
-use gpui::{AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Subscription, WeakEntity, Window};
+use gpui::{
+    AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Subscription, WeakEntity, Window,
+};
 use gpui::{WindowBounds, WindowOptions, px, size};
 use paddock_dialogs::placement::{Monitor, Rect, TITLE_BAR};
 use paddock_panels::place::{MIN_SIZE, place};
@@ -54,7 +56,7 @@ pub(super) fn open(panel: &Entity<DockPanel>, bounds: Option<SavedBounds>, displ
     let options = WindowOptions {
         window_bounds: Some(place_out(bounds, screens::rect(window.bounds()), &monitors)),
         display_id: screen.map(|s| s.id),
-        window_min_size: Some(size(px(MIN_SIZE.0 as f32), px(MIN_SIZE.1 as f32))),
+        window_min_size: Some(size(px(MIN_SIZE.0 as f32), px((MIN_SIZE.1 + TITLE_BAR) as f32))),
         ..window_options()
     };
     let (dock, panel) = (cx.entity().downgrade(), panel.clone());
@@ -85,7 +87,10 @@ pub(super) fn open(panel: &Entity<DockPanel>, bounds: Option<SavedBounds>, displ
 struct PopOut {
     dock: WeakEntity<Dock>,
     panel: Entity<DockPanel>,
+    /// The one that the system shows.
+    title: SharedString,
     _moved: Subscription,
+    _changed: Subscription,
 }
 
 impl PopOut {
@@ -96,6 +101,14 @@ impl PopOut {
         cx.on_release(move |this, cx| closed(&this.dock, &this.panel, handle, cx)).detach();
         Self {
             _moved: cx.observe_window_bounds(window, |this, window, cx| note(&this.dock, &this.panel, window, cx)),
+            _changed: cx.observe_in(&panel, window, |this, panel, window, cx| {
+                let title = panel.read(cx).name(cx);
+                if this.title != title {
+                    window.set_window_title(&title);
+                    this.title = title;
+                }
+            }),
+            title: panel.read(cx).name(cx),
             dock,
             panel,
         }

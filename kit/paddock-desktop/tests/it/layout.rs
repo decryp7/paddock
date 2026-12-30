@@ -3,11 +3,11 @@
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{
-    App, AppContext, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext,
-    WeakEntity, Window, WindowBounds, div, px,
+    App, AppContext, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Styled,
+    TestAppContext, WeakEntity, Window, WindowBounds, div, px,
 };
 use paddock_desktop::dock::{self, Area, Content, Dock, Kind, Place, Start};
-use paddock_desktop::{layout, windows};
+use paddock_desktop::{dialogs, layout, windows};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -71,7 +71,10 @@ impl Run {
                     cx.new(|cx| Text(cx.focus_handle()))
                 })
             };
-            dock::start(vec![text("sample.one"), text("sample.two")], cx);
+            let two = Kind::new("sample.two", "Two", gpui::component::IconName::Info, |_, _, _, cx| {
+                cx.new(|cx| Counter(cx.focus_handle(), 0))
+            });
+            dock::start(vec![text("sample.one"), two], cx);
             layout::start_with(Some(file), cx);
         });
         // The store writes on threads of its own.
@@ -118,6 +121,26 @@ impl Run {
     fn is_hidden(&self) -> bool {
         let place = self.cx.read(|cx| self.dock.upgrade().unwrap().read(cx).place("sample.one", cx));
         place == Place::Hidden
+    }
+
+    fn wait(&self, ms: u64) {
+        self.cx.executor().advance_clock(Duration::from_millis(ms));
+        self.cx.run_until_parked();
+    }
+
+    /// The question that the main window waits for.
+    fn dialog(&self) -> Option<Page> {
+        let window = self.cx.read(|cx| dialogs::blocking(self.page.window().window_id(), cx))?;
+        Some(Page::new("question", window, &self.cx))
+    }
+
+    /// The program is asked to end. Says whether it did.
+    fn end(&self) -> Rc<Cell<bool>> {
+        let ended = Rc::<Cell<bool>>::default();
+        let tell = ended.clone();
+        self.cx.clone().update(|cx| windows::end(cx, move |_| tell.set(true)));
+        self.cx.run_until_parked();
+        ended
     }
 
     fn quit(self) {
@@ -212,4 +235,134 @@ fn a_file_that_cant_be_read_gives_the_first_look(cx: &mut TestAppContext) {
     run.hide();
     run.quit();
     assert!(Run::new(cx, &file).is_hidden());
+}
+
+/// Counts the clicks on it.
+struct Counter(FocusHandle, u32);
+
+impl Render for Counter {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let click = cx.listener(|counter, _, _, cx| {
+            counter.1 += 1;
+            cx.notify();
+        });
+        div().size_full().track_focus(&self.0).on_mouse_down(MouseButton::Left, click)
+    }
+}
+
+impl Focusable for Counter {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.0.clone()
+    }
+}
+
+impl Content for Counter {
+    fn save(&self, _: &App) -> Value {
+        json!({ "clicks": self.1 })
+    }
+}
+
+/// A crash comes without a warning. So what is in a panel is stored after the last change, and also while the changes go on.
+#[gpui::test]
+fn what_changes_in_a_panel_is_stored_soon(cx: &mut TestAppContext) {
+    let (_folder, file) = file();
+    let run = Run::new(cx, &file);
+    let clicks = |n: u32| stored(&file).to_string().contains(&format!("\"clicks\":{n}}}"));
+    run.wait(1000);
+    assert!(clicks(0));
+    let two = || {
+        run.page.click("panel-sample.two");
+    };
+    two();
+    run.wait(200);
+    assert!(clicks(0), "it waits for the next change");
+    run.wait(200);
+    assert!(clicks(1));
+    for _ in 0..20 {
+        two();
+        run.wait(200);
+    }
+    assert!(!clicks(1) && !clicks(21), "it is stored while the changes go on");
+}
+
+/// A run that can't write any more: a file has the name of its folder.
+fn blocked(cx: &TestAppContext, folder: &Path) -> (Run, PathBuf, PathBuf) {
+    let config = folder.join("config");
+    std::fs::create_dir(&config).unwrap();
+    let file = config.join("layout.json");
+    let run = Run::new(cx, &file);
+    run.wait(1000);
+    std::fs::remove_dir_all(&config).unwrap();
+    std::fs::write(&config, "in the way").unwrap();
+    run.hide();
+    (run, file, config)
+}
+
+fn clear(config: &Path) {
+    std::fs::remove_file(config).unwrap();
+    std::fs::create_dir(config).unwrap();
+}
+
+#[gpui::test]
+fn a_write_that_failed_is_tried_again(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let (run, file, config) = blocked(cx, folder.path());
+    run.wait(1000);
+    clear(&config);
+    run.wait(20_000);
+    assert!(!file.exists());
+    // Nothing changes, and it is stored all the same.
+    run.wait(20_000);
+    assert!(stored(&file).to_string().contains("hidden"));
+    assert!(run.dialog().is_none());
+}
+
+#[gpui::test]
+fn a_write_that_failed_is_tried_again_at_the_end(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let (run, file, config) = blocked(cx, folder.path());
+    run.wait(1000);
+    clear(&config);
+    let ended = run.end();
+    assert!(ended.get() && stored(&file).to_string().contains("hidden"));
+}
+
+#[gpui::test]
+fn the_person_learns_that_nothing_is_stored(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let (run, file, config) = blocked(cx, folder.path());
+    run.wait(1000);
+    assert!(run.dialog().is_none(), "the first time it may go by");
+    run.wait(31_000);
+    run.dialog().unwrap().press("escape");
+    run.wait(31_000);
+    assert!(run.dialog().is_none(), "it is said once");
+    // At the end the person decides.
+    let ended = run.end();
+    run.dialog().unwrap().press("escape");
+    assert!(!ended.get());
+    let ended = run.end();
+    clear(&config);
+    run.dialog().unwrap().click("again");
+    run.cx.run_until_parked();
+    assert!(ended.get() && file.exists());
+}
+
+#[gpui::test]
+fn the_person_may_quit_without_what_cant_be_stored(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    let (run, ..) = blocked(cx, folder.path());
+    let ended = run.end();
+    run.dialog().unwrap().click("quit");
+    run.cx.run_until_parked();
+    assert!(ended.get());
+}
+
+#[gpui::test]
+fn a_window_of_the_least_height_keeps_it(cx: &mut TestAppContext) {
+    let (_folder, file) = file();
+    let run = Run::new(cx, &file);
+    run.page.resize(400.0, 300.0);
+    run.quit();
+    assert_eq!(Run::new(cx, &file).page.frame().size, gpui::size(px(400.0), px(300.0)));
 }

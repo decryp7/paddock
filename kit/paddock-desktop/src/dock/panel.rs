@@ -1,6 +1,6 @@
 //! A panel: one entity, wherever it is, so what is in it moves along.
 
-use super::{Dock, Place};
+use super::{Changed, Dock, Place};
 use gpui::component::IconName;
 use gpui::component::dock::{BasePanel, Panel, PanelControl, PanelEvent, PanelInfo, PanelState, panel_handle, register_panel};
 use gpui::component::menu::{PopupMenu, PopupMenuItem};
@@ -8,15 +8,17 @@ use gpui::text::t;
 use gpui::theme::Theme;
 use gpui::{
     AnyView, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, WeakEntity, Window, div,
+    ParentElement, Render, SharedString, Styled, Subscription, WeakEntity, Window, div,
 };
 use paddock_panels::Panel as Id;
 use serde_json::{Value, json};
 use std::rc::Rc;
 
 /// What stands in a panel.
+///
+/// Call `cx.notify()` when what it saves or its title changes. It is asked soon after that, not only at the end.
 pub trait Content: Render + Focusable {
-    /// What it needs to look the same after a new start.
+    /// What it needs to look the same after a new start. All panels of a window together may be 1 MiB; more isn't stored, and the person is told.
     fn save(&self, _: &App) -> Value {
         Value::Null
     }
@@ -62,6 +64,7 @@ trait Body {
     fn save(&self, cx: &App) -> Value;
     fn title(&self, cx: &App) -> Option<SharedString>;
     fn focus(&self, cx: &App) -> FocusHandle;
+    fn observe(&self, cx: &mut Context<DockPanel>) -> Subscription;
 }
 
 impl<V: Content> Body for Entity<V> {
@@ -79,6 +82,14 @@ impl<V: Content> Body for Entity<V> {
 
     fn focus(&self, cx: &App) -> FocusHandle {
         self.read(cx).focus_handle(cx)
+    }
+
+    fn observe(&self, cx: &mut Context<DockPanel>) -> Subscription {
+        cx.observe(self, |panel, _, cx| {
+            cx.notify();
+            // A panel that is just being opened has no dock yet.
+            let _ = panel.dock.update(cx, |_, cx| cx.emit(Changed));
+        })
     }
 }
 
@@ -143,6 +154,7 @@ pub(super) struct DockPanel {
     kind: Option<Kind>,
     body: Box<dyn Body>,
     pub(super) dock: WeakEntity<Dock>,
+    _changes: Subscription,
 }
 
 impl DockPanel {
@@ -159,7 +171,8 @@ impl DockPanel {
                 }))
             }
         };
-        cx.new(|_| Self {
+        cx.new(|cx| Self {
+            _changes: body.observe(cx),
             id: id.to_owned().into(),
             kind,
             body,

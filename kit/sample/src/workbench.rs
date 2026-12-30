@@ -3,11 +3,11 @@
 use crate::card::{column, row, text};
 use gpui::button::{Button, Kind as Press};
 use gpui::component::IconName;
-use gpui::component::input::{Textarea, TextareaState};
+use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::theme::Theme;
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div,
-    px,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription,
+    Window, div, px,
 };
 use paddock_desktop::dock::{self, Area, Content, Dock, Kind, Start};
 use serde_json::{Value, json};
@@ -45,7 +45,15 @@ pub fn start(cx: &mut App) {
     let notes = Kind::new(NOTES, "Notes", IconName::File, |_, saved, window, cx| {
         let words = saved["text"].as_str().unwrap_or(FIRST).to_owned();
         let field = cx.new(|cx| TextareaState::new(window, cx).default_value(words));
-        cx.new(|_| Notes(field))
+        cx.new(|cx| {
+            // Not at everything that happens in the field: its cursor blinks.
+            let typed = cx.subscribe(&field, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            Notes { field, _typed: typed }
+        })
     });
     let kinds = vec![
         list(FILES, "Files", IconName::Folder, &NAMES),
@@ -136,7 +144,10 @@ impl Focusable for List {
 impl Content for List {}
 
 /// A text to change.
-struct Notes(Entity<TextareaState>);
+struct Notes {
+    field: Entity<TextareaState>,
+    _typed: Subscription,
+}
 
 impl Render for Notes {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -145,18 +156,18 @@ impl Render for Notes {
             .size_full()
             .p(t.space.s3)
             .bg(t.colors.surface_1)
-            .child(Textarea::new(&self.0).h_full().bg(t.colors.surface_1))
+            .child(Textarea::new(&self.field).h_full().bg(t.colors.surface_1))
     }
 }
 
 impl Focusable for Notes {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.0.focus_handle(cx)
+        self.field.focus_handle(cx)
     }
 }
 
 impl Content for Notes {
     fn save(&self, cx: &App) -> Value {
-        json!({ "text": self.0.read(cx).value().as_ref() })
+        json!({ "text": self.field.read(cx).value().as_ref() })
     }
 }
