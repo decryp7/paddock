@@ -18,6 +18,7 @@ mod menus;
 mod notices;
 mod palette;
 mod past;
+mod report;
 mod save;
 mod screens;
 mod settings;

@@ -32,6 +32,7 @@ use gpui::{App, AppContext, Result};
 use paddock_desktop::app::{Open, Program, Spec};
 use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::notices::Toaster;
+use paddock_desktop::report::{self, AppInfo};
 use paddock_desktop::tray::{Events, Icon};
 use paddock_desktop::windows::Showing;
 use paddock_desktop::{login, removal};
@@ -69,6 +70,11 @@ pub fn start(
     let toaster = toaster(cx);
     notices::start(toaster, cx);
     about::start(cx)?;
+    if let Some(dirs) = Program::get(cx).map(|p| p.dirs.clone()) {
+        let app = AppInfo::new(SPEC.id, SPEC.name, SPEC.version, "");
+        let jobs = health::Work::get(cx).registry;
+        report::start(app, dirs, |setup| setup, jobs, cx);
+    }
     if let Some(first) = Program::get(cx).map(|p| p.open.clone()) {
         opened::remember(&first, cx);
     }

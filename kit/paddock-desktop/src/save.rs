@@ -61,6 +61,20 @@ pub(crate) fn written(cx: &mut App) -> impl Future<Output = ()> + use<> {
     }
 }
 
+/// Counts a file that somebody else writes among those on their way, until what comes back here is dropped.
+pub(crate) fn on_its_way(cx: &mut App) -> oneshot::Sender<()> {
+    let (there, writing) = oneshot::channel();
+    let done = writing.shared();
+    let written = Writing::new(RefCell::new(Some(done.clone())));
+    let file = OnItsWay {
+        done,
+        failed: Rc::default(),
+        written,
+    };
+    cx.default_global::<Running>().0.push(file);
+    there
+}
+
 /// Nobody waits for them any more.
 fn forget(cx: &mut App) {
     cx.default_global::<Running>().0.clear();
@@ -227,6 +241,13 @@ async fn run(
                 return None;
             }
         }
+    }
+}
+
+/// Tells the person that a file was not saved, over `parent` or over what is open by now.
+pub(crate) async fn say_failed(parent: AnyWindowHandle, why: String, cx: &mut AsyncApp) {
+    if let Err(e) = say(parent, why, false, cx).await {
+        log::error!("nobody could be told that a file was not saved: {e}");
     }
 }
 

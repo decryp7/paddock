@@ -64,7 +64,7 @@ pub(crate) fn begin(args: &[&str], home: &Path) -> gpui::Result<Option<Program>>
     Program::begin(&SPEC, dirs(home).1, &asked(args, home), Duration::ZERO)
 }
 
-fn dirs(home: &Path) -> (AppId, AppDirs) {
+pub(crate) fn dirs(home: &Path) -> (AppId, AppDirs) {
     let app = AppId::new(SPEC.id, SPEC.name).unwrap();
     let vars = MapVars::new().with("KIT_TEST_HOME", home);
     let dirs = AppDirs::resolve(&app, Os::current(), &vars, None, true).unwrap();
