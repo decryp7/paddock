@@ -1,6 +1,5 @@
-//! The wire types between the shell and the UI for video (camelCase JSON). With the `ts` feature they derive ts-rs and
-//! the app's `generated_types` test writes them to `app/src/app/core/generated/video.ts` (ADR 0016). The records
-//! themselves (`VideoRecord`, `FrameRecord`) are the project's own file format and are sent as they are.
+//! The wire types between the shell and the UI for video (camelCase JSON). The records themselves
+//! (`VideoRecord`, `FrameRecord`) are the project's own file format and are sent as they are.
 
 use crate::align::UserAlignment;
 use crate::record::VideoRecord;

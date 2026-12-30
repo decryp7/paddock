@@ -368,6 +368,20 @@ mod tests {
         assert_eq!(*written.lock().unwrap(), [5, 6], "written after the delay without a flush");
     }
 
+    /// A disk that never answers: whoever ends the program hears that the newest snapshot is not written.
+    #[test]
+    fn a_flush_says_when_the_writer_is_not_done() {
+        let hold = Arc::new(std::sync::Barrier::new(2));
+        let disk = hold.clone();
+        let debounced = Debounced::new(Duration::ZERO, move |_: u32| {
+            disk.wait();
+        });
+        debounced.schedule(1);
+        assert!(!debounced.flush(Duration::from_millis(50)));
+        hold.wait();
+        assert!(debounced.flush(Duration::from_secs(60)), "nothing waits any more");
+    }
+
     /// Regression: the writer thread wrote what was pending after its owner was dropped, so a folder a test (or the
     /// app) had removed came back (a `debrief-*` folder left in the temp folder).
     #[test]

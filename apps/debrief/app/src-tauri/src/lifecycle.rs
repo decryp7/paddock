@@ -1239,27 +1239,29 @@ mod tests {
         .unwrap()
         .json();
         block(crate::workspace_commands::set_live(app.handle().clone(), state.clone(), true, None)).unwrap();
-        let (entered, running) = std::sync::mpsc::channel();
-        let spec = crate::jobs::JobSpec::new(crate::jobs::JobKind::Export, "Never stops").window("main");
-        let (stop, told) = std::sync::mpsc::channel();
-        // Nobody else comes to the barrier: the stop never returns.
-        let never = std::sync::Barrier::new(2);
-        let controls = crate::jobs::Controls::cancel(move || {
-            let _ = stop.send(());
-            never.wait();
-        });
-        crate::jobs::spawn(
-            app.handle(),
-            spec,
-            controls,
-            move |_ctx: &crate::jobs::JobCtx| -> Result<crate::jobs::Done<()>, String> {
+        // The window's job ends with its window; only the exit itself stops the one that has no window.
+        let told = [Some("main"), None].map(|label| {
+            let (entered, running) = std::sync::mpsc::channel();
+            let (stop, told) = std::sync::mpsc::channel();
+            let mut spec = crate::jobs::JobSpec::new(crate::jobs::JobKind::Export, "Never stops");
+            if let Some(label) = label {
+                spec = spec.window(label);
+            }
+            // Nobody else comes to the barrier: the stop never returns.
+            let never = std::sync::Barrier::new(2);
+            let controls = crate::jobs::Controls::cancel(move || {
+                let _ = stop.send(());
+                never.wait();
+            });
+            let work = move |_ctx: &crate::jobs::JobCtx| -> Result<crate::jobs::Done<()>, String> {
                 let _ = entered.send(());
                 std::thread::sleep(std::time::Duration::from_secs(30));
                 Ok(crate::jobs::Done::new(()))
-            },
-        )
-        .unwrap();
-        paddock_testkit::recv("the job to be running", &running);
+            };
+            crate::jobs::spawn(app.handle(), spec, controls, work).unwrap();
+            paddock_testkit::recv("the job to be running", &running);
+            told
+        });
         std::fs::write(&log, "2026-10-14 10:00:00 INFO first\n2026-10-14 10:00:01 INFO second\n").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
         let started = std::time::Instant::now();
@@ -1273,7 +1275,9 @@ mod tests {
             "quitting took {took:?}"
         );
         assert!(!data.join(MARKER).try_exists().unwrap(), "the next start would report a crash");
-        paddock_testkit::recv("the job to be told to stop", &told);
+        for told in told {
+            paddock_testkit::recv("the job to be told to stop", &told);
+        }
     }
 
     #[test]

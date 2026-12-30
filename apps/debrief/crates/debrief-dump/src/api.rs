@@ -1,6 +1,4 @@
-//! The query DTOs the app returns to the UI (camelCase JSON). With the `ts` feature they derive ts-rs, and the
-//! app's `generated_types` test writes them to `app/src/app/core/generated/dumps.ts` (ADR 0016), so the wire
-//! contract has one definition.
+//! The query DTOs the app returns to the UI (camelCase JSON).
 //!
 //! Addresses are hex strings (`0x7ffa12340000`): JSON numbers lose 64-bit precision.
 
