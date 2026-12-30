@@ -709,6 +709,7 @@ Var PaddockTrusted
           !insertmacro RestartManager_EndSession $R8
           StrCpy $R1 "rm-holders-$1 pid-$6 $7"
         ${EndIf}
+        !insertmacro _PADDOCK_TEST_LOG "NOTE uninstall.exe is held"
       ${EndIf}
       IntOp $R4 $R4 + 1
       ${If} $R4 >= 50

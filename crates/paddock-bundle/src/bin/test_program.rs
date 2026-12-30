@@ -1,14 +1,19 @@
 //! The program that this crate's tests put into an app. It answers the self-test; under a name with `broken` in it, it fails it, and
-//! with `silent` it ends well without a word.
+//! with `silent` it ends well without a word. With `PADDOCK_STUB_LOG` it stands in for `paddock-setup`, which an installer calls.
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use paddock_proc::self_test::{Check, handle};
+use std::io::Write as _;
+use std::path::Path;
 
-fn main() {
+fn main() -> std::io::Result<()> {
     paddock_proc::guardian::run_if_requested();
+    if let Some(log) = std::env::var_os("PADDOCK_STUB_LOG") {
+        std::process::exit(stand_in(Path::new(&log))?);
+    }
     let me = std::env::args().next().unwrap_or_default();
     if me.contains("silent") {
-        return;
+        return Ok(());
     }
     let engine = Check::new("engine", move || {
         if me.contains("broken") {
@@ -20,4 +25,37 @@ fn main() {
     if let Some(code) = handle("paddock-bundle-test-program", version, &[engine]) {
         std::process::exit(code);
     }
+    Ok(())
+}
+
+/// Writes the call into the log and does what the test chose for it, by variables that begin with `PADDOCK_STUB_`:
+/// `EXIT_<COMMAND>` is its exit code and `SAY_<COMMAND>` what it prints; after the command `GONE_AFTER` its own file is away, and after
+/// `DROP_AFTER` the installed copy, as when Windows Security takes it.
+fn stand_in(log: &Path) -> std::io::Result<i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = args.first().cloned().unwrap_or_default();
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)?;
+    // In one piece: another program may write at the same time.
+    file.write_all(format!("{}\n", args.join(" ")).as_bytes())?;
+    let chosen = |what: &str| std::env::var(format!("PADDOCK_STUB_{what}")).ok();
+    let name = command.to_uppercase().replace('-', "_");
+    if let Some(says) = chosen(&format!("SAY_{name}")) {
+        println!("{says}");
+    }
+    if chosen("GONE_AFTER").as_ref() == Some(&command) {
+        // Windows doesn't delete a program that runs, but it moves one.
+        let me = std::env::current_exe()?;
+        std::fs::rename(&me, me.with_extension("gone"))?;
+    }
+    if chosen("DROP_AFTER").as_ref() == Some(&command) {
+        let place = args.iter().position(|arg| arg == "--dir").map(|at| at + 1);
+        let folder = place.and_then(|at| args.get(at));
+        let folder = folder.ok_or_else(|| std::io::Error::other("the call has no --dir"))?;
+        std::fs::remove_file(Path::new(folder).join("paddock-setup.exe"))?;
+    }
+    let code = chosen(&format!("EXIT_{name}")).unwrap_or_default();
+    Ok(code.parse().unwrap_or(0))
 }

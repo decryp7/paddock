@@ -1,0 +1,716 @@
+//! The installer for Windows, really installing: into a folder of the test and a part of the user's registry of its own, without an
+//! administrator. A stand-in answers for `paddock-setup`, writes down each call and ends as the test wants.
+//!
+//! The letters are the cases of the old test, whose list is in the notes to roadmap 1597 (11.2a). A real `paddock-setup`, a second user and
+//! a restart are steps by hand.
+
+use crate::support::{MANIFEST, Try, drawing, ico};
+use paddock_bundle::Source;
+use paddock_bundle::installer::{Harness, check, make_with};
+use paddock_proc::{Limits, Outcome, command, run_bounded};
+use paddock_testkit::wait::wait_until;
+use std::collections::BTreeSet;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const PART: &str = "[windows]\nicon = \"icon.ico\"\n";
+/// The files of the installed app.
+const INSTALLED: [&str; 6] = [
+    "legal/NOTICES.md",
+    "packaged-as",
+    "paddock-setup.exe",
+    "try-agent.exe",
+    "try.exe",
+    "uninstall.exe",
+];
+const STOP: &str = "--images try.exe,try-agent.exe";
+
+/// What stands for the user's PC, and the app's installer.
+struct Pc {
+    app: Try,
+    installer: PathBuf,
+    /// The part of the registry below `HKEY_CURRENT_USER`.
+    key: String,
+    /// What the stand-in is asked to do.
+    chosen: Vec<(String, String)>,
+}
+
+/// None without `makensis`, and the test then counts as not measured.
+fn pc() -> Option<Pc> {
+    let Some(makensis) = std::env::var_os("PADDOCK_MAKENSIS") else {
+        paddock_testkit::not_measured::record(
+            env!("CARGO_PKG_NAME"),
+            "makensis, which makes the installer, is not named",
+            "name the makensis.exe of NSIS 3.13 in PADDOCK_MAKENSIS",
+        );
+        return None;
+    };
+    let app = Try::new();
+    app.put("bundle.toml", format!("{MANIFEST}{PART}"));
+    app.put("icon.ico", ico(&[&drawing(0..32)]));
+    app.program("paddock-setup");
+    let own = app.programs().with_file_name("pc");
+    let folder = app.programs().with_file_name("");
+    let name = folder.file_name().unwrap();
+    let mut pc = Pc {
+        installer: PathBuf::new(),
+        key: format!("Software\\Paddock test {}", name.to_string_lossy()),
+        chosen: Vec::new(),
+        app,
+    };
+    for folder in ["Program Files", "menu", "desktop", "temp"] {
+        std::fs::create_dir_all(own.join(folder)).unwrap();
+    }
+    let harness = Harness {
+        key: pc.key.clone(),
+        setup_version: "9.8.7".into(),
+    };
+    let (work, source) = (own.join("work"), pc.source());
+    let programs = pc.app.programs();
+    pc.installer = make_with(
+        &source,
+        &programs,
+        Path::new(&makensis),
+        &work,
+        Some(&harness),
+    )
+    .unwrap();
+    Some(pc)
+}
+
+impl Drop for Pc {
+    fn drop(&mut self) {
+        // It may never have been made.
+        self.reg("delete", "", &["/f"]);
+    }
+}
+
+impl Pc {
+    fn source(&self) -> Source {
+        self.app.source()
+    }
+
+    fn place(&self, name: &str) -> PathBuf {
+        self.app.programs().with_file_name("pc").join(name)
+    }
+
+    /// Where the app is installed.
+    fn folder(&self) -> PathBuf {
+        self.place("Program Files").join("Try App")
+    }
+
+    /// The stand-in ends with `code` when it is asked for `command`.
+    fn ends(&mut self, command: &str, code: u8) {
+        let name = command.to_uppercase().replace('-', "_");
+        self.choose(&format!("EXIT_{name}"), &code.to_string());
+    }
+
+    fn choose(&mut self, what: &str, value: &str) {
+        self.chosen
+            .push((format!("PADDOCK_STUB_{what}"), value.to_string()));
+    }
+
+    fn program(&self, path: &Path) -> Command {
+        let mut asked = command(path);
+        asked
+            .env("PADDOCK_STUB_LOG", self.place("log"))
+            .env("PADDOCK_STUB_ROOT", self.place("Program Files"))
+            .env("PADDOCK_STUB_MENU", self.place("menu"))
+            .env("PADDOCK_STUB_DESKTOP", self.place("desktop"))
+            .env("TEMP", self.place("temp"))
+            .env("TMP", self.place("temp"))
+            .envs(self.chosen.iter().map(|(name, value)| (name, value)));
+        asked
+    }
+
+    /// Installs without a window, and gives the exit code.
+    fn install(&self, options: &str) -> i32 {
+        self.install_into(options, &self.folder().display().to_string())
+    }
+
+    fn install_into(&self, options: &str, folder: &str) -> i32 {
+        self.forget();
+        let mut asked = self.program(&self.installer);
+        // NSIS takes everything behind /D= for the folder, and wants no quotes.
+        asked.raw_arg(format!("/S {options} /D={folder}"));
+        let code = ends(asked);
+        self.all_ended();
+        code
+    }
+
+    /// Uninstalls as Windows does: the program makes a copy of itself, starts that and ends. So its end says nothing.
+    fn uninstall(&self) {
+        self.uninstall_from(&self.folder());
+    }
+
+    fn uninstall_from(&self, folder: &Path) {
+        self.forget();
+        self.start_uninstall(folder);
+        self.all_ended();
+        let log = self.log();
+        assert!(
+            log.iter().any(|line| is_last(line)),
+            "it didn't reach its end: {log:?}"
+        );
+    }
+
+    /// Without `run_bounded`, which would end the copy too.
+    fn start_uninstall(&self, folder: &Path) {
+        let mut asked = self.program(&folder.join("uninstall.exe"));
+        let status = asked.arg("/S").status().unwrap();
+        assert!(status.success());
+        wait_until("the uninstaller's last step", || {
+            self.log().iter().any(|line| is_last(line))
+        });
+    }
+
+    /// Starts the uninstaller in the folder that it should remove, and gives the exit code.
+    fn uninstall_in_place(&self, folder: &Path) -> i32 {
+        self.forget();
+        let mut asked = self.program(&folder.join("uninstall.exe"));
+        asked.raw_arg(format!("/S _?={}", folder.display()));
+        ends(asked)
+    }
+
+    /// Waits until nothing runs from the temporary folder: Windows deletes no program that runs. Installers leave nothing there.
+    fn all_ended(&self) {
+        let temp = self.place("temp");
+        wait_until("the end of the uninstaller's copy", || {
+            std::fs::remove_dir_all(&temp).is_ok()
+        });
+        std::fs::create_dir(&temp).unwrap();
+    }
+
+    fn forget(&self) {
+        std::fs::write(self.place("log"), "").unwrap();
+    }
+
+    fn log(&self) -> Vec<String> {
+        let text = std::fs::read(self.place("log")).unwrap();
+        let text = String::from_utf8_lossy(&text);
+        text.lines().map(|line| line.trim_end().into()).collect()
+    }
+
+    /// The commands of the stand-in in their order, without the one that runs beside the others.
+    fn calls(&self) -> Vec<String> {
+        let words = self.log().into_iter();
+        words
+            .filter_map(|line| line.split(' ').next().map(String::from))
+            .filter(|word| *word == word.to_lowercase() && word != "hold-installing")
+            .collect()
+    }
+
+    fn said(&self, part: &str) -> bool {
+        self.log().iter().any(|line| line.contains(part))
+    }
+
+    /// The installed files. None without a folder.
+    fn files(&self) -> Option<BTreeSet<String>> {
+        let folder = self.folder();
+        let there = folder.try_exists().unwrap();
+        there.then(|| {
+            let files = paddock_bundle::stage::files(&folder).unwrap();
+            files.into_keys().collect()
+        })
+    }
+
+    fn is_installed(&self) {
+        let files = self.files().unwrap();
+        assert!(files.iter().eq(INSTALLED), "{files:?}");
+        assert_eq!(
+            self.value(UNINSTALL, "DisplayVersion").as_deref(),
+            Some("1.2.3")
+        );
+    }
+
+    /// Folder, shortcuts and everything in the registry are gone.
+    fn is_gone(&self) {
+        assert_eq!(self.files(), None);
+        assert_eq!(self.value(UNINSTALL, "DisplayVersion"), None);
+        for (key, name) in ENTRIES {
+            assert_eq!(self.value(key, name), None, "{key} {name}");
+        }
+        for folder in ["menu", "desktop"] {
+            let left = std::fs::read_dir(self.place(folder)).unwrap().count();
+            assert_eq!(left, 0, "{folder}");
+        }
+    }
+
+    /// A value of the test's part of the registry.
+    fn value(&self, key: &str, name: &str) -> Option<String> {
+        let kind = if name.is_empty() { "/ve" } else { "/v" };
+        let args = if name.is_empty() {
+            vec![kind]
+        } else {
+            vec![kind, name]
+        };
+        let said = self.reg("query", key, &args)?;
+        // `    DisplayVersion    REG_SZ    1.2.3`
+        let line = said.lines().find(|line| line.contains("    REG_"))?;
+        let (_, value) = line.split_once("    REG_")?;
+        let (_, value) = value.split_once("    ").unwrap_or((value, ""));
+        Some(value.trim_end().to_string())
+    }
+
+    /// What Windows' `reg` prints; None when there is no such key or value.
+    fn reg(&self, what: &str, key: &str, args: &[&str]) -> Option<String> {
+        let mut asked = command("reg.exe");
+        let key = format!("HKCU\\{}\\{key}", self.key);
+        asked
+            .arg(what)
+            .arg(key.trim_end_matches('\\'))
+            .args(args)
+            .arg("/reg:64");
+        let out = run_bounded(asked, Limits::hang_guarded()).unwrap();
+        let Outcome::Exited(status) = out.outcome else {
+            panic!("reg {what} {key}: {:?}", out.outcome);
+        };
+        status
+            .success()
+            .then(|| String::from_utf8_lossy(out.stdout().bytes().unwrap()).into_owned())
+    }
+}
+
+const UNINSTALL: &str = r"Microsoft\Windows\CurrentVersion\Uninstall\Try App";
+/// Some of what is registered for the app's file type and link.
+const ENTRIES: [(&str, &str); 4] = [
+    (r"Classes\.try", ""),
+    (r"Classes\.try\OpenWithProgids", "net.example.try.try"),
+    (r"Classes\net.example.try.try\shell\open\command", ""),
+    (r"Classes\try-app\shell\open\command", ""),
+];
+
+/// The last line that an uninstaller writes.
+fn is_last(line: &str) -> bool {
+    line.starts_with("FINISH_UNINSTALL") || line.starts_with("ABORT")
+}
+
+fn ends(asked: Command) -> i32 {
+    let out = run_bounded(asked, Limits::hang_guarded()).unwrap();
+    match out.outcome {
+        Outcome::Exited(status) => status.code().unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// P: somebody copies the uninstaller into a folder of theirs, puts programs of their own beside it and lets an administrator start it.
+/// Nothing in that folder runs, and the installed app stays whole.
+#[test]
+fn nothing_runs_from_a_folder_of_somebody_else() {
+    let Some(pc) = pc() else { return };
+    assert_eq!(pc.install(""), 0);
+    for theirs in [pc.place("theirs"), pc.place("Program Files").join("Theirs")] {
+        std::fs::create_dir(&theirs).unwrap();
+        for name in ["uninstall.exe", "paddock-setup.exe", "try.exe"] {
+            std::fs::copy(pc.folder().join(name), theirs.join(name)).unwrap();
+        }
+        let refused = |log: Vec<String>| {
+            assert_eq!(log.len(), 2, "something ran: {log:?}");
+            assert_eq!(
+                log[0],
+                "NOTE untrusted uninstall folder: nothing in it is run"
+            );
+            assert!(
+                log[1].starts_with("ABORT level 45: This is not the installed copy"),
+                "{log:?}"
+            );
+        };
+        assert_eq!(pc.uninstall_in_place(&theirs), 45);
+        refused(pc.log());
+        pc.uninstall_from(&theirs);
+        refused(pc.log());
+        assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 3);
+        pc.is_installed();
+    }
+}
+
+/// In place of the cases G, K2, M5, N and half of H.
+#[test]
+fn an_uninstaller_started_in_place_removes_nothing() {
+    let Some(pc) = pc() else { return };
+    assert_eq!(pc.install(""), 0);
+    assert_eq!(pc.uninstall_in_place(&pc.folder()), 46);
+    assert_eq!(pc.calls(), ["note"]);
+    assert!(pc.said("Use Settings > Apps to uninstall it."));
+    pc.is_installed();
+    pc.uninstall();
+    pc.is_gone();
+}
+
+/// A, E and F.
+#[test]
+fn install_update_and_uninstall() {
+    let Some(pc) = pc() else { return };
+    assert_eq!(pc.install(""), 0);
+    let first = [
+        "check-dir",
+        "guard",
+        "stop-all",
+        "check-version",
+        "clean-run",
+        "clean-staging",
+    ];
+    assert_eq!(pc.calls(), first);
+    let folder = pc.folder().display().to_string();
+    for part in [
+        format!("stop-all --dir {folder} {STOP}"),
+        format!("check-version --dir {folder} --expect 9.8.7"),
+        format!("clean-run --dir {folder} --scope machine"),
+        format!("guard --product Try App --main try.exe --dir {folder}"),
+    ] {
+        assert!(pc.log().contains(&part), "{part}: {:?}", pc.log());
+    }
+    pc.is_installed();
+    let command = format!("\"{folder}\\try.exe\" \"%1\"");
+    for (key, name) in ENTRIES {
+        assert!(pc.value(key, name).is_some(), "{key} {name}");
+        if key.ends_with("command") {
+            assert_eq!(pc.value(key, name).as_deref(), Some(command.as_str()));
+        }
+    }
+    assert_eq!(
+        pc.value(r"Classes\.try", "").as_deref(),
+        Some("net.example.try.try")
+    );
+    for folder in ["menu", "desktop"] {
+        let shortcut = std::fs::read(pc.place(folder).join("Try App.lnk")).unwrap();
+        let id: Vec<u8> = "net.example.try"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert!(
+            shortcut.windows(id.len()).any(|part| part == id),
+            "{folder}: no id for notifications"
+        );
+    }
+
+    // The user threw the shortcut away and told Windows to open the files with something else.
+    std::fs::remove_file(pc.place("desktop").join("Try App.lnk")).unwrap();
+    pc.reg("add", r"Classes\.try", &["/ve", "/d", "other", "/f"])
+        .unwrap();
+    std::fs::write(pc.folder().join("try.exe"), "old").unwrap();
+    assert_eq!(pc.install("/UPDATE /R"), 0);
+    let update = [
+        "check-dir",
+        "not-older",
+        "stop-all",
+        "check-version",
+        "clean-run",
+        "clean-staging",
+    ];
+    assert_eq!(pc.calls(), update);
+    assert_eq!(
+        pc.log().last(),
+        Some(&format!("RunAsUser {folder}\\try.exe"))
+    );
+    pc.is_installed();
+    assert_ne!(std::fs::read(pc.folder().join("try.exe")).unwrap(), b"old");
+    assert_eq!(std::fs::read_dir(pc.place("desktop")).unwrap().count(), 0);
+    assert_eq!(pc.value(r"Classes\.try", "").as_deref(), Some("other"));
+
+    pc.uninstall();
+    assert_eq!(pc.calls(), ["stop-all", "clean-run"]);
+    assert!(pc.said("--scope all"));
+    assert!(
+        pc.said("FINISH_UNINSTALL outcome=removed tries=0"),
+        "{:?}",
+        pc.log()
+    );
+    assert_eq!(
+        pc.value(r"Classes\.try", "").as_deref(),
+        Some("other"),
+        "it isn't ours"
+    );
+    pc.reg("delete", r"Classes\.try", &["/f"]).unwrap();
+    pc.is_gone();
+}
+
+/// The updater's own options reach nobody else: Tauri's template handed everything behind /ARGS to the app.
+#[test]
+fn nothing_of_the_command_line_reaches_the_app() {
+    let Some(pc) = pc() else { return };
+    assert_eq!(pc.install("/R /ARGS --surprise"), 0);
+    let folder = pc.folder().display().to_string();
+    assert_eq!(
+        pc.log().last(),
+        Some(&format!("RunAsUser {folder}\\try.exe"))
+    );
+    assert!(!pc.said("surprise"), "{:?}", pc.log());
+}
+
+/// What the installer must do when `command` ends with `code`: its own exit code and a part of its message.
+struct Refusal {
+    command: &'static str,
+    code: u8,
+    level: i32,
+    says: &'static str,
+}
+
+/// B, D, D2, D3 and L1: a first install that is refused leaves nothing.
+#[test]
+fn a_first_install_that_is_refused_leaves_nothing() {
+    let Some(mut pc) = pc() else { return };
+    let not_running = "It is not known whether it is still running (code 5). Restart Windows";
+    let no_older =
+        "It is not known whether an older copy is installed for one user (code 5). Restart Windows";
+    for (command, code, level, says) in [
+        ("check-dir", 3, 41, "Install Try App in Program Files."),
+        ("check-dir", 6, 41, "updates could not be made safe"),
+        (
+            "stop-all",
+            11,
+            42,
+            "could not be closed for every signed-in user",
+        ),
+        ("stop-all", 5, 43, not_running),
+        ("guard", 5, 43, no_older),
+    ] {
+        let refusal = Refusal {
+            command,
+            code,
+            level,
+            says,
+        };
+        pc.chosen.clear();
+        pc.refuses(&refusal);
+        assert_eq!(pc.files(), None, "{command} {code}");
+        assert_eq!(pc.value(UNINSTALL, "DisplayName"), None);
+        assert!(!pc.said("setup.log"), "nobody wrote one: {:?}", pc.log());
+        // A folder that was refused isn't safe to write a reason into.
+        assert_eq!(pc.calls().contains(&"note".into()), level != 41);
+        assert_eq!(
+            pc.calls().contains(&"stop-all".into()),
+            command == "stop-all"
+        );
+    }
+}
+
+impl Pc {
+    fn refuses(&mut self, r: &Refusal) {
+        self.ends(r.command, r.code);
+        assert_eq!(self.install(""), r.level, "{} {}", r.command, r.code);
+        let start = format!("ABORT level {}: ", r.level);
+        let log = self.log();
+        let said = log
+            .iter()
+            .any(|line| line.starts_with(&start) && line.contains(r.says));
+        assert!(said, "{} {}: {log:?}", r.command, r.code);
+    }
+}
+
+/// K1, and an older version over a newer one: what is installed stays as it is.
+#[test]
+fn an_update_that_is_refused_changes_nothing() {
+    let Some(mut pc) = pc() else { return };
+    assert_eq!(pc.install(""), 0);
+    for (command, code, level, says) in [
+        ("stop-all", 5, 43, "not known whether it is still running"),
+        (
+            "not-older",
+            13,
+            47,
+            "Try App 1.2.3 is installed, and this is the older version 1.2.3.",
+        ),
+    ] {
+        pc.chosen.clear();
+        std::fs::write(pc.folder().join("try.exe"), "installed").unwrap();
+        pc.refuses(&Refusal {
+            command,
+            code,
+            level,
+            says,
+        });
+        pc.is_installed();
+        assert_eq!(
+            std::fs::read(pc.folder().join("try.exe")).unwrap(),
+            b"installed"
+        );
+    }
+    // A version that nobody can read is a damaged install, which this repairs.
+    pc.chosen.clear();
+    pc.ends("not-older", 5);
+    assert_eq!(pc.install(""), 0);
+    assert_ne!(
+        std::fs::read(pc.folder().join("try.exe")).unwrap(),
+        b"installed"
+    );
+}
+
+/// C, C2 and C3: an older copy that is installed for one user.
+#[test]
+fn an_older_copy_of_one_user_stops_it_and_runs_on() {
+    let Some(mut pc) = pc() else { return };
+    let old = r"C:\Users\one\AppData\Local\Try App\try.exe";
+    pc.choose(
+        "SAY_GUARD",
+        &format!("An older copy is installed for one.\r\nRESTART:{old}"),
+    );
+    pc.ends("guard", 2);
+    for (options, starts) in [("/UPDATE /R", true), ("/R", false)] {
+        assert_eq!(pc.install(options), 40, "{options}");
+        let log = pc.log();
+        assert!(
+            log.contains(&"ABORT level 40: An older copy is installed for one.".into()),
+            "{log:?}"
+        );
+        assert_eq!(log.contains(&format!("RunAsUser {old}")), starts, "{log:?}");
+        let guard = log.iter().find(|line| line.starts_with("guard ")).unwrap();
+        assert_eq!(guard.ends_with(" --update --restart"), starts, "{guard}");
+        assert!(pc.said("note --dir") && pc.said("refused (level 40)"));
+        assert_eq!(pc.files(), None);
+    }
+}
+
+/// H, K3 and M4: an uninstall goes on when `paddock-setup` can't say what runs, and even without it.
+#[test]
+fn an_uninstall_ends_well_without_an_answer() {
+    let Some(mut pc) = pc() else { return };
+    let fallback = "it is not known what runs (code 5): Restart Manager fallback";
+    let missing = "paddock-setup.exe is missing";
+    for (choice, says, calls) in [
+        (
+            Some(("EXIT_STOP_ALL", "5")),
+            fallback,
+            &["stop-all", "clean-run"][..],
+        ),
+        (Some(("GONE_AFTER", "stop-all")), missing, &["stop-all"]),
+        (None, missing, &[]),
+    ] {
+        pc.chosen.clear();
+        assert_eq!(pc.install(""), 0);
+        match choice {
+            Some((what, value)) => pc.choose(what, value),
+            None => std::fs::remove_file(pc.folder().join("paddock-setup.exe")).unwrap(),
+        }
+        if choice == Some(("GONE_AFTER", "stop-all")) {
+            // It goes while it answers that it doesn't know.
+            pc.ends("stop-all", 5);
+        }
+        pc.uninstall();
+        assert!(pc.said(says), "{says}: {:?}", pc.log());
+        assert_eq!(pc.calls(), calls);
+        pc.is_gone();
+    }
+}
+
+/// M1 to M3: Windows Security takes the tool away. That is never a success.
+#[test]
+fn a_tool_that_disappears_is_no_success() {
+    for (what, after, whole) in [
+        ("GONE_AFTER", "check-dir", false),
+        ("GONE_AFTER", "stop-all", true),
+        ("DROP_AFTER", "clean-run", true),
+    ] {
+        let Some(mut pc) = pc() else { return };
+        pc.choose(what, after);
+        assert_eq!(pc.install(""), 44, "{what} {after}");
+        assert!(pc.said("Windows Security"), "{:?}", pc.log());
+        let calls = pc.calls();
+        if whole {
+            // The app itself is there, and so is its entry in Settings > Apps.
+            let files = pc.files().unwrap();
+            assert!(files.contains("try.exe") && files.contains("uninstall.exe"));
+        }
+        assert_eq!(
+            calls.contains(&"clean-staging".into()),
+            what == "DROP_AFTER",
+            "{calls:?}"
+        );
+        if after == "check-dir" {
+            assert_eq!(calls, ["check-dir"]);
+            assert_eq!(pc.files(), None);
+        }
+        assert_eq!(pc.value(UNINSTALL, "DisplayName").is_some(), whole);
+    }
+}
+
+/// R: Windows knows the same folder by other names, and the uninstaller would later not trust them.
+#[test]
+fn a_folder_in_another_spelling_is_refused() {
+    let Some(pc) = pc() else { return };
+    let folder = pc.folder().display().to_string();
+    let below = format!("{folder}\\deeper");
+    for other in [
+        folder.replace('\\', "/"),
+        below,
+        pc.place("Try App").display().to_string(),
+    ] {
+        assert_eq!(pc.install_into("", &other), 41, "{other}");
+        assert_eq!(pc.files(), None);
+        assert_eq!(pc.value(UNINSTALL, "DisplayName"), None);
+    }
+}
+
+/// U1: somebody reads the uninstaller for a moment, as Windows on Arm does after each start.
+#[test]
+fn a_file_that_is_held_for_a_moment_is_removed() {
+    let Some(pc) = pc() else { return };
+    assert_eq!(pc.install(""), 0);
+    let held = held(&pc.folder().join("uninstall.exe"));
+    pc.forget();
+    let mut asked = pc.program(&pc.folder().join("uninstall.exe"));
+    assert!(asked.arg("/S").status().unwrap().success());
+    wait_until("a first try", || pc.said("NOTE uninstall.exe is held"));
+    drop(held);
+    wait_until("the last step", || pc.said("FINISH_UNINSTALL"));
+    pc.all_ended();
+    assert!(pc.said("outcome=removed-after-retries"), "{:?}", pc.log());
+    assert!(pc.said("open-error-32"), "{:?}", pc.log());
+    pc.is_gone();
+}
+
+/// U3: only the uninstaller stays, with a note, and a new install takes its place.
+#[test]
+fn a_file_that_is_held_too_long_stays_and_is_said() {
+    let Some(pc) = pc() else { return };
+    assert_eq!(pc.install(""), 0);
+    let held = held(&pc.folder().join("uninstall.exe"));
+    pc.uninstall();
+    drop(held);
+    assert!(pc.said("outcome=left-in-place tries=50"), "{:?}", pc.log());
+    assert!(pc.said("--text uninstall.exe could not be removed after 50 tries"));
+    assert_eq!(pc.files(), Some(BTreeSet::from(["uninstall.exe".into()])));
+    assert_eq!(pc.value(UNINSTALL, "DisplayName"), None);
+    assert_eq!(pc.install(""), 0);
+    pc.is_installed();
+    pc.uninstall();
+    pc.is_gone();
+}
+
+/// Opens a file as a virus scanner does: others may read it, and nobody may delete it.
+fn held(path: &Path) -> std::fs::File {
+    const FILE_SHARE_READ: u32 = 1;
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .unwrap()
+}
+
+/// U2.
+#[test]
+fn a_file_of_the_user_stays() {
+    let Some(pc) = pc() else { return };
+    assert_eq!(pc.install(""), 0);
+    for own in ["notes.txt", "legal/mine.txt"] {
+        std::fs::write(pc.folder().join(own), "mine").unwrap();
+    }
+    pc.uninstall();
+    assert!(pc.said("outcome=kept-other-files"), "{:?}", pc.log());
+    let own = ["legal/mine.txt", "notes.txt"].map(String::from);
+    assert_eq!(pc.files(), Some(BTreeSet::from(own)));
+    assert_eq!(pc.value(UNINSTALL, "DisplayName"), None);
+}
+
+/// Whoever got one would have an app that anybody can change.
+#[test]
+fn an_installer_for_a_test_is_never_accepted() {
+    let Some(pc) = pc() else { return };
+    let found = check(&pc.installer, &pc.source()).unwrap();
+    assert!(
+        found.len() == 1 && found[0].what.contains("for a test"),
+        "{found:?}"
+    );
+}

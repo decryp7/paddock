@@ -231,7 +231,6 @@ Section Install
 
   !insertmacro APP_FILES
   SetOutPath "$INSTDIR"
-  !insertmacro PADDOCK_INSTALL_SETUP
   !insertmacro APP_ENTRIES
   !insertmacro TYPES_CHANGED
   !insertmacro SHORTCUT "$MenuFolder\${PRODUCTNAME}.lnk"
@@ -255,6 +254,8 @@ Section Install
   WriteRegDWORD ${PADDOCK_HIVE} "${UNINSTKEY}" "NoModify" 1
   WriteRegDWORD ${PADDOCK_HIVE} "${UNINSTKEY}" "NoRepair" 1
 
+  ; Behind the entry in Settings > Apps: when Windows Security takes the tool away, the app can still be uninstalled.
+  !insertmacro PADDOCK_INSTALL_SETUP
   !insertmacro PADDOCK_CLEAN_RUN_VALUES
   !insertmacro PADDOCK_FINISH_INSTALL
 SectionEnd
