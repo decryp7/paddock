@@ -1,9 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! The installed-software list and the inventory report's wire contract with the UI (ADR 0029 WP-6): the Rust types serialise
-//! into `app/src/app/core/extras.wire.json`; `extras.contract.spec.ts` holds the same values as TypeScript literals typed by
-//! `api.types.ts` and checks they equal this file. To update the file after a deliberate change, run this test with
-//! `DYNO_UPDATE_WIRE_FIXTURE=1` and commit the result together with the TypeScript.
+//! The JSON shape of the installed-software list and the inventory report (ADR 0029 WP-6): the Rust types serialise into `contract/extras.wire.json`.
+//! To update the file after a deliberate change, run this test with
+//! `DYNO_UPDATE_WIRE_FIXTURE=1` and commit the result.
 
 use dyno_core::extras::changes::ChangesQuery;
 use dyno_core::extras::software::{InventoryFormat, SoftwareInventory, SoftwareItem};
@@ -42,7 +41,7 @@ fn sample() -> Value {
 }
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app/src/app/core/extras.wire.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contract/extras.wire.json")
 }
 
 #[test]
@@ -55,7 +54,7 @@ fn the_wire_fixture_matches_the_rust_types() {
     let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("the fixture exists")).unwrap();
     assert_eq!(
         on_disk, now,
-        "run with DYNO_UPDATE_WIRE_FIXTURE=1 and update extras.contract.spec.ts to match"
+        "run with DYNO_UPDATE_WIRE_FIXTURE=1 and commit the file if the change is deliberate"
     );
 }
 

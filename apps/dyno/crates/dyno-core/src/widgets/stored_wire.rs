@@ -1,5 +1,5 @@
 //! How a [`Stored`] layout travels inside `Settings`: as the layout's own JSON in human-readable formats (the settings
-//! file, the webview) and as one JSON string in binary ones (the postcard link between the app and the agent), because
+//! file) and as one JSON string in binary ones (the postcard link between the app and the agent), because
 //! reading a stored layout leniently needs a self-describing value and postcard has none. Use with
 //! `#[serde(with = "...")]`.
 

@@ -941,14 +941,6 @@ canonical = "paddock-setup"
 paths = ["crates/paddock-setup/src/wiring.rs"]
 status = "planned"
 
-  [[mechanism.copy]]
-  paths = ["apps/dyno/app/src-tauri/src/lib.rs"]
-  symbols = ["item:install_with", "item:adopt_handoff"]
-  kind = "wiring"
-  owner = "dyno"
-  delete_by = "dyno-v1.2.0"
-  note = "paddock-updater's tauri adapter cannot depend on paddock-setup (paddock-setup depends on the updater for the signature check), so each app wires it in itself; what can be shared is (paddock_setup::wiring: the contract, the lock, the folder and handoff_for, which builds the hand-off), and what is left of the copy is the adapter lines: install_with's builder calls (ShellElevator, is_administrator, install_scope, installer_lock) and adopt_handoff. Follow-up: a builder step in paddock-setup behind a feature that links the adapter, so an app calls one function; Pitcrew is the third member and takes that route, not a third copy."
-
 # =====================================================================================================================
 # CI kit: job isolation (ADR 0025, ADR 0022 R1; Rust tooling plan RT-1)
 # =====================================================================================================================

@@ -867,7 +867,7 @@ test('a kit app lists the OS legs its old workflow had, keeps its build folder o
     }
     assert.match(read(join(PADDOCK, 'apps', app, 'app', 'angular.json')), /"cache": \{ "enabled": true, "environment": "all" \}/, `${app}: Angular keeps its cache in CI`);
     assert.equal(existsSync(join(WORKFLOWS, `${app}.yml`)), false, `${app}: no copy of the gates beside ci.yml`);
-    for (const copy of ['scripts/release', 'scripts/ci/macos-verify-bundle.sh', 'scripts/commit-lint.mjs', 'scripts/export-diagrams.sh', 'scripts/check-index.mjs']) {
+    for (const copy of ['scripts/release', 'scripts/ci/macos-verify-bundle.sh', 'scripts/commit-lint.mjs', 'scripts/export-diagrams.sh']) {
       assert.equal(existsSync(join(PADDOCK, 'apps', app, copy)), false, `${app}: ${copy} is the kit's (rule 42/43)`);
     }
     assert.equal(existsSync(join(WORKFLOWS, `${app}-release.yml`)), false, `${app}: releases nothing until its GPUI version (roadmap 1706)`);

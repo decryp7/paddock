@@ -750,10 +750,7 @@ fn no_ci_line_runs_a_plain_cargo_test() {
         .as_object_mut()
         .unwrap()
         .values_mut()
-        .find_map(|x| {
-            x.as_array_mut()
-                .filter(|a| a.iter().any(|c| c == "node scripts/check-capabilities.mjs"))
-        })
+        .find_map(|x| x.as_array_mut().filter(|a| a.iter().any(|c| c == "node scripts/check-wording.mjs")))
         .expect("the contract's command list");
     list.push("cargo test --locked -p dyno-agent --test planted".into());
     list.push("cargo test --locked -p dyno-agent --doc".into());

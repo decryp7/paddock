@@ -71,7 +71,7 @@ function tree({ real = false } = {}) {
   cpSync(join(REPO, 'conformance', 'src', 'sidecar', 'sidecar.mjs'), join(dir, 'conformance', 'src', 'sidecar', 'sidecar.mjs'));
   mkdirSync(join(dir, 'conformance', 'src', 'util'), { recursive: true });
   for (const f of ['is-main.mjs', 'is-tag-run.mjs']) cpSync(join(REPO, 'conformance', 'src', 'util', f), join(dir, 'conformance', 'src', 'util', f));
-  writeFileSync(join(tauri, 'tauri.conf.json'), JSON.stringify({ version: '9.9.9' }));
+  writeFileSync(join(app, 'Cargo.toml'), '[workspace]\nmembers = []\n\n[workspace.package]\nedition = "2024"\nversion = "9.9.9"\n\n[workspace.dependencies]\nserde = { version = "1" }\n');
   symlinkSync(NODE_MODULES, join(app, 'app', 'node_modules'));
   mkdirSync(join(app, 'target', 'dist'), { recursive: true });
   for (const n of ['dyno-agent', 'dyno', 'dyno-bench', 'dyno-bench-gpu', 'dyno-helper']) writeFileSync(join(app, 'target', 'dist', n), `built ${n}\n`);

@@ -1,5 +1,5 @@
 import type { TrayAvailability } from './api.types';
-import wire from './tray-host.wire.json';
+import wire from '../../../../contract/tray-host.wire.json';
 
 /**
  * The wire contract of the tray's availability. `tray-host.wire.json` is written by the Rust test

@@ -39,7 +39,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny --workspace check
-(cd ../.. && node --test conformance/test/*.test.mjs)   # the shared scripts: commit lint, latest.json, publish, check-index
+(cd ../.. && node --test conformance/test/*.test.mjs)   # the shared scripts: commit lint, latest.json, publish
 (cd app && npm audit --omit=dev --audit-level=high && npm run lint && npx ng build && npx ng test --watch=false)
 (cd app && PW_PORT=4370 npx playwright install --with-deps chromium webkit && PW_PORT=4370 npx playwright test --project=chromium --project=webkit --workers=1)
 ```

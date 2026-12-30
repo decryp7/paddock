@@ -63,8 +63,7 @@ An app on the kit has no gates workflow of its own and no copy of a kit script. 
 3. **Delete the copies**, after checking each is the kit's (diff it; port any behaviour the copy has and the kit lacks into the kit as a
    parameter or a default, with a test in `conformance/test/`, never keep the copy): `scripts/commit-lint.mjs`
    (`./dev conformance commit-lint`, run by the push gate and by C23 in `ci.yml`'s conformance job), `scripts/export-diagrams.sh`
-   (`diagrams/scripts/export-diagrams.sh`, run from the app folder with an absolute source), `scripts/check-index.mjs`
-   (`conformance/ci/check-index.mjs`, called from `tauri.conf.json`'s `beforeBuildCommand`), and the old workflow.
+   (`diagrams/scripts/export-diagrams.sh`, run from the app folder with an absolute source), and the old workflow.
 4. **Keep what is the app's own**: `sidecar.mjs` (it uses the shared `cargoTargetDir`), bootstrap and verify scripts for the service
    (launchd, systemd, Windows), checks of its own as `checks` entries or small scripts.
 5. **Update the pins**: `conformance/test/ci-actions.test.mjs` (`KIT_APPS`), the app's docs (releasing, development, macos) and its

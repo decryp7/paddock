@@ -40,6 +40,15 @@ Conventional Commits; one semver tag for the whole repo.
   The GPUI version starts from it. The service is unchanged.
 - `Cargo.lock` of Pitcrew loses 267 packages.
 
+### Dyno's window is gone (roadmap 1706)
+
+- The program of the web version is deleted: `main.rs`, the Tauri commands, tray, dialogs, updater plugin and configuration. `dyno-app` is a library with what the window didn't decide by itself: the
+  start (`gate::start`, `agent_start::start`), the link to the agent, the tray's icons and menus as data, start at login, "Quit" and "Quit and stop measuring", AI access and the report of a problem.
+  The GPUI version starts from it. The agent, the command line and the administrator helper are unchanged.
+- `check-shipped.mjs` takes Dyno's shipped programs from the installer's list (`windows/per-machine.json`), and stops at a program of the workspace that is neither there nor named as not shipped. `check-wording.mjs` reads the texts in the app's Rust code
+  too. The check of the capabilities, the one of the release notes and the finished helper scripts are gone.
+- Dyno's test that nothing reads the keychain in a test fails when a folder can't be read; before, it found nothing there and passed.
+
 ### Spotter's window is gone (roadmap 1706)
 
 - The program of the web version is deleted: `main.rs`, the Tauri commands, tray, popup, updater plugin and configuration. `spotter-app` is a library with what the window didn't decide by itself:

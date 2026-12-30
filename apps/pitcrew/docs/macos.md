@@ -33,8 +33,7 @@ Apple Silicon builds an arm64 app; on an Intel Mac it is x86_64. Two things in t
 - **`index.html` must not contain inline `<style>` or `<script>`.** Tauri adds a nonce or hash for each to the CSP, and
   a `style-src` with a nonce makes the webview ignore `'unsafe-inline'`, which blocks the `<style>` elements Angular
   adds at run time: the app then renders without its component styles. `inlineCritical` is therefore `false` in
-  `angular.json`, and the shared `conformance/ci/check-index.mjs` (run by `beforeBuildCommand` after `ng build`) fails the bundle if
-  the built `index.html` has inline elements. The runner Pitcrew installs matches the Mac
+  `angular.json`. The check that failed the bundle over it is gone with the web windows (roadmap 1706). The runner Pitcrew installs matches the Mac
 (`gitea-runner-<v>-darwin-arm64` or `-darwin-amd64`).
 
 ## 2. Install

@@ -3,7 +3,7 @@
 //! ER-14 for the disk map: no test may build the real volume lister or the real access probe, because they read the machine's
 //! mount table, run `diskutil` and probe shares. Only the real agent binaries (`Running::start_os`) do.
 //!
-//! Every Rust file of the agent and of the app's Tauri side is read. A file on the allow-list (exact path from the `dyno` folder)
+//! Every Rust file of the agent and of the app is read. A file on the allow-list (exact path from the `dyno` folder)
 //! may name them in its production code, but its `#[cfg(test)]` part may not; any other file may not name them at all.
 
 use std::path::{Path, PathBuf};
@@ -104,7 +104,7 @@ fn only_the_real_agent_builds_the_real_volume_lister() {
     );
     assert!(
         files.iter().any(|(p, _)| p.starts_with("app/src-tauri/src/")),
-        "the Tauri side is read too"
+        "the app is read too"
     );
     let bad = offenders(&files);
     assert!(bad.is_empty(), "these build the real machine's volume list in test code: {bad:?}");

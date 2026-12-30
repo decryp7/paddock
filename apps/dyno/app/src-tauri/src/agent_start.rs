@@ -1,0 +1,581 @@
+//! The start of Dyno's own part: the shell, the link to the agent and the work that goes on beside them. [`start`] is the one way there;
+//! the window layer hands in its [`Parts`] and keeps [`Started`].
+
+use crate::background;
+use crate::front::Front;
+use crate::gate::StartGate;
+use crate::health::Hub;
+use crate::link::{self, AgentLink, Launcher, WantedKey};
+use crate::login::{self, LoginSystem};
+use crate::service_ops::ServiceOps;
+use crate::shell::{self, Shell, TrayPixels};
+use crate::{logging, quit, VERSION};
+use dyno_agent::paths::Dirs;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// When the work beside the link happens.
+#[derive(Debug, Clone, Copy)]
+pub struct Paces {
+    /// Between two looks at whether a service keeps measuring after Quit (the first is at once).
+    pub words: Duration,
+    /// Between two repeats of the agent's state for a window that opened late.
+    pub status: Duration,
+    /// Before the service's registration is looked at once.
+    pub repair: Duration,
+}
+
+impl Default for Paces {
+    fn default() -> Self {
+        Paces {
+            words: Duration::from_secs(60),
+            status: Duration::from_secs(3),
+            repair: Duration::from_secs(5),
+        }
+    }
+}
+
+/// What the start works with. [`Parts::installed`] fills in what belongs to the installed app.
+pub struct Parts {
+    /// Dyno's data folder.
+    pub dirs: Dirs,
+    /// Starts the app's own agent.
+    pub launcher: Box<dyn Launcher>,
+    /// Which build of the agent this app wants.
+    pub wanted: WantedKey,
+    /// Start at login, as this system does it.
+    pub login: Arc<dyn LoginSystem>,
+    /// The windows.
+    pub front: Arc<dyn Front>,
+    /// Draws the tray.
+    pub pixels: Arc<dyn TrayPixels>,
+    /// The rows on the status bar.
+    pub hub: Hub,
+    /// The app's own jobs.
+    pub jobs: Arc<paddock_jobs::JobRegistry>,
+    /// The time.
+    pub clock: Arc<dyn paddock_jobs::Clock>,
+    /// When the work beside the link happens.
+    pub paces: Paces,
+    /// The folder with `paddock-setup.exe` (Windows, when Dyno is installed).
+    #[cfg(windows)]
+    pub setup_dir: Option<std::path::PathBuf>,
+}
+
+impl Parts {
+    /// The parts of the installed app: the agent beside the program, this system's start at login and the real clock.
+    pub fn installed(
+        dirs: Dirs,
+        front: Arc<dyn Front>,
+        pixels: Arc<dyn TrayPixels>,
+        hub: Hub,
+        jobs: Arc<paddock_jobs::JobRegistry>,
+    ) -> Parts {
+        Parts {
+            launcher: app_launcher(&dirs),
+            dirs,
+            // The version and the build id of the agent file that would be started, read again when that file changes: a rebuild of the
+            // same version is another build, and an app that was updated while it runs uses the new build's agent. It is read on the
+            // link's threads, so it never delays a window.
+            wanted: link::ports::wanted_key_source(VERSION, login::agent_program),
+            login: Arc::new(login::ThisSystem),
+            front,
+            pixels,
+            hub,
+            jobs,
+            clock: Arc::new(paddock_jobs::SystemClock),
+            paces: Paces::default(),
+            #[cfg(windows)]
+            setup_dir: crate::per_machine::install_dir(),
+        }
+    }
+}
+
+/// What runs after [`start`].
+pub struct Started {
+    /// The shell between the agent, the windows and the tray.
+    pub shell: Arc<Shell>,
+    /// The link to the agent.
+    pub link: Arc<AgentLink>,
+    /// The service operations that Quit ends.
+    pub ops: Arc<ServiceOps>,
+    /// Start at login, as this system does it.
+    pub login: Arc<dyn LoginSystem>,
+}
+
+impl Started {
+    /// What "Quit and stop measuring" works on ([`quit::quit_and_stop`]).
+    pub fn stop_steps(&self) -> quit::ThisDyno {
+        quit::ThisDyno {
+            link: self.link.clone(),
+            ops: self.ops.clone(),
+            login: self.login.clone(),
+        }
+    }
+}
+
+/// How the app starts its own agent ([`link::launch_route`]): as a launchd job on macOS, as its child elsewhere.
+pub fn app_launcher(dirs: &Dirs) -> Box<dyn Launcher> {
+    let route = link::launch_route(std::env::consts::OS);
+    logging::info(&format!(
+        "the app starts its own agent {}",
+        match route {
+            link::LaunchRoute::Launchd => "as a launchd job",
+            link::LaunchRoute::Child => "as its child process",
+        }
+    ));
+    match route {
+        #[cfg(target_os = "macos")]
+        link::LaunchRoute::Launchd => Box::new(link::LaunchdLauncher::new(
+            login::agent_program,
+            link::launchd::Setup {
+                plist: dirs.root().join(link::launchd::PLIST_FILE),
+                uid: paddock_service::native::current_uid(),
+                grace: link::driver::END_GRACE,
+                env: link::launchd::agent_env(|k| std::env::var(k).ok()),
+                sys: Box::new(paddock_service::system::RealSystem::new().with_timeout(Duration::from_secs(5))),
+                clock: Arc::new(paddock_jobs::SystemClock),
+            },
+        )),
+        _ => {
+            let _ = dirs;
+            Box::new(link::ProcessLauncher::new(login::agent_program))
+        }
+    }
+}
+
+/// Starts Dyno's own part and returns at once: the shell, the first tray icons, the link (which finds the agent or starts one), and
+/// beside them the words of Quit, the repeated status and one look at the service's registration.
+///
+/// On Linux the window layer calls [`crate::tray_host::start`] after this, because it looks whether the desktop shows the icons that are
+/// made here. Without that call a hidden start on a desktop without a tray stays invisible.
+///
+/// # Errors
+/// The data folder is refused ([`StartGate::open`]; then nothing was read, written or started), or the link's thread could not start.
+pub fn start(parts: Parts) -> std::io::Result<Started> {
+    // The app's start asks the same before it builds anything (`gate::start`). Asked here again, no caller can go around it.
+    if let Err(text) = StartGate::open(&parts.dirs) {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, text));
+    }
+    logging::info(&format!(
+        "Dyno {VERSION} starting (OS {}, {}; UptimeMs {})",
+        dyno_agent::logging::os_version(),
+        dyno_agent::logging::arch(),
+        logging::uptime_ms()
+    ));
+    let ops = Arc::new(ServiceOps::default());
+    let shell = Shell::new(shell::Parts {
+        front: parts.front,
+        pixels: parts.pixels,
+        hub: parts.hub.clone(),
+        jobs: parts.jobs,
+        ops: ops.clone(),
+        login: parts.login.clone(),
+        items: shell::saved_items(&parts.dirs.settings()),
+        clock: parts.clock,
+    });
+    let link = AgentLink::new(parts.dirs, VERSION, shell.clone(), parts.launcher);
+    link.set_wanted_source(parts.wanted);
+    #[cfg(windows)]
+    if let Some(dir) = &parts.setup_dir {
+        crate::health::check_setup_version(&parts.hub, dir);
+    }
+    parts.hub.attach_link(link.clone());
+    // The first run's registration comes before the link starts an agent, on a thread that the link waits for (it may open System
+    // Settings or wait for systemctl, ER-17). So the link finds a service that runs the agent, and starts none of its own beside it.
+    let (first_ops, first_link, first_login) = (ops.clone(), link.clone(), parts.login.clone());
+    link.before_first_launch(Box::new(move || {
+        before_the_first_agent(&first_ops, &first_link, first_login.as_ref())
+    }));
+    link.set_service_probe(parts.login.probe());
+    // Before the link runs, so that no picture comes for an icon that is not there.
+    shell.make_first_icons();
+    link.spawn()?;
+    beside_the_link(&shell, &link, &ops, &parts.login, parts.paces);
+    Ok(Started {
+        shell,
+        link,
+        ops,
+        login: parts.login,
+    })
+}
+
+/// Brings back an agent that was stopped on request ("Quit and stop measuring"), then registers the start at login on a first run.
+fn before_the_first_agent(ops: &ServiceOps, link: &AgentLink, login: &dyn LoginSystem) {
+    // An operation of its own: Quit cancels it and waits for it, and after Quit it does not run. It would register the service again
+    // behind "Quit and stop measuring".
+    let ran = ops.run_tracked(|cancel| {
+        quit::resume_at_start(
+            link.dirs.root(),
+            &|| login.service(Default::default()).state(),
+            login.location(),
+            login.service(cancel).as_mut(),
+        );
+    });
+    if ran.is_none() {
+        logging::info("resume at start: the app is quitting, the stopped service stays stopped");
+    }
+    login::run_first_run(login, ops, link, false);
+}
+
+/// The work beside the link, each part on a thread of its own.
+fn beside_the_link(shell: &Arc<Shell>, link: &Arc<AgentLink>, ops: &Arc<ServiceOps>, login: &Arc<dyn LoginSystem>, paces: Paces) {
+    // Quit says "keeps measuring" while a service runs the agent. The system can take seconds to answer.
+    let (words, probe) = (shell.clone(), login.probe());
+    let look = move || {
+        // Not known: the last words stay, and the probe has logged why.
+        if let Ok(service) = probe() {
+            words.set_keeps_measuring(quit::keeps_measuring(service));
+        }
+    };
+    background::run("dyno-quit-words", move || {
+        look();
+        background::every("dyno-quit-words", paces.words, look);
+    });
+    let status = shell.clone();
+    background::every("dyno-status-beat", paces.status, move || status.replay_status());
+    // Dyno 1.0 left `~/Library/LaunchAgents/Dyno.plist`; the system's own login item replaces it.
+    if cfg!(target_os = "macos") {
+        let login = login.clone();
+        background::run("dyno-login-migration", move || login.migrate_legacy());
+    }
+    // Windows has no repair here (it rewrote the app's logon entry in 1.0.0). The entry that 1.0.0 left is repaired once, with the
+    // switch, when the settings first arrive (`Shell::settings_changed`).
+    if !cfg!(windows) {
+        repair_the_service(link.clone(), ops.clone(), login.clone(), paces.repair);
+    }
+}
+
+/// After an update launchd may refuse the registered agent (a rebuilt app has a new code identity on macOS) or keep the old job. The
+/// registration is replaced once per version and whenever launchd says it is stale (`paddock_service::Manager::on_start`), so measuring
+/// goes on without the user's help.
+fn repair_the_service(link: Arc<AgentLink>, ops: Arc<ServiceOps>, login: Arc<dyn LoginSystem>, after: Duration) {
+    // Quit waits until this is dropped, however the thread ends.
+    let done = ops.track_repair();
+    background::run("dyno-service-repair", move || {
+        let _done = done;
+        std::thread::sleep(after);
+        let Some(cancel) = ops.begin() else {
+            logging::info("the service's registration is not looked at: the app is quitting");
+            return;
+        };
+        match login.service(cancel).repair(Arc::new(move || link.connected())) {
+            Ok(true) => logging::warn("registered the agent service again (a new version, or launchd refused the old registration)"),
+            Ok(false) => {}
+            Err(e) => logging::warn(&format!("the agent service could not be registered again: {e}")),
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::front::fake::FakeFront;
+    use crate::front::Push;
+    use crate::link::machine::Phase;
+    use crate::testrig::{noted, FakeLogin, InProcess};
+    use paddock_testkit::wait::wait_until;
+
+    /// Soon enough for a test, and never while something else is still being looked at.
+    const SOON: Paces = Paces {
+        words: Duration::from_millis(5),
+        status: Duration::from_millis(5),
+        repair: Duration::ZERO,
+    };
+
+    struct Rig {
+        started: Started,
+        front: Arc<FakeFront>,
+        login: FakeLogin,
+        agent: InProcess,
+        pixels: Arc<Words>,
+        _tmp: paddock_testkit::PrivateTemp,
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            self.started.link.quit();
+        }
+    }
+
+    /// A tray that remembers what Quit said, and in which order icons were made and drawn.
+    #[derive(Default)]
+    struct Words(std::sync::Mutex<Vec<bool>>, crate::testrig::Log);
+
+    impl TrayPixels for Words {
+        fn sync_items(&self, specs: &[crate::tray_model::ItemSpec], initial: &[(String, crate::tray_model::Frame)]) -> Result<(), String> {
+            let ids: Vec<_> = specs.iter().map(|s| s.id.as_str()).collect();
+            assert_eq!(
+                ids,
+                initial.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+                "a first picture for each"
+            );
+            crate::testrig::note(&self.1, format!("make {}", ids.join(" ")));
+            Ok(())
+        }
+        fn paint(&self, item: &str, _: &crate::tray_model::Frame) {
+            crate::testrig::note(&self.1, format!("paint {item}"));
+        }
+        fn show_disconnected(&self, _: &[(String, crate::tray_model::Frame)]) {}
+        fn set_power_menu(&self, _: Option<&crate::power_menu::Menu>) {}
+        fn set_wol_menu(&self, _: Option<&crate::wol_menu::Menu>) {}
+        fn set_keeps_measuring(&self, keeps: bool) {
+            self.0.lock().unwrap().push(keeps);
+        }
+    }
+
+    fn jobs() -> Arc<paddock_jobs::JobRegistry> {
+        struct Nobody;
+        impl paddock_jobs::EventSink for Nobody {
+            fn emit(&self, _: &paddock_jobs::JobSnapshot) {}
+        }
+        Arc::new(paddock_jobs::JobRegistry::with_clock(
+            Arc::new(Nobody),
+            Arc::new(paddock_jobs::SystemClock),
+            0,
+        ))
+    }
+
+    /// The parts of a start in `dir`: the agent runs in this process, the login writes down what it was asked.
+    fn parts(dir: &std::path::Path, login: &FakeLogin, front: &Arc<FakeFront>, pixels: &Arc<Words>) -> (Parts, InProcess) {
+        let dirs = Dirs::at(dir.join("data"));
+        let agent = InProcess::new(dirs.clone(), login.log.clone());
+        let parts = Parts {
+            dirs,
+            launcher: Box::new(agent.clone()),
+            wanted: Arc::new(|| VERSION.to_string()),
+            login: Arc::new(login.clone()),
+            front: front.clone(),
+            pixels: pixels.clone(),
+            hub: Hub::default(),
+            jobs: jobs(),
+            clock: Arc::new(paddock_jobs::SystemClock),
+            paces: SOON,
+            #[cfg(windows)]
+            setup_dir: None,
+        };
+        (parts, agent)
+    }
+
+    fn started_with(prepare: impl FnOnce(&std::path::Path), login: impl FnOnce(FakeLogin) -> FakeLogin) -> Rig {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        prepare(&tmp.path().join("data"));
+        let login = login(FakeLogin::new(tmp.path()));
+        let (front, pixels) = (Arc::new(FakeFront::default()), Arc::new(Words::default()));
+        let (parts, agent) = parts(tmp.path(), &login, &front, &pixels);
+        let started = start(parts).unwrap();
+        Rig {
+            started,
+            front,
+            login,
+            agent,
+            pixels,
+            _tmp: tmp,
+        }
+    }
+
+    /// Where `what` stands in the log; the test fails with the whole log when it isn't there.
+    fn at(log: &[String], what: &str) -> usize {
+        log.iter()
+            .position(|l| l == what)
+            .unwrap_or_else(|| panic!("no {what:?} in {log:?}"))
+    }
+
+    #[test]
+    fn a_first_run_registers_the_start_at_login_before_the_app_starts_an_agent_of_its_own() {
+        let rig = started_with(|_| (), |l| l);
+        wait_until("the link is connected", || rig.started.link.connected());
+        let log = noted(&rig.login.log);
+        assert!(at(&log, "first-run service install") < at(&log, "agent launched"), "{log:?}");
+        assert!(rig.agent.runs());
+    }
+
+    /// The saved items are what the settings hold already, so no change makes their icons: the start does, before any picture comes.
+    #[test]
+    fn the_start_makes_the_icons_of_the_saved_items_once_before_the_first_picture() {
+        let rig = started_with(|_| (), |l| l);
+        let saved: Vec<String> = shell::saved_items(&rig.started.link.dirs.settings())
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert!(!saved.is_empty());
+        wait_until("the first picture", || noted(&rig.pixels.1).iter().any(|l| l.starts_with("paint ")));
+        let log = noted(&rig.pixels.1);
+        assert_eq!(log[0], format!("make {}", saved.join(" ")), "{log:?}");
+        assert_eq!(log.iter().filter(|l| l.starts_with("make ")).count(), 1, "{log:?}");
+    }
+
+    /// Quit works on the link, the operations and the login of this start.
+    #[test]
+    fn quit_gets_the_parts_of_this_start() {
+        let rig = started_with(|_| (), |l| l);
+        let steps = rig.started.stop_steps();
+        assert!(Arc::ptr_eq(&steps.link, &rig.started.link) && Arc::ptr_eq(&steps.ops, &rig.started.ops));
+        assert!(Arc::ptr_eq(&steps.login, &rig.started.login));
+    }
+
+    /// The probe is there from the start: an agent that a service runs is waited for, and no second one is started.
+    #[test]
+    fn no_agent_is_started_beside_one_that_a_service_runs() {
+        let rig = started_with(|_| (), |l| l.with_state(true, true));
+        let phase = || rig.started.link.transitions().current().phase.clone();
+        wait_until("the link waits for the service, or has an agent of its own", || {
+            matches!(phase(), Phase::WaitingForService | Phase::Connected { .. })
+        });
+        let log = noted(&rig.login.log);
+        assert_eq!(phase(), Phase::WaitingForService, "{log:?}");
+        assert!(!log.iter().any(|l| l == "agent launched"), "{log:?}");
+    }
+
+    #[test]
+    fn an_agent_that_was_stopped_on_request_comes_back_through_its_service_at_the_next_start() {
+        let rig = started_with(|data| quit::write_marker(data, 5).unwrap(), |l| l.with_state(true, false));
+        wait_until("the service was started again", || {
+            noted(&rig.login.log).iter().any(|l| l == "service resume")
+        });
+        wait_until("the marker is gone", || quit::peek_marker(rig.started.link.dirs.root()).is_none());
+    }
+
+    /// After Quit neither the resume nor the first run registers anything.
+    #[test]
+    fn after_quit_nothing_registers_the_service_again() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let link = crate::testrig::idle_link(tmp.path());
+        quit::write_marker(link.dirs.root(), 5).unwrap();
+        let login = FakeLogin::new(tmp.path()).with_state(true, false);
+        let ops = ServiceOps::default();
+        ops.quit();
+        before_the_first_agent(&ops, &link, &login);
+        assert!(noted(&login.log).is_empty(), "{:?}", noted(&login.log));
+        assert_eq!(
+            quit::peek_marker(link.dirs.root()),
+            Some(5),
+            "the next start brings the service back"
+        );
+    }
+
+    #[test]
+    fn the_words_of_quit_follow_the_service_again_and_again() {
+        let rig = started_with(|_| (), |l| l);
+        let said = |what: bool| move |rig: &Rig| rig.pixels.0.lock().unwrap().last() == Some(&what);
+        wait_until("Quit ends the measuring", || said(false)(&rig));
+        *rig.login.state.lock().unwrap() = Ok(link::ServiceState {
+            installed: true,
+            supervises: true,
+            pending: false,
+        });
+        wait_until("Quit keeps measuring", || said(true)(&rig));
+        *rig.login.state.lock().unwrap() = Err("no answer".into());
+        let before = rig.pixels.0.lock().unwrap().len();
+        let probes = |rig: &Rig| noted(&rig.login.log).iter().filter(|l| *l == "probe").count();
+        let seen = probes(&rig);
+        wait_until("the service was asked a few more times", || probes(&rig) > seen + 3);
+        let said = rig.pixels.0.lock().unwrap().clone();
+        assert!(
+            said[before..].iter().all(|keeps| *keeps),
+            "not known keeps the last words: {said:?}"
+        );
+    }
+
+    #[test]
+    fn a_window_that_opens_late_is_told_how_the_agent_is() {
+        let rig = started_with(|_| (), |l| l);
+        wait_until("the link is connected", || rig.started.link.connected());
+        rig.front.take();
+        rig.front.show_window(true);
+        wait_until("the window hears of the agent", || {
+            rig.front.take().iter().any(|p| matches!(p, Push::Agent(_)))
+        });
+    }
+
+    #[test]
+    fn the_services_registration_is_looked_at_once_and_an_old_login_item_moves_on_macos() {
+        let rig = started_with(|_| (), |l| l);
+        let count = |what: &str| noted(&rig.login.log).iter().filter(|l| *l == what).count();
+        if cfg!(windows) {
+            wait_until("the link is connected", || rig.started.link.connected());
+        } else {
+            // conformance: ordered — join_repair is a wait of its own, with its own end
+            wait_until("the registration was looked at", || count("service repair") == 1);
+            assert!(
+                rig.started.ops.join_repair(Duration::from_secs(30)),
+                "and Quit has nothing to wait for"
+            );
+        }
+        assert_eq!(count("service repair"), usize::from(!cfg!(windows)));
+        if cfg!(target_os = "macos") {
+            wait_until("the old item was moved", || count("migrate legacy") == 1);
+        } else {
+            assert_eq!(count("migrate legacy"), 0);
+        }
+    }
+
+    #[test]
+    fn a_repair_that_comes_after_quit_does_nothing_and_quit_does_not_wait_for_it() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let (login, ops) = (FakeLogin::new(tmp.path()), Arc::new(ServiceOps::default()));
+        ops.quit();
+        repair_the_service(
+            crate::testrig::idle_link(tmp.path()),
+            ops.clone(),
+            Arc::new(login.clone()),
+            Duration::ZERO,
+        );
+        assert!(ops.join_repair(Duration::from_secs(30)));
+        assert!(noted(&login.log).is_empty());
+    }
+
+    /// Retry on the status bar reaches this start's link. On Windows the bar also says that `paddock-setup.exe` is missing.
+    #[test]
+    fn the_status_bar_is_given_the_link() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let login = FakeLogin::new(tmp.path());
+        let (parts, _agent) = parts(tmp.path(), &login, &Arc::default(), &Arc::default());
+        #[cfg(windows)]
+        let parts = Parts {
+            setup_dir: Some(tmp.path().to_path_buf()),
+            ..parts
+        };
+        let hub = parts.hub.clone();
+        let health = paddock_health::Health::new(hub.services(), Box::new(|_, _| ())).unwrap();
+        hub.attach_health(health.clone());
+        let started = start(parts).unwrap();
+        assert_eq!(health.is_in_outage(crate::health::SETUP), cfg!(windows));
+        wait_until("the link is connected", || started.link.connected());
+        health.down(
+            crate::health::AGENT,
+            paddock_health::Cause::new("x"),
+            Some(paddock_health::RepairAction::Retry),
+        );
+        health.repair(crate::health::AGENT).unwrap();
+        wait_until("the retry ends the outage", || !health.is_in_outage(crate::health::AGENT));
+        started.link.quit();
+    }
+
+    /// Nothing is built for a refused folder: no settings are read, nothing is written, registered or started.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_data_folder_starts_no_link_and_writes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let open = tmp.path().join("data");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        std::fs::write(open.join("settings.json"), b"{}").unwrap();
+        let before = std::fs::read_dir(&open).unwrap().count();
+        let login = FakeLogin::new(tmp.path());
+        let (parts, _agent) = parts(tmp.path(), &login, &Arc::default(), &Arc::default());
+        let e = start(parts).err().expect("refused");
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(e.to_string().contains("did not start"), "{e}");
+        assert_eq!(std::fs::read_dir(&open).unwrap().count(), before, "nothing was written");
+        assert!(noted(&login.log).is_empty(), "nothing was asked, registered or started");
+    }
+
+    #[test]
+    fn the_paces_are_the_ones_dyno_always_had() {
+        let p = Paces::default();
+        assert_eq!((p.words, p.status, p.repair).0, Duration::from_secs(60));
+        assert_eq!((p.status, p.repair), (Duration::from_secs(3), Duration::from_secs(5)));
+    }
+}

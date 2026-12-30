@@ -525,7 +525,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
                 "sh",
                 &["apps/dyno/scripts/regen-wire-fixtures.sh"],
                 1,
-                "update the *.contract.spec.ts the script names and commit the regenerated *.wire.json with it".into(),
+                "read the change of each *.wire.json, then commit the files with the types that changed them".into(),
             )
         }));
     } else {

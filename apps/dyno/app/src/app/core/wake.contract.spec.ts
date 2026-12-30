@@ -1,5 +1,5 @@
 import type { WakeInput, WakeRepeat, WakeSchedule, WakesView } from './api.types';
-import wire from './wake.wire.json';
+import wire from '../../../../contract/wake.wire.json';
 
 /**
  * The wire contract of scheduled wake. `wake.wire.json` is written by the Rust test `tests/wire/wake.rs` from the engine's own types;

@@ -7,7 +7,7 @@
 use super::text::{TextRaster, TextStyle};
 use tiny_skia::{BlendMode, Color, FillRule, Mask, Paint, PathBuilder, Pixmap, PremultipliedColorU8, Rect, Stroke, Transform};
 
-/// Image height in points (tray-icon sets every status-item image to 18 pt).
+/// Image height in points (a status item shows every image at 18 pt).
 pub const HEIGHT: f32 = 18.0;
 /// Baseline of one-line text, points below the image top: 13 pt caps centred on the 24 pt bar like the clock's.
 pub const BASELINE: f32 = 13.5;

@@ -1,9 +1,14 @@
 # Dyno on Linux: build, install, verify
 
-Dyno targets desktop Linux with systemd (x86-64 and ARM64): GNOME, KDE and others with WebKitGTK 4.1. It is a first-class
+Dyno targets desktop Linux with systemd (x86-64 and ARM64): GNOME, KDE and others. It is a first-class
 platform next to Windows and macOS.
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
+> source; the agent and the command line build and run. What this page says about the app is for the released version (1.1.0).
+
 ## 1. Build
+
+The agent and the command line, from this source: `cargo build -p dyno-agent -p dyno-cli`. The app, from the source of tag `dyno-v1.1.0`:
 
 ```sh
 sudo apt-get install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf file xdg-utils
@@ -11,7 +16,7 @@ cd app && npm ci
 npx tauri build --bundles deb,appimage -- --profile dist
 ```
 
-The `.deb` depends on `libwebkit2gtk-4.1-0`, `libgtk-3-0` and `libayatana-appindicator3-1`. The AppImage bundler needs FUSE or
+The `.deb` of the web version depends on `libwebkit2gtk-4.1-0`, `libgtk-3-0` and `libayatana-appindicator3-1`. The AppImage bundler needs FUSE or
 `APPIMAGE_EXTRACT_AND_RUN=1` (CI sets it).
 
 ## 2. Install

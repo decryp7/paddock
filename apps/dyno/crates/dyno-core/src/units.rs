@@ -17,10 +17,9 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
-/// Storage sizes (disks, volumes, files) in decimal steps like Finder and the disk makers, written exactly as the UI's
-/// `formatStorage` writes them from 1,000 bytes up: one decimal below 10 ("1.5 KB"), none from 10 ("995 GB"), a trailing ".0"
-/// dropped ("4 TB"), and a value that would round to 1,000 moves to the next unit ("999.9 KB" is "1 MB"). One case table,
-/// `ui/projects/paddock-ui/format/src/storage-cases.json`, is read by both tests. Under 1,000 it is "N B" (the UI says "N bytes").
+/// Storage sizes (disks, volumes, files) in decimal steps like Finder and the disk makers, one decimal below 10 ("1.5 KB"), none from 10 ("995 GB"), a trailing ".0"
+/// dropped ("4 TB"), and a value that would round to 1,000 moves to the next unit ("999.9 KB" is "1 MB"). The agreed
+/// texts stand in `contract/storage-cases.json`. Under 1,000 it is "N B".
 /// Memory and transfer use [`bytes`].
 pub fn storage(n: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -80,12 +79,10 @@ mod tests {
         );
     }
 
-    /// The same table the UI's formatStorage spec reads: the two never disagree.
+    /// How a size is written, as a table of its own: the window and the engine write a size the same way.
     #[test]
-    fn storage_writes_what_the_ui_writes() {
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../ui/projects/paddock-ui/format/src/storage-cases.json");
-        let table: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    fn storage_writes_the_agreed_texts() {
+        let table: serde_json::Value = serde_json::from_str(include_str!("../../../contract/storage-cases.json")).unwrap();
         let cases = table["cases"].as_array().unwrap();
         assert!(cases.len() >= 10);
         for c in cases {

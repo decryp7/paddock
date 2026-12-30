@@ -195,7 +195,7 @@ fn the_process_environment_is_readable() {
 
 /// A placeholder is listed in `cargo:rerun-if-changed`. Cargo reruns a build script whose listed file is newer than the run's start,
 /// and a placeholder the script itself created during that run always is, so the next cargo call (the check after a build step in
-/// `./dev gen check`: Dyno's `ts-dyno-shell`) rebuilt the crate once for nothing. It is created with the oldest modification time:
+/// `./dev gen check`: Dyno's list of command names) rebuilt the crate once for nothing. It is created with the oldest modification time:
 /// a sidecar that becomes real is written later and still counts as changed.
 #[test]
 fn a_placeholder_never_looks_newer_than_the_build_script_run_that_made_it() {
