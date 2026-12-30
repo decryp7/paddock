@@ -87,8 +87,8 @@ pub fn parse_link(text: &str, schemes: &[&str]) -> Option<DeepLink> {
 /// Something that the app was asked to open and can't.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotOpened {
-    /// The last part of its path or address, for the person. A name or password in the address isn't in it.
-    pub name: String,
+    /// The last part of its path or address, for the person. None: it has none, or it may hold a part of a password.
+    pub name: Option<String>,
     pub why: WhyNot,
 }
 
@@ -98,6 +98,8 @@ pub enum WhyNot {
     Elsewhere,
     /// Its address isn't one, for this reason.
     Damaged(&'static str),
+    /// It begins like a link of the app's own and is none.
+    NoLink,
     /// Nothing is there.
     Missing,
     /// Whether it is there can't be found out.
@@ -108,7 +110,7 @@ pub enum WhyNot {
 
 impl NotOpened {
     /// The log gets the reason, never the name.
-    fn new(name: String, why: WhyNot) -> Self {
+    fn new(name: Option<String>, why: WhyNot) -> Self {
         log::warn!("Something that the app was opened with is left out: {why:?}");
         Self { name, why }
     }
@@ -116,7 +118,7 @@ impl NotOpened {
 
 /// The path in the address of a file (`file:///home/x/my%20notes.md`), as file managers on Linux and macOS write it. `None`: the text is no
 /// address. One that can't be opened says why; nothing is guessed. Bytes that are no UTF-8 stay as they are. Links of the app's own
-/// `schemes` are [`parse_link`]'s, which comes first: here they are damaged.
+/// `schemes` are [`parse_link`]'s, which comes first: here they are [`WhyNot::NoLink`].
 pub fn parse_address(text: &str, schemes: &[&str]) -> Option<Result<PathBuf, NotOpened>> {
     let (scheme, rest) = text.split_once(':')?;
     let path = if scheme.eq_ignore_ascii_case("file") && rest.starts_with('/') {
@@ -124,7 +126,7 @@ pub fn parse_address(text: &str, schemes: &[&str]) -> Option<Result<PathBuf, Not
     } else if is_scheme(scheme) && rest.starts_with("//") {
         let own = schemes.contains(&scheme.to_ascii_lowercase().as_str());
         Err(if own {
-            WhyNot::Damaged("it is no link of the app")
+            WhyNot::NoLink
         } else {
             WhyNot::Elsewhere
         })
@@ -168,24 +170,28 @@ fn file_path(text: &str) -> Result<PathBuf, WhyNot> {
 }
 
 /// The last part of an address, from behind its scheme. It may be damaged.
-fn name_in(address: &str) -> String {
-    let place = address.split(['?', '#']).next().unwrap_or_default();
-    let (host, path) = match place.strip_prefix("//") {
-        Some(rest) => rest.split_once('/').unwrap_or((rest, "")),
-        None => ("", place),
+fn name_in(address: &str) -> Option<String> {
+    let (host, path) = match address.strip_prefix("//") {
+        Some(rest) => rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len())),
+        None => ("", address),
     };
-    let last = path.trim_end_matches('/').rsplit('/').next();
-    let Some(last) = last.filter(|l| !l.is_empty()) else {
+    // A password that isn't written as `%..` may hold a sign that ends the host: `smb://me:pa/ss@nas`.
+    if host.contains(':') && path.contains('@') {
+        return None;
+    }
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let Some(last) = path.rsplit('/').find(|part| !part.is_empty()) else {
         // Without the name and password of whoever may open it.
-        return host.rsplit('@').next().unwrap_or_default().to_owned();
+        let host = host.rsplit('@').next().unwrap_or_default();
+        return (!host.is_empty()).then(|| host.to_owned());
     };
     // `Url` decodes it. Windows takes no path without a drive.
-    url::Url::parse(&format!("file:///C:/{last}"))
-        .ok()
-        .and_then(|url| url.to_file_path().ok())
-        .as_deref()
-        .and_then(Path::file_name)
-        .map_or_else(|| last.to_owned(), |n| n.to_string_lossy().into_owned())
+    let decoded = url::Url::parse(&format!("file:///C:/{last}")).map(|url| url.to_file_path());
+    match decoded {
+        Ok(Ok(path)) => name_of(&path),
+        // conformance: dropped-error — a damaged name is shown as it was written; the caller says why the address is refused
+        Ok(Err(())) | Err(_) => Some(last.to_owned()),
+    }
 }
 
 /// What a command line asks for.
@@ -213,15 +219,19 @@ impl LaunchArgs {
                 self.links.push(link);
             } else {
                 let name = name_in(link.url.split_once(':').unwrap_or_default().1);
-                self.not_opened.push(NotOpened::new(name, WhyNot::TooMany));
+                self.not_opened.push(NotOpened {
+                    name,
+                    why: WhyNot::TooMany,
+                });
             }
             return;
         }
         match parse_address(arg, schemes).unwrap_or_else(|| Ok(resolve(arg, cwd))) {
             Ok(path) if self.paths.len() < MAX_PATHS => self.paths.push(path),
-            Ok(path) => self
-                .not_opened
-                .push(NotOpened::new(name_of(&path), WhyNot::TooMany)),
+            Ok(path) => self.not_opened.push(NotOpened {
+                name: name_of(&path),
+                why: WhyNot::TooMany,
+            }),
             Err(not) => self.not_opened.push(not),
         }
     }
@@ -247,6 +257,16 @@ pub fn parse_args<I: IntoIterator<Item = String>>(
             a if a.starts_with('-') => {}
             a => out.take(a, cwd, schemes),
         }
+    }
+    let many = out
+        .not_opened
+        .iter()
+        .filter(|n| n.why == WhyNot::TooMany)
+        .count();
+    if many > 0 {
+        log::warn!(
+            "{many} files and links that the app was opened with are left out: too many at once"
+        );
     }
     out
 }
@@ -284,9 +304,9 @@ pub fn real(paths: &[PathBuf]) -> impl Iterator<Item = Result<PathBuf, NotOpened
     })
 }
 
-fn name_of(path: &Path) -> String {
+fn name_of(path: &Path) -> Option<String> {
     let name = path.file_name().unwrap_or(path.as_os_str());
-    name.to_string_lossy().into_owned()
+    Some(name.to_string_lossy().into_owned())
 }
 
 /// The paths of [`real`] that are there, as text for the wire. A name that is no UTF-8 isn't kept whole.
@@ -530,9 +550,9 @@ mod tests {
 
     #[test]
     fn the_address_of_a_file_is_its_path() {
-        let folder = std::env::temp_dir();
+        let folder = paddock_testkit::tempdir();
         for name in ["my notes.md", "100%.md", "a#b?c.md", "\u{fc}ber.md"] {
-            let path = folder.join(name);
+            let path = folder.path().join(name);
             let address = url::Url::from_file_path(&path).unwrap().to_string();
             assert_ne!(address, format!("file://{}", path.display()), "{name}");
             let here = address.replace("file:///", "file://localhost/");
@@ -571,31 +591,37 @@ mod tests {
     }
 
     fn not(name: &str, why: WhyNot) -> NotOpened {
-        let name = name.to_owned();
+        let name = (!name.is_empty()).then(|| name.to_owned());
         NotOpened { name, why }
     }
 
     #[test]
     fn an_address_that_names_no_file_here_is_refused_and_opens_nothing() {
         use WhyNot::{Damaged, Elsewhere};
+        let folder = paddock_testkit::tempdir();
         let own = |rest: &str| {
-            let path = std::env::temp_dir().join("a");
+            let path = folder.path().join("a");
             format!("{}{rest}", url::Url::from_file_path(path).unwrap())
         };
         let more = Damaged("it has more than a path");
         let character = Damaged("it holds a character that an address can't have");
-        let link = Damaged("it is no link of the app");
         for (bad, name, why) in [
             ("file://server/x.md", "x.md", Elsewhere),
             (
-                "smb://me:secret@nas/share/my%20n@tes.md",
-                "my n@tes.md",
+                "smb://me:secret@nas/share/my%20notes.md",
+                "my notes.md",
                 Elsewhere,
             ),
             ("SFTP://nas/films/", "films", Elsewhere),
             ("https://me:secret@example.com", "example.com", Elsewhere),
             ("file://[x", "[x", Damaged("it can't be read")),
-            ("pitwall://me:secret@host/", "host", link),
+            ("pitwall://me:secret@host/", "host", WhyNot::NoLink),
+            // Where a password may reach into what follows, nothing of the address is shown.
+            ("https://me:pa#ss@example.com", "", Elsewhere),
+            ("smb://me:pa/ss@nas", "", Elsewhere),
+            ("smb://me:pa?ss@nas/a.md", "", Elsewhere),
+            ("smb:///", "", Elsewhere),
+            ("smb://nas/a@b.md", "a@b.md", Elsewhere),
             (&own("?b"), "a", more),
             (&own("#b"), "a", more),
             (&own("%00"), "a\0", Damaged("its path holds a zero byte")),

@@ -23,12 +23,14 @@ pub(crate) fn tell(not: &[NotOpened], cx: &mut App) {
 fn message(not: &[NotOpened]) -> Option<(String, String)> {
     let title = match not {
         [] => return None,
-        [one] => t("open-not-one").replace("{name}", &short(&one.name)),
+        [NotOpened { name: Some(name), .. }] => t("open-not-one").replace("{name}", &short(name)),
+        [_] => t("open-not-one-nameless").to_string(),
         many => t("open-not-some").replace("{count}", &many.len().to_string()),
     };
+    let nameless = t("open-not-nameless");
     let mut kinds: Vec<(SharedString, Vec<&str>)> = Vec::new();
     for NotOpened { name, why } in not {
-        let words = words(*why);
+        let (words, name) = (words(*why), name.as_deref().unwrap_or(&nameless));
         match kinds.iter_mut().find(|(of, _)| *of == words) {
             Some((_, names)) => names.push(name),
             None => kinds.push((words, vec![name])),
@@ -42,6 +44,7 @@ fn words(why: WhyNot) -> SharedString {
     match why {
         WhyNot::Elsewhere => t("open-not-elsewhere"),
         WhyNot::Damaged(_) => t("open-not-damaged"),
+        WhyNot::NoLink => t("open-not-link"),
         WhyNot::Missing => t("open-not-found"),
         WhyNot::Unreachable => t("open-not-read"),
         WhyNot::TooMany => t("open-not-many"),
@@ -72,13 +75,18 @@ mod tests {
 
     #[test]
     fn the_message_names_the_files_and_says_what_helps() {
-        use WhyNot::{Damaged, Elsewhere, Missing, TooMany, Unreachable};
+        use WhyNot::{Damaged, Elsewhere, Missing, NoLink, TooMany, Unreachable};
         let long = "a".repeat(41);
-        let cases: [(Files, &str, &str); 5] = [
+        let cases: [(Files, &str, &str); 6] = [
             (
                 &[("film.mp4", Elsewhere)],
                 "\u{201c}film.mp4\u{201d} can't be opened",
-                "film.mp4: not on this computer. Open files like this from a folder that is mounted here, or copy them here first.",
+                "film.mp4: can't be opened from there. Open files like this from a folder that is mounted here, or copy them here first.",
+            ),
+            (
+                &[("", NoLink)],
+                "An address can't be opened",
+                "an address: this link is damaged. Copy it again from where it stands.",
             ),
             (
                 &[("a", Damaged("x")), ("b", Missing), ("c", Damaged("y"))],
@@ -105,7 +113,7 @@ mod tests {
         ];
         for (not, title, body) in cases {
             let one = |(name, why): &(&str, WhyNot)| NotOpened {
-                name: (*name).to_owned(),
+                name: (!name.is_empty()).then(|| (*name).to_owned()),
                 why: *why,
             };
             let not: Vec<NotOpened> = not.iter().map(one).collect();

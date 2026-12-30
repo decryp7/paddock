@@ -528,6 +528,7 @@ impl Render for Failed {
 #[expect(clippy::unwrap_used, reason = "a test ends at its first fault")]
 mod tests {
     use super::*;
+    use paddock_window::launch::WhyNot;
 
     /// Over ssh, for example. The next start at the screen must still ask how to go on after a fault.
     #[test]
@@ -586,6 +587,8 @@ mod tests {
         assert_eq!(open.what.paths.len(), 1);
         let links: Vec<_> = open.what.links.iter().map(|l| (l.host.as_str(), l.path.as_str())).collect();
         assert_eq!(links, [("open", "/llama")]);
+        let not: Vec<_> = open.not_opened.iter().map(|n| (n.name.as_deref(), n.why)).collect();
+        assert_eq!(not, [(Some("example.com"), WhyNot::Elsewhere), (Some("gone.md"), WhyNot::Missing)]);
         assert!(!open.new_window && !open.hidden);
     }
 }

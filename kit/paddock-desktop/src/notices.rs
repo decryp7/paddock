@@ -186,7 +186,7 @@ fn store_now(cx: &mut App) {
 /// Shows a message, or counts it when one of its cause is there. A quiet one is only kept.
 pub fn post(new: NewNotice, cx: &mut App) {
     if !cx.has_global::<Notices>() {
-        return log::error!("a message was posted before `notices::start`: {}", new.title);
+        return log::error!("a message was posted before `notices::start`: {}", new.cause);
     }
     let (seen, quiet) = (is_seen(cx), new.quiet);
     let notices = cx.global_mut::<Notices>();
