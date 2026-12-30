@@ -924,6 +924,8 @@ mod tests {
         for not in [
             "test(/^part::/)",
             "test(/^gone::/) | test(/^part::/)",
+            // The `x` may be left out, and `part::t` may run.
+            "test(/^gone::/) | test(/^partx?::/)",
             // Not one that this reads, or no test that the code names.
             "test(gone::tests)",
             "test(/gone::/)",

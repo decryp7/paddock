@@ -1,5 +1,6 @@
 // ci-runs-reader: tests the page's answer about main, over the fake runs API
 use super::*;
+use crate::ci_runs::board::{Mains, Readable};
 use crate::ci_runs::replay::dir_of;
 use crate::ci_runs::testutil::Fake;
 use serde_json::{Value, json};
@@ -650,12 +651,6 @@ fn a_list_of_reports_that_is_not_whole_is_not_known() {
     let second = format!("{REPORTS}2");
     // One came in while the pages were read, and moved the others on.
     assert_eq!(with(&|f| f.json(&second, page(1..=11))).unwrap().state, MainState::Green);
-    let no_run = || {
-        let mut r = good.clone();
-        r["id"] = json!(1);
-        r["target_url"] = json!("https://elsewhere.invalid/build/7");
-        json!([r])
-    };
     for (why, change) in [
         (
             "holds 59 of 60",
@@ -664,7 +659,6 @@ fn a_list_of_reports_that_is_not_whole_is_not_known() {
         ("the server gave no list", Box::new(|f| f.json(&second, json!({})))),
         ("the server gave no list", Box::new(|f| f.remove_json(&second))),
         ("error: 403", Box::new(|f| f.error(&second, REFUSED))),
-        ("names no run", Box::new(|f| f.json(&second, no_run()))),
         (
             "more than 20 pages",
             Box::new(|f| (3..=21).for_each(|n| f.json(&format!("{REPORTS}{n}"), page(1..=1)))),
@@ -672,6 +666,36 @@ fn a_list_of_reports_that_is_not_whole_is_not_known() {
     ] {
         let said = with(&*change).unwrap_err();
         assert!(said.contains(why), "{said}");
+    }
+}
+
+/// Only a page of this repository becomes a link.
+#[test]
+fn a_report_that_names_no_run_of_this_repository_is_not_known() {
+    let files = [("check.yml", "name: check\non: push\njobs:\n  tides: {}\n")];
+    let of = |page: &str| {
+        let mut r = report(1, "check / tides (push)", "success", "Successful in 6s");
+        r["target_url"] = json!(page);
+        main_state(&mut client(&mut elsewhere(&[r], &files)), AT, Judged::ByReports)
+    };
+    for good in [
+        "/example/tides/actions/runs/9/jobs/2",
+        "https://gitea.invalid/Example/tides/actions/runs/9/jobs/2",
+    ] {
+        let run = of(good).unwrap().run.unwrap();
+        assert_eq!(run.address, format!("{AT}/actions/runs/9/jobs/2"), "{good}");
+    }
+    for bad in [
+        "/other/tides/actions/runs/9/jobs/2",
+        "https://elsewhere.invalid/example/tides/actions/runs/9/jobs/2",
+        "https://elsewhere.invalid/build/7",
+        "/example/tides/actions/runs/9",
+        "/example/tides/actions/runs/9\"onclick=/jobs/2",
+        "/example/tides/actions/runs/9/jobs/2?x=1",
+        "",
+    ] {
+        let said = of(bad).unwrap_err();
+        assert!(said.contains("names no run of this repository"), "{bad}: {said}");
     }
 }
 
@@ -695,17 +719,32 @@ fn a_job_whose_name_is_made_at_run_time_leaves_main_not_known() {
     assert_eq!(said, "it has no folder of workflows");
 }
 
-/// The page shows a reason as it is.
+/// The page shows a reason as it is, and each repository is read by what the job may ask of it.
 #[test]
-fn a_person_reads_no_answer_of_curl() {
-    let mut f = elsewhere(&[], &[]);
-    let mut http = crate::ci_runs::board::Readable(&mut f);
-    let mut client = Client::new(&mut http, "https://gitea.invalid", "example/tides", "t");
-    let said = main_state(&mut client, AT, Judged::ByWorkflows { own: None }).unwrap_err();
+fn the_board_s_repositories_are_read_as_the_job_may_and_no_reason_is_an_answer_of_curl() {
+    let mut f = elsewhere(
+        &[report(1, "check / tides (push)", "success", "Successful in 1s")],
+        &[("check.yml", "name: check\non: push\njobs:\n  tides: {}\n")],
+    );
+    let also = ["example/tides".to_string()];
+    let mains = Mains {
+        project: "example/lamps",
+        lands: Judged::ByWorkflows { own: None },
+        roadmap: "example/tides",
+        own_run: None,
+        also: &also,
+    };
+    let read = mains.read(&mut f, "https://gitea.invalid", "t");
+    let names: Vec<&str> = read.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["example/lamps", "example/tides", "example/tides"]);
     assert_eq!(
-        said,
+        read[1].main.as_ref().unwrap_err(),
         "the server does not let this job read it; the log of the job that made this page says why"
     );
+    assert_eq!(read[2].main.as_ref().unwrap().state, MainState::Green);
     // The readers still know an answer that says there is none.
-    assert_eq!(client.run(9), Ok(None));
+    assert_eq!(
+        Client::new(&mut Readable(&mut f), "https://gitea.invalid", "example/tides", "t").run(9),
+        Ok(None)
+    );
 }

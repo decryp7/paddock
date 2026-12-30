@@ -324,23 +324,25 @@ fn each_version_of_the_rules_is_read_once_and_one_that_is_gone_is_not_known() {
             Ok(if texts { "0123 missing\n".into() } else { out })
         }
     }
+    // Here all texts are gone, and the next guard refuses too. So only the words tell that the first one stood.
     let why = taken_numbers(&Loses, clone.path()).unwrap_err();
     assert!(why.contains("gave no text") && why.contains("not known"), "{why}");
 
     let version = |of: &str| {
         let id = paddock_dev::git_env::git()
             .current_dir(origin.path())
-            .args(["rev-parse", &format!("{of}:{RULES_FILE}")])
+            .args(["rev-parse", &of])
             .output()
             .unwrap();
         String::from_utf8(id.stdout).unwrap().trim().to_string()
     };
-    // The clone got few objects, so each has a file of its own.
-    let id = version("other");
-    let object = clone.path().join(".git/objects").join(&id[..2]).join(&id[2..]);
-    std::fs::remove_file(&object).unwrap();
-    let why = taken_numbers(&asked, clone.path()).unwrap_err();
-    assert!(why.contains(RULES_FILE) && why.contains("not known"), "{why}");
+    // The clone got few objects, so each has a file of its own. First the text of a version goes, then the folder that names it.
+    for lost in [version(&format!("other:{RULES_FILE}")), version("other:docs")] {
+        let object = clone.path().join(".git/objects").join(&lost[..2]).join(&lost[2..]);
+        std::fs::remove_file(&object).unwrap();
+        let why = taken_numbers(&asked, clone.path()).unwrap_err();
+        assert!(why.contains(RULES_FILE) && why.contains("not known"), "{why}");
+    }
 }
 
 #[test]

@@ -8,10 +8,10 @@ use paddock_testkit::git_fixture::{REPO_CONFIG, copy_tree, template};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-/// A value in the shape of a token, built from parts so that no file of this repository holds one.
 /// How the page says that three files had conflicts.
 const CONFLICTS: &str = "<dt>Files with conflicts</dt><dd>3</dd>";
 
+/// A value in the shape of a token, built from parts so that no file of this repository holds one.
 fn planted() -> String {
     ["glpat", "-abcdefghijklmnopqrst"].concat()
 }
@@ -272,7 +272,11 @@ fn a_job_does_not_say_none_of_what_only_the_working_machine_knows() {
     assert_eq!(sight.lines_with(&["a".into()], &[]).unwrap_err(), why);
     assert_eq!(sight.record("notes", "1").unwrap_err(), why);
     let (records, unread) = sight.records(&["notes".into(), "gone".into()]);
-    assert_eq!((records.len(), records[0].file.as_str(), unread.len()), (1, "notes/1.md", 1));
+    assert_eq!((records.len(), records[0].file.as_str()), (1, "notes/1.md"));
+    assert_eq!(
+        unread,
+        ["a decision record could not be read; the log of the job that made this page says why"]
+    );
     let board = made(&at, &Secrets::default());
     let page = board.to_send().unwrap();
     assert!(page.contains(&format!("what landed since the entries were last written ({why})")));

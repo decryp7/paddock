@@ -522,13 +522,18 @@ pub struct Report {
     pub at: String,
 }
 
-fn report_of(r: &Value) -> Result<Report, String> {
+/// One report to a commit of the repository `repo` on `server`.
+fn report_of(r: &Value, server: &str, repo: &str) -> Result<Report, String> {
     let text = |key: &str| r[key].as_str().ok_or("a report of a check cannot be read");
     let name = text("context")?;
     let page = text("target_url")?;
-    let numbers = page.split_once("/actions/runs/").and_then(|(_, p)| p.split_once("/jobs/"));
+    let (of, numbers) = page.split_once("/actions/runs/").unwrap_or_default();
+    let of = of.strip_prefix(server.trim_end_matches('/')).unwrap_or(of).strip_prefix('/');
+    let numbers = numbers
+        .split_once("/jobs/")
+        .filter(|_| of.is_some_and(|of| of.eq_ignore_ascii_case(repo)));
     let numbers = numbers.and_then(|(run, job)| Some((run.parse().ok()?, job.parse().ok()?)));
-    let (run, job) = numbers.ok_or_else(|| format!("the report of {name} names no run of this server: {}", truncate(page, 200)))?;
+    let (run, job) = numbers.ok_or_else(|| format!("the report of {name} names no run of this repository: {}", truncate(page, 200)))?;
     Ok(Report {
         name: name.to_string(),
         state: text("status")?.to_string(),
@@ -702,7 +707,10 @@ impl<'a> Client<'a> {
                 break;
             }
             for r in listed {
-                all.insert(r["id"].as_u64().ok_or("a report of a check has no number")?, report_of(r)?);
+                all.insert(
+                    r["id"].as_u64().ok_or("a report of a check has no number")?,
+                    report_of(r, &self.server, &self.repo)?,
+                );
             }
         }
         // The server numbers the reports to a commit from 1 on.

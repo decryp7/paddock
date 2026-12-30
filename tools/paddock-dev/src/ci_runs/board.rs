@@ -4,7 +4,7 @@
 //! text of the roadmap that was not searched ([`Texts::cleared`]); the project's records are its own. Each text goes through the mask as well: that one knows the values of this process.
 
 use super::client::Client;
-use crate::ci_runs::main_state::address;
+use crate::ci_runs::main_state::{Judged, address, main_state};
 use crate::http::Http;
 use crate::roadmap::{self as own, CiSight, in_words};
 use crate::secrets::{Found, in_texts};
@@ -57,6 +57,36 @@ impl Http for Readable<'_> {
     }
     fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
         Self::told(self.0.get_bytes(url, token, max_bytes))
+    }
+}
+
+/// The repositories whose main branch stands on the first lines of the page.
+pub struct Mains<'a> {
+    /// The project whose work the entries are.
+    pub project: &'a str,
+    /// What its main branch is judged by.
+    pub lands: Judged<'a>,
+    /// The repository of the roadmap.
+    pub roadmap: &'a str,
+    /// The run that makes the page, when it is one of the roadmap's repository.
+    pub own_run: Option<u64>,
+    /// Others.
+    pub also: &'a [String],
+}
+
+impl Mains<'_> {
+    /// Asks `server` about each. A reason why one is not known stands there for a person.
+    pub fn read(&self, http: &mut dyn Http, server: &str, token: &str) -> Vec<Repository> {
+        let mut http = Readable(http);
+        let own = Judged::ByWorkflows { own: self.own_run };
+        let also = self.also.iter().map(|repo| (repo.as_str(), Judged::ByReports));
+        let all = [(self.project, self.lands), (self.roadmap, own)].into_iter().chain(also);
+        all.map(|(repo, by)| Repository {
+            // per-item: each repository has its own list of runs.
+            main: main_state(&mut Client::new(&mut http, server, repo, token), &address(server, repo), by),
+            name: repo.to_string(),
+        })
+        .collect()
     }
 }
 
