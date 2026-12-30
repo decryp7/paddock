@@ -63,6 +63,21 @@ fn a_licence_opens_scrolls_and_closes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_long_line_of_a_licence_goes_on_in_the_next_one(cx: &mut TestAppContext) {
+    let words = ["WARRANTY"; 100].join(" ");
+    let cx = app(cx, facts("1.2.0", None).legal("long", "Long", words).unwrap());
+    cx.update(|cx| drop(about::show(cx)));
+    let page = page("about", &cx);
+    page.click("long");
+    for width in [520.0, 900.0] {
+        page.resize(width, 700.0);
+        let lines = (2..100).filter_map(|n| page.bounds(&["WARRANTY"; 100][..n].join(" ")));
+        let right = lines.map(|l| f32::from(l.right())).fold(0.0, f32::max);
+        assert!((width - 130.0..=width - 36.0).contains(&right), "{right} of {width}");
+    }
+}
+
+#[gpui::test]
 fn the_news_are_of_this_version_only(cx: &mut TestAppContext) {
     let known = app(cx, facts("1.2.0", None));
     known.update(|cx| drop(about::show_news(cx)));

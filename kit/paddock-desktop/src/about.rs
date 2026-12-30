@@ -4,13 +4,15 @@ use crate::frame::{Frame, window_options};
 use crate::windows::{self, Showing};
 use gpui::button::{Button, Kind};
 use gpui::component::scroll::ScrollableElement;
+use gpui::font::SANS;
 use gpui::number::Region;
 use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::{TextSize, Theme};
 use gpui::{
-    App, AppContext, ClipboardItem, Context, Div, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
-    SharedString, Size, Styled, UniformListScrollHandle, Window, WindowBounds, WindowOptions, div, px, size, uniform_list,
+    App, AppContext, ClipboardItem, Context, Div, FontWeight, Global, IndentAdjustment, InteractiveElement, IntoElement, LineFragment,
+    ParentElement, Pixels, Render, SharedString, Size, Styled, UniformListScrollHandle, Window, WindowBounds, WindowOptions, div, font, px,
+    size, uniform_list,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -19,8 +21,6 @@ pub use paddock_updater::{About, AboutInfo, RecordStore, ReleaseNotes, WhatsNewD
 
 const SIZE: Size<Pixels> = size(px(640.0), px(560.0));
 const LEAST: Size<Pixels> = size(px(520.0), px(400.0));
-/// So many characters of a licence stand in one line. A longer line goes on in the next one.
-const WIDE: usize = 90;
 
 struct Facts(Arc<About>);
 
@@ -101,22 +101,19 @@ fn day(day: &str, cx: &App) -> String {
     day.parse().map_or_else(|_| day.to_owned(), |day| Region::get(cx).date(day))
 }
 
-/// The lines of a text, none longer than `wide` characters. They break at a space where there is one.
-fn lines(text: &str, wide: usize) -> Vec<SharedString> {
+/// The lines of a text, none wider than `wide`.
+fn lines(text: &str, wide: Pixels, size: TextSize, window: &Window) -> Vec<SharedString> {
+    let mut wrapper = window.text_system().line_wrapper(font(SANS), size.size);
     let mut all = Vec::new();
     for line in text.lines() {
-        let mut rest = line.trim_end();
-        while let Some((end, _)) = rest.char_indices().nth(wide) {
-            let space = if rest[end..].starts_with(' ') {
-                Some(end)
-            } else {
-                rest[..end].rfind(' ')
-            };
-            let cut = space.filter(|cut| !rest[..*cut].trim().is_empty()).unwrap_or(end);
-            all.push(rest[..cut].trim_end().to_owned().into());
-            rest = rest[cut..].trim_start();
+        let line = line.trim_end();
+        let fragments = [LineFragment::text(line)];
+        let cuts = wrapper.wrap_line(&fragments, wide, IndentAdjustment::NoIndent).map(|cut| cut.ix);
+        let mut from = 0;
+        for cut in cuts.chain([line.len()]) {
+            all.push(line[from..cut].trim_end().to_owned().into());
+            from = cut;
         }
-        all.push(rest.to_owned().into());
     }
     all
 }
@@ -127,6 +124,9 @@ fn text(size: TextSize) -> Div {
 
 struct Legal {
     id: String,
+    text: String,
+    /// The lines of the text at this width.
+    wide: Pixels,
     lines: Rc<Vec<SharedString>>,
     scroll: UniformListScrollHandle,
 }
@@ -165,7 +165,9 @@ impl AboutWindow {
             match self.about.legal_text(id) {
                 Ok(text) => Some(Legal {
                     id: id.into(),
-                    lines: Rc::new(lines(&text, WIDE)),
+                    text,
+                    wide: px(0.0),
+                    lines: Rc::default(),
                     scroll: UniformListScrollHandle::new(),
                 }),
                 Err(e) => {
@@ -180,9 +182,15 @@ impl AboutWindow {
 }
 
 impl Render for AboutWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *Theme::get(cx);
         let (space, c) = (theme.space, theme.colors);
+        // Beside the text: the page's edge, and the card's with its line.
+        let wide = window.viewport_size().width - (space.s6 + space.s3 + px(1.0)) * 2.0;
+        if let Some(legal) = self.legal.as_mut().filter(|l| l.wide != wide) {
+            legal.wide = wide;
+            legal.lines = Rc::new(lines(&legal.text, wide, theme.text.label, window));
+        }
         let facts = self.facts(cx);
         let copied = {
             let facts: Vec<_> = facts.iter().map(|(name, fact)| format!("{name}: {fact}")).collect();
@@ -214,7 +222,8 @@ impl Render for AboutWindow {
                 let one = |i: usize| {
                     let words = lines[i].clone();
                     let seen = words.to_string();
-                    text(line).h(line.line).debug_selector(move || seen).child(words)
+                    let words = div().flex_none().whitespace_nowrap().debug_selector(move || seen).child(words);
+                    text(line).h(line.line).flex().child(words)
                 };
                 shown.map(one).collect()
             });
@@ -311,17 +320,6 @@ impl Render for News {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_long_line_goes_on_in_the_next_one() {
-        let of = |text| lines(text, 10).iter().map(ToString::to_string).collect::<Vec<_>>();
-        assert_eq!(of("one two three four"), ["one two", "three four"]);
-        assert_eq!(of("exactly 10"), ["exactly 10"]);
-        assert_eq!(of("abcdefghijklm"), ["abcdefghij", "klm"]);
-        assert_eq!(of("ééééééééééé"), ["éééééééééé", "é"]);
-        assert_eq!(of("   indented words"), ["   indente", "d words"]);
-        assert_eq!(of("a\n\nb"), ["a", "", "b"]);
-    }
 
     #[test]
     fn a_system_has_a_persons_name() {

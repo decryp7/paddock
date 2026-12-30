@@ -161,7 +161,6 @@ fn the_settings_look_as_stored() -> Result<(), NotMeasured> {
     Ok(())
 }
 
-/// Around the card nothing is seen: the window is higher than its content.
 /// With the licence of a font open, and what is new.
 fn about_and_the_news_look_as_stored() -> Result<(), NotMeasured> {
     for (end, scheme) in [("", Scheme::Dark), ("-light", Scheme::Light)] {
@@ -187,6 +186,7 @@ fn about_and_the_news_look_as_stored() -> Result<(), NotMeasured> {
     Ok(())
 }
 
+/// Around the card nothing is seen: the window is higher than its content.
 fn the_popover_looks_as_stored() -> Result<(), NotMeasured> {
     let dark = Look::new(Accent::GRAPHITE);
     let light = Look {
