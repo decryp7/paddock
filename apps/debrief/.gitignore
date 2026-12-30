@@ -149,7 +149,6 @@ dist
 # Debrief
 app/dist/
 app/.angular/
-app/src-tauri/gen/schemas/
 !samples/**
 !crates/**/tests/fixtures/**
 # AI inference worker sidecar, built by scripts/build-worker.sh

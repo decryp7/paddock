@@ -1,4 +1,4 @@
-//! Pitwall as the AI engine, the Tauri side (ADR 0059, ADR 0070): the key in the OS credential store, the background
+//! Pitwall as the AI engine, the app's side (ADR 0059, ADR 0070): the key in the OS credential store, the background
 //! look at Pitwall, the commands of Settings ▸ AI, and what a change means for the status event and service health.
 //! The client lives in `debrief_ai::engine::pitwall`.
 

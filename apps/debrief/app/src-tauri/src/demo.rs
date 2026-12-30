@@ -1,5 +1,5 @@
-//! The demo incident: the sample folders bundled as resources (see
-//! `bundle.resources` in tauri.conf.json), opened through the normal open path.
+//! The demo incident: the sample folders bundled as resources
+//! (`samples/` in the resource folder), opened through the normal open path.
 
 use crate::app::App;
 use std::path::{Path, PathBuf};
@@ -58,13 +58,8 @@ mod tests {
     }
 
     #[test]
-    fn the_repository_samples_are_what_is_bundled() {
+    fn the_repository_has_every_sample_that_the_demo_opens() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert_eq!(demo_paths_in(Some(&repo)).len(), DEMO_FOLDERS.len());
-        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        let resources = conf["bundle"]["resources"].as_object().unwrap();
-        for d in DEMO_FOLDERS {
-            assert_eq!(resources[&format!("../../samples/{d}/")], format!("samples/{d}/"), "{d}");
-        }
     }
 }

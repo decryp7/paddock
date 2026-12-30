@@ -286,9 +286,6 @@ mod tests {
         if let Some(f) = folders(None) {
             assert!(f.data.ends_with(IDENTIFIER) && f.config.ends_with(IDENTIFIER));
         }
-        // The identifier is the app's.
-        let conf: serde_json::Value = serde_json::from_str(include_str!("../../../tauri.conf.json")).unwrap();
-        assert_eq!(conf["identifier"], IDENTIFIER);
     }
 
     #[test]

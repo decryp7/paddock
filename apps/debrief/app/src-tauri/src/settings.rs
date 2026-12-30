@@ -1419,7 +1419,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn commands_through_the_tauri_app() {
+    fn commands_through_the_app() {
         let _serial = serial();
         let _log = crate::activity::test_capture();
         let t = Temp::new("commands");
