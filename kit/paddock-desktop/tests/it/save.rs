@@ -182,11 +182,13 @@ fn the_end_waits_until_a_failure_is_known(cx: &mut TestAppContext) {
 fn without_a_window_the_end_waits_two_seconds_for_a_file(cx: &mut TestAppContext) {
     let app = App::new(cx, None);
     let _writing = app.cx.update(paddock_desktop::save::pretend);
-    app.cx.update(|cx| windows::close("main", cx));
-    app.cx.run_until_parked();
     let ended = Rc::<Cell<bool>>::default();
     let tell = ended.clone();
-    app.cx.update(|cx| windows::end(cx, move |_| tell.set(true)));
+    app.cx.update(|cx| {
+        windows::end(cx, move |_| tell.set(true));
+        // On Windows and Linux this alone would end the program too.
+        windows::close("main", cx);
+    });
     app.cx.executor().advance_clock(Duration::from_millis(1900));
     app.cx.run_until_parked();
     assert!(!ended.get(), "it may be there soon");
