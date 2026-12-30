@@ -1,5 +1,8 @@
 # Pitcrew on macOS: build, install, register a runner, verify
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
+> source; the service builds and runs. The rest of this page is about the released web version (1.0.x).
+
 Pitcrew on macOS is the app (menu-bar icon and window) plus the Pitcrew service running as **your own launch agent**
 (ADR 0003): it starts when you log in, needs no administrator rights, and runs the runners in your session, so jobs
 get your keychain, GUI session and tools (Xcode, simulators, WebKit).
@@ -10,11 +13,11 @@ The steps below take about 15 minutes on a Mac with Xcode, Rust and Node install
 
 ```sh
 git clone https://dev.decryptology.net/decryp7/Pitcrew.git && cd Pitcrew
-bash scripts/macos-bootstrap.sh
+cd app && npm ci && CI=true npx tauri build --bundles app,dmg -- --profile dist   # the released web version only
 ```
 
-It checks macOS 13+, the Xcode command line tools, Rust and Node 24, runs `npm ci` and `npx tauri build --bundles
-app,dmg`, and prints where `Pitcrew.app` and the `.dmg` are (`target/dist/bundle/`). It installs nothing.
+It needs macOS 13+, the Xcode command line tools, Rust and Node 24. `Pitcrew.app` and the `.dmg` are in
+`target/dist/bundle/`.
 
 Apple Silicon builds an arm64 app; on an Intel Mac it is x86_64. Two things in the build matter on macOS:
 
@@ -127,12 +130,15 @@ The agent runs while you are logged in. For a Mac that only builds:
 ## 5. Verify
 
 ```sh
-bash scripts/macos-verify.sh
+app=/Applications/Pitcrew.app; label=net.decryptology.pitcrew.service
+plutil -lint "$app/Contents/Library/LaunchAgents/$label.plist"       # the launch agent is in the bundle and valid
+launchctl print "gui/$(id -u)/$label" | grep -E '(state|pid) = '     # state = running
+"$app/Contents/MacOS/pitcrew-service" status                         # the service answers
+grep -l "declare successfully" ~/Library/Application\ Support/Pitcrew/runners/*/logs/runner.log
 ```
 
-It checks the bundle, the launch agent in launchd, the service's socket and answer (`pitcrew-service status`), and
-prints the end of each runner's log, including whether the server accepted it ("declare successfully"). Then push a
-commit to a repository with a job such as:
+The last line names the runners that their server accepted. All four only read. Then push a commit to a
+repository with a job such as:
 
 ```yaml
 jobs:

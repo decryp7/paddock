@@ -41,7 +41,7 @@ opt-level = 2
 [profile.dev]
 debug = "line-tables-only"
 
-# Shipped builds (`cargo build --profile dist`, `tauri build -- --profile dist`).
+# Shipped builds (`cargo build --profile dist`).
 [profile.dist]
 inherits = "release"
 lto = "thin"

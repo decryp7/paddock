@@ -5,9 +5,6 @@
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-#[cfg(feature = "ts")]
-use ts_rs::TS;
-
 /// Most rows a run keeps (the rest are counted as cut off).
 pub const SQL_MAX_ROWS: usize = 10_000;
 /// Rows per page.
@@ -32,34 +29,27 @@ pub const SQL_NOTE_CHARS: usize = 2_048;
 pub const SQL_VIEWS_VERSION: u32 = 1;
 
 /// A note as the `debrief.notes` view sees it (the app owns notes and hands them over with each run).
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SqlNote {
     pub id: String,
     /// The anchor's kind (`event`, `range`, `instant`, `source`, `marker`, `chartPoint`, `project`, `image`).
     pub anchor: String,
-    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub event_id: Option<u64>,
     /// The noted source's path, for source notes (`debrief.notes.source_id` is the source with that path).
     pub source_path: Option<String>,
     /// Unix ms.
-    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub from: Option<i64>,
-    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub to: Option<i64>,
     pub severity: String,
     pub tags: Vec<String>,
     pub text: String,
     pub author: String,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub created: i64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub updated: i64,
 }
 
 /// One run of the console.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SqlRequest {
@@ -71,7 +61,6 @@ pub struct SqlRequest {
 }
 
 /// A result column: its name and DuckDB type.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqlColumn {
@@ -81,19 +70,15 @@ pub struct SqlColumn {
 }
 
 /// What a run returned: the columns, the first page and how to page further.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqlResult {
     /// The result's handle for [`SqlPageRequest`] (the store keeps the last few).
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub result: u64,
     pub columns: Vec<SqlColumn>,
     /// The first [`SQL_PAGE_ROWS`] rows; cells are JSON scalars (null, boolean, number, string).
-    #[cfg_attr(feature = "ts", ts(type = "Array<Array<string | number | boolean | null>>"))]
     pub rows: Vec<Vec<serde_json::Value>>,
     /// Rows kept (at most [`SQL_MAX_ROWS`]).
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub total: u64,
     /// The query returned more rows than were kept.
     pub truncated: bool,
@@ -101,31 +86,25 @@ pub struct SqlResult {
     pub event_ids: bool,
     /// The query plan, when [`SqlRequest::explain`] asked for it (then there are no rows).
     pub plan: Option<String>,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub elapsed_ms: u64,
 }
 
 /// More rows of a result.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqlPageRequest {
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub result: u64,
     pub offset: usize,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqlPage {
     pub offset: usize,
-    #[cfg_attr(feature = "ts", ts(type = "Array<Array<string | number | boolean | null>>"))]
     pub rows: Vec<Vec<serde_json::Value>>,
 }
 
 /// A documented column of a view.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqlViewColumn {
@@ -136,7 +115,6 @@ pub struct SqlViewColumn {
 }
 
 /// One of the console's views.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqlView {
@@ -147,7 +125,6 @@ pub struct SqlView {
 }
 
 /// What the console's editor completes: the views and their columns, and the functions it may call.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqlSchema {
@@ -159,7 +136,6 @@ pub struct SqlSchema {
     /// The limits, for the editor's hints.
     pub max_rows: usize,
     pub page_rows: usize,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub time_limit_ms: u64,
 }
 
@@ -171,27 +147,22 @@ pub const SQL_EXPORT_MAX_BYTES: u64 = 2 << 30;
 pub const SQL_EXPORT_TIME_LIMIT: Duration = Duration::from_secs(600);
 
 /// The event ids of a kept result (its `id` column), for *Open in Events* on the whole result.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqlIdsRequest {
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub result: u64,
 }
 
 /// The ids of a result's rows, in row order without repeats (at most [`SQL_MAX_ROWS`]; NULL ids left out).
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqlIds {
-    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
     pub ids: Vec<u64>,
     /// The query returned more rows than the result kept: these are the ids of the kept rows only.
     pub truncated: bool,
 }
 
 /// Runs a console query again and writes all its rows (up to [`SQL_EXPORT_MAX_ROWS`]) as CSV to `path`.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SqlExportRequest {
@@ -205,15 +176,12 @@ pub struct SqlExportRequest {
 }
 
 /// What a CSV export wrote.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqlExportResult {
     pub path: String,
     /// Data rows written (the header row not counted).
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub rows: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub bytes: u64,
     /// The query had more rows than the export's limits let it write.
     pub truncated: bool,

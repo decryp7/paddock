@@ -15,6 +15,7 @@
 
 use super::manifest::{self, FileKind, Manifest, ManifestError, ManifestFile, MANIFEST_NAME};
 use crate::activity::Breadcrumb;
+use crate::app::App;
 use crate::windows::CurrentWindow;
 use crate::{err, CmdResult};
 use debrief_ipc::child_log::ProcessSummary;
@@ -24,7 +25,6 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Manager, Runtime};
 
 /// Folder (under Debrief's data folder) of the logs copied out of opened reports.
 pub const REPORTS_DIR: &str = "diagnostics-reports";
@@ -439,15 +439,12 @@ pub struct OpenedReports {
     notices: Mutex<HashMap<String, String>>,
 }
 
-fn reports<R: Runtime>(app: &AppHandle<R>) -> tauri::State<'_, OpenedReports> {
-    if app.try_state::<OpenedReports>().is_none() {
-        app.manage(OpenedReports::default());
-    }
+fn reports(app: &App) -> &OpenedReports {
     app.state::<OpenedReports>()
 }
 
 /// A window closed: the report it opened and its pending notice go with it.
-pub fn forget_window<R: Runtime>(app: &AppHandle<R>, window: &str) {
+pub fn forget_window(app: &App, window: &str) {
     let state = reports(app);
     lock(&state.opened).remove(window);
     lock(&state.notices).remove(window);
@@ -455,10 +452,10 @@ pub fn forget_window<R: Runtime>(app: &AppHandle<R>, window: &str) {
 
 /// Called by `open_paths` before opening: diagnostics reports become the folders of their logs, and the
 /// window remembers the report for its panel. Never fails: anything unexpected opens the paths as given.
-pub async fn divert<R: Runtime>(app: &AppHandle<R>, window: &str, paths: Vec<String>) -> Vec<String> {
+pub async fn divert(app: &App, window: &str, paths: Vec<String>) -> Vec<String> {
     let Ok(data) = crate::app_dirs::data(app) else { return paths };
     let given = paths.clone();
-    let done = tauri::async_runtime::spawn_blocking(move || divert_in(&data.join(REPORTS_DIR), paths)).await;
+    let done = crate::runtime::spawn_blocking(move || divert_in(&data.join(REPORTS_DIR), paths)).await;
     let Ok(done) = done else { return given };
     let state = reports(app);
     if let Some(n) = done.notices.last() {
@@ -514,8 +511,7 @@ fn recover(sources: &[String]) -> Option<Opened> {
 
 /// The calling window's report, while its workspace still shows that report's logs, and a notice left by
 /// the last open (shown once).
-#[tauri::command]
-pub async fn diagnostics_report<R: Runtime>(app: AppHandle<R>, state: CurrentWindow) -> CmdResult<DiagnosticsReportState> {
+pub async fn diagnostics_report(app: App, state: CurrentWindow) -> CmdResult<DiagnosticsReportState> {
     let sources: Vec<String> = crate::workspace_commands::summary_of(&state)
         .await?
         .sources
@@ -529,7 +525,7 @@ pub async fn diagnostics_report<R: Runtime>(app: AppHandle<R>, state: CurrentWin
     let current = match current {
         Some(o) if sources.iter().any(|s| Path::new(s).starts_with(&o.logs)) => Some(o),
         _ => {
-            let found = tauri::async_runtime::spawn_blocking(move || recover(&sources)).await.map_err(err)?;
+            let found = crate::runtime::spawn_blocking(move || recover(&sources)).await.map_err(err)?;
             let mut opened = lock(&reports.opened);
             match found {
                 Some(o) => {
@@ -551,14 +547,13 @@ pub async fn diagnostics_report<R: Runtime>(app: AppHandle<R>, state: CurrentWin
 }
 
 /// One snapshot image of the calling window's report, as a `data:` URL.
-#[tauri::command]
-pub async fn diagnostics_report_image<R: Runtime>(app: AppHandle<R>, state: CurrentWindow, id: String) -> CmdResult<String> {
+pub async fn diagnostics_report_image(app: App, state: CurrentWindow, id: String) -> CmdResult<String> {
     let opened = lock(&reports(&app).opened)
         .get(state.label())
         .cloned()
         .ok_or("no diagnostics report is open in this window")?;
     crate::error::lift(
-        tauri::async_runtime::spawn_blocking(move || read_image(&opened.zip, &opened.manifest, &id))
+        crate::runtime::spawn_blocking(move || read_image(&opened.zip, &opened.manifest, &id))
             .await
             .map_err(err)?,
     )
@@ -768,20 +763,19 @@ mod tests {
         let zip = report_zip(&d);
         let app = crate::test_support::test_app(None);
         let handle = app.handle().clone();
-        let paths = tauri::async_runtime::block_on(divert(&handle, crate::windows::MAIN, vec![zip.to_string_lossy().into_owned()]));
+        let paths = crate::runtime::block_on(divert(&handle, crate::windows::MAIN, vec![zip.to_string_lossy().into_owned()]));
         assert!(paths[0].ends_with("logs"), "{paths:?}");
         let win = crate::test_support::main_window(&app);
         // The workspace does not show the report's logs yet: no report.
-        let st = tauri::async_runtime::block_on(diagnostics_report(handle.clone(), win)).unwrap();
+        let st = crate::runtime::block_on(diagnostics_report(handle.clone(), win)).unwrap();
         assert!(st.report.is_none());
         let win = crate::test_support::main_window(&app);
         crate::test_support::import(&win, &[PathBuf::from(&paths[0])]);
-        let st = tauri::async_runtime::block_on(diagnostics_report(handle.clone(), crate::test_support::main_window(&app))).unwrap();
+        let st = crate::runtime::block_on(diagnostics_report(handle.clone(), crate::test_support::main_window(&app))).unwrap();
         let report = st.report.unwrap();
         assert!(report.processes.is_empty());
         let id = report.snapshots[0].id.clone();
-        let img =
-            tauri::async_runtime::block_on(diagnostics_report_image(handle.clone(), crate::test_support::main_window(&app), id)).unwrap();
+        let img = crate::runtime::block_on(diagnostics_report_image(handle.clone(), crate::test_support::main_window(&app), id)).unwrap();
         assert!(img.starts_with("data:image/png"));
         // A bad zip leaves a notice, shown once.
         let bad = zip_with(
@@ -789,10 +783,10 @@ mod tests {
             "bad.zip",
             &[("manifest.json", b"{\"kind\":\"debrief-diagnostics\",\"schemaVersion\":5}")],
         );
-        tauri::async_runtime::block_on(divert(&handle, crate::windows::MAIN, vec![bad.to_string_lossy().into_owned()]));
-        let st = tauri::async_runtime::block_on(diagnostics_report(handle.clone(), crate::test_support::main_window(&app))).unwrap();
+        crate::runtime::block_on(divert(&handle, crate::windows::MAIN, vec![bad.to_string_lossy().into_owned()]));
+        let st = crate::runtime::block_on(diagnostics_report(handle.clone(), crate::test_support::main_window(&app))).unwrap();
         assert!(st.notice.unwrap().contains("newer Debrief"));
-        let st = tauri::async_runtime::block_on(diagnostics_report(handle.clone(), crate::test_support::main_window(&app))).unwrap();
+        let st = crate::runtime::block_on(diagnostics_report(handle.clone(), crate::test_support::main_window(&app))).unwrap();
         assert!(st.notice.is_none());
         std::fs::remove_dir_all(d).unwrap();
     }

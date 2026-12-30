@@ -5,24 +5,24 @@
 //! clean up after itself.
 //!
 //! Window operations themselves (closing a window's pop-outs and browser) stay in
-//! [`crate::window_manager::destroyed`]: they run on the main thread before the state hooks.
+//! [`crate::windows::destroyed`]: they run on the main thread before the state hooks.
 
+use crate::app::App;
 use std::sync::{Arc, RwLock};
-use tauri::{AppHandle, Manager, Runtime};
 
-type Hook<R> = Arc<dyn Fn(&AppHandle<R>, &str) + Send + Sync>;
+type Hook = Arc<dyn Fn(&App, &str) + Send + Sync>;
 
 /// One feature's per-window hooks.
-pub struct Scope<R: Runtime> {
+pub struct Scope {
     /// For logs (the teardown step's name).
     pub name: &'static str,
-    pub on_created: Option<Hook<R>>,
-    pub on_destroyed: Hook<R>,
+    pub on_created: Option<Hook>,
+    pub on_destroyed: Hook,
 }
 
-impl<R: Runtime> Scope<R> {
+impl Scope {
     /// A scope with only a teardown.
-    pub fn on_destroyed(name: &'static str, f: impl Fn(&AppHandle<R>, &str) + Send + Sync + 'static) -> Scope<R> {
+    pub fn on_destroyed(name: &'static str, f: impl Fn(&App, &str) + Send + Sync + 'static) -> Scope {
         Scope {
             name,
             on_created: None,
@@ -33,41 +33,38 @@ impl<R: Runtime> Scope<R> {
     /// The same scope, also told when a window is created. (No shell feature needs it yet: their state is
     /// created on first use; plugins and the coming engine views will.)
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn with_created(mut self, f: impl Fn(&AppHandle<R>, &str) + Send + Sync + 'static) -> Scope<R> {
+    pub fn with_created(mut self, f: impl Fn(&App, &str) + Send + Sync + 'static) -> Scope {
         self.on_created = Some(Arc::new(f));
         self
     }
 }
 
-/// The registered scopes (managed state).
-pub struct WindowScopes<R: Runtime>(RwLock<Vec<Arc<Scope<R>>>>);
+/// The registered scopes.
+pub struct WindowScopes(RwLock<Vec<Arc<Scope>>>);
 
-impl<R: Runtime> Default for WindowScopes<R> {
+impl Default for WindowScopes {
     fn default() -> Self {
         WindowScopes(RwLock::new(Vec::new()))
     }
 }
 
-impl<R: Runtime> WindowScopes<R> {
-    fn list(&self) -> Vec<Arc<Scope<R>>> {
+impl WindowScopes {
+    fn list(&self) -> Vec<Arc<Scope>> {
         crate::sync::read(&self.0).clone()
     }
 }
 
-fn scopes<R: Runtime>(app: &AppHandle<R>) -> tauri::State<'_, WindowScopes<R>> {
-    if app.try_state::<WindowScopes<R>>().is_none() {
-        app.manage(WindowScopes::<R>::default());
-    }
-    app.state::<WindowScopes<R>>()
+fn scopes(app: &App) -> &WindowScopes {
+    app.state::<WindowScopes>()
 }
 
 /// Registers a feature's per-window hooks.
-pub fn register<R: Runtime>(app: &AppHandle<R>, scope: Scope<R>) {
+pub fn register(app: &App, scope: Scope) {
     crate::sync::write(&scopes(app).0).push(Arc::new(scope));
 }
 
 /// A window was created: every scope's `on_created`.
-pub fn created<R: Runtime>(app: &AppHandle<R>, label: &str) {
+pub fn created(app: &App, label: &str) {
     for s in scopes(app).list() {
         if let Some(f) = &s.on_created {
             f(app, label);
@@ -76,7 +73,7 @@ pub fn created<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 /// A window is gone: every scope's `on_destroyed`, each off the main thread and bounded.
-pub fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
+pub fn destroyed(app: &App, label: &str) {
     use crate::lifecycle::{teardown_step, TEARDOWN_STEP_LIMIT};
     for s in scopes(app).list() {
         let (handle, owner, scope) = (app.clone(), label.to_string(), s.clone());
@@ -86,13 +83,12 @@ pub fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
 
 /// The shell's own per-window features: background tasks, jobs, notification-centre messages, opened
 /// diagnostics reports, path grants. Call once when the app is built (and in tests).
-pub fn install<R: Runtime>(app: &AppHandle<R>) {
+pub fn install(app: &App) {
     register(
         app,
         Scope::on_destroyed("background tasks", |app, label| {
-            if let Some(tasks) = app.try_state::<crate::background::BackgroundTasks>() {
-                tasks.remove_window(label);
-            }
+            let tasks = app.state::<crate::background::BackgroundTasks>();
+            tasks.remove_window(label);
         }),
     );
     register(

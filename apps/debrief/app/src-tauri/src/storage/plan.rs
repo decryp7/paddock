@@ -25,10 +25,10 @@ pub struct Folders {
     pub active_log: Option<PathBuf>,
     /// When this process started; sessions and bundles from this run are kept. `None`: keep them all.
     pub session_start: Option<SystemTime>,
-    /// This process is the single (main) instance, which owns the data folder's sessions.
-    pub main_instance: bool,
-    /// The previous run crashed: its sessions are kept so they can be restored.
-    pub previous_crash: bool,
+    /// This process is the single (main) instance, which owns the data folder's sessions. `None`, not known: they are not cleared.
+    pub main_instance: Option<bool>,
+    /// The previous run crashed: its sessions are kept so they can be restored, also when that is not known (`None`).
+    pub previous_crash: Option<bool>,
     /// What the saved sessions open again. While one cannot be read, no bundle can be cleared.
     pub bundle_sources: Result<NeededSources, SessionUnread>,
 }
@@ -333,12 +333,13 @@ fn sessions(f: &Folders) -> Category {
     let shown = f.data.as_ref().map(|d| d.join("sessions"));
     let mut c = Category::new(CategoryId::Sessions, shown, f.data.clone());
     let Some(data) = &f.data else { return c };
-    if !f.main_instance {
+    if f.main_instance != Some(true) {
         c.clearable = Err("another Debrief instance owns these sessions; clear them from that window".into());
     }
     let mut items: Vec<Item> = Vec::new();
     for folder in ["sessions", "recovered"] {
-        let crash = (folder == "recovered" && f.previous_crash).then(|| "kept to restore the session after the crash".to_string());
+        let crash =
+            (folder == "recovered" && f.previous_crash != Some(false)).then(|| "kept to restore the session after the crash".to_string());
         let dir = data.join(folder);
         let found = match entries(&dir) {
             Ok(found) => found,

@@ -1,15 +1,15 @@
-//! The Tauri side of service health: the `debrief://service-health` event to every window, the notification a
+//! The app's side of service health: the `debrief://service-health` event to every window, the notification a
 //! transition raises (one, with the cause `health:<service>`), the two commands and the status probes.
 
 use super::hub::{self, AiHealth, Health, StoreProbe, AI, BROWSER, DOWNLOADS, PLUGINS, STORE};
 use super::model::{cause_key, Cause, Change, RepairAction, ServiceState, Snapshot, SERVICE_HEALTH_EVENT};
+use crate::app::App;
 use crate::app_state::AppState;
 use crate::notification_centre::centre::{NewNotice, NoticeAction, NoticeScope, NoticeSeverity, NoticeSource};
 use crate::notify::NotificationKind;
 use crate::{CmdError, CmdResult};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 /// How often the supervisors' state is looked at (a crash is also reported at once by the failing call).
 const PROBE_EVERY: Duration = Duration::from_secs(3);
@@ -52,7 +52,7 @@ pub fn notice_for(snapshot: &Snapshot, change: &Change) -> Option<NewNotice> {
 }
 
 /// A service changed: every window hears it, and the notification centre raises or resolves its one message.
-fn announce<R: Runtime>(app: &AppHandle<R>, snapshot: &Snapshot, change: &Change) {
+fn announce(app: &App, snapshot: &Snapshot, change: &Change) {
     if let Err(e) = app.emit(SERVICE_HEALTH_EVENT, snapshot) {
         log::warn!("The service-health event could not be sent: {e}");
     }
@@ -64,25 +64,24 @@ fn announce<R: Runtime>(app: &AppHandle<R>, snapshot: &Snapshot, change: &Change
     }
 }
 
-/// Creates the registry (announcing through the app's windows and notification centre), wires the repairs and manages it
-/// as state. Without the probe or the global handle: tests build the app with this.
-pub fn setup<R: Runtime>(app: &AppHandle<R>) -> Arc<Health> {
-    let handle = app.clone();
-    let health = Health::new(Box::new(move |snapshot, change| announce(&handle, snapshot, change)));
-    wire_repairs(app, &health);
-    app.manage(health.clone());
-    health
+/// The registry, announcing through the app's windows and notification centre.
+pub(crate) fn made(late: crate::app::LateApp) -> Arc<Health> {
+    Health::new(Box::new(move |snapshot, change| {
+        if let Some(app) = late.app() {
+            announce(&app, snapshot, change);
+        }
+    }))
 }
 
 /// `setup`, plus the process-wide handle for code without an app handle (the engine's error mapping) and the probe of the
 /// supervisors. Call from `setup`, after the notification centre.
-pub fn init<R: Runtime>(app: &AppHandle<R>) {
-    let health = setup(app);
+pub fn init(app: &App) {
+    let health = health_of(app).expect("made with the app");
     hub::install(health.clone());
     spawn_probe(app.clone(), health);
 }
 
-fn wire_repairs<R: Runtime>(app: &AppHandle<R>, health: &Arc<Health>) {
+pub(crate) fn wire_repairs(app: &App, health: &Arc<Health>) {
     let h = app.clone();
     health.set_repair(STORE, Arc::new(move || repair_store(&h)));
     let h = app.clone();
@@ -96,10 +95,11 @@ fn wire_repairs<R: Runtime>(app: &AppHandle<R>, health: &Arc<Health>) {
 }
 
 /// Restarts the store worker from the shell: forgets the crash history, then starts it and waits for it to answer.
-fn repair_store<R: Runtime>(app: &AppHandle<R>) -> Result<(), Cause> {
+fn repair_store(app: &App) -> Result<(), Cause> {
     let worker = app
-        .try_state::<AppState>()
-        .and_then(|s| s.performance.worker())
+        .state::<AppState>()
+        .performance
+        .worker()
         .ok_or_else(|| Cause::new("The log store is not set up in this run."))?;
     restart_store_worker(&worker)
 }
@@ -115,7 +115,7 @@ fn restart_store_worker(worker: &debrief_store_client::StoreWorker) -> Result<()
 }
 
 /// Looks at Pitwall again and checks it serves Debrief now (ADR 0070: the AI's only repair is Pitwall's own step).
-fn repair_ai<R: Runtime>(app: &AppHandle<R>) -> Result<(), Cause> {
+fn repair_ai(app: &App) -> Result<(), Cause> {
     let core = crate::ai::commands::core(app).map_err(|e| Cause::new(e.message))?;
     if let Some(pw) = core.pitwall() {
         pw.probe();
@@ -130,24 +130,20 @@ fn repair_ai<R: Runtime>(app: &AppHandle<R>) -> Result<(), Cause> {
 }
 
 /// Lifts every plugin quarantine.
-fn repair_plugins<R: Runtime>(app: &AppHandle<R>, health: &Health) -> Result<(), Cause> {
-    let (Some(state), Some(windows)) = (app.try_state::<AppState>(), app.try_state::<crate::windows::Windows>()) else {
-        return Err(Cause::new("Debrief is not ready yet."));
-    };
+fn repair_plugins(app: &App, health: &Health) -> Result<(), Cause> {
+    let (state, windows) = (app.state::<AppState>(), app.state::<crate::windows::Windows>());
     for id in health.quarantined_plugins() {
-        crate::plugin_config::reset_plugin_everywhere(&windows, &state, &id);
+        crate::plugin_config::reset_plugin_everywhere(windows, state, &id);
     }
     Ok(())
 }
 
 /// Runs the download that failed again (as a new job, which reports its own outcome).
-fn repair_downloads<R: Runtime>(app: &AppHandle<R>, health: &Health) -> Result<(), Cause> {
+fn repair_downloads(app: &App, health: &Health) -> Result<(), Cause> {
     let id = health
         .failed_download()
         .ok_or_else(|| Cause::new("There is no failed download to run again.").hint("Start it again from Settings."))?;
-    let jobs = app
-        .try_state::<crate::jobs::Jobs>()
-        .ok_or_else(|| Cause::new("Debrief is not ready yet."))?;
+    let jobs = app.state::<crate::jobs::Jobs>();
     match jobs.retry(crate::jobs::JobId(id)) {
         Ok(Some(_)) => Ok(()),
         Ok(None) => Err(Cause::new("That download cannot be run again.").hint("Start it again from Settings.")),
@@ -165,18 +161,17 @@ pub fn ai_health_of(status: &crate::ai::AiStatus) -> AiHealth {
 }
 
 /// The AI's health after Pitwall changed (found, lost, connected), without waiting for the next probe.
-pub fn refresh_ai_engine<R: Runtime>(app: &AppHandle<R>, status: &crate::ai::AiStatus) {
+pub fn refresh_ai_engine(app: &App, status: &crate::ai::AiStatus) {
     if !status.available {
         return;
     }
-    if let Some(h) = app.try_state::<Arc<Health>>() {
-        h.ai(ai_health_of(status), status.reason.as_deref());
-    }
+    let h = app.state::<Arc<Health>>();
+    h.ai(ai_health_of(status), status.reason.as_deref());
 }
 
 /// One look at the supervisors: the store worker, and Pitwall for the AI assistant.
-fn probe<R: Runtime>(app: &AppHandle<R>, health: &Health) {
-    if let Some(worker) = app.try_state::<AppState>().and_then(|s| s.performance.worker()) {
+fn probe(app: &App, health: &Health) {
+    if let Some(worker) = app.state::<AppState>().performance.worker() {
         use debrief_ipc::supervisor::ChildState;
         let status = worker.status();
         let now = health.state(STORE).unwrap_or(ServiceState::Ok);
@@ -209,7 +204,7 @@ fn probe<R: Runtime>(app: &AppHandle<R>, health: &Health) {
     }
 }
 
-fn spawn_probe<R: Runtime>(app: AppHandle<R>, health: Arc<Health>) {
+fn spawn_probe(app: App, health: Arc<Health>) {
     let spawned = std::thread::Builder::new().name("service-health-probe".into()).spawn(move || loop {
         std::thread::sleep(PROBE_EVERY);
         probe(&app, &health);
@@ -219,22 +214,18 @@ fn spawn_probe<R: Runtime>(app: AppHandle<R>, health: Arc<Health>) {
     }
 }
 
-fn health_of<R: Runtime>(app: &AppHandle<R>) -> CmdResult<Arc<Health>> {
-    app.try_state::<Arc<Health>>()
-        .map(|h| h.inner().clone())
-        .ok_or_else(|| CmdError::unavailable("Debrief is not ready yet"))
+fn health_of(app: &App) -> CmdResult<Arc<Health>> {
+    Ok(app.state::<Arc<Health>>().clone())
 }
 
 /// Every service's state now. A window asks when it starts: a new window must not assume everything is fine.
-#[tauri::command]
-pub async fn health_snapshot<R: Runtime>(app: AppHandle<R>) -> CmdResult<Snapshot> {
+pub async fn health_snapshot(app: App) -> CmdResult<Snapshot> {
     Ok(health_of(&app)?.snapshot())
 }
 
 /// Repairs `service` from the shell (never through the service itself). Returns at once; the state is `repairing`
 /// until it ends and the outcome arrives as the usual event.
-#[tauri::command]
-pub async fn health_repair<R: Runtime>(app: AppHandle<R>, service: String) -> CmdResult<Snapshot> {
+pub async fn health_repair(app: App, service: String) -> CmdResult<Snapshot> {
     let health = health_of(&app)?;
     health.repair(&service).map_err(CmdError::invalid)?;
     crate::activity::domain_event("health.repair", None, &[("Service", &service)]);

@@ -29,7 +29,7 @@ const RULE: u32 = 131;
 
 /// A file that cuts at a landmark today, with the reason it is not moved yet. Only shrinks: the follow-up branch moves each onto the
 /// shared helper (the app self-scans cannot call `paddock-dev`; the answer is the shared crate, decision 785).
-pub const EXCEPTIONS: [(&str, &str); 10] = [
+pub const EXCEPTIONS: [(&str, &str); 9] = [
     (
         "apps/dyno/scripts/check-wording.mjs",
         "app self-scan (decision 785 follow-up): cuts at the first test attribute, hides 12 files",
@@ -53,10 +53,6 @@ pub const EXCEPTIONS: [(&str, &str); 10] = [
     (
         "apps/dyno/crates/dyno-agent/src/bench_child.rs",
         "app self-scan (decision 785 follow-up): latent, cuts itself",
-    ),
-    (
-        "apps/debrief/app/src-tauri/tests/it/window_commands.rs",
-        "app self-scan (decision 785 follow-up): cuts its own src at the test module",
     ),
     (
         "apps/dyno/crates/dyno-agent/tests/no_real_machine.rs",

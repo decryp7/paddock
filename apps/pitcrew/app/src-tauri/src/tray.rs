@@ -5,16 +5,9 @@
 //! Icons are the suite's (`icons/tray/`): macOS template images (the system tints them), and on Windows a light
 //! and a dark variant chosen from the taskbar's theme. Each state has its own shape, not only its own colour.
 
-use crate::events::Actions;
 use pitcrew_core::health::RunnerStatus;
 use pitcrew_core::protocol::RunnerSnapshot;
-use tauri::image::Image;
-use tauri::menu::{Menu, MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Runtime};
 
-/// The tray's id.
-pub const TRAY_ID: &str = "pitcrew";
 const OPEN: &str = "open";
 const QUIT: &str = "quit";
 
@@ -38,6 +31,15 @@ pub fn state_of(status: RunnerStatus) -> TrayState {
         RunnerStatus::Busy | RunnerStatus::Updating | RunnerStatus::Starting | RunnerStatus::Draining => TrayState::Busy,
         RunnerStatus::Stalled | RunnerStatus::Degraded | RunnerStatus::WaitingForLogon => TrayState::Warning,
         RunnerStatus::CrashLoop | RunnerStatus::NotRegistered => TrayState::Error,
+    }
+}
+
+/// What the icon shows: the runners' state, and an error while the service does not answer.
+pub fn icon_state(runners: &[RunnerSnapshot], connected: bool) -> TrayState {
+    if connected {
+        tray_state(runners)
+    } else {
+        TrayState::Error
     }
 }
 
@@ -142,41 +144,6 @@ pub fn dark_taskbar() -> bool {
     }
 }
 
-/// Shows and focuses the main window, creating it again from the configuration when it was closed (closing the
-/// window destroys it: the app keeps running in the tray without a webview).
-pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
-    use tauri::Manager;
-    if let Some(w) = app.get_webview_window(MAIN) {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-        return;
-    }
-    let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == MAIN).cloned() else {
-        return;
-    };
-    match tauri::WebviewWindowBuilder::from_config(app, &cfg).and_then(|b| b.build()) {
-        Ok(w) => {
-            crate::native_feel::apply(&w);
-            let _ = w.set_focus();
-        }
-        Err(e) => eprintln!("Pitcrew could not open its window: {e}"),
-    }
-}
-
-/// The main window's label (`tauri.conf.json`).
-pub const MAIN: &str = "main";
-
-/// Marks an app whose tray icon could not be created (Linux without an appindicator): there is no way back to a
-/// closed window, so closing it must exit.
-pub struct NoTray;
-
-/// Whether the app has a tray icon.
-pub fn has_tray<R: Runtime>(app: &AppHandle<R>) -> bool {
-    use tauri::Manager;
-    app.try_state::<NoTray>().is_none()
-}
-
 /// Whether an exit request leaves the app running: closing the last window does when there is a tray to reopen it
 /// from; Quit (an explicit exit code) never does.
 pub fn keeps_running(exit_code: Option<i32>, tray: bool) -> bool {
@@ -194,123 +161,118 @@ pub fn parse_action_id(id: &str) -> Option<(&str, &str)> {
     rest.split_once(':')
 }
 
-fn build_menu<R: Runtime>(app: &AppHandle<R>, runners: &[RunnerSnapshot], connected: bool) -> tauri::Result<Menu<R>> {
-    let mut menu = MenuBuilder::new(app);
-    let header = MenuItem::with_id(app, "header", tooltip(runners, connected), false, None::<&str>)?;
-    menu = menu.item(&header).item(&PredefinedMenuItem::separator(app)?);
-    for r in runners {
-        let title = format!("{} — {}", r.name, status_words(r.status));
-        let mut sub = SubmenuBuilder::new(app, title);
-        if let Some(job) = &r.current_job {
-            let what = job.info.repository.clone().unwrap_or_else(|| "a job".into());
-            let job_name = job.info.job.clone().map(|j| format!(" · {j}")).unwrap_or_default();
-            sub = sub.item(&MenuItem::with_id(
-                app,
-                format!("job:{}", r.name),
-                format!("{what}{job_name}"),
-                false,
-                None::<&str>,
-            )?);
-            sub = sub.separator();
-        }
-        let paused = matches!(r.status, RunnerStatus::Paused | RunnerStatus::Draining);
-        let running = r.running_since.is_some();
-        let items: Vec<(&str, &str, bool)> = vec![
-            ("restart", "Restart after the current job", running),
-            (
-                if paused { "resume" } else { "drain" },
-                if paused { "Resume" } else { "Drain for maintenance" },
-                true,
-            ),
-            ("start", "Start", !running && !paused),
-            ("stop", "Stop after the current job", running),
-            ("applyUpdate", "Update now", r.update_target.is_some()),
-            ("clean", "Clean up now", true),
-            ("processes", "Processes…", true),
-            ("config", "Configuration…", true),
-            ("logs", "Open logs", true),
-        ];
-        for (action, label, enabled) in items {
-            sub = sub.item(&MenuItem::with_id(
-                app,
-                action_id(action, r.name.as_str()),
-                label,
-                enabled,
-                None::<&str>,
-            )?);
-        }
-        menu = menu.item(&sub.build()?);
+/// One entry of the tray's menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuEntry {
+    /// A line of text that can't be clicked.
+    Text(String),
+    /// A separator.
+    Separator,
+    /// An entry to click; [`menu_action`] says what its id does.
+    Item {
+        /// Its id.
+        id: String,
+        /// Its text.
+        label: String,
+        /// Whether it can be clicked now.
+        enabled: bool,
+    },
+    /// A runner with its entries.
+    Runner {
+        /// Name and status.
+        title: String,
+        /// Its entries.
+        entries: Vec<MenuEntry>,
+    },
+}
+
+fn item(id: impl Into<String>, label: &str, enabled: bool) -> MenuEntry {
+    MenuEntry::Item {
+        id: id.into(),
+        label: label.into(),
+        enabled,
     }
+}
+
+/// The tray's menu: a summary, each runner with its status and actions, Open and Quit.
+pub fn menu_model(runners: &[RunnerSnapshot], connected: bool) -> Vec<MenuEntry> {
+    let mut menu = vec![MenuEntry::Text(tooltip(runners, connected)), MenuEntry::Separator];
+    menu.extend(runners.iter().map(|r| MenuEntry::Runner {
+        title: format!("{} — {}", r.name, status_words(r.status)),
+        entries: runner_entries(r),
+    }));
     if !runners.is_empty() {
-        menu = menu.item(&PredefinedMenuItem::separator(app)?);
+        menu.push(MenuEntry::Separator);
     }
-    menu.item(&MenuItem::with_id(app, OPEN, "Open Pitcrew", true, None::<&str>)?)
-        .item(&PredefinedMenuItem::separator(app)?)
-        .item(&MenuItem::with_id(
-            app,
-            QUIT,
-            "Quit Pitcrew (runners keep running)",
+    menu.push(item(OPEN, "Open Pitcrew", true));
+    menu.push(MenuEntry::Separator);
+    menu.push(item(QUIT, "Quit Pitcrew (runners keep running)", true));
+    menu
+}
+
+fn runner_entries(r: &RunnerSnapshot) -> Vec<MenuEntry> {
+    let mut entries = vec![];
+    if let Some(job) = &r.current_job {
+        let what = job.info.repository.clone().unwrap_or_else(|| "a job".into());
+        let job_name = job.info.job.clone().map(|j| format!(" · {j}")).unwrap_or_default();
+        entries.push(MenuEntry::Text(format!("{what}{job_name}")));
+        entries.push(MenuEntry::Separator);
+    }
+    let paused = matches!(r.status, RunnerStatus::Paused | RunnerStatus::Draining);
+    let running = r.running_since.is_some();
+    let actions = [
+        ("restart", "Restart after the current job", running),
+        (
+            if paused { "resume" } else { "drain" },
+            if paused { "Resume" } else { "Drain for maintenance" },
             true,
-            None::<&str>,
-        )?)
-        .build()
+        ),
+        ("start", "Start", !running && !paused),
+        ("stop", "Stop after the current job", running),
+        ("applyUpdate", "Update now", r.update_target.is_some()),
+        ("clean", "Clean up now", true),
+        ("processes", "Processes…", true),
+        ("config", "Configuration…", true),
+        ("logs", "Open logs", true),
+    ];
+    entries.extend(
+        actions
+            .into_iter()
+            .map(|(action, label, enabled)| item(action_id(action, r.name.as_str()), label, enabled)),
+    );
+    entries
 }
 
-/// Creates the tray icon.
-pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let menu = build_menu(app, &[], false)?;
-    let icon = Image::from_bytes(icon_bytes(TrayState::Error, dark_taskbar()))?;
-    TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip(tooltip(&[], false))
-        .icon(icon)
-        .icon_as_template(cfg!(target_os = "macos"))
-        .menu(&menu)
-        .show_menu_on_left_click(cfg!(target_os = "macos"))
-        .on_menu_event(|app, event| {
-            let id = event.id().as_ref();
-            match id {
-                OPEN => show_main(app),
-                // Quitting the app never stops the runners: the service keeps them going.
-                QUIT => app.exit(0),
-                _ => {
-                    if let Some((action, runner)) = parse_action_id(id) {
-                        if crate::events::page_route(action, runner).is_some() {
-                            show_main(app);
-                        }
-                        app.state::<Actions>().run(app, action, runner);
-                    }
-                }
-            }
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                if !cfg!(target_os = "macos") {
-                    show_main(tray.app_handle());
-                }
-            }
-        })
-        .build(app)?;
-    Ok(())
+/// What a click on a menu entry does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuAction {
+    /// Show the window.
+    Open,
+    /// End the app. The runners go on: the service keeps them.
+    Quit,
+    /// Work for a runner ([`crate::events::tray_work`]).
+    Runner {
+        /// The action.
+        action: String,
+        /// The runner.
+        runner: String,
+    },
 }
 
-/// Updates icon, tooltip and menu.
-pub fn update<R: Runtime>(app: &AppHandle<R>, runners: &[RunnerSnapshot], connected: bool) {
-    let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
-    let state = if connected { tray_state(runners) } else { TrayState::Error };
-    if let Ok(icon) = Image::from_bytes(icon_bytes(state, dark_taskbar())) {
-        let _ = tray.set_icon(Some(icon));
-        let _ = tray.set_icon_as_template(cfg!(target_os = "macos"));
-    }
-    let _ = tray.set_tooltip(Some(tooltip(runners, connected)));
-    if let Ok(menu) = build_menu(app, runners, connected) {
-        let _ = tray.set_menu(Some(menu));
+/// The action behind a menu entry's id.
+pub fn menu_action(id: &str) -> Option<MenuAction> {
+    match id {
+        OPEN => Some(MenuAction::Open),
+        QUIT => Some(MenuAction::Quit),
+        _ => parse_action_id(id).map(|(action, runner)| MenuAction::Runner {
+            action: action.into(),
+            runner: runner.into(),
+        }),
     }
 }
+
+/// Whether a left click on the icon opens the window; on macOS it opens the menu, as every menu bar icon does.
+pub const LEFT_CLICK_OPENS_THE_WINDOW: bool = !cfg!(target_os = "macos");
 
 #[cfg(test)]
 mod tests {
@@ -375,5 +337,116 @@ mod tests {
         let a = Usage::tick(120, 2 * 1024 * 1024 * 1024, 4);
         let b = Usage::tick(60, 1024 * 1024 * 1024 + 512 * 1024 * 1024, 2);
         assert_eq!(load_text([a, b].iter()).as_deref(), Some("CPU 18% · 3.5 GB"));
+    }
+
+    use crate::test_data::{job, runner};
+
+    fn entry<'a>(menu: &'a [MenuEntry], id: &str) -> (&'a str, bool) {
+        menu.iter()
+            .find_map(|e| match e {
+                MenuEntry::Item { id: i, label, enabled } if i == id => Some((label.as_str(), *enabled)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no entry {id} in {menu:?}"))
+    }
+
+    fn entries_of(r: RunnerSnapshot) -> (String, Vec<MenuEntry>) {
+        match menu_model(&[r], true).remove(2) {
+            MenuEntry::Runner { title, entries } => (title, entries),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_menu_offers_what_a_runner_can_do_now() {
+        let (title, idle) = entries_of(runner("a"));
+        assert_eq!(title, "a — Idle");
+        let enabled = |menu: &[MenuEntry]| {
+            ["restart", "start", "stop", "applyUpdate", "clean", "processes", "config", "logs"]
+                .into_iter()
+                .filter(|a| entry(menu, &action_id(a, "a")).1)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(enabled(&idle), ["restart", "stop", "clean", "processes", "config", "logs"]);
+        assert_eq!(entry(&idle, "runner:drain:a"), ("Drain for maintenance", true));
+
+        let mut stopped = runner("a");
+        stopped.status = RunnerStatus::Stopped;
+        stopped.running_since = None;
+        stopped.update_target = pitcrew_core::version::RunnerVersion::parse("1.0.0").ok();
+        assert!(stopped.update_target.is_some());
+        let (_, stopped) = entries_of(stopped);
+        assert_eq!(enabled(&stopped), ["start", "applyUpdate", "clean", "processes", "config", "logs"]);
+
+        for status in [RunnerStatus::Paused, RunnerStatus::Draining] {
+            let mut paused = runner("a");
+            paused.status = status;
+            paused.running_since = None;
+            let (_, paused) = entries_of(paused);
+            assert_eq!(entry(&paused, "runner:resume:a"), ("Resume", true));
+            assert!(!entry(&paused, "runner:start:a").1, "a paused runner is resumed, not started");
+        }
+
+        let mut busy = runner("a");
+        busy.current_job = Some(job("owner/app"));
+        let (_, busy) = entries_of(busy.clone());
+        assert_eq!(busy[..2], [MenuEntry::Text("owner/app · build".into()), MenuEntry::Separator]);
+    }
+
+    #[test]
+    fn the_menu_begins_with_a_summary_and_ends_with_open_and_quit() {
+        let end = [
+            item(OPEN, "Open Pitcrew", true),
+            MenuEntry::Separator,
+            item(QUIT, "Quit Pitcrew (runners keep running)", true),
+        ];
+        let empty = menu_model(&[], false);
+        assert_eq!(
+            empty[..2],
+            [MenuEntry::Text("Pitcrew — the service is not running".into()), MenuEntry::Separator]
+        );
+        assert_eq!(empty[2..], end);
+        let two = menu_model(&[runner("a"), runner("b")], true);
+        assert_eq!((two.len(), &two[4]), (8, &MenuEntry::Separator));
+        assert_eq!(two[5..], end);
+    }
+
+    #[test]
+    fn every_entry_of_the_menu_has_an_action_with_work_behind_it() {
+        let mut seen = 0;
+        for status in [RunnerStatus::Idle, RunnerStatus::Paused] {
+            let mut r = runner("a");
+            r.status = status;
+            for e in entries_of(r).1 {
+                let MenuEntry::Item { id, .. } = e else { continue };
+                let Some(MenuAction::Runner { action, runner }) = menu_action(&id) else {
+                    panic!("{id} does nothing")
+                };
+                assert!(crate::events::tray_work(&action, &runner).is_some(), "{id} does nothing");
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 18);
+        assert_eq!(menu_action(OPEN), Some(MenuAction::Open));
+        assert_eq!(menu_action(QUIT), Some(MenuAction::Quit));
+        assert_eq!(menu_action("header"), None);
+    }
+
+    #[test]
+    fn the_icon_is_an_error_while_the_service_does_not_answer() {
+        assert_eq!(icon_state(&[runner("a")], false), TrayState::Error);
+        assert_eq!(icon_state(&[runner("a")], true), TrayState::Ok);
+        let mut full = runner("a");
+        full.disk = Some(pitcrew_core::protocol::DiskUse {
+            folder_bytes: 1,
+            free_bytes: Some(1),
+            low: true,
+        });
+        assert_eq!(icon_state(&[full], true), TrayState::Warning, "a low disk");
+    }
+
+    #[test]
+    fn a_left_click_opens_the_menu_on_macos_and_the_window_elsewhere() {
+        assert_eq!(LEFT_CLICK_OPENS_THE_WINDOW, !cfg!(target_os = "macos"));
     }
 }

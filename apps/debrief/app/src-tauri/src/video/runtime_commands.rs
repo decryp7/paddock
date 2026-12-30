@@ -3,6 +3,7 @@
 //! self-test runs the whole sandboxed pipeline on a clip Debrief generates; a runtime that fails it is never used.
 
 use super::{cmd, state, VideoState};
+use crate::app::App;
 use crate::error::{CmdError, CmdResult};
 use crate::jobs::{self, Controls, Done, JobCtx, JobKind, JobProgress, JobSpec};
 use debrief_ai::models::{DownloadOptions, Progress, SystemDisk};
@@ -15,7 +16,6 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Runtime};
 
 /// How often the download reports progress to the job.
 const TICK: Duration = Duration::from_millis(250);
@@ -41,16 +41,14 @@ fn check<'a>(st: &'a VideoState, cancel: &'a AtomicBool) -> impl Fn(&Tools) -> d
 }
 
 /// The runtime as Settings ▸ Video shows it.
-#[tauri::command]
-pub async fn video_runtime<R: Runtime>(app: AppHandle<R>) -> CmdResult<VideoRuntimeView> {
+pub async fn video_runtime(app: App) -> CmdResult<VideoRuntimeView> {
     let h = app.clone();
-    crate::sync::blocking("looking for FFmpeg", move || Ok::<_, CmdError>(view(&*state(&h)?))).await
+    crate::sync::blocking("looking for FFmpeg", move || Ok::<_, CmdError>(view(state(&h)?))).await
 }
 
 /// Downloads, verifies and self-tests the pinned build for this computer and makes it the one in use, as a download
 /// job (progress and Cancel in the Jobs pane). Not offered where no build is pinned (macOS): use your own ffmpeg.
-#[tauri::command]
-pub async fn video_runtime_install<R: Runtime>(app: AppHandle<R>) -> CmdResult<u64> {
+pub async fn video_runtime_install(app: App) -> CmdResult<u64> {
     let platform = current_platform();
     let h = app.clone();
     {
@@ -87,7 +85,7 @@ pub async fn video_runtime_install<R: Runtime>(app: AppHandle<R>) -> CmdResult<u
         let cancel = AtomicBool::new(false);
         let result = std::thread::scope(|scope| {
             let worker = scope.spawn(|| {
-                let test = check(&st, &cancel);
+                let test = check(st, &cancel);
                 st.ffmpeg.install(
                     &st.catalog,
                     &platform,
@@ -115,26 +113,24 @@ pub async fn video_runtime_install<R: Runtime>(app: AppHandle<R>) -> CmdResult<u
             Err(e) => log::warn!("FFmpeg runtime not installed: {e}"),
         }
         result.map_err(cmd)?;
-        Ok(Done::new(view(&st)))
+        Ok(Done::new(view(st)))
     })
 }
 
 /// Goes back to the release before the last update.
-#[tauri::command]
-pub async fn video_runtime_rollback<R: Runtime>(app: AppHandle<R>) -> CmdResult<VideoRuntimeView> {
+pub async fn video_runtime_rollback(app: App) -> CmdResult<VideoRuntimeView> {
     let h = app.clone();
     crate::sync::blocking("rolling FFmpeg back", move || {
         let st = state(&h)?;
         let cancel = AtomicBool::new(false);
-        st.ffmpeg.rollback(&check(&st, &cancel)).map_err(cmd)?;
-        Ok::<_, CmdError>(view(&st))
+        st.ffmpeg.rollback(&check(st, &cancel)).map_err(cmd)?;
+        Ok::<_, CmdError>(view(st))
     })
     .await
 }
 
 /// Deletes an installed release.
-#[tauri::command]
-pub async fn video_runtime_delete<R: Runtime>(app: AppHandle<R>, tag: String) -> CmdResult<VideoRuntimeView> {
+pub async fn video_runtime_delete(app: App, tag: String) -> CmdResult<VideoRuntimeView> {
     if tag.is_empty() || tag.len() > 64 {
         return Err(CmdError::invalid("that is not an FFmpeg release"));
     }
@@ -142,15 +138,14 @@ pub async fn video_runtime_delete<R: Runtime>(app: AppHandle<R>, tag: String) ->
     crate::sync::blocking("deleting the FFmpeg release", move || {
         let st = state(&h)?;
         st.ffmpeg.delete(&tag).map_err(cmd)?;
-        Ok::<_, CmdError>(view(&st))
+        Ok::<_, CmdError>(view(st))
     })
     .await
 }
 
 /// Uses the user's own ffmpeg (a file or its folder): it must pass the self-test, otherwise nothing changes and the
 /// error says why. `path` is one the user chose in a dialog or one of the detected ones.
-#[tauri::command]
-pub async fn video_runtime_set_custom<R: Runtime>(app: AppHandle<R>, path: String) -> CmdResult<u64> {
+pub async fn video_runtime_set_custom(app: App, path: String) -> CmdResult<u64> {
     if path.trim().is_empty() || path.len() > MAX_PATH {
         return Err(CmdError::invalid("choose the ffmpeg program or the folder it is in"));
     }
@@ -163,20 +158,19 @@ pub async fn video_runtime_set_custom<R: Runtime>(app: AppHandle<R>, path: Strin
         move |ctx: &JobCtx| -> CmdResult<Done<VideoRuntimeView>> {
             let st = state(&h)?;
             let flag = ctx.cancel_flag();
-            st.ffmpeg.set_custom(&path, &check(&st, &flag)).map_err(cmd)?;
-            Ok(Done::new(view(&st)))
+            st.ffmpeg.set_custom(&path, &check(st, &flag)).map_err(cmd)?;
+            Ok(Done::new(view(st)))
         },
     )
 }
 
 /// Stops using the user's own ffmpeg.
-#[tauri::command]
-pub async fn video_runtime_clear_custom<R: Runtime>(app: AppHandle<R>) -> CmdResult<VideoRuntimeView> {
+pub async fn video_runtime_clear_custom(app: App) -> CmdResult<VideoRuntimeView> {
     let h = app.clone();
     crate::sync::blocking("clearing the FFmpeg choice", move || {
         let st = state(&h)?;
         st.ffmpeg.clear_custom().map_err(cmd)?;
-        Ok::<_, CmdError>(view(&st))
+        Ok::<_, CmdError>(view(st))
     })
     .await
 }

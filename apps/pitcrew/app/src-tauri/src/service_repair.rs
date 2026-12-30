@@ -313,6 +313,17 @@ pub fn run_repair(ops: &mut dyn RepairOps, say: &mut dyn FnMut(&str)) -> RepairO
     RepairOutcome::Failed(why)
 }
 
+/// Runs the repair, ends the `tracker` that was started for it, and calls `note` (this version looked after the registration) only when
+/// the service answers again: a version that is noted is not repaired at the next start.
+pub fn repair_and_note(ops: &mut dyn RepairOps, say: &mut dyn FnMut(&str), tracker: &RepairTracker, note: impl FnOnce()) -> RepairOutcome {
+    let outcome = run_repair(ops, say);
+    tracker.finish(&outcome, Instant::now());
+    if outcome == RepairOutcome::Recovered {
+        note();
+    }
+    outcome
+}
+
 /// What the UI shows about the repair.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -645,6 +656,19 @@ mod tests {
         assert_eq!(f.calls, ["unregister", "bootout", "register", "stale?"]);
         assert!(f.pause_total >= Duration::from_secs(3) + SETTLE);
         assert!(said.first().is_some_and(|m| m.contains("re-registering")));
+    }
+
+    #[test]
+    fn the_tracker_ends_with_the_repair_and_only_a_recovery_is_noted() {
+        for (answers_after, state, notes) in [(Some(0), RepairState::Succeeded, 1), (None, RepairState::Failed, 0)] {
+            let (tracker, noted) = (RepairTracker::new(), std::cell::Cell::new(0));
+            assert!(tracker.start(Instant::now()));
+            let note = || noted.set(noted.get() + 1);
+            repair_and_note(&mut Fake::new(0, answers_after), &mut |_| {}, &tracker, note);
+            assert_eq!(tracker.current(Instant::now()).unwrap().state, state);
+            assert_eq!(noted.get(), notes, "{state:?}");
+            assert!(tracker.start(Instant::now()), "the next repair can start");
+        }
     }
 
     #[test]

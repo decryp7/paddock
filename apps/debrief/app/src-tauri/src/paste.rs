@@ -3,12 +3,12 @@
 //! and opened like any file, so the normal importer detection decides how it is read.
 
 use crate::activity::{domain_event, OpId};
+use crate::app::App;
 use crate::windows::CurrentWindow;
 use crate::{CmdError, CmdResult, ErrorCode};
 use debrief_core::paste::{prepare, PASTE_DIR};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Runtime};
 
 /// Writes `text` into `dir/pasted` under a safe, unique name (taking `name` as the wish); returns the file.
 fn store_text(dir: &Path, name: Option<&str>, text: &str) -> CmdResult<PathBuf> {
@@ -30,14 +30,7 @@ fn store_text(dir: &Path, name: Option<&str>, text: &str) -> CmdResult<PathBuf> 
 
 /// Adds pasted (or dropped) text as a source named `name` (any name; made safe and unique) and opens it. The text
 /// may be at most `debrief_core::paste::MAX_PASTE_BYTES`.
-#[tauri::command]
-pub(crate) async fn paste_log<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    op: OpId,
-    text: String,
-    name: Option<String>,
-) -> CmdResult<u64> {
+pub async fn paste_log(app: App, state: CurrentWindow, op: OpId, text: String, name: Option<String>) -> CmdResult<u64> {
     // What the engine refuses is refused here, before anything is queued.
     prepare(name.as_deref(), &text, &HashSet::new()).map_err(|e| CmdError::invalid(e.to_string()).field("text"))?;
     // Starting the store, writing the text and opening it are the import job's: the command returns its id at once.

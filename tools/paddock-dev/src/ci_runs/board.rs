@@ -4,9 +4,11 @@
 //! text of the roadmap that was not searched ([`Texts::cleared`]); the project's records are its own. Each text goes through the mask as well: that one knows the values of this process.
 
 use super::client::Client;
-use crate::ci_runs::main_state::address;
-use crate::roadmap::{self as own, CiSight};
+use crate::ci_runs::main_state::{Judged, address, main_state};
+use crate::http::Http;
+use crate::roadmap::{self as own, CiSight, in_words};
 use crate::secrets::{Found, in_texts};
+use crate::wait::http_status;
 use crate::worktree::git::git_at;
 use devkit_roadmap::{
     Beside, Board, Change, DONE_FILE, Filter, Links, LongNotes, MERGES_FILE, Mask, Merge, NOTES_FOLDER, Now, OPEN_FILE, Repository,
@@ -14,6 +16,7 @@ use devkit_roadmap::{
 };
 use paddock_cli::{CliError, Exit};
 use paddock_run::mask::Secrets;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -23,6 +26,69 @@ pub const PAGE: &str = "roadmap-board.html";
 const SINCE: &str = "--since=60.days";
 /// The name of the commits' first lines in the search.
 const SUBJECTS: &str = "the first lines of the commits";
+
+/// A server whose refusals a person can read. Reasons go onto the page as they are, and curl's own hold addresses and raw answers.
+pub struct Readable<'a>(pub &'a mut dyn Http);
+
+impl Readable<'_> {
+    fn told<T>(said: Result<T, String>) -> Result<T, String> {
+        said.map_err(|raw| match http_status(&raw) {
+            // The readers know this answer by its number, and take it for "there is none".
+            Some(404) => "the server has nothing there (HTTP 404)".into(),
+            Some(401 | 403) => in_words("the server does not let this job read it", raw),
+            Some(status) => in_words(&format!("the server answered with the error {status}"), raw),
+            None => in_words("the server gave no answer that can be read", raw),
+        })
+    }
+}
+
+impl Http for Readable<'_> {
+    fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
+        Self::told(self.0.get_json(url, token))
+    }
+    fn get_json_many(&mut self, urls: &[String], token: &str) -> Vec<Result<Value, String>> {
+        self.0.get_json_many(urls, token).into_iter().map(Self::told).collect()
+    }
+    fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
+        Self::told(self.0.get_text(url, token))
+    }
+    fn get_text_many(&mut self, urls: &[String], token: &str) -> Vec<Result<String, String>> {
+        self.0.get_text_many(urls, token).into_iter().map(Self::told).collect()
+    }
+    fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+        Self::told(self.0.get_bytes(url, token, max_bytes))
+    }
+}
+
+/// The repositories whose main branch stands on the first lines of the page.
+pub struct Mains<'a> {
+    /// The project whose work the entries are.
+    pub project: &'a str,
+    /// What its main branch is judged by.
+    pub lands: Judged<'a>,
+    /// The repository of the roadmap.
+    pub roadmap: &'a str,
+    /// The run that makes the page, when it is one of the roadmap's repository.
+    pub own_run: Option<u64>,
+    /// Others.
+    pub also: &'a [String],
+}
+
+impl Mains<'_> {
+    /// Asks `server` about each. A reason why one is not known stands there for a person.
+    pub fn read(&self, http: &mut dyn Http, server: &str, token: &str) -> Vec<Repository> {
+        let mut http = Readable(http);
+        let own = Judged::ByWorkflows { own: self.own_run };
+        let also = self.also.iter().map(|repo| (repo.as_str(), Judged::ByReports));
+        let all = [(self.project, self.lands), (self.roadmap, own)].into_iter().chain(also);
+        all.map(|(repo, by)| Repository {
+            // per-item: each repository has its own list of runs.
+            main: main_state(&mut Client::new(&mut http, server, repo, token), &address(server, repo), by),
+            name: repo.to_string(),
+        })
+        .collect()
+    }
+}
 
 /// Everything a person wrote that comes onto the page.
 pub struct Texts {
@@ -154,12 +220,12 @@ fn only_its_title(text: Text) -> Text {
 /// The newest commits of the repository with the roadmap, the oldest first.
 fn changes(folder: &Path) -> Seen<Vec<Change>> {
     let git = git_at(folder);
-    if git.is_shallow()? {
+    if git.is_shallow().map_err(|e| in_words("git could not look at the checkout", e))? {
         return Err("this checkout holds only a part of the commits".into());
     }
     let log = git
         .text(&["log", SINCE, "--reverse", "--format=%ct%x09%s"])
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| in_words("git could not list the commits", e))?;
     log.lines()
         .map(|l| {
             let (at, subject) = l.split_once('\t').ok_or("git named a commit without its time")?;
@@ -174,11 +240,12 @@ fn changes(folder: &Path) -> Seen<Vec<Change>> {
 /// Where the files below `folder` can be opened: `repo` on `server`, at the commit that is checked out.
 pub fn shelf(server: &str, repo: &str, folder: &Path) -> Seen<Shelf> {
     let git = git_at(folder);
-    let commit = git.known_commit("HEAD")?;
-    let below = git.text(&["rev-parse", "--show-prefix"]).map_err(|e| e.to_string())?;
+    let unread = |raw: String| in_words("git could not look at the checkout", raw);
+    let commit = git.known_commit("HEAD").map_err(unread)?;
+    let below = git.text(&["rev-parse", "--show-prefix"]).map_err(|e| unread(e.to_string()))?;
     let there = git
         .paths(&["ls-tree", "-r", "-z", "--name-only", &commit])
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| unread(e.to_string()))?;
     Ok(Shelf {
         address: format!(
             "{}/src/commit/{commit}/{}",

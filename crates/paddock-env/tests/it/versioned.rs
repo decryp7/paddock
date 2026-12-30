@@ -499,7 +499,7 @@ fn an_unreadable_path_is_left_alone_and_read_only() {
     assert!(matches!(l.problem, Some(Problem::Unreadable { .. })));
     assert!(l.problem.unwrap().to_string().contains("not a file"));
     let e = f.save(&State::default()).unwrap_err();
-    assert!(matches!(e, EnvError::ReadOnly { .. }) && e.to_string().contains("read-only"));
+    assert!(matches!(e, EnvError::ReadOnly { .. }) && e.to_string().contains("was not saved"));
     assert!(t.path().join("state.json").metadata().unwrap().is_dir());
 }
 
@@ -659,4 +659,173 @@ fn a_file_that_never_restores_ignores_a_valid_backup_and_leaves_nothing_in_its_p
         None,
         "the next start finds no file, not a restored copy"
     );
+}
+
+/// A name so long that a damaged file can't be set aside while the clock shows a time with 20 digits: the name it would get is
+/// longer than any system takes. That holds for an administrator too. Saving needs less room and works.
+fn long_named(dir: &Path, clock: fn() -> u64) -> VersionedFile<State> {
+    VersionedFile::new(dir.join(format!("{}.json", "s".repeat(225))), 1).with_clock(clock)
+}
+
+fn no_room() -> u64 {
+    u64::MAX
+}
+
+fn refused(r: Result<(), EnvError>) -> String {
+    let e = r.unwrap_err();
+    assert!(matches!(e, EnvError::ReadOnly { .. }), "{e:?}");
+    let said = e.to_string();
+    assert!(said.contains(".json"), "names the file: {said}");
+    said
+}
+
+fn text(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// Loaded or not: the damaged file is never written over, and the backup stays what it was.
+#[test]
+fn a_damaged_file_that_cannot_be_set_aside_is_not_written_over() {
+    for (loaded, backup) in [(true, false), (true, true), (false, false), (false, true)] {
+        let t = tempfile::tempdir().unwrap();
+        let f = long_named(t.path(), no_room);
+        if backup {
+            f.save(&state("good", 1)).unwrap();
+            f.save(&state("newer", 2)).unwrap();
+        }
+        std::fs::write(f.path(), "garbage").unwrap();
+        if loaded {
+            let l = f.load();
+            let expected = if backup {
+                state("good", 1)
+            } else {
+                State::default()
+            };
+            assert_eq!(l.value, expected);
+            let said = l.problem.unwrap().to_string();
+            assert!(said.contains("could not be set aside"), "{said}");
+            assert_eq!(text(f.path()), "garbage", "the load leaves it, too");
+        }
+        let said = refused(f.save(&state("x", 3)));
+        assert!(
+            said.contains("damaged") && said.contains("try again"),
+            "{said}"
+        );
+        assert_eq!(
+            text(f.path()),
+            "garbage",
+            "loaded {loaded}, backup {backup}"
+        );
+        if backup {
+            assert!(text(&f.backup_path()).contains("good"));
+        }
+    }
+}
+
+/// No restart is needed: the next save that can set the damaged file aside does it and is kept.
+#[test]
+fn a_save_sets_a_damaged_file_aside_as_soon_as_that_works() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NOW: AtomicU64 = AtomicU64::new(u64::MAX);
+    let t = tempfile::tempdir().unwrap();
+    let f = long_named(t.path(), || NOW.load(Ordering::SeqCst));
+    std::fs::write(f.path(), "garbage").unwrap();
+    f.load();
+    refused(f.save(&state("x", 1)));
+    NOW.store(7, Ordering::SeqCst);
+    f.save(&state("x", 1)).unwrap();
+    assert!(text(f.path()).contains("\"x\""));
+    let kept = names(t.path())
+        .into_iter()
+        .find(|n| n.ends_with(".corrupt-7"));
+    assert_eq!(text(&t.path().join(kept.expect("kept aside"))), "garbage");
+}
+
+/// The real case: another program, such as a virus scanner, has the file open and shares only reading.
+#[cfg(windows)]
+#[test]
+fn a_damaged_file_that_another_program_holds_waits_for_it() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let t = tempfile::tempdir().unwrap();
+    let f = file(t.path());
+    std::fs::write(f.path(), "garbage").unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(f.path())
+        .unwrap();
+    f.load();
+    refused(f.save(&state("x", 1)));
+    drop(held);
+    f.save(&state("x", 1)).unwrap();
+    assert_eq!(text(&t.path().join("state.json.corrupt-1000")), "garbage");
+}
+
+/// Nobody loaded them before: a save looks for itself.
+#[test]
+fn a_save_without_a_load_keeps_what_it_would_write_over() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("state.json"), "garbage").unwrap();
+    file(t.path()).save(&state("x", 1)).unwrap();
+    assert_eq!(text(&t.path().join("state.json.corrupt-1000")), "garbage");
+
+    let newer = r#"{"version":7,"name":"future"}"#;
+    std::fs::write(t.path().join("state.json"), newer).unwrap();
+    let e = file(t.path()).save(&state("x", 1)).unwrap_err();
+    assert!(
+        matches!(e, EnvError::NewerVersion { found: 7, .. }),
+        "{e:?}"
+    );
+    assert_eq!(text(&t.path().join("state.json")), newer);
+
+    let old = r#"{"version":1,"name":"a","count":1}"#;
+    std::fs::write(t.path().join("state.json"), old).unwrap();
+    let no_step: VersionedFile<State> = VersionedFile::new(t.path().join("state.json"), 2);
+    let said = refused(no_step.save(&state("x", 1)));
+    assert!(
+        said.contains("format 1") && said.contains("update the app"),
+        "{said}"
+    );
+    assert_eq!(text(&t.path().join("state.json")), old);
+
+    // A good one is replaced and becomes the backup, as when it was loaded.
+    file(t.path()).save(&state("b", 2)).unwrap();
+    assert_eq!(text(&t.path().join("state.json.bak")), old);
+}
+
+/// The app went on without the file. Later there is a good one in its place: saving would write over what the app never had.
+#[test]
+fn a_good_file_that_the_last_load_did_not_get_is_not_written_over() {
+    let good = r#"{"version":1,"name":"mine","count":9}"#;
+    let unreadable = |p: &Path| std::fs::create_dir(p).unwrap();
+    let newer = |p: &Path| std::fs::write(p, r#"{"version":7}"#).unwrap();
+    let damaged = |p: &Path| std::fs::write(p, "garbage").unwrap();
+    let away = |p: &Path| {
+        if p.metadata().unwrap().is_dir() {
+            std::fs::remove_dir(p).unwrap();
+        } else {
+            std::fs::remove_file(p).unwrap();
+        }
+    };
+    for (what, make) in [
+        ("unreadable", &unreadable as &dyn Fn(&Path)),
+        ("newer", &newer),
+        ("damaged and not set aside", &damaged),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let f = long_named(t.path(), no_room);
+        make(f.path());
+        assert!(f.load().problem.is_some(), "{what}");
+        away(f.path());
+        std::fs::write(f.path(), good).unwrap();
+        let said = refused(f.save(&State::default()));
+        assert!(said.contains("Restart the app"), "{what}: {said}");
+        assert_eq!(text(f.path()), good, "{what}");
+        // Moved away: nothing can be lost, and saving goes on without a restart.
+        away(f.path());
+        f.save(&state("new", 1)).unwrap();
+        f.save(&state("newer", 2)).unwrap();
+        assert_eq!(f.load().value, state("newer", 2), "{what}");
+    }
 }

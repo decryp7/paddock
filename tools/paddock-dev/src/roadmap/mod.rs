@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 mod ci_sight;
 mod machine;
-pub use ci_sight::CiSight;
+pub use ci_sight::{CiSight, in_words};
 pub use machine::{Cleared, Machine, Merges};
 
 /// The git setting that names the folder.

@@ -1,13 +1,16 @@
 # Manual tests
 
+> **The web window is gone (30 December 2026, roadmap 1706).** Until the GPUI version there is no app to build, install or start from this
+> source; the steps below are for the released web version (1.0.x) and stay as the list of what the GPUI version has to show.
+
 Some behaviour depends on the operating system or a real server and cannot be tested in the browser build (Playwright and
 the mock backend), with Tauri's mock runtime or against the fake runner: installing the service, the tray, desktop
 notifications, runner sessions, a real registration and a real update. Run this checklist on each platform (Windows,
 macOS, Linux) before a release, against a release build (`cd app && npx tauri build`) and a Gitea or Forgejo test server
 with a repository that has a workflow such as `runs-on: <your label>` with a step that sleeps for a minute.
 
-Write down the platform, build and anything that differs from the expected result. The scripts `scripts/macos-verify.sh`
-and `scripts/linux-verify.sh` cover the read-only checks of an installed Pitcrew.
+Write down the platform, build and anything that differs from the expected result. The read-only checks of an
+installed Pitcrew are "Verify" in [macos.md](macos.md#5-verify) and [linux.md](linux.md#4-verify).
 
 ## Service
 

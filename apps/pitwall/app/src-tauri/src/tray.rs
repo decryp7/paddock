@@ -1,18 +1,12 @@
-//! The tray (Windows notification area, Linux status notifier, macOS menu bar), on the shell's tray (`paddock_window`):
-//! the shell creates the icon at start, redraws it when [`refresh_tray`](paddock_window::tauri::refresh_tray) is called
-//! and runs its own items (Open is the shell's `pd.show`); this module turns Pitwall's [`TrayView`] into the shell's view
-//! and runs Pitwall's own items. What the tray shows is decided in `tray_model.rs`. Icons are the suite's pattern
-//! (`icons/tray/`): macOS template images the system tints, and on Windows a light and a dark variant chosen from the
-//! taskbar's theme. Each state has its own shape, not only its own colour.
+//! What the tray (Windows notification area, Linux status notifier, macOS menu bar) shows and does: this module turns Pitwall's
+//! [`TrayView`] into the shared one of `paddock_window` and says what each of Pitwall's own items means ([`act_of`]; Open is the shared
+//! `pd.show`). What the tray shows is decided in `tray_model.rs`. Icons are the suite's pattern (`icons/tray/`): macOS template images
+//! the system tints, and on Windows a light and a dark variant chosen from the taskbar's theme. Each state has its own shape, not only
+//! its own colour.
 
-use crate::commands::{self, SharedClient};
-use crate::quit::{self, QuitChoice};
+use crate::quit::QuitChoice;
 use crate::tray_model::{Entry, TrayAction, TrayState, TrayView};
-use crate::SharedModel;
-use paddock_window::tauri::{NativeTray, PopoverSpec, Popovers, Tray, TrayBackend};
 use paddock_window::tray::{self as shell_tray, SHOW_ID};
-use tauri::image::Image;
-use tauri::{AppHandle, Manager, Runtime};
 
 /// The name of a state's icon in the shell's view (and back).
 pub const fn icon_name(state: TrayState) -> &'static str {
@@ -85,69 +79,25 @@ pub fn shell_view(view: &TrayView) -> shell_tray::TrayView {
     shell_tray::TrayView::new(&view.tooltip, menu, icon_name(view.state))
 }
 
-/// The popover's route in the UI (`main.ts` boots the tray window for it): memory, throughput, loaded models, Pause and
-/// Free memory, Open Pitwall.
-pub const POPOVER_ROUTE: &str = "index.html#/tray";
-/// The popover's width (logical px), the UI's tray layout.
-pub const POPOVER_WIDTH: f64 = 360.0;
-
-/// The native tray icon: Tauri's, with Pitwall's pictures per state. A left click opens the popover on every OS; the
-/// right click (and Control-click) opens the menu.
-pub fn native() -> NativeTray {
-    NativeTray::new(|name| state_of(name).and_then(|s| Image::from_bytes(icon_bytes(s, dark_taskbar())).ok())).menu_on_left_click(false)
+/// What a chosen item means.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Act {
+    /// Show the main window.
+    Show,
+    /// Quit: by the setting, or with this choice.
+    Quit(Option<QuitChoice>),
+    /// Ask the server this. A failure is only logged: the menu has no place for it.
+    Server(&'static str, serde_json::Value),
 }
 
-/// The shell's tray over `backend`, with its popover: the model reads the facts the live feed keeps, and Pitwall's own items
-/// run here.
-pub fn tray<R: Runtime>(app: &AppHandle<R>, backend: impl TrayBackend<R>) -> Tray<R> {
-    app.manage(Popovers::new().popover(None, PopoverSpec::new(POPOVER_ROUTE, crate::APP_NAME).width(POPOVER_WIDTH)));
-    Tray::new(backend, |app: &AppHandle<R>| {
-        let view = match app.try_state::<SharedModel>() {
-            Some(m) => m.lock().unwrap_or_else(|p| p.into_inner()).view(),
-            None => crate::tray_model::TrayModel::new().view(),
-        };
-        shell_view(&view)
-    })
-    .on_action(|app, id| {
-        if let Some(action) = TrayAction::parse(id) {
-            act(app, action);
-        }
-    })
-    .popover(true)
-}
-
-/// Runs one of Pitwall's tray items (Open is the shell's).
-fn act<R: Runtime>(app: &AppHandle<R>, action: TrayAction) {
+/// What `action` means while serving is `paused` or not (the same item pauses and resumes).
+pub fn act_of(action: TrayAction, paused: bool) -> Act {
     match action {
-        TrayAction::Open => {
-            if let Err(e) = paddock_window::tauri::reveal(app, "main") {
-                eprintln!("Pitwall: the window could not be shown ({})", e.message);
-            }
-        }
-        TrayAction::Quit | TrayAction::QuitAndStop => {
-            let app = app.clone();
-            let forced = (action == TrayAction::QuitAndStop).then_some(QuitChoice::StopServing);
-            tauri::async_runtime::spawn(async move { quit::request(&app, forced).await });
-        }
-        TrayAction::ToggleServing | TrayAction::ReleaseMemory => {
-            let Some(client) = app.try_state::<SharedClient>().map(|c| c.inner().clone()) else {
-                return;
-            };
-            let paused = app
-                .try_state::<SharedModel>()
-                .is_some_and(|m| m.lock().unwrap_or_else(|p| p.into_inner()).paused());
-            tauri::async_runtime::spawn(async move {
-                let result = match action {
-                    TrayAction::ToggleServing => {
-                        commands::forward(client.as_ref(), "set_serving", serde_json::json!({ "paused": !paused })).await
-                    }
-                    _ => commands::forward(client.as_ref(), "release_memory", serde_json::Value::Null).await,
-                };
-                if let Err(e) = result {
-                    eprintln!("Pitwall: the tray action failed ({:?})", e.code);
-                }
-            });
-        }
+        TrayAction::Open => Act::Show,
+        TrayAction::Quit => Act::Quit(None),
+        TrayAction::QuitAndStop => Act::Quit(Some(QuitChoice::StopServing)),
+        TrayAction::ToggleServing => Act::Server("set_serving", serde_json::json!({ "paused": !paused })),
+        TrayAction::ReleaseMemory => Act::Server("release_memory", serde_json::Value::Null),
     }
 }
 
@@ -164,7 +114,7 @@ mod tests {
             for dark in [false, true] {
                 let png = icon_bytes(state, dark);
                 assert_eq!(&png[1..4], b"PNG", "{state:?}");
-                assert!(Image::from_bytes(png).is_ok(), "{state:?} decodes");
+                assert!(image::load_from_memory(png).is_ok(), "{state:?} decodes");
             }
         }
     }
@@ -176,6 +126,21 @@ mod tests {
             for j in i + 1..all.len() {
                 assert_ne!(all[i], all[j], "{i} vs {j}");
             }
+        }
+    }
+
+    #[test]
+    fn each_item_means_one_thing_and_the_pause_item_turns_round() {
+        let serving = |paused: bool| Act::Server("set_serving", serde_json::json!({ "paused": paused }));
+        for paused in [false, true] {
+            assert_eq!(act_of(TrayAction::ToggleServing, paused), serving(!paused));
+            assert_eq!(act_of(TrayAction::Open, paused), Act::Show);
+            assert_eq!(act_of(TrayAction::Quit, paused), Act::Quit(None), "the setting decides");
+            assert_eq!(act_of(TrayAction::QuitAndStop, paused), Act::Quit(Some(QuitChoice::StopServing)));
+            assert_eq!(
+                act_of(TrayAction::ReleaseMemory, paused),
+                Act::Server("release_memory", serde_json::Value::Null)
+            );
         }
     }
 

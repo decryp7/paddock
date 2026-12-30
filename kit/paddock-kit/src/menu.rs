@@ -4,11 +4,12 @@
 //! Whoever opens it holds it ([`Open`]) and draws it with its own children.
 
 use crate::font::SANS;
+use crate::keys;
 use crate::theme::Theme;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, Size,
+    IntoElement, Keystroke, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, Size,
     StatefulInteractiveElement, Styled, Subscription, TextRun, Window, accesskit, anchored, deferred, div, font, point, px, size,
 };
 use gpui_kit::component::{Icon, IconName};
@@ -247,6 +248,12 @@ impl Level {
     }
 }
 
+/// Marks the row that the keyboard or the pointer is on. Not by its fill alone: that is hard to see. The row is `relative`.
+pub fn chosen<E: Styled + ParentElement>(row: E, look: &Theme) -> E {
+    let line = div().absolute().left_0().top(px(4.0)).bottom(px(4.0)).w(px(2.0));
+    row.bg(look.accent.tint).child(line.rounded(look.radius.pill).bg(look.accent.text))
+}
+
 fn ticked(entries: &[Entry]) -> bool {
     entries.iter().any(|e| e.checked.is_some())
 }
@@ -269,7 +276,7 @@ pub struct Menu {
     focus: FocusHandle,
     before: Option<FocusHandle>,
     closed: bool,
-    _heard: [Subscription; 2],
+    _heard: [Subscription; 3],
 }
 
 /// Where a view holds its open menu. It draws it with `.children(menu::shown(&self.menu))`.
@@ -303,6 +310,7 @@ pub fn open<V: 'static>(
         Menu {
             levels: vec![Level::new(entries, at, now, window, cx)],
             _heard: [
+                keys::first(&focus, window, cx, Menu::key),
                 // Another part took the keyboard, or another window.
                 cx.on_focus_out(&focus, window, |menu: &mut Menu, _, window, cx| menu.close(window, cx)),
                 // A window that only moved, or came to another screen, keeps it.
@@ -398,17 +406,22 @@ impl Menu {
         cx.notify();
     }
 
-    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let held = event.keystroke.modifiers;
+    /// Nothing else hears a key while the menu is open. Only one with Ctrl, Alt or Command closes it and goes on: it is the one of a command.
+    fn key(&mut self, pressed: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let held = pressed.modifiers;
         if held.control || held.alt || held.platform || held.function {
-            return;
+            self.close(window, cx);
+            return false;
         }
-        // Nothing below the menu hears a key while it is open.
-        cx.stop_propagation();
+        self.walk(pressed, window, cx);
+        true
+    }
+
+    fn walk(&mut self, pressed: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         // Where the keyboard is: the last menu in which an entry is chosen.
         let level = self.levels.iter().rposition(|l| l.now.is_some()).unwrap_or(0);
         let here = &self.levels[level];
-        let to = match event.keystroke.key.as_str() {
+        let to = match pressed.key.as_str() {
             "escape" if self.levels.len() > 1 => {
                 self.levels.pop();
                 return cx.notify();
@@ -437,7 +450,7 @@ impl Menu {
                 return cx.notify();
             }
             _ => {
-                let Some(typed) = event.keystroke.key_char.as_deref().map(str::to_lowercase) else {
+                let Some(typed) = pressed.key_char.as_deref().map(str::to_lowercase) else {
                     return;
                 };
                 here.next(false, |e| e.label.to_lowercase().starts_with(&typed))
@@ -491,7 +504,7 @@ impl Menu {
             .when(opens, |d| d.aria_expanded(self.levels.len() > level + 1 && now))
             .rounded(look.radius.tag)
             .text_color(if entry.off { quiet } else { c.text })
-            .when(now, |d| d.bg(look.menu_hover()))
+            .when(now, |d| chosen(d.relative(), look))
             .when(ticks, |d| {
                 d.child(div().w(ENTRY.1).flex_none().children(tick.then(|| sign(IconName::Check))))
             })
@@ -569,7 +582,6 @@ impl Render for Menu {
             .h(room.height)
             .occlude()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
             .on_any_mouse_down(outside)
             .text_size(look.text.body.size)
             .line_height(look.text.body.line)

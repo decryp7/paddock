@@ -482,3 +482,35 @@ fn nothing_is_left_after_20_popovers(cx: &mut TestAppContext) {
         app.wait();
     });
 }
+
+/// A popover with a field of a few entries.
+struct WithChoice(gpui::Entity<gpui::field::Choice>);
+
+impl Render for WithChoice {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().h(px(200.0)).child(gpui::field::Field::choice("unit", "Unit", &self.0, cx))
+    }
+}
+
+#[gpui::test]
+fn escape_in_a_popover_closes_only_the_menu(cx: &mut TestAppContext) {
+    let app = App::make(
+        cx,
+        Rc::default(),
+        Some(|cx| {
+            let entry = |v: &str| gpui::field::Entry {
+                value: v.into(),
+                label: v.to_owned().into(),
+            };
+            let choice = cx.new(|cx| gpui::field::Choice::new(vec![entry("c"), entry("f")], "c", cx));
+            cx.new(|_| WithChoice(choice)).into()
+        }),
+    )
+    .at_the_edge(true);
+    let popover = app.opened();
+    popover.click("unit");
+    assert!(popover.shows("menu-0"));
+    popover.press("escape");
+    assert!(app.popover().is_some(), "Esc in the menu closed the whole popover");
+    assert!(!popover.shows("menu-0"));
+}

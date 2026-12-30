@@ -381,6 +381,40 @@ impl XdgAutostart {
     }
 }
 
+impl XdgAutostart {
+    /// Whether the file is there, starts this program, and no desktop has switched it off: with `Hidden=true` (the Desktop
+    /// Application Autostart Specification: such a file is ignored) or GNOME's `X-GNOME-Autostart-enabled=false`. An `Exec` that
+    /// another copy of the program wrote is not this entry's. Reads only.
+    ///
+    /// # Errors
+    /// It is not known, because the file could not be read; with the reason.
+    pub fn is_on(&mut self) -> Result<bool, String> {
+        let text = match self.sys.read(&self.file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(format!("{} could not be read: {e}", self.file.display())),
+        };
+        let ours = self.definition();
+        // Whoever edits the entry may write the same command with other quotes.
+        let exec = |text| desktop_value(text, "Exec").map(|v| v.replace(['"', '\\'], ""));
+        let is = |key, value: &str| desktop_value(&text, key).is_some_and(|v| v == value);
+        Ok(exec(&text) == exec(&ours)
+            && !is("Hidden", "true")
+            && !is("X-GNOME-Autostart-enabled", "false"))
+    }
+}
+
+/// The value of `key` in the group `[Desktop Entry]`. Lines of other groups, such as the actions of the entry, do not count.
+fn desktop_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "[Desktop Entry]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .filter_map(|line| line.split_once('='))
+        .find_map(|(k, v)| (k.trim_end() == key).then(|| v.trim_start()))
+}
+
 impl Autostart for XdgAutostart {
     fn set(&mut self, on: bool) -> Result<(), String> {
         if !on {
@@ -917,6 +951,41 @@ mod tests {
                 .is_none()
         );
         xdg(&sys).set(false).unwrap();
+    }
+
+    #[test]
+    fn linux_says_whether_the_entry_is_on() {
+        const FILE: &str = "/home/a/.config/autostart/dyno.desktop";
+        let sys = FakeSystem::new();
+        assert_eq!(xdg(&sys).is_on(), Ok(false), "no file");
+        xdg(&sys).set(true).unwrap();
+        assert_eq!(xdg(&sys).is_on(), Ok(true));
+        let ours = sys.file(Path::new(FILE)).unwrap();
+        for (on, text) in [
+            (false, format!("{ours}Hidden=true\n")),
+            (true, format!("{ours}Hidden=false\n")),
+            (false, ours.replace("enabled=true", "enabled=false")),
+            (false, ours.replace("enabled=true", "enabled = false")),
+            (true, ours.replace('"', "")),
+            (false, ours.replace("dyno-app", "other")),
+            // An action of the entry has keys of its own.
+            (
+                true,
+                format!("{ours}\n[Desktop Action new]\nHidden=true\nExec=other\n"),
+            ),
+            (
+                false,
+                "[Other]\nExec=\"/usr/bin/dyno-app\" \"--hidden\"\n".into(),
+            ),
+            (false, String::new()),
+        ] {
+            sys.put_file(FILE, &text);
+            assert_eq!(xdg(&sys).is_on(), Ok(on), "{text}");
+        }
+        // Not "off": it is not known.
+        sys.fail_reads(Some(std::io::ErrorKind::PermissionDenied));
+        let why = xdg(&sys).is_on().unwrap_err();
+        assert!(why.contains("dyno.desktop could not be read"), "{why}");
     }
 
     #[test]

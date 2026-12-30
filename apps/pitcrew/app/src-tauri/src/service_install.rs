@@ -5,7 +5,7 @@
 
 use crate::dto::{CommandError, CommandErrorCode, ServiceInstall};
 
-/// The installed service binary next to the app's executable (Tauri puts sidecars there).
+/// The installed service binary next to the app's executable (the installer puts it there).
 pub fn service_exe() -> Result<std::path::PathBuf, CommandError> {
     let exe = std::env::current_exe().map_err(|e| CommandError::internal(format!("the app's folder cannot be found: {e}")))?;
     let dir = exe
@@ -179,7 +179,7 @@ mod imp {
 #[cfg(target_os = "macos")]
 mod imp {
     //! `SMAppService` (macOS 13+). The plist is `Contents/Library/LaunchAgents/net.decryptology.pitcrew.service.plist`
-    //! in the app bundle (bundle.macOS.files in tauri.macos.conf.json), with `BundleProgram` pointing at the bundled
+    //! in the app bundle (the bundle step copies `macos/net.decryptology.pitcrew.service.plist` there), with `BundleProgram` pointing at the bundled
     //! service. The Objective-C calls are the only unsafe code; each is a plain message send on objects we own.
     #![allow(unsafe_code, unused_unsafe)]
 
@@ -188,7 +188,7 @@ mod imp {
     use crate::applog;
     use crate::service_client::ServiceClient;
     use crate::service_repair::{
-        disabled_in_login_items, parse_job, parse_print_disabled, plan, run_repair, JobReport, Observed, Plan, RegisterError,
+        disabled_in_login_items, parse_job, parse_print_disabled, plan, repair_and_note, JobReport, Observed, Plan, RegisterError,
         RegistrationStatus, RepairOps, RepairOutcome, REPAIR,
     };
     use objc2_foundation::NSString;
@@ -373,11 +373,8 @@ mod imp {
     /// Runs the repair (the tracker is already working) and records the result.
     fn perform(dir: &Path) -> RepairOutcome {
         applog::write("the background service cannot start (stale registration or new version): repairing");
-        let outcome = run_repair(&mut MacOps, &mut |step| applog::write(&format!("repair: {step}")));
-        REPAIR.finish(&outcome, Instant::now());
-        if outcome == RepairOutcome::Recovered {
-            record_version(dir);
-        }
+        let mut say = |step: &str| applog::write(&format!("repair: {step}"));
+        let outcome = repair_and_note(&mut MacOps, &mut say, &REPAIR, || record_version(dir));
         applog::write(&format!("repair finished: {outcome:?}"));
         outcome
     }
@@ -597,6 +594,39 @@ pub fn repair_delay(attempt: u32) -> std::time::Duration {
     std::time::Duration::from_secs(if attempt == 0 { 3 } else { 60 })
 }
 
+/// Repairs a stale registration after an update, on a thread of its own: launchd may refuse the registered service, because a rebuilt
+/// app has a new code identity. The runners then come back without the user's help. `data_dir` is the app's own data folder.
+#[cfg(target_os = "macos")]
+pub fn repair_in_background(data_dir: std::path::PathBuf) {
+    repair_on_a_thread(std::thread::sleep, move || repair_registration(&data_dir));
+}
+
+/// [`repair_until_settled`] off the caller's thread: the repair waits for minutes.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn repair_on_a_thread(
+    wait: impl FnMut(std::time::Duration) + Send + 'static,
+    repair: impl FnMut() -> Option<crate::service_repair::RepairOutcome> + Send + 'static,
+) {
+    std::thread::spawn(move || repair_until_settled(wait, repair));
+}
+
+/// Looks [`REPAIR_ATTEMPTS`] times whether the registration needs a repair, each time after its [`repair_delay`]. The service may only
+/// fail later (it restarts itself onto a new binary when idle), so "nothing to repair" and a failed repair are both looked at again; a
+/// repair that worked, or one that waits for the user, ends it.
+pub fn repair_until_settled(
+    mut wait: impl FnMut(std::time::Duration),
+    mut repair: impl FnMut() -> Option<crate::service_repair::RepairOutcome>,
+) {
+    use crate::service_repair::RepairOutcome;
+    for attempt in 0..REPAIR_ATTEMPTS {
+        wait(repair_delay(attempt));
+        match repair() {
+            Some(RepairOutcome::Recovered | RepairOutcome::NeedsApproval) => break,
+            Some(RepairOutcome::Failed(_)) | None => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod stale_tests {
     use super::*;
@@ -656,6 +686,34 @@ mod stale_tests {
     fn repair_exists_on_macos_only() {
         let e = request_repair(std::path::Path::new("/nowhere")).unwrap_err();
         assert_eq!(e.code, CommandErrorCode::NotImplemented);
+    }
+
+    #[test]
+    fn a_registration_is_looked_at_again_until_it_is_repaired_or_waits_for_the_user() {
+        use crate::service_repair::RepairOutcome;
+        let run = |answers: Vec<Option<RepairOutcome>>| {
+            let (mut waits, mut answers) = (vec![], answers.into_iter());
+            repair_until_settled(|d| waits.push(d.as_secs()), || answers.next().flatten());
+            waits
+        };
+        assert_eq!(run(vec![Some(RepairOutcome::Recovered)]), [3]);
+        assert_eq!(run(vec![None, Some(RepairOutcome::NeedsApproval)]), [3, 60]);
+        assert_eq!(
+            run(vec![Some(RepairOutcome::Failed("x".into())), None, Some(RepairOutcome::Recovered)]),
+            [3, 60, 60]
+        );
+        assert_eq!(run(vec![]), [3, 60, 60, 60, 60, 60, 60, 60], "and it ends");
+    }
+
+    #[test]
+    fn the_repair_at_start_runs_beside_the_caller() {
+        let (tx, waits) = std::sync::mpsc::channel();
+        let caller = std::thread::current().id();
+        let wait = move |d: std::time::Duration| tx.send((d.as_secs(), std::thread::current().id())).unwrap();
+        repair_on_a_thread(wait, || Some(crate::service_repair::RepairOutcome::Recovered));
+        let waits: Vec<_> = waits.iter().collect();
+        assert_eq!(waits.iter().map(|w| w.0).collect::<Vec<_>>(), [3]);
+        assert_ne!(waits[0].1, caller);
     }
 
     #[test]

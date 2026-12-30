@@ -9,6 +9,13 @@ use devkit_roadmap::{Branch, Line, Record, Seen, Sight, Text};
 /// Why a question has no answer here.
 const ELSEWHERE: &str = "only known on the machine where the work is done";
 
+/// `says` for a person, who can do nothing with the words of a program: `raw`, what the program said, goes into the output of the command.
+pub fn in_words(says: &str, raw: impl std::fmt::Display) -> String {
+    let secrets = paddock_run::mask::Secrets::of_process();
+    crate::log_text::eline(&secrets.hide(&format!("::warning::the board: {says}: {raw}")));
+    format!("{says}; the log of the job that made this page says why")
+}
+
 fn elsewhere<T>() -> Seen<T> {
     Err(ELSEWHERE.into())
 }
@@ -50,7 +57,9 @@ impl Sight for CiSight {
     }
 
     fn records(&self, places: &[String]) -> (Vec<Text>, Vec<String>) {
-        self.0.records(places)
+        let (texts, unread) = self.0.records(places);
+        let unread = unread.into_iter().map(|raw| in_words("a decision record could not be read", raw));
+        (texts, unread.collect())
     }
 
     /// The branches that change a record belong to the answer, and they are not here.

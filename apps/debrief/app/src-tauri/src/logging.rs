@@ -2,11 +2,10 @@
 //! daily rolling files (`debrief.YYYY-MM-DD.log` via `tracing-appender`) and stdout.
 //!
 //! Record flow:
-//! - `log` records (Debrief's own `log::info!(...)`, dependencies, and the webview's lines forwarded by the
-//!   log plugin's `log` command) go through [`ActivityLogger`] (breadcrumbs, error dedup) and then
+//! - `log` records (Debrief's own `log::info!(...)`, dependencies) go through [`ActivityLogger`] (breadcrumbs, error dedup) and then
 //!   [`TracingBridge`], which hands them to `tracing` (via `tracing-log`; key/values travel as one
 //!   `log.kv` JSON field so CLEF properties keep their types).
-//! - `tracing` events and spans (IPC dispatch spans carry `Window`, `OperationId` and `Command`) reach
+//! - `tracing` events and spans reach
 //!   [`ClefLayer`] directly; the fields of the enclosing spans become properties of every event.
 //!
 //! Limits come from the diagnostics settings ([`LogLimits`]): the level applies at once ([`set_level`]);
@@ -348,11 +347,9 @@ fn subscriber(level: LogLevel, sinks: Vec<Box<dyn LineSink>>) -> (impl Subscribe
     (Registry::default().with(filter).with(ClefLayer::new(sinks)), handle)
 }
 
-/// Installs Debrief's logging (see the module docs) and the log plugin (for the webview's `log` command,
-/// which logs through the `log` facade). Logging to files fails soft: without a log folder Debrief logs to
+/// Installs Debrief's logging (see the module docs). Logging to files fails soft: without a log folder Debrief logs to
 /// stdout only.
-pub fn init<R: tauri::Runtime>(app: &tauri::AppHandle<R>, log_dir: Option<&Path>, limits: &LogLimits) -> tauri::Result<()> {
-    app.plugin(tauri_plugin_log::Builder::new().skip_logger().build())?;
+pub fn init(log_dir: Option<&Path>, limits: &LogLimits) {
     let mut sinks: Vec<Box<dyn LineSink>> = vec![Box::new(StdoutSink)];
     let mut file_error = None;
     match log_dir.map(|d| FileSink::new(d, limits)) {
@@ -369,7 +366,6 @@ pub fn init<R: tauri::Runtime>(app: &tauri::AppHandle<R>, log_dir: Option<&Path>
     if let Some(e) = file_error {
         log::warn!("Debrief's log file is unavailable ({e}); logging to standard output only");
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -475,11 +471,6 @@ mod tests {
 
     #[test]
     fn file_contents_and_query_text_never_reach_the_log_file_in_normal_mode() {
-        use crate::activity::OP_HEADER;
-        use tauri::ipc::{CallbackFn, InvokeBody};
-        use tauri::test::{get_ipc_response, INVOKE_KEY};
-        use tauri::webview::InvokeRequest;
-
         let _g = crate::activity::test_capture();
         crate::activity::set_config(crate::activity::ActivitySettings::default());
         let log_dir = global_log_dir();
@@ -505,28 +496,9 @@ mod tests {
         let app = crate::test_support::test_app_with_commands(None);
         crate::paths::allow_under(app.handle(), crate::windows::MAIN, &data.0);
         let w = crate::test_support::window(&app, crate::windows::MAIN);
-        let call = |cmd: &str, body: Value| {
-            let mut headers = tauri::http::HeaderMap::new();
-            headers.insert(OP_HEADER, "op-privacy".parse().unwrap());
-            get_ipc_response(
-                &w,
-                InvokeRequest {
-                    cmd: cmd.into(),
-                    callback: CallbackFn(0),
-                    error: CallbackFn(1),
-                    url: crate::test_support::ipc_url(),
-                    body: InvokeBody::Json(body),
-                    headers,
-                    invoke_key: INVOKE_KEY.to_string(),
-                },
-            )
-        };
+        let call = |cmd: &str, body: Value| crate::ask::ask(&app, crate::windows::MAIN, cmd, body, Some("op-privacy"));
         // The command starts the import job and returns its id: the queries below need the data loaded.
         let started = call("open_paths", serde_json::json!({ "paths": [file.to_string_lossy()] })).expect("open_paths is accepted");
-        let started = match started {
-            tauri::ipc::InvokeResponseBody::Json(s) => serde_json::from_str::<Value>(&s).unwrap(),
-            tauri::ipc::InvokeResponseBody::Raw(_) => Value::Null,
-        };
         assert!(crate::test_support::settle(&w, "open_paths", Ok(started)).is_ok());
         let query = |ql: &str| serde_json::json!({ "request": { "query": { "text": "query-secret-91b2", "ql": ql } } });
         assert!(call("run_query", query("message contains \"query-secret-91b2\" | stats count()")).is_ok());
@@ -537,24 +509,25 @@ mod tests {
             serde_json::json!({ "request": { "query": { "text": "query-secret-91b2" }, "offset": 0, "limit": 10, "descending": false } })
         )
         .is_ok());
+        // An export writes a line with its operation id: the proof that the file was looked at.
+        let out = data.0.join("out.clef");
+        let export =
+            serde_json::json!({ "request": { "format": "clef", "path": out.to_string_lossy(), "query": { "text": "query-secret-91b2" } } });
+        let started = call("export_events", export).expect("export_events is accepted");
+        assert!(crate::test_support::settle(&w, "export_events", Ok(started)).is_ok());
         log::logger().flush();
 
-        // Async commands log when their task ends, which can be after the reply: wait (bounded) for their lines.
+        // A task can log after its reply: wait (bounded) for the lines.
         let read = || {
             let text = std::fs::read(&log_file).unwrap_or_default();
             String::from_utf8_lossy(&text[before.min(text.len())..]).into_owned()
         };
         let mut written = read();
-        paddock_testkit::wait_until("the IPC line to be written", || {
+        paddock_testkit::wait_until("the lines of the operation to be written", || {
             log::logger().flush();
             written = read();
-            written.contains("IPC run_query from main")
+            written.contains("\"OperationId\":\"op-privacy\"")
         });
-        assert!(
-            written.contains("IPC run_query from main"),
-            "the commands were logged to the file: {written}"
-        );
-        assert!(written.contains("\"OperationId\":\"op-privacy\""));
         for secret in ["contents-secret-7f3a", "query-secret-91b2"] {
             let leaked: Vec<&str> = written.lines().filter(|l| l.contains(secret)).collect();
             assert!(leaked.is_empty(), "{secret} leaked: {leaked:?}");

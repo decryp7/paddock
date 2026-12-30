@@ -1,5 +1,5 @@
 //! Chat pictures (ADR 0023 Decision 4, WP-5): what the composer may attach as a picture and how it is prepared. The bytes come
-//! from the webview and are judged here: the magic bytes name the format (PNG, JPEG, WebP, GIF; the file name and the type the
+//! from the window and are judged here: the magic bytes name the format (PNG, JPEG, WebP, GIF; the file name and the type the
 //! system guessed are never trusted), the header's size is checked before a pixel is decoded, the decoder runs with allocation
 //! limits, the picture is turned upright by its EXIF orientation, shrunk to the projector's pixel budget
 //! (`gguf::ProjectorInfo::max_image_pixels`) and written again, which drops every metadata block (location, camera, comments).

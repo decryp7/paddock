@@ -26,11 +26,12 @@ pub enum EnvError {
         /// The newest version this build reads.
         supported: u32,
     },
-    /// Saving is refused because loading the file left it untouched on purpose (newer version, unreadable, no migration).
+    /// Saving is refused because it would write over something this app can't use or keep: the file can't be read, no step converts its
+    /// format, it is damaged and can't be set aside, or the last load couldn't use it. The file is as it was.
     ReadOnly {
         /// The file.
         path: PathBuf,
-        /// Why it is read-only, in words for the user.
+        /// Why, and what to do next, in words for the user.
         reason: String,
     },
     /// The value did not serialize to a JSON object, so it cannot carry a `version` field.
@@ -61,7 +62,7 @@ impl fmt::Display for EnvError {
                 path.display()
             ),
             Self::ReadOnly { path, reason } => {
-                write!(f, "{} is read-only: {reason}", path.display())
+                write!(f, "{} was not saved: {reason}", path.display())
             }
             Self::NotAnObject => f.write_str("a state file must serialize to a JSON object"),
             Self::Serialize(why) => write!(f, "could not serialize the state: {why}"),

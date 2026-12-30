@@ -6,6 +6,6 @@
 #[cfg(feature = "chat")]
 #[test]
 fn a_default_build_has_the_chat() {
-    let answer = tauri::async_runtime::block_on(pitwall_app_lib::chat_switch::chat_enabled()).unwrap();
+    let answer = pitwall_app_lib::chat_switch::CHAT_ENABLED;
     assert!(answer, "the release build offers the chat");
 }

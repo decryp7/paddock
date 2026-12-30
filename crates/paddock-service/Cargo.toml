@@ -88,7 +88,5 @@ plist = "1"
 # None is a repository file outside the globs.
 test-reads = [
     "apps/*/app/src-tauri/windows/*",
-    "apps/*/app/src-tauri/tauri.conf.json",
-    "apps/*/app/src-tauri/tauri.windows.conf.json",
     "crates/paddock-setup/nsis/paddock-per-machine.nsh",
 ]

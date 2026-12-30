@@ -16,13 +16,15 @@ use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::{self, FakeClock, FakeToaster, List, Program};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
-use paddock_desktop::{crash, settings, windows};
+use paddock_desktop::{crash, login, removal, settings, windows};
 use paddock_sample::{Charts, Main, Page, Tables, Workbench, workbench};
 use serde_json::json;
 use std::cell::OnceCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+
+mod board;
 
 fn main() {
     run(
@@ -48,6 +50,7 @@ fn main() {
             ("the_messages_look_as_stored", the_messages_look_as_stored),
             ("the_past_messages_look_as_stored", the_past_messages_look_as_stored),
             ("the_charts_look_as_stored", the_charts_look_as_stored),
+            ("the_board_looks_as_stored", board::the_board_looks_as_stored),
             ("health_and_jobs_look_as_stored", health::health_and_jobs_look_as_stored),
             ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
         ],
@@ -163,6 +166,7 @@ fn a_menu_of_a_table_looks_as_stored() -> Result<(), NotMeasured> {
         let window = studio.open(1000.0, 420.0, |_, cx| cx.new(Tables::new));
         studio.picture(window)?;
         studio.click_with(MouseButton::Right, window, 300.0, 73.0);
+        studio.press(window, "down");
         is_as_stored(&format!("table-menu{end}"), &studio.picture(window)?)?;
     }
     Ok(())
@@ -255,6 +259,10 @@ fn the_settings_look_as_stored() -> Result<(), NotMeasured> {
     ] {
         let mut studio = Studio::new(Look::new(Accent::GRAPHITE), gpui::assets::Assets);
         studio.update(paddock_sample::settings::start).unwrap();
+        let entry = login::Memory::default();
+        entry.now().made = login::State::Waits;
+        studio.update(|cx| login::start(paddock_sample::NAME, entry, cx));
+        studio.update(|cx| removal::start(paddock_sample::NAME, Vec::new(), cx));
         studio.update(|cx| {
             drop(settings::change(
                 "pd.appearance",
@@ -399,7 +407,9 @@ fn the_messages_look_as_stored() -> Result<(), NotMeasured> {
     ] {
         let mut studio = Studio::new(Look::new(Accent::GRAPHITE), gpui::assets::Assets);
         let icon = Rc::<Memory>::default();
-        studio.update(|cx| drop(paddock_sample::start(cx, icon.give(), |_| Arc::<FakeToaster>::default()).unwrap()));
+        studio.update(|cx| {
+            drop(paddock_sample::start(cx, icon.give(), |_| Arc::<FakeToaster>::default(), login::Memory::default()).unwrap())
+        });
         studio.update(|cx| {
             drop(settings::change(
                 "pd.appearance",

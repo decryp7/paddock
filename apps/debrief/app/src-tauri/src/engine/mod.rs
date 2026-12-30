@@ -12,10 +12,10 @@
 //! - [`summary`]: the `WorkspaceSummary` the UI shows, from the store's summary and the host's profile.
 //! - [`import`]: imports as jobs with progress, Cancel and the import report.
 
-pub(crate) mod annotate;
-pub(crate) mod import;
-pub(crate) mod store_failure;
-pub(crate) mod summary;
+pub mod annotate;
+pub mod import;
+pub mod store_failure;
+pub mod summary;
 
 use crate::error::{CmdError, CmdResult};
 use crate::lifecycle::{NeededStores, OwnStore};
@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, RwLock};
 pub(crate) type SharedStore = Arc<dyn Store>;
 
 /// How stores are created and opened: the store worker in the app, the store in process in tests.
-pub(crate) trait StoreHost: Send + Sync {
+pub trait StoreHost: Send + Sync {
     /// A new, empty store in `dir` (whatever was there is replaced).
     fn create(&self, dir: &Path, profile: &Profile) -> StoreResult<SharedStore>;
     /// The store already in `dir` (a window restored after a restart).
@@ -177,7 +177,7 @@ pub(crate) enum StoreKind {
 /// job tied to one store can tell that the window now holds another (two stores can have the same catalogue
 /// generation, and a freed store's address can be reused, so neither says it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct StoreId(u64);
+pub struct StoreId(u64);
 
 impl std::fmt::Display for StoreId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -232,7 +232,7 @@ fn window_closed() -> CmdError {
 
 /// One window's store: opened (created) on first use in the window's scratch folder; replaced when a project
 /// opens. Holding the slot's lock never spans a store call: commands clone the store and call it outside.
-pub(crate) struct Engine {
+pub struct Engine {
     host: Arc<dyn StoreHost>,
     /// Where scratch stores of this window are made (`<data>/stores`).
     root: PathBuf,
@@ -636,7 +636,7 @@ impl From<StoreError> for CmdError {
 
 /// The window's host side: its plugin registry (tools, configuration parsers, marker kinds, plugin status;
 /// importers run in the store worker), its profile compiled with it, and the redacted view while it is on.
-pub(crate) struct Host {
+pub struct Host {
     pub(crate) registry: Arc<PluginRegistry>,
     compiled: RwLock<Arc<CompiledProfile>>,
     /// The redacted view's redactor (the profile's rules) while the user has it on; the store's replies that show
@@ -768,6 +768,22 @@ mod tests {
         }
         engine.shutdown(false);
         assert!(!dir.try_exists().unwrap(), "it goes with the window");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_store_folder_stays_while_it_is_not_known_whether_the_new_store_is_in_it() {
+        let t = crate::test_support::TempDir::new("engine-replace-loop");
+        let engine = Engine::new(local::host(), t.0.join("stores"), "main", Profile::default_profile());
+        let dir = engine.store().unwrap().store_dir();
+        // A link to itself: its place can't be found out, and removing it would work.
+        let looped = t.0.join(format!("main-{}-0", std::process::id()));
+        std::os::unix::fs::symlink(&looped, &looped).unwrap();
+        engine
+            .reopen(&dir, StoreKind::Scratch(OwnStore::made_here(&looped).unwrap()))
+            .unwrap();
+        engine.reopen(&dir, StoreKind::Project).unwrap();
+        assert!(looped.symlink_metadata().is_ok());
     }
 
     /// A job that outlives its window asks for the store once more: a new one would stay open, with its folder.

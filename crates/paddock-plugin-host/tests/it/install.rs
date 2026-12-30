@@ -1,12 +1,16 @@
 //! Installed plugins on disk: inspect, install, update, verify, damage, and the set of plugins for the Plugins view.
 
 use crate::common::{READ_DOCS, Rig};
-use paddock_plugin_host::{Grants, PluginHost, Status};
+use paddock_jobs::time::Clock;
+use paddock_jobs::{CancelToken, Cancelled};
+use paddock_plugin_host::{Grants, PluginHost, PluginsDir, Status};
 use paddock_plugin_package::{
     PackageError, Permission, SecretKey, Trust, TrustPolicy, TrustSettings,
 };
 use paddock_plugin_test::fixture;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 fn unsigned_package(rig: &Rig, manifest: paddock_plugin_package::Manifest) -> PathBuf {
     let program = rig.program("paddock-plugin-fixture");
@@ -726,4 +730,63 @@ fn build_a_rescan_of_a_folder_that_cannot_be_read_ends_no_plugin() {
     std::fs::create_dir(root).unwrap();
     host.rescan();
     assert!(host.get(fixture::ID).is_none() && host.list().is_empty());
+}
+
+/// Shows the time and, asked for it between the reading of the old record and the writing of the new one, puts a file in place.
+struct PutsBack {
+    file: PathBuf,
+    text: String,
+}
+
+impl Clock for PutsBack {
+    fn monotonic(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn wall(&self) -> SystemTime {
+        std::fs::write(&self.file, &self.text).unwrap();
+        SystemTime::UNIX_EPOCH
+    }
+
+    fn wait(&self, _: Duration, _: &CancelToken) -> Result<(), Cancelled> {
+        Ok(())
+    }
+}
+
+/// The record can't be used when the install begins: the plugin counts as a new one. A good record that is there at the end holds what
+/// the user granted before, and this install never saw it.
+#[test]
+fn build_an_install_never_writes_over_a_good_record_that_it_could_not_read() {
+    let rig = Rig::new();
+    rig.install("", Grants::none());
+    let file = rig.plugins.root().join(fixture::ID).join("install.json");
+    let good = std::fs::read_to_string(&file).unwrap();
+    let program = rig.program("paddock-plugin-fixture");
+    let pkg = rig.package(
+        fixture::manifest("2.0", "paddock-plugin-fixture", ""),
+        &program,
+    );
+    let digest = rig
+        .plugins
+        .inspect(&pkg, &rig.trust, &rig.cfg.info)
+        .unwrap()
+        .digest;
+    let install = |clock: Arc<dyn Clock>| {
+        PluginsDir::new(rig.plugins.root(), clock)
+            .install(&pkg, &rig.trust, &rig.cfg.info, &digest, Grants::none())
+            .unwrap_err()
+            .to_string()
+    };
+    let newer = r#"{"version":99}"#;
+    std::fs::write(&file, newer).unwrap();
+    let said = install(Arc::new(rig.clock.clone()));
+    assert!(said.contains("newer version"), "{said}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+
+    let said = install(Arc::new(PutsBack {
+        file: file.clone(),
+        text: good.clone(),
+    }));
+    assert!(said.contains("Restart the app"), "{said}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), good);
 }

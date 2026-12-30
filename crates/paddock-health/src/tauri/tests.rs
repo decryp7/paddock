@@ -602,7 +602,7 @@ fn a_bad_service_list_is_refused_and_the_app_file_is_used() {
         );
     }
     assert!(flush(app.handle()));
-    let saved = crate::notify::persist::load_file(&file);
+    let saved = crate::notify::persist::AppFile::new(&file).load();
     assert_eq!(
         saved.iter().map(|n| n.cause.as_str()).collect::<Vec<_>>(),
         ["b"],

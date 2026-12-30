@@ -4,13 +4,14 @@ use crate::card::{card, column, row, text};
 use crate::health::{Parts, Work};
 use crate::icons::Icons;
 use crate::opened::Opened;
-use crate::{Charts, NAME, Page, Tables, Workbench};
+use crate::{Charts, NAME, Overview, Page, Tables, Workbench};
 use gpui::button::{Button, Kind};
 use gpui::component::IconName;
 use gpui::component::input::{Input, InputState};
 use gpui::number::Region;
 use gpui::theme::Theme;
 use gpui::{AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Window, div};
+use jiff::tz::TimeZone;
 use paddock_desktop::dialogs::{Choice, Question, ask, form};
 use paddock_desktop::frame::{Activity, Frame};
 use paddock_desktop::notices::List;
@@ -28,6 +29,7 @@ enum Place {
     Charts,
     Health,
     Icons,
+    Board,
 }
 
 /// The program wants the list of past messages to show.
@@ -42,6 +44,7 @@ pub struct Main {
     workbench: Entity<Workbench>,
     charts: Entity<Charts>,
     icons: Entity<Icons>,
+    board: Entity<Overview>,
     /// The past messages, while the person looks at them.
     past: Option<Entity<List>>,
     /// The parts of the program and its work, while the person looks at them.
@@ -69,6 +72,7 @@ impl Main {
             workbench: cx.new(|cx| Workbench::new(window, cx)),
             charts: cx.new(Charts::new),
             icons: cx.new(|_| Icons::default()),
+            board: cx.new(|cx| Overview::new(TimeZone::system(), window, cx)),
             past: None,
             parts: None,
             faults: cx.new(|cx| health::Status::new(&work.health, cx)),
@@ -103,6 +107,7 @@ impl Main {
             Place::Charts => ("charts", IconName::ChartPie, "Charts"),
             Place::Health => ("health-place", IconName::Heart, "Health and jobs"),
             Place::Icons => ("icons", IconName::PanelBottom, "Icons"),
+            Place::Board => ("board", IconName::Frame, "Board"),
         };
         let go = cx.listener(move |main, _, _, cx| main.go(place, cx));
         Activity::new(id, icon, name, go).chosen(self.place == place)
@@ -195,6 +200,7 @@ impl Render for Main {
             Place::Charts => self.charts.clone().into_any_element(),
             Place::Health => div().size_full().children(self.parts.clone()).into_any_element(),
             Place::Icons => self.icons.clone().into_any_element(),
+            Place::Board => self.board.clone().into_any_element(),
         };
         // A test finds it by its words.
         let said = self.said.clone();
@@ -211,6 +217,7 @@ impl Render for Main {
                     Place::Charts,
                     Place::Health,
                     Place::Icons,
+                    Place::Board,
                 ]
                 .map(|p| self.place(p, cx)),
             )

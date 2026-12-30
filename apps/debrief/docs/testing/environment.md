@@ -23,5 +23,3 @@ precondition is missing, and they pass in CI.
   it there).
 - **Memory budgets** (`debrief-store-worker/tests/it/worker.rs`): macOS reports a larger resident size than Linux for the
   same work, so the idle and query budget is higher there (see the constant's comment).
-- **Time zones**: UI specs that assert wall-clock text pin the zone through the workspace setting; run `ng test` with
-  `TZ=Pacific/Auckland` to check that none depends on the host zone.

@@ -13,8 +13,6 @@ app/coverage/
 .npm
 .eslintcache
 
-# Tauri generated schemas
-app/src-tauri/gen/schemas/
 
 # Logs and local runtime data (never commit model files, keys, certificates or request logs)
 *.log

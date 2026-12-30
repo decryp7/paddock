@@ -380,14 +380,14 @@ test('C99 with a real cargo: a keyring feature enabled off macOS is not in the m
 
 // A positive control on a real binding crate (needs the registry sources, fetched by the probe in CI).
 test('C99 dependency scan finds SecKeychainSetUserInteractionAllowed in the real security-framework, then the binding is allowed', (t) => {
-  const dir = join(import.meta.dirname, '..', '..', 'apps', 'pitwall');
+  const dir = join(import.meta.dirname, '..', '..', 'apps', 'dyno');
   const p = hasCargo ? probeWorkspace(dir, { extra: ['--offline'], targets: [MACOS_TARGETS[0]], env }) : { broken: 'no cargo' };
-  if (p.broken) return t.skip(`the Pitwall dependencies are not fetched here (${p.broken.slice(0, 80)}): run where cargo fetch has run`);
+  if (p.broken) return t.skip(`Dyno's dependencies are not fetched here (${p.broken.slice(0, 80)}): run where cargo fetch has run`);
   const g = readGraph(p.meta, p.runs[0].tree);
   const scan = sourceScan(g, { scanBindings: true });
   assert.ok(scan.read > 0 && scan.findings.some((f) => /security-framework@.*SecKeychainSetUserInteractionAllowed/.test(f.what)), 'the scan sees the real call');
   assert.ok(!sourceScan(g).findings.some((f) => /security-framework/.test(f.what)), 'with the binding allowed it is not reported');
-  assert.deepEqual(graphFindings(g), [], 'and Pitwall has no unreviewed parent');
+  assert.deepEqual(graphFindings(g), [], 'and Dyno has no unreviewed parent');
 });
 
 // A dead network must fail in minutes, not hold the job for the 15 minutes of one spawn limit (CI run 9395). The probe gives

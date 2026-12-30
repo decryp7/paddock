@@ -160,6 +160,17 @@ impl Program {
         unclean.crash.map(|_| unclean.offers.safe_mode)
     }
 
+    /// On macOS no argument says that this is the start at login: the system does, and only now, in the moment in which it starts the program.
+    fn notice_login(mut self) -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            let event = paddock_service::apple_event::open_event();
+            log::info!("{}", event.describe(self.open.hidden));
+            self.open.hidden = paddock_service::launch::launch_reason(self.open.hidden, event).is_some();
+        }
+        self
+    }
+
     pub(crate) fn go_on_as_usual(self) -> Self {
         // The kit restores the windows by itself, and a program that keeps a session of its own reads it from `life`.
         drop(self.life.restore("main"));
@@ -299,6 +310,7 @@ pub fn run(
         let _ = tell.unbounded_send(urls);
     });
     app.run(move |cx| {
+        let begun = begun.map(Program::notice_login);
         let system = system::real();
         cx.spawn(async move |cx| {
             let showing = match go_on(begun, spec, system, start, open.clone(), cx).await {

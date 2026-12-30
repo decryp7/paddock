@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 /// A note in a list, and whether its anchor is still there (the event in the store, the source in the workspace,
 /// the image in the project or on disk).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteItem {
@@ -27,7 +26,6 @@ pub struct NoteItem {
 }
 
 /// The window's notes and the limits.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotesList {
@@ -39,7 +37,6 @@ pub struct NotesList {
 }
 
 /// How many notes a restore brought back, and why saved ones were not loaded.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotesRestore {
@@ -154,7 +151,6 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> CmdResult<T> + Send + '
     crate::sync::blocking("the notes task", f).await
 }
 
-#[tauri::command]
 pub async fn notes_list(win: CurrentWindow) -> CmdResult<NotesList> {
     let w = win.arc().clone();
     blocking(move || {
@@ -171,7 +167,6 @@ pub async fn notes_list(win: CurrentWindow) -> CmdResult<NotesList> {
 }
 
 /// Adds a note; its anchor is filled by the engine.
-#[tauri::command]
 pub async fn notes_add(win: CurrentWindow, draft: NoteDraft) -> CmdResult<Note> {
     let w: Arc<WindowState> = win.arc().clone();
     blocking(move || {
@@ -185,12 +180,10 @@ pub async fn notes_add(win: CurrentWindow, draft: NoteDraft) -> CmdResult<Note> 
 }
 
 /// Changes the text, tags, severity or (image notes) regions of a note: only the fields given.
-#[tauri::command]
 pub async fn notes_update(win: CurrentWindow, id: String, change: NoteChange) -> CmdResult<Note> {
     Ok(win.notes.change(|s| s.update(&id, &change, now_ms()).cloned())?)
 }
 
-#[tauri::command]
 pub async fn notes_remove(win: CurrentWindow, id: String) -> CmdResult<bool> {
     win.notes.change(|s| s.remove(&id))?;
     log::info!("Note removed");
@@ -198,14 +191,12 @@ pub async fn notes_remove(win: CurrentWindow, id: String) -> CmdResult<bool> {
 }
 
 /// The window's notes as saved in projects and sessions (`NoteRecord` v1).
-#[tauri::command]
 pub async fn notes_record(win: CurrentWindow) -> CmdResult<NoteRecord> {
     Ok(NoteRecord::of(&win.notes.snapshot()))
 }
 
 /// Replaces the window's notes with a saved record (project or session; none clears them). A damaged or newer record
 /// gives none and says why; damaged notes in a record are skipped and counted.
-#[tauri::command]
 pub async fn notes_restore(win: CurrentWindow, record: Option<Value>) -> CmdResult<NotesRestore> {
     let (set, warning) = NoteRecord::read(record.as_ref());
     let count = set.notes().len();
@@ -215,7 +206,6 @@ pub async fn notes_restore(win: CurrentWindow, record: Option<Value>) -> CmdResu
 
 /// Opens an image file of the workspace (the Explorer lists it) or one the user chose (dialog, drag-and-drop) to mark
 /// notes on: decoded in Rust into a clean copy.
-#[tauri::command]
 pub async fn notes_image_open(win: CurrentWindow, grants: crate::paths::WindowGrants, path: String) -> CmdResult<NoteImage> {
     let w = win.arc().clone();
     let granted = grants.read_or_listed(&path, debrief_image::SourceFormat::EXTENSIONS, |raw| listed_paths(&w).contains(raw))?;
@@ -228,7 +218,6 @@ pub async fn notes_image_open(win: CurrentWindow, grants: crate::paths::WindowGr
 }
 
 /// The image `key` that notes mark: open in this window, else the project's copy.
-#[tauri::command]
 pub async fn notes_image_get(win: CurrentWindow, key: String) -> CmdResult<NoteImage> {
     if let Some(open) = win.notes.images.get(&key) {
         return Ok(open.dto.clone());

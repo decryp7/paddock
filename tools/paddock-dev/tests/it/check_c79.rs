@@ -76,22 +76,23 @@ fn c79_finds_the_mains_that_reach_paddock_proc_hooked_or_not() {
 
 #[test]
 fn c79_a_missing_hook_is_an_error_a_wrapped_main_has_its_own_message_and_a_tree_with_none_is_quiet() {
+    // The package stands in `b/`: a bare `src/main.rs` would match an entry of the real ADOPTING by its end.
     hold(
         "c79-missing",
         "C79",
         tree_of(&[
             ("Cargo.lock", LOCK),
-            ("Cargo.toml", APP),
-            ("src/main.rs", BARE),
-            ("src/bin/listed.rs", BARE),
-            ("src/bin/done.rs", HOOK),
+            ("b/Cargo.toml", APP),
+            ("b/src/main.rs", BARE),
+            ("b/src/bin/listed.rs", BARE),
+            ("b/src/bin/done.rs", HOOK),
         ])
         .path(),
     );
     hold(
         "c79-wrapped",
         "C79",
-        tree_of(&[("Cargo.lock", LOCK), ("Cargo.toml", APP), ("src/main.rs", TOKIO)]).path(),
+        tree_of(&[("Cargo.lock", LOCK), ("b/Cargo.toml", APP), ("b/src/main.rs", TOKIO)]).path(),
     );
     hold("c79-nothing", "C79", tree_of(&[("a.txt", "x")]).path());
 }

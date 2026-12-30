@@ -140,8 +140,8 @@ impl std::error::Error for Refused {
 /// What the menus and the keys start: the command with this id.
 #[derive(Clone, PartialEq, Debug, Action)]
 #[action(namespace = paddock, no_json)]
-struct Run {
-    id: String,
+pub(crate) struct Run {
+    pub(crate) id: String,
 }
 
 /// What macOS has in every menu bar and GPUI leaves to the program.
@@ -498,13 +498,21 @@ impl Bar {
         let menus = cx.global::<Menus>();
         let Some(top) = menus.model.menus.get(i) else { return };
         let entries: Vec<_> = top.items.iter().map(|e| in_window(e, &menus.commands)).collect();
+        if entries.is_empty() {
+            return;
+        }
         self.open = i;
         menu::open(entries, At::Under(at), None, |bar: &mut Self| &mut bar.menu, self, window, cx);
         self.beside = self.menu.as_ref().map(|(menu, _)| {
             cx.subscribe_in(menu, window, |bar, _, event, window, cx| {
                 let menu::Event::Beside { back } = event else { return };
-                let many = cx.global::<Menus>().model.menus.len();
-                bar.open((bar.open + if *back { many - 1 } else { 1 }) % many, window, cx);
+                let menus = &cx.global::<Menus>().model.menus;
+                let (many, step) = (menus.len(), if *back { menus.len() - 1 } else { 1 });
+                let mut others = (1..many).map(|n| (bar.open + n * step) % many);
+                // One without entries doesn't open.
+                if let Some(next) = others.find(|i| !menus[*i].items.is_empty()) {
+                    bar.open(next, window, cx);
+                }
             })
         });
     }

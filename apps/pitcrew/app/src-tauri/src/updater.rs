@@ -1,25 +1,11 @@
-//! Pitcrew updating itself with the Tauri updater (minisign-signed, opt-in; `docs/releasing.md`).
-//!
-//! The public key comes from the build (CI secret `TAURI_UPDATER_PUBKEY`, read with `option_env!`) or from
-//! `plugins.updater.pubkey` in `tauri.conf.json` (empty in the repository). A build without a key never checks and
-//! says "Updates are not available in this build". Checks happen only when the user asks (Updates page).
+//! Whether Pitcrew can update itself: only a build with the public key of its updates can (CI secret `TAURI_UPDATER_PUBKEY`, read with
+//! `option_env!`; the updates are signed with minisign). A build without a key says "Updates are not available in this build". The check
+//! and the install come with the GPUI version, through the shared updater, and only when the user asks.
 
-use crate::dto::{AppUpdateInfo, AppUpdateStatusDto, CommandError, CommandErrorCode};
-use std::sync::Mutex;
-use tauri::{AppHandle, Manager, Runtime};
-use tauri_plugin_updater::UpdaterExt;
+use crate::dto::AppUpdateStatusDto;
 
-/// The update found by the last check, kept for the install.
-#[derive(Default)]
-pub struct Pending(Mutex<Option<tauri_plugin_updater::Update>>);
-
-/// The update public key given to this build. Cargo rebuilds when it changes (build.rs).
+/// The update public key given to this build.
 const BUILD_PUBKEY: Option<&str> = option_env!("TAURI_UPDATER_PUBKEY");
-
-/// The plugin. Its own IPC commands are granted to no window: the UI goes through Pitcrew's commands.
-pub fn plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R, tauri_plugin_updater::Config> {
-    tauri_plugin_updater::Builder::new().build()
-}
 
 /// The key to verify updates with: the build's, else the configured one; `None` when neither looks like a
 /// Tauri updater public key (base64 of a minisign public key file).
@@ -30,66 +16,14 @@ pub fn resolve_pubkey(build: Option<&str>, config: Option<&str>) -> Option<Strin
 }
 
 /// A minisign public key file is two lines (~ 100 bytes); Tauri stores it base64-encoded. This is a sanity check
-/// against pasting the wrong secret (e.g. the private key, which is much longer); the plugin verifies for real.
+/// against pasting the wrong secret (e.g. the private key, which is much longer); the check of a signature verifies for real.
 fn looks_like_public_key(key: &str) -> bool {
     (80..=400).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
 }
 
-fn key<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
-    let configured = app
-        .config()
-        .plugins
-        .0
-        .get("updater")
-        .and_then(|c| c.get("pubkey"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    resolve_pubkey(BUILD_PUBKEY, configured.as_deref())
-}
-
-/// Checks for a Pitcrew release (one HTTPS GET of latest.json; signatures are verified at install).
-pub async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<Option<AppUpdateInfo>, CommandError> {
-    let Some(k) = key(app) else {
-        return Err(CommandError::new(
-            CommandErrorCode::NotImplemented,
-            "Updates are not available in this build.",
-        ));
-    };
-    let updater = app
-        .updater_builder()
-        .pubkey(k)
-        .build()
-        .map_err(|e| CommandError::internal(format!("the updater could not be set up: {e}")))?;
-    let found = updater
-        .check()
-        .await
-        .map_err(|e| CommandError::new(CommandErrorCode::ServiceUnavailable, format!("checking for updates failed: {e}")))?;
-    let info = found.as_ref().map(|u| AppUpdateInfo {
-        version: u.version.clone(),
-        notes: u.body.clone(),
-        date: u.date.map(|d| d.to_string()),
-    });
-    *app.state::<Pending>().0.lock().unwrap_or_else(|p| p.into_inner()) = found;
-    Ok(info)
-}
-
-/// Downloads, verifies and installs the update found by [`check`], then restarts Pitcrew (the service and the
-/// runners keep running).
-pub async fn install<R: Runtime>(app: &AppHandle<R>) -> Result<(), CommandError> {
-    let pending = app.state::<Pending>().0.lock().unwrap_or_else(|p| p.into_inner()).take();
-    let Some(update) = pending else {
-        return Err(CommandError::bad("check for updates first"));
-    };
-    update
-        .download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|e| CommandError::internal(format!("the update could not be installed: {e}")))?;
-    app.restart();
-}
-
-/// Whether this build can update itself.
-pub fn status<R: Runtime>(app: &AppHandle<R>) -> AppUpdateStatusDto {
-    status_for(key(app).is_some(), app.package_info().version.to_string())
+/// Whether this build, of `version`, can update itself.
+pub fn status(version: &str) -> AppUpdateStatusDto {
+    status_for(resolve_pubkey(BUILD_PUBKEY, None).is_some(), version.to_string())
 }
 
 fn status_for(has_key: bool, version: String) -> AppUpdateStatusDto {
@@ -130,5 +64,8 @@ mod tests {
         assert!(!s.available);
         assert_eq!(s.reason.as_deref(), Some("Updates are not available in this build."));
         assert!(status_for(true, "0.1.0".into()).available);
+        if BUILD_PUBKEY.is_none() {
+            assert_eq!(status("0.1.0"), s);
+        }
     }
 }

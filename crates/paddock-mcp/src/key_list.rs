@@ -239,8 +239,8 @@ impl KeyListStore for FileKeys {
             keys: entries.to_vec(),
         };
         let saved = match self.file.save(&list) {
-            // The refusal was decided at the last load and stays until the next one: look again, in case the cause was fixed since
-            // (the folder removed, the file moved away). Any other failure is reported as it is.
+            // The save would write over something, or the last load couldn't use the list that is there now: look again, in case the cause
+            // was fixed since. Any other failure is reported as it is.
             Err(refused @ (EnvError::NewerVersion { .. } | EnvError::ReadOnly { .. })) => {
                 let again = self.read_list();
                 if again.problem.is_some() {

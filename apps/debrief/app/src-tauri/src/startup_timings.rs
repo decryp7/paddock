@@ -8,8 +8,9 @@
 //! its message arrived; a time that cannot be right (before the process, in the future) is replaced by the arrival
 //! time. Only the main window's first page counts; a reloaded page's marks are ignored.
 //!
-//! [`Timeline`] is pure (times are passed in); [`StartupTimings`] is the managed state around it.
+//! [`Timeline`] is pure (times are passed in); [`StartupTimings`] is the service around it.
 
+use crate::app::App;
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -199,7 +200,7 @@ fn process_start() -> (Instant, SystemTime) {
     *PROCESS_START.get_or_init(|| (Instant::now(), SystemTime::now()))
 }
 
-/// The start's timeline (managed state).
+/// The start's timeline.
 pub struct StartupTimings {
     t0: Instant,
     epoch0_ms: f64,
@@ -279,29 +280,21 @@ impl StartupTimings {
 }
 
 /// Records Rust mark `mark` now, when the app manages the timings.
-pub fn mark<R: tauri::Runtime, M: tauri::Manager<R>>(app: &M, mark: Mark) {
-    if let Some(t) = app.try_state::<StartupTimings>() {
-        t.mark(mark);
-    }
+pub fn mark(app: &App, mark: Mark) {
+    let t = app.state::<StartupTimings>();
+    t.mark(mark);
 }
 
 /// The main window's page reached `mark` at `atEpochMs` (wall clock). Marks of other windows and repeats are ignored.
-#[tauri::command]
-pub async fn startup_mark<R: tauri::Runtime>(
-    webview: tauri::Webview<R>,
-    timings: tauri::State<'_, StartupTimings>,
-    mark: PageMark,
-    at_epoch_ms: f64,
-) -> crate::CmdResult<()> {
-    if webview.label() == crate::windows::MAIN {
+pub async fn startup_mark(window: &str, timings: &StartupTimings, mark: PageMark, at_epoch_ms: f64) -> crate::CmdResult<()> {
+    if window == crate::windows::MAIN {
         timings.page_mark(mark, at_epoch_ms);
     }
     Ok(())
 }
 
 /// This start's timings so far.
-#[tauri::command]
-pub async fn startup_timings(timings: tauri::State<'_, StartupTimings>) -> crate::CmdResult<StartupReport> {
+pub async fn startup_timings(timings: &StartupTimings) -> crate::CmdResult<StartupReport> {
     Ok(timings.report())
 }
 
@@ -309,7 +302,6 @@ pub async fn startup_timings(timings: tauri::State<'_, StartupTimings>) -> crate
 mod tests {
     use super::*;
     use crate::test_support::Now as _;
-    use tauri::Manager;
 
     fn full() -> Timeline {
         let mut t = Timeline::default();
@@ -391,12 +383,8 @@ mod tests {
     #[test]
     fn only_the_main_windows_page_marks_count() {
         let app = crate::test_support::test_app(None);
-        app.manage(StartupTimings::default());
-        let other = crate::test_support::window(&app, "w2");
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0;
-        startup_mark(other.as_ref().clone(), app.state(), PageMark::FirstPaint, now)
-            .now()
-            .unwrap();
+        startup_mark("w2", app.state(), PageMark::FirstPaint, now).now().unwrap();
         assert_eq!(
             startup_timings(app.state())
                 .now()
@@ -407,8 +395,7 @@ mod tests {
                 .count(),
             0
         );
-        let main = crate::test_support::window(&app, crate::windows::MAIN);
-        startup_mark(main.as_ref().clone(), app.state(), PageMark::FirstPaint, now)
+        startup_mark(crate::windows::MAIN, app.state(), PageMark::FirstPaint, now)
             .now()
             .unwrap();
         let r = startup_timings(app.state()).now().unwrap();

@@ -1,6 +1,6 @@
 # 8. Native feel: Pitcrew's window behaves like a desktop application, not a web page
 
-- Status: accepted (2026-10-22)
+- Status: accepted (2026-10-22); its object, the web page, is gone, see the amendment of 2026-12-30 at the end
 - Related: Debrief's ADR 0028 (the design this ports), `app/src/app/core/native-feel.ts`,
   `app/src-tauri/src/native_feel.rs`, ADR 0001
 
@@ -39,3 +39,9 @@ No theme-font setting (Pitcrew has one face), no pop-out windows or docked brows
 
 - New UI showing copyable content must be `.pc-selectable` (or `.mono`/`code`).
 - Decision functions are pure and unit-tested; a Playwright test checks the behaviour in the browser build.
+
+## Amendment: the web page is gone (2026-12-30, roadmap 1706)
+
+`native_feel.rs` turned off what a browser does by itself: page zoom, the browser's keys, its context menu, a dropped file that replaces the
+page. A GPUI window does none of this, so the file is deleted with the window, and nothing has to take its place. `native-feel.ts` goes with
+the other web folders.

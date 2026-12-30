@@ -324,7 +324,7 @@ impl std::fmt::Display for FilterAtom {
 }
 
 /// Splits `s` at `sep` outside parentheses.
-fn split_top(s: &str, sep: &str) -> Vec<String> {
+pub(crate) fn split_top(s: &str, sep: &str) -> Vec<String> {
     let (mut out, mut depth, mut cur) = (Vec::new(), 0i32, String::new());
     let mut rest = s;
     while let Some(c) = rest.chars().next() {

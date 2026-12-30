@@ -12,8 +12,8 @@ fn log_folders(d: &std::path::Path) -> Folders {
         log: Some(d.join("logs")),
         active_log: Some(d.join("logs").join("debrief.2026-10-18.log")),
         session_start: None,
-        main_instance: true,
-        previous_crash: false,
+        main_instance: Some(true),
+        previous_crash: Some(false),
         bundle_sources: Ok(Vec::new().into()),
     }
 }
@@ -186,7 +186,6 @@ fn no_bundle_is_cleared_while_a_saved_session_cannot_be_read() {
 /// Through the app's own state: what the clean-up of bundles is given.
 #[test]
 fn the_clean_up_of_bundles_is_given_what_the_saved_sessions_open() {
-    use tauri::Manager as _;
     let sources = |damage: fn(&std::path::Path)| {
         let d = TempDir::new("storage-sources");
         let project = debrief_core::project::ProjectFile {
@@ -197,8 +196,8 @@ fn the_clean_up_of_bundles_is_given_what_the_saved_sessions_open() {
             ..Default::default()
         };
         damage(&crate::lifecycle::SessionStore::new(d.0.clone()).save("w-5", &project).unwrap());
-        let app = test_app_with_commands(None);
-        assert!(app.manage(Lifecycle::begin(Some(d.0.clone()), false)));
+        let life = Lifecycle::begin(Some(d.0.clone()), false);
+        let app = crate::test_support::test_app_with(None, |p| p.lifecycle = life);
         (d.0.join("a.log"), folders(app.handle()).bundle_sources)
     };
     let (named, given) = sources(|_| {});
@@ -283,7 +282,7 @@ fn a_clean_up_keeps_the_stores_and_names_the_session_that_cannot_be_read() {
     let clear = |kept: &Result<NeededStores, SessionUnread>| {
         let needs = stores::Needs {
             root: &root,
-            open: &[],
+            open: Some(&[]),
             kept: kept.as_ref(),
             alive: &process_alive,
         };
@@ -303,7 +302,7 @@ fn a_clean_up_keeps_the_stores_and_names_the_session_that_cannot_be_read() {
 fn clear_stores(root: &std::path::Path, kept: Result<NeededStores, SessionUnread>, ids: &[String]) -> stores::StoreClearResult {
     let needs = stores::Needs {
         root,
-        open: &[],
+        open: Some(&[]),
         kept: kept.as_ref(),
         alive: &process_alive,
     };
@@ -382,34 +381,4 @@ fn a_separate_instance_clears_no_bundle() {
     );
     let why = r.categories[0].error.clone().unwrap();
     assert!(why.contains("clear them from the other window"), "{why}");
-}
-
-/// Through the app's own state: a `Lifecycle` that nobody finds is a mistake in the code, never "the sessions need nothing".
-#[test]
-fn without_a_lifecycle_nothing_is_removed() {
-    let app = test_app_with_commands(None);
-    let store = app.state::<crate::AppState>().store_root.join("w-5-4294967294-1");
-    write(&store.join("data.duckdb"), 40);
-    let main = window(&app, "main");
-    let r = ipc(&main, "storage_stores_clear", json!({ "ids": ["w-5-4294967294-1"] })).unwrap();
-    let store_stays = store.join("data.duckdb").try_exists().unwrap();
-
-    let d = TempDir::new("storage-no-lifecycle");
-    let bundle = d.0.join("bundles").join("old");
-    write(&bundle.join("manifest.json"), 40);
-    let mut f = log_folders(&d.0);
-    f.session_start = Some(SystemTime::now() + Duration::from_secs(60));
-    f.bundle_sources = folders(app.handle()).bundle_sources;
-    let b = clear_all(
-        &plan::categories(&f),
-        &[CategoryId::BundleExtracts],
-        &AtomicBool::new(false),
-        &mut |_| {},
-    );
-    let bundle_stays = bundle.join("manifest.json").try_exists().unwrap();
-
-    assert_eq!((store_stays, bundle_stays), (true, true), "{r} {b:?}");
-    let said = r["skipped"][0]["reason"].as_str().unwrap();
-    assert!(said.contains("restart Debrief"), "{said}");
-    assert_eq!(b.categories[0].error.as_deref(), Some(said));
 }

@@ -259,18 +259,19 @@ fn tree_a_new_package_with_an_os_cfg_is_derived_and_without_it_is_not() {
 }
 
 #[test]
-fn a_tauri_shell_in_last_packages_stays_off_the_host_legs_though_the_code_marks_it() {
+fn an_app_with_code_for_one_system_is_tested_on_that_system() {
     let (root, files) = real_files();
     let p = derive("apps/pitwall", &files, &DiskBulk(root.clone())).unwrap();
     assert!(
         p.derived.packages.contains("pitwall-app"),
-        "the shell has OS code: {:?}",
+        "the app has OS code: {:?}",
         p.why.get("pitwall-app")
     );
     let v: Value = serde_json::from_str(&std::fs::read_to_string(root.join("apps/pitwall/paddock.ci.json")).unwrap()).unwrap();
     let h = read(&v, "apps/pitwall/paddock.ci.json", &p.derived).unwrap().unwrap();
-    assert!(!h.scope("windows-latest").packages.contains(&"pitwall-app".to_string()));
-    assert!(h.scope("windows-latest").packages.contains(&"pitwall-server".to_string()));
+    for package in ["pitwall-app", "pitwall-server"] {
+        assert!(h.scope("windows-latest").packages.contains(&package.to_string()), "{package}");
+    }
 }
 
 #[test]

@@ -4,7 +4,7 @@
 extern crate paddock_kit as gpui;
 
 use paddock_desktop::tray::{Icon, Native};
-use paddock_desktop::{app, notices};
+use paddock_desktop::{app, login, notices};
 use paddock_sample::SPEC;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -17,7 +17,8 @@ fn main() -> ExitCode {
         gpui::assets::Assets,
         |cx| {
             let icon = |events, cx: &_| Rc::new(Native::new(paddock_sample::tray::PICTURES, events, cx)) as Rc<dyn Icon>;
-            paddock_sample::start(cx, icon, |cx| Arc::new(notices::Native::new(SPEC.id, SPEC.name, cx)))
+            let toaster = |cx: &mut _| Arc::new(notices::Native::new(SPEC.id, SPEC.name, cx)) as _;
+            paddock_sample::start(cx, icon, toaster, login::Native::new(SPEC.name, "net.decryptology.paddock.sample"))
         },
         |asked, cx| paddock_sample::open(&asked, cx),
     )

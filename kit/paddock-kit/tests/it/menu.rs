@@ -217,7 +217,12 @@ fn a_long_menu_scrolls_to_the_chosen_entry(cx: &mut TestAppContext) {
     s.page.press("home down right");
     let (entry, sub) = (s.page.bounds("More").unwrap(), s.page.bounds("menu-1").unwrap());
     assert_eq!(sub.top(), entry.top() - px(5.0));
-    s.page.press("escape escape");
+    // Its entry goes away under it.
+    s.page.point_at("More", 0.0, 0.0);
+    assert!(s.page.shows("menu-1"));
+    s.page.scroll_here(0.0, -40.0, gpui::Modifiers::default());
+    assert!(s.page.shows("menu-0") && !s.page.shows("menu-1"));
+    s.page.press("escape");
 }
 
 #[gpui::test]

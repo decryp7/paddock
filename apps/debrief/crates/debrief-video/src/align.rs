@@ -11,84 +11,54 @@ use serde::{Deserialize, Serialize};
 
 /// The user's say over the alignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum UserAlignment {
     /// The automatic alignment.
     #[default]
     Auto,
     /// Video time 0 is this moment (epoch ms).
-    Start {
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
-        start_ms: i64,
-    },
+    Start { start_ms: i64 },
     /// The automatic alignment shifted by this much (ms; the recording machine's clock was off).
-    Offset {
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
-        offset_ms: i64,
-    },
+    Offset { offset_ms: i64 },
 }
 
 /// A clock the vision model read on one frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ClockReading {
     /// The frame's time in the video.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub frame_ms: u64,
     /// The times the model saw, as shown.
-    #[cfg_attr(feature = "ts", ts(type = "Array<{ text: string; hasDate: boolean }>"))]
     pub shown: Vec<ShownTime>,
 }
 
 /// What the alignment is based on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AlignEvidence {
     /// The user set the start.
     UserStart,
     /// The user shifted the automatic alignment (which `base` describes).
-    UserOffset {
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
-        offset_ms: i64,
-        base: Box<AlignEvidence>,
-    },
+    UserOffset { offset_ms: i64, base: Box<AlignEvidence> },
     /// The clock in the frame at `frame_ms` read `text`.
-    Clock {
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
-        frame_ms: u64,
-        text: String,
-        has_date: bool,
-    },
+    Clock { frame_ms: u64, text: String, has_date: bool },
     /// The file name says `text`.
     FileName { text: String },
     /// The container says the video was created then.
-    Container {
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
-        created_ms: i64,
-    },
+    Container { created_ms: i64 },
     /// The file was last written then (taken as the end of the recording).
-    FileTime {
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
-        modified_ms: i64,
-    },
+    FileTime { modified_ms: i64 },
     /// Nothing tells when the video was recorded.
     Nothing,
 }
 
 /// When video time 0 happened.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Alignment {
     /// Epoch ms (UTC) of video time 0.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub start_ms: i64,
-    #[cfg_attr(feature = "ts", ts(type = "'user' | 'clock' | 'fileName' | 'container' | 'fileTime' | 'none'"))]
     pub by: AlignedBy,
-    #[cfg_attr(feature = "ts", ts(type = "'low' | 'medium' | 'high'"))]
     pub confidence: Confidence,
     pub evidence: AlignEvidence,
 }
