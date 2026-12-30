@@ -4,15 +4,16 @@
 //! What the board could not find out stands on it with the reason, where it is missing and once more at the end; the head counts it.
 
 use crate::beside::{Beside, Main, MainState, Mask, Repository, Shelf};
-use crate::cards::{Card, Link, LongNote, Place};
+use crate::cards::{Card, Link, LongNote, Place, RECENT_DAYS, ended};
 use crate::entry::{Entry, Kind, State};
+use crate::landing_times::{Landed, Steps, landed, median, told_since};
 use crate::links::{Places, To, in_address, pieces};
 use crate::page::{Attribute, Frame, Html, Script, folded, jump, list};
 use crate::roadmap::{Refusal, Roadmap, counts};
 use crate::settings::Settings;
 use crate::sight::{Seen, Sight, Text};
-use crate::store::{DONE_FILE, NOTES_FOLDER, OPEN_FILE, note_of};
-use crate::time::{Now, length};
+use crate::store::{DONE_FILE, NOTES_FOLDER, note_of};
+use crate::time::{DAY, Now, length, spent};
 use crate::view::{Filter, how_much, look, why_given_up};
 use crate::watch::Watch;
 use crate::ways::Stand;
@@ -27,7 +28,7 @@ const FRAME: Frame = Frame {
     look: include_str!("board.css"),
     script: Some(Script {
         text: include_str!("board.js"),
-        sha256: "uVG8u42bfZgl4ChPQxwQPSt6KBsyhbxrpoYUGZPPuZc=",
+        sha256: "iN9RFeCibDWw8Mo3ZdEm727toNi1d2p3sqCAmZuPFNE=",
     }),
 };
 
@@ -77,8 +78,8 @@ impl Board {
     ///
     /// # Errors
     ///
-    /// It was made with [`Mask::OnThisMachine`]: a secret in a text would go out with it. Or it is still over [`Beside::most`] with
-    /// everything left out that can be.
+    /// It was made with [`Mask::OnThisMachine`]: a secret in a text would go out with it. Or it is over [`Beside::most`] although every
+    /// finished entry is one line.
     pub fn to_send(&self) -> Result<&str, Refusal> {
         if !self.masked {
             return Err(Refusal::new(
@@ -91,11 +92,14 @@ impl Board {
             let parts: Vec<String> = parts.map(|(n, size)| format!("{n} ({size})")).collect();
             return Err(Refusal::new(
                 format!(
-                    "The board has {} bytes with everything left out that can be, and may have {}",
+                    "The board has {} bytes, although every finished entry is one line, and may have {}",
                     self.html.len(),
                     self.most
                 ),
-                format!("Its largest parts are {}. Shorten them.", parts.join(", ")),
+                format!(
+                    "Send boards of one tag each (`Filter::tag`), or allow more bytes (`Beside::most`). The largest parts are {}.",
+                    parts.join(", ")
+                ),
             ));
         }
         Ok(&self.html)
@@ -159,19 +163,10 @@ struct Page<'a> {
     say: Say<'a>,
     /// The entries that have a card here; `--tag` leaves some out.
     shown: &'a BTreeSet<u32>,
-    /// What the cards leave out because the page would be too large.
-    left: &'a BTreeMap<u32, Left>,
+    /// A finished entry is a card for so many days, then it is one line.
+    days: i64,
     /// What is not known, each with its reason.
     unknown: Vec<String>,
-}
-
-/// What a page leaves out of a card when it would be larger than it may be. The card itself stays: every entry stands on the page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Left {
-    /// Its long note.
-    Note,
-    /// Everything but what the closed card shows.
-    Details,
 }
 
 /// The board of everything in `map`, with what the caller knows `beside` it.
@@ -187,7 +182,7 @@ pub fn board(
     let facts = sight.facts();
     let cards = map.cards(settings, filter, &beside.long_notes);
     let shown: BTreeSet<u32> = cards.iter().map(|c| c.entry.id).collect();
-    let mut left: BTreeMap<u32, Left> = BTreeMap::new();
+    let mut days = RECENT_DAYS;
     loop {
         let page = Page {
             map,
@@ -199,57 +194,19 @@ pub fn board(
             facts: &facts,
             say: Say { mask: beside.mask },
             shown: &shown,
-            left: &left,
+            days,
             unknown: Vec::new(),
         };
-        let (board, sizes) = page.draw(&cards);
-        let over = board.html.len().saturating_sub(beside.most);
-        let more = leave_out(over, &cards, &sizes, &left);
-        if more.is_empty() {
+        let board = page.draw(&cards);
+        if board.html.len() <= beside.most || days == 0 {
             return board;
         }
-        left.extend(more);
-    }
-}
-
-/// The bytes that the long note and all the details of a card take.
-type Sizes = BTreeMap<u32, (usize, usize)>;
-
-/// What to leave out next so that the page loses `over` bytes: first the long notes, the largest first; then the details of what is
-/// finished or dropped, the oldest first; then the other details, the largest first. Nothing when it fits, or when nothing is left.
-fn leave_out(
-    over: usize,
-    cards: &[Card<'_>],
-    sizes: &Sizes,
-    left: &BTreeMap<u32, Left>,
-) -> BTreeMap<u32, Left> {
-    let of = |c: &&Card<'_>| sizes.get(&c.entry.id).copied().unwrap_or_default();
-    let is_left = |c: &&Card<'_>, what| left.get(&c.entry.id).is_some_and(|l| *l >= what);
-    let mut notes: Vec<&Card<'_>> = cards.iter().filter(|c| of(c).0 > 0).collect();
-    notes.retain(|c| !is_left(c, Left::Note));
-    notes.sort_by_key(|c| std::cmp::Reverse(of(c).0));
-    // The lists of what is behind us begin with the newest.
-    let old = cards.iter().rev().filter(|c| c.entry.state.finished());
-    let mut other: Vec<&Card<'_>> = cards.iter().filter(|c| !c.entry.state.finished()).collect();
-    other.sort_by_key(|c| std::cmp::Reverse(of(c).1));
-    let details = old.chain(other).filter(|c| !is_left(c, Left::Details));
-    let mut saved = 0;
-    let mut more = BTreeMap::new();
-    let notes = notes
-        .into_iter()
-        .map(|c| (c.entry.id, Left::Note, of(&c).0));
-    let details = details.map(|c| (c.entry.id, Left::Details, of(&c).1));
-    let (notes, details): (Vec<_>, Vec<_>) = (notes.collect(), details.collect());
-    // A long note is a part of the details: only one of both is counted in one round.
-    let steps = if notes.is_empty() { details } else { notes };
-    for (id, what, size) in steps {
-        if saved >= over {
-            break;
+        days /= 2;
+        // 60, 30, 15, 7, 0: a page of three days or one is hardly smaller than one of none.
+        if days < 7 {
+            days = 0;
         }
-        saved += size;
-        more.insert(id, what);
     }
-    more
 }
 
 /// `1 warning`, `2 warnings`.
@@ -294,22 +251,25 @@ impl Shape {
 }
 
 impl Page<'_> {
-    fn draw(mut self, cards: &[Card<'_>]) -> (Board, Sizes) {
+    fn draw(mut self, cards: &[Card<'_>]) -> Board {
         self.gaps(cards);
-        let mut sizes = Sizes::new();
         let mut parts: Vec<(String, usize)> = Vec::new();
         let mut lists = Vec::new();
         for place in Place::ALL {
             let mut drawn = Vec::new();
             for card in cards.iter().filter(|c| c.place == place) {
-                let (html, note, details) = self.card(card);
+                let html = if self.is_line(card.entry) {
+                    self.line(card)
+                } else {
+                    self.card(card)
+                };
                 parts.push((format!("entry {}", card.entry.id), html.len()));
-                sizes.insert(card.entry.id, (note, details));
                 drawn.push(html);
             }
             lists.push(self.list_of(place, drawn));
         }
         lists.push(self.texts());
+        lists.push(self.times());
         parts.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
         parts.truncate(LARGEST);
         parts.extend(lists.iter().map(|l| (l.name.clone(), l.html.len())));
@@ -330,7 +290,7 @@ impl Page<'_> {
             ]);
         }
         header.push(self.facts());
-        header.push(self.left_out());
+        header.push(self.shortened());
         let found = &self.seen.found;
         if !found.is_empty() {
             let lines = found.iter();
@@ -339,13 +299,12 @@ impl Page<'_> {
         }
         header.push(self.to_close(cards));
         let main: Html = lists.into_iter().map(|l| l.html).collect();
-        let board = Board {
+        Board {
             html: FRAME.page(&header, &main, &self.not_known_here()),
             masked: matches!(self.beside.mask, Mask::With(_)),
             most: self.beside.most,
             parts,
-        };
-        (board, sizes)
+        }
     }
 
     /// What the entries and the sources leave open, for the end of the page.
@@ -360,7 +319,8 @@ impl Page<'_> {
                 gaps.extend(bad.map(|(id, why)| format!("the long note of {id} ({why})")));
             }
         }
-        for card in cards {
+        // A line shows none of these.
+        for card in cards.iter().filter(|c| !self.is_line(c.entry)) {
             let e = card.entry;
             for link in card.serves.iter().chain(&card.needs) {
                 if link.to.is_none() {
@@ -391,40 +351,24 @@ impl Page<'_> {
         e.moved.as_ref().and_then(|m| self.now.since(m))
     }
 
-    /// What the page left out to stay as small as it may be, in one line.
-    fn left_out(&self) -> Html {
-        let of = |what| self.left.iter().filter(move |(_, l)| **l == what);
-        let mut lines = Vec::new();
-        for (what, name) in [(Left::Note, "long note"), (Left::Details, "card")] {
-            let ids: Vec<u32> = of(what).map(|(id, _)| *id).collect();
-            if ids.is_empty() {
-                continue;
-            }
-            let mut line: Html = self.say.text(&format!("{} of ", some(ids.len(), name)));
-            for (n, id) in ids.iter().take(MOST_NAMED).enumerate() {
-                line.push(Html::fixed(if n == 0 { "" } else { ", " }));
-                line.push(self.to_entry(*id, &id.to_string()));
-            }
-            if let Some(more) = ids.len().checked_sub(MOST_NAMED).filter(|n| *n > 0) {
-                line.push(self.say.text(&format!(" and {more} more")));
-            }
-            lines.push(line);
-        }
-        if lines.is_empty() {
-            return Html::new();
-        }
-        let head = format!(
-            "Left out here, because this page may have {} KB",
-            self.beside.most / 1000
-        );
-        [
-            Html::fixed("<div class=\"facts\"><span class=\"mark bad\">not whole</span> "),
-            self.say.text(&head),
-            Html::fixed(", each with a link to its file:"),
-            list(lines),
-            Html::fixed("</div>\n"),
-        ]
-        .into()
+    /// That the page shows fewer days than usual, and why.
+    fn shortened(&self) -> Html {
+        let which = match self.days {
+            RECENT_DAYS => return Html::new(),
+            0 => "All finished entries are".to_string(),
+            days => format!("Finished entries older than {days} days are"),
+        };
+        let line = [
+            self.say.text(&which),
+            Html::fixed(" one line each, because the page would be too large."),
+        ];
+        [with("div", "facts", line), Html::fixed("\n")].into()
+    }
+
+    /// Whether `e` is finished for so long that the page gives it one line. An open entry never is.
+    fn is_line(&self, e: &Entry) -> bool {
+        e.state.finished()
+            && ended(e, self.now).is_none_or(|at| self.now.secs - at >= self.days * DAY)
     }
 
     fn list_of(&self, place: Place, cards: Vec<Html>) -> List {
@@ -673,6 +617,7 @@ impl Page<'_> {
             links: &self.beside.links,
             settings: self.settings,
             entries: self.shown,
+            last: self.map.all().map(|e| e.id).max().unwrap_or(0),
         };
         let pieces = pieces(&text, &places).into_iter();
         pieces
@@ -680,6 +625,10 @@ impl Page<'_> {
                 let inner = Html::text(word);
                 match to {
                     To::Nothing => inner,
+                    To::Several(n) => {
+                        let several = self.say.text(&format!(" ({n} files have this number)"));
+                        [inner, several].into()
+                    }
                     To::Entry(id) => jump(&card_id(id), inner),
                     To::Run => match &self.beside.links.runs {
                         Ok(runs) => self.say.link(&format!("{runs}{word}"), inner),
@@ -747,11 +696,201 @@ impl Page<'_> {
         self.section(&shape, "plans and records".into(), count, false, lines)
     }
 
+    /// How long the work that landed took, this week beside the one before, and each item with its steps.
+    fn times(&mut self) -> List {
+        let (changes, merges) = (&self.beside.changes, &self.beside.merges);
+        let (all, without) = landed(self.map, changes, merges, self.now);
+        let mut gaps: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+        for id in without {
+            let why = "when it landed (its `moved` is no moment, or missing)";
+            gaps.entry(why.into()).or_default().push(id);
+        }
+        for l in &all {
+            let id = l.entry.id;
+            if let Err(why) = &l.steps {
+                let what = format!("how long the steps of its work took ({why})");
+                gaps.entry(what).or_default().push(id);
+            }
+            if let Err(why) = &l.conflicts {
+                let what = format!("whether its merge had conflicts ({why})");
+                gaps.entry(what).or_default().push(id);
+            }
+        }
+        for (what, ids) in gaps {
+            let shown: Vec<String> = ids.iter().take(MOST_NAMED).map(u32::to_string).collect();
+            let more = match ids.len() - shown.len() {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            self.unknown
+                .push(format!("of {}{more}: {what}", shown.join(", ")));
+        }
+        if let Err(why) = told_since(changes) {
+            let what = "since when landings and steps are written down";
+            self.unknown.push(format!("{what} ({why})"));
+        }
+        let mut lines = vec![self.weeks(&all)];
+        lines.extend(all.iter().map(|l| self.landed_line(l)));
+        let shape = Shape {
+            id: "times",
+            width: "whole",
+            open: false,
+        };
+        let count = all.len().to_string();
+        self.section(
+            &shape,
+            "landed, and how long it took".into(),
+            count,
+            false,
+            lines,
+        )
+    }
+
+    /// The last 7 days beside the 7 before.
+    fn weeks(&self, all: &[Landed<'_>]) -> Html {
+        let told = told_since(&self.beside.changes);
+        // An empty week says something only when it was written down from its first day on.
+        let empty = |from: i64| match &told {
+            Ok(told) if *told <= self.now.secs - from - 7 * DAY => Html::fixed("nothing landed"),
+            _ => Html::fixed("<b>not known</b>"),
+        };
+        let week = |from: i64| -> Vec<&Landed<'_>> {
+            let age = |l: &Landed<'_>| self.now.secs - l.at;
+            let within = all
+                .iter()
+                .filter(|l| (from..from + 7 * DAY).contains(&age(l)));
+            within.collect()
+        };
+        let weeks = [(week(0), empty(0)), (week(7 * DAY), empty(7 * DAY))];
+        let row = |name: &'static str, of: &dyn Fn(&[&Landed<'_>]) -> Html| {
+            let cells = weeks.iter().map(|(w, empty)| {
+                let of = if w.is_empty() { empty.clone() } else { of(w) };
+                Html::element("td", &[], of)
+            });
+            let name = Html::element("th", &[], Html::fixed(name));
+            Html::element("tr", &[], [name, cells.collect()])
+        };
+        let middle = |of: &dyn Fn(&Landed<'_>) -> Option<i64>, w: &[&Landed<'_>]| {
+            let known: Vec<i64> = w.iter().filter_map(|l| of(l)).collect();
+            let (n, all) = (known.len(), w.len());
+            match median(known) {
+                None => Html::fixed("<b>not known</b> of any"),
+                // Repairs: most items needed none. Of any other step it is under a minute.
+                Some(0) => Html::fixed("none, or next to none"),
+                Some(time) if n == all => self.say.text(&spent(time)),
+                Some(time) => self.say.text(&format!("{} (known of {n})", spent(time))),
+            }
+        };
+        let steps = |of: fn(&Steps) -> i64| {
+            // conformance: dropped-error — why it is not known stands on the item and at the end of the page
+            move |l: &Landed<'_>| l.steps.as_ref().ok().map(of)
+        };
+        let rounds = |w: &[&Landed<'_>]| {
+            // conformance: dropped-error — as above
+            let known: Vec<usize> = w
+                .iter()
+                .filter_map(|l| Some(l.steps.as_ref().ok()?.rounds))
+                .collect();
+            let n = known.len();
+            match known.iter().sum::<usize>() {
+                _ if n == 0 => Html::fixed("<b>not known</b> of any"),
+                sum => self.say.text(&format!("{sum} for {n}")),
+            }
+        };
+        let head = Html::fixed("<tr><td></td><th>last 7 days</th><th>7 days before</th></tr>");
+        let rows = [
+            head,
+            row("Landed", &|w| self.say.text(&w.len().to_string())),
+            // conformance: dropped-error — as above
+            row("From start to main", &|w| {
+                middle(&|l| l.whole.as_ref().ok().copied(), w)
+            }),
+            row("Building", &|w| middle(&steps(|s| s.building), w)),
+            row("Review, with the wait for it", &|w| {
+                middle(&steps(|s| s.review), w)
+            }),
+            row("Repairs", &|w| middle(&steps(|s| s.repairs), w)),
+            row("Landing", &|w| middle(&steps(|s| s.landing), w)),
+            row("Rounds of review", &|w| rounds(w)),
+        ];
+        let table = Html::element("table", &[], rows);
+        let says = Html::fixed("Times are the middle one of all, pauses included. ");
+        let since = match &told {
+            Ok(told) => self.say.text(&format!(
+                "Landings and steps are written down since {}.",
+                self.now.minute(*told)
+            )),
+            Err(why) => [
+                Html::fixed("Since when landings and steps are written down is "),
+                self.say.not_known(why),
+            ]
+            .into(),
+        };
+        let says = Html::element("p", &[], [says, since]);
+        [Html::element("li", &[], [table, says]), Html::fixed("\n")].into()
+    }
+
+    fn landed_line(&self, l: &Landed<'_>) -> Html {
+        let e = l.entry;
+        let time = |of: i64| self.say.text(&spent(of));
+        let whole = match &l.whole {
+            Ok(whole) => self
+                .say
+                .text(&format!("{} from start to main", spent(*whole))),
+            Err(why) => [Html::fixed("how long it took is "), self.say.not_known(why)].into(),
+        };
+        let foot = self.say.text(&format!("{} \u{b7} ", self.now.minute(l.at)));
+        let summary = [
+            self.say
+                .with("span", "title", &format!("{} {}", e.id, e.title)),
+            with("span", "foot", [foot, whole]),
+        ];
+        let mut all = Html::new();
+        let mut field = |name: &'static str, value: Html| {
+            all.push([
+                Html::element("dt", &[], Html::fixed(name)),
+                Html::element("dd", &[], value),
+            ]);
+        };
+        field("Entry", self.to_entry(e.id, &e.id.to_string()));
+        match &l.steps {
+            Ok(s) => {
+                field("Building", time(s.building));
+                field("Review, with the wait for it", time(s.review));
+                field(
+                    "Repairs",
+                    if s.rounds > 1 || s.repairs > 0 {
+                        time(s.repairs)
+                    } else {
+                        Html::fixed("none")
+                    },
+                );
+                field("Landing", time(s.landing));
+                field("Rounds of review", self.say.text(&s.rounds.to_string()));
+            }
+            Err(why) => field("Steps", self.say.not_known(why)),
+        }
+        field(
+            "Files with conflicts",
+            match &l.conflicts {
+                Ok(0) => Html::fixed("none"),
+                Ok(n) => self.say.text(&n.to_string()),
+                Err(why) => self.say.not_known(why),
+            },
+        );
+        let inner = [
+            Html::element("summary", &[], summary),
+            Html::element("dl", &[], all),
+        ];
+        let line = Html::element("li", &[], Html::element("details", &[], inner));
+        [line, Html::fixed("\n")].into()
+    }
+
     fn beside_line(&self, shelf: &Seen<Shelf>, text: &Text) -> Html {
         let title = self.to_file(shelf, &text.file, self.say.text(title_of(text)));
         let mut foot = text.file.clone();
         if shelf.as_ref().is_ok_and(|s| !s.there.contains(&text.file)) {
-            foot.push_str(" \u{b7} not on the server");
+            foot.push_str(" (not on the server)");
         }
         let line = [title, self.say.with("span", "foot", &foot)];
         let line = Html::element("li", &[], Html::element("p", &[], line));
@@ -832,18 +971,11 @@ impl Page<'_> {
         let mut all: Html = marks
             .map(|(look, says)| self.say.with("span", &format!("mark {look}"), says))
             .collect();
-        // The script reads the topics here.
-        all.push(
-            e.tags
-                .iter()
-                .map(|t| self.say.with("span", "mark topic", t))
-                .collect::<Html>(),
-        );
+        all.push(self.topics(e));
         all
     }
 
-    /// The card, and how many bytes its long note and all its details take.
-    fn card(&self, card: &Card<'_>) -> (Html, usize, usize) {
+    fn card(&self, card: &Card<'_>) -> Html {
         let e = card.entry;
         let mut foot = vec![e.id.to_string()];
         foot.extend(e.hours.map(|h| format!("{h} h")));
@@ -864,52 +996,57 @@ impl Page<'_> {
             self.marks(card),
             self.say.with("span", "foot", &foot.join(" \u{b7} ")),
         ];
-        let (details, note) = if self.left.get(&e.id) == Some(&Left::Details) {
-            (self.details_left(e), 0)
-        } else {
-            self.details(card)
-        };
-        let size = details.len();
-        let inner = [Html::element("summary", &[], summary), details];
-        let card = [
+        let inner = [Html::element("summary", &[], summary), self.details(card)];
+        [
             Html::element(
                 "li",
                 &[(Attribute::Id, &card_id(e.id))],
                 Html::element("details", &[], inner),
             ),
             Html::fixed("\n"),
-        ];
-        (card.into(), note, size)
+        ]
+        .into()
     }
 
-    /// The place of what the page left out of a card.
-    fn details_left(&self, e: &Entry) -> Html {
-        let file = if e.state.finished() {
-            DONE_FILE
-        } else {
-            OPEN_FILE
-        };
-        let line = [
-            Html::fixed("The page would be too large with it. It stands in "),
-            self.to_file(&self.beside.links.roadmap, file, self.say.text(file)),
-            self.say.text(&format!(" under `id = {}`.", e.id)),
-        ];
-        [Html::element("p", &[], line), Html::fixed("\n")].into()
-    }
-
-    /// A long note that is not on the page: where it is, and whether the server has it.
-    fn note_left(&self, id: u32) -> Html {
-        let file = format!("{NOTES_FOLDER}/{id}.md");
-        let shelf = &self.beside.links.roadmap;
-        let mut line = self.to_file(shelf, &file, self.say.text(&file));
-        if shelf.as_ref().is_ok_and(|s| !s.there.contains(&file)) {
-            line.push(Html::fixed(", not on the server"));
+    /// A finished entry in one line: its number, its title, how and when it ended, and where the rest stands.
+    fn line(&self, card: &Card<'_>) -> Html {
+        let e = card.entry;
+        let when = self.now.shown(e.moved.as_ref().unwrap_or(&e.added));
+        let state = self.settings.name(e.state);
+        let foot = format!("{} \u{b7} {state} {when} \u{b7} ", e.id);
+        let mut foot: Html = [self.say.text(&foot), self.place_of(DONE_FILE)].into();
+        if card.long != LongNote::None {
+            foot.push([Html::fixed(", "), self.place_of(&note_file(e.id))]);
         }
-        line
+        let line = [
+            self.say.with("span", "title", &e.title),
+            self.topics(e),
+            with("span", "foot", foot),
+        ];
+        let id = [(Attribute::Id, card_id(e.id))];
+        let id = id.each_ref().map(|(a, v)| (*a, v.as_str()));
+        let line = Html::element("li", &id, Html::element("p", &[], line));
+        [line, Html::fixed("\n")].into()
     }
 
-    /// What a card shows when it is open, and how many bytes of it are its long note. A field that is empty and that a reader may miss says so.
-    fn details(&self, card: &Card<'_>) -> (Html, usize) {
+    /// The name of a file beside the entries, as a link when the server has it. When it doesn't, it says so.
+    fn place_of(&self, file: &str) -> Html {
+        let shelf = &self.beside.links.roadmap;
+        let mut place = self.to_file(shelf, file, self.say.text(file));
+        if shelf.as_ref().is_ok_and(|s| !s.there.contains(file)) {
+            place.push(Html::fixed(" (not on the server)"));
+        }
+        place
+    }
+
+    /// The topic words of an entry. The script reads them here.
+    fn topics(&self, e: &Entry) -> Html {
+        let topic = |t: &String| self.say.with("span", "mark topic", t);
+        e.tags.iter().map(topic).collect()
+    }
+
+    /// What a card shows when it is open. A field that is empty and that a reader may miss says so.
+    fn details(&self, card: &Card<'_>) -> Html {
         let e = card.entry;
         let mut all = Html::new();
         let mut field = |name: &'static str, value: Html| {
@@ -973,24 +1110,18 @@ impl Page<'_> {
         dates.extend(when("moved here", &e.moved));
         dates.extend(when("due", &e.due));
         field("Dates", self.say.text(&dates.join("; ")));
-        let mut note = 0;
         match card.long {
             LongNote::None => {}
             // What is behind us is read rarely, and its notes would be most of the page.
-            LongNote::Text(_) if e.state.finished() || self.left.contains_key(&e.id) => {
-                field("Long note", self.note_left(e.id));
+            LongNote::Text(_) if e.state.finished() => {
+                field("Long note", self.place_of(&note_file(e.id)));
             }
             LongNote::Text(text) => {
-                let text = with("div", "long", self.prose(text.trim()));
-                note = text.len();
-                field("Long note", text);
+                field("Long note", with("div", "long", self.prose(text.trim())));
             }
             LongNote::NotKnown(why) => field("Long note", self.say.not_known(why)),
         }
-        (
-            [Html::element("dl", &[], all), Html::fixed("\n")].into(),
-            note,
-        )
+        [Html::element("dl", &[], all), Html::fixed("\n")].into()
     }
 
     fn links(&self, links: &[Link<'_>]) -> Html {
@@ -1023,6 +1154,11 @@ fn title_of(text: &Text) -> &str {
     let mut heads = text.text.lines().filter_map(|l| l.strip_prefix('#'));
     let head = heads.find_map(|l| Some(l.trim_start_matches('#').trim()).filter(|l| !l.is_empty()));
     head.unwrap_or(&text.file)
+}
+
+/// The file of an entry's long note.
+fn note_file(id: u32) -> String {
+    format!("{NOTES_FOLDER}/{id}.md")
 }
 
 fn card_id(id: u32) -> String {

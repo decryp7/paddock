@@ -4,7 +4,7 @@ use crate::entry::{Entry, Kind, State};
 use crate::roadmap::Roadmap;
 use crate::settings::Settings;
 use crate::sight::Seen;
-use crate::time::seconds;
+use crate::time::{Now, seconds};
 use crate::view::Filter;
 use crate::ways::Stand;
 use std::collections::BTreeMap;
@@ -90,6 +90,15 @@ pub struct Card<'a> {
     pub waits_for: Vec<u32>,
     /// Its long note.
     pub long: LongNote<'a>,
+}
+
+/// For how many days what is finished stands on the board with its details, and in the table of its times.
+pub(crate) const RECENT_DAYS: i64 = 60;
+
+/// When a finished entry ended: the moment it was moved, else the day it was written down, for it can't have ended before.
+pub(crate) fn ended(e: &Entry, now: &Now) -> Option<i64> {
+    let at = e.moved.as_ref().and_then(|at| seconds(at, now.offset));
+    at.or_else(|| seconds(&e.added, now.offset))
 }
 
 impl Roadmap {

@@ -16,6 +16,8 @@ pub(crate) enum To {
     Nothing,
     /// The entry with this number.
     Entry(u32),
+    /// One of so many files that have its number: which one is meant, nobody can say.
+    Several(usize),
     /// The run with the number that the word is.
     Run,
     /// The file at this path beside the entries.
@@ -30,6 +32,8 @@ pub(crate) struct Places<'a> {
     pub settings: &'a Settings,
     /// The entries that have a card on the page.
     pub entries: &'a BTreeSet<u32>,
+    /// The highest number of an entry. Runs are counted far above it, so a smaller number behind "run" is an entry or a count.
+    pub last: u32,
 }
 
 /// What a number behind a word is the number of.
@@ -109,7 +113,12 @@ impl Places<'_> {
                     Ok(id) if self.entries.contains(&id) => To::Entry(id),
                     _ => To::Nothing,
                 },
-                Some(Numbers::Run) if name.len() >= RUN_DIGITS => To::Run,
+                // conformance: dropped-error — a number that large is above every entry
+                Some(Numbers::Run)
+                    if name.len() >= RUN_DIGITS && name.parse().unwrap_or(u32::MAX) > self.last =>
+                {
+                    To::Run
+                }
                 _ => To::Nothing,
             };
         }
@@ -144,11 +153,18 @@ impl Places<'_> {
             return Some(To::ProjectFile(whole));
         }
         let begin = format!("{folder}/{last}-");
-        let found = there
+        // The amendments of a record are not the record.
+        let amendments = format!("{begin}amendments.md");
+        let mut found = there
             .range(begin.clone()..)
             .take_while(|p| p.starts_with(&begin))
-            .find(|p| p.ends_with(".md") && !p[begin.len()..].contains('/'));
-        found.cloned().map(To::ProjectFile)
+            .filter(|p| p.ends_with(".md") && !p[begin.len()..].contains('/'))
+            .filter(|p| **p != amendments);
+        let first = found.next()?;
+        match found.count() {
+            0 => Some(To::ProjectFile(first.clone())),
+            more => Some(To::Several(1 + more)),
+        }
     }
 }
 
@@ -194,6 +210,11 @@ mod tests {
                 "docs/adr/0012-tides.md",
                 "docs/adr/0012.png",
                 "docs/adr/amend/0012-b.md",
+                "docs/adr/0012-amendments.md",
+                "docs/adr/0013-a.md",
+                "docs/adr/0013-b.md",
+                "docs/adr/0014-amendments.md",
+                "docs/adr/0015-a/b.md",
                 "src/a.rs",
             ]),
         };
@@ -204,6 +225,7 @@ mod tests {
             links: &links,
             settings: &settings,
             entries: &entries,
+            last: 1700,
         };
         let all = pieces(text, &places);
         let whole: String = all.iter().map(|(t, _)| *t).collect();
@@ -254,6 +276,9 @@ mod tests {
                     project("site/amend/0012-b", "docs/adr/amend/0012-b.md"),
                 ],
             ),
+            ("site/0013", vec![("site/0013".to_string(), To::Several(2))]),
+            ("site/0014 site/0015", vec![]),
+            ("runs 1704, 1700 and 1701", vec![run("1704"), run("1701")]),
             ("site/001 site/ other/0012 site/amend", vec![]),
             ("https://evil.invalid/?at=plan-b.md&run 4120", vec![]),
             ("\u{fc}plan-b.md \u{1f600} entry\u{a0}12", vec![entry(12)]),

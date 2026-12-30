@@ -3,8 +3,9 @@
 
 use crate::common::{MONDAY, Place as Folder, at, decision, entry, map, now, with_branch};
 use devkit_roadmap::{
-    BOARD_MARK, Beside, Blind, Board, Entry, Filter, Kind, Links, LongNote, LongNotes, Main,
-    MainState, Mask, Place, Repository, Roadmap, Run, Seen, Settings, Shelf, State, Text, board,
+    BOARD_MARK, Beside, Blind, Board, Change, Entry, Filter, Kind, Links, LongNote, LongNotes,
+    Main, MainState, Mask, Merge, Place, Repository, Roadmap, Run, Seen, Settings, Shelf, State,
+    Text, board,
 };
 use std::collections::BTreeMap;
 
@@ -20,6 +21,11 @@ fn known() -> Beside<'static> {
     }]);
     b.long_notes = Ok(BTreeMap::new());
     b.texts = Ok((Vec::new(), Vec::new()));
+    b.changes = Ok(vec![Change {
+        at: i64::try_from(MONDAY).unwrap() - 14 * 24 * 3600,
+        subject: "chore(roadmap): add x".into(),
+    }]);
+    b.merges = Ok(Vec::new());
     b.links = Links {
         runs: Ok("https://ci.invalid/runs/".into()),
         roadmap: shelf(&[]),
@@ -227,8 +233,8 @@ fn each_list_holds_its_entries_in_its_order() {
         .collect();
     assert_eq!(
         lists.len(),
-        Place::ALL.len() + 1,
-        "and the plans and records"
+        Place::ALL.len() + 2,
+        "and the plans and records, and the times"
     );
     let marked = |id: u32, want: &[&str]| assert_eq!(marks(card(&html, id)), want, "{id}");
     marked(1, &["next"]);
@@ -729,20 +735,23 @@ fn a_text_links_to_what_it_names_and_an_address_in_it_is_no_link() {
 #[test]
 fn a_link_holds_nothing_that_the_mask_took_out() {
     let mut e = entry(1, State::Next);
-    e.source = Some("plan-s3cret.md".into());
-    let mask = |text: &str| text.replace("s3cret", "***");
+    e.source = Some("plan-a=secret+1.md".into());
+    let mask = |text: &str| text.replace("a=secret+1", "***");
     let beside = Beside {
         mask: Mask::With(&mask),
-        texts: Ok((vec![text("plan-s3cret.md", "# About s3cret")], vec![])),
+        texts: Ok((
+            vec![text("plan-a=secret+1.md", "# About a=secret+1")],
+            vec![],
+        )),
         links: Links {
-            roadmap: shelf(&["plan-s3cret.md"]),
+            roadmap: shelf(&["plan-a=secret+1.md"]),
             ..known().links
         },
         ..known()
     };
     let made = made(&map(vec![e]), &ann(), None, &beside);
     let html = made.to_send().unwrap();
-    assert!(html.contains("About ***") && !html.contains("s3cret"));
+    assert!(html.contains("About ***") && !html.contains("secret"));
 }
 
 /// The plans, notes and records: by their title, each a link when the server has it, and never a note that is on a card already.
@@ -777,7 +786,7 @@ fn the_plans_and_records_stand_with_their_titles() {
         [
             format!("<p><a href=\"{git}/notes/77.md\">of nobody</a><span class=\"foot\">notes/77.md</span></p>"),
             format!("<p><a href=\"{git}/plan%20b/%231%3F.md\">plan b/#1?.md</a><span class=\"foot\">plan b/#1?.md</span></p>"),
-            "<p>A &lt;b&gt;plan&lt;/b&gt;<span class=\"foot\">/elsewhere/c.md \u{b7} not on the server</span></p>".into(),
+            "<p>A &lt;b&gt;plan&lt;/b&gt;<span class=\"foot\">/elsewhere/c.md (not on the server)</span></p>".into(),
         ]
     );
     assert!(html.contains("<a href=\"#texts\">plans and records 3</a>"));
@@ -789,6 +798,11 @@ fn the_plans_and_records_stand_with_their_titles() {
     );
     beside.texts = Err("no folder".into());
     let blind = made(&m, &ann(), None, &beside);
+    assert!(
+        blind
+            .only_for_this_machine()
+            .contains("<li>the notes and plans (no folder)</li>")
+    );
     let list = part(blind.only_for_this_machine(), "texts");
     assert!(
         list.contains("0, the rest not known")
@@ -1285,9 +1299,8 @@ fn a_page_with_every_answer_says_so() {
         "{head}"
     );
     assert!(
-        part(html, "texts").contains(
-            "<p>Tides<span class=\"foot\">docs/adr/0012-tides.md \u{b7} not on the server"
-        )
+        part(html, "texts")
+            .contains("<p>Tides<span class=\"foot\">docs/adr/0012-tides.md (not on the server)")
     );
 }
 
@@ -1319,92 +1332,140 @@ fn the_long_note_of_a_finished_entry_is_a_link() {
         of(2),
         format!("<a href=\"{git}/notes/2.md\">notes/2.md</a>")
     );
-    assert_eq!(of(3), "notes/3.md, not on the server");
+    assert_eq!(of(3), "notes/3.md (not on the server)");
 }
 
-/// A page that would be too large still comes: it leaves out the largest long notes, then the oldest finished cards, says which, and keeps
-/// every entry. A page that fits leaves out nothing.
+/// What ended long ago is one line with its number, its title, how and when it ended and where the rest stands. What is open is never one,
+/// however old it is, and the last 60 days are cards.
 #[test]
-fn a_page_that_would_be_too_large_leaves_out_its_largest_parts_and_says_so() {
-    let mut all: Vec<Entry> = (1..=30).map(|id| entry(id, State::Next)).collect();
-    for id in 31..=60 {
+fn what_ended_long_ago_is_one_line() {
+    let ended = |id: u32, state: State, day: Option<&str>| {
+        let mut e = entry(id, state);
+        e.added = "2025-10-01".parse().unwrap();
+        e.moved = day.map(|d| format!("{d}T12:00:00+08:00").parse().unwrap());
+        e.note = Some("the tide".into());
+        e.tags = vec!["docs".into()];
+        e
+    };
+    // The page is made on 2 March 2026, 12:00: 60 days before is 1 January.
+    let m = map(vec![
+        ended(1, State::Done, Some("2026-01-02")),
+        ended(2, State::Done, Some("2026-01-01")),
+        ended(3, State::Dropped, Some("2025-12-01")),
+        ended(4, State::Done, None),
+        ended(5, State::Next, Some("2025-10-01")),
+        ended(6, State::Parked, Some("2025-10-01")),
+    ]);
+    let notes = [2, 5].map(|id| (id, Ok("a long story".to_string())));
+    let beside = Beside {
+        long_notes: Ok(BTreeMap::from(notes)),
+        links: Links {
+            roadmap: shelf(&["roadmap-done.toml"]),
+            ..known().links
+        },
+        ..known()
+    };
+    let one = made(&m, &ann(), None, &beside);
+    let html = one.only_for_this_machine();
+    for id in [1, 5, 6] {
+        assert_eq!(field(card(html, id), "Note"), "the tide", "{id}");
+    }
+    assert!(field(card(html, 5), "Long note").contains("a long story"));
+    let file =
+        "<a href=\"https://git.invalid/at/98ecb7f4f8/roadmap-done.toml\">roadmap-done.toml</a>";
+    let line = |id: u32, how: &str, more: &str| {
+        format!(
+            "<p><span class=\"title\">entry {id}</span><span class=\"mark topic\">docs</span>\
+             <span class=\"foot\">{id} \u{b7} {how} \u{b7} {file}{more}</span></p>"
+        )
+    };
+    assert_eq!(
+        card(html, 2),
+        line(
+            2,
+            "done 2026-01-01 12:00",
+            ", notes/2.md (not on the server)"
+        )
+    );
+    assert_eq!(card(html, 3), line(3, "dropped 2025-12-01 12:00", ""));
+    assert_eq!(card(html, 4), line(4, "done 2025-10-01", ""));
+    assert!(!html.contains("one line each"), "that is how it always is");
+}
+
+/// A page over its limit gives fewer days of finished entries as cards, by halves, and says so. Open entries lose nothing, and every entry
+/// stays.
+#[test]
+fn a_page_over_its_limit_shows_fewer_days_of_finished_entries() {
+    let mut all = vec![entry(1, State::Next), decision(2)];
+    // One for each of the last 60 days.
+    for id in 3..=62 {
         let mut e = entry(id, State::Done);
-        e.moved = Some(
-            format!("2026-02-01T09:{:02}:00+08:00", id - 30)
-                .parse()
-                .unwrap(),
-        );
+        let at = jiff::Timestamp::from_second(
+            i64::try_from(MONDAY).unwrap() - i64::from(id - 3) * 86_400,
+        )
+        .unwrap();
+        e.moved = Some(at.to_string().parse().unwrap());
         e.note = Some("tide ".repeat(100));
         all.push(e);
     }
     let m = map(all);
-    let notes = BTreeMap::from([(7, Ok("x".repeat(9_000))), (8, Ok("y".repeat(20_000)))]);
     let mask = |text: &str| text.to_string();
     let of = |most: usize| {
         let beside = Beside {
             mask: Mask::With(&mask),
             most,
-            long_notes: Ok(notes.clone()),
-            links: Links {
-                roadmap: shelf(&["notes/7.md", "notes/8.md", "roadmap-done.toml"]),
-                ..known().links
-            },
+            long_notes: Ok(BTreeMap::from([(1, Ok("x".repeat(9_000)))])),
             ..known()
         };
         made(&m, &ann(), None, &beside)
     };
-    let every = |made: &Board| {
-        let mut all = ids(made.only_for_this_machine());
-        all.sort_unstable();
-        assert_eq!(all, (1..=60).collect::<Vec<u32>>());
+    let sent = |board: &Board| board.to_send().unwrap().to_string();
+    let cards = |html: &str| {
+        ids(part(html, "finished"))
+            .iter()
+            .filter(|id| card(html, **id).contains("<details>"))
+            .count()
     };
-    let whole = of(8_000_000);
-    let size = whole.to_send().unwrap().len();
-    assert!(!whole.only_for_this_machine().contains("Left out here"));
-    // Exactly at the limit it still fits.
-    assert_eq!(of(size).to_send().unwrap().len(), size);
-    let git = "https://git.invalid/at/98ecb7f4f8";
-
-    let less = of(size - 1);
-    let html = less.to_send().unwrap();
-    every(&less);
-    assert!(
-        !html.contains("yyy") && html.contains("xxx"),
-        "the largest note went, the other stayed"
-    );
-    assert_eq!(
-        field(card(html, 8), "Long note"),
-        format!("<a href=\"{git}/notes/8.md\">notes/8.md</a>")
-    );
-    assert!(
-        html.contains("<li>1 long note of <a href=\"#e8\">8</a></li>"),
-        "said in the head"
-    );
-
-    let least = of(size - 40_000);
-    let html = least.to_send().unwrap();
-    every(&least);
-    assert!(html.len() <= size - 40_000 && html.contains("2 long notes of"));
-    // The oldest finished one lost its details, the newest did not, and no open one did.
-    let gone = format!(
-        "It stands in <a href=\"{git}/roadmap-done.toml\">roadmap-done.toml</a> under `id = 31`."
-    );
-    assert!(
-        card(html, 31).contains(&gone) && card(html, 31).contains("entry 31"),
-        "{}",
-        card(html, 31)
-    );
-    assert!(
-        field(card(html, 60), "Note").contains("tide")
-            && field(card(html, 1), "Hours") == "not estimated"
-    );
-
-    // Nothing more to leave out: the page is there to look at, and is not sent.
-    let none = of(1_000);
-    every(&none);
+    let whole = sent(&of(8_000_000));
+    assert_eq!(cards(&whole), 60);
+    let mut size = whole.len();
+    // Exactly at the limit it still fits; a byte less gives the next half.
+    assert_eq!(sent(&of(size)), whole);
+    for days in [30, 15, 7, 0] {
+        let html = sent(&of(size - 1));
+        assert_eq!(cards(&html), days);
+        let says = match days {
+            0 => "All finished entries are one line each, because the page would be too large."
+                .to_string(),
+            days => format!(
+                "Finished entries older than {days} days are one line each, because the page would be too large."
+            ),
+        };
+        assert!(
+            html.contains(&format!("<div class=\"facts\">{says}</div>")),
+            "{days}"
+        );
+        let mut every = ids(&html);
+        every.sort_unstable();
+        assert_eq!(every, (1..=62).collect::<Vec<u32>>());
+        assert!(
+            html.contains(&"x".repeat(9_000)) && field(card(&html, 2), "Hours") == "not estimated"
+        );
+        assert!(html.len() < size);
+        size = html.len();
+    }
+    // Nothing more goes: the page is there to look at, and is not sent. The way out is a smaller part of the roadmap.
+    let none = of(size - 1);
+    assert_eq!(none.only_for_this_machine().len(), size);
     let refused = none.to_send().unwrap_err();
     assert!(
-        refused.why.contains("and may have 1000") && refused.next.contains("Its largest parts are"),
+        refused.why.contains(&format!("{size} bytes"))
+            && refused.why.contains(&format!("may have {}", size - 1)),
+        "{refused}"
+    );
+    assert!(
+        refused.next.contains("boards of one tag each")
+            && refused.next.contains("The largest parts are next ("),
         "{refused}"
     );
 }
@@ -1487,4 +1548,166 @@ fn the_page_is_complete_without_its_script() {
     for part in ["<main>", "<p class=\"jump\">", "<ol tabindex=\"0\">"] {
         assert!(body.contains(part), "{part}");
     }
+}
+
+/// How long landed work took: this week beside the one before, and each item with its steps. A week without a landing says that nothing
+/// landed; a time that nobody can know is said to be not known, and never 0.
+#[test]
+fn the_times_of_what_landed_stand_on_the_page() {
+    let landed = |id: u32, began: Option<&str>, at: &str| {
+        let mut e = with_branch(id, State::Done);
+        e.started = began.map(|b| b.parse().unwrap());
+        e.moved = Some(at.parse().unwrap());
+        e.evidence = Some(format!("work/{id} landed as 98ecb7f4f{id}, run 4120"));
+        e
+    };
+    let secs = |hours: i64| i64::try_from(MONDAY).unwrap() + hours * 3600;
+    let change = |hours: i64, subject: &str| Change {
+        at: secs(hours),
+        subject: format!("chore(roadmap): {subject}"),
+    };
+    // The page is made on 2 March, 12:00.
+    let m = map(vec![
+        landed(
+            1,
+            Some("2026-03-01T09:00:00+08:00"),
+            "2026-03-02T09:00:00+08:00",
+        ),
+        landed(2, None, "2026-03-02T10:00:00+08:00"),
+        entry(3, State::Next),
+    ]);
+    let mut beside = known();
+    beside.changes = Ok(vec![
+        change(-24 * 14, "add x"),
+        change(-20, "hand back 1"),
+        change(-18, "back 1"),
+        change(-17, "hand back 1"),
+        change(-12, "cleared 1"),
+    ]);
+    beside.merges = Ok(vec![Merge {
+        branch: "work/1".into(),
+        commit: "98ecb7f4f1".into(),
+        conflicts: Ok(vec!["a.rs".into(), "b.rs".into()]),
+    }]);
+    let one = made(&m, &ann(), None, &beside);
+    let html = one.only_for_this_machine();
+    let list = part(html, "times");
+    let row = |name: &str| {
+        let row = list
+            .split_once(&format!("<tr><th>{name}</th>"))
+            .unwrap_or_else(|| panic!("{name}: {list}"))
+            .1;
+        row.split_once("</tr>")
+            .unwrap()
+            .0
+            .replace("<td>", "")
+            .replace("</td>", "|")
+    };
+    for (name, says) in [
+        ("Landed", "2|nothing landed|"),
+        ("From start to main", "1 d (known of 1)|nothing landed|"),
+        ("Building", "4 h (known of 1)|nothing landed|"),
+        (
+            "Review, with the wait for it",
+            "7 h (known of 1)|nothing landed|",
+        ),
+        ("Repairs", "1 h (known of 1)|nothing landed|"),
+        ("Landing", "12 h (known of 1)|nothing landed|"),
+        ("Rounds of review", "2 for 1|nothing landed|"),
+    ] {
+        assert_eq!(row(name), says, "{name}");
+    }
+    let items: Vec<&str> = list.split("<li><details>").skip(1).collect();
+    assert_eq!(items.len(), 2);
+    assert!(items[0].contains("2 entry 2") && items[0].contains("2026-03-02 10:00 \u{b7} how long it took is <b>not known</b>, because: nobody wrote down when it began"));
+    assert_eq!(
+        field(items[0], "Steps"),
+        "<b>not known</b>, because: nobody wrote down when it began"
+    );
+    assert_eq!(
+        field(items[0], "Files with conflicts"),
+        "<b>not known</b>, because: its merge is not among those that were read"
+    );
+    assert!(items[1].contains("2026-03-02 09:00 \u{b7} 1 d from start to main"));
+    for (name, says) in [
+        ("Entry", "<a href=\"#e1\">1</a>"),
+        ("Building", "4 h"),
+        ("Repairs", "1 h"),
+        ("Rounds of review", "2"),
+        ("Files with conflicts", "2"),
+    ] {
+        assert_eq!(field(items[1], name), says, "{name}");
+    }
+    let foot = html.split_once("<footer>").unwrap().1;
+    assert!(
+        foot.contains(
+            "of 2: how long the steps of its work took (nobody wrote down when it began)"
+        ),
+        "{foot}"
+    );
+
+    // Nobody read the commits: the count stays known, the steps are not.
+    beside.changes = Err("no history".into());
+    let blind = made(&m, &ann(), None, &beside);
+    let html = blind.only_for_this_machine();
+    let list = part(html, "times");
+    assert!(
+        list.contains(
+            "<tr><th>Building</th><td><b>not known</b> of any</td><td><b>not known</b></td></tr>"
+        ),
+        "{list}"
+    );
+    assert!(html.contains("of 1: how long the steps of its work took (no history)"));
+    assert!(html.contains("since when landings and steps are written down (no history)"));
+    // The commands began to write it down within the week before: that nothing stands there says nothing about it.
+    beside.changes = Ok(vec![change(-24 * 9, "add x")]);
+    let young = made(&m, &ann(), None, &beside);
+    let list = part(young.only_for_this_machine(), "times");
+    assert!(
+        list.contains("<tr><th>Landed</th><td>2</td><td><b>not known</b></td></tr>"),
+        "{list}"
+    );
+    assert!(
+        list.contains("are written down since 2026-02-21 09:00."),
+        "{list}"
+    );
+    // And a roadmap in which nothing landed.
+    let none = made(&map(vec![]), &ann(), None, &known());
+    let list = part(none.only_for_this_machine(), "times");
+    assert_eq!(list.matches("nothing landed").count(), 14);
+    let table = list
+        .split_once("<table>")
+        .unwrap()
+        .1
+        .split_once("</table>")
+        .unwrap()
+        .0;
+    assert!(
+        !table.contains('0'),
+        "no time and no number of nothing: {table}"
+    );
+}
+
+/// Many entries with the same gap are one line at the end that names the first of them and how many more there are.
+#[test]
+fn many_items_with_the_same_gap_are_one_line() {
+    let landed = |id: u32| {
+        let mut e = with_branch(id, State::Done);
+        e.evidence = Some(format!("work/{id} landed as 98ecb7f4f8"));
+        e
+    };
+    let beside = Beside {
+        merges: Err("no merges".into()),
+        ..known()
+    };
+    let one = made(&map((1..=23).map(landed).collect()), &ann(), None, &beside);
+    let foot = one
+        .only_for_this_machine()
+        .split_once("<footer>")
+        .unwrap()
+        .1;
+    assert!(
+        foot.contains("5, 4 and 3 more: whether its merge had conflicts (no merges)"),
+        "{foot}"
+    );
 }

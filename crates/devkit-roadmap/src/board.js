@@ -9,34 +9,27 @@
     e.textContent = text;
     return e;
   };
-  const cards = all(document, 'main ol > li').map((e) => ({
+  // What is written, without the names of the fields. The times of what landed are no entries of their own.
+  const cards = all(document, 'main section:not(#times) ol > li').map((e) => ({
     e,
     list: e.closest('section'),
-    text: e.textContent.toLowerCase(),
+    text: all(e, '.title, .mark, .foot, dd, a').map((t) => t.textContent).join(' ').toLowerCase(),
     topics: all(e, '.topic').map((t) => t.textContent),
   }));
   const lists = all(document, 'main > section').map((e) => ({ e, fold: e.querySelector('details'), opened: false }));
-
-  const none = {};
-  const counts = new Map();
-  for (const topic of cards.flatMap((c) => c.topics)) counts.set(topic, (counts.get(topic) || 0) + 1);
-  const topics = [...counts].sort(([a], [b]) => a.localeCompare(b));
-  const without = cards.filter((c) => c.e.id && !c.topics.length).length;
-  if (topics.length && without) topics.push([none, without]);
-  let topic = null;
+  let topic = '';
   const field = make('input', '');
   field.type = 'search';
   field.placeholder = 'Find words or a number';
   field.setAttribute('aria-label', field.placeholder);
-  const said = make('span', 'said');
+  const said = make('div', 'said');
   said.setAttribute('role', 'status');
   const choose = make('div', 'topics');
 
   const show = () => {
     const words = field.value.toLowerCase().split(/\s+/).filter(Boolean);
-    const some = words.length > 0 || topic !== null;
-    const fits = (c) => topic === null || (topic === none ? c.e.id && !c.topics.length : c.topics.includes(topic));
-    const hits = new Set(cards.filter((c) => fits(c) && words.every((w) => c.text.includes(w))));
+    const some = words.length > 0 || topic !== '';
+    const hits = new Set(cards.filter((c) => (!topic || c.topics.includes(topic)) && words.every((w) => c.text.includes(w))));
     for (const c of cards) c.e.hidden = !hits.has(c);
     const found = new Set([...hits].map((c) => c.list));
     for (const l of lists) {
@@ -44,23 +37,21 @@
       if (some && found.has(l.e) && !l.fold.open) l.fold.open = l.opened = true;
       else if (!some && l.opened) l.fold.open = l.opened = false;
     }
-    const whole = cards.length.toLocaleString('en');
-    said.textContent = some ? `${hits.size.toLocaleString('en')} of ${whole} ` : '';
-    const number = words.length === 1 && /^\d+$/.test(words[0]) && document.getElementById(`e${words[0]}`);
-    if (number) {
+    said.textContent = some ? `${hits.size.toLocaleString('en')} of ${cards.length.toLocaleString('en')} entries and texts shown ` : '';
+    const entry = words.length === 1 && /^\d+$/.test(words[0]) && document.getElementById(`e${words[0]}`);
+    if (entry) {
       const to = make('a', '', `go to entry ${words[0]}`);
-      to.href = `#${number.id}`;
+      to.href = `#${entry.id}`;
       said.append(to);
     }
-    for (const b of choose.children) b.setAttribute('aria-pressed', b.topic === topic);
+    for (const b of choose.children) b.setAttribute('aria-pressed', b.value === topic);
   };
-
-  for (const [name, count] of topics) {
-    const b = make('button', '', `${name === none ? 'no topic' : name} ${count}`);
+  for (const name of [...new Set(cards.flatMap((c) => c.topics))].sort()) {
+    const b = make('button', '', `${name} ${cards.filter((c) => c.topics.includes(name)).length}`);
     b.type = 'button';
-    b.topic = name;
+    b.value = name;
     b.addEventListener('click', () => {
-      topic = topic === name ? null : name;
+      topic = topic === name ? '' : name;
       show();
     });
     choose.append(b);
@@ -70,16 +61,11 @@
   const reach = (hash) => {
     const to = hash.length > 1 && document.getElementById(hash.slice(1));
     if (!to) return;
-    if (to.hidden || (to.closest('section') || to).hidden) {
-      field.value = '';
-      topic = null;
+    if (to.closest('[hidden]')) {
+      field.value = topic = '';
       show();
     }
-    for (let e = to; e; e = e.parentElement) {
-      if (e.tagName === 'DETAILS') e.open = true;
-    }
-    const own = to.querySelector('details');
-    if (own) own.open = true;
+    for (let e = to.querySelector('details') || to; e; e = e.parentElement) if (e.tagName === 'DETAILS') e.open = true;
   };
   document.addEventListener('click', (event) => {
     const a = event.target.closest('a[href^="#"]');
@@ -89,6 +75,8 @@
   const tools = make('div', 'tools');
   tools.append(field, said, choose);
   document.querySelector('.jump').after(tools);
+  // A page around this one may have made the frame as tall as the whole board: then there is nothing in it to scroll.
+  if (self !== top) tools.before(make('div', 'facts', 'Jumps inside this page work only when it is opened at its own address.'));
   show();
   reach(location.hash);
 })();

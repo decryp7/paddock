@@ -116,3 +116,16 @@ pub fn length(secs: i64) -> String {
         _ => format!("{} d", secs / DAY),
     }
 }
+
+/// A length of time with its smaller part too: `45 min`, `3 h 20 min`, `2 d 4 h`.
+pub(crate) fn spent(secs: i64) -> String {
+    let secs = secs.max(0);
+    let (days, hours, minutes) = (secs / DAY, secs % DAY / 3_600, secs % 3_600 / 60);
+    match (days, hours, minutes) {
+        (0, 0, m) => format!("{m} min"),
+        (0, h, 0) => format!("{h} h"),
+        (0, h, m) => format!("{h} h {m} min"),
+        (d, 0, _) => format!("{d} d"),
+        (d, h, _) => format!("{d} d {h} h"),
+    }
+}
