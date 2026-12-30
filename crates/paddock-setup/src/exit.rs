@@ -23,6 +23,8 @@ pub enum Exit {
     StillRunning,
     /// `check-version`: the installed `paddock-setup.exe` has another version than expected (only reported).
     VersionMismatch,
+    /// `not-older`: the installed app is newer than the one being installed.
+    NewerInstalled,
     /// `apply-update` refused.
     Refused(Refusal),
 }
@@ -40,6 +42,7 @@ impl Exit {
             Exit::UpdatesUnsafe => 6,
             Exit::StillRunning => 11,
             Exit::VersionMismatch => 12,
+            Exit::NewerInstalled => 13,
             Exit::Refused(r) => r.code(),
         }
     }
@@ -56,6 +59,7 @@ impl Exit {
             Exit::UpdatesUnsafe,
             Exit::StillRunning,
             Exit::VersionMismatch,
+            Exit::NewerInstalled,
         ]
         .into_iter()
         .find(|e| e.code() == code)
@@ -75,6 +79,7 @@ impl Exit {
                 "the updates folder in the install folder could not be made safe"
             }
             Exit::StillRunning => "a program of the app is still running for another user",
+            Exit::NewerInstalled => "a newer version is installed",
             Exit::VersionMismatch => "paddock-setup.exe is not the version being installed",
             Exit::Refused(r) => r.sentence(),
         }
@@ -114,6 +119,7 @@ mod tests {
             Exit::UpdatesUnsafe,
             Exit::StillRunning,
             Exit::VersionMismatch,
+            Exit::NewerInstalled,
         ];
         v.extend(Refusal::ALL.into_iter().map(Exit::Refused));
         v

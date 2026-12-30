@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThrea
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 
 /// The shell process of the installer's session, opened for its token; `None` when no shell runs there.
-fn shell_process_token(access: u32) -> Result<Option<Owned>, String> {
+pub(super) fn shell_process_token(access: u32) -> Result<Option<Owned>, String> {
     let failed = |what: &str| {
         format!(
             "the user of the desktop could not be read: {what} (error {})",

@@ -24,6 +24,8 @@ doc = false
 [dependencies]
 paddock-codesign = { workspace = true }
 paddock-proc = { workspace = true }
+# The steps of the installer that keep an install safe.
+paddock-setup = { workspace = true }
 # The packaging note, which the updater reads.
 paddock-updater = { workspace = true }
 plist = "1"

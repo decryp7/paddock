@@ -69,6 +69,9 @@ pub struct Baked {
 /// compares with this value.
 pub const PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The installer's steps that keep an install safe. Our bundler puts them beside its template.
+pub const INSTALLER_INCLUDE: &str = include_str!("../nsis/paddock-per-machine.nsh");
+
 /// Whether this build can stop other sessions' programs (`paddock_proc::installed` was in the tree, see build.rs).
 pub const STOP_ALL_PRESENT: bool = cfg!(has_proc_installed);
 /// Whether the test seams are compiled in (cargo feature `test-seams`, user decision 313): never in a shipped build, which the release gate checks

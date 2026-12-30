@@ -45,6 +45,8 @@
 ;   clean-run --dir <dir> --scope <machine|all>
 ;   clean-staging --dir <dir> --keep <the installer's own folder, $EXEDIR>   (what runs from there is never touched)
 ;   hold-installing                                             stays running until the installer exits
+;   not-older --installed <version> --version <version>         13 = the installed one is newer
+;   start-as-user --program <exe>                               for our own template, instead of the plug-in of Tauri
 ;   check-version --dir <dir> --expect <version>                12 = the installed paddock-setup.exe has another FileVersion (only reported)
 ; Any other non-zero code is a failure of the tool itself (the details and $INSTDIR\updates\setup.log say why). An install and an
 ; update stop then; an uninstall never does: when stop-all cannot say what runs, it asks Restart Manager, says so and goes on, so that
@@ -58,10 +60,20 @@
 
 !ifndef PADDOCK_PER_MACHINE_INCLUDED
 !define PADDOCK_PER_MACHINE_INCLUDED
-!define PADDOCK_INCLUDE_VERSION "12"
+!define PADDOCK_INCLUDE_VERSION "13"
 ; Readable in the built installer's version resource: the artifact gate (ADR 0039) compares it with this file.
-!ifndef PADDOCK_TEST_HARNESS ; Tauri's template sets VIProductVersion; the harness has none
+; A test build has none, so that it is never taken for a finished installer.
+!ifndef PADDOCK_TEST_HARNESS
   VIAddVersionKey "PaddockInclude" "${PADDOCK_INCLUDE_VERSION}"
+!endif
+; Where the installed app is registered. Only administrators write there; a test uses a key of its own user (UNINSTKEY names it).
+!ifndef PADDOCK_HIVE
+  !define PADDOCK_HIVE HKLM
+!endif
+!ifndef PADDOCK_TEST_HARNESS
+  !if "${PADDOCK_HIVE}" != "HKLM"
+    !error "PADDOCK_HIVE is only for tests: an installer that trusts a key of the user could be led to another folder"
+  !endif
 !endif
 ; makensis resolves a relative !include from its working folder, not from the including file: name everything by this file's folder.
 !define /redef PADDOCK_SETUP_DIR "${__FILEDIR__}"
@@ -74,8 +86,10 @@
 ; paddock-setup.exe has its own version (the crate's), not the app's, so its bytes do not change with an app release (Dyno 1.1.1 WP-7).
 ; check-version compares the installed copy with the version of the embedded one, read from the file at compile time (the test
 ; harness's stub has a version resource too).
-!getdllversion "${PADDOCK_SETUP_DIR}\paddock-setup.exe" PADDOCK_SV_
-!define PADDOCK_SETUP_VERSION "${PADDOCK_SV_1}.${PADDOCK_SV_2}.${PADDOCK_SV_3}"
+!ifndef PADDOCK_SETUP_VERSION ; our own bundler has read it already
+  !getdllversion "${PADDOCK_SETUP_DIR}\paddock-setup.exe" PADDOCK_SV_
+  !define PADDOCK_SETUP_VERSION "${PADDOCK_SV_1}.${PADDOCK_SV_2}.${PADDOCK_SV_3}"
+!endif
 
 !include LogicLib.nsh
 !include FileFunc.nsh
@@ -101,6 +115,9 @@
 !define PADDOCK_LEVEL_TOOL_MISSING 44
 ; An uninstaller started from a folder that is not the registered install folder ends here and runs and deletes nothing.
 !define PADDOCK_LEVEL_UNTRUSTED 45
+; An uninstaller that runs from the folder it should remove, and an installer that is older than the installed app.
+!define PADDOCK_LEVEL_IN_PLACE 46
+!define PADDOCK_LEVEL_OLDER 47
 
 !define PADDOCK_SETUP "$PLUGINSDIR\paddock-setup.exe"
 !define PADDOCK_REMOVED_INSTALLED_MSG "${PRODUCTNAME} is installed, but Windows Security removed paddock-setup.exe, a part of ${PRODUCTNAME}, as a false detection. Open Windows Security > Protection history, restore it or allow it, then run the installer again."
@@ -230,7 +247,7 @@ Var PaddockTrusted
     StrCpy $R9 $R9 -1
   ${EndIf}
   ; The registered folder.
-  ReadRegStr $R7 HKLM "${UNINSTKEY}" "UninstallString"
+  ReadRegStr $R7 ${PADDOCK_HIVE} "${UNINSTKEY}" "UninstallString"
   StrCpy $R8 $R7 1
   ${If} $R8 == '"'
     StrCpy $R7 $R7 "" 1
@@ -323,7 +340,7 @@ Var PaddockTrusted
   !ifdef __UNINSTALL__
     !error "PADDOCK_GUARD_PER_USER belongs in NSIS_HOOK_PREINSTALL"
   !endif
-  ReadRegStr $0 HKLM "${UNINSTKEY}" "UninstallString"
+  ReadRegStr $0 ${PADDOCK_HIVE} "${UNINSTKEY}" "UninstallString"
   ${If} $0 == ""
     StrCpy $2 ""
     ${If} $UpdateMode = 1
@@ -452,6 +469,30 @@ Var PaddockTrusted
   ${EndIf}
 !macroend
 
+; For our own template (paddock-bundle), instead of PADDOCK_REINSTALL_AS_UPDATE and right after PADDOCK_INSTALLING: an uninstaller that
+; runs from the folder it should remove (started with `_?=`) can't remove itself and would leave half an app. Nobody of ours starts it so. A
+; normal start copies it into the user's temporary folder first. Nothing is removed. The folder is a trusted one here, so its spelling is known.
+!macro PADDOCK_REFUSE_IN_PLACE
+  ${If} $EXEDIR == $INSTDIR
+    !insertmacro PADDOCK_ABORT "${PRODUCTNAME} was not uninstalled. Use Settings > Apps to uninstall it." ${PADDOCK_LEVEL_IN_PLACE} ""
+  ${EndIf}
+!macroend
+
+; An older version over a newer one brings its repaired faults back, and may not read the newer one's data. For our own template, after
+; PADDOCK_CHECK_DIR. When the installed version can't be read, the install goes on: it repairs a damaged one.
+!macro PADDOCK_NOT_OLDER _VERSION
+  ReadRegStr $1 ${PADDOCK_HIVE} "${UNINSTKEY}" "DisplayVersion"
+  ${If} $1 != ""
+    !insertmacro _PADDOCK_ARG $2 $1
+    !insertmacro _PADDOCK_RUN 'not-older --installed "$2" --version "${_VERSION}"'
+    ${If} $0 == 13
+      !insertmacro PADDOCK_ABORT "${PRODUCTNAME} $1 is installed, and this is the older version ${_VERSION}. To go back to it, uninstall ${PRODUCTNAME} first." ${PADDOCK_LEVEL_OLDER} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${ElseIf} $0 != 0
+      DetailPrint "NOTE it is not known which version is installed (code $0); the install goes on"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 ; A manual upgrade or a same-version "Uninstall" runs the old uninstaller in place (_?=): that is a reinstall, not an
 ; uninstall (ADR 2.4). First check of PREUNINSTALL after PADDOCK_INSTALLING; the template reads $UpdateMode after the hook.
 ; Without paddock-setup.exe, or when it does not know, the two folders are compared here (the same answer for the common case; NSIS
@@ -517,6 +558,11 @@ Var PaddockTrusted
 !macro _PADDOCK_START_AS_USER _EXE
   !ifdef PADDOCK_TEST_HARNESS
     !insertmacro _PADDOCK_TEST_LOG "RunAsUser ${_EXE}"
+  !else ifdef PADDOCK_BUNDLER
+    ; Our own program, because the plug-in belongs to Tauri.
+    nsExec::Exec '"${PADDOCK_SETUP}" start-as-user --program "${_EXE}"'
+    Pop $R9
+    DetailPrint "started ${_EXE} as the user: code $R9"
   !else
     nsis_tauri_utils::RunAsUser "${_EXE}" ""
   !endif
@@ -539,6 +585,10 @@ Var PaddockTrusted
         nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "refused (level ${_LEVEL}): an older per-user copy blocks the install"'
       !else if ${_LEVEL} == ${PADDOCK_LEVEL_STILL_RUNNING}
         nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "refused (level ${_LEVEL}): a listed program still runs"'
+      !else if ${_LEVEL} == ${PADDOCK_LEVEL_IN_PLACE}
+        nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "refused (level ${_LEVEL}): the uninstaller was started in place"'
+      !else if ${_LEVEL} == ${PADDOCK_LEVEL_OLDER}
+        nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "refused (level ${_LEVEL}): a newer version is installed"'
       !else
         nsExec::ExecToLog '"${PADDOCK_SETUP}" note --dir "$R5" --text "refused (level ${_LEVEL}): the tool failed"'
       !endif
@@ -555,7 +605,7 @@ Var PaddockTrusted
   !ifndef __UNINSTALL__
     ; A refusal during a fresh install removes the empty folder (not recursive; the setup.log stays on purpose).
     SetOutPath "$PLUGINSDIR"
-    ReadRegStr $R9 HKLM "${UNINSTKEY}" "UninstallString"
+    ReadRegStr $R9 ${PADDOCK_HIVE} "${UNINSTKEY}" "UninstallString"
     ${If} $R9 == ""
       RMDir "$INSTDIR"
     ${EndIf}

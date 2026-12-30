@@ -4110,6 +4110,7 @@ version = "0.1.0"
 dependencies = [
  "paddock-codesign",
  "paddock-proc",
+ "paddock-setup",
  "paddock-testkit",
  "paddock-updater",
  "paddock-workspace-hack",
@@ -4843,7 +4844,7 @@ dependencies = [
 
 [[package]]
 name = "paddock-setup"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "base64 0.22.1",
  "paddock-env",

@@ -105,6 +105,19 @@ pub enum Command {
         /// The version expected.
         expect: Version,
     },
+    /// `not-older --installed <version> --version <version>`: exit 13 when the installed app is newer than the one being installed.
+    NotOlder {
+        /// What the registry says about the installed app; perhaps no version.
+        installed: String,
+        /// The version being installed.
+        version: Version,
+    },
+    /// `start-as-user --program <exe>`: starts the app as the user at the desktop. The installer runs as an administrator, who may be
+    /// another person.
+    StartAsUser {
+        /// The program.
+        program: LocalPath,
+    },
     /// `self-test`: prints the baked identifier, product and the update key's fingerprint (the ADR 0039 gate).
     SelfTest,
 }
@@ -177,6 +190,26 @@ impl Options {
     fn take(&mut self, name: &str) -> Option<Option<String>> {
         let at = self.items.iter().position(|(n, _)| n == name)?;
         Some(self.items.remove(at).1)
+    }
+
+    fn version(&mut self, name: &'static str) -> Result<Version, UsageError> {
+        Version::parse(&self.required(name)?).map_err(|_| UsageError::Invalid {
+            option: name,
+            reason: "not a semantic version",
+        })
+    }
+
+    fn local_path(&mut self, name: &'static str) -> Result<LocalPath, UsageError> {
+        use crate::localpath::PathError;
+        LocalPath::parse(&self.required(name)?).map_err(|e| UsageError::Invalid {
+            option: name,
+            reason: match e {
+                PathError::Namespace => "a network, device or namespace path is not accepted",
+                PathError::NotAbsolute => "an absolute drive-letter path is required",
+                PathError::Device => "a device name is not accepted",
+                _ => "not a plain local path",
+            },
+        })
     }
 
     fn required(&mut self, name: &'static str) -> Result<String, UsageError> {
@@ -276,20 +309,7 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
             keep: o.optional("--keep")?,
         },
         "apply-update" => {
-            let file =
-                LocalPath::parse(&o.required("--file")?).map_err(|e| UsageError::Invalid {
-                    option: "--file",
-                    reason: match e {
-                        crate::localpath::PathError::Namespace => {
-                            "a network, device or namespace path is not accepted"
-                        }
-                        crate::localpath::PathError::NotAbsolute => {
-                            "an absolute drive-letter path is required"
-                        }
-                        crate::localpath::PathError::Device => "a device name is not accepted",
-                        _ => "not a plain local path",
-                    },
-                })?;
+            let file = o.local_path("--file")?;
             let signature = o.required("--signature")?;
             if signature.len() > MAX_SIGNATURE_TEXT
                 || !signature
@@ -301,11 +321,7 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
                     reason: "expected the base64 text of the signature (at most 1 KiB), not a path",
                 });
             }
-            let version =
-                Version::parse(&o.required("--version")?).map_err(|_| UsageError::Invalid {
-                    option: "--version",
-                    reason: "not a semantic version",
-                })?;
+            let version = o.version("--version")?;
             let size = match o.optional("--size")? {
                 None => None,
                 Some(s) => Some(s.parse::<u64>().map_err(|_| UsageError::Invalid {
@@ -328,10 +344,14 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
         },
         "check-version" => Command::CheckVersion {
             dir: o.required("--dir")?,
-            expect: Version::parse(&o.required("--expect")?).map_err(|_| UsageError::Invalid {
-                option: "--expect",
-                reason: "not a semantic version",
-            })?,
+            expect: o.version("--expect")?,
+        },
+        "not-older" => Command::NotOlder {
+            installed: o.required("--installed")?,
+            version: o.version("--version")?,
+        },
+        "start-as-user" => Command::StartAsUser {
+            program: o.local_path("--program")?,
         },
         "self-test" => Command::SelfTest,
         other => return Err(UsageError::UnknownCommand(other.to_string())),
@@ -351,6 +371,34 @@ mod tests {
             .map(String::from)
             .collect();
         parse(&v)
+    }
+
+    #[test]
+    fn the_commands_of_our_own_template_are_read() {
+        let version = Version::new(1, 2, 0);
+        for installed in ["1.3.0", "no version"] {
+            assert_eq!(
+                p(&format!(
+                    "not-older|--installed|{installed}|--version|1.2.0"
+                )),
+                Ok(Command::NotOlder {
+                    installed: installed.into(),
+                    version: version.clone()
+                })
+            );
+        }
+        assert!(p("not-older|--installed|1.0.0|--version|new").is_err());
+        assert!(p("not-older|--version|1.2.0").is_err());
+        let program = r"C:\Program Files\Dyno\dyno.exe";
+        assert_eq!(
+            p(&format!("start-as-user|--program|{program}")),
+            Ok(Command::StartAsUser {
+                program: LocalPath::parse(program).unwrap()
+            })
+        );
+        assert!(p(r"start-as-user|--program|\\server\share\dyno.exe").is_err());
+        // The app gets nothing on its command line.
+        assert!(p(&format!("start-as-user|--program|{program}|/ARGS|x")).is_err());
     }
 
     #[test]

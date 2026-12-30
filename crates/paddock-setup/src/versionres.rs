@@ -4,7 +4,7 @@
 //! linker.
 
 /// The strings of the resource.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VersionInfo {
     /// `FileDescription`: what the UAC prompt names ("Dyno update").
     pub description: String,

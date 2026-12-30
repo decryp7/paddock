@@ -12,6 +12,7 @@ mod logfs;
 pub mod mutex;
 mod registry;
 mod staging_fs;
+mod start;
 #[cfg(feature = "test-seams")]
 mod test_seams;
 mod wide;
@@ -275,6 +276,26 @@ fn run(command: Command) -> Exit {
             };
             finish(&mut c, exit)
         }
+        Command::NotOlder { installed, version } => {
+            match crate::versioncheck::may_replace(&installed, &version) {
+                Ok(true) => Exit::Ok,
+                Ok(false) => {
+                    say(&format!("{installed} is installed, and {version} is older"));
+                    Exit::NewerInstalled
+                }
+                Err(why) => {
+                    eprintln!("paddock-setup: the installed version can't be read: {why}");
+                    Exit::Failed
+                }
+            }
+        }
+        Command::StartAsUser { program } => match start::as_desktop_user(program.as_str()) {
+            Ok(()) => Exit::Ok,
+            Err(why) => {
+                eprintln!("paddock-setup: the app was not started: {why}");
+                Exit::Failed
+            }
+        },
         Command::Note { dir, text } => {
             // Through the checked log only: a folder that fails `check-dir` gets no file (the include then has the message and
             // the exit level only).
