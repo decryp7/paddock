@@ -407,7 +407,11 @@ fn trying_again_only_offers_a_newer_version_than_the_one_that_failed(cx: &mut Te
     let app = cancelled(cx);
     app.release("9.9.10", "update.bin.sig");
     app.page.click("updates-again");
-    app.until("updates-download");
+    while !app.page.shows("updates-download") {
+        assert!(!app.page.shows("updates-why"), "it went on with the newer version by itself");
+        assert_eq!(*app.installer.installed.lock().unwrap(), []);
+        std::thread::park_timeout(Duration::from_millis(5));
+    }
     app.cx.run_until_parked();
     assert!(app.page.shows("Version 9.9.10 is available."));
     assert_eq!(*app.installer.installed.lock().unwrap(), []);
