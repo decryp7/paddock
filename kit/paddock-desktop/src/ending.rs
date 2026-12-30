@@ -74,13 +74,18 @@ impl Stores {
         Self { what, ends: ends.shared() }
     }
 
-    /// What `write` does, beside the main thread.
+    /// What `write` does, beside the main thread. It is done also when nobody waits for it any more.
     pub(crate) fn by(what: &'static str, write: impl FnOnce() + Send + 'static, cx: &mut App) -> Self {
         if is_stuck(what, cx) {
             return Self::new(what, std::future::pending(), cx);
         }
-        let ends = cx.background_spawn(async move { write() });
-        Self::new(what, ends, cx)
+        let (done, ends) = oneshot::channel::<()>();
+        cx.background_spawn(async move {
+            let _done = done;
+            write();
+        })
+        .detach();
+        Self::new(what, ends.map(drop), cx)
     }
 }
 
@@ -100,6 +105,12 @@ pub fn pretend_stuck(what: &'static str, cx: &mut App) {
     ending(cx).stuck.push(what);
 }
 
+/// What this end didn't store in time.
+#[cfg(any(test, feature = "test-support"))]
+pub fn not_stored(cx: &mut App) -> Vec<&'static str> {
+    ending(cx).late.clone()
+}
+
 /// Waits for all of them, as long as the budget lasts. False: the time was over first, and the log names what isn't stored.
 pub(crate) async fn store(all: Vec<Stores>, cx: &mut AsyncApp) -> bool {
     let (began, over, ends) = cx.update(|cx| {
@@ -113,10 +124,15 @@ pub(crate) async fn store(all: Vec<Stores>, cx: &mut AsyncApp) -> bool {
 /// As [`store`], and holds the program up meanwhile: it goes when this returns, and nobody can be asked.
 pub(crate) fn store_now(all: Vec<Stores>, cx: &mut App) -> bool {
     let began = cx.background_executor().now();
-    let budget = ending(cx).budget.last();
-    ending(cx).budget = budget;
+    let ending = ending(cx);
+    if ending.budget.asks {
+        // There is time again, and the disk may have woken.
+        ending.late.clear();
+    }
+    ending.budget = ending.budget.last();
+    let left = ending.budget.left;
     let ends = ends(&all, cx);
-    wait(budget.left, ends, cx);
+    wait(left, ends, cx);
     all_stored(all, began, cx)
 }
 
@@ -133,10 +149,15 @@ fn all_stored(all: Vec<Stores>, began: Instant, cx: &mut App) -> bool {
     let late = all.into_iter().filter(|s| s.ends.clone().now_or_never().is_none());
     let late: Vec<_> = late.map(|s| s.what).collect();
     if !late.is_empty() {
-        log::error!("not stored after {took:?}, the disk doesn't answer: {}", late.join(", "));
+        log::error!("not stored in time, after a wait of {took:?}: {}", late.join(", "));
     }
     let all_there = late.is_empty();
-    ending(cx).late.extend(late);
+    for what in late {
+        let known = &mut ending(cx).late;
+        if !known.contains(&what) {
+            known.push(what);
+        }
+    }
     all_there
 }
 
@@ -791,6 +812,37 @@ mod tests {
             (ending.at, ending.installing) = ((Installs, true), Some(installed.shared()));
         });
         cx.quit();
+        assert!(there.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// The disk woke when nobody waited any more. The time that the end keeps back is for what was late as well.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn what_was_late_gets_the_time_that_is_kept_back(cx: &mut gpui::TestAppContext) {
+        cx.executor().set_block_on_ticks(usize::MAX..=usize::MAX);
+        cx.update(|cx| {
+            let ending = ending(cx);
+            ending.budget.left = Duration::ZERO;
+            ending.late.push("running mark");
+            let mark = super::Stores::by("running mark", || {}, cx);
+            assert!(store_now(vec![mark], cx));
+            assert_eq!(not_stored(cx), Vec::<&str>::new());
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn what_nobody_waits_for_is_stored_all_the_same(cx: &mut gpui::TestAppContext) {
+        let there = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let tell = there.clone();
+        cx.update(|cx| {
+            drop(super::Stores::by(
+                "messages",
+                move || tell.store(true, std::sync::atomic::Ordering::SeqCst),
+                cx,
+            ))
+        });
+        cx.run_until_parked();
         assert!(there.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

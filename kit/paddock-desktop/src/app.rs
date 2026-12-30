@@ -119,8 +119,8 @@ pub struct Program {
     pub dirs: AppDirs,
     /// What it was started with.
     pub open: Open,
-    /// How the last run ended, and the mark of this one. Nobody else ends it: the mark goes only through [`Program::is_done`], which waits no
-    /// longer than the end of the program may.
+    /// How the last run ended, and the mark of this one. No app ends it: at the end of the program the mark goes only through
+    /// [`Program::is_done`], which waits no longer than the end may. [`Program::go_on_safely`] also ends it, at a start.
     life: Arc<Lifecycle>,
     /// Its log. Only a program started with [`run`] has one.
     pub log: Option<LogHandle>,

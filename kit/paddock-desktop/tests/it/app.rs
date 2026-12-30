@@ -528,6 +528,15 @@ fn a_quit_that_hangs_leaves_no_running_marker(cx: &mut TestAppContext) {
                 "{case}: whether the mark is there while the program works"
             );
             assert_eq!(mark.exists(), hangs == "running mark", "{case}");
+            // Whatever the program stores went through the shared time.
+            let late = cx.clone().update(windows::not_stored);
+            match hangs {
+                "last work" => assert!(!late.contains(&"running mark"), "{case}: {late:?}"),
+                // Where the person quits, the files are waited for before, with a question of their own.
+                "files" if !by_the_system => assert!(late.is_empty(), "{case}: {late:?}"),
+                // What comes after it may have got no time.
+                _ => assert_eq!(late.first(), Some(&hangs), "{case}: {late:?}"),
+            }
             let next = begin(&[], home.path()).unwrap().unwrap();
             if hangs == "running mark" {
                 // Nobody can know why it stayed. The log says so, and the person isn't asked about a crash.
