@@ -223,6 +223,28 @@ uses it, results in
 
 - **Notes:** the cause was `planned_on_graph` (and, in `bundle_due`, `read_graph`) once per file: each call builds the repository model. `planned_each` builds it once. On the Windows runner the two slowest tests took 566 s and 521 s in the nightly 11286 (a first try timed out at 900 s, so FLAKY, red). No limit was raised. A guard (`plan_loops`) finds a plan or graph read inside a `for` loop without a `// per-item:` reason. The Windows time after the change is in the commit that records the run-test.
 
+### 2026-12-30, the `main-reads` push row (feat/main-tool-early; roadmap 1910, rule 135)
+
+- **Commit:** b409ee3940 with e89b1d06e4 merged in; main's tool was the one of 2844d08895
+- **Machine:** Mac mini, shared; the 1-minute load was 42 to 106 on 14 cores, so the numbers are an indication
+- **Build:** main's tool as it is published (release); the branch's own tool as a debug build
+- **Command:** `./dev check --pre-push --base <base> --only unresolved-imports`, then the same with `main-reads,unresolved-imports`, in a clone
+- **What was tried:** the three branches that stopped a landing or nearly did, made again on a commit of main. The branch's own tool had
+  readers that know the new data; main's tool did not. Each push ended with 0.
+
+  | Branch | What the row says | The row | `unresolved-imports` beside it |
+  |---|---|---|---|
+  | an ordinary change (4 runs) | nothing | 6.7, 4.6, 9.0, 7.9 s | 8.7, 5.5, 13.1, 10.1 s |
+  | a new key in `docs/ci-active-apps.toml` | warning; the plan names the row `active-apps` | 9.2 s | 5.4 s |
+  | a new key in the `graph` of a `paddock.ci.json` | warning; both questions refuse | 12.0 s | 9.4 s |
+  | a job in `ci.yml` that belongs to no project | warning; the planner's model names the line | 11.3 s | 9.0 s |
+
+- **The whole push with the row and without it,** ordinary change, in turn: 24.1 against 30.8 s, 16.0 against 16.3 s, 16.9 against 28.0 s,
+  26.7 against 27.2 s. The differences are mostly the load of the machine: the row ended before `unresolved-imports` each time.
+- **CPU:** each of the two questions uses 10 to 21 s of it, on several cores.
+- **Why it takes longer where it warns:** the branch's own tool is asked only after main's tool has refused.
+- **Not measured:** Linux and Windows, and a quiet machine.
+
 ### 2026-12-20, the `unresolved-imports` push row (fix/push-names-unresolved-imports; ER-21, landing run 11113)
 
 - **Commit:** see the branch tip; base f4e776ac54
