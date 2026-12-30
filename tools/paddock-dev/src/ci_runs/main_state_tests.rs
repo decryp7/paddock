@@ -1,3 +1,4 @@
+// ci-runs-reader: tests the page's answer about main, over the fake runs API
 use super::*;
 use crate::ci_runs::replay::dir_of;
 use crate::ci_runs::testutil::Fake;
@@ -90,6 +91,33 @@ fn main_is_as_good_as_the_newest_run_of_each_workflow_it_still_has() {
             9,
             "check.yml; none before it has ended",
         ),
+        // The one that still runs is older than the last green one.
+        (
+            vec![run(9, tide, "success"), run(8, check, "")],
+            None,
+            Running,
+            8,
+            "check.yml; none before it has ended",
+        ),
+        (
+            vec![
+                run(9, check, ""),
+                run(8, check, "cancelled"),
+                run(7, check, "failure"),
+                run(6, tide, "success"),
+            ],
+            None,
+            Running,
+            9,
+            "check.yml; the last one that ended, run 7, was red",
+        ),
+        (
+            vec![run(7, check, "failure"), run(8, check, "success"), run(6, tide, "success")],
+            None,
+            Green,
+            8,
+            "the newest run of check.yml and tide.yml",
+        ),
         // Cancelled and skipped say nothing; the list need not be in order.
         (
             vec![
@@ -101,7 +129,22 @@ fn main_is_as_good_as_the_newest_run_of_each_workflow_it_still_has() {
             None,
             Red,
             7,
-            "check.yml",
+            "check.yml (run 9 of check.yml was cancelled)",
+        ),
+        // One that somebody stopped leaves a doubt about its own workflow; the red one beside it is red all the same.
+        (
+            vec![run(9, check, "cancelled"), run(8, check, "success"), run(7, tide, "failure")],
+            None,
+            Red,
+            7,
+            "tide.yml",
+        ),
+        (
+            vec![run(9, check, "skipped"), run(8, check, "success"), run(7, tide, "success")],
+            None,
+            Green,
+            8,
+            "the newest run of check.yml (run 9 of check.yml was skipped) and tide.yml",
         ),
         // A workflow that main has no more.
         (
@@ -147,7 +190,11 @@ fn what_the_server_does_not_say_is_not_known_with_the_reason() {
             None,
             "no run of its 1 workflows among the newest 0 runs of main",
         ),
-        (server(&[run(9, "check.yml", "success")], &[]), None, "no run of its 0 workflows"),
+        (
+            server(&[run(9, "check.yml", "success")], &[]),
+            None,
+            "its main branch has no workflow that runs",
+        ),
         (
             server(&[run(9, "check.yml", "success")], &["check.yml"]),
             Some(9),
@@ -162,6 +209,23 @@ fn what_the_server_does_not_say_is_not_known_with_the_reason() {
             server(&[run(9, "check.yml", ""), run(8, "check.yml", "odd")], &["check.yml"]),
             None,
             "run 8 ended with \"odd\"",
+        ),
+        (
+            server(&[run(9, "check.yml", "cancelled"), run(8, "check.yml", "success")], &["check.yml"]),
+            None,
+            "run 9 of check.yml was cancelled, and the last one that ended by itself, run 8, was green",
+        ),
+        (
+            server(
+                &[
+                    run(9, "check.yml", "skipped"),
+                    run(8, "check.yml", "cancelled"),
+                    run(7, "check.yml", "success"),
+                ],
+                &["check.yml"],
+            ),
+            None,
+            "run 8 of check.yml was cancelled",
         ),
         (
             server(&[other], &["check.yml"]),
@@ -181,6 +245,11 @@ fn what_the_server_does_not_say_is_not_known_with_the_reason() {
     }
     for (url, body, why) in [
         (&listed, json!({"total_count": 1}), "holds no list of runs"),
+        (
+            &listed,
+            json!({"total_count": 2, "workflow_runs": [run(9, "check.yml", "success")]}),
+            "list of runs names 1 of 2",
+        ),
         (&files, json!({"total_count": 1}), "cannot be read"),
         (
             &files,
@@ -199,6 +268,22 @@ fn what_the_server_does_not_say_is_not_known_with_the_reason() {
         let got = by_workflows(&mut f, own).unwrap_err();
         assert!(got.contains(why), "{got}, wanted {why}");
     }
+}
+
+/// Somebody switched it off when it was red, and it never runs again.
+#[test]
+fn a_workflow_that_is_switched_off_is_named_and_does_not_count() {
+    let all = [run(9, "check.yml", "success"), run(8, "old.yml", "failure")];
+    let mut f = server(&all, &["check.yml", "old.yml"]);
+    assert_eq!(by_workflows(&mut f, None).unwrap().state, MainState::Red, "the control");
+    let mut files = workflows(&["check.yml", "old.yml"]);
+    files["workflows"][1]["state"] = "disabled_manually".into();
+    f.json(&format!("{API}/actions/workflows"), files);
+    let got = by_workflows(&mut f, None).unwrap();
+    assert_eq!(
+        (got.state, got.says.as_str()),
+        (MainState::Green, "the newest run of check.yml; switched off: old.yml")
+    );
 }
 
 /// The project: main's newest commit is `c0ffee`, and the reader of landings says `verdict` of it.
@@ -261,12 +346,18 @@ fn the_project_is_judged_as_a_landing_reads_the_newest_commit() {
         assert_eq!((got.state, got.says, got.at), (state, says, Some(ENDED)));
         assert_eq!(got.run.unwrap().name, format!("run {of}"));
     }
+    // A landing refuses a run that passed: nobody finds a fault in it.
+    let caution = Verdict::Red {
+        run: Some(8),
+        reason: "its base has a red run since".into(),
+    };
+    assert_eq!(project(&mut with_head(&all), caution), Err("its base has a red run since".into()));
 }
 
 #[test]
 fn a_project_whose_run_goes_on_is_running_and_every_other_doubt_is_not_known() {
     let doubt = || Verdict::NotMeasured("its log cannot be read".into());
-    let all = [run(9, "mutants.yml", ""), run(8, "ci.yml", ""), run(7, "ci.yml", "success")];
+    let all = [run(9, "mutants.yml", "failure"), run(8, "ci.yml", ""), run(7, "ci.yml", "success")];
     let got = project(&mut with_head(&all), doubt()).unwrap();
     assert_eq!((got.state, got.at), (MainState::Running, Some(BEGAN)));
     assert_eq!(got.run.unwrap().name, "run 8");
@@ -279,7 +370,10 @@ fn a_project_whose_run_goes_on_is_running_and_every_other_doubt_is_not_known() {
         run: None,
         reason: "no full run".into(),
     };
-    assert_eq!(project(&mut with_head(&all), partial), Err("no full run".into()));
+    let ended = [run(7, "ci.yml", "success")];
+    assert_eq!(project(&mut with_head(&ended), partial.clone()), Err("no full run".into()));
+    // In its first minute a run has not said yet how much it tests.
+    assert_eq!(project(&mut with_head(&all), partial).unwrap().state, MainState::Running);
     assert!(project(&mut Fake::default(), doubt()).unwrap_err().contains("no branch main here"));
     let mut lost = with_head(&all);
     lost.remove_json(&format!("{API}/actions/runs/7"));
@@ -319,16 +413,33 @@ fn a_recorded_run_of_the_newest_commit_is_read_as_a_landing_reads_it() {
     assert_eq!((got.state, got.run.unwrap().name.as_str()), (MainState::Green, "run 9180"));
 }
 
+/// The recorded search for secrets ends red in its own step.
+fn break_a_job(f: &mut Fake) {
+    const JOB: u64 = 55823;
+    let url = format!("{API}/actions/runs/9503/jobs?limit=50&page=1");
+    let mut page = crate::http::Http::get_json(f, &url, "t").unwrap();
+    let job = page["jobs"].as_array_mut().unwrap().iter_mut().find(|j| j["id"] == JOB).unwrap();
+    job["conclusion"] = "failure".into();
+    job["steps"][1]["conclusion"] = "failure".into();
+    f.json(&url, page);
+    f.log(
+        JOB,
+        "Job: gitleaks\nFailure - Main Run ./.gitea/actions/gitleaks\nCleaning up container for job gitleaks\n",
+    );
+}
+
 /// Two tests of the recorded run passed at the second try. A landing stops when nobody can tell whether the change reaches them.
 #[test]
 fn a_doubt_that_stops_a_landing_is_no_red_main() {
-    let read = |touched: Touched| {
+    let read_with = |touched: Touched, change: &dyn Fn(&mut Fake)| {
         let (mut f, _) = recorded("flaky-ci-header-reach", 9503);
+        change(&mut f);
         let got = counting_run(&mut client(&mut f), AT, "ci.yml", &mut |client, sha| {
             for_a_person(client, "ci.yml", sha, &mut |_, _| Some(touched.clone()))
         });
         got.map(|main| main.state)
     };
+    let read = |touched: Touched| read_with(touched, &|_| {});
     let reached = Touched {
         all: true,
         ..Touched::default()
@@ -340,8 +451,10 @@ fn a_doubt_that_stops_a_landing_is_no_red_main() {
         measured: "the change cannot be bounded: no base".into(),
         ..reached
     };
-    let why = read(doubt).unwrap_err();
+    let why = read(doubt.clone()).unwrap_err();
     assert!(why.contains("run 9503 had a test") && why.contains("no base"), "{why}");
+    // One more job failed in a step that is no test: red, whatever the change reaches.
+    assert_eq!(read_with(doubt, &break_a_job), Ok(MainState::Red));
 }
 
 #[test]

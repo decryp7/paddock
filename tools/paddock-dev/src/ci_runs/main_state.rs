@@ -6,7 +6,7 @@
 //! run of something else, such as a mutation run, says nothing about it. Every other repository is judged by the newest run of each workflow
 //! that its main branch still has ([`Judged::ByWorkflows`]).
 
-use super::client::{Client, RunInfo, encode_path};
+use super::client::{Client, RUNS_A_PAGE, RunInfo, encode_path};
 use super::dispatch_guards::passed_over;
 use super::green::{self, Touched};
 use super::time::ts;
@@ -52,7 +52,8 @@ pub fn main_state(client: &mut Client<'_>, at: &str, by: Judged<'_>) -> Seen<Mai
 }
 
 /// The verdict that a landing reads, without its caution. A test that failed once and passed at the second try is red only in code that the
-/// change reaches. When nobody can tell what the change reaches, a landing takes everything; a person is told that it is not known.
+/// change reaches. When nobody can tell what the change reaches, a landing takes everything. A person is told that it is not known, unless
+/// something else is red.
 fn for_a_person(
     client: &mut Client<'_>,
     workflow: &str,
@@ -61,12 +62,12 @@ fn for_a_person(
 ) -> Verdict {
     let mut doubt = None;
     let (verdict, _) = verdict::landing_verdict_with(client, workflow, sha, None, &mut |c, s| {
-        let touched = touched(c, s);
-        doubt = touched.as_ref().filter(|t| t.unbounded).map(|t| t.measured.clone());
-        touched
+        let touched = touched(c, s)?;
+        doubt = touched.unbounded.then(|| touched.measured.clone());
+        Some(if touched.unbounded { Touched::default() } else { touched })
     });
     match (verdict, doubt) {
-        (Verdict::Red { run: Some(run), .. }, Some(why)) => {
+        (Verdict::GreenWithFixItems { run, .. }, Some(why)) => {
             Verdict::NotMeasured(format!("run {run} had a test that passed only at the second try, and {why}"))
         }
         (verdict, _) => verdict,
@@ -78,6 +79,7 @@ fn counting_run(client: &mut Client<'_>, at: &str, workflow: &str, grade: &mut d
     let head = client.branch_head(MAIN)?;
     let head = head.ok_or("the server shows no branch main here: a wrong repository name, or a token without access to it")?;
     let what = "the counting run of its newest commit";
+    let mut refused = None;
     let (state, run, says) = match grade(client, &head) {
         Verdict::Green { run } => (MainState::Green, run, what.to_string()),
         Verdict::GreenWithFixItems { run, items } => {
@@ -88,10 +90,12 @@ fn counting_run(client: &mut Client<'_>, at: &str, workflow: &str, grade: &mut d
             };
             (MainState::Green, run, format!("{what}; {tests} passed only at the second try"))
         }
-        Verdict::Red { run: Some(run), .. } => (MainState::Red, run, what.to_string()),
-        // Only smaller runs: they say nothing of the whole.
-        Verdict::Red { run: None, reason } => return Err(reason),
-        Verdict::NotMeasured(why) => {
+        Verdict::Red { run: Some(run), reason } => {
+            refused = Some(reason);
+            (MainState::Red, run, what.to_string())
+        }
+        // Only smaller runs say nothing of the whole, and one that has just begun has not said yet how much it tests.
+        Verdict::Red { run: None, reason: why } | Verdict::NotMeasured(why) => {
             let runs = runs_of(client, &format!("head_sha={head}"), |r| r.head_sha == head)?;
             let going = runs.iter().find(|r| !r.finished() && workflow_file(&r.path) == workflow);
             let Some(going) = going else { return Err(why) };
@@ -102,27 +106,50 @@ fn counting_run(client: &mut Client<'_>, at: &str, workflow: &str, grade: &mut d
     };
     let info = client.run(run)?;
     let info = info.ok_or_else(|| format!("the server no longer shows run {run}, which was just judged"))?;
+    // A landing refuses some runs that passed, out of caution. That is no fault to look for in this run.
+    if let Some(why) = refused.filter(|_| info.conclusion == "success") {
+        return Err(why);
+    }
     Ok(shown(at, state, &info, says))
 }
 
 /// How the newest run of each workflow of main ended: one red one is red, else one that still runs is running.
 fn each_workflow(client: &mut Client<'_>, at: &str, own: Option<u64>) -> Seen<Main> {
-    let workflows = client.workflows()?;
+    let (workflows, off): (Vec<_>, Vec<_>) = client.workflows()?.into_iter().partition(|w| w.active);
+    if workflows.is_empty() {
+        return Err("its main branch has no workflow that runs".into());
+    }
     let mut runs = runs_of(client, &format!("branch={}", encode_path(MAIN)), |r| r.head_branch == MAIN)?;
     runs.retain(|r| Some(r.id) != own);
     let mut found: Vec<(MainState, &RunInfo, String)> = Vec::new();
-    let mut without = Vec::new();
-    for file in &workflows {
+    let (mut without, mut doubts) = (Vec::new(), Vec::new());
+    for file in workflows.iter().map(|w| &w.file) {
         let of: Vec<&RunInfo> = runs.iter().filter(|r| workflow_file(&r.path) == *file).collect();
         match of.iter().find(|r| !r.finished() || !passed_over(&r.conclusion)) {
             None => without.push(file.as_str()),
-            Some(r) if r.finished() => found.push((ended(r)?, r, file.clone())),
+            Some(r) if r.finished() => {
+                let state = ended(r)?;
+                let mut says = file.clone();
+                let newer = || of.iter().take_while(|n| n.id != r.id);
+                if let Some(newer) = newer().find(|n| n.conclusion == "cancelled").or_else(|| newer().next()) {
+                    let ended = format!("run {} of {file} was {}", newer.id, newer.conclusion);
+                    // Nobody tested what a stopped run was for. An older red one stays red, and a skipped run had nothing to do.
+                    if newer.conclusion == "cancelled" && state == MainState::Green {
+                        doubts.push(format!("{ended}, and the last one that ended by itself, run {}, was green", r.id));
+                    }
+                    says.push_str(&format!(" ({ended})"));
+                }
+                found.push((state, r, says));
+            }
             Some(r) => found.push((MainState::Running, r, format!("{file}; {}", last(&of)?))),
         }
     }
     let looked = format!("among the newest {} runs of main", runs.len());
     let worst = |state| found.iter().find(|(s, ..)| *s == state);
     let first = worst(MainState::Red).or_else(|| worst(MainState::Running));
+    if first.is_none() && !doubts.is_empty() {
+        return Err(doubts.join("; "));
+    }
     let Some((state, run, says)) = first.or_else(|| found.iter().max_by_key(|(_, r, _)| r.id)) else {
         return Err(format!("no run of its {} workflows {looked}", workflows.len()));
     };
@@ -136,6 +163,10 @@ fn each_workflow(client: &mut Client<'_>, at: &str, own: Option<u64>) -> Seen<Ma
     if !without.is_empty() {
         says.push_str(&format!("; no run of {} {looked}", without.join(" and ")));
     }
+    if !off.is_empty() {
+        let off: Vec<String> = off.into_iter().map(|w| w.file).collect();
+        says.push_str(&format!("; switched off: {}", off.join(" and ")));
+    }
     if own.is_some() {
         says.push_str("; the run that made this page is not counted");
     }
@@ -145,7 +176,11 @@ fn each_workflow(client: &mut Client<'_>, at: &str, own: Option<u64>) -> Seen<Ma
 /// The newest runs that `query` names, the newest first. `asked` says whether one is what was asked for: a server that ignores the question
 /// must not be believed.
 fn runs_of(client: &mut Client<'_>, query: &str, asked: impl Fn(&RunInfo) -> bool) -> Seen<Vec<RunInfo>> {
-    let mut runs = client.runs_page_where(1, query)?.runs;
+    let page = client.runs_page_where(1, query)?;
+    let (mut runs, all) = (page.runs, page.total);
+    if runs.len() as u64 != all.min(RUNS_A_PAGE as u64) {
+        return Err(format!("the server's list of runs names {} of {all}", runs.len()));
+    }
     if let Some(other) = runs.iter().find(|r| !asked(r)) {
         return Err(format!(
             "asked for the runs with {query}, the server gave run {}, which is none of them",
