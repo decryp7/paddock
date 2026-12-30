@@ -8,6 +8,8 @@
 //! For Windows [`windows::folder`] compares the folder, and [`installer::make`] packs it.
 //! For Linux [`deb`] and [`appimage`] each have their own `items`, `pack` and `check`.
 //!
+//! The program `paddock-bundle` does all of it for one app: [`programs`] builds, [`packages`] packs and compares.
+//!
 //! [`Hashes`] go from one step to the next, because the steps run in different jobs: a file that was changed in between is found.
 //!
 //! No key is needed and none is read here.
@@ -25,6 +27,8 @@ pub mod linked;
 pub mod linux;
 pub mod macos;
 pub mod manifest;
+pub mod packages;
+pub mod programs;
 pub mod stage;
 pub mod updates;
 pub mod windows;
