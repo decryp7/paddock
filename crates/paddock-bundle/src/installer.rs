@@ -4,9 +4,10 @@
 use crate::check::{Fault, Finding, Purpose, purpose_fits};
 use crate::exe;
 use crate::manifest::SETUP;
+use crate::ran;
 use crate::stage::{BundleError, Source, files, unread, unwritten, write};
 use crate::windows::{self, program};
-use paddock_proc::{Limits, Outcome, command, run_bounded};
+use paddock_proc::{Limits, command, run_bounded};
 use paddock_setup::INSTALLER_INCLUDE;
 use paddock_setup::appfiles::{self, AppFiles};
 use paddock_updater::packaging::Packaging;
@@ -63,11 +64,8 @@ pub fn make_with(
         .current_dir(work);
     let out = run_bounded(asked, Limits::hang_guarded())
         .map_err(|e| BundleError::Refused(e.to_string()))?;
-    if !matches!(out.outcome, Outcome::Exited(status) if status.success()) {
-        let said = [out.stdout().last_words(), out.stderr().last_words()].concat();
-        let why = format!("makensis made no installer ({:?}): {said}", out.outcome);
-        return Err(BundleError::Refused(why));
-    }
+    ran::done(out)
+        .map_err(|why| BundleError::Refused(format!("makensis made no installer: {why}")))?;
     let made = work.join(name(source));
     // Reading how long it is fails when it isn't there.
     std::fs::metadata(&made).map_err(unread(&made))?;

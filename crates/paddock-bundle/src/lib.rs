@@ -25,6 +25,7 @@ pub mod linked;
 pub mod linux;
 pub mod macos;
 pub mod manifest;
+mod ran;
 pub mod stage;
 pub mod updates;
 pub mod windows;

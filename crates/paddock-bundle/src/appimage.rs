@@ -5,8 +5,9 @@
 
 use crate::check::{Fault, Finding, Purpose, made_self_test, purpose_fits, tree};
 use crate::linux::{self, Linux, desktop_file, home, make_links, of, open_folders, take_links};
+use crate::ran;
 use crate::stage::{BundleError, Content, Item, Source, set_rights, unread, unwritten};
-use paddock_proc::{Limits, Outcome, command, run_bounded, self_test};
+use paddock_proc::{command, self_test};
 use paddock_updater::packaging::Packaging;
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -255,17 +256,18 @@ pub fn pack(
         let to = output.join(from.file_name().unwrap_or_default());
         std::fs::copy(from, &to).map_err(unwritten(&to))?;
     }
-    // On every other way out it is deleted too.
-    let own = tempfile::tempdir_in(output).map_err(unwritten(output))?;
-    let mut asked = unpacked(&tools.tool, own.path())?;
+    let mut asked = unpacked(&tools.tool);
     // Without the runtime's own file it would fetch one from the net. A `VERSION` of the building machine would go into the entry.
     asked
         .args(["--no-appstream", "--runtime-file"])
         .args([&tools.runtime, folder, &image])
         .env("ARCH", "x86_64")
         .env_remove("VERSION");
-    run(asked, "appimagetool could not make the AppImage")?;
-    own.close().map_err(unwritten(output))?;
+    run(
+        asked,
+        &above(folder),
+        "appimagetool could not make the AppImage",
+    )?;
     Ok(image)
 }
 
@@ -323,15 +325,12 @@ pub fn check(
     let image = &std::path::absolute(image).map_err(unread(image))?;
     let mut asked = command(image);
     asked.arg("--appimage-extract").current_dir(into);
-    run(asked, "the AppImage could not be unpacked")?;
+    run(asked, into, "the AppImage could not be unpacked")?;
     // The name is the runtime's.
     found.extend(folder(&into.join("squashfs-root"), source)?);
     // Only now is it known that the program knows a self-test and opens no window.
     if found.is_empty() {
-        let own = into.join("started");
-        std::fs::create_dir(&own).map_err(unwritten(&own))?;
-        let asked = unpacked(image, &own)?;
-        found.extend(own_start(asked, &name)?);
+        found.extend(own_start(unpacked(image), into, &name)?);
     }
     Ok(found)
 }
@@ -345,23 +344,22 @@ fn is_runtime(mut start: Vec<u8>, digest: Range<usize>, runtime: &Pinned) -> boo
     runtime.is(&start)
 }
 
-/// A start of `image` that needs no FUSE: the runtime unpacks it into `own`, an empty folder that nobody else uses.
+/// A start of `image` that needs no FUSE: the runtime unpacks it. It goes through [`ran::started`], which gives it a folder of its own.
 ///
 /// By itself the runtime takes the system's folder for temporary files, and there one name for every start of the same file. It takes a
 /// file that is there already when only the size fits, whoever put it there, and two starts at once write over a program that runs ("Text
-/// file busy", run 14498). It also never deletes what it unpacked and doesn't say so (run 14550; runtime.c:973): its call of
-/// `nftw` allows no open file, and musl does nothing then. So whoever gives `own` deletes it.
-fn unpacked(image: &Path, own: &Path) -> Result<Command, BundleError> {
-    let own = std::path::absolute(own).map_err(unread(own))?;
+/// file busy", run 14498). It also never deletes what it unpacked and doesn't say so (run 14550; runtime.c:973): its call of `nftw` allows
+/// no open file, and musl does nothing then.
+fn unpacked(image: &Path) -> Command {
     let mut asked = command(image);
-    asked.env(UNPACKED, "1").env("TMPDIR", own);
-    Ok(asked)
+    asked.env(UNPACKED, "1");
+    asked
 }
 
 /// Makes the self-test of the program that `asked` starts.
-fn own_start(mut asked: Command, name: &str) -> Result<Option<Finding>, BundleError> {
+fn own_start(mut asked: Command, work: &Path, name: &str) -> Result<Option<Finding>, BundleError> {
     asked.arg(self_test::FLAG);
-    let out = run_bounded(asked, Limits::hang_guarded())
+    let out = ran::started(asked, work)
         .map_err(|e| BundleError::Refused(format!("The AppImage could not be started: {e}")))?;
     let made = made_self_test(&out, |line| line == "ok executable");
     Ok(made
@@ -412,19 +410,20 @@ pub fn folder(folder: &Path, source: &Source) -> Result<Vec<Finding>, BundleErro
     // The runtime starts this one. The programs were started without it.
     let start = folder.join(START);
     if found.is_empty() {
-        found.extend(own_start(command(&start), START)?);
+        found.extend(own_start(command(&start), &above(folder), START)?);
     }
     Ok(found)
 }
 
-fn run(asked: Command, what: &str) -> Result<(), BundleError> {
-    let refused = |why: String| BundleError::Refused(format!("{what}: {why}"));
-    let out = run_bounded(asked, Limits::hang_guarded()).map_err(|e| refused(e.to_string()))?;
-    match out.outcome {
-        Outcome::Exited(status) if status.success() => Ok(()),
-        _ => Err(refused(
-            [out.stdout().last_words(), out.stderr().last_words()].concat(),
-        )),
+/// The folder in which `folder` lies: a working folder, as `folder` itself.
+fn above(folder: &Path) -> PathBuf {
+    folder.join("..")
+}
+
+fn run(asked: Command, work: &Path, what: &str) -> Result<(), BundleError> {
+    match ran::started(asked, work).and_then(ran::done) {
+        Ok(_) => Ok(()),
+        Err(why) => Err(BundleError::Refused(format!("{what}: {why}"))),
     }
 }
 
