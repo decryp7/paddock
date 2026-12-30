@@ -189,9 +189,6 @@ pub fn workspaces(files: &[String]) -> Vec<(String, String)> {
 }
 
 #[cfg(test)]
-mod own_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use paddock_repo_graph::model::os::rust_sites;
@@ -223,17 +220,5 @@ mod tests {
                 assert_eq!(blanked.len(), text.len(), "{what} of {before:?}");
             }
         }
-    }
-
-    /// The tests of the tool's own modules; `tests/it/os_scoped.rs` asks the same for the integration tests.
-    #[test]
-    fn every_test_of_this_program_stands_in_the_file_that_the_graph_names_for_it() {
-        let (gone, all) = own_tests::out_of_place("src");
-        assert!(all > 1000, "the list of the tests holds only {all}");
-        assert!(
-            gone.is_empty(),
-            "{} of {all} tests have another name than the graph gives their file: {gone:#?}",
-            gone.len()
-        );
     }
 }

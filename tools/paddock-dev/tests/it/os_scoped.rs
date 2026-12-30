@@ -10,7 +10,7 @@ use paddock_dev::os_placement::{DiskBulk, RustcLex, derive, workspaces};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-#[path = "../../src/os_placement/own_tests.rs"]
+#[path = "../support/own_tests.rs"]
 mod own_tests;
 
 fn root() -> PathBuf {
@@ -703,7 +703,7 @@ fn tree_an_inherited_os_removal_approval_is_stale_when_the_branch_removes_its_en
     );
 }
 
-/// The integration tests; `os_placement` asks the same for those of the tool's own modules.
+/// The integration tests; `host_tests` asks the same for those of the tool's own modules.
 #[test]
 fn every_test_of_this_program_stands_in_the_file_that_the_graph_names_for_it() {
     let (gone, all) = own_tests::out_of_place("tests");
