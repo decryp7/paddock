@@ -527,7 +527,7 @@ fn worked(all: Vec<Worked>, cx: &mut App) -> Event {
 async fn work(cx: &mut AsyncApp) -> Event {
     let all: Vec<_> = cx.update(|cx| begin(cx).iter().map(|b| (b.ends.clone(), b.limit)).collect());
     let all = all.into_iter().map(|(ends, limit)| {
-        // clock: matter — the program's own limit for its last work is over; the log names it, and the program goes on ending
+        // clock: matter — the program's own limit for its last work is over; the log names it, and the program ends, or stays when this work must be done
         let limit = cx.background_executor().timer(limit);
         async move {
             match select(ends, limit).await {
