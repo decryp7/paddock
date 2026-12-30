@@ -32,6 +32,7 @@ use paddock_jobs::{EventSink, JobRegistry, JobSnapshot, JobState};
 use paddock_updater::{ExitAction, Preferences, UpdateError, UpdateInfo, UpdatePhase, UpdateStatus};
 use std::sync::Arc;
 
+pub use paddock_setup::wiring::installs;
 #[cfg(feature = "test-support")]
 pub use paddock_updater::UpdateInfo as Info;
 #[cfg(feature = "test-support")]
@@ -99,7 +100,7 @@ pub fn downloader() -> Result<Arc<Downloader>> {
 }
 
 /// Begins to look for new versions, as the [`section`] says, which the settings must have. It takes the place of [`about::start`]: `about`
-/// holds the program's facts and the notes on its versions.
+/// holds the program's facts and the notes on its versions. [`installs`] says how this program installs its updates.
 pub fn start(
     config: UpdaterConfig,
     installs: Installs,

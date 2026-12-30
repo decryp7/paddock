@@ -112,6 +112,52 @@ pub fn handoff_for(
         .map(|h| Arc::new(h) as Arc<dyn Installer>)
 }
 
+/// How the running app installs its updates, for every system: the one call that an app makes. `config` gets what follows from the way the
+/// app was packaged. `identifier` is the app's, and names the lock of its installers on Windows.
+#[cfg(feature = "app")]
+pub fn installs(
+    config: &mut paddock_updater::UpdaterConfig,
+    identifier: &str,
+) -> paddock_updater::Installs {
+    #[cfg(windows)]
+    {
+        config.install_dir = install_dir();
+        config.administrator = Some(paddock_updater::is_administrator());
+    }
+    paddock_updater::place::installs(config, &|kind, program, _| {
+        by_administrator(kind, program, identifier)
+    })
+}
+
+/// The installer for a package that only an administrator can replace.
+#[cfg(feature = "app")]
+fn by_administrator(
+    kind: paddock_updater::packaging::Packaging,
+    program: &std::path::Path,
+    #[cfg_attr(not(windows), expect(unused_variables))] identifier: &str,
+) -> Result<Arc<dyn Installer>, String> {
+    #[cfg(target_os = "linux")]
+    if kind == paddock_updater::packaging::Packaging::Deb {
+        return Ok(Arc::new(crate::linux::ByPkexec::new(program)?));
+    }
+    #[cfg(windows)]
+    if kind == paddock_updater::packaging::Packaging::Setup {
+        let folder = program.parent().unwrap_or(program);
+        let hands_over = paddock_updater::ElevatedHandoff::new(
+            folder,
+            Arc::new(paddock_updater::ShellElevator),
+            Arc::new(SetupFacts),
+        )?;
+        return Ok(Arc::new(
+            hands_over.with_lock(Arc::new(SetupLock::new(identifier))),
+        ));
+    }
+    Err(format!(
+        "{} is packaged as {kind:?}, which is not updated in place on this system",
+        program.display()
+    ))
+}
+
 #[cfg(windows)]
 pub use windows::{SetupLock, install_dir};
 

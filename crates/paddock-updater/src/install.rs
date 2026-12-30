@@ -164,6 +164,7 @@ pub struct ElevatedHandoff {
     install_dir: PathBuf,
     elevator: Arc<dyn Elevator>,
     contract: Arc<dyn SetupContract>,
+    lock: Option<Arc<dyn InstallerLock>>,
     patience: Duration,
 }
 
@@ -181,8 +182,15 @@ impl ElevatedHandoff {
             install_dir,
             elevator,
             contract,
+            lock: None,
             patience: DEFAULT_PATIENCE,
         })
+    }
+
+    /// With the lock that every installer of this app holds.
+    pub fn with_lock(mut self, lock: Arc<dyn InstallerLock>) -> ElevatedHandoff {
+        self.lock = Some(lock);
+        self
     }
 
     /// Another patience (tests).
@@ -198,6 +206,15 @@ impl ElevatedHandoff {
 }
 
 impl Installer for ElevatedHandoff {
+    /// The installer is started with `/R`.
+    fn starts_the_new_version(&self) -> bool {
+        true
+    }
+
+    fn lock(&self) -> Option<Arc<dyn InstallerLock>> {
+        self.lock.clone()
+    }
+
     fn install(&self, package: &Package<'_>, _relaunch: bool) -> Result<(), UpdateError> {
         let began = std::time::Instant::now();
         if let Err(reason) = self

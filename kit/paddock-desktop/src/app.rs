@@ -109,7 +109,7 @@ pub struct Program {
     pub life: Lifecycle,
     /// Its log. Only a program started with [`run`] has one.
     pub log: Option<LogHandle>,
-    /// The file that a restart starts, when it isn't the one that runs.
+    /// The file that a restart starts, when the system has to be told.
     pub restarts: Option<PathBuf>,
     first: Option<First>,
 }

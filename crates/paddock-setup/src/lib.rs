@@ -27,8 +27,11 @@ pub mod checkdir;
 pub mod exit;
 pub mod guard;
 pub mod handoff;
+#[cfg(unix)]
+pub mod linux;
 pub mod localpath;
 pub mod log;
+mod logfs;
 pub mod principals;
 pub mod runvalues;
 pub mod samefolder;

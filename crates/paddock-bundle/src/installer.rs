@@ -97,7 +97,7 @@ pub fn make_with(
 
 /// The installer's file name.
 pub fn name(source: &Source) -> String {
-    Packaging::Setup.file_name(&source.manifest.name, &source.version.to_string())
+    Packaging::Setup.file_name(&source.manifest.name, &source.version)
 }
 
 /// Compares a finished installer with what `bundle.toml` says, on any system. What is in it was compared before it was packed

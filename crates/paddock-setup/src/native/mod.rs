@@ -8,7 +8,6 @@ pub mod fileversion;
 mod folders;
 mod handle;
 mod hold;
-mod logfs;
 pub mod mutex;
 mod registry;
 mod staging_fs;
@@ -23,10 +22,10 @@ use crate::args::{self, Command};
 use crate::checkdir::{self, CheckedDir};
 use crate::exit::Exit;
 use crate::log::{Clock, NoLog, SetupLog, Sink};
+use crate::logfs::{FileLog, SystemClock};
 use crate::{BAKED, guard, runvalues, samefolder, selftest, staging, stop};
 use facts::Machine;
 pub use facts::RealDirs;
-use logfs::{FileLog, SystemClock};
 use registry::{Root, View};
 use std::path::PathBuf;
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
@@ -421,13 +420,20 @@ fn apply_update(
             return refused(Refusal::NoKey);
         }
     };
+    let product = match paddock_updater::Product::new(product) {
+        Ok(product) => product,
+        Err(e) => {
+            log.line("apply-update", &format!("this build names no product: {e}"));
+            return refused(Refusal::WrongProduct);
+        }
+    };
     let started = SystemClock.unix_ms();
     let request = crate::apply::Request {
         file,
         signature,
         version,
         size,
-        product: product.to_string(),
+        product,
         run: crate::apply::RunId::new(std::process::id(), started),
     };
     let cell = std::cell::RefCell::new(log);

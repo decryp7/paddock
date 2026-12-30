@@ -2298,6 +2298,7 @@ name = "paddock-setup"
 version = "1.3.0"
 dependencies = [
  "base64 0.22.1",
+ "libc",
  "paddock-env",
  "paddock-proc",
  "paddock-service",
@@ -2351,6 +2352,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
 

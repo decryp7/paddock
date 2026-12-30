@@ -45,7 +45,8 @@ impl Packaging {
 
     /// The file name of a package, for example `Dyno_1.4.0_x64-setup.exe`. The updater finds an app's own package by it, so a `name` has
     /// no `_`. Every system names the processor in its own way; we build for one.
-    pub fn file_name(self, name: &str, version: &str) -> String {
+    pub fn file_name(self, name: &str, version: &semver::Version) -> String {
+        let version = self.version(version);
         match self {
             Packaging::App => format!("{name}.app.tar.gz"),
             Packaging::AppImage => format!("{name}_{version}_amd64.AppImage"),
@@ -53,6 +54,31 @@ impl Packaging {
             Packaging::Rpm => format!("{name}-{version}-1.x86_64.rpm"),
             Packaging::Setup => format!("{name}_{version}_x64-setup.exe"),
         }
+    }
+
+    /// How a package of this kind writes the version `version` of its app. For the systems of Linux a try version such as 1.3.0-rc.1 has a
+    /// `~`: it comes before 1.3.0 there, and with a `-` it would come after it.
+    pub fn version(self, version: &semver::Version) -> String {
+        match self {
+            Packaging::App | Packaging::AppImage | Packaging::Setup => version.to_string(),
+            Packaging::Deb | Packaging::Rpm => {
+                let number = format!("{}.{}.{}", version.major, version.minor, version.patch);
+                if version.pre.is_empty() {
+                    return number;
+                }
+                format!("{number}~{}", version.pre.as_str().replace('-', "."))
+            }
+        }
+    }
+
+    /// The version in what [`Packaging::version`] writes, as the system tells it of an installed package. `None` when it can't be one of ours.
+    pub fn read_version(self, written: &str) -> Option<semver::Version> {
+        let of_system = matches!(self, Packaging::Deb | Packaging::Rpm);
+        if of_system && written.contains(['-', '+']) {
+            return None;
+        }
+        // conformance: dropped-error — the text is no version of ours, which is what `None` says
+        semver::Version::parse(&written.replace('~', "-")).ok()
     }
 
     /// The kind that a note names. `None` when it is none of ours, for example one of a newer version.
@@ -74,6 +100,35 @@ pub fn note_of(program: &Path) -> Option<PathBuf> {
     })
 }
 
+/// The text of the file for `/usr/share/polkit-1/actions/`: with it the password question says what it is for. Without the file the system asks
+/// for the same password, and shows the program's path instead. `id` is the app's identifier, such as `net.example.sample`, which has to be
+/// the beginning of the file's name.
+pub fn policy(id: &str, name: &str, program: &str) -> String {
+    let [id, name, program] = [id, name, program].map(|text| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    });
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD polkit Policy Configuration 1.0//EN" "http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
+<policyconfig>
+  <action id="{id}.update">
+    <description>Install an update of {name}</description>
+    <message>{name} wants to install an update.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">{program}</annotate>
+  </action>
+</policyconfig>
+"#
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,7 +145,8 @@ mod tests {
 
     #[test]
     fn every_kind_has_the_file_name_that_the_old_packages_had() {
-        let names = Packaging::ALL.map(|kind| kind.file_name("Try App", "1.2.3"));
+        let names =
+            Packaging::ALL.map(|kind| kind.file_name("Try App", &semver::Version::new(1, 2, 3)));
         let expected = [
             "Try App.app.tar.gz",
             "Try App_1.2.3_amd64.AppImage",
@@ -99,6 +155,30 @@ mod tests {
             "Try App_1.2.3_x64-setup.exe",
         ];
         assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn a_version_that_the_system_tells_is_read_back() {
+        for version in ["1.2.0", "1.3.0-rc.1"] {
+            let version: semver::Version = version.parse().unwrap();
+            for kind in Packaging::ALL {
+                assert_eq!(
+                    kind.read_version(&kind.version(&version)),
+                    Some(version.clone())
+                );
+            }
+        }
+        for strange in ["", "1:1.2.0", "1.2.0-1", "1.2.0+b1", "1.2", "1.2.0~"] {
+            assert_eq!(Packaging::Deb.read_version(strange), None, "{strange:?}");
+        }
+    }
+
+    #[test]
+    fn the_policy_names_the_program_and_asks_for_an_administrator() {
+        let text = policy("net.example.a", "A & B", "/usr/lib/A B/paddock-setup");
+        assert!(text.contains("<message>A &amp; B wants"), "{text}");
+        assert!(text.contains("exec.path\">/usr/lib/A B/paddock-setup</annotate>"));
+        assert_eq!(text.matches(">auth_admin<").count(), 3);
     }
 
     #[test]

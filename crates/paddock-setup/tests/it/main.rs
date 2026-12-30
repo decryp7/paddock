@@ -2,4 +2,6 @@
 //! real program against real Win32 objects.
 
 mod contract;
+#[cfg(unix)]
+mod linux;
 mod update_signing;

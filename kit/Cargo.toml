@@ -29,6 +29,7 @@ paddock-names = { path = "../crates/paddock-names" }
 paddock-panels = { path = "../crates/paddock-panels" }
 paddock-download = { path = "../crates/paddock-download", default-features = false, features = ["http"] }
 paddock-service = { path = "../crates/paddock-service" }
+paddock-setup = { path = "../crates/paddock-setup", features = ["app"] }
 paddock-updater = { path = "../crates/paddock-updater" }
 paddock-workbench = { path = "../crates/paddock-workbench" }
 paddock-health = { path = "../crates/paddock-health" }
