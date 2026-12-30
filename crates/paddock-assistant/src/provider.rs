@@ -9,7 +9,6 @@ use serde::Serialize;
 /// Where a provider's answer is before its first word (ER-18: a live label from the first moment). Reported only by a
 /// provider that knows it ([`LlmProvider::chat_phased`]); the windows hear it as `AssistantEvent::Phase`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -21,7 +20,6 @@ pub enum ProviderPhase {
     /// The model is being loaded; reported again as time passes (a growing count, never a fixed total).
     Loading {
         /// Since the load started.
-        #[cfg_attr(test, ts(type = "number"))]
         elapsed_ms: u64,
     },
     /// The model is generating.

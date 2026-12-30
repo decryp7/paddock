@@ -1,5 +1,5 @@
 //! Tests of the view model: round trips through both encodings, every validator rule, patches, the decode guards, a
-//! never-panics property and the generated TypeScript.
+//! never-panics property.
 
 use crate::*;
 use paddock_ipc::Json;
@@ -1730,90 +1730,3 @@ proptest! {
         let _ = apply_patch(&mut d, ViewPatch::Replace { base_etag: base, etag, id, node: Node::text("x") });
     }
 }
-
-// ---- generated TypeScript ----
-
-const REGENERATE: &str = "PADDOCK_WRITE_TS=1 cargo test -p paddock-view --lib generated";
-
-fn view_ts() -> String {
-    use ts_rs::TS;
-    let decls = [
-        ViewDoc::decl(),
-        Node::decl(),
-        NodeKind::decl(),
-        Dir::decl(),
-        Tone::decl(),
-        TextStyle::decl(),
-        Icon::decl(),
-        ActionRef::decl(),
-        Link::decl(),
-        Table::decl(),
-        Column::decl(),
-        Align::decl(),
-        Sort::decl(),
-        Cell::decl(),
-        RowSource::decl(),
-        Tree::decl(),
-        TreeNode::decl(),
-        Graph::decl(),
-        GNode::decl(),
-        GEdge::decl(),
-        Layout::decl(),
-        Diagram::decl(),
-        DiagramKind::decl(),
-        DiagramModel::decl(),
-        DiagramElement::decl(),
-        DiagramRelation::decl(),
-        Form::decl(),
-        Field::decl(),
-        FieldKind::decl(),
-        ChoiceOption::decl(),
-        GrantRefTs::decl(),
-        SecretRef::decl(),
-        ReviewList::decl(),
-        Finding::decl(),
-        StateDef::decl(),
-        Matrix::decl(),
-        Label::decl(),
-        MatrixCell::decl(),
-        ChartSpec::decl(),
-        ChartKind::decl(),
-        Series::decl(),
-        NeedsAi::decl(),
-        ViewAction::decl(),
-        ViewPatch::decl(),
-    ];
-    let mut out = format!(
-        "// Generated from the Rust wire types of paddock-view (ts-rs). Do not edit: {REGENERATE}.\n\n\
-         /** The schema version these types describe (`ViewDoc.schema`). */\n\
-         export const VIEW_SCHEMA = {SCHEMA};\n\n\
-         /** The limits the engine enforces (`paddock-view::validate`); the UI may rely on them. */\n\
-         export const VIEW_LIMITS = {{ maxDepth: {}, maxNodes: {}, maxEncodedBytes: {}, maxStringBytes: {}, maxGraphNodes: {}, maxGraphEdges: {}, maxInlineRows: {} }} as const;\n\n",
-        MAX_DEPTH,
-        MAX_NODES,
-        MAX_ENCODED,
-        MAX_STRING,
-        MAX_GRAPH_NODES,
-        MAX_GRAPH_EDGES,
-        MAX_INLINE_ROWS
-    );
-    for d in decls {
-        out.push_str(&format!("export {d}\n\n"));
-    }
-    out.truncate(out.trim_end().len());
-    out.push('\n');
-    out
-}
-
-#[test]
-fn generated_typescript_is_current() {
-    use paddock_commands::testing::{WriteMode, sync_generated};
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../ui/projects/paddock-ui/view/generated/view.ts");
-    sync_generated(&path, &view_ts(), WriteMode::from_env()).unwrap_or_else(|e| panic!("{e}"));
-}
-
-/// The TypeScript of [`GrantRef`]: a plain string on the wire (`grant::tests` checks the JSON and postcard forms).
-#[derive(ts_rs::TS)]
-#[ts(rename = "GrantRef", type = "string")]
-struct GrantRefTs;

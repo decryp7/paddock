@@ -12,15 +12,13 @@
 //!   native tool calls ([`ToolCall::native`]).
 //! - [`ConversationStore`]: bounded, versioned persistence through `paddock-env` (damaged: defaults and one problem; newer:
 //!   left untouched).
-//! - [`Assistant`]: the service. Commands return at once; a run works on its own thread and reports through [`EventSink`]
-//!   (`paddock://assistant`). With the `tauri` feature, `paddock_assistant::tauri` has the commands and their table.
+//! - [`Assistant`]: the service. Commands return at once; a run works on its own thread and reports through [`EventSink`].
 //!
 //! ```ignore
 //! let link = paddock_pitwall::Link::new(cfg);
 //! let store = Arc::new(ConversationStore::open(dirs.state().join("assistant.json"), clock.clone()));
 //! let tools = Tools::new(vec![Arc::new(FindEvents), Arc::new(DeleteBookmarks)])?;      // the app's tools
 //! let assistant = Assistant::new(Arc::new(PitwallProvider::new(link)), tools, store, clock, AssistantConfig::new("Pacenotes", SYSTEM));
-//! paddock_assistant::tauri::manage(app.handle(), assistant);
 //! ```
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
@@ -29,15 +27,11 @@ pub mod approval;
 pub mod context;
 pub mod conversation;
 pub mod event;
-#[cfg(test)]
-mod generated;
 pub mod pitwall;
 pub mod protocol;
 pub mod provider;
 pub mod run;
 pub mod service;
-#[cfg(feature = "tauri")]
-pub mod tauri;
 pub mod tool;
 pub mod types;
 
@@ -50,7 +44,7 @@ pub use conversation::{
     SaveError, StoreLimits, StoredError, StoredMessage, ToolOutcome, conversation_title,
     history_of,
 };
-pub use event::{AssistantEvent, EVENT, EndReason, Envelope, ErrorKind, EventSink};
+pub use event::{AssistantEvent, EndReason, Envelope, ErrorKind, EventSink};
 pub use pitwall::PitwallProvider;
 pub use provider::{LlmProvider, ProviderError, ProviderPhase};
 pub use run::{Budgets, Decision, Gate, Refused};

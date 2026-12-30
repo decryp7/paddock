@@ -2,8 +2,7 @@
 //! host's generic `<pd-view>` components, never by code of the plugin.
 //!
 //! - [`model`] has the wire types ([`ViewDoc`], [`Node`], [`NodeKind`], [`ActionRef`], [`ViewAction`], [`ViewPatch`], ...):
-//!   JSON (camelCase, for the UI) and postcard (the IPC), both round-trip tested; the TypeScript of the same types is
-//!   generated into `@decryp7/paddock-ui` (`view/generated/view.ts`).
+//!   JSON (camelCase, for the UI) and postcard (the IPC), both round-trip tested.
 //! - [`validate()`] checks the limits of the ADR and returns a [`ViewError`] that names the node path; it never panics.
 //! - [`apply_patch`] applies a [`ViewPatch`] (replace a subtree by node id, or a whole new document) to a document, all or
 //!   nothing.

@@ -14,35 +14,28 @@ use crate::grid::GridGesture;
 use crate::read::Stored;
 use crate::view::ViewOf;
 
-ts! {
-/// The webview's request for a preview. Parsed at the edge: the layout is never taken from the webview.
+/// A window's request for a preview. Parsed at the edge: the layout is never taken from the window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewRequest {
     /// The surface, as its id serialises ("dashboard").
     pub surface: String,
-    /// The revision the webview's view was computed on.
-    #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
+    /// The revision the window's view was computed on.
     pub revision: u64,
     /// The gesture.
     pub gesture: GridGesture,
-    /// The webview's counter; replies older than the latest are dropped there.
-    #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
+    /// The window's counter; replies older than the latest are dropped there.
     pub seq: u64,
 }
-}
 
-ts! {
 /// The reply: the request's `seq` and the view the gesture would give (its `outcome` says where the placement would land).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewReply<V> {
     /// The request's counter.
-    #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
     pub seq: u64,
     /// The previewed [`crate::LayoutView`].
     pub view: V,
-}
 }
 
 trait Slot: Send {

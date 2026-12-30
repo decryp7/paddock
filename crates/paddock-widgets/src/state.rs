@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::PlacementId;
 
-ts! {
 /// A next step the app offers (its own closed action enum `A`, e.g. "open the alarms page", "retry the backup check").
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,7 +21,6 @@ pub enum Progress {
     /// A growing count of finished items; the total is not known.
     Count {
         /// Items finished so far.
-        #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
         done: u64,
         /// What is counted: "volumes", "files".
         unit: String,
@@ -30,10 +28,8 @@ pub enum Progress {
     /// Finished items out of a known total.
     Fraction {
         /// Items finished so far.
-        #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
         done: u64,
         /// All items.
-        #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
         total: u64,
         /// What is counted.
         unit: String,
@@ -45,7 +41,11 @@ pub enum Progress {
 
 /// One widget's value as the engine reports it. Loading is not on the wire: it is the UI's state before the first value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "state")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "state"
+)]
 pub enum WidgetState<V, A> {
     /// A value, read at `as_of` (ms since the epoch); `stale_since` is set when the source has not refreshed it in time
     /// (the UI says "Updated 4 min ago" and dims nothing else).
@@ -53,10 +53,8 @@ pub enum WidgetState<V, A> {
         /// The app's value.
         value: V,
         /// When the value was read, in milliseconds since the Unix epoch.
-        #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
         as_of: i64,
         /// Since when the value has been out of date, in milliseconds since the Unix epoch.
-        #[cfg_attr(any(test, feature = "ts"), ts(type = "number | null"))]
         stale_since: Option<i64>,
     },
     /// Work is running for this widget (a check, a job): phase-labelled progress, never timed out by the UI (ER-19);
@@ -141,5 +139,4 @@ pub struct SurfaceValues<V, A> {
     pub notice: Option<SurfaceNotice<A>>,
     /// Each placement's state.
     pub placements: Vec<PlacementState<V, A>>,
-}
 }

@@ -14,7 +14,6 @@ pub const WORKING_MESSAGE: &str = "Repairing the background service… (this can
 pub const SUCCESS_MESSAGE: &str = "The background service is running again.";
 
 /// Where the repair is.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RepairState {
@@ -27,7 +26,6 @@ pub enum RepairState {
 }
 
 /// What the UI shows about the repair.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepairNotice {

@@ -1,6 +1,5 @@
 //! The engine side of a Settings page for channels: load and save the settings, keep the secrets in the credential store, send a
-//! test message as a background job and report its outcome as an event. Pure Rust; the Tauri adapter ([`crate::tauri`]) only
-//! maps its commands and event onto this.
+//! test message as a background job and report its outcome as an event.
 //!
 //! Every method returns at once except [`ChannelsControl::get`] and [`ChannelsControl::save`] (a file and the credential store,
 //! both quick and bounded); a test runs on its own thread and ends with a [`ChannelsEvent::Test`] (rule 10). Nothing here times
@@ -84,7 +83,6 @@ impl SettingsStore for MemorySettings {
 
 /// What the page shows: the settings, and for every channel whether its secret is stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelsView {
     /// The saved settings.
@@ -95,8 +93,6 @@ pub struct ChannelsView {
 
 /// Why a command did not work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[cfg_attr(test, ts(rename = "ChannelsErrorCode"))]
 #[serde(rename_all = "camelCase")]
 pub enum ErrorCode {
     /// The settings or the secret are not acceptable; the message says what to fix.
@@ -111,7 +107,6 @@ pub enum ErrorCode {
 
 /// A refused command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelsError {
     /// The kind.
@@ -134,7 +129,6 @@ impl ChannelsError {
 
 /// What a running test is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum TestPhase {
     /// Sending the message.
@@ -145,17 +139,14 @@ pub enum TestPhase {
 
 /// The reply of `channels_test`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TestStarted {
     /// Matches the `testId` of the events that report the test.
-    #[cfg_attr(test, ts(type = "number"))]
     pub test_id: u64,
 }
 
 /// What the engine reports on `paddock://channels`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -165,7 +156,6 @@ pub enum ChannelsEvent {
     /// A running test is making attempt `attempt` of `of`, or waiting for the next one. Attempt numbers only go up.
     TestProgress {
         /// The id [`ChannelsControl::test`] returned.
-        #[cfg_attr(test, ts(type = "number"))]
         test_id: u64,
         /// The channel.
         channel_id: String,
@@ -181,7 +171,6 @@ pub enum ChannelsEvent {
     /// A test send ended.
     Test {
         /// The id [`ChannelsControl::test`] returned.
-        #[cfg_attr(test, ts(type = "number"))]
         test_id: u64,
         /// The channel.
         channel_id: String,

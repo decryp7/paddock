@@ -39,8 +39,6 @@ pub mod stream;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::let_underscore_must_use, reason = "only tests run this")]
 pub mod testing;
-#[cfg(test)]
-mod ts;
 pub mod wire;
 
 pub use client::{AppIdentity, ChatReply, Client, EMBED_BATCH, EmbedReply, TaskReply};

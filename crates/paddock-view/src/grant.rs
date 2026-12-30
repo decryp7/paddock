@@ -17,8 +17,7 @@ pub fn valid_ident(s: &str) -> bool {
 
 /// The name of a grant the user chose (a folder in the app's grant list), never a raw path: 1–64 characters from
 /// `A–Z a–z 0–9 . - _`. The only constructor checks the value and `Deserialize` goes through it, so a value of the type is
-/// valid whether it came from a manifest file, a JSON view or a postcard frame. On the wire it is a plain string (its
-/// TypeScript is `string`; ts-rs cannot read the validating serde attributes, so the generated file declares it by hand).
+/// valid whether it came from a manifest file, a JSON view or a postcard frame. On the wire it is a plain string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct GrantRef(String);

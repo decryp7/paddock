@@ -18,8 +18,6 @@ default = ["http"]
 # The HTTPS transport (`paddock_download::HttpTransport`: ureq and rustls, certificates checked against the operating system's
 # store). Without it the app brings its own `Transport`.
 http = ["dep:ureq", "dep:rustls"]
-# The Tauri adapter (`paddock_download::tauri`: one shared `Downloader` in the app state); the core never depends on Tauri.
-tauri = ["dep:tauri"]
 
 [dependencies]
 # The one constructor of a program's Command (no console window; counted for budget tests, paddock_env::starts).
@@ -34,7 +32,6 @@ uri = { package = "http", version = "1" }
 log = "0.4"
 # The free space of the destination's disk (one platform call, checked before a download writes).
 fs4 = { version = "0.13", default-features = false, features = ["sync"] }
-tauri = { workspace = true, optional = true }
 # No gzip: a download asks for `identity`, so byte ranges stay byte ranges.
 ureq = { version = "3.1", default-features = false, features = ["rustls-no-provider", "platform-verifier"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"], optional = true }
@@ -48,8 +45,6 @@ paddock-jobs = { workspace = true, features = ["test-support"] }
 paddock-testkit = { workspace = true }
 sha2 = "0.10"
 tempfile = "3"
-# The adapter is tested on Tauri's mock runtime.
-tauri = { workspace = true, features = ["test"] }
 
 [[bench]]
 name = "segmented"

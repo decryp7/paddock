@@ -1,7 +1,7 @@
 //! The activity journal (plan X44): a bounded, persisted log of what the app did on the user's behalf (a rule acted, a
 //! cleanup ran, a setting changed), each entry saying whether it can be taken back. The journal only records and tracks
 //! the undo *state*; carrying an undo out stays in the app (its closures or system actions), which then calls
-//! [`Journal::mark`]. The UI half is `@decryp7/paddock-ui/shell/undo` (the undo stack for UI edits and the activity page).
+//! [`Journal::mark`].
 //!
 //! - **Bounded**: at most `capacity` entries (the oldest are dropped), titles and details are cut at a character boundary,
 //!   and the file is size-limited, so a runaway rule cannot fill the disk.

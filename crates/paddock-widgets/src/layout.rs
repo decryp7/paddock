@@ -8,17 +8,14 @@ use crate::error::{Counted, WidgetError};
 use crate::id::{PlacementId, PresetId, slug, unique_id};
 use crate::place::Place;
 
-ts! {
 /// One widget on a surface. On the wire (JSON, the settings file) it is `{ id, <place>, widget }` with the place
 /// flattened: `span` on a flow surface, `x`, `y`, `w`, `h` on a grid surface. Binary formats (postcard) write the three
 /// fields in order, because they cannot flatten.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(any(test, feature = "ts"), ts(rename_all = "camelCase"))]
 pub struct Placement<W, P = crate::place::Span> {
     /// Unique within its layout.
     pub id: PlacementId,
     /// Where it sits: a span on a flow surface, `x`, `y`, `w`, `h` on a grid surface.
-    #[cfg_attr(any(test, feature = "ts"), ts(flatten))]
     pub place: P,
     /// The widget and its options.
     pub widget: W,
@@ -40,7 +37,13 @@ pub struct Preset<W, P = crate::place::Span> {
 
 /// The stored layout of one surface. Built-in presets are not stored.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", bound(serialize = "W: Serialize, P: Serialize", deserialize = "W: Deserialize<'de>, P: Deserialize<'de>"))]
+#[serde(
+    rename_all = "camelCase",
+    bound(
+        serialize = "W: Serialize, P: Serialize",
+        deserialize = "W: Deserialize<'de>, P: Deserialize<'de>"
+    )
+)]
 pub struct Layout<W, P = crate::place::Span> {
     /// The surface's `schema_version` when written.
     pub version: u32,
@@ -50,13 +53,10 @@ pub struct Layout<W, P = crate::place::Span> {
     pub presets: Vec<Preset<W, P>>,
     /// Up to [`UNDO_DEPTH`] earlier placement lists, the latest last. In memory only.
     #[serde(skip)]
-    #[cfg_attr(any(test, feature = "ts"), ts(skip))]
     pub(crate) undo: Vec<Vec<Placement<W, P>>>,
     /// Placement lists undone and not yet replaced by a new edit, the next to redo last. In memory only.
     #[serde(skip)]
-    #[cfg_attr(any(test, feature = "ts"), ts(skip))]
     pub(crate) redo: Vec<Vec<Placement<W, P>>>,
-}
 }
 
 /// Layouts are equal when version, placements and presets are; the in-memory undo and redo steps are history, not content.

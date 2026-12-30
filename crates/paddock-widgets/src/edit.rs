@@ -12,7 +12,6 @@ use crate::place::Place;
 use crate::read::{MAX_NAME, clean_name};
 use crate::view::builtin_presets;
 
-ts! {
 /// A change to a layout. Each is applied by the engine and validated as a whole.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -88,7 +87,6 @@ pub enum Edit<W> {
     Undo,
     /// Applies the last undone edit again.
     Redo,
-}
 }
 
 fn position<W: Widget, P>(

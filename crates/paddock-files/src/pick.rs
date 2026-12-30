@@ -1,4 +1,4 @@
-//! What a file dialog is asked for, and the port that shows it. The request comes from the webview, so it is checked first
+//! What a file dialog is asked for, and the port that shows it. The request comes from a window, so it is checked first
 //! ([`PickRequest::validated`]); the answer is a list of paths that the caller grants to the window ([`crate::Files::pick`]).
 
 use crate::grants::Access;
@@ -16,7 +16,6 @@ pub const MAX_EXTENSIONS: usize = 16;
 pub const MAX_EXTENSION_LEN: usize = 16;
 
 /// What a dialog asks for.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PickKind {
@@ -33,7 +32,6 @@ pub enum PickKind {
 }
 
 /// A file type offered in a dialog.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct PickFilter {
     /// What the user sees ("Log files").
@@ -43,7 +41,6 @@ pub struct PickFilter {
 }
 
 /// A request for a native open or save dialog (camelCase on the wire).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PickRequest {
@@ -54,11 +51,9 @@ pub struct PickRequest {
     pub title: String,
     /// The file types offered.
     #[serde(default)]
-    #[cfg_attr(test, ts(as = "Option<Vec<PickFilter>>", optional))]
     pub filters: Vec<PickFilter>,
     /// The suggested file name of a save dialog (a name, not a path).
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub default_name: Option<String>,
 }
 
