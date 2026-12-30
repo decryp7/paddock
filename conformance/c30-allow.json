@@ -541,11 +541,6 @@
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
-      "path": "apps/dyno/app/src-tauri/tests/shell.rs",
-      "site": "assert!(",
-      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
-    },
-    {
       "path": "apps/dyno/crates/dyno-agent/src/counters.rs",
       "site": "assert!(started.elapsed() < Duration::from_secs(2));",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"

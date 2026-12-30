@@ -1,5 +1,5 @@
 //! The app ↔ agent protocol: requests, replies and pushed events. Carried as postcard bodies in `paddock-ipc` frames
-//! between the processes, and as camelCase JSON between the Tauri shell and the webview (`api.types.ts` mirrors it).
+//! between the processes, and as camelCase JSON for whoever reads text (the recorded shapes are in `apps/dyno/contract/`).
 //! Append new variants at the end; anything else is a new [`PROTOCOL_VERSION`]. An appended value inside a request (a new
 //! `LiveDetail` in `Subscribe`) still makes an older agent lose the whole request ("could not read that request"), so the
 //! sender needs a fallback for it (the link asks for `Summary` when `Tray` is refused).
@@ -1010,7 +1010,7 @@ pub struct SavedInventory {
 }
 
 impl Reply {
-    /// The payload as the webview expects it (the variant's content, or `null` for [`Reply::Ok`]).
+    /// The payload as JSON (the variant's content, or `null` for [`Reply::Ok`]).
     pub fn into_json(self) -> Result<serde_json::Value, serde_json::Error> {
         use serde_json::to_value as v;
         match self {
@@ -1208,8 +1208,8 @@ mod tests {
     use crate::metrics::fixtures::sample;
     use crate::ports::PlatformError;
 
-    /// Dyno ADR 0034: the JSON key the webview sends for the revision a settings copy was read at. The app's `tauri-backend` sends
-    /// `baseRevision`; a rename on one side would make every save skip the stale check, so the key is pinned here and in its spec.
+    /// Dyno ADR 0034: the JSON key for the revision a settings copy was read at. With another name on one side every save would skip the
+    /// stale check, so the key is pinned here.
     #[test]
     fn a_save_settings_request_carries_base_revision_under_its_wire_key() {
         let json = r#"{"saveSettings":{"settings":{"revision":3},"baseRevision":3}}"#;

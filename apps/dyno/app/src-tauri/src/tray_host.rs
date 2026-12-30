@@ -6,7 +6,10 @@
 //! and the health chip, tell the shell whether a tray exists (a hidden start opens the window, closing the last window quits,
 //! when none does) and make the icons again once a host appears.
 
+use crate::front::{Front, Push};
+use crate::health::Hub;
 use dyno_core::tray_host::{availability, describe, HostChange, HostProbe, HostTracker, TrayAvailability, NO_HOST_ADVICE, NO_HOST_SUMMARY};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How often the host is looked at when no signal says it changed: a safety net only (a lost signal, a bus that restarted), never the
@@ -106,13 +109,14 @@ pub fn health_words() -> (&'static str, &'static str) {
     (NO_HOST_SUMMARY, NO_HOST_ADVICE)
 }
 
-/// The availability the UI reads (`tray_availability`) and the shell's tray is told about; managed by the app.
-pub struct TrayHostState(std::sync::Mutex<TrayAvailability>);
+/// Whether the desktop shows the icons, as last seen. Clones share it.
+#[derive(Clone)]
+pub struct TrayHostState(Arc<std::sync::Mutex<TrayAvailability>>);
 
 impl Default for TrayHostState {
     /// Shown until a look says otherwise (every other desktop, and the time before the first look).
     fn default() -> Self {
-        TrayHostState(std::sync::Mutex::new(TrayAvailability::Shown))
+        TrayHostState(Arc::new(std::sync::Mutex::new(TrayAvailability::Shown)))
     }
 }
 
@@ -125,40 +129,43 @@ impl TrayHostState {
     fn set(&self, now: &TrayAvailability) {
         *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = now.clone();
     }
-}
 
-/// [`HostEffects`] over the running app.
-pub struct AppEffects {
-    app: tauri::AppHandle<tauri::Wry>,
-}
-
-impl AppEffects {
-    /// Effects on `app`; also manages the [`TrayHostState`] the first time.
-    pub fn new(app: &tauri::AppHandle<tauri::Wry>) -> Self {
-        use tauri::Manager;
-        if app.try_state::<TrayHostState>().is_none() {
-            app.manage(TrayHostState::default());
-        }
-        AppEffects { app: app.clone() }
+    /// Why no icon is shown now, if so ([`crate::tray::IconOps::shown`]): without a host the desktop draws none, whatever the add said.
+    pub fn hides_icons(&self) -> Option<crate::tray::Shown> {
+        (!self.get().is_shown()).then(|| crate::tray::Shown::No("the desktop has no StatusNotifier host".to_string()))
     }
+}
+
+/// [`HostEffects`] for the running app.
+pub struct AppEffects {
+    /// What a window that asks later is told.
+    pub state: TrayHostState,
+    /// The windows that are open now.
+    pub front: Arc<dyn Front>,
+    /// The row on the status bar.
+    pub hub: Hub,
+    /// Tells the window layer whether there is a tray: with none a hidden start opens the window, and closing the last window quits.
+    pub tray_available: Box<dyn FnMut(bool) + Send>,
+    /// Brings a command to the icons ([`crate::tray::handle`]).
+    pub to_icons: crate::tray::ToIcons,
 }
 
 impl HostEffects for AppEffects {
     fn publish(&mut self, now: &TrayAvailability) {
-        use tauri::{Emitter, Manager};
-        self.app.state::<TrayHostState>().set(now);
-        if let Err(e) = self.app.emit(crate::shell::events::TRAY, now) {
-            self.log(&format!("tray host: could not tell the windows ({e})"));
-        }
-        crate::health::report_tray(&self.app, now);
+        // The state first: a window that is told may ask at once.
+        self.state.set(now);
+        self.front.tell(Push::Tray(now.clone()));
+        self.hub.report_tray(now);
     }
 
     fn shell_tray_available(&mut self, available: bool) {
-        paddock_window::tauri::set_tray_available(&self.app, available);
+        (self.tray_available)(available);
     }
 
     fn check_icons(&mut self) {
-        crate::tray::verify_now(&self.app);
+        if let Err(e) = (self.to_icons)(crate::tray::host_appeared()) {
+            self.log(&format!("tray host: the icons could not be checked ({e})"));
+        }
     }
 
     fn log(&mut self, line: &str) {
@@ -166,44 +173,26 @@ impl HostEffects for AppEffects {
     }
 }
 
-/// The availability now, for the command.
-pub fn current(app: &tauri::AppHandle<tauri::Wry>) -> TrayAvailability {
-    use tauri::Manager;
-    app.try_state::<TrayHostState>().map_or(TrayAvailability::Shown, |s| s.get())
-}
-
-/// Linux: subscribes to the host's signals, looks at the host (waiting [`START_GRACE`] for one that is late), records it, and keeps
-/// watching on a thread of its own, woken by signals.
-/// Returns whether the desktop shows the icons now. Elsewhere there is no host to wait for.
-#[cfg(target_os = "linux")]
-pub fn start(app: &tauri::AppHandle<tauri::Wry>) -> bool {
-    use std::sync::Arc;
-    // Subscribed before the first look, so a change between the look and the watch is not missed.
-    let source = Arc::new(DbusSource::session());
+/// Looks at the host (waiting [`START_GRACE`] for one that is late), publishes it and goes on watching on a thread of its own, woken by
+/// signals. Call it once the icons are made. The answer: whether the desktop shows them now.
+///
+/// Only Linux has a host to wait for ([`DbusSource::session`]). Elsewhere the system's own tray always shows the icons, and nobody calls
+/// this.
+pub fn start(source: impl HostSource + Send + 'static, mut effects: impl HostEffects + Send + 'static) -> bool {
     let began = std::time::Instant::now();
-    let first = probe_at_start(source.as_ref(), START_GRACE, Duration::from_millis(500), |d| {
+    let first = probe_at_start(&source, START_GRACE, Duration::from_millis(500), |d| {
         std::thread::sleep(d);
         true
     });
     let mut tracker = HostTracker::new();
-    let mut effects = AppEffects::new(app);
     step(&mut tracker, &first, Duration::ZERO, &mut effects);
-    // The watch lives as long as the process; it ends with it.
-    let spawned = std::thread::Builder::new().name("tray-host-watch".into()).spawn(move || {
-        watch(source.as_ref(), &mut tracker, &mut effects, || began.elapsed());
-    });
-    if let Err(e) = spawned {
-        crate::logging::info(&format!(
-            "tray host: the watch could not start ({e}); a host that appears later is not noticed"
-        ));
+    // The watch lives as long as the process.
+    if !crate::background::run("tray-host-watch", move || {
+        watch(&source, &mut tracker, &mut effects, || began.elapsed())
+    }) {
+        crate::logging::warn("tray host: a host that appears later is not noticed");
     }
     availability(&first).is_shown()
-}
-
-/// Not Linux: the icons are always shown by the OS's own tray.
-#[cfg(not(target_os = "linux"))]
-pub fn start(_app: &tauri::AppHandle<tauri::Wry>) -> bool {
-    true
 }
 
 #[cfg(target_os = "linux")]
@@ -559,6 +548,61 @@ mod tests {
         assert_eq!(spy.published, vec![TrayAvailability::Shown]);
         assert_eq!(spy.shell, vec![true]);
         assert!(spy.log[0].contains("refused"));
+    }
+
+    /// The app's effects over a window that is told, the status bar and the icons' commands.
+    fn app_effects(answer: Result<(), String>) -> (AppEffects, Arc<crate::front::fake::FakeFront>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let front = Arc::new(crate::front::fake::FakeFront::default());
+        let did = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (tray, icons) = (did.clone(), did.clone());
+        let effects = AppEffects {
+            state: TrayHostState::default(),
+            front: front.clone(),
+            hub: Hub::default(),
+            tray_available: Box::new(move |there| tray.lock().unwrap().push(format!("tray {there}"))),
+            to_icons: Box::new(move |command| {
+                icons.lock().unwrap().push(format!("{command:?}"));
+                answer.clone()
+            }),
+        };
+        (effects, front, did)
+    }
+
+    /// Without a host the window is told, the status bar has a row, the icons count as not shown and the window layer has no tray.
+    /// When a host appears, all of that is taken back and the icons are looked at again.
+    #[test]
+    fn the_app_follows_the_host() {
+        let (mut effects, front, did) = app_effects(Err("the main thread is gone".into()));
+        let health = paddock_health::Health::new(effects.hub.services(), Box::new(|_, _| ())).unwrap();
+        effects.hub.attach_health(health.clone());
+        let (state, mut t) = (effects.state.clone(), HostTracker::new());
+        assert!(state.hides_icons().is_none(), "before the first look the icons count as shown");
+        step(&mut t, &WatcherAbsent, Duration::ZERO, &mut effects);
+        assert!(matches!(&front.take()[..], [Push::Tray(now)] if !now.is_shown()));
+        assert!(health.is_in_outage(crate::health::TRAY));
+        assert!(matches!(state.hides_icons(), Some(crate::tray::Shown::No(_))));
+        assert_eq!(std::mem::take(&mut *did.lock().unwrap()), ["tray false"]);
+        step(&mut t, &Present, Duration::from_secs(9), &mut effects);
+        assert!(matches!(&front.take()[..], [Push::Tray(now)] if now.is_shown()));
+        assert!(!health.is_in_outage(crate::health::TRAY));
+        assert!(state.hides_icons().is_none());
+        let did = did.lock().unwrap().clone();
+        assert!(
+            did.contains(&"tray true".to_string()) && did.contains(&format!("{:?}", crate::tray::host_appeared())),
+            "{did:?}"
+        );
+    }
+
+    /// The start says at once whether there is a tray, and a host that appears later is noticed by the watch.
+    #[test]
+    fn the_start_goes_on_watching_for_a_host() {
+        let (effects, _front, did) = app_effects(Ok(()));
+        let source = Script::new(&[HostProbe::CantTell("refused".into()), WatcherAbsent, Present]).waking(2);
+        start(source, effects);
+        paddock_testkit::wait::wait_until("the watch saw the host", || did.lock().unwrap().len() == 4);
+        assert_eq!(did.lock().unwrap()[..3], ["tray true", "tray false", "tray true"]);
+        let (effects, _front, _) = app_effects(Ok(()));
+        assert!(start(Script::new(&[Present]), effects));
     }
 
     #[test]

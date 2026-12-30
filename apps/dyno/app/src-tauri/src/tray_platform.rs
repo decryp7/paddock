@@ -5,7 +5,7 @@
 #[cfg(target_os = "macos")]
 pub use mac::context;
 #[cfg(target_os = "macos")]
-pub use mac::{control_center_pid, on_screen_windows};
+pub use mac::{control_center_pid, detail, on_screen_windows, shown};
 #[cfg(windows)]
 pub use win::context;
 
@@ -17,9 +17,10 @@ pub fn context() -> String {
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use crate::tray::Shown;
     use crate::tray_shown::Window;
     use objc2::rc::Retained;
-    use objc2_app_kit::NSRunningApplication;
+    use objc2_app_kit::{NSApplication, NSRunningApplication, NSStatusItem, NSWindowOcclusionState};
     use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption};
     use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -78,6 +79,45 @@ mod mac {
         NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str("com.apple.controlcenter"))
             .firstObject()
             .map(|c| c.processIdentifier())
+    }
+
+    /// Whether the menu bar shows `item`, the status item of Dyno's icon `id` ([`crate::tray::IconOps::shown`]). `None`: the icon has no
+    /// status item. Call it on the main thread.
+    pub fn shown(item: Option<&NSStatusItem>, id: &str) -> Shown {
+        let name = crate::tray_identity::autosave_name(id);
+        crate::tray_shown::item_shown(control_center_pid(), on_screen_windows(), &name, || own_window(item))
+    }
+
+    /// Facts for the log about `item`, the status item of Dyno's icon `id` ([`crate::tray::IconOps::detail`]).
+    pub fn detail(item: Option<&NSStatusItem>, id: &str) -> String {
+        let name = crate::tray_identity::autosave_name(id);
+        crate::tray_shown::item_detail(control_center_pid(), on_screen_windows(), &name, &own_window(item))
+    }
+
+    /// Whether the status item's own window is visible, not occluded and has a size: the only sign when the window server does not name
+    /// Control Center's windows.
+    fn own_window(item: Option<&NSStatusItem>) -> Shown {
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return Shown::No("not on the main thread".to_string());
+        };
+        let Some(w) = item.and_then(|item| item.button(mtm)).and_then(|b| b.window()) else {
+            return Shown::No(format!(
+                "the status item has no window in the menu bar (app active {})",
+                NSApplication::sharedApplication(mtm).isActive()
+            ));
+        };
+        let (frame, occluded) = (w.frame(), !w.occlusionState().contains(NSWindowOcclusionState::Visible));
+        if w.isVisible() && !occluded && frame.size.width > 0.0 {
+            return Shown::Yes;
+        }
+        Shown::No(format!(
+            "own window visible {}, occluded {occluded}, frame {:.0},{:.0} {:.0}x{:.0}",
+            w.isVisible(),
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height
+        ))
     }
 
     /// The window server's list of on-screen windows: owner pid, name (when readable) and size.

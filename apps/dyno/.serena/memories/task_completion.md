@@ -3,9 +3,8 @@
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo nextest run --workspace
 cargo deny --workspace check
-node --test scripts/check-capabilities.test.mjs
-(cd app && npm audit --omit=dev --audit-level=high && npx ng lint && npx ng build && npx ng test --watch=false)
+node --test scripts/check-wording.test.mjs scripts/check-shipped.test.mjs
 ```
-Plus: dyno-core ≥ 99 % lines; Angular ≥ 80 % overall; screenshots re-captured for UI changes (docs/screenshots, both themes); Conventional Commit without attribution trailers.
+Plus: dyno-core ≥ 99 % lines; Conventional Commit without attribution trailers.

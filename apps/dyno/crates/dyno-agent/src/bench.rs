@@ -34,8 +34,8 @@ use std::time::{Duration, Instant};
 
 use crate::bench_disk_target as disk_target;
 
-/// The executables the agent starts by name for benchmarks, declared once: each must be in `bundle.externalBin`
-/// (`scripts/check-shipped.mjs` reads this list and fails when one is not bundled, ADR 0030 B0).
+/// The executables the agent starts by name for benchmarks, declared once: each must ship
+/// (`scripts/check-shipped.test.mjs` reads this list and fails when one is not among the installed programs, ADR 0030 B0).
 pub const RUNNER_NAMES: &[&str] = &["dyno-bench", "dyno-bench-gpu"];
 
 /// What the person sees when the runner is not in the installation (an older install, or a damaged one).

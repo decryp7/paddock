@@ -141,7 +141,7 @@ impl Launcher for ProcessLauncher {
         // Our own agent, which reports problems through its log and exits. It outlives this app and is never waited on, so it
         // starts through `paddock_proc::spawn_detached` (rule 55): its own process group and the creation flags it always had
         // (DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP). Not the handle-clearing variant: this app is multithreaded
-        // (WebView2, std spawns) and a process-wide clear would race them.
+        // (its windows, std spawns) and a process-wide clear would race them.
         let mut cmd = paddock_proc::command(&exe);
         cmd.arg("run")
             .stdin(std::process::Stdio::null())
@@ -214,7 +214,7 @@ pub fn launch_route(os: &str) -> LaunchRoute {
 }
 
 /// The agent program to start: `DYNO_AGENT_BIN` when set and valid (development), else `dyno-agent` next to the app
-/// (where Tauri puts the sidecar). An empty file is the build's placeholder and counts as missing.
+/// (where the installers put it). An empty file is a placeholder of a build and counts as missing.
 pub fn agent_exe(app_exe: &std::path::Path, env_override: Option<&std::ffi::OsStr>) -> Result<std::path::PathBuf, String> {
     let usable = |p: &std::path::Path| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
     if let Some(p) = env_override.filter(|p| !p.is_empty()).map(std::path::PathBuf::from) {

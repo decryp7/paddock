@@ -1,7 +1,7 @@
 import type { DiskScanStatus } from '../api.types';
 import { MockBackend } from '../mock-backend';
 import { MockTree, mockVolumes } from './disk-map';
-import wire from '../disk-map.wire.json';
+import wire from '../../../../../contract/disk-map.wire.json';
 
 const NOW = 1_700_000_000_000;
 const make = (o: { fail?: Set<string> } = {}) => new MockBackend({ latencyMs: 0, now: () => NOW, ...o });

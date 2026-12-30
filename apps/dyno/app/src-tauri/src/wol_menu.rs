@@ -6,7 +6,7 @@ use dyno_core::wol::WolView;
 
 /// Entry ids; the shell's tray hands a chosen id back to [`action_of`].
 pub const PREFIX: &str = "dy.wol.";
-const MANAGE: &str = "dy.wol.manage";
+pub(crate) const MANAGE: &str = "dy.wol.manage";
 
 /// The most computers the submenu lists (the rest are on the Power page).
 pub const MAX_ENTRIES: usize = 10;

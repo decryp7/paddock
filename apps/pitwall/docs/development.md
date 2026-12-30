@@ -14,7 +14,7 @@ crates/pitwall-loopback  HTTP client that can only reach 127.0.0.1 (used to talk
 crates/pitwall-server    the windowless server: engines, library, serving, auth, HTTP APIs, management API
 app/src-tauri            the app without its window: live feed, tray, popup, chat, jobs, quit (the web window is gone, roadmap 1706)
 app/src                  the Angular UI (standalone components, signals, SignalStores)
-scripts/                 verify scripts for an installed copy, ci/ checks (icons, privacy); commit lint, latest.json, publish, bundle verify and check-index are the shared kit
+scripts/                 verify scripts for an installed copy, ci/ checks (icons, privacy); commit lint, latest.json, publish and bundle verify are the shared kit
 docs/adr/                architecture decisions (index in docs/adr/README.md)
 docs/diagrams/           draw.io sources (.drawio) and exported SVGs; see design.md
 docs/screenshots/        UI screenshots (light and dark), produced by the Playwright capture
@@ -77,7 +77,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny --workspace check
 node --test scripts/ci/*.test.mjs docs/diagrams/src/*.test.mjs
-node --test conformance/test/*.test.mjs   # (repo root) the shared scripts: commit lint, latest.json, publish, check-index
+node --test conformance/test/*.test.mjs   # (repo root) the shared scripts: commit lint, latest.json, publish
 (cd app && npm audit --omit=dev --audit-level=high && npx ng lint && npx ng build && npx ng test --watch=false)
 ```
 
@@ -86,8 +86,6 @@ Extra checks that CI runs:
 - `scripts/ci/privacy-check.sh`: `reqwest` appears only in `crates/pitwall-server/src/egress.rs` and the server's
   manifest ([ADR 0001](adr/0001-local-only.md)). The Rust test `crates/pitwall-server/tests/it/privacy.rs` checks the same
   from inside the crate, plus that handlers cannot reach the network and that engines get a scrubbed environment.
-- `conformance/ci/check-index.mjs` (shared): the built `index.html` has no inline elements (the Tauri CSP nonce rule in
-  [suite-lessons.md](suite-lessons.md)).
 - Coverage: `cargo llvm-cov -p pitwall-core --summary-only` (target 99 % lines).
 - Cross-target type checks: `cargo clippy -p pitwall-core -p pitwall-server --target x86_64-pc-windows-msvc` and
   `--target x86_64-apple-darwin`.

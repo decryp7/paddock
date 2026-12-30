@@ -9,7 +9,6 @@ use crate::link::{AgentLink, Stall};
 use paddock_health::{Cause, Health, RepairAction, ServiceSpec};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, Runtime};
 
 /// The Dyno agent.
 pub const AGENT: &str = "dy.agent";
@@ -134,70 +133,39 @@ pub fn expected_setup_version() -> Option<paddock_setup::versioncheck::Version> 
     paddock_setup::versioncheck::Version::parse(paddock_setup::PROGRAM_VERSION).ok()
 }
 
-/// Checks the installed `paddock-setup.exe` against the version expected (Windows, at start) and reports a mismatch.
-#[cfg(windows)]
-pub fn check_setup_version<R: Runtime>(app: &AppHandle<R>, install_dir: &std::path::Path) {
-    let expected = expected_setup_version();
-    let found = paddock_setup::native::fileversion::file_version(&install_dir.join("paddock-setup.exe"));
-    if let Err(why) = &found {
-        crate::logging::info(&format!("paddock-setup.exe: the version could not be read: {why}"));
-    }
-    let Some(expected) = expected else { return };
-    let check = paddock_setup::versioncheck::compare(found.as_ref().ok(), &expected);
-    crate::logging::info(&format!("paddock-setup.exe version check: {}", check.sentence()));
-    if let (Some(cause), Some(health)) = (setup_problem(&check), app.try_state::<Arc<Health>>()) {
-        health.down(SETUP, cause, None);
-    }
+/// What the reports and the repair reach: the services on the status bar and the link to the agent. Both are made after the services are
+/// named, so each is attached once it is there. Clones share them.
+#[derive(Clone, Default)]
+pub struct Hub {
+    health: Arc<OnceLock<Arc<Health>>>,
+    link: Arc<OnceLock<Arc<AgentLink>>>,
 }
 
-/// Reports the tray's availability to the chip: the line while no host shows the icons, cleared when one does.
-pub fn report_tray<R: Runtime>(app: &AppHandle<R>, availability: &dyno_core::tray_host::TrayAvailability) {
-    let Some(health) = app.try_state::<Arc<Health>>().map(|h| h.inner().clone()) else {
-        crate::logging::info("tray host: the health chip is not set up yet, so it is not told");
-        return;
-    };
-    match tray_problem(availability) {
-        Some(cause) => {
-            health.down(TRAY, cause, None);
-        }
-        None => {
-            if health.is_in_outage(TRAY) {
-                health.ok(TRAY);
-            }
+impl Hub {
+    /// From now on the reports go to `health`. The first call holds.
+    pub fn attach_health(&self, health: Arc<Health>) {
+        if self.health.set(health).is_err() {
+            crate::logging::warn("the status of Dyno's services was attached a second time; the first one stays");
         }
     }
-}
 
-/// What the repair reaches: the app, once it is set up (the specs are built before the app exists).
-pub struct Hub<R: Runtime> {
-    app: Arc<OnceLock<AppHandle<R>>>,
-}
-
-impl<R: Runtime> Clone for Hub<R> {
-    fn clone(&self) -> Self {
-        Hub { app: self.app.clone() }
-    }
-}
-
-impl<R: Runtime> Default for Hub<R> {
-    fn default() -> Self {
-        Hub {
-            app: Arc::new(OnceLock::new()),
+    /// From now on the repair works on `link`. The first call holds.
+    pub fn attach_link(&self, link: Arc<AgentLink>) {
+        if self.link.set(link).is_err() {
+            crate::logging::warn("the link to the agent was attached to the status a second time; the first one stays");
         }
     }
-}
 
-impl<R: Runtime> Hub<R> {
-    /// Connects the repair and the reports to the running app.
-    pub fn attach(&self, app: &AppHandle<R>) {
-        let _ = self.app.set(app.clone());
+    /// The link to the agent, once there is one.
+    pub fn link(&self) -> Option<Arc<AgentLink>> {
+        self.link.get().cloned()
     }
 
     /// The services, in the order the status bar lists them.
     pub fn services(&self) -> Vec<ServiceSpec> {
         let hub = self.clone();
-        // The installer program is reported on Windows only (the per-machine install); the UI lists the service everywhere
-        // (the manifest is one file for every OS), so Rust registers it everywhere and it stays quiet elsewhere.
+        // The installer program is reported on Windows only (the per-machine install); it is registered everywhere and stays quiet
+        // elsewhere, so the list is the same on every system.
         vec![
             ServiceSpec::new(AGENT, "the Dyno agent").repair(move || hub.reconnect()),
             ServiceSpec::new(TRAY, "the tray icons"),
@@ -209,9 +177,8 @@ impl<R: Runtime> Hub<R> {
     /// The repair: the link reconnects with backoff on its own, so this waits (bounded) for it and says what it found.
     fn reconnect(&self) -> Result<(), Cause> {
         let link = self
-            .app
+            .link
             .get()
-            .and_then(|a| a.try_state::<Arc<AgentLink>>().map(|l| l.inner().clone()))
             .ok_or_else(|| Cause::new("Dyno is still starting.").hint("Try again in a moment."))?;
         // A wait in progress (starting, the login service, another agent) acts on it; otherwise the link retries by itself.
         link.retry();
@@ -224,51 +191,61 @@ impl<R: Runtime> Hub<R> {
             .code("dy.agent.failed"))
     }
 
-    /// Tells the chip that Dyno was updated while it ran (its program files are a newer build). It stays until Dyno restarts.
+    /// `service` is down with `problem`, or fine again when there is none.
+    fn show(&self, service: &str, problem: Option<(Cause, Option<RepairAction>)>) {
+        let Some(health) = self.health.get() else {
+            crate::logging::info(&format!("the status bar is not set up yet, so it is not told about {service}"));
+            return;
+        };
+        match problem {
+            Some((cause, repair)) => {
+                health.down(service, cause, repair);
+            }
+            None if health.is_in_outage(service) => {
+                health.ok(service);
+            }
+            None => {}
+        }
+    }
+
+    /// Says that Dyno was updated while it ran (its program files are a newer build). It stays until Dyno restarts.
     pub fn report_updated(&self, updated: bool) {
-        let Some(health) = self.app.get().and_then(|a| a.try_state::<Arc<Health>>().map(|h| h.inner().clone())) else {
-            return;
-        };
-        if updated {
-            health.down(UPDATE, updated_problem(), None);
-        } else if health.is_in_outage(UPDATE) {
-            health.ok(UPDATE);
-        }
+        self.show(UPDATE, updated.then(|| (updated_problem(), None)));
     }
 
-    /// Reports a long wait to the chip (with Retry), or that it is over.
+    /// Shows a long wait (with Retry), or that it is over.
     pub fn report_stall(&self, stall: Option<Stall>) {
-        let Some(health) = self.app.get().and_then(|a| a.try_state::<Arc<Health>>().map(|h| h.inner().clone())) else {
-            return;
-        };
-        match stall {
-            Some(stall) => {
-                health.down(AGENT, stall_problem(stall), stall_repair(stall));
-            }
-            None => {
-                if health.is_in_outage(AGENT) {
-                    health.ok(AGENT);
-                }
-            }
-        }
+        self.show(AGENT, stall.map(|s| (stall_problem(s), stall_repair(s))));
     }
 
-    /// Reports the link's status to the chip: an outage with its cause, or the recovery.
+    /// Shows the link's status: an outage with its cause, or the recovery.
     pub fn report(&self, status: &AgentStatus) {
-        let Some(health) = self.app.get().and_then(|a| a.try_state::<Arc<Health>>().map(|h| h.inner().clone())) else {
-            return;
-        };
-        match agent_problem(status) {
-            Some(cause) => {
-                health.down(AGENT, cause, Some(RepairAction::Retry));
-            }
-            None => {
-                if health.is_in_outage(AGENT) {
-                    health.ok(AGENT);
-                }
-            }
-        }
+        self.show(AGENT, agent_problem(status).map(|cause| (cause, Some(RepairAction::Retry))));
     }
+
+    /// Shows that no host draws the tray icons, or that one does again.
+    pub fn report_tray(&self, availability: &dyno_core::tray_host::TrayAvailability) {
+        self.show(TRAY, tray_problem(availability).map(|cause| (cause, None)));
+    }
+
+    /// Shows what a look at the installed `paddock-setup.exe` found.
+    pub fn report_setup(&self, check: &paddock_setup::versioncheck::VersionCheck) {
+        self.show(SETUP, setup_problem(check).map(|cause| (cause, None)));
+    }
+}
+
+/// Checks the installed `paddock-setup.exe` against the version expected (Windows, at start) and reports a mismatch.
+#[cfg(windows)]
+pub fn check_setup_version(hub: &Hub, install_dir: &std::path::Path) {
+    let expected = expected_setup_version();
+    let found = paddock_setup::native::fileversion::file_version(&install_dir.join("paddock-setup.exe"));
+    if let Err(why) = &found {
+        crate::logging::info(&format!("paddock-setup.exe: the version could not be read: {why}"));
+    }
+    let Some(expected) = expected else { return };
+    let check = paddock_setup::versioncheck::compare(found.as_ref().ok(), &expected);
+    crate::logging::info(&format!("paddock-setup.exe version check: {}", check.sentence()));
+    hub.report_setup(&check);
 }
 
 #[cfg(test)]
@@ -314,7 +291,7 @@ mod tests {
             UPDATE, SETUP,
             "clearing the update notice must not clear a paddock-setup.exe mismatch"
         );
-        let hub = Hub::<tauri::test::MockRuntime>::default();
+        let hub = Hub::default();
         let services = hub.services();
         let ids: Vec<&str> = services.iter().map(ServiceSpec::id).collect();
         assert!(ids.contains(&UPDATE) && ids.contains(&SETUP), "{ids:?}");
@@ -382,5 +359,91 @@ mod tests {
         assert_eq!(lost.detail.as_deref(), Some("pipe closed"));
         let failed = agent_problem(&status(AgentState::Failed, None)).unwrap();
         assert!(failed.hint.as_deref().is_some_and(|h| h.contains("reinstall")));
+    }
+
+    fn shown(hub: &Hub) -> Arc<Health> {
+        let health = Health::new(hub.services(), Box::new(|_, _| ())).unwrap();
+        hub.attach_health(health.clone());
+        health
+    }
+
+    /// Each report reaches its own row of the status bar and takes it back when the trouble is over.
+    #[test]
+    fn every_report_shows_an_outage_on_its_row_and_clears_it_again() {
+        use dyno_core::tray_host::TrayAvailability;
+        use paddock_setup::versioncheck::{compare, Version};
+        let hub = Hub::default();
+        let health = shown(&hub);
+        let (old, new) = (Version::new(1, 0, 0), Version::new(1, 1, 0));
+        type Report<'a> = (&'a str, Box<dyn Fn() + 'a>, Box<dyn Fn() + 'a>);
+        let reports: [Report<'_>; 5] = [
+            (
+                AGENT,
+                Box::new(|| hub.report(&status(AgentState::Failed, None))),
+                Box::new(|| hub.report(&status(AgentState::Running, None))),
+            ),
+            (
+                AGENT,
+                Box::new(|| hub.report_stall(Some(Stall::AgentNotAnswering))),
+                Box::new(|| hub.report_stall(None)),
+            ),
+            (
+                UPDATE,
+                Box::new(|| hub.report_updated(true)),
+                Box::new(|| hub.report_updated(false)),
+            ),
+            (
+                TRAY,
+                Box::new(|| hub.report_tray(&TrayAvailability::no_host())),
+                Box::new(|| hub.report_tray(&TrayAvailability::Shown)),
+            ),
+            (
+                SETUP,
+                Box::new(|| hub.report_setup(&compare(Some(&old), &new))),
+                Box::new(|| hub.report_setup(&compare(Some(&new), &new))),
+            ),
+        ];
+        for (service, trouble, over) in &reports {
+            trouble();
+            for id in [AGENT, TRAY, SETUP, UPDATE] {
+                assert_eq!(health.is_in_outage(id), id == *service, "{id} while {service} is in trouble");
+            }
+            over();
+            assert!(!health.is_in_outage(service), "{service} is fine again");
+        }
+    }
+
+    #[test]
+    fn only_a_trouble_that_a_retry_can_end_offers_it() {
+        let hub = Hub::default();
+        let health = shown(&hub);
+        let offers = || health.get(AGENT).unwrap().repair;
+        hub.report(&status(AgentState::Failed, None));
+        assert_eq!(offers(), Some(RepairAction::Retry));
+        hub.report_stall(Some(Stall::AgentPaused));
+        assert_eq!(offers(), None, "a paused agent continues by itself");
+        hub.report_stall(Some(Stall::AgentNotAnswering));
+        assert_eq!(offers(), Some(RepairAction::Retry));
+    }
+
+    /// Retry reaches the link; before there is one it says so and doesn't wait.
+    #[test]
+    fn retry_works_on_the_link_and_says_so_while_there_is_none() {
+        let hub = Hub::default();
+        let health = shown(&hub);
+        hub.report(&status(AgentState::Failed, None));
+        let early = hub.reconnect().unwrap_err();
+        assert!(early.message.contains("still starting"), "{early:?}");
+        let rig = crate::testrig::connected();
+        hub.attach_link(rig.link.clone());
+        health.repair(AGENT).unwrap();
+        paddock_testkit::wait::wait_until("the repair ends the outage", || !health.is_in_outage(AGENT));
+    }
+
+    #[test]
+    fn a_report_before_the_status_bar_is_there_is_dropped_and_harms_nothing() {
+        let hub = Hub::default();
+        hub.report(&status(AgentState::Failed, None));
+        assert!(!shown(&hub).is_in_outage(AGENT));
     }
 }

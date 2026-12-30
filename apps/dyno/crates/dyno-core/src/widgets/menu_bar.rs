@@ -16,7 +16,6 @@ pub const MAX_LABEL: usize = 16;
 
 /// How a number item draws: the label over the value (the narrowest), or label and value on one line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum NumberFormat {
     /// The label over the value.
@@ -28,7 +27,6 @@ pub enum NumberFormat {
 
 /// One menu-bar item; the variant is how it draws.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum MenuBarItem {
     /// A small history line.
@@ -72,7 +70,6 @@ pub enum MenuBarItem {
 
 /// The kinds of [`MenuBarItem`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum MenuBarKind {
     /// [`MenuBarItem::LineGraph`].

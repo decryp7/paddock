@@ -4,13 +4,13 @@
 //   node sign-helper.mjs build   builds the helper (the same build sidecar.mjs does) and seals it ad hoc; no key in the environment
 //   node sign-helper.mjs sign    signs those bytes with the key: the key is taken out of this process's environment at once and given to
 //                                the one child that needs it (`tauri signer sign`); rustc and every other child run without it
-// sidecar.mjs, in Tauri's beforeBuildCommand, never signs and never needs the key (ADR 0085 amendment 0085-2026-11-12, item 11): it uses
-// the helper this step left, or on a tag fails naming this step. Tauri re-signs every sidecar ad hoc (`codesign --force -s <identity>`; with the
+// sidecar.mjs, before the bundle, never signs and never needs the key (ADR 0085 amendment 0085-2026-11-12, item 11): it uses
+// the helper this step left, or on a tag fails naming this step. Tauri re-signed every sidecar ad hoc (`codesign --force -s <identity>`; with the
 // hardened runtime only for a real Apple identity), so the helper is sealed here the same way first. Measured 2026-11-04 and again in
 // conformance/test/dyno-helper-sign.test.mjs: an ad-hoc `codesign --force -s -` of an ad-hoc signed dyno-helper under another file name leaves the
-// bytes identical (the identifier comes from the embedded Info.plist), so Tauri ships the bytes signed here. With a Developer ID the bytes
+// bytes identical (the identifier comes from the embedded Info.plist), so Tauri shipped the bytes signed here, and a new bundler must too. With a Developer ID the bytes
 // would change: the release has to compare them (the check comes back with the bundler, roadmap 1597) and to sign after the bundle instead.
-// Outputs: binaries/dyno-helper.minisig (bundled into Contents/Resources by tauri.macos.conf.json) and binaries/dyno-helper.sha256, the
+// Outputs: binaries/dyno-helper.minisig (it belongs into the bundle's Contents/Resources) and binaries/dyno-helper.sha256, the
 // hash it covers, which the release has to compare with the helper inside the built .app. Without a key off a tag (forks, pull
 // requests, dev) both files are empty; on a tag a missing key is an error.
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -27,6 +27,15 @@ export function buildHelper(ctx) {
   ctx.exec('codesign', ['--force', '-s', '-', ctx.helper], { stdio: 'inherit' });
 }
 
+/** The version of the app and its helper: `[workspace.package]` of Dyno's Cargo.toml, the one place that states it. */
+export function workspaceVersion(root) {
+  const file = join(root, 'Cargo.toml');
+  const section = /^\[workspace\.package\]$([\s\S]*?)(?=^\[|$(?![\s\S]))/m.exec(readFileSync(file, 'utf8'));
+  const version = section && /^version\s*=\s*"([^"]+)"/m.exec(section[1]);
+  if (!version) throw new Error(`${file} states no version in [workspace.package]; the helper is signed under its version`);
+  return version[1];
+}
+
 /** Signs the sealed helper under `dyno-helper-<version>-<triple>` and writes the signature and hash files. Returns the exit code. */
 export function signHelper(ctx, secrets) {
   if (!ctx.apple) return 0;
@@ -41,7 +50,7 @@ export function signHelper(ctx, secrets) {
   }
   // The signature's trusted comment carries the signed file's name, so the helper is signed under `dyno-helper-<version>-<triple>`:
   // the elevated install requires exactly its own version and architecture, and no older family-signed helper passes.
-  const version = JSON.parse(readFileSync(join(ctx.root, 'app', 'src-tauri', 'tauri.conf.json'), 'utf8')).version;
+  const version = workspaceVersion(ctx.root);
   const dir = mkdtempSync(join(tmpdir(), 'dyno-helper-sign-'));
   try {
     const named = join(dir, `dyno-helper-${version}-${ctx.triple}`);

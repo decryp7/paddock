@@ -235,18 +235,6 @@ outputs = ["apps/debrief/app/src/app/whats-new/changelog.generated.ts"]
 cost = "fast"
 
 [[generator]]
-id = "ts-dyno-widgets"
-what = "Dyno's widget wire types and golden tables for the UI, generated from dyno-core"
-check = ["cargo", "test", "-p", "dyno-core", "--lib", "widgets::"]
-build = ["cargo", "test", "--no-run", "-p", "dyno-core", "--lib"]
-regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run -p dyno-core --lib widgets::   # in apps/dyno"
-cwd = "apps/dyno"
-paths = ["apps/dyno/crates/dyno-core/**", "apps/dyno/Cargo.lock", "crates/paddock-widgets/**"]
-outputs = ["apps/dyno/app/src/app/core/generated/*.ts"]
-cost = "heavy"
-drift_marker = ["test result: FAILED"]
-
-[[generator]]
 id = "ts-pitwall-widgets"
 what = "Pitwall's widget wire types for the UI, generated from pitwall-core"
 check = ["cargo", "test", "-p", "pitwall-core", "--lib", "widgets::generated"]
@@ -255,18 +243,6 @@ regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run -p pitwall-core --lib widgets
 cwd = "apps/pitwall"
 paths = ["apps/pitwall/crates/pitwall-core/**", "apps/pitwall/Cargo.lock", "crates/paddock-widgets/**"]
 outputs = ["apps/pitwall/app/src/app/core/generated/*.ts"]
-cost = "heavy"
-drift_marker = ["test result: FAILED"]
-
-[[generator]]
-id = "ts-dyno-shell"
-what = "Dyno's command names and dialog contracts for the UI, generated from its command and dialog tables"
-check = ["cargo", "test", "--test", "shell"]
-build = ["cargo", "test", "--no-run", "--test", "shell"]
-regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run --test shell   # in apps/dyno/app/src-tauri"
-cwd = "apps/dyno/app/src-tauri"
-paths = ["apps/dyno/app/src-tauri/**", "apps/dyno/crates/**/*.rs", "crates/paddock-commands/**", "crates/paddock-dialogs/**", "crates/paddock-shell/**"]
-outputs = ["apps/dyno/app/src/app/generated/*.ts"]
 cost = "heavy"
 drift_marker = ["test result: FAILED"]
 
@@ -298,15 +274,6 @@ manual = "each app's own tests write its files (they run in that app's workspace
 regenerate = "PADDOCK_WRITE_TS=1 cargo nextest run   # in the Cargo workspace that holds the file (apps/<app>, apps/<app>/app/src-tauri): its tests rewrite every generated file they compare; use this, not a command an older file header names"
 paths = ["apps/**/src-tauri/linux/*.service", "apps/**/src-tauri/macos/*.plist", "apps/**/src-tauri/windows/installer-hooks.nsh", "crates/paddock-service/**"]
 outputs = ["apps/**/src-tauri/linux/*.service", "apps/**/src-tauri/macos/*.plist", "apps/**/src-tauri/windows/installer-hooks.nsh"]
-cost = "heavy"
-
-[[generator]]
-id = "dyno-world-map"
-what = "Dyno's world-map data, built from Natural Earth by scripts/build-world-map.mjs"
-manual = "the script reads a downloaded Natural Earth file, so a check would need the network"
-regenerate = "node apps/dyno/scripts/build-world-map.mjs <natural-earth.geojson>"
-paths = ["apps/dyno/scripts/build-world-map.mjs", "apps/dyno/app/src/app/features/map/world-map.data.ts"]
-outputs = ["apps/dyno/app/src/app/features/map/world-map.data.ts"]
 cost = "heavy"
 
 [[generator]]

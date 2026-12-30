@@ -3,7 +3,7 @@
  "sites": [
   {
    "file": "apps/debrief/app/src-tauri/src/activity/report.rs",
-   "line": 1376,
+   "line": 1375,
    "hash": "5b49960b70255439"
   },
   {
@@ -13,37 +13,37 @@
   },
   {
    "file": "apps/debrief/app/src-tauri/src/jobs/tests.rs",
-   "line": 368,
+   "line": 367,
    "hash": "d9c419ca60ddbc31"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/jobs/tests.rs",
-   "line": 392,
+   "line": 391,
    "hash": "cbc4d73b333a2312"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 891,
+   "line": 1170,
    "hash": "9f38707b0db4ca99"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 976,
+   "line": 1258,
    "hash": "343b993c41d17c4d"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 983,
+   "line": 1266,
    "hash": "8f2dc70f955d8e23"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/live.rs",
-   "line": 708,
+   "line": 693,
    "hash": "1fa9f6f51d67343b"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/live.rs",
-   "line": 874,
+   "line": 859,
    "hash": "45ddea1acd767c2a"
   },
   {
@@ -53,27 +53,27 @@
   },
   {
    "file": "apps/debrief/app/src-tauri/src/profiling.rs",
-   "line": 759,
+   "line": 713,
    "hash": "8a7b239b74fa9163"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/query_cancel.rs",
-   "line": 327,
+   "line": 322,
    "hash": "1884950a19cc8266"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/snapshots.rs",
-   "line": 959,
+   "line": 946,
    "hash": "df443114a9da3e79"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/snapshots.rs",
-   "line": 980,
+   "line": 967,
    "hash": "df443114a9da3e79"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/updater/tests.rs",
-   "line": 788,
+   "line": 748,
    "hash": "d6b395f9d534be1a"
   },
   {
@@ -118,12 +118,12 @@
   },
   {
    "file": "apps/debrief/crates/debrief-ai/tests/it/segmented_download.rs",
-   "line": 119,
+   "line": 122,
    "hash": "8070a10dcfb8445c"
   },
   {
    "file": "apps/debrief/crates/debrief-ai/tests/it/segmented_download.rs",
-   "line": 431,
+   "line": 554,
    "hash": "cc51975ec6567f4e"
   },
   {
@@ -683,12 +683,12 @@
   },
   {
    "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
-   "line": 847,
+   "line": 849,
    "hash": "c0f7df0977a37afe"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
-   "line": 860,
+   "line": 862,
    "hash": "c0f7df0977a37afe"
   },
   {
@@ -893,12 +893,12 @@
   },
   {
    "file": "apps/dyno/crates/dyno-platform/src/process.rs",
-   "line": 380,
+   "line": 420,
    "hash": "855cc4dd1d9f922c"
   },
   {
    "file": "apps/dyno/crates/dyno-platform/src/process.rs",
-   "line": 430,
+   "line": 470,
    "hash": "090f4447a438ed17"
   },
   {
@@ -918,7 +918,7 @@
   },
   {
    "file": "apps/pitcrew/app/src-tauri/src/service_client.rs",
-   "line": 185,
+   "line": 184,
    "hash": "7098e4c7d92ca660"
   },
   {
@@ -963,12 +963,12 @@
   },
   {
    "file": "apps/pitwall/app/src-tauri/src/commands.rs",
-   "line": 767,
+   "line": 778,
    "hash": "6dd9cc9ffe53f850"
   },
   {
    "file": "apps/pitwall/app/src-tauri/src/commands.rs",
-   "line": 809,
+   "line": 821,
    "hash": "ad246e7f5236447e"
   },
   {
@@ -1058,7 +1058,7 @@
   },
   {
    "file": "apps/spotter/app/src-tauri/src/notifier.rs",
-   "line": 414,
+   "line": 454,
    "hash": "d5ce0e933c64b2e6"
   },
   {
@@ -1123,7 +1123,7 @@
   },
   {
    "file": "apps/spotter/crates/spotter-render/src/page.rs",
-   "line": 729,
+   "line": 725,
    "hash": "50e8c3d16541ae4d"
   },
   {
@@ -1203,7 +1203,7 @@
   },
   {
    "file": "crates/paddock-download/tests/it/http.rs",
-   "line": 1041,
+   "line": 1057,
    "hash": "af4d226ec4967c29"
   },
   {

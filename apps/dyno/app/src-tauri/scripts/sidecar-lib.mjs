@@ -1,4 +1,4 @@
-// The sidecar build and the macOS helper's signature files, shared by sidecar.mjs (Tauri's beforeBuildCommand, which never sees the
+// The sidecar build and the macOS helper's signature files, shared by sidecar.mjs (the build before the bundle, which never sees the
 // updater key) and sign-helper.mjs (the release's own signing step, which does; ADR 0085 amendment 0085-2026-11-12, WP-4 item 11).
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -14,7 +14,7 @@ export const SIDECARS = [['dyno-agent', 'dyno-agent'], ['dyno', 'dyno-cli'], ['d
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-/** The app's folder, target triple and profile, as Tauri's hook and the signing step both see them. */
+/** The app's folder, target triple and profile, as the build and the signing step both see them. */
 export function context({ dev = false, env = process.env, root = resolve(here, '..', '..', '..'), exec = execFileSync } = {}) {
   const host = /host: (\S+)/.exec(exec('rustc', ['-vV'], { encoding: 'utf8' }))?.[1];
   const triple = env.TAURI_ENV_TARGET_TRIPLE || host;

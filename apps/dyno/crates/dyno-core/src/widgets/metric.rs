@@ -7,7 +7,6 @@ pub const MAX_TEXT: usize = 64;
 
 /// What a widget measures.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum Metric {
     /// Total CPU load.
