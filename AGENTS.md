@@ -388,7 +388,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   trial readers (`tools/paddock-dev/src/ci_runs/`, `run_scope`) records the real run that shows its shape with
   `./dev ci record-fixture <run>... --name <shape>` and adds or updates its row in `ci_runs/replay.rs`: [docs/testing/ci-replay.md](docs/testing/ci-replay.md).
 - Every change ships with tests; every bug fix starts with a failing test. Don't change a colour in `_tokens.scss`: its tests are gone
-  with the web part (roadmap 1706), and the GPUI kit tests its own copy.
+  with the web part (roadmap 1706), and the GPUI kit, which has a copy with tests of its own, isn't on main yet.
 - **No VM or container on this Mac (user, 2026-11-26; docs/rules.md rule 101).** `./dev check --pre-push`
   starts no Docker, OrbStack or Fusion: there is no `clippy-linux`, `tests-linux` or `--warm-linux`. Linux Clippy (`-D warnings`),
   the Linux tests and the orphan guardian's acting tests as uid 65534 are CI's Linux jobs on the Linux runner (ci.yml: the crates job's

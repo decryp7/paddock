@@ -89,7 +89,7 @@ fn legs(plan: &Value, opts: MatrixOpts) -> Vec<Value> {
 fn graph_a_shared_crate_marks_crates_and_every_app_whose_cargo_graph_reaches_it_rust_half_only() {
     let r = run(&["crates/paddock-jobs/src/lib.rs"]);
     assert_eq!(r["crates"], true);
-    assert_eq!(r["ui"], true, "ui holds types that the shared crates generate");
+    assert_ne!(r["ui"], true, "no test of ui reads Rust");
     assert_eq!(names(&r["apps"]), ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]);
     assert_eq!(r["kinds"]["pitwall"], json!(["rust"]));
     assert_eq!(r["kinds"]["debrief"], json!(["rust"]));
@@ -115,30 +115,10 @@ fn graph_docs_mark_only_the_link_check() {
 }
 
 #[test]
-fn graph_an_apps_rust_source_can_emit_a_cause_code_so_it_marks_ui_and_the_storage_cases_mark_dynos_rust_half() {
+fn graph_an_apps_rust_source_marks_its_app_and_not_ui_and_the_storage_cases_mark_dynos_rust_half() {
     let r = run(&["apps/dyno/app/src-tauri/src/health.rs"]);
-    assert_eq!(r["ui"], true);
+    assert_ne!(r["ui"], true);
     assert!(list(&r["apps"]).contains(&"dyno") && list(&r["kinds"]["dyno"]).contains(&"rust"));
-    assert_ne!(
-        run(&["apps/dyno/app/src-tauri/Cargo.toml"])["ui"],
-        true,
-        "only the Rust sources are scanned"
-    );
-    for f in [
-        "crates/paddock-health/src/lib.rs",
-        "apps/pitwall/app/src-tauri/src/main.rs",
-        "apps/dyno/crates/dyno-agent/src/server.rs",
-    ] {
-        assert_eq!(run(&[f])["ui"], true, "{f}");
-    }
-    for f in [
-        "crates/paddock-health/src/tests.rs",
-        "crates/paddock-health/tests/it.rs",
-        "apps/dyno/crates/dyno-agent/benches/b.rs",
-        "tools/paddock-dev/src/plan.rs",
-    ] {
-        assert_ne!(run(&[f])["ui"], true, "{f}");
-    }
     let s = run(&["ui/projects/paddock-ui/format/src/storage-cases.json"]);
     assert!(list(&s["apps"]).contains(&"dyno") && s["ui"] == true && list(&s["kinds"]["dyno"]).contains(&"rust"));
 }
@@ -849,7 +829,7 @@ fn graph_a_crate_nothing_else_uses_marks_only_crates_and_an_app_crate_only_its_a
     let r = run(&["apps/pitwall/crates/pitwall-cli/src/main.rs"]);
     assert_eq!(
         (r["apps"].clone(), r["crates"].clone(), r["ui"].clone()),
-        (json!(["pitwall"]), json!(false), json!(true))
+        (json!(["pitwall"]), json!(false), json!(false))
     );
     assert_eq!(r["packages"]["apps/pitwall"], json!(["pitwall-cli"]));
 }
@@ -920,24 +900,6 @@ fn graph_a_crate_no_app_uses_still_runs_its_own_tests() {
         "and a narrowed run holds the crate itself: {}",
         r["packages"]
     );
-}
-
-/// A command renamed where Rust reads it must run the specs that hold the page to the name (decision 938 of 2026-12-23): Debrief's
-/// dialog contracts are a data file inside `src-tauri`, so a change to it used to run the Rust half only. A rename in a Rust source
-/// reaches the page through its generated file (a Rust test fails until it is regenerated), and `ui` reads every Rust source.
-#[test]
-fn graph_a_renamed_command_runs_the_specs_that_hold_it() {
-    let r = run(&["apps/debrief/app/src-tauri/dialog-contracts.json"]);
-    assert_eq!(r["kinds"]["debrief"], json!(["rust", "ui"]), "the dialog contract file: {r}");
-    let r = run(&["apps/debrief/crates/debrief-plugin-api/units-cases.json"]);
-    assert_eq!(r["kinds"]["debrief"], json!(["rust", "ui"]), "the unit cases both sides read: {r}");
-    let r = run(&[
-        "apps/dyno/app/src-tauri/src/lib.rs",
-        "apps/dyno/app/src/app/generated/app-commands.ts",
-    ]);
-    assert_eq!(r["kinds"]["dyno"], json!(["rust", "ui"]), "a table and its generated names: {r}");
-    let r = run(&["crates/paddock-shell/src/lib.rs"]);
-    assert_eq!(r["ui"], true, "a shared crate's command table: {r}");
 }
 
 #[test]

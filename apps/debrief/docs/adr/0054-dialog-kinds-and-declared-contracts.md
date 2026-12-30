@@ -6,6 +6,10 @@
 - Extraction: the kind model, the contract and the checks are written to move into `paddock-ui` and the Paddock Rust
   crate with the rest of the window service; the registry entries stay in Debrief.
 
+> **Amendment (2026-12-30, roadmap 1706):** the checks of decision 4 and of the notes below (`check-dialog-commands.mjs`,
+> `dialog-contracts.spec.ts`, `dialog-commands-boot.spec.ts`, the boot of every dialog) went with the web part. Nothing compares the page's
+> registry with `dialog-contracts.json` any more, and no job builds the page. A GPUI dialog calls Rust directly, so it has no list of commands.
+
 ## Context
 
 ADR 0050 made every dialog an OS window and a `DialogDef` (`app/src/app/dialog-windows/dialog-def.ts`,

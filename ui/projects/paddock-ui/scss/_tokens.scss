@@ -2,7 +2,7 @@
 @use 'sass:map';
 // paddock-ui design tokens. The only place that names a raw colour, size or duration.
 // Guide: the Paddock design guide (sections 2-9). No value changes here any more: the tests of
-// contrast and colour distance went with the web part (roadmap 1706), and the GPUI kit has its own copy with tests.
+// contrast and colour distance went with the web part (roadmap 1706), and the GPUI kit, which has a copy with tests of its own, isn't on main yet.
 //
 // Selecting things on <html>:
 //   data-theme="dark|light"          (absent: follow prefers-color-scheme, dark when unknown)
