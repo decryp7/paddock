@@ -8,6 +8,7 @@
 
 use super::client::{Client, RunInfo, encode_path};
 use super::dispatch_guards::passed_over;
+use super::green::{self, Touched};
 use super::time::ts;
 use super::verdict::{self, Verdict};
 use crate::plan_since::workflow_file;
@@ -44,9 +45,31 @@ pub enum Judged<'a> {
 pub fn main_state(client: &mut Client<'_>, at: &str, by: Judged<'_>) -> Seen<Main> {
     match by {
         Judged::AsLandings { workflow, root } => counting_run(client, at, workflow, &mut |client, sha| {
-            verdict::verdict_landing_at(client, workflow, sha, root)
+            for_a_person(client, workflow, sha, &mut |c, s| green::landing_touched_in(c, workflow, root, s))
         }),
         Judged::ByWorkflows { own } => each_workflow(client, at, own),
+    }
+}
+
+/// The verdict that a landing reads, without its caution. A test that failed once and passed at the second try is red only in code that the
+/// change reaches. When nobody can tell what the change reaches, a landing takes everything; a person is told that it is not known.
+fn for_a_person(
+    client: &mut Client<'_>,
+    workflow: &str,
+    sha: &str,
+    touched: &mut dyn FnMut(&mut Client<'_>, &str) -> Option<Touched>,
+) -> Verdict {
+    let mut doubt = None;
+    let (verdict, _) = verdict::landing_verdict_with(client, workflow, sha, None, &mut |c, s| {
+        let touched = touched(c, s);
+        doubt = touched.as_ref().filter(|t| t.unbounded).map(|t| t.measured.clone());
+        touched
+    });
+    match (verdict, doubt) {
+        (Verdict::Red { run: Some(run), .. }, Some(why)) => {
+            Verdict::NotMeasured(format!("run {run} had a test that passed only at the second try, and {why}"))
+        }
+        (verdict, _) => verdict,
     }
 }
 

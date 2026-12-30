@@ -290,29 +290,58 @@ fn a_project_whose_run_goes_on_is_running_and_every_other_doubt_is_not_known() {
     );
 }
 
-/// The real reader on a recorded landing: the whole way from the branch to the line.
-#[test]
-fn a_recorded_run_of_the_newest_commit_is_read_as_a_landing_reads_it() {
-    let dir = dir_of("green-full-v3");
-    let recorded: Value = serde_json::from_slice(&std::fs::read(dir.join("run-9180.json")).unwrap()).unwrap();
-    let sha = recorded["head_sha"].as_str().unwrap();
+/// The server with the recorded run `id` of `shape` as the one run of main's newest commit.
+fn recorded(shape: &str, id: u64) -> (Fake, std::path::PathBuf) {
+    let dir = dir_of(shape);
+    let run: Value = serde_json::from_slice(&std::fs::read(dir.join(format!("run-{id}.json"))).unwrap()).unwrap();
+    let sha = run["head_sha"].as_str().unwrap();
     let mut f = Fake::from_dir(&dir, "example/tides");
     f.json(&format!("{API}/branches/main"), json!({"commit": {"id": sha}}));
     f.json(
         &format!("{API}/actions/runs?head_sha={sha}&limit=50&page=1"),
-        runs(&std::slice::from_ref(&recorded)),
+        runs(std::slice::from_ref(&run)),
     );
-    let by = Judged::AsLandings {
-        workflow: "ci.yml",
-        root: &dir,
+    (f, dir)
+}
+
+/// The real reader on recorded landings: the whole way from the branch to the line.
+#[test]
+fn a_recorded_run_of_the_newest_commit_is_read_as_a_landing_reads_it() {
+    let read = |shape: &str, id: u64| {
+        let (mut f, dir) = recorded(shape, id);
+        let by = Judged::AsLandings {
+            workflow: "ci.yml",
+            root: &dir,
+        };
+        main_state(&mut client(&mut f), AT, by)
     };
-    let got = main_state(&mut client(&mut f), AT, by).unwrap();
+    let got = read("green-full-v3", 9180).unwrap();
     assert_eq!((got.state, got.run.unwrap().name.as_str()), (MainState::Green, "run 9180"));
-    // Without the logs of its jobs nobody can say that it tested everything.
-    let mut f = Fake::default();
-    f.json(&format!("{API}/branches/main"), json!({"commit": {"id": sha}}));
-    f.json(&format!("{API}/actions/runs?head_sha={sha}&limit=50&page=1"), runs(&[recorded]));
-    assert!(main_state(&mut client(&mut f), AT, by).is_err());
+}
+
+/// Two tests of the recorded run passed at the second try. A landing stops when nobody can tell whether the change reaches them.
+#[test]
+fn a_doubt_that_stops_a_landing_is_no_red_main() {
+    let read = |touched: Touched| {
+        let (mut f, _) = recorded("flaky-ci-header-reach", 9503);
+        let got = counting_run(&mut client(&mut f), AT, "ci.yml", &mut |client, sha| {
+            for_a_person(client, "ci.yml", sha, &mut |_, _| Some(touched.clone()))
+        });
+        got.map(|main| main.state)
+    };
+    let reached = Touched {
+        all: true,
+        ..Touched::default()
+    };
+    assert_eq!(read(Touched::default()), Ok(MainState::Green));
+    assert_eq!(read(reached.clone()), Ok(MainState::Red));
+    let doubt = Touched {
+        unbounded: true,
+        measured: "the change cannot be bounded: no base".into(),
+        ..reached
+    };
+    let why = read(doubt).unwrap_err();
+    assert!(why.contains("run 9503 had a test") && why.contains("no base"), "{why}");
 }
 
 #[test]

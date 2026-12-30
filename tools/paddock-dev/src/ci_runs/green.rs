@@ -191,6 +191,8 @@ pub struct Touched {
     /// Which commit a landing's change was measured from, and why, in words for the verdict line ([`touched_by_landing`]); empty for
     /// every other reader.
     pub measured: String,
+    /// `all` stands for "not known": nobody could tell what the change touched.
+    pub unbounded: bool,
 }
 
 thread_local! {
@@ -1415,6 +1417,7 @@ pub fn touched_by_landing(client: &mut Client, runs: &Runs, repo: &dyn LandingRe
     let unbounded = |why: String| {
         Some(Touched {
             all: true,
+            unbounded: true,
             measured: format!("the change cannot be bounded: {why}"),
             ..Touched::default()
         })
