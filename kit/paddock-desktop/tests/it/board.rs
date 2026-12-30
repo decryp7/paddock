@@ -1058,3 +1058,52 @@ fn while_editing_the_keyboard_presses_no_button_in_a_widget(cx: &mut TestAppCont
     app.page.press("tab enter");
     assert!(app.known.acted.borrow().is_empty(), "{:?}", app.known.acted.borrow());
 }
+
+#[gpui::test]
+fn when_somebody_else_removed_the_widget_the_keys_go_on(cx: &mut TestAppContext) {
+    let keeper = Away::default();
+    let app = keeper.show(cx);
+    app.later();
+    app.edit();
+    keeper.stored.borrow_mut().edit(Edit::Remove { id: id("load") }).unwrap();
+    app.page.press("right");
+    app.later();
+    app.later();
+    assert!(!app.page.shows("board-widget-load"), "the new arrangement is shown");
+    app.page.press("escape");
+    assert!(!app.page.shows("board-done"));
+}
+
+#[gpui::test]
+fn when_somebody_else_removed_it_a_reload_leads_the_keys_on(cx: &mut TestAppContext) {
+    let keeper = Away::default();
+    let app = keeper.show(cx);
+    app.later();
+    app.edit();
+    keeper.stored.borrow_mut().edit(Edit::Remove { id: id("load") }).unwrap();
+    app.with(Board::reload);
+    app.later();
+    app.page.press("escape");
+    assert!(!app.page.shows("board-done"));
+}
+
+#[gpui::test]
+fn undo_by_the_button_leaves_the_keyboard_on_it(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.edit();
+    app.page.press("right");
+    app.page.click("board-add").press("down enter");
+    app.page.click("board-undo").press("enter");
+    assert_eq!(app.cells("load").0, 0, "Enter pressed it again");
+}
+
+#[gpui::test]
+fn the_last_one_removed_by_its_menu_and_undone_by_key(cx: &mut TestAppContext) {
+    let app = kept(cx, None);
+    app.edit();
+    app.page.press("delete delete");
+    app.page.click("board-menu-note").press("up enter");
+    assert!(app.page.shows("board-empty"));
+    app.page.press("secondary-z");
+    assert!(app.page.shows("board-widget-note"));
+}

@@ -320,9 +320,7 @@ impl<T: Tiles> Board<T> {
                     self.cancel();
                 }
                 self.trouble = None;
-                if let Some(old) = self.view.replace(view) {
-                    self.follow(&old);
-                }
+                self.put(view);
             }
             Err(e) if self.view.is_some() => self.say(words::refused(&e, ""), true),
             Err(e) => self.trouble = Some(words::refused(&e, "")),
@@ -342,16 +340,15 @@ impl<T: Tiles> Board<T> {
             Ok(view) => {
                 self.busy = false;
                 self.cancel();
-                let Some(old) = self.view.replace(view) else { return };
+                let Some(old) = self.put(view) else { return };
                 self.after(&edit, &old);
-                self.follow(&old);
             }
             // Somebody else changed it. The person meant this widget, so it is tried once on the new arrangement.
             Err(WidgetError::Stale) if !again => {
                 let read = self.keeper.clone().read(cx);
                 let then = move |board: &mut Self, answer: Result<_, _>, cx: &mut Context<Self>| match answer {
                     Ok(view) => {
-                        board.view = Some(view);
+                        board.put(view);
                         board.send(edit, true, cx);
                     }
                     Err(e) => {
@@ -392,11 +389,7 @@ impl<T: Tiles> Board<T> {
                 added = ids(new).into_iter().find(|id| !known.contains(id));
                 added.as_ref().map(|id| words::with(&t("board-added"), &title(id)))
             }
-            Edit::Remove { id } => {
-                // Its menu may have had the keyboard.
-                self.entered = Some(id.clone());
-                Some(words::with(&t("board-removed"), &self::title(&self.tiles, old, id)))
-            }
+            Edit::Remove { id } => Some(words::with(&t("board-removed"), &self::title(&self.tiles, old, id))),
             Edit::Undo => Some(t("board-undone")),
             Edit::Redo => Some(t("board-redone")),
             Edit::ApplyPreset { id } => preset(id).map(|p| words::with(&t("board-applied"), &p.name)),
@@ -415,6 +408,13 @@ impl<T: Tiles> Board<T> {
         }
     }
 
+    /// Shows this arrangement from now on, and gives the one before.
+    fn put(&mut self, view: View<T::Catalogue>) -> Option<View<T::Catalogue>> {
+        let old = self.view.replace(view)?;
+        self.follow(&old);
+        Some(old)
+    }
+
     /// Leads the keyboard on when the widget that it was in is gone: to the one that stood behind it, or the last.
     fn follow(&mut self, old: &View<T::Catalogue>) {
         let (Some(id), Some(new)) = (&self.entered, &self.view) else {
@@ -422,7 +422,7 @@ impl<T: Tiles> Board<T> {
         };
         let (was, now) = (&old.layout.placements, &new.layout.placements);
         let there = |id: &PlacementId| now.iter().any(|p| &p.id == id);
-        if self.go_to.is_some() || there(id) {
+        if there(id) {
             return;
         }
         let behind = was.iter().skip_while(|p| &p.id != id).skip(1);
