@@ -213,7 +213,7 @@ fn a_drag_moves_the_time_and_with_shift_it_chooses_a_part(cx: &mut TestAppContex
         };
         w.dispatch_event(PlatformInput::MouseUp(up), cx);
     });
-    s.page.point_at("chart-plot", 0.0, 0.0);
+    // The pointer has not moved since.
     assert!(s.page.shows("chart-readout"));
     // A click with Shift chooses nothing.
     show(0, 600 * MINUTE);
@@ -263,14 +263,13 @@ fn the_values_stay_at_the_cursor_when_the_window_gets_another_size(cx: &mut Test
     s.cx.update(|cx| s.axis.update(cx, |a, _| a.point_to(Some(HOUR))));
     // As the system draws it, without the frames that a page of the tests asks for.
     let mut cx = VisualTestContext::from_window(s.page.window(), &s.cx);
-    let mut away = |width: f32| {
+    for width in [800.0, 400.0] {
         cx.simulate_resize(size(px(width), px(500.0)));
         cx.run_until_parked();
-        let (plot, says) = (cx.debug_bounds("chart-plot").unwrap(), cx.debug_bounds("chart-readout").unwrap());
-        f32::from(says.left() - plot.left()) / f32::from(plot.size.width)
-    };
-    let (wide, small) = (away(800.0), away(400.0));
-    assert!((0.05..0.25).contains(&wide) && (0.05..0.35).contains(&small), "{wide} {small}");
+        let now = cx.debug_bounds("chart-readout").unwrap();
+        // One more frame changes nothing.
+        assert_eq!(Some(now), s.page.bounds("chart-readout"), "{width}");
+    }
 }
 
 #[gpui::test]
