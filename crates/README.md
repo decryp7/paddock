@@ -109,7 +109,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-commands`, `-health`, `-dialogs`, `-startup`, `-download`, `-settings`, `-updater`, `-window`, `-menu`, `-shell` | the app shell (ADR 0012) | yes; all built (plan S1-S17), `paddock-shell` is the plugin that wires them |
 | `paddock-secrets` | credentials: `Secrets` port, `Secret` that never prints, keyring adapter, `MemorySecrets`, owner-only files (`FileSecrets`, `SecretFile`) and the file fallback, naming scheme (D6), one-time rename (plan X5) | yes (Debrief, Pitwall, Pitcrew, Spotter, Sighter PoC); built |
 | `paddock-pitwall` | Pitwall client: discovery, pairing, keychain keys, typed requests, optional-AI state (ADR 0004) | yes (Debrief, Pacenotes, Sighter; Spotter, Dyno later); built (plan section 15, with the loopback HTTP clients of X16) |
-| `paddock-assistant` | the assistant (plan W6): `LlmProvider` port, prompted tool protocol, `AssistantTool` with budgets and an approval step for writes, the bounded cancellable tool loop on an injected clock, versioned bounded conversations, the Pitwall adapter, Tauri commands and the `paddock://assistant` event | yes (Pacenotes, Sighter; Debrief's chat moves onto it); built |
+| `paddock-assistant` | the assistant (plan W6): `LlmProvider` port, prompted tool protocol, `AssistantTool` with budgets and an approval step for writes, the bounded cancellable tool loop on an injected clock, versioned bounded conversations, the Pitwall adapter | yes (Pacenotes, Sighter; Debrief's chat moves onto it); built |
 | `paddock-guard` | crash containment (ADR 0001, plan X51): `catch`, `Quarantine` (3 failures in 10 minutes, shared `Clock`, persisted through paddock-env), `Guard::call` (time budget, hang abandoned, typed refusal) | yes (Debrief, Pacenotes, Dyno plugin hosts); built |
 | `paddock-ipc` | the one IPC (ADR 0001 step 1, plan X13): frames, private endpoint, token + pid handshake, peer (calls, streams with credits, cancel, pushes), launcher and child loop, and the companion `link` (discovery file, reconnect back-off, replace another build); the write queue is bounded and a reply over the limit is `IpcError::ReplyTooLarge` (the other side's fault) | linked on `main` by Dyno only (by path); Debrief's `debrief-ipc` and Pitcrew's own IPC move to it in 1.2; built |
 | `paddock-plugin-package` | the `.paddockplugin` archive, the plugin manifest model (permissions, contributions, namespaces), Ed25519 signing, keys, trust levels and store, installed-binary verification (ADR 0001, plan X51) | yes (Debrief, Pacenotes, Dyno tier 3); built |
@@ -150,7 +150,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-net` | outbound HTTP policy: one `Egress` door with https only (plain http to this computer), reach limits (public / LAN / loopback) checked on every address and redirect hop and on the addresses the socket connects to, link-local/metadata never reachable, body and redirect caps, host allow-list, offline switch, per-host gap, conditional requests; `Wire`/`Lookup` ports, `Egress::check_host`/`check_host_with` (the door for connections that are not HTTP; `PublicAccess::Deny` leaves this computer and private networks only), a slim build (`default-features = false`: address classes, `Lookup`, `check_host`, no ureq or rustls), `UreqWire` on paddock-download's TLS and proxy set-up with connection reuse, fakes, `paddock_download::Transport` adapter (plan X16), `stall_guard` (a localhost proxy in front of a store that cuts a request nobody answers and refuses connections for a cooldown after it: CI's S3 compile cache; std only, no TLS; its tests break a server on purpose with `paddock_testkit::net::broken_server`) | yes (Pitwall, Spotter, Pitcrew, Debrief, channels); built |
 | `paddock-proc` | child processes: no console window, timeouts, output caps, kill-tree, supervised children with a memory cap, process memory (PSS), login `PATH` (plan X6) | yes (all apps); built |
 | `paddock-window` | native window feel, tray, single instance | yes |
-| `paddock-widgets` | widget layouts (ADR 0035): a closed catalogue per app and surface, placements with limits, versioned lenient reading (`Stored`), edits as pure commands with 20-step undo and redo, grid surfaces (ADR 0044: rectangles, gravity, swap and push, key gestures, derived narrow arrangements, previews), the ready/empty/error state envelope; generated TypeScript | yes (Dyno first; Pitwall, Spotter later); built |
+| `paddock-widgets` | widget layouts (ADR 0035): a closed catalogue per app and surface, placements with limits, versioned lenient reading (`Stored`), edits as pure commands with 20-step undo and redo, grid surfaces (ADR 0044: rectangles, gravity, swap and push, key gestures, derived narrow arrangements, previews), the ready/empty/error state envelope | yes (Dyno first; Pitwall, Spotter later); built |
 | `paddock-panels` | pop-out panel windows, drag ghost, UI-state forwarding (X50 W3) | yes |
 | `paddock-notify` | OS notifications | borderline (two to three) |
 | `paddock-chromium` | the one Chromium driver: discovery (tests only `CHROMIUM_TEST_PATH`), one command-line builder with the start page last, `Sandbox::decide`, supervised launch with a time limit on an injected clock and a memory cap, DevTools client, pages, readiness and challenge rules, AI cue, the pinned Chrome for Testing runtime, a fake browser for tests (plan X14) | yes (Debrief, Spotter; Sighter later); built |
@@ -1199,7 +1199,6 @@ The Settings > Storage mechanism in one place. The app declares what it keeps; t
 ```rust
 use paddock_storage::{Category, Item, Kind, Storage, from_this_run};
 
-// shell: Builder::new(identity).files(..).storage(|_| Ok(Storage::new(Arc::new(categories)).within(&dirs)))
 let cache = Category::new("cache", "Cache", Kind::Cache).folder(dirs.cache()).entries(|_| None).note("Rebuilt when needed.");
 let logs = Category::new("logs", "Logs", Kind::Data).folder(dirs.logs())
     .entries(move |p| from_this_run(p, Some(started), "written")).note("Logs written in this session are kept.");
@@ -1738,7 +1737,7 @@ link.set_listener(Arc::new(|e| /* LinkEvent::Changed | Paired { use_for_app } */
 let view = link.probe();                                  // discovery, health, key, a model; never pairs by itself
 link.connect(true)?;                                      // the user chose "Use Pitwall": shows view.pairing.code, polls in the background
 let reply = link.chat_with(ChatRequest::new(ModelSel::Auto(Caps::chat(8192)), msgs), &mut |delta| show(delta))?;
-let state = Session::new(EngineChoice::Auto).state(&link);   // AiState -> NeedsAiView for <pd-needs-ai>
+let state = Session::new(EngineChoice::Auto).state(&link);   // AiState -> NeedsAiView
 ```
 
 - `discovery`: `Locator::system()` reads `discovery.json` (16 KiB, strict, `baseUrl` must be `http://127.0.0.1:<port>` with a port of 1024 or more, pid alive)

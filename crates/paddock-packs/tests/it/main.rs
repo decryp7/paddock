@@ -7,3 +7,4 @@ mod never_panics;
 mod parse;
 mod regex;
 mod reload;
+mod view;

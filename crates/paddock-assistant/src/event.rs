@@ -1,5 +1,5 @@
-//! What a running turn tells the windows: the `paddock://assistant` event (deltas, tool calls and results, approvals,
-//! done, error) and the sink that carries it.
+//! What a running turn tells the windows: the events (deltas, tool calls and results, approvals, done,
+//! error) and the sink that carries them.
 
 use crate::approval::Approval;
 use crate::conversation::ToolOutcome;
@@ -165,7 +165,7 @@ pub struct Envelope {
     pub event: AssistantEvent,
 }
 
-/// Where events go: the Tauri adapter sends them to every window; tests collect them.
+/// Where events go: the app sends them to every window; tests collect them.
 pub trait EventSink: Send + Sync {
     /// Delivers one event; must not block.
     fn emit(&self, envelope: &Envelope);

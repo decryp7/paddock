@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// The job kind of a save.
 pub const JOB_KIND: &str = "diagnostics";
 
-/// Asks the user where to save. Blocking: called on a worker thread, never on the IPC or main thread.
+/// Asks the user where to save. Blocking: called on a worker thread, never on the main thread.
 pub trait SavePicker: Send + Sync {
     /// The file the user chose, or `None` when they closed the dialog. `window` is the label of the window that owns it.
     fn pick(&self, window: &str, suggested_name: &str) -> Option<PathBuf>;
@@ -31,7 +31,6 @@ pub struct Setup {
     pub(crate) sections: Vec<Arc<dyn Section>>,
     redactor: Redactor,
     log: Option<LogHandle>,
-    picker: Option<Arc<dyn SavePicker>>,
     clock: Arc<dyn Clock>,
 }
 
@@ -45,7 +44,6 @@ impl Setup {
             sections: builtin::all(),
             redactor: Redactor::for_machine(&paddock_env::ProcessVars).keep_local_addresses(),
             log: None,
-            picker: None,
             clock: Arc::new(SystemClock),
         }
     }
@@ -80,12 +78,6 @@ impl Setup {
                 .push(Arc::new(builtin::Trail::new(handle.clone())));
         }
         self.log = Some(handle);
-        self
-    }
-
-    /// Replaces how the user is asked where to save (tests; the default is the native dialog with the `dialog` feature).
-    pub fn picker(mut self, picker: Arc<dyn SavePicker>) -> Setup {
-        self.picker = Some(picker);
         self
     }
 
@@ -136,7 +128,7 @@ fn refuse(code: DiagErrorCode, message: &str, retryable: bool) -> DiagCommandErr
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewReply {
-    /// Identifies the collected report; pass it back to `diagnostics_save` and to later previews of the same report.
+    /// Identifies the collected report; pass it to [`Diagnostics::start_save`] and to later previews of the same report.
     pub token: String,
     /// What the zip would hold.
     pub preview: Preview,
@@ -190,7 +182,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Diagnostics {
-    /// The state of reports of `setup`; `picker` is used when the setup names none.
+    /// The state of reports of `setup`; `picker` asks the user where to save. Without one a preview works, and a
+    /// save is refused ([`DiagErrorCode::NoPicker`]).
     pub fn new(setup: Setup, picker: Option<Arc<dyn SavePicker>>) -> Diagnostics {
         Diagnostics {
             app: setup.app,
@@ -198,7 +191,7 @@ impl Diagnostics {
             sections: setup.sections,
             redactor: setup.redactor,
             log: setup.log,
-            picker: setup.picker.or(picker),
+            picker,
             clock: setup.clock,
             next: AtomicU64::new(1),
             cache: Mutex::new(None),

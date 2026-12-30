@@ -26,6 +26,13 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-live` keeps the hub, the frames and the source runner. The feature `tauri` with `register` and `live_snapshot` is gone.
 - The GPUI kit opens and closes the windows; what the old edge took care of is in the plan of roadmap 1706, section 9.
 
+### Thirteen more shared crates need no Tauri (roadmap 1706)
+
+- `paddock-assistant`, `-channels`, `-diag`, `-download`, `-files`, `-jobs`, `-mcp`, `-packs`, `-pitwall`, `-service`, `-storage`, `-view` and `-widgets` lose their Tauri commands, their
+  permissions, the features `tauri`, `dialog` and `ts`, and the generated TypeScript. What they decide, store and check is unchanged.
+- The names of the events for the page are gone (`EVENT_NAME`, `EVENT`, `RECENT_EVENT` and `DROPPED_EVENT`), and so are the crates' `COMMANDS` and `DIALOGS`.
+- The GPUI kit calls the crates' functions directly; what the old edge took care of is in the plan of roadmap 1706, section 9.7.
+
 ### Pitwall's window is gone (roadmap 1706)
 
 - The program of the web version is deleted: `main.rs`, the Tauri commands, tray, popup, dialogs, updater plugin, configuration and rights. `pitwall-app` is a library with what the window didn't

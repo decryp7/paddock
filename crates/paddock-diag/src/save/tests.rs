@@ -304,3 +304,62 @@ fn lines_that_the_log_holds_back_are_written_before_a_report_is_collected() {
         assert!(text().contains("disk exploded (repeated 1 times"));
     });
 }
+
+/// One file with the text that the test gives.
+struct Holding(String);
+
+impl Section for Holding {
+    fn id(&self) -> &str {
+        "holding"
+    }
+    fn collect(&self, _: &Context<'_>) -> SectionOutput {
+        SectionOutput::one(SectionFile::app(
+            "extra/held.txt",
+            "A file of the app",
+            Content::Text(self.0.clone()),
+        ))
+    }
+}
+
+/// The file `extra/held.txt` of the saved report that `change` set up over `held`, and what the preview says was removed.
+fn saved_text(held: &str, change: impl FnOnce(Setup) -> Setup) -> (String, crate::RedactionCounts) {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("report.zip");
+    let app = AppInfo::new("demo", "Demo", "1.0.0", "");
+    let setup = Setup::new(app, dirs(root.path())).section(Arc::new(Holding(held.into())));
+    let picked = dest.clone();
+    let picker = picking(move |_, _| Some(picked.clone()));
+    let state = Arc::new(Diagnostics::new(change(setup), picker));
+    let reply = state.preview(None, "");
+    let jobs = JobRegistry::new(Arc::new(NoEvents));
+    let save = state.start_save(&jobs, "main", &reply.token, "").unwrap();
+    assert!(matches!(save.run(), SaveOutcome::Saved(_)));
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
+    let mut file = zip.by_name("extra/held.txt").unwrap();
+    let text = std::io::read_to_string(&mut file).unwrap();
+    (text, reply.preview.redactions)
+}
+
+#[test]
+fn a_saved_report_holds_no_name_that_the_apps_redactor_knows() {
+    let alex = || Redactor::new().with_personal(&["alex".into()], &[], &[]);
+    let (text, removed) = saved_text("saved by alex, sent to alex", |s| s.redactor(alex()));
+    assert!(!text.contains("alex"), "{text}");
+    assert!(removed.user_names >= 2, "{removed:?}");
+}
+
+#[test]
+fn a_setup_without_a_redactor_of_the_app_uses_the_one_for_this_machine() {
+    use paddock_env::Vars;
+    // Nothing of the machine is printed: the messages below hold no text of the report.
+    let home = ["HOME", "USERPROFILE"]
+        .iter()
+        .find_map(|name| paddock_env::ProcessVars.get(name))
+        .expect("the test needs a home folder in its environment");
+    let home = home.to_string_lossy();
+    let held = format!("{home}/notes.txt on 10.0.0.7");
+    let (text, removed) = saved_text(&held, |s| s);
+    assert!(!text.contains(&*home), "the home folder is in the report");
+    assert!(removed.home_paths >= 1, "no home folder was removed");
+    assert!(text.contains("10.0.0.7"), "a local address was removed");
+}

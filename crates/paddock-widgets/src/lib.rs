@@ -1,7 +1,7 @@
 //! Widget layouts for the Paddock apps (family ADR 0035): what a surface (a tray popup, a dashboard grid, a menu bar)
 //! shows, in which order and how wide, as data the engine stores and validates and the UI only draws.
 //!
-//! A pure crate: no I/O, no Tauri, no app types. Domain rules (what a widget shows, its thresholds) stay in the app.
+//! A pure crate: no I/O, no window, no app types. Domain rules (what a widget shows, its thresholds) stay in the app.
 //!
 //! - [`Catalogue`]: an app's closed set of widget kinds for one [`Surface`], with limits, defaults and built-in presets,
 //!   as data. [`check_catalogue`] is the app's one test of it.

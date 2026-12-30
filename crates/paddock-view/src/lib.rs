@@ -1,5 +1,5 @@
 //! The declarative view model plugins return (ADR 0002): a [`ViewDoc`] is pure data, validated here and rendered by the
-//! host's generic `<pd-view>` components, never by code of the plugin.
+//! host's own generic parts, never by code of the plugin.
 //!
 //! - [`model`] has the wire types ([`ViewDoc`], [`Node`], [`NodeKind`], [`ActionRef`], [`ViewAction`], [`ViewPatch`], ...):
 //!   JSON (camelCase, for the UI) and postcard (the IPC), both round-trip tested.

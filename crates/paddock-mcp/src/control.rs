@@ -235,7 +235,7 @@ pub enum McpEvent {
     },
 }
 
-/// How the control tells the adapter about events.
+/// How the control tells the app about events.
 pub type Emit = Arc<dyn Fn(&McpEvent) + Send + Sync>;
 
 /// An [`AuditLog`] that also tells the windows when a call is recorded.

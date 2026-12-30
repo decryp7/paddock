@@ -1,7 +1,7 @@
 //! Path grants: the proof that a path is one the user chose. A grant is recorded only on the Rust side, by the native file
 //! dialogs, drag and drop onto a window, the command line or a second launch, a project the window opened, or a file the app
 //! itself produced. A command asks [`PathGrants::check`] (through [`crate::WindowGrants`], resolved from the calling
-//! window and never from a window) for a [`GrantedPath`] to read or write, and gets the canonical path or a message that
+//! window, never from a name the caller sends) for a [`GrantedPath`] to read or write, and gets the canonical path or a message that
 //! tells the user to choose the file again.
 //!
 //! Grants are per window (a dialog or pop-out shares its host's), bounded ([`MAX_GRANTS`] per window, the oldest go first)
