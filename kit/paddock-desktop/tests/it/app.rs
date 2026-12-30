@@ -514,7 +514,11 @@ fn a_quit_that_hangs_leaves_no_running_marker(cx: &mut TestAppContext) {
                 );
                 assert!(ended.get(), "{case}");
             }
+            let began = cx.executor().now();
             cx.quit();
+            let most = Duration::from_secs(if hangs == "last work" { 5 } else { 2 });
+            let took = cx.executor().now() - began;
+            assert!(took <= most, "{case}: the program was held up for {took:?}");
             assert_eq!(
                 seen.get(),
                 Some(!by_the_system || hangs == "running mark"),
@@ -533,6 +537,23 @@ fn a_quit_that_hangs_leaves_no_running_marker(cx: &mut TestAppContext) {
             }
         }
     }
+}
+
+/// Nobody can be asked, so the time until the question comes once, and not again at each step that stores.
+#[gpui::test]
+fn a_disk_that_does_not_answer_holds_an_end_without_a_window_up_only_once(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(SPEC.accent), |cx| {
+        layout::start_with(None, cx);
+        windows::pretend_stuck("layout", cx);
+    });
+    let ended = Rc::<Cell<bool>>::default();
+    let tell = ended.clone();
+    cx.clone().update(|cx| windows::end(cx, move |_| tell.set(true)));
+    cx.run_until_parked();
+    assert!(!ended.get(), "it waits for the layout");
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert!(ended.get());
 }
 
 /// What the file holds may be the reason for the trouble.
