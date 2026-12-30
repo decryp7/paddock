@@ -401,8 +401,8 @@ Durations: micro 100 ms, normal 180 ms, large 260 ms. Reduced motion: every dura
 - **Empty states**: 32 px muted icon, 15/600 title (what is missing), one muted sentence (why / what happens next), one
   button (the next step). **Error states**: icon in danger, what failed in plain words, likely cause, Retry + secondary
   ("Open logs"). Never raw exception text as the headline.
-- **Forms**: every field is an outline field (
-  decision D1, 2026-10-28): the label 12/500 sits in the outline's notch and stays there, empty or not. A labelled field is
+- **Forms**: every field is an outline field
+  (decision D1, 2026-10-28): the label 12/500 sits in the outline's notch and stays there, empty or not. A labelled field is
   `--pd-field-height`, the control height plus 8 px above and below its text row (44 px at the standard density; 40 compact, 48 comfortable), so the
   label never touches the text and the text keeps 8 px from the outline; a textarea has the same padding and grows; a field
   without a label (a toolbar filter) is the control height. Do not mix a labelled field with a field without a label, or a
