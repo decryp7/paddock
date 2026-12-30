@@ -6,7 +6,7 @@ import { DialogShell, dialogWindowConfig, mountDialogWindowHost, tauriDialogIo, 
 import { MockStartupBackend, provideStartupBackend, provideStartupContract, TauriStartupBackend } from '@decryp7/paddock-ui/shell/startup';
 import { InPageDesktop, provideDialogUiSync, tauriPanelsIo } from '@decryp7/paddock-ui/workbench/panels';
 import { desktopIpc, dialogBridge, panelsBridge, rawInvoke } from './app/desktop';
-import { DIALOG_BASE } from './app/generated/dialog-contracts';
+import { DIALOG_BASE } from './app/dialog-contracts';
 import { BrowserDockLayoutStore, dockLayoutDialogs, IpcDockLayoutStore } from '@decryp7/paddock-ui/workbench/dock';
 
 /**
