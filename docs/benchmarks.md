@@ -5802,7 +5802,8 @@ other job ran on Windows; each run started after the one before it had ended.
 | 9 | 0.23 ms | from 0.77 ms | 0.34 ms | from 1.2 ms |
 | 30 | 0.97 ms | from 2.2 ms | 1.3 ms | from 4.2 ms |
 
-- **Result:** with 30 widgets a frame stays below the 8.3 ms that a screen with 120 pictures a second has for each, also while dragging.
+- **Result:** a screen with 120 pictures a second has 8.3 ms for each. With 30 widgets 99 of 100 frames took about half of it or less, also while
+  dragging. How long the slowest one took was not kept.
 
 ### 2026-12-30: cargo metadata of all workspaces at once (roadmap 1919)
 

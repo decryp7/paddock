@@ -40,6 +40,7 @@ impl Render for Reports {
             Some(why) => {
                 let button = Button::new("other", Kind::Ordinary, "Show another page").on_click(cx.listener(|page, _, _, cx| {
                     page.later = None;
+                    page.read.asks();
                     cx.notify();
                 }));
                 Instead::away("page", "Comes later", why).button(button).into_any_element()
@@ -101,6 +102,11 @@ fn parts(page: &Page) -> Vec<&'static str> {
 fn a_page_shows_what_it_knows_and_why_it_knows_no_more(cx: &mut TestAppContext) {
     let app = Seen::new(cx);
     let at = date(2026, 12, 30).at(14, 28, 0, 0);
+    assert!(
+        parts(&app.page).is_empty(),
+        "nobody has asked, so it doesn't say that it is being read"
+    );
+    app.change(|page| page.read.asks());
     assert_eq!(parts(&app.page), ["page", "page-waiting"]);
     app.change(|page| page.read.troubled(Trouble::Failed("The file is locked.".into())));
     assert_eq!(parts(&app.page), ["page", "page-again"]);
