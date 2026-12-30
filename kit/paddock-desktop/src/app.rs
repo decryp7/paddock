@@ -323,6 +323,17 @@ pub fn run(
         Ok(Some(program)) => Ok(program),
         Err(e) => Err(e),
     };
+    #[cfg(target_os = "linux")]
+    if let Some(why) = gpui::seat::missing() {
+        log::error!("no window can open: {why}");
+        eprintln!("{}: {why}", spec.name);
+        match &begun {
+            // This is no crash, so the next start asks nothing.
+            Ok(program) => program.life.end(),
+            Err(e) => eprintln!("{}: {e:#}", spec.name),
+        }
+        return ExitCode::FAILURE;
+    }
     let app = gpui::application().with_assets(assets);
     app.on_reopen(tray::reopen);
     let (tell, mut told) = unbounded();

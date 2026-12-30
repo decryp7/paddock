@@ -7,6 +7,7 @@ use gpui::component::scroll::ScrollableElement;
 use gpui::font::SANS;
 use gpui::number::Region;
 use gpui::prelude::FluentBuilder;
+use gpui::select::selectable;
 use gpui::text::t;
 use gpui::theme::{TextSize, Theme};
 use gpui::{
@@ -206,12 +207,11 @@ impl Render for AboutWindow {
             format!("{}\n{}", self.info.app_name, facts.join("\n"))
         };
         let row = |(name, fact): (SharedString, SharedString)| {
-            let seen = fact.to_string();
             div()
                 .flex()
                 .gap(space.s4)
-                .child(div().w(px(90.0)).flex_none().text_color(c.text_muted).child(name))
-                .child(div().debug_selector(move || seen).flex_1().min_w(px(0.0)).child(fact))
+                .child(div().w(px(90.0)).flex_none().text_color(c.text_muted).child(name.clone()))
+                .child(div().flex_1().min_w(px(0.0)).child(selectable(name, fact)))
         };
         let copy = Button::new("copy-facts", Kind::Ordinary, t("about-copy"))
             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())));
