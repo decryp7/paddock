@@ -1,5 +1,5 @@
 //! The service-health model: a closed state per service, a plain cause and a repair action, and the snapshot and
-//! event shapes windows read. No Debrief domain types and no Tauri: this module is written to move into the shared
+//! event shapes windows read. No Debrief domain types and no window: this module is written to move into the shared
 //! `paddock-health` crate (Paddock ADR 0010) unchanged.
 //!
 //! Wire contract: `app/src/app/health/service-health.types.ts` (camelCase JSON). Change both sides together.

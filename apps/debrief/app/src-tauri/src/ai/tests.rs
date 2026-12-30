@@ -1,12 +1,11 @@
-//! The AI command layer through the real IPC path (`tauri::test`), with the fakes of `debrief-ai`: a scripted
+//! The AI command layer by their names, with the fakes of `debrief-ai`: a scripted
 //! model, a fake engine runtime and a fake model host. Set-up, models, use cases, chat streaming,
 //! background tasks, the settings section and saved chats.
 
 use super::commands::{check_link, markdown_target, sample_of};
 use super::core::{AiCore, AiDeps};
-use super::AiState;
 use crate::app::App;
-use crate::test_support::{samples, test_app_with_commands, window, TempDir};
+use crate::test_support::{samples, window, TempDir};
 use crate::tools::tests::ipc;
 use debrief_ai::llm::{LlmProvider, Reply, ScriptedProvider};
 use debrief_ai::AiError;
@@ -15,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::Listener;
 
 struct Fixture {
     tmp: TempDir,
@@ -35,8 +33,8 @@ impl Fixture {
     }
 
     fn app(&self, core: Arc<AiCore>) -> App {
-        let app = test_app_with_commands(Some(self.tmp.0.join("config/profiles")));
-        super::manage(app.handle(), core);
+        let app = crate::test_support::test_app_with(Some(self.tmp.0.join("config/profiles")), |p| p.ai = core);
+        super::manage(app.handle());
         app
     }
 }
@@ -49,7 +47,7 @@ fn text(s: &str) -> Reply {
     Reply::Text(s.to_string())
 }
 
-fn open_samples(w: &tauri::WebviewWindow<MockRuntime>) {
+fn open_samples(w: &crate::test_window::TestWindow) {
     let dir = samples().join("serilog-clef");
     ipc(w, "open_paths", json!({ "paths": [dir.to_string_lossy()] })).unwrap();
 }
@@ -64,7 +62,7 @@ fn code(e: Value) -> String {
 }
 
 /// Waits for the chat's turn to end and returns its events.
-fn finish_turn(w: &tauri::WebviewWindow<MockRuntime>, sid: &str) -> Vec<Value> {
+fn finish_turn(w: &crate::test_window::TestWindow, sid: &str) -> Vec<Value> {
     wait_until("the turn to end", || {
         ipc(w, "ai_chat_sessions", json!({}))
             .unwrap()
@@ -388,7 +386,6 @@ fn the_ai_settings_section_is_registered_and_applies() {
         (saved["context_length"].as_u64(), saved["max_tokens"].as_u64()),
         (Some(4096), Some(512))
     );
-    assert!(app.try_state::<AiState>().is_some());
 }
 
 #[test]
@@ -599,7 +596,7 @@ fn gated_counted(
 }
 
 /// Starts a background AI answer (explain, summarise, root causes) and returns its job.
-fn start(main: &tauri::WebviewWindow<MockRuntime>, request: Value) -> u64 {
+fn start(main: &crate::test_window::TestWindow, request: Value) -> u64 {
     ipc(main, "ai_start", json!({ "request": request })).unwrap().as_u64().unwrap()
 }
 
@@ -645,7 +642,7 @@ fn ai_requests_are_jobs_run_one_at_a_time_and_a_crash_fails_only_the_running_one
         "one turn per chat, also while it waits"
     );
     // Shown in the pane after 2 s: the turn waits at position 1, and may be moved.
-    app.state::<crate::test_support::TestClock>().0.advance(3_000);
+    app.clock().advance(3_000);
     let list = ipc(&main, "jobs_list", json!({})).unwrap();
     // The window's name-table rebuild (a `JobKind::Names` job, shown like any job after 2 s) is not what this test is about: only AI jobs are.
     let jobs: Vec<&Value> = list["jobs"].as_array().unwrap().iter().filter(|j| j["kind"] == "ai").collect();

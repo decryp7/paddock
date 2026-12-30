@@ -401,20 +401,17 @@ impl Configurable for SymbolsSection {
     }
 }
 
-/// Registers the Symbols section and manages [`Symbols`]. Call from `setup` after `settings::init`.
+/// Registers the Symbols section. Call after `settings::init`.
 pub fn init(app: &App) {
-    let default_cache = crate::app_dirs::data(app).ok().map(|d| d.join("symbols"));
-    let symbols = Arc::new(Symbols::new(default_cache));
-    app.manage(symbols.clone());
+    let symbols = of(app);
     if let Err(e) = crate::settings::register(app, Arc::new(SymbolsSection { symbols }), crate::settings::SectionGroup::Symbols) {
         log::error!("Could not register the symbols settings: {e:#}");
     }
 }
 
-/// The managed [`Symbols`] (a fresh one with downloads off when the app has none, e.g. in tests).
+/// The managed [`Symbols`].
 pub fn of(app: &App) -> Arc<Symbols> {
-    app.try_state::<Arc<Symbols>>()
-        .map_or_else(|| Arc::new(Symbols::new(None)), |s| s.inner().clone())
+    app.state::<Arc<Symbols>>().clone()
 }
 
 #[cfg(test)]

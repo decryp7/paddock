@@ -25,9 +25,7 @@ const MAX_ID_CHARS: usize = 64;
 type Ai<T> = AiResult<T>;
 
 pub(crate) fn core(app: &App) -> Ai<Arc<AiCore>> {
-    app.try_state::<AiState>()
-        .map(|s| s.0.clone())
-        .ok_or_else(|| AiCmdError::unavailable("The AI assistant is not available in this build of Debrief."))
+    Ok(app.state::<AiState>().0.clone())
 }
 
 /// Runs `f` on the blocking pool; a panic becomes an engine error instead of taking the app down.

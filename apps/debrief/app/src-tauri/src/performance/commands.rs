@@ -18,13 +18,13 @@ fn live(state: &AppState) -> Arc<Live> {
 }
 
 /// The folder whose disk the probe measures; without a data folder the command is unavailable (never the temp folder).
-fn suggest_data_folder(data: tauri::Result<std::path::PathBuf>) -> CmdResult<std::path::PathBuf> {
+fn suggest_data_folder(data: Result<std::path::PathBuf, crate::app_dirs::NoFolder>) -> CmdResult<std::path::PathBuf> {
     crate::app_dirs::require_data(data, "Measuring this computer").map_err(CmdError::unavailable)
 }
 
 /// Suggested values for this computer, next to the current ones.
 pub async fn performance_suggest(app: App, state: &AppState) -> CmdResult<Proposal> {
-    let live = live(&state);
+    let live = live(state);
     let current = live.settings();
     // The probe measures the disk of the data folder; without one there is nothing to measure (never the shared temp folder).
     let data = suggest_data_folder(crate::app_dirs::data(&app))?;
@@ -34,7 +34,7 @@ pub async fn performance_suggest(app: App, state: &AppState) -> CmdResult<Propos
 
 /// A preset's values (Standard, Low memory), next to the current ones.
 pub async fn performance_preset(state: &AppState, preset: Preset) -> CmdResult<Proposal> {
-    let current = live(&state).settings();
+    let current = live(state).settings();
     Ok(proposal(None, &current, &current.with_values(&preset.values())))
 }
 
@@ -88,7 +88,7 @@ pub fn memory(live: &Live) -> Vec<ProcessMemory> {
 }
 
 pub async fn performance_memory(state: &AppState) -> CmdResult<Vec<ProcessMemory>> {
-    Ok(memory(&live(&state)))
+    Ok(memory(&live(state)))
 }
 
 /// Sets (`mb`) or removes (`null`) plugin `pluginId`'s memory cap; it applies from the plugin's next start.
@@ -98,7 +98,7 @@ pub async fn performance_set_plugin_memory(
     plugin_id: String,
     mb: Option<u32>,
 ) -> CmdResult<Vec<ProcessMemory>> {
-    let live = live(&state);
+    let live = live(state);
     live.set_plugin_cap(&plugin_id, mb).map_err(CmdError::invalid)?;
     crate::activity::domain_event("performance.pluginCap", op.as_deref(), &[("Plugin", &plugin_id)]);
     Ok(memory(&live))
@@ -112,7 +112,7 @@ mod tests {
     /// Without a data folder the suggestion is unavailable with the next step; it never measures the shared temp folder.
     #[test]
     fn suggest_without_a_data_folder_is_unavailable_with_the_next_step() {
-        let e = suggest_data_folder(Err(tauri::Error::WindowNotFound)).unwrap_err();
+        let e = suggest_data_folder(Err(crate::app_dirs::NoFolder)).unwrap_err();
         assert_eq!(e.code, crate::error::ErrorCode::Unavailable);
         assert!(e.message.contains("user profile folder could not be found"), "{}", e.message);
     }

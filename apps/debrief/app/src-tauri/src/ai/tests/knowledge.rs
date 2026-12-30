@@ -9,7 +9,7 @@ fn grant(app: &App, path: &Path, access: crate::paths::Access) {
     crate::paths::grant(app.handle(), "main", path, access, crate::paths::GrantSource::Dialog).unwrap();
 }
 
-fn create(w: &tauri::WebviewWindow<MockRuntime>, scope: &str, name: &str, text: &str) -> String {
+fn create(w: &crate::test_window::TestWindow, scope: &str, name: &str, text: &str) -> String {
     let info = ipc(w, "ai_knowledge_create", json!({"scope": scope, "name": name, "text": text})).unwrap();
     assert_eq!((info["scope"].as_str(), info["enabled"].as_bool()), (Some(scope), Some(true)));
     info["id"].as_str().unwrap().to_string()

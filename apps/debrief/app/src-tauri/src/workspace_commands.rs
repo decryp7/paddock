@@ -24,7 +24,6 @@ use debrief_core::ports::{Analyzed, ImportReport, PageQuery, PageReply};
 use debrief_core::Profile;
 use serde_json::Value;
 use std::path::PathBuf;
-use tauri::Manager as _;
 
 /// The window's summary: the store's (when one is open) with the host's profile and plugins.
 pub(crate) async fn summary_of(state: &CurrentWindow) -> CmdResult<WorkspaceSummary> {
@@ -429,11 +428,7 @@ pub async fn import_progress(state: CurrentWindow) -> debrief_core::workspace::P
 }
 
 /// The automatic health check: findings, most severe first, with how much of the data it covered.
-pub(crate) async fn overview(
-    app: App,
-    state: CurrentWindow,
-    request: debrief_core::api::QueryRequest,
-) -> CmdResult<Analyzed<Vec<Finding>>> {
+pub async fn overview(app: App, state: CurrentWindow, request: debrief_core::api::QueryRequest) -> CmdResult<Analyzed<Vec<Finding>>> {
     let ql = request.query.ql.clone();
     crate::insights::analysis(&app, &state, "Check the data", "overview", &ql, move |s| s.overview(&request)).await
 }
@@ -460,10 +455,7 @@ pub async fn annotations(state: CurrentWindow, request: AnnotationsRequest) -> C
 
 /// Runs between lifecycle markers (`[[span]]`): a sorted page for the Runs view plus every span kind's
 /// summary over the selection. The request is bounded in the engine (page size, lane list).
-pub(crate) async fn query_runs(
-    state: CurrentWindow,
-    request: debrief_core::spans::RunsRequest,
-) -> CmdResult<debrief_core::spans::RunsReply> {
+pub async fn query_runs(state: CurrentWindow, request: debrief_core::spans::RunsRequest) -> CmdResult<debrief_core::spans::RunsReply> {
     with_store(&state, move |s| s.runs(&request)).await
 }
 
@@ -487,10 +479,7 @@ pub async fn import_problems(state: CurrentWindow) -> CmdResult<Vec<debrief_core
 
 /// How many affected events a proposed fix (a profile override, from the engine or the AI) would repair,
 /// checked on the stored events before the user applies it.
-pub(crate) async fn evaluate_fix(
-    state: CurrentWindow,
-    fix: debrief_core::ports::QuickFix,
-) -> CmdResult<debrief_core::ports::FixEvaluation> {
+pub async fn evaluate_fix(state: CurrentWindow, fix: debrief_core::ports::QuickFix) -> CmdResult<debrief_core::ports::FixEvaluation> {
     with_store(&state, move |s| s.evaluate_fix(&fix)).await
 }
 
@@ -644,13 +633,7 @@ pub async fn save_project(
 /// folder) or a `.debrief` project folder; its events open without the original log files. Debrief's own workspace
 /// files (`.debriefproj`: the autosaved session, the activity log) reopen their store or import their files.
 /// An import job does the work and the command returns its id at once; the job's value is the [`OpenedProject`].
-pub(crate) async fn open_project(
-    app: App,
-    state: CurrentWindow,
-    grants: crate::paths::WindowGrants,
-    op: OpId,
-    path: String,
-) -> CmdResult<u64> {
+pub async fn open_project(app: App, state: CurrentWindow, grants: crate::paths::WindowGrants, op: OpId, path: String) -> CmdResult<u64> {
     let recents = crate::recent::recents(&app);
     let file = grants
         .read_or_listed(
@@ -788,10 +771,10 @@ pub(crate) fn open_project_file_in_job(
     let reopened = match project.store.as_deref().map(PathBuf::from).filter(|d| d.is_dir()) {
         Some(dir) => {
             let win = state.arc().clone();
-            let life = app.try_state::<crate::lifecycle::Lifecycle>();
+            let life = app.state::<crate::lifecycle::Lifecycle>();
             let kind = Some(&dir)
                 .filter(|d| d.starts_with(win.engine.scratch_root()))
-                .and_then(|d| crate::lifecycle::own_reopened_store(life.as_deref(), d))
+                .and_then(|d| life.own_reopened(d))
                 .map_or(StoreKind::Project, StoreKind::Scratch);
             let reopen = move || -> Result<_, CmdError> {
                 let store = win.engine.reopen(&dir, kind)?;
@@ -899,7 +882,10 @@ mod tests {
 
     /// An app whose main workspace has `paths` opened, as the UI does after startup.
     fn opened(dir: Option<PathBuf>, paths: &[PathBuf]) -> App {
-        let app = test_app(dir);
+        opened_in(test_app(dir), paths)
+    }
+
+    fn opened_in(app: App, paths: &[PathBuf]) -> App {
         main_window(&app).queue(crate::instance::existing(paths));
         let pending = take_pending_open(main_window(&app), crate::paths::WindowGrants::of(app.handle(), "main"))
             .now()
@@ -1372,8 +1358,18 @@ mod tests {
     /// An imported workspace's autosaved session, saved to a file: the app, the session, the file, the folder that holds it and
     /// the workspace's event total.
     fn a_saved_session() -> (App, debrief_core::project::ProjectFile, PathBuf, TempDir, usize) {
+        a_saved_session_of(crate::lifecycle::InstanceScope::Main, std::process::id())
+    }
+
+    /// The same where Debrief runs in `scope` as the process `pid`.
+    fn a_saved_session_of(
+        scope: crate::lifecycle::InstanceScope,
+        pid: u32,
+    ) -> (App, debrief_core::project::ProjectFile, PathBuf, TempDir, usize) {
         let dir = TempDir::new("session-store");
-        let app = opened(None, &[samples().join("log4net")]);
+        let life = crate::lifecycle::Lifecycle::begin_with(Some(dir.0.join("data")), true, scope, pid, &|_| crate::lifecycle::Look::Gone);
+        let app = crate::test_support::test_app_with(None, |p| p.lifecycle = life);
+        let app = opened_in(app, &[samples().join("log4net")]);
         let total = block(workspace_summary(main_window(&app))).unwrap().total;
         let session = block(session_of(&main_window(&app), "Last session".into(), json!({"zoom": 1}))).unwrap();
         assert!(session.store.is_some() && !session.sources.is_empty());
@@ -1444,10 +1440,8 @@ mod tests {
     /// Debrief in `scope` as the process `pid` reopens a session whose store this test made, in window `w-2`, after the window that
     /// made it let go of it. The store's folder.
     fn reopened_by(scope: crate::lifecycle::InstanceScope, pid: u32) -> (App, PathBuf, TempDir) {
-        let (app, session, file, dir, _) = a_saved_session();
+        let (app, session, file, dir, _) = a_saved_session_of(scope, pid);
         app.state::<Windows>().get_or_create("main").unwrap().shutdown(true);
-        let life = crate::lifecycle::Lifecycle::begin_with(Some(dir.0.join("data")), true, scope, pid, &|_| crate::lifecycle::Look::Gone);
-        assert!(app.manage(life), "the only Lifecycle of this app");
         reopen(&app, "w-2", file);
         let store = PathBuf::from(session.store.unwrap());
         let reopened = crate::windows::CurrentWindow::of(app.handle(), "w-2")
@@ -1489,12 +1483,9 @@ mod tests {
     /// stays, because the session names it.
     #[test]
     fn a_session_that_opens_while_debrief_quits_keeps_its_store() {
-        let (app, session, file, dir, _) = a_saved_session();
+        let (app, session, file, _dir, _) = a_saved_session_of(crate::lifecycle::InstanceScope::Main, 1);
         let windows = app.state::<Windows>();
         windows.get_or_create("main").unwrap().shutdown(true);
-        let scope = crate::lifecycle::InstanceScope::Main;
-        let life = crate::lifecycle::Lifecycle::begin_with(Some(dir.0.join("data")), true, scope, 1, &|_| crate::lifecycle::Look::Gone);
-        assert!(app.manage(life), "the only Lifecycle of this app");
         windows.get_or_create("w-2").unwrap().shutdown(true);
         let ended = try_reopen(&app, "w-2", file).err().map(|e| e.code);
         assert_eq!(ended, Some(crate::ErrorCode::Cancelled));
@@ -1727,31 +1718,12 @@ mod tests {
     /// own workspace, resolved from the window label through the real IPC path.
     #[test]
     fn commands_are_routed_to_the_calling_window() {
-        use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
-        use tauri::test::{get_ipc_response, INVOKE_KEY};
-        use tauri::webview::InvokeRequest;
-
         let app = crate::test_support::test_app_with_commands(None);
         let a = window(&app, "main");
         crate::paths::allow_under(app.handle(), "w-2", &samples());
         let b = window(&app, "w-2");
-        let invoke = |w: &tauri::WebviewWindow<MockRuntime>, cmd: &str, body: Value| {
-            let res = get_ipc_response(
-                w,
-                InvokeRequest {
-                    cmd: cmd.into(),
-                    callback: CallbackFn(0),
-                    error: CallbackFn(1),
-                    url: crate::test_support::ipc_url(),
-                    body: InvokeBody::Json(body),
-                    headers: Default::default(),
-                    invoke_key: INVOKE_KEY.to_string(),
-                },
-            );
-            let reply = res.map(|body| match body {
-                InvokeResponseBody::Json(s) => serde_json::from_str::<Value>(&s).unwrap(),
-                InvokeResponseBody::Raw(_) => Value::Null,
-            });
+        let invoke = |w: &crate::test_window::TestWindow, cmd: &str, body: Value| {
+            let reply = crate::ask::ask(w, w.label(), cmd, body, None);
             crate::test_support::settle(w, cmd, reply).unwrap()
         };
         let csv = samples().join("csv").to_string_lossy().into_owned();
@@ -1926,10 +1898,6 @@ mod tests {
     fn the_same_import_started_twice_while_it_runs_is_one_job_and_other_sources_run_beside_it() {
         let dir = TempDir::new("import-twice");
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
-        app.manage(crate::notification_centre::NotificationCentre::new(
-            None,
-            std::sync::Arc::new(crate::jobs::SystemClock),
-        ));
         let start = |path: &str, at_end: bool| {
             let (tx, rx) = std::sync::mpsc::channel::<()>();
             // `then` runs inside the job after the import: holding it holds the job.
@@ -1969,13 +1937,6 @@ mod tests {
         }
     }
 
-    fn with_notices(app: &App) {
-        app.manage(crate::notification_centre::NotificationCentre::new(
-            None,
-            std::sync::Arc::new(crate::jobs::SystemClock),
-        ));
-    }
-
     fn told(app: &App, body: &str) -> bool {
         app.state::<crate::notification_centre::NotificationCentre>()
             .snapshot("main")
@@ -1988,7 +1949,6 @@ mod tests {
     fn an_export_asked_again_joins_the_running_one_even_though_its_file_exists_and_another_writer_is_refused() {
         let dir = TempDir::new("export-exists");
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
-        with_notices(&app);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
         let jobs = app.state::<crate::jobs::Jobs>().clone();
         let out = dir.0.join("events.clef");
@@ -2026,7 +1986,6 @@ mod tests {
     fn imports_in_another_order_are_one_job_and_a_cancelled_import_does_not_serve_the_next_ask() {
         let dir = TempDir::new("import-order");
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
-        with_notices(&app);
         let jobs = app.state::<crate::jobs::Jobs>().clone();
         let (a, b) = (
             samples().join("csv").to_string_lossy().into_owned(),
@@ -2052,7 +2011,6 @@ mod tests {
     fn reload_open_project_and_open_bundle_are_keyed() {
         let dir = TempDir::new("keyed-opens");
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
-        with_notices(&app);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
         let jobs = app.state::<crate::jobs::Jobs>().clone();
         let key_of = |id: u64| jobs.get(crate::jobs::JobId(id)).and_then(|j| j.key).expect("the job has no key");
@@ -2134,7 +2092,6 @@ mod tests {
     fn an_export_identical_to_a_running_one_that_is_being_cancelled_says_so_and_runs_once_it_ended() {
         let dir = TempDir::new("export-cancelling");
         let app = opened(Some(dir.0.clone()), &[samples().join("log4net")]);
-        with_notices(&app);
         crate::paths::allow_under(app.handle(), "main", &dir.0);
         let jobs = app.state::<crate::jobs::Jobs>().clone();
         let out = dir.0.join("events.clef");

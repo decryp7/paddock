@@ -1,4 +1,4 @@
-//! The Tauri side of service health: the `debrief://service-health` event to every window, the notification a
+//! The app's side of service health: the `debrief://service-health` event to every window, the notification a
 //! transition raises (one, with the cause `health:<service>`), the two commands and the status probes.
 
 use super::hub::{self, AiHealth, Health, StoreProbe, AI, BROWSER, DOWNLOADS, PLUGINS, STORE};
@@ -64,20 +64,19 @@ fn announce(app: &App, snapshot: &Snapshot, change: &Change) {
     }
 }
 
-/// Creates the registry (announcing through the app's windows and notification centre), wires the repairs and manages it
-/// as state. Without the probe or the global handle: tests build the app with this.
-pub fn setup(app: &App) -> Arc<Health> {
-    let handle = app.clone();
-    let health = Health::new(Box::new(move |snapshot, change| announce(&handle, snapshot, change)));
-    wire_repairs(app, &health);
-    app.manage(health.clone());
-    health
+/// The registry, announcing through the app's windows and notification centre.
+pub(crate) fn made(late: crate::app::LateApp) -> Arc<Health> {
+    Health::new(Box::new(move |snapshot, change| {
+        if let Some(app) = late.app() {
+            announce(&app, snapshot, change);
+        }
+    }))
 }
 
 /// `setup`, plus the process-wide handle for code without an app handle (the engine's error mapping) and the probe of the
 /// supervisors. Call from `setup`, after the notification centre.
 pub fn init(app: &App) {
-    let health = setup(app);
+    let health = health_of(app).expect("made with the app");
     hub::install(health.clone());
     spawn_probe(app.clone(), health);
 }
@@ -98,8 +97,9 @@ pub(crate) fn wire_repairs(app: &App, health: &Arc<Health>) {
 /// Restarts the store worker from the shell: forgets the crash history, then starts it and waits for it to answer.
 fn repair_store(app: &App) -> Result<(), Cause> {
     let worker = app
-        .try_state::<AppState>()
-        .and_then(|s| s.performance.worker())
+        .state::<AppState>()
+        .performance
+        .worker()
         .ok_or_else(|| Cause::new("The log store is not set up in this run."))?;
     restart_store_worker(&worker)
 }
@@ -131,11 +131,9 @@ fn repair_ai(app: &App) -> Result<(), Cause> {
 
 /// Lifts every plugin quarantine.
 fn repair_plugins(app: &App, health: &Health) -> Result<(), Cause> {
-    let (Some(state), Some(windows)) = (app.try_state::<AppState>(), app.try_state::<crate::windows::Windows>()) else {
-        return Err(Cause::new("Debrief is not ready yet."));
-    };
+    let (state, windows) = (app.state::<AppState>(), app.state::<crate::windows::Windows>());
     for id in health.quarantined_plugins() {
-        crate::plugin_config::reset_plugin_everywhere(&windows, &state, &id);
+        crate::plugin_config::reset_plugin_everywhere(windows, state, &id);
     }
     Ok(())
 }
@@ -145,9 +143,7 @@ fn repair_downloads(app: &App, health: &Health) -> Result<(), Cause> {
     let id = health
         .failed_download()
         .ok_or_else(|| Cause::new("There is no failed download to run again.").hint("Start it again from Settings."))?;
-    let jobs = app
-        .try_state::<crate::jobs::Jobs>()
-        .ok_or_else(|| Cause::new("Debrief is not ready yet."))?;
+    let jobs = app.state::<crate::jobs::Jobs>();
     match jobs.retry(crate::jobs::JobId(id)) {
         Ok(Some(_)) => Ok(()),
         Ok(None) => Err(Cause::new("That download cannot be run again.").hint("Start it again from Settings.")),
@@ -169,14 +165,13 @@ pub fn refresh_ai_engine(app: &App, status: &crate::ai::AiStatus) {
     if !status.available {
         return;
     }
-    if let Some(h) = app.try_state::<Arc<Health>>() {
-        h.ai(ai_health_of(status), status.reason.as_deref());
-    }
+    let h = app.state::<Arc<Health>>();
+    h.ai(ai_health_of(status), status.reason.as_deref());
 }
 
 /// One look at the supervisors: the store worker, and Pitwall for the AI assistant.
 fn probe(app: &App, health: &Health) {
-    if let Some(worker) = app.try_state::<AppState>().and_then(|s| s.performance.worker()) {
+    if let Some(worker) = app.state::<AppState>().performance.worker() {
         use debrief_ipc::supervisor::ChildState;
         let status = worker.status();
         let now = health.state(STORE).unwrap_or(ServiceState::Ok);
@@ -220,9 +215,7 @@ fn spawn_probe(app: App, health: Arc<Health>) {
 }
 
 fn health_of(app: &App) -> CmdResult<Arc<Health>> {
-    app.try_state::<Arc<Health>>()
-        .map(|h| h.inner().clone())
-        .ok_or_else(|| CmdError::unavailable("Debrief is not ready yet"))
+    Ok(app.state::<Arc<Health>>().clone())
 }
 
 /// Every service's state now. A window asks when it starts: a new window must not assume everything is fine.

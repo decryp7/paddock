@@ -3,7 +3,7 @@
 //! a missing or corrupt file, or out-of-range values, fall back to defaults.
 
 use crate::config_store::ConfigStore;
-use crate::{err, AppState, CmdResult, State};
+use crate::{err, AppState, CmdResult};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::{Duration, SystemTime};

@@ -1,4 +1,4 @@
-//! Bounded sizing and confined removal of files and folders. Plain `std::fs`, no Tauri: unit-tested with
+//! Bounded sizing and confined removal of files and folders. Plain `std::fs`, no window: unit-tested with
 //! temporary folders.
 //!
 //! - Symbolic links (and Windows junctions) are never followed: sizing counts them as nothing, removal

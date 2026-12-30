@@ -14,9 +14,7 @@ use std::path::PathBuf;
 /// app's scratch stores, which are removed when the test ends.
 #[cfg(test)]
 fn dir(app: &App) -> CmdResult<PathBuf> {
-    app.try_state::<crate::AppState>()
-        .map(|s| s.store_root.join("playbooks"))
-        .ok_or_else(|| CmdError::failed("the test app has no state"))
+    Ok(app.state::<crate::AppState>().store_root.join("playbooks"))
 }
 
 #[cfg(not(test))]

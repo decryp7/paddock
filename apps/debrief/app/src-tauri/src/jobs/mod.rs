@@ -6,8 +6,8 @@
 //!   interrupted`).
 //! - [`queue`]: the pure queue (limits, FIFO, AI reorder, pause, visibility and attention rules).
 //! - [`persist`]: the versioned history record (UI state key `jobs`).
-//! - [`service`]: threads, stop actions, probes, listeners; Tauri-free, with an injected clock.
-//! - Here: the Tauri glue: [`init`], [`run`] for commands, events, the tray mirror, notification-centre
+//! - [`service`]: threads, stop actions, probes, listeners; no app, with an injected clock.
+//! - Here: what joins it to the app: [`wire`], [`run`] for commands, events, the tray mirror, notification-centre
 //!   messages for finished jobs, and the commands.
 //!
 //! This evolves [`crate::background::BackgroundTasks`]: work that ends is a job; what keeps running until
@@ -45,9 +45,7 @@ const TASK_PREFIX: &str = "job:";
 
 /// Creates the service and wires it to the windows, the tray and the notification centre.
 pub fn init(app: &App) {
-    let jobs = Jobs::new(Arc::new(SystemClock));
-    wire(app, &jobs);
-    app.manage(jobs);
+    wire(app, app.state());
 }
 
 /// Subscribes the app's listeners (separate from [`init`] so tests can pass a service with a fake clock).
@@ -109,9 +107,7 @@ pub fn delta(prev: Option<&JobsSnapshot>, next: &JobsSnapshot, version: u64) -> 
 /// Sends each window what changed in its jobs since its last event (nothing when nothing did). `sent` is
 /// held only to compute the deltas; events go out after it is released.
 fn emit_all(app: &App, jobs: &Jobs, sent: &Mutex<Sent>) {
-    let Some(windows) = app.try_state::<crate::windows::Windows>() else {
-        return;
-    };
+    let windows = app.state::<crate::windows::Windows>();
     let labels: Vec<String> = windows.all().iter().map(|w| w.label().to_string()).collect();
     let deltas: Vec<(String, JobsDelta)> = {
         let mut sent = crate::sync::lock(sent);
@@ -136,7 +132,7 @@ fn emit_all(app: &App, jobs: &Jobs, sent: &Mutex<Sent>) {
 /// `mirrored` is only held to swap the listed set: registering tasks notifies their listeners (the tray,
 /// the windows), which must never run under it.
 pub(crate) fn mirror(app: &App, jobs: &Jobs, mirrored: &Mutex<HashSet<String>>) {
-    let Some(tasks) = app.try_state::<BackgroundTasks>() else { return };
+    let tasks = app.state::<BackgroundTasks>();
     let running = jobs.running_visible();
     let now: HashSet<String> = running.iter().map(|j| format!("{TASK_PREFIX}{}", j.id)).collect();
     let known = std::mem::replace(&mut *crate::sync::lock(mirrored), now.clone());
@@ -182,9 +178,7 @@ fn job_title(kind: JobKind, state: JobState, title: &str) -> String {
 
 /// Tells service health how a download ended. True for a failed one (its own message is replaced by the service's).
 fn report_download(app: &App, job: &model::Job) -> bool {
-    let Some(health) = app.try_state::<std::sync::Arc<crate::health::hub::Health>>() else {
-        return false;
-    };
+    let health = app.state::<std::sync::Arc<crate::health::hub::Health>>();
     match job.state() {
         JobState::Done => {
             health.download_done(job.id.0);
@@ -267,7 +261,7 @@ fn finished(app: &App, f: &Finished) {
 
 /// Runs `f` as a job and hands its value back to the awaiting command. Without the service (some tests)
 /// `f` runs directly. A refused, cancelled-while-queued or interrupted job becomes an `E`.
-pub(crate) async fn run<R, T, E>(
+pub(crate) async fn run<T, E>(
     app: &App,
     spec: JobSpec,
     controls: Controls,
@@ -282,7 +276,7 @@ where
 
 /// Like [`run`], telling `announce` the job's id once it is queued (the caller hands it to the UI, which
 /// cancels with `jobs_cancel`: Jobs are the one cancel authority).
-pub(crate) async fn run_announced<R, T, E>(
+pub(crate) async fn run_announced<T, E>(
     app: &App,
     spec: JobSpec,
     controls: Controls,
@@ -293,12 +287,8 @@ where
     T: Send + 'static,
     E: JobFailure + From<Stopped> + Send + 'static,
 {
-    let Some(jobs) = app.try_state::<Jobs>().map(|j| j.inner().clone()) else {
-        return crate::runtime::spawn_blocking(move || f(&JobCtx::detached()).map(|d| d.value))
-            .await
-            .map_err(|e| E::from(Stopped::Failed(format!("the task stopped unexpectedly ({e})"))))?;
-    };
-    let handle = jobs
+    let handle = app
+        .state::<Jobs>()
         .submit(spec, controls, f)
         .map_err(|r| E::from(Stopped::Refused(r.to_string())))?;
     announce(handle.id);
@@ -475,7 +465,7 @@ pub(crate) fn export_spec_for<T: Serialize>(
 /// (a repeated request joins it, and the user is told), or the refusal of an export of a file another export is writing with
 /// other settings. `None`: nothing in the way.
 pub(crate) fn preflight(app: &App, spec: &JobSpec) -> CmdResult<Option<u64>> {
-    let Some(jobs) = app.try_state::<Jobs>() else { return Ok(None) };
+    let jobs = app.state::<Jobs>();
     match jobs.preflight(spec) {
         Ok(Some(id)) => {
             tell_joined(app, spec.kind, spec.source.window.as_deref());
@@ -559,7 +549,7 @@ pub(crate) fn export(
 /// (`jobs_wait`, events) and reads `f`'s value from the finished job's result (`JobOutcome::result`: a [`JobResult::Value`],
 /// or the `detail` of the [`JobResult`] `f` names (the file it wrote, the workspace it opened, the model it added)). Errors fail the job with their text
 /// (a cancelled one cancels it).
-pub(crate) fn start_value<R, T>(
+pub(crate) fn start_value<T>(
     app: &App,
     spec: JobSpec,
     controls: Controls,
@@ -583,7 +573,7 @@ where
 }
 
 /// Queues `f` as a job nobody waits for (Retry, background starts). Returns its id.
-pub(crate) fn spawn<R, T, E>(
+pub(crate) fn spawn<T, E>(
     app: &App,
     spec: JobSpec,
     controls: Controls,
@@ -593,7 +583,7 @@ where
     T: Send + 'static,
     E: JobFailure + Send + 'static,
 {
-    let jobs = app.try_state::<Jobs>().ok_or("Debrief is not ready yet")?;
+    let jobs = app.state::<Jobs>();
     // After every window job: a store worker that restarted meanwhile reopened the store, and an ordering it was
     // running is gone, so the window checks its time order (at most one ordering job runs).
     let (handle, window) = (app.clone(), spec.source.window.clone());
@@ -643,11 +633,7 @@ fn tell_joined(app: &App, kind: JobKind, window: Option<&str>) {
 }
 
 fn service(app: &App) -> CmdResult<Jobs> {
-    crate::error::lift(
-        app.try_state::<Jobs>()
-            .map(|j| j.inner().clone())
-            .ok_or_else(|| "Debrief is not ready yet".to_string()),
-    )
+    Ok(app.state::<Jobs>().clone())
 }
 
 /// The job, when the calling window may act on it (its own or an app-wide one).
@@ -663,16 +649,14 @@ fn owned(jobs: &Jobs, win: &CurrentWindow, id: u64) -> CmdResult<model::Job> {
 
 /// A window closed: its jobs stop and its history goes.
 pub fn forget_window(app: &App, label: &str) {
-    if let Some(jobs) = app.try_state::<Jobs>() {
-        jobs.forget_window(label);
-    }
+    let jobs = app.state::<Jobs>();
+    jobs.forget_window(label);
 }
 
 /// Debrief is closing.
 pub fn shutdown(app: &App) {
-    if let Some(jobs) = app.try_state::<Jobs>() {
-        jobs.shutdown();
-    }
+    let jobs = app.state::<Jobs>();
+    jobs.shutdown();
 }
 
 pub async fn jobs_list(app: App, win: CurrentWindow) -> CmdResult<JobsSnapshot> {

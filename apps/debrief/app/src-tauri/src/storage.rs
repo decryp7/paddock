@@ -23,7 +23,7 @@ pub mod walk;
 
 use crate::activity::{domain_event, OpId};
 use crate::jobs::{Controls, Done, JobKind, JobProgress, JobResult, JobSpec};
-use crate::lifecycle::{needed_sources, needed_stores, Lifecycle, NeededStores, SessionUnread};
+use crate::lifecycle::{Lifecycle, NeededStores, SessionUnread};
 use crate::{err, CmdResult};
 use model::{CategoryClearResult, CategoryId, StorageClearResult, StorageUsage};
 use plan::{Category, Folders};
@@ -50,9 +50,9 @@ fn folders(app: &App) -> Folders {
         active_log: log.as_deref().map(crate::logging::active_log_file),
         log,
         session_start: session_start(),
-        main_instance: app.try_state::<crate::instance::SingleInstance>().map(|s| s.0),
-        previous_crash: app.try_state::<Lifecycle>().map(|l| l.previous_crash),
-        bundle_sources: needed_sources(app.try_state::<Lifecycle>().as_deref()),
+        main_instance: Some(app.state::<crate::instance::SingleInstance>().0),
+        previous_crash: Some(app.state::<Lifecycle>().previous_crash),
+        bundle_sources: app.state::<Lifecycle>().session_sources(),
     }
 }
 
@@ -107,9 +107,6 @@ struct Job {
 
 impl Job {
     fn begin(app: &App) -> CmdResult<Job> {
-        if app.try_state::<StorageJobs>().is_none() {
-            app.manage(StorageJobs::default());
-        }
         let jobs = app.state::<StorageJobs>();
         let mut running = crate::sync::lock(&jobs.running);
         if *running {
@@ -125,9 +122,8 @@ impl Job {
 
 impl Drop for Job {
     fn drop(&mut self) {
-        if let Some(jobs) = self.app.try_state::<StorageJobs>() {
-            *crate::sync::lock(&jobs.running) = false;
-        }
+        let jobs = self.app.state::<StorageJobs>();
+        *crate::sync::lock(&jobs.running) = false;
     }
 }
 
@@ -241,18 +237,18 @@ fn process_alive(pid: u32) -> bool {
 
 /// Store folders the windows have open; `None` when there is nobody to ask, which is not "none".
 fn open_stores(app: &App) -> Option<Vec<PathBuf>> {
-    let windows = app.try_state::<crate::windows::Windows>()?;
+    let windows = app.state::<crate::windows::Windows>();
     let open = windows.all();
     Some(open.iter().filter_map(|win| win.engine.opened()).map(|s| s.store_dir()).collect())
 }
 
 /// Store folders autosaved sessions reopen.
 fn kept_stores(app: &App) -> Result<NeededStores, SessionUnread> {
-    needed_stores(app.try_state::<Lifecycle>().as_deref())
+    app.state::<Lifecycle>().session_stores()
 }
 
 fn store_root_of(app: &App) -> Option<PathBuf> {
-    app.try_state::<crate::AppState>().map(|s| s.store_root.clone())
+    Some(app.state::<crate::AppState>().store_root.clone())
 }
 
 /// The store folders: size, last use and why each is kept or may go.

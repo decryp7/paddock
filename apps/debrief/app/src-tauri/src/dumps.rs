@@ -748,7 +748,6 @@ mod tests {
         use debrief_dump::model::{Document, SymbolStatus};
         use std::sync::atomic::Ordering;
         use std::sync::Mutex;
-        use tauri::Listener;
 
         let app = test_app(None);
         let told: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
@@ -854,18 +853,14 @@ mod tests {
         assert_eq!(told.lock().unwrap().len(), before);
     }
 
-    fn ipc(
-        w: &tauri::WebviewWindow<tauri::test::MockRuntime>,
-        cmd: &str,
-        body: serde_json::Value,
-    ) -> Result<serde_json::Value, serde_json::Value> {
+    fn ipc(w: &crate::test_window::TestWindow, cmd: &str, body: serde_json::Value) -> Result<serde_json::Value, serde_json::Value> {
         crate::tools::tests::ipc(w, cmd, body)
     }
 
     /// `dumps_open` over the IPC path: the command returns its job at once (checked); the job's value or how it failed.
-    fn open_dump(app: &App, w: &tauri::WebviewWindow<tauri::test::MockRuntime>, path: &str) -> Result<serde_json::Value, String> {
+    fn open_dump(app: &App, w: &crate::test_window::TestWindow, path: &str) -> Result<serde_json::Value, String> {
         // No job starts until it returned: a command that waited for its job would never return (no wall-clock bound).
-        let jobs = tauri::Manager::state::<crate::jobs::Jobs>(app).inner().clone();
+        let jobs = app.state::<crate::jobs::Jobs>().clone();
         jobs.hold_starts(true);
         let (tx, rx) = std::sync::mpsc::channel();
         let (w2, body) = (w.clone(), serde_json::json!({ "path": path }));

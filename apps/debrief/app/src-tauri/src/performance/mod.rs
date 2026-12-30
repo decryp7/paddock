@@ -148,9 +148,7 @@ impl PerformanceSettings {
 
 /// Memory warnings and stops go to the notification centre from now on (called once it is managed).
 pub fn attach_notifications(app: &App) {
-    let Some(state) = app.try_state::<crate::app_state::AppState>() else {
-        return;
-    };
+    let state = app.state::<crate::app_state::AppState>();
     let handle = app.clone();
     state.performance.hub.attach(Box::new(move |notice| {
         crate::notification_centre::post(&handle, None, notice, None);

@@ -58,7 +58,7 @@ pub fn forget_window(app: &App, label: &str) {
 /// The registry key of a window: its label within its app (apps of one process, as in tests, share the labels, and a
 /// window closing in one must not cancel the search of the same-named window of another).
 fn key(app: &App, label: &str) -> String {
-    let app_id = app.try_state::<crate::windows::Windows>().map_or(0, |w| &*w as *const _ as usize);
+    let app_id = std::ptr::from_ref(app.state::<crate::windows::Windows>()) as usize;
     format!("{app_id:x}/{label}")
 }
 

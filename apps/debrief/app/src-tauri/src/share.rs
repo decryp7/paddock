@@ -41,7 +41,7 @@ static BUNDLES_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// The folder of extracted bundles below the local (not roaming) data folder, or the message that opening bundles is
 /// unavailable.
-pub(crate) fn bundles_under(local: tauri::Result<PathBuf>) -> Result<PathBuf, String> {
+pub(crate) fn bundles_under(local: Result<PathBuf, crate::app_dirs::NoFolder>) -> Result<PathBuf, String> {
     crate::app_dirs::require_data(local, "Opening bundles").map(|d| d.join("bundles"))
 }
 
@@ -49,7 +49,7 @@ pub(crate) fn bundles_under(local: tauri::Result<PathBuf>) -> Result<PathBuf, St
 const STALE_BUNDLE_AGE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 /// Resolves the folder of extracted bundles; `None` without a local folder.
-fn resolve_bundles_root(local: tauri::Result<PathBuf>) -> Option<PathBuf> {
+fn resolve_bundles_root(local: Result<PathBuf, crate::app_dirs::NoFolder>) -> Option<PathBuf> {
     match bundles_under(local) {
         Ok(root) => Some(root),
         Err(message) => {
@@ -132,8 +132,8 @@ fn touch_folder_under(root: &Path, path: &Path, now: std::time::SystemTime) -> s
 
 /// The start-up work on the folder of extracted bundles: asks what the saved sessions need and starts the sweep of the rest
 /// ([`start_bundle_sweep`]). When that is not known, nothing is swept at this start. Returns the sweep thread, when one was started.
-fn prepare_bundles(root: &Path, life: Option<&crate::lifecycle::Lifecycle>, main_instance: bool) -> Option<std::thread::JoinHandle<usize>> {
-    match crate::lifecycle::needed_sources(life) {
+fn prepare_bundles(root: &Path, life: &crate::lifecycle::Lifecycle, main_instance: bool) -> Option<std::thread::JoinHandle<usize>> {
+    match life.session_sources() {
         Ok(needed) => start_bundle_sweep(root, &needed, main_instance),
         Err(unread) => {
             unread.log_kept_at_start("old bundle folder");
@@ -146,11 +146,9 @@ fn prepare_bundles(root: &Path, life: Option<&crate::lifecycle::Lifecycle>, main
 /// prepares it ([`prepare_bundles`]).
 pub(crate) fn init_bundles_root(app: &App) {
     #[cfg(not(test))]
-    use tauri::Manager as _;
-    #[cfg(not(test))]
     if let Some(root) = resolve_bundles_root(crate::app_dirs::webview_data(app)) {
-        let main_instance = app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0);
-        prepare_bundles(&root, app.try_state::<crate::lifecycle::Lifecycle>().as_deref(), main_instance);
+        let main_instance = app.state::<crate::instance::SingleInstance>().0;
+        prepare_bundles(&root, app.state(), main_instance);
         let _ = BUNDLES_ROOT.set(root);
     }
     #[cfg(test)]
@@ -596,7 +594,7 @@ mod tests {
             crate::app_dirs::set_folder_mtime(&root.path().join(name), old).unwrap();
         }
         let life = life_with_a_session_naming(data.path(), &root.path().join("named").join("logs"));
-        let handle = prepare_bundles(root.path(), Some(&life), true).expect("main instance sweeps");
+        let handle = prepare_bundles(root.path(), &life, true).expect("main instance sweeps");
         assert_eq!(handle.join().unwrap(), 1);
         assert!(root.path().join("named").exists(), "named by a saved session: kept");
         assert!(!root.path().join("unnamed").exists(), "named by nobody: removed");
@@ -611,13 +609,7 @@ mod tests {
         let saved = SessionStore::new(data.path().to_path_buf()).save("main", &project).unwrap();
         std::fs::write(saved, "{ not json").unwrap();
         let life = Lifecycle::begin(Some(data.path().to_path_buf()), false);
-        assert!(prepare_bundles(root.path(), Some(&life), true).is_none());
-    }
-
-    #[test]
-    fn nothing_is_swept_without_a_lifecycle() {
-        let root = tempfile::tempdir().unwrap();
-        assert!(prepare_bundles(root.path(), None, true).is_none());
+        assert!(prepare_bundles(root.path(), &life, true).is_none());
     }
 
     #[cfg(unix)]
@@ -632,7 +624,7 @@ mod tests {
         }
         let data = tempfile::tempdir().unwrap();
         let life = life_with_a_session_naming(data.path(), &named.join("a.log"));
-        assert!(prepare_bundles(root.path(), Some(&life), true).is_none());
+        assert!(prepare_bundles(root.path(), &life, true).is_none());
     }
 
     /// An entry of an archive in the bundle: no file has that name.
@@ -660,11 +652,11 @@ mod tests {
     #[test]
     fn without_a_data_folder_bundles_cannot_be_opened() {
         assert_eq!(
-            resolve_bundles_root(Err(tauri::Error::WindowNotFound)),
+            resolve_bundles_root(Err(crate::app_dirs::NoFolder)),
             None,
             "start-up: no folder, no bundles"
         );
-        let m = bundles_under(Err(tauri::Error::WindowNotFound)).unwrap_err();
+        let m = bundles_under(Err(crate::app_dirs::NoFolder)).unwrap_err();
         assert!(m.starts_with("Opening bundles is unavailable"), "{m}");
         assert!(m.contains("user profile folder could not be found"), "{m}");
         assert_eq!(

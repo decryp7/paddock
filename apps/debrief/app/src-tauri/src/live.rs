@@ -226,12 +226,8 @@ pub(crate) fn emit_report(app: &App, label: &str, report: &TailReport) {
     };
     // Window getters wait for the main thread: they run there, never on this worker.
     let label = label.to_string();
-    crate::ui_dispatch::run(app, move |app| {
-        let seen = app
-            .get_window(&label)
-            .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
-        notify(app, NotificationKind::LiveAlert, seen, "Debrief live alert", &body);
-    });
+    let seen = app.desk().look(&label).is_some_and(|w| w.visible && !w.minimized);
+    notify(app, NotificationKind::LiveAlert, seen, "Debrief live alert", &body);
 }
 
 /// A live alert as a notification-centre message: repeats of the same kind on the same instance (or rule)
@@ -280,9 +276,8 @@ pub(crate) fn set(app: &App, state: &Arc<WindowState>, enabled: bool, options: L
     let previous = state.live.lock().take();
     drop(previous);
     if !enabled {
-        if let Some(tasks) = app.try_state::<BackgroundTasks>() {
-            tasks.remove(&task_id(&label));
-        }
+        let tasks = app.state::<BackgroundTasks>();
+        tasks.remove(&task_id(&label));
         return Ok(0);
     }
     let options = options.resolved();
@@ -341,12 +336,8 @@ pub(crate) fn set(app: &App, state: &Arc<WindowState>, enabled: bool, options: L
 
 /// Lists the window's live tail as background work that the tray can stop.
 fn register_task(app: &App, label: &str) {
-    let Some(tasks) = app.try_state::<BackgroundTasks>() else { return };
-    let title = app
-        .try_state::<Windows>()
-        .and_then(|w| w.get(label))
-        .map(|w| w.title())
-        .unwrap_or_default();
+    let tasks = app.state::<BackgroundTasks>();
+    let title = app.state::<Windows>().get(label).map(|w| w.title()).unwrap_or_default();
     let spec = TaskSpec {
         id: task_id(label),
         label: if title.is_empty() {
@@ -370,7 +361,7 @@ fn register_task(app: &App, label: &str) {
 
 /// Stops a window's live tail from outside its UI and tells the window.
 pub(crate) fn stop(app: &App, label: &str) {
-    if let Some(state) = app.try_state::<Windows>().and_then(|w| w.get(label)) {
+    if let Some(state) = app.state::<Windows>().get(label) {
         *state.live.lock() = None;
         log::info!("Live tail stopped from the tray");
     }
@@ -623,7 +614,6 @@ mod tests {
     use crate::test_support::{block, main_window, test_app, window, TempDir};
     use crate::workspace_commands::{open_paths, set_live, workspace_summary};
     use std::sync::Mutex as StdMutex;
-    use tauri::Listener;
 
     /// An app whose `label` window has `dir` opened.
     fn opened(app: &App, label: &str, dir: &Path) -> CurrentWindow {

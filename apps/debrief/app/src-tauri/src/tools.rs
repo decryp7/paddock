@@ -13,7 +13,7 @@
 use crate::app::App;
 use crate::background::{BackgroundTasks, TaskKind, TaskSpec};
 use crate::windows::CurrentWindow;
-use crate::{AppState, CmdResult, State};
+use crate::{AppState, CmdResult};
 use debrief_core::plugin::tools::{TaskSink, ToolCtx, ToolEntry, ToolError, ToolHost, ToolTask, MAX_ID_LEN};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -49,8 +49,8 @@ impl ShellTasks {
         ToolCtx::new(data_dir, Arc::new(sink))
     }
 
-    fn tasks(&self) -> Option<&BackgroundTasks> {
-        self.app.try_state::<BackgroundTasks>()
+    fn tasks(&self) -> &BackgroundTasks {
+        self.app.state::<BackgroundTasks>()
     }
 }
 
@@ -82,15 +82,8 @@ impl ShellTasks {
 
     /// Lists a collection as a collection job, or stops it when another of the same kind runs.
     fn track_collection(&self, tool: &str, task: &ToolTask) {
-        let Some(jobs) = self.app.try_state::<crate::jobs::Jobs>() else {
-            return;
-        };
-        if self.app.try_state::<CollectionJobs>().is_none() {
-            self.app.manage(CollectionJobs::default());
-        }
-        let Some(registry) = self.app.try_state::<CollectionJobs>() else {
-            return;
-        };
+        let jobs = self.app.state::<crate::jobs::Jobs>();
+        let registry = self.app.state::<CollectionJobs>();
         if task.kind != CAPTURE_HINT && registry.lock().values().any(|(_, _, hint)| *hint == task.kind) {
             log::warn!(Tool = tool; "A second collection was stopped: one of each kind runs at a time");
             let (sink, tool, id) = (self.clone(), tool.to_string(), task.id.clone());
@@ -153,7 +146,7 @@ impl TaskSink for ShellTasks {
         if !is_service(&task.kind) {
             return self.track_collection(tool, task);
         }
-        let Some(tasks) = self.tasks() else { return };
+        let tasks = self.tasks();
         let stop: Option<crate::background::StopFn> = task.stoppable.then(|| {
             let (sink, tool, id) = (self.clone(), tool.to_string(), task.id.clone());
             let stop: crate::background::StopFn = Arc::new(move || {
@@ -174,34 +167,25 @@ impl TaskSink for ShellTasks {
     }
 
     fn progress(&self, _tool: &str, task: &str, fraction: Option<f32>) {
-        let job = self
-            .app
-            .try_state::<CollectionJobs>()
-            .and_then(|r| r.lock().get(task).map(|(id, _, _)| *id));
-        match (job, self.app.try_state::<crate::jobs::Jobs>()) {
-            (Some(id), Some(jobs)) => jobs.report(
+        let job = self.app.state::<CollectionJobs>().lock().get(task).map(|(id, _, _)| *id);
+        match job {
+            Some(id) => self.app.state::<crate::jobs::Jobs>().report(
                 id,
                 crate::jobs::JobProgress {
                     fraction,
                     ..Default::default()
                 },
             ),
-            _ => {
-                if let Some(tasks) = self.tasks() {
-                    tasks.set_progress(task, fraction);
-                }
-            }
+            None => self.tasks().set_progress(task, fraction),
         }
     }
 
     fn finished(&self, _tool: &str, task: &str) {
-        if let Some((_, done, _)) = self.app.try_state::<CollectionJobs>().and_then(|r| r.lock().remove(task)) {
+        if let Some((_, done, _)) = self.app.state::<CollectionJobs>().lock().remove(task) {
             let _ = done.send(());
             return;
         }
-        if let Some(tasks) = self.tasks() {
-            tasks.remove(task);
-        }
+        self.tasks().remove(task);
     }
 }
 
@@ -366,9 +350,7 @@ pub async fn tool_task_job(app: App, task: String) -> CmdResult<Option<u64>> {
     if task.len() > MAX_ID_LEN {
         return Err(crate::CmdError::invalid("task ids are at most 64 characters").field("task"));
     }
-    Ok(app
-        .try_state::<CollectionJobs>()
-        .and_then(|r| r.lock().get(&task).map(|(id, _, _)| id.0)))
+    Ok(app.state::<CollectionJobs>().lock().get(&task).map(|(id, _, _)| id.0))
 }
 
 #[cfg(test)]
@@ -382,53 +364,16 @@ pub(crate) mod tests {
     use crate::test_support::{test_app_with_commands, window};
     use serde_json::json;
 
-    /// Invokes a command through the real IPC path; `Err` carries the rejection.
-    pub fn ipc(w: &tauri::WebviewWindow<MockRuntime>, cmd: &str, body: Value) -> Result<Value, Value> {
-        use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
-        use tauri::test::{get_ipc_response, INVOKE_KEY};
-        use tauri::webview::InvokeRequest;
-        let res = get_ipc_response(
-            w,
-            InvokeRequest {
-                cmd: cmd.into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                url: crate::test_support::ipc_url(),
-                body: InvokeBody::Json(body),
-                headers: Default::default(),
-                invoke_key: INVOKE_KEY.to_string(),
-            },
-        );
-        let reply = res.map(|body| match body {
-            InvokeResponseBody::Json(s) => serde_json::from_str::<Value>(&s).unwrap(),
-            InvokeResponseBody::Raw(_) => Value::Null,
-        });
-        crate::test_support::settle(w, cmd, reply)
+    /// Asks for a command by its name, as the old page did; `Err` carries the rejection.
+    pub fn ipc(w: &crate::test_window::TestWindow, cmd: &str, body: Value) -> Result<Value, Value> {
+        let reply = crate::ask::ask(&w.app, &w.label, cmd, body, None);
+        crate::test_support::settle(&w.app, cmd, reply)
     }
 
-    /// Like [`ipc`], with the UI's operation id in the IPC header.
-    pub fn ipc_op(w: &tauri::WebviewWindow<MockRuntime>, cmd: &str, body: Value, op: &str) -> Result<Value, Value> {
-        use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
-        use tauri::test::{get_ipc_response, INVOKE_KEY};
-        let mut headers = tauri::http::HeaderMap::new();
-        headers.insert(crate::activity::OP_HEADER, op.parse().unwrap());
-        let res = get_ipc_response(
-            w,
-            tauri::webview::InvokeRequest {
-                cmd: cmd.into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                url: crate::test_support::ipc_url(),
-                body: InvokeBody::Json(body),
-                headers,
-                invoke_key: INVOKE_KEY.to_string(),
-            },
-        );
-        let reply = res.map(|body| match body {
-            InvokeResponseBody::Json(s) => serde_json::from_str::<Value>(&s).unwrap(),
-            InvokeResponseBody::Raw(_) => Value::Null,
-        });
-        crate::test_support::settle(w, cmd, reply)
+    /// Like [`ipc`], with the id of the person's operation.
+    pub fn ipc_op(w: &crate::test_window::TestWindow, cmd: &str, body: Value, op: &str) -> Result<Value, Value> {
+        let reply = crate::ask::ask(&w.app, &w.label, cmd, body, Some(op));
+        crate::test_support::settle(&w.app, cmd, reply)
     }
 
     /// The domain events captured since `test_capture` (needs its guard held).
@@ -623,7 +568,7 @@ pub(crate) mod tests {
     }
 
     /// `tool_invoke` for `tool`'s `op`.
-    fn call(w: &tauri::WebviewWindow<MockRuntime>, tool: &str, op: &str, args: Value) -> Result<Value, Value> {
+    fn call(w: &crate::test_window::TestWindow, tool: &str, op: &str, args: Value) -> Result<Value, Value> {
         ipc(w, "tool_invoke", json!({ "tool": tool, "op": op, "args": args }))
     }
 
@@ -816,7 +761,6 @@ pub(crate) mod tests {
         assert_eq!(e["code"], "invalid", "{e}");
         let e = ipc(&main, "tool_task_job", json!({ "task": "x".repeat(65) })).unwrap_err();
         assert_eq!(e["code"], "invalid", "{e}");
-        assert_eq!(crate::commands::kind_of("tool_poll"), crate::commands::Kind::Quiet);
     }
 
     #[test]

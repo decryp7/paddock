@@ -1,17 +1,16 @@
-//! The jobs commands through the real IPC path (`tauri::test`), with the test app's manual clock: the
+//! The jobs commands by their names, with the test app's manual clock: the
 //! pane's list and events, the tray mirror, Cancel, Retry, View (results, revealing files), the history
 //! saved with the project, window ownership, and messages for finished jobs.
 
 use super::*;
 use crate::app::App;
-use crate::test_support::{samples, test_app_with_commands, window, TempDir, TestClock};
+use crate::test_support::{samples, test_app_with_commands, window, TempDir};
 use crate::tools::tests::ipc;
 use serde_json::json;
 use std::sync::mpsc;
-use tauri::Listener;
 
 fn clock(app: &App) -> Arc<ManualClock> {
-    app.state::<TestClock>().0.clone()
+    app.clock().clone()
 }
 
 fn jobs(app: &App) -> Jobs {
@@ -60,7 +59,7 @@ fn gated_spec(app: &App, spec: JobSpec) -> (JobId, Release) {
     (id, tx)
 }
 
-fn listed(main: &tauri::WebviewWindow<MockRuntime>) -> Vec<Value> {
+fn listed(main: &crate::test_window::TestWindow) -> Vec<Value> {
     ipc(main, "jobs_list", json!({})).unwrap()["jobs"].as_array().unwrap().clone()
 }
 
@@ -520,23 +519,6 @@ fn analyses_and_queries_are_analysis_jobs() {
     );
 }
 
-#[test]
-fn without_the_service_work_runs_directly_and_errors_convert() {
-    let app = crate::test_support::mock_app(tauri::test::mock_builder());
-    let v: Result<u8, String> =
-        crate::runtime::block_on(run(app.handle(), JobSpec::new(JobKind::Export, "x"), Controls::default(), |_| {
-            Ok(Done::new(4))
-        }));
-    assert_eq!(v, Ok(4));
-    let none = spawn(app.handle(), JobSpec::new(JobKind::Export, "x"), Controls::default(), |_| {
-        Ok::<_, String>(Done::new(()))
-    });
-    assert!(none.is_err());
-    forget_window(app.handle(), "main");
-    shutdown(app.handle());
-    assert_eq!(job_title(JobKind::Ai, JobState::Interrupted, "t"), "Interrupted: t");
-}
-
 /// Listing jobs as background tasks notifies the tray and the windows; that must never happen while the
 /// mirror's own lock is held (the tray's getters wait for the main thread, which may want the lock).
 #[test]
@@ -590,7 +572,7 @@ fn job_events_are_versioned_deltas() {
     )
     .unwrap();
     // Jobs show once they ran a moment.
-    app.state::<TestClock>().0.advance(60_000);
+    app.clock().advance(60_000);
     let running = jobs.snapshot(Some("main"));
     let d = delta(Some(&empty), &running, 2).unwrap();
     assert_eq!((d.order.len(), d.changed.len()), (1, 1));

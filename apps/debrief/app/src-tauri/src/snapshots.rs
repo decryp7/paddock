@@ -662,12 +662,12 @@ pub struct SaveResult {
 
 pub async fn save_error_snapshot(
     app: App,
-    webview: tauri::Webview<R>,
+    window: crate::windows::CurrentWindow,
     image: String,
     mime: String,
     context: SnapshotContext,
 ) -> CmdResult<SaveResult> {
-    save_snapshot(&app, webview.label(), image, mime, context)
+    save_snapshot(&app, window.label(), image, mime, context)
 }
 
 /// `save_error_snapshot` for the window `label`: the snapshot records that window's latest activity.
@@ -692,10 +692,9 @@ pub(crate) fn save_snapshot(app: &App, label: &str, image: String, mime: String,
 
 /// Tells every window's plugins that a snapshot was saved (`debrief_core::events::SnapshotTaken`).
 fn publish_snapshot_taken(app: &App, id: &str) {
-    if let Some(windows) = app.try_state::<crate::windows::Windows>() {
-        for w in windows.all() {
-            w.publish(debrief_core::events::SnapshotTaken { id: id.to_string() });
-        }
+    let windows = app.state::<crate::windows::Windows>();
+    for w in windows.all() {
+        w.publish(debrief_core::events::SnapshotTaken { id: id.to_string() });
     }
 }
 
@@ -1238,8 +1237,6 @@ mod tests {
             .unwrap();
         publish_snapshot_taken(app.handle(), "snap-42");
         assert_eq!(paddock_testkit::recv("the snapshot event", &rx), "snap-42");
-        // Without window state (e.g. very early at startup) nothing happens.
-        publish_snapshot_taken(crate::test_support::mock_app(tauri::test::mock_builder()).handle(), "x");
     }
 
     #[test]

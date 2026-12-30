@@ -40,8 +40,8 @@ pub struct TurnBrowser {
 impl TurnBrowser {
     /// The browser parts for a turn of chat `chat` in window `owner`; `None` without the browser.
     pub fn begin(app: &App, owner: &str, chat: &str) -> Option<TurnBrowser> {
-        let hub = app.try_state::<BrowserState>()?.0.clone();
-        let approvals = app.try_state::<Arc<Approvals>>()?.inner().clone();
+        let hub = app.state::<BrowserState>().0.clone();
+        let approvals = app.state::<Arc<Approvals>>().clone();
         let settings = hub.settings();
         let control = hub.chat(owner, chat);
         control.begin_turn(settings.agent);

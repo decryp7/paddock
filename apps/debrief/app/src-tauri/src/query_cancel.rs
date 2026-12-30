@@ -8,6 +8,7 @@
 //! stays as it was for callers that need neither.
 
 use crate::app::App;
+use crate::app::Channel;
 use crate::jobs::{Controls, JobProgress};
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
@@ -18,7 +19,6 @@ use serde::Serialize;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tauri::ipc::Channel;
 
 /// How often progress is sent while a query runs.
 pub const PROGRESS_EVERY: Duration = Duration::from_millis(150);
@@ -170,18 +170,15 @@ mod tests {
     use crate::test_support::{block, main_window, samples, test_app};
     use debrief_core::query::Query;
     use serde_json::{json, Value};
-    use tauri::ipc::InvokeResponseBody;
 
     fn recorder(on: impl Fn(&Value) + Send + Sync + 'static) -> (Channel<QueryStreamEvent>, Arc<StdMutex<Vec<Value>>>) {
         let seen = Arc::new(StdMutex::new(Vec::new()));
         let sink = seen.clone();
-        let channel = Channel::new(move |body| {
-            if let InvokeResponseBody::Json(text) = body {
-                let v: Value = serde_json::from_str(&text).unwrap();
-                on(&v);
-                sink.lock().unwrap().push(v);
-            }
-            Ok(())
+        let channel = Channel::new(move |piece: QueryStreamEvent| {
+            let v = serde_json::to_value(piece).unwrap();
+            on(&v);
+            sink.lock().unwrap().push(v);
+            true
         });
         (channel, seen)
     }

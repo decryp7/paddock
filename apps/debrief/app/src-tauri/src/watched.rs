@@ -136,9 +136,8 @@ fn sync_poller(app: &App, win: &CurrentWindow) {
     let label = win.label().to_string();
     if !slot.any_enabled() {
         slot.stop();
-        if let Some(tasks) = tauri::Manager::try_state::<BackgroundTasks>(app) {
-            tasks.remove(&task_id(&label));
-        }
+        let tasks = app.state::<BackgroundTasks>();
+        tasks.remove(&task_id(&label));
         return;
     }
     let mut running = crate::sync::lock(&slot.running);
@@ -148,22 +147,21 @@ fn sync_poller(app: &App, win: &CurrentWindow) {
     let stop = Arc::new(AtomicBool::new(false));
     *running = Some(stop.clone());
     drop(running);
-    if let Some(tasks) = tauri::Manager::try_state::<BackgroundTasks>(app) {
-        let flag = stop.clone();
-        let _ = tasks.register(
-            TaskSpec {
-                id: task_id(&label),
-                label: "Watching folders for new files".into(),
-                kind: TaskKind::Other,
-                window: Some(label.clone()),
-            },
-            Some(Arc::new(move || {
-                flag.store(true, Ordering::Relaxed);
-                Ok(())
-            })),
-        );
-    }
-    request_notification_permission(app);
+    let tasks = app.state::<BackgroundTasks>();
+    let flag = stop.clone();
+    let _ = tasks.register(
+        TaskSpec {
+            id: task_id(&label),
+            label: "Watching folders for new files".into(),
+            kind: TaskKind::Other,
+            window: Some(label.clone()),
+        },
+        Some(Arc::new(move || {
+            flag.store(true, Ordering::Relaxed);
+            Ok(())
+        })),
+    );
+    app.desk().ask_to_notify();
     let app = app.clone();
     let spawned = std::thread::Builder::new()
         .name("debrief-watch-folders".into())
@@ -172,25 +170,6 @@ fn sync_poller(app: &App, win: &CurrentWindow) {
         log::warn!("could not start the folder watcher: {e}");
     }
 }
-
-/// Asks the OS once for permission to show notifications, so a known issue found while the window is in the
-/// background can reach the user (a refusal only means the notification centre is used).
-#[cfg(not(test))]
-fn request_notification_permission(app: &App) {
-    use tauri_plugin_notification::{NotificationExt, PermissionState};
-    let n = app.notification();
-    if matches!(
-        n.permission_state(),
-        Ok(PermissionState::Prompt) | Ok(PermissionState::PromptWithRationale)
-    ) {
-        if let Err(e) = n.request_permission() {
-            log::warn!("notification permission was not requested: {e}");
-        }
-    }
-}
-
-#[cfg(test)]
-fn request_notification_permission(_app: &App) {}
 
 /// The poller: every [`POLL`], scan each enabled folder, import what settled, announce new known issues.
 fn poll(app: App, label: String, stop: Arc<AtomicBool>) {
@@ -212,9 +191,8 @@ fn poll(app: App, label: String, stop: Arc<AtomicBool>) {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    if let Some(tasks) = tauri::Manager::try_state::<BackgroundTasks>(&app) {
-        tasks.remove(&task_id(&label));
-    }
+    let tasks = app.state::<BackgroundTasks>();
+    tasks.remove(&task_id(&label));
 }
 
 /// One scan of one folder.
@@ -377,12 +355,7 @@ pub async fn remove_watched_folder(app: App, state: CurrentWindow, path: String)
 }
 
 /// Pauses or resumes watching a folder.
-pub(crate) async fn set_watched_folder_enabled(
-    app: App,
-    state: CurrentWindow,
-    path: String,
-    enabled: bool,
-) -> CmdResult<Vec<WatchedFolderInfo>> {
+pub async fn set_watched_folder_enabled(app: App, state: CurrentWindow, path: String, enabled: bool) -> CmdResult<Vec<WatchedFolderInfo>> {
     state.watched.set_enabled(Path::new(&path), enabled);
     sync_poller(&app, &state);
     Ok(state.watched.infos())

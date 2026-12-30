@@ -263,7 +263,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("no {kind} source"))["id"]
                 .clone()
         };
-        let open = |w: &tauri::WebviewWindow<tauri::test::MockRuntime>, body| ipc(w, "open_source_file", json!({ "request": body }));
+        let open = |w: &crate::test_window::TestWindow, body| ipc(w, "open_source_file", json!({ "request": body }));
         let err = |r: Result<serde_json::Value, serde_json::Value>| r.unwrap_err()["message"].as_str().unwrap_or_default().to_string();
 
         let text = by_kind("text");

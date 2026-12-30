@@ -68,7 +68,7 @@ fn installed_exe(root: &Path) -> Option<PathBuf> {
 
 /// Points the renderers at the configured path and the installed Chromium. Call after settings or installs change.
 pub fn refresh_sources(app: &App, hub: &BrowserHub) {
-    let Some(r) = app.try_state::<Arc<Renderers>>() else { return };
+    let r = app.state::<Arc<Renderers>>();
     r.set_configured(hub.settings().browser_path);
     r.set_installed(root(app).and_then(|d| installed_exe(&d)));
 }
@@ -88,8 +88,8 @@ pub struct RuntimeStatus {
 }
 
 pub fn status(app: &App) -> RuntimeStatus {
-    let hub = app.try_state::<super::BrowserState>().map(|h| h.0.clone());
-    let configured = hub.and_then(|h| h.settings().browser_path).filter(|p| p.is_file());
+    let hub = &app.state::<super::BrowserState>().0;
+    let configured = hub.settings().browser_path.filter(|p| p.is_file());
     let root = root(app);
     let installed = root.as_deref().and_then(installed_exe);
     let (source, path) = if let Some(p) = configured {
@@ -242,9 +242,8 @@ fn install_body(
             }
         })?;
         log::info!(Version = v.as_str(); "Chromium installed");
-        if let Some(h) = app.try_state::<super::BrowserState>() {
-            refresh_sources(&app, &h.0);
-        }
+        let h = app.state::<super::BrowserState>();
+        refresh_sources(&app, &h.0);
         crate::health::hub::report_browser_available();
         Ok(Done::new(status(&app)))
     }
@@ -303,9 +302,8 @@ pub async fn browser_runtime_remove(app: App, _win: CurrentWindow) -> CmdResult<
         }
     };
     crate::error::lift(remove_installed(root(&app).as_deref(), stop).map_err(crate::err))?;
-    if let Some(h) = app.try_state::<super::BrowserState>() {
-        refresh_sources(&app, &h.0);
-    }
+    let h = app.state::<super::BrowserState>();
+    refresh_sources(&app, &h.0);
     Ok(status(&app))
 }
 

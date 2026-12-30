@@ -428,26 +428,8 @@ mod tests {
     use crate::test_support::{samples, test_app_with_commands, window, TempDir};
     use serde_json::{json, Value};
 
-    fn invoke(w: &tauri::WebviewWindow<MockRuntime>, cmd: &str, body: Value) -> Result<Value, Value> {
-        use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
-        use tauri::test::{get_ipc_response, INVOKE_KEY};
-        use tauri::webview::InvokeRequest;
-        get_ipc_response(
-            w,
-            InvokeRequest {
-                cmd: cmd.into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                url: crate::test_support::ipc_url(),
-                body: InvokeBody::Json(body),
-                headers: Default::default(),
-                invoke_key: INVOKE_KEY.to_string(),
-            },
-        )
-        .map(|r| match r {
-            InvokeResponseBody::Json(s) => serde_json::from_str::<Value>(&s).unwrap(),
-            InvokeResponseBody::Raw(_) => Value::Null,
-        })
+    fn invoke(w: &crate::test_window::TestWindow, cmd: &str, body: Value) -> Result<Value, Value> {
+        crate::ask::ask(&w.app, &w.label, cmd, body, None)
     }
 
     fn sample(name: &str) -> String {

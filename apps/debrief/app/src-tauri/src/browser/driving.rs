@@ -11,7 +11,7 @@ use crate::windows::CurrentWindow;
 use crate::CmdResult;
 
 fn hub(app: &App) -> Option<std::sync::Arc<BrowserHub>> {
-    app.try_state::<BrowserState>().map(|s| s.0.clone())
+    Some(app.state::<BrowserState>().0.clone())
 }
 
 /// Announces a change of who drives `owner`'s browser. Call after anything that may start or end the AI's driving;

@@ -57,8 +57,8 @@ pub fn chat_focus(ctx: &debrief_ai::chat::ChatContext) -> debrief_notes::context
 
 /// The project knowledge files of the window `label` for the AI (none when it is closed).
 pub fn project_of(app: &App, label: &str) -> Vec<KnowledgeFile> {
-    app.try_state::<crate::windows::Windows>()
-        .and_then(|w| w.get(label))
+    app.state::<crate::windows::Windows>()
+        .get(label)
         .map(|w| for_window(&w, &debrief_notes::context::Focus::default()))
         .unwrap_or_default()
 }

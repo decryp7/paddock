@@ -16,15 +16,11 @@ const MAX_INPUT_CHARS: usize = 2048;
 const MAX_ID_CHARS: usize = 64;
 
 fn hub(app: &App) -> CmdResult<Arc<BrowserHub>> {
-    app.try_state::<BrowserState>()
-        .map(|s| s.0.clone())
-        .ok_or_else(|| "the browser is not available in this build of Debrief".into())
+    Ok(app.state::<BrowserState>().0.clone())
 }
 
 fn approvals(app: &App) -> CmdResult<Arc<Approvals>> {
-    app.try_state::<Arc<Approvals>>()
-        .map(|s| s.inner().clone())
-        .ok_or_else(|| "the browser is not available in this build of Debrief".into())
+    Ok(app.state::<Arc<Approvals>>().clone())
 }
 
 /// A chat of the calling window (its id as the UI sent it, checked).
@@ -338,10 +334,8 @@ pub async fn browser_research_profile_clear(app: App, _win: CurrentWindow) -> Cm
 
 pub(super) async fn clear_research_profile(app: &App) -> CmdResult<super::sessions::ProfileStatus> {
     use crate::jobs::{JobKind, Jobs};
-    let running = app
-        .try_state::<Jobs>()
-        .is_some_and(|j| !j.find_active(|job| job.kind == JobKind::Research).is_empty());
-    if running {
+    let running = app.state::<Jobs>().find_active(|job| job.kind == JobKind::Research);
+    if !running.is_empty() {
         return Err("A research is running or waiting. Clear the research profile once it has finished.".into());
     }
     let renderers = super::renderers(app).ok_or("the browser is not available")?;

@@ -500,12 +500,12 @@ pub(crate) fn rebuild_spec(label: &str) -> JobSpec {
 /// Queues the window's rebuild job unless one is queued already (one that runs does not count: it may have read the
 /// catalogue before this request's change).
 pub fn schedule_rebuild(app: &App, label: &str) {
-    let Some(jobs) = app.try_state::<Jobs>() else { return };
+    let jobs = app.state::<Jobs>();
     let (job_app, label_owned) = (app.clone(), label.to_string());
     let queued = jobs.submit_keyed_work(rebuild_spec(label), crate::jobs::Controls::default(), move |ctx| {
         // Nobody waits for it: background priority (ADR 0024 section 1). The job has a thread of its own.
         debrief_core::threads::lower_priority();
-        let Some(win) = job_app.try_state::<Windows>().and_then(|w| w.get(&label_owned)) else {
+        let Some(win) = job_app.state::<Windows>().get(&label_owned) else {
             log::info!(Job = ctx.id.0, Outcome = "cancelled", WaitEnd = "window gone"; "Name table rebuild cancelled");
             return JobEnd::Cancelled;
         };
@@ -515,7 +515,7 @@ pub fn schedule_rebuild(app: &App, label: &str) {
             ctx.phase("Waiting for the catalogue", PhaseScale::Indeterminate, waits, 0);
             if ctx.is_cancelled() {
                 Some(Stop::Cancelled)
-            } else if job_app.try_state::<Windows>().and_then(|w| w.get(&label_owned)).is_none() {
+            } else if job_app.state::<Windows>().get(&label_owned).is_none() {
                 Some(Stop::WindowGone)
             } else {
                 None
@@ -555,7 +555,7 @@ pub fn schedule_rebuild(app: &App, label: &str) {
     });
     match queued {
         Ok(sub) if !sub.created => {
-            if let Some(win) = app.try_state::<Windows>().and_then(|w| w.get(label)) {
+            if let Some(win) = app.state::<Windows>().get(label) {
                 win.names.0.joined.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
         }

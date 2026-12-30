@@ -218,7 +218,6 @@ pub async fn export_redacted_copy(
 mod tests {
     use super::*;
     use debrief_core::redact::RedactRuleCfg;
-    use tauri::Manager as _;
 
     fn base() -> RedactCfg {
         RedactCfg {

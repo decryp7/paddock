@@ -4,7 +4,7 @@
 
 use crate::app::App;
 use crate::windows::CurrentWindow;
-use crate::{err, AppState, CmdResult, State};
+use crate::{err, AppState, CmdResult};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -124,7 +124,7 @@ pub async fn restart_elevated(
     reopen_session: bool,
 ) -> CmdResult<()> {
     let exe = std::env::current_exe().map_err(err)?;
-    let session = crate::lifecycle::session_to_reopen(&state, &lifecycle, reopen_session)?;
+    let session = crate::lifecycle::session_to_reopen(&state, lifecycle, reopen_session)?;
     let args = crate::lifecycle::relaunch_args(false, session.as_deref());
     // The elevated process must become the running instance, not hand over to this one.
     crate::instance::release(&app);

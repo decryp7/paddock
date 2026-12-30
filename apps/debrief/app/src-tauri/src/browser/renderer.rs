@@ -2,7 +2,7 @@
 //! started on demand. Research and the chat's browser modes read and drive its page through the `debrief_ai::browser`
 //! ports, with the same scripts as before (evaluated over the protocol, replies checked by a one-shot gate).
 //!
-//! Nothing here depends on Tauri, so it is tested (and live-tested) without an app. Indicators that the AI drives the
+//! Nothing here depends on the app, so it is tested (and live-tested) without an app. Indicators that the AI drives the
 //! page are all outside the page: Chrome's automation banner, the frame colour, the status chip (with Stop) and the
 //! research log. Nothing is ever injected into a page.
 //!

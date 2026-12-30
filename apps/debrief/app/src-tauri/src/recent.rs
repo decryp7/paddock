@@ -240,10 +240,6 @@ fn clean(mut lists: RecentLists) -> RecentLists {
 
 /// The app's lists (created on first use, read from the config folder).
 pub fn recents(manager: &App) -> &Recents {
-    if manager.try_state::<Recents>().is_none() {
-        let dir = crate::app_dirs::config(manager).ok();
-        manager.manage(Recents::load(dir.as_deref()));
-    }
     manager.state::<Recents>()
 }
 
@@ -251,7 +247,6 @@ pub fn recents(manager: &App) -> &Recents {
 fn changed(app: &App) {
     let lists = recents(app).list();
     let _ = app.emit(RECENT_EVENT, lists);
-    crate::tray::refresh(app);
 }
 
 /// Records files and folders opened in a window (they were granted).

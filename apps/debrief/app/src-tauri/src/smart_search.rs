@@ -39,13 +39,13 @@ fn finished(label: &str, id: Option<JobId>) {
 /// scan was cancelled (by the user or by a newer search of the window).
 pub async fn search_partial(app: App, state: CurrentWindow, query: Filter) -> CmdResult<Option<PartialMatches>> {
     let label = state.label().to_string();
-    let jobs = app.try_state::<crate::jobs::Jobs>().map(|j| j.inner().clone());
+    let jobs = app.state::<crate::jobs::Jobs>().clone();
     let mine = std::sync::Arc::new(Mutex::new(None));
     let announce = {
         let (label, mine) = (label.clone(), mine.clone());
         move |id: JobId| {
             *mine.lock().unwrap_or_else(|p| p.into_inner()) = Some(id);
-            if let (Some(previous), Some(jobs)) = (started(&label, id), jobs.as_ref()) {
+            if let Some(previous) = started(&label, id) {
                 // Already finished or gone: nothing to stop.
                 let _ = jobs.cancel(previous);
             }

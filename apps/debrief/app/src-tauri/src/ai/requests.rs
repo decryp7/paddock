@@ -544,8 +544,8 @@ pub(super) fn retry(app: &App, job: &jobs::model::Job) -> Result<Option<JobId>, 
         .ok_or("this AI request cannot be run again")?;
     let label = job.window().ok_or("this AI request has no window")?;
     let win = app
-        .try_state::<crate::windows::Windows>()
-        .and_then(|w| w.get(label))
+        .state::<crate::windows::Windows>()
+        .get(label)
         .ok_or("the window of this request is closed")?;
     let core = core(app).map_err(|e| e.message)?;
     core.provider().map_err(|e| e.message)?;
@@ -590,7 +590,7 @@ pub(crate) fn start_use_case(app: &App, win: &Arc<WindowState>, req: AiRequest) 
 /// Cancels the window's use cases, running and waiting (not its chat turns, which have their own Stop). Returns how many it
 /// cancelled now: a running job that is already stopping (an earlier Cancel, its work not ended yet) is not counted again.
 pub(super) fn cancel_use_cases(app: &App, window: &str) -> usize {
-    let Some(jobs) = app.try_state::<jobs::Jobs>() else { return 0 };
+    let jobs = app.state::<jobs::Jobs>();
     let ids = jobs.find_active(|j| {
         j.kind == JobKind::Ai
             && j.window() == Some(window)
@@ -604,7 +604,7 @@ pub(super) fn cancel_use_cases(app: &App, window: &str) -> usize {
 
 /// Cancels the chat's waiting turn, if any. True when one was waiting.
 pub(super) fn cancel_queued_turn(app: &App, window: &str, sid: &str) -> bool {
-    let Some(jobs) = app.try_state::<jobs::Jobs>() else { return false };
+    let jobs = app.state::<jobs::Jobs>();
     let ids = jobs.find_active(|j| {
         j.window() == Some(window)
             && j.state() == jobs::JobState::Queued

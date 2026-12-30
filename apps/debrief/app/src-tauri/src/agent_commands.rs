@@ -2,7 +2,7 @@
 //! and save `debrief-agent.toml` (validation is the agent library's), the
 //! editor's schema, the runs in the configured output folder, one run's
 //! manifest, and opening a run's folder in a new window. The logic is in
-//! plain functions over explicit folders so it is testable without Tauri;
+//! plain functions over explicit folders so it is testable without an app;
 //! the commands only resolve the app's default folders.
 
 use crate::app::App;

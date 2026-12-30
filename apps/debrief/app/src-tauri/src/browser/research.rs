@@ -93,14 +93,12 @@ impl PageDriver for ReadOnlyDriver {
 }
 
 fn hub_of(app: &App) -> Option<Arc<BrowserHub>> {
-    app.try_state::<super::BrowserState>().map(|s| s.0.clone())
+    Some(app.state::<super::BrowserState>().0.clone())
 }
 
 /// The research settings (Settings ▸ Web browser).
 pub fn settings(app: &App) -> ResearchSettings {
-    app.try_state::<super::BrowserState>()
-        .map(|s| s.0.settings().research)
-        .unwrap_or_default()
+    app.state::<super::BrowserState>().0.settings().research
 }
 
 /// The spec of a research job of `owner` (Retry runs it again).
@@ -124,10 +122,7 @@ fn spec(owner: &str, req: &ResearchRequest, session: Option<&str>) -> JobSpec {
 fn run_research(app: &App, owner: &str, req: &ResearchRequest, ctx: &JobCtx, cache: &ResearchCache) -> AiResult<(ResearchReport, Finish)> {
     let core = crate::ai::commands::core(app)?;
     let assistant = core.assistant(&crate::ai::knowledge::project_of(app, owner), ctx.cancel_flag())?;
-    let hub: Arc<BrowserHub> = app
-        .try_state::<super::BrowserState>()
-        .map(|s| s.0.clone())
-        .ok_or_else(|| AiCmdError::unavailable("the internal browser is not available"))?;
+    let hub: Arc<BrowserHub> = app.state::<super::BrowserState>().0.clone();
     let key = super::hub::research_key(ctx.id.0);
     let control = hub.chat(owner, &key);
     // Only the addresses research opens may load while it drives (agent rules with nothing else granted).
@@ -210,7 +205,7 @@ pub struct TurnResearcher {
     pub chat: String,
 }
 
-impl Researcher for TurnResearcher<R> {
+impl Researcher for TurnResearcher {
     fn settings(&self) -> ResearchSettings {
         settings(&self.app)
     }
@@ -221,10 +216,7 @@ impl Researcher for TurnResearcher<R> {
             query: query.to_string(),
             max_results,
         };
-        let jobs = self
-            .app
-            .try_state::<jobs::Jobs>()
-            .ok_or_else(|| debrief_ai::AiError::Engine("Debrief is not ready yet".into()))?;
+        let jobs = self.app.state::<jobs::Jobs>();
         let (app, owner, chat) = (self.app.clone(), self.owner.clone(), self.chat.clone());
         let r2 = req.clone();
         let handle = jobs
@@ -274,8 +266,8 @@ fn record_in_chat(
     };
     let mut s = crate::sync::lock(&turn.session);
     let cards: Vec<_> = report.results_page_card().into_iter().collect();
-    if let (Some(url), Some(hub)) = (&report.results_page, app.try_state::<super::BrowserState>()) {
-        hub.note_suggested(win.label(), &sid, url);
+    if let Some(url) = &report.results_page {
+        app.state::<super::BrowserState>().note_suggested(win.label(), &sid, url);
     }
     s.record_answer_with(
         &format!("Research: {question}"),
@@ -302,9 +294,8 @@ pub(crate) fn start(app: &App, win: &Arc<WindowState>, req: ResearchRequest, ses
     // the job ends when it next looks at its cancel flag.
     let (h, owner) = (app.clone(), win.label().to_string());
     let controls = Controls::cancel(move || {
-        if let Some(hub) = h.try_state::<super::BrowserState>() {
-            hub.stop_research(&owner);
-        }
+        let hub = h.state::<super::BrowserState>();
+        hub.stop_research(&owner);
         super::driving::refresh(&h, &owner);
     });
     jobs::spawn(app, spec, controls, move |ctx: &JobCtx| -> AiResult<Done<()>> {
@@ -557,8 +548,8 @@ pub(crate) fn retry(app: &App, job: &jobs::model::Job) -> Result<Option<JobId>, 
     let r = job.request.clone().unwrap_or_default();
     let label = job.window().ok_or("this research has no window")?;
     let win = app
-        .try_state::<crate::windows::Windows>()
-        .and_then(|w| w.get(label))
+        .state::<crate::windows::Windows>()
+        .get(label)
         .ok_or("the window of this research is closed")?;
     let question = r["question"].as_str().ok_or("this research cannot be run again")?;
     let query = r["query"].as_str().unwrap_or(question);

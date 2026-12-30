@@ -4,6 +4,7 @@
 //! its notes. The names and payloads are documented in app/src/app/core/api.types.ts.
 
 use crate::app::App;
+use crate::app::Channel;
 use crate::engine::with_store;
 use crate::jobs::{Controls, Done, JobKind, JobSpec, PhaseScale};
 use crate::query_cancel::QueryStreamEvent;
@@ -17,7 +18,6 @@ use debrief_core::ports::{
 use debrief_core::ql::{QlError, QueryControl};
 use debrief_notes::{Anchor, Note};
 use serde::Serialize;
-use tauri::ipc::Channel;
 
 pub async fn store_overview(state: CurrentWindow) -> CmdResult<StoreOverview> {
     with_store(&state, |s| s.store_overview()).await
@@ -37,9 +37,7 @@ pub async fn store_index(state: CurrentWindow) -> CmdResult<StoreIndex> {
 
 /// The window's queued and running jobs (and the app-wide ones), as the Memory section lists them.
 fn running_jobs(app: &App, window: &str) -> Vec<RunningJob> {
-    let Some(jobs) = app.try_state::<crate::jobs::Jobs>() else {
-        return Vec::new();
-    };
+    let jobs = app.state::<crate::jobs::Jobs>();
     jobs.find_active(|j| j.window().is_none_or(|w| w == window))
         .into_iter()
         .filter_map(|id| jobs.get(id))
@@ -55,11 +53,10 @@ pub async fn store_memory(app: App, state: CurrentWindow) -> CmdResult<StoreMemo
     let mut m = with_store(&state, |s| s.store_memory()).await?;
     m.running_jobs = running_jobs(&app, state.label());
     // The budgets the user chose in Settings ▸ Performance (ADR 0031), not the defaults the store knows.
-    if let Some(app_state) = app.try_state::<crate::app_state::AppState>() {
-        let s = app_state.performance.settings();
-        m.import_budget_bytes = u64::from(s.import_budget_mb) << 20;
-        m.query_budget_bytes = u64::from(s.query_budget_mb) << 20;
-    }
+    let app_state = app.state::<crate::app_state::AppState>();
+    let s = app_state.performance.settings();
+    m.import_budget_bytes = u64::from(s.import_budget_mb) << 20;
+    m.query_budget_bytes = u64::from(s.query_budget_mb) << 20;
     Ok(m)
 }
 
@@ -441,7 +438,6 @@ mod tests {
     use crate::test_support::{block, main_window, samples, test_app};
     use serde_json::Value;
     use std::sync::{Arc, Mutex};
-    use tauri::ipc::InvokeResponseBody;
 
     fn opened() -> App {
         let app = test_app(None);
@@ -465,11 +461,9 @@ mod tests {
     fn recorder() -> (Channel<QueryStreamEvent>, Arc<Mutex<Vec<Value>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = seen.clone();
-        let channel = Channel::new(move |body| {
-            if let InvokeResponseBody::Json(text) = body {
-                sink.lock().unwrap().push(serde_json::from_str(&text).unwrap());
-            }
-            Ok(())
+        let channel = Channel::new(move |piece: QueryStreamEvent| {
+            sink.lock().unwrap().push(serde_json::to_value(piece).unwrap());
+            true
         });
         (channel, seen)
     }

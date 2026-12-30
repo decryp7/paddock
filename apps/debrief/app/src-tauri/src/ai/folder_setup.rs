@@ -5,6 +5,7 @@
 //! Wire contract: `app/src/app/ai/folder-setup/folder-setup.types.ts`.
 
 use crate::app::App;
+use crate::app::Channel;
 use crate::jobs::{Controls, Done, JobKind, JobProgress, JobResult, JobSpec};
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
@@ -12,7 +13,6 @@ use debrief_core::survey::{self, ComposedProfile, Fragment, SurveyControl, Surve
 use serde_json::{json, Value};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
-use tauri::ipc::Channel;
 
 /// How often survey progress is sent.
 const PROGRESS_EVERY: Duration = Duration::from_millis(150);
@@ -119,14 +119,13 @@ mod tests {
     use crate::test_support::Now as _;
     use crate::test_support::{block, main_window, samples, test_app};
     use std::sync::Mutex;
-    use tauri::ipc::InvokeResponseBody;
 
     fn sink() -> (Channel<SurveyProgress>, std::sync::Arc<Mutex<usize>>) {
         let seen = std::sync::Arc::new(Mutex::new(0usize));
         let s = seen.clone();
-        let ch = Channel::new(move |_: InvokeResponseBody| {
+        let ch = Channel::new(move |_| {
             *s.lock().unwrap() += 1;
-            Ok(())
+            true
         });
         (ch, seen)
     }

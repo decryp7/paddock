@@ -8,7 +8,6 @@
 //! modification times and the compare options), so paging, filtering and
 //! folding do not re-read the files.
 
-use crate::app::App;
 use crate::paths::WindowGrants;
 use crate::windows::CurrentWindow;
 use crate::{err, CmdResult};
@@ -205,6 +204,7 @@ pub async fn export_config_diff(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::App;
     use crate::paths::{Access, GrantSource};
     use crate::test_support::{block, main_window, test_app, TempDir};
     use debrief_core::config::{ChangeKind, DiffView};
