@@ -426,17 +426,19 @@ fn modelled_commands() -> std::collections::BTreeSet<String> {
 /// The golden rows of a CI model's sources. Only the value of the conformance line's `--only` (every check Paddock runs, from
 /// conformance/paddock.ci.json) is written as `$ONLY`: that list has its own generator (`conformance-check-lists`), so adding a
 /// check changes no row here, while the rest of the line (`--app`, `--root`, `--strict`) stays literal and a change to it does.
-/// The rows are ci.yml's only, so the model is built from ci.yml alone (with every action and contract): walking the other workflows
+/// The rows are ci.yml's only, so the model is built from it and what it calls (with every action and contract): walking the other workflows
 /// was about 70% of each build and added no row (docs/benchmarks.md, 2026-11-24; `adding_a_check_...` keeps one full build as the
 /// control).
 fn rows_of(src: &crate::gates::ci::Sources) -> std::collections::BTreeSet<String> {
     rows_of_model(&crate::gates::ci::build(&ci_yml_only(src)), src)
 }
 
-/// The sources with ci.yml as their only workflow (it calls no reusable workflow).
+/// The sources with ci.yml and the workflows that it calls: without them the model says that they are not in the checkout.
 fn ci_yml_only(src: &crate::gates::ci::Sources) -> crate::gates::ci::Sources {
     let mut s = src.clone();
-    s.workflows.retain(|path, _| path == CI_YML);
+    let ci = src.workflows[CI_YML].to_string();
+    s.workflows
+        .retain(|path, _| path == CI_YML || ci.contains(&format!("    uses: ./{path}\n")));
     s
 }
 
