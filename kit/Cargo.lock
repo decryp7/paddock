@@ -8385,6 +8385,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "trial-docking"
+version = "0.1.0"
+dependencies = [
+ "jiff 0.2.46",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "paddock-kit",
+ "raw-window-handle",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "triomphe"
 version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"

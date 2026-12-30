@@ -2,7 +2,7 @@
 # the sample program. A workspace of its own, so that the jobs of the shared crates don't compile GPUI.
 [workspace]
 resolver = "3"
-members = ["paddock-desktop", "paddock-kit", "sample"]
+members = ["paddock-desktop", "paddock-kit", "sample", "trial-docking"]
 
 [workspace.package]
 version = "0.1.0"
