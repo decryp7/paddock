@@ -11,12 +11,14 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod check;
+pub mod exe;
 mod hashes;
 pub mod icon;
 pub mod linked;
 pub mod macos;
 pub mod manifest;
 pub mod stage;
+pub mod windows;
 
 pub use hashes::Hashes;
 pub use manifest::{Manifest, ManifestError};

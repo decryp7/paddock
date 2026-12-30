@@ -24,8 +24,12 @@
 //! least_system = "13.0"
 //! info = "macos/Info.plist"                     # more entries of the app's own
 //! launch_agents = ["macos/net.example.agent.plist"]
+//!
+//! [windows]                                     # without it there is no package for Windows
+//! icon = "icons/icon.ico"
 //! ```
 
+use crate::windows::Windows;
 use serde::Deserialize;
 
 /// The most that a `bundle.toml` may hold.
@@ -71,6 +75,8 @@ pub struct Manifest {
     pub file_types: Vec<FileType>,
     /// Only for macOS.
     pub macos: Macos,
+    /// Only for Windows.
+    pub windows: Option<Windows>,
 }
 
 /// The places in the system's lists that our apps use.
@@ -234,6 +240,9 @@ impl Manifest {
         inside("macos.icon", &self.macos.icon)?;
         for path in self.macos.info.iter().chain(&self.macos.launch_agents) {
             inside("macos", path)?;
+        }
+        if let Some(windows) = &self.windows {
+            windows.checked(&self.programs().collect::<Vec<_>>())?;
         }
         Ok(self)
     }

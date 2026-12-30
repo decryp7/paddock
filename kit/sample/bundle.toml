@@ -10,3 +10,6 @@ links = ["paddock-sample"]
 [macos]
 icon = "icons/icon.icns"
 least_system = "13.0"
+
+[windows]
+icon = "icons/icon.ico"

@@ -28,6 +28,8 @@ pub enum Fault {
     Linked,
     /// A program that doesn't start.
     Start,
+    /// A program of another version.
+    Version,
     /// A try build in the place of a release.
     Preview,
 }
