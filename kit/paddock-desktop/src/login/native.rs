@@ -103,24 +103,24 @@ fn program(exe: PathBuf, env: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use paddock_testkit::path::abs;
 
     #[test]
     fn an_appimage_is_started_by_its_file() {
-        let started = |exe: &str, dir: Option<&str>| {
+        let image = abs(["home", "a", "Sample.AppImage"]);
+        let mounted = abs(["tmp", ".mount_x"]);
+        let started = |exe: &PathBuf, dir: Option<OsString>| {
             let env = |name: &str| match name {
-                "APPDIR" => dir.map(OsString::from),
-                _ => Some("/home/a/Sample.AppImage".into()),
+                "APPDIR" => dir.clone(),
+                _ => Some(image.clone().into()),
             };
-            program(exe.into(), &env)
+            program(exe.clone(), &env)
         };
-        let mounted = Some("/tmp/.mount_x");
-        assert_eq!(
-            started("/tmp/.mount_x/usr/bin/sample", mounted),
-            PathBuf::from("/home/a/Sample.AppImage")
-        );
+        assert_eq!(started(&mounted.join("sample"), Some(mounted.clone().into())), image);
         // Another program's AppImage started this one.
-        for dir in [mounted, None, Some("")] {
-            assert_eq!(started("/usr/bin/sample", dir), PathBuf::from("/usr/bin/sample"));
+        let installed = abs(["usr", "bin", "sample"]);
+        for dir in [Some(mounted.into()), None, Some(OsString::new())] {
+            assert_eq!(started(&installed, dir), installed);
         }
     }
 }

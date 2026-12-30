@@ -67,6 +67,7 @@ fn a_file_is_written_where_the_person_wants_it(cx: &mut TestAppContext) {
     std::fs::write(&place, "a longer text from before").unwrap();
     // The old file itself is left as it was: a write that breaks off harms nothing.
     let old = folder.path().join("old");
+    // conformance: not-a-program — a text file of the test
     std::fs::hard_link(&place, &old).unwrap();
     let saved = app.save("new");
     app.choose(Some(&place));

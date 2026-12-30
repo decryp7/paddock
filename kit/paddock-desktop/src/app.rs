@@ -161,13 +161,11 @@ impl Program {
     }
 
     /// On macOS no argument says that this is the start at login: the system does, and only now, in the moment in which it starts the program.
+    #[cfg(target_os = "macos")]
     fn notice_login(mut self) -> Self {
-        #[cfg(target_os = "macos")]
-        {
-            let event = paddock_service::apple_event::open_event();
-            log::info!("{}", event.describe(self.open.hidden));
-            self.open.hidden = paddock_service::launch::launch_reason(self.open.hidden, event).is_some();
-        }
+        let event = paddock_service::apple_event::open_event();
+        log::info!("{}", event.describe(self.open.hidden));
+        self.open.hidden = paddock_service::launch::launch_reason(self.open.hidden, event).is_some();
         self
     }
 
@@ -310,6 +308,7 @@ pub fn run(
         let _ = tell.unbounded_send(urls);
     });
     app.run(move |cx| {
+        #[cfg(target_os = "macos")]
         let begun = begun.map(Program::notice_login);
         let system = system::real();
         cx.spawn(async move |cx| {
