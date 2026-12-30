@@ -5,7 +5,7 @@
 - Enforcing checks: none yet. `crates/coverage.toml` doesn't exist, and no check holds a single library. Roadmap entry 1212 builds both and carries
   this exception over into the register.
 
-`paddock-codesign` may stay below the floor of 90 %. 70 % of its lines are tested. The 76 lines that are missing call Apple's own tools,
-`codesign` and `security`; they run when an app is signed.
+`paddock-codesign` may stay below the floor of 90 %. It is measured on Linux, as every library. There the tests ran 70 % of its 76 lines (run
+14386), and one more test has come since. The other 20 seal an app or run Apple's `codesign`, which only a Mac has; the tests there run it.
 
 The exception holds for `paddock-codesign` only. Every other library keeps the floor.
