@@ -1,6 +1,6 @@
 use paddock_ci_config::jobs::{
-    APPS_PROJECT, Declared, JobModel, Leg, Legs, MatrixValues, PROJECT_OUTPUTS, Problem, model,
-    named_jobs, render, render_name, runner_jobs, tool_cache_actions, triggers,
+    APPS_PROJECT, Declared, JobModel, Leg, Legs, MatrixValues, PAGE_WORKFLOW, PROJECT_OUTPUTS,
+    Problem, model, named_jobs, render, render_name, runner_jobs, tool_cache_actions, triggers,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -204,11 +204,19 @@ fn an_optional_job_that_needs_every_other_one_belongs_to_the_run_and_to_no_proje
         };
         model(&text, &declared)
     };
-    let whole = of("    needs: [a, b]\n    continue-on-error: true\n").unwrap();
-    assert!(whole.job("last").unwrap().projects.is_empty());
+    let calls = format!("    uses: {PAGE_WORKFLOW}\n");
+    for says in ["    continue-on-error: true\n", &calls] {
+        let whole = of(&format!("    needs: [a, b]\n{says}")).unwrap();
+        let last = whole.job("last").unwrap();
+        assert!(
+            last.projects.is_empty() && last.reports && last.optional,
+            "{says}"
+        );
+    }
     for short in [
         "    needs: [a]\n    continue-on-error: true\n",
         "    needs: [a, b]\n",
+        "    needs: [a, b]\n    uses: ./.gitea/workflows/other.yml\n",
         "    continue-on-error: true\n",
     ] {
         let found = of(short).unwrap_err();

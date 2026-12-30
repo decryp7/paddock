@@ -73,7 +73,8 @@ pub struct Job {
     pub projects: BTreeSet<String>,
     /// Whether it only reports on the run as a whole ([`reports_on_the_run`]).
     pub reports: bool,
-    /// Whether the job is optional: `continue-on-error: true` on the job itself, so its failure never fails the run. An optional job
+    /// Whether the job is optional: its failure never fails the run, because `continue-on-error: true` stands on it or it calls
+    /// [`PAGE_WORKFLOW`]. An optional job
     /// need not wait for the plan job (it reads no plan output) and no scope line expects it, so a run in which it was skipped,
     /// cancelled or never scheduled is complete (ADR 0126, decision 6).
     pub optional: bool,
@@ -117,6 +118,10 @@ impl JobModel {
 
 /// The local action that writes a job's result record (user decision 172, 2026-11-29): the last step of every graded job.
 pub const RESULT_RECORD_ACTION: &str = "job-record";
+
+/// The workflow that makes a run's page. Its one job may fail and says so itself: Gitea 29 starts no workflow whose calling job says it.
+/// A job that calls it is therefore optional ([`Job::optional`]).
+pub const PAGE_WORKFLOW: &str = "./.gitea/workflows/run-page.yml";
 
 /// The local action that restores the dev tool; a step that uses it counts as the restore whatever [`Declared`] says.
 const TOOL_CACHE_ACTION: &str = "dev-tool-cache";
@@ -778,6 +783,7 @@ pub fn runner_jobs(workflow_text: &str) -> Result<Vec<RunnerJob>, Vec<Problem>> 
 /// Whether a job is optional ([`Job::optional`]).
 fn optional(body: &Node) -> bool {
     body.get_text("continue-on-error") == Some("true")
+        || body.get_text("uses") == Some(PAGE_WORKFLOW)
 }
 
 /// [`render`] of a raw `name:` template.
