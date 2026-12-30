@@ -1218,9 +1218,7 @@ jobs:
   # One leg per affected app and operating system (ADR 0014 §6): the app's CI contract (apps/<app>/paddock.ci.json) through
   # the shared app-gates action, only the halves the change reaches (rust, ui). Linux (the paddock-ci image) carries the
   # whole contract: prepare, checks, the Rust gates and the UI. An app that lists Windows or macOS in `os` also gets a host
-  # leg per OS with the Rust gates only, for the code that differs there (services, launch agents, Keychain). The shell demo
-  # (plan S18) and the workbench demo (X50 W8) are the first legs: their UI is ui/projects/<app> (tested by the ui
-  # jobs), built here because Tauri embeds it (tauri.conf.json frontendDist). A change to a shell crate or to the UI that
+  # leg per OS with the Rust gates only, for the code that differs there (services, launch agents, Keychain). A change to a shell crate or to the UI that
   # breaks an app fails here before a tag. No job builds an installer until the apps' GPUI versions (roadmap 1706).
   # Host legs: the same physical checkout path and a kept build folder every run (kept-clone, build-folder), the pinned
   # cargo-nextest (host-tools), nothing left behind (host-cleanup).

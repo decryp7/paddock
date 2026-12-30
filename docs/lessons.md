@@ -2144,8 +2144,8 @@ after the other under nextest's 60 s (25.6 s quiet), a Debrief test made 50 001 
 in CI), the crash model's CPU work slowed 9x under other jobs' load, and a VM lock test that failed partway left a detached
 `slot hold` that failed nine tests after it. Each fix on train 11 was right and by hand. **Rule:** a test's verdict depends on each
 step's progress, not on a sum of steps; independent cases run side by side (`paddock_testkit::both` / `run_cases`); a wait for
-several steps is `wait_progressing` (Rust) or `waitProgressing` (scripts/test-kit.mjs), which back off; every process a test
-starts goes through a `Reaper` (Rust `paddock_testkit_start`, Node `scripts/test-kit.mjs`), which ends detached grandchildren too;
+several steps is `wait_progressing` (`paddock_testkit`), which backs off; every process a test
+starts goes through a `Reaper` (`paddock_testkit_start`), which ends detached grandchildren too;
 a limit is tested with a small limit; a CPU-bound test gets a measured size class, not a raised default. C126 (ADR
 0103) lists the shapes, report-only. **Class: tests time out on the loaded Mac (ADR 0102 is the machine side).**
 
@@ -5679,8 +5679,7 @@ in runs 10837 and 10808 on the same runner. Both ways: `fetch` with libuv's one 
 `node:http` passes with the pool busy 19 s. A 10.5 s stall of the process fails the old "fails fast" check (10.9 s) and passes the new
 one. A stall of the event loop alone does not trip undici (it looks at the socket again after the I/O phase).
 
-**Rule:** a test request uses `httpGet` of `scripts/test-kit.mjs` (bounded by `HANG_GUARD_MS`, now 300 s, the value of Rust's
-`HANG_GUARD`, checked by a test), never `fetch` with its built-in clock; a "fails fast" test proves the path from the message (the exit
+**Rule** (for Node tests, whose kit went with them, roadmap 1706): a test request is bounded by the one hang guard, 300 s, never `fetch` with its built-in clock; a "fails fast" test proves the path from the message (the exit
 status, not "did not answer within"), never by how long it took. The same file had more races, found by 5 and then 20 local runs:
 a pid file read between its creation and its write (pid 0), a tree identified after its parent or a 300 ms timer had already ended
 it, and `allGone` deciding on a second sample of `ps` that disagreed with the first while the process exited (macOS stat `E`). A

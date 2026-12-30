@@ -108,6 +108,7 @@ job	conformance			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | aw
 job	conformance			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
 job	conformance			missing=0
 job	conformance			missing=1
+job	conformance			node --test scripts/*.test.mjs
 job	conformance			node conformance/bin/paddock-conformance.mjs --app paddock --root . --only $ONLY --strict C36
 job	conformance			npm ci --ignore-scripts -w conformance
 job	conformance			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"

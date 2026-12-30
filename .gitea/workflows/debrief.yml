@@ -1,4 +1,4 @@
-# Debrief's CI and release in the Paddock monorepo (ADR 0014, imported from decryp7/debrief's build.yml): every job runs in
+# Debrief's CI in the Paddock monorepo (ADR 0014, imported from decryp7/debrief's build.yml): every job runs in
 # apps/debrief. The plan job runs only when the change reaches Debrief (./dev plan: Debrief's own files, a shared
 # input, or a global one); Debrief is not a leg of ci.yml because its gates have grown into several jobs.
 #
@@ -57,8 +57,7 @@ env:
   # memory when linking the test binaries. The test profile inherits this from dev.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
-# A newer push or dispatch on the same branch supersedes the run still going; tags have their own ref,
-# so releases are never cancelled by later pushes.
+# A newer push or dispatch on the same branch supersedes the run still going.
 # The event is part of the group, so a push to main never cancels the nightly or a manual run of main.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -367,7 +366,6 @@ jobs:
       # The test still runs and its failure shows as a warning (exit 0), but a build that broke or no test run ends the step red (7)
       # or not measured (6): `./dev ci nextest-exit` turns nextest's exit code into that, so the step has no `continue-on-error` (rule
       # 113, user decision 288). D-0 fixes the catalogue's memory and makes it a gate.
-      # Debrief 1.2.0 does not ship while this step fails.
       - name: Memory budget
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.rust_test_filter == '' }}
         run: |
@@ -467,7 +465,7 @@ jobs:
         run: node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --snapshot "$RUNNER_TEMP/temp-leaks.json"
 
       # A since_run rerun narrowed to the failed tests passes their nextest filter (the plan job's rust_test_macos_filter).
-      # The macOS smoke script's own tests: here, on every main run, since the smoke job runs for a fix release only.
+      # The macOS smoke script's own tests: here, on every main run; the smoke job itself went with the installers (roadmap 1706).
       - name: macOS smoke script tests
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
         env:

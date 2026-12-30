@@ -367,6 +367,8 @@ every open origin branch), which replaces every citation and sets the rule field
     landing that touches it (user, 2026-11-12).** The release path is the release workflow,
     the shared app-release workflow, the bundle and prepare steps, the Tauri config and the app's imports of shared
     packages.
+    **Today no app has a release workflow:** they went with the web apps, and the GPUI versions bring their own (roadmap 1706). Until then
+    nothing below can be dispatched, no installer is built and no app can be tagged.
     (a0) Narrowed (user, 2026-11-23): a check a release job runs (a `run:` step: the release preflight, a conformance check or
     a check script) is not the release path. A change that reaches only such a step selects the app's smoke set and its
     `checks` phase, not the installers (ADR 0117's `gate` reach; `docs/repo-graph.toml` `[ci] release_gate_phases`). The
