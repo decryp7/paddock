@@ -12,8 +12,8 @@ fn log_folders(d: &std::path::Path) -> Folders {
         log: Some(d.join("logs")),
         active_log: Some(d.join("logs").join("debrief.2026-10-18.log")),
         session_start: None,
-        main_instance: true,
-        previous_crash: false,
+        main_instance: Some(true),
+        previous_crash: Some(false),
         bundle_sources: Ok(Vec::new().into()),
     }
 }

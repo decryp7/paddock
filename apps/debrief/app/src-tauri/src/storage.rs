@@ -50,9 +50,8 @@ fn folders<R: Runtime>(app: &AppHandle<R>) -> Folders {
         active_log: log.as_deref().map(crate::logging::active_log_file),
         log,
         session_start: session_start(),
-        main_instance: app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0),
-        // Without the lifecycle (tests) assume the worst: keep the previous run's sessions.
-        previous_crash: app.try_state::<Lifecycle>().is_none_or(|l| l.previous_crash),
+        main_instance: app.try_state::<crate::instance::SingleInstance>().map(|s| s.0),
+        previous_crash: app.try_state::<Lifecycle>().map(|l| l.previous_crash),
         bundle_sources: needed_sources(app.try_state::<Lifecycle>().as_deref()),
     }
 }
