@@ -341,3 +341,21 @@ fn a_screen_reader_hears_the_limit_and_that_there_is_nothing(cx: &mut TestAppCon
     assert!(told.contains("No messages"), "{told}");
     assert!(told.contains("Up to 100 messages are kept"), "{told}");
 }
+
+#[gpui::test]
+fn a_file_that_cannot_be_used_is_kept(cx: &mut TestAppContext) {
+    let newer = r#"{"version": 2, "notices": []}"#;
+    for text in [newer, "{ half of a file"] {
+        let folder = paddock_testkit::tempdir();
+        let file = folder.path().join("messages.json");
+        std::fs::write(&file, text).unwrap();
+        let app = App::new(cx, Some(file.clone()));
+        app.say("a");
+        app.cx.quit();
+        let files = std::fs::read_dir(folder.path()).unwrap();
+        let left: Vec<String> = files.map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+        assert!(left.iter().any(|t| t == text), "{left:?}");
+        // A newer version's own file is not touched; beside a damaged one the new messages are kept.
+        assert_eq!(std::fs::read_to_string(&file).unwrap() == text, text == newer);
+    }
+}

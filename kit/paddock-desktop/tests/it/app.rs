@@ -381,7 +381,6 @@ fn safe_mode_is_not_offered_after_a_crash_in_it(cx: &mut TestAppContext) {
     assert!(question.shows("usual") && !question.shows("safe"));
 }
 
-/// What the file holds may be the reason for the trouble.
 #[gpui::test]
 fn a_running_program_starts_again_in_safe_mode_and_back(cx: &mut TestAppContext) {
     let home = paddock_testkit::tempdir();
@@ -429,6 +428,7 @@ fn a_running_program_starts_again_in_safe_mode_and_back(cx: &mut TestAppContext)
     }
 }
 
+/// What the file holds may be the reason for the trouble.
 #[gpui::test]
 fn a_program_in_safe_mode_leaves_the_layout_and_the_settings_alone(cx: &mut TestAppContext) {
     for (args, keeps) in [(&[][..], true), (&["--safe-mode"][..], false)] {
