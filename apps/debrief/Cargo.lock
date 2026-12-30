@@ -3807,7 +3807,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.13.2",
- "block2",
  "objc2",
  "objc2-foundation",
 ]
@@ -3846,8 +3845,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags 2.13.2",
- "block2",
- "libc",
  "objc2",
  "objc2-core-foundation",
 ]
@@ -3934,22 +3931,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "paddock-commands"
-version = "0.2.0"
-dependencies = [
- "paddock-workspace-hack",
- "serde",
-]
-
-[[package]]
 name = "paddock-diag"
 version = "0.1.0"
 dependencies = [
  "jiff",
  "libc",
  "log",
- "paddock-commands",
- "paddock-dialogs",
  "paddock-env",
  "paddock-jobs",
  "paddock-limits",
@@ -3961,17 +3948,6 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "zip",
-]
-
-[[package]]
-name = "paddock-dialogs"
-version = "0.2.0"
-dependencies = [
- "paddock-commands",
- "paddock-env",
- "paddock-workspace-hack",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -4097,16 +4073,12 @@ dependencies = [
  "aho-corasick",
  "base64 0.23.1",
  "bitflags 2.13.2",
- "block2",
  "crc32fast",
  "crossbeam-utils",
- "deranged",
  "digest 0.11.3",
  "email_address",
  "errno",
  "flate2",
- "futures-core",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "hashbrown 0.17.1",
  "httparse",
@@ -4119,10 +4091,7 @@ dependencies = [
  "mio",
  "num",
  "num-traits",
- "objc2",
- "objc2-app-kit",
  "objc2-core-foundation",
- "objc2-foundation",
  "once_cell",
  "percent-encoding",
  "proc-macro2",
@@ -4137,23 +4106,18 @@ dependencies = [
  "serde",
  "serde_core",
  "serde_json",
- "smallvec",
  "subtle",
  "syn 2.0.119",
  "syn 3.0.9",
  "sysinfo",
  "thiserror 2.0.21",
- "time",
- "time-macros",
  "toml_datetime",
  "toml_parser",
  "tracing",
  "tracing-core",
  "typenum",
- "url",
  "uuid",
  "windows",
- "windows-core",
  "windows-sys 0.61.2",
  "winnow",
  "zlib-rs",
@@ -6168,7 +6132,6 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
- "serde_derive",
 ]
 
 [[package]]

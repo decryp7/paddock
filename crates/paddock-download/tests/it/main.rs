@@ -8,4 +8,3 @@ mod core;
 mod gaps;
 mod http;
 mod proxy;
-mod tauri;

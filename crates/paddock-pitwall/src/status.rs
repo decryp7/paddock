@@ -8,7 +8,6 @@ use crate::service::{FoundKind, LinkView, PairingView};
 use serde::Serialize;
 
 /// What an app can do with Pitwall right now.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum AiState {
@@ -151,7 +150,6 @@ impl AiState {
 }
 
 /// What the shared `<pd-needs-ai>` component shows for a feature that needs local AI.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NeedsAiView {
@@ -182,7 +180,6 @@ impl NeedsAiView {
 
 /// Everything the shared `<pd-needs-ai>` component draws, in one value the app's `pitwall_state` command returns and its
 /// `paddock://pitwall` event carries.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSnapshot {
@@ -201,18 +198,6 @@ pub struct AiSnapshot {
     /// The user already switched this session to the app's own engine.
     pub built_in_for_session: bool,
 }
-
-/// The event every window hears when the [`AiSnapshot`] changed; the payload is an `AiSnapshot`.
-pub const EVENT: &str = "paddock://pitwall";
-
-/// The commands an app registers for the shared component (the names the UI's Tauri backend invokes): the snapshot, start
-/// pairing, cancel the waiting pairing, use the app's own engine for this session.
-pub const COMMANDS: [&str; 4] = [
-    "pitwall_state",
-    "pitwall_connect",
-    "pitwall_cancel_pairing",
-    "pitwall_use_builtin",
-];
 
 #[cfg(test)]
 mod tests {

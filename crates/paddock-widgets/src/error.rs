@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use crate::grid::{Block, Dir};
 use crate::place::StepsInfo;
 
-ts! {
 /// What a limit counts (typed, so the UI and the messages never parse text).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,9 +119,10 @@ pub enum WidgetError {
     #[error("There is nothing to undo.")]
     NothingToUndo,
     /// The stored layout is a newer version's and is kept unchanged.
-    #[error("This layout was saved by a newer version of the app and is kept unchanged; update the app to edit it.")]
+    #[error(
+        "This layout was saved by a newer version of the app and is kept unchanged; update the app to edit it."
+    )]
     NewerLayout,
-}
 }
 
 impl Counted {

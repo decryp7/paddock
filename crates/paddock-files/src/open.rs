@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 pub const OPENER_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the reaper looks at its child.
 const POLL: Duration = Duration::from_millis(20);
-/// The longest web address accepted from the webview, in bytes.
+/// The longest web address accepted from a window, in bytes.
 pub const MAX_URL_LEN: usize = 2048;
 /// The URL schemes that may be opened.
 pub const URL_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
@@ -269,7 +269,7 @@ fn is_launcher(candidate: &Path) -> bool {
 /// The largest line number accepted for "open at line".
 pub const MAX_LINE: u32 = 10_000_000;
 
-/// A web address the webview wants opened: at most [`MAX_URL_LEN`] bytes, no spaces or control characters, one of
+/// A web address a window wants opened: at most [`MAX_URL_LEN`] bytes, no spaces or control characters, one of
 /// [`URL_SCHEMES`]; `http` and `https` need a host. Returns the address unchanged.
 pub fn check_url(raw: &str) -> Result<&str> {
     let bad = |why: &str| {

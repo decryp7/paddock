@@ -15,7 +15,7 @@ Rules for a crate here:
   the value: a real tray icon, window effects, `RunEvent::ExitRequested`) lives in one small file per crate named
   `native.rs` under the adapter and is left out of the coverage job (`--ignore-filename-regex` in the `crates` job of
   `.gitea/workflows/ci.yml`). Native glue is never logic: each function hands over to tested code or makes one platform
-  call, and it is reviewed by hand. Today: `paddock-window/src/tauri/native.rs`, `paddock-updater/src/tauri/native.rs`, `paddock-updater/src/native.rs`, `paddock-secrets/src/os/native.rs`, `paddock-diag/src/tauri/native.rs`, `paddock-service/src/native.rs`, `paddock-metrics/src/native.rs`, `paddock-build/src/native.rs`, `paddock-siblings/src/native.rs`, `paddock-setup/src/native/` (a folder of glue modules).
+  call, and it is reviewed by hand. Today: `paddock-window/src/tauri/native.rs`, `paddock-updater/src/tauri/native.rs`, `paddock-updater/src/native.rs`, `paddock-secrets/src/os/native.rs`, `paddock-service/src/native.rs`, `paddock-metrics/src/native.rs`, `paddock-build/src/native.rs`, `paddock-siblings/src/native.rs`, `paddock-setup/src/native/` (a folder of glue modules).
 - A pure core with no Tauri dependency, and a `tauri` feature for the adapter (`src/tauri.rs`, `pub mod tauri` behind
   `#[cfg(feature = "tauri")]`). Tauri comes from `[workspace.dependencies]` without default features (the app enables
   the runtime); CI builds every crate with `--all-features` on Linux, Windows and macOS.
@@ -113,7 +113,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-guard` | crash containment (ADR 0001, plan X51): `catch`, `Quarantine` (3 failures in 10 minutes, shared `Clock`, persisted through paddock-env), `Guard::call` (time budget, hang abandoned, typed refusal) | yes (Debrief, Pacenotes, Dyno plugin hosts); built |
 | `paddock-ipc` | the one IPC (ADR 0001 step 1, plan X13): frames, private endpoint, token + pid handshake, peer (calls, streams with credits, cancel, pushes), launcher and child loop, and the companion `link` (discovery file, reconnect back-off, replace another build); the write queue is bounded and a reply over the limit is `IpcError::ReplyTooLarge` (the other side's fault) | linked on `main` by Dyno only (by path); Debrief's `debrief-ipc` and Pitcrew's own IPC move to it in 1.2; built |
 | `paddock-plugin-package` | the `.paddockplugin` archive, the plugin manifest model (permissions, contributions, namespaces), Ed25519 signing, keys, trust levels and store, installed-binary verification (ADR 0001, plan X51) | yes (Debrief, Pacenotes, Dyno tier 3); built |
-| `paddock-view` | the declarative view model plugins return (ADR 0002, plan X51): `ViewDoc`, nodes, actions, patches, JSON + postcard, the limits validator, generated TypeScript | yes (Debrief, Pacenotes, Dyno tier 3); built |
+| `paddock-view` | the declarative view model plugins return (ADR 0002, plan X51): `ViewDoc`, nodes, actions, patches, JSON + postcard, the limits validator | yes (Debrief, Pacenotes, Dyno tier 3); built |
 | `paddock-plugin-api` | what an out-of-process plugin links (ADR 0001, plan X51): platform protocol 2.0 (`PlatformRequest`, `HostCall`), `Plugin` and `Contributions` (tools with checked schemas, settings, views, MCP tools), the `Extension` mechanism for an app's own contract, version rules with refusal texts that say who must update, host files, output files, `serve` | yes (Debrief, Pacenotes, Dyno tier 3); built |
 | `paddock-power` | power (Dyno ADR 0032, D3): `KeepAwake` guard over the OS's own sleep-prevention object (macOS `IOPMAssertion`, Windows power request, Linux logind inhibitor; the OS releases it when the process ends), `PowerEvent` sleep and wake notifications, `FakePower`/`FakeEvents` for tests (feature `test-support`, enable it in `[dev-dependencies]` only); real adapters in `native.rs` run only in VMs (ER-14) | Dyno; Debrief, Sighter, Pitwall and Pitcrew plausibly (rule of three open); built |
 | `paddock-plugin-host` | what an app links to run plugins (ADR 0001, plan X51): installed `.paddockplugin` packages (verified before every start), grants (default deny) and the pure `sandbox_for` mapping, a `Supervisor` per plugin (restart with back-off, quarantine through `paddock-guard`), guarded `Remote<C>` proxies, grant-checked host files, outputs and elevated operations, status for the UI | yes (Debrief, Pacenotes, Dyno tier 3); built |
@@ -155,34 +155,6 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-notify` | OS notifications | borderline (two to three) |
 | `paddock-chromium` | the one Chromium driver: discovery (tests only `CHROMIUM_TEST_PATH`), one command-line builder with the start page last, `Sandbox::decide`, supervised launch with a time limit on an injected clock and a memory cap, DevTools client, pages, readiness and challenge rules, AI cue, the pinned Chrome for Testing runtime, a fake browser for tests (plan X14) | yes (Debrief, Spotter; Sighter later); built |
 | `paddock-runtime` | pinned runtimes (Chromium, FFmpeg, llama.cpp): a TOML catalogue per runtime (per-platform URL, size, SHA-256), a versioned store that installs through `paddock-download` and `paddock-archive` as one job (download, unpack, self-test, install), keeps the previous release for rollback and quarantines a release that fails (plan X14) | yes (Debrief: Chromium, FFmpeg, llama.cpp; Spotter: Chromium; Pitwall: llama.cpp); built |
-
-## `paddock-jobs` Tauri adapter (plan S9)
-
-With the `tauri` feature, `paddock_jobs::tauri` is the jobs part of the shell (ADR 0008 open question 2, ADR 0012 §3):
-
-```rust
-tauri::Builder::default()
-    .setup(|app| {
-        let jobs = paddock_jobs::tauri::manage(app.handle()); // Arc<JobRegistry>; snapshots go out on `paddock://jobs`
-        app.manage(AppState { jobs, pool: JobPool::new(Workers::auto()) });
-        Ok(())
-    })
-    .invoke_handler(paddock_jobs::tauri::route(
-        paddock_jobs::tauri::handler(),                    // or handler_with_grants(lookup): dialogs by their contracts
-        paddock_commands::tauri::Guard::new(&COMMANDS).wrap(handler!()),
-    ))
-```
-
-- `Emit` is the `EventSink` (event `EVENT` = `paddock://jobs`, every snapshot to every webview); `Jobs` is the managed state.
-- `COMMANDS` (a `command_table!`): `jobs_snapshot` (query: every known job, ordered by id) and `job_cancel { id }`
-  (mutation: false for an unknown or ended job). Both are async, return at once and never wait for a job; an app without
-  the state gets `{ code: 'notSetUp', message, retryable: false }`. Starting work stays with the app: its command registers
-  a job, submits it to its `JobPool` and returns the id.
-- `route(jobs, other)` sends the table's commands to the jobs handler and the rest to the app's, for an app without the
-  `paddock-shell` plugin (which serves these commands itself; `invoke_handler()` is the unguarded handler it composes).
-- Generated TypeScript in `ui/projects/paddock-ui/shell/jobs/generated/` (`PADDOCK_WRITE_TS=1 cargo test -p paddock-jobs
-  --features tauri --test it tauri::generated`): `jobs-commands.ts` (`JOBS_COMMANDS`, `JobsCommand`) and `jobs-fixtures.ts`
-  (one snapshot of every shape, written by the real reporter, decoded by the UI's specs).
 
 ## `paddock_jobs::SingleFlight` (Dyno ADR 0034, decision 3)
 
@@ -606,8 +578,8 @@ builder.setup(move |app| {
   is built on the main thread (macOS builds menus there only); the builder is made, never built.
 ## `paddock-widgets` (family ADR 0035)
 
-Widget layouts, shared: everything about a layout that is not what a widget shows. Pure: no I/O, no Tauri, no `tauri`
-feature (the commands stay in the app, which owns where settings live).
+Widget layouts, shared: everything about a layout that is not what a widget shows. Pure: no I/O (the app
+owns where settings live).
 
 - `Catalogue` (an app's closed `Widget` enum, `Surface` limits and `noun`, `KindSpec` per kind, `defaults()`, `presets()`),
   `check_catalogue` (the app's one test of it), `assign_ids`.
@@ -624,13 +596,10 @@ feature (the commands stay in the app, which owns where settings live).
   cells, `SizeRule` per kind, gravity, swap and push on a drop, `Edit::Arrange(GridGesture)`; `grid::arrange`, `derive`,
   `moves`). `Stored` has a revision (`edit_at`, `preview`: `WidgetError::Stale`), `Catalogue::upgrade` and
   `spans_to_cells` bring version 1 span layouts up (`Read::upgraded`, `Read::legacy`), and `Previews` answers the
-  webview's preview requests from the last relayed view, in the app's own process.
-- Golden cases for the UI's mock backend: `ui/projects/paddock-ui/widgets/generated/grid-cases.json`.
+  window's preview requests from the last relayed view, in the app's own process.
 - `info`, `view` -> `LayoutView` for the chooser; `WidgetState` (ready, working, empty, error), `PlacementState`,
-  `SurfaceValues` for values. The `ts` feature derives `TS` for apps' own catalogue types.
-- Generated TypeScript: `ui/projects/paddock-ui/widgets/generated/widgets.ts`
-  (`PADDOCK_WRITE_TS=1 cargo test -p paddock-widgets --lib generated`).
-- Tests: a three-kind test catalogue in `tests/it`, a proptest over arbitrary JSON and edit runs, the stale-file check.
+  `SurfaceValues` for values.
+- Tests: a three-kind test catalogue in `tests/it`, a proptest over arbitrary JSON and edit runs.
 
 ## `paddock-menu` (plan S13)
 
@@ -699,8 +668,7 @@ pool.spawn_job(ctx, move |ctx| Ok(d.download(ctx, &req)?))?;      // the command
   `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY` in either case, then macOS system configuration or Windows Internet
   Settings/WinHTTP; loopback always direct; `ProxyMode::Direct`; `ProxyMode::explicit("http://user:pass@host:3128")` or
   `ProxyMode::Rules(ProxyRules::all(ProxyServer::parse(..)?.with_credentials(u, p)).with_no_proxy("*.corp,10.0.0.0/8"))`;
-  logins never print). No SOCKS and no PAC scripts. Feature `tauri`: `tauri::manage` puts one
-  shared `Downloader` in the app state, `tauri::downloader(app)` returns it.
+  logins never print). No SOCKS and no PAC scripts.
 - Also (0.3.0): `Request::header` (an `Authorization` token or `Accept`, values never printed), `Request::resumable()`
   (something to continue?), `Downloader::download_with_cancel` (an external `CancelToken` besides the job's),
   `get_json`/`get_text`/`get_bytes` with `Fetch` (headers, size limit, timeout, cancel, retries, shared proxy and host caps),
@@ -890,9 +858,9 @@ tool's byte limit with a cursor for more, a call that passes its time limit is c
 a panicking tool is contained, actions (`ToolDef::action`) are hidden and refused until `Policy::allow_action(name)`. Sighter's own
 rules sit on top and are not relaxed. `client` has the request builders and typed results for a host (Pitwall); the wire types are
 shared. The contract test pins the message shapes against the specification's JSON Schema. `notifications/cancelled` stops a running call; a
-connection runs up to 4 tool calls at once and answers them as they finish. With the `tauri` feature, `McpControl` + `paddock_mcp::tauri`
-are the settings page's engine (`Builder::mcp` in the shell): the on/off switch, tools shown, actions allowed by name, client keys (issued
-once, only the hash kept, the list in an owner-only `KeyListStore` file (`FileKeys`), never the credential store; a damaged, unreadable, newer or world-writable file leaves no key working and `McpView.keysProblem` says why), the audit log and its `paddock://mcp` event. Not built: `prompts`, subscriptions,
+connection runs up to 4 tool calls at once and answers them as they finish. `McpControl`
+is the settings page's engine: the on/off switch, tools shown, actions allowed by name, client keys (issued
+once, only the hash kept, the list in an owner-only `KeyListStore` file (`FileKeys`), never the credential store; a damaged, unreadable, newer or world-writable file leaves no key working and `McpView.keysProblem` says why), the audit log and its `McpEvent`s. Not built: `prompts`, subscriptions,
 sampling, HTTP transport (stdio and loopback only, as ADR 0007 decides).
 ## `paddock-archive` (plan X24)
 
@@ -1058,11 +1026,9 @@ let test = d.test_with(&draft, Some(&typed_password), "Spotter", &cancel);   // 
   entry moves with `paddock_secrets::rename_entry`. `forget_secret` removes it when the channel is deleted.
 - Bounded: title one line of at most 200 characters, body at most 64 KiB (cut on a character boundary with a marker), at most 8
   channels, 10 recipients, 64 events a channel, 8 KiB a header; the answer's body is never read.
-- Settings page engine (`ChannelsControl`, feature `tauri` for the commands `channels_get`, `channels_save`, `channels_set_secret`,
-  `channels_clear_secret`, `channels_test` and the `paddock://channels` event): settings in a `SettingsStore` (`FileSettings` over
+- Settings page engine (`ChannelsControl`): settings in a `SettingsStore` (`FileSettings` over
   `paddock-env`), `save` validates and then deletes the secrets of removed channels, `set_secret` is called only by the secret dialog's
-  window, `test` returns an id at once and reports a `ChannelsEvent::Test` (one test per channel, four at once). UI:
-  `@decryp7/paddock-ui/shell/channels`.
+  window, `test` returns an id at once and reports a `ChannelsEvent::Test` (one test per channel, four at once).
 - Network: `EgressPoster` over `paddock-net` (https only, plain http to this computer with `Reach::Loopback`, offline mode,
   connection reuse, no redirects, the answer's body never read).
 - Home network (`ChannelConfig::allow_lan`, wire `allowLan`, default false): validation accepts a private address, and plain http
@@ -1134,8 +1100,6 @@ components. Depends on `paddock-ipc` (for `Json`, the arguments of an action) an
   `Doc` (a new etag); all or nothing, and the result is validated.
 - Host-added action arguments: `row` (table row), `page`, `node` (tree/graph node, `expand`), `finding` (and `reason`), `values`
   (form), `column`/`descending` (`sort`).
-- Generated TypeScript: `ui/projects/paddock-ui/view/generated/view.ts` (`PADDOCK_WRITE_TS=1 cargo test -p paddock-view --lib
-  generated`; a test fails on a stale file). The Angular `<pd-view>` renderer is `@decryp7/paddock-ui/view` (`ui/projects/paddock-ui/view`).
 - Fuzz: `crates/paddock-view/fuzz` (`cargo +nightly fuzz run decode` from `crates/paddock-view`).
 
 ## `paddock-ipc` (plan X13, ADR 0001 step 1)
@@ -1253,13 +1217,10 @@ let models = Category::new("models", "Models", Kind::Data).folder(models_dir)
 - **Re-check before every delete** (`guard::recheck`, from Dyno): the item still exists, is not a link, has the kind the preview
   saw, resolves through its real parent inside the category's folder, was listed by the preview and has not changed since. What
   fails stays, with the reason, in the result.
-- **Size tree** (`tree`, from Dyno's disk-space map): `storage_tree(id)` walks one category's folder into a bounded tree (three levels,
+- **Size tree** (`tree`, from Dyno's disk-space map): `Storage::tree(id, run)` walks one category's folder into a bounded tree (three levels,
   twelve items per folder with the smaller ones folded into one line, entries and time limited, no links, one volume); `capped` says
   the sizes are lower bounds. Only folders inside the app's folders are walked.
-- **Jobs.** `storage_scan`, `storage_clear` and `storage_tree` start a job (phase-labelled progress from the first moment, Cancel in every phase,
-  one job at a time) and return at once; the outcome is a `paddock://storage` event. `Run` is the port, `Recorder` its fake.
-- **UI.** `@decryp7/paddock-ui/shell/storage` (+ `/page`, `/dialog`): `StorageBackend` (Tauri, memory with the same rules),
-  `StorageStore`, the Storage page and the `pd.storage.confirm` decision window.
+- **Jobs.** A scan, a clearing and a tree report phases and ask for Cancel through the port `Run`, so an app runs each as a job; `Recorder` is its fake.
 
 ## `paddock-git` (ADR 0108 G2)
 
@@ -1293,40 +1254,34 @@ The rule "open only paths the user chose" in one place, plus what an app does wi
 opener plugins become `Files`.
 
 ```rust
-use paddock_files::{Access, Files, GrantSource, PickRequest, recent};
+use paddock_files::{Files, WindowGrants, recent};
 
-// shell: Builder::new(identity).files(|_| Ok(Files::for_app(&dirs, &[recent::FILES, recent::PROJECTS])))
-// an app command takes the calling window's grants (a dialog or pop-out resolves to its host):
-#[tauri::command]
-async fn open_log(grants: paddock_files::tauri::WindowGrants, app: tauri::AppHandle, path: String) -> Result<(), CommandError> {
-    let granted = grants.read_file(&path, &["log", "txt"])?;        // notGranted unless the user chose it
-    // ... open it ...
-    paddock_files::tauri::opened(&app, "files", &granted, None);     // recorded only after a granted open
-    Ok(())
-}
+let files = Arc::new(Files::for_app(&dirs, &[recent::FILES, recent::PROJECTS]));
+// what one window may read and write (a dialog or pop-out resolves to its host):
+let grants = WindowGrants::of(files.clone(), "main");
+let granted = grants.read_file(&path, &["log", "txt"])?;        // notGranted unless the user chose it
+// ... open it ...
+files.opened("files", &granted, None);                          // recorded only after a granted open
 ```
 
-- **Grants** (`PathGrants`, `GrantedPath`): filled only on the Rust side by the native dialogs (`Files::pick`), drag and drop
-  (the shell's window hook grants a drop to the window and sends `paddock://files-dropped`), the command line
+- **Grants** (`PathGrants`, `GrantedPath`): filled only on the Rust side by the native dialogs (`Files::pick`), drag and drop, the command line
   (`WindowGrants::grant_command_line`), a window's project file and files the app produced (`GrantSource`). Per window, at most
   `MAX_GRANTS`, expiring after `GRANT_TTL` (a project does not), compared canonically so `..` and links cannot reach another
   file; a read grant on a folder covers what is inside it. The message of a refusal says what to do (choose it again).
 - **Validators** (`path`): `parse` (absolute, bounded, no NUL), `canonical`, `output_file`, `child`, `confined` (a removal stays in
   a root).
 - **Pickers**: `PickRequest` is validated (bounded title, letters-and-digits extensions, a plain default name) and shown by a
-  `Picker`; `tauri::NativePicker` (feature `dialog`, native glue) is the `tauri-plugin-dialog` adapter. It runs on the blocking
-  pool.
+  `Picker` that the app gives. It blocks while the user chooses, so it never runs on the thread that draws.
 - **Recent lists** (`Recents`, `ListSpec`): any number of named lists with caps (`recent::FILES`, `recent::PROJECTS`), in a
-  versioned `recent.json` of the config folder (damaged or newer reads as empty), announced on `paddock://files-recent`.
+  versioned `recent.json` of the config folder (damaged or newer reads as empty).
   `Files::regrant` grants an entry again on use.
 - **Open** (`open`): reveal, open with the default program and the browser as command lines that are pure functions of the OS
   (`Os`), started by a `Launcher` (a detached child with a reaper and a timeout). Files that would run (`runs_on_open`: scripts,
   programs, installers) are refused; web addresses must be http, https or mailto.
-- **Commands** (`COMMANDS`, folded into the shell plugin): `files_pick`, `files_recent_list|remove|clear|grant`, `files_reveal`,
-  `files_open`, `files_open_at_line` (a granted file in VS Code at a line, 1 to ten million; the file is an argument of the editor, never run;
-  the editor is found per OS and a missing one says what to install), `files_open_app_folder` (data, config, cache, logs by name: the
-  webview never supplies the path) and `files_open_url`. Recent entries remember whether they were a folder, for the UI's glyph. The wire types and names are generated into `ui/projects/paddock-ui/shell/files/generated/`
-  (`PADDOCK_WRITE_TS=1 cargo test -p paddock-files --all-features --lib generated`).
+- **In the editor and the app's folders**: `Files::open_at_line` opens a granted file in VS Code at a line (1 to ten million; the file is an
+  argument of the editor, never run; the editor is found per OS and a missing one says what to install); `Files::open_app_folder` shows data, config,
+  cache or logs by name (a window never supplies the path). Recent entries remember whether they were a folder.
+
 ## `paddock-net` (plan X16)
 
 Every outbound request goes through one `Egress`:
@@ -1436,11 +1391,7 @@ let snapshot = store.current();                                             // A
 - `user_regex`: `compile`, `compile_with`, `compile_set`; `RegexLimits::DEFAULT` (Debrief: 8 MiB) and `STRICT` (Spotter: 1 MiB);
   typed `RegexError` (`TooLong`, `TooComplex`, `Invalid`) whose messages say what to fix.
 - `Snapshot::health()` gives the one line (`Ok`, `Notes`, `Degraded`) for the `packs` health or notification entry.
-- `tauri` feature: `paddock_packs::tauri::{Setup, install}` over `view::kind(id, label, store)` (the pack type erased); `Builder::packs(|app|
-  Ok(Setup::new().kind(...).health("packs")))` in `paddock-shell`. Commands `packs_status` (every window) and `packs_reload` (main windows and the
-  Settings dialog), the `paddock://packs` event to every window on a real change, and the health entry: down with the first refused pack and `Retry`
-  as its repair (a reload, served by the shell, never by a pack: rule 19), ok when none is. The UI is `@decryp7/paddock-ui/shell/packs` (Settings >
-  Knowledge packs).
+- `view::kind(id, label, store)` hides the pack type, so that one list can show every kind of pack (`PacksView`).
 
 ## `paddock-watch` (plan X23)
 
@@ -1689,13 +1640,11 @@ service.repair(&cancel)?;                       // the Repair button (never depe
   a pause, moved when the session changes, left alone while nobody can say who is logged on, stopped gracefully (its `stop` verb, a grace period, then ended).
   `native::host_program(spec, exe)` runs it under `service_main` (the one entry point: SCM dispatcher, OS log from the first line, exit codes), with the Win32 side in `native`. Pitcrew's pipe SDDL is the app ↔ service
   link and stays with `paddock-ipc` (X13).
-- **In the app** (`tauri` feature, `control::ServiceControl`): `service_status`, `service_repair`, `service_install`,
-  `open_login_items` and the `paddock://service` event (`ServiceUpdate { status, error }`); requests run on their own
+- **In the app** (`control::ServiceControl`): the status, the repair, the installation, the login items and a
+  `ServiceUpdate { status, error }` after each change; requests run on their own
   thread, status answers from the last look while a repair holds the manager, the health entry is kept current and is
   the health registry's Repair (`RepairAction::OpenLoginItems` where macOS has the switch), start-up checks at 3 s then
-  every minute. `paddock_shell::Builder::service(|app| Ok(ServicePart::new(Setup::new(manager).health("agent"))))`
-  wires it and the `pd.login` "Start at login" section (only a change by the user acts). The UI is
-  `@decryp7/paddock-ui/shell/service` (Settings > Background service).
+  every minute.
 - Not here: Task Scheduler entries (no app uses them).
 
 ## `paddock-setup` (family ADR 0053, plan S2 and S3)
@@ -1769,13 +1718,10 @@ report.save(&path_the_user_chose, &cancel, &progress)?;                   // zip
   cancel or an error leaves no partial file.
 - `logging`: the `pd.logging` settings section ("Diagnostics > Logging": level, MB per day, files kept) over `LogSettings`; the level is
   applied with `LogHandle::set_level`, the two limits need a restart; `logging::stored` reads the saved values before the log exists.
-- `tauri` feature: `Setup` (sections, redactor, `LogHandle`), `install`, and the commands `diagnostics_preview` (collects on the blocking
-  pool, reuses the collection while the user types), `diagnostics_save` (returns at once; a native save dialog asks where, then a
-  job writes the zip, with Cancel from the first moment; the outcome is the `paddock://diagnostics` event), `diagnostics_cancel`, and
-  `log_from_webview` (the webview's lines with their `Window`). The path is chosen only by the user (the `dialog` feature adds the
-  native picker; the shell enables it with `native-dialogs`). The shell registers all of it from `Builder::diagnostics`.
-- The crate has no network dependency (a test checks its manifest; `cargo tree` shows none). Tests use temp folders, a fake picker and
-  Tauri's mock runtime; no sleeps.
+- `Diagnostics` (from a `Setup`: sections, redactor, `LogHandle`): `preview` uses the collection again while the user types; `start_save` begins one save
+  as a job, with Cancel from the first moment, and `PendingSave::run` asks where (a `SavePicker`; only the user chooses the path) and writes the zip.
+- The crate has no network dependency (a test checks its manifest; `cargo tree` shows none). Tests use temp folders and a fake
+  picker; no sleeps.
 
 ## `paddock-pitwall` (ADR 0004, plan section 15)
 
@@ -1822,11 +1768,8 @@ let state = Session::new(EngineChoice::Auto).state(&link);   // AiState -> Needs
   error shapes, scripted pairing, failures with `Retry-After`, held and dying streams. It waits on conditions, never on the clock.
   `tests/contract.rs` runs the client against it; with `PADDOCK_PITWALL_HTTP_RS=<pitwall>/crates/pitwall-server/src/http.rs` it also
   checks that Pitwall's router still has every route (Pitwall's CI should set it).
-- `AiSnapshot` (`Session::snapshot`): the one value the shared `<pd-needs-ai>` draws (`@decryp7/paddock-ui/shell/pitwall`): state,
-  the engine's sentence and buttons, the waiting pairing code, whether the app has an engine of its own. The app registers the
-  four commands of `status::COMMANDS` (`pitwall_state`, `pitwall_connect`, `pitwall_cancel_pairing`, `pitwall_use_builtin`) over
-  its `Link` and `Session` and emits `status::EVENT` (`paddock://pitwall`) when the snapshot changes. The TypeScript is generated
-  by `PADDOCK_WRITE_TS=1 cargo test -p paddock-pitwall --all-features --lib generated`.
+- `AiSnapshot` (`Session::snapshot`): the one value that says whether the AI is ready: state,
+  the engine's sentence and buttons, the waiting pairing code, whether the app has an engine of its own.
 
 ## `paddock-live` (plan X29)
 
@@ -1859,21 +1802,20 @@ std::thread::spawn(move || paddock_live::run(&hub, &mut source, &clock, default_
 
 ## `paddock-assistant` (plan W6)
 
-The chat that can use an app's tools, over Pitwall. Pure core plus the `tauri` feature; UI side: `@decryp7/paddock-ui/workbench/assistant`.
+The chat that can use an app's tools, over Pitwall.
 
 ```rust
 let provider = Arc::new(PitwallProvider::new(link));                       // or any other `LlmProvider` (decision D5)
 let store = Arc::new(ConversationStore::open(dirs.state().join("assistant.json"), clock.clone()));
 let tools = Tools::new(vec![Arc::new(FindEvents), Arc::new(DeleteBookmarks)])?;   // the app's `AssistantTool`s
 let assistant = Assistant::new(provider, tools, store, clock, AssistantConfig::new("Pacenotes", SYSTEM));
-paddock_assistant::tauri::manage(app.handle(), assistant);                  // commands: `paddock_assistant::tauri::COMMANDS`
 ```
 
 - `AssistantTool`: `spec` (name, description, JSON schema), `access` (`ReadOnly`, `Write` or `Destructive`), `budget` (calls per
   turn, result size), `describe` (the call as the user reads it), `call`. A writing tool is offered to the model only when the user
   ticked "Allow actions" for the message. Tools never panic the turn. `Assistant::set_tools` swaps the set for the next turn.
-- `ApprovalPolicy` (ADR 0023 WP-2a): which calls wait for `assistant_approve_tool` (`allowOnce`, `alwaysAllow` when the card
-  offers it, `deny`). `DefaultPolicy` asks every call of a writing tool and nothing else; Pitwall's asks the first time per tool,
+- `ApprovalPolicy` (ADR 0023 WP-2a): which calls wait for `Assistant::approve` (`AllowOnce`, `AlwaysAllow` when the card
+  offers it, `Deny`). `DefaultPolicy` asks every call of a writing tool and nothing else; Pitwall's asks the first time per tool,
   remembers, and asks an action every call. Every call that ran says how it was approved (`approval`).
 - `run`: rounds, tool calls and tokens are budgets (`Budgets`), wall time and the approval wait too unless set to `None`; the last
   round has tools off; a call that cannot be read, names an unknown tool or misses a required argument is reported to the model and
@@ -1881,9 +1823,6 @@ paddock_assistant::tauri::manage(app.handle(), assistant);                  // c
   Stop acts within a read slice.
 - `ConversationStore`: `VersionedFile`; a damaged file gives defaults and one problem, a newer file is never touched; bounds on
   conversations, messages, text, data and file size.
-- Commands (`<area>_<verb>`): `assistant_send`, `assistant_stop`, `assistant_approve_tool`, `assistant_conversations`,
-  `assistant_load`, `assistant_delete`, `assistant_info`, `assistant_context` (the composer's context meter); event `paddock://assistant`; TypeScript generated by
-  `PADDOCK_WRITE_TS=1 cargo test -p paddock-assistant --all-features --lib generated`.
 
 ## `paddock-metrics` (plan X30)
 

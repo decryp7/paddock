@@ -260,7 +260,6 @@ impl Tools {
 
 /// A tool as the UI lists it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ToolInfo {
     /// The name.
@@ -273,7 +272,6 @@ pub struct ToolInfo {
     pub destructive: bool,
     /// Its name for people, when it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub title: Option<String>,
 }
 

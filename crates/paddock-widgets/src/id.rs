@@ -5,17 +5,13 @@ use serde::{Deserialize, Serialize};
 /// Longest placement id, preset id and preset name, in characters.
 pub const MAX_ID: usize = 64;
 
-ts! {
 /// A placement's id: 1 to [`MAX_ID`] characters of `[a-z0-9-]`, unique within its layout. Parsed once at the edge.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "ts"), ts(type = "string"))]
 pub struct PlacementId(pub(crate) std::sync::Arc<str>);
 
 /// A user preset's id, same rules as [`PlacementId`]; never the id of a built-in preset.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(any(test, feature = "ts"), ts(type = "string"))]
 pub struct PresetId(pub(crate) std::sync::Arc<str>);
-}
 
 /// Why a string is not an id.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

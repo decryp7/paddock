@@ -1674,7 +1674,6 @@ fn the_snapshot_the_shared_component_draws_follows_the_session() {
         ),
         (Some("needsPairing"), Some(false), Some("pair"))
     );
-    assert_eq!(paddock_pitwall::status::COMMANDS[0], "pitwall_state");
     drop(r.ticks);
 }
 

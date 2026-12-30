@@ -334,7 +334,6 @@ fn redact_content(redactor: &Redactor, content: Content) -> (Vec<u8>, RedactionC
 
 /// One file as the preview lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewFile {
     /// Path inside the zip.
@@ -342,7 +341,6 @@ pub struct PreviewFile {
     /// What it is.
     pub kind: FileKind,
     /// Size in bytes (uncompressed).
-    #[cfg_attr(test, ts(type = "number"))]
     pub bytes: u64,
     /// What it holds, in words.
     pub summary: String,
@@ -350,13 +348,11 @@ pub struct PreviewFile {
 
 /// Exactly what a report would hold: every file with its size, what was removed and what could not be collected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
     /// The files, in zip order (the manifest first).
     pub files: Vec<PreviewFile>,
     /// Total bytes before compression.
-    #[cfg_attr(test, ts(type = "number"))]
     pub total_bytes: u64,
     /// What redaction removed, by kind.
     pub redactions: RedactionCounts,
@@ -366,13 +362,11 @@ pub struct Preview {
 
 /// What a saved report is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Saved {
     /// Where the zip was written.
     pub path: String,
     /// Its size on disk, bytes.
-    #[cfg_attr(test, ts(type = "number"))]
     pub bytes: u64,
     /// How many files it holds (the manifest included).
     pub files: u32,

@@ -11,7 +11,6 @@ use crate::layout::{Layout, Preset};
 use crate::place::{KindSize, Place};
 use crate::read::Stored;
 
-ts! {
 /// The surface as the chooser needs it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,7 +122,6 @@ pub struct LayoutView<S, W, P, K> {
     /// The layout.
     pub layout: Layout<W, P>,
     /// Counts up with every applied edit and every reload; an arrange edit names the revision it was computed on.
-    #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
     pub revision: u64,
     /// The arrangement for each breakpoint, widest first (grid surfaces; empty on flow surfaces).
     pub arrangements: Vec<Arrangement>,
@@ -143,7 +141,6 @@ pub struct LayoutView<S, W, P, K> {
     pub can_undo: bool,
     /// False while a newer version's layout is kept (`NoteCode::Newer`): the chooser is read-only.
     pub editable: bool,
-}
 }
 
 /// The [`LayoutView`] of a catalogue `C`.

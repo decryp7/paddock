@@ -1,7 +1,6 @@
 //! Long operations for the Paddock apps (ADR 0008).
 //!
-//! The crate is pure Rust with no UI or Tauri dependency. An app wires one [`EventSink`] (for Tauri: the `tauri` feature's `tauri::Emit`, on [`EVENT_NAME`])
-//! and everything else is shared:
+//! The crate is pure Rust with no UI. An app wires one [`EventSink`] and everything else is shared:
 //!
 //! * [`JobSnapshot`] is the wire model (camelCase JSON): id, kind, title, subject, a [`JobState`] state machine and a [`PhaseProgress`]
 //!   with its own scale ([`Unit`], known or unknown total).
@@ -34,10 +33,6 @@ mod reporter;
 pub mod schedule;
 mod single_flight;
 pub mod stamp;
-#[cfg(feature = "tauri")]
-pub mod tauri;
-#[cfg(feature = "tauri")]
-pub mod tauri_activity;
 pub mod time;
 mod walk;
 pub mod wire;

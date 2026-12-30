@@ -98,7 +98,6 @@ impl Setup {
 
 /// What a command could not do. On the wire `{ code, message, retryable }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DiagCommandError {
     /// What kind of refusal.
@@ -111,7 +110,6 @@ pub struct DiagCommandError {
 
 /// The kinds of refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum DiagErrorCode {
     /// The app did not set up reports.
@@ -136,7 +134,6 @@ fn refuse(code: DiagErrorCode, message: &str, retryable: bool) -> DiagCommandErr
 
 /// What a preview answers: the files with their sizes and the token a save refers to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewReply {
     /// Identifies the collected report; pass it back to `diagnostics_save` and to later previews of the same report.
@@ -147,7 +144,6 @@ pub struct PreviewReply {
 
 /// How a save ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum SaveOutcome {
     /// The zip is written.

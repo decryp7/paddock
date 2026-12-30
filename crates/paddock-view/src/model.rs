@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 pub const SCHEMA: u16 = 1;
 
 /// A view: what a plugin returns, the host validates and the UI renders. Never HTML, never Markdown.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewDoc {
@@ -25,12 +24,10 @@ pub struct ViewDoc {
     /// The content.
     pub root: Node,
     /// The version of this document; a [`ViewPatch`] names the one it was made against and the one it produces.
-    #[cfg_attr(test, ts(type = "number"))]
     pub etag: u64,
 }
 
 /// One node of the tree: an optional id (what a [`ViewPatch`] addresses) and what it shows.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
@@ -74,7 +71,6 @@ impl Node {
 }
 
 /// What a node shows. New kinds are added at the end; an unknown one shows "update the app to view this" for that node.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum NodeKind {
@@ -120,7 +116,6 @@ pub enum NodeKind {
 }
 
 /// Direction of a stack.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Dir {
@@ -129,7 +124,6 @@ pub enum Dir {
 }
 
 /// A semantic tone; the renderer maps it to theme tokens (never a colour on the wire).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Tone {
@@ -142,7 +136,6 @@ pub enum Tone {
 }
 
 /// How a text is set.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TextStyle {
@@ -156,7 +149,6 @@ pub enum TextStyle {
 }
 
 /// The closed icon set (never a URL).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Icon {
@@ -179,7 +171,6 @@ pub enum Icon {
 /// A button-like reference to something the plugin does. The host sends [`ViewAction`] `{ view, action: id, args }`
 /// when the user chooses it (plus keys of its own: `row` for a table row, `finding` for a review item, `node` for a
 /// graph node or tree node, `values` for a form's fields).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionRef {
@@ -190,7 +181,6 @@ pub struct ActionRef {
     /// When set, the host asks this question before it sends the action.
     pub confirm: Option<String>,
     /// Arguments the plugin gets back.
-    #[cfg_attr(test, ts(type = "unknown"))]
     pub args: Json,
     /// The action changes something (the UI badges it; Pacenotes never exposes it over MCP).
     pub writes: bool,
@@ -210,7 +200,6 @@ impl ActionRef {
 }
 
 /// A link: an action, or a page the host confirms and opens in the OS browser.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Link {
@@ -223,7 +212,6 @@ pub enum Link {
 }
 
 /// A table.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Table {
@@ -236,7 +224,6 @@ pub struct Table {
 }
 
 /// A table column.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Column {
@@ -253,7 +240,6 @@ pub struct Column {
 }
 
 /// Where a table column's text sits.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Align {
@@ -265,7 +251,6 @@ pub enum Align {
 }
 
 /// The order of a table.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sort {
@@ -275,7 +260,6 @@ pub struct Sort {
 }
 
 /// One table cell.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cell {
@@ -296,7 +280,6 @@ impl Cell {
 }
 
 /// Where a table's rows are.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum RowSource {
@@ -304,7 +287,6 @@ pub enum RowSource {
     Inline(Vec<Vec<Cell>>),
     /// A window onto `total` rows: the host asks for another page with the action `page` (`page` = the number).
     Paged {
-        #[cfg_attr(test, ts(type = "number"))]
         total: u64,
         page_size: u32,
         /// The page shown now (from 0).
@@ -315,7 +297,6 @@ pub enum RowSource {
 }
 
 /// A tree, flat and in pre-order: a node's children follow it with `depth + 1`.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tree {
@@ -325,7 +306,6 @@ pub struct Tree {
 }
 
 /// One node of a [`Tree`].
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TreeNode {
@@ -343,7 +323,6 @@ pub struct TreeNode {
 }
 
 /// A graph.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Graph {
@@ -353,7 +332,6 @@ pub struct Graph {
 }
 
 /// A graph node.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GNode {
@@ -366,7 +344,6 @@ pub struct GNode {
 }
 
 /// A directed graph edge between two node ids.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GEdge {
@@ -377,7 +354,6 @@ pub struct GEdge {
 }
 
 /// How the host lays a graph out.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Layout {
@@ -387,7 +363,6 @@ pub enum Layout {
 }
 
 /// A diagram.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagram {
@@ -396,7 +371,6 @@ pub struct Diagram {
 }
 
 /// The notation of a diagram.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DiagramKind {
@@ -407,7 +381,6 @@ pub enum DiagramKind {
 }
 
 /// A diagram's content: elements and the relations between them (for a sequence diagram, in time order).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagramModel {
@@ -416,7 +389,6 @@ pub struct DiagramModel {
 }
 
 /// A box, class, actor or step.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagramElement {
@@ -430,7 +402,6 @@ pub struct DiagramElement {
 }
 
 /// A line between two elements.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagramRelation {
@@ -442,7 +413,6 @@ pub struct DiagramRelation {
 
 /// A form. It never submits by itself: the user chooses `submit`, and the host sends the action with `values`
 /// (`{ field id: value }`).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Form {
@@ -451,7 +421,6 @@ pub struct Form {
 }
 
 /// One form field.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Field {
@@ -465,7 +434,6 @@ pub struct Field {
 }
 
 /// What a field holds.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum FieldKind {
@@ -488,8 +456,6 @@ pub enum FieldKind {
     },
     /// A file or folder chosen with the host's dialog; the plugin only ever sees the grant.
     Path {
-        // ts-rs cannot derive `GrantRef` (validating serde attributes); on the wire it is the string `GrantRef` in view.ts.
-        #[cfg_attr(test, ts(type = "GrantRef | null"))]
         value: Option<GrantRef>,
         folder: bool,
     },
@@ -500,7 +466,6 @@ pub enum FieldKind {
 }
 
 /// One option of a choice field.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChoiceOption {
@@ -509,12 +474,10 @@ pub struct ChoiceOption {
 }
 
 /// The name of a secret in the host's keychain.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SecretRef(pub String);
 
 /// Findings to triage.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewList {
@@ -523,7 +486,6 @@ pub struct ReviewList {
 }
 
 /// One finding.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Finding {
@@ -541,7 +503,6 @@ pub struct Finding {
 }
 
 /// A state a finding can be in, with what the user may do from it.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StateDef {
@@ -556,7 +517,6 @@ pub struct StateDef {
 }
 
 /// A matrix; cells are sparse.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Matrix {
@@ -566,7 +526,6 @@ pub struct Matrix {
 }
 
 /// A row or column heading.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Label {
@@ -575,7 +534,6 @@ pub struct Label {
 }
 
 /// One cell of a matrix, at a row and a column index.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatrixCell {
@@ -587,7 +545,6 @@ pub struct MatrixCell {
 }
 
 /// A chart the host draws with its chart library.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartSpec {
@@ -601,7 +558,6 @@ pub struct ChartSpec {
 }
 
 /// The kind of a chart.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChartKind {
@@ -613,7 +569,6 @@ pub enum ChartKind {
 }
 
 /// One data series.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Series {
@@ -622,7 +577,6 @@ pub struct Series {
 }
 
 /// The standard "needs local AI" state (ADR 0004).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NeedsAi {
@@ -637,7 +591,6 @@ pub struct NeedsAi {
 }
 
 /// What the host sends when the user acts on a view.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewAction {
@@ -645,22 +598,18 @@ pub struct ViewAction {
     pub view: String,
     /// The [`ActionRef::id`].
     pub action: String,
-    #[cfg_attr(test, ts(type = "unknown"))]
     pub args: Json,
 }
 
 /// What the plugin answers a [`ViewAction`] with.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ViewPatch {
     /// Replace the subtree with this id.
     Replace {
         /// The etag of the document the patch was made against.
-        #[cfg_attr(test, ts(type = "number"))]
         base_etag: u64,
         /// The etag after the patch (not the base one).
-        #[cfg_attr(test, ts(type = "number"))]
         etag: u64,
         id: String,
         node: Node,

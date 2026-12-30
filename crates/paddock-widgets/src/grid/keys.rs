@@ -112,7 +112,6 @@ pub(crate) fn first(item: &Item) -> Rect {
     }
 }
 
-ts! {
 /// Which keyboard and menu gestures would change the arrangement for one placement; the UI enables its keys and menu
 /// items from this, never from its own arithmetic.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,7 +137,6 @@ pub struct Moves {
     pub taller: bool,
     /// Shorter.
     pub shorter: bool,
-}
 }
 
 /// The [`Moves`] of one placement: each gesture is applied and kept if it works, so the answer is the edit's own.

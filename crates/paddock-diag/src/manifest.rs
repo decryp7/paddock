@@ -13,7 +13,6 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 /// What a file of the report is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum FileKind {
     /// `manifest.json`.
@@ -37,7 +36,6 @@ pub enum FileKind {
 
 /// The app and build that made the report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AppInfo {
     /// The app's id (`spotter`).

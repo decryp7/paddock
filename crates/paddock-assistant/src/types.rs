@@ -56,7 +56,6 @@ impl Cancel {
 
 /// Who says a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     /// The user.
@@ -69,14 +68,12 @@ pub enum Role {
 
 /// A tool call the model made.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ToolCall {
     /// Identifies the call within its turn (`call_1`); the result answers it.
     pub id: String,
     /// The tool's name; empty when the call could not be read.
     pub name: String,
     /// The arguments; `{"_invalid_json": "<raw>"}` when the call could not be read.
-    #[cfg_attr(test, ts(type = "unknown"))]
     pub input: Value,
 }
 
@@ -120,7 +117,6 @@ pub const MAX_ATTACHMENT_NAME: usize = 255;
 /// A part of a question besides its text (ADR 0023 WP-2b): a reference to a file the app keeps by its SHA-256. The bytes
 /// never pass through the assistant; the app's provider reads them when it builds the model's request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -295,14 +291,11 @@ pub enum StopReason {
 
 /// Token counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
     /// Tokens in the prompts.
-    #[cfg_attr(test, ts(type = "number"))]
     pub input_tokens: u64,
     /// Tokens generated.
-    #[cfg_attr(test, ts(type = "number"))]
     pub output_tokens: u64,
 }
 
