@@ -742,7 +742,7 @@ fn command_in(
         })
     };
     facts.landing = judges_the_landing;
-    // conformance: dropped-error — the row runs then, and says itself which of the two it is
+    // When it isn't known which tool this is, the row runs and says it itself.
     facts.is_mains_tool = !judges_the_landing && !red_proof && known::Lookups::mains_tool(look).is_ok();
     facts.tree_exe = args.tree_tool.as_ref().map(|p| p.display().to_string());
     if let Some(t) = &facts.tree_exe {
