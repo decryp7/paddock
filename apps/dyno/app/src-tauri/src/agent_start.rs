@@ -514,21 +514,26 @@ mod tests {
         });
     }
 
+    /// Once per start on every system. On Windows the one look comes from the first settings ([`Shell::settings_changed`]) and the start
+    /// makes none; elsewhere it is the start's own.
     #[test]
     fn the_services_registration_is_looked_at_once_and_an_old_login_item_moves_on_macos() {
         let rig = started_with(|_| (), |l| l);
         let count = |what: &str| noted(&rig.login.log).iter().filter(|l| *l == what).count();
-        if cfg!(windows) {
-            wait_until("the link is connected", || rig.started.link.connected());
+        // On Windows the app's own entry is written three times: by the first run, by the first settings, and again by them after the
+        // look, which is the last thing they do with the registration.
+        let (last, times) = if cfg!(windows) {
+            ("app item true", 3)
         } else {
-            // conformance: ordered — join_repair is a wait of its own, with its own end
-            wait_until("the registration was looked at", || count("service repair") == 1);
-            assert!(
-                rig.started.ops.join_repair(Duration::from_secs(30)),
-                "and Quit has nothing to wait for"
-            );
-        }
-        assert_eq!(count("service repair"), usize::from(!cfg!(windows)));
+            ("service repair", 1)
+        };
+        // conformance: ordered — join_repair is a wait of its own, with its own end
+        wait_until("the registration was looked at", || count(last) == times);
+        assert!(
+            rig.started.ops.join_repair(Duration::from_secs(30)),
+            "and Quit has nothing to wait for"
+        );
+        assert_eq!(count("service repair"), 1, "{:?}", noted(&rig.login.log));
         if cfg!(target_os = "macos") {
             wait_until("the old item was moved", || count("migrate legacy") == 1);
         } else {
