@@ -276,7 +276,7 @@ adr = "0012"
 
   [[mechanism.copy]]
   paths = ["apps/debrief/app/src-tauri/src/tray.rs"]
-  symbols = ["item:MenuEntry", "item:TrayAction", "item:parse_action", "item:create", "item:build", "item:to_menu", "item:refresh_now"]
+  symbols = ["item:MenuEntry", "item:TrayAction", "item:parse_action"]
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
   note = "The canonical tray.rs was ported from this file. Debrief's menu content (windows, recent projects, tasks) stays Debrief's."
