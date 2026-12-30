@@ -154,7 +154,8 @@ fn a_library_that_a_system_lacks_is_named_by_the_check_and_at_the_start() {
 
 #[test]
 fn a_file_that_is_no_appimage_of_ours_is_not_started() {
-    let app = App::new();
+    // It is a try version by its name as well, and not packed as one.
+    let app = App::new().with("\"Try App\"", "\"Try App Preview\"");
     let image = app.root().join("Try App.AppImage");
     let started = app.root().join("started");
     let script = format!("#!/bin/sh\ntouch '{}'\n", started.display());
@@ -163,11 +164,11 @@ fn a_file_that_is_no_appimage_of_ours_is_not_started() {
     std::fs::write(&source, "something else").unwrap();
 
     let found = faults(&image, &app);
-    assert_eq!(found.len(), 4, "{found:?}");
+    assert_eq!(found.len(), 5, "{found:?}");
     assert!(has(
         &found,
         Fault::Changed,
-        "it has to be called Try App_1.2.0_amd64.AppImage"
+        "it has to be called Try App Preview_1.2.0_amd64.AppImage"
     ));
     assert!(has(
         &found,
@@ -184,6 +185,7 @@ fn a_file_that_is_no_appimage_of_ours_is_not_started() {
         Fault::Changed,
         "it doesn't begin with the runtime that we use"
     ));
+    assert!(has(&found, Fault::Preview, ""), "{found:?}");
     assert!(!started.exists(), "it was started");
 }
 
