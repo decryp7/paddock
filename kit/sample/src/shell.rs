@@ -2,7 +2,7 @@
 
 use crate::card::{card, column, row, text};
 use crate::opened::Opened;
-use crate::{NAME, Page, Tables};
+use crate::{Charts, NAME, Page, Tables};
 use gpui::button::{Button, Kind};
 use gpui::component::IconName;
 use gpui::component::input::{Input, InputState};
@@ -18,12 +18,14 @@ enum Place {
     Tables,
     Dialogs,
     Notices,
+    Charts,
 }
 
 /// The main window.
 pub struct Main {
     page: Entity<Page>,
     tables: Entity<Tables>,
+    charts: Entity<Charts>,
     place: Place,
     /// What the last dialog came to.
     said: SharedString,
@@ -40,6 +42,7 @@ impl Main {
         Self {
             page: cx.new(|cx| Page::new(window, cx)),
             tables: cx.new(Tables::new),
+            charts: cx.new(Charts::new),
             place: Place::Parts,
             said: Opened::text(cx),
         }
@@ -51,6 +54,7 @@ impl Main {
             Place::Tables => ("tables", IconName::LayoutDashboard, "Tables"),
             Place::Dialogs => ("dialogs", IconName::Inbox, "Dialogs"),
             Place::Notices => ("notices", IconName::Bell, "Messages"),
+            Place::Charts => ("charts", IconName::ChartPie, "Charts"),
         };
         let go = cx.listener(move |main, _, _, cx| {
             main.place = place;
@@ -125,12 +129,13 @@ impl Render for Main {
             Place::Tables => self.tables.clone().into_any_element(),
             Place::Dialogs => self.dialogs(cx).into_any_element(),
             Place::Notices => crate::notices::place(cx).into_any_element(),
+            Place::Charts => self.charts.clone().into_any_element(),
         };
         // A test finds it by its words.
         let said = self.said.clone();
         Frame::new(NAME)
             .with_menu()
-            .activities([Place::Parts, Place::Tables, Place::Dialogs, Place::Notices].map(|p| self.place(p, cx)))
+            .activities([Place::Parts, Place::Tables, Place::Dialogs, Place::Notices, Place::Charts].map(|p| self.place(p, cx)))
             .status(
                 div().debug_selector(move || said.to_string()).child(self.said.clone()),
                 format!("Region {}", Region::get(cx).name()),

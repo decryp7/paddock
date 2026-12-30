@@ -28,6 +28,7 @@ pub struct Region {
     number: DecimalFormatter,
     date: DateTimeFormatter<YMD>,
     time: NoCalendarFormatter<T>,
+    seconds: NoCalendarFormatter<T>,
     date_time: DateTimeFormatter<YMDT>,
 }
 
@@ -61,6 +62,7 @@ impl Region {
             number: DecimalFormatter::try_new((&number).into(), Default::default()).map_err(|_| UnknownRegion(numbers.to_owned()))?,
             date: DateTimeFormatter::try_new((&locale).into(), YMD::medium()).map_err(unknown)?,
             time: NoCalendarFormatter::try_new((&locale).into(), T::hm()).map_err(unknown)?,
+            seconds: NoCalendarFormatter::try_new((&locale).into(), T::hms()).map_err(unknown)?,
             date_time: DateTimeFormatter::try_new((&locale).into(), YMD::medium().with_time_hm()).map_err(unknown)?,
         })
     }
@@ -144,6 +146,11 @@ impl Region {
     /// A time of day, without seconds.
     pub fn time(&self, time: civil::Time) -> String {
         self.time.format(&clock(time)).to_string()
+    }
+
+    /// A time of day with its seconds.
+    pub fn time_with_seconds(&self, time: civil::Time) -> String {
+        self.seconds.format(&clock(time)).to_string()
     }
 
     /// A day and a time, in the time zone of the value given.

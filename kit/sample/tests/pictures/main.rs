@@ -12,7 +12,7 @@ use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::notices::FakeToaster;
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
 use paddock_desktop::{settings, windows};
-use paddock_sample::{Main, Page, Tables};
+use paddock_sample::{Charts, Main, Page, Tables};
 use serde_json::json;
 use std::cell::OnceCell;
 use std::path::Path;
@@ -33,6 +33,7 @@ fn main() {
             ("the_popover_looks_as_stored", the_popover_looks_as_stored),
             ("the_settings_look_as_stored", the_settings_look_as_stored),
             ("the_messages_look_as_stored", the_messages_look_as_stored),
+            ("the_charts_look_as_stored", the_charts_look_as_stored),
             ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
         ],
     );
@@ -214,6 +215,39 @@ fn the_messages_look_as_stored() -> Result<(), NotMeasured> {
             .unwrap();
         is_as_stored(&format!("messages-narrow{end}"), &studio.picture(window)?)?;
         studio.update(|cx| windows::close("main", cx));
+    }
+    Ok(())
+}
+
+/// The whole day, and one part of it with the cursor.
+fn the_charts_look_as_stored() -> Result<(), NotMeasured> {
+    let dark = Look::new(Accent::GRAPHITE);
+    let light = Look {
+        scheme: Scheme::Light,
+        ..dark
+    };
+    for (end, look) in [("", dark), ("-light", light)] {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        let axis = Rc::new(OnceCell::new());
+        let shown = axis.clone();
+        let window = studio.open(1200.0, 1240.0, move |_, cx| {
+            let charts = cx.new(Charts::new);
+            let _ = shown.set(charts.read(cx).axis().downgrade());
+            charts
+        });
+        studio.picture(window)?;
+        is_as_stored(&format!("charts{end}"), &studio.picture(window)?)?;
+        studio.update(|cx| {
+            let axis = axis.get().unwrap().upgrade().unwrap();
+            axis.update(cx, |axis, cx| {
+                let from = axis.seen().0;
+                axis.show(from + 7.0 * 3.6e6, from + 16.0 * 3.6e6);
+                axis.point_to(Some(from as i64 + 12 * 3_600_000));
+                cx.notify();
+            });
+        });
+        studio.picture(window)?;
+        is_as_stored(&format!("charts-part{end}"), &studio.picture(window)?)?;
     }
     Ok(())
 }

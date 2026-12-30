@@ -1,4 +1,10 @@
 # Every text that the kit itself shows, in the order of the ids.
+chart-empty = "No readings yet"
+chart-highest = "highest"
+chart-latest = "latest"
+chart-more = "{count} more lines have no room here"
+chart-not-known = "Not known"
+chart-reset = "Show all"
 dialog-busy = "The window waits for another dialog already"
 dialog-cancel = "Cancel"
 dialog-no-parent = "The window is closed"

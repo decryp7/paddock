@@ -167,3 +167,12 @@ fn the_place_with_the_messages_shows_each_kind(cx: &mut TestAppContext) {
     main.click("notice-secondary-2");
     assert!(!main.shows("summary.json was not saved"));
 }
+
+#[gpui::test(iterations = 20)]
+fn the_place_with_the_charts_shows_each_kind(cx: &mut TestAppContext) {
+    let main = started(cx);
+    main.click("charts");
+    for said in ["All programs", "Expected", "No readings yet", "chart-why"] {
+        assert!(main.shows(said), "{said}");
+    }
+}

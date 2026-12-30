@@ -5724,3 +5724,17 @@ other job ran on Windows; each run started after the one before it had ended.
 
 - **Is somebody at work there?** Nobody can know for certain: in 186 looks at an install that had begun its folder, no file was open.
 - **Chosen:** going around. It costs 0.8 GB, only where it happens.
+
+## A chart of the GPUI kit with 100,000 readings (2026-12-30, roadmap 1928)
+
+- **Question:** may an app hand a chart every reading it has, or must it thin them out first?
+- **Where:** Apple M4 Pro, release build, a chart of 1,600 pixels in a window in memory. The best of 50 times each, because other builds ran on the machine.
+- **What:** `Line::parts` chooses what to draw; "one frame" is everything after the cursor moved, layout and painting included, up to the list that the graphics card gets. The card's own work isn't in it.
+
+| Readings | Choose what to draw | Points left | One frame |
+| --- | --- | --- | --- |
+| 1,000 | 0.014 ms | 1,000 | 0.3 ms |
+| 100,000 | 0.16 ms | 6,309 | 2.4 ms |
+| 1,000,000 | 1.4 ms | 6,389 | 3.7 ms |
+
+- **Result:** every reading may be handed over. A screen with 120 pictures a second has 8.3 ms for each, and 100,000 readings need about a third of it.
