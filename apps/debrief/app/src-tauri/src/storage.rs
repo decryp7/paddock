@@ -22,7 +22,7 @@ pub(crate) mod walk;
 
 use crate::activity::{domain_event, OpId};
 use crate::jobs::{Controls, Done, JobKind, JobProgress, JobResult, JobSpec};
-use crate::lifecycle::{needed_sources, needed_stores, Lifecycle, SessionUnread};
+use crate::lifecycle::{needed_sources, needed_stores, Lifecycle, NeededStores, SessionUnread};
 use crate::{err, CmdResult};
 use model::{CategoryClearResult, CategoryId, StorageClearResult, StorageUsage};
 use plan::{Category, Folders};
@@ -257,7 +257,7 @@ fn open_stores<R: Runtime>(app: &AppHandle<R>) -> Vec<PathBuf> {
 }
 
 /// Store folders autosaved sessions reopen.
-fn kept_stores<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<PathBuf>, SessionUnread> {
+fn kept_stores<R: Runtime>(app: &AppHandle<R>) -> Result<NeededStores, SessionUnread> {
     needed_stores(app.try_state::<Lifecycle>().as_deref())
 }
 
@@ -276,7 +276,7 @@ pub async fn storage_stores<R: Runtime>(app: AppHandle<R>) -> CmdResult<stores::
         let needs = stores::Needs {
             root: &root,
             open: &open,
-            kept: kept.as_deref(),
+            kept: kept.as_ref(),
             alive: &process_alive,
         };
         stores::list(&needs, &mut Budget::standard()).map_err(|e| {
@@ -302,7 +302,7 @@ pub async fn storage_stores_clear<R: Runtime>(app: AppHandle<R>, op: OpId, ids: 
         let needs = stores::Needs {
             root: &root,
             open: &open,
-            kept: kept.as_deref(),
+            kept: kept.as_ref(),
             alive: &process_alive,
         };
         let r = stores::clear(&needs, &ids, &job.cancel);
@@ -364,7 +364,7 @@ pub(crate) fn clean_stores_at_start(
 }
 
 /// At start-up, after the sweep: removes orphaned store folders unused for the policy's number of days.
-fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path, kept: &[PathBuf]) {
+fn auto_clean_stores(config: Option<PathBuf>, root: &std::path::Path, kept: &NeededStores) {
     let policy: stores::StoragePolicy = crate::config_store::ConfigStore::new(config).load(POLICY_FILE, POLICY_VERSION);
     if policy.auto_clean_days == 0 {
         return;

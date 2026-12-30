@@ -18,6 +18,7 @@ pub(crate) mod store_failure;
 pub(crate) mod summary;
 
 use crate::error::{CmdError, CmdResult};
+use crate::lifecycle::{NeededStores, OwnStore};
 use crate::paths::resolved;
 use crate::ErrorCode;
 use debrief_core::package::ProjectManifest;
@@ -167,7 +168,7 @@ impl StoreHost for WorkerHost {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StoreKind {
     /// Debrief's own scratch folder for this window (deleted when the window closes).
-    Scratch,
+    Scratch(OwnStore),
     /// A project folder the user chose or opened (kept).
     Project,
 }
@@ -280,7 +281,7 @@ impl Engine {
         *slot = Some(Current {
             id,
             store: store.clone(),
-            kind: StoreKind::Scratch,
+            kind: OwnStore::made_here(&dir).map_or(StoreKind::Project, StoreKind::Scratch),
         });
         Ok((id, store))
     }
@@ -415,12 +416,13 @@ impl Engine {
 /// Closes a store; a scratch folder goes with it.
 fn retire(c: Current) {
     c.store.close();
-    if c.kind == StoreKind::Scratch {
-        let dir = c.store.store_dir();
-        drop(c);
+    let kind = c.kind;
+    // The window's handle on the store, before its folder goes.
+    drop(c.store);
+    if let StoreKind::Scratch(own) = kind {
         // The store's files may stay open a moment longer (the worker closes them); a folder left behind is
         // swept at the next start.
-        if let Err(e) = std::fs::remove_dir_all(&dir) {
+        if let Err(e) = std::fs::remove_dir_all(own.dir()) {
             log::debug!("scratch store not removed yet ({e}); swept at the next start");
         }
     }
@@ -428,13 +430,13 @@ fn retire(c: Current) {
 
 /// Removes scratch store folders that no window uses (left by a crash or a busy folder), except `keep` (the
 /// stores autosaved sessions reopen) and those of Debrief processes still running (another instance).
-pub(crate) fn sweep_scratch(root: &Path, keep: &[PathBuf]) {
+pub(crate) fn sweep_scratch(root: &Path, keep: &NeededStores) {
     sweep_scratch_by(root, keep, &paddock_proc::presence);
 }
 
 /// [`sweep_scratch`] over a look at a pid (tests give one that cannot read the process table). A folder goes only when
 /// its owner is **proven gone**: `Running` and `Unknown` keep it (rule 53, rule 105 (3)).
-fn sweep_scratch_by(root: &Path, keep: &[PathBuf], look: &dyn Fn(u32) -> Presence) {
+fn sweep_scratch_by(root: &Path, keep: &NeededStores, look: &dyn Fn(u32) -> Presence) {
     let entries = match there(std::fs::read_dir(root)) {
         There::Yes(entries) => entries,
         There::No => return,
@@ -744,7 +746,7 @@ mod tests {
         assert!(engine.opened().is_none());
         let a = engine.store().unwrap();
         assert!(Arc::ptr_eq(&a, &engine.store().unwrap()), "one store per window");
-        assert_eq!(engine.kind(), Some(StoreKind::Scratch));
+        assert!(matches!(engine.kind(), Some(StoreKind::Scratch(_))));
         let first = a.store_dir();
         assert!(first.starts_with(&root));
         drop(a);
@@ -766,7 +768,7 @@ mod tests {
         let mine = root.join(format!("main-{}-9", std::process::id()));
         std::fs::create_dir_all(&dead).unwrap();
         std::fs::create_dir_all(&mine).unwrap();
-        sweep_scratch(&root, std::slice::from_ref(&kept));
+        sweep_scratch(&root, &vec![kept.clone()].into());
         assert!(!root.join("stale").exists() && !dead.exists());
         assert!(kept.exists() && mine.exists());
         assert_eq!(scratch_pid(Path::new("main-123-4")), Some(123));
@@ -782,7 +784,7 @@ mod tests {
         std::fs::create_dir_all(&store).unwrap();
         let looped = t.0.join("loop");
         std::os::unix::fs::symlink(&looped, &looped).unwrap();
-        sweep_scratch_by(&t.0.join("stores"), &[looped], &|_| Presence::Gone);
+        sweep_scratch_by(&t.0.join("stores"), &vec![looped].into(), &|_| Presence::Gone);
         assert!(store.try_exists().unwrap());
     }
 
@@ -793,11 +795,11 @@ mod tests {
         let root = t.0.join("stores");
         let owner = root.join("w-7-4294967290-1");
         std::fs::create_dir_all(&owner).unwrap();
-        sweep_scratch_by(&root, &[], &|_| Presence::Unknown);
+        sweep_scratch_by(&root, &Vec::new().into(), &|_| Presence::Unknown);
         assert!(owner.exists(), "an owner that could not be looked at keeps its folder");
-        sweep_scratch_by(&root, &[], &|_| Presence::Running);
+        sweep_scratch_by(&root, &Vec::new().into(), &|_| Presence::Running);
         assert!(owner.exists(), "a running owner keeps its folder");
-        sweep_scratch_by(&root, &[], &|_| Presence::Gone);
+        sweep_scratch_by(&root, &Vec::new().into(), &|_| Presence::Gone);
         assert!(!owner.exists(), "a proven-gone owner's folder goes");
     }
 }

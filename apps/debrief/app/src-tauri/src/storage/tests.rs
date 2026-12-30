@@ -14,7 +14,7 @@ fn log_folders(d: &std::path::Path) -> Folders {
         session_start: None,
         main_instance: true,
         previous_crash: false,
-        bundle_sources: Ok(Vec::new()),
+        bundle_sources: Ok(Vec::new().into()),
     }
 }
 
@@ -202,7 +202,7 @@ fn the_clean_up_of_bundles_is_given_what_the_saved_sessions_open() {
         (d.0.join("a.log"), folders(app.handle()).bundle_sources)
     };
     let (named, given) = sources(|_| {});
-    assert_eq!(given, Ok(vec![named]));
+    assert_eq!(given, Ok(vec![named].into()));
     let (_, unread) = sources(damaged);
     assert!(unread.unwrap_err().to_string().contains("w-5"));
 }
@@ -252,11 +252,11 @@ fn a_clean_up_keeps_the_stores_and_names_the_session_that_cannot_be_read() {
     let (d, life, store) = data_with_a_named_store("storage-clean-up", damaged);
     let root = d.0.join("stores");
     let ids = [store.file_name().unwrap().to_str().unwrap().to_string()];
-    let clear = |kept: &Result<Vec<PathBuf>, SessionUnread>| {
+    let clear = |kept: &Result<NeededStores, SessionUnread>| {
         let needs = stores::Needs {
             root: &root,
             open: &[],
-            kept: kept.as_deref(),
+            kept: kept.as_ref(),
             alive: &process_alive,
         };
         stores::clear(&needs, &ids, &AtomicBool::new(false))
@@ -272,11 +272,11 @@ fn a_clean_up_keeps_the_stores_and_names_the_session_that_cannot_be_read() {
 }
 
 /// Clears `ids` as a click does, given what the saved sessions need.
-fn clear_stores(root: &std::path::Path, kept: Result<Vec<PathBuf>, SessionUnread>, ids: &[String]) -> stores::StoreClearResult {
+fn clear_stores(root: &std::path::Path, kept: Result<NeededStores, SessionUnread>, ids: &[String]) -> stores::StoreClearResult {
     let needs = stores::Needs {
         root,
         open: &[],
-        kept: kept.as_deref(),
+        kept: kept.as_ref(),
         alive: &process_alive,
     };
     stores::clear(&needs, ids, &AtomicBool::new(false))
@@ -318,6 +318,18 @@ fn a_separate_instance_removes_no_store() {
         store.try_exists().unwrap() && !old.try_exists().unwrap(),
         "the main instance knows its sessions"
     );
+}
+
+/// A store that a separate instance left behind does not stay for ever: the next start of the main one removes it once no session
+/// names it.
+#[test]
+fn the_main_instance_removes_the_store_a_separate_one_left() {
+    let (d, main, named) = data_with_a_named_store("storage-left-behind", |_| {});
+    let root = d.0.join("stores");
+    let left = root.join("w-2-4294967293-1");
+    std::fs::create_dir(&left).unwrap();
+    cleaned_at_start(None, &root, &main);
+    assert_eq!((left.try_exists().unwrap(), named.try_exists().unwrap()), (false, true));
 }
 
 /// The same for the unpacked bundles, by hand.
