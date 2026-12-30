@@ -426,7 +426,7 @@ fn run_steps(actions: &Value, ctx: &Ctx) -> Result<Option<i32>, String> {
                 };
                 let from = expand(get("from")?, ctx)?;
                 let to = expand(get("to")?, ctx)?;
-                std::fs::copy(&from, &to)
+                put_new(Path::new(&to), |new| std::fs::copy(&from, new).map(drop))
                     .map_err(|e| format!("cannot copy {from} to {to}: {e}"))?;
             }
             "ignore_term" => ignore_term()?,
@@ -789,10 +789,6 @@ fn install(arg: &Value, ctx: &Ctx) -> Result<(), String> {
     )?;
     let script = arg.get("script").ok_or("install needs a script")?;
     let target = PathBuf::from(&path);
-    let file = target
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or("install: the path has no file name")?;
     let (_, me) = own_exe()?;
     // One self-contained file (the program, its script, the marker): the code under test may copy or move it alone.
     let mut bytes = std::fs::read(&me).map_err(|e| format!("cannot read {}: {e}", me.display()))?;
@@ -803,24 +799,39 @@ fn install(arg: &Value, ctx: &Ctx) -> Result<(), String> {
     bytes.extend_from_slice(&script);
     bytes.extend_from_slice(&(script.len() as u64).to_le_bytes());
     bytes.extend_from_slice(b"PDSTNDIN");
-    // Written whole under a name of its own, made executable, then renamed over the target, as a linker's output appears: two
-    // installs of one path at once (two fake builds in one folder, which real cargo's folder lock would serialise) each leave a
-    // whole program and neither fails. Removing the target and writing it in place let one install remove the file between the
-    // other's write and its chmod (run 8327: `cannot make ... executable`, exit 70).
-    let tmp = target.with_file_name(format!(".{file}.{}.install", std::process::id()));
-    std::fs::write(&tmp, bytes).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("cannot make {} executable: {e}", tmp.display()))?;
+    put_new(&target, |new| {
+        std::fs::write(new, bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(new, std::fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    })
+    .map_err(|e| format!("cannot install {path}: {e}"))
+}
+
+/// Puts a new file at `target`, as a linker's output appears there: `make` writes it whole under a name of its own beside it, then it is
+/// renamed over the target. Never written into the file that is there: macOS remembers the signature of a program that has run, and can end
+/// the next start of one that was written over (SIGKILL, Code Signature Invalid; run 14475). And two fake builds of one path at once (real
+/// cargo has a folder lock) each leave a whole program: removing the target and writing it in place let one of them remove the file between
+/// the other's write and its chmod (run 8327).
+fn put_new(target: &Path, make: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    let file = target
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("the path has no file name"))?;
+    let new = target.with_file_name(format!(
+        ".{}.{}.new",
+        file.to_string_lossy(),
+        std::process::id()
+    ));
+    // conformance: write-atomic — the stand-in is one file compiled with plain rustc and no dependencies, so it cannot link paddock-env; the name is per process, and a process does one step at a time
+    let done = make(&new).and_then(|()| std::fs::rename(&new, target));
+    if done.is_err() {
+        // conformance: dropped-error — the first error is told; what is left is one file in the test's own folder, and it may never have been made
+        let _ = std::fs::remove_file(&new);
     }
-    // conformance: write-atomic — the stand-in is one file compiled with plain rustc and no dependencies, so it cannot link paddock-env; its name is per process and per install
-    std::fs::rename(&tmp, &target).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("cannot install {path}: {e}")
-    })?;
-    Ok(())
+    done
 }
 
 /// The length of the script appended to `bytes` (a program file), when it has one.

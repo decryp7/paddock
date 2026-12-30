@@ -1201,6 +1201,78 @@ fn copies_a_binary_file_to_the_place_the_call_names() {
     );
 }
 
+/// A fake build runs twice for one place: the second call leaves a new file there, as cargo does, and doesn't write into the old one. Written
+/// over in place, a program that has already run can be ended by macOS at its next start (SIGKILL, Code Signature Invalid; run 14475).
+/// Whoever has the old file open goes on reading the old bytes: that shows a new file on every system, also where there is no inode number.
+#[test]
+fn a_second_copy_to_one_place_leaves_a_new_file_there() {
+    use std::io::Read;
+    let s = Scratch::new();
+    let built = StandIn::new(&s.work(), "built").exit(3).files().unwrap();
+    let (first, second) = (
+        built.bundled(),
+        [built.bundled(), b"second".to_vec()].concat(),
+    );
+    let src = s.work().join("built.bin");
+    let folder = s.work().join("release");
+    std::fs::create_dir_all(&folder).unwrap();
+    let dest = folder.join(format!("tool{}", std::env::consts::EXE_SUFFIX));
+    let p = StandIn::new(&s.work(), "cargo")
+        .answers(Actions::new().copies_file(&src.to_string_lossy(), &dest.to_string_lossy()))
+        .install()
+        .unwrap();
+    let build = |bytes: &[u8]| {
+        paddock_testkit::exe::write_program(&src, bytes).unwrap();
+        let o = run(p.program(), &["build"]);
+        assert!(o.status.success(), "{}", err(&o));
+    };
+
+    build(&first);
+    assert_eq!(
+        run(&dest, &[]).status.code(),
+        Some(3),
+        "the right to run came along"
+    );
+    let mut old = std::fs::File::open(&dest).unwrap();
+    #[cfg(unix)]
+    let before = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&dest).unwrap());
+    build(&second);
+
+    let mut still = Vec::new();
+    old.read_to_end(&mut still).unwrap();
+    assert!(
+        still == first,
+        "the second copy was written into the file of the first"
+    );
+    assert!(
+        std::fs::read(&dest).unwrap() == second,
+        "the second copy did not arrive"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let after = std::fs::metadata(&dest).unwrap();
+        assert_ne!(
+            after.ino(),
+            before,
+            "the file of the first copy is still there"
+        );
+        assert_eq!(
+            after.mode() & 0o777,
+            std::fs::metadata(&src).unwrap().mode() & 0o777
+        );
+    }
+    let names: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        names,
+        [dest.file_name().unwrap()],
+        "nothing is left beside it"
+    );
+}
+
 #[test]
 fn a_bundled_program_finds_its_script_at_its_own_end_and_a_plain_one_alone_is_broken() {
     let s = Scratch::new();
