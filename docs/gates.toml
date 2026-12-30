@@ -370,7 +370,7 @@ moved_to = "the GPUI kit's lists and tables, which are the only ones to move the
 [[retired]]
 id = "C154"
 commit = "the commit that wrote this entry (roadmap 1706)"
-moved_to = "nothing for page specs, none is left; C201 holds the same for Rust tests"
+moved_to = "nothing: no page spec is left. Rule 49 stays; no check asks whether a Rust test puts back a clock that it faked"
 
 [[retired]]
 id = "C07"

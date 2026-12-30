@@ -5,7 +5,7 @@ Pitcrew is a runner manager for Gitea and Forgejo: a Rust core (`crates/pitcrew-
 start, credentials, hand-off to Debrief). The web window is gone (roadmap 1706): until the GPUI version there is no app to start, and
 `app/src` is deleted with the other web folders. See README.md for what it does and `docs/adr/` for why it is built this way.
 
-<!-- paddock:block rules rev=d6fce220 -->
+<!-- paddock:block rules rev=50fde7a6 -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -212,7 +212,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     fail when none opens; (b) an optional chain never performs a
     test's action (no `stack().at(-1)?.ref.close()`): a missing thing must fail the test; (c) a patch on a prototype is
     a `vi.spyOn`, put back by `restoreMocks` and by a global `afterEach(vi.restoreAllMocks)`, never an assignment,
-    `Object.defineProperty` or `Object.assign` on it. C71 checks (a); the check that faked
+    `Object.defineProperty` or `Object.assign` on it. Of (a), C71 finds real sleeps and fixed
+    waits in Rust tests; the check that faked
     timers are put back went with the web part (roadmap 1706), and the lint that was to check (b) and (c) with the web tests
     (decision 938), so review does. *Why:* a fixed wait and a leaked patch each made a spec
     fail now and then, only in the full run
@@ -968,7 +969,7 @@ Pitcrew runs privileged (a Windows service as LocalSystem), downloads executable
   cargo clippy --workspace --all-targets -- -D warnings
   cargo test --workspace
   cargo deny --workspace check
-  node --test conformance/test/*.test.mjs   # (repo root) the shared scripts: commit lint, latest.json, publish
+  node --test conformance/test/*.test.mjs   # (repo root) the shared scripts and checks
   ```
 
 ## Dependencies and releases

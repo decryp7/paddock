@@ -4,7 +4,7 @@
 - Amends: ADR [0085](../0085-release-builds-never-consume-caches-branch-runs-can-write.md) (release builds), ADR [0039](../0039-release-gates-inspect-the-artifacts.md) (release gates inspect the artifacts),
   ADR [0080](../0080-ci-at-the-speed-of-the-critical-path.md) D13 and rule 54 of `docs/rules.md`. Their decisions stay; they have nothing to act on until an app has a release path again.
 - Enforcing checks: `tools/paddock-dev/tests/it/contracts.rs` (an app either declares the proof of its release or says why it has none), `conformance/test/request-tag.test.mjs` (a tag request for an app
-  without an installer is refused before anything else is asked), `tools/paddock-dev/src/ci_runs/rule54/tests_installers.rs` (rule 54 names the app and the reason).
+  without an installer is refused before its CI run is asked for), `tools/paddock-dev/src/ci_runs/rule54/tests.rs` (rule 54 names the app and the reason), `tests_installers.rs` beside it (a list of apps in release preparation needs a workflow that builds installers).
 - Evidence head (ADR 0091), read 2026-12-30: `origin/main` = `b97b5c4985`. No claim here is about released code.
 
 ## Why
@@ -15,7 +15,7 @@ The apps move from Angular and Tauri to GPUI. Their installers were built by `ta
 ## What changes
 
 - An app that has a workflow of its own (Debrief) says in its contract that it releases nothing: `"releaseProof": {"none": "<why>"}`. Rule 54 and the landing read it there. The other apps are legs of ci.yml and
-  have no release workflow. A tag request for any app is refused before anything is asked, because no app has the file that describes an installer.
+  have no release workflow. A tag request for any app is refused before its CI run is asked for, because no app has the file that describes an installer.
 - Deleted: the five release paths, the tag rehearsal, and the actions and scripts that only they used.
 - Deleted too, with their tests: the scripts that signed, notarised and checked (`conformance/ci/tauri-bundle.sh`, `tauri-tools.mjs`, `updater-key.sh`, `tag-node-caches.sh`, `rehearse-release.mjs`,
   `conformance/release/*`). They hold what earlier faults taught us, so whoever builds the next release path reads them first: `git show 83564d5af6:<path>`. The list of what each one checked belongs to
