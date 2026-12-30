@@ -487,6 +487,10 @@ fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
         choice(asked, &format!("'{ours}ci:latest'"), &three),
         choice(asked, &four, &format!("'{ours}ci'")),
         choice(asked, &four, &format!("'{ours}ci:v'")),
+        choice(asked, &four, &format!("'{ours}ci:vnext'")),
+        choice(asked, &format!("'{ours}ci:v4x'"), &three),
+        // The same name in the public registry.
+        choice(asked, "'paddock-ci:v4'", &three),
         choice(asked, &four, "'a/b:v1'"),
         choice("inputs.a", &four, &three),
         choice("inputs.a == inputs.b", &four, &three),
