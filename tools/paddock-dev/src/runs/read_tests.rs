@@ -995,6 +995,21 @@ fn the_sign_of_a_landing_changes_only_with_its_tests() {
     let asked: Vec<&String> = f.requested().iter().filter(|u| u.ends_with("run-page.json")).collect();
     assert_eq!(asked, [&file(PASSED - 2)], "only landings before it, and no more than are needed");
 
+    // The job of one of them did not run in the newest: the one before that is asked for it too.
+    let mut without = first.clone();
+    let mac = without
+        .jobs
+        .iter_mut()
+        .find(|j| j.name.as_str() == "paddock-dev (macos-latest)")
+        .unwrap();
+    mac.outcome = Outcome::DidNotRun(Ok("left out".into()));
+    let mut f = listed(&runs);
+    f.zip(&file(PASSED - 2), super::report_file::write(&without).into_bytes());
+    f.zip(&file(PASSED - 3), super::report_file::write(&first).into_bytes());
+    let mut both = before(&ask(&mut f, PASSED));
+    both.sort_by_key(|b| matches!(b, Ok(Before::Also(run)) if *run == PASSED - 2));
+    assert_eq!(both, [3, 2, 2].map(|n| Ok(Before::Also(PASSED - n))));
+
     // One of the three is not named there.
     let mut fewer = first;
     let of = fewer.not_measured.as_mut().unwrap();
