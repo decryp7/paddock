@@ -519,7 +519,7 @@ mod tests {
         let script = "#!/bin/sh\nfor m; do :; done\n: > \"$m.in\"\nd=$(dirname \"$(dirname \"$m\")\")\ni=0\n\
                       while [ $(ls \"$d\"/*/Cargo.toml.in | wc -l) -lt 3 ]; do\n\
                       i=$((i+1)); [ $i -gt 600 ] && { echo alone >&2; exit 1; }; sleep 0.05\ndone\n\
-                      case $m in *b/*) echo broken >&2; exit 1;; esac\nprintf %s \"$m\"\n";
+                      case $m in */b/Cargo.toml) echo broken >&2; exit 1;; esac\nprintf %s \"$m\"\n";
         paddock_testkit::exe::write_program(&cargo, script).unwrap();
         let asked = ["c", "b", "a"].map(|w| format!("{w}/Cargo.toml"));
         for m in &asked {
@@ -552,7 +552,7 @@ mod tests {
     fn a_cargo_that_hangs_is_ended_and_named_and_the_others_answer() {
         let t = tempfile::tempdir().unwrap();
         let cargo = t.path().join("cargo");
-        let script = "#!/bin/sh\nfor m; do :; done\ncase $m in *b/*) exec sleep 45;; esac\nprintf %s \"$m\"\n";
+        let script = "#!/bin/sh\nfor m; do :; done\ncase $m in */b/Cargo.toml) exec sleep 45;; esac\nprintf %s \"$m\"\n";
         paddock_testkit::exe::write_program(&cargo, script).unwrap();
         let asked = ["a", "b", "c"].map(|w| format!("{w}/Cargo.toml"));
         for m in &asked {
