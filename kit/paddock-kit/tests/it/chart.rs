@@ -1,4 +1,4 @@
-use gpui::chart::{Axis, Bar, Bars, Chart, Data, Line, Mark, MarkKind, Measure, Reading, Ring, Scale, Sparkline};
+use gpui::chart::{Axis, Bar, Bars, Chart, Data, Line, Mark, MarkKind, Measure, Reading, Ring, Scale, Sparkline, Style};
 use gpui::number::{Region, Thousand};
 use gpui::test::TestWindowExt;
 use gpui::test_support::{Page, start};
@@ -253,6 +253,34 @@ fn the_keys_do_what_the_pointer_does(cx: &mut TestAppContext) {
     s.page.press("escape");
     assert_eq!(s.cursor(), None);
     assert!(s.told().contains("The arrow keys show the values"));
+}
+
+#[gpui::test]
+fn the_left_key_begins_at_the_newest_reading(cx: &mut TestAppContext) {
+    let s = shown(cx, |c| c);
+    let columns = Line::new("a", every_minute()).style(Style::Columns);
+    s.set(0, Data::Lines(vec![columns]));
+    s.page.click("chart-plot");
+    s.page.press("escape");
+    s.page.press("left");
+    assert_eq!(s.cursor(), Some(599 * MINUTE));
+    assert!(s.page.shows("a: 599 °C"));
+}
+
+/// Within minutes the seconds count, and nobody asks for the day.
+#[gpui::test]
+fn a_short_time_is_said_with_its_seconds(cx: &mut TestAppContext) {
+    let s = shown(cx, |c| c);
+    s.set(0, Data::Lines(vec![Line::new("a", vec![Reading::new(65_000, 7.0)])]));
+    s.cx.update(|cx| {
+        s.axis.update(cx, |axis, cx| {
+            axis.set_whole(0, 5 * MINUTE);
+            cx.notify();
+        })
+    });
+    s.page.click("chart-plot");
+    s.page.press("home");
+    assert!(s.told().contains("00:01:05; a: 7 °C"), "{}", s.told());
 }
 
 #[gpui::test]

@@ -447,3 +447,32 @@ impl Render for Failed {
         )
     }
 }
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a test ends at its first fault")]
+mod tests {
+    use super::*;
+
+    /// A file with a space in its name comes as `%20`. What isn't there, or belongs to another program, is left out.
+    #[test]
+    fn files_and_links_of_a_running_program_are_told_apart() {
+        let folder = paddock_testkit::tempdir();
+        let file = folder.path().join("my notes.md");
+        std::fs::write(&file, "").unwrap();
+        let [there, gone] = [&file, &folder.path().join("gone.md")].map(|p| url::Url::from_file_path(p).unwrap().to_string());
+        assert!(there.contains("my%20notes.md"));
+        let urls = [
+            there,
+            gone,
+            "sample://open/llama?q=1".into(),
+            "https://example.com".into(),
+            "no link".into(),
+        ];
+        let open = Open::of_urls(&urls, &["sample"]);
+        assert_eq!(open.what.paths, existing(&[file]));
+        assert_eq!(open.what.paths.len(), 1);
+        let links: Vec<_> = open.what.links.iter().map(|l| (l.host.as_str(), l.path.as_str())).collect();
+        assert_eq!(links, [("open", "/llama")]);
+        assert!(!open.new_window && !open.hidden);
+    }
+}

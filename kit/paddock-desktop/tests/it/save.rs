@@ -177,6 +177,24 @@ fn the_end_waits_until_a_failure_is_known(cx: &mut TestAppContext) {
     assert!(ended.get());
 }
 
+/// Nobody could see that the program is still there.
+#[gpui::test]
+fn without_a_window_the_end_waits_two_seconds_for_a_file(cx: &mut TestAppContext) {
+    let app = App::new(cx, None);
+    let _writing = app.cx.update(paddock_desktop::save::pretend);
+    app.cx.update(|cx| windows::close("main", cx));
+    app.cx.run_until_parked();
+    let ended = Rc::<Cell<bool>>::default();
+    let tell = ended.clone();
+    app.cx.update(|cx| windows::end(cx, move |_| tell.set(true)));
+    app.cx.executor().advance_clock(Duration::from_millis(1900));
+    app.cx.run_until_parked();
+    assert!(!ended.get(), "it may be there soon");
+    app.cx.executor().advance_clock(Duration::from_millis(200));
+    app.cx.run_until_parked();
+    assert!(ended.get());
+}
+
 #[gpui::test]
 fn the_folder_of_the_last_time_is_offered_again(cx: &mut TestAppContext) {
     let folder = paddock_testkit::tempdir();
