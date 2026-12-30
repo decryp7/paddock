@@ -273,3 +273,19 @@ fn a_program_that_does_not_make_its_self_test_is_named_and_the_appimage_is_not_s
         "{found:?}"
     );
 }
+
+/// Its unpacked files are right and start, so only a start of the finished file shows it.
+#[test]
+fn a_program_that_fails_only_inside_the_appimage_is_found() {
+    let tools = tools!();
+    let app = App::new().with("program = \"try\"", "program = \"try-loose\"");
+    std::fs::copy(app.built("try"), app.built("try-loose")).unwrap();
+    let image = made(&app, &tools);
+    let found = faults(&image, &app);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        has(&found, Fault::Start, "it only works outside an AppImage"),
+        "{found:?}"
+    );
+    assert!(has(&found, Fault::Start, "Try App_1.2.0_amd64.AppImage"));
+}

@@ -152,3 +152,51 @@ fn the_packages_for_linux_bring_or_name_every_library() {
     let found = deb::check(&package, &source, Purpose::Release, &place("again")).unwrap();
     asked_for_a_key(&found, &["paddock-sample", "paddock-setup"]);
 }
+
+/// The really built program, packed as it would be given to others and started from inside its AppImage.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_built_program_answers_from_inside_its_appimage() {
+    use paddock_bundle::check::Purpose;
+    use paddock_bundle::{appimage, stage};
+
+    let Some(tools) = std::env::var_os("PADDOCK_APPIMAGE_TOOLS") else {
+        paddock_testkit::not_measured!(
+            "PADDOCK_APPIMAGE_TOOLS names no folder with appimagetool, the runtime and its sources; they come from our package store (roadmap 1928)"
+        );
+    };
+    let tools = appimage::Tools::open(Path::new(&tools)).unwrap();
+    let (source, folder) = (source(), paddock_testkit::tempdir());
+    let place = |name: &str| folder.path().join(name);
+    stage::write(&appimage::items(&source).unwrap(), &built(folder.path()), &place("files")).unwrap();
+    std::fs::create_dir(place("given")).unwrap();
+    let image = appimage::pack(&place("files"), &source, &tools, &place("given")).unwrap();
+
+    let found = appimage::check(&image, &source, Purpose::Try, &place("unpacked")).unwrap();
+    let found: Vec<String> = found.iter().map(ToString::to_string).collect();
+    assert!(found.is_empty(), "{}", found.join("\n"));
+
+    let out = paddock_proc::command(&image)
+        .arg(paddock_proc::self_test::FLAG)
+        .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    assert!(said.contains("ok executable"), "{out:?}");
+    println!("{} ({} bytes) answered:\n{said}", image.display(), image.metadata().unwrap().len());
+
+    // Whoever gets the AppImage finds the licences of its runtime in it, and beside it the sources that they name.
+    let licences = place("unpacked/squashfs-root/usr/lib/paddock-sample/appimage-runtime.txt");
+    let licences = std::fs::read_to_string(licences).unwrap();
+    assert!(licences.contains("- libfuse 3.15.0 (LGPL-2.1)"), "{licences}");
+    assert!(licences.contains("GNU LESSER GENERAL PUBLIC LICENSE\n"), "{licences}");
+    let mut beside: Vec<String> = std::fs::read_dir(place("given"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !name.ends_with(".AppImage"))
+        .collect();
+    beside.sort();
+    assert_eq!(beside, ["fuse-3.15.0-source.tar.xz", "type2-runtime-20251108-source.tar.gz"]);
+    assert!(beside.iter().all(|name| licences.contains(name.as_str())), "{licences}");
+}
