@@ -1,12 +1,12 @@
 #![cfg(target_os = "linux")]
 
-use crate::linux_app::App;
+use crate::linux_app::{App, is_there};
 use crate::support::{Place, broken_in_every_way, without_self_test};
 use paddock_bundle::appimage::{self, Tools};
 use paddock_bundle::check::{Fault, Finding, Purpose};
+use paddock_proc::command;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const HOME: &str = "usr/lib/TryApp";
 
@@ -144,7 +144,7 @@ fn a_library_that_a_system_lacks_is_named_by_the_check_and_at_the_start() {
             paddock_testkit::exe::write_program(there.join(tool), script).unwrap();
         }
         let shown = there.join("shown");
-        let out = Command::new(folder.join("AppRun"))
+        let out = command(folder.join("AppRun"))
             .env("PATH", &there)
             .env("SHOWN", &shown)
             .output()
@@ -165,7 +165,7 @@ fn a_library_that_a_system_lacks_is_named_by_the_check_and_at_the_start() {
                     "one window is enough: {shown}"
                 );
             }
-            None => assert!(!shown.exists()),
+            None => assert!(!is_there(&shown)),
         }
     }
     let found = folder_faults(&folder, &app);
@@ -213,7 +213,7 @@ fn a_file_that_is_no_appimage_of_ours_is_not_started() {
         "it doesn't begin with the runtime that we use"
     ));
     assert!(has(&found, Fault::Preview, ""), "{found:?}");
-    assert!(!started.exists(), "it was started");
+    assert!(!is_there(&started), "it was started");
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn an_appimage_is_one_file_that_anybody_can_start_with_its_sources_beside_it() {
         image.metadata().unwrap().permissions().mode() & 0o111,
         0o111
     );
-    let out = Command::new(&image)
+    let out = command(&image)
         .arg("--self-test")
         .env("APPIMAGE_EXTRACT_AND_RUN", "1")
         .output()
