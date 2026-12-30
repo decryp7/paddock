@@ -152,7 +152,7 @@ fn program(folder: &Path, name: &str) -> Result<PathBuf, BundleError> {
 
 /// Everybody may read a file and start a program, whatever the machine that builds has set.
 #[cfg(unix)]
-fn set_rights(path: &Path, program: bool) -> std::io::Result<()> {
+pub(crate) fn set_rights(path: &Path, program: bool) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mode = if program { 0o755 } else { 0o644 };
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
@@ -160,7 +160,7 @@ fn set_rights(path: &Path, program: bool) -> std::io::Result<()> {
 
 /// Windows has no such rights on a file.
 #[cfg(not(unix))]
-fn set_rights(_: &Path, _: bool) -> std::io::Result<()> {
+pub(crate) fn set_rights(_: &Path, _: bool) -> std::io::Result<()> {
     Ok(())
 }
 

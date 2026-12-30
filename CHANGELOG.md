@@ -18,6 +18,7 @@ Conventional Commits; one semver tag for the whole repo.
 ### Apps are packed from one `bundle.toml` (roadmap 1928)
 
 - `paddock-bundle` is new: it puts an app's folder for macOS together and compares it with `bundle.toml`. `paddock-codesign` is new: it seals the app and reads seals.
+- For Linux it makes a `.deb` and an AppImage and compares each finished one with `bundle.toml`: files, owners and rights, scripts, services, libraries and the C library that the programs need.
 - `paddock-updater`: `packaging` is new. A small file in each package says how it was packaged, and the updater will read it there.
 
 ### A tray menu can hold entries with a tick (roadmap 1928)

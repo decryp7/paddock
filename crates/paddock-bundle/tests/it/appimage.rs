@@ -1,0 +1,248 @@
+#![cfg(target_os = "linux")]
+
+use crate::linux_app::App;
+use crate::support::{Place, broken_in_every_way, without_self_test};
+use paddock_bundle::appimage::{self, Tools};
+use paddock_bundle::check::{Fault, Finding, Purpose};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const HOME: &str = "usr/lib/TryApp";
+
+/// The AppImage project's files, from the folder that this variable names. Without it nothing here can be made.
+fn given() -> Option<Tools> {
+    let folder = std::env::var_os("PADDOCK_APPIMAGE_TOOLS")?;
+    Some(Tools::open(Path::new(&folder)).unwrap())
+}
+
+/// The files, or the test ends as not measured.
+macro_rules! tools {
+    () => {
+        match given() {
+            Some(tools) => tools,
+            None => paddock_testkit::not_measured!(
+                "PADDOCK_APPIMAGE_TOOLS names no folder with appimagetool, the runtime and its sources; they come from our package store (roadmap 1928)"
+            ),
+        }
+    };
+}
+
+fn packed(app: &App, folder: &Path, tools: &Tools) -> PathBuf {
+    let output = app.new_folder();
+    std::fs::create_dir(&output).unwrap();
+    appimage::pack(folder, &app.source("1.2.0"), tools, &output).unwrap()
+}
+
+fn made(app: &App, tools: &Tools) -> PathBuf {
+    let items = appimage::items(&app.source("1.2.0")).unwrap();
+    packed(app, &app.staged(&items), tools)
+}
+
+fn faults(image: &Path, app: &App) -> Vec<Finding> {
+    appimage::check(
+        image,
+        &app.source("1.2.0"),
+        Purpose::Release,
+        &app.new_folder(),
+    )
+    .unwrap()
+}
+
+fn has(found: &[Finding], fault: Fault, part: &str) -> bool {
+    found
+        .iter()
+        .any(|f| f.fault == fault && f.to_string().contains(part))
+}
+
+/// The files, ready to be packed.
+fn ready(app: &App) -> PathBuf {
+    let folder = app.staged(&appimage::items(&app.source("1.2.0")).unwrap());
+    appimage::prepare(&folder, &app.source("1.2.0")).unwrap();
+    folder
+}
+
+fn folder_faults(folder: &Path, app: &App) -> Vec<Finding> {
+    appimage::folder(folder, &app.source("1.2.0")).unwrap()
+}
+
+#[test]
+fn the_files_are_right_before_they_are_packed_and_one_that_was_broken_is_found() {
+    let finished = || {
+        let app = App::new();
+        let folder = ready(&app);
+        let home = folder.join(HOME);
+        let place: Place = Box::new(move |name| home.join(name));
+        ((app, folder), place)
+    };
+    broken_in_every_way(finished, |(app, folder)| folder_faults(folder, app));
+}
+
+#[test]
+fn each_fault_in_the_files_is_named() {
+    let app = App::new();
+    let folder = ready(&app);
+    std::fs::remove_file(folder.join(".DirIcon")).unwrap();
+    let found = folder_faults(&folder, &app);
+    assert!(has(&found, Fault::Missing, ".DirIcon"), "{found:?}");
+
+    let folder = ready(&app);
+    let licences = format!("{HOME}/appimage-runtime.txt");
+    std::fs::remove_file(folder.join(&licences)).unwrap();
+    let found = folder_faults(&folder, &app);
+    assert!(has(&found, Fault::Missing, &licences), "{found:?}");
+
+    let folder = ready(&app);
+    std::fs::set_permissions(
+        folder.join("AppRun"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let refused = appimage::folder(&folder, &app.source("1.2.0"));
+    assert!(
+        refused.is_err(),
+        "the runtime could not start it: {refused:?}"
+    );
+
+    let newer = App::new().with("glibc = \"2.35\"", "glibc = \"2.17\"");
+    let found = folder_faults(&ready(&newer), &newer);
+    assert!(has(&found, Fault::Linked, "promises 2.17"), "{found:?}");
+    let empty = App::new().put("icon.png", crate::support::drawing(0..8));
+    let found = folder_faults(&ready(&empty), &empty);
+    assert!(has(&found, Fault::Icon, "32x32"), "{found:?}");
+}
+
+/// Gives the program at `path` the need for a library that no system has.
+fn without_a_library(path: &Path) {
+    let (from, to) = (b"libgcc_s.so.1", b"libgone_.so.1");
+    let mut program = std::fs::read(path).unwrap();
+    let mut changed = 0;
+    for at in 0..program.len() - from.len() {
+        if program[at..].starts_with(from) {
+            program[at..at + from.len()].copy_from_slice(to);
+            changed += 1;
+        }
+    }
+    assert!(changed > 0, "the program names no libgcc_s.so.1");
+    std::fs::write(path, program).unwrap();
+}
+
+#[test]
+fn a_library_that_a_system_lacks_is_named_by_the_check_and_at_the_start() {
+    let app = App::new();
+    without_a_library(&app.built("try"));
+    let folder = ready(&app);
+    let out = Command::new(folder.join("AppRun"))
+        .arg("--self-test")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
+    let wanted = "Try App can't start. This system lacks:\nlibgone_.so.1\n\
+                  Install it and start the app again. On Debian and Ubuntu: sudo apt install libgcc-s1\n";
+    assert_eq!(said, wanted);
+    let found = folder_faults(&folder, &app);
+    assert!(
+        has(
+            &found,
+            Fault::Linked,
+            "it needs libgone_.so.1, which not every desktop has"
+        ),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_file_that_is_no_appimage_of_ours_is_not_started() {
+    // It is a try version by its name as well, and not packed as one.
+    let app = App::new().with("\"Try App\"", "\"Try App Preview\"");
+    let image = app.root().join("Try App.AppImage");
+    let started = app.root().join("started");
+    let script = format!("#!/bin/sh\ntouch '{}'\n", started.display());
+    paddock_testkit::exe::write_program(&image, script).unwrap();
+    let source = image.with_file_name("fuse-3.15.0-source.tar.xz");
+    std::fs::write(&source, "something else").unwrap();
+
+    let found = faults(&image, &app);
+    assert_eq!(found.len(), 5, "{found:?}");
+    assert!(has(
+        &found,
+        Fault::Changed,
+        "it has to be called Try App Preview_1.2.0_amd64.AppImage"
+    ));
+    assert!(has(
+        &found,
+        Fault::Missing,
+        "type2-runtime-20251108-source.tar.gz"
+    ));
+    assert!(has(
+        &found,
+        Fault::Changed,
+        "fuse-3.15.0-source.tar.xz: it is another file"
+    ));
+    assert!(has(
+        &found,
+        Fault::Changed,
+        "it doesn't begin with the runtime that we use"
+    ));
+    assert!(has(&found, Fault::Preview, ""), "{found:?}");
+    assert!(!started.exists(), "it was started");
+}
+
+#[test]
+fn an_appimage_that_we_make_has_no_fault_and_one_that_was_broken_is_found() {
+    let tools = tools!();
+    let finished = || {
+        let app = App::new();
+        let folder = app.staged(&appimage::items(&app.source("1.2.0")).unwrap());
+        let home = folder.join(HOME);
+        let place: Place = Box::new(move |name| home.join(name));
+        ((app, folder), place)
+    };
+    broken_in_every_way(finished, |(app, folder)| {
+        faults(&packed(app, folder, &tools), app)
+    });
+}
+
+#[test]
+fn an_appimage_is_one_file_that_anybody_can_start_with_its_sources_beside_it() {
+    let tools = tools!();
+    let app = App::new();
+    let image = made(&app, &tools);
+    assert_eq!(image.file_name().unwrap(), "Try App_1.2.0_amd64.AppImage");
+    assert_eq!(
+        image.metadata().unwrap().permissions().mode() & 0o111,
+        0o111
+    );
+    let out = Command::new(&image)
+        .arg("--self-test")
+        .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("ok executable"),
+        "{out:?}"
+    );
+
+    let again = appimage::pack(
+        &app.new_folder(),
+        &app.source("1.2.0"),
+        &tools,
+        image.parent().unwrap(),
+    );
+    assert!(again.unwrap_err().to_string().contains("is there already"));
+}
+
+#[test]
+fn a_program_that_does_not_make_its_self_test_is_named_and_the_appimage_is_not_started() {
+    let tools = tools!();
+    let app = App::new();
+    without_self_test(&app.built("try"));
+    let found = faults(&made(&app, &tools), &app);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        has(&found, Fault::Start, &format!("{HOME}/try: ")),
+        "{found:?}"
+    );
+}

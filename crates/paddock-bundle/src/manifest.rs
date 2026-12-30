@@ -77,6 +77,8 @@ pub struct Manifest {
     pub macos: Macos,
     /// Only for Windows.
     pub windows: Option<Windows>,
+    /// Only for Linux.
+    pub linux: Option<crate::linux::Linux>,
 }
 
 /// The places in the system's lists that our apps use.
@@ -236,6 +238,9 @@ impl Manifest {
         for file in &self.files {
             inside("files", &file.from)?;
             inside("files", &file.to)?;
+        }
+        if let Some(linux) = &self.linux {
+            linux.check(&self.side_programs)?;
         }
         inside("macos.icon", &self.macos.icon)?;
         for path in self.macos.info.iter().chain(&self.macos.launch_agents) {
