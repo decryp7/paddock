@@ -16,6 +16,7 @@
 //! a fingerprint in normal mode).
 
 use crate::activity::ActivityLogger;
+use crate::app::App;
 use crate::diagnostics::{LogLevel, LogLimits, LOG_NAME};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -351,7 +352,7 @@ fn subscriber(level: LogLevel, sinks: Vec<Box<dyn LineSink>>) -> (impl Subscribe
 /// Installs Debrief's logging (see the module docs) and the log plugin (for the webview's `log` command,
 /// which logs through the `log` facade). Logging to files fails soft: without a log folder Debrief logs to
 /// stdout only.
-pub fn init<R: tauri::Runtime>(app: &tauri::AppHandle<R>, log_dir: Option<&Path>, limits: &LogLimits) -> tauri::Result<()> {
+pub fn init(app: &App, log_dir: Option<&Path>, limits: &LogLimits) -> tauri::Result<()> {
     app.plugin(tauri_plugin_log::Builder::new().skip_logger().build())?;
     let mut sinks: Vec<Box<dyn LineSink>> = vec![Box::new(StdoutSink)];
     let mut file_error = None;

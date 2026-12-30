@@ -7,6 +7,7 @@
 //! note images and video frames (pictures cannot be redacted), and the profile's own redaction rules.
 
 use crate::activity::{domain_event, privacy, OpId};
+use crate::app::App;
 use crate::windows::CurrentWindow;
 use crate::{CmdError, CmdResult};
 use debrief_core::package::ProjectManifest;
@@ -15,7 +16,6 @@ use debrief_core::redact::copy::{excluded_reason, ExcludedSource, RedactedExport
 use debrief_core::redact::{Counts, Detector, Mode, RedactCfg, RedactionSummary, RedactionSummaryRequest, Redactor, Salt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Runtime};
 
 /// What the user picked; every part is optional and falls back to the profile's `[redact]` section.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -71,7 +71,6 @@ pub(crate) struct CopyChoices {
 }
 
 /// The detectors, rules and defaults the picker shows.
-#[tauri::command]
 pub(crate) async fn redacted_copy_choices(state: CurrentWindow) -> CmdResult<CopyChoices> {
     let selected = state.host.compiled().profile.redact.clone();
     Ok(CopyChoices {
@@ -86,7 +85,6 @@ pub(crate) async fn redacted_copy_choices(state: CurrentWindow) -> CmdResult<Cop
 
 /// Counts per rule over the events (at most `redact::view::MAX_SCANNED` of them) with before/after samples, and the
 /// sources the copy would leave out.
-#[tauri::command]
 pub(crate) async fn redacted_copy_preview(state: CurrentWindow, options: CopyOptions) -> CmdResult<CopyPreview> {
     let base = state.host.compiled().profile.redact.clone();
     let cfg = config_for(&base, &options).map_err(|m| CmdError::invalid(m).field("options"))?;
@@ -149,10 +147,9 @@ fn copy_key(
 
 /// Writes the window's project as `<name>.debriefz` with everything redacted (see the module docs). A file job does the
 /// work (the command returns its id at once): its value (`jobs_wait`) is what the copy holds and what it left out.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)] // the command's arguments are its wire contract
-pub(crate) async fn export_redacted_copy<R: Runtime>(
-    app: AppHandle<R>,
+pub(crate) async fn export_redacted_copy(
+    app: App,
     state: CurrentWindow,
     grants: crate::paths::WindowGrants,
     op: OpId,

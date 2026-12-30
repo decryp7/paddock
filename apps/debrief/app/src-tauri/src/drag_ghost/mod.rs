@@ -17,6 +17,7 @@
 //! needs Tauri's `macos-private-api` for a transparent webview (enabled; see README). Wayland does not let an app
 //! place its windows, so there `drag_ghost_start` answers `false` and the UI keeps its in-window preview.
 
+use crate::app::App;
 mod geometry;
 mod request;
 
@@ -29,7 +30,7 @@ use request::GhostContent;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
+use tauri::{WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 
 /// The ghost window's label (no capability pattern matches it, and no command accepts it).
 pub const GHOST_LABEL: &str = "drag-ghost";
@@ -193,7 +194,7 @@ fn positioning_supported_here() -> bool {
 }
 
 /// The monitors, physical px.
-fn screens<R: Runtime>(app: &AppHandle<R>) -> Vec<Screen> {
+fn screens(app: &App) -> Vec<Screen> {
     let rect = |p: tauri::PhysicalPosition<i32>, s: tauri::PhysicalSize<u32>| PhysRect {
         x: p.x,
         y: p.y,
@@ -211,7 +212,7 @@ fn screens<R: Runtime>(app: &AppHandle<R>) -> Vec<Screen> {
         .collect()
 }
 
-fn cursor<R: Runtime>(app: &AppHandle<R>) -> Option<(f64, f64)> {
+fn cursor(app: &App) -> Option<(f64, f64)> {
     app.cursor_position().ok().map(|p| (p.x, p.y))
 }
 
@@ -221,7 +222,7 @@ fn content_script(content: &GhostContent) -> Option<String> {
     Some(format!("window.debriefGhost && window.debriefGhost({json});"))
 }
 
-fn push_content<R: Runtime>(app: &AppHandle<R>) {
+fn push_content(app: &App) {
     let Some(content) = app.try_state::<DragGhosts>().and_then(|g| g.lock().content.clone()) else {
         return;
     };
@@ -233,7 +234,7 @@ fn push_content<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// The ghost window, created hidden on first use.
-fn ensure_window<R: Runtime>(app: &AppHandle<R>, size: GhostSize) -> tauri::Result<Window<R>> {
+fn ensure_window(app: &App, size: GhostSize) -> tauri::Result<Window<R>> {
     if let Some(w) = app.get_window(GHOST_LABEL) {
         return Ok(w);
     }
@@ -265,7 +266,7 @@ fn ensure_window<R: Runtime>(app: &AppHandle<R>, size: GhostSize) -> tauri::Resu
     Ok(window)
 }
 
-fn apply<R: Runtime>(app: &AppHandle<R>, p: Placement) {
+fn apply(app: &App, p: Placement) {
     let Some(w) = app.get_window(GHOST_LABEL) else { return };
     let size = tauri::PhysicalSize::new(p.rect.width, p.rect.height);
     if w.outer_size().ok() != Some(size) {
@@ -275,7 +276,7 @@ fn apply<R: Runtime>(app: &AppHandle<R>, p: Placement) {
 }
 
 /// Shows the ghost without activating it (it must never take the focus from the window being dragged from).
-fn show<R: Runtime>(app: &AppHandle<R>) {
+fn show(app: &App) {
     let Some(w) = app.get_window(GHOST_LABEL) else { return };
     #[cfg(windows)]
     if let Ok(hwnd) = w.hwnd() {
@@ -287,7 +288,7 @@ fn show<R: Runtime>(app: &AppHandle<R>) {
     let _ = w.show();
 }
 
-fn hide<R: Runtime>(app: &AppHandle<R>) {
+fn hide(app: &App) {
     let Some(w) = app.get_window(GHOST_LABEL) else { return };
     #[cfg(windows)]
     if let Ok(hwnd) = w.hwnd() {
@@ -300,7 +301,7 @@ fn hide<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// Follows the cursor while session `id` lasts.
-fn track<R: Runtime>(app: AppHandle<R>, id: u64) {
+fn track(app: App, id: u64) {
     let started = Instant::now();
     let mut up = 0u32;
     loop {
@@ -327,7 +328,7 @@ fn track<R: Runtime>(app: AppHandle<R>, id: u64) {
 }
 
 /// Ends `host`'s session (if it has one) and hides the ghost.
-pub fn end_for<R: Runtime>(app: &AppHandle<R>, host: &str) -> Option<Bounds> {
+pub fn end_for(app: &App, host: &str) -> Option<Bounds> {
     let placed = app.try_state::<DragGhosts>()?.lock().finish(host);
     hide(app);
     placed.map(|p| p.logical())
@@ -335,7 +336,7 @@ pub fn end_for<R: Runtime>(app: &AppHandle<R>, host: &str) -> Option<Bounds> {
 
 /// Window events that end a drag: the dragging window lost the focus with the button up, or was destroyed (then,
 /// with no Debrief window left, the hidden ghost goes too, so it never keeps Debrief running).
-pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
+pub fn on_window_event(window: &Window<R>, event: &WindowEvent) {
     let app = window.app_handle();
     let label = window.label();
     match event {
@@ -367,8 +368,7 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
 
 /// Starts a drag ghost for the calling window: `false` (and nothing happens) where it cannot follow the pointer,
 /// so the UI keeps its in-window preview.
-#[tauri::command]
-pub async fn drag_ghost_start<R: Runtime>(app: AppHandle<R>, window: Window<R>, request: GhostRequest) -> CmdResult<bool> {
+pub async fn drag_ghost_start(app: App, window: Window<R>, request: GhostRequest) -> CmdResult<bool> {
     let ghost = request.parse()?;
     if !positioning_supported_here() {
         return Ok(false);
@@ -378,7 +378,7 @@ pub async fn drag_ghost_start<R: Runtime>(app: AppHandle<R>, window: Window<R>, 
 }
 
 /// Starts `host`'s session on these monitors (none: no ghost).
-fn start<R: Runtime>(app: &AppHandle<R>, host: &str, ghost: request::Ghost, screens: Vec<Screen>) -> CmdResult<bool> {
+fn start(app: &App, host: &str, ghost: request::Ghost, screens: Vec<Screen>) -> CmdResult<bool> {
     let Some(ghosts) = app.try_state::<DragGhosts>() else {
         return Ok(false);
     };
@@ -407,8 +407,7 @@ fn start<R: Runtime>(app: &AppHandle<R>, host: &str, ghost: request::Ghost, scre
 }
 
 /// Shows the calling window's ghost under the pointer (the drag left the window), or hides it (it came back).
-#[tauri::command]
-pub async fn drag_ghost_show<R: Runtime>(app: AppHandle<R>, window: Window<R>, visible: bool) -> CmdResult<()> {
+pub async fn drag_ghost_show(app: App, window: Window<R>, visible: bool) -> CmdResult<()> {
     let Some(ghosts) = app.try_state::<DragGhosts>() else {
         return Ok(());
     };
@@ -427,8 +426,7 @@ pub async fn drag_ghost_show<R: Runtime>(app: AppHandle<R>, window: Window<R>, v
 
 /// Ends the calling window's drag: hides the ghost and answers where it was (logical px of its monitor), or `null`
 /// when it was not showing. The pop-out then opens exactly there.
-#[tauri::command]
-pub async fn drag_ghost_end<R: Runtime>(app: AppHandle<R>, window: Window<R>) -> Option<Bounds> {
+pub async fn drag_ghost_end(app: App, window: Window<R>) -> Option<Bounds> {
     end_for(&app, window.label())
 }
 

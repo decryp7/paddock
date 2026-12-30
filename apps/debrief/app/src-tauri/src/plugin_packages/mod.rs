@@ -6,6 +6,7 @@
 //!
 //! Wire contract: `app/src/app/core/generated/plugins.ts` (re-exported by `api.types.ts`).
 
+use crate::app::App;
 mod commands;
 pub mod dto;
 mod trust_section;
@@ -102,8 +103,7 @@ impl Installed {
 }
 
 /// Registers the "Plugin trust" settings section, which keeps [`Installed::trust`].
-pub fn init<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    use tauri::Manager;
+pub fn init(app: &App) {
     let Some(state) = app.try_state::<crate::AppState>() else { return };
     let section = TrustSection {
         trust: state.installed.trust.clone(),

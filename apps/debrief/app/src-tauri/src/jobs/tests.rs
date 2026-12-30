@@ -3,25 +3,25 @@
 //! saved with the project, window ownership, and messages for finished jobs.
 
 use super::*;
+use crate::app::App;
 use crate::test_support::{samples, test_app_with_commands, window, TempDir, TestClock};
 use crate::tools::tests::ipc;
 use serde_json::json;
 use std::sync::mpsc;
-use tauri::test::MockRuntime;
 use tauri::Listener;
 
-fn clock(app: &tauri::App<MockRuntime>) -> Arc<ManualClock> {
+fn clock(app: &App) -> Arc<ManualClock> {
     app.state::<TestClock>().0.clone()
 }
 
-fn jobs(app: &tauri::App<MockRuntime>) -> Jobs {
+fn jobs(app: &App) -> Jobs {
     app.state::<Jobs>().inner().clone()
 }
 
 type Release = mpsc::Sender<Result<Option<JobResult>, String>>;
 
 /// An export job of `window` that runs until the test releases it with a result.
-fn gated_export(app: &tauri::App<MockRuntime>, window: &str, title: &str) -> (JobId, Release) {
+fn gated_export(app: &App, window: &str, title: &str) -> (JobId, Release) {
     let spec = JobSpec::new(JobKind::Export, title)
         .window(window)
         .retry_with(json!({"op": "export"}));
@@ -29,7 +29,7 @@ fn gated_export(app: &tauri::App<MockRuntime>, window: &str, title: &str) -> (Jo
 }
 
 /// A job of `spec` that runs until the test releases it with a result.
-fn gated_spec(app: &tauri::App<MockRuntime>, spec: JobSpec) -> (JobId, Release) {
+fn gated_spec(app: &App, spec: JobSpec) -> (JobId, Release) {
     let (tx, rx) = mpsc::channel::<Result<Option<JobResult>, String>>();
     let rx = Mutex::new(rx);
     let id = spawn(
@@ -119,7 +119,7 @@ fn a_new_project_never_joins_the_old_projects_job() {
 
 /// A job of `spec` whose work ignores Cancel and ends only when the test sends on the returned channel: it stays running
 /// (and stopping, once cancelled) for as long as the test needs.
-fn held_spec(app: &tauri::App<MockRuntime>, spec: JobSpec) -> (JobId, mpsc::Sender<()>) {
+fn held_spec(app: &App, spec: JobSpec) -> (JobId, mpsc::Sender<()>) {
     let (tx, rx) = mpsc::channel::<()>();
     let rx = Mutex::new(rx);
     let id = spawn(
@@ -299,7 +299,7 @@ fn failures_always_ask_for_attention_with_retry() {
 }
 
 /// A download job that fails (or succeeds) at once.
-fn download(app: &tauri::App<MockRuntime>, title: &str, outcome: Result<(), String>) -> JobId {
+fn download(app: &App, title: &str, outcome: Result<(), String>) -> JobId {
     spawn(
         app.handle(),
         JobSpec::new(JobKind::Download, title).retry_with(json!({"op": "download"})),
@@ -313,7 +313,7 @@ fn download(app: &tauri::App<MockRuntime>, title: &str, outcome: Result<(), Stri
 fn a_failed_download_is_the_downloads_service_down_with_one_message_that_retries() {
     let app = test_app_with_commands(None);
     let main = window(&app, "main");
-    let health = |app: &tauri::App<MockRuntime>| {
+    let health = |app: &App| {
         let h = ipc(&window(app, "main"), "health_snapshot", json!({})).unwrap();
         h["services"]
             .as_array()
@@ -449,7 +449,7 @@ fn the_history_round_trips_through_the_project_and_unfinished_jobs_come_back_int
     assert_eq!(ipc(&main, "jobs_restore", json!({})).unwrap()["warning"], Value::Null);
 }
 
-fn finished_jobs(app: &tauri::App<MockRuntime>) -> Arc<Mutex<Vec<model::Job>>> {
+fn finished_jobs(app: &App) -> Arc<Mutex<Vec<model::Job>>> {
     let ended = Arc::new(Mutex::new(Vec::new()));
     let e = ended.clone();
     jobs(app).subscribe(move |ev| {

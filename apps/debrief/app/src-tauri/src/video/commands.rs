@@ -6,6 +6,7 @@
 use super::source::{replace, replace_now, source_id};
 use super::{cmd, folder_of, state, timezone, view_of, FFMPEG_MEMORY};
 use crate::ai::vision::ImageDto;
+use crate::app::App;
 use crate::error::{CmdError, CmdResult, ErrorCode};
 use crate::jobs::{self, Controls, Done, JobCtx, JobKind, JobLink, JobProgress, JobResult, JobSpec};
 use crate::paths::WindowGrants;
@@ -19,7 +20,6 @@ use debrief_video::media::{sniff, EXTENSIONS};
 use debrief_video::record::{clean_text, is_key, VideoFolder, VideoRecord, MAX_PROJECT_FRAMES};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::{AppHandle, Runtime};
 
 /// Paths one `video_sniff` call accepts (one drop).
 const MAX_SNIFF_PATHS: usize = 1_000;
@@ -84,7 +84,6 @@ fn read_head(grants: &WindowGrants, path: &str) -> Option<Vec<u8>> {
 }
 
 /// Which of the dropped `paths` are videos (by extension and first bytes), for drag-and-drop routing.
-#[tauri::command]
 pub async fn video_sniff(grants: WindowGrants, paths: Vec<String>) -> CmdResult<Vec<String>> {
     if paths.len() > MAX_SNIFF_PATHS {
         return Err(CmdError::new(
@@ -104,7 +103,6 @@ pub async fn video_sniff(grants: WindowGrants, paths: Vec<String>) -> CmdResult<
 }
 
 /// The project's videos.
-#[tauri::command]
 pub async fn video_list(win: CurrentWindow) -> CmdResult<VideoList> {
     let w = win.arc().clone();
     crate::sync::blocking("listing the videos", move || {
@@ -142,13 +140,7 @@ fn stage_text(s: Stage) -> &'static str {
 
 /// Analyses a video the user chose and saves it in the project (a job: progress and Cancel in the Jobs pane). The
 /// video is read, never changed; only its frames, times and notes are kept (the file itself only when asked).
-#[tauri::command]
-pub async fn video_open<R: Runtime>(
-    app: AppHandle<R>,
-    win: CurrentWindow,
-    grants: WindowGrants,
-    request: OpenVideoRequest,
-) -> CmdResult<u64> {
+pub async fn video_open(app: App, win: CurrentWindow, grants: WindowGrants, request: OpenVideoRequest) -> CmdResult<u64> {
     let granted = grants.read_file(&request.path, &[])?;
     let input = granted.path().to_path_buf();
     let name = input.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -209,7 +201,6 @@ pub async fn video_open<R: Runtime>(
 }
 
 /// The clean image of a frame, for display.
-#[tauri::command]
 pub async fn video_frame_image(win: CurrentWindow, frame: FrameRef) -> CmdResult<FrameImage> {
     use base64::Engine as _;
     let w = win.arc().clone();
@@ -238,7 +229,6 @@ pub async fn video_frame_image(win: CurrentWindow, frame: FrameRef) -> CmdResult
 
 /// Puts a frame into the window's image cache as a clean image whose time evidence is the frame's aligned moment, so
 /// the existing image use cases (Explain with AI, Find related logs) work on it unchanged.
-#[tauri::command]
 pub async fn video_frame_to_image(win: CurrentWindow, frame: FrameRef) -> CmdResult<ImageDto> {
     let target = debrief_image::DEFAULT_TARGET_PIXELS;
     let w = win.arc().clone();
@@ -266,8 +256,7 @@ pub async fn video_frame_to_image(win: CurrentWindow, frame: FrameRef) -> CmdRes
 }
 
 /// Sets, shifts or resets the alignment of a video to the logs.
-#[tauri::command]
-pub async fn video_set_alignment<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, request: AlignRequest) -> CmdResult<VideoView> {
+pub async fn video_set_alignment(app: App, win: CurrentWindow, request: AlignRequest) -> CmdResult<VideoView> {
     let w = win.arc().clone();
     let h = app.clone();
     crate::sync::blocking("aligning the video", move || {
@@ -285,8 +274,7 @@ pub async fn video_set_alignment<R: Runtime>(app: AppHandle<R>, win: CurrentWind
 }
 
 /// Sets or removes the note on a frame.
-#[tauri::command]
-pub async fn video_set_note<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, request: NoteRequest) -> CmdResult<VideoView> {
+pub async fn video_set_note(app: App, win: CurrentWindow, request: NoteRequest) -> CmdResult<VideoView> {
     let w = win.arc().clone();
     let h = app.clone();
     crate::sync::blocking("saving the note", move || {
@@ -303,8 +291,7 @@ pub async fn video_set_note<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, r
 }
 
 /// Removes one frame (the video and its other frames stay).
-#[tauri::command]
-pub async fn video_remove_frame<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, frame: FrameRef) -> CmdResult<VideoView> {
+pub async fn video_remove_frame(app: App, win: CurrentWindow, frame: FrameRef) -> CmdResult<VideoView> {
     let w = win.arc().clone();
     let h = app.clone();
     crate::sync::blocking("removing the frame", move || {
@@ -333,8 +320,7 @@ fn media_or_explain(folder: &VideoFolder, r: &VideoRecord) -> CmdResult<std::pat
 }
 
 /// Adds the frame at or after a time (the player's position) as the user's own frame (a job: it runs FFmpeg).
-#[tauri::command]
-pub async fn video_add_frame<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, request: AddFrameRequest) -> CmdResult<u64> {
+pub async fn video_add_frame(app: App, win: CurrentWindow, request: AddFrameRequest) -> CmdResult<u64> {
     let w = win.arc().clone();
     let tools = state(&app)?.ffmpeg.tools().map_err(cmd)?;
     let key = key_of_request(&request.key)?.to_string();
@@ -369,8 +355,7 @@ pub async fn video_add_frame<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, 
 }
 
 /// Includes a copy of the video in the project, or drops that copy.
-#[tauri::command]
-pub async fn video_include<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, request: IncludeRequest) -> CmdResult<u64> {
+pub async fn video_include(app: App, win: CurrentWindow, request: IncludeRequest) -> CmdResult<u64> {
     let w = win.arc().clone();
     let h = app.clone();
     let key = key_of_request(&request.key)?.to_string();
@@ -421,8 +406,7 @@ pub(super) fn remove_with_source(folder: &VideoFolder, key: &str, forget: impl F
 
 /// Removes a video from the project: its source, frames, notes, descriptions and any included copy. The original
 /// file is never touched. The UI asks first.
-#[tauri::command]
-pub async fn video_remove<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, key: String) -> CmdResult<()> {
+pub async fn video_remove(app: App, win: CurrentWindow, key: String) -> CmdResult<()> {
     let w = win.arc().clone();
     let h = app.clone();
     crate::sync::blocking("removing the video", move || {
@@ -447,8 +431,7 @@ fn frame_indices(requested: &[u32], r: &VideoRecord, redo: bool) -> CmdResult<Ve
 }
 
 /// What describing these frames would cost (their count and a rough time), so the window can confirm first.
-#[tauri::command]
-pub async fn video_describe_plan<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, request: FramesRequest) -> CmdResult<DescribePlan> {
+pub async fn video_describe_plan(app: App, win: CurrentWindow, request: FramesRequest) -> CmdResult<DescribePlan> {
     let w = win.arc().clone();
     let key = key_of_request(&request.key)?.to_string();
     let record = folder_of(&w)?.load(&key).map_err(cmd)?;
@@ -457,8 +440,8 @@ pub async fn video_describe_plan<R: Runtime>(app: AppHandle<R>, win: CurrentWind
 }
 
 /// The assistant for a job of this window (loaded model, the job's cancel flag).
-fn assistant<R: Runtime>(
-    app: &AppHandle<R>,
+fn assistant(
+    app: &App,
     w: &Arc<WindowState>,
     ctx: &JobCtx,
 ) -> CmdResult<debrief_ai::assistant::Assistant<Arc<dyn debrief_ai::llm::LlmProvider>>> {
@@ -468,8 +451,7 @@ fn assistant<R: Runtime>(
 
 /// Describes frames with the loaded vision model (a job; each description is saved as it arrives, so Cancel keeps
 /// what is done). Without `indices`, the frames that have no description yet.
-#[tauri::command]
-pub async fn video_describe<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, request: FramesRequest) -> CmdResult<u64> {
+pub async fn video_describe(app: App, win: CurrentWindow, request: FramesRequest) -> CmdResult<u64> {
     let w = win.arc().clone();
     let key = key_of_request(&request.key)?.to_string();
     let h = app.clone();
@@ -531,8 +513,7 @@ pub async fn video_describe<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, r
 }
 
 /// Has the model read the clock on one frame and aligns the video by it (a job).
-#[tauri::command]
-pub async fn video_read_clock<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, frame: FrameRef) -> CmdResult<u64> {
+pub async fn video_read_clock(app: App, win: CurrentWindow, frame: FrameRef) -> CmdResult<u64> {
     let w = win.arc().clone();
     let key = key_of_request(&frame.key)?.to_string();
     let h = app.clone();
@@ -561,8 +542,7 @@ pub async fn video_read_clock<R: Runtime>(app: AppHandle<R>, win: CurrentWindow,
 }
 
 /// Explains up to four frames of a video together (a job; the text is shown, not kept).
-#[tauri::command]
-pub async fn video_explain<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, request: ExplainRangeRequest) -> CmdResult<u64> {
+pub async fn video_explain(app: App, win: CurrentWindow, request: ExplainRangeRequest) -> CmdResult<u64> {
     if request.indices.is_empty() || request.indices.len() > MAX_EXPLAIN {
         return Err(CmdError::invalid(format!("choose between 1 and {MAX_EXPLAIN} frames")).field("indices"));
     }

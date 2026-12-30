@@ -11,6 +11,7 @@
 //!
 //! Wire contract: `app/src/app/core/api.types.ts` (section "Profiling").
 
+use crate::app::App;
 use crate::paths::WindowGrants;
 use crate::windows::CurrentWindow;
 use debrief_core::plugin::services::Service;
@@ -281,7 +282,6 @@ fn read_head(path: &str) -> Option<(String, Vec<u8>)> {
 /// first 64 KiB, without opening it: dropped files are routed with it.
 /// Folders, unreadable paths and paths the user did not choose (dropped, picked) are `none` (the log
 /// import reports them).
-#[tauri::command]
 pub async fn profiling_sniff(state: CurrentWindow, grants: WindowGrants, paths: Vec<String>) -> ProfResult<Vec<SniffResult>> {
     if paths.len() > MAX_SNIFF_PATHS {
         return Err(crate::CmdError::from(ProfilingErrorDto::new(
@@ -312,13 +312,7 @@ pub async fn profiling_sniff(state: CurrentWindow, grants: WindowGrants, paths: 
 
 /// Opens a profile or heap snapshot the user chose (any supported format, recognised by content). A
 /// missing file is `notFound`; one nobody chose is `invalid`.
-#[tauri::command]
-pub async fn profiling_open<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: CurrentWindow,
-    grants: WindowGrants,
-    path: String,
-) -> ProfResult<CaptureSummary> {
+pub async fn profiling_open(app: App, state: CurrentWindow, grants: WindowGrants, path: String) -> ProfResult<CaptureSummary> {
     // An entry of the recent captures was chosen before: it is granted again now.
     let listed = crate::recent::recents(&app).has_capture(&path);
     let recorded = path.clone();
@@ -339,112 +333,91 @@ pub async fn profiling_open<R: tauri::Runtime>(
     Ok(summary)
 }
 
-#[tauri::command]
 pub async fn profiling_list(state: CurrentWindow) -> ProfResult<Vec<CaptureSummary>> {
     read(&state, |s| Ok(s.list())).await
 }
 
 /// Closes a capture; `false` when it was not open.
-#[tauri::command]
 pub async fn profiling_close(state: CurrentWindow, id: u32) -> ProfResult<bool> {
     write(&state, move |s| Ok(s.close(id))).await
 }
 
 /// Wall-clock spans of the open captures, for the log timeline.
-#[tauri::command]
 pub async fn profiling_spans(state: CurrentWindow) -> ProfResult<Vec<ProfileSpan>> {
     read(&state, |s| Ok(s.spans())).await
 }
 
-#[tauri::command]
 pub async fn profiling_hotspots(state: CurrentWindow, request: HotspotsRequest) -> ProfResult<HotspotsPage> {
     read_view(&state, move |s| s.hotspots(&request)).await
 }
 
-#[tauri::command]
 pub async fn profiling_tree(state: CurrentWindow, request: TreeRequest) -> ProfResult<TreePage> {
     read_view(&state, move |s| s.tree(&request)).await
 }
 
-#[tauri::command]
 pub async fn profiling_hot_path(state: CurrentWindow, request: HotPathRequest) -> ProfResult<HotPath> {
     read_view(&state, move |s| s.hot_path(&request)).await
 }
 
 /// The hottest top-down paths to a function ("show in tree", "zoom the flame graph to it").
-#[tauri::command]
 pub async fn profiling_frame_paths(state: CurrentWindow, request: FramePathsRequest) -> ProfResult<FramePaths> {
     read_view(&state, move |s| s.frame_paths(&request)).await
 }
 
-#[tauri::command]
 pub async fn profiling_butterfly(state: CurrentWindow, request: ButterflyRequest) -> ProfResult<Butterfly> {
     read_view(&state, move |s| s.butterfly(&request)).await
 }
 
-#[tauri::command]
 pub async fn profiling_flame(state: CurrentWindow, request: FlameRequest) -> ProfResult<FlameGraph> {
     read_view(&state, move |s| s.flame(&request)).await
 }
 
-#[tauri::command]
 pub async fn profiling_diff_flame(state: CurrentWindow, request: DiffFlameRequest) -> ProfResult<FlameGraph> {
     read_view(&state, move |s| s.diff_flame(&request)).await
 }
 
-#[tauri::command]
 pub async fn profiling_function_diff(state: CurrentWindow, request: FunctionDiffRequest) -> ProfResult<FunctionDiffPage> {
     read_view(&state, move |s| s.function_diff(&request)).await
 }
 
-#[tauri::command]
 pub async fn profiling_threads(state: CurrentWindow, request: ThreadTimelineRequest) -> ProfResult<ThreadTimeline> {
     read_view(&state, move |s| s.thread_timeline(&request)).await
 }
 
-#[tauri::command]
 pub async fn profiling_findings(state: CurrentWindow, request: FindingsRequest) -> ProfResult<Vec<ProfileFinding>> {
     read_view(&state, move |s| s.findings(&request)).await
 }
 
 /// "Profile samples in this window" for the Moment view.
-#[tauri::command]
 pub async fn profiling_moment(state: CurrentWindow, request: ProfileMomentRequest) -> ProfResult<Vec<ProfileMoment>> {
     read_view(&state, move |s| s.moment(&request)).await
 }
 
-#[tauri::command]
 pub async fn profiling_heap_types(state: CurrentWindow, request: HeapTypesRequest) -> ProfResult<HeapTypesPage> {
     read_view(&state, move |s| s.heap_types(&request)).await
 }
 
-#[tauri::command]
 pub async fn profiling_heap_diff(state: CurrentWindow, request: HeapDiffRequest) -> ProfResult<HeapDiffPage> {
     read_view(&state, move |s| s.heap_diff(&request)).await
 }
 
-#[tauri::command]
 pub async fn profiling_heap_growth(state: CurrentWindow, request: HeapGrowthRequest) -> ProfResult<HeapGrowthPage> {
     read_view(&state, move |s| s.heap_growth(&request)).await
 }
 
-#[tauri::command]
 pub async fn profiling_heap_dominators(state: CurrentWindow, request: HeapDominatorsRequest) -> ProfResult<HeapObjectsPage> {
     read_view(&state, move |s| s.heap_dominators(&request)).await
 }
 
-#[tauri::command]
 pub async fn profiling_heap_instances(state: CurrentWindow, request: HeapInstancesRequest) -> ProfResult<HeapObjectsPage> {
     read_view(&state, move |s| s.heap_instances(&request)).await
 }
 
-#[tauri::command]
 pub async fn profiling_heap_paths(state: CurrentWindow, request: HeapPathsRequest) -> ProfResult<HeapPaths> {
     read_view(&state, move |s| s.heap_paths(&request)).await
 }
 
 /// Automatic findings over a heap snapshot (growth against `baselineId`).
-#[tauri::command]
 pub async fn profiling_heap_findings(state: CurrentWindow, request: HeapFindingsRequest) -> ProfResult<Vec<HeapFinding>> {
     read_view(&state, move |s| s.heap_findings(&request)).await
 }
@@ -454,7 +427,6 @@ mod tests {
     use super::*;
     use crate::test_support::{samples, test_app_with_commands, window, TempDir};
     use serde_json::{json, Value};
-    use tauri::test::MockRuntime;
 
     fn invoke(w: &tauri::WebviewWindow<MockRuntime>, cmd: &str, body: Value) -> Result<Value, Value> {
         use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};

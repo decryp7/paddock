@@ -10,6 +10,7 @@
 //! diagnostics collection) is a collection job (one at a time; a second one is
 //! stopped with a reason). Stopping either calls the tool back through the same host.
 
+use crate::app::App;
 use crate::background::{BackgroundTasks, TaskKind, TaskSpec};
 use crate::windows::CurrentWindow;
 use crate::{AppState, CmdResult, State};
@@ -17,17 +18,16 @@ use debrief_core::plugin::tools::{TaskSink, ToolCtx, ToolEntry, ToolError, ToolH
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, Runtime};
 
 /// Lists background work of tools in [`BackgroundTasks`]; its stop action
 /// calls [`ToolHost::stop`].
-pub(crate) struct ShellTasks<R: Runtime> {
-    app: AppHandle<R>,
+pub(crate) struct ShellTasks {
+    app: App,
     host: ToolHost,
     data_dir: Option<PathBuf>,
 }
 
-impl<R: Runtime> Clone for ShellTasks<R> {
+impl Clone for ShellTasks {
     fn clone(&self) -> Self {
         ShellTasks {
             app: self.app.clone(),
@@ -37,9 +37,9 @@ impl<R: Runtime> Clone for ShellTasks<R> {
     }
 }
 
-impl<R: Runtime> ShellTasks<R> {
+impl ShellTasks {
     /// The context a call of `host` gets.
-    pub(crate) fn context(app: &AppHandle<R>, host: &ToolHost) -> ToolCtx {
+    pub(crate) fn context(app: &App, host: &ToolHost) -> ToolCtx {
         let data_dir = crate::app_dirs::data(app).ok();
         let sink = ShellTasks {
             app: app.clone(),
@@ -49,7 +49,7 @@ impl<R: Runtime> ShellTasks<R> {
         ToolCtx::new(data_dir, Arc::new(sink))
     }
 
-    fn tasks(&self) -> Option<tauri::State<'_, BackgroundTasks>> {
+    fn tasks(&self) -> Option<&BackgroundTasks> {
         self.app.try_state::<BackgroundTasks>()
     }
 }
@@ -74,7 +74,7 @@ fn is_service(hint: &str) -> bool {
     matches!(hint, "process-monitor" | "perfmon")
 }
 
-impl<R: Runtime> ShellTasks<R> {
+impl ShellTasks {
     fn stop_task(&self, tool: &str, id: &str) -> anyhow::Result<()> {
         let ctx = ToolCtx::new(self.data_dir.clone(), Arc::new(self.clone()));
         self.host.stop(tool, id, &ctx).map_err(anyhow::Error::from)
@@ -148,7 +148,7 @@ fn task_kind(hint: &str) -> TaskKind {
     }
 }
 
-impl<R: Runtime> TaskSink for ShellTasks<R> {
+impl TaskSink for ShellTasks {
     fn started(&self, tool: &str, task: &ToolTask) {
         if !is_service(&task.kind) {
             return self.track_collection(tool, task);
@@ -230,14 +230,7 @@ fn missing(error: ToolError, safe_mode: bool) -> crate::CmdError {
 }
 
 /// Runs `tool`'s `op` for the calling window, off the UI thread.
-pub(crate) async fn invoke<R: Runtime>(
-    app: &AppHandle<R>,
-    window: &CurrentWindow,
-    safe_mode: bool,
-    tool: &str,
-    op: &str,
-    args: Value,
-) -> CmdResult<Value> {
+pub(crate) async fn invoke(app: &App, window: &CurrentWindow, safe_mode: bool, tool: &str, op: &str, args: Value) -> CmdResult<Value> {
     if tool.len() > MAX_ID_LEN || op.len() > MAX_ID_LEN {
         return Err("tool and operation names are at most 64 characters".into());
     }
@@ -298,11 +291,10 @@ fn log_failure(tool: &str, op: &str, e: &ToolError) {
 
 /// Runs one operation of a plugin tool: `{ tool, op, args }`. `args` is
 /// validated against the operation's schema (see `tools_list`).
-#[tauri::command]
-pub async fn tool_invoke<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn tool_invoke(
+    app: App,
     window: CurrentWindow,
-    state: State<'_, AppState>,
+    state: &AppState,
     tool: String,
     op: String,
     args: Option<Value>,
@@ -334,7 +326,6 @@ pub(crate) fn tool_outputs(result: &Value) -> Vec<PathBuf> {
 /// The tools of the calling window's plugins, with their availability
 /// (unsupported platform or inactive/quarantined plugin, with the reason).
 /// Empty in safe mode.
-#[tauri::command]
 pub async fn tools_list(window: CurrentWindow) -> Vec<ToolEntry> {
     window.tools().list()
 }
@@ -351,11 +342,10 @@ fn is_poll_op(window: &CurrentWindow, tool: &str, op: &str) -> bool {
 
 /// Runs a tool's read-only status operation (declared with `OpSpec::polling`): what a dialog polls while
 /// work runs. Quiet in the activity log; any other operation is refused (use `tool_invoke`).
-#[tauri::command]
-pub async fn tool_poll<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn tool_poll(
+    app: App,
     window: CurrentWindow,
-    state: State<'_, AppState>,
+    state: &AppState,
     tool: String,
     op: String,
     args: Option<Value>,
@@ -372,8 +362,7 @@ pub async fn tool_poll<R: Runtime>(
 
 /// The job of a running tool task (a capture, a collection), so the UI cancels it with `jobs_cancel`: Jobs
 /// are the one cancel authority. `None` when the task has no job (it ended, or runs as a background task).
-#[tauri::command]
-pub async fn tool_task_job<R: Runtime>(app: AppHandle<R>, task: String) -> CmdResult<Option<u64>> {
+pub async fn tool_task_job(app: App, task: String) -> CmdResult<Option<u64>> {
     if task.len() > MAX_ID_LEN {
         return Err(crate::CmdError::invalid("task ids are at most 64 characters").field("task"));
     }
@@ -392,7 +381,6 @@ pub(crate) mod tests {
     use super::*;
     use crate::test_support::{test_app_with_commands, window};
     use serde_json::json;
-    use tauri::test::MockRuntime;
 
     /// Invokes a command through the real IPC path; `Err` carries the rejection.
     pub fn ipc(w: &tauri::WebviewWindow<MockRuntime>, cmd: &str, body: Value) -> Result<Value, Value> {

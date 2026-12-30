@@ -6,12 +6,12 @@ use super::live::Live;
 use super::section::Preset;
 use super::suggest::{probe, proposal, suggest, Proposal};
 use super::watch::{MemoryState, Seen};
+use crate::app::App;
 use crate::app_state::AppState;
 use crate::error::{CmdError, CmdResult};
 use crate::notification_centre::centre::ProcessRef;
 use serde::Serialize;
 use std::sync::Arc;
-use tauri::{AppHandle, Runtime, State};
 
 fn live(state: &AppState) -> Arc<Live> {
     state.performance.clone()
@@ -23,8 +23,7 @@ fn suggest_data_folder(data: tauri::Result<std::path::PathBuf>) -> CmdResult<std
 }
 
 /// Suggested values for this computer, next to the current ones.
-#[tauri::command]
-pub async fn performance_suggest<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> CmdResult<Proposal> {
+pub async fn performance_suggest(app: App, state: &AppState) -> CmdResult<Proposal> {
     let live = live(&state);
     let current = live.settings();
     // The probe measures the disk of the data folder; without one there is nothing to measure (never the shared temp folder).
@@ -34,8 +33,7 @@ pub async fn performance_suggest<R: Runtime>(app: AppHandle<R>, state: State<'_,
 }
 
 /// A preset's values (Standard, Low memory), next to the current ones.
-#[tauri::command]
-pub async fn performance_preset(state: State<'_, AppState>, preset: Preset) -> CmdResult<Proposal> {
+pub async fn performance_preset(state: &AppState, preset: Preset) -> CmdResult<Proposal> {
     let current = live(&state).settings();
     Ok(proposal(None, &current, &current.with_values(&preset.values())))
 }
@@ -89,15 +87,13 @@ pub fn memory(live: &Live) -> Vec<ProcessMemory> {
     rows
 }
 
-#[tauri::command]
-pub async fn performance_memory(state: State<'_, AppState>) -> CmdResult<Vec<ProcessMemory>> {
+pub async fn performance_memory(state: &AppState) -> CmdResult<Vec<ProcessMemory>> {
     Ok(memory(&live(&state)))
 }
 
 /// Sets (`mb`) or removes (`null`) plugin `pluginId`'s memory cap; it applies from the plugin's next start.
-#[tauri::command]
 pub async fn performance_set_plugin_memory(
-    state: State<'_, AppState>,
+    state: &AppState,
     op: crate::activity::OpId,
     plugin_id: String,
     mb: Option<u32>,

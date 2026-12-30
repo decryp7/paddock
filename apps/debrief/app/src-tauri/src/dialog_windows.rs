@@ -23,6 +23,7 @@
 //! Commands: `dialog_open`, `dialog_take_input`, `dialog_close`.
 //! Events: `debrief://dialog-result`, `debrief://dialog-closed` (to the host), `debrief://dialog-close-requested` (to the dialog).
 
+use crate::app::App;
 pub use crate::dialog_contracts::Modality;
 use crate::dialog_contracts::{Contract, Contracts, Size};
 use crate::dialog_placement::{self as placement, Monitor, Placement, Rect, Remembered};
@@ -35,7 +36,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, Window};
+use tauri::{WebviewUrl, WebviewWindowBuilder, Window};
 
 /// Labels of dialog windows: `d-<host>-<n>`.
 pub const LABEL_PREFIX: &str = "d-";
@@ -311,7 +312,7 @@ pub fn validate(r: &DialogRequest) -> anyhow::Result<()> {
 }
 
 /// A window's outer rectangle in physical px.
-fn outer_rect<R: Runtime>(w: &Window<R>) -> Option<Rect> {
+fn outer_rect(w: &Window<R>) -> Option<Rect> {
     let pos = w.outer_position().ok()?;
     let size = w.outer_size().ok()?;
     Some(Rect {
@@ -338,7 +339,7 @@ pub(crate) fn monitor_rect(m: &tauri::Monitor) -> Monitor {
 
 /// The monitor `w` is on, with its name for the log: the platform's answer, else the monitor it overlaps most or is
 /// nearest to. Never the primary display unless the window is there.
-fn monitor_of_window<R: Runtime>(w: &Window<R>) -> Option<(Monitor, String)> {
+fn monitor_of_window(w: &Window<R>) -> Option<(Monitor, String)> {
     let named = |m: &tauri::Monitor| (monitor_rect(m), m.name().cloned().unwrap_or_default());
     if let Some(m) = w.current_monitor().ok().flatten() {
         return Some(named(&m));
@@ -349,7 +350,7 @@ fn monitor_of_window<R: Runtime>(w: &Window<R>) -> Option<(Monitor, String)> {
     all.get(i).map(named)
 }
 
-fn bounds_of<R: Runtime>(w: &Window<R>) -> Option<Bounds> {
+fn bounds_of(w: &Window<R>) -> Option<Bounds> {
     let scale = w.scale_factor().ok()?;
     let pos = w.outer_position().ok()?.to_logical::<f64>(scale);
     let size = w.inner_size().ok()?.to_logical::<f64>(scale);
@@ -363,7 +364,7 @@ fn bounds_of<R: Runtime>(w: &Window<R>) -> Option<Bounds> {
 
 /// Opens the dialog `request.dialog_id` for the window `caller` (a Debrief window or one of its dialogs), or
 /// focuses the one already open for its host.
-pub fn open<R: Runtime>(app: &AppHandle<R>, caller: &str, request: DialogRequest) -> anyhow::Result<DialogInfo> {
+pub fn open(app: &App, caller: &str, request: DialogRequest) -> anyhow::Result<DialogInfo> {
     validate(&request)?;
     let host = crate::panel_windows::resolve(caller).to_string();
     let dialogs = app
@@ -516,8 +517,8 @@ pub fn window_config(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_window<R: Runtime>(
-    app: &AppHandle<R>,
+fn build_window(
+    app: &App,
     label: &str,
     host: &str,
     dialog_id: &str,
@@ -580,7 +581,7 @@ fn owned_by<'a, R: Runtime, M: Manager<R>>(
 /// The user (or the OS: Cmd/Ctrl+W, a window-manager close) asked to close a dialog window. The window itself has no
 /// close button when modal, so a request on a modal means Cancel: the dialog decides (unsaved edits), and one that does
 /// not answer in time is closed anyway. A required-choice modal ignores it. Returns whether the close may go ahead now.
-pub fn close_requested<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
+pub fn close_requested(app: &App, label: &str) -> bool {
     let Some(dialogs) = app.try_state::<Dialogs>() else { return true };
     let mut map = dialogs.lock();
     let Some(entry) = map.get_mut(label) else { return true };
@@ -601,7 +602,7 @@ pub fn close_requested<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
 /// The window watchdog (ADR 0058) found a dialog's page not answering, or answering again. A required-choice dialog
 /// whose page hangs can then be closed by the OS close (rule 19: the way out never depends on the hung page).
 /// Called by [`crate::startup_watchdog`] (`gave_up`, `answered`).
-pub fn page_unresponsive<R: Runtime>(app: &AppHandle<R>, label: &str, unresponsive: bool) {
+pub fn page_unresponsive(app: &App, label: &str, unresponsive: bool) {
     if let Some(d) = app.try_state::<Dialogs>() {
         if let Some(e) = d.lock().get_mut(label) {
             e.unresponsive = unresponsive;
@@ -610,7 +611,7 @@ pub fn page_unresponsive<R: Runtime>(app: &AppHandle<R>, label: &str, unresponsi
 }
 
 /// A dialog moved or was resized: remember where it is.
-pub fn moved<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) {
+pub fn moved(app: &App, window: &Window<R>) {
     if let Some(d) = app.try_state::<Dialogs>() {
         if let Some(e) = d.lock().get_mut(window.label()) {
             e.bounds = bounds_of(window);
@@ -619,7 +620,7 @@ pub fn moved<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) {
 }
 
 /// A dialog window is gone: forget it, re-enable and refocus its parent, tell the host.
-pub fn on_destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
+pub fn on_destroyed(app: &App, label: &str) {
     let Some(entry) = app.try_state::<Dialogs>().and_then(|d| d.remove(label)) else {
         return;
     };
@@ -656,7 +657,7 @@ pub fn on_destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 /// The host is gone: close its dialogs.
-pub fn close_all_of<R: Runtime>(app: &AppHandle<R>, host: &str) -> usize {
+pub fn close_all_of(app: &App, host: &str) -> usize {
     let Some(dialogs) = app.try_state::<Dialogs>() else { return 0 };
     let labels = dialogs.of_host(host);
     for label in &labels {
@@ -669,7 +670,7 @@ pub fn close_all_of<R: Runtime>(app: &AppHandle<R>, host: &str) -> usize {
 }
 
 /// Hides or shows the host's dialogs with it (the host went to the tray, or came back).
-pub fn set_visible<R: Runtime>(app: &AppHandle<R>, host: &str, visible: bool) {
+pub fn set_visible(app: &App, host: &str, visible: bool) {
     let Some(dialogs) = app.try_state::<Dialogs>() else { return };
     for label in dialogs.of_host(host) {
         if let Some(w) = app.get_window(&label) {
@@ -679,14 +680,12 @@ pub fn set_visible<R: Runtime>(app: &AppHandle<R>, host: &str, visible: bool) {
 }
 
 /// Opens a dialog window for the calling window. Async: a window must not be created from a synchronous command.
-#[tauri::command]
-pub async fn dialog_open<R: Runtime>(app: AppHandle<R>, window: Window<R>, request: DialogRequest) -> CmdResult<DialogInfo> {
+pub async fn dialog_open(app: App, window: Window<R>, request: DialogRequest) -> CmdResult<DialogInfo> {
     crate::error::lift(open(&app, window.label(), request).map_err(err))
 }
 
 /// The calling dialog's start data (its id, title and input). Only a dialog window has any.
-#[tauri::command]
-pub async fn dialog_take_input<R: Runtime>(app: AppHandle<R>, window: Window<R>) -> CmdResult<DialogStart> {
+pub async fn dialog_take_input(app: App, window: Window<R>) -> CmdResult<DialogStart> {
     let entry = app
         .try_state::<Dialogs>()
         .and_then(|d| d.get(window.label()))
@@ -700,8 +699,7 @@ pub async fn dialog_take_input<R: Runtime>(app: AppHandle<R>, window: Window<R>)
 }
 
 /// Closes the calling dialog, answering its host with `result` (none when it was dismissed).
-#[tauri::command]
-pub async fn dialog_close<R: Runtime>(app: AppHandle<R>, window: Window<R>, result: Option<Value>) -> CmdResult<()> {
+pub async fn dialog_close(app: App, window: Window<R>, result: Option<Value>) -> CmdResult<()> {
     let label = window.label().to_string();
     let entry = app
         .try_state::<Dialogs>()
@@ -747,8 +745,7 @@ pub fn fit_target(kind: crate::dialog_contracts::Kind, content: f64, max: f64, f
 
 /// Sizes the calling dialog window to its content: the dialog measured `content` px and asks for that height (the
 /// width stays). Dialogs that name a height (tools, forms with a fixed size) do not call this; a viewer only grows.
-#[tauri::command]
-pub async fn dialog_fit_height<R: Runtime>(app: AppHandle<R>, window: Window<R>, content: f64) -> CmdResult<()> {
+pub async fn dialog_fit_height(app: App, window: Window<R>, content: f64) -> CmdResult<()> {
     let dialogs = app.try_state::<Dialogs>();
     let entry = dialogs.as_ref().and_then(|d| d.get(window.label()));
     let Some(entry) = entry else {
@@ -798,7 +795,6 @@ mod tests {
     use crate::test_support::{test_app, window};
     use crate::windows::MAIN;
     use std::sync::Arc;
-    use tauri::test::MockRuntime;
     use tauri::Listener;
 
     /// Contracts for the ids these tests open (the real ones are checked against the table in `commands.rs`).
@@ -843,7 +839,7 @@ mod tests {
         }
     }
 
-    fn app() -> tauri::App<MockRuntime> {
+    fn app() -> App {
         let app = test_app(None);
         app.manage(Dialogs::with_contracts(test_contracts()));
         window(&app, MAIN);

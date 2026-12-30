@@ -10,6 +10,7 @@
 //!
 //! [`Timeline`] is pure (times are passed in); [`StartupTimings`] is the managed state around it.
 
+use crate::app::App;
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -279,20 +280,14 @@ impl StartupTimings {
 }
 
 /// Records Rust mark `mark` now, when the app manages the timings.
-pub fn mark<R: tauri::Runtime, M: tauri::Manager<R>>(app: &M, mark: Mark) {
+pub fn mark(app: &App, mark: Mark) {
     if let Some(t) = app.try_state::<StartupTimings>() {
         t.mark(mark);
     }
 }
 
 /// The main window's page reached `mark` at `atEpochMs` (wall clock). Marks of other windows and repeats are ignored.
-#[tauri::command]
-pub async fn startup_mark<R: tauri::Runtime>(
-    webview: tauri::Webview<R>,
-    timings: tauri::State<'_, StartupTimings>,
-    mark: PageMark,
-    at_epoch_ms: f64,
-) -> crate::CmdResult<()> {
+pub async fn startup_mark(webview: tauri::Webview<R>, timings: &StartupTimings, mark: PageMark, at_epoch_ms: f64) -> crate::CmdResult<()> {
     if webview.label() == crate::windows::MAIN {
         timings.page_mark(mark, at_epoch_ms);
     }
@@ -300,8 +295,7 @@ pub async fn startup_mark<R: tauri::Runtime>(
 }
 
 /// This start's timings so far.
-#[tauri::command]
-pub async fn startup_timings(timings: tauri::State<'_, StartupTimings>) -> crate::CmdResult<StartupReport> {
+pub async fn startup_timings(timings: &StartupTimings) -> crate::CmdResult<StartupReport> {
     Ok(timings.report())
 }
 
@@ -309,7 +303,6 @@ pub async fn startup_timings(timings: tauri::State<'_, StartupTimings>) -> crate
 mod tests {
     use super::*;
     use crate::test_support::Now as _;
-    use tauri::Manager;
 
     fn full() -> Timeline {
         let mut t = Timeline::default();

@@ -7,8 +7,8 @@
 //! activity log's configuration, the child-process log folder: the `--export-diagnostics` command line
 //! uses them without an app).
 
+use crate::app::App;
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager, Runtime};
 
 /// Debrief's folders and how this run was started.
 #[derive(Debug, Clone, Default)]
@@ -23,7 +23,7 @@ pub struct AppContext {
 
 impl AppContext {
     /// The context of the running app: its folders as [`crate::app_dirs`] resolves them.
-    pub fn of<R: Runtime, M: Manager<R>>(app: &M, safe_mode: bool, single_instance: bool) -> AppContext {
+    pub fn of(app: &App, safe_mode: bool, single_instance: bool) -> AppContext {
         AppContext {
             data: crate::app_dirs::data(app).ok(),
             config: crate::app_dirs::config(app).ok(),
@@ -41,7 +41,7 @@ impl AppContext {
 }
 
 /// Manages `ctx` and creates the app-wide services from it.
-pub fn install<R: Runtime>(app: &AppHandle<R>, ctx: AppContext) {
+pub fn install(app: &App, ctx: AppContext) {
     app.manage(crate::paths::PathGrants::default());
     app.manage(crate::recent::Recents::load(ctx.config.as_deref()));
     app.manage(crate::ui_dispatch::UiDispatch::default());

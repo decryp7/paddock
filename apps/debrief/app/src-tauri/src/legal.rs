@@ -19,7 +19,6 @@ pub fn text(doc: &str) -> anyhow::Result<&'static str> {
 }
 
 /// A legal document of this build (read-only text, no state).
-#[tauri::command]
 pub async fn legal_text(doc: String) -> CmdResult<String> {
     crate::error::lift(text(&doc).map(str::to_string).map_err(err))
 }

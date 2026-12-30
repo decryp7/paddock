@@ -6,6 +6,7 @@
 use super::error::{classify, Step, UpdateError};
 use super::manifest;
 use super::state::UpdateInfo;
+use crate::app::App;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
@@ -32,15 +33,15 @@ pub trait UpdateClient: Send + Sync {
 /// How long a check or a stalled download waits for the server.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-pub struct PluginClient<R: tauri::Runtime> {
-    app: tauri::AppHandle<R>,
+pub struct PluginClient {
+    app: App,
     pubkey: String,
     found: Mutex<Option<tauri_plugin_updater::Update>>,
     bytes: Mutex<Option<Vec<u8>>>,
 }
 
-impl<R: tauri::Runtime> PluginClient<R> {
-    pub fn new(app: tauri::AppHandle<R>, pubkey: String) -> PluginClient<R> {
+impl PluginClient {
+    pub fn new(app: App, pubkey: String) -> PluginClient {
         PluginClient {
             app,
             pubkey,
@@ -67,7 +68,7 @@ pub fn describe(update: &tauri_plugin_updater::Update) -> Result<UpdateInfo, Upd
     })
 }
 
-impl<R: tauri::Runtime> UpdateClient for PluginClient<R> {
+impl UpdateClient for PluginClient {
     fn check(&self) -> BoxFuture<'_, Result<Option<UpdateInfo>, UpdateError>> {
         Box::pin(async move {
             use tauri_plugin_updater::UpdaterExt;

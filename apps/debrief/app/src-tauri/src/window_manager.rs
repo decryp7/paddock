@@ -8,6 +8,7 @@
 //! Events: `debrief://windows-changed` (all windows), `debrief://close-requested`
 //! and `debrief://open-ask` (the window concerned).
 
+use crate::app::App;
 use crate::notify::{notify, NotificationKind};
 use crate::panel_windows;
 use crate::window_prefs::{OnClose, SharedPrefs, WINDOW_SECTION};
@@ -15,7 +16,7 @@ use crate::windows::{emit_to_window, label_order, queue_open, CurrentWindow, Win
 use crate::{err, CmdResult};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
+use tauri::{WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 
 pub const WINDOWS_EVENT: &str = "debrief://windows-changed";
 pub const CLOSE_REQUESTED_EVENT: &str = "debrief://close-requested";
@@ -122,7 +123,7 @@ pub fn is_auxiliary(label: &str) -> bool {
 }
 
 /// The open windows, `main` first.
-pub fn list<R: Runtime>(app: &AppHandle<R>) -> Vec<WindowInfo> {
+pub fn list(app: &App) -> Vec<WindowInfo> {
     let windows = app.try_state::<Windows>();
     let mut out: Vec<WindowInfo> = app
         .windows()
@@ -149,7 +150,7 @@ pub fn list<R: Runtime>(app: &AppHandle<R>) -> Vec<WindowInfo> {
 
 /// Tells every window and the tray that the window list changed (on the main thread soon, coalesced:
 /// the window getters in [`list`] wait for it).
-pub fn changed<R: Runtime>(app: &AppHandle<R>) {
+pub fn changed(app: &App) {
     crate::ui_dispatch::post(app, crate::ui_dispatch::Slot::WindowList, |app| {
         let _ = app.emit(WINDOWS_EVENT, list(app));
     });
@@ -162,7 +163,7 @@ pub fn changed<R: Runtime>(app: &AppHandle<R>) {
 /// Commands that call it must be `async`: a window built from a synchronous command never finishes
 /// loading on Windows (WebView2 waits for the main thread the command blocks; the window stays white).
 /// `tests/it/window_commands.rs` enforces this.
-pub fn open_new<R: Runtime>(app: &AppHandle<R>, pending: Vec<String>) -> anyhow::Result<String> {
+pub fn open_new(app: &App, pending: Vec<String>) -> anyhow::Result<String> {
     let windows = app
         .try_state::<Windows>()
         .ok_or_else(|| anyhow::anyhow!("Debrief is not ready yet"))?;
@@ -193,7 +194,7 @@ pub fn open_new<R: Runtime>(app: &AppHandle<R>, pending: Vec<String>) -> anyhow:
 }
 
 /// Shows, restores and focuses a window.
-pub fn reveal<R: Runtime>(app: &AppHandle<R>, label: &str) -> CmdResult<()> {
+pub fn reveal(app: &App, label: &str) -> CmdResult<()> {
     let w = app.get_window(label).ok_or("this window was closed")?;
     show(&w);
     panel_windows::set_visible(app, label, true);
@@ -202,14 +203,14 @@ pub fn reveal<R: Runtime>(app: &AppHandle<R>, label: &str) -> CmdResult<()> {
     Ok(())
 }
 
-fn show<R: Runtime>(w: &Window<R>) {
+fn show(w: &Window<R>) {
     let _ = w.show();
     let _ = w.unminimize();
     let _ = w.set_focus();
 }
 
 /// The window files and tray actions go to: the last focused one, else `main`, else any.
-pub fn target<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+pub fn target(app: &App) -> Option<String> {
     let windows = app.try_state::<Windows>()?;
     windows
         .last_focused()
@@ -219,7 +220,7 @@ pub fn target<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
 }
 
 /// Asks a window's user whether files from another app open there or in a new window.
-pub fn ask_open<R: Runtime>(app: &AppHandle<R>, label: &str, paths: Vec<String>) {
+pub fn ask_open(app: &App, label: &str, paths: Vec<String>) {
     let names: Vec<String> = paths
         .iter()
         .map(|p| {
@@ -243,13 +244,13 @@ pub fn ask_open<R: Runtime>(app: &AppHandle<R>, label: &str, paths: Vec<String>)
 }
 
 /// Quits Debrief; windows destroyed from now on keep their sessions for recovery.
-pub fn quit<R: Runtime>(app: &AppHandle<R>) {
+pub fn quit(app: &App) {
     begin_quit(app);
     app.exit(0);
 }
 
 /// What quitting does before the event loop ends: windows destroyed from now on keep their sessions.
-fn begin_quit<R: Runtime>(app: &AppHandle<R>) {
+fn begin_quit(app: &App) {
     if let Some(w) = app.try_state::<Windows>() {
         w.set_exiting();
     }
@@ -258,7 +259,7 @@ fn begin_quit<R: Runtime>(app: &AppHandle<R>) {
 
 /// Tells the user an import finished in a window that is not in front.
 /// Called from commands and workers: the window getters run on the main thread ([`crate::ui_dispatch::run`]).
-pub fn import_finished<R: Runtime>(app: &AppHandle<R>, label: &str, events: u64) {
+pub fn import_finished(app: &App, label: &str, events: u64) {
     crate::names::after_import(app, label);
     let title = app
         .try_state::<Windows>()
@@ -299,7 +300,7 @@ fn may_reload(history: &mut std::collections::HashMap<String, Vec<std::time::Ins
 /// `Builder::on_web_content_process_terminate` (macOS/iOS only: Tauri 2 exposes no such event for
 /// WebView2 or WebKitGTK).
 #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
-pub fn web_content_terminated<R: Runtime>(webview: &tauri::Webview<R>) {
+pub fn web_content_terminated(webview: &tauri::Webview<R>) {
     let label = webview.label().to_string();
     crate::startup_watchdog::note_terminated(webview);
     content_terminated(&label, std::time::Instant::now(), || webview.reload().map_err(anyhow::Error::from));
@@ -329,7 +330,7 @@ fn content_terminated(label: &str, now: std::time::Instant, reload: impl FnOnce(
 }
 
 /// Applies the close decision; called for every window event.
-pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
+pub fn on_window_event(window: &Window<R>, event: &WindowEvent) {
     let app = window.app_handle();
     let label = window.label();
     crate::drag_ghost::on_window_event(window, event);
@@ -370,7 +371,7 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
 
 /// Decides and applies what a close request does; the caller prevents the
 /// close unless the decision is [`CloseDecision::Close`].
-pub fn close_requested<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) -> CloseDecision {
+pub fn close_requested(app: &App, window: &Window<R>) -> CloseDecision {
     let label = window.label();
     let Some(windows) = app.try_state::<Windows>() else {
         return CloseDecision::Close;
@@ -407,7 +408,7 @@ pub fn close_requested<R: Runtime>(app: &AppHandle<R>, window: &Window<R>) -> Cl
 
 /// A window is gone: free its workspace, stop its background work and, unless
 /// Debrief is quitting, forget its session (a closed window is not restored).
-pub fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
+pub fn destroyed(app: &App, label: &str) {
     if panel_windows::is_popout(label) {
         panel_windows::on_destroyed(app, label);
         return;
@@ -446,8 +447,7 @@ pub fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 /// Opens a new, empty window and focuses it.
-#[tauri::command]
-pub async fn new_window<R: Runtime>(app: AppHandle<R>) -> CmdResult<WindowInfo> {
+pub async fn new_window(app: App) -> CmdResult<WindowInfo> {
     let label = open_new(&app, Vec::new()).map_err(err)?;
     list(&app)
         .into_iter()
@@ -457,31 +457,26 @@ pub async fn new_window<R: Runtime>(app: AppHandle<R>) -> CmdResult<WindowInfo> 
 
 /// Quits Debrief: every window closes at once (File ▸ Exit, Debrief ▸ Quit Debrief). The UI asks about unsaved work in the
 /// calling window first; other windows keep their autosaved sessions.
-#[tauri::command]
-pub async fn quit_app<R: Runtime>(app: AppHandle<R>) -> CmdResult<()> {
+pub async fn quit_app(app: App) -> CmdResult<()> {
     quit(&app);
     Ok(())
 }
 
 /// Closes the calling window as its close button does (the close setting applies).
-#[tauri::command]
-pub async fn close_window<R: Runtime>(window: Window<R>) -> CmdResult<()> {
+pub async fn close_window(window: Window<R>) -> CmdResult<()> {
     crate::error::lift(window.close().map_err(err))
 }
 
-#[tauri::command]
-pub async fn list_windows<R: Runtime>(app: AppHandle<R>) -> Vec<WindowInfo> {
+pub async fn list_windows(app: App) -> Vec<WindowInfo> {
     list(&app)
 }
 
-#[tauri::command]
-pub async fn focus_window<R: Runtime>(app: AppHandle<R>, label: String) -> CmdResult<()> {
+pub async fn focus_window(app: App, label: String) -> CmdResult<()> {
     reveal(&app, &label)
 }
 
 /// Sets the calling window's title (the UI shows the project name there).
-#[tauri::command]
-pub async fn set_window_title<R: Runtime>(app: AppHandle<R>, window: Window<R>, state: CurrentWindow, title: String) -> CmdResult<()> {
+pub async fn set_window_title(app: App, window: Window<R>, state: CurrentWindow, title: String) -> CmdResult<()> {
     let title = clean_title(&title);
     if state.title() == title {
         return Ok(());
@@ -500,14 +495,7 @@ pub enum CloseChoice {
 }
 
 /// The user's answer to `debrief://close-requested`; with `remember` it becomes the setting.
-#[tauri::command]
-pub async fn resolve_close<R: Runtime>(
-    app: AppHandle<R>,
-    window: Window<R>,
-    state: CurrentWindow,
-    choice: CloseChoice,
-    remember: bool,
-) -> CmdResult<()> {
+pub async fn resolve_close(app: App, window: Window<R>, state: CurrentWindow, choice: CloseChoice, remember: bool) -> CmdResult<()> {
     state.close_asked.store(false, Ordering::SeqCst);
     if remember {
         let mut prefs = app.try_state::<SharedPrefs>().map(|p| p.get()).unwrap_or_default();
@@ -546,8 +534,7 @@ pub enum OpenChoice {
 /// The user's answer to `debrief://open-ask`: open the waiting files in this window
 /// or a new one, or drop them. The files are taken either way, so a later
 /// answer opens nothing.
-#[tauri::command]
-pub async fn resolve_open<R: Runtime>(app: AppHandle<R>, state: CurrentWindow, choice: OpenChoice) -> CmdResult<()> {
+pub async fn resolve_open(app: App, state: CurrentWindow, choice: OpenChoice) -> CmdResult<()> {
     let paths = state.take_pending_ask();
     if paths.is_empty() {
         return Ok(());

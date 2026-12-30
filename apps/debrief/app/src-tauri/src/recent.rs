@@ -8,11 +8,11 @@
 //!
 //! Commands: `recent_list`, `recent_remove`, `recent_clear`.
 
+use crate::app::App;
 use crate::config_store::{Config, ConfigStore};
 use crate::CmdResult;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 /// Event to every window: the lists changed (payload: [`RecentLists`]).
 pub const RECENT_EVENT: &str = "debrief://recent-changed";
@@ -239,7 +239,7 @@ fn clean(mut lists: RecentLists) -> RecentLists {
 }
 
 /// The app's lists (created on first use, read from the config folder).
-pub fn recents<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::State<'_, Recents> {
+pub fn recents(manager: &App) -> &Recents {
     if manager.try_state::<Recents>().is_none() {
         let dir = crate::app_dirs::config(manager).ok();
         manager.manage(Recents::load(dir.as_deref()));
@@ -248,48 +248,45 @@ pub fn recents<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::State<'_, Recen
 }
 
 /// Tells every window and the tray that the lists changed.
-fn changed<R: Runtime>(app: &AppHandle<R>) {
+fn changed(app: &App) {
     let lists = recents(app).list();
     let _ = app.emit(RECENT_EVENT, lists);
     crate::tray::refresh(app);
 }
 
 /// Records files and folders opened in a window (they were granted).
-pub fn opened_files<R: Runtime>(app: &AppHandle<R>, paths: &[String]) {
+pub fn opened_files(app: &App, paths: &[String]) {
     if recents(app).record_files(paths) {
         changed(app);
     }
 }
 
 /// Records a performance capture opened in a window (it was granted).
-pub fn opened_capture<R: Runtime>(app: &AppHandle<R>, path: &str) {
+pub fn opened_capture(app: &App, path: &str) {
     if recents(app).record_capture(path) {
         changed(app);
     }
 }
 
 /// Records a project opened or saved (its file was granted).
-pub fn opened_project<R: Runtime>(app: &AppHandle<R>, path: &str, name: &str) {
+pub fn opened_project(app: &App, path: &str, name: &str) {
     if recents(app).record_project(path, name) {
         changed(app);
     }
 }
 
-#[tauri::command]
-pub async fn recent_list<R: Runtime>(app: AppHandle<R>) -> RecentLists {
+pub async fn recent_list(app: App) -> RecentLists {
     recents(&app).list()
 }
 
-#[tauri::command]
-pub async fn recent_remove<R: Runtime>(app: AppHandle<R>, kind: RecentKind, path: String) -> CmdResult<()> {
+pub async fn recent_remove(app: App, kind: RecentKind, path: String) -> CmdResult<()> {
     if recents(&app).remove(kind, &path) {
         changed(&app);
     }
     Ok(())
 }
 
-#[tauri::command]
-pub async fn recent_clear<R: Runtime>(app: AppHandle<R>, kind: RecentKind) -> CmdResult<()> {
+pub async fn recent_clear(app: App, kind: RecentKind) -> CmdResult<()> {
     if recents(&app).clear(kind) {
         changed(&app);
     }

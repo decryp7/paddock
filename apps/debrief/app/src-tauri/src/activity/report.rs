@@ -10,6 +10,7 @@
 //!
 //! Commands: `problem_report_preview`, `save_problem_report`, `open_activity_log`, and [`open`]'s.
 
+use crate::app::App;
 mod children;
 pub mod cli;
 pub mod manifest;
@@ -32,7 +33,6 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use tauri::Manager;
 
 /// Debrief log bytes in a report, over the current and the newest rotated file.
 pub const LOG_WINDOW: u64 = 2 * 1024 * 1024;
@@ -594,7 +594,7 @@ pub fn write(inputs: &ReportInputs, description: &str, dest: &Path) -> anyhow::R
     result
 }
 
-fn inputs<R: tauri::Runtime>(app: &tauri::AppHandle<R>, include_screenshots: bool) -> ReportInputs {
+fn inputs(app: &App, include_screenshots: bool) -> ReportInputs {
     let plugins = app
         .try_state::<crate::windows::Windows>()
         .and_then(|w| w.all().into_iter().next())
@@ -633,9 +633,8 @@ fn inputs<R: tauri::Runtime>(app: &tauri::AppHandle<R>, include_screenshots: boo
 }
 
 /// What a problem report would contain, for the user to review.
-#[tauri::command]
-pub async fn problem_report_preview<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+pub async fn problem_report_preview(
+    app: App,
     description: Option<String>,
     include_screenshots: Option<bool>,
 ) -> CmdResult<ProblemReportPreview> {
@@ -649,9 +648,8 @@ pub async fn problem_report_preview<R: tauri::Runtime>(
 
 /// Writes the problem report to `path` (chosen in the save dialog) as a background export job and returns
 /// the job at once ("Show in folder" when the zip is there). Refuses to replace a file unless `overwrite`.
-#[tauri::command]
-pub async fn save_problem_report<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+pub async fn save_problem_report(
+    app: App,
     grants: crate::paths::WindowGrants,
     path: String,
     description: Option<String>,
@@ -713,8 +711,7 @@ pub fn write_activity_project(data_dir: &Path, log_dir: &Path) -> anyhow::Result
 
 /// Help ▸ Show activity log: opens Debrief's own logs (they are CLEF, so Debrief reads them) in a new window,
 /// filtered to the activity entries. Returns the new window's label.
-#[tauri::command]
-pub async fn open_activity_log<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> CmdResult<String> {
+pub async fn open_activity_log(app: App) -> CmdResult<String> {
     let log_dir = crate::app_dirs::log(&app).map_err(err)?;
     let data_dir = crate::app_dirs::data(&app).map_err(err)?;
     let project = write_activity_project(&data_dir, &log_dir).map_err(err)?;

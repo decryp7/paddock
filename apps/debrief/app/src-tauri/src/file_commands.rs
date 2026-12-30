@@ -74,7 +74,6 @@ fn open(action: FileAction, target: &FileTarget) -> Result<FileOpened, String> {
 
 /// Opens one of the calling window's sources with the default program, in an editor at a line, or in
 /// the file manager. Refuses ids that are not (or no longer) open in this window and archive members.
-#[tauri::command]
 pub(crate) async fn open_source_file(state: CurrentWindow, request: OpenFileRequest) -> CmdResult<FileOpened> {
     let sources = crate::workspace_commands::summary_of(&state).await?.sources;
     let target = resolve(&sources, &request).map_err(|e| e.to_string())?;

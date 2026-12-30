@@ -11,12 +11,12 @@
 
 use super::config::config;
 use super::SOURCE_CONTEXT;
+use crate::app::App;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::ipc::{CommandArg, CommandItem, Invoke, InvokeError};
-use tauri::Runtime;
 
 /// IPC header carrying the UI's operation id.
 pub const OP_HEADER: &str = "debrief-op-id";
@@ -159,7 +159,7 @@ pub(crate) struct IpcCall {
 }
 
 impl IpcCall {
-    fn of<R: Runtime>(invoke: &Invoke<R>) -> IpcCall {
+    fn of(invoke: &Invoke<R>) -> IpcCall {
         let op = invoke
             .message
             .headers()
@@ -222,7 +222,7 @@ pub(crate) fn log_call(call: &IpcCall, limiter: &Mutex<RateLimiter>, now: Instan
 /// Wraps the invoke handler so every IPC command is logged (see the module docs). The wrapped handler is
 /// called exactly once per request and its result returned unchanged; an unknown command is logged as a
 /// warning.
-pub fn logged<R: Runtime>(inner: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
+pub fn logged(inner: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     let limiter = Mutex::new(RateLimiter::new(30, Duration::from_secs(1)));
     move |invoke| {
         let call = IpcCall::of(&invoke);
@@ -260,7 +260,7 @@ impl OpId {
     }
 }
 
-impl<'de, R: Runtime> CommandArg<'de, R> for OpId {
+impl<'de> CommandArg<'de, R> for OpId {
     fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
         Ok(OpId(
             command
@@ -325,7 +325,7 @@ mod tests {
         }
 
         /// An app whose handler records the operation id it sees, resolves known commands and rejects `fail`.
-        fn app(seen: Arc<StdMutex<Vec<Option<String>>>>) -> (tauri::App<MockRuntime>, tauri::WebviewWindow<MockRuntime>) {
+        fn app(seen: Arc<StdMutex<Vec<Option<String>>>>) -> (App, tauri::WebviewWindow<MockRuntime>) {
             let app = crate::test_support::mock_app(mock_builder().invoke_handler(logged(move |invoke: Invoke<MockRuntime>| {
                 seen.lock().unwrap().push(current_op());
                 match invoke.message.command() {

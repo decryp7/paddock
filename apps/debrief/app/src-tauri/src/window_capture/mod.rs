@@ -94,8 +94,7 @@ pub fn should_raise_and_retry(error: &CaptureError, user_requested: bool, own_wi
 /// A picture of the calling window's webview. `user_requested` is set when the user asked for the snapshot (then
 /// a refusal is retried once after raising the window). Never blocks the UI thread: the platform call returns at
 /// once and its completion callback is awaited; encoding runs on a blocking worker.
-#[tauri::command]
-pub async fn capture_window_image<R: tauri::Runtime>(webview: tauri::Webview<R>, user_requested: Option<bool>) -> CmdResult<WindowCapture> {
+pub async fn capture_window_image(webview: tauri::Webview<R>, user_requested: Option<bool>) -> CmdResult<WindowCapture> {
     let mut result = capture(&webview).await;
     if let Err(e) = &result {
         // The window's own webview carries its window's label; a separate (docked browser) webview does not.
@@ -115,7 +114,7 @@ pub async fn capture_window_image<R: tauri::Runtime>(webview: tauri::Webview<R>,
     Ok(result.into())
 }
 
-async fn capture<R: tauri::Runtime>(webview: &tauri::Webview<R>) -> Result<Bounded, CaptureError> {
+async fn capture(webview: &tauri::Webview<R>) -> Result<Bounded, CaptureError> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     native::start(webview, tx)?;
     let raw = match tokio::time::timeout(CAPTURE_TIMEOUT, rx.recv()).await {

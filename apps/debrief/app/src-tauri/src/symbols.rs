@@ -7,6 +7,7 @@
 //! again with the new PDBs when they arrive. Downloads are off until the user turns them on; nothing is requested
 //! while they are off.
 
+use crate::app::App;
 use debrief_core::settings::{Configurable, FieldKind, SectionOwner, SettingField, SettingsSection, ValidValues};
 use debrief_dump::model::{Document, SymbolStatus};
 use debrief_dump::DumpDocs;
@@ -16,7 +17,6 @@ use debrief_symbols::servers::{get_all, get_all_watched, Gate, Outcome, ServersC
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
-use tauri::{AppHandle, Manager, Runtime};
 
 pub const SECTION: &str = "symbols";
 
@@ -402,7 +402,7 @@ impl Configurable for SymbolsSection {
 }
 
 /// Registers the Symbols section and manages [`Symbols`]. Call from `setup` after `settings::init`.
-pub fn init<R: Runtime>(app: &AppHandle<R>) {
+pub fn init(app: &App) {
     let default_cache = crate::app_dirs::data(app).ok().map(|d| d.join("symbols"));
     let symbols = Arc::new(Symbols::new(default_cache));
     app.manage(symbols.clone());
@@ -412,7 +412,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// The managed [`Symbols`] (a fresh one with downloads off when the app has none, e.g. in tests).
-pub fn of<R: Runtime>(app: &AppHandle<R>) -> Arc<Symbols> {
+pub fn of(app: &App) -> Arc<Symbols> {
     app.try_state::<Arc<Symbols>>()
         .map_or_else(|| Arc::new(Symbols::new(None)), |s| s.inner().clone())
 }

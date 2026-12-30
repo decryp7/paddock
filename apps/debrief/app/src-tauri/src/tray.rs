@@ -9,13 +9,13 @@
 //!
 //! Recent projects come from [`crate::recent`]. Event: `debrief://capture` (to the target window).
 
+use crate::app::App;
 use crate::background::{BackgroundTasks, TaskInfo};
 use crate::window_manager::{list, open_new, quit, reveal, target, WindowInfo};
 use crate::windows::emit_to_window;
 use crate::CmdResult;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, Runtime};
 
 const TRAY_ID: &str = "debrief";
 /// Event asking a window to capture a diagnostic screenshot.
@@ -150,19 +150,19 @@ pub fn tooltip(running: usize) -> String {
 }
 
 /// Whether a tray icon exists (closing the last window may keep Debrief running in it).
-pub fn available<R: Runtime>(app: &AppHandle<R>) -> bool {
+pub fn available(app: &App) -> bool {
     app.try_state::<TrayState>().is_some_and(|t| t.available.load(Ordering::SeqCst))
 }
 
 #[cfg(test)]
-pub fn set_available<R: Runtime>(app: &AppHandle<R>, on: bool) {
+pub fn set_available(app: &App, on: bool) {
     if let Some(t) = app.try_state::<TrayState>() {
         t.available.store(on, Ordering::SeqCst);
     }
 }
 
 /// Creates the tray icon. A failure (no tray on this desktop) is logged and Debrief runs without one.
-pub fn create<R: Runtime>(app: &AppHandle<R>) {
+pub fn create(app: &App) {
     // Without a taskbar (a service session, a CI runner) the tray calls would have nowhere to go.
     if !host_available() {
         log::info!("No taskbar to hold a tray icon; Debrief runs without one");
@@ -201,7 +201,7 @@ fn host_available() -> bool {
     }
 }
 
-fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+fn build(app: &App) -> tauri::Result<()> {
     use tauri::tray::TrayIconBuilder;
     let builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(tooltip(0))
@@ -226,7 +226,7 @@ fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-fn to_menu<R: Runtime>(app: &AppHandle<R>, model: &[MenuEntry]) -> tauri::Result<tauri::menu::Menu<R>> {
+fn to_menu(app: &App, model: &[MenuEntry]) -> tauri::Result<tauri::menu::Menu<R>> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
     let menu = Menu::new(app)?;
     for entry in model {
@@ -249,12 +249,12 @@ fn to_menu<R: Runtime>(app: &AppHandle<R>, model: &[MenuEntry]) -> tauri::Result
 
 /// Rebuilds the menu and tooltip when what they show changed, on the main thread soon (coalesced, never
 /// waited for: see [`crate::ui_dispatch`]). Never fails; callable from any thread.
-pub fn refresh<R: Runtime>(app: &AppHandle<R>) {
+pub fn refresh(app: &App) {
     crate::ui_dispatch::post(app, crate::ui_dispatch::Slot::Tray, refresh_now);
 }
 
 /// [`refresh`] on the calling thread (the main thread: tray and window getters wait for it).
-fn refresh_now<R: Runtime>(app: &AppHandle<R>) {
+fn refresh_now(app: &App) {
     let Some(state) = app.try_state::<TrayState>() else { return };
     if !state.available.load(Ordering::SeqCst) {
         return;
@@ -281,7 +281,7 @@ fn refresh_now<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// Runs a tray action.
-pub fn handle<R: Runtime>(app: &AppHandle<R>, action: TrayAction) {
+pub fn handle(app: &App, action: TrayAction) {
     let result: CmdResult<()> = match action {
         TrayAction::ShowWindow(label) => reveal(app, &label),
         TrayAction::NewWindow => open_new(app, Vec::new())

@@ -5,6 +5,7 @@
 use super::commands::{check_link, markdown_target, sample_of};
 use super::core::{AiCore, AiDeps};
 use super::AiState;
+use crate::app::App;
 use crate::test_support::{samples, test_app_with_commands, window, TempDir};
 use crate::tools::tests::ipc;
 use debrief_ai::llm::{LlmProvider, Reply, ScriptedProvider};
@@ -14,8 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::test::MockRuntime;
-use tauri::{Listener, Manager};
+use tauri::Listener;
 
 struct Fixture {
     tmp: TempDir,
@@ -34,7 +34,7 @@ impl Fixture {
         Arc::new(AiCore::new(Some(self.tmp.0.join("ai")), self.safe_mode, AiDeps { pitwall: None }))
     }
 
-    fn app(&self, core: Arc<AiCore>) -> tauri::App<MockRuntime> {
+    fn app(&self, core: Arc<AiCore>) -> App {
         let app = test_app_with_commands(Some(self.tmp.0.join("config/profiles")));
         super::manage(app.handle(), core);
         app
@@ -604,18 +604,18 @@ fn start(main: &tauri::WebviewWindow<MockRuntime>, request: Value) -> u64 {
 }
 
 /// Waits until job `id` ended; its info (none when it ended unseen and was not kept).
-fn ended(app: &tauri::App<MockRuntime>, id: u64) -> Option<crate::jobs::queue::JobInfo> {
+fn ended(app: &App, id: u64) -> Option<crate::jobs::queue::JobInfo> {
     let jobs = jobs_of(app);
     let id = crate::jobs::JobId(id);
     wait_until("the job to end", || jobs.state_of(id).is_none_or(|s| s.is_finished()));
     jobs.info(id)
 }
 
-fn jobs_of(app: &tauri::App<MockRuntime>) -> crate::jobs::Jobs {
+fn jobs_of(app: &App) -> crate::jobs::Jobs {
     app.state::<crate::jobs::Jobs>().inner().clone()
 }
 
-fn active_ai(app: &tauri::App<MockRuntime>) -> Vec<crate::jobs::JobId> {
+fn active_ai(app: &App) -> Vec<crate::jobs::JobId> {
     jobs_of(app).find_active(|j| j.kind == crate::jobs::JobKind::Ai)
 }
 
@@ -948,7 +948,7 @@ fn finding_values_builds_the_names_and_never_asks_the_model() {
 }
 
 /// A rebuild that is running: a job under the window's rebuild key that ends when the returned sender is dropped.
-fn hold_rebuild(app: &tauri::App<MockRuntime>, label: &str) -> std::sync::mpsc::Sender<()> {
+fn hold_rebuild(app: &App, label: &str) -> std::sync::mpsc::Sender<()> {
     let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     jobs.submit_work(crate::names::rebuild_spec(label), crate::jobs::Controls::default(), move |_| {

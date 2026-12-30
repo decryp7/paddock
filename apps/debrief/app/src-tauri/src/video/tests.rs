@@ -7,6 +7,7 @@ use super::commands::*;
 use super::media::serve_for_tests;
 use super::runtime_commands::*;
 use super::*;
+use crate::app::App;
 use crate::test_support::{block, finished, finished_as, main_window, samples, test_app, window, TempDir};
 use crate::windows::CurrentWindow;
 use debrief_video::align::UserAlignment;
@@ -14,7 +15,6 @@ use debrief_video::api::*;
 use debrief_video::record::{key_of, FrameRecord, VideoRecord, RECORD_VERSION};
 use debrief_video::select::SelectOptions;
 use tauri::http::{header, Request, StatusCode};
-use tauri::test::MockRuntime;
 
 const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -23,7 +23,7 @@ fn png(n: u8) -> Vec<u8> {
 }
 
 /// A test app whose main window has a store, and a video of three frames saved in its project folder.
-fn app_with_video(tag: &str) -> (TempDir, tauri::App<MockRuntime>, VideoRecord, std::path::PathBuf) {
+fn app_with_video(tag: &str) -> (TempDir, App, VideoRecord, std::path::PathBuf) {
     let dir = TempDir::new(tag);
     let app = test_app(Some(dir.0.join("profiles")));
     app.manage(VideoState::new(dir.0.join("video")));

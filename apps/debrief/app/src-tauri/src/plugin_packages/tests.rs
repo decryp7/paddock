@@ -67,7 +67,6 @@ fn a_plugin_is_stopped_before_it_is_removed() {
 /// Through the command, with a bundled plugin's process in the place of an installed one's.
 #[test]
 fn removing_a_plugin_ends_its_running_process() {
-    use tauri::Manager;
     let t = crate::test_support::TempDir::new("plugin-packages-remove");
     let id = "com.example.kv";
     std::fs::create_dir_all(t.0.join(id)).unwrap();

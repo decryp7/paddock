@@ -12,6 +12,7 @@
 //! Events: `debrief://notifications` (the window's list and the message just posted, for its toast) and
 //! `debrief://notifications-open` (an OS notification was clicked: open that message).
 
+use crate::app::App;
 pub mod centre;
 pub mod persist;
 
@@ -27,7 +28,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, Runtime};
 
 pub const NOTIFICATIONS_EVENT: &str = "debrief://notifications";
 pub const OPEN_EVENT: &str = "debrief://notifications-open";
@@ -252,17 +252,17 @@ impl NotificationCentre {
 }
 
 /// Creates the centre (app messages from the data folder). Call from `setup`.
-pub fn init<R: Runtime>(app: &AppHandle<R>) {
+pub fn init(app: &App) {
     let file = crate::app_dirs::data(app).ok().map(|d| d.join(FILE_NAME));
     app.manage(NotificationCentre::new(file, Arc::new(SystemClock)));
 }
 
 /// Whether some Debrief window has the focus (the user sees in-app toasts).
-fn debrief_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
+fn debrief_focused(app: &App) -> bool {
     app.windows().iter().any(|(_, w)| w.is_focused().unwrap_or(false))
 }
 
-fn emit_snapshot<R: Runtime>(app: &AppHandle<R>, centre: &NotificationCentre, label: &str, posted: Option<&Notice>) {
+fn emit_snapshot(app: &App, centre: &NotificationCentre, label: &str, posted: Option<&Notice>) {
     let event = NoticesEvent {
         snapshot: centre.snapshot(label),
         posted: posted.cloned(),
@@ -270,7 +270,7 @@ fn emit_snapshot<R: Runtime>(app: &AppHandle<R>, centre: &NotificationCentre, la
     crate::windows::emit_to_window(app, label, NOTIFICATIONS_EVENT, event);
 }
 
-fn labels<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
+fn labels(app: &App) -> Vec<String> {
     app.try_state::<crate::windows::Windows>()
         .map(|w| w.all().iter().map(|s| s.label().to_string()).collect())
         .unwrap_or_default()
@@ -279,7 +279,7 @@ fn labels<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
 /// Posts a message for producers and tells the windows that show it. `os` raises an OS notification of
 /// that kind when no Debrief window is focused (the user's notification setting and the rate limit apply).
 /// Never fails: without the centre nothing happens.
-pub fn post<R: Runtime>(app: &AppHandle<R>, window: Option<&str>, new: NewNotice, os: Option<NotificationKind>) -> Option<Notice> {
+pub fn post(app: &App, window: Option<&str>, new: NewNotice, os: Option<NotificationKind>) -> Option<Notice> {
     let centre = app.try_state::<NotificationCentre>()?;
     let quiet = new.quiet;
     let posted = centre.post(window, new);
@@ -312,7 +312,7 @@ pub fn post<R: Runtime>(app: &AppHandle<R>, window: Option<&str>, new: NewNotice
 }
 
 /// The cause cleared: removes the message with this cause (if any) and tells every window. Never fails.
-pub fn resolve_cause<R: Runtime>(app: &AppHandle<R>, cause: &str) {
+pub fn resolve_cause(app: &App, cause: &str) {
     let Some(centre) = app.try_state::<NotificationCentre>() else {
         return;
     };
@@ -324,7 +324,7 @@ pub fn resolve_cause<R: Runtime>(app: &AppHandle<R>, cause: &str) {
 }
 
 /// A window got the focus: if it was an OS notification's click, the window opens that message.
-pub fn on_focus<R: Runtime>(app: &AppHandle<R>, label: &str) {
+pub fn on_focus(app: &App, label: &str) {
     let Some(centre) = app.try_state::<NotificationCentre>() else {
         return;
     };
@@ -335,18 +335,18 @@ pub fn on_focus<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 /// A window closed: its project messages go with it.
-pub fn forget_window<R: Runtime>(app: &AppHandle<R>, label: &str) {
+pub fn forget_window(app: &App, label: &str) {
     if let Some(c) = app.try_state::<NotificationCentre>() {
         c.forget_window(label);
     }
 }
 
-fn centre<'a, R: Runtime>(app: &'a AppHandle<R>) -> crate::CmdResult<tauri::State<'a, NotificationCentre>> {
+fn centre<'a>(app: &'a App) -> crate::CmdResult<&NotificationCentre> {
     app.try_state::<NotificationCentre>()
         .ok_or_else(|| crate::CmdError::unavailable("Debrief is not ready yet"))
 }
 
-fn changed<R: Runtime>(app: &AppHandle<R>, centre: &NotificationCentre, label: &str, app_wide: bool) {
+fn changed(app: &App, centre: &NotificationCentre, label: &str, app_wide: bool) {
     if app_wide {
         for l in labels(app) {
             emit_snapshot(app, centre, &l, None);
@@ -356,29 +356,25 @@ fn changed<R: Runtime>(app: &AppHandle<R>, centre: &NotificationCentre, label: &
     }
 }
 
-#[tauri::command]
-pub async fn notifications_list<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> crate::CmdResult<NoticesSnapshot> {
+pub async fn notifications_list(app: App, win: CurrentWindow) -> crate::CmdResult<NoticesSnapshot> {
     Ok(centre(&app)?.snapshot(win.label()))
 }
 
-#[tauri::command]
-pub async fn notifications_mark_read<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: u64) -> crate::CmdResult<bool> {
+pub async fn notifications_mark_read(app: App, win: CurrentWindow, id: u64) -> crate::CmdResult<bool> {
     let c = centre(&app)?;
     let done = c.mark_read(win.label(), NoticeId(id));
     changed(&app, &c, win.label(), true);
     Ok(done)
 }
 
-#[tauri::command]
-pub async fn notifications_mark_all_read<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> crate::CmdResult<usize> {
+pub async fn notifications_mark_all_read(app: App, win: CurrentWindow) -> crate::CmdResult<usize> {
     let c = centre(&app)?;
     let n = c.mark_all_read(win.label());
     changed(&app, &c, win.label(), true);
     Ok(n)
 }
 
-#[tauri::command]
-pub async fn notifications_dismiss<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: u64) -> crate::CmdResult<bool> {
+pub async fn notifications_dismiss(app: App, win: CurrentWindow, id: u64) -> crate::CmdResult<bool> {
     let c = centre(&app)?;
     let done = c.dismiss(win.label(), NoticeId(id));
     changed(&app, &c, win.label(), true);
@@ -386,8 +382,7 @@ pub async fn notifications_dismiss<R: Runtime>(app: AppHandle<R>, win: CurrentWi
 }
 
 /// The window's project messages for saving (`NoticesRecord` v1).
-#[tauri::command]
-pub async fn notifications_record<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> crate::CmdResult<NoticesRecord> {
+pub async fn notifications_record(app: App, win: CurrentWindow) -> crate::CmdResult<NoticesRecord> {
     Ok(centre(&app)?.record(win.label()))
 }
 
@@ -399,12 +394,7 @@ pub struct RestoredNotices {
 }
 
 /// Replaces the window's project messages with saved ones (a damaged or newer record gives none).
-#[tauri::command]
-pub async fn notifications_restore<R: Runtime>(
-    app: AppHandle<R>,
-    win: CurrentWindow,
-    record: Option<Value>,
-) -> crate::CmdResult<RestoredNotices> {
+pub async fn notifications_restore(app: App, win: CurrentWindow, record: Option<Value>) -> crate::CmdResult<RestoredNotices> {
     let c = centre(&app)?;
     let warning = c.restore(win.label(), record.as_ref());
     changed(&app, &c, win.label(), false);

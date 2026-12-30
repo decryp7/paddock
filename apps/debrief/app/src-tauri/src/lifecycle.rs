@@ -26,6 +26,7 @@
 //! and every start prunes the folders of processes that are no longer alive.
 //! A crashed separate instance is therefore not offered for recovery.
 
+use crate::app::App;
 use crate::storage::walk::reason;
 use crate::windows::{CurrentWindow, Windows, MAIN};
 use crate::{err, CmdResult, State};
@@ -925,7 +926,7 @@ const EXIT_STEPS: [ExitStep; 5] = [
 
 /// Debrief exits (`RunEvent::Exit`): takes the [`EXIT_STEPS`]. Every step that waits for something is bounded ([`teardown_step`]), so a
 /// stuck plugin or job cannot keep the process alive.
-pub fn exit_teardown<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+pub fn exit_teardown(app: &App) {
     // Once only: the exit watchdog and the normal exit path may both get here.
     if TEARDOWN_STARTED.swap(true, Ordering::SeqCst) {
         return;
@@ -935,8 +936,7 @@ pub fn exit_teardown<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
-fn take_exit_step<R: tauri::Runtime>(app: &tauri::AppHandle<R>, step: ExitStep) {
-    use tauri::Manager;
+fn take_exit_step(app: &App, step: ExitStep) {
     let a = app.clone();
     match step {
         ExitStep::Plugins => {
@@ -982,16 +982,11 @@ pub const EXIT_STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs
 /// closing the webview waited for its driver): after [`EXIT_STALL_LIMIT`] without reaching `RunEvent::Exit`,
 /// logs the windows still open, runs the bounded [`exit_teardown`] (which also removes the running marker, so
 /// the next start reports no crash) and ends the process with `code`. Armed once per process.
-pub fn arm_exit_watchdog<R: tauri::Runtime>(app: &tauri::AppHandle<R>, code: i32) {
+pub fn arm_exit_watchdog(app: &App, code: i32) {
     arm_exit_watchdog_with(app, code, EXIT_STALL_LIMIT, |code| std::process::exit(code));
 }
 
-fn arm_exit_watchdog_with<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    code: i32,
-    limit: std::time::Duration,
-    end: impl FnOnce(i32) + Send + 'static,
-) {
+fn arm_exit_watchdog_with(app: &App, code: i32, limit: std::time::Duration, end: impl FnOnce(i32) + Send + 'static) {
     static ARMED: AtomicBool = AtomicBool::new(false);
     if ARMED.swap(true, Ordering::SeqCst) {
         return;
@@ -999,7 +994,6 @@ fn arm_exit_watchdog_with<R: tauri::Runtime>(
     let app = app.clone();
     let spawned = std::thread::Builder::new().name("debrief-exit-watchdog".into()).spawn(move || {
         std::thread::sleep(limit);
-        use tauri::Manager;
         let open = || app.windows().into_keys().collect::<Vec<_>>();
         end_stalled_exit(&TEARDOWN_STARTED, open, || exit_teardown(&app), end, code, limit);
     });
@@ -1069,8 +1063,7 @@ pub struct AppStatus {
 }
 
 /// The calling window's start-up facts. Only the main window offers crash recovery.
-#[tauri::command]
-pub async fn app_status(state: CurrentWindow, lifecycle: State<'_, Lifecycle>) -> CmdResult<AppStatus> {
+pub async fn app_status(state: CurrentWindow, lifecycle: &Lifecycle) -> CmdResult<AppStatus> {
     Ok(AppStatus {
         version: env!("CARGO_PKG_VERSION"),
         safe_mode: lifecycle.safe_mode,
@@ -1107,21 +1100,14 @@ pub(crate) fn session_to_reopen(state: &CurrentWindow, lifecycle: &Lifecycle, re
 
 /// Relaunches Debrief, optionally in safe mode, reopening the calling window's autosaved session when
 /// `reopen_session` (save it first with `save_session`).
-#[tauri::command]
-pub async fn restart_app<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: CurrentWindow,
-    lifecycle: State<'_, Lifecycle>,
-    safe_mode: bool,
-    reopen_session: bool,
-) -> CmdResult<()> {
+pub async fn restart_app(app: App, state: CurrentWindow, lifecycle: &Lifecycle, safe_mode: bool, reopen_session: bool) -> CmdResult<()> {
     relaunch(&app, safe_mode, session_to_reopen(&state, &lifecycle, reopen_session)?.as_deref()).map_err(err)?;
     Ok(())
 }
 
 /// Starts a new Debrief process (optionally in safe mode, reopening `session`) and quits this one. Also used by
 /// the start-up watchdog's "Restart in Safe Mode" (`startup_watchdog`).
-pub(crate) fn relaunch<R: tauri::Runtime>(app: &tauri::AppHandle<R>, safe_mode: bool, session: Option<&Path>) -> anyhow::Result<()> {
+pub(crate) fn relaunch(app: &App, safe_mode: bool, session: Option<&Path>) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
     let args = relaunch_args(safe_mode, session);
     let mut cmd = debrief_core::process::quiet_command(exe);
@@ -1143,8 +1129,7 @@ fn replace_process(release: impl FnOnce(), start: impl FnOnce() -> anyhow::Resul
 }
 
 /// Autosaves the calling window's session (open files, profile, UI state) for crash recovery.
-#[tauri::command]
-pub async fn save_session(state: CurrentWindow, lifecycle: State<'_, Lifecycle>, ui: Value, reports: Option<Vec<Value>>) -> CmdResult<()> {
+pub async fn save_session(state: CurrentWindow, lifecycle: &Lifecycle, ui: Value, reports: Option<Vec<Value>>) -> CmdResult<()> {
     if lifecycle.sessions.is_none() {
         return Ok(());
     }
@@ -1163,12 +1148,7 @@ fn readable_reports(reports: Vec<Value>) -> Vec<debrief_core::report::Report> {
 
 /// Path of the calling window's autosaved session (open it with `open_project`, which it is granted to),
 /// if any.
-#[tauri::command]
-pub async fn last_session(
-    state: CurrentWindow,
-    grants: crate::paths::WindowGrants,
-    lifecycle: State<'_, Lifecycle>,
-) -> CmdResult<Option<String>> {
+pub async fn last_session(state: CurrentWindow, grants: crate::paths::WindowGrants, lifecycle: &Lifecycle) -> CmdResult<Option<String>> {
     let Some(path) = lifecycle.session_path(state.label()) else {
         return Ok(None);
     };
@@ -1185,12 +1165,7 @@ pub fn is_session_file(path: &std::path::Path) -> bool {
 
 /// After a crash: reopens the previous run's other windows, each with its
 /// session queued (it opens it on startup). Once per run; returns how many opened.
-#[tauri::command]
-pub async fn restore_windows<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    state: CurrentWindow,
-    lifecycle: State<'_, Lifecycle>,
-) -> CmdResult<usize> {
+pub async fn restore_windows(app: App, state: CurrentWindow, lifecycle: &Lifecycle) -> CmdResult<usize> {
     let Some(store) = &lifecycle.sessions else { return Ok(0) };
     if lifecycle.restored.swap(true, Ordering::SeqCst) {
         return Ok(0);
@@ -1283,7 +1258,6 @@ mod tests {
     )]
     fn quitting_finishes_with_live_tail_jobs_and_the_tray() {
         use crate::test_support::{block, test_app_with_commands, window, TempDir};
-        use tauri::Manager;
         let dir = TempDir::new("quit-bounded");
         let log = dir.0.join("a.log");
         std::fs::write(&log, "2026-10-14 10:00:00 INFO first\n").unwrap();
@@ -2240,7 +2214,6 @@ mod tests {
     #[test]
     fn session_commands_per_window() {
         use crate::test_support::{block, main_window, samples, test_app, window};
-        use tauri::Manager;
         let d = temp("session-cmds");
         // A previous run with two windows that crashed.
         {

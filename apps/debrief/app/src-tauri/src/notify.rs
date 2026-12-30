@@ -3,11 +3,11 @@
 //! a noisy log cannot flood the desktop, and the thin adapter over
 //! `tauri-plugin-notification`. Notification text never contains file contents.
 
+use crate::app::App;
 use crate::window_prefs::{NotificationLevel, SharedPrefs};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, Runtime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NotificationKind {
@@ -106,7 +106,7 @@ impl RateLimiter {
 pub struct Notifier(Mutex<RateLimiter>);
 
 /// Shows a notification when the policy and the rate limit allow it; returns whether it was shown. Never fails.
-pub fn notify<R: Runtime>(app: &AppHandle<R>, kind: NotificationKind, seen_in_window: bool, title: &str, body: &str) -> bool {
+pub fn notify(app: &App, kind: NotificationKind, seen_in_window: bool, title: &str, body: &str) -> bool {
     let level = app.try_state::<SharedPrefs>().map(|p| p.get().notifications).unwrap_or_default();
     if !should_notify(level, kind, seen_in_window) {
         return false;
@@ -123,7 +123,7 @@ pub fn notify<R: Runtime>(app: &AppHandle<R>, kind: NotificationKind, seen_in_wi
 }
 
 #[cfg(not(test))]
-fn show<R: Runtime>(app: &AppHandle<R>, title: &str, body: &str) {
+fn show(app: &App, title: &str, body: &str) {
     use tauri_plugin_notification::NotificationExt;
     if let Err(e) = app.notification().builder().title(title).body(body).show() {
         log::warn!("could not show a notification: {e}");
@@ -131,7 +131,7 @@ fn show<R: Runtime>(app: &AppHandle<R>, title: &str, body: &str) {
 }
 
 #[cfg(test)]
-fn show<R: Runtime>(_app: &AppHandle<R>, title: &str, _body: &str) {
+fn show(_app: &App, title: &str, _body: &str) {
     tests::SHOWN.with(|s| s.borrow_mut().push(title.to_string()));
 }
 

@@ -10,6 +10,7 @@ pub(crate) mod commands;
 pub(crate) mod runtime_commands;
 pub(crate) mod source;
 
+use crate::app::App;
 use crate::error::{CmdError, ErrorCode};
 use crate::windows::WindowState;
 use debrief_video::api::{MediaState, VideoView};
@@ -19,7 +20,6 @@ use debrief_video::runtime::{FfmpegCatalog, FfmpegStore};
 use debrief_video::AiUnavailable;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, Runtime};
 
 /// Memory an FFmpeg process may use for a video pass.
 pub(crate) const FFMPEG_MEMORY: u64 = 1 << 30;
@@ -114,13 +114,13 @@ fn data_folder(data: tauri::Result<std::path::PathBuf>) -> Result<std::path::Pat
 
 /// Registers the video state (call from `setup`). Never fails: without a data folder video support stays unavailable
 /// (the commands answer "not ready"), never a fixed folder in the shared temp folder that another local user could plant.
-pub fn init<R: Runtime>(app: &AppHandle<R>) {
+pub fn init(app: &App) {
     init_with(app, crate::app_dirs::data(app));
 }
 
 /// [`init`] with the data folder passed in (tests pass a failure): without one the state is not managed, and the
 /// commands answer "not ready yet".
-fn init_with<R: Runtime>(app: &AppHandle<R>, data: tauri::Result<std::path::PathBuf>) {
+fn init_with(app: &App, data: tauri::Result<std::path::PathBuf>) {
     let data = match data_folder(data) {
         Ok(d) => d,
         Err(message) => {
@@ -132,7 +132,7 @@ fn init_with<R: Runtime>(app: &AppHandle<R>, data: tauri::Result<std::path::Path
 }
 
 /// The app's video state.
-pub(crate) fn state<R: Runtime>(app: &AppHandle<R>) -> Result<tauri::State<'_, VideoState>, CmdError> {
+pub(crate) fn state(app: &App) -> Result<&VideoState, CmdError> {
     app.try_state::<VideoState>()
         .ok_or_else(|| CmdError::unavailable("video support is not ready yet"))
 }

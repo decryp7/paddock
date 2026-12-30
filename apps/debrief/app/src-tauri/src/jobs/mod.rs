@@ -17,6 +17,7 @@
 //! Event: `debrief://jobs` (the window's [`JobsSnapshot`]). Wire contract: `app/src/app/jobs/jobs.types.ts`.
 
 pub(crate) mod key;
+use crate::app::App;
 pub mod model;
 pub mod persist;
 pub mod queue;
@@ -38,20 +39,19 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Manager, Runtime};
 
 pub const JOBS_EVENT: &str = "debrief://jobs";
 const TASK_PREFIX: &str = "job:";
 
 /// Creates the service and wires it to the windows, the tray and the notification centre.
-pub fn init<R: Runtime>(app: &AppHandle<R>) {
+pub fn init(app: &App) {
     let jobs = Jobs::new(Arc::new(SystemClock));
     wire(app, &jobs);
     app.manage(jobs);
 }
 
 /// Subscribes the app's listeners (separate from [`init`] so tests can pass a service with a fake clock).
-pub fn wire<R: Runtime>(app: &AppHandle<R>, jobs: &Jobs) {
+pub fn wire(app: &App, jobs: &Jobs) {
     let handle = app.clone();
     let service = jobs.clone();
     let h = app.clone();
@@ -108,7 +108,7 @@ pub fn delta(prev: Option<&JobsSnapshot>, next: &JobsSnapshot, version: u64) -> 
 
 /// Sends each window what changed in its jobs since its last event (nothing when nothing did). `sent` is
 /// held only to compute the deltas; events go out after it is released.
-fn emit_all<R: Runtime>(app: &AppHandle<R>, jobs: &Jobs, sent: &Mutex<Sent>) {
+fn emit_all(app: &App, jobs: &Jobs, sent: &Mutex<Sent>) {
     let Some(windows) = app.try_state::<crate::windows::Windows>() else {
         return;
     };
@@ -135,7 +135,7 @@ fn emit_all<R: Runtime>(app: &AppHandle<R>, jobs: &Jobs, sent: &Mutex<Sent>) {
 /// Lists running jobs (once visible) as background tasks: the tray and the status bar show and stop them.
 /// `mirrored` is only held to swap the listed set: registering tasks notifies their listeners (the tray,
 /// the windows), which must never run under it.
-pub(crate) fn mirror<R: Runtime>(app: &AppHandle<R>, jobs: &Jobs, mirrored: &Mutex<HashSet<String>>) {
+pub(crate) fn mirror(app: &App, jobs: &Jobs, mirrored: &Mutex<HashSet<String>>) {
     let Some(tasks) = app.try_state::<BackgroundTasks>() else { return };
     let running = jobs.running_visible();
     let now: HashSet<String> = running.iter().map(|j| format!("{TASK_PREFIX}{}", j.id)).collect();
@@ -181,7 +181,7 @@ fn job_title(kind: JobKind, state: JobState, title: &str) -> String {
 }
 
 /// Tells service health how a download ended. True for a failed one (its own message is replaced by the service's).
-fn report_download<R: Runtime>(app: &AppHandle<R>, job: &model::Job) -> bool {
+fn report_download(app: &App, job: &model::Job) -> bool {
     let Some(health) = app.try_state::<std::sync::Arc<crate::health::hub::Health>>() else {
         return false;
     };
@@ -199,7 +199,7 @@ fn report_download<R: Runtime>(app: &AppHandle<R>, job: &model::Job) -> bool {
 }
 
 /// A finished job that needs attention becomes a message (and an OS notification while Debrief is not focused).
-fn finished<R: Runtime>(app: &AppHandle<R>, f: &Finished) {
+fn finished(app: &App, f: &Finished) {
     // A download that failed is the downloads service being down: service health states it once, with Try again.
     if f.job.kind == JobKind::Download && report_download(app, &f.job) {
         return;
@@ -268,13 +268,12 @@ fn finished<R: Runtime>(app: &AppHandle<R>, f: &Finished) {
 /// Runs `f` as a job and hands its value back to the awaiting command. Without the service (some tests)
 /// `f` runs directly. A refused, cancelled-while-queued or interrupted job becomes an `E`.
 pub(crate) async fn run<R, T, E>(
-    app: &AppHandle<R>,
+    app: &App,
     spec: JobSpec,
     controls: Controls,
     f: impl FnOnce(&JobCtx) -> Result<Done<T>, E> + Send + 'static,
 ) -> Result<T, E>
 where
-    R: Runtime,
     T: Send + 'static,
     E: JobFailure + From<Stopped> + Send + 'static,
 {
@@ -284,14 +283,13 @@ where
 /// Like [`run`], telling `announce` the job's id once it is queued (the caller hands it to the UI, which
 /// cancels with `jobs_cancel`: Jobs are the one cancel authority).
 pub(crate) async fn run_announced<R, T, E>(
-    app: &AppHandle<R>,
+    app: &App,
     spec: JobSpec,
     controls: Controls,
     announce: impl FnOnce(JobId),
     f: impl FnOnce(&JobCtx) -> Result<Done<T>, E> + Send + 'static,
 ) -> Result<T, E>
 where
-    R: Runtime,
     T: Send + 'static,
     E: JobFailure + From<Stopped> + Send + 'static,
 {
@@ -380,8 +378,8 @@ fn with_query_progress(controls: Controls, control: &debrief_core::ql::QueryCont
 
 /// A read-only analysis of the window's logs as an analysis job (limited to the cores, minus one). Its
 /// View opens `view` with the query applied.
-pub(crate) async fn analysis<R: Runtime, T: Send + 'static>(
-    app: &AppHandle<R>,
+pub(crate) async fn analysis<T: Send + 'static>(
+    app: &App,
     win: &CurrentWindow,
     title: &str,
     view: &str,
@@ -394,8 +392,8 @@ pub(crate) async fn analysis<R: Runtime, T: Send + 'static>(
 
 /// [`analysis`], telling `announce` the job's id once it is queued (see [`run_announced`]).
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn analysis_announced<R: Runtime, T: Send + 'static>(
-    app: &AppHandle<R>,
+pub(crate) async fn analysis_announced<T: Send + 'static>(
+    app: &App,
     win: &CurrentWindow,
     title: &str,
     view: &str,
@@ -476,7 +474,7 @@ pub(crate) fn export_spec_for<T: Serialize>(
 /// Before a command checks what the user must confirm (an existing file): the job that already serves `spec`, if one runs
 /// (a repeated request joins it, and the user is told), or the refusal of an export of a file another export is writing with
 /// other settings. `None`: nothing in the way.
-pub(crate) fn preflight<R: Runtime>(app: &AppHandle<R>, spec: &JobSpec) -> CmdResult<Option<u64>> {
+pub(crate) fn preflight(app: &App, spec: &JobSpec) -> CmdResult<Option<u64>> {
     let Some(jobs) = app.try_state::<Jobs>() else { return Ok(None) };
     match jobs.preflight(spec) {
         Ok(Some(id)) => {
@@ -514,8 +512,8 @@ fn with_written_probe(controls: Controls, control: &debrief_core::ql::QueryContr
 /// once: the user goes on working and a message with "Show in folder" says when the file is there. `f` returns
 /// the line that message shows ("Exported 1,204 events"). Check what can be checked at once (the path, overwrite)
 /// before calling this, so those errors reach the dialog that asked.
-pub(crate) fn start_file<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn start_file(
+    app: &App,
     spec: JobSpec,
     path: &std::path::Path,
     f: impl FnOnce(&JobCtx) -> Result<String, String> + Send + 'static,
@@ -533,8 +531,8 @@ pub(crate) fn start_file<R: Runtime>(
 
 /// An export of the window's logs to `path` as a background export job (two at a time); see [`start_file`]. `spec` is
 /// [`export_spec_for`]'s.
-pub(crate) fn export<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn export(
+    app: &App,
     win: &CurrentWindow,
     spec: JobSpec,
     path: &std::path::Path,
@@ -562,13 +560,12 @@ pub(crate) fn export<R: Runtime>(
 /// or the `detail` of the [`JobResult`] `f` names (the file it wrote, the workspace it opened, the model it added)). Errors fail the job with their text
 /// (a cancelled one cancels it).
 pub(crate) fn start_value<R, T>(
-    app: &AppHandle<R>,
+    app: &App,
     spec: JobSpec,
     controls: Controls,
     f: impl FnOnce(&JobCtx) -> CmdResult<Done<T>> + Send + 'static,
 ) -> CmdResult<u64>
 where
-    R: Runtime,
     T: Serialize + Send + 'static,
 {
     crate::error::lift(
@@ -587,13 +584,12 @@ where
 
 /// Queues `f` as a job nobody waits for (Retry, background starts). Returns its id.
 pub(crate) fn spawn<R, T, E>(
-    app: &AppHandle<R>,
+    app: &App,
     spec: JobSpec,
     controls: Controls,
     f: impl FnOnce(&JobCtx) -> Result<Done<T>, E> + Send + 'static,
 ) -> Result<JobId, String>
 where
-    R: Runtime,
     T: Send + 'static,
     E: JobFailure + Send + 'static,
 {
@@ -627,7 +623,7 @@ where
 
 /// A second ask for an import or export that is already under way was served by that job: say so, so the user is not left
 /// wondering why nothing new started. Other kinds join silently (they are background work nobody asked for by hand).
-fn tell_joined<R: Runtime>(app: &AppHandle<R>, kind: JobKind, window: Option<&str>) {
+fn tell_joined(app: &App, kind: JobKind, window: Option<&str>) {
     use crate::notification_centre::centre::{NewNotice, NoticeScope, NoticeSeverity, NoticeSource};
     let (source, body) = match kind {
         JobKind::Import => (NoticeSource::Import, "Already importing these files; follow it in the Jobs pane."),
@@ -646,7 +642,7 @@ fn tell_joined<R: Runtime>(app: &AppHandle<R>, kind: JobKind, window: Option<&st
     crate::notification_centre::post(app, window, notice, None);
 }
 
-fn service<R: Runtime>(app: &AppHandle<R>) -> CmdResult<Jobs> {
+fn service(app: &App) -> CmdResult<Jobs> {
     crate::error::lift(
         app.try_state::<Jobs>()
             .map(|j| j.inner().clone())
@@ -666,64 +662,57 @@ fn owned(jobs: &Jobs, win: &CurrentWindow, id: u64) -> CmdResult<model::Job> {
 }
 
 /// A window closed: its jobs stop and its history goes.
-pub fn forget_window<R: Runtime>(app: &AppHandle<R>, label: &str) {
+pub fn forget_window(app: &App, label: &str) {
     if let Some(jobs) = app.try_state::<Jobs>() {
         jobs.forget_window(label);
     }
 }
 
 /// Debrief is closing.
-pub fn shutdown<R: Runtime>(app: &AppHandle<R>) {
+pub fn shutdown(app: &App) {
     if let Some(jobs) = app.try_state::<Jobs>() {
         jobs.shutdown();
     }
 }
 
-#[tauri::command]
-pub async fn jobs_list<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> CmdResult<JobsSnapshot> {
+pub async fn jobs_list(app: App, win: CurrentWindow) -> CmdResult<JobsSnapshot> {
     Ok(service(&app)?.snapshot(Some(win.label())))
 }
 
 /// Async (off the main thread) like the other job commands that change the queue: they notify the
 /// tray and the windows.
-#[tauri::command]
-pub async fn jobs_cancel<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: u64) -> CmdResult<()> {
+pub async fn jobs_cancel(app: App, win: CurrentWindow, id: u64) -> CmdResult<()> {
     let jobs = service(&app)?;
     owned(&jobs, &win, id)?;
     crate::error::lift(jobs.cancel(JobId(id)))
 }
 
-#[tauri::command]
 /// Runs a failed, cancelled or interrupted job again; returns the new job (null when the window starts it).
-pub async fn jobs_retry<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: u64) -> CmdResult<Option<u64>> {
+pub async fn jobs_retry(app: App, win: CurrentWindow, id: u64) -> CmdResult<Option<u64>> {
     let jobs = service(&app)?;
     owned(&jobs, &win, id)?;
     crate::error::lift(jobs.retry(JobId(id)).map(|j| j.map(|j| j.0)))
 }
 
-#[tauri::command]
-pub async fn jobs_move<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: u64, up: bool) -> CmdResult<()> {
+pub async fn jobs_move(app: App, win: CurrentWindow, id: u64, up: bool) -> CmdResult<()> {
     let jobs = service(&app)?;
     owned(&jobs, &win, id)?;
     crate::error::lift(jobs.move_job(JobId(id), up))
 }
 
-#[tauri::command]
-pub async fn jobs_clear_finished<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> CmdResult<usize> {
+pub async fn jobs_clear_finished(app: App, win: CurrentWindow) -> CmdResult<usize> {
     Ok(service(&app)?.clear_finished(Some(win.label())))
 }
 
 /// The user viewed a job's result: its unseen mark goes.
-#[tauri::command]
-pub async fn jobs_mark_seen<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: u64) -> CmdResult<bool> {
+pub async fn jobs_mark_seen(app: App, win: CurrentWindow, id: u64) -> CmdResult<bool> {
     let jobs = service(&app)?;
     owned(&jobs, &win, id)?;
     Ok(jobs.mark_seen(JobId(id)))
 }
 
 /// What View opens. Marks the job seen.
-#[tauri::command]
-pub async fn jobs_result<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: u64) -> CmdResult<Option<JobResult>> {
+pub async fn jobs_result(app: App, win: CurrentWindow, id: u64) -> CmdResult<Option<JobResult>> {
     let jobs = service(&app)?;
     let job = owned(&jobs, &win, id)?;
     jobs.mark_seen(JobId(id));
@@ -732,8 +721,7 @@ pub async fn jobs_result<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: 
 
 /// Waits for a job to end (a dialog showing a request's progress while it is open): its state, full result
 /// and error. Closing the dialog only stops waiting; the job goes on and tells the user when it is done.
-#[tauri::command]
-pub async fn jobs_wait<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: u64) -> CmdResult<service::JobOutcome> {
+pub async fn jobs_wait(app: App, win: CurrentWindow, id: u64) -> CmdResult<service::JobOutcome> {
     let jobs = service(&app)?;
     if let Some(job) = jobs.get(JobId(id)) {
         if job.window().is_some_and(|w| w != win.label()) {
@@ -748,8 +736,7 @@ pub async fn jobs_wait<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: u6
 }
 
 /// The dialog that waited for job `id` closed: the job goes on and tells the user when it is done.
-#[tauri::command]
-pub async fn jobs_unwait<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: u64) -> CmdResult<()> {
+pub async fn jobs_unwait(app: App, win: CurrentWindow, id: u64) -> CmdResult<()> {
     let jobs = service(&app)?;
     owned(&jobs, &win, id)?;
     jobs.unwait(JobId(id));
@@ -757,8 +744,7 @@ pub async fn jobs_unwait<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: 
 }
 
 /// Shows an export's file in the OS file manager (only the file the job wrote); returns its path.
-#[tauri::command]
-pub async fn jobs_reveal<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: u64) -> CmdResult<String> {
+pub async fn jobs_reveal(app: App, win: CurrentWindow, id: u64) -> CmdResult<String> {
     let jobs = service(&app)?;
     let job = owned(&jobs, &win, id)?;
     let Some(JobResult::File { path, .. }) = job.result else {
@@ -775,8 +761,7 @@ pub async fn jobs_reveal<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: 
 }
 
 /// The window's finished jobs for its project and session (`JobsRecord` v1).
-#[tauri::command]
-pub async fn jobs_record<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> CmdResult<persist::JobsRecord> {
+pub async fn jobs_record(app: App, win: CurrentWindow) -> CmdResult<persist::JobsRecord> {
     Ok(service(&app)?.record(win.label()))
 }
 
@@ -788,8 +773,7 @@ pub struct RestoredJobs {
 }
 
 /// Replaces the window's history with a saved one; unfinished jobs come back as interrupted.
-#[tauri::command]
-pub async fn jobs_restore<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, record: Option<Value>) -> CmdResult<RestoredJobs> {
+pub async fn jobs_restore(app: App, win: CurrentWindow, record: Option<Value>) -> CmdResult<RestoredJobs> {
     let jobs = service(&app)?;
     let warning = jobs.restore(win.label(), record.as_ref());
     Ok(RestoredJobs {

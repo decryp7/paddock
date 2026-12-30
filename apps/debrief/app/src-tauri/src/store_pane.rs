@@ -3,6 +3,7 @@
 //! computed by the store (in the store worker); the shell adds what only it knows: the window's running jobs and
 //! its notes. The names and payloads are documented in app/src/app/core/api.types.ts.
 
+use crate::app::App;
 use crate::engine::with_store;
 use crate::jobs::{Controls, Done, JobKind, JobSpec, PhaseScale};
 use crate::query_cancel::QueryStreamEvent;
@@ -17,30 +18,25 @@ use debrief_core::ql::{QlError, QueryControl};
 use debrief_notes::{Anchor, Note};
 use serde::Serialize;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, Runtime};
 
-#[tauri::command]
 pub(crate) async fn store_overview(state: CurrentWindow) -> CmdResult<StoreOverview> {
     with_store(&state, |s| s.store_overview()).await
 }
 
-#[tauri::command]
 pub(crate) async fn store_segments(state: CurrentWindow, request: SegmentsRequest) -> CmdResult<SegmentsPage> {
     with_store(&state, move |s| s.store_segments(&request)).await
 }
 
-#[tauri::command]
 pub(crate) async fn store_fields(state: CurrentWindow) -> CmdResult<StoreFields> {
     with_store(&state, |s| s.store_fields()).await
 }
 
-#[tauri::command]
 pub(crate) async fn store_index(state: CurrentWindow) -> CmdResult<StoreIndex> {
     with_store(&state, |s| s.store_index()).await
 }
 
 /// The window's queued and running jobs (and the app-wide ones), as the Memory section lists them.
-fn running_jobs<R: Runtime>(app: &AppHandle<R>, window: &str) -> Vec<RunningJob> {
+fn running_jobs(app: &App, window: &str) -> Vec<RunningJob> {
     let Some(jobs) = app.try_state::<crate::jobs::Jobs>() else {
         return Vec::new();
     };
@@ -55,8 +51,7 @@ fn running_jobs<R: Runtime>(app: &AppHandle<R>, window: &str) -> Vec<RunningJob>
 }
 
 /// The store's memory against its budgets, with the worker process and the window's running jobs.
-#[tauri::command]
-pub(crate) async fn store_memory<R: Runtime>(app: AppHandle<R>, state: CurrentWindow) -> CmdResult<StoreMemory> {
+pub(crate) async fn store_memory(app: App, state: CurrentWindow) -> CmdResult<StoreMemory> {
     let mut m = with_store(&state, |s| s.store_memory()).await?;
     m.running_jobs = running_jobs(&app, state.label());
     // The budgets the user chose in Settings ▸ Performance (ADR 0031), not the defaults the store knows.
@@ -70,8 +65,7 @@ pub(crate) async fn store_memory<R: Runtime>(app: AppHandle<R>, state: CurrentWi
 
 /// Runs a maintenance action as a job of the window (the UI asks to confirm first) and returns its id at once;
 /// the job's message says what it did. Refused (busy) while an import runs.
-#[tauri::command]
-pub(crate) async fn store_maintenance<R: Runtime>(app: AppHandle<R>, state: CurrentWindow, action: MaintenanceAction) -> CmdResult<u64> {
+pub(crate) async fn store_maintenance(app: App, state: CurrentWindow, action: MaintenanceAction) -> CmdResult<u64> {
     start_maintenance(&app, &state, action)
 }
 
@@ -84,14 +78,14 @@ fn monotonic_percent(best: &std::sync::atomic::AtomicU64, p: debrief_core::ql::Q
 }
 
 /// After an open job: a new ordering episode, and the ordering job when the store's order is incomplete.
-pub(crate) fn order_events_after_open<R: Runtime>(app: &AppHandle<R>, state: &CurrentWindow) {
+pub(crate) fn order_events_after_open(app: &App, state: &CurrentWindow) {
     let _ = ordering_event(app, state, crate::ordering::Event::Opened);
     order_events_if_incomplete(app, state);
 }
 
 /// The ordering job when the window's store says its order is incomplete (a live refresh, a worker restart, a failed
 /// clock correction), at most once per episode (`crate::ordering`).
-pub(crate) fn order_events_if_incomplete<R: Runtime>(app: &AppHandle<R>, state: &CurrentWindow) {
+pub(crate) fn order_events_if_incomplete(app: &App, state: &CurrentWindow) {
     if let Ok(store) = state.engine.store() {
         order_events_if_needed(app, state, store.as_ref());
     }
@@ -99,7 +93,7 @@ pub(crate) fn order_events_if_incomplete<R: Runtime>(app: &AppHandle<R>, state: 
 
 /// [`order_events_if_incomplete`] with the store given: `Positions::order_complete` (two counts and a flag) decides;
 /// the store does not order inside the open call, which has a time limit.
-pub(crate) fn order_events_if_needed<R: Runtime>(app: &AppHandle<R>, state: &CurrentWindow, store: &dyn debrief_core::ports::Positions) {
+pub(crate) fn order_events_if_needed(app: &App, state: &CurrentWindow, store: &dyn debrief_core::ports::Positions) {
     if matches!(store.order_complete(), Ok(false)) {
         // A start that fails is logged and left to the user (the state machine's LeftToUser).
         let _ = ordering_event(app, state, crate::ordering::Event::Incomplete);
@@ -113,11 +107,7 @@ fn ordering_cause(label: &str) -> String {
 
 /// Feeds `event` to the window's ordering state machine and does what it says; the id of the ordering job it started,
 /// if any. An error: the job could not start, or (the user asked) one runs already.
-pub(crate) fn ordering_event<R: Runtime>(
-    app: &AppHandle<R>,
-    state: &CurrentWindow,
-    event: crate::ordering::Event,
-) -> CmdResult<Option<u64>> {
+pub(crate) fn ordering_event(app: &App, state: &CurrentWindow, event: crate::ordering::Event) -> CmdResult<Option<u64>> {
     use crate::ordering::{Action, Event, State};
     let action = {
         let mut s = crate::sync::lock(&state.engine.ordering);
@@ -172,7 +162,7 @@ pub(crate) fn ordering_event<R: Runtime>(
 }
 
 /// An ordering job of a window ended (the jobs service's finished event, also for a job cancelled before it started).
-pub(crate) fn ordering_job_finished<R: Runtime>(app: &AppHandle<R>, job: &crate::jobs::model::Job) {
+pub(crate) fn ordering_job_finished(app: &App, job: &crate::jobs::model::Job) {
     use crate::jobs::JobState;
     use crate::ordering::Outcome;
     if job.kind != JobKind::Maintenance || job.title != MaintenanceAction::OrderEvents.title() {
@@ -191,10 +181,7 @@ pub(crate) fn ordering_job_finished<R: Runtime>(app: &AppHandle<R>, job: &crate:
 }
 
 /// Retry of a maintenance job (the message's "Put events in time order", the Jobs pane): the user starts it again.
-pub(crate) fn retry_maintenance<R: Runtime>(
-    app: &AppHandle<R>,
-    job: &crate::jobs::model::Job,
-) -> Result<Option<crate::jobs::JobId>, String> {
+pub(crate) fn retry_maintenance(app: &App, job: &crate::jobs::model::Job) -> Result<Option<crate::jobs::JobId>, String> {
     let action: MaintenanceAction = job
         .request
         .as_ref()
@@ -209,7 +196,7 @@ pub(crate) fn retry_maintenance<R: Runtime>(
 }
 
 /// [`store_maintenance`]: the user starts a maintenance job (for the ordering, the state machine hears so); its id.
-pub(crate) fn start_maintenance<R: Runtime>(app: &AppHandle<R>, state: &CurrentWindow, action: MaintenanceAction) -> CmdResult<u64> {
+pub(crate) fn start_maintenance(app: &App, state: &CurrentWindow, action: MaintenanceAction) -> CmdResult<u64> {
     if action == MaintenanceAction::OrderEvents {
         // Through the state machine: never a second ordering job beside a running one.
         return ordering_event(app, state, crate::ordering::Event::UserStarted)?
@@ -219,7 +206,7 @@ pub(crate) fn start_maintenance<R: Runtime>(app: &AppHandle<R>, state: &CurrentW
 }
 
 /// Spawns a maintenance job of the window and returns its id; the ordering can be retried (the message's action).
-fn spawn_maintenance<R: Runtime>(app: &AppHandle<R>, state: &CurrentWindow, action: MaintenanceAction) -> CmdResult<u64> {
+fn spawn_maintenance(app: &App, state: &CurrentWindow, action: MaintenanceAction) -> CmdResult<u64> {
     let mut spec = JobSpec::new(JobKind::Maintenance, action.title()).window(state.label());
     if action == MaintenanceAction::OrderEvents {
         spec = spec.retry_with(serde_json::json!({ "action": action }));
@@ -286,18 +273,15 @@ fn follow_indexing(store: &dyn debrief_core::ports::Store, ctx: &crate::jobs::Jo
     }
 }
 
-#[tauri::command]
 pub(crate) async fn sql_schema(state: CurrentWindow) -> CmdResult<SqlSchema> {
     with_store(&state, |s| s.sql_schema()).await
 }
 
-#[tauri::command]
 pub(crate) async fn sql_page(state: CurrentWindow, request: SqlPageRequest) -> CmdResult<SqlPage> {
     with_store(&state, move |s| s.sql_page(&request)).await
 }
 
 /// The event ids of a kept result: *Open in Events* filters the grid to them (`@id in (...)`).
-#[tauri::command]
 pub(crate) async fn sql_ids(state: CurrentWindow, request: SqlIdsRequest) -> CmdResult<SqlIds> {
     with_store(&state, move |s| s.sql_ids(&request)).await
 }
@@ -309,14 +293,7 @@ fn window_notes(state: &CurrentWindow) -> Vec<SqlNote> {
 
 /// Writes all rows of a console query as CSV to a file the user chose: an export job (Cancel stops it, the job's
 /// message says how many rows were written and whether the limits cut it). Returns the job's id at once.
-#[tauri::command]
-pub(crate) async fn sql_export<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    sql: String,
-    path: String,
-    overwrite: bool,
-) -> CmdResult<u64> {
+pub(crate) async fn sql_export(app: App, state: CurrentWindow, sql: String, path: String, overwrite: bool) -> CmdResult<u64> {
     if sql.len() > MAX_SQL_LEN {
         return Err(CmdError::from(format!("The SQL text is longer than {} KB.", MAX_SQL_LEN >> 10)));
     }
@@ -425,9 +402,8 @@ fn sql_note(n: &Note) -> SqlNote {
 
 /// Runs a console query as an analysis job (Cancel in the Jobs pane, or `jobs_cancel` with the id sent first on
 /// `on_event`, interrupts it in the store). The window's notes go with it (`debrief.notes`).
-#[tauri::command]
-pub(crate) async fn sql_run<R: Runtime>(
-    app: AppHandle<R>,
+pub(crate) async fn sql_run(
+    app: App,
     state: CurrentWindow,
     sql: String,
     explain: bool,
@@ -467,7 +443,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use tauri::ipc::InvokeResponseBody;
 
-    fn opened() -> tauri::App<tauri::test::MockRuntime> {
+    fn opened() -> App {
         let app = test_app(None);
         main_window(&app).queue(crate::instance::existing(&[samples().join("serilog-clef")]));
         let pending = crate::workspace_commands::take_pending_open(main_window(&app), crate::paths::WindowGrants::of(app.handle(), "main"))
@@ -538,7 +514,6 @@ mod tests {
 
     #[test]
     fn an_ordering_job_cancelled_during_live_follow_is_not_restarted_by_the_next_refresh() {
-        use tauri::Manager;
         let app = opened();
         let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
         let active = || jobs.find_active(|j| j.title == MaintenanceAction::OrderEvents.title());
@@ -560,7 +535,6 @@ mod tests {
     fn a_failed_ordering_is_left_to_the_user_with_a_message_resolved_when_an_ordering_succeeds() {
         use crate::jobs::model::Job;
         use crate::jobs::{JobId, JobState};
-        use tauri::Manager;
         let app = opened();
         let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
         let active = || jobs.find_active(|j| j.title == MaintenanceAction::OrderEvents.title());
@@ -606,7 +580,6 @@ mod tests {
 
     #[test]
     fn the_store_pane_never_starts_a_second_ordering_job() {
-        use tauri::Manager;
         let app = opened();
         let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
         let active = || jobs.find_active(|j| j.title == MaintenanceAction::OrderEvents.title());
@@ -629,7 +602,6 @@ mod tests {
 
     #[test]
     fn an_incomplete_order_starts_exactly_one_ordering_job() {
-        use tauri::Manager;
         let app = opened();
         let jobs = app.state::<crate::jobs::Jobs>().inner().clone();
         let ordering = || jobs.find_active(|j| j.title == MaintenanceAction::OrderEvents.title()).len();

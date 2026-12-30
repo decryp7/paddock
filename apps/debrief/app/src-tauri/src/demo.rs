@@ -1,8 +1,8 @@
 //! The demo incident: the sample folders bundled as resources (see
 //! `bundle.resources` in tauri.conf.json), opened through the normal open path.
 
+use crate::app::App;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager, Runtime};
 
 /// The bundled sample folders, under `samples/` in the resource folder.
 pub(crate) const DEMO_FOLDERS: [&str; 5] = ["serilog-clef", "serilog-json", "serilog-text", "log4net", "csv"];
@@ -22,8 +22,7 @@ pub(crate) fn demo_paths_in(resources: Option<&Path>) -> Vec<String> {
 
 /// The demo's sample folders to open (granted to the calling window: Debrief's own files); empty when they
 /// are not installed with this build.
-#[tauri::command]
-pub(crate) async fn demo_paths<R: Runtime>(app: AppHandle<R>, grants: crate::paths::WindowGrants) -> Vec<String> {
+pub(crate) async fn demo_paths(app: App, grants: crate::paths::WindowGrants) -> Vec<String> {
     let paths = demo_paths_in(app.path().resource_dir().ok().as_deref());
     paths
         .into_iter()

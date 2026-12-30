@@ -10,6 +10,7 @@
 //! is destroyed (see `window_manager`), which closes its store (in the store
 //! worker) and stops its live tail.
 
+use crate::app::App;
 use crate::engine::{Engine, Host};
 use crate::live::LiveSlot;
 use crate::profile::ProfileDoc;
@@ -20,7 +21,7 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::ipc::{CommandArg, CommandItem, InvokeError};
-use tauri::{Emitter, EventTarget, Manager, Runtime};
+use tauri::EventTarget;
 
 /// Label of the window created at startup (tauri.conf.json).
 pub const MAIN: &str = "main";
@@ -304,7 +305,7 @@ pub struct CurrentWindow(Arc<WindowState>);
 impl CurrentWindow {
     /// The state of window `label` (created on first use). A pop-out panel
     /// window (`p-<host>-<n>`) has no workspace of its own: it gets its window's.
-    pub fn of<R: Runtime, M: Manager<R>>(manager: &M, label: &str) -> CmdResult<CurrentWindow> {
+    pub fn of(manager: &App, label: &str) -> CmdResult<CurrentWindow> {
         let windows = manager.try_state::<Windows>().ok_or("Debrief is not ready yet")?;
         crate::error::lift(
             windows
@@ -326,7 +327,7 @@ impl Deref for CurrentWindow {
     }
 }
 
-impl<'de, R: Runtime> CommandArg<'de, R> for CurrentWindow {
+impl<'de> CommandArg<'de, R> for CurrentWindow {
     fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
         let webview = command.message.webview();
         let label = webview.window().label().to_string();
@@ -349,7 +350,7 @@ pub const HOST_ONLY_EVENTS: [&str; 3] = [
 
 /// Sends an event to one window and its pop-out panels (they show the same
 /// workspace), never to other windows. Never fails (a closed window just misses it).
-pub fn emit_to_window<R: Runtime, S: Serialize + Clone>(app: &tauri::AppHandle<R>, label: &str, event: &str, payload: S) {
+pub fn emit_to_window<S: Serialize + Clone>(app: &App, label: &str, event: &str, payload: S) {
     if HOST_ONLY_EVENTS.contains(&event) {
         let _ = app.emit_to(label, event, payload);
         return;
@@ -365,7 +366,7 @@ pub fn emit_to_window<R: Runtime, S: Serialize + Clone>(app: &tauri::AppHandle<R
 }
 
 /// Queues paths for a window's UI and tells it to take them.
-pub fn queue_open<R: Runtime>(app: &tauri::AppHandle<R>, label: &str, paths: Vec<String>) {
+pub fn queue_open(app: &App, label: &str, paths: Vec<String>) {
     if paths.is_empty() {
         return;
     }

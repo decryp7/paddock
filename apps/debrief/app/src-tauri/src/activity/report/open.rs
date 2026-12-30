@@ -15,6 +15,7 @@
 
 use super::manifest::{self, FileKind, Manifest, ManifestError, ManifestFile, MANIFEST_NAME};
 use crate::activity::Breadcrumb;
+use crate::app::App;
 use crate::windows::CurrentWindow;
 use crate::{err, CmdResult};
 use debrief_ipc::child_log::ProcessSummary;
@@ -24,7 +25,6 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Manager, Runtime};
 
 /// Folder (under Debrief's data folder) of the logs copied out of opened reports.
 pub const REPORTS_DIR: &str = "diagnostics-reports";
@@ -439,7 +439,7 @@ pub struct OpenedReports {
     notices: Mutex<HashMap<String, String>>,
 }
 
-fn reports<R: Runtime>(app: &AppHandle<R>) -> tauri::State<'_, OpenedReports> {
+fn reports(app: &App) -> &OpenedReports {
     if app.try_state::<OpenedReports>().is_none() {
         app.manage(OpenedReports::default());
     }
@@ -447,7 +447,7 @@ fn reports<R: Runtime>(app: &AppHandle<R>) -> tauri::State<'_, OpenedReports> {
 }
 
 /// A window closed: the report it opened and its pending notice go with it.
-pub fn forget_window<R: Runtime>(app: &AppHandle<R>, window: &str) {
+pub fn forget_window(app: &App, window: &str) {
     let state = reports(app);
     lock(&state.opened).remove(window);
     lock(&state.notices).remove(window);
@@ -455,7 +455,7 @@ pub fn forget_window<R: Runtime>(app: &AppHandle<R>, window: &str) {
 
 /// Called by `open_paths` before opening: diagnostics reports become the folders of their logs, and the
 /// window remembers the report for its panel. Never fails: anything unexpected opens the paths as given.
-pub async fn divert<R: Runtime>(app: &AppHandle<R>, window: &str, paths: Vec<String>) -> Vec<String> {
+pub async fn divert(app: &App, window: &str, paths: Vec<String>) -> Vec<String> {
     let Ok(data) = crate::app_dirs::data(app) else { return paths };
     let given = paths.clone();
     let done = crate::runtime::spawn_blocking(move || divert_in(&data.join(REPORTS_DIR), paths)).await;
@@ -514,8 +514,7 @@ fn recover(sources: &[String]) -> Option<Opened> {
 
 /// The calling window's report, while its workspace still shows that report's logs, and a notice left by
 /// the last open (shown once).
-#[tauri::command]
-pub async fn diagnostics_report<R: Runtime>(app: AppHandle<R>, state: CurrentWindow) -> CmdResult<DiagnosticsReportState> {
+pub async fn diagnostics_report(app: App, state: CurrentWindow) -> CmdResult<DiagnosticsReportState> {
     let sources: Vec<String> = crate::workspace_commands::summary_of(&state)
         .await?
         .sources
@@ -551,8 +550,7 @@ pub async fn diagnostics_report<R: Runtime>(app: AppHandle<R>, state: CurrentWin
 }
 
 /// One snapshot image of the calling window's report, as a `data:` URL.
-#[tauri::command]
-pub async fn diagnostics_report_image<R: Runtime>(app: AppHandle<R>, state: CurrentWindow, id: String) -> CmdResult<String> {
+pub async fn diagnostics_report_image(app: App, state: CurrentWindow, id: String) -> CmdResult<String> {
     let opened = lock(&reports(&app).opened)
         .get(state.label())
         .cloned()

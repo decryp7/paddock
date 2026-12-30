@@ -6,12 +6,12 @@
 //!
 //! Parsing and planning are pure functions; [`open_files`] applies a plan.
 
+use crate::app::App;
 use crate::lifecycle::SAFE_MODE_FLAG;
 use crate::window_manager::{ask_open, open_new, reveal, target};
 use crate::window_prefs::{OpenFilesIn, SharedPrefs};
 use crate::windows::{queue_open, Windows};
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager, Runtime};
 
 /// Starts a separate process even when Debrief is already running.
 pub const NEW_INSTANCE_FLAG: &str = "--new-instance";
@@ -136,7 +136,7 @@ pub fn plan(paths: Vec<String>, force_new_window: bool, setting: OpenFilesIn, ta
 }
 
 /// Opens files that came from outside (second launch, the OS, the tray) per the setting.
-pub fn open_files<R: Runtime>(app: &AppHandle<R>, paths: Vec<String>, force_new_window: bool) {
+pub fn open_files(app: &App, paths: Vec<String>, force_new_window: bool) {
     let setting = app.try_state::<SharedPrefs>().map(|p| p.get().open_files_in).unwrap_or_default();
     let target = target(app).map(|label| Target {
         pristine: app
@@ -166,7 +166,7 @@ pub fn open_files<R: Runtime>(app: &AppHandle<R>, paths: Vec<String>, force_new_
 }
 
 /// The single-instance callback: another launch passed `argv` (program name first) from `cwd`.
-pub fn on_second_instance<R: Runtime>(app: &AppHandle<R>, argv: Vec<String>, cwd: String) {
+pub fn on_second_instance(app: &App, argv: Vec<String>, cwd: String) {
     let cwd = (!cwd.is_empty()).then(|| PathBuf::from(&cwd));
     let args = parse_args(argv.into_iter().skip(1), cwd.as_deref());
     let paths = existing(&args.paths);
@@ -180,7 +180,7 @@ pub struct SingleInstance(pub bool);
 
 /// Releases the single-instance lock before Debrief relaunches itself, so the new
 /// process becomes the running instance instead of handing over to this one.
-pub fn release<R: Runtime>(app: &AppHandle<R>) {
+pub fn release(app: &App) {
     if app.try_state::<SingleInstance>().is_some_and(|s| s.0) {
         #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
         tauri_plugin_single_instance::destroy(app);

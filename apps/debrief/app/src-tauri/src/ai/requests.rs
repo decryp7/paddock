@@ -9,6 +9,7 @@
 
 use super::commands::{core, sample_of, Emit, WindowStore};
 use super::error::{AiCmdError, AiResult};
+use crate::app::App;
 use crate::engine::StoreId;
 use crate::jobs::{self, Controls, Done, JobCtx, JobId, JobKind, JobLink, JobResult, JobSpec};
 use crate::windows::WindowState;
@@ -18,7 +19,6 @@ use debrief_ai::{StoreAccess, StoreRef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, Runtime};
 
 pub(super) const MAX_LINES: usize = 50;
 pub(super) const MAX_TEXT_CHARS: usize = 8000;
@@ -441,8 +441,8 @@ fn use_case_work(
 }
 
 /// Starts a chat turn as a job; the answer streams as `debrief://ai-chat` events. Returns the job.
-pub(crate) fn start_turn<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn start_turn(
+    app: &App,
     win: &Arc<WindowState>,
     sid: &str,
     text: String,
@@ -453,8 +453,8 @@ pub(crate) fn start_turn<R: Runtime>(
 }
 
 /// [`start_turn`] with open images shown to the model with the question (ADR 0025).
-pub(crate) fn start_turn_with_images<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn start_turn_with_images(
+    app: &App,
     win: &Arc<WindowState>,
     sid: &str,
     text: String,
@@ -536,7 +536,7 @@ impl Drop for PendingTurn {
 }
 
 /// Retry of an AI job: its saved request runs again as a new job of the same window.
-pub(super) fn retry<R: Runtime>(app: &AppHandle<R>, job: &jobs::model::Job) -> Result<Option<JobId>, String> {
+pub(super) fn retry(app: &App, job: &jobs::model::Job) -> Result<Option<JobId>, String> {
     let req: AiRequest = job
         .request
         .clone()
@@ -561,7 +561,7 @@ pub(super) fn retry<R: Runtime>(app: &AppHandle<R>, job: &jobs::model::Job) -> R
 }
 
 /// Starts a use case as a background AI job of `win` (nobody waits for it: its result is the job's); returns it.
-pub(crate) fn start_use_case<R: Runtime>(app: &AppHandle<R>, win: &Arc<WindowState>, req: AiRequest) -> AiResult<JobId> {
+pub(crate) fn start_use_case(app: &App, win: &Arc<WindowState>, req: AiRequest) -> AiResult<JobId> {
     let core = core(app)?;
     // Fail fast (no model, AI off) instead of queueing a request that cannot run.
     core.provider()?;
@@ -589,7 +589,7 @@ pub(crate) fn start_use_case<R: Runtime>(app: &AppHandle<R>, win: &Arc<WindowSta
 
 /// Cancels the window's use cases, running and waiting (not its chat turns, which have their own Stop). Returns how many it
 /// cancelled now: a running job that is already stopping (an earlier Cancel, its work not ended yet) is not counted again.
-pub(super) fn cancel_use_cases<R: Runtime>(app: &AppHandle<R>, window: &str) -> usize {
+pub(super) fn cancel_use_cases(app: &App, window: &str) -> usize {
     let Some(jobs) = app.try_state::<jobs::Jobs>() else { return 0 };
     let ids = jobs.find_active(|j| {
         j.kind == JobKind::Ai
@@ -603,7 +603,7 @@ pub(super) fn cancel_use_cases<R: Runtime>(app: &AppHandle<R>, window: &str) -> 
 }
 
 /// Cancels the chat's waiting turn, if any. True when one was waiting.
-pub(super) fn cancel_queued_turn<R: Runtime>(app: &AppHandle<R>, window: &str, sid: &str) -> bool {
+pub(super) fn cancel_queued_turn(app: &App, window: &str, sid: &str) -> bool {
     let Some(jobs) = app.try_state::<jobs::Jobs>() else { return false };
     let ids = jobs.find_active(|j| {
         j.window() == Some(window)

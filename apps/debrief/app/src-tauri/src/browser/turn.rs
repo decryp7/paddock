@@ -6,10 +6,10 @@ use super::approvals::{Approvals, ChatApprover};
 use super::hub::BrowserHub;
 use super::ActivityLog;
 use super::{emit, BrowserEvent, BrowserState};
+use crate::app::App;
 use debrief_ai::browser::{BrowserEnv, ChatBrowser, PageCapture, PageDriver, PageReader, Researcher, SearchSettings};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Manager, Runtime};
 
 /// Tool rounds of a normal turn (the AI's own default).
 const NORMAL_ROUNDS: usize = 6;
@@ -39,7 +39,7 @@ pub struct TurnBrowser {
 
 impl TurnBrowser {
     /// The browser parts for a turn of chat `chat` in window `owner`; `None` without the browser.
-    pub fn begin<R: Runtime>(app: &AppHandle<R>, owner: &str, chat: &str) -> Option<TurnBrowser> {
+    pub fn begin(app: &App, owner: &str, chat: &str) -> Option<TurnBrowser> {
         let hub = app.try_state::<BrowserState>()?.0.clone();
         let approvals = app.try_state::<Arc<Approvals>>()?.inner().clone();
         let settings = hub.settings();

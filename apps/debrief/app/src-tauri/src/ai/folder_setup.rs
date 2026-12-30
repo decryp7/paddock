@@ -4,6 +4,7 @@
 //!
 //! Wire contract: `app/src/app/ai/folder-setup/folder-setup.types.ts`.
 
+use crate::app::App;
 use crate::jobs::{Controls, Done, JobKind, JobProgress, JobResult, JobSpec};
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
@@ -12,7 +13,6 @@ use serde_json::{json, Value};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Runtime};
 
 /// How often survey progress is sent.
 const PROGRESS_EVERY: Duration = Duration::from_millis(150);
@@ -62,9 +62,8 @@ fn outcome(r: Result<survey::FolderSetup, SurveyError>) -> anyhow::Result<Value>
 /// Starts surveying the window's files as a background analysis job and returns it at once. Progress goes to
 /// `onProgress` while it runs; Cancel is the job's (`jobs_cancel`). The validated heuristic proposals are the
 /// job's result (`jobs_wait` while the wizard is open; otherwise "Finished · View" reopens the wizard with them).
-#[tauri::command]
-pub async fn folder_survey<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn folder_survey(
+    app: App,
     state: CurrentWindow,
     request: Option<SurveyRequest>,
     on_progress: Channel<SurveyProgress>,
@@ -103,7 +102,6 @@ pub async fn folder_survey<R: Runtime>(
 
 /// The active profile with `fragments` merged in, validated against the window's plugins, with its diff.
 /// Nothing is saved: the UI applies `toml` with `save_profile`.
-#[tauri::command]
 pub async fn folder_setup_compose(state: CurrentWindow, fragments: Vec<Fragment>) -> CmdResult<ComposedProfile> {
     if fragments.is_empty() || fragments.len() > MAX_FRAGMENTS {
         return Err(crate::CmdError::from(format!("select 1 to {MAX_FRAGMENTS} proposals")));

@@ -215,7 +215,6 @@ fn the_reply_carries_the_image_or_why_there_is_none() {
 fn without_a_platform_webview_the_command_answers_unavailable_at_once() {
     // The mock runtime has no platform webview: `with_webview` drops the request, so nobody answers.
     use crate::test_support::Now;
-    use tauri::Manager;
     let app = crate::test_support::test_app(None);
     tauri::WebviewWindowBuilder::new(&app, "w-capture", tauri::WebviewUrl::default())
         .build()

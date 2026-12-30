@@ -18,6 +18,7 @@
 //! Commands: `settings_sections`, `set_settings`, `reset_settings`,
 //! `export_settings`, `import_settings`.
 
+use crate::app::App;
 use crate::windows::Windows;
 use crate::{err, lifecycle, AppState, CmdResult};
 use debrief_core::plugin::PluginStatus;
@@ -29,7 +30,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
-use tauri::{AppHandle, Manager, Runtime};
 
 pub use crate::builtin_sections::*;
 
@@ -566,7 +566,7 @@ fn check_section_id(id: &str) -> Result<(), String> {
 /// The service exists when this returns (sections register with it next); the stored values are applied on a
 /// background thread, because applying a plugin's section starts that plugin's process, which must not hold up the
 /// first window (Paddock rule 10).
-pub fn init<R: Runtime>(app: &AppHandle<R>) {
+pub fn init(app: &App) {
     init_with(app, |start| {
         if let Err(e) = std::thread::Builder::new().name("settings-apply".into()).spawn(start) {
             log::warn!("Could not apply the stored settings in the background: {e}");
@@ -575,7 +575,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// [`init`] with the stored values applied by `run` (tests run it by hand).
-fn init_with<R: Runtime>(app: &AppHandle<R>, run: impl FnOnce(Box<dyn FnOnce() + Send>)) {
+fn init_with(app: &App, run: impl FnOnce(Box<dyn FnOnce() + Send>)) {
     if app.try_state::<SettingsService>().is_some() || !app.manage(build(app)) {
         return;
     }
@@ -585,18 +585,18 @@ fn init_with<R: Runtime>(app: &AppHandle<R>, run: impl FnOnce(Box<dyn FnOnce() +
 
 /// Live tail debounce chosen in the settings (default before they are loaded).
 #[allow(dead_code)] // used by `set_live` once integrated
-pub fn live_tail_debounce<R: Runtime>(app: &AppHandle<R>) -> Duration {
+pub fn live_tail_debounce(app: &App) -> Duration {
     app.try_state::<SettingsService>()
         .map_or(DEFAULT_LIVE_TAIL_DEBOUNCE, |s| s.live_tail_debounce())
 }
 
 /// Adds an app module's settings section (window & tray, the AI assistant, ...)
 /// and applies its stored values. Call from `setup` after [`init`].
-pub fn register<R: Runtime>(app: &AppHandle<R>, configurable: Arc<dyn Configurable>, group: SectionGroup) -> anyhow::Result<()> {
+pub fn register(app: &App, configurable: Arc<dyn Configurable>, group: SectionGroup) -> anyhow::Result<()> {
     service(app).register(configurable, group)
 }
 
-fn service<R: Runtime>(app: &AppHandle<R>) -> tauri::State<'_, SettingsService> {
+fn service(app: &App) -> &SettingsService {
     if app.try_state::<SettingsService>().is_none() {
         let service = build(app);
         if app.manage(service) {
@@ -606,7 +606,7 @@ fn service<R: Runtime>(app: &AppHandle<R>) -> tauri::State<'_, SettingsService> 
     app.state::<SettingsService>()
 }
 
-fn build<R: Runtime>(app: &AppHandle<R>) -> SettingsService {
+fn build(app: &App) -> SettingsService {
     let dir = app.try_state::<AppState>().and_then(|s| s.config_dir.clone());
     let safe_mode = app.try_state::<lifecycle::Lifecycle>().is_some_and(|l| l.safe_mode);
     // Every window has the same plugins (one factory); any window can tell.
@@ -688,32 +688,25 @@ pub fn builtins(
     ]
 }
 
-#[tauri::command]
-pub async fn settings_sections<R: Runtime>(app: AppHandle<R>) -> CmdResult<SettingsOverview> {
+pub async fn settings_sections(app: App) -> CmdResult<SettingsOverview> {
     Ok(overview(&app))
 }
 
 /// Every section with its values (what `settings_sections` answers), for the shell's own callers.
-pub fn overview<R: Runtime>(app: &AppHandle<R>) -> SettingsOverview {
+pub fn overview(app: &App) -> SettingsOverview {
     service(app).overview()
 }
 
-#[tauri::command]
-pub async fn set_settings<R: Runtime>(
-    app: AppHandle<R>,
-    op: crate::activity::OpId,
-    section: String,
-    values: Value,
-) -> CmdResult<SetResult> {
+pub async fn set_settings(app: App, op: crate::activity::OpId, section: String, values: Value) -> CmdResult<SetResult> {
     apply_in(&app, &section, values, op.as_deref())
 }
 
 /// Validates and applies a section's values (what `set_settings` does), for the shell's own callers.
-pub fn apply_section<R: Runtime>(app: &AppHandle<R>, section: &str, values: Value) -> CmdResult<SetResult> {
+pub fn apply_section(app: &App, section: &str, values: Value) -> CmdResult<SetResult> {
     apply_in(app, section, values, None)
 }
 
-fn apply_in<R: Runtime>(app: &AppHandle<R>, section: &str, values: Value, op: Option<&str>) -> CmdResult<SetResult> {
+fn apply_in(app: &App, section: &str, values: Value, op: Option<&str>) -> CmdResult<SetResult> {
     let (app, section) = (app.clone(), section.to_string());
     let result = service(&app).set(&section, &values)?;
     if result.applied {
@@ -722,8 +715,7 @@ fn apply_in<R: Runtime>(app: &AppHandle<R>, section: &str, values: Value, op: Op
     Ok(result)
 }
 
-#[tauri::command]
-pub async fn reset_settings<R: Runtime>(app: AppHandle<R>, op: crate::activity::OpId, section: String) -> CmdResult<SetResult> {
+pub async fn reset_settings(app: App, op: crate::activity::OpId, section: String) -> CmdResult<SetResult> {
     let result = service(&app).reset(&section)?;
     if result.applied {
         settings_changed("settings.reset", &section, &Value::Null, op.as_deref());
@@ -746,13 +738,7 @@ fn settings_changed(event: &str, section: &str, values: &Value, op: Option<&str>
     crate::activity::domain_event(event, op, &[("Section", &section), ("Fields", &keys)]);
 }
 
-#[tauri::command]
-pub async fn export_settings<R: Runtime>(
-    app: AppHandle<R>,
-    grants: crate::paths::WindowGrants,
-    path: String,
-    overwrite: Option<bool>,
-) -> CmdResult<()> {
+pub async fn export_settings(app: App, grants: crate::paths::WindowGrants, path: String, overwrite: Option<bool>) -> CmdResult<()> {
     let target = grants.write(&path, &["json"])?.path().to_path_buf();
     debrief_core::overwrite::check_overwrite(Path::new(&path), overwrite.unwrap_or(false))?;
     let path = target;
@@ -761,8 +747,7 @@ pub async fn export_settings<R: Runtime>(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn import_settings<R: Runtime>(app: AppHandle<R>, grants: crate::paths::WindowGrants, path: String) -> CmdResult<ImportResult> {
+pub async fn import_settings(app: App, grants: crate::paths::WindowGrants, path: String) -> CmdResult<ImportResult> {
     let path = grants.read_file(&path, &["json"])?.path().to_path_buf();
     let result = service(&app).import(&path)?;
     log::info!(Applied = result.applied.len() as u64, Rejected = result.rejected.len() as u64; "Settings imported");

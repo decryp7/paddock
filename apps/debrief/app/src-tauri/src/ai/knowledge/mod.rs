@@ -3,6 +3,7 @@
 //! assistant of every AI feature reads both (`AiCore::assistant`). Knowledge text never goes to Debrief's log.
 
 pub(crate) mod commands;
+use crate::app::App;
 mod global;
 
 pub use global::GlobalKnowledge;
@@ -10,7 +11,6 @@ pub use global::GlobalKnowledge;
 use crate::sync::lock;
 use debrief_ai::knowledge::{KnowledgeFile, KnowledgeSet};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Manager, Runtime};
 
 /// A window's project knowledge files.
 #[derive(Default)]
@@ -56,7 +56,7 @@ pub fn chat_focus(ctx: &debrief_ai::chat::ChatContext) -> debrief_notes::context
 }
 
 /// The project knowledge files of the window `label` for the AI (none when it is closed).
-pub fn project_of<R: Runtime>(app: &AppHandle<R>, label: &str) -> Vec<KnowledgeFile> {
+pub fn project_of(app: &App, label: &str) -> Vec<KnowledgeFile> {
     app.try_state::<crate::windows::Windows>()
         .and_then(|w| w.get(label))
         .map(|w| for_window(&w, &debrief_notes::context::Focus::default()))

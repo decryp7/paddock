@@ -6,7 +6,7 @@
 //!   windows and request limit.
 //!   A command that works on a window's workspace takes
 //!   [`windows::CurrentWindow`] (resolved from the calling window's label);
-//!   app-wide state is a `State<'_, T>` of something managed in [`setup`].
+//!   app-wide state is a `&T` of something managed in [`setup`].
 //! - **Per-window state**: a field of [`windows::WindowState`] (created by
 //!   [`AppState::new_window`], dropped when the window is destroyed).
 //! - **App-wide state**: `app.manage(...)` in [`setup`], in the "managed
@@ -17,6 +17,7 @@
 //! - **Settings sections**: `settings::register(...)` in [`setup`].
 //! - **Events to one window**: [`windows::emit_to_window`]; never `emit` window-specific events to all.
 
+use crate::app::App;
 mod activity;
 mod after_first_paint;
 mod agent_commands;
@@ -102,8 +103,6 @@ mod workspace_commands;
 
 pub(crate) use app_state::AppState;
 pub(crate) use tauri::State;
-
-use tauri::{Emitter, Manager};
 
 pub(crate) use error::{CmdError, CmdResult, ErrorCode};
 
@@ -510,7 +509,7 @@ command_table! {
 
 /// Window size and position are remembered per window label; visibility is
 /// not (start in the tray decides it).
-fn window_state_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+fn window_state_plugin() -> tauri::plugin::TauriPlugin<R> {
     use tauri_plugin_window_state::StateFlags;
     let builder = tauri_plugin_window_state::Builder::default()
         .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
@@ -753,7 +752,7 @@ fn starts_hidden(start_minimized: bool, tray_available: bool) -> bool {
 
 /// A recovered crash and safe mode are app messages in the notification centre (the lifecycle banner
 /// offers the restore itself).
-fn session_notices<R: tauri::Runtime>(app: &tauri::AppHandle<R>, previous_crash: bool, safe_mode: bool) {
+fn session_notices(app: &App, previous_crash: bool, safe_mode: bool) {
     use notification_centre::centre::{NewNotice, NoticeScope, NoticeSeverity, NoticeSource};
     if previous_crash {
         let n = NewNotice::new(
@@ -788,7 +787,7 @@ fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+fn on_run_event(app: &App, event: tauri::RunEvent) {
     match event {
         tauri::RunEvent::ExitRequested { code, .. } => {
             log::info!(Code = code.unwrap_or_default(); "Exit requested");
@@ -1119,7 +1118,6 @@ pub(crate) mod test_support {
     /// end their waits on a condition (connected, answered, or the process died), never on the clock.
     #[test]
     fn a_test_apps_plugins_wait_for_a_condition_not_the_clock() {
-        use tauri::Manager;
         let app = test_app(None);
         let plugins = app.state::<AppState>().plugins.clone();
         assert!(!plugins.processes().is_empty(), "the test app has its plugins");
@@ -1189,13 +1187,12 @@ pub(crate) mod test_support {
     }
 
     /// Waits for the test app's job `id` to end; how it ended.
-    pub fn job_end(app: &tauri::App<MockRuntime>, id: u64) -> jobs::service::JobOutcome {
-        use tauri::Manager;
+    pub fn job_end(app: &App, id: u64) -> jobs::service::JobOutcome {
         app.state::<jobs::Jobs>().wait_end(jobs::JobId(id))
     }
 
     /// Waits for job `id` to succeed; the line its message shows.
-    pub fn job_done(app: &tauri::App<MockRuntime>, id: u64) -> String {
+    pub fn job_done(app: &App, id: u64) -> String {
         let end = job_end(app, id);
         assert_eq!(end.state, jobs::JobState::Done, "{end:?}");
         end.message.unwrap_or_default()
@@ -1203,7 +1200,7 @@ pub(crate) mod test_support {
 
     /// Waits for job `id`, which a command started and returned (see `jobs::start_value`); the value it ends with, or
     /// the text of how it failed.
-    pub fn job_value(app: &tauri::App<MockRuntime>, id: u64) -> Result<serde_json::Value, String> {
+    pub fn job_value(app: &App, id: u64) -> Result<serde_json::Value, String> {
         let end = job_end(app, id);
         match (end.state, end.result) {
             (jobs::JobState::Done, Some(jobs::JobResult::Value { value })) => Ok(value),
@@ -1217,7 +1214,7 @@ pub(crate) mod test_support {
 
     /// A started command's result (`CmdResult<job id>`) once its job ended: the job's value, or the command's or the
     /// job's failure as an error.
-    pub fn finished(app: &tauri::App<MockRuntime>, started: crate::CmdResult<u64>) -> crate::CmdResult<serde_json::Value> {
+    pub fn finished(app: &App, started: crate::CmdResult<u64>) -> crate::CmdResult<serde_json::Value> {
         job_value(app, started?).map_err(crate::CmdError::from)
     }
 
@@ -1256,10 +1253,7 @@ pub(crate) mod test_support {
     }
 
     /// [`finished`], with the job's value as the type the command used to return.
-    pub fn finished_as<T: serde::de::DeserializeOwned>(
-        app: &tauri::App<MockRuntime>,
-        started: crate::CmdResult<u64>,
-    ) -> crate::CmdResult<T> {
+    pub fn finished_as<T: serde::de::DeserializeOwned>(app: &App, started: crate::CmdResult<u64>) -> crate::CmdResult<T> {
         finished(app, started).map(|v| serde_json::from_value(v).expect("the job's value has the command's type"))
     }
 
@@ -1267,7 +1261,7 @@ pub(crate) mod test_support {
     /// service holds them), so a command that waited for its job instead of returning its id would never return: the hang
     /// detector, not a time bound, ends the test. Deterministic: no wall-clock threshold, so a loaded machine cannot fail
     /// it (Paddock rule 5). The held jobs start once it returned.
-    pub fn returns_fast<F: std::future::Future>(app: &tauri::AppHandle<MockRuntime>, what: &str, f: F) -> F::Output {
+    pub fn returns_fast<F: std::future::Future>(app: &App, what: &str, f: F) -> F::Output {
         let jobs = app.state::<jobs::Jobs>().inner().clone();
         jobs.hold_starts(true);
         let out = block(async {
@@ -1283,7 +1277,7 @@ pub(crate) mod test_support {
     /// command has returned. A command that waited for its job instead of returning its id would never return (the hang
     /// detector, not a time bound, ends the test). Deterministic: no wall-clock threshold, so a loaded machine cannot fail it.
     pub fn returns_while_its_job_is_queued<F: std::future::Future>(
-        app: &tauri::App<MockRuntime>,
+        app: &App,
         window: &str,
         kind: jobs::JobKind,
         what: &str,
@@ -1380,13 +1374,13 @@ pub(crate) mod test_support {
         debrief_core::guard::Budgets::unlimited()
     }
 
-    fn manage(app: tauri::App<MockRuntime>, profile_dir: Option<PathBuf>) -> tauri::App<MockRuntime> {
+    fn manage(app: App, profile_dir: Option<PathBuf>) -> App {
         // No store thread outlives the test (CI 6734 and 7997): they are stopped and joined when the test thread ends.
         debrief_store_duck::stop_store_threads_when_this_thread_ends();
         manage_in(app, profile_dir, false)
     }
 
-    fn manage_in(app: tauri::App<MockRuntime>, profile_dir: Option<PathBuf>, safe_mode: bool) -> tauri::App<MockRuntime> {
+    fn manage_in(app: App, profile_dir: Option<PathBuf>, safe_mode: bool) -> App {
         activity::install_test_logger();
         let plugins = std::sync::Arc::new(if safe_mode {
             debrief_plugin_host::Builtins::none()
@@ -1444,20 +1438,20 @@ pub(crate) mod test_support {
 
     /// Every mock app of the tests is made here: it gets Debrief's folders below a new one of its own. An app that is made without
     /// this has none ([`app_dirs::resolve`] answers with an error).
-    pub fn mock_app(builder: tauri::Builder<MockRuntime>) -> tauri::App<MockRuntime> {
+    pub fn mock_app(builder: tauri::Builder<MockRuntime>) -> App {
         let app = builder.build(mock_context(noop_assets())).unwrap();
         app.manage(app_dirs::TestRoot(process_scratch_dir("test-app")));
         app
     }
 
     /// An app like the real one (managed state, window events), without windows.
-    pub fn test_app(profile_dir: Option<PathBuf>) -> tauri::App<MockRuntime> {
+    pub fn test_app(profile_dir: Option<PathBuf>) -> App {
         let app = mock_app(mock_builder().on_window_event(window_manager::on_window_event));
         manage(app, profile_dir)
     }
 
     /// Like [`test_app`], with the real command handler (for IPC routing tests).
-    pub fn test_app_with_commands(profile_dir: Option<PathBuf>) -> tauri::App<MockRuntime> {
+    pub fn test_app_with_commands(profile_dir: Option<PathBuf>) -> App {
         let app = mock_app(
             mock_builder()
                 .on_window_event(window_manager::on_window_event)
@@ -1467,7 +1461,7 @@ pub(crate) mod test_support {
     }
 
     /// Like [`test_app_with_commands`], in safe mode (no plugins).
-    pub fn test_app_safe_mode() -> tauri::App<MockRuntime> {
+    pub fn test_app_safe_mode() -> App {
         let app = mock_app(
             mock_builder()
                 .on_window_event(window_manager::on_window_event)
@@ -1488,12 +1482,12 @@ pub(crate) mod test_support {
     }
 
     /// The main window's state (as a command would get it).
-    pub fn main_window(app: &tauri::App<MockRuntime>) -> windows::CurrentWindow {
+    pub fn main_window(app: &App) -> windows::CurrentWindow {
         windows::CurrentWindow::of(app.handle(), windows::MAIN).unwrap()
     }
 
     /// A (mock) window with this label, created when missing.
-    pub fn window(app: &tauri::App<MockRuntime>, label: &str) -> tauri::WebviewWindow<MockRuntime> {
+    pub fn window(app: &App, label: &str) -> tauri::WebviewWindow<MockRuntime> {
         app.get_webview_window(label).unwrap_or_else(|| {
             tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::default())
                 .build()

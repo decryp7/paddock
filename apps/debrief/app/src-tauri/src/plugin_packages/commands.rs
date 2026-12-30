@@ -168,14 +168,12 @@ fn update_store_worker(state: &AppState) {
 }
 
 /// Every installed third-party plugin and its state in this run.
-#[tauri::command]
-pub async fn plugin_packages_list(state: State<'_, AppState>) -> CmdResult<InstalledPluginsDto> {
+pub async fn plugin_packages_list(state: &AppState) -> CmdResult<InstalledPluginsDto> {
     Ok(list(&state.installed))
 }
 
 /// Reads and checks a package the user chose and says what installing it means (signature, permissions, update).
-#[tauri::command]
-pub async fn plugin_package_inspect(state: State<'_, AppState>, grants: WindowGrants, path: String) -> CmdResult<PackageReviewDto> {
+pub async fn plugin_package_inspect(state: &AppState, grants: WindowGrants, path: String) -> CmdResult<PackageReviewDto> {
     let file = grants.read_file(&path, &[PACKAGE_EXTENSION])?.path().to_path_buf();
     let installed = state.installed.clone();
     blocking(move || review(&installed, &file)).await
@@ -183,9 +181,8 @@ pub async fn plugin_package_inspect(state: State<'_, AppState>, grants: WindowGr
 
 /// Installs (or updates) a package the user chose and reviewed (`digest`), granting `approved`. Takes effect at the
 /// next start.
-#[tauri::command]
 pub async fn plugin_package_install(
-    state: State<'_, AppState>,
+    state: &AppState,
     grants: WindowGrants,
     op: crate::activity::OpId,
     path: String,
@@ -218,8 +215,7 @@ pub(super) fn remove_stopped(stop: impl FnOnce(), remove: impl FnOnce() -> CmdRe
 
 /// Removes an installed plugin (its process stops; its files go at the next start). Returns whether it was
 /// installed.
-#[tauri::command]
-pub async fn plugin_package_remove(state: State<'_, AppState>, op: crate::activity::OpId, id: String) -> CmdResult<bool> {
+pub async fn plugin_package_remove(state: &AppState, op: crate::activity::OpId, id: String) -> CmdResult<bool> {
     check_id(&id)?;
     let stop = || {
         if let Some((_, Ok(p))) = state.installed.loaded.get(&id) {
@@ -236,9 +232,8 @@ pub async fn plugin_package_remove(state: State<'_, AppState>, op: crate::activi
 }
 
 /// Turns an installed plugin on or off from the next start.
-#[tauri::command]
 pub async fn plugin_package_set_enabled(
-    state: State<'_, AppState>,
+    state: &AppState,
     op: crate::activity::OpId,
     id: String,
     enabled: bool,
@@ -255,9 +250,8 @@ pub async fn plugin_package_set_enabled(
 
 /// Changes what an installed plugin is granted. A running plugin restarts at once in the new sandbox (revoking
 /// takes effect immediately).
-#[tauri::command]
 pub async fn plugin_package_set_permissions(
-    state: State<'_, AppState>,
+    state: &AppState,
     op: crate::activity::OpId,
     id: String,
     granted: Vec<PermissionDto>,

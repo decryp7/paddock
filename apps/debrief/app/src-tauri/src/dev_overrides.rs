@@ -20,7 +20,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
-use tauri::{Manager, Runtime, WebviewWindowBuilder};
+use tauri::WebviewWindowBuilder;
 
 /// The variable msedgedriver sets for WebView2.
 pub const BROWSER_ARGS_VAR: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";

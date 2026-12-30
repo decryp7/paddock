@@ -6,7 +6,6 @@ use super::BrowserState;
 use crate::test_support::{main_window, samples, test_app_with_commands, window};
 use crate::tools::tests::ipc;
 use serde_json::{json, Value};
-use tauri::Manager;
 
 fn err(r: Result<Value, Value>) -> String {
     r.unwrap_err().to_string()

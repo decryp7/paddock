@@ -334,7 +334,6 @@ mod tests {
         #[test]
         fn service_health_follows_the_browser_life_cycle() {
             use crate::health::{hub::Health, model::RepairAction, model::ServiceState};
-            use tauri::Manager;
             let app = crate::test_support::test_app(None);
             let r = rig(Mode::Obey, 1);
             crate::browser::watch_health(app.handle(), &r.renderers);
@@ -432,7 +431,6 @@ mod tests {
         #[test]
         fn a_research_nobody_touched_closes_its_browser_when_it_ends() {
             use crate::health::{hub::Health, model::ServiceState};
-            use tauri::Manager;
             let app = crate::test_support::test_app(None);
             let r = rig(Mode::Obey, 1);
             crate::browser::watch_health(app.handle(), &r.renderers);

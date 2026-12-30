@@ -12,11 +12,11 @@
 //!
 //! Command: `set_app_menu`. Event: `debrief://menu` (to the focused window only).
 
+use crate::app::App;
 use crate::CmdResult;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, Runtime};
 
 /// Event carrying the id of the chosen menu item to the focused window.
 pub const MENU_EVENT: &str = "debrief://menu";
@@ -537,7 +537,7 @@ impl NativeMenu {
     }
 }
 
-fn build<R: Runtime>(app: &AppHandle<R>, spec: &[Native]) -> tauri::Result<tauri::menu::Menu<R>> {
+fn build(app: &App, spec: &[Native]) -> tauri::Result<tauri::menu::Menu<R>> {
     let menu = tauri::menu::Menu::new(app)?;
     for n in spec {
         if let Native::Submenu { label, role, items } = n {
@@ -559,7 +559,7 @@ fn build<R: Runtime>(app: &AppHandle<R>, spec: &[Native]) -> tauri::Result<tauri
     Ok(menu)
 }
 
-fn submenu<R: Runtime>(app: &AppHandle<R>, label: &str, items: &[Native]) -> tauri::Result<tauri::menu::Submenu<R>> {
+fn submenu(app: &App, label: &str, items: &[Native]) -> tauri::Result<tauri::menu::Submenu<R>> {
     use tauri::menu::{CheckMenuItem, MenuItem, PredefinedMenuItem, Submenu};
     let sub = Submenu::new(app, label, true)?;
     for n in items {
@@ -584,7 +584,7 @@ fn submenu<R: Runtime>(app: &AppHandle<R>, label: &str, items: &[Native]) -> tau
     Ok(sub)
 }
 
-fn predefined<R: Runtime>(app: &AppHandle<R>, p: Predefined) -> tauri::Result<tauri::menu::PredefinedMenuItem<R>> {
+fn predefined(app: &App, p: Predefined) -> tauri::Result<tauri::menu::PredefinedMenuItem<R>> {
     use tauri::menu::PredefinedMenuItem as M;
     match p {
         Predefined::Services => M::services(app, None),
@@ -603,7 +603,7 @@ fn predefined<R: Runtime>(app: &AppHandle<R>, p: Predefined) -> tauri::Result<ta
 }
 
 /// Finds an item by id anywhere in the menu bar.
-fn find<R: Runtime>(items: Vec<tauri::menu::MenuItemKind<R>>, id: &str) -> Option<tauri::menu::MenuItemKind<R>> {
+fn find(items: Vec<tauri::menu::MenuItemKind<R>>, id: &str) -> Option<tauri::menu::MenuItemKind<R>> {
     for kind in items {
         if kind.id().as_ref() == id {
             return Some(kind);
@@ -617,7 +617,7 @@ fn find<R: Runtime>(items: Vec<tauri::menu::MenuItemKind<R>>, id: &str) -> Optio
     None
 }
 
-fn set_states<R: Runtime>(app: &AppHandle<R>, changed: &[Item]) -> tauri::Result<bool> {
+fn set_states(app: &App, changed: &[Item]) -> tauri::Result<bool> {
     let Some(menu) = app.menu() else { return Ok(false) };
     let items = menu.items()?;
     for item in changed {
@@ -634,16 +634,12 @@ fn set_states<R: Runtime>(app: &AppHandle<R>, changed: &[Item]) -> tauri::Result
 }
 
 /// Shows `spec` in the menu bar: nothing when unchanged, states in place when only they changed, else a rebuild.
-pub fn apply<R: Runtime>(app: &AppHandle<R>, spec: Vec<Native>) -> tauri::Result<Update> {
+pub fn apply(app: &App, spec: Vec<Native>) -> tauri::Result<Update> {
     apply_with(app, spec, |app, spec| app.set_menu(build(app, spec)?).map(drop))
 }
 
 /// [`apply`] with the menu bar built by `set` (tests count builds without a native menu bar).
-fn apply_with<R: Runtime>(
-    app: &AppHandle<R>,
-    spec: Vec<Native>,
-    set: impl FnOnce(&AppHandle<R>, &[Native]) -> tauri::Result<()>,
-) -> tauri::Result<Update> {
+fn apply_with(app: &App, spec: Vec<Native>, set: impl FnOnce(&App, &[Native]) -> tauri::Result<()>) -> tauri::Result<Update> {
     let state = app.state::<NativeMenu>();
     let mut shown = crate::sync::lock(&state.shown);
     let update = diff(shown.as_deref(), &spec);
@@ -663,7 +659,7 @@ fn apply_with<R: Runtime>(
 
 /// Routes clicks on the menu bar to the focused window. On macOS, also replaces Tauri's default
 /// menu with the standard one until the UI sends its model.
-pub fn install<R: Runtime>(app: &AppHandle<R>) {
+pub fn install(app: &App) {
     app.manage(NativeMenu::default());
     app.on_menu_event(|app, event| {
         let id = event.id().as_ref();
@@ -674,7 +670,6 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) {
             route(id, &ids, crate::window_manager::target(app).as_deref())
         };
         if let Some(label) = target {
-            use tauri::Emitter;
             // Only that window (not its pop-outs): it runs the command once.
             let _ = app.emit_to(&label, MENU_EVENT, id.to_string());
         }
@@ -687,8 +682,7 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// The UI's menus for the native menu bar (macOS). Elsewhere the model is validated and ignored.
-#[tauri::command]
-pub async fn set_app_menu<R: Runtime>(app: AppHandle<R>, window: tauri::Window<R>, menu: MenuModelDto) -> CmdResult<()> {
+pub async fn set_app_menu(app: App, window: tauri::Window<R>, menu: MenuModelDto) -> CmdResult<()> {
     let model = parse(menu).map_err(crate::err)?;
     if !cfg!(target_os = "macos") {
         return Ok(());
@@ -1032,7 +1026,7 @@ mod tests {
         let app = crate::test_support::test_app(None);
         app.manage(NativeMenu::default());
         let h = app.handle();
-        let set = |_: &AppHandle<tauri::test::MockRuntime>, _: &[Native]| Ok(());
+        let set = |_: &App, _: &[Native]| Ok(());
         let builds = || app.state::<NativeMenu>().builds();
         apply_with(h, native_spec(&AppMenu::default()), set).unwrap();
         assert_eq!(builds(), 1);

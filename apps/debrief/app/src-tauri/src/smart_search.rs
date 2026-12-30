@@ -5,13 +5,13 @@
 //! The scan is an analysis job (Cancel in the Jobs pane stops it in the store). A window runs one scan at a
 //! time: a newer search cancels the previous scan, so typing never queues up full scans.
 
+use crate::app::App;
 use crate::jobs::{Controls, JobId};
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
 use debrief_core::ports::{Filter, PartialMatches, StoreError};
 use std::collections::HashMap;
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, Runtime};
 
 /// The running scan of each window.
 static RUNNING: Mutex<Option<HashMap<String, JobId>>> = Mutex::new(None);
@@ -37,8 +37,7 @@ fn finished(label: &str, id: Option<JobId>) {
 
 /// Counts the events matching `query` whose text matches only as a substring (not as words); `null` when the
 /// scan was cancelled (by the user or by a newer search of the window).
-#[tauri::command]
-pub async fn search_partial<R: Runtime>(app: AppHandle<R>, state: CurrentWindow, query: Filter) -> CmdResult<Option<PartialMatches>> {
+pub async fn search_partial(app: App, state: CurrentWindow, query: Filter) -> CmdResult<Option<PartialMatches>> {
     let label = state.label().to_string();
     let jobs = app.try_state::<crate::jobs::Jobs>().map(|j| j.inner().clone());
     let mine = std::sync::Arc::new(Mutex::new(None));

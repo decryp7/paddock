@@ -13,11 +13,11 @@
 //!
 //! Commands: `window_ready`, `window_boot_error`, `ui_checkpoint`.
 
+use crate::app::App;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, Runtime};
 
 /// How long a page may take from starting to load until it reports ready.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -220,7 +220,7 @@ pub fn watched(webview_label: &str, window_label: &str) -> bool {
 }
 
 /// `Builder::on_page_load`: arms the watchdog when one of Debrief's pages starts loading.
-pub fn on_page_load<R: Runtime>(webview: &tauri::Webview<R>, payload: &tauri::webview::PageLoadPayload<'_>) {
+pub fn on_page_load(webview: &tauri::Webview<R>, payload: &tauri::webview::PageLoadPayload<'_>) {
     if payload.event() != tauri::webview::PageLoadEvent::Started || !watched(webview.label(), webview.window().label()) {
         return;
     }
@@ -234,14 +234,14 @@ pub fn on_page_load<R: Runtime>(webview: &tauri::Webview<R>, payload: &tauri::we
 
 /// A web content process terminated: the reloaded page will hear why.
 #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
-pub fn note_terminated<R: Runtime>(webview: &tauri::Webview<R>) {
+pub fn note_terminated(webview: &tauri::Webview<R>) {
     if let Some(w) = webview.try_state::<StartupWatchdog>() {
         w.with(|w| w.terminated(webview.label(), Instant::now()));
     }
 }
 
 /// Starts the ticker thread (background; never the main thread). It ends with the process.
-pub fn start<R: Runtime>(app: &AppHandle<R>) {
+pub fn start(app: &App) {
     let app = app.clone();
     let spawned = std::thread::Builder::new().name("startup-watchdog".into()).spawn(move || loop {
         std::thread::sleep(TICK);
@@ -265,7 +265,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-fn apply<R: Runtime>(app: &AppHandle<R>, action: Action) {
+fn apply(app: &App, action: Action) {
     match action {
         Action::Reload(label) => {
             log::error!(Window = label.as_str(), TimeoutS = READY_TIMEOUT.as_secs(); "Window {label} did not finish starting in time; reloading it");
@@ -287,12 +287,12 @@ fn apply<R: Runtime>(app: &AppHandle<R>, action: Action) {
 
 /// The watchdog gave up on window `label`'s page: a dialog whose page cannot answer may then be closed by the OS close
 /// (a required choice included; rule 19).
-pub fn gave_up<R: Runtime>(app: &AppHandle<R>, label: &str) {
+pub fn gave_up(app: &App, label: &str) {
     crate::dialog_windows::page_unresponsive(app, label, true);
 }
 
 /// Window `label`'s page reported ready: it answers again, so a dialog keeps its own close rules.
-pub fn answered<R: Runtime>(app: &AppHandle<R>, label: &str) {
+pub fn answered(app: &App, label: &str) {
     crate::dialog_windows::page_unresponsive(app, label, false);
 }
 
@@ -320,7 +320,7 @@ pub fn choice_of(result: &tauri_plugin_dialog::MessageDialogResult) -> Choice {
     }
 }
 
-fn ask<R: Runtime>(app: &AppHandle<R>, label: String) {
+fn ask(app: &App, label: String) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let mut dialog = app
         .dialog()
@@ -370,8 +370,7 @@ fn ask<R: Runtime>(app: &AppHandle<R>, label: String) {
 }
 
 /// The calling page has painted its frame (the start-up contract's "ready"). Tells it whether Debrief reloaded it.
-#[tauri::command]
-pub async fn window_ready<R: Runtime>(webview: tauri::Webview<R>, dog: tauri::State<'_, StartupWatchdog>) -> crate::CmdResult<ReadyReply> {
+pub async fn window_ready(webview: tauri::Webview<R>, dog: &StartupWatchdog) -> crate::CmdResult<ReadyReply> {
     let label = webview.label().to_string();
     let reply = dog.checkpoints(|c| dog.with(|w| ready_reply(w, c, &label)));
     answered(webview.app_handle(), &label);
@@ -385,12 +384,7 @@ pub async fn window_ready<R: Runtime>(webview: tauri::Webview<R>, dog: tauri::St
 }
 
 /// The calling window's current UI state (memory only; debounced by the UI). Restored if Debrief reloads the page.
-#[tauri::command]
-pub async fn ui_checkpoint<R: Runtime>(
-    webview: tauri::Webview<R>,
-    dog: tauri::State<'_, StartupWatchdog>,
-    ui: serde_json::Value,
-) -> crate::CmdResult<()> {
+pub async fn ui_checkpoint(webview: tauri::Webview<R>, dog: &StartupWatchdog, ui: serde_json::Value) -> crate::CmdResult<()> {
     if !ui.is_object() {
         return Err("the UI state must be an object".into());
     }
@@ -414,8 +408,7 @@ pub fn clean_error(text: &str) -> String {
 /// An uncaught error or unhandled rejection in a page before (or while) it started, logged with its window.
 /// `kind` is `error`, `rejection` or `bootstrap`; the message is cut to one bounded line (no file contents: the UI
 /// sends the error's message and first stack frame only).
-#[tauri::command]
-pub async fn window_boot_error<R: Runtime>(webview: tauri::Webview<R>, kind: String, message: String) {
+pub async fn window_boot_error(webview: tauri::Webview<R>, kind: String, message: String) {
     let kind = match kind.as_str() {
         "error" | "rejection" | "bootstrap" => kind,
         _ => "other".into(),

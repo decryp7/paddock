@@ -3,6 +3,7 @@
 //! tray. Stored in `settings.json` by [`crate::settings`]; the live values are
 //! kept in [`SharedPrefs`] for the window, tray and notification code.
 
+use crate::app::App;
 use debrief_core::settings::{Configurable, EnumOption, FieldKind, SectionOwner, SettingField, SettingsSection, ValidValues};
 use serde_json::{json, Value};
 use std::sync::{Arc, RwLock};
@@ -161,8 +162,7 @@ impl Configurable for WindowSection {
 }
 
 /// Registers the section with the settings service and applies its stored values.
-pub fn register<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> anyhow::Result<()> {
-    use tauri::Manager;
+pub fn register(app: &App) -> anyhow::Result<()> {
     let prefs = app
         .try_state::<SharedPrefs>()
         .map(|p| p.inner().clone())

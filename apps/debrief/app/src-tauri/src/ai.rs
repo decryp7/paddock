@@ -8,6 +8,7 @@
 //! Events: `debrief://ai-status` (Pitwall or the model changed, all windows), `debrief://ai-chat` (chat stream, to the
 //! window of the chat).
 
+use crate::app::App;
 mod chats;
 pub(crate) mod commands;
 mod core;
@@ -30,7 +31,6 @@ pub use settings_section::AiSettingsSection;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Manager, Runtime};
 
 pub const STATUS_EVENT: &str = "debrief://ai-status";
 pub const CHAT_EVENT: &str = "debrief://ai-chat";
@@ -77,7 +77,7 @@ impl Drop for WindowAi {
 
 /// Creates the AI runtime and registers Settings → AI. Call from `setup` after `settings::init`.
 /// Never fails: problems leave the AI unavailable with a reason the UI shows.
-pub fn init<R: Runtime>(app: &AppHandle<R>, safe_mode: bool) {
+pub fn init(app: &App, safe_mode: bool) {
     let dir = crate::app_dirs::config(app).ok().map(|d| d.join("ai"));
     // Pitwall is looked for unless this is a safe-mode run (ADR 0059).
     let deps = AiDeps {
@@ -94,7 +94,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>, safe_mode: bool) {
 }
 
 /// Manages `core` and registers its settings section (separate from [`init`] so tests can pass fakes).
-pub fn manage<R: Runtime>(app: &AppHandle<R>, core: Arc<AiCore>) {
+pub fn manage(app: &App, core: Arc<AiCore>) {
     app.manage(AiState(core.clone()));
     if let Some(jobs) = app.try_state::<crate::jobs::Jobs>() {
         let handle = app.clone();

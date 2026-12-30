@@ -5,6 +5,7 @@
 //! global knowledge; never anything from the webview) and keeps one search per window: a newer search of the
 //! window cancels the older one at its next step (it answers `null`), so typing never queues up searches.
 
+use crate::app::App;
 use crate::error::{CmdError, ErrorCode};
 use crate::names::Freshness;
 use crate::windows::{CurrentWindow, WindowState};
@@ -15,7 +16,6 @@ use debrief_core::search_all::{self, Control, Corpus, DocScope, SearchAllError, 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use tauri::{AppHandle, Runtime};
 
 /// Characters of a note's first line used as its title.
 const NOTE_TITLE_CHARS: usize = 80;
@@ -51,14 +51,13 @@ fn end(label: &str, id: u64) {
 }
 
 /// A window is gone: forgets its search (a search still running for it stops at its next step).
-pub fn forget_window<R: Runtime>(app: &AppHandle<R>, label: &str) {
+pub fn forget_window(app: &App, label: &str) {
     with_newest(|m| m.remove(&key(app, label)));
 }
 
 /// The registry key of a window: its label within its app (apps of one process, as in tests, share the labels, and a
 /// window closing in one must not cancel the search of the same-named window of another).
-fn key<R: Runtime>(app: &AppHandle<R>, label: &str) -> String {
-    use tauri::Manager;
+fn key(app: &App, label: &str) -> String {
     let app_id = app.try_state::<crate::windows::Windows>().map_or(0, |w| &*w as *const _ as usize);
     format!("{app_id:x}/{label}")
 }
@@ -73,7 +72,7 @@ fn note_title(text: &str) -> String {
 }
 
 /// The window's notes and knowledge files (global ones only when the AI assistant is part of this build).
-fn corpus<R: Runtime>(app: &AppHandle<R>, win: &WindowState) -> Corpus {
+fn corpus(app: &App, win: &WindowState) -> Corpus {
     let notes = win
         .notes
         .snapshot()
@@ -105,20 +104,15 @@ fn corpus<R: Runtime>(app: &AppHandle<R>, win: &WindowState) -> Corpus {
 
 /// Searches the window's everything for `request`; `null` when the text has no words or a newer search of the
 /// window replaced this one.
-#[tauri::command]
-pub async fn search_everything<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    request: SearchAllRequest,
-) -> CmdResult<Option<SearchAllReply>> {
+pub async fn search_everything(app: App, state: CurrentWindow, request: SearchAllRequest) -> CmdResult<Option<SearchAllReply>> {
     search_with(app, state, request, |replaced| Control::new(search_all::BUDGET, replaced)).await
 }
 
 /// [`search_everything`] with the search's [`Control`] made by `control` from the "a newer search replaced this one"
 /// check (the command gives it the time budget; tests give it no limit or a zero one, so the answer never depends on
 /// the machine's load).
-pub(crate) async fn search_with<R: Runtime>(
-    app: AppHandle<R>,
+pub(crate) async fn search_with(
+    app: App,
     state: CurrentWindow,
     request: SearchAllRequest,
     control: impl for<'a> FnOnce(&'a (dyn Fn() -> bool + Sync)) -> Control<'a> + Send + 'static,
@@ -148,8 +142,7 @@ pub(crate) async fn search_with<R: Runtime>(
 /// "graphic builder"), best first, each with how and why it matched, its spellings and evidence, and a clarifying
 /// question when two things match equally. Answers from the window's last name table at once and queues the table's
 /// rebuild job when it is out of date; nothing else changes.
-#[tauri::command]
-pub async fn find_values<R: Runtime>(app: AppHandle<R>, state: CurrentWindow, request: FindValuesRequest) -> CmdResult<Resolved> {
+pub async fn find_values(app: App, state: CurrentWindow, request: FindValuesRequest) -> CmdResult<Resolved> {
     if request.text.chars().count() > search_all::MAX_TEXT_CHARS {
         return Err(CmdError::new(
             ErrorCode::Invalid,
@@ -175,12 +168,12 @@ mod tests {
     use crate::test_support::{block, import, main_window, samples, test_app};
     use debrief_core::search_all::KindOutcome;
 
-    fn search(app: &tauri::App<tauri::test::MockRuntime>, text: &str) -> CmdResult<Option<SearchAllReply>> {
+    fn search(app: &App, text: &str) -> CmdResult<Option<SearchAllReply>> {
         search_in(app, text, |c| Control::unbounded(c))
     }
 
     fn search_in(
-        app: &tauri::App<tauri::test::MockRuntime>,
+        app: &App,
         text: &str,
         control: impl for<'a> FnOnce(&'a (dyn Fn() -> bool + Sync)) -> Control<'a> + Send + 'static,
     ) -> CmdResult<Option<SearchAllReply>> {

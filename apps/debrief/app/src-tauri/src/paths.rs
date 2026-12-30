@@ -12,6 +12,7 @@
 //!
 //! The pure helpers ([`parse`], [`output_file`], [`confined`]) are the only path validators of the shell.
 
+use crate::app::App;
 use crate::{err, CmdError, CmdResult, ErrorCode};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -19,7 +20,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::ipc::{CommandArg, CommandItem, InvokeError};
-use tauri::{AppHandle, Manager, Runtime};
 
 /// `path` with its links resolved, to compare it with another. One that is missing stays as it is: it is no folder that exists. Any
 /// other failure is an error, because then it is not known which folder the name means.
@@ -201,7 +201,7 @@ fn file_name(p: &Path) -> String {
 }
 
 /// The grants of an app (created on first use).
-pub fn grants<R: Runtime, M: Manager<R>>(manager: &M) -> PathGrants {
+pub fn grants(manager: &App) -> PathGrants {
     if let Some(g) = manager.try_state::<PathGrants>() {
         return g.inner().clone();
     }
@@ -215,24 +215,18 @@ fn key(label: &str) -> String {
 }
 
 /// Grants `path` to `window` (see [`PathGrants::grant`]).
-pub fn grant<R: Runtime, M: Manager<R>>(
-    manager: &M,
-    window: &str,
-    path: &Path,
-    access: Access,
-    source: GrantSource,
-) -> CmdResult<GrantedPath> {
+pub fn grant<M: Manager<R>>(manager: &M, window: &str, path: &Path, access: Access, source: GrantSource) -> CmdResult<GrantedPath> {
     grants(manager).grant(&key(window), path, access, source)
 }
 
 /// Grants every resolvable path to `window` for reading.
-pub fn grant_read_all<R: Runtime, M: Manager<R>, S: AsRef<Path>>(manager: &M, window: &str, paths: &[S], source: GrantSource) -> usize {
+pub fn grant_read_all<S: AsRef<Path>>(manager: &App, window: &str, paths: &[S], source: GrantSource) -> usize {
     grants(manager).grant_all(&key(window), paths, source)
 }
 
 /// Tests only: lets `window` read and write anything under `dir` (as if every file there was chosen).
 #[cfg(test)]
-pub fn allow_under<R: Runtime, M: Manager<R>>(manager: &M, window: &str, dir: &Path) {
+pub fn allow_under(manager: &App, window: &str, dir: &Path) {
     let dir = canonical(dir).expect("an existing folder");
     let all = grants(manager);
     let mut map = all.lock();
@@ -254,7 +248,7 @@ pub struct WindowGrants {
 }
 
 impl WindowGrants {
-    pub fn of<R: Runtime, M: Manager<R>>(manager: &M, label: &str) -> WindowGrants {
+    pub fn of(manager: &App, label: &str) -> WindowGrants {
         WindowGrants {
             grants: grants(manager),
             window: key(label),
@@ -333,7 +327,7 @@ impl debrief_core::plugin::tools::PathPolicy for WindowGrants {
     }
 }
 
-impl<'de, R: Runtime> CommandArg<'de, R> for WindowGrants {
+impl<'de> CommandArg<'de, R> for WindowGrants {
     fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
         let webview = command.message.webview();
         let label = webview.window().label().to_string();
@@ -534,8 +528,7 @@ impl PickRequest {
 
 /// Shows a native open or save dialog for the calling window and grants what the user chose to it.
 /// Returns the chosen paths (empty when cancelled). The only way the webview gets a path it may use.
-#[tauri::command]
-pub async fn pick_paths<R: Runtime>(app: AppHandle<R>, window: tauri::Window<R>, request: PickRequest) -> CmdResult<Vec<String>> {
+pub async fn pick_paths(app: App, window: tauri::Window<R>, request: PickRequest) -> CmdResult<Vec<String>> {
     let request = request.validated()?;
     let chosen = show(&app, &window, &request).await?;
     let access = request.access();
@@ -553,7 +546,7 @@ pub async fn pick_paths<R: Runtime>(app: AppHandle<R>, window: tauri::Window<R>,
 }
 
 /// Runs the dialog; the answer comes back through a callback (the dialog runs on the main thread).
-async fn show<R: Runtime>(app: &AppHandle<R>, window: &tauri::Window<R>, request: &PickRequest) -> CmdResult<Vec<PathBuf>> {
+async fn show(app: &App, window: &tauri::Window<R>, request: &PickRequest) -> CmdResult<Vec<PathBuf>> {
     use tauri_plugin_dialog::{DialogExt, FilePath};
     let mut dialog = app.dialog().file().set_parent(window);
     if !request.title.is_empty() {

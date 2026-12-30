@@ -812,7 +812,6 @@ fn corrupt_or_newer_records_are_ignored() {
 /// and a downloaded update is dropped with `updates_discard`.
 #[test]
 fn the_download_is_a_job_that_jobs_cancel_stops() {
-    use tauri::Manager;
     let r = rig("download-job", true);
     let app = crate::test_support::test_app(None);
     app.manage(r.updates.clone());

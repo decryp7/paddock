@@ -8,6 +8,7 @@
 //! manages one instance and wires the listeners. Commands:
 //! `background_tasks`, `stop_background_task`. Event: `debrief://background-tasks`.
 
+use crate::app::App;
 use serde::Serialize;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -206,14 +207,12 @@ impl BackgroundTasks {
 }
 
 /// The running background work, for the status bar.
-#[tauri::command]
-pub async fn background_tasks(tasks: tauri::State<'_, BackgroundTasks>) -> crate::CmdResult<Vec<TaskInfo>> {
+pub async fn background_tasks(tasks: &BackgroundTasks) -> crate::CmdResult<Vec<TaskInfo>> {
     Ok(tasks.list())
 }
 
 /// Stops a background task (off the UI thread: stopping may join a worker or run `logman`).
-#[tauri::command]
-pub async fn stop_background_task<R: tauri::Runtime>(app: tauri::AppHandle<R>, id: String) -> crate::CmdResult<()> {
+pub async fn stop_background_task(app: App, id: String) -> crate::CmdResult<()> {
     crate::error::lift(
         crate::runtime::spawn_blocking(move || {
             let tasks = tauri::Manager::try_state::<BackgroundTasks>(&app).ok_or("Debrief is not ready yet")?;

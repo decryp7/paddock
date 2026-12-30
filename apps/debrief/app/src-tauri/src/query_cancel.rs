@@ -7,6 +7,7 @@
 //! on IPC). A cancelled run answers `{ "cancelled": true }`: a normal outcome, not an error. `run_query`
 //! stays as it was for callers that need neither.
 
+use crate::app::App;
 use crate::jobs::{Controls, JobProgress};
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
@@ -18,7 +19,6 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Runtime};
 
 /// How often progress is sent while a query runs.
 pub const PROGRESS_EVERY: Duration = Duration::from_millis(150);
@@ -103,8 +103,8 @@ pub fn outcome(out: Result<QlResult, StoreError>) -> CmdResult<QueryOutcome> {
 
 /// Runs `request` as an analysis job (Cancel in the Jobs pane, or `jobs_cancel` with the id sent first on
 /// `on_progress`, cancels the run), streaming progress to `on_progress`.
-pub async fn run_controlled<R: Runtime>(
-    app: &AppHandle<R>,
+pub async fn run_controlled(
+    app: &App,
     state: &CurrentWindow,
     control: QueryControl,
     request: QueryRequest,
@@ -149,9 +149,8 @@ pub async fn run_controlled<R: Runtime>(
 
 /// Like `run_query`, as a job the UI cancels with `jobs_cancel` (the id is the channel's first event),
 /// with progress on `onProgress`. See `api.types.ts` (`StreamedQueryOutcome`, `QueryStreamEvent`).
-#[tauri::command]
-pub async fn run_query_stream<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn run_query_stream(
+    app: App,
     state: CurrentWindow,
     request: QueryRequest,
     on_progress: Channel<QueryStreamEvent>,
@@ -172,7 +171,6 @@ mod tests {
     use debrief_core::query::Query;
     use serde_json::{json, Value};
     use tauri::ipc::InvokeResponseBody;
-    use tauri::Manager;
 
     fn recorder(on: impl Fn(&Value) + Send + Sync + 'static) -> (Channel<QueryStreamEvent>, Arc<StdMutex<Vec<Value>>>) {
         let seen = Arc::new(StdMutex::new(Vec::new()));
@@ -197,7 +195,7 @@ mod tests {
         }
     }
 
-    fn opened() -> tauri::App<tauri::test::MockRuntime> {
+    fn opened() -> App {
         let app = test_app(None);
         main_window(&app).queue(crate::instance::existing(&[samples().join("serilog-clef")]));
         let pending = crate::workspace_commands::take_pending_open(main_window(&app), crate::paths::WindowGrants::of(app.handle(), "main"))

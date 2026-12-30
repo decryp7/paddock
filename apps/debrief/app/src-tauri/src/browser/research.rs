@@ -13,6 +13,7 @@ use super::renderer::ChromiumPage;
 use super::sessions::{Finish, Lease};
 use super::ActivityLog;
 use crate::ai::error::{AiCmdError, AiErrorCode, AiResult};
+use crate::app::App;
 use crate::jobs::{self, Controls, Done, JobCtx, JobId, JobKind, JobLink, JobProgress, JobResult, JobSpec};
 use crate::windows::{CurrentWindow, WindowState};
 use debrief_ai::browser::policy::ScrollDirection;
@@ -26,7 +27,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, Runtime};
 
 const MAX_QUESTION_CHARS: usize = 1000;
 const TITLE_CHARS: usize = 60;
@@ -92,12 +92,12 @@ impl PageDriver for ReadOnlyDriver {
     }
 }
 
-fn hub_of<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<BrowserHub>> {
+fn hub_of(app: &App) -> Option<Arc<BrowserHub>> {
     app.try_state::<super::BrowserState>().map(|s| s.0.clone())
 }
 
 /// The research settings (Settings ▸ Web browser).
-pub fn settings<R: Runtime>(app: &AppHandle<R>) -> ResearchSettings {
+pub fn settings(app: &App) -> ResearchSettings {
     app.try_state::<super::BrowserState>()
         .map(|s| s.0.settings().research)
         .unwrap_or_default()
@@ -121,13 +121,7 @@ fn spec(owner: &str, req: &ResearchRequest, session: Option<&str>) -> JobSpec {
 /// When it ends (done, cancelled or failed) the browser window is closed, unless the user took part in it (a page
 /// needed them, or they used the window): then it stays open, the window is told (its `lifecycle` event says `kept`)
 /// and the returned [`Finish`] says so, so the chat can tell the user and offer to close it.
-fn run_research<R: Runtime>(
-    app: &AppHandle<R>,
-    owner: &str,
-    req: &ResearchRequest,
-    ctx: &JobCtx,
-    cache: &ResearchCache,
-) -> AiResult<(ResearchReport, Finish)> {
+fn run_research(app: &App, owner: &str, req: &ResearchRequest, ctx: &JobCtx, cache: &ResearchCache) -> AiResult<(ResearchReport, Finish)> {
     let core = crate::ai::commands::core(app)?;
     let assistant = core.assistant(&crate::ai::knowledge::project_of(app, owner), ctx.cancel_flag())?;
     let hub: Arc<BrowserHub> = app
@@ -210,13 +204,13 @@ pub(super) const KEPT_OPEN_NOTE: &str =
 
 /// A chat turn's `web_research`: runs the research as a job and waits for it (the turn shows the tool running;
 /// the Jobs pane shows the research with its pages).
-pub struct TurnResearcher<R: Runtime> {
-    pub app: AppHandle<R>,
+pub struct TurnResearcher {
+    pub app: App,
     pub owner: String,
     pub chat: String,
 }
 
-impl<R: Runtime> Researcher for TurnResearcher<R> {
+impl Researcher for TurnResearcher<R> {
     fn settings(&self) -> ResearchSettings {
         settings(&self.app)
     }
@@ -257,8 +251,8 @@ impl<R: Runtime> Researcher for TurnResearcher<R> {
 
 /// The answer of a research started from a button: a turn of the chat (a new chat when it is busy). When nothing was
 /// found, the results page comes with it as a link card the user may open (noted as suggested in that chat).
-fn record_in_chat<R: Runtime>(
-    app: &AppHandle<R>,
+fn record_in_chat(
+    app: &App,
     win: &Arc<WindowState>,
     emit: &crate::ai::commands::Emit,
     session: Option<&str>,
@@ -300,12 +294,7 @@ fn record_in_chat<R: Runtime>(
 }
 
 /// Starts a research job of `win` that records its answer in a chat; returns the job.
-pub(crate) fn start<R: Runtime>(
-    app: &AppHandle<R>,
-    win: &Arc<WindowState>,
-    req: ResearchRequest,
-    session: Option<String>,
-) -> AiResult<JobId> {
+pub(crate) fn start(app: &App, win: &Arc<WindowState>, req: ResearchRequest, session: Option<String>) -> AiResult<JobId> {
     let spec = spec(win.label(), &req, session.as_deref());
     let (a, w) = (app.clone(), win.clone());
     let emit = crate::ai::commands::chat_emitter(app, win.label());
@@ -378,11 +367,7 @@ fn bounded(what: &str, s: &str, max: usize) -> AiResult<String> {
 }
 
 /// The research request of `args` for `win` (validated; the query checked by the leak guard).
-fn prepare<R: Runtime>(
-    app: &AppHandle<R>,
-    win: &Arc<WindowState>,
-    args: &ResearchArgs,
-) -> AiResult<Result<ResearchRequest, ResearchStarted>> {
+fn prepare(app: &App, win: &Arc<WindowState>, args: &ResearchArgs) -> AiResult<Result<ResearchRequest, ResearchStarted>> {
     let access = crate::ai::commands::WindowStore(win.clone());
     let store: StoreRef<'_> = (&access as &dyn StoreAccess).into();
     let event_query = match args.record_id {
@@ -454,8 +439,8 @@ impl Drop for DraftTimer {
 /// The question to research and its search text: drafted by the model from the question and the event (the engine's
 /// text when there is no model or its draft is unusable). Not yet checked by the leak guard. Runs the model: call off
 /// the main thread.
-pub(crate) fn draft_search<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn draft_search(
+    app: &App,
     win: &Arc<WindowState>,
     question: Option<&str>,
     record_id: Option<u32>,
@@ -524,8 +509,7 @@ pub struct DraftArgs {
 
 /// "Research this": the model drafts the search text from the question and the event (fallback: the engine's text),
 /// the leak guard checks it, and the user sees and edits it before the research runs.
-#[tauri::command]
-pub async fn ai_research_draft<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, args: DraftArgs) -> AiResult<ResearchDraft> {
+pub async fn ai_research_draft(app: App, win: CurrentWindow, args: DraftArgs) -> AiResult<ResearchDraft> {
     if let Some(q) = &args.question {
         bounded("the question", q, MAX_QUESTION_CHARS)?;
     }
@@ -547,8 +531,7 @@ pub async fn ai_research_draft<R: Runtime>(app: AppHandle<R>, win: CurrentWindow
 
 /// "Research this" (an event, the inspector) and the chat's "Research…": starts a research job whose answer
 /// becomes a turn of the chat, or asks to confirm a search text with workspace data in it.
-#[tauri::command]
-pub async fn ai_research<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, args: ResearchArgs) -> AiResult<ResearchStarted> {
+pub async fn ai_research(app: App, win: CurrentWindow, args: ResearchArgs) -> AiResult<ResearchStarted> {
     let core = crate::ai::commands::core(&app)?;
     core.provider()?;
     if let Some(s) = &args.session_id {
@@ -570,7 +553,7 @@ pub async fn ai_research<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, args
 }
 
 /// Retry of a research job.
-pub(crate) fn retry<R: Runtime>(app: &AppHandle<R>, job: &jobs::model::Job) -> Result<Option<JobId>, String> {
+pub(crate) fn retry(app: &App, job: &jobs::model::Job) -> Result<Option<JobId>, String> {
     let r = job.request.clone().unwrap_or_default();
     let label = job.window().ok_or("this research has no window")?;
     let win = app

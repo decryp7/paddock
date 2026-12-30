@@ -11,6 +11,7 @@
 //! Commands: `popout_panel`, `dock_panel`, `list_popouts`, `set_popout_on_top`.
 //! Events (to the host only): `debrief://popout-closed`, `debrief://popouts-changed`.
 
+use crate::app::App;
 use crate::window_manager::clean_title;
 use crate::windows::Windows;
 use crate::{err, CmdResult};
@@ -19,7 +20,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, Window};
+use tauri::{WebviewUrl, WebviewWindowBuilder, Window};
 
 /// Labels of pop-out windows: `p-<host>-<n>`.
 pub const LABEL_PREFIX: &str = "p-";
@@ -221,7 +222,7 @@ pub fn popout_url(view_id: &str, host: &str, label: &str) -> String {
     format!("index.html#/popout?view={view_id}&host={host}&label={label}")
 }
 
-fn info<R: Runtime>(app: &AppHandle<R>, label: &str, e: &Entry) -> PopoutInfo {
+fn info(app: &App, label: &str, e: &Entry) -> PopoutInfo {
     let window = app.get_window(label);
     let bounds = window.as_ref().and_then(|w| {
         let scale = w.scale_factor().ok()?;
@@ -248,13 +249,13 @@ fn info<R: Runtime>(app: &AppHandle<R>, label: &str, e: &Entry) -> PopoutInfo {
     }
 }
 
-fn notify_changed<R: Runtime>(app: &AppHandle<R>, host: &str) {
+fn notify_changed(app: &App, host: &str) {
     let _ = app.emit_to(host, POPOUTS_CHANGED_EVENT, ());
 }
 
 /// Opens a pop-out window for `request.view_id` belonging to `host`, or focuses
 /// the one already showing it. The panel stays where it is when this fails.
-pub fn open<R: Runtime>(app: &AppHandle<R>, host: &str, request: PopoutRequest) -> anyhow::Result<PopoutInfo> {
+pub fn open(app: &App, host: &str, request: PopoutRequest) -> anyhow::Result<PopoutInfo> {
     if is_popout(host) {
         anyhow::bail!("a pop-out cannot host pop-outs");
     }
@@ -311,8 +312,8 @@ pub fn open<R: Runtime>(app: &AppHandle<R>, host: &str, request: PopoutRequest) 
 /// Debrief window, goes behind other apps together with it, and minimises and hides with it (Windows: owner window;
 /// macOS: child window; Linux: transient for). Never a system-wide always-on-top window.
 #[allow(clippy::too_many_arguments)]
-fn build_window<R: Runtime>(
-    app: &AppHandle<R>,
+fn build_window(
+    app: &App,
     label: &str,
     host: &str,
     view_id: &str,
@@ -375,7 +376,7 @@ fn frameless<'a, R: Runtime, M: Manager<R>>(b: WebviewWindowBuilder<'a, R, M>) -
 }
 
 /// Right of the host's top-right corner, when the UI gave no bounds.
-fn fallback_place<R: Runtime>(host: &Window<R>) -> (f64, f64, f64, f64) {
+fn fallback_place(host: &Window<R>) -> (f64, f64, f64, f64) {
     let (w, h) = DEFAULT_SIZE;
     let place = || {
         let scale = host.scale_factor().ok()?;
@@ -389,7 +390,7 @@ fn fallback_place<R: Runtime>(host: &Window<R>) -> (f64, f64, f64, f64) {
 
 /// A pop-out window is gone: forget it and, unless its host is gone too or Debrief
 /// is quitting, tell the host to dock the panel back.
-pub fn on_destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
+pub fn on_destroyed(app: &App, label: &str) {
     let Some(entry) = app.try_state::<Popouts>().and_then(|p| p.remove(label)) else {
         return;
     };
@@ -410,7 +411,7 @@ pub fn on_destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 /// The host is gone: close its pop-outs (without docking anything back).
-pub fn close_all_of<R: Runtime>(app: &AppHandle<R>, host: &str) -> usize {
+pub fn close_all_of(app: &App, host: &str) -> usize {
     let Some(popouts) = app.try_state::<Popouts>() else { return 0 };
     let labels = popouts.of_host(host);
     for label in &labels {
@@ -426,7 +427,7 @@ pub fn close_all_of<R: Runtime>(app: &AppHandle<R>, host: &str) -> usize {
 }
 
 /// Hides or shows the host's pop-outs with it (the host went to the tray, or came back).
-pub fn set_visible<R: Runtime>(app: &AppHandle<R>, host: &str, visible: bool) {
+pub fn set_visible(app: &App, host: &str, visible: bool) {
     let Some(popouts) = app.try_state::<Popouts>() else { return };
     for label in popouts.of_host(host) {
         if let Some(w) = app.get_window(&label) {
@@ -436,7 +437,7 @@ pub fn set_visible<R: Runtime>(app: &AppHandle<R>, host: &str, visible: bool) {
 }
 
 /// A pop-out moved or was resized.
-pub fn moved<R: Runtime>(app: &AppHandle<R>, label: &str) {
+pub fn moved(app: &App, label: &str) {
     if let Some(host) = host_of(label) {
         notify_changed(app, host);
     }
@@ -444,7 +445,7 @@ pub fn moved<R: Runtime>(app: &AppHandle<R>, label: &str) {
 
 /// A pop-out window is being moved (by its title bar or the shell's drag handle): tells its host where the
 /// cursor is, so the host can show its dock guides and dock the panel when the window is dropped on one.
-pub fn dragged<R: Runtime>(app: &AppHandle<R>, label: &str) {
+pub fn dragged(app: &App, label: &str) {
     let (Some(host), Some(popouts)) = (host_of(label), app.try_state::<Popouts>()) else {
         return;
     };
@@ -466,15 +467,13 @@ pub fn dragged<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 /// Pops a panel of the calling window out into a window of its own.
-#[tauri::command]
-pub async fn popout_panel<R: Runtime>(app: AppHandle<R>, window: Window<R>, request: PopoutRequest) -> CmdResult<PopoutInfo> {
+pub async fn popout_panel(app: App, window: Window<R>, request: PopoutRequest) -> CmdResult<PopoutInfo> {
     // Async: a window must not be created from a synchronous command (it deadlocks on Windows).
     crate::error::lift(crate::panel_windows::open(&app, resolve(window.label()), request).map_err(err))
 }
 
 /// Closes a pop-out of the calling window's group; its panel docks back into the host.
-#[tauri::command]
-pub async fn dock_panel<R: Runtime>(app: AppHandle<R>, window: Window<R>, popout_label: String) -> CmdResult<()> {
+pub async fn dock_panel(app: App, window: Window<R>, popout_label: String) -> CmdResult<()> {
     if host_of(&popout_label) != Some(resolve(window.label())) {
         return Err("that is not a pop-out of this window".into());
     }
@@ -483,8 +482,7 @@ pub async fn dock_panel<R: Runtime>(app: AppHandle<R>, window: Window<R>, popout
 }
 
 /// The pop-outs of the calling window's group (the host and its pop-outs see the same list).
-#[tauri::command]
-pub async fn list_popouts<R: Runtime>(app: AppHandle<R>, window: Window<R>) -> Vec<PopoutInfo> {
+pub async fn list_popouts(app: App, window: Window<R>) -> Vec<PopoutInfo> {
     let host = resolve(window.label());
     let Some(popouts) = app.try_state::<Popouts>() else {
         return Vec::new();
@@ -499,8 +497,7 @@ pub async fn list_popouts<R: Runtime>(app: AppHandle<R>, window: Window<R>) -> V
 /// Keeps the calling pop-out above its owner Debrief window (or not). An owner cannot be changed on a live window, so
 /// the pop-out is rebuilt in place: a new window at the same place for the same panel, then the old one is dropped
 /// without docking anything back.
-#[tauri::command]
-pub async fn set_popout_on_top<R: Runtime>(app: AppHandle<R>, window: Window<R>, on: bool) -> CmdResult<()> {
+pub async fn set_popout_on_top(app: App, window: Window<R>, on: bool) -> CmdResult<()> {
     let label = window.label().to_string();
     if !is_popout(&label) {
         return Err("only a pop-out window can stay on top of its window".into());
@@ -547,7 +544,6 @@ mod tests {
     use crate::test_support::{test_app, test_app_with_commands, window};
     use crate::windows::{emit_to_window, CurrentWindow, MAIN};
     use std::sync::{Arc, Mutex};
-    use tauri::test::MockRuntime;
     use tauri::Listener;
 
     fn request(view: &str) -> PopoutRequest {
@@ -565,7 +561,7 @@ mod tests {
         }
     }
 
-    fn app() -> tauri::App<MockRuntime> {
+    fn app() -> App {
         let app = test_app(None);
         app.manage(Popouts::default());
         window(&app, MAIN);

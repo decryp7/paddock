@@ -3,7 +3,6 @@
 
 /// Whether the primary (usually left) mouse button is held down anywhere on screen; `None` when the platform cannot
 /// tell (then the host falls back to docking when the pointer rests on a guide).
-#[tauri::command]
 pub async fn pointer_button_down() -> Option<bool> {
     platform_button_down()
 }

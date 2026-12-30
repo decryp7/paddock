@@ -3,8 +3,9 @@
 //! model's system prompt in every feature (a use case and a chat turn, with a scripted model).
 
 use super::*;
+use crate::app::App;
 
-fn grant(app: &tauri::App<MockRuntime>, path: &Path, access: crate::paths::Access) {
+fn grant(app: &App, path: &Path, access: crate::paths::Access) {
     crate::paths::grant(app.handle(), "main", path, access, crate::paths::GrantSource::Dialog).unwrap();
 }
 

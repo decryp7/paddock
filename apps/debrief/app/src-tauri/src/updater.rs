@@ -21,6 +21,7 @@
 //! (the [`UpdateStatus`], to every window: the updater is app-wide). Wire types:
 //! `app/src/app/updates/updates.types.ts`.
 
+use crate::app::App;
 mod client;
 mod error;
 mod manifest;
@@ -44,7 +45,6 @@ use state::Event;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 /// The status after every change, to every window.
 pub const STATUS_EVENT: &str = "debrief://updates";
@@ -57,7 +57,7 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(150);
 
 /// The plugin, registered in `run`. Its own IPC commands are not granted to any window (no capability):
 /// the UI goes through the commands below.
-pub fn plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R, tauri_plugin_updater::Config> {
+pub fn plugin() -> tauri::plugin::TauriPlugin<R, tauri_plugin_updater::Config> {
     tauri_plugin_updater::Builder::new().build()
 }
 
@@ -385,7 +385,7 @@ impl Updates {
     }
 }
 
-fn plugin_config<R: Runtime>(app: &AppHandle<R>) -> (Option<String>, Option<String>) {
+fn plugin_config(app: &App) -> (Option<String>, Option<String>) {
     let cfg = app.config().plugins.0.get("updater");
     let pubkey = cfg.and_then(|c| c.get("pubkey")).and_then(|v| v.as_str()).map(str::to_string);
     let host = cfg
@@ -399,7 +399,7 @@ fn plugin_config<R: Runtime>(app: &AppHandle<R>) -> (Option<String>, Option<Stri
 }
 
 /// Sets up the updater: the settings section, the managed [`Updates`] and the automatic check.
-pub fn init<R: Runtime>(app: &AppHandle<R>) {
+pub fn init(app: &App) {
     let (config_key, host) = plugin_config(app);
     let pubkey = resolve_pubkey(BUILD_PUBKEY, config_key.as_deref());
     let available = pubkey.is_some() && host.is_some();
@@ -438,7 +438,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// An available update is a notification-centre message (once per version) with "Install update".
-fn announce<R: Runtime>(app: &AppHandle<R>, info: &state::UpdateInfo) {
+fn announce(app: &App, info: &state::UpdateInfo) {
     use crate::notification_centre::centre::{NewNotice, NoticeAction, NoticeScope, NoticeSeverity, NoticeSource};
     let notice = NewNotice::new(
         format!("update:{}", info.version),
@@ -466,7 +466,7 @@ fn start_auto_check(updates: Arc<Updates>) {
 }
 
 /// Called from `RunEvent::Exit`, last: installs a pending update and starts Debrief again when asked.
-pub fn on_exit<R: Runtime>(app: &AppHandle<R>) {
+pub fn on_exit(app: &App) {
     let Some(updates) = app.try_state::<Arc<Updates>>() else { return };
     if updates.install_at_exit() {
         crate::instance::release(app);
@@ -481,26 +481,23 @@ pub fn on_exit<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-fn updates_state<'a>(state: &'a Option<State<'_, Arc<Updates>>>) -> Result<&'a Arc<Updates>, UpdateError> {
+fn updates_state<'a>(state: &'a Option<&Arc<Updates>>) -> Result<&'a Arc<Updates>, UpdateError> {
     state.as_ref().map(|s| s.inner()).ok_or(UpdateError::NotAvailable)
 }
 
-#[tauri::command]
-pub async fn updates_status<R: Runtime>(app: AppHandle<R>) -> crate::CmdResult<UpdateStatus> {
+pub async fn updates_status(app: App) -> crate::CmdResult<UpdateStatus> {
     let state = app.try_state::<Arc<Updates>>();
     Ok(updates_state(&state)?.status())
 }
 
-#[tauri::command]
-pub async fn updates_check<R: Runtime>(app: AppHandle<R>) -> crate::CmdResult<UpdateStatus> {
+pub async fn updates_check(app: App) -> crate::CmdResult<UpdateStatus> {
     let updates = updates_state(&app.try_state::<Arc<Updates>>())?.clone();
     Ok(updates.check().await?)
 }
 
 /// Starts downloading the update as a download job (its id is the status's `downloadJob`; `jobs_cancel`
 /// stops it, the update stays available).
-#[tauri::command]
-pub async fn updates_download<R: Runtime>(app: AppHandle<R>) -> crate::CmdResult<UpdateStatus> {
+pub async fn updates_download(app: App) -> crate::CmdResult<UpdateStatus> {
     let updates = updates_state(&app.try_state::<Arc<Updates>>())?.clone();
     let status = updates.download()?;
     if !matches!(status.phase, UpdatePhase::Downloading { .. }) {
@@ -537,8 +534,7 @@ pub async fn updates_download<R: Runtime>(app: AppHandle<R>) -> crate::CmdResult
 const DOWNLOAD_WATCH: Duration = Duration::from_millis(250);
 
 /// Drops a downloaded update (it stays available). A download in flight is stopped through its job.
-#[tauri::command]
-pub async fn updates_discard<R: Runtime>(app: AppHandle<R>) -> crate::CmdResult<UpdateStatus> {
+pub async fn updates_discard(app: App) -> crate::CmdResult<UpdateStatus> {
     let state = app.try_state::<Arc<Updates>>();
     let updates = updates_state(&state)?;
     if updates.downloading() {
@@ -550,14 +546,12 @@ pub async fn updates_discard<R: Runtime>(app: AppHandle<R>) -> crate::CmdResult<
     Ok(updates.cancel()?)
 }
 
-#[tauri::command]
-pub async fn updates_install_on_quit<R: Runtime>(app: AppHandle<R>, enabled: bool) -> crate::CmdResult<UpdateStatus> {
+pub async fn updates_install_on_quit(app: App, enabled: bool) -> crate::CmdResult<UpdateStatus> {
     Ok(updates_state(&app.try_state::<Arc<Updates>>())?.install_on_quit(enabled)?)
 }
 
 /// Quits Debrief, installs the verified update and starts the new version.
-#[tauri::command]
-pub async fn updates_restart<R: Runtime>(app: AppHandle<R>) -> crate::CmdResult<()> {
+pub async fn updates_restart(app: App) -> crate::CmdResult<()> {
     updates_state(&app.try_state::<Arc<Updates>>())?.prepare_restart()?;
     log::info!("Restarting to update");
     crate::window_manager::quit(&app);
@@ -565,7 +559,6 @@ pub async fn updates_restart<R: Runtime>(app: AppHandle<R>) -> crate::CmdResult<
 }
 
 /// Opens the releases page in the browser (only that fixed address).
-#[tauri::command]
 pub async fn updates_open_releases() -> crate::CmdResult<()> {
     crate::opener::open_url(RELEASES_PAGE)
 }
