@@ -623,6 +623,35 @@ fn an_install_is_no_crash(cx: &mut TestAppContext) {
     assert!(!app.installer.mark.lock().unwrap().as_ref().unwrap().1, "the mark is there still");
 }
 
+/// The disk doesn't let the mark go, and the system ends the program while the install waits for that. It isn't held up for an installer that
+/// never began, and where there is time for the install, it is made.
+#[gpui::test]
+fn the_system_ends_a_program_whose_install_has_not_begun(cx: &mut TestAppContext) {
+    let home = paddock_testkit::tempdir();
+    let app = App::new(cx, true);
+    app.ready();
+    let program = begin(&[], home.path()).unwrap().unwrap();
+    app.cx.update(|cx| {
+        let system = system::pretended(DARK, cx);
+        cx.spawn(async move |cx| drop(app::go_on(Ok(program), SPEC, system, |_| Ok(None), |_, _| {}, cx).await))
+            .detach();
+    });
+    app.cx.run_until_parked();
+    app.cx.clone().update(|cx| windows::pretend_stuck("running mark", cx));
+    app.page.click("updates-restart");
+    app.cx.run_until_parked();
+    assert!(app.installer.installed.lock().unwrap().is_empty(), "it waits for the mark");
+    // Whoever waits for ever is red at once.
+    app.cx.executor().forbid_parking();
+    app.cx.quit();
+    let times = app.installer.installed.lock().unwrap().len();
+    assert_eq!(
+        times,
+        usize::from(cfg!(target_os = "macos")),
+        "Windows ends a program after five seconds"
+    );
+}
+
 /// An agent of the program that doesn't end still uses the files that the update would replace.
 #[gpui::test]
 fn no_update_while_something_of_the_program_still_runs(cx: &mut TestAppContext) {

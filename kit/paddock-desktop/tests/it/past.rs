@@ -343,6 +343,24 @@ fn a_screen_reader_hears_the_limit_and_that_there_is_nothing(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn the_end_writes_the_messages_only_through_the_time_that_it_has(cx: &mut TestAppContext) {
+    let folder = paddock_testkit::tempdir();
+    for stuck in [false, true] {
+        let file = folder.path().join(format!("messages-{stuck}.json"));
+        let app = App::new(cx, Some(file.clone()));
+        // The clock stands still, so nothing is written before the end. The list writes once more what was seen in it.
+        app.cx.update(|cx| notices::post(message("a"), cx));
+        app.come();
+        assert!(!file.exists());
+        if stuck {
+            app.cx.update(|cx| windows::pretend_stuck("messages", cx));
+        }
+        app.cx.quit();
+        assert_eq!(file.exists(), !stuck, "nobody writes past the time of the end");
+    }
+}
+
+#[gpui::test]
 fn a_file_that_cannot_be_used_is_kept(cx: &mut TestAppContext) {
     let newer = r#"{"version": 2, "notices": []}"#;
     for text in [newer, "{ half of a file"] {

@@ -16,6 +16,7 @@ pub use paddock_health::notify::centre::{NewNotice, Notice, NoticeAction, Notice
 pub use paddock_health::notify::os::{FakeToaster, OsSettings, SharedOsSettings, Toaster};
 pub use paddock_health::{Clock, SystemClock};
 
+use crate::ending::{self, Stores};
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui::base::Button as Plain;
@@ -165,11 +166,21 @@ pub fn start(program: Program, toaster: Arc<dyn Toaster>, cx: &mut App) {
         _clicks: clicks,
     });
     cx.on_app_quit(|cx| {
-        // It says in the log itself when that failed.
-        cx.global::<Notices>().centre.flush();
+        store_now(cx);
         async {}
     })
     .detach();
+}
+
+/// Writes the list of messages before the program goes. It says in the log itself when that failed.
+fn store_now(cx: &mut App) {
+    if let Some(centre) = cx.try_global::<Notices>().map(|n| n.centre.clone()) {
+        let write = move || {
+            centre.flush();
+        };
+        let all = Stores::by("messages", write, cx);
+        ending::store_now(vec![all], cx);
+    }
 }
 
 /// Shows a message, or counts it when one of its cause is there. A quiet one is only kept.

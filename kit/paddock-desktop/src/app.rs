@@ -4,6 +4,7 @@
 //! says whether the last run ended well (`paddock-startup`).
 
 use crate::crash;
+use crate::ending::{self, Stores};
 use crate::frame::{Frame, window_options};
 use crate::instance::{Asked, Claim, First, claim};
 use crate::login;
@@ -22,10 +23,11 @@ use gpui::{
 };
 use paddock_env::{AppDirs, AppId};
 use paddock_log::{LogConfig, LogHandle, Logging};
-use paddock_startup::lifecycle::{InstanceScope, Lifecycle, Start};
+use paddock_startup::lifecycle::{InstanceScope, Lifecycle, PreviousRun, Start};
 use paddock_window::launch::{DeepLink, LaunchArgs, NotOpened, parse_address, parse_args, parse_link, real, wants_single_instance};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub use paddock_startup::lifecycle;
@@ -151,8 +153,9 @@ pub struct Program {
     pub dirs: AppDirs,
     /// What it was started with.
     pub open: Open,
-    /// How the last run ended, and the mark of this one.
-    pub life: Lifecycle,
+    /// How the last run ended, and the mark of this one. No app ends it: at the end of the program the mark goes only through
+    /// [`Program::is_done`], which waits no longer than the end may. [`Program::go_on_safely`] also ends it, at a start.
+    life: Arc<Lifecycle>,
     /// Its log. Only a program started with [`run`] has one.
     pub log: Option<LogHandle>,
     /// The file that a restart starts, when the system has to be told.
@@ -170,14 +173,26 @@ impl Program {
 
     /// Whether this run is in safe mode. Then it may stand beside a normal one.
     pub fn is_safe(cx: &App) -> bool {
-        Self::get(cx).is_some_and(|p| p.life.mode() == Mode::Safe)
+        Self::get(cx).is_some_and(|p| p.mode() == Mode::Safe)
     }
 
-    /// The run has come to its end: what follows is no crash.
-    pub(crate) fn is_done(cx: &mut App) {
-        if let Some(program) = Self::get(cx) {
-            program.life.end();
-        }
+    /// The mode of this run.
+    pub fn mode(&self) -> Mode {
+        self.life.mode()
+    }
+
+    /// How the last run ended, as far as it can be known.
+    pub fn previous_run(&self) -> PreviousRun {
+        self.life.previous_run()
+    }
+
+    /// The run has come to its end: once this is stored, what follows is no crash. When the disk doesn't answer, the mark stays, and the next
+    /// start can't know why. It asks nobody then: it does so only after a fault that is on record.
+    pub(crate) fn is_done(cx: &mut App) -> Vec<Stores> {
+        let life = Self::get(cx).map(|p| p.life.clone());
+        life.map(|life| Stores::by("running mark", move || life.end(), cx))
+            .into_iter()
+            .collect()
     }
 
     /// The folder for what the program remembers. None in safe mode, which begins as if nothing was remembered, and none in a test.
@@ -222,7 +237,7 @@ impl Program {
 
     /// Whether the last run stopped because of a fault that is on record, and nobody has said yet how to go on. The value says whether safe mode
     /// may help. A start at login asks nobody: the program goes on as usual.
-    pub(crate) fn asks_after_crash(&self) -> Option<bool> {
+    pub fn asks_after_crash(&self) -> Option<bool> {
         let unclean = self.life.report(true).unclean.filter(|_| !self.open.hidden)?;
         unclean.crash.map(|_| unclean.offers.safe_mode)
     }
@@ -237,7 +252,7 @@ impl Program {
     }
 
     pub(crate) fn go_on_as_usual(self) -> Self {
-        // The kit restores the windows by itself, and a program that keeps a session of its own reads it from `life`.
+        // The kit restores the windows by itself.
         drop(self.life.restore("main"));
         self
     }
@@ -281,8 +296,11 @@ impl Program {
         let (told, mut held) = first.map(|First { told, held }| (told, held)).unzip();
         cx.on_app_quit(move |cx| {
             // The mark goes first: whoever starts once the place is free would take it for a crash.
-            cx.global::<Self>().life.end();
-            drop(held.take());
+            let done = Self::is_done(cx);
+            // One that is late may take the mark of whoever starts next: the place stays held until the process is gone.
+            if ending::store_now(done, cx) {
+                drop(held.take());
+            }
             async {}
         })
         .detach();
@@ -433,14 +451,14 @@ pub fn run(
     ExitCode::SUCCESS
 }
 
-fn begin_life(spec: &Spec, dirs: &AppDirs, mode: Mode, alone: bool) -> Lifecycle {
-    Lifecycle::begin(Start {
+fn begin_life(spec: &Spec, dirs: &AppDirs, mode: Mode, alone: bool) -> Arc<Lifecycle> {
+    Arc::new(Lifecycle::begin(Start {
         data_dir: dirs.data(),
         process: PROCESS,
         mode,
         scope: InstanceScope::of(alone),
         app_version: spec.version,
-    })
+    }))
 }
 
 /// From now on this process writes its log into these folders, and a fault that stops it leaves a record there. Only one log can run.
