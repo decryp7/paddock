@@ -402,6 +402,21 @@ approved = "user"
 # nobody fixed, and C29, configured nowhere; the evidence is the conformance log of ci.yml run 8869 (cdd4c3d10).
 
 [[retired]]
+id = "C07"
+commit = "3909849cf0"
+moved_to = "the release job of the GPUI apps, which has to compare the version in every file and to need every gate (roadmap 1597); until then conformance/ci/request-tag.mjs refuses a tag for an app without a bundle.toml"
+
+[[retired]]
+id = "C08"
+commit = "3909849cf0"
+moved_to = "nothing: no app carries a copy of the publishing scripts any more; the check of what was published comes with the release job of the GPUI apps (roadmap 1597)"
+
+[[retired]]
+id = "C56"
+commit = "3909849cf0"
+moved_to = "the bundler of the GPUI apps, which sets the commit and the date of a build itself and checks that a built app shows them (roadmap 1597)"
+
+[[retired]]
 id = "C137"
 commit = "this branch (chore/remove-browser-tests, decision 938 of 2026-12-23)"
 moved_to = "nothing: no e2e spec or e2e kit is left to import"
@@ -459,7 +474,7 @@ moved_to = "icons/tools/iso-family.test.mjs checks that the artwork fills the ca
 [[retired]]
 id = "C04"
 commit = "8f044def2"
-moved_to = "conformance/release/macos-verify-bundle.sh verifies the .app, the DMG and the sidecars; nothing builds a bundle until the next release path (roadmap 1706)"
+moved_to = "the bundler of the GPUI apps, which has to check the seal of the .app and the DMG and start the programs inside (roadmap 1597); nothing builds a bundle until then"
 
 [[retired]]
 id = "C78"

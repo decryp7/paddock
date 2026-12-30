@@ -1,5 +1,5 @@
 //! C06: every workflow step that hands `TAURI_SIGNING_PRIVATE_KEY` or `TAURI_UPDATER_PUBKEY` to a build strips whitespace first (or calls a
-//! script or shared helper that does). Catches B09 (Pitwall's base64 "Invalid symbol 10").
+//! script that does). Catches B09 (Pitwall's base64 "Invalid symbol 10").
 //!
 //! A step is read through [`super::util::workflows`]; the scripts it names (`*.sh`, `*.mjs` that exist in the tree) count as its text.
 //!
@@ -16,14 +16,13 @@ use std::sync::LazyLock;
 /// The keys a build reads that carry a signing secret.
 pub const KEYS: [&str; 2] = ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_UPDATER_PUBKEY"];
 
-static HELPER: LazyLock<Regex> = LazyLock::new(|| rx(r"strip-keys|strip-signing-keys"));
 static STRIP_LINE: LazyLock<Regex> =
     LazyLock::new(|| rx(r#"tr\s+-d\s+['"][^'"]*(?:\\n|\\r|\s)|\.replace\(\s*/\\s|sed\s+[^\n]*\\s|gsub\("#));
 static SCRIPT: LazyLock<Regex> = LazyLock::new(|| rx(r"[0-9A-Za-z_./-]+\.(?:sh|mjs)\b"));
 
-/// Whether `text` strips `key`: `tr -d` / `sed` / `.replace(/\s/)` on a line that names it, or the shared strip-keys helper.
+/// Whether `text` strips `key`: `tr -d` / `sed` / `.replace(/\s/)` on a line that names it.
 pub fn strips_key(text: &str, key: &str) -> bool {
-    HELPER.is_match(text) || text.split('\n').any(|l| l.contains(key) && STRIP_LINE.is_match(l))
+    text.split('\n').any(|l| l.contains(key) && STRIP_LINE.is_match(l))
 }
 
 /// The scripts `text` names that exist in the tree, without a leading `./`, each once (`referencedScripts` of `util/fs.mjs`).
@@ -118,7 +117,7 @@ impl Check for C06 {
                             &w.file,
                             step.line,
                             format!("step \"{name}\" passes {key} to the build without stripping whitespace"),
-                            "Run `eval \"$(node conformance/release/strip-keys.mjs)\"` (or tr -d ' \\t\\r\\n') before the bundler.",
+                            "Take the white space out of it (tr -d ' \\t\\r\\n') on the line that sets it, before the bundler runs.",
                         ));
                     }
                 }
@@ -143,17 +142,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_strip_is_a_tr_sed_or_replace_on_the_line_naming_the_key_or_the_shared_helper() {
+    fn a_strip_is_a_tr_sed_or_replace_on_the_line_naming_the_key() {
         let tr = "export TAURI_UPDATER_PUBKEY=\"$(printf '%s' \"$TAURI_UPDATER_PUBKEY\" | tr -d ' \\t\\r\\n')\"";
         assert!(strips_key(tr, "TAURI_UPDATER_PUBKEY"));
         assert!(
             !strips_key(tr, "TAURI_SIGNING_PRIVATE_KEY"),
             "another key's line does not strip this one"
         );
-        assert!(strips_key(
-            "eval \"$(node conformance/release/strip-keys.mjs)\"",
-            "TAURI_SIGNING_PRIVATE_KEY"
-        ));
+        assert!(
+            !strips_key("node scripts/strip-keys.mjs", "TAURI_SIGNING_PRIVATE_KEY"),
+            "a script's name is no proof: its text is read, when it is in the tree"
+        );
         assert!(strips_key(
             "K=$(echo $TAURI_SIGNING_PRIVATE_KEY | sed 's/\\s//g')",
             "TAURI_SIGNING_PRIVATE_KEY"

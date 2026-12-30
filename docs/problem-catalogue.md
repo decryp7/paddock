@@ -7,8 +7,10 @@ faced are addressed across all apps"); rule 40 applies: a class that recurs gets
 Sources: [lessons.md](lessons.md), [rules.md](rules.md) (40 rules), each app's `docs/suite-lessons.md` and `AGENTS.md`, the
 owner's notes (memory and briefs), and `git log main` of Debrief (213 fix/ci commits), Pitcrew (35), Pitwall (23), Spotter (23)
 and Dyno (28). The per-app results are in [audits/](audits/); the shared check that closes most gaps is proposed in
-[conformance-proposal.md](conformance-proposal.md) (check ids `C01` to `C27` below refer to it). C07 and C08 went with the web
-apps' release workflows (roadmap 1706); the release job of the GPUI apps brings back what they checked.
+[conformance-proposal.md](conformance-proposal.md) (check ids `C01` to `C27` below refer to it). C07, C08 and the scripts
+that built, checked and published the installers (`check-bundle.sh`, `tauri-bundle.sh`, `macos-verify-bundle.sh`, `publish.mjs`,
+`latest-json.mjs`) went with the web apps' release workflows (roadmap 1706). Where a row below calls one of them today's check, nothing
+checks it now; the bundler and the release job of the GPUI apps bring back what they checked (roadmap 1597).
 
 ## How to read the tables
 

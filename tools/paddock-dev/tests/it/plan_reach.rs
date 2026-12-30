@@ -196,7 +196,7 @@ fn graph_a_gitea_only_change_reaches_the_paddock_dev_project() {
     for f in [
         ".gitea/workflows/ci.yml",
         ".gitea/workflows/run-test.yml",
-        ".gitea/actions/build-env/action.yml",
+        ".gitea/actions/build-folder/action.yml",
     ] {
         assert!(reaches_dev(f), "{f} must reach the paddock-dev project (input ci-files-planner)");
     }

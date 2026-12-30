@@ -50,8 +50,8 @@ pub fn run_with(env: &HashMap<String, String>, windows: bool, args: &Args, links
     let Some(os) = step.var("RUNNER_OS").map(str::to_string) else {
         return step.fail("RUNNER_OS is not set.", "run this step in a runner job.");
     };
-    // A tag reads no cache a branch run could have written (rule 78, ADR 0085 section 4): the same as `conformance/ci/tag-node-caches.sh`,
-    // here so every caller of the action gets it, on every OS (the kept slot folders are what branch runs fill).
+    // A tag reads no cache a branch run could have written (rule 78, ADR 0085 section 4). It is
+    // decided here so every caller of the action gets it, on every OS (the kept slot folders are what branch runs fill).
     if step.var("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/")) {
         return tag_run(&mut step, args);
     }
@@ -216,7 +216,7 @@ fn tag_run(step: &mut Step<'_>, args: &Args) -> i32 {
     };
     if let Some(meta) = found {
         let was_link = meta.file_type().is_symlink();
-        // As the shell twin names it: relative to the workspace.
+        // Relative to the workspace.
         let shown_link = format!("{}/.angular/cache", args.angular_dir);
         if let Err(e) = safe_remove::remove_under(&angular, &link, home_dir.as_deref()) {
             return step.fail(

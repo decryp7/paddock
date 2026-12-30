@@ -21,7 +21,7 @@ test-reads = ["crates/paddock-proc/src/installed.rs"]
 
 [features]
 # Test-only seams of the Windows tests (user decision 313; docs/plans/setup-vm-tests-unelevated.md): the machine registry root (S1). OFF in every shipped build:
-# `self-test` prints `seams=present` with it, and a release must refuse that (the bundler of the GPUI apps brings the check back, roadmap 1706).
+# `self-test` prints `seams=present` with it, and a release must refuse that (the bundler of the GPUI apps brings the check back, roadmap 1597).
 test-seams = []
 
 [lib]

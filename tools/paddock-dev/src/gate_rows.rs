@@ -271,8 +271,8 @@ pub const CI_HOMES: &[CiHome] = &[
 /// command and the job's condition (`tests/it/gate_rows_in_ci.rs`); `./dev land` dispatches `ci.yml --landing` with no `since_run` for its
 /// first run (`land::dispatch_args`, a test).
 ///
-/// What CI's Linux job does not run: a few conformance tests run on macOS only (`c99-clippy-fixture.test.mjs:70`, `ci-scripts.test.mjs:171` and
-/// `:532`, `dyno-helper-sign.test.mjs:197`, `macos-verify-bundle.test.mjs`). They run in a builder's push only when the change reaches conformance, on
+/// What CI's Linux job does not run: a few conformance tests run on macOS only (in `c99-clippy-fixture.test.mjs`, `ci-scripts.test.mjs` and
+/// `dyno-helper-sign.test.mjs`). They run in a builder's push only when the change reaches conformance, on
 /// the branch as pushed. On a merge made by `land` they don't run.
 pub const LANDING_CI_HOMES: &[CiHome] = &[CiHome {
     kind: "conformance-tests",

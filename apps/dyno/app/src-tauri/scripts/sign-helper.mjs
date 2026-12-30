@@ -1,6 +1,6 @@
 // The release's own step that signs the macOS dyno-helper (Security review F2, ADR 0027 amendment): on macOS the helper that the one
 // password prompt copies into /Library as root sits in a user-owned bundle, so the release signs its final bytes with the family update key.
-// tauri-bundle.sh runs this as `--pre-sign`, in two parts, because the key must reach the signing and nothing that runs branch code:
+// The release runs this in two parts, because the key must reach the signing and nothing that runs branch code:
 //   node sign-helper.mjs build   builds the helper (the same build sidecar.mjs does) and seals it ad hoc; no key in the environment
 //   node sign-helper.mjs sign    signs those bytes with the key: the key is taken out of this process's environment at once and given to
 //                                the one child that needs it (`tauri signer sign`); rustc and every other child run without it
@@ -9,7 +9,7 @@
 // hardened runtime only for a real Apple identity), so the helper is sealed here the same way first. Measured 2026-11-04 and again in
 // conformance/test/dyno-helper-sign.test.mjs: an ad-hoc `codesign --force -s -` of an ad-hoc signed dyno-helper under another file name leaves the
 // bytes identical (the identifier comes from the embedded Info.plist), so Tauri ships the bytes signed here. With a Developer ID the bytes
-// would change: the release has to compare them (the check comes back with the bundler, roadmap 1706) and to sign after the bundle instead.
+// would change: the release has to compare them (the check comes back with the bundler, roadmap 1597) and to sign after the bundle instead.
 // Outputs: binaries/dyno-helper.minisig (bundled into Contents/Resources by tauri.macos.conf.json) and binaries/dyno-helper.sha256, the
 // hash it covers, which the release has to compare with the helper inside the built .app. Without a key off a tag (forks, pull
 // requests, dev) both files are empty; on a tag a missing key is an error.
@@ -32,7 +32,7 @@ export function signHelper(ctx, secrets) {
   if (!ctx.apple) return 0;
   if (!secrets.TAURI_SIGNING_PRIVATE_KEY) {
     if (isRelease(ctx.env)) {
-      console.log('::error::sign-helper: TAURI_SIGNING_PRIVATE_KEY did not reach the helper signing step on a tag run. Next step: check that tauri-bundle.sh passed the key (updater_key_exec) and that the release job has the secret.');
+      console.log('::error::sign-helper: TAURI_SIGNING_PRIVATE_KEY did not reach the helper signing step on a tag run. Next step: check that the release job has the secret and passes it to this step.');
       return 1;
     }
     writeUnsigned(ctx);

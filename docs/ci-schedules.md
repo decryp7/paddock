@@ -176,7 +176,7 @@ Taking an app out again is the same line removed.
 
 
 The workflow that rehearsed a tag for the web apps (`tag-rehearsal.yml`, user, 2026-11-20) went with their release workflows (roadmap 1706). The next release path gets
-its own rehearsal; the scripts it can use are still there (`request-tag.mjs --dry-run true`, `rehearse-release.mjs`, `is-tag-run.mjs`).
+its own rehearsal; the scripts it can use are still there (`request-tag.mjs --dry-run true`, `is-tag-run.mjs`).
 On a branch, `./dev ci run-test --rehearsal --os <linux|macos|windows> ...` takes the same release path through the shared steps (`./dev` from
 source, no shared cache) without an installer: run it when a change touches what those steps do on a release.
 

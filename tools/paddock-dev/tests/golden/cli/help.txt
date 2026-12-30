@@ -99,7 +99,6 @@ Commands:
   deny-flags           The extra `cargo deny check` options of this run's kind (user decisions 227 and 569): `--hide-inclusion-graph` always (a log of 35,000 lines slowed the server's last log upload), and every advisory lint as a warning on a branch, trial, train, push to main or the nightly leg, no warning on a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0
   nextest-args         The cargo build flags of every nextest run of a Cargo workspace's tests (its contract's `nextestArgs`, for example `--all-features` in `crates`), on one line for a workflow to splice: CI's test legs and `run-test.yml` take them from here, so a test builds one way everywhere (ER-62, ER-22; `ci_run::contract::nextest_args`). An empty line when no contract names the workspace. Exit 1 with an `::error::` when the contract cannot be read or holds a value that is not one flag word
   old-versions         After a `filter: blob:none` checkout: fetches the older file versions a job reads (the branch's commits on both sides, what the base had where HEAD differs, every version of docs/gates.toml along the base) in one request, and fails with one `::error::` line when one is still missing. The login is `GITEA_TOKEN`, read from the environment only
-  build-env            PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page: appended to $GITHUB_ENV and printed. Never fails
   dev-tool-store       The runner-local store of `./dev`'s own binary on a Linux runner (user decision 109): `publish` keeps the verified tool by its hash in a folder of the `/sccache` volume (the plan job's step; atomic, locked, size-limited, evicted). Never fails the job
   run                  The gate executor (ADR 0038 §1): the commands of one phase of a project's `paddock.ci.json`, one per line, a `cd` holds for the lines after it, each logged with its duration and exit; the port of conformance/ci/run-commands.sh for every project (an app under apps/, or crates, ui, conformance, tools, icons, eslint). `--list` prints the lines and runs nothing
   step                 Runs one command of a CI step (`ci step --name "..." --kind compile -- cargo build`) with its own exit code and output. With DEVKIT_RECORD=1 the launcher also writes down what the step and the programs below it used (docs/runs.toml); without it this only starts the command
@@ -485,15 +484,6 @@ Options:
       --base <BASE>  The ref the job compares with (the dispatch's `base`, else `origin/main`)
       --json         Write exactly one JSON object to standard output (errors included)
   -h, --help         Print help
-
-=== ci build-env
-PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page: appended to $GITHUB_ENV and printed. Never fails
-
-Usage: dev ci build-env [OPTIONS]
-
-Options:
-      --json  Write exactly one JSON object to standard output (errors included)
-  -h, --help  Print help
 
 === ci dev-tool-store
 The runner-local store of `./dev`'s own binary on a Linux runner (user decision 109): `publish` keeps the verified tool by its hash in a folder of the `/sccache` volume (the plan job's step; atomic, locked, size-limited, evicted). Never fails the job

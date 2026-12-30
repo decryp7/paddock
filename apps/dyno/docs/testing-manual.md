@@ -86,13 +86,13 @@ shared folder. Test bundles are never uploaded, tagged or published (ER-15); del
   test VM instead (Git for Windows, Node from `.nvmrc`, rustup with the msvc toolchain, Visual Studio Build Tools with the
   "Desktop development with C++" workload and a Windows SDK, NSIS from Tauri's own download), with the same commands in
   PowerShell and only the throwaway key copied in.
-- `latest.json` for the feed is written by `conformance/release/latest-json.mjs` from the 1.0.1-test installers and their
-  `.sig` files; serve the folder from the host with `python3 -m http.server 8089 --bind <host-only IP> --directory <feed folder>` (the address of the VM network's host side, for example Tart's `192.168.64.1`, never `0.0.0.0`; stop it when the run ends). Share bundles
+- Write `latest.json` for the feed by hand from the 1.0.1-test installers and their `.sig` files (the script that wrote it
+  is gone, roadmap 1706); serve the folder from the host with `python3 -m http.server 8089 --bind <host-only IP> --directory <feed folder>` (the address of the VM network's host side, for example Tart's `192.168.64.1`, never `0.0.0.0`; stop it when the run ends). Share bundles
   into the VM through a read-only folder, not a copy of the repository.
 - The **CI-built signed `<version>`**, the build the tag would ship (the installers of the manual `dyno-release` run with `gates: true` on the commit to be tagged) carries
   the real public key and the public feed baked in, so it cannot read a local feed or accept a test signature. It is used
   for the install rows only (24a, 24b, 24j, 24m, 24k, 24h, 24l); the update rows (24c to 24g) start from `1.0.0-test`, which is built with the
-  same feature flags and sidecars but not checks of the finished bundle, which come back with the bundler of the GPUI apps (roadmap 1706).
+  same feature flags and sidecars but not checks of the finished bundle, which come back with the bundler of the GPUI apps (roadmap 1597).
 
 | # | Steps | Expected |
 | --- | --- | --- |

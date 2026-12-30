@@ -116,7 +116,7 @@ test('every run step of an action names its shell; every script it runs exists; 
 });
 
 test('the scripts the actions run are executable programs of this package', () => {
-  for (const f of ['plan.mjs', 'release-notes.mjs', 'install-test-browser.mjs', 'tauri-bundle.sh']) assert.ok(existsSync(join(PADDOCK, 'conformance/ci', f)), f);
+  for (const f of ['plan.mjs', 'release-notes.mjs', 'install-test-browser.mjs']) assert.ok(existsSync(join(PADDOCK, 'conformance/ci', f)), f);
 });
 
 const workflows = workflowFiles().filter((f) => f.startsWith('app-'));
@@ -2133,7 +2133,7 @@ test('the job order check sees a ./dev call before the restore, a restore with n
   const localEnv = { PADDOCK_DEV_DOWNLOAD: "${{ startsWith(github.ref, 'refs/tags/') && '0' || 'local' }}" };
   const isolation = (n) => (n === 'job-isolation' ? { runs: { steps: [{ run: 'bash "${{ github.action_path }}/../../../dev" ci isolation "$MODE"' }] } } : { runs: { steps: [] } });
   assert.match(toolCacheProblem({ env: localEnv, steps: [{ uses: './.gitea/actions/job-isolation' }, tc] }, {}, isolation), /before the tool cache/, 'job-isolation before the restore');
-  assert.match(toolCacheProblem({ env: localEnv, steps: [{ run: 'bash dev ci build-env' }, tc] }, {}, load), /before the tool cache/, 'dev ci build-env before the restore');
+  assert.match(toolCacheProblem({ env: localEnv, steps: [{ run: 'bash dev ci host-tools' }, tc] }, {}, load), /before the tool cache/, 'dev ci host-tools before the restore');
   assert.match(toolCacheProblem({ env: localEnv, steps: [{ run: 'bash dev ci build-jobs' }, tc] }, {}, load), /before the tool cache/, 'bash dev before the restore');
   assert.match(toolCacheProblem({ env: localEnv, steps: [{ ...tc, if: 'false' }, dev] }, {}, load), /no tool cache in the job/, 'a restore with if: false restores nothing');
   assert.match(toolCacheProblem({ env: localEnv, steps: [dev] }, {}, load), /no tool cache in the job/, 'a local job without any restore');
