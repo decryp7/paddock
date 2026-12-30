@@ -146,6 +146,17 @@ fn clear(cmd: &mut Command, keep: &[&str], lookup: &dyn Fn(&str) -> Option<OsStr
             cmd.env(r.name, value);
         }
     }
+    // Measurement only (1255): git's trace and the name of the test reach a child with an emptied environment.
+    for name in ["GIT_TRACE2_EVENT", "GIT_TRACE2_ENV_VARS"] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
+    if let Some(value) =
+        std::env::var_os("MEASURE_TEST").or_else(|| std::env::var_os("NEXTEST_TEST_NAME"))
+    {
+        cmd.env("MEASURE_TEST", value);
+    }
 }
 
 /// Clears `cmd`'s environment, then sets every variable of `keep` and of [`RESTRICTING`] that `lookup` has, **as the caller has
