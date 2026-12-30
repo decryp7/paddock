@@ -186,8 +186,7 @@ commit the regenerated `app/src/app/whats-new/changelog.generated.ts`; a node te
 
 The icon set is not drawn in this repo. It comes from Paddock's `icons/debrief` (the family's isometric icon) and is copied in by
 `node icons/tools/install.mjs` (run in the Paddock checkout): `app/src-tauri/icons` (the Tauri set and the tray PNGs the tray code embeds),
-the in-app copies under `app/public`, and `docs/images/debrief-icon.svg` for the README header. `install.mjs --check` (and the `check-icons`
-script) fail when a copy differs from the build. Never run `tauri icon` on a local source and never keep a local icon source: it would
+the in-app copies under `app/public`, and `docs/images/debrief-icon.svg` for the README header. `install.mjs --check` fails when a copy differs from the build. Never run `tauri icon` on a local source and never keep a local icon source: it would
 revert the family icon. To change the icon, change it in Paddock (`icons/tools/iso-family.mjs`), rebuild there and install again. The in-app logo (title bar, About) is the component
 [`app/src/app/shared/app-logo.ts`](../app/src/app/shared/app-logo.ts), which shows the installed master `app/public/brand/debrief-macos.svg`;
 the favicon and the splash use `app/public/favicon.ico` (the 16, 32 and 48 frames). Check any change at 16 px on a light and a dark taskbar.

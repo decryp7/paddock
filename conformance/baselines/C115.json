@@ -7,21 +7,6 @@
    "hash": "9298b38440afa974"
   },
   {
-   "file": "apps/debrief/scripts/ci/windows-node-modules.sh",
-   "line": 46,
-   "hash": "00d48c995f4ef0ae"
-  },
-  {
-   "file": "apps/debrief/scripts/ci/windows-node-modules.sh",
-   "line": 50,
-   "hash": "d2bcbb7c4667b303"
-  },
-  {
-   "file": "apps/debrief/scripts/perf/perf-import.sh",
-   "line": 16,
-   "hash": "77b9eed00fd77360"
-  },
-  {
    "file": "conformance/ci/job-tmpdir.sh",
    "line": 147,
    "hash": "88828da3160ea13d"

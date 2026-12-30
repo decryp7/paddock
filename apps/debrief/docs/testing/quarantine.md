@@ -11,7 +11,7 @@ depend on the OS setting, and a plugin-sandbox test mode that works inside anoth
 | Plugin process tests (`debrief-plugin-test` harness, `debrief-plugin-e2e`, `debrief-example-*`, `debrief-store-worker` worker tests) | The plugin child calls macOS `sandbox_init`, which fails when the test run is itself inside another macOS sandbox (an agent shell); the child exits at start | Local runs inside a macOS sandbox only; they pass on Linux and Windows CI | 2027-03-31 |
 | `debrief-plugin-dotnet` `real_runtime` | Needs a real .NET 10 runtime | Machines without it | 2027-03-31 |
 
-Every entry has an `Expires` date (YYYY-MM-DD, at most 6 months out): `scripts/ci/check-quarantine.mjs` fails the build once a date
-has passed, so a quarantine is either fixed or consciously renewed here with a new date.
+Nothing checks the `Expires` dates any more: the script went with the web part (roadmap 1706), and registers have no dates since
+decision 526.
 
 Flaky-by-load tests are not listed: they were fixed (explicit waits, a 60 s CI timeout) rather than quarantined.

@@ -1,7 +1,6 @@
 //! Start-up timings (Paddock rule 16): when the process started, setup finished, the main window was created, its
 //! page started loading and painted, reported ready, loaded the workspace and became interactive. Logged once per
-//! start as one structured "Startup timings" line, readable with the `startup_timings` command, and checked against
-//! budgets by the nightly start-up benchmark (`scripts/ci/startup-bench.mjs`).
+//! start as one structured "Startup timings" line, and readable with the `startup_timings` command.
 //!
 //! The marks are milliseconds since the process start (the first line of [`crate::run`]). The page's marks are sent
 //! as wall-clock times (`performance.timeOrigin + …`), so its first paint counts from when it happened, not from when

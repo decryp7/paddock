@@ -465,13 +465,6 @@ jobs:
         run: node scripts/ci/check-temp-leaks.mjs --dir "$PADDOCK_JOB_TEMP" --socket-dir "$PADDOCK_SOCKET_BASE" --snapshot "$RUNNER_TEMP/temp-leaks.json"
 
       # A since_run rerun narrowed to the failed tests passes their nextest filter (the plan job's rust_test_macos_filter).
-      # The macOS smoke script's own tests: here, on every main run; the smoke job itself went with the installers (roadmap 1706).
-      - name: macOS smoke script tests
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
-        env:
-          ACTIONS_RUNTIME_TOKEN: ''
-        run: node --test scripts/ci/macos-smoke.test.mjs
-
       - name: Tests (workspace)
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
         env:
@@ -658,10 +651,8 @@ jobs:
         env:
           ACTIONS_RUNTIME_TOKEN: ''
         run: |
-          node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs
-          node scripts/ci/check-quarantine.mjs
+          node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/scan-fixtures.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs
           node scripts/ci/scan-fixtures.mjs
-          node scripts/ci/check-icons.mjs
           cd ../.. && scripts/notices.sh debrief --check
 
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

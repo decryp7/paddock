@@ -75,7 +75,7 @@ min_age_hours = 24
 
 [[prefix]]
 name = "icons-"
-owner = "apps/debrief and apps/pitwall scripts/ci/check-icons.test.mjs"
+owner = "apps/pitwall/scripts/ci/check-icons.test.mjs"
 suffix = "mkdtemp"
 max_count = 50
 max_gib = 1

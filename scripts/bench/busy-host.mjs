@@ -1,6 +1,6 @@
 // The shared mechanism for a timing benchmark that has to give a verdict on a busy host (ER-22: one implementation;
 // ER-24: the load average misleads, CPU idle and the work done are what count; ER-33: a measured result on a tag).
-// Used by apps/debrief/scripts/ci/startup-bench.mjs. Pure functions take their readings as arguments so tests inject them;
+// Its one user, Debrief's start-up benchmark, went with the web part (roadmap 1706). Pure functions take their readings as arguments so tests inject them;
 // the readers at the end touch the OS. The rule (user, 2026-11-17): always take the benchmark and record the host load and
 // CPU idle with it; never refuse to measure because the host is busy; fail only on a real regression.
 // (apps/debrief/docs/performance.md, "Start-up benchmark on a busy host", has the measurements.)

@@ -25,3 +25,9 @@ real archives, checksums and a source that stays available.
 ## Consequences
 Bumping Chromium is a deliberate commit (run the script, read the diff). A platform without an entry shows "install Edge,
 Chrome or Chromium instead". The OS web view stays a status only (no renderer is built on it).
+
+## Amendment, 30 December 2026 (roadmap 1706)
+Spotter's own two scripts are deleted; the shared ones do the same work. From the repository root,
+`node conformance/ci/pin-runtime.mjs apps/spotter/crates/spotter-render/src/chromium-manifest.toml --chrome-for-testing` renews the
+pin and `node conformance/ci/install-test-browser.mjs --catalogue <the same file> --dir ~/.cache/spotter-test-browser` fetches the
+browser for the tests. The pin gets a `size` line for each platform then; `Manifest` ignores it.

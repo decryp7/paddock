@@ -222,8 +222,8 @@ A waiver without a reason, or with an `expires` date (waivers carry no dates, us
 
 `pin-runtime.mjs` pins a `paddock-runtime` catalogue (Chromium's `chromium.toml`, FFmpeg's, llama.cpp's): it downloads each
 platform's archive once, measures size and SHA-256 while reading and rewrites `version`, `url`, `size` and `sha256` in place
-(`--version <v>` moves the URLs; `--chrome-for-testing [channel]` takes Chrome for Testing's version and URLs). It replaces
-Spotter's `pin-chromium.mjs`. `install-test-browser.mjs --catalogue <toml>` installs the build such a catalogue pins (it replaces
+(`--version <v>` moves the URLs; `--chrome-for-testing [channel]` takes Chrome for Testing's version and URLs). It pins
+Spotter's list too. `install-test-browser.mjs --catalogue <toml>` installs the build such a catalogue pins (it replaces
 Debrief's `install-test-browser.mjs`; `--pin` and `--rust-source` stay until the apps move to the catalogue).
 
 `plan.mjs` and `install-test-browser.mjs` are what the composite actions in `.gitea/actions/` run (see its README);

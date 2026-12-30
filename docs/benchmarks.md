@@ -28,8 +28,8 @@ they are used.
 5. **Keep the build gentle.** Use `CARGO_BUILD_JOBS=2`, a private `CARGO_TARGET_DIR` per app per worktree, and at most
    one heavy job at a time through the machine's semaphore (ER-24, rule 41). Build before the measuring window, and
    never measure while compiling.
-6. **Measure real memory.** Use physical footprint on macOS (`apps/debrief/scripts/perf/procsample.py`, or
-   `paddock-proc`), PSS on Linux, and the private working set on Windows. Some older harnesses still sample RSS (see
+6. **Measure real memory.** Use physical footprint on macOS
+   (`paddock-proc`), PSS on Linux, and the private working set on Windows. Some older harnesses still sample RSS (see
    Gaps). When a result shows RSS, label it RSS.
 7. **Record the run** with the [results template](#results-template) in the app's `docs/performance.md`, newest first.
    Do this even when the run first appears in an ADR, a research note or a pull request.
@@ -49,7 +49,7 @@ that quotes a result links to the block instead of carrying the only copy.
 - **Machine:** <host, CPU, cores, RAM, OS and version> (for example Mac mini M4 Pro, 14 cores, 64 GB, macOS 27.2)
 - **Load:** 1-minute load <min–max> during the runs; <other jobs running, if any>
 - **Build:** release | debug; allocator; feature flags; library versions (for example libduckdb 1.5.6)
-- **Corpus:** <generator and arguments> (for example `gen_large.py OUT 0.3`), <events, files, bytes>; synthetic
+- **Corpus:** <generator and arguments> (for example `<script> OUT 0.3`), <events, files, bytes>; synthetic
 - **Command:** `<exact command, with every env var>`
 - **Runs:** <n> runs, interleaved A/B | single; what is reported (median, range, p95)
 - **Numbers:**
@@ -79,8 +79,8 @@ that quotes a result links to the block instead of carrying the only copy.
 
 A benchmark that gives a verdict on the shared Mac does not gate on the 1-minute load average (ER-24: it counts OrbStack and
 build threads, and run 8175 was red for starts that were not slowed), and it is never refused for a busy host (user, 2026-11-17).
-The one shared mechanism is `scripts/bench/busy-host.mjs` (tests: `busy-host.test.mjs`); Debrief's `scripts/ci/startup-bench.mjs`
-uses it, results in
+The one shared mechanism is `scripts/bench/busy-host.mjs` (tests: `busy-host.test.mjs`); Debrief's start-up benchmark
+used it until the web part went (roadmap 1706), results in
 [Debrief performance.md](../apps/debrief/docs/performance.md#start-up-benchmark-on-a-busy-host-2026-11-16-and-17-featbench-busy-host).
 
 - It is always taken, and the host CPU idle (`iostat`) and 1-minute load are recorded with every start.
