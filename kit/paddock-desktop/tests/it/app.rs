@@ -204,19 +204,19 @@ fn after_a_crash_the_person_chooses_how_to_go_on(cx: &mut TestAppContext) {
         assert!(page("after-crash", &cx).is_none());
         let record = cx.read(|cx| Program::get(cx).unwrap().dirs.data().join("crash-app.json"));
         assert!(!record.exists(), "the answer settles the fault, not the end of the program");
-        assert_eq!(cx.read(|cx| Program::get(cx).unwrap().life.mode()), mode);
+        assert_eq!(cx.read(|cx| Program::get(cx).unwrap().mode()), mode);
         assert_eq!(main.shows("Kit test (safe mode)"), mode == Mode::Safe);
         // One in safe mode leaves the place to a normal start.
         let beside = begin(&[], home.path()).unwrap();
         assert_eq!(beside.is_some(), mode == Mode::Safe);
         if let Some(beside) = beside {
-            assert_eq!(beside.life.previous_run(), PreviousRun::Clean, "it was settled");
-            beside.life.end();
+            assert_eq!(beside.previous_run(), PreviousRun::Clean, "it was settled");
+            run(&cx, beside).0.quit();
         }
         cx.run_until_parked();
         cx.quit();
         let next = begin(&[], home.path()).unwrap().unwrap();
-        assert_eq!(next.life.previous_run(), PreviousRun::Clean, "{click}");
+        assert_eq!(next.previous_run(), PreviousRun::Clean, "{click}");
     }
 }
 
@@ -269,7 +269,7 @@ fn enter_goes_on_as_usual_after_a_crash(cx: &mut TestAppContext) {
     let (cx, ..) = start_after_a_crash(cx, begin(&[], home.path()).unwrap().unwrap());
     page("after-crash", &cx).unwrap().press("enter");
     assert!(page("main", &cx).is_some());
-    assert_eq!(cx.read(|cx| Program::get(cx).unwrap().life.mode()), Mode::Normal);
+    assert_eq!(cx.read(|cx| Program::get(cx).unwrap().mode()), Mode::Normal);
 }
 
 struct Faulty;
@@ -301,8 +301,11 @@ fn leaves_one_report(fault: impl FnOnce(&TestAppContext)) {
     let written = std::fs::read_to_string(log.active_file().unwrap()).unwrap();
     assert_eq!(written.matches("a planted fault").count(), 1, "{written}");
     let next = begin(&[], home.path()).unwrap().unwrap();
-    let unclean = next.life.report(true).unclean.unwrap();
-    assert!(unclean.crash.is_some() && unclean.offers.safe_mode);
+    assert_eq!(
+        next.asks_after_crash(),
+        Some(true),
+        "the fault is on record, and safe mode may help"
+    );
 }
 
 #[test]
@@ -357,7 +360,7 @@ fn without_a_fault_on_record_and_at_login_nobody_is_asked(cx: &mut TestAppContex
             drop(begin(&[], home.path()).unwrap());
         }
         let program = begin(args, home.path()).unwrap().unwrap();
-        assert_eq!(program.life.previous_run(), PreviousRun::Crashed);
+        assert_eq!(program.previous_run(), PreviousRun::Crashed);
         let (cx, ..) = start_after_a_crash(cx, program);
         assert!(page("after-crash", &cx).is_none() && page("main", &cx).is_some(), "{args:?}");
     }
@@ -393,7 +396,7 @@ fn a_running_program_starts_again_in_safe_mode_and_back(cx: &mut TestAppContext)
     ] {
         let args: Vec<&str> = given.iter().map(String::as_str).collect();
         let (cx, _) = run(cx, begin(&args, home.path()).unwrap().unwrap());
-        assert_eq!(cx.read(|cx| Program::get(cx).unwrap().life.mode()), mode);
+        assert_eq!(cx.read(|cx| Program::get(cx).unwrap().mode()), mode);
         cx.update(|cx| {
             show(cx);
             let again = safe_mode::command(cx).keys("Mod+R");
@@ -528,12 +531,12 @@ fn a_quit_that_hangs_leaves_no_running_marker(cx: &mut TestAppContext) {
             let next = begin(&[], home.path()).unwrap().unwrap();
             if hangs == "running mark" {
                 // Nobody can know why it stayed. The log says so, and the person isn't asked about a crash.
-                assert_eq!(next.life.previous_run(), PreviousRun::Crashed, "{case}");
-                assert!(next.life.report(true).unclean.unwrap().crash.is_none(), "{case}");
+                assert_eq!(next.previous_run(), PreviousRun::Crashed, "{case}");
+                assert_eq!(next.asks_after_crash(), None, "{case}");
                 let (cx, _) = run(&cx, next);
                 assert!(page("after-crash", &cx).is_none(), "{case}");
             } else {
-                assert_eq!(next.life.previous_run(), PreviousRun::Clean, "{case}");
+                assert_eq!(next.previous_run(), PreviousRun::Clean, "{case}");
             }
         }
     }
@@ -616,8 +619,9 @@ fn a_program_that_ended_leaves_the_place_free() {
 fn a_start_with_new_instance_runs_beside_the_first() {
     let home = paddock_testkit::tempdir();
     let first = begin(&[], home.path()).unwrap().unwrap();
-    let other = begin(&["--new-instance"], home.path()).unwrap().unwrap();
-    assert_ne!(first.life.dir(), other.life.dir());
+    let _other = begin(&["--new-instance"], home.path()).unwrap().unwrap();
+    let data = first.dirs.data();
+    assert!(data.join("running.json").exists() && data.join("instances").read_dir().unwrap().count() == 1);
 }
 
 #[gpui::test]
@@ -626,7 +630,7 @@ fn a_program_that_ended_well_is_no_crash_and_frees_the_place(cx: &mut TestAppCon
     let (cx, _) = run(cx, begin(&[], home.path()).unwrap().unwrap());
     cx.quit();
     let next = begin(&[], home.path()).unwrap().unwrap();
-    assert_eq!(next.life.previous_run(), PreviousRun::Clean);
+    assert_eq!(next.previous_run(), PreviousRun::Clean);
 }
 
 #[gpui::test]

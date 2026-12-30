@@ -22,7 +22,7 @@ use gpui::{
 };
 use paddock_env::{AppDirs, AppId};
 use paddock_log::{LogConfig, LogHandle, Logging};
-use paddock_startup::lifecycle::{InstanceScope, Lifecycle, Start};
+use paddock_startup::lifecycle::{InstanceScope, Lifecycle, PreviousRun, Start};
 use paddock_window::launch::{LaunchArgs, existing, parse_args, parse_link, wants_single_instance};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -119,8 +119,9 @@ pub struct Program {
     pub dirs: AppDirs,
     /// What it was started with.
     pub open: Open,
-    /// How the last run ended, and the mark of this one.
-    pub life: Arc<Lifecycle>,
+    /// How the last run ended, and the mark of this one. Nobody else ends it: the mark goes only through [`Program::is_done`], which waits no
+    /// longer than the end of the program may.
+    life: Arc<Lifecycle>,
     /// Its log. Only a program started with [`run`] has one.
     pub log: Option<LogHandle>,
     /// The file that a restart starts, when the system has to be told.
@@ -138,7 +139,17 @@ impl Program {
 
     /// Whether this run is in safe mode. Then it may stand beside a normal one.
     pub fn is_safe(cx: &App) -> bool {
-        Self::get(cx).is_some_and(|p| p.life.mode() == Mode::Safe)
+        Self::get(cx).is_some_and(|p| p.mode() == Mode::Safe)
+    }
+
+    /// The mode of this run.
+    pub fn mode(&self) -> Mode {
+        self.life.mode()
+    }
+
+    /// How the last run ended, as far as it can be known.
+    pub fn previous_run(&self) -> PreviousRun {
+        self.life.previous_run()
     }
 
     /// The run has come to its end: once this is stored, what follows is no crash. When the disk doesn't answer, the mark stays, and the next
@@ -192,7 +203,7 @@ impl Program {
 
     /// Whether the last run stopped because of a fault that is on record, and nobody has said yet how to go on. The value says whether safe mode
     /// may help. A start at login asks nobody: the program goes on as usual.
-    pub(crate) fn asks_after_crash(&self) -> Option<bool> {
+    pub fn asks_after_crash(&self) -> Option<bool> {
         let unclean = self.life.report(true).unclean.filter(|_| !self.open.hidden)?;
         unclean.crash.map(|_| unclean.offers.safe_mode)
     }
@@ -207,7 +218,7 @@ impl Program {
     }
 
     pub(crate) fn go_on_as_usual(self) -> Self {
-        // The kit restores the windows by itself, and a program that keeps a session of its own reads it from `life`.
+        // The kit restores the windows by itself.
         drop(self.life.restore("main"));
         self
     }
