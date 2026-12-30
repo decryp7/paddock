@@ -8,7 +8,7 @@ use gpui::number::Region;
 use gpui::test_support::Page as Window;
 use gpui::theme::{Density, Scheme, Theme};
 use gpui::{App, IntoElement, ParentElement, RenderOnce, TestAppContext, div};
-use paddock_desktop::windows;
+use paddock_desktop::{dialogs, windows};
 
 /// A view made by GPUI's macro.
 #[derive(IntoElement)]
@@ -35,6 +35,25 @@ fn the_sample_changes_its_look(cx: &mut TestAppContext) {
     assert_eq!(look(), (Scheme::Light, Density::Compact));
     main.click("dark");
     assert_eq!(look(), (Scheme::Dark, Density::Compact));
+}
+
+#[gpui::test(iterations = 20)]
+fn the_sample_asks_and_says_what_came_of_it(cx: &mut TestAppContext) {
+    let main = started(cx);
+    let dialog = |button: &str| {
+        main.click("dialogs").click(button);
+        cx.run_until_parked();
+        let dialog = cx
+            .read(|cx| dialogs::blocking(main.window().window_id(), cx))
+            .expect("a dialog is open");
+        Window::new("dialog", dialog, cx)
+    };
+    dialog("rename").type_text("letters.md").press("enter");
+    assert!(main.shows("Renamed notes.md to letters.md"));
+    dialog("delete-file").press("escape");
+    assert!(main.shows("Nothing was deleted"));
+    dialog("delete-file").click("delete");
+    assert!(main.shows("Deleted notes.md"));
 }
 
 #[gpui::test]

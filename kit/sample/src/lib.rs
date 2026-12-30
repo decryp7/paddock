@@ -5,10 +5,13 @@ extern crate paddock_kit as gpui;
 
 mod card;
 mod page;
+mod shell;
 
 pub use page::Page;
+pub use shell::Main;
 
-use gpui::{App, AppContext, Result, WindowOptions};
+use gpui::{App, AppContext, Result};
+use paddock_desktop::frame::window_options;
 use paddock_desktop::windows::{self, Showing};
 
 /// The name in the title of the window.
@@ -23,8 +26,8 @@ pub fn start(cx: &mut App) -> Result<Showing> {
         }
     })
     .detach();
-    Ok(windows::show("main", WindowOptions::default(), cx, |window, cx| {
+    Ok(windows::show("main", window_options(), cx, |window, cx| {
         window.set_window_title(NAME);
-        cx.new(|cx| Page::new(window, cx))
+        cx.new(|cx| Main::new(window, cx))
     }))
 }

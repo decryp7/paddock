@@ -7,7 +7,9 @@ use gpui::AppContext;
 use gpui::test_support::image::RgbaImage;
 use gpui::test_support::pictures::{NotMeasured, Studio, compare, difference, run, storing};
 use gpui::theme::{Accent, Density, Look, Scheme, Shade};
-use paddock_sample::Page;
+use paddock_desktop::dialogs::{Choice, Question, ask, blocking};
+use paddock_desktop::windows;
+use paddock_sample::{Main, Page};
 use std::path::Path;
 
 fn main() {
@@ -15,6 +17,10 @@ fn main() {
         env!("CARGO_PKG_NAME"),
         &[
             ("the_first_page_looks_as_stored", the_first_page_looks_as_stored),
+            (
+                "the_main_window_and_its_dialogs_look_as_stored",
+                the_main_window_and_its_dialogs_look_as_stored,
+            ),
             ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
         ],
     );
@@ -43,11 +49,37 @@ fn the_first_page_looks_as_stored() -> Result<(), NotMeasured> {
             },
         ),
     ];
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pictures");
-    let out = Path::new(env!("CARGO_TARGET_TMPDIR"));
     for (name, look) in looks {
-        compare(&folder, out, name, &first_page(look)?, storing()).check(name)?;
+        is_as_stored(name, &first_page(look)?)?;
     }
+    Ok(())
+}
+
+fn is_as_stored(name: &str, now: &RgbaImage) -> Result<(), NotMeasured> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pictures");
+    compare(&folder, Path::new(env!("CARGO_TARGET_TMPDIR")), name, now, storing()).check(name)
+}
+
+fn the_main_window_and_its_dialogs_look_as_stored() -> Result<(), NotMeasured> {
+    let mut studio = Studio::new(Look::new(Accent::GRAPHITE), gpui::assets::Assets);
+    let main = studio.open(1200.0, 720.0, |window, cx| cx.new(|cx| Main::new(window, cx)));
+    is_as_stored("main-window", &studio.picture(main)?)?;
+    let question = Question {
+        title: "Close the workspace?".into(),
+        message: "Two files have changes that are not saved. Discard them, and they are gone.".into(),
+        choices: vec![
+            Choice::new("save", "Save files"),
+            Choice::new("discard", "Discard changes").destroys(),
+        ],
+    };
+    let answer = studio.update(|cx| ask(main, question, cx));
+    let dialog = studio.update(|cx| blocking(main.window_id(), cx)).unwrap();
+    is_as_stored("dialog", &studio.picture(dialog)?)?;
+    is_as_stored("main-window-waits", &studio.picture(main)?)?;
+    // GPUI ends the test when a view is still held, and lets go of one only at the end of an update.
+    studio.update(|cx| windows::close_window(dialog, cx));
+    assert!(answer.is_ready(), "the dialog is still open");
+    studio.update(|_| drop(answer));
     Ok(())
 }
 

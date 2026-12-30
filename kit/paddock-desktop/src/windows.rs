@@ -201,21 +201,25 @@ fn to_front(window: AnyWindowHandle, cx: &mut App) {
 /// opened and closed keeps one thread. After about 64 no timer runs any more, and the program stands still (measured in the GPUI trial).
 #[cfg(target_os = "macos")]
 fn without_animation(window: &Window) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    // A window in memory has no window of the system.
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return };
-    #[expect(
-        unsafe_code,
-        reason = "the handle is this live window's NSView, and GPUI's windows live on the main thread"
-    )]
-    let view: &objc2_app_kit::NSView = unsafe { handle.ns_view.cast().as_ref() };
-    if let Some(window) = view.window() {
+    if let Some(window) = ns_window(window) {
         window.setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
     }
 }
 
 #[cfg(not(target_os = "macos"))]
 fn without_animation(_: &Window) {}
+
+/// The system's window behind GPUI's. A window in memory has none.
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "the handle is this live window's NSView, and GPUI's windows live on the main thread"
+)]
+pub(crate) fn ns_window(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
+        return None;
+    };
+    let view: &objc2_app_kit::NSView = unsafe { handle.ns_view.cast().as_ref() };
+    view.window()
+}

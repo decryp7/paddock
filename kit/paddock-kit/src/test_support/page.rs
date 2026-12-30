@@ -1,3 +1,4 @@
+use gpui::Window;
 use gpui::{
     AnyWindowHandle, Bounds, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext,
@@ -38,6 +39,13 @@ impl Page {
         self.cx.run_until_parked();
         let mut cx = self.visual();
         cx.update(|w, cx| w.render_frame(cx));
+        // A window in memory doesn't tell GPUI when the program resizes it, as a system does.
+        let size = |w: &mut Window| (w.bounds().size != w.viewport_size()).then(|| w.bounds().size);
+        self.cx.run_until_parked();
+        if let Some(size) = cx.update(|w, _| size(w)) {
+            cx.simulate_resize(size);
+            cx.update(|w, cx| w.render_frame(cx));
+        }
         cx
     }
 

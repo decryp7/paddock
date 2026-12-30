@@ -5415,10 +5415,12 @@ dependencies = [
  "anyhow",
  "futures",
  "log",
+ "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "paddock-dialogs",
  "paddock-kit",
  "raw-window-handle",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

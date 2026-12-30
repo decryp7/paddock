@@ -33,26 +33,32 @@ impl Studio {
 
     /// Does something with the program.
     pub fn update<R>(&mut self, f: impl FnOnce(&mut App) -> R) -> R {
-        let result = self.cx.update(f);
+        // GPUI's own `update` of this context leaves out what the program put off, such as closing a window.
+        let result = self.cx.update(|cx| cx.to_async()).update(f);
         self.cx.run_until_parked();
         result
     }
 
-    /// Opens a window of this size and draws it, two pixels for each unit of length.
-    #[expect(clippy::expect_used, reason = "a test ends at its first fault")]
-    #[expect(clippy::disallowed_methods, reason = "a window in memory, below the crate that opens windows")]
+    /// Opens a window of this size and draws it.
     pub fn shoot<V: Render>(
         &mut self,
         width: f32,
         height: f32,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
     ) -> Result<RgbaImage, NotMeasured> {
-        let next = "run it where GPUI can draw off the screen";
-        match gpui_platform::current_headless_renderer() {
-            Ok(Some(_)) => {}
-            Ok(None) => return Err(NotMeasured::new("GPUI draws no window off the screen on this system", next)),
-            Err(e) => return Err(NotMeasured::new(format!("no graphics driver can draw: {e:#}"), next)),
-        }
+        let window = self.open(width, height, build);
+        self.picture(window)
+    }
+
+    /// Opens a window of this size.
+    #[expect(clippy::expect_used, reason = "a test ends at its first fault")]
+    #[expect(clippy::disallowed_methods, reason = "a window in memory, below the crate that opens windows")]
+    pub fn open<V: Render>(
+        &mut self,
+        width: f32,
+        height: f32,
+        build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    ) -> AnyWindowHandle {
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(height)));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -64,20 +70,28 @@ impl Studio {
         let (window, _) = futures::FutureExt::now_or_never(opening)
             .expect("a window in memory opens at once")
             .expect("the window opens");
-        self.cx.simulate_window_scale_factor_change(window, 2.0);
-        Ok(self.draw(window))
+        window
     }
 
+    /// Draws an open window, two pixels for each unit of length.
     #[expect(clippy::expect_used, reason = "a test ends at its first fault")]
-    fn draw(&mut self, window: AnyWindowHandle) -> RgbaImage {
+    pub fn picture(&mut self, window: AnyWindowHandle) -> Result<RgbaImage, NotMeasured> {
+        let next = "run it where GPUI can draw off the screen";
+        match gpui_platform::current_headless_renderer() {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(NotMeasured::new("GPUI draws no window off the screen on this system", next)),
+            Err(e) => return Err(NotMeasured::new(format!("no graphics driver can draw: {e:#}"), next)),
+        }
         // Sizes that a part learns while it is drawn hold from the next time on.
         for _ in 0..3 {
+            // This also tells GPUI the size of the window. A window in memory doesn't when the program resizes it, as a system does.
+            self.cx.simulate_window_scale_factor_change(window, 2.0);
             self.cx
                 .update_window(window, |_, w, cx| w.render_frame(cx))
                 .expect("the window is open");
             self.cx.run_until_parked();
         }
-        self.cx.capture_screenshot(window).expect("the window is drawn")
+        Ok(self.cx.capture_screenshot(window).expect("the window is drawn"))
     }
 }
 
