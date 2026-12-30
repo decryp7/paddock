@@ -659,7 +659,12 @@ mod tests {
     fn the_log_shown_is_that_of_a_runner_the_service_reports() {
         let latest = status_of(vec![runner("a")]);
         let log = log_file(Some(&latest), "a").unwrap();
-        assert_eq!(log, PathBuf::from("/runners/a").join("logs").join(pitcrew_core::layout::LOG_FILE));
+        assert_eq!(
+            log,
+            PathBuf::from(&latest.runners[0].dir)
+                .join("logs")
+                .join(pitcrew_core::layout::LOG_FILE)
+        );
         for latest in [Some(&latest), None] {
             assert_eq!(log_file(latest, "b").unwrap_err().code, CommandErrorCode::UnknownRunner);
         }

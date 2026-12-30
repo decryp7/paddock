@@ -314,7 +314,8 @@ mod tests {
         // The current program wins: nothing to update.
         std::fs::write(d.join(format!("{DEBRIEF_CLI}{}", std::env::consts::EXE_SUFFIX)), "x").unwrap();
         assert!(!legacy_only(Some(&path), &none));
-        assert_eq!(lookup(Some(Path::new("/d")), Some(&path), &none), Lookup::Found(Path::new("/d")));
+        let found = Path::new("debrief");
+        assert_eq!(lookup(Some(found), Some(&path), &none), Lookup::Found(found));
         assert_ne!(lookup(None, Some(&path), &none), Lookup::NeedsUpdate);
         std::fs::remove_file(d.join(format!("{DEBRIEF_CLI}{}", std::env::consts::EXE_SUFFIX))).unwrap();
         assert_eq!(lookup(None, Some(&path), &none), Lookup::NeedsUpdate);
