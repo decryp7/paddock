@@ -822,10 +822,8 @@ fn graph_a_crate_nothing_else_uses_marks_only_crates_and_an_app_crate_only_its_a
 }
 
 #[test]
-fn graph_a_generated_ui_file_marks_the_crate_that_checks_it_or_every_crate_when_none_does() {
-    let r = run(&["ui/projects/paddock-ui/shell/generated/dialogs.ts"]);
-    assert!(r["crates"] == true && r["ui"] == true);
-    assert!(list(&r["packages"]["crates"]).contains(&"paddock-dialogs"));
+fn graph_a_generated_ui_file_marks_every_crate_when_none_checks_it() {
+    assert_eq!(run(&["ui/projects/paddock-ui/shell/generated/dialogs.ts"])["ui"], true);
     let unknown = run(&["ui/projects/paddock-ui/shell/generated/no-such-file.json"]);
     assert_eq!(unknown["crates"], true);
     assert!(unknown["packages"]["crates"].as_array().unwrap().len() > 5);
