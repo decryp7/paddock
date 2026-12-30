@@ -9,6 +9,7 @@ use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::instance::{Asked, InstanceError};
 use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::menus::{self, Entry, Menu};
+use paddock_desktop::notices::{self, FakeClock, FakeToaster, SharedOsSettings};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::tray::{self, Memory, QUIT_ID, TrayView, item};
 use paddock_desktop::windows::{self, Showing};
@@ -448,13 +449,13 @@ fn a_restart_starts_the_file_that_the_program_came_from(cx: &mut TestAppContext)
     assert_eq!(again.try_recv().unwrap().unwrap().0, Some(image));
 }
 
-/// What holds the end up: the program's last work, or a disk that doesn't answer. The mark goes first when the system ends the program, because
-/// the system may not wait.
+/// What holds the end up: the program's last work, or a disk that doesn't answer. The program ends all the same, and is asked about only where
+/// the person can lose something. The mark goes first when the system ends the program, because the system may not wait.
 #[gpui::test]
 fn a_quit_that_hangs_leaves_no_running_marker(cx: &mut TestAppContext) {
-    let never = |cx: &App| cx.background_spawn(std::future::pending());
-    for hangs in ["last work", "settings", "layout"] {
+    for hangs in ["last work", "settings", "layout", "files", "messages", "running mark"] {
         for by_the_system in [false, true] {
+            let case = format!("{hangs}, by the system: {by_the_system}");
             let home = paddock_testkit::tempdir();
             let program = begin(&[], home.path()).unwrap().unwrap();
             let mark = program.dirs.data().join("running.json");
@@ -463,6 +464,15 @@ fn a_quit_that_hangs_leaves_no_running_marker(cx: &mut TestAppContext) {
             let (cx, _) = run_with(cx, program, move |cx| {
                 layout::start_with(None, cx);
                 settings::start(Arc::new(settings::store::Settings::in_memory()), |_| {}, cx);
+                let messages = notices::Program {
+                    show: Box::new(|_| {}),
+                    actions: vec![],
+                    settings: SharedOsSettings::default(),
+                    list: None,
+                    file: None,
+                    clock: Arc::new(FakeClock::at_wall_ms(0)),
+                };
+                notices::start(messages, Arc::<FakeToaster>::default(), cx);
                 windows::before_end("last work", cx, move |cx| {
                     see.set(Some(there.exists()));
                     windows::LastWork {
@@ -475,40 +485,52 @@ fn a_quit_that_hangs_leaves_no_running_marker(cx: &mut TestAppContext) {
                         if_stays: None,
                     }
                 });
-                match hangs {
-                    "settings" => settings::hold(never(cx), cx),
-                    "layout" => layout::hold(never(cx), cx),
-                    _ => {}
-                }
+                windows::pretend_stuck(hangs, cx);
                 show(cx);
                 Ok(None)
             });
             let main = page("main", &cx).unwrap();
             assert!(mark.exists());
+            // Nothing comes from another thread any more, so the waits take the test's time.
+            cx.executor().forbid_parking();
             if !by_the_system {
                 let ended = Rc::<Cell<bool>>::default();
                 let tell = ended.clone();
                 cx.clone().update(|cx| windows::end(cx, move |_| tell.set(true)));
+                let mut asked = 0;
                 for _ in 0..4 {
                     cx.executor().advance_clock(Duration::from_secs(10));
                     cx.run_until_parked();
                     if let Some(question) = cx.read(|cx| dialogs::blocking(main.window().window_id(), cx)) {
-                        assert_ne!(hangs, "last work");
                         Page::new("question", question, &cx).click("quit");
                         cx.run_until_parked();
+                        asked += 1;
                     }
                 }
-                assert!(ended.get(), "{hangs}");
+                assert_eq!(
+                    asked,
+                    usize::from(["settings", "layout"].contains(&hangs)),
+                    "{case}: so often it asked"
+                );
+                assert!(ended.get(), "{case}");
             }
             cx.quit();
             assert_eq!(
                 seen.get(),
-                Some(!by_the_system),
-                "{hangs}: whether the mark is there while the program works"
+                Some(!by_the_system || hangs == "running mark"),
+                "{case}: whether the mark is there while the program works"
             );
-            assert!(!mark.exists(), "{hangs}");
+            assert_eq!(mark.exists(), hangs == "running mark", "{case}");
             let next = begin(&[], home.path()).unwrap().unwrap();
-            assert_eq!(next.life.previous_run(), PreviousRun::Clean, "{hangs}");
+            if hangs == "running mark" {
+                // Nobody can know why it stayed. The log says so, and the person isn't asked about a crash.
+                assert_eq!(next.life.previous_run(), PreviousRun::Crashed, "{case}");
+                assert!(next.life.report(true).unclean.unwrap().crash.is_none(), "{case}");
+                let (cx, _) = run(&cx, next);
+                assert!(page("after-crash", &cx).is_none(), "{case}");
+            } else {
+                assert_eq!(next.life.previous_run(), PreviousRun::Clean, "{case}");
+            }
         }
     }
 }

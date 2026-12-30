@@ -4,19 +4,157 @@
 //!
 //! The system asks nobody and doesn't wait long. There each step takes what time there is, and what an end that is under way has begun is
 //! waited for and not begun again.
+//!
+//! What waits for the disk goes through [`store`] or [`store_now`]. They take their time from one [`Budget`], so an end is over soon also when
+//! the disk doesn't answer.
 
 use crate::app::Program;
 use crate::windows::Windows;
 use crate::{layout, save, settings, updates};
 use futures::future::{Either, LocalBoxFuture, Shared, join_all, select};
 use futures::{FutureExt, channel::oneshot};
-use gpui::{App, AsyncApp, QuitMode, Result, SharedString, Task};
+use gpui::{App, AppContext, AsyncApp, QuitMode, Result, SharedString, Task};
 use paddock_updater::ExitAction;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// So long the system's end is held up for what is being stored. Windows ends a program after five seconds, whatever it is doing.
 const LITTLE: Duration = Duration::from_secs(2);
+
+/// So long an end waits for the disk, all its steps together, before it asks the person. One that slept needs some seconds.
+const UNTIL_ASKED: Duration = Duration::from_secs(10);
+
+/// What is left of the time in which an end waits for the disk. Work and an install don't count: they have limits of their own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Budget {
+    left: Duration,
+    /// Whether the person can still be asked about what isn't stored. Not when they gave it up, nobody is there, or the system ends the program.
+    asks: bool,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            left: UNTIL_ASKED,
+            asks: true,
+        }
+    }
+}
+
+impl Budget {
+    /// [`LITTLE`] is kept back for all that comes after the question, however long the disk took before.
+    fn give_up() -> Self {
+        Self { left: LITTLE, asks: false }
+    }
+
+    /// Nobody can be asked from here on. The second time it gives nothing more.
+    fn last(self) -> Self {
+        if self.asks { Self::give_up() } else { self }
+    }
+
+    fn spend(&mut self, time: Duration) {
+        self.left = self.left.saturating_sub(time);
+    }
+}
+
+/// Something that is being stored. It goes on by itself. Only [`store`] and [`store_now`] wait for it, and they take a budget.
+pub(crate) struct Stores {
+    what: &'static str,
+    ends: Shared<LocalBoxFuture<'static, ()>>,
+}
+
+impl Stores {
+    /// `what` is for the log.
+    pub(crate) fn new(what: &'static str, ends: impl Future<Output = ()> + 'static, cx: &mut App) -> Self {
+        let ends = if is_stuck(what, cx) {
+            std::future::pending().boxed_local()
+        } else {
+            ends.boxed_local()
+        };
+        Self { what, ends: ends.shared() }
+    }
+
+    /// What `write` does, beside the main thread.
+    pub(crate) fn by(what: &'static str, write: impl FnOnce() + Send + 'static, cx: &mut App) -> Self {
+        if is_stuck(what, cx) {
+            return Self::new(what, std::future::pending(), cx);
+        }
+        let ends = cx.background_spawn(async move { write() });
+        Self::new(what, ends, cx)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn is_stuck(what: &'static str, cx: &mut App) -> bool {
+    ending(cx).stuck.contains(&what)
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn is_stuck(_: &'static str, _: &mut App) -> bool {
+    false
+}
+
+/// From now on this isn't stored any more, as on a disk that doesn't answer: "settings", "layout", "files", "messages" or "running mark".
+#[cfg(any(test, feature = "test-support"))]
+pub fn pretend_stuck(what: &'static str, cx: &mut App) {
+    ending(cx).stuck.push(what);
+}
+
+/// Waits for all of them, as long as the budget lasts. False: the time was over first, and the log names what isn't stored.
+pub(crate) async fn store(all: Vec<Stores>, cx: &mut AsyncApp) -> bool {
+    let (began, over, ends) = cx.update(|cx| {
+        let clock = cx.background_executor().clone();
+        (clock.now(), clock.timer(ending(cx).budget.left), ends(&all, cx))
+    });
+    select(Box::pin(ends), over).await;
+    cx.update(|cx| all_stored(all, began, cx))
+}
+
+/// As [`store`], and holds the program up meanwhile: it goes when this returns, and nobody can be asked.
+pub(crate) fn store_now(all: Vec<Stores>, cx: &mut App) -> bool {
+    let began = cx.background_executor().now();
+    let budget = ending(cx).budget.last();
+    ending(cx).budget = budget;
+    let ends = ends(&all, cx);
+    wait(budget.left, ends, cx);
+    all_stored(all, began, cx)
+}
+
+/// What is worth waiting for. When nobody is asked any more, what was late before would only take the time of what comes after it.
+fn ends(all: &[Stores], cx: &mut App) -> impl Future + use<> {
+    let ending = ending(cx);
+    let worth = |s: &&Stores| ending.budget.asks || !ending.late.contains(&s.what);
+    join_all(all.iter().filter(worth).map(|s| s.ends.clone()).collect::<Vec<_>>())
+}
+
+fn all_stored(all: Vec<Stores>, began: Instant, cx: &mut App) -> bool {
+    let took = cx.background_executor().now().saturating_duration_since(began);
+    ending(cx).budget.spend(took);
+    let late = all.into_iter().filter(|s| s.ends.clone().now_or_never().is_none());
+    let late: Vec<_> = late.map(|s| s.what).collect();
+    if !late.is_empty() {
+        log::error!("not stored after {took:?}, the disk doesn't answer: {}", late.join(", "));
+    }
+    let all_there = late.is_empty();
+    ending(cx).late.extend(late);
+    all_there
+}
+
+/// Whether the person can be asked about what isn't stored.
+pub(crate) fn may_ask(cx: &mut App) -> bool {
+    ending(cx).budget.asks
+}
+
+/// The person wants to end without what isn't stored, or nobody is there who could say so.
+pub(crate) fn give_up(cx: &mut App) {
+    ending(cx).budget = Budget::give_up();
+}
+
+/// The person wants it to be tried again.
+pub(crate) fn again(cx: &mut App) {
+    ending(cx).budget = Budget::default();
+    ending(cx).late.clear();
+}
 
 /// Why the program ends.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -174,6 +312,11 @@ pub(crate) struct Ending {
     installing: Option<Shared<oneshot::Receiver<()>>>,
     work: Vec<Work>,
     watches: bool,
+    budget: Budget,
+    /// What wasn't stored in time in this end.
+    late: Vec<&'static str>,
+    #[cfg(any(test, feature = "test-support"))]
+    stuck: Vec<&'static str>,
 }
 
 fn ending(cx: &mut App) -> &mut Ending {
@@ -240,11 +383,10 @@ pub(crate) fn end_as(way: Way, cx: &mut App, then: impl FnOnce(&mut App) + 'stat
     let runs = cx.spawn(async move |cx| {
         // The installer starts the new version.
         let mut starts_itself = false;
-        let mut given_up = false;
         loop {
             let event = match step {
                 Step::Asks => stays_unless(crate::windows::may_all_close(cx).await),
-                Step::Stores | Step::StoresAfterWork | Step::StoresAfterInstall => stays_unless(stored(&mut given_up, cx).await),
+                Step::Stores | Step::StoresAfterWork | Step::StoresAfterInstall => stays_unless(stored(cx).await),
                 Step::Works => work(cx).await,
                 Step::Installs => {
                     let did = install_beside(way, cx).await;
@@ -278,6 +420,8 @@ fn go(event: Event, way: Way, cx: &mut App) -> Step {
     if event == Event::Quits && step == Step::Asks || step == Step::Runs {
         // What belongs to the end before is no answer for the next one.
         (begun, ending.installing) = (ending.begun.take(), None);
+        ending.budget = Budget::default();
+        ending.late.clear();
     }
     let begun = begun.filter(|_| step == Step::Runs);
     log::info!("the end of the program: {event:?}, so {step:?}");
@@ -296,10 +440,10 @@ fn go(event: Event, way: Way, cx: &mut App) -> Step {
 }
 
 /// Stores what changed and waits for files. False: the person wants to stay.
-async fn stored(given_up: &mut bool, cx: &mut AsyncApp) -> bool {
+async fn stored(cx: &mut AsyncApp) -> bool {
     // A file that is saved notes its folder in the layout, so the layout is last. A new file may have begun by then.
     loop {
-        if !save::may_end(cx).await || !layout::may_end(given_up, cx).await {
+        if !save::may_end(cx).await || !layout::may_end(cx).await {
             return false;
         }
         if !cx.update(save::is_running) {
@@ -376,14 +520,17 @@ async fn work(cx: &mut AsyncApp) -> Event {
 /// Installs the update while the windows go on. `None`: it isn't ready any more.
 async fn install_beside(way: Way, cx: &mut AsyncApp) -> Option<ExitAction> {
     let (done, installed) = oneshot::channel::<()>();
-    let installs = cx.update(|cx| {
+    // An installer may end the program itself, and that is no crash.
+    let done_mark = cx.update(|cx| {
         // The new version is wanted now, and not at some later start.
         if way != Way::Quit && !updates::prepare(cx) {
             return None;
         }
         ending(cx).installing = Some(installed.shared());
-        Some(installer(cx))
+        Some(Program::is_done(cx))
     })?;
+    store(done_mark, cx).await;
+    let installs = cx.update(|cx| updates::installer(cx));
     let did = cx.background_executor().spawn(async move {
         let _done = done;
         installs()
@@ -391,19 +538,13 @@ async fn install_beside(way: Way, cx: &mut AsyncApp) -> Option<ExitAction> {
     Some(did.await)
 }
 
-/// An installer may end the program itself, and that is no crash.
-fn installer(cx: &mut App) -> impl FnOnce() -> ExitAction + Send + use<> {
-    Program::is_done(cx);
-    updates::installer(cx)
-}
-
-/// How long a step may hold up the system's end. `left`: what is left of the time for all steps, where the system doesn't wait. Where it waits,
-/// each step has its own, so that long work takes nothing from what comes after it.
-fn may_take(step: Step, waits: bool, left: Duration, limits: impl Iterator<Item = Duration>) -> Duration {
-    match (step, waits) {
-        (_, false) => left,
-        (Step::Works, true) => limits.max().unwrap_or_default().max(LITTLE),
-        (_, true) => LITTLE,
+/// How long the last work may hold up the system's end. Where the system doesn't wait, storing and work share what is `left`. Where it waits,
+/// work has its own time and takes nothing from what comes after it.
+fn may_work(waits: bool, left: Duration, limits: impl Iterator<Item = Duration>) -> Duration {
+    if waits {
+        limits.max().unwrap_or_default().max(LITTLE)
+    } else {
+        left
     }
 }
 
@@ -421,30 +562,30 @@ fn by_the_system(cx: &mut App) {
     // macOS waits for a program that is ending, and breaks off the log-out when it takes too long.
     let waits = cfg!(target_os = "macos");
     let way = Way::System { waits };
-    let until = cx.background_executor().now() + LITTLE;
     let mut step = go(Event::SystemEnds, way, cx);
     loop {
-        let left = until.saturating_duration_since(cx.background_executor().now());
         let event = match step {
             Step::Asks => {
                 crate::windows::finish_now(cx);
                 Event::Done
             }
             Step::Stores | Step::StoresAfterWork | Step::StoresAfterInstall => {
-                let all = [
-                    settings::settled(cx).boxed_local(),
-                    layout::settled(cx).boxed_local(),
-                    save::written(cx).boxed_local(),
-                ];
-                let ended = wait(may_take(step, waits, left, [].into_iter()), join_all(all), cx);
-                if ended { Event::Done } else { Event::NotAll }
+                let files = save::written(cx);
+                let all = vec![settings::settled(cx), layout::settled(cx), Stores::new("files", files, cx)];
+                if store_now(all, cx) { Event::Done } else { Event::NotAll }
             }
             Step::Works => {
+                let left = ending(cx).budget.last().left;
                 let begun = begin(cx);
-                let limit = may_take(step, waits, left, begun.iter().map(|b| b.limit));
+                let limit = may_work(waits, left, begun.iter().map(|b| b.limit));
                 let ends: Vec<_> = begun.iter().map(|b| b.ends.clone()).collect();
+                let began = cx.background_executor().now();
                 // Each says for itself whether it ended.
                 wait(limit, join_all(ends.clone()), cx);
+                if !waits {
+                    let took = cx.background_executor().now().saturating_duration_since(began);
+                    ending(cx).budget.spend(took);
+                }
                 let ends = ends.into_iter().map(|e| e.now_or_never().unwrap_or(Worked::TooLate));
                 match worked(ends.collect(), cx) {
                     // Nobody can stay now.
@@ -456,7 +597,11 @@ fn by_the_system(cx: &mut App) {
                 match ending(cx).installing.clone() {
                     // Its end is all that counts; the updater notes how it went.
                     Some(installing) => drop(cx.foreground_executor().block_on(installing)),
-                    None => drop(installer(cx)()),
+                    None => {
+                        store_now(Program::is_done(cx), cx);
+                        // The updater notes how it went.
+                        updates::installer(cx)();
+                    }
                 }
                 Event::Done
             }
@@ -558,20 +703,34 @@ mod tests {
     fn long_work_takes_no_time_from_what_comes_after_it() {
         let [none, one, five] = [0, 1, 5].map(Duration::from_secs);
         let table = [
-            // The step, whether the system waits, what is left, the limits of the work, and the time it gets.
-            (Stores, true, one, vec![], LITTLE),
-            (Works, true, one, vec![], LITTLE),
-            (Works, true, one, vec![one], LITTLE),
-            (Works, true, one, vec![one, five], five),
-            (StoresAfterWork, true, none, vec![], LITTLE),
-            (StoresAfterInstall, true, none, vec![], LITTLE),
-            (Stores, false, one, vec![], one),
-            (Works, false, one, vec![five], one),
-            (StoresAfterWork, false, none, vec![], none),
+            // Whether the system waits, what is left, the limits of the work, and the time it gets.
+            (true, one, vec![], LITTLE),
+            (true, one, vec![one], LITTLE),
+            (true, none, vec![one, five], five),
+            (false, one, vec![five], one),
+            (false, none, vec![], none),
         ];
-        for (step, waits, left, limits, gets) in table {
-            assert_eq!(may_take(step, waits, left, limits.into_iter()), gets, "{step:?}, waits: {waits}");
+        for (waits, left, limits, gets) in table {
+            assert_eq!(may_work(waits, left, limits.into_iter()), gets, "waits: {waits}, left: {left:?}");
         }
+    }
+
+    /// The steps share one time, whatever they are. After the question, and when the system ends the program, a little is left for all.
+    #[test]
+    fn all_that_is_stored_shares_one_time() {
+        let of = |left, asks| Budget {
+            left: Duration::from_secs(left),
+            asks,
+        };
+        let mut budget = Budget::default();
+        budget.spend(Duration::from_secs(9));
+        assert_eq!(budget, of(1, true));
+        budget.spend(Duration::from_secs(9));
+        assert_eq!(budget, of(0, true));
+        assert_eq!(budget.last(), of(2, false), "a slow disk leaves the mark its time");
+        let mut budget = Budget::give_up();
+        budget.spend(Duration::from_secs(1));
+        assert_eq!(budget.last(), of(1, false), "the second time it is asked for, no more is left");
     }
 
     /// The log says of each work how it ended.

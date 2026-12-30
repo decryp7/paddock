@@ -370,7 +370,7 @@ fn the_question_when_the_disk_does_not_answer_looks_as_stored() -> Result<(), No
         studio.update(|cx| layout::start_with(None, cx));
         let main = studio.open(1000.0, 640.0, |window, cx| cx.new(|cx| Page::new(window, cx)));
         studio.update(|cx| {
-            layout::hold(cx.background_spawn(std::future::pending()), cx);
+            windows::pretend_stuck("layout", cx);
             windows::end(cx, |_| {});
         });
         let clock = studio.update(|cx| cx.background_executor().clone());

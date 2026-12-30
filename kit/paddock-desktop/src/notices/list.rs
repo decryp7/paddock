@@ -33,9 +33,7 @@ impl List {
         cx.on_app_quit(|list, cx| {
             list.seen_is_read(cx);
             // The file was written before.
-            if let Some(notices) = cx.try_global::<Notices>() {
-                notices.centre.flush();
-            }
+            super::store_now(cx);
             async {}
         })
         .detach();
