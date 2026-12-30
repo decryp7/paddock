@@ -307,6 +307,35 @@ fn a_step_or_a_trigger_in_another_form_is_seen() {
 const PLANNED_IMAGE: &str = "matrix.image && format('{0}/{1}/{2}', matrix.registry, github.repository_owner, matrix.image) || ''";
 const PLANNED_LEGS: &str = "${{ fromJSON(needs.plan.outputs.bundle_legs) }}";
 
+/// Whether `value` is `(inputs.<name> == '<text>' && '<image>' || '<image>')` with two images of our own registry under a numbered version. Either
+/// answer names an image then. The brackets are needed: without them the second image would also be the one of macOS and Windows.
+fn is_choice_of_ours(value: &str) -> bool {
+    let fixed = |text: &str| {
+        let text = text.strip_prefix('\'').and_then(|t| t.strip_suffix('\''));
+        text.filter(|t| !t.is_empty() && !t.contains('\'')).map(str::to_owned)
+    };
+    let ours = |name: &str| {
+        let name = fixed(name).and_then(|n| n.strip_prefix(&crate::write_jobs::our_images()).map(str::to_owned));
+        let Some((name, version)) = name.as_deref().and_then(|n| n.split_once(":v")) else {
+            return false;
+        };
+        let plain = |c: char| c.is_ascii_lowercase() || c == '-';
+        !name.is_empty() && name.chars().all(plain) && !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit())
+    };
+    let asks = |condition: &str| {
+        let Some((input, text)) = condition.split_once(" == ") else {
+            return false;
+        };
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        input.strip_prefix("inputs.").is_some_and(|i| !i.is_empty() && i.chars().all(plain)) && fixed(text).is_some()
+    };
+    let choice = value.strip_prefix('(').and_then(|v| v.strip_suffix(')'));
+    let parts = choice
+        .and_then(|c| c.split_once(" && "))
+        .and_then(|(asked, rest)| Some((asked, rest.split_once(" || ")?)));
+    parts.is_some_and(|(asked, (yes, no))| asks(asked) && ours(yes) && ours(no))
+}
+
 /// The jobs of `text` that may run on our Linux runner without a container of their own. Such a job runs in the runner's own environment: what
 /// an earlier job left there can read its secrets, and what it leaves meets later jobs. `ubuntu-latest` looks like a fresh machine and is none
 /// (run 11149). Every job counts, not only one with a secret: the job that leaves something behind needs none. A job passes when it names a
@@ -333,6 +362,9 @@ fn jobs_without_a_container(file: &str, text: &str) -> Vec<String> {
             .filter(|_| of_a_matrix)
             .and_then(|v| v.strip_suffix(" || ''"))
             .unwrap_or(value);
+        if is_choice_of_ours(value) {
+            return true;
+        }
         match value.strip_prefix("inputs.") {
             Some(input) => {
                 let input = &doc["on"]["workflow_call"]["inputs"][input];
@@ -438,6 +470,31 @@ fn the_control_sees_every_job_that_may_be_linux_without_a_container() {
         format!("{planned}{}", image("'a/b:1'")),
     ] {
         assert_eq!(job(&good), 0, "{good}");
+    }
+    // One image for one workspace and another one for the rest (run-test.yml).
+    let ours = crate::write_jobs::our_images();
+    let choice = |asked: &str, yes: &str, no: &str| format!("{planned}{}", image(&format!("({asked} && {yes} || {no})")));
+    let (asked, four, three) = ("inputs.a == 'b'", format!("'{ours}ci:v4'"), format!("'{ours}ci:v3'"));
+    assert_eq!(job(&choice(asked, &four, &three)), 0, "two fixed images");
+    let nested = format!("({asked} && {four} || {three})");
+    for bad in [
+        choice(asked, &four, "''"),
+        choice(asked, "''", &three),
+        choice(asked, "inputs.image", &three),
+        choice(asked, &four, "inputs.image"),
+        choice(asked, &format!("format('{ours}ci:{{0}}', 'v4')"), &three),
+        choice(asked, &four, &nested),
+        choice(asked, &format!("'{ours}ci:latest'"), &three),
+        choice(asked, &four, &format!("'{ours}ci'")),
+        choice(asked, &four, &format!("'{ours}ci:v'")),
+        choice(asked, &four, "'a/b:v1'"),
+        choice("inputs.a", &four, &three),
+        choice("inputs.a == inputs.b", &four, &three),
+        choice("inputs.a == 'b' || inputs.c == 'd'", &four, &three),
+        // Without its brackets: macOS and Windows would get the second image.
+        format!("{planned}{}", image(&format!("{asked} && {four} || {three}"))),
+    ] {
+        assert_eq!(job(&bad), 1, "{bad}");
     }
     let called = |input: &str| {
         jobs_without_a_container("a.yml", &format!(

@@ -82,7 +82,7 @@ const SAFE_COMMANDS: [&str; 42] = [
 
 /// How the names of our own images start: the server and the owner from their one source. A job's image is the first code that runs beside
 /// its secrets.
-fn our_images() -> String {
+pub fn our_images() -> String {
     let (server, repo) = (paddock_dev::ci_server::REAL, paddock_dev::ci_server::REPO);
     format!("{}/{}/", server.trim_start_matches("https://"), repo.split('/').next().unwrap())
 }
