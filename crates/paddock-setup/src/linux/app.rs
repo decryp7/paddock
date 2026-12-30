@@ -102,6 +102,7 @@ impl Elevator for OnlyWindows {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use paddock_service::Output;

@@ -15,6 +15,7 @@ pub fn runs_from(program: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> Opti
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 

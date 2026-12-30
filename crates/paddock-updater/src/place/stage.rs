@@ -214,10 +214,13 @@ fn bytes_in(at: &Path) -> Option<u64> {
         all = all.saturating_add(if about.is_file() { about.len() } else { 0 });
         Ok(())
     });
-    counted
-        .inspect_err(|why| log::warn!("how much is in {} is not known: {why}", at.display()))
-        .ok()?;
-    Some(all)
+    match counted {
+        Ok(()) => Some(all),
+        Err(why) => {
+            log::warn!("how much is in {} is not known: {why}", at.display());
+            None
+        }
+    }
 }
 
 /// Hears of each [`Step`].

@@ -224,6 +224,7 @@ fn what_is_no_file_of_the_callers_gets_one_and_the_same_answer() {
         new.handed.file = link;
     });
     let second = answer(&|new| {
+        // conformance: not-a-program — a text file of the test
         std::fs::hard_link(&new.handed.file, new.dir.path().join("second")).unwrap();
     });
     let folder = answer(&|new| new.handed.file = new.dir.path().to_path_buf());

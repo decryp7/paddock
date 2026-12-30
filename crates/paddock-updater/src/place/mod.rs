@@ -192,7 +192,7 @@ mod tests {
         let file = dir.path().join("try.AppImage");
         std::fs::write(&file, "old").unwrap();
         let ask = |kind, file: Option<&Path>, with_key| {
-            let program = Path::new("/nowhere/try");
+            let program = &dir.path().join("try");
             let file = file.map(Path::to_path_buf);
             match installer(kind, program, file, &config(with_key), &nobody) {
                 Ok(_) => "installs".to_string(),

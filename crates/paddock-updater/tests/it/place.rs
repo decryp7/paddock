@@ -179,7 +179,8 @@ mod appimage {
             let folder = made.dir.path().join("apps");
             std::fs::create_dir(&folder).unwrap();
             let file = folder.join("try");
-            std::fs::write(&file, "old").unwrap();
+            paddock_testkit::exe::write_program(&file, "old").unwrap();
+            // Rights that nothing gives by itself, so that a copy without them is seen.
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o750)).unwrap();
             There { made, folder, file }
         }

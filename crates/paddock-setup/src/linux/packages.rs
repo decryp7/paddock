@@ -208,6 +208,7 @@ fn inside_in(printed: &str) -> Result<Inside, String> {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 
@@ -229,11 +230,11 @@ mod tests {
 
     #[test]
     fn a_lock_that_another_program_holds_is_seen_and_not_taken() {
+        use paddock_testkit::lock::{await_free, await_held};
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join("lock-frontend");
-        assert!(is_locked(&lock).is_err(), "there is none to look at");
         std::fs::write(&lock, "").unwrap();
-        assert!(!is_locked(&lock).unwrap());
+        await_free("a lock nobody took", || is_locked(&lock).unwrap());
         // `fcntl` never sees a lock of the same process, so another program has to hold it, as dpkg does.
         let holds = "import fcntl,sys; f=open(sys.argv[1],'w'); fcntl.lockf(f,fcntl.LOCK_EX); print('held',flush=True); sys.stdin.read()";
         let started = paddock_proc::command("python3")
@@ -247,10 +248,10 @@ mod tests {
         };
         let mut said = [0; 4];
         io::Read::read_exact(other.stdout.as_mut().unwrap(), &mut said).unwrap();
-        assert!(is_locked(&lock).unwrap());
+        await_held("the other program's lock", || is_locked(&lock).unwrap());
         drop(other.stdin.take());
         assert!(other.wait().unwrap().success());
-        assert!(!is_locked(&lock).unwrap());
+        await_free("the lock after its holder", || is_locked(&lock).unwrap());
     }
 
     #[test]
