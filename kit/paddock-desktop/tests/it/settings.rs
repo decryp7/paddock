@@ -488,7 +488,11 @@ fn what_is_typed_while_a_value_is_stored_stays(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_change_just_before_the_end_is_stored(cx: &mut TestAppContext) {
     let app = App::in_memory(cx);
-    app.cx.update(|cx| drop(settings::change("scan", json!({ "threads": 9 }), cx)));
+    // So many that the last one is there only when somebody waits for it.
+    for threads in (8..=9).cycle().take(100) {
+        app.cx
+            .update(|cx| drop(settings::change("scan", json!({ "threads": threads }), cx)));
+    }
     app.cx.quit();
     assert_eq!(app.settings.values("scan").unwrap().get("threads"), Some(&json!(9)));
     // GPUI ends the test only when nothing waits any more.

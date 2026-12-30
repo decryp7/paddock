@@ -81,7 +81,9 @@ fn it_runs_without_a_window_and_ends_that_join_run_it_once(cx: &mut TestAppConte
     };
     let cx = program(cx, &seen, task, false);
     end(&cx, &seen);
-    end(&cx, &seen);
+    let second = seen.clone();
+    cx.clone().update(|cx| windows::end(cx, move |_| second.note("the second end")));
+    cx.run_until_parked();
     assert_eq!(seen.all(), ["work"]);
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
@@ -248,6 +250,26 @@ fn a_file_saved_during_the_last_work_is_waited_for(cx: &mut TestAppContext) {
     Page::new("failure", said.expect("it is said"), &cx).press("escape");
     cx.run_until_parked();
     assert_eq!(seen.all(), ["end"]);
+}
+
+/// Nobody can answer any more, but what a window does before it closes is done.
+#[gpui::test]
+fn each_window_does_its_last_things_when_the_system_ends_the_program(cx: &mut TestAppContext) {
+    let seen = Seen::default();
+    let cx = program(cx, &seen, |_| Task::ready(Ok(())), false);
+    let asked = seen.clone();
+    cx.clone().update(|cx| {
+        drop(windows::show("main", window_options(), cx, |window, cx| {
+            windows::before_close(window, cx, move |_, cx| {
+                asked.note("the window");
+                Some(cx.spawn(async |_| std::future::pending().await))
+            });
+            cx.new(|_| Main)
+        }));
+    });
+    cx.run_until_parked();
+    cx.quit();
+    assert_eq!(seen.all(), ["the window", "work"]);
 }
 
 /// The person wants to stay after all, and the program can start again what its work has ended.
