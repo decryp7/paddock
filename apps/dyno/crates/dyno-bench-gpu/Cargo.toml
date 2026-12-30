@@ -12,7 +12,7 @@ publish = false
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [[bin]]
-name = "dyno-bench-gpu"
+name = "paddock-dyno-bench-gpu"
 path = "src/main.rs"
 
 [dependencies]

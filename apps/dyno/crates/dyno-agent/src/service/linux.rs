@@ -7,7 +7,7 @@
 //! fake systemd of `paddock_service::fake_systemd` and never touches a real unit (ER-14).
 
 use super::Verbs;
-use dyno_core::edition::{LOGIN, RELEASE};
+use dyno_core::names::{self, LOGIN};
 use paddock_env::Vars;
 use paddock_service::backend::{Systemd, Target};
 use paddock_service::{Manager, Plan, Reason, RepairOutcome, ServiceError, ServiceSpec, Started, System, Timings};
@@ -26,9 +26,9 @@ pub type ManagerFactory = Box<dyn Fn(Timings) -> Result<Manager, String> + Send 
 
 /// What the agent's unit says about Dyno: starting `dyno-agent run`, low priority, a soft memory limit.
 pub fn spec() -> Result<ServiceSpec, String> {
-    ServiceSpec::builder(LOGIN.service, RELEASE.name, LOGIN.unit)
+    ServiceSpec::builder(LOGIN.service, names::SHORT, LOGIN.unit)
         .unit(LOGIN.unit)
-        .display_name("Dyno agent (measures and keeps your computer's history)")
+        .display_name("Paddock Dyno agent (measures and keeps your computer's history)")
         .docs_url("https://dev.decryptology.net/decryp7/dyno")
         .args(["run"])
         .throttle_secs(5)
@@ -63,7 +63,7 @@ pub fn manager(
     let mut probe = system();
     let unit = spec.unit_file_name();
     Ok(
-        Manager::new(RELEASE.name, Box::new(backend), data_dir, LOGIN.service, version, move || {
+        Manager::new(names::NAME, Box::new(backend), data_dir, LOGIN.service, version, move || {
             probe
                 .run("systemctl", &["--user", "is-active", &unit])
                 .is_ok_and(|o| o.stdout.trim() == "active")
@@ -83,7 +83,7 @@ pub fn real_manager(exe: &Path, version: &str, timings: Timings) -> Result<Manag
     manager(
         exe,
         &paddock_env::ProcessVars,
-        crate::paths::Dirs::current(&RELEASE).root(),
+        crate::paths::Dirs::current().root(),
         version,
         &real_system(),
         timings,
@@ -103,7 +103,7 @@ pub fn words(e: &ServiceError) -> String {
             "The agent's unit is switched off ({unit}.service is disabled). Dyno never switches it back on for you: run \
              `systemctl --user enable --now {unit}.service`, or turn Launch at login off and on in Settings after removing it with \
              `{} service uninstall`",
-            RELEASE.agent,
+            names::AGENT,
             unit = LOGIN.unit,
         ),
         other => other.to_string(),

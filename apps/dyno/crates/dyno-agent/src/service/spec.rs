@@ -1,6 +1,6 @@
 //! The text of the service definitions (pure).
 
-use dyno_core::edition::LOGIN;
+use dyno_core::names::LOGIN;
 use std::path::Path;
 
 /// The Windows per-user Run key.
@@ -35,13 +35,6 @@ pub fn launch_agent_plist(exe: &Path, log_dir: &Path) -> String {
     )
 }
 
-/// Whether the output of `reg query ... /v Dyno` shows a value that starts the agent (the 1.0.0 entry that replaced the app's),
-/// not the app.
-pub fn is_agent_run_value(reg_query_output: &str) -> bool {
-    let text = reg_query_output.to_ascii_lowercase();
-    text.contains("dyno-agent") && !text.contains("dyno-app")
-}
-
 /// The Run value: the quoted executable and its `run` argument.
 pub fn windows_run_value(exe: &Path) -> String {
     format!("\"{}\" run", exe.to_string_lossy())
@@ -52,24 +45,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_value_that_starts_the_agent_is_the_stale_entry() {
-        assert!(is_agent_run_value(
-            "    Dyno    REG_SZ    \"C:\\Users\\a\\AppData\\Local\\Dyno\\dyno-agent.exe\" run\r\n"
-        ));
-        assert!(!is_agent_run_value(
-            "    Dyno    REG_SZ    C:\\Users\\a\\AppData\\Local\\Dyno\\dyno-app.exe --hidden"
-        ));
-        assert!(!is_agent_run_value(""));
-    }
-
-    #[test]
     fn plist_names_the_label_the_program_and_keeps_it_alive() {
         let p = launch_agent_plist(
-            Path::new("/Applications/Dyno & Co.app/Contents/MacOS/dyno-agent"),
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+            Path::new("/Applications/Dyno & Co.app/Contents/MacOS/paddock-dyno-agent"),
             Path::new("/Users/me/Library/Logs/Dyno"),
         );
-        assert!(p.contains("<string>net.decryptology.dyno.agent</string>"));
-        assert!(p.contains("/Applications/Dyno &amp; Co.app/Contents/MacOS/dyno-agent"));
+        assert!(p.contains("<string>net.decryptology.paddock.dyno.agent</string>"));
+        assert!(p.contains("/Applications/Dyno &amp; Co.app/Contents/MacOS/paddock-dyno-agent"));
         assert!(p.contains("<key>KeepAlive</key>\n\t<true/>"));
         assert!(p.contains("<key>ThrottleInterval</key>\n\t<integer>10</integer>"));
         assert!(p.contains("/Users/me/Library/Logs/Dyno/agent.log"));
@@ -82,10 +65,12 @@ mod tests {
     /// Checked for both plists: the one `dyno-agent install` writes and the one in the bundle that `SMAppService` registers.
     #[test]
     fn the_launch_agent_is_never_a_background_job() {
-        let bundled_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/src-tauri/macos/net.decryptology.dyno.agent.plist");
+        let bundled_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/src-tauri/macos/net.decryptology.paddock.dyno.agent.plist");
         let bundled = std::fs::read(&bundled_path).unwrap_or_else(|e| panic!("{}: {e}", bundled_path.display()));
         let written = launch_agent_plist(
-            Path::new("/Applications/Dyno.app/Contents/MacOS/dyno-agent"),
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+            Path::new("/Applications/Dyno.app/Contents/MacOS/paddock-dyno-agent"),
             Path::new("/tmp/logs"),
         );
         for (name, bytes) in [("bundled", bundled.as_slice()), ("written", written.as_bytes())] {
@@ -102,8 +87,8 @@ mod tests {
     #[test]
     fn run_value_is_quoted() {
         assert_eq!(
-            windows_run_value(Path::new(r"C:\Program Files\Dyno\dyno-agent.exe")),
-            r#""C:\Program Files\Dyno\dyno-agent.exe" run"#
+            windows_run_value(Path::new(r"C:\Program Files\Paddock Dyno\paddock-dyno-agent.exe")),
+            r#""C:\Program Files\Paddock Dyno\paddock-dyno-agent.exe" run"#
         );
     }
 }

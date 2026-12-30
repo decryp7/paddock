@@ -74,7 +74,7 @@ What the install does about what it can control (rule 55: one implementation, `p
   poisoned `SystemRoot` as an elevated administrator; `ProgramFiles` could not be shown to redirect the install (Windows sets it
   itself and the install still used `C:\Program Files`). The fix takes both from the OS regardless, since only the SystemRoot
   bypass was demonstrated.
-- The macOS helper signature is made under the file name `dyno-helper-<version>-<target triple>`, and the helper requires its own
+- The macOS helper signature is made under the file name `paddock-dyno-helper-<version>-<target triple>`, and the helper requires its own
   version and architecture in the signed trusted comment, so no older family-signed helper passes. The source and signature check
   runs before the helper prepares any folder or writes its configuration.
 

@@ -730,9 +730,8 @@ impl Shared {
         );
         let power_marker = dirs.root().join("keep-awake.active");
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        // The user's own folder, not one moved by `DYNO_DATA_DIR` (tests, development agents): only the user's agent uses this
-        // computer's helper and runs the background checks (ER-14).
-        let edition = dirs.edition();
+        // The user's own folder, not one that somebody named (tests, development agents): only the user's agent uses this computer's
+        // helper and runs the background checks (ER-14).
         let own_folder = dirs.is_users_own();
         let own_tools = dirs.tools();
         let helper_first = own_folder || wiring.is_some();
@@ -846,7 +845,7 @@ impl Shared {
                 settings_limits,
             )),
             power: Arc::new(crate::power::PowerCentre::new(
-                edition.name,
+                dyno_core::names::NAME,
                 power.os,
                 power.events,
                 power.actions,

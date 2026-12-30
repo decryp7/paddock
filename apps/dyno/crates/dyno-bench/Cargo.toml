@@ -12,7 +12,7 @@ publish = false
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [[bin]]
-name = "dyno-bench"
+name = "paddock-dyno-bench"
 path = "src/main.rs"
 
 [dependencies]

@@ -151,15 +151,18 @@ mod tests {
     fn the_install_kind_comes_from_the_folder_never_from_the_user_name() {
         let local = PathBuf::from(r"C:\Users\someone\AppData\Local");
         let kind = |p: &str| exe_kind(Path::new(p), &pf(), Some(&local));
-        assert_eq!(kind(r"C:\Program Files\Dyno\dyno-app.exe"), ExeKind::PerMachine);
-        assert_eq!(kind(r"c:\program files (x86)\Dyno\dyno-app.exe"), ExeKind::PerMachine);
-        assert_eq!(kind(r"C:\Users\someone\AppData\Local\Programs\Dyno\dyno-app.exe"), ExeKind::PerUser);
+        assert_eq!(kind(r"C:\Program Files\Paddock Dyno\paddock-dyno.exe"), ExeKind::PerMachine);
+        assert_eq!(kind(r"c:\program files (x86)\Dyno\paddock-dyno.exe"), ExeKind::PerMachine);
+        assert_eq!(
+            kind(r"C:\Users\someone\AppData\Local\Programs\Dyno\paddock-dyno.exe"),
+            ExeKind::PerUser
+        );
         assert_eq!(
             kind(r"C:\Program Files Extra\x.exe"),
             ExeKind::Other,
             "a longer folder name is not Program Files"
         );
-        assert_eq!(kind(r"D:\build\dyno-app.exe"), ExeKind::Other);
+        assert_eq!(kind(r"D:\build\paddock-dyno.exe"), ExeKind::Other);
         assert_eq!(exe_kind(Path::new("x.exe"), &[], None), ExeKind::Other);
     }
 

@@ -6,21 +6,19 @@
 //! - Linux: the StatusNotifierItem / appindicator id is the tray id, already stable ([`crate::tray::tray_id`]); the host
 //!   decides the order, so there is nothing more to give.
 
+use dyno_core::names;
 use sha2::{Digest, Sha256};
 
-/// The reverse-DNS prefix that makes the names unique to Dyno (the bundle identifier, [`crate::IDENTIFIER`]).
-const NAMESPACE: &str = "net.decryptology.dyno";
-
-/// The macOS autosave name of an item, e.g. `net.decryptology.dyno.menubar.cpu-1`.
+/// The macOS autosave name of an item, e.g. `net.decryptology.paddock.dyno.menubar.cpu-1`.
 pub fn autosave_name(item: &str) -> String {
-    format!("{NAMESPACE}.menubar.{item}")
+    format!("{}.menubar.{item}", names::ID)
 }
 
 /// The Windows GUID of an item: the first 16 bytes of SHA-256 over a Dyno-only name, with the version (8, "custom", RFC 9562:
 /// it is not the SHA-1 of version 5) and the variant bits set so it reads as a GUID. Equal for equal ids, different for different ids, and in Dyno's own
-/// name space so it cannot meet another app's GUID.
+/// name space so it cannot meet another app's GUID, nor that of the installed Dyno: Windows shows one icon for a GUID.
 pub fn guid_for(item: &str) -> u128 {
-    let digest = Sha256::digest(format!("{NAMESPACE}.tray-icon.{item}").as_bytes());
+    let digest = Sha256::digest(format!("{}.tray-icon.{item}", names::ID).as_bytes());
     let mut b = [0u8; 16];
     b.copy_from_slice(&digest[..16]);
     b[6] = (b[6] & 0x0f) | 0x80;
@@ -44,9 +42,9 @@ pub fn restored_keys(autosave_name: &str) -> [String; 1] {
     [appkit_defaults_keys(autosave_name)[0].clone()]
 }
 
-/// Where Dyno keeps its copy of an AppKit key.
+/// Where Dyno keeps its copy of an AppKit key. The defaults are the app's own.
 pub fn saved_key(appkit_key: &str) -> String {
-    format!("{NAMESPACE}.saved.{appkit_key}")
+    format!("saved.{appkit_key}")
 }
 
 /// Whether the `n`th draw of an item (1-based) also saves its AppKit position: the first, then every 30th. Counted, not timed
@@ -80,9 +78,9 @@ mod tests {
     #[test]
     fn the_names_are_fixed_by_the_id_and_never_change() {
         // Pinned values: a change here moves every user's icons, so it must be deliberate (an ADR amendment).
-        assert_eq!(autosave_name("cpu-1"), "net.decryptology.dyno.menubar.cpu-1");
+        assert_eq!(autosave_name("cpu-1"), "net.decryptology.paddock.dyno.menubar.cpu-1");
         assert_eq!(guid_for("cpu-1"), guid_for("cpu-1"));
-        assert_eq!(guid_text(guid_for("cpu-1")), "8f6f7e9f-9bfc-8b3b-bca6-6519140f1430");
+        assert_eq!(guid_text(guid_for("cpu-1")), "a7224beb-5b92-8d53-b992-ed65fa530891");
     }
 
     #[test]
@@ -110,19 +108,22 @@ mod tests {
 
     #[test]
     fn the_appkit_keys_and_their_copies_are_distinct_and_fixed() {
-        let keys = appkit_defaults_keys("net.decryptology.dyno.menubar.cpu-1");
-        assert_eq!(keys[0], "NSStatusItem Preferred Position net.decryptology.dyno.menubar.cpu-1");
-        assert_eq!(keys[1], "NSStatusItem Visible net.decryptology.dyno.menubar.cpu-1");
+        let keys = appkit_defaults_keys("net.decryptology.paddock.dyno.menubar.cpu-1");
+        assert_eq!(
+            keys[0],
+            "NSStatusItem Preferred Position net.decryptology.paddock.dyno.menubar.cpu-1"
+        );
+        assert_eq!(keys[1], "NSStatusItem Visible net.decryptology.paddock.dyno.menubar.cpu-1");
         assert_eq!(
             saved_key(&keys[0]),
-            "net.decryptology.dyno.saved.NSStatusItem Preferred Position net.decryptology.dyno.menubar.cpu-1"
+            "saved.NSStatusItem Preferred Position net.decryptology.paddock.dyno.menubar.cpu-1"
         );
         assert_ne!(saved_key(&keys[0]), saved_key(&keys[1]));
     }
 
     #[test]
     fn only_the_position_is_restored_never_a_hidden_state() {
-        let name = "net.decryptology.dyno.menubar.cpu-1";
+        let name = "net.decryptology.paddock.dyno.menubar.cpu-1";
         assert_eq!(restored_keys(name).to_vec(), [appkit_defaults_keys(name)[0].clone()]);
         assert!(restored_keys(name).iter().all(|k| !k.contains("Visible")));
     }

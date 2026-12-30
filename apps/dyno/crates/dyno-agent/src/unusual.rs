@@ -4,7 +4,7 @@
 
 use crate::agent::{lock, now, Shared};
 use dyno_core::activity::ActivityKind;
-use dyno_core::edition::Edition;
+use dyno_core::names;
 use dyno_core::os::Os;
 use dyno_core::process::ProcessSample;
 use dyno_core::protocol::{AgentError, ErrorCode};
@@ -80,7 +80,7 @@ impl UnusualCentre {
         if processes.is_empty() {
             return;
         }
-        let seen = observed(shared.dirs.edition(), &processes, &shared.network.connection_counts());
+        let seen = observed(&processes, &shared.network.connection_counts());
         let startup = self.startup_entries(shared);
         // Signatures of programs the baseline has not seen, outside the baseline's lock (a check can take seconds), in one call
         // of the shared signature port: never through the details port, whose lock a person's process details wait on (rule 85;
@@ -191,7 +191,7 @@ fn signatures_of(probe: &dyn dyno_core::ports::SignatureProbe, fresh: &[(String,
 
 /// The programs in a process table: one per program, with the most children one process has and the connections of all
 /// its processes.
-pub fn observed(edition: &Edition, processes: &[ProcessSample], connections: &HashMap<u32, u32>) -> Vec<Observed> {
+pub fn observed(processes: &[ProcessSample], connections: &HashMap<u32, u32>) -> Vec<Observed> {
     let mut children: HashMap<u32, u32> = HashMap::new();
     for p in processes {
         if let Some(parent) = p.parent {
@@ -200,7 +200,7 @@ pub fn observed(edition: &Edition, processes: &[ProcessSample], connections: &Ha
     }
     let mut by_key: HashMap<String, Observed> = HashMap::new();
     for p in processes {
-        if edition.is_own_program(&p.name) || p.name.is_empty() {
+        if names::is_own_program(&p.name) || p.name.is_empty() {
             continue;
         }
         let key = program_key(&p.name, p.exe.as_deref());
@@ -269,11 +269,11 @@ mod tests {
             p(2, Some(1), "worker", "/a/worker"),
             p(3, Some(1), "worker", "/a/worker"),
             p(4, Some(2), "leaf", "/a/leaf"),
-            p(5, None, "dyno-agent", "/d/dyno-agent"),
+            p(5, None, "paddock-dyno-agent", "/d/paddock-dyno-agent"),
             p(6, None, "", "/x"),
         ];
         let conns = HashMap::from([(2, 3), (3, 4), (9, 1)]);
-        let seen = observed(&dyno_core::edition::RELEASE, &table, &conns);
+        let seen = observed(&table, &conns);
         let names: Vec<&str> = seen.iter().map(|o| o.name.as_str()).collect();
         assert_eq!(
             names,

@@ -59,15 +59,15 @@ pub mod window;
 pub mod wol_menu;
 
 /// The app's id: its folders and its log target.
-pub const APP_ID: &str = dyno_core::edition::RELEASE.short;
+pub const APP_ID: &str = dyno_core::names::SHORT;
 /// The product name.
-pub const APP_NAME: &str = dyno_core::edition::RELEASE.name;
+pub const APP_NAME: &str = dyno_core::names::NAME;
 /// The app's version: the workspace's.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The commit of this build, when the build said it.
 pub const BUILD_COMMIT: Option<&str> = option_env!("PADDOCK_BUILD_COMMIT");
-/// The identifier that the system knows the app by. The bundle, the login item and a few old files carry it.
-pub const IDENTIFIER: &str = dyno_core::edition::RELEASE.id;
+/// The identifier that the system knows the app by. The bundle and the login item carry it.
+pub const IDENTIFIER: &str = dyno_core::names::ID;
 /// Where the source and the project are.
 pub const HOMEPAGE: &str = "https://dev.decryptology.net/decryp7/paddock";
 /// Where the releases are.
@@ -91,10 +91,11 @@ pub const LEGAL: [(&str, &str, &str); 3] = [
     ("licence-apache", "Apache licence 2.0", include_str!("../../../LICENSE-APACHE")),
 ];
 
-/// The folder with the files that Dyno's window kept, among them the marker of the first run. `None` when the system does not say where.
+/// The window's own data folder, with the marker of the first run. `None` when the system does not say where.
 pub(crate) fn window_data_dir() -> Option<std::path::PathBuf> {
-    match paddock_env::tauri_folders(IDENTIFIER, paddock_env::Os::current(), &paddock_env::ProcessVars) {
-        Ok(folders) => Some(folders.data),
+    let known = dyno_agent::paths::app_id();
+    match paddock_env::AppDirs::for_app(&known) {
+        Ok(folders) => Some(folders.data().to_path_buf()),
         Err(e) => {
             logging::warn(&format!("the window's data folder is not known: {e}"));
             None

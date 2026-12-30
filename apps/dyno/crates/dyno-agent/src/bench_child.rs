@@ -672,7 +672,7 @@ mod tests {
         write_records(
             &file,
             &[UnitRecord {
-                unit: "dyno-bench-1-cpu".into(),
+                unit: "paddock-dyno-bench-1-cpu".into(),
                 invocation_id: mine.into(),
             }],
         )
@@ -681,19 +681,19 @@ mod tests {
         let control = FakeUnits {
             live: vec![
                 unit::LiveUnit {
-                    unit: "dyno-bench-1-cpu".into(),
+                    unit: "paddock-dyno-bench-1-cpu".into(),
                     invocation_id: Some(mine.into()),
                 },
                 unit::LiveUnit {
-                    unit: "dyno-bench-2-cpu".into(),
+                    unit: "paddock-dyno-bench-2-cpu".into(),
                     invocation_id: Some("ffffffffffffffffffffffffffffffff".into()),
                 },
             ],
             stopped: Mutex::new(Vec::new()),
         };
         let d = cleanup_leftovers(&control, &file);
-        assert_eq!(d.stop, vec!["dyno-bench-1-cpu"]);
-        assert_eq!(*control.stopped.lock().unwrap(), vec!["dyno-bench-1-cpu"]);
+        assert_eq!(d.stop, vec!["paddock-dyno-bench-1-cpu"]);
+        assert_eq!(*control.stopped.lock().unwrap(), vec!["paddock-dyno-bench-1-cpu"]);
         assert!(!file.exists(), "the records are forgotten");
         // A damaged file is no records: nothing is stopped.
         std::fs::write(&file, "{broken").unwrap();

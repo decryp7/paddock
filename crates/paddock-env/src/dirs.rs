@@ -6,6 +6,10 @@ use crate::app::AppId;
 use crate::error::{EnvError, Result, io};
 use crate::there::{There, there};
 
+mod part;
+
+pub use part::Part;
+
 /// The operating systems with a folder layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Os {
@@ -80,6 +84,21 @@ pub enum Source {
     Override,
     /// A `portable.flag` file beside the executable: everything under `<id>-data` next to it.
     Portable,
+    /// One folder that somebody named for one program ([`AppDirs::named`]).
+    Named,
+    /// The private folder below the temporary one, because no home folder is known.
+    Fallback,
+}
+
+impl Source {
+    /// Whether somebody chose the folder. Other accounts may be able to write there, so it is checked before it is used; the system's own
+    /// places and our private one need no look.
+    pub fn is_supplied(self) -> bool {
+        match self {
+            Self::Os | Self::Fallback => false,
+            Self::Override | Self::Portable | Self::Named => true,
+        }
+    }
 }
 
 /// The file whose presence beside the executable turns portable mode on.

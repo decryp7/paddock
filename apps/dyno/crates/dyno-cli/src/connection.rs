@@ -1,6 +1,6 @@
 //! Finding and talking to the running agent: the same `agent.json`, token and protocol as the app (ADR 0014).
 
-use dyno_core::edition::RELEASE;
+use dyno_core::names::{self, AGENT_FOLDER};
 use dyno_core::protocol::{LiveDetail, LiveUpdate, Message, Reply, Request, MAX_FRAME, PROTOCOL_VERSION, WIRE_MAJOR};
 use paddock_ipc::{BodyOptions, BodyPeer, Client, FrameLimit, IpcError, ProtocolVersion, Token};
 use serde::Deserialize;
@@ -14,53 +14,35 @@ use std::time::Duration;
 pub struct Env {
     /// The agent's data folder.
     pub data_dir: PathBuf,
-    /// Whether the user named it (`DYNO_DATA_DIR`): only such a folder is checked before `agent.json` is believed (ADR 0092, revised
+    /// Whether somebody chose it ([`paddock_env::Source::is_supplied`]): only such a folder is checked before `agent.json` is believed (ADR 0092, revised
     /// 2026-11-12); the default per-user folder is the OS's protection, and a 0775 folder an older Dyno made under umask 002 is fine.
     pub supplied: bool,
 }
 
 impl Env {
-    /// The folder of the current user, by the same rule as the agent: `DYNO_DATA_DIR`, else `%LOCALAPPDATA%\Dyno`,
-    /// `~/Library/Application Support/Dyno` or `$XDG_DATA_HOME/dyno` (`~/.local/share/dyno`); with no home folder a private
-    /// per-user folder (never a shared fixed path).
+    /// The folder of the current user, by the rule that the agent follows ([`paddock_env::Part`]).
     ///
     /// # Errors
     /// No per-user folder is known and the private fallback is not safe to use; the message says what to fix.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the temp folder is only the base `paddock_env::private_fallback_dir` makes a private per-user folder under; a shared fixed path is never used"
-    )]
     pub fn from_process() -> Result<Env, String> {
-        let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        Env::resolve(&env, &std::env::temp_dir())
+        Env::of(|part| part.current())
     }
 
-    /// The same choice from an injected environment and temp folder (tests).
-    ///
-    /// # Errors
-    /// See [`Env::from_process`].
-    pub fn resolve(env: &dyn Fn(&str) -> Option<PathBuf>, temp: &std::path::Path) -> Result<Env, String> {
-        let supplied = env(RELEASE.data_variable).is_some();
-        let data_dir = match env(RELEASE.data_variable) {
-            Some(d) => d,
-            None => {
-                let found = if cfg!(windows) {
-                    env("LOCALAPPDATA").map(|d| d.join(RELEASE.name))
-                } else if cfg!(target_os = "macos") {
-                    env("HOME").map(|h| h.join("Library").join("Application Support").join(RELEASE.name))
-                } else {
-                    env("XDG_DATA_HOME")
-                        .map(|d| d.join(RELEASE.short))
-                        .or_else(|| env("HOME").map(|h| h.join(".local").join("share").join(RELEASE.short)))
-                };
-                match found {
-                    Some(d) => d,
-                    None => paddock_env::private_fallback_dir(temp, RELEASE.name)
-                        .map_err(|e| format!("no data folder for this user ({e}). Set HOME or DYNO_DATA_DIR to a folder you own"))?,
-                }
-            }
-        };
-        Ok(Env { data_dir, supplied })
+    fn of(look: impl FnOnce(&paddock_env::Part<'_>) -> Result<paddock_env::AppDirs, paddock_env::EnvError>) -> Result<Env, String> {
+        let variable = names::DATA_VARIABLE;
+        let places = paddock_env::AppId::new(names::SHORT, names::NAME)
+            .and_then(|app| {
+                look(&paddock_env::Part {
+                    app: &app,
+                    name: AGENT_FOLDER,
+                    variable,
+                })
+            })
+            .map_err(|e| format!("no data folder for this user ({e}). Set HOME or {variable} to a folder you own"))?;
+        Ok(Env {
+            supplied: places.source().is_supplied(),
+            data_dir: places.data().to_path_buf(),
+        })
     }
 
     /// The discovery file.
@@ -100,8 +82,12 @@ impl Discovery {
         let path = env.discovery();
         if env.supplied {
             // The one check of a named folder, the agent's and the app's (nothing is created by it).
-            paddock_env::private::check_named_folder(&env.data_dir)
-                .map_err(|e| format!("{e}. Run dyno as the account that runs Dyno, or set DYNO_DATA_DIR to a folder you own"))?;
+            paddock_env::private::check_named_folder(&env.data_dir).map_err(|e| {
+                format!(
+                    "{e}. Run dyno as the account that runs Dyno, or set {} to a folder you own",
+                    names::DATA_VARIABLE
+                )
+            })?;
         }
         Ok(Discovery::read_trusted(&path))
     }
@@ -137,7 +123,7 @@ impl Problem {
     /// The sentence shown to the user, saying what to do.
     pub fn message(&self) -> String {
         match self {
-            Problem::NotRunning => "Dyno is not running. Open Dyno, or start its agent with: dyno-agent run".into(),
+            Problem::NotRunning => "Dyno is not running. Open Dyno, or start its agent with: paddock-dyno-agent run".into(),
             Problem::VersionMismatch { agent, ours, agent_build } if agent > ours => format!(
                 "The running Dyno ({agent_build}) speaks a newer protocol ({agent}) than this dyno command ({ours}). Update the dyno command to the same release as Dyno."
             ),
@@ -338,13 +324,13 @@ mod tests {
     #[test]
     fn with_no_home_the_data_folder_is_private_and_never_the_shared_fixed_path() {
         let tmp = paddock_testkit::private_tempdir().unwrap();
-        let none = |_: &str| None;
-        match Env::resolve(&none, tmp.path()) {
+        let none = paddock_env::MapVars::new();
+        match Env::of(|part| part.resolve(&none, None, true, tmp.path())) {
             Ok(env) => {
-                assert_ne!(env.data_dir, tmp.path().join("Dyno"));
+                assert_ne!(env.data_dir, tmp.path().join(names::NAME));
                 assert_eq!(paddock_env::check_own_folder(&env.data_dir, paddock_env::Links::Follow), Ok(()));
             }
-            Err(why) => assert!(cfg!(windows) && why.contains("DYNO_DATA_DIR"), "{why}"),
+            Err(why) => assert!(cfg!(windows) && why.contains(names::DATA_VARIABLE), "{why}"),
         }
     }
 
@@ -374,7 +360,7 @@ mod tests {
                 supplied: true,
             };
             let why = Discovery::read_checked(&foreign).unwrap_err();
-            assert!(why.contains("not by this account") && why.contains("DYNO_DATA_DIR"), "{why}");
+            assert!(why.contains("not by this account") && why.contains(names::DATA_VARIABLE), "{why}");
             assert!(matches!(IpcAgent::connect(&foreign), Err(Problem::Failed(_))));
         }
     }
@@ -402,21 +388,26 @@ mod tests {
             .pid,
             7
         );
-        // The same folder named with DYNO_DATA_DIR is refused, with the next step.
+        // The same folder named with the variable is refused, with the next step.
         let why = Discovery::read_checked(&Env {
             data_dir: dir,
             supplied: true,
         })
         .unwrap_err();
-        assert!(why.contains("DYNO_DATA_DIR"), "{why}");
+        assert!(why.contains(names::DATA_VARIABLE), "{why}");
     }
 
     #[test]
-    fn a_data_folder_override_wins() {
-        // Not set here (tests never set process-wide variables): the default is a folder named Dyno or dyno.
-        let env = Env::from_process().unwrap();
-        let name = env.data_dir.file_name().unwrap().to_string_lossy().to_lowercase();
-        assert!(name == "dyno" || std::env::var_os("DYNO_DATA_DIR").is_some());
+    fn the_command_looks_where_the_agent_writes() {
+        // The folder below the app's, and the one that the variable names without anything added.
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        let of = |vars: paddock_env::MapVars| Env::of(|part| part.resolve(&vars, None, true, std::path::Path::new("/none"))).unwrap();
+        let home = || paddock_env::MapVars::new().with("HOME", "/u").with("USERPROFILE", "C:\\u");
+        let env = of(home());
+        assert!(env.data_dir.ends_with(AGENT_FOLDER) && !env.supplied, "{env:?}");
+        let named = of(home().with(names::DATA_VARIABLE, "/named"));
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        assert!(named.data_dir == std::path::Path::new("/named") && named.supplied);
         assert!(env.discovery().ends_with("agent.json"));
     }
 }

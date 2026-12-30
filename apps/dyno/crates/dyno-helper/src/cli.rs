@@ -8,8 +8,8 @@
 //!   than this program, install this program in its place, keeping the recorded owner, the policy, the data and whether it is switched on.
 //! - `uninstall`: removes the helper (elevated, for when the daemon cannot be asked).
 
-use dyno_core::edition::HELPER;
 use dyno_core::helper_wire::HelperUser;
+use dyno_core::names::HELPER;
 use dyno_helper_service::{LEAVE_FLAG, OWNER_FLAG, TURN_ON_FLAG};
 use paddock_service::Switch;
 
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn anything_else_is_a_usage_error_that_says_how_to_call_it() {
-        assert!(parse(&args(&[])).unwrap_err().contains("usage: dyno-helper"));
+        assert!(parse(&args(&[])).unwrap_err().contains("usage: paddock-dyno-helper"));
         for bad in [
             vec![],
             vec!["serve", "now"],

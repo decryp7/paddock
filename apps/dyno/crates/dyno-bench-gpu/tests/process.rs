@@ -10,7 +10,7 @@ use paddock_testkit::TestCommand;
 // The runner under test, started on purpose (the family's process helpers are for the agent, not for this test).
 #[allow(clippy::disallowed_methods)]
 fn bin() -> TestCommand {
-    TestCommand::new(env!("CARGO_BIN_EXE_dyno-bench-gpu"))
+    TestCommand::new(env!("CARGO_BIN_EXE_paddock-dyno-bench-gpu"))
 }
 
 #[test]

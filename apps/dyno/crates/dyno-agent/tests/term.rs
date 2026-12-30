@@ -1,5 +1,5 @@
 //! TERM ends the real `dyno-agent` (macOS sends it at logout and shutdown, launchd at unload). The first VM run found an agent
-//! that ignored it and needed KILL. These tests start the real binary on a temporary data folder (`DYNO_DATA_DIR`), send TERM and
+//! that ignored it and needed KILL. These tests start the real binary on a temporary data folder (`PADDOCK_DYNO_DATA_DIR`), send TERM and
 //! wait for it to exit; the wait is the family hang guard of 40 s, which only keeps a broken agent from hanging the test.
 
 #![cfg(unix)]
@@ -73,9 +73,9 @@ fn start(dir: &std::path::Path) -> Agent {
     // Its standard error goes to a file beside the data folder, one per agent, for `evidence` (the line a forced end writes).
     let stderr = std::fs::File::create(stderr_file(dir, &format!("{}", next_agent()))).expect("the stderr file");
     Agent(Some(
-        TestCommand::new(env!("CARGO_BIN_EXE_dyno-agent"))
+        TestCommand::new(env!("CARGO_BIN_EXE_paddock-dyno-agent"))
             .arg("run")
-            .env("DYNO_DATA_DIR", dir)
+            .env(dyno_core::names::DATA_VARIABLE, dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(stderr)
@@ -298,7 +298,7 @@ fn a_refused_second_agent_logs_why_who_holds_the_folder_and_exit_code_3() {
     assert!(refused["Reason"].is_string() && refused["ParentName"].is_string(), "{refused}");
 }
 
-/// ER-14: an agent on a data folder of its own (`DYNO_DATA_DIR`, as every test and development agent runs) never talks to this
+/// ER-14: an agent on a data folder of its own (`PADDOCK_DYNO_DATA_DIR`, as every test and development agent runs) never talks to this
 /// computer's helper. The installed helper reads with `powermetrics` and sets and cancels the OS's scheduled wakes: a test agent
 /// that reached it read the real machine, made its own stop wait out those calls (CI job 33005) and, on start, cancelled every
 /// Dyno wake its fresh folder did not own.

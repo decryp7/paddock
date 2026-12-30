@@ -116,7 +116,7 @@ impl dyno_core::wol::WolClock for RealClock {
 impl WolPorts {
     /// This machine's own adapters. Only the real wiring of each OS uses it, and a test only builds it (the no-fake test of each OS
     /// does): building it is inert, the stores are handles, and no test calls a port (ER-14).
-    pub fn os(edition: &dyno_core::edition::Edition, secrets_dir: &std::path::Path) -> WolPorts {
+    pub fn os(secrets_dir: &std::path::Path) -> WolPorts {
         let runner = || -> Box<dyn ToolRunner> { Box::new(SystemRunner) };
         WolPorts {
             udp: Arc::new(OsUdp),
@@ -124,7 +124,7 @@ impl WolPorts {
             neighbours: Arc::new(OsNeighbours::new(runner())),
             prober: Arc::new(OsProber::new(runner())),
             readiness: Arc::new(OsReadiness::new(runner())),
-            secrets: os_store(edition.name, secrets_dir),
+            secrets: os_store(dyno_core::names::NAME, secrets_dir),
             clock: Arc::new(RealClock::new()),
             wake_timer: real_wake_timer(),
         }

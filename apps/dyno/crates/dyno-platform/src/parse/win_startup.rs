@@ -649,7 +649,7 @@ mod tests {
     #[test]
     fn hkcu_values_seen_through_both_views_are_one_entry() {
         let mut r = quiet();
-        let same = vec![s("Dyno", "\"C:\\Dyno\\dyno-agent.exe\"")];
+        let same = vec![s("Dyno", "\"C:\\Dyno\\paddock-dyno-agent.exe\"")];
         r.registry.insert(HKCU_RUN, key(same.clone()));
         r.registry.insert(HKCU_RUN32, key(same));
         let a = assemble(&r, &env);

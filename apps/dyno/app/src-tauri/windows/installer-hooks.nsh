@@ -12,7 +12,7 @@
 ; Graceful first where Dyno has a way: the agent of the account running the installer is asked to stop (it flushes its history)
 ; before the include ends every user's programs by handle. Other users' agents have no such door across sessions and are
 ; ended by handle; they survive that (windows/per-machine.json, "survivesForcedEnd").
-; Two limits, both accepted: `dyno-agent stop` runs with no timeout of its own here (a wedged agent would hold the installer
+; Two limits, both accepted: `paddock-dyno-agent stop` runs with no timeout of its own here (a wedged agent would hold the installer
 ; until the installer is closed by hand; the agent's stop is a local request that answers at once or fails), and when a standard
 ; user types an administrator's credentials, this elevated process belongs to the administrator, so the agent it reaches is the
 ; administrator's, not the one of the user at the keyboard; that one, like everyone else's, is ended by handle in stop-all.
@@ -24,13 +24,13 @@ Var DynoDirOk
 !macro _DYNO_GRACEFUL_STOP
   !ifdef __UNINSTALL__
     ${If} $DynoDirOk == 1
-      IfFileExists "$INSTDIR\dyno-agent.exe" 0 +3
-        nsExec::ExecToLog '"$INSTDIR\dyno-agent.exe" stop'
+      IfFileExists "$INSTDIR\paddock-dyno-agent.exe" 0 +3
+        nsExec::ExecToLog '"$INSTDIR\paddock-dyno-agent.exe" stop'
         Pop $0
     ${EndIf}
   !else
-    IfFileExists "$INSTDIR\dyno-agent.exe" 0 +3
-      nsExec::ExecToLog '"$INSTDIR\dyno-agent.exe" stop'
+    IfFileExists "$INSTDIR\paddock-dyno-agent.exe" 0 +3
+      nsExec::ExecToLog '"$INSTDIR\paddock-dyno-agent.exe" stop'
       Pop $0
   !endif
 !macroend
@@ -43,20 +43,20 @@ Var DynoDirOk
   !insertmacro PADDOCK_STOP_ALL
 !macroend
 
-; H1 (Dyno ADR 0027 amendment): an update refreshes the protected helper, under three conditions. (1) Only when the DynoHelper
+; H1 (Dyno ADR 0027 amendment): an update refreshes the protected helper, under three conditions. (1) Only when the PaddockDynoHelper
 ; service is installed: `refresh` does nothing when the helper is not installed or is current, so a fresh install never turns the
 ; helper on. (2) It runs from the newly installed copy in $INSTDIR, keeping the recorded owner, the policy file and the data.
 ; (3) A failure never fails the install: it is printed here and the helper's own audit log has the reason; Settings then shows
 ; "Outdated" with "Update the helper". POSTINSTALL runs before .onInstSuccess starts Dyno again, so the restarted app finds the
 ; refreshed helper serving.
 !macro _DYNO_REFRESH_HELPER
-  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\DynoHelper" "ImagePath"
+  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\PaddockDynoHelper" "ImagePath"
   ${If} $0 != ""
-    DetailPrint "dyno-helper refresh"
+    DetailPrint "paddock-dyno-helper refresh"
     ; Two minutes at most: a hung refresh must not hold the update. "timeout" is what nsExec answers when the time runs out.
-    nsExec::ExecToLog /TIMEOUT=120000 '"$INSTDIR\dyno-helper.exe" refresh'
+    nsExec::ExecToLog /TIMEOUT=120000 '"$INSTDIR\paddock-dyno-helper.exe" refresh'
     Pop $0
-    DetailPrint "dyno-helper refresh: exit code $0"
+    DetailPrint "paddock-dyno-helper refresh: exit code $0"
     ${If} $0 != 0
       DetailPrint "NOTE the helper was not refreshed (code $0); Settings > Dyno > Administrator readings offers Update the helper"
       ; And in setup.log, where the rest of an update's story is (the helper's own reason is in its audit log).
@@ -64,7 +64,7 @@ Var DynoDirOk
       FileOpen $R6 "$INSTDIR\updates\setup.log" a
       ${IfNot} ${Errors}
         FileSeek $R6 0 END
-        FileWrite $R6 "NOTE dyno-helper refresh did not finish (code $0); the helper keeps its older version$\r$\n"
+        FileWrite $R6 "NOTE paddock-dyno-helper refresh did not finish (code $0); the helper keeps its older version$\r$\n"
         FileClose $R6
       ${EndIf}
     ${EndIf}
@@ -95,21 +95,21 @@ Var DynoDirOk
   ; With paddock-setup.exe missing from a folder the include trusts, no program of the folder is run (check-dir cannot be asked), so
   ; the service is removed with sc.exe from System32 and the user is told what is left (the helper's folder and data stay).
   ${If} $UpdateMode <> 1
-    ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\DynoHelper" "ImagePath"
+    ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\PaddockDynoHelper" "ImagePath"
     ${If} $0 != ""
       ${If} $DynoDirOk == 1
-        nsExec::ExecToLog '"$INSTDIR\dyno-helper.exe" uninstall'
+        nsExec::ExecToLog '"$INSTDIR\paddock-dyno-helper.exe" uninstall'
         Pop $0
-        DetailPrint "dyno-helper uninstall: exit code $0"
+        DetailPrint "paddock-dyno-helper uninstall: exit code $0"
       ${ElseIf} $PaddockTrusted == 1
       ${AndIf} $PaddockHaveSetup == 0
-        nsExec::ExecToLog '"$SYSDIR\sc.exe" stop DynoHelper'
+        nsExec::ExecToLog '"$SYSDIR\sc.exe" stop PaddockDynoHelper'
         Pop $0
-        nsExec::ExecToLog '"$SYSDIR\sc.exe" delete DynoHelper'
+        nsExec::ExecToLog '"$SYSDIR\sc.exe" delete PaddockDynoHelper'
         Pop $0
-        DetailPrint "NOTE paddock-setup.exe is missing: the DynoHelper service was removed with sc.exe (delete: exit code $0)"
+        DetailPrint "NOTE paddock-setup.exe is missing: the PaddockDynoHelper service was removed with sc.exe (delete: exit code $0)"
         ${IfNot} ${Silent}
-          MessageBox MB_ICONINFORMATION|MB_OK "The Dyno helper service was removed without the installer's checking tool (it was missing). Its folder, Dyno Helper in Program Files, and its data were not removed; delete them by hand if you do not need them."
+          MessageBox MB_ICONINFORMATION|MB_OK "The Dyno helper service was removed without the installer's checking tool (it was missing). Its folder, Paddock Dyno Helper in Program Files, and its data were not removed; delete them by hand if you do not need them."
         ${EndIf}
       ${EndIf}
     ${EndIf}

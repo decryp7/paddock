@@ -199,7 +199,8 @@ fn the_process_launcher_gives_the_agent_the_session_and_no_credential() {
 
 #[test]
 fn the_launchd_launcher_keeps_the_launcher_contract() {
-    let exe = std::path::PathBuf::from("/Applications/Dyno.app/Contents/MacOS/dyno-agent");
+    // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+    let exe = std::path::PathBuf::from("/Applications/Dyno.app/Contents/MacOS/paddock-dyno-agent");
     let fake = launchd::fake::Launchd::new();
     contract_one_agent_then_quit(&fake.launcher(exe.clone()), &|| fake.bootstraps() as usize);
     let fake = launchd::fake::Launchd::new();
@@ -256,8 +257,12 @@ fn an_older_agent_that_cannot_read_the_tray_level_gets_the_summary() {
 #[test]
 fn the_agent_program_is_next_to_the_app_or_overridden() {
     let dir = paddock_testkit::private_tempdir().unwrap();
-    let app = dir.path().join("dyno-app");
-    let name = if cfg!(windows) { "dyno-agent.exe" } else { "dyno-agent" };
+    let app = dir.path().join("paddock-dyno");
+    let name = if cfg!(windows) {
+        "paddock-dyno-agent.exe"
+    } else {
+        "paddock-dyno-agent"
+    };
     assert!(agent_exe(&app, None).unwrap_err().contains("missing"));
     std::fs::write(dir.path().join(name), b"").unwrap();
     assert!(agent_exe(&app, None).is_err(), "the build's empty placeholder is not a program");
@@ -1729,7 +1734,7 @@ fn an_agent_of_another_build_of_the_same_version_is_asked_to_exit_and_the_new_on
 fn the_wanted_key_follows_a_replaced_agent_file_and_keeps_the_last_answer_when_it_cannot_be_read() {
     use dyno_agent::build_id::build_key;
     let dir = paddock_testkit::private_tempdir().unwrap();
-    let path = dir.path().join("dyno-agent");
+    let path = dir.path().join("paddock-dyno-agent");
     std::fs::write(&path, b"build one").unwrap();
     let there = std::sync::Arc::new(AtomicBool::new(true));
     let (p, ok) = (path.clone(), there.clone());
@@ -1743,7 +1748,7 @@ fn the_wanted_key_follows_a_replaced_agent_file_and_keeps_the_last_answer_when_i
     let one = source();
     assert_eq!(one, build_key("1.1.0", &dyno_agent::build_id::file_build_id(&path).unwrap()));
     assert_eq!(source(), one, "an unchanged file keeps its answer");
-    let next = dir.path().join("dyno-agent.new");
+    let next = dir.path().join("paddock-dyno-agent.new");
     std::fs::write(&next, b"build two!").unwrap();
     std::fs::rename(&next, &path).unwrap();
     let two = source();

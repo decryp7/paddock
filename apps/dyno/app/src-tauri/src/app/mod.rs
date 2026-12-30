@@ -12,7 +12,7 @@ use crate::shell::NoPixels;
 use crate::window::Main;
 use crate::{quit, CHANGELOG, LEGAL, VERSION};
 use dyno_agent::paths::Dirs;
-use dyno_core::edition::Edition;
+use dyno_core::names;
 use dyno_core::protocol::{Reply, Request};
 use futures::FutureExt;
 use gpui::theme::{Accent, Look};
@@ -34,11 +34,11 @@ use std::time::Duration;
 /// So long the end waits for the agent.
 const END: Duration = Duration::from_secs(10);
 
-/// What the kit has to know about this Dyno. It never updates itself yet.
-fn spec(edition: &'static Edition) -> Spec {
+/// What the kit has to know about Dyno. It never updates itself yet.
+fn spec() -> Spec {
     Spec {
-        id: edition.short,
-        name: edition.name,
+        id: names::SHORT,
+        name: names::NAME,
         version: VERSION,
         accent: Accent::MAGENTA,
         schemes: &[],
@@ -46,7 +46,8 @@ fn spec(edition: &'static Edition) -> Spec {
     }
 }
 
-/// The names of today's Dyno. Under one of them this program would take that one's settings, its agent and its start at login.
+/// The names of the Dyno that was installed before. Under one of them this program would take that one's settings, its agent and its
+/// start at login.
 const TODAYS: [&str; 5] = [
     "Dyno",
     "net.decryptology.dyno",
@@ -55,14 +56,15 @@ const TODAYS: [&str; 5] = [
     "net.decryptology.dyno.agent",
 ];
 
-/// Whether this edition stands apart from today's Dyno.
+/// What this Dyno's folders, its agent and its start at login are found by.
+const MINE: [&str; 5] = [names::NAME, names::ID, names::SHORT, names::AGENT_JOB, names::LOGIN.service];
+
+/// Whether a program with the names `mine` stands apart from the Dyno that was installed before.
 ///
 /// # Errors
 /// It has one of its names, in words for the person.
-fn stands_apart(edition: &Edition) -> std::result::Result<(), String> {
-    let mine = [edition.name, edition.id, edition.short, edition.agent_job];
-    let mut mine = mine.into_iter().chain(edition.login.map(|login| login.service));
-    match mine.find(|name| TODAYS.contains(name)) {
+fn stands_apart(mine: &[&str]) -> std::result::Result<(), String> {
+    match mine.iter().find(|name| TODAYS.contains(name)) {
         None => Ok(()),
         Some(name) => Err(format!(
             "This new Dyno can't start yet: it still has the name \"{name}\" of the Dyno that you use today, and would change its settings \
@@ -72,18 +74,17 @@ fn stands_apart(edition: &Edition) -> std::result::Result<(), String> {
 }
 
 /// Runs Dyno until it ends.
-pub fn run(edition: &'static Edition) -> ExitCode {
-    // Before everything else: not even the self-test runs under a name of today's Dyno.
-    if let Err(why) = stands_apart(edition) {
-        return refuse(spec(edition), why);
+pub fn run() -> ExitCode {
+    // Before everything else: not even the self-test runs under a name of the installed Dyno.
+    if let Err(why) = stands_apart(&MINE) {
+        return refuse(spec(), why);
     }
-    paddock_proc::guardian::run_if_requested();
     let first = std::env::args_os().nth(1);
     // The self-test checks the program and touches no folder.
     if first.is_some_and(|a| a == paddock_proc::self_test::FLAG) {
-        return run_windows(edition);
+        return run_windows();
     }
-    begin(&Dirs::current(edition), || run_windows(edition), |why| refuse(spec(edition), why))
+    begin(&Dirs::current(), run_windows, |why| refuse(spec(), why))
 }
 
 /// The data folder is asked first: in one that is refused nothing is read, written or started.
@@ -94,14 +95,14 @@ fn begin(dirs: &Dirs, windows: impl FnOnce() -> ExitCode, refuse: impl FnOnce(St
     }
 }
 
-fn run_windows(edition: &'static Edition) -> ExitCode {
+fn run_windows() -> ExitCode {
     let start = move |cx: &mut App| {
-        let toaster = Arc::new(notices::Native::new(edition.id, edition.name, cx));
-        let parts = |bridge, hub, jobs| Parts::installed(Dirs::current(edition), bridge, Arc::new(NoPixels), hub, jobs);
+        let toaster = Arc::new(notices::Native::new(names::ID, names::NAME, cx));
+        let parts = |bridge, hub, jobs| Parts::installed(Dirs::current(), bridge, Arc::new(NoPixels), hub, jobs);
         // Without a tray nobody would find a Dyno that starts hidden, so the window always shows.
-        self::start(edition, parts, toaster, cx).map(Some)
+        self::start(parts, toaster, cx).map(Some)
     };
-    app::run(spec(edition), gpui::assets::Assets, start, |_, cx| drop(show(cx)))
+    app::run(spec(), gpui::assets::Assets, start, |_, cx| drop(show(cx)))
 }
 
 /// Says why Dyno did not start, in a window where one can open.
@@ -134,7 +135,6 @@ impl Global for Dyno {}
 /// # Errors
 /// The data folder is refused, or a part of the kit or the link did not start.
 pub(crate) fn start(
-    edition: &'static Edition,
     parts: impl FnOnce(Arc<dyn Front>, Hub, Arc<paddock_jobs::JobRegistry>) -> Parts,
     toaster: Arc<dyn Toaster>,
     cx: &mut App,
@@ -142,8 +142,8 @@ pub(crate) fn start(
     gpui::init(Look::new(Accent::MAGENTA), cx)?;
     start_settings(cx)?;
     layout::start(cx);
-    menus(edition, cx)?;
-    start_about(edition, cx)?;
+    menus(cx)?;
+    start_about(cx)?;
     let hub = Hub::default();
     let (watched, news) = health::watched(hub.services())?;
     hub.attach_health(watched.clone());
@@ -159,7 +159,7 @@ pub(crate) fn start(
     end_with_the_agent(cx);
     let jobs = start_jobs(cx);
     cx.set_global(Dyno {
-        name: edition.name.into(),
+        name: names::NAME.into(),
         health: faults,
         jobs,
     });
@@ -187,10 +187,10 @@ fn start_settings(cx: &mut App) -> Result<()> {
     Ok(())
 }
 
-fn start_about(edition: &Edition, cx: &mut App) -> Result<()> {
+fn start_about(cx: &mut App) -> Result<()> {
     let folder = Program::get(cx).map(|p| p.dirs.data().to_owned());
     let records = Arc::new(RecordStore::new(folder.as_deref()));
-    let mut facts = About::new(edition.name, VERSION, records).changelog(CHANGELOG);
+    let mut facts = About::new(names::NAME, VERSION, records).changelog(CHANGELOG);
     for (id, title, text) in LEGAL {
         facts = facts.legal(id, title, text)?;
     }
@@ -349,8 +349,8 @@ fn start_jobs(cx: &mut App) -> Entity<jobs::Jobs> {
     work
 }
 
-fn menus(edition: &'static Edition, cx: &mut App) -> Result<()> {
-    let name = edition.name;
+fn menus(cx: &mut App) -> Result<()> {
+    let name = names::NAME;
     let about = Command::new("about", format!("About {name}"), |cx| drop(about::show(cx)));
     let news = Command::new("news", "What's new", |cx| drop(about::show_news(cx)));
     let settings = Command::new("settings", "Settings...", |cx| drop(settings::show(cx))).keys("Mod+,");

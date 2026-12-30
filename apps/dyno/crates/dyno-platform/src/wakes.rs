@@ -8,7 +8,7 @@
 )]
 
 use crate::runner::{tool, Tool, ToolRunner};
-use dyno_core::edition::HELPER;
+use dyno_core::names::HELPER;
 use dyno_core::ports::PlatformError;
 use dyno_core::wake::{utc_civil, utc_seconds, IfName, WakeEntry, WakeScheduler, WakeTag, WolMode, WolReader, WolReply};
 use std::time::Duration;
@@ -206,7 +206,7 @@ pub fn pmset_cancel(tag: &WakeTag, at_utc: i64, local_offset_secs: i64) -> Tool 
     )
 }
 
-/// `pmset -g sched`: lines like `[0] wake at 11/05/2026 03:00:00 by 'net.decryptology.dyno.nightly'`. Only events owned by Dyno are
+/// `pmset -g sched`: lines like `[0] wake at 11/05/2026 03:00:00 by 'net.decryptology.paddock.dyno.wake.nightly'`. Only events owned by Dyno are
 /// returned; the date is local, read as `(year, month, day, hour, minute, second)` and turned into UTC with `offset_at`.
 pub fn parse_pmset_sched(text: &str, offset_at: &dyn Fn(i64) -> i64) -> Vec<WakeEntry> {
     let mut out: Vec<WakeEntry> = text
@@ -319,21 +319,21 @@ mod tests {
         assert_eq!(
             t.args,
             [
-                "--unit=dyno-wake-nightly-backup",
+                "--unit=paddock-dyno-wake-nightly-backup",
                 "--on-calendar=2026-11-05 03:00:00 UTC",
                 "--timer-property=WakeSystem=true",
                 "--timer-property=RemainAfterElapse=no",
                 "/bin/true"
             ]
         );
-        assert_eq!(systemd_cancel(&tag("a")).args, ["stop", "dyno-wake-a.timer"]);
+        assert_eq!(systemd_cancel(&tag("a")).args, ["stop", "paddock-dyno-wake-a.timer"]);
     }
 
     #[test]
     fn only_dyno_timers_are_listed_soonest_first_and_junk_is_ignored() {
-        let json = r#"[{"next":1793851200000000,"unit":"dyno-wake-b.timer"},{"next":1793847600000000,"unit":"dyno-wake-a.timer"},
-{"next":1793847600000000,"unit":"apt-daily.timer"},{"next":0,"unit":"dyno-wake-idle.timer"},{"unit":"dyno-wake-none.timer"},
-{"next":1793847600000000,"unit":"dyno-wake-Bad Tag.timer"},{"next":1793847600000000,"unit":"dyno-wake-x.service"}]"#;
+        let json = r#"[{"next":1793851200000000,"unit":"paddock-dyno-wake-b.timer"},{"next":1793847600000000,"unit":"paddock-dyno-wake-a.timer"},
+{"next":1793847600000000,"unit":"apt-daily.timer"},{"next":1793847600000000,"unit":"dyno-wake-old.timer"},{"next":0,"unit":"paddock-dyno-wake-idle.timer"},{"unit":"paddock-dyno-wake-none.timer"},
+{"next":1793847600000000,"unit":"paddock-dyno-wake-Bad Tag.timer"},{"next":1793847600000000,"unit":"paddock-dyno-wake-x.service"}]"#;
         let got = parse_list_timers(json);
         assert_eq!(
             got.iter().map(|w| (w.tag.as_str(), w.at_utc)).collect::<Vec<_>>(),
@@ -375,8 +375,16 @@ mod tests {
         let plus8 = |_: i64| 8 * 3_600;
         assert_eq!(pmset_date(AT, 8 * 3_600), "11/05/26 11:00:00");
         let t = pmset_schedule(&tag("nightly"), AT, 8 * 3_600);
-        assert_eq!(t.args, ["schedule", "wake", "11/05/26 11:00:00", "net.decryptology.dyno.nightly"]);
-        let text = "Scheduled power events:\n [0]  wake at 11/05/2026 11:00:00 by 'net.decryptology.dyno.nightly'\n [1]  wake at 11/06/2026 07:30:00 by 'com.apple.alarm.user-visible-Weekly'\n [2]  wake at 11/04/2026 11:00:00 by 'net.decryptology.dyno.early'\n [3]  wake at garbage by 'net.decryptology.dyno.x'\n";
+        assert_eq!(
+            t.args,
+            [
+                "schedule",
+                "wake",
+                "11/05/26 11:00:00",
+                "net.decryptology.paddock.dyno.wake.nightly"
+            ]
+        );
+        let text = "Scheduled power events:\n [0]  wake at 11/05/2026 11:00:00 by 'net.decryptology.paddock.dyno.wake.nightly'\n [1]  wake at 11/06/2026 07:30:00 by 'com.apple.alarm.user-visible-Weekly'\n [2]  wake at 11/04/2026 11:00:00 by 'net.decryptology.paddock.dyno.wake.early'\n [3]  wake at garbage by 'net.decryptology.paddock.dyno.wake.x'\n [4]  wake at 11/07/2026 07:30:00 by 'net.decryptology.dyno.nightly'\n";
         let got = parse_pmset_sched(text, &plus8);
         assert_eq!(
             got.iter().map(|w| (w.tag.as_str(), w.at_utc)).collect::<Vec<_>>(),
@@ -419,7 +427,7 @@ mod tests {
         SystemdWakes(runner).schedule(&tag("a"), AT).unwrap();
         let log = log.lock().unwrap();
         assert!(
-            log[0].contains("stop dyno-wake-a.timer") && log[1].contains("--unit=dyno-wake-a"),
+            log[0].contains("stop paddock-dyno-wake-a.timer") && log[1].contains("--unit=paddock-dyno-wake-a"),
             "{log:?}"
         );
         let (runner, _) = fake(vec![say(true, ""), say(false, "")]);
@@ -428,10 +436,10 @@ mod tests {
 
     #[test]
     fn cancelling_stops_only_a_timer_that_is_listed_and_says_whether_there_was_one() {
-        let listed = r#"[{"next":1793847600000000,"unit":"dyno-wake-a.timer"}]"#;
+        let listed = r#"[{"next":1793847600000000,"unit":"paddock-dyno-wake-a.timer"}]"#;
         let (runner, log) = fake(vec![say(true, listed), say(true, "")]);
         assert!(SystemdWakes(runner).cancel(&tag("a")).unwrap());
-        assert!(log.lock().unwrap()[1].contains("stop dyno-wake-a.timer"));
+        assert!(log.lock().unwrap()[1].contains("stop paddock-dyno-wake-a.timer"));
         let (runner, log) = fake(vec![say(true, "[]")]);
         assert!(!SystemdWakes(runner).cancel(&tag("a")).unwrap());
         assert_eq!(log.lock().unwrap().len(), 1, "nothing to stop, nothing run");
@@ -440,16 +448,29 @@ mod tests {
     #[test]
     fn pmset_cancel_only_touches_events_with_dynos_owner() {
         let sched =
-            " [0] wake at 11/05/2026 11:00:00 by 'net.decryptology.dyno.a'\n [1] wake at 11/05/2026 11:00:00 by 'com.apple.alarm'\n";
+            " [0] wake at 11/05/2026 11:00:00 by 'net.decryptology.paddock.dyno.wake.a'\n [1] wake at 11/05/2026 11:00:00 by 'com.apple.alarm'\n";
         let (runner, log) = fake(vec![say(true, sched), say(true, "")]);
         let w = PmsetWakes::new(runner, Box::new(|_| 8 * 3_600));
         assert!(w.cancel(&tag("a")).unwrap());
         let log = log.lock().unwrap();
         assert!(
-            log[1].contains("schedule cancel wake 11/05/26 11:00:00 net.decryptology.dyno.a"),
+            log[1].contains("schedule cancel wake 11/05/26 11:00:00 net.decryptology.paddock.dyno.wake.a"),
             "{log:?}"
         );
         assert_eq!(log.len(), 2);
+    }
+
+    /// Both Dynos may plan a wake of the same name. The one of the installed Dyno, whose code is gone, stays.
+    #[test]
+    fn a_wake_that_the_installed_dyno_planned_is_never_cancelled() {
+        let sched = " [0] wake at 11/05/2026 11:00:00 by 'net.decryptology.dyno.a'\n";
+        let (runner, log) = fake(vec![say(true, sched)]);
+        assert!(!PmsetWakes::new(runner, Box::new(|_| 8 * 3_600)).cancel(&tag("a")).unwrap());
+        assert_eq!(log.lock().unwrap().len(), 1, "looked, and nothing run");
+        let listed = r#"[{"next":1793847600000000,"unit":"dyno-wake-a.timer"}]"#;
+        let (runner, log) = fake(vec![say(true, listed)]);
+        assert!(!SystemdWakes(runner).cancel(&tag("a")).unwrap());
+        assert_eq!(log.lock().unwrap().len(), 1, "looked, and nothing run");
     }
 
     #[test]

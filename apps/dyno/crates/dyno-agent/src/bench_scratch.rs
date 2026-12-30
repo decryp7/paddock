@@ -4,7 +4,7 @@
 //! record's identity still matches what is on disk (rule 53: never by name alone, a name can be reused by someone else).
 //! The scratch file inside is the runner's business and cannot outlive the child ([`dyno_bench::disk::scratch`]).
 
-use dyno_core::edition::BENCHMARK_FOLDER;
+use dyno_core::names::BENCHMARK_FOLDER;
 use paddock_proc::Leftover;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -178,10 +178,15 @@ mod tests {
     #[test]
     fn the_system_drive_uses_the_scratch_root_and_another_drive_its_own_top_folder() {
         let root = Path::new("/tmp");
-        assert_eq!(folder_path(Path::new("/"), true, root, "7"), Path::new("/tmp/.dyno-bench-7"));
+        assert_eq!(
+            folder_path(Path::new("/"), true, root, "7"),
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+            Path::new("/tmp/.paddock-dyno-bench-7")
+        );
         assert_eq!(
             folder_path(Path::new("/Volumes/USB"), false, root, "7"),
-            Path::new("/Volumes/USB/.dyno-bench-7")
+            // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+            Path::new("/Volumes/USB/.paddock-dyno-bench-7")
         );
     }
 
@@ -189,7 +194,7 @@ mod tests {
     fn a_folder_is_recorded_when_made_and_removed_and_forgotten_when_dropped() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
-        let p = d.path().join(".dyno-bench-1");
+        let p = d.path().join(".paddock-dyno-bench-1");
         let f = ScratchFolder::create(&p, &rec).unwrap();
         assert!(p.is_dir());
         assert_eq!(read_records(&rec).len(), 1);
@@ -203,7 +208,7 @@ mod tests {
     #[test]
     fn a_folder_that_exists_is_never_taken_over() {
         let d = paddock_testkit::private_tempdir().unwrap();
-        let p = d.path().join(".dyno-bench-1");
+        let p = d.path().join(".paddock-dyno-bench-1");
         std::fs::create_dir(&p).unwrap();
         std::fs::write(p.join("theirs"), b"x").unwrap();
         assert!(ScratchFolder::create(&p, &d.path().join("rec.json")).is_err());
@@ -214,7 +219,7 @@ mod tests {
     fn restart_cleanup_removes_a_folder_whose_identity_matches() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
-        let p = d.path().join(".dyno-bench-2");
+        let p = d.path().join(".paddock-dyno-bench-2");
         // The agent died: the folder and its record stay (forget = no drop).
         std::mem::forget(ScratchFolder::create(&p, &rec).unwrap());
         std::fs::write(p.join("leftover"), b"x").unwrap();
@@ -247,7 +252,7 @@ mod tests {
     fn restart_cleanup_leaves_a_folder_whose_identity_does_not_match() {
         let d = paddock_testkit::private_tempdir().unwrap();
         let rec = d.path().join("rec.json");
-        let p = d.path().join(".dyno-bench-3");
+        let p = d.path().join(".paddock-dyno-bench-3");
         std::mem::forget(ScratchFolder::create(&p, &rec).unwrap());
         // Someone removed it and made another folder under the same name: not ours any more.
         std::fs::remove_dir(&p).unwrap();

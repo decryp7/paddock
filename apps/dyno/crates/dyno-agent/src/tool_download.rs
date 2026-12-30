@@ -94,7 +94,7 @@ pub fn policy(pin: &ToolPin) -> Policy {
         .max_body(pin.size)
         .timeout(Duration::from_secs(120))
         .allow_hosts(&hosts);
-    p.user_agent = format!("{}/{}", dyno_core::edition::USER_AGENT, env!("CARGO_PKG_VERSION"));
+    p.user_agent = format!("{}/{}", dyno_core::names::USER_AGENT, env!("CARGO_PKG_VERSION"));
     p
 }
 
@@ -485,7 +485,7 @@ mod tests {
         assert!(p.host_allowed("github.com") && p.host_allowed("objects.githubusercontent.com"));
         assert!(!p.host_allowed("evil.example") && !p.host_allowed("raw.githubusercontent.com"));
         assert_eq!(p.max_body, 10);
-        assert!(p.user_agent.starts_with("Dyno/"));
+        assert!(p.user_agent.starts_with("Paddock-Dyno/"));
     }
 
     #[test]

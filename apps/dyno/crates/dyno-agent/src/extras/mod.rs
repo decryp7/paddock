@@ -455,7 +455,7 @@ fn wait(shared: &Shared, d: Duration) {
 }
 
 /// The background thread: records the boot, then every [`BACKGROUND_EVERY`] (inside the maintenance windows) checks the
-/// compares the software lists. Does nothing on a data folder of its own (tests, `DYNO_DATA_DIR`).
+/// compares the software lists. Does nothing on a data folder of its own (tests, `PADDOCK_DYNO_DATA_DIR`).
 pub fn run(shared: &Arc<Shared>) {
     if !shared.extras.own_folder {
         return;

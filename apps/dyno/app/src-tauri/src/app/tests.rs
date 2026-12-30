@@ -4,7 +4,6 @@ use crate::link::ports::Launcher;
 use crate::pages::PLACES;
 use crate::shell::Shell;
 use crate::testrig::{FakeLogin, InProcess};
-use dyno_core::edition::RELEASE;
 use dyno_core::widgets::popover_values::{Navigate, Page as To};
 use gpui::test_support::{self, Page};
 use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, WindowOptions};
@@ -79,7 +78,7 @@ impl Stage {
             setup_dir: None,
         };
         let shows = toaster.clone();
-        drop(cx.update(|cx| start(&RELEASE, parts, shows, cx)).unwrap());
+        drop(cx.update(|cx| start(parts, shows, cx)).unwrap());
         let stage = Self {
             cx,
             agent,
@@ -129,35 +128,20 @@ impl Drop for Stage {
     }
 }
 
-/// As long as the names are those of today's Dyno, the program only says so.
+/// Under any one name of the installed Dyno it would not start; under its own it does.
 #[test]
 fn it_does_not_start_under_a_name_of_todays_dyno() {
-    use dyno_core::edition::{LoginNames, LOGIN};
-    const APART: Edition = Edition {
-        name: "Another",
-        id: "example.another",
-        short: "another",
-        agent_job: "example.another.agent.ondemand",
-        login: None,
-        ..RELEASE
-    };
-    const AT_LOGIN: LoginNames = LoginNames { unit: "another", ..LOGIN };
-    assert!(stands_apart(&RELEASE).is_err_and(|why| why.contains("can't start yet")));
-    assert_eq!(stands_apart(&APART), Ok(()));
-    for shares_one in [
-        Edition { name: "Dyno", ..APART },
-        Edition { id: RELEASE.id, ..APART },
-        Edition { short: "dyno", ..APART },
-        Edition {
-            agent_job: RELEASE.agent_job,
-            ..APART
-        },
-        Edition {
-            login: Some(&AT_LOGIN),
-            ..APART
-        },
-    ] {
-        assert!(stands_apart(&shares_one).is_err(), "{shares_one:?}");
+    assert_eq!(stands_apart(&MINE), Ok(()));
+    for taken in TODAYS {
+        for place in 0..MINE.len() {
+            let mut mine = MINE;
+            mine[place] = taken;
+            let why = stands_apart(&mine).expect_err(taken);
+            assert!(
+                why.contains(&format!("\"{taken}\"")) && why.contains("Nothing was read or changed"),
+                "{why}"
+            );
+        }
     }
 }
 

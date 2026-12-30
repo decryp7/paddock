@@ -8,7 +8,7 @@ use crate::discovery::Discovery;
 use crate::paths::Dirs;
 use crate::wire;
 use crate::{Running, StartError};
-use dyno_core::edition::Edition;
+use dyno_core::names;
 use dyno_core::protocol::{LiveDetail, Message, Reply, Request};
 use paddock_ipc::{BodyOptions, BodyPeer};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,11 +99,17 @@ fn spawn_signal_watch() {
     }
 }
 
-const USAGE: &str = "dyno-agent — measures your computer and keeps its history\n\n\
-usage:\n  dyno-agent run                 run in the foreground (what the service starts)\n  dyno-agent status              is an agent running?\n  \
-dyno-agent stop                ask the running agent to exit\n  dyno-agent once                print one measurement as JSON (changes nothing)\n  \
-dyno-agent bench [seconds] [none|tray|summary|processes]   run for a while and report Dyno's own CPU and memory as JSON\n  \
-dyno-agent service install|uninstall|status|ensure   register it to start at login\n";
+/// The help text.
+fn usage() -> String {
+    let agent = names::AGENT;
+    format!(
+        "{agent} — measures your computer and keeps its history\n\n\
+usage:\n  {agent} run                 run in the foreground (what the service starts)\n  {agent} status              is an agent running?\n  \
+{agent} stop                ask the running agent to exit\n  {agent} once                print one measurement as JSON (changes nothing)\n  \
+{agent} bench [seconds] [none|tray|summary|processes]   run for a while and report Dyno's own CPU and memory as JSON\n  \
+{agent} service install|uninstall|status|ensure   register it to start at login\n"
+    )
+}
 
 /// The exit code of `run` when another agent already runs for the data folder: this one started nothing and changed
 /// nothing (the app then connects to the running one).
@@ -114,14 +120,23 @@ pub const EXIT_ALREADY_RUNNING: i32 = 3;
 /// `Dirs::current` already uses for "no usable data folder" (`EX_CONFIG`).
 pub const EXIT_DATA_FOLDER_REFUSED: i32 = 78;
 
+/// The agent's whole program. It ends the process.
+pub fn program() -> ! {
+    // Redirected output (the app, CI, `Start-Process -RedirectStandardOutput`) works as is; a terminal's console is attached.
+    paddock_proc::console::attach_parent_console();
+    let code = paddock_proc::self_test::handle(names::AGENT, env!("CARGO_PKG_VERSION"), &[])
+        .unwrap_or_else(|| main(std::env::args().skip(1).collect()));
+    std::process::exit(code)
+}
+
 /// Runs the command line; returns the exit code.
-pub fn main(edition: &'static Edition, args: Vec<String>) -> i32 {
+pub fn main(args: Vec<String>) -> i32 {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = match args.as_slice() {
-        ["run"] => return run_exit_code(run(edition)),
-        ["status"] => status(edition),
-        ["stop"] => stop(edition),
-        ["once"] => once(edition),
+        ["run"] => return run_exit_code(run()),
+        ["status"] => status(),
+        ["stop"] => stop(),
+        ["once"] => once(),
         ["view"] => view(),
         ["bench"] => bench(60, "processes"),
         ["bench", n] => n
@@ -138,25 +153,26 @@ pub fn main(edition: &'static Edition, args: Vec<String>) -> i32 {
             Ok(())
         }
         _ => {
-            eprint!("{USAGE}");
+            eprint!("{}", usage());
             return 2;
         }
     };
     match out {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("dyno-agent: {e}");
+            eprintln!("{}: {e}", names::AGENT);
             1
         }
     }
 }
 
-/// `dyno-agent 1.1.0 (build abc1234)`: the version and the commit the build embeds (`PADDOCK_BUILD_COMMIT`), so a VM run or a
+/// `paddock-dyno-agent 1.1.0 (build abc1234)`: the version and the commit the build embeds (`PADDOCK_BUILD_COMMIT`), so a VM run or a
 /// bug report names the exact build; without a commit (a local build) only the version.
 pub fn version_line(version: &str, commit: Option<&str>) -> String {
+    let agent = names::AGENT;
     match commit.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(c) => format!("dyno-agent {version} (build {c})"),
-        None => format!("dyno-agent {version}"),
+        Some(c) => format!("{agent} {version} (build {c})"),
+        None => format!("{agent} {version}"),
     }
 }
 
@@ -237,10 +253,10 @@ fn reveal() -> crate::agent::Reveal {
 /// The OS ports, and a second process source for on-demand details.
 fn platforms(dirs: &Dirs) -> (dyno_platform::Platform, Box<dyn dyno_core::ports::ProcessSource>) {
     let secrets = dirs.secrets_folder();
-    let platform = dyno_platform::platform(dirs.edition(), &secrets);
+    let platform = dyno_platform::platform(&secrets);
     // What the support bundle needs to tell a real reader from a gap: the adapter behind every port (ADR 0033, ER-27).
     log::info!(Ports = platform.wired_line().as_str(); "Platform wired");
-    let details = dyno_platform::platform(dirs.edition(), &secrets).processes;
+    let details = dyno_platform::platform(&secrets).processes;
     (platform, details)
 }
 
@@ -249,30 +265,29 @@ fn run_exit_code(out: Result<(), StartError>) -> i32 {
     match out {
         Ok(()) => 0,
         Err(e @ StartError::AlreadyRunning(_)) => {
-            eprintln!("dyno-agent: {e}");
+            eprintln!("{}: {e}", names::AGENT);
             EXIT_ALREADY_RUNNING
         }
         Err(StartError::DataFolderRefused(e)) => {
-            eprintln!("dyno-agent: {e}");
+            eprintln!("{}: {e}", names::AGENT);
             EXIT_DATA_FOLDER_REFUSED
         }
         Err(StartError::Failed(e)) => {
-            eprintln!("dyno-agent: {e}");
+            eprintln!("{}: {e}", names::AGENT);
             log::error!(ErrorCode = "StartFailed", ErrorChain = e.as_str(); "Agent could not start");
             1
         }
     }
 }
 
-fn run(edition: &'static Edition) -> Result<(), StartError> {
-    let dirs = Dirs::current(edition);
+fn run() -> Result<(), StartError> {
+    let dirs = Dirs::current();
     // Before the log, the lock and the markers: each of them writes into the data folder, and a refused one is never written to.
     if let Err(text) = crate::paths::check_root(&dirs) {
         // Not in the refused folder: the OS's own logs folder, so a start that leaves nothing else still leaves its reason (ER-27).
         crate::logging::log_refusal(&dirs);
         return Err(StartError::DataFolderRefused(text));
     }
-    let dirs = dirs.clone().with_log_folder(crate::logging::log_dir(&dirs));
     // First: the agent's own dated log (and its panic hook), so every step below is in a file even under launchd.
     let _log = crate::logging::install(&dirs);
     log::info!(
@@ -292,7 +307,12 @@ fn run(edition: &'static Edition) -> Result<(), StartError> {
     // The lock is held, so this is the one agent: say whether the last one died, and leave this run's marker.
     let (run_marker, _previous) =
         paddock_startup::run_marker::begin(&root, "agent", std::process::id(), &paddock_startup::lifecycle::os_probe);
-    eprintln!("dyno-agent {} running (pid {})", env!("CARGO_PKG_VERSION"), running.discovery.pid);
+    eprintln!(
+        "{} {} running (pid {})",
+        names::AGENT,
+        env!("CARGO_PKG_VERSION"),
+        running.discovery.pid
+    );
     log::info!(ElapsedMs = crate::logging::elapsed_ms(), Pid = running.discovery.pid; "Agent running");
     log_socket_view();
     RUNNING.store(true, Ordering::SeqCst);
@@ -312,15 +332,15 @@ fn run(edition: &'static Edition) -> Result<(), StartError> {
     Ok(())
 }
 
-fn status(edition: &'static Edition) -> Result<(), String> {
-    let (peer, d) = connect(&Dirs::current(edition))?;
+fn status() -> Result<(), String> {
+    let (peer, d) = connect(&Dirs::current())?;
     ask(&peer, Request::Settings)?;
     println!("running: pid {}, version {}, protocol {}", d.pid, d.version, d.protocol);
     Ok(())
 }
 
-fn stop(edition: &'static Edition) -> Result<(), String> {
-    let dirs = Dirs::current(edition);
+fn stop() -> Result<(), String> {
+    let dirs = Dirs::current();
     let (peer, d) = connect(&dirs)?;
     ask(&peer, Request::Shutdown)?;
     for _ in 0..50 {
@@ -370,10 +390,10 @@ fn view() -> Result<(), String> {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "`dyno-agent once` is a diagnostic command: its platform is rooted at a scratch folder"
+    reason = "`paddock-dyno-agent once` is a diagnostic command: its platform is rooted at a scratch folder"
 )]
-fn once(edition: &'static Edition) -> Result<(), String> {
-    let mut p = dyno_platform::platform(edition, &std::env::temp_dir());
+fn once() -> Result<(), String> {
+    let mut p = dyno_platform::platform(&std::env::temp_dir());
     let t = crate::agent::now();
     p.sensors.sample(t);
     std::thread::sleep(Duration::from_millis(1_000));
@@ -460,7 +480,7 @@ fn bench(seconds: u64, who: &str) -> Result<(), String> {
     reason = "the bench command's own scratch folder, removed when the command ends"
 )]
 fn tempfile_dir() -> Result<std::path::PathBuf, String> {
-    let dir = std::env::temp_dir().join(format!("dyno-bench-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("paddock-dyno-bench-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     Ok(dir)
 }
@@ -522,9 +542,9 @@ mod tests {
 
     #[test]
     fn the_version_line_names_the_build_commit_when_there_is_one() {
-        assert_eq!(version_line("1.1.0", Some("abc1234")), "dyno-agent 1.1.0 (build abc1234)");
-        assert_eq!(version_line("1.1.0", Some(" ")), "dyno-agent 1.1.0");
-        assert_eq!(version_line("1.1.0", None), "dyno-agent 1.1.0");
+        assert_eq!(version_line("1.1.0", Some("abc1234")), "paddock-dyno-agent 1.1.0 (build abc1234)");
+        assert_eq!(version_line("1.1.0", Some(" ")), "paddock-dyno-agent 1.1.0");
+        assert_eq!(version_line("1.1.0", None), "paddock-dyno-agent 1.1.0");
     }
 
     #[test]

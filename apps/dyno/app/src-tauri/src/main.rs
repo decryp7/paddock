@@ -2,5 +2,6 @@
 //! Starts Dyno.
 
 fn main() -> std::process::ExitCode {
-    dyno_app_lib::app::run(&dyno_core::edition::RELEASE)
+    paddock_proc::guardian::run_if_requested();
+    dyno_app_lib::app::run()
 }

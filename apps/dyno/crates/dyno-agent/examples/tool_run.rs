@@ -22,7 +22,7 @@ fn main() {
         eprintln!("refusing: set DYNO_VM_RUN=1 inside a disposable VM (ER-14)");
         std::process::exit(2);
     }
-    let (peer, _) = connect(&Dirs::current(&dyno_core::edition::RELEASE)).expect("agent");
+    let (peer, _) = connect(&Dirs::current()).expect("agent");
     let go = |step: &str, r: Request| {
         let a = ask_within(&peer, r, Duration::from_secs(30));
         show(step, &a);

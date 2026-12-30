@@ -474,7 +474,7 @@ fn shipped_set() -> BTreeSet<String> {
         // The app is a library until the GPUI version, so its package is found by its name and not by a program.
         let owner = packages
             .iter()
-            .find(|(name, p)| p.bins.iter().any(|b| b == program) || (program == "dyno-app" && *name == program));
+            .find(|(name, p)| p.bins.iter().any(|b| b == program) || (program == "paddock-dyno" && *name == "dyno-app"));
         todo.push(
             owner
                 .unwrap_or_else(|| panic!("no package builds the installed program {program}"))

@@ -65,7 +65,7 @@ pub fn resume_after_stop(marker_present: bool, service: ServiceState) -> Resume 
 /// The service's record in Dyno's data folder: the "stopped on request" marker is part of it (ADR 0056), so it is written
 /// atomically with the rest, and a resume clears it only when the resume is done.
 fn record(root: &Path) -> paddock_service::record::RecordFile {
-    paddock_service::record::RecordFile::new(root, dyno_core::edition::LOGIN.service)
+    paddock_service::record::RecordFile::new(root, dyno_core::names::LOGIN.service)
 }
 
 /// Writes the marker (before anything is stopped, so a crash in between still tells the truth). It waits for the repair lock a
@@ -127,6 +127,8 @@ pub trait DirectAgent {
     /// # Errors
     /// That can't be found out, and the next step.
     fn gone(&mut self) -> Result<bool, String>;
+    /// The agent's program, for the person who has to end it.
+    fn program(&self) -> &'static str;
 }
 
 /// "Quit and stop measuring": stops the service's job (when one supervises), asks any agent still answering to exit and reads the
@@ -150,9 +152,10 @@ pub fn stop_measuring(
     let mut waited = Duration::ZERO;
     while asked && !direct.gone()? {
         if waited >= timings.gone_wait {
-            return Err(
-                "The agent was asked to exit but still answers. Quit Dyno, then end dyno-agent in Activity Monitor or Task Manager.".into(),
-            );
+            return Err(format!(
+                "The agent was asked to exit but still answers. Quit Dyno, then end {} in Activity Monitor or Task Manager.",
+                direct.program()
+            ));
         }
         sys.pause(timings.poll);
         waited += timings.poll;
@@ -249,7 +252,13 @@ pub fn resume_at_start(
 }
 
 /// The lock that an agent holds can't be looked at: that is neither "it runs" nor "it is gone".
-const LOCK_NOT_KNOWN: &str = "The agent's lock in Dyno's data folder could not be looked at, so Dyno cannot tell whether an agent runs. Check that the folder is readable, then end dyno-agent in Activity Monitor or Task Manager if it runs.";
+fn lock_not_known() -> String {
+    format!(
+        "The agent's lock in Dyno's data folder could not be looked at, so Dyno cannot tell whether an agent runs. Check that the folder is \
+         readable, then end {} in Activity Monitor or Task Manager if it runs.",
+        dyno_core::names::AGENT
+    )
+}
 
 /// Whether no agent holds the data folder any more.
 fn let_go(dirs: &dyno_agent::paths::Dirs) -> Result<bool, String> {
@@ -257,7 +266,7 @@ fn let_go(dirs: &dyno_agent::paths::Dirs) -> Result<bool, String> {
     match dyno_agent::instance::held_state(dirs) {
         HeldState::Free => Ok(true),
         HeldState::Held => Ok(false),
-        HeldState::Unknown => Err(LOCK_NOT_KNOWN.into()),
+        HeldState::Unknown => Err(lock_not_known()),
     }
 }
 
@@ -296,10 +305,10 @@ impl LiveAgent {
                     return Ok(false);
                 }
                 HeldState::Unknown => {
-                    return Err(LOCK_NOT_KNOWN.into());
+                    return Err(lock_not_known());
                 }
                 HeldState::Held if began.elapsed() >= self.wait => {
-                    return Err("An agent holds this data folder, but the discovery file that names it is missing or unreadable, so Dyno cannot ask it to exit. End dyno-agent in Activity Monitor or Task Manager.".into());
+                    return Err(format!("An agent holds this data folder, but the discovery file that names it is missing or unreadable, so Dyno cannot ask it to exit. End {} in Activity Monitor or Task Manager.", self.program()));
                 }
                 HeldState::Held => (self.pause)(),
             }
@@ -323,6 +332,9 @@ impl LiveAgent {
 }
 
 impl DirectAgent for LiveAgent {
+    fn program(&self) -> &'static str {
+        dyno_core::names::AGENT
+    }
     fn ask_to_exit(&mut self) -> Result<bool, String> {
         // The discovery file is only a hint (rule 53): the lock the agent holds says whether one runs here at all.
         let file = dyno_agent::discovery::Discovery::read(&self.dirs.discovery());
@@ -331,7 +343,10 @@ impl DirectAgent for LiveAgent {
             return self.without_a_named_agent(file.is_some());
         };
         let (peer, _) = dyno_agent::cli::connect(&self.dirs).map_err(|e| {
-            format!("The agent ({id}) is running but does not answer: {e} End dyno-agent in Activity Monitor or Task Manager.")
+            format!(
+                "The agent ({id}) is running but does not answer: {e} End {} in Activity Monitor or Task Manager.",
+                self.program()
+            )
         })?;
         self.target = Some(id);
         log::info!(Pid = id.pid(); "Asking the agent to exit (Quit and stop measuring)");
@@ -360,6 +375,9 @@ fn confirmed_gone(p: paddock_proc::Presence) -> bool {
 struct LeftAgent(LiveAgent);
 
 impl DirectAgent for LeftAgent {
+    fn program(&self) -> &'static str {
+        self.0.program()
+    }
     fn ask_to_exit(&mut self) -> Result<bool, String> {
         self.0.ask_to_exit()
     }
@@ -650,6 +668,9 @@ mod tests {
     }
 
     impl DirectAgent for Direct {
+        fn program(&self) -> &'static str {
+            dyno_core::names::AGENT
+        }
         fn ask_to_exit(&mut self) -> Result<bool, String> {
             self.asked += 1;
             Ok(self.there)
@@ -678,7 +699,7 @@ mod tests {
         (
             sys,
             StopMechanism::Launchd {
-                target: "gui/501/net.decryptology.dyno.agent".into(),
+                target: "gui/501/net.decryptology.paddock.dyno.agent".into(),
             },
         )
     }
@@ -702,7 +723,7 @@ mod tests {
         );
         assert!(sys
             .commands()
-            .contains(&"/bin/launchctl bootout gui/501/net.decryptology.dyno.agent".to_string()));
+            .contains(&"/bin/launchctl bootout gui/501/net.decryptology.paddock.dyno.agent".to_string()));
     }
 
     #[test]
@@ -718,7 +739,7 @@ mod tests {
             Ok(Output::code(0))
         });
         let m = StopMechanism::SystemdUser {
-            unit: "dyno-agent.service".into(),
+            unit: "paddock-dyno-agent.service".into(),
         };
         let mut direct = Direct {
             there: false,
@@ -820,6 +841,9 @@ mod tests {
         );
         struct Broken;
         impl DirectAgent for Broken {
+            fn program(&self) -> &'static str {
+                dyno_core::names::AGENT
+            }
             fn ask_to_exit(&mut self) -> Result<bool, String> {
                 Err("The agent did not answer.".into())
             }
@@ -1242,11 +1266,11 @@ mod tests {
 
     #[test]
     fn a_stop_that_is_not_confirmed_or_a_repair_that_goes_on_still_quits_and_the_first_says_why() {
-        let not_confirmed = whole_stop(true, Err("End dyno-agent yourself.".into()));
+        let not_confirmed = whole_stop(true, Err("End paddock-dyno-agent yourself.".into()));
         assert_eq!(not_confirmed[..4], IN_ORDER);
         assert_eq!(
             not_confirmed[4],
-            "tell Dyno could not confirm that the agent stopped. End dyno-agent yourself."
+            "tell Dyno could not confirm that the agent stopped. End paddock-dyno-agent yourself."
         );
         assert_eq!(
             whole_stop(false, Ok(STOPPED)),

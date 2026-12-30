@@ -34,7 +34,14 @@ impl Runner for Script {
 }
 
 fn service(os: Os, home: &std::path::Path, s: &Script) -> Service {
-    Service::with("/opt/dyno/dyno-agent".into(), home.to_path_buf(), 501, Box::new(s.clone()), os).with_pause(|_| {})
+    Service::with(
+        "/opt/dyno/paddock-dyno-agent".into(),
+        home.to_path_buf(),
+        501,
+        Box::new(s.clone()),
+        os,
+    )
+    .with_pause(|_| {})
 }
 
 #[test]
@@ -45,10 +52,16 @@ fn macos_installs_by_bootstrapping_after_a_bootout_and_reports_status() {
     assert_eq!(svc.status(), Status::NotInstalled);
     svc.install().unwrap();
     let calls = s.calls();
-    assert!(calls[0].contains("bootout gui/501/net.decryptology.dyno.agent"), "{calls:?}");
-    assert!(calls[1].contains("print gui/501/net.decryptology.dyno.agent"), "{calls:?}");
+    assert!(
+        calls[0].contains("bootout gui/501/net.decryptology.paddock.dyno.agent"),
+        "{calls:?}"
+    );
+    assert!(calls[1].contains("print gui/501/net.decryptology.paddock.dyno.agent"), "{calls:?}");
     assert!(calls[2].contains("bootstrap gui/501"), "{calls:?}");
-    assert!(dir.path().join("Library/LaunchAgents/net.decryptology.dyno.agent.plist").exists());
+    assert!(dir
+        .path()
+        .join("Library/LaunchAgents/net.decryptology.paddock.dyno.agent.plist")
+        .exists());
     s.answer("print gui/501", true, "state = running");
     assert_eq!(
         svc.status(),
@@ -93,7 +106,7 @@ fn a_service_whose_state_is_not_known_is_left_as_it_is() {
         assert_eq!(svc.status(), Status::NotKnown("only a part came".into()), "{asks}");
         let e = svc.ensure().unwrap_err();
         assert!(e.contains("only a part came") && e.contains("left as it is"), "{e}");
-        assert!(e.contains("dyno-agent service install"), "the next step: {e}");
+        assert!(e.contains("paddock-dyno-agent service install"), "the next step: {e}");
         assert!(s.calls()[before..].iter().all(|c| c.contains(asks)), "{:?}", s.calls());
         assert_eq!(run_verb("status", &mut svc).unwrap(), "not known: only a part came");
     }
@@ -104,7 +117,7 @@ fn a_service_for_another_executable_is_registered_again_and_nothing_is_installed
     let dir = paddock_testkit::private_tempdir().unwrap();
     let s = Script::default();
     let mut old = Service::with(
-        "/old/dyno-agent".into(),
+        "/old/paddock-dyno-agent".into(),
         dir.path().to_path_buf(),
         501,
         Box::new(s.clone()),
@@ -133,21 +146,52 @@ fn a_service_for_another_executable_is_registered_again_and_nothing_is_installed
     assert!(!service(Os::Mac, empty.path(), &s).ensure().unwrap());
 }
 
+/// Both Dynos may start at login on one computer: this one asks for and removes nothing of the other's, whose entries are named here
+/// because its code is gone.
+#[test]
+fn the_start_entries_of_the_installed_dyno_are_never_touched() {
+    let dir = paddock_testkit::private_tempdir().unwrap();
+    let theirs = dir.path().join("Library/LaunchAgents/net.decryptology.dyno.agent.plist");
+    std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    std::fs::write(&theirs, "the installed Dyno's").unwrap();
+    for (os, ours) in [
+        (Os::Mac, "net.decryptology.paddock.dyno.agent"),
+        (Os::Windows, "/v Paddock Dyno agent"),
+    ] {
+        let s = Script::default();
+        let mut svc = service(os, dir.path(), &s);
+        svc.install().unwrap();
+        svc.ensure().unwrap();
+        svc.status();
+        svc.uninstall().unwrap();
+        let calls = s.calls();
+        assert!(calls.iter().any(|call| call.contains(ours)), "{calls:?}");
+        for call in &calls {
+            assert!(!call.contains("net.decryptology.dyno") && !call.contains("/v Dyno"), "{call}");
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "the installed Dyno's");
+}
+
 #[test]
 fn windows_uses_the_per_user_run_key() {
     let dir = paddock_testkit::private_tempdir().unwrap();
     let s = Script::default();
     let mut svc = Service::with(
-        r"C:\Dyno\dyno-agent.exe".into(),
+        r"C:\Dyno\paddock-dyno-agent.exe".into(),
         dir.path().to_path_buf(),
         0,
         Box::new(s.clone()),
         Os::Windows,
     );
     svc.install().unwrap();
-    assert!(s.calls()[0].starts_with(r"reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Dyno agent"));
-    assert!(s.calls()[0].contains(r#""C:\Dyno\dyno-agent.exe" run"#));
-    s.answer("reg query", true, r#"Dyno agent REG_SZ "C:\Dyno\dyno-agent.exe" run"#);
+    assert!(s.calls()[0].starts_with(r"reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Paddock Dyno agent"));
+    assert!(s.calls()[0].contains(r#""C:\Dyno\paddock-dyno-agent.exe" run"#));
+    s.answer(
+        "reg query",
+        true,
+        r#"Paddock Dyno agent REG_SZ "C:\Dyno\paddock-dyno-agent.exe" run"#,
+    );
     assert_eq!(
         svc.status(),
         Status::Installed {
@@ -187,7 +231,7 @@ fn macos_bootstraps_only_after_launchd_dropped_the_old_job_and_the_wait_is_bound
         }
     }
     let mut svc = Service::with(
-        "/opt/dyno/dyno-agent".into(),
+        "/opt/dyno/paddock-dyno-agent".into(),
         dir.path().to_path_buf(),
         501,
         Box::new(Lingering(s.clone(), lingering.clone())),
@@ -223,7 +267,7 @@ fn launchd_supervises_the_agent_and_a_windows_run_entry_does_not() {
     // Windows: the Run entry starts the agent at the next logon only; nothing restarts it now.
     let dir = paddock_testkit::private_tempdir().unwrap();
     let s = Script::default();
-    s.answer("query", true, "Dyno    REG_SZ    \"/opt/dyno/dyno-agent\" run");
+    s.answer("query", true, "Dyno    REG_SZ    \"/opt/dyno/paddock-dyno-agent\" run");
     let mut win = service(Os::Windows, dir.path(), &s);
     assert!(matches!(win.status(), Status::Installed { .. }));
     assert!(!win.supervised());
@@ -231,7 +275,8 @@ fn launchd_supervises_the_agent_and_a_windows_run_entry_does_not() {
 
 #[test]
 fn inside_a_mac_app_bundle_the_service_commands_are_refused_with_the_way_to_manage_it() {
-    let inside = Path::new("/Applications/Dyno.app/Contents/MacOS/dyno-agent");
+    // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+    let inside = Path::new("/Applications/Dyno.app/Contents/MacOS/paddock-dyno-agent");
     let m = refuse_inside_app_bundle(Os::Mac, inside).unwrap_err();
     assert!(m.contains("Login Items") && m.contains("same label"), "{m}");
     // The same path on other systems, and a dyno-agent outside a bundle on a Mac, are not refused.
@@ -243,16 +288,18 @@ fn inside_a_mac_app_bundle_the_service_commands_are_refused_with_the_way_to_mana
     assert_eq!(linux.status(), Status::NotInstalled);
     assert!(!linux.supervised());
     assert!(refuse_inside_app_bundle(Os::Windows, inside).is_ok());
-    assert!(refuse_inside_app_bundle(Os::Mac, Path::new("/usr/local/bin/dyno-agent")).is_ok());
+    // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+    assert!(refuse_inside_app_bundle(Os::Mac, Path::new("/usr/local/bin/paddock-dyno-agent")).is_ok());
     assert!(
-        refuse_inside_app_bundle(Os::Mac, Path::new("/Users/a/.app/dyno-agent")).is_ok(),
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        refuse_inside_app_bundle(Os::Mac, Path::new("/Users/a/.app/paddock-dyno-agent")).is_ok(),
         "a folder named just .app"
     );
     for outside in [
-        "/Users/a/tools.app/bin/dyno-agent",
-        "/Users/a/Dyno.app/Contents/Resources/dyno-agent",
-        "/Contents/MacOS/dyno-agent",
-        "/Users/a/X.app/Foo/MacOS/dyno-agent",
+        "/Users/a/tools.app/bin/paddock-dyno-agent",
+        "/Users/a/Dyno.app/Contents/Resources/paddock-dyno-agent",
+        "/Contents/MacOS/paddock-dyno-agent",
+        "/Users/a/X.app/Foo/MacOS/paddock-dyno-agent",
     ] {
         assert!(refuse_inside_app_bundle(Os::Mac, Path::new(outside)).is_ok(), "{outside}");
     }
@@ -260,61 +307,24 @@ fn inside_a_mac_app_bundle_the_service_commands_are_refused_with_the_way_to_mana
 
 #[test]
 fn the_agents_windows_entry_never_shares_the_apps_value_name() {
-    assert_ne!(dyno_core::edition::LOGIN.agent_value, dyno_core::edition::LOGIN.window_value);
+    assert_ne!(dyno_core::names::LOGIN.agent_value, dyno_core::names::LOGIN.window_value);
     let dir = paddock_testkit::private_tempdir().unwrap();
     let s = Script::default();
     let mut svc = Service::with(
-        r"C:\Dyno\dyno-agent.exe".into(),
+        r"C:\Dyno\paddock-dyno-agent.exe".into(),
         dir.path().to_path_buf(),
         0,
         Box::new(s.clone()),
         Os::Windows,
     );
     // The app's own entry is not the agent's: `ensure` (the app's repair) finds the agent not installed and writes nothing.
-    s.answer("/v Dyno agent", false, "");
-    s.answer("/v Dyno", true, r#"Dyno REG_SZ C:\Dyno\dyno-app.exe --hidden"#);
+    s.answer("/v Paddock Dyno agent", false, "");
+    s.answer("/v Paddock Dyno", true, r#"Paddock Dyno REG_SZ C:\Dyno\paddock-dyno.exe --hidden"#);
     assert_eq!(svc.status(), Status::NotInstalled);
     assert!(!svc.ensure().unwrap());
-    assert_eq!(svc.clear_stale_run_entry(), Ok(false));
     assert!(
         s.calls().iter().all(|c| !c.contains("reg add") && !c.contains("reg delete")),
         "{:?}",
         s.calls()
     );
-    assert!(svc.app_is_logon_entry());
-}
-
-/// A start entry that nobody could look for is not known, never "none".
-#[test]
-fn an_entry_that_nobody_could_look_for_is_not_known() {
-    let dir = paddock_testkit::private_tempdir().unwrap();
-    let s = Script::default();
-    let mut svc = service(Os::Windows, dir.path(), &s);
-    s.no_answer("reg query", "only a part came");
-    let e = svc.clear_stale_run_entry().unwrap_err();
-    assert!(e.contains("only a part came"), "{e}");
-    assert!(s.calls().iter().all(|c| c.starts_with("reg query")), "{:?}", s.calls());
-}
-
-#[test]
-fn the_1_0_0_entry_that_replaced_the_apps_is_removed_and_reported() {
-    let dir = paddock_testkit::private_tempdir().unwrap();
-    let s = Script::default();
-    let mut svc = Service::with(
-        r"C:\Dyno\dyno-agent.exe".into(),
-        dir.path().to_path_buf(),
-        0,
-        Box::new(s.clone()),
-        Os::Windows,
-    );
-    s.answer("/v Dyno", true, r#"Dyno REG_SZ "C:\Dyno\dyno-agent.exe" run"#);
-    assert_eq!(svc.clear_stale_run_entry(), Ok(true));
-    assert!(s
-        .calls()
-        .iter()
-        .any(|c| c.starts_with(r"reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Dyno /f")));
-    // Other systems have no such entry.
-    let mut mac = service(Os::Mac, dir.path(), &s);
-    assert_eq!(mac.clear_stale_run_entry(), Ok(false));
-    assert!(!mac.app_is_logon_entry());
 }

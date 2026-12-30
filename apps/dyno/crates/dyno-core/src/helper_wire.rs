@@ -6,13 +6,13 @@
 //! them changes a setting of the machine. The request arguments and their caps are in `helper_requests`.
 
 use crate::btm::LoginItemsReply;
-use crate::edition::HELPER;
 use crate::firewall::FirewallSource;
 use crate::helper::HelperHost;
 use crate::helper_policy::{RequestKind, Visibility};
 use crate::helper_requests::{
     validate_tool_bytes, CounterQuery, ExtrasKind, ProcessQuery, RequestError, SmartQuery, ToolKind, MAX_LOG_REPLY,
 };
+use crate::names::HELPER;
 use crate::network_traffic::TrafficAnswer;
 use crate::smart::SmartReply;
 use crate::wake::{IfName, WakeEntry, WakeTag, WolReply};
@@ -814,7 +814,7 @@ mod tests {
             version: version.into(),
             api,
             host: HelperHost::Linux,
-            agent_exe: "/x/dyno-agent".into(),
+            agent_exe: "/x/paddock-dyno-agent".into(),
         }
     }
 

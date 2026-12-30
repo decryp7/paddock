@@ -14,7 +14,7 @@
 pub mod linux;
 pub mod spec;
 
-use dyno_core::edition::{LOGIN, RELEASE};
+use dyno_core::names::{self, AGENT_FOLDER, LOGIN};
 use dyno_platform::process::{command, run_with_timeout};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -110,7 +110,7 @@ pub fn refuse_inside_app_bundle(os: Os, exe: &Path) -> Result<(), String> {
         .any(|w| w[0].len() > 4 && w[0].ends_with(".app") && w[1] == "Contents" && w[2] == "MacOS" && !w[3].is_empty());
     if in_bundle {
         return Err(
-            "this dyno-agent is part of the Dyno app, which registers it with macOS itself under the same label \
+            "this paddock-dyno-agent is part of the Dyno app, which registers it with macOS itself under the same label \
              (System Settings > General > Login Items, or Dyno's Settings > Launch at login); `service` commands would \
              conflict with that registration, so they are not available here"
                 .into(),
@@ -164,7 +164,7 @@ impl Service {
     pub fn install(&mut self) -> Result<(), String> {
         match self.os {
             Os::Mac => {
-                let log = self.home.join("Library").join("Logs").join(RELEASE.name);
+                let log = self.home.join("Library").join("Logs").join(names::NAME).join(AGENT_FOLDER);
                 std::fs::create_dir_all(&log).map_err(|e| format!("Could not create {}: {e}", log.display()))?;
                 write(&self.plist_path(), &spec::launch_agent_plist(&self.exe, &log))?;
                 // Re-register from scratch: after an app update launchd may hold the old definition, or fail to
@@ -219,7 +219,7 @@ impl Service {
             Os::Linux => Err(LINUX_IS_THE_MANAGERS.into()),
             Os::Windows => {
                 self.tolerated("reg", &["delete", spec::WINDOWS_RUN_KEY, "/v", LOGIN.agent_value, "/f"]);
-                self.clear_stale_run_entry().map(|_| ())
+                Ok(())
             }
         }
     }
@@ -255,30 +255,6 @@ impl Service {
         }
     }
 
-    /// Whether the app (not this service) is what starts at logon, and starts the agent itself: on Windows the app's own `Run`
-    /// value does, hidden in the tray; an entry that started only the agent would leave no tray icon and no window.
-    pub fn app_is_logon_entry(&self) -> bool {
-        self.os == Os::Windows
-    }
-
-    /// Windows: removes the 1.0.0 entry (`Dyno` = `dyno-agent.exe run`) that replaced the app's own `Dyno` value, and says
-    /// whether it was there (the caller then registers the app again). Nothing else is touched; other systems return false.
-    pub fn clear_stale_run_entry(&mut self) -> Result<bool, String> {
-        if self.os != Os::Windows {
-            return Ok(false);
-        }
-        match self.runner.run("reg", &["query", spec::WINDOWS_RUN_KEY, "/v", LOGIN.window_value]) {
-            Ok((true, out)) if spec::is_agent_run_value(&out) => {
-                self.check("reg", &["delete", spec::WINDOWS_RUN_KEY, "/v", LOGIN.window_value, "/f"])?;
-                Ok(true)
-            }
-            Ok(_) => Ok(false),
-            Err(why) => Err(format!(
-                "Whether an older Dyno left its start entry is not known, so none was removed: {why}. Try again."
-            )),
-        }
-    }
-
     /// Whether the OS service manager starts the agent now and restarts it when it exits, so nobody else may run one
     /// beside it: a bootstrapped launch agent (`KeepAlive`). A Windows `Run` entry starts it only at the next logon: never.
     /// (systemd's unit is [`linux`]'s: `Manager::supervises`.)
@@ -301,7 +277,7 @@ impl Service {
             }
             Status::NotKnown(why) => Err(format!(
                 "Dyno's background service was left as it is, because its state is not known: {why}. Try again. If that does not help, \
-                 `dyno-agent service install` registers it again."
+                 `paddock-dyno-agent service install` registers it again."
             )),
             _ => Ok(false),
         }

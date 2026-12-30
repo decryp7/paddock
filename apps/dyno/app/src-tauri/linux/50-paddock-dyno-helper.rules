@@ -2,7 +2,7 @@
 // so the card's "Start" needs no password. Enabling, stopping and every other unit stay behind the usual authentication.
 polkit.addRule(function (action, subject) {
   if (action.id == "org.freedesktop.systemd1.manage-units" &&
-      action.lookup("unit") == "dyno-helper.service" &&
+      action.lookup("unit") == "paddock-dyno-helper.service" &&
       action.lookup("verb") == "start" &&
       subject.local && subject.active) {
     return polkit.Result.YES;

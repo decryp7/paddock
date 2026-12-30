@@ -257,7 +257,8 @@ mod tests {
             (t[0].name.as_str(), t[0].is_system, t[0].refusal.clone()),
             ("Macintosh HD", true, None)
         );
-        assert_eq!(t[0].folder("9"), Path::new("/tmp/.dyno-bench-9"));
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        assert_eq!(t[0].folder("9"), Path::new("/tmp/.paddock-dyno-bench-9"));
     }
 
     #[cfg(not(windows))]
@@ -300,7 +301,8 @@ mod tests {
         );
         assert!(t[0].refusal.as_ref().unwrap().contains("network drive"));
         assert!(t[1].refusal.is_none());
-        assert_eq!(t[1].folder("5"), Path::new("/Volumes/USB/.dyno-bench-5"));
+        // conformance: abs-path — a path of another system as text; nothing here asks this system about it
+        assert_eq!(t[1].folder("5"), Path::new("/Volumes/USB/.paddock-dyno-bench-5"));
         assert!(t[2].refusal.as_ref().unwrap().contains("read-only"));
         assert!(t[3].refusal.as_ref().unwrap().contains("not connected"));
         // With the person's agreement the network drive is tested and marked.

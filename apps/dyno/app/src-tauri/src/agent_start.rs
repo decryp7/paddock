@@ -129,10 +129,9 @@ pub fn app_launcher(dirs: &Dirs) -> Box<dyn Launcher> {
         link::LaunchRoute::Launchd => Box::new(link::LaunchdLauncher::new(
             login::agent_program,
             link::launchd::Setup {
-                plist: dirs.root().join(link::launchd::PLIST_FILE),
+                dirs: dirs.clone(),
                 uid: paddock_service::native::current_uid(),
                 grace: link::driver::END_GRACE,
-                env: link::launchd::agent_env(|k| std::env::var(k).ok()),
                 sys: Box::new(paddock_service::system::RealSystem::new().with_timeout(Duration::from_secs(5))),
                 clock: Arc::new(paddock_jobs::SystemClock),
             },
@@ -234,13 +233,7 @@ fn beside_the_link(shell: &Arc<Shell>, link: &Arc<AgentLink>, ops: &Arc<ServiceO
     });
     let status = shell.clone();
     background::every("dyno-status-beat", paces.status, move || status.replay_status());
-    // Dyno 1.0 left `~/Library/LaunchAgents/Dyno.plist`; the system's own login item replaces it.
-    if cfg!(target_os = "macos") {
-        let login = login.clone();
-        background::run("dyno-login-migration", move || login.migrate_legacy());
-    }
-    // Windows has no repair here (it rewrote the app's logon entry in 1.0.0). The entry that 1.0.0 left is repaired once, with the
-    // switch, when the settings first arrive (`Shell::settings_changed`).
+    // Windows has no service: the app's own logon entry starts it, and `Shell::settings_changed` writes that one again.
     if !cfg!(windows) {
         repair_the_service(link.clone(), ops.clone(), login.clone(), paces.repair);
     }
@@ -510,18 +503,16 @@ mod tests {
         });
     }
 
-    /// Once per start on every system. On Windows the one look comes from the first settings ([`Shell::settings_changed`]) and the start
-    /// makes none; elsewhere it is the start's own.
+    /// Once per start where a service runs the agent. Windows has none; there the app's own entry is written by the first run and again when
+    /// the first settings come.
     #[test]
-    fn the_services_registration_is_looked_at_once_and_an_old_login_item_moves_on_macos() {
+    fn the_services_registration_is_looked_at_once() {
         let rig = started_with(|_| (), |l| l);
         let count = |what: &str| noted(&rig.login.log).iter().filter(|l| *l == what).count();
-        // On Windows the app's own entry is written three times: by the first run, by the first settings, and again by them after the
-        // look, which is the last thing they do with the registration.
-        let (last, times) = if cfg!(windows) {
-            ("app item true", 3)
+        let (last, times, repairs) = if cfg!(windows) {
+            ("app item true", 2, 0)
         } else {
-            ("service repair", 1)
+            ("service repair", 1, 1)
         };
         // conformance: ordered — join_repair is a wait of its own, with its own end
         wait_until("the registration was looked at", || count(last) == times);
@@ -529,12 +520,7 @@ mod tests {
             rig.started.ops.join_repair(Duration::from_secs(30)),
             "and Quit has nothing to wait for"
         );
-        assert_eq!(count("service repair"), 1, "{:?}", noted(&rig.login.log));
-        if cfg!(target_os = "macos") {
-            wait_until("the old item was moved", || count("migrate legacy") == 1);
-        } else {
-            assert_eq!(count("migrate legacy"), 0);
-        }
+        assert_eq!(count("service repair"), repairs, "{:?}", noted(&rig.login.log));
     }
 
     #[test]

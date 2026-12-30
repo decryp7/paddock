@@ -30,7 +30,7 @@ use std::time::Duration;
 const LOCK_SCAN_BUDGET: Duration = Duration::from_secs(5);
 
 /// The ports for Linux.
-pub fn platform(edition: &'static dyno_core::edition::Edition, secrets_dir: &std::path::Path) -> Platform {
+pub fn platform(secrets_dir: &std::path::Path) -> Platform {
     let tools: Arc<dyn tools::Tools> = Arc::new(tools::SystemTools);
     let paths = paths::HostPaths::host();
     Platform {
@@ -53,8 +53,8 @@ pub fn platform(edition: &'static dyno_core::edition::Edition, secrets_dir: &std
         counters: std::sync::Arc::new(crate::counters::OsCounters),
         network: crate::NetworkPorts::os(),
         hardware: crate::HardwareReaders::os(),
-        power: crate::PowerPorts::os(edition),
-        wol: crate::wol::WolPorts::os(edition, secrets_dir),
+        power: crate::PowerPorts::os(),
+        wol: crate::wol::WolPorts::os(secrets_dir),
         memory: Box::new(crate::inventory::OsMemory),
     }
 }
@@ -75,10 +75,10 @@ mod tests {
     #[test]
     fn the_linux_platform_wires_no_fake() {
         let dir = paddock_testkit::private_tempdir().unwrap();
-        let found = crate::wiring::fakes_in(&platform(&dyno_core::edition::RELEASE, dir.path()).adapters());
+        let found = crate::wiring::fakes_in(&platform(dir.path()).adapters());
         assert!(found.is_empty(), "the Linux platform wires test doubles: {found:?}");
         assert!(
-            crate::wiring::memory_is_real(&platform(&dyno_core::edition::RELEASE, dir.path()).adapters()),
+            crate::wiring::memory_is_real(&platform(dir.path()).adapters()),
             "the Linux platform reads no real memory slots"
         );
     }

@@ -14,7 +14,7 @@
     "cargo fetch --locked --target x86_64-pc-windows-msvc"
   ],
   "processPatterns": [
-    "{build}[/\\\\]debug[/\\\\](dyno-test-plugin|dyno-bench|dyno-bench-gpu)(\\.exe)?( |$)",
+    "{build}[/\\\\]debug[/\\\\](dyno-test-plugin|paddock-dyno-bench|paddock-dyno-bench-gpu)(\\.exe)?( |$)",
     "{tmp}[/\\\\]dyno-it-plugins-[A-Za-z0-9]+[/\\\\][^/\\\\]+[/\\\\]plugin(\\.exe)?( |$)"
   ],
   "checks": [
