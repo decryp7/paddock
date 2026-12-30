@@ -100,6 +100,18 @@ fn a_dialog_blocks_only_its_parent(cx: &mut TestAppContext) {
     assert_eq!(clicks(), (2, 3));
 }
 
+#[gpui::test]
+fn who_does_not_see_a_question_hears_it(cx: &mut TestAppContext) {
+    let program = Program::new(cx);
+    let answer = program.save_or_discard();
+    let dialog = program.dialog().unwrap();
+    let role = crate::roles(&dialog, &program.cx);
+    assert_eq!(role("Close the file?"), Some("Label".into()));
+    assert_eq!(role("The file has changes that are not saved."), Some("Label".into()));
+    dialog.press("escape");
+    assert_eq!(program.of(answer), None);
+}
+
 #[gpui::test(iterations = 20)]
 fn a_window_that_waits_hears_no_key_and_gives_the_focus_back(cx: &mut TestAppContext) {
     let program = Program::new(cx);

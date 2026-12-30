@@ -1,6 +1,7 @@
 //! The kit's own texts. They stand in `texts.toml`, so that a second language stays possible.
 
-use gpui::SharedString;
+use gpui::accesskit::Role;
+use gpui::{Div, InteractiveElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, div};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -17,6 +18,12 @@ pub fn t(id: &str) -> SharedString {
         log::error!("texts.toml has no text {id:?}");
         id.to_owned().into()
     })
+}
+
+/// Text that a screen reader hears as well. Plain text has no place in what GPUI tells it, only text with a name of its own in the window.
+pub fn heard(id: &'static str, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text = text.into();
+    div().id(id).role(Role::Label).aria_label(text.clone()).child(text)
 }
 
 #[cfg(test)]

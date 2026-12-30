@@ -14,7 +14,7 @@ use futures::channel::oneshot;
 use gpui::base::ElementExt;
 use gpui::button::{Button, Kind};
 use gpui::component::scroll::ScrollableElement;
-use gpui::text::t;
+use gpui::text::{heard, t};
 use gpui::theme::Theme;
 use gpui::{
     AnyView, AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, FocusHandle, FontWeight, Global, InteractiveElement, IntoElement,
@@ -296,7 +296,7 @@ struct Message(SharedString);
 
 impl Render for Message {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().child(self.0.clone())
+        heard("message", self.0.clone())
     }
 }
 
@@ -427,11 +427,10 @@ impl Render for Dialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *Theme::get(cx);
         let bar = theme.layout.title_bar_height;
-        let heading = div()
+        let heading = heard("title", self.title.clone())
             .text_size(theme.text.subtitle.size)
             .line_height(theme.text.subtitle.line)
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(self.title.clone());
+            .font_weight(FontWeight::SEMIBOLD);
         // The body gives way when the display is too low for all of it.
         let body = div()
             .id("body")

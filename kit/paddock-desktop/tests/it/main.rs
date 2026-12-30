@@ -16,3 +16,28 @@ mod screens;
 mod settings;
 mod tray;
 mod windows;
+
+use gpui::test_support::Page;
+use gpui::{TestAppContext, VisualTestContext};
+
+/// What a screen reader finds in this window: the role of the part with a label.
+fn roles(page: &Page, cx: &TestAppContext) -> impl Fn(&str) -> Option<String> + use<> {
+    let mut seen = VisualTestContext::from_window(page.window(), cx);
+    seen.simulate_accessibility_activation();
+    page.shows("");
+    let tree = seen.update(|w, _| w.debug_a11y_tree_json()).unwrap();
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    move |label| role(&tree, label)
+}
+
+/// The role of the part with this label, anywhere below `node`.
+fn role(node: &serde_json::Value, label: &str) -> Option<String> {
+    match node {
+        serde_json::Value::Object(fields) if fields.get("label").is_some_and(|l| l == label) => {
+            Some(fields.get("role")?.as_str()?.to_owned())
+        }
+        serde_json::Value::Object(fields) => fields.values().find_map(|v| role(v, label)),
+        serde_json::Value::Array(all) => all.iter().find_map(|v| role(v, label)),
+        _ => None,
+    }
+}

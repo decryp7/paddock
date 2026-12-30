@@ -633,6 +633,20 @@ fn the_search_finds_a_part_by_its_words(cx: &mut TestAppContext) {
     assert!(!page.shows("Items 0") && page.shows("no-match"));
 }
 
+/// The value goes into the file, and the part still says no.
+#[gpui::test]
+fn a_typed_value_and_a_part_are_both_asked_when_the_window_closes(cx: &mut TestAppContext) {
+    let (app, _, may) = with_parts(cx);
+    let page = app.scan();
+    page.click("add-item");
+    may.set(false);
+    write(&page, "scan.every", "2");
+    page.click_close();
+    app.cx.run_until_parked();
+    assert_eq!(app.value("every"), json!(7_200_000));
+    assert!(app.cx.read(|cx| windows::get("settings", cx)).is_some());
+}
+
 #[gpui::test]
 fn a_part_can_keep_the_window_open(cx: &mut TestAppContext) {
     let (app, _, may) = with_parts(cx);
