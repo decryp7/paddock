@@ -126,6 +126,38 @@ impl Drop for Stage {
     }
 }
 
+/// As long as the names are those of today's Dyno, the program only says so.
+#[test]
+fn it_does_not_start_under_a_name_of_todays_dyno() {
+    use dyno_core::edition::{LoginNames, LOGIN};
+    const APART: Edition = Edition {
+        name: "Another",
+        id: "example.another",
+        short: "another",
+        agent_job: "example.another.agent.ondemand",
+        login: None,
+        ..RELEASE
+    };
+    const AT_LOGIN: LoginNames = LoginNames { unit: "another", ..LOGIN };
+    assert!(stands_apart(&RELEASE).is_err_and(|why| why.contains("can't start yet")));
+    assert_eq!(stands_apart(&APART), Ok(()));
+    for shares_one in [
+        Edition { name: "Dyno", ..APART },
+        Edition { id: RELEASE.id, ..APART },
+        Edition { short: "dyno", ..APART },
+        Edition {
+            agent_job: RELEASE.agent_job,
+            ..APART
+        },
+        Edition {
+            login: Some(&AT_LOGIN),
+            ..APART
+        },
+    ] {
+        assert!(stands_apart(&shares_one).is_err(), "{shares_one:?}");
+    }
+}
+
 /// For a refused folder nothing runs that would read or write in it.
 #[cfg(unix)]
 #[test]

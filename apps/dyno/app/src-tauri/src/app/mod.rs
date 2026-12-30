@@ -45,8 +45,37 @@ fn spec(edition: &'static Edition) -> Spec {
     }
 }
 
+/// The names of today's Dyno. Under one of them this program would take that one's settings, its agent and its start at login.
+const TODAYS: [&str; 5] = [
+    "Dyno",
+    "net.decryptology.dyno",
+    "dyno",
+    "net.decryptology.dyno.agent.ondemand",
+    "net.decryptology.dyno.agent",
+];
+
+/// Whether this edition stands apart from today's Dyno.
+///
+/// # Errors
+/// It has one of its names, in words for the person.
+fn stands_apart(edition: &Edition) -> std::result::Result<(), String> {
+    let mine = [edition.name, edition.id, edition.short, edition.agent_job];
+    let mut mine = mine.into_iter().chain(edition.login.map(|login| login.service));
+    match mine.find(|name| TODAYS.contains(name)) {
+        None => Ok(()),
+        Some(name) => Err(format!(
+            "This new Dyno can't start yet: it still has the name \"{name}\" of the Dyno that you use today, and would change its settings \
+             and stop its measuring. Nothing was read or changed. Go on with the Dyno that you have."
+        )),
+    }
+}
+
 /// Runs Dyno until it ends.
 pub fn run(edition: &'static Edition) -> ExitCode {
+    // Before everything else: not even the self-test runs under a name of today's Dyno.
+    if let Err(why) = stands_apart(edition) {
+        return refuse(spec(edition), why);
+    }
     paddock_proc::guardian::run_if_requested();
     let first = std::env::args_os().nth(1);
     // The self-test checks the program and touches no folder.
