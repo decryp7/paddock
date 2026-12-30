@@ -711,9 +711,6 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
-dependencies = [
- "serde_core",
-]
 
 [[package]]
 name = "derive_builder"
@@ -1171,16 +1168,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
-]
-
-[[package]]
-name = "filetime"
-version = "0.2.29"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759"
-dependencies = [
- "cfg-if",
- "libc",
 ]
 
 [[package]]
@@ -2279,7 +2266,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.13.2",
- "block2",
  "libc",
  "objc2",
  "objc2-core-foundation",
@@ -2352,8 +2338,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags 2.13.2",
- "block2",
- "libc",
  "objc2",
  "objc2-core-foundation",
 ]
@@ -2511,8 +2495,6 @@ dependencies = [
  "jiff",
  "libc",
  "log",
- "paddock-commands",
- "paddock-dialogs",
  "paddock-env",
  "paddock-jobs",
  "paddock-limits",
@@ -2565,19 +2547,6 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "paddock-files"
-version = "0.1.0"
-dependencies = [
- "log",
- "paddock-commands",
- "paddock-env",
- "paddock-proc",
- "paddock-workspace-hack",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -2660,8 +2629,6 @@ dependencies = [
  "getrandom 0.3.4",
  "log",
  "mio",
- "paddock-commands",
- "paddock-dialogs",
  "paddock-env",
  "paddock-ipc",
  "paddock-jobs",
@@ -2737,7 +2704,6 @@ dependencies = [
  "objc2-foundation",
  "objc2-service-management",
  "paddock-cli",
- "paddock-commands",
  "paddock-env",
  "paddock-health",
  "paddock-proc",
@@ -2783,7 +2749,6 @@ name = "paddock-startup"
 version = "0.2.0"
 dependencies = [
  "log",
- "paddock-commands",
  "paddock-env",
  "paddock-log",
  "paddock-proc",
@@ -2813,11 +2778,8 @@ dependencies = [
  "base64 0.22.1",
  "log",
  "minisign-verify",
- "paddock-commands",
- "paddock-dialogs",
  "paddock-download",
  "paddock-env",
- "paddock-files",
  "paddock-jobs",
  "paddock-limits",
  "paddock-workspace-hack",
@@ -2870,16 +2832,12 @@ dependencies = [
  "aho-corasick",
  "base64 0.23.1",
  "bitflags 2.13.2",
- "block2",
  "crc32fast",
  "crossbeam-utils",
- "deranged",
  "digest 0.11.3",
  "email_address",
  "errno",
  "flate2",
- "futures-core",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "hashbrown 0.17.1",
  "httparse",
@@ -2892,10 +2850,7 @@ dependencies = [
  "mio",
  "num",
  "num-traits",
- "objc2",
- "objc2-app-kit",
  "objc2-core-foundation",
- "objc2-foundation",
  "once_cell",
  "percent-encoding",
  "proc-macro2",
@@ -2910,26 +2865,17 @@ dependencies = [
  "serde",
  "serde_core",
  "serde_json",
- "slab",
- "smallvec",
- "socket2",
  "subtle",
  "syn 2.0.119",
  "syn 3.0.9",
  "sysinfo",
- "tar",
  "thiserror 2.0.21",
- "time",
- "time-macros",
- "toml_datetime 1.1.2+spec-1.1.0",
  "toml_parser",
  "tracing",
  "tracing-core",
  "typenum",
- "url",
  "uuid",
  "windows",
- "windows-core",
  "windows-sys 0.61.2",
  "winnow 1.0.4",
  "zlib-rs",
@@ -3829,17 +3775,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tar"
-version = "0.4.46"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
-dependencies = [
- "filetime",
- "libc",
- "xattr",
-]
-
-[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4200,7 +4135,6 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
- "serde_derive",
 ]
 
 [[package]]
@@ -4221,7 +4155,6 @@ version = "1.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cc1186384beb7dd8eedea376413fd654937285ea6c9cfbb928dc3043ea4b606"
 dependencies = [
- "getrandom 0.4.3",
  "js-sys",
  "serde_core",
  "wasm-bindgen",
@@ -4819,16 +4752,6 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
-
-[[package]]
-name = "xattr"
-version = "1.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32e45ad4206f6d2479085147f02bc2ef834ac85886624a23575ae137c8aa8156"
-dependencies = [
- "libc",
- "rustix",
-]
 
 [[package]]
 name = "xxhash-rust"

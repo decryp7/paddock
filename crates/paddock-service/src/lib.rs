@@ -95,28 +95,6 @@ pub mod tracker;
 pub mod verbs;
 pub mod watch;
 
-/// The event every service update is sent on, to every window (a [`ServiceUpdate`]).
-pub const EVENT_NAME: &str = "paddock://service";
-
-paddock_commands::command_table! {
-    /// The commands of the service adapter (`paddock_service::tauri::invoke_handler` serves them; the shell plugin folds
-    /// them into its table). Every window may look; main windows and the Settings dialog change it.
-    pub static COMMANDS;
-    /// The background service now.
-    Query [WINDOW] => tauri::service_status,
-    /// Repairs the registration (returns at once; the outcome is an event).
-    Mutation [MAIN | DIALOG] => tauri::service_repair,
-    /// Registers the service with the user's consent (returns at once; the outcome is an event).
-    Mutation [MAIN | DIALOG] => tauri::service_install,
-    /// Opens macOS Login Items, where the user switches the background item.
-    Mutation [MAIN | DIALOG] => tauri::open_login_items,
-}
-
-#[cfg(feature = "tauri")]
-pub mod tauri;
-
-#[cfg(test)]
-mod generated;
 #[cfg(test)]
 mod golden;
 #[cfg(test)]

@@ -46,14 +46,12 @@ pub enum FoundKind {
 }
 
 /// A pairing that waits for the user's approval in Pitwall.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingView {
     /// The six-digit code the user compares in Pitwall.
     pub code: String,
     /// When the request expires (Unix ms).
-    #[cfg_attr(test, ts(type = "number"))]
     pub expires_at_ms: u64,
 }
 

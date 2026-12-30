@@ -1,4 +1,4 @@
-//! The path validators: the only place a path from the webview is parsed, resolved and confined. Pure functions of the file
+//! The path validators: the only place a path from a window is parsed, resolved and confined. Pure functions of the file
 //! system, no state.
 
 use paddock_commands::CommandError;
@@ -8,13 +8,13 @@ use std::path::{Component, Path, PathBuf};
 /// The result of every validator: the canonical path or why not, in words for the user.
 pub type Result<T> = std::result::Result<T, CommandError>;
 
-/// The longest path accepted from the webview, in bytes.
+/// The longest path accepted from a window, in bytes.
 pub const MAX_PATH_LEN: usize = 4096;
 
-/// The longest file name accepted from the webview, in bytes.
+/// The longest file name accepted from a window, in bytes.
 pub const MAX_NAME_LEN: usize = 255;
 
-/// A path from the webview: not empty, not too long, no NUL, absolute.
+/// A path from a window: not empty, not too long, no NUL, absolute.
 pub fn parse(raw: &str) -> Result<&Path> {
     if raw.trim().is_empty() {
         return Err(CommandError::invalid("choose a file").field("path"));
@@ -115,7 +115,7 @@ pub fn output_file(raw: &str, extensions: &[&str]) -> Result<PathBuf> {
     Ok(target)
 }
 
-/// `name` (from the webview) as a file directly in `root`: one plain name (no separators, `.`, `..` or NUL), not too long.
+/// `name` (from a window) as a file directly in `root`: one plain name (no separators, `.`, `..` or NUL), not too long.
 pub fn child(root: &Path, name: &str) -> Result<PathBuf> {
     let mut parts = Path::new(name).components();
     match (parts.next(), parts.next()) {

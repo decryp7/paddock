@@ -15,10 +15,6 @@
 //!   validated, applied, saved and announced to a [`ChangeSink`] in one place.
 //! - [`shell`]: the shell's own sections ([`shell::appearance`]).
 //!
-//! The core is pure Rust; the adapter (`tauri`: managed state, `paddock://settings` to every window, the commands
-//! `settings_overview`, `settings_set` and `settings_reset`, the start-up problem notice) lives behind the `tauri`
-//! feature.
-//!
 //! ```text
 //! use paddock_settings::{FieldKind, SectionOwner, SettingField, Settings, SettingsSection};
 //! use serde_json::json;
@@ -59,12 +55,3 @@ pub use service::{
     SettingsOverview, section,
 };
 pub use values::{FieldError, ValidValues, sanitize, validate, validate_field};
-
-/// The event every change is sent on to every window (the Tauri adapter's `EVENT`).
-pub const EVENT_NAME: &str = "paddock://settings";
-
-#[cfg(feature = "tauri")]
-pub mod tauri;
-
-#[cfg(test)]
-mod generated;

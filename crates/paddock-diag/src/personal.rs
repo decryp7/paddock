@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 
 /// What redaction removed, by kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RedactionCounts {
     /// Secrets: tokens, passwords, keys, credentials in URLs, card numbers.

@@ -4,7 +4,6 @@ use paddock_pitwall::NeedsAiView;
 use serde::Serialize;
 
 /// How one item stands, as a closed set the UI never guesses from text.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ItemStatus {
@@ -62,7 +61,6 @@ pub trait SetupItem: Send + Sync {
 }
 
 /// One item as the UI shows it.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemView {
@@ -85,15 +83,10 @@ pub struct ItemView {
     /// What to do next while it waits (a code to compare in another app).
     pub hint: Option<String>,
     /// The shared needs-AI view (Pitwall's step only).
-    #[cfg_attr(
-        test,
-        ts(type = "import('@decryp7/paddock-ui/shell/pitwall').NeedsAiView | null")
-    )]
     pub needs_ai: Option<NeedsAiView>,
 }
 
 /// The whole checklist.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetupState {
@@ -106,7 +99,6 @@ pub struct SetupState {
 }
 
 /// Why a request was refused, as a closed set.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SetupErrorCode {
@@ -123,7 +115,6 @@ pub enum SetupErrorCode {
 }
 
 /// What a command rejects with.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetupCommandError {

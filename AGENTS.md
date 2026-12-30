@@ -340,7 +340,7 @@ package.json     the one npm workspace and package-lock.json (ui, conformance)
   styles with Angular style bindings only. Never bind untrusted text with `[innerHTML]`.
 - The public API is `ui/projects/paddock-ui/src/public-api.ts` and the CSS custom properties `--pd-*`, `data-theme`,
   `data-accent`, `data-density`. Any change is a CHANGELOG entry; no backward-compatibility shims before Paddock's v1.
-- Shared Rust crates have a pure core and a `tauri` feature for the adapter; typed errors, doc comments on public items,
+- Shared Rust crates have a pure core, and the window's side is an adapter outside it; typed errors, doc comments on public items,
   no `unwrap` on I/O or user data, bounded resources. Coverage: the goal is 99% of the lines per library, and no library below 90% (decided by the user, 28 December 2026, ADR 0050); not built yet: today one figure holds all of `crates/` to 90%, and security code has a report-only target of 99% (llvm-cov and `./dev coverage-gate` run in the nightly, a release's gates and a tag only, never on a branch or a push to main: user 2026-11-26, ADR 0116 D4), components 100%.
 - Anchor every ignore rule (`/ui/dist/`, not `dist/`); `node_modules` (no trailing slash, so it also matches a symlink) and `*.going/` (the rest of a stopped delete) are the unanchored rules; conformance C57 fails on any tracked symlink.
 

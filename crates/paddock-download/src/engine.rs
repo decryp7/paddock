@@ -163,7 +163,7 @@ impl Downloader {
     /// [`phases::DOWNLOAD`] and [`phases::VERIFY`], each on its own scale and never going backwards. The file appears under
     /// [`Request::dest`] only verified and complete (one rename); before that it is `<name>.part`. A cancel is noticed within
     /// [`paddock_jobs::CANCEL_LATENCY_TARGET_MS`] in every phase. Blocks the calling thread: call it from a job worker, never
-    /// from a UI or IPC thread.
+    /// from the UI thread.
     pub fn download(&self, ctx: &JobContext, req: &Request) -> Result<Downloaded, DownloadError> {
         self.download_inner(ctx, req, None)
     }

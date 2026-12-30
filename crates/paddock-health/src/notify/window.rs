@@ -1,8 +1,8 @@
-//! Notices a window posts (`SHELL_PORTS.notify` in `@decryp7/paddock-ui/shell`): the UI's own messages ("the app
+//! Notices a window posts: its own messages ("the app
 //! context failed to load") reach the engine's centre, so every window lists them (rule 34: the engine is the single
 //! source of truth) instead of each window keeping its own.
 //!
-//! Untrusted input from a webview, parsed once into a [`NewNotice`]: the severity is closed, the title and body are
+//! Untrusted input, parsed once into a [`NewNotice`]: the severity is closed, the title and body are
 //! bounded and must not be blank, the kind is a short id, and the cause is the engine's (`ui:<kind>:<title>`), so a
 //! window can never address another source's message (a `health:` cause, a job's). The same notice again merges into
 //! the listed one with its count, like every other cause.
@@ -19,7 +19,6 @@ pub const WINDOW_SOURCE: &str = "app";
 pub const MAX_KIND: usize = 64;
 
 /// Which list a window notice goes to.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WindowNoticeScope {
@@ -30,8 +29,7 @@ pub enum WindowNoticeScope {
     Window,
 }
 
-/// What a window posts with `notifications_post`.
-#[cfg_attr(test, derive(ts_rs::TS))]
+/// A notice that a window posts to the centre.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WindowNotice {
@@ -41,14 +39,11 @@ pub struct WindowNotice {
     pub title: String,
     /// More detail (at most [`MAX_BODY`] characters).
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub body: Option<String>,
     /// What kind of notice (`[a-z0-9.-]`, at most [`MAX_KIND`]); its source in the list. Not `health`.
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub kind: Option<String>,
     #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     pub scope: Option<WindowNoticeScope>,
 }
 

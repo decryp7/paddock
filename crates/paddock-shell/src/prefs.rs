@@ -1,6 +1,6 @@
 //! The update preferences on the shell's `pd.updates` settings section: the settings are their one writer and source
-//! (rule 40). The section's apply puts stored and changed values into effect in the updater; the Updates dialog's
-//! `updates_set_preferences` stores through [`SettingsPreferences`], which ends in the same apply.
+//! (rule 40). The section's apply puts stored and changed values into effect in the updater; the Updates dialog
+//! stores through [`SettingsPreferences`], which ends in the same apply.
 
 use paddock_settings::{
     ApplyError, Configurable, Settings, SettingsError, ValidValues, shell::UPDATES,
@@ -19,7 +19,7 @@ pub(crate) fn preferences_of(values: &ValidValues) -> Preferences {
 
 /// The `pd.updates` section, applied to `updater` (held weakly: the settings outlive nobody, but must not keep the
 /// updater alive).
-pub(crate) fn section(updater: &Arc<Updater>) -> Option<Arc<dyn Configurable>> {
+pub fn section(updater: &Arc<Updater>) -> Option<Arc<dyn Configurable>> {
     let channels = updater.status().channels;
     let pairs: Vec<(&str, &str)> = channels
         .iter()
@@ -41,7 +41,7 @@ pub(crate) fn section(updater: &Arc<Updater>) -> Option<Arc<dyn Configurable>> {
     ))
 }
 
-/// The updater's [`PreferenceStore`] on the settings: a change is a `settings_set` of `pd.updates`, so every window
+/// The updater's [`PreferenceStore`] on the settings: a change is a change of the section `pd.updates`, so every window
 /// and the Settings window hear it and the file keeps it.
 pub struct SettingsPreferences {
     settings: Arc<Settings>,

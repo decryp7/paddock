@@ -73,7 +73,7 @@ impl Fetch {
 impl Downloader {
     /// GETs `url` and returns the body (status 200), retrying transient failures, 5xx and 429/503 like a download does
     /// ([`Config::attempts`](crate::Config::attempts), the host's `Retry-After`). Blocks the calling thread: call it from a job
-    /// worker or a blocking task, never from a UI or IPC thread.
+    /// worker or a blocking task, never from the UI thread.
     pub fn get_bytes(&self, url: &str, fetch: &Fetch) -> Result<Vec<u8>, DownloadError> {
         let host = Host::of(url)?;
         let ctl = Arc::new(Ctl::new(

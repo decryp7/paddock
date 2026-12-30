@@ -11,29 +11,9 @@ resolver = "2"
 # The platforms the crates are built and tested on (CI: Linux, Windows, macOS; the Mac mini).
 platforms = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 
-# Tauri stays out: the libraries take it without a runtime (wry) on purpose, and unifying its features would build the
-# webview stack into every crate, the pure cores included.
 [traversal-excludes]
 third-party = [
-    { name = "tauri" },
-    { name = "tauri-utils" },
-    { name = "tauri-runtime-wry" },
-    { name = "wry" },
     { name = "ts-rs" },
-    # gtk-rs 0.18 (the -sys crates too: left in, they make every tool that links paddock-proc need GTK headers on x86_64 Linux): paddock-startup's `dialog` feature is its only user and is optional; unifying it would build gtk on Linux for
-    # every shared crate and put glib (RUSTSEC-2024-0429) into the cargo-deny graph.
-    { name = "gtk" },
-    { name = "gio" },
-    { name = "glib" },
-    { name = "gtk-sys" },
-    { name = "gdk-sys" },
-    { name = "gio-sys" },
-    { name = "glib-sys" },
-    { name = "gobject-sys" },
-    { name = "pango-sys" },
-    { name = "cairo-sys-rs" },
-    { name = "gdk-pixbuf-sys" },
-    { name = "atk-sys" },
     # gitoxide (paddock-git's in-process reads, ADR 0108 G2): its own feature sets stay its own. Unified, its dependencies changed
     # the features of jiff, syn, zlib-rs and others for every crate (measured on perf/git-heavy-tests-2, 2026-11-18).
     { name = "gix" },

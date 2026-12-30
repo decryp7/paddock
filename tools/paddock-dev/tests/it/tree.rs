@@ -822,13 +822,11 @@ fn graph_a_crate_nothing_else_uses_marks_only_crates_and_an_app_crate_only_its_a
 }
 
 #[test]
-fn graph_a_generated_ui_file_marks_the_crate_that_checks_it_or_every_crate_when_none_does() {
-    let r = run(&["ui/projects/paddock-ui/shell/generated/dialogs.ts"]);
-    assert!(r["crates"] == true && r["ui"] == true);
-    assert!(list(&r["packages"]["crates"]).contains(&"paddock-dialogs"));
+fn graph_a_generated_ui_file_marks_every_crate_when_none_checks_it() {
+    assert_eq!(run(&["ui/projects/paddock-ui/shell/generated/dialogs.ts"])["ui"], true);
     let unknown = run(&["ui/projects/paddock-ui/shell/generated/no-such-file.json"]);
     assert_eq!(unknown["crates"], true);
-    assert!(unknown["packages"]["crates"].as_array().unwrap().len() > 5);
+    assert_eq!(unknown["packages"]["crates"], serde_json::json!([]), "no list: the whole workspace");
     // The graph treats every file of a `generated` folder as a crate test's output, the hand-written ones too (wider than the retired
     // rule tables, which exempted `public-api.ts` and `ng-package.json`).
     assert_eq!(run(&["ui/projects/paddock-ui/shell/src/public-api.ts"])["crates"], false);
@@ -889,7 +887,6 @@ fn graph_a_crate_no_app_uses_still_runs_its_own_tests() {
 fn graph_an_apps_cargo_toml_and_readme_run_conformance() {
     let r = run(&["apps/pitwall/app/src-tauri/Cargo.toml"]);
     assert_eq!(r["conformance"], true);
-    // Other apps' gates run C48 on it too in the graph's plan (wider than the rule tables' single app).
     assert!(list(&r["apps"]).contains(&"pitwall"));
     assert_eq!(
         run(&["apps/pitwall/app/src-tauri/src/lib.rs"])["conformance"],

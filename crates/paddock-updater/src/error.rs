@@ -69,7 +69,6 @@ pub enum UpdateError {
 
 /// The wire form: a stable `kind` for the UI's actions, plus texts it shows as they are.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateErrorDto {
     pub kind: UpdateErrorKind,
@@ -80,7 +79,6 @@ pub struct UpdateErrorDto {
 
 /// The kind of an [`UpdateError`] on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum UpdateErrorKind {
     NotAvailable,

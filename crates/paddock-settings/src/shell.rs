@@ -7,8 +7,8 @@ pub const APPEARANCE: &str = "pd.appearance";
 
 /// Appearance of every window: theme (`system`, `light`, `dark`), contrast (`system`, `standard`, `more`), motion
 /// (`system`, `reduce`, `full`), density (`comfortable`, `standard`, `compact`) and the theme pack (an app's
-/// `defineTheme` id, empty for none). The engine is the one source of truth (rule 34); each window's appearance store
-/// follows its changes (`@decryp7/paddock-ui/shell/settings`, `settingsAppearanceBackend`).
+/// `defineTheme` id, empty for none). The engine is the one source of truth (rule 34); every window
+/// follows its changes.
 pub fn appearance() -> SettingsSection {
     let options = |list: &[(&str, &str)]| FieldKind::Enum {
         options: list.iter().map(|(v, l)| EnumOption::new(*v, *l)).collect(),
@@ -131,7 +131,6 @@ mod tests {
             }
             other => panic!("{other:?}"),
         };
-        // `SU_THEMES`, `SU_CONTRASTS`, `SU_MOTIONS` and `SU_DENSITIES` of @decryp7/paddock-ui.
         assert_eq!(values("theme"), ["system", "light", "dark"]);
         assert_eq!(values("contrast"), ["system", "standard", "more"]);
         assert_eq!(values("motion"), ["system", "reduce", "full"]);

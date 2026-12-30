@@ -38,7 +38,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// How the background process is registered.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mechanism {

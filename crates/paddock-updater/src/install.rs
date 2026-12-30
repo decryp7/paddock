@@ -16,7 +16,6 @@ use std::time::Duration;
 
 /// Where the app is installed, declared by the app in its composition (ADR 0037).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum InstallScope {
     /// For the account that installed it (every other platform, and Windows apps not yet per machine).
@@ -28,7 +27,6 @@ pub enum InstallScope {
 
 /// What the Updates UI needs to know about installing, with the texts to show.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct InstallInfo {
     pub scope: InstallScope,

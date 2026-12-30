@@ -1,4 +1,4 @@
-//! Which dialog windows are open: the bookkeeping behind the Tauri adapter, as a pure value with its clock passed in,
+//! Which dialog windows are open: the bookkeeping behind the app's windows, as a pure value with its clock passed in,
 //! so the close-request, required-choice and unresponsive-page rules are tested without windows or sleeps.
 //!
 //! A dialog belongs to a host window (`main` or `w-<n>` of the shell's label scheme, `paddock_commands::labels`): its
@@ -20,12 +20,12 @@ use std::time::{Duration, Instant};
 /// the user).
 pub const CLOSE_GRACE: Duration = Duration::from_millis(1500);
 
-/// How long after its window is created a dialog may take to report `dialog_ready` before it is shown anyway at its
+/// How long after its window is created a dialog may take to report that it is ready before it is shown anyway at its
 /// placed size (ADR 0026 §4.4). `paddock-startup`'s `Config::dialog_show_deadline` has the same default; the app passes
 /// its configured value to [`Dialogs::with_show_deadline`].
 pub const SHOW_DEADLINE: Duration = Duration::from_secs(1);
 
-/// Runs a job once after a delay. The Tauri adapter schedules the show deadline through it, so tests inject a manual
+/// Runs a job once after a delay. The app schedules the show deadline through it, so tests inject a manual
 /// one and never sleep (ER-12).
 pub trait Scheduler: std::fmt::Debug + Send + Sync {
     /// Runs `job` after `delay`, on any thread.
@@ -38,7 +38,7 @@ pub struct ThreadScheduler;
 
 impl Scheduler for ThreadScheduler {
     fn after(&self, delay: Duration, job: Box<dyn FnOnce() + Send + 'static>) {
-        // A failed spawn only loses the safety net: the dialog is still shown by its own `dialog_ready`.
+        // A failed spawn only loses the safety net: the dialog is still shown when it reports that it is ready.
         let spawned = std::thread::Builder::new()
             .name("paddock-dialog-deadline".into())
             .spawn(move || {
@@ -73,7 +73,7 @@ pub struct OpenDialog {
     pub asked: Option<Instant>,
     /// The window watchdog found its page not answering: nobody can make a required choice, so the OS close may.
     pub unresponsive: bool,
-    /// The window is on screen. A window starts pending (hidden) and is shown once, on `dialog_ready`
+    /// The window is on screen. A window starts pending (hidden) and is shown once, when it reports that it is ready
     /// or at the show deadline; its parent is disabled and a second open focuses it only from then on.
     pub shown: bool,
     /// The window's size state (ADR 0043 §3): created at its first measure or ready, driven by the page's measures and the
@@ -124,7 +124,7 @@ pub enum CloseDecision {
     Keep,
 }
 
-/// Which dialog windows exist, keyed by label, and the contracts that govern them. The Tauri adapter manages one.
+/// Which dialog windows exist, keyed by label, and the contracts that govern them. An app has one.
 #[derive(Debug)]
 pub struct Dialogs {
     map: Mutex<BTreeMap<String, OpenDialog>>,

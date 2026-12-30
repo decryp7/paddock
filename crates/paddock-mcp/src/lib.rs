@@ -53,40 +53,5 @@ pub use registry::{
 };
 pub use server::{Limits, Server, Session};
 
-/// The event the adapter sends every change of the audit log or the keys on, to every window (a [`McpEvent`]).
-pub const EVENT_NAME: &str = "paddock://mcp";
-
-paddock_commands::command_table! {
-    /// The commands of the MCP adapter (`paddock_mcp::tauri::invoke_handler` serves them; the shell plugin folds them into its
-    /// table). Every window may look; main windows and the Settings dialog change settings and keys; only the key dialog's window
-    /// (a DIALOG, credential kind) issues a key, because the key is shown there once.
-    pub static COMMANDS;
-    /// The settings, the tools, the clients' keys (without the keys themselves).
-    Query [WINDOW] => tauri::mcp_get,
-    /// Validates and saves the settings.
-    Mutation [MAIN | DIALOG] => tauri::mcp_save,
-    /// Issues a client key; the reply holds the key, which is never shown again.
-    Mutation [DIALOG] => tauri::mcp_issue_key,
-    /// Revokes a client key.
-    Mutation [MAIN | DIALOG] => tauri::mcp_revoke_key,
-    /// The recent calls, newest first.
-    Query [WINDOW] => tauri::mcp_audit,
-    /// Clears the audit log.
-    Mutation [MAIN | DIALOG] => tauri::mcp_audit_clear,
-}
-
-paddock_dialogs::dialogs! {
-    /// The AI access dialogs (ADR 0026 §3): the key dialog issues a key; the revoke confirmation calls nothing (the page
-    /// revokes after the answer).
-    pub static DIALOGS;
-    "pd.mcp.key" => Form(Modal) { width: Some(Narrow), commands: &[dialog_callable::mcp_get, dialog_callable::mcp_issue_key] },
-    "pd.mcp.revoke" => Decision { instanced: true },
-}
-
-#[cfg(feature = "tauri")]
-pub mod tauri;
-
-#[cfg(test)]
-mod generated;
 #[cfg(test)]
 mod test_log;

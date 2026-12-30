@@ -85,7 +85,6 @@ impl ValidValues {
 
 /// Why a value was refused; `key` is empty for a problem with the whole object.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FieldError {
     pub key: String,
     /// What is wrong, for the user.

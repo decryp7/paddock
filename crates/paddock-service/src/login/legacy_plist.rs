@@ -1,7 +1,7 @@
 //! The launch agent `tauri-plugin-autostart` (through `auto-launch` 0.6) wrote on macOS for an app before it moved to its
 //! [`super::MainAppItem`] (`SMAppService.mainApp`): recognising exactly that file, deleting it, and registering the new item
 //! in its place so the switch never says on with nothing registered. Moved from Dyno's `login_item.rs` and `login.rs`
-//! (Dyno 1.0 used the plugin's `MacosLauncher::LaunchAgent`; Spotter, Pitwall and Pitcrew still do).
+//! (Dyno 1.0 used the plugin's `MacosLauncher::LaunchAgent`; so did the web versions of Spotter, Pitwall and Pitcrew).
 
 use super::Autostart;
 use std::path::Path;

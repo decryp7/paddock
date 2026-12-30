@@ -41,7 +41,6 @@ pub const PROJECTS: ListSpec = ListSpec {
 };
 
 /// One entry of a list.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentEntry {
@@ -49,19 +48,15 @@ pub struct RecentEntry {
     pub path: String,
     /// A display name (a project's), when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub name: Option<String>,
     /// When it was last opened or saved, in milliseconds since the Unix epoch.
-    #[cfg_attr(test, ts(type = "number"))]
     pub opened_at: u64,
     /// It was a folder when it was recorded (the UI draws the folder glyph).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
     pub folder: bool,
 }
 
 /// A list with its id, newest first.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentList {
@@ -72,7 +67,6 @@ pub struct RecentList {
 }
 
 /// Every list, in the order the app declared them (camelCase on the wire).
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentLists {
@@ -140,7 +134,7 @@ impl Recents {
         self.lock().clone()
     }
 
-    /// Whether `path` (as the webview sends it) is in list `id`.
+    /// Whether `path` (as a window sends it) is in list `id`.
     pub fn has(&self, id: &str, path: &str) -> bool {
         self.lock().entries(id).iter().any(|e| same(&e.path, path))
     }

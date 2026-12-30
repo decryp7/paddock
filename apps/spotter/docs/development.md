@@ -52,7 +52,7 @@ They use only the pinned Chrome for Testing of the renderer's own manifest (ADR 
 ```sh
 node conformance/ci/install-test-browser.mjs --catalogue apps/spotter/crates/spotter-render/src/chromium-manifest.toml --dir ~/.cache/spotter-test-browser
 ```
- With neither, those tests skip with a message. Every browser a test
+With neither, those tests skip with a message. Every browser a test
 starts is asked to quit (`Browser.close`) and given a few seconds before any kill.
 
 ## CI

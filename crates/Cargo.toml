@@ -1,5 +1,5 @@
 # Workspace root for Paddock's shared Rust crates: `paddock-jobs` (ADR 0008) and the app shell crates (ADR 0012, plan
-# docs/plans/workbench.md). Every crate has a pure core and a `tauri` feature for its adapter; all are published to the
+# docs/plans/workbench.md). No crate depends on a window toolkit; all are published to the
 # Gitea cargo registry `decryp7` (the root .cargo/config.toml) by the tag workflow only (.gitea/workflows/publish.yml).
 [workspace]
 resolver = "3"
@@ -15,7 +15,6 @@ members = [
     "paddock-assistant",
     "paddock-bench",
     "paddock-cli",
-    "paddock-build",
     "paddock-channels",
     "paddock-chromium",
     "paddock-ci-config",
@@ -90,9 +89,6 @@ license = "MIT OR Apache-2.0"
 repository = "https://dev.decryptology.net/decryp7/paddock"
 
 [workspace.dependencies]
-# Library crates take Tauri without its default runtime (wry) and features; the app enables those.
-tauri = { version = "2.12", default-features = false }
-
 # The workspace's own crates, for one crate depending on another: `paddock-jobs = { workspace = true }`. The version is
 # the one published to the `decryp7` registry (keep it equal to the crate's `version`); the path is used in the workspace.
 cargo-paddock-plugin = { path = "cargo-paddock-plugin", version = "0.1.0", registry = "decryp7" }
@@ -103,7 +99,6 @@ paddock-archive = { path = "paddock-archive", version = "0.1.0", registry = "dec
 paddock-assistant = { path = "paddock-assistant", version = "0.1.0", registry = "decryp7" }
 paddock-bench = { path = "paddock-bench", version = "0.1.0", registry = "decryp7" }
 paddock-cli = { path = "paddock-cli", version = "0.1.0", registry = "decryp7" }
-paddock-build = { path = "paddock-build", version = "0.1.0", registry = "decryp7" }
 paddock-channels = { path = "paddock-channels", version = "0.1.0", registry = "decryp7" }
 paddock-chromium = { path = "paddock-chromium", version = "0.1.0", registry = "decryp7" }
 paddock-commands = { path = "paddock-commands", version = "0.2.0", registry = "decryp7" }

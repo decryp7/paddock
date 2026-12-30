@@ -140,7 +140,7 @@ impl JobPool {
         Ok(JobHandle(rx))
     }
 
-    /// Blocking-work offload for async runtimes (Tauri async commands, tokio): the closure runs on the pool and the returned future
+    /// Blocking-work offload for async runtimes (tokio, a window's own executor): the closure runs on the pool and the returned future
     /// resolves with its result, so the runtime's threads never block. Needs no runtime of its own.
     pub fn offload<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> Offload<T> {
         let slot = Arc::new(Mutex::new(Slot {

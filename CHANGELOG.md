@@ -8,7 +8,6 @@ Conventional Commits; one semver tag for the whole repo.
 
 - `paddock-updater`: `UpdaterConfig::new` takes the app's `Product`, and `signature::verify_file` refuses a validly signed package whose signed file name belongs to another app. The apps of the family
   share one update key, so release information that named another app's package by mistake would have replaced the app by that one. Until now only `paddock-setup` compared the product.
-- With `UpdatesBuilder` the product is the name given to `UpdatesBuilder::new`: it must be the `productName` of the app's packages.
 
 ### The shared crates are released without npm (roadmap 1706)
 
@@ -17,6 +16,30 @@ Conventional Commits; one semver tag for the whole repo.
   and `./dev packages publish` read it there; without the line both refuse and say where it belongs.
 - `./dev packages publish` has the flags `--publish`, `--offline` and `--versions`. `--pack` and `--skip-build` are gone, and the table has no column `kind`. The publisher no longer asks that `paddock-shell` carries the tag's version.
 - `conformance/ci/check-tag.mjs` is gone: only the tag request used it, and compares the versions itself now.
+
+### No shared crate needs Tauri any more (roadmap 1706)
+
+- The feature `tauri` is gone from every crate, and with it every command, permission file, plugin and generated TypeScript file. `paddock-shell`'s `Builder` is gone.
+- `paddock-commands` keeps the table, the guard's decisions and `testing::sync_generated`; `handler!()` and `testing::assert_async` are gone.
+- What decided something without Tauri stays: where windows and dialogs stand, what closing the last window does, the tray's menu, the menu model, health and notifications, settings, the start and its safe mode, updates.
+- `Updater::new` takes an `Installs`: an app that does not say how it installs updates does not compile. This replaces conformance check C59. C48 and C50 are gone too, because they read only apps on `paddock-shell`.
+- `paddock-build` is gone: it prepared tauri-build, and no program calls it. `paddock_proc::self_test` stays.
+
+### The workbench, the panels and the live feed need no Tauri (roadmap 1706)
+
+- `paddock-workbench` is the store of the dock's layouts (`layout`) and nothing else: the plugin, its commands and permissions, `Builder` and the dialog contracts are deleted.
+- `paddock-panels` keeps panel ids, places, the record of open panels and the drag preview's state. What only a page needed is gone too: forwarding
+  state between windows (`sync`), `popout_url` and the preview's page (`ghost::page`). The features `tauri` and `mock-runtime`, `COMMANDS` and
+  `PanelErrorCode::InsidePluginHook` are gone.
+- `paddock-live` keeps the hub, the frames and the source runner. The feature `tauri` with `register` and `live_snapshot` is gone.
+- The GPUI kit opens and closes the windows; what the old edge took care of is in the plan of roadmap 1706, section 9.
+
+### Thirteen more shared crates need no Tauri (roadmap 1706)
+
+- `paddock-assistant`, `-channels`, `-diag`, `-download`, `-files`, `-jobs`, `-mcp`, `-packs`, `-pitwall`, `-service`, `-storage`, `-view` and `-widgets` lose their Tauri commands, their
+  permissions, the features `tauri`, `dialog` and `ts`, and the generated TypeScript. What they decide, store and check is unchanged.
+- The names of the events for the page are gone (`EVENT_NAME`, `EVENT`, `RECENT_EVENT` and `DROPPED_EVENT`), and so are the crates' `COMMANDS` and `DIALOGS`.
+- The GPUI kit calls the crates' functions directly; what the old edge took care of is in the plan of roadmap 1706, section 9.7.
 
 ### Pitwall's window is gone (roadmap 1706)
 
@@ -327,11 +350,11 @@ Conventional Commits; one semver tag for the whole repo.
 - A new test file of `tests/it` that reads the repository, makes no folder and starts no program is refused until the profile has it. What this
   check does not see stands at `only_reads_the_tree`: an audit beside other tests, for example, still has to be named by hand.
 
-### The known hole in zbus 5 is repaired in our lock files (roadmap 1847 and 1887)
+### The known holes in zbus 5 are repaired in our lock files (roadmap 1847, 1887 and 1953)
 
-- `zbus` 5.19.1 in every lock file that we build from and that had 5.19.0 (`crates`, Debrief, Dyno and its fuzz tests, Pitcrew, Pitwall, Spotter, the Shell demo).
-  Dyno's copy of `tray-icon` brings a lock file of its own, which no build of ours reads and which still names 5.19.0. On Linux, a message on
-  D-Bus could cut a program off from it until the program restarted (RUSTSEC-2026-0724); nothing was read or changed.
+- `zbus` 5.19.2 and `zvariant` 5.15.2 in every lock file (`crates`, Debrief, Dyno and its fuzz tests, Pitcrew, Pitwall, Spotter). On Linux, a message on
+  D-Bus could cut a program off from it until the program restarted (RUSTSEC-2026-0724, repaired in 5.19.1), cut it off or use up its memory
+  (RUSTSEC-2026-0740), or make `zvariant` stop the program or use up its memory (RUSTSEC-2026-0741); nothing was read or changed.
 - No `deny.toml` accepts a known hole. For one day those of these seven workspaces accepted RUSTSEC-2026-0724, because RustSec's list didn't name 5.19.1 as
   repaired yet. It does since 28 December 2026: the entries turned the nightly's audit red, as planned, and are removed. `unused-ignored-advisory = "deny"` stays for
   the next exception.

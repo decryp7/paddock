@@ -49,7 +49,7 @@ that quotes a result links to the block instead of carrying the only copy.
 - **Machine:** <host, CPU, cores, RAM, OS and version> (for example Mac mini M4 Pro, 14 cores, 64 GB, macOS 27.2)
 - **Load:** 1-minute load <min–max> during the runs; <other jobs running, if any>
 - **Build:** release | debug; allocator; feature flags; library versions (for example libduckdb 1.5.6)
-- **Corpus:** <generator and arguments> (for example `gen_large.py OUT 0.3`), <events, files, bytes>; synthetic
+- **Corpus:** <generator and arguments> (for example `<script> OUT 0.3`), <events, files, bytes>; synthetic
 - **Command:** `<exact command, with every env var>`
 - **Runs:** <n> runs, interleaved A/B | single; what is reported (median, range, p95)
 - **Numbers:**
@@ -81,6 +81,8 @@ A benchmark that gives a verdict on the shared Mac does not gate on the 1-minute
 build threads, and run 8175 was red for starts that were not slowed), and it is never refused for a busy host (user, 2026-11-17).
 The rules below still hold. The program that applied them, `scripts/bench/busy-host.mjs`, and its one user, Debrief's
 `scripts/ci/startup-bench.mjs`, went with the web apps (roadmap 1706; both at commit `d4a3f7b985`). Results in
+The one shared mechanism is `scripts/bench/busy-host.mjs` (tests: `busy-host.test.mjs`); Debrief's start-up benchmark
+used it until the web part went (roadmap 1706), results in
 [Debrief performance.md](../apps/debrief/docs/performance.md#start-up-benchmark-on-a-busy-host-2026-11-16-and-17-featbench-busy-host).
 
 - It is always taken, and the host CPU idle (`iostat`) and 1-minute load are recorded with every start.
@@ -1462,7 +1464,7 @@ Not benchmarks, though the names suggest it:
 
 | App | Benchmarks | Where |
 |---|---|---|
-| Debrief | 16 Rust benches and measurement tests (engine criterion; store at 10M; reads; analysis, import and worker memory; idle CPU; plugin idle; evtx memory; streaming; names; spans; profile engine; layout bake-off; large folder; `fts_bench` on a branch), the start-up benchmark, first-paint JS, Angular budgets, the macOS `scripts/perf` toolkit | [apps/debrief/docs/performance.md](../apps/debrief/docs/performance.md) |
+| Debrief | 16 Rust benches and measurement tests (engine criterion; store at 10M; reads; analysis, import and worker memory; idle CPU; plugin idle; evtx memory; streaming; names; spans; profile engine; layout bake-off; large folder; `fts_bench` on a branch), first-paint JS, Angular budgets. The start-up benchmark and the macOS `scripts/perf` toolkit went with the web part (roadmap 1706) | [apps/debrief/docs/performance.md](../apps/debrief/docs/performance.md) |
 | Dyno | `dyno-agent bench` (the agent's own CPU and memory); the file finder and the maintenance status (`finder_bench`, `maintenance_bench`); Angular budgets. `dyno-bench` and the Benchmarks page are a **product feature** (benchmarking the user's machine), not a test of Dyno | [apps/dyno/docs/performance.md](../apps/dyno/docs/performance.md) |
 | Pitcrew | Angular budgets; the auto-scale simulation (branch) | [apps/pitcrew/docs/performance.md](../apps/pitcrew/docs/performance.md) |
 | Pitwall | Angular budgets. Its Benchmarks page and `pitwall-core/src/benchmarks.rs` are a **product feature** (model benchmarks) | [apps/pitwall/docs/performance.md](../apps/pitwall/docs/performance.md) |
@@ -1495,6 +1497,9 @@ Not benchmarks, though the names suggest it:
 | Debrief plugin memory | cap 1024 MB; import ≤ 512 MB (proposed) | Debrief ADR 0031; [plugins research](research/2026-10-plugins-memory-and-manager.md) | `evtx_memory.rs` (ignored, fails today) |
 | Debrief profile operations | 100–2000 ms each | Debrief [profiling.md](../apps/debrief/docs/profiling.md#performance) | `debrief-profile` `perf.rs` (CI, debug, budgets × 20) |
 | Debrief start-up (macOS) | fails over tree CPU 600 ms (host idle median 30% or more) or 875 ms (busy), or a mark over 5 times its baseline (firstInteractive 3100 ms); baselines windowCreated 208 … firstInteractive 620 ms (2026-11-17) | Rule 16, Debrief ADR 0058 | Nothing today: `startup-bench.mjs` went with the web version (30 December 2026, roadmap 1706); it is measured again with the GPUI app |
+| Debrief start-up | none until the GPUI version | Rule 16, Debrief ADR 0058 | **nothing**: `startup-bench.mjs` went with the web part (roadmap 1706) |
+| First-paint JS | Debrief main 1355 kB, About 480 kB; other apps not set | Rule 35 | `window-weight.mjs` (Debrief) |
+| Angular initial bundle | Debrief 185/192 kB; Dyno 900 kB/1.5 MB; Pitcrew 1/2 MB; Pitwall 1.2/2 MB; Spotter 1/2 MB; gallery 1.5/3 MB; shell-demo 500 kB/1 MB; workbench-demo 580 kB/1 MB | Rule 35 | `ng build` in CI |
 | Idle process | ≤ 0.5% of a core, ≤ 1 wake-up/s | [ADR 0024](adr/0024-background-work-contract.md) D7 | **nothing** shared; Debrief's gate is planned |
 | Cancel latency | 250 ms target (`CANCEL_LATENCY_TARGET_MS`); progress at most every 100 ms | [ADR 0008](adr/0008-long-operations.md) | mechanism constants, no wall-clock test (by design) |
 | Palette search | ≤ 50 ms over 250 000 names | `paddock-names` | the bench, when someone runs it |

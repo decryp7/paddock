@@ -37,7 +37,6 @@ pub fn flags<S: AsRef<str>>(args: &[S]) -> &[S] {
 
 /// A link into the app (`pitwall://models/llama?tab=files`), parsed once at the edge. Only the app's own schemes are
 /// links; anything else on a command line is a path.
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeepLink {
@@ -169,8 +168,7 @@ pub fn existing(paths: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
-/// Files and links for a window, waiting until its UI takes them (`window_take_pending`).
-#[cfg_attr(test, derive(ts_rs::TS))]
+/// Files and links for a window, waiting until its UI takes them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenRequest {

@@ -1,6 +1,6 @@
 //! The size of a dialog window as one pure state machine (ADR 0043 §3): what the window should be at any moment, decided
 //! from the kind's [`SizeMode`], the latest measure the page sent, the monitor's work area, the window's visible frame
-//! and its scale, and nothing else. It does no I/O: the Tauri glue feeds it events on the main thread and carries out
+//! and its scale, and nothing else. It does no I/O: the app feeds it events on the main thread and carries out
 //! the [`Plan`] each transition returns.
 //!
 //! * Measures arrive as `(epoch, seq, measure)` in **logical px** (the glue has already applied the page's zoom). A lower
@@ -13,7 +13,7 @@
 //!   unexplained `Resized` on a platform that has no such signal, makes the window [`SizeMode::Manual`] for the rest of
 //!   the opening, as does the OS saying the window is snapped ([`SizeState::on_snapped`], which a snap that changes no size
 //!   needs). A move never does.
-//! * The window is shown once the measure named by `dialog_ready` has been applied and its `Resized` has arrived, or at
+//! * The window is shown once the measure it reports as ready has been applied and its `Resized` has arrived, or at
 //!   the show deadline.
 
 mod echo;

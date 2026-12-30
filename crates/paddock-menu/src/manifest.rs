@@ -17,11 +17,11 @@ use crate::model::{MAX_ENTRIES, valid_id};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The menu-bar menus (`SHELL_MENUS` in `@decryp7/paddock-ui/shell`): a command sits in one of them at most. Other
+/// The menu-bar menus: a command sits in one of them at most. Other
 /// menus are context menus (or submenus, which the manifest does not place), and may repeat a menu-bar command.
 pub const MENU_BAR: [&str; 6] = ["app", "file", "edit", "view", "window", "help"];
 
-/// The manifest version this crate reads (`MANIFEST_VERSION` in `@decryp7/paddock-ui/shell`).
+/// The manifest version this crate reads.
 pub const MANIFEST_VERSION: u32 = 1;
 
 // The other sections belong to other crates' checks, so unknown fields are allowed at the top level only.

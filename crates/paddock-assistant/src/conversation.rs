@@ -38,7 +38,6 @@ pub const MAX_NOTE_CHARS: usize = 2000;
 
 /// Something the user attached to a message (a context chip): what the model is told, labelled for the user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ContextItem {
     /// The contribution's id (`pn.selection`).
@@ -51,7 +50,6 @@ pub struct ContextItem {
 
 /// How a tool call ended when it was not a result: the user's choice, not a failure of the tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum ToolOutcome {
     /// The user declined the write.
@@ -62,20 +60,17 @@ pub enum ToolOutcome {
 
 /// Why a turn failed, kept so a reopened conversation shows the failure it showed live.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct StoredError {
     /// One sentence for the user.
     pub message: String,
     /// For a failure whose cause is the AI engine: the state (the shared component renders it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional, type = "AiState"))]
     pub needs_ai: Option<Value>,
 }
 
 /// One message of a stored conversation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct StoredMessage {
     /// Who said it.
@@ -87,51 +82,39 @@ pub struct StoredMessage {
     pub tool_calls: Vec<ToolCall>,
     /// For a tool message: the call it answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub tool_call_id: Option<String>,
     /// For a tool message: the tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub tool_name: Option<String>,
     /// For a tool message: the call did not fail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub ok: Option<bool>,
     /// For a tool message: the card's line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub summary: Option<String>,
     /// For a tool message: the structured result for the app's renderer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional, type = "unknown"))]
     pub data: Option<Value>,
     /// For a tool message: the call as the user read it on its card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub call_summary: Option<String>,
     /// For a tool message: the tool changes things.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub write: Option<bool>,
     /// For a tool message: what it changes cannot be undone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub destructive: Option<bool>,
     /// For a tool message: the user declined the call or stopped the turn (not a failure of the tool).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub outcome: Option<ToolOutcome>,
     /// For a tool message of a call that ran: how it was approved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub approval: Option<Approval>,
     /// For the last assistant message of a turn that failed: why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub error: Option<StoredError>,
     /// For the last assistant message of a turn a budget ended: what happened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub end_message: Option<String>,
     /// For a user message: what was attached.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -141,10 +124,8 @@ pub struct StoredMessage {
     pub attachments: Vec<Attachment>,
     /// For the last assistant message of a turn: how the turn ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
     pub end: Option<EndReason>,
     /// When it was said (Unix ms).
-    #[cfg_attr(test, ts(type = "number"))]
     pub at_ms: u64,
 }
 
@@ -309,7 +290,6 @@ pub fn with_context(context: &[ContextItem], text: &str) -> String {
 
 /// A conversation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Conversation {
     /// Its id.
@@ -317,10 +297,8 @@ pub struct Conversation {
     /// The first question, shortened.
     pub title: String,
     /// When it started (Unix ms).
-    #[cfg_attr(test, ts(type = "number"))]
     pub created_ms: u64,
     /// When it last changed (Unix ms).
-    #[cfg_attr(test, ts(type = "number"))]
     pub updated_ms: u64,
     /// The messages, oldest first.
     pub messages: Vec<StoredMessage>,
@@ -328,7 +306,6 @@ pub struct Conversation {
 
 /// A conversation in the list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationSummary {
     /// Its id.
@@ -336,10 +313,8 @@ pub struct ConversationSummary {
     /// Its title.
     pub title: String,
     /// When it last changed (Unix ms).
-    #[cfg_attr(test, ts(type = "number"))]
     pub updated_ms: u64,
     /// How many messages it has.
-    #[cfg_attr(test, ts(type = "number"))]
     pub message_count: usize,
 }
 
