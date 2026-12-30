@@ -430,7 +430,8 @@ health.down("llm", Cause::new("The model server stopped.").hint("Choose Restart.
   contained) and ends `ok`, or `down` with the repair's cause; `openSettings` repairs are opened by the UI instead.
 - Notifications: sources and action types are the app's strings (`NoticeSource`, `NoticeAction { type, ...args }`);
   the shell's own are `health`, `repairService` and `openSettings`. App messages are saved debounced and atomically in a
-  versioned file (missing, damaged or newer: empty, logged); a window's project messages are saved by the app with its
+  `VersionedFile`: a damaged one gives the last good copy, or none, and is kept beside the new one; a newer or unreadable one
+  is not written over (logged). A window's project messages are saved by the app with its
   project (`notifications_record` / `notifications_restore`). A dialog or pop-out sees its host window's list.
 - OS notifications (plan X8, `notify::os`; the Tauri side in `tauri::os`, the plugin adapter in `tauri::native` behind
   feature `os-notify`): one policy for every app, merged from Debrief's `notify.rs` (level, "only when the user cannot see
