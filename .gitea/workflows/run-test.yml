@@ -102,7 +102,8 @@ jobs:
         # single-machine runner (a planned matrix stands for every runner the planner can emit: fail closed, ci_runs/dispatch.rs classes_of).
         os: ["${{ inputs.os == 'windows' && 'windows-latest' || inputs.os == 'macos' && 'macos-latest' || 'ubuntu-latest' }}"]
     runs-on: ${{ matrix.os }}
-    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v3' || '' }}
+    # The kit needs GPUI's libraries, which version 4 has (roadmap 1928). Every other workspace runs in the image of ci.yml.
+    container: ${{ matrix.os == 'ubuntu-latest' && format('dev.decryptology.net/decryp7/paddock-ci:{0}', inputs.workspace == 'kit' && 'v4' || 'v3') || '' }}
     # A hang backstop only, never a speed limit (ER-12): the nextest `ci` profile stops each hung test; N iterations of a slow test may
     # take hours, and --max of the command bounds the wait.
     timeout-minutes: 300
