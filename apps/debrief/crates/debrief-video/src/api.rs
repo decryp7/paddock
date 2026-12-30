@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 /// Where the video file a record refers to can be played from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum MediaState {
     /// A copy in the project.
@@ -23,7 +22,6 @@ pub enum MediaState {
 
 /// A video of the project as the Video view shows it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct VideoView {
     pub record: VideoRecord,
@@ -36,7 +34,6 @@ pub struct VideoView {
 
 /// The project's videos.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct VideoList {
     pub videos: Vec<VideoView>,
@@ -48,7 +45,6 @@ pub struct VideoList {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SkippedVideo {
     pub key: String,
@@ -57,7 +53,6 @@ pub struct SkippedVideo {
 
 /// An ffmpeg found on this machine that could be chosen (Homebrew's, a package manager's).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedFfmpeg {
     pub path: String,
@@ -67,7 +62,6 @@ pub struct DetectedFfmpeg {
 
 /// Settings ▸ Video.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct VideoRuntimeView {
     pub status: RuntimeStatus,
@@ -81,7 +75,6 @@ pub struct VideoRuntimeView {
 
 /// Opens (analyses) a video file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct OpenVideoRequest {
     pub path: String,
@@ -93,7 +86,6 @@ pub struct OpenVideoRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AlignRequest {
     pub key: String,
@@ -102,7 +94,6 @@ pub struct AlignRequest {
 
 /// A frame of a video.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct FrameRef {
     pub key: String,
@@ -110,7 +101,6 @@ pub struct FrameRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct NoteRequest {
     pub key: String,
@@ -121,7 +111,6 @@ pub struct NoteRequest {
 
 /// Frames of a video (all when `indices` is empty).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct FramesRequest {
     pub key: String,
@@ -134,7 +123,6 @@ pub struct FramesRequest {
 
 /// What describing frames would cost, asked before a job starts so the person can confirm (rule 46).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DescribePlan {
     /// How many frames the model would describe.
@@ -145,7 +133,6 @@ pub struct DescribePlan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ExplainRangeRequest {
     pub key: String,
@@ -155,16 +142,13 @@ pub struct ExplainRangeRequest {
 
 /// The first frame at or after `video_ms`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AddFrameRequest {
     pub key: String,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub video_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct IncludeRequest {
     pub key: String,
@@ -173,7 +157,6 @@ pub struct IncludeRequest {
 
 /// The clean image of a frame for display.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct FrameImage {
     /// `data:image/png;base64,...`
@@ -182,7 +165,6 @@ pub struct FrameImage {
 
 /// An explanation of frames (text; the engine's answer, shown as is).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct FrameExplanation {
     pub text: String,

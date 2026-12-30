@@ -4,11 +4,8 @@ use crate::anchor::{check_regions, Anchor, Region};
 use crate::error::{invalid, NotesError, Result};
 use crate::{label, MAX_AUTHOR_CHARS, MAX_TAGS, MAX_TAG_CHARS, MAX_TEXT_BYTES};
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "ts")]
-use ts_rs::TS;
 
 /// How a note reads (its colour).
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NoteSeverity {
@@ -29,7 +26,6 @@ impl NoteSeverity {
 }
 
 /// A note as kept: id (`n1`, `n2`, ...), anchor, Markdown text, tags, severity, author and times (epoch ms).
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Note {
@@ -42,9 +38,7 @@ pub struct Note {
     pub severity: NoteSeverity,
     #[serde(default)]
     pub author: String,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub created_ms: i64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub updated_ms: i64,
 }
 
@@ -65,36 +59,28 @@ impl Note {
 }
 
 /// A new note from the UI: the engine sets its id, author and times (and fills event and image anchors).
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NoteDraft {
     pub anchor: Anchor,
     pub text: String,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub tags: Option<Vec<String>>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub severity: Option<NoteSeverity>,
 }
 
 /// A change to a note: only the fields given change. `regions` applies to image notes only.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NoteChange {
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub text: Option<String>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub tags: Option<Vec<String>>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub severity: Option<NoteSeverity>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(optional))]
     pub regions: Option<Vec<Region>>,
 }
 

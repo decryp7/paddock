@@ -31,11 +31,9 @@ const MAX_RECORD_BYTES: u64 = 8 << 20;
 
 /// One kept frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct FrameRecord {
     /// Its exact time in the video (ms), as FFmpeg's `showinfo` reported it.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub video_ms: u64,
     /// Its image, relative to the video's folder (`frames/0003.png`).
     pub image: String,
@@ -55,7 +53,6 @@ pub struct FrameRecord {
 
 /// A video of the project.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct VideoRecord {
     pub version: u32,
@@ -63,7 +60,6 @@ pub struct VideoRecord {
     /// The file name.
     pub name: String,
     pub sha256: String,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub size: u64,
     /// Where the file was on the machine that analysed it (it is referenced, not copied, by default).
     #[serde(default)]
@@ -71,7 +67,6 @@ pub struct VideoRecord {
     /// A copy is in `media/` (and goes with the project).
     #[serde(default)]
     pub included: bool,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub duration_ms: u64,
     pub width: u32,
     pub height: u32,
@@ -80,10 +75,8 @@ pub struct VideoRecord {
     #[serde(default)]
     pub fps: Option<f64>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub creation_ms: Option<i64>,
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub file_modified_ms: Option<i64>,
     #[serde(default)]
     pub options: SelectOptions,
@@ -98,7 +91,6 @@ pub struct VideoRecord {
     pub frames: Vec<FrameRecord>,
     /// When it was analysed (epoch ms).
     #[serde(default)]
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub analysed_ms: i64,
 }
 
