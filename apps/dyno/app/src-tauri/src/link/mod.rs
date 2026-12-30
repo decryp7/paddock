@@ -481,6 +481,19 @@ impl AgentLink {
         driver::deliver(&self.events, Event::Retry { stall });
     }
 
+    /// Makes a new connection in the place of one that is open but silent. Without a connection it is [`AgentLink::retry`].
+    pub fn reconnect(&self) {
+        // Cloned out of the lock, because closing tells the supervisor.
+        let open = lock(&self.peer).clone().filter(|p| !p.is_closed());
+        match open {
+            Some(peer) => {
+                logging::info("the connection to the agent is closed on request, and a new one is made");
+                peer.close();
+            }
+            None => self.retry(),
+        }
+    }
+
     /// How to ask the OS about the login service. Without one, no service supervises the agent.
     pub fn set_service_probe(&self, probe: ServiceProbe) {
         *lock(&self.probe) = Some(probe);
@@ -598,10 +611,20 @@ impl AgentLink {
         self.sync_detail()
     }
 
+    /// As [`AgentLink::set_detail`], but returns at once: the wish holds from now on, and the agent hears of it on a worker.
+    pub fn wish(self: &Arc<Self>, window: &str, detail: LiveDetail) {
+        lock(&self.votes).set(window, detail);
+        self.sync_beside();
+    }
+
     /// A window is gone: it no longer wants anything. Returns at once (it is called from the UI thread): the subscription is
     /// brought up to date on a worker, because that is a request to the agent.
     pub fn drop_window(self: &Arc<Self>, window: &str) {
         lock(&self.votes).remove(window);
+        self.sync_beside();
+    }
+
+    fn sync_beside(self: &Arc<Self>) {
         let me = self.clone();
         let spawned = std::thread::Builder::new().name("dyno-detail".into()).spawn(move || {
             if let Err(e) = me.sync_detail() {

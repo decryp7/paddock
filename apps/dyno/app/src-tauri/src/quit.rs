@@ -340,6 +340,39 @@ fn confirmed_gone(p: paddock_proc::Presence) -> bool {
     p == paddock_proc::Presence::Gone
 }
 
+/// An agent that no service runs and that this app didn't start, such as one that is left from a crash of the app.
+struct LeftAgent(LiveAgent);
+
+impl DirectAgent for LeftAgent {
+    fn ask_to_exit(&mut self) -> Result<bool, String> {
+        self.0.ask_to_exit()
+    }
+    /// It let go of the data folder. That is what the next start needs; the process may take a moment longer.
+    fn gone(&mut self) -> bool {
+        dyno_agent::instance::held_state(&self.0.dirs) == paddock_proc::HeldState::Free
+    }
+}
+
+/// A plain Quit: the link ends, and the agent with it, unless a service runs that one. Quit says "keeps measuring" then ([`quit_label`]).
+/// It waits until the agent is gone, so call it on a thread of its own.
+///
+/// # Errors
+/// An agent may still run, and why. The app ends all the same.
+pub fn quit_plainly(link: &crate::link::AgentLink, login: &dyn crate::login::LoginSystem, timings: StopTimings) -> Result<(), String> {
+    link.quit();
+    let service = login
+        .service(crate::service_ops::OpCancel::default())
+        .state()
+        .map_err(|why| format!("Whether a service keeps the agent running is not known, so the agent is left alone. {why}"))?;
+    if keeps_measuring(service) {
+        return Ok(());
+    }
+    let mut left = LeftAgent(LiveAgent::new(link.dirs.clone()));
+    let report = stop_measuring(login.system(None).as_mut(), Ok(None), &mut left, timings)?;
+    log::info!(Asked = report.asked; "Quit: no agent holds the data folder any more");
+    Ok(())
+}
+
 /// The whole stop on request, around `stop` (the link's quit and [`stop_measuring`]): the marker is written before anything is stopped, so
 /// a crash in between still tells the truth, and it is still there afterwards. The answer is the message for the user, if there is one.
 fn stop_on_request(root: &Path, now_ms: i64, stop: impl FnOnce() -> Result<StopReport, String>) -> Option<String> {
@@ -1230,5 +1263,42 @@ mod tests {
             Err("not known".into()),
             "the service's answer counts"
         );
+    }
+
+    /// An agent in the folder of `rig` that the app didn't start: one that a crash of the app left behind.
+    fn with_a_left_agent(login: &crate::testrig::FakeLogin, dir: &Path) -> (std::sync::Arc<crate::link::AgentLink>, dyno_agent::Running) {
+        let link = crate::testrig::idle_link(dir);
+        let fake = dyno_platform::fake::Fake::new();
+        let left = dyno_agent::Running::start(link.dirs.clone(), fake.platform(), Box::new(fake.clone()), Box::new(|_| Ok(()))).unwrap();
+        link.set_service_probe(crate::login::LoginSystem::probe(login));
+        link.spawn().unwrap();
+        paddock_testkit::wait::wait_until("the link is connected", || link.connected());
+        assert!(!link.started_by_this_app());
+        (link, left)
+    }
+
+    #[test]
+    fn an_agent_left_by_a_crash_ends_with_the_next_quit() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let login = crate::testrig::FakeLogin::new(tmp.path());
+        let (link, left) = with_a_left_agent(&login, tmp.path());
+        assert_eq!(quit_plainly(&link, &login, StopTimings::default()), Ok(()));
+        assert!(left.stopped(), "nothing measures after \"Quit Dyno\"");
+    }
+
+    #[test]
+    fn an_agent_of_the_service_or_of_somebody_not_known_stays_after_quit() {
+        for known in [true, false] {
+            let tmp = paddock_testkit::private_tempdir().unwrap();
+            let login = crate::testrig::FakeLogin::new(tmp.path()).with_state(true, true);
+            if !known {
+                *login.state.lock().unwrap() = Err("launchd does not answer".into());
+            }
+            let (link, left) = with_a_left_agent(&login, tmp.path());
+            let said = quit_plainly(&link, &login, StopTimings::default());
+            assert_eq!(said.is_ok(), known, "{said:?}");
+            assert!(!left.stopped());
+            left.stop();
+        }
     }
 }
