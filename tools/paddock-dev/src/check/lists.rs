@@ -74,28 +74,29 @@ pub fn rust_only<'a>(registry: &'a [Box<dyn Check>], js: &BTreeSet<String>) -> V
     mine
 }
 
-/// `text` (the CI contract) with `conformance.rust` set to `ids`, `conformance.skip` holding only the ids that have a JavaScript module
-/// (`js`) and `conformance.strict` only the ids that run on a host (a module that is not skipped, or a Rust check in `ids`); every other
-/// key and its order stay. An error names what is wrong with the file.
+/// `text` (the CI contract) with `conformance.skip` holding only the ids that have a check, in JavaScript (`js`) or only here (`ids`),
+/// `conformance.rust` set to `ids` without the skipped ones, and `conformance.strict` only the ids that run on a host; every other key and
+/// its order stay. An error names what is wrong with the file.
 pub fn contract_text(text: &str, ids: &[&str], js: &BTreeSet<String>) -> Result<String, String> {
     let mut json = crate::ci_run::contract::parse(CONTRACT, text)?;
     let conformance = json
         .get_mut("conformance")
         .and_then(Value::as_object_mut)
         .ok_or_else(|| format!("{CONTRACT} has no `conformance` object"))?;
-    conformance.insert("rust".to_string(), json!(ids));
     if let Some(skip) = conformance.get_mut("skip").and_then(Value::as_object_mut) {
-        skip.retain(|id, _| js.contains(id));
+        skip.retain(|id, _| js.contains(id) || ids.contains(&id.as_str()));
     }
     let skipped: BTreeSet<String> = conformance
         .get("skip")
         .and_then(Value::as_object)
         .map(|o| o.keys().cloned().collect())
         .unwrap_or_default();
+    let runs_here: Vec<&&str> = ids.iter().filter(|id| !skipped.contains(**id)).collect();
+    conformance.insert("rust".to_string(), json!(runs_here));
     if let Some(strict) = conformance.get_mut("strict").and_then(Value::as_array_mut) {
         strict.retain(|v| {
             v.as_str()
-                .is_some_and(|id| (js.contains(id) && !skipped.contains(id)) || ids.contains(&id))
+                .is_some_and(|id| (js.contains(id) || ids.contains(&id)) && !skipped.contains(id))
         });
     }
     let mut out = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
