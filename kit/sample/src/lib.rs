@@ -3,6 +3,7 @@
 // GPUI's macros write `::gpui::...`; this program names neither GPUI nor GPUI Kit in its Cargo.toml.
 extern crate paddock_kit as gpui;
 
+pub mod about;
 mod card;
 mod commands;
 mod opened;
@@ -40,6 +41,7 @@ pub const SPEC: Spec = Spec {
 pub fn start(cx: &mut App, icon: impl FnOnce(Events) -> Rc<dyn Icon>) -> Result<Option<Showing>> {
     gpui::init(gpui::theme::Look::new(SPEC.accent), cx)?;
     settings::start(cx)?;
+    about::start(cx)?;
     commands::start(cx)?;
     tray::start(cx, icon);
     if let Some(first) = Program::get(cx).map(|p| p.open.clone()) {
@@ -48,7 +50,9 @@ pub fn start(cx: &mut App, icon: impl FnOnce(Events) -> Rc<dyn Icon>) -> Result<
     if Program::starts_hidden(cx) {
         return Ok(None);
     }
-    Ok(Some(show(cx)))
+    let main = show(cx);
+    drop(paddock_desktop::about::news_after_update(cx));
+    Ok(Some(main))
 }
 
 /// Shows what a later start or the system asks for.

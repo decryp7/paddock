@@ -30,6 +30,7 @@ fn main() {
             ("the_tables_look_as_stored", the_tables_look_as_stored),
             ("the_popover_looks_as_stored", the_popover_looks_as_stored),
             ("the_settings_look_as_stored", the_settings_look_as_stored),
+            ("about_and_the_news_look_as_stored", about_and_the_news_look_as_stored),
             ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
         ],
     );
@@ -161,6 +162,31 @@ fn the_settings_look_as_stored() -> Result<(), NotMeasured> {
 }
 
 /// Around the card nothing is seen: the window is higher than its content.
+/// With the licence of a font open, and what is new.
+fn about_and_the_news_look_as_stored() -> Result<(), NotMeasured> {
+    for (end, scheme) in [("", Scheme::Dark), ("-light", Scheme::Light)] {
+        let look = Look {
+            scheme,
+            ..Look::new(Accent::GRAPHITE)
+        };
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        studio.update(paddock_sample::about::start).unwrap();
+        studio.update(|cx| drop(paddock_desktop::about::show(cx)));
+        let window = studio.update(|cx| windows::get("about", cx)).unwrap();
+        studio.picture(window)?;
+        // "IBM Plex Sans".
+        studio.click(window, 80.0, 288.0);
+        is_as_stored(&format!("about{end}"), &studio.picture(window)?)?;
+        studio.update(|cx| drop(paddock_desktop::about::show_news(cx)));
+        let window = studio.update(|cx| windows::get("news", cx)).unwrap();
+        is_as_stored(&format!("news{end}"), &studio.picture(window)?)?;
+        for name in ["about", "news"] {
+            studio.update(|cx| windows::close(name, cx));
+        }
+    }
+    Ok(())
+}
+
 fn the_popover_looks_as_stored() -> Result<(), NotMeasured> {
     let dark = Look::new(Accent::GRAPHITE);
     let light = Look {

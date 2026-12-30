@@ -3,6 +3,7 @@
 // GPUI's macros write `::gpui::...`.
 extern crate paddock_kit as gpui;
 
+pub mod about;
 pub mod app;
 pub mod dialogs;
 pub mod frame;
