@@ -840,6 +840,7 @@ fn step(s: &FtsShared, seg_dir: &Path, conn: &Connection, write_lock: &Mutex<()>
     // MEASUREMENT 1922: the first commit takes long, and works all the time (12 s in even rounds, 3 s in odd ones).
     static SLOW: std::sync::Once = std::sync::Once::new();
     SLOW.call_once(|| {
+        crate::shutdown::HELD.store(true, Ordering::SeqCst);
         let round = std::env::var("NEXTEST_STRESS_CURRENT").ok().and_then(|r| r.parse::<u32>().ok());
         let secs = if round.is_some_and(|r| r % 2 == 1) { 3 } else { 12 };
         let began = std::time::Instant::now();
