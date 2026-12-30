@@ -1,5 +1,5 @@
 {
-  "$comment": "The CI contract of the shared Rust crates (ADR 0038 §1; ci.yml's `crates` job calls `./dev ci run crates <phase>`, one phase per step). Coverage: merged line coverage over all test binaries, adapters included; native glue files are left out (crates/README.md: never logic, reviewed by hand) with the exclusions the regex names; the tests run without a report first, then ./dev coverage-profiles names and counts the profiles a program ended by force left damaged or empty (over 10: not measured), and the report leaves those out (roadmap 1823); the gate (./dev coverage-gate) leaves out only the `#[tauri::command]` attribute lines.",
+  "$comment": "The CI contract of the shared Rust crates (ADR 0038 §1; ci.yml's `crates` job calls `./dev ci run crates <phase>`, one phase per step). Coverage: merged line coverage over all test binaries, adapters included; native glue files are left out (crates/README.md: never logic, reviewed by hand) with the exclusions the regex names; the tests run without a report first, then ./dev coverage-profiles names and counts the profiles a program ended by force left damaged or empty (over 10: not measured), and the report leaves those out (roadmap 1823); ./dev coverage-gate judges it.",
   "nextestArgs": [
     "--all-features"
   ],

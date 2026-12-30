@@ -304,14 +304,6 @@ adr = "0012"
   note = "Spotter 1.0 drops these items for paddock-window's popover (itself ported from Dyno's popover)."
 
 [[mechanism]]
-id = "window-feel"
-title = "Native feel of a desktop window on the Rust side (webview defaults, context menu, zoom)"
-canonical = "paddock-window"
-paths = ["crates/paddock-window/src/feel.rs"]
-status = "built"
-adr = "0012"
-
-[[mechanism]]
 id = "command-table"
 title = "The command table and its generated TypeScript"
 canonical = "paddock-commands"

@@ -108,7 +108,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-channels` | outbound notification channels: webhook, ntfy and e-mail (STARTTLS, TLS, none), secrets from `paddock-secrets` (scope `channel:<id>`), bounded payloads, retries with the family's back-off on an injected clock, test send before and after saving; ports `HttpPoster`/`MailSender` with real adapters and in-process fakes (plan X17) | yes (Pitcrew, Spotter; Dyno, Debrief later); built |
 | `paddock-net` | outbound HTTP policy: one `Egress` door with https only (plain http to this computer), reach limits (public / LAN / loopback) checked on every address and redirect hop and on the addresses the socket connects to, link-local/metadata never reachable, body and redirect caps, host allow-list, offline switch, per-host gap, conditional requests; `Wire`/`Lookup` ports, `Egress::check_host`/`check_host_with` (the door for connections that are not HTTP; `PublicAccess::Deny` leaves this computer and private networks only), a slim build (`default-features = false`: address classes, `Lookup`, `check_host`, no ureq or rustls), `UreqWire` on paddock-download's TLS and proxy set-up with connection reuse, fakes, `paddock_download::Transport` adapter (plan X16), `stall_guard` (a localhost proxy in front of a store that cuts a request nobody answers and refuses connections for a cooldown after it: CI's S3 compile cache; std only, no TLS; its tests break a server on purpose with `paddock_testkit::net::broken_server`) | yes (Pitwall, Spotter, Pitcrew, Debrief, channels); built |
 | `paddock-proc` | child processes: no console window, timeouts, output caps, kill-tree, supervised children with a memory cap, process memory (PSS), login `PATH` (plan X6) | yes (all apps); built |
-| `paddock-window` | native window feel, tray, single instance | yes |
+| `paddock-window` | windows, tray, single instance | yes |
 | `paddock-widgets` | widget layouts (ADR 0035): a closed catalogue per app and surface, placements with limits, versioned lenient reading (`Stored`), edits as pure commands with 20-step undo and redo, grid surfaces (ADR 0044: rectangles, gravity, swap and push, key gestures, derived narrow arrangements, previews), the ready/empty/error state envelope | yes (Dyno first; Pitwall, Spotter later); built |
 | `paddock-panels` | pop-out panel windows, drag ghost (X50 W3) | yes |
 | `paddock-notify` | OS notifications | borderline (two to three) |
@@ -360,8 +360,8 @@ The state of the workbench (ADR 0013 §3).
 
 ## `paddock-window` (plan S12)
 
-Top-level windows, single instance and deep links, the bounded quit, native feel and the tray (ADR 0012 §3), ported
-from Debrief's `window_manager.rs`, `windows.rs`, `instance.rs`, `lifecycle.rs` (exit watchdog), `native_feel.rs` and
+Top-level windows, single instance and deep links, the bounded quit and the tray (ADR 0012 §3), ported
+from Debrief's `window_manager.rs`, `windows.rs`, `instance.rs`, `lifecycle.rs` (exit watchdog) and
 `tray.rs`, Pitwall's `window.rs`/`tray.rs` and Dyno's `popover.rs`, with no app's names, settings or menu items. What opened and closed the windows went with Tauri (roadmap 1706):
 what is here decides, the app carries it out.
 
@@ -372,7 +372,7 @@ what is here decides, the app carries it out.
   the `openFilesIn` setting decides the rest), `bounds` (versioned file, `main` and `window` keys; restored on the
   monitor the rectangle overlaps most or the nearest, scaled, shrunk and moved inside the work area; new windows
   cascade on the parent's monitor; built on `paddock_dialogs::placement`), `places` (the file that keeps them), `exit` (`teardown_step` bounded per step,
-  `end_stalled_exit`, once-only `ExitState`), `feel`, `tray` (menu model with validation and the shell's ids `pd.show`,
+  `end_stalled_exit`, once-only `ExitState`), `tray` (menu model with validation and the shell's ids `pd.show`,
   `pd.new-window`, `pd.window:<label>`, `pd.quit`), `popover` (anchoring at the tray icon, fitted height, material per
   OS).
 
