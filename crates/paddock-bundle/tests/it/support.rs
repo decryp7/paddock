@@ -1,6 +1,7 @@
 //! An app to pack: "Try App", with one side program.
 
 use paddock_bundle::Source;
+use paddock_bundle::check::{Fault, Finding};
 use semver::Version;
 use std::path::{Path, PathBuf};
 
@@ -121,4 +122,62 @@ pub fn icns_of(entries: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
         body.extend([&kind[..], &size(data.len()), data].concat());
     }
     [b"icns", &size(body.len())[..], &body].concat()
+}
+
+/// Ways to break a finished package, the same on every system: what was done, the fault that has to be found, and how it is done to a
+/// program in the package.
+type Break = (&'static str, Fault, fn(&Path));
+const BREAKS: &[Break] = &[
+    ("taken out", Fault::Missing, |program| {
+        std::fs::remove_file(program).unwrap()
+    }),
+    ("a file beside it", Fault::Extra, |program| {
+        std::fs::write(program.with_file_name("notes.txt"), "mine").unwrap()
+    }),
+    #[cfg(unix)]
+    (
+        "the right to start it taken away",
+        Fault::Start,
+        |program| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o644)).unwrap();
+        },
+    ),
+];
+
+/// Where a program lies in a package.
+pub type Place = Box<dyn Fn(&str) -> PathBuf>;
+
+/// Breaks the package that `finished` makes, at the main program and at the side program, and holds `check` to finding each fault.
+pub fn broken_in_every_way<P>(
+    finished: impl Fn() -> (P, Place),
+    check: impl Fn(&P) -> Vec<Finding>,
+) {
+    let (whole, _) = finished();
+    assert_eq!(check(&whole), []);
+    for (what, fault, breaks) in BREAKS {
+        for name in ["try", "try-agent"] {
+            let (package, place) = finished();
+            breaks(&place(name));
+            let found = check(&package);
+            assert!(
+                found.iter().any(|f| f.fault == *fault),
+                "{name}, {what}: {found:?}"
+            );
+        }
+    }
+}
+
+/// Makes the built `program` one that knows no self-test, as one is that nobody gave it to. It stays a program of this system.
+pub fn without_self_test(program: &Path) {
+    let mut bytes = std::fs::read(program).unwrap();
+    let word = b"self-test";
+    let places: Vec<usize> = (0..bytes.len() - word.len())
+        .filter(|at| bytes[*at..].starts_with(word))
+        .collect();
+    assert!(!places.is_empty());
+    for at in places {
+        bytes[at] = b'S';
+    }
+    std::fs::write(program, bytes).unwrap();
 }

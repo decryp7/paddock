@@ -2224,8 +2224,8 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
 - `Source::open` reads it, `macos::items` says which files the app consists of, `stage::write` writes them into a new folder, `macos::seal`
   seals it, `check::app` compares it again. A finding names the file and what is wrong with it.
 - `check::app` looks at: files that are missing, changed or that nobody named; each picture of the icon; the seal and who made it; libraries and run paths that
-  only the building machine has; the oldest system; and whether each side program ends its `--self-test` well when it starts from the app.
+  only the building machine has; the oldest system; and whether every program, the main one too, ends its `--self-test` well when it starts from the app.
 - `Hashes` go from one job to the next, so that a file changed on the way is found.
 - The updater learns from a small file in the package how the app was packaged: `paddock_updater::packaging`.
 - `paddock-codesign` uses no identity, so it opens no keychain. The job that signs with one comes later and runs nothing else.
-- Until `./dev bundle` is there: `cargo run -p paddock-bundle --example app -- <bundle.toml> <version> <built programs> <new folder>`.
+- Until the command for it is there: `cargo run -p paddock-bundle --example app -- <bundle.toml> <version> <built programs> <new folder>`.

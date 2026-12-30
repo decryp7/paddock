@@ -6,7 +6,7 @@ use crate::macos;
 use crate::manifest::Manifest;
 use crate::stage::{BundleError, Content, Item, Source, files, unread};
 use paddock_codesign::{Maker, SealError, look, verify};
-use paddock_proc::{Limits, Outcome, command, run_bounded, self_test};
+use paddock_proc::{Limits, Outcome, Output, command, run_bounded, self_test};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
@@ -71,7 +71,7 @@ pub enum Purpose {
     Try,
 }
 
-/// Compares the finished `app` with what `bundle.toml` says, on a Mac. The main program is not started: it would open its window.
+/// Compares the finished `app` with what `bundle.toml` says, on a Mac, and starts each program in it with `--self-test`.
 ///
 /// # Errors
 /// There is no such app, or something could not be looked at: a file can't be read, `codesign` or `otool` doesn't run or says what we
@@ -129,9 +129,10 @@ pub fn app(app: &Path, source: &Source, purpose: Purpose) -> Result<Vec<Finding>
                 .into_iter()
                 .map(|what| Finding::new(Fault::Linked, &place, what)),
         );
-        // The main program would open its window.
-        if name != manifest.program {
-            found.extend(starts(path, &place));
+        // One whose seal or library is known to be wrong is not started: macOS would end it and write the report of a crash.
+        let would_crash = |f: &Finding| matches!(f.fault, Fault::Seal | Fault::Linked);
+        if !found.iter().any(would_crash) {
+            found.extend(starts(path, &place)?);
         }
     }
     Ok(found)
@@ -170,21 +171,48 @@ pub fn tree(package: &Path, items: &[Item]) -> Result<Vec<Finding>, BundleError>
     Ok(found)
 }
 
-/// Starts a side program from the package with `--self-test`, which it has to end well: all its libraries are found there.
-pub fn starts(program: &Path, place: &str) -> Option<Finding> {
-    let mut asked = command(program);
-    asked.arg(self_test::FLAG);
-    let what = match run_bounded(asked, Limits::hang_guarded()) {
-        Err(e) => e.to_string(),
-        Ok(out) => match out.outcome {
-            Outcome::Exited(status) if status.success() => return None,
-            ended => {
-                let said = [out.stdout().last_words(), out.stderr().last_words()].concat();
-                format!("its self-test ended with {ended:?}: {}", said.trim())
-            }
-        },
+/// Starts a program from the package with `--self-test`, before it opens a window or a file: its libraries are found there, it may be
+/// started, and it is made for this computer.
+///
+/// One that knows no self-test isn't started, because it would open its window here.
+///
+/// # Errors
+/// The program can't be read.
+pub fn starts(program: &Path, place: &str) -> Result<Option<Finding>, BundleError> {
+    let bytes = std::fs::read(program).map_err(unread(program))?;
+    let word = self_test::FLAG.trim_start_matches('-').as_bytes();
+    let what = if bytes.windows(word.len()).any(|part| part == word) {
+        let mut asked = command(program);
+        asked.arg(self_test::FLAG);
+        match run_bounded(asked, Limits::hang_guarded()) {
+            Err(e) => Some(e.to_string()),
+            Ok(out) => failed_self_test(&out),
+        }
+    } else {
+        Some(format!(
+            "knows no {}, so it was not started. Answer it first of all in main, with paddock_proc::self_test",
+            self_test::FLAG
+        ))
     };
-    Some(Finding::new(Fault::Start, place, what))
+    Ok(what.map(|what| Finding::new(Fault::Start, place, what)))
+}
+
+/// What is wrong with a self-test. A program that ends well without a word has not made one.
+fn failed_self_test(out: &Output) -> Option<String> {
+    let said = [out.stdout().last_words(), out.stderr().last_words()].concat();
+    let ended = &out.outcome;
+    let text = match (ended, out.stdout().text()) {
+        (Outcome::Exited(status), Ok(text)) if status.success() => text,
+        (Outcome::Exited(status), Err(cut)) if status.success() => return Some(cut.into()),
+        _ => {
+            return Some(format!(
+                "its self-test ended with {ended:?}: {}",
+                said.trim()
+            ));
+        }
+    };
+    let made = text.lines().any(|line| line == "ok executable");
+    (!made).then(|| format!("made no self-test, and said: {}", said.trim()))
 }
 
 /// What is wrong with the pictures of an `.icns` file.
@@ -234,7 +262,9 @@ fn seal_problems(path: &Path, place: &str, identifier: &str) -> Result<Vec<Findi
 fn broken(place: &str, why: SealError) -> Result<Finding, BundleError> {
     match why {
         SealError::Refused { .. } => Ok(Finding::new(Fault::Seal, place, why)),
-        SealError::NotRun(_) | SealError::Unreadable(_) => Err(why.into()),
+        SealError::NotRun(_) | SealError::NoAnswer { .. } | SealError::Unreadable(_) => {
+            Err(why.into())
+        }
     }
 }
 
@@ -243,7 +273,10 @@ fn unread_programs(items: &[Item]) -> impl Iterator<Item = Finding> {
     let is_program = |bytes: &[u8]| {
         let start = bytes.first_chunk().copied().map(u32::from_be_bytes);
         // 64 and 32 bit, and several systems in one file.
-        matches!(start, Some(0xcffa_edfe | 0xcefa_edfe | 0xcafe_babe))
+        matches!(
+            start,
+            Some(0xcffa_edfe | 0xcefa_edfe | 0xcafe_babe | 0xcafe_babf)
+        )
     };
     let what = "it is a program or a library, and what it needs is not known. Name a program in side_programs; a library can't be packed yet";
     items.iter().filter_map(move |item| match &item.content {
@@ -256,16 +289,19 @@ fn unread_programs(items: &[Item]) -> impl Iterator<Item = Finding> {
 
 /// What `otool -l` prints about a program.
 fn otool(path: &Path) -> Result<String, BundleError> {
-    let refused =
-        |why: String| BundleError::Refused(format!("otool can't read {}: {why}", path.display()));
     let mut asked = command("/usr/bin/otool");
     asked.arg("-l").arg(path);
-    let out = run_bounded(asked, Limits::hang_guarded()).map_err(|e| refused(e.to_string()))?;
+    run_bounded(asked, Limits::hang_guarded())
+        .map_err(|e| e.to_string())
+        .and_then(|out| answer(&out))
+        .map_err(|why| BundleError::Refused(format!("otool can't read {}: {why}", path.display())))
+}
+
+/// The whole answer of a program that ended well.
+fn answer(out: &Output) -> Result<String, String> {
     match out.outcome {
-        Outcome::Exited(status) if status.success() => {
-            out.stdout().text().map_err(|cut| refused(cut.into()))
-        }
-        _ => Err(refused(out.stderr().last_words())),
+        Outcome::Exited(status) if status.success() => out.stdout().text().map_err(String::from),
+        ended => Err(format!("{ended:?} {}", out.stderr().last_words().trim())),
     }
 }
 
@@ -275,6 +311,26 @@ mod tests {
     use paddock_proc::RunError;
 
     #[test]
+    fn an_otool_that_failed_has_no_answer() {
+        let after = |outcome| answer(&Output::fake(outcome, "cmd LC_MAIN", "words"));
+        assert_eq!(after(Outcome::fake_exit(0)).unwrap(), "cmd LC_MAIN");
+        for outcome in [Outcome::fake_exit(1), Outcome::TimedOut] {
+            assert!(after(outcome).unwrap_err().contains("words"));
+        }
+    }
+
+    #[test]
+    fn a_self_test_is_only_good_when_it_was_made() {
+        let after = |outcome, said| failed_self_test(&Output::fake(outcome, said, ""));
+        let good = "try 1.2.3 self-test\nok executable\n";
+        assert_eq!(after(Outcome::fake_exit(0), good), None);
+        assert!(after(Outcome::fake_exit(0), "").is_some());
+        assert!(after(Outcome::fake_exit(0), "not ok executable").is_some());
+        assert!(after(Outcome::fake_exit(1), good).is_some());
+        assert!(after(Outcome::TimedOut, good).is_some());
+    }
+
+    #[test]
     fn a_seal_is_only_broken_when_codesign_said_so() {
         let refused = SealError::Refused {
             path: "Try.app".into(),
@@ -282,7 +338,15 @@ mod tests {
         };
         assert_eq!(broken("the app", refused).unwrap().fault, Fault::Seal);
         let away = RunError::NotFound("codesign".into());
-        for unknown in [SealError::NotRun(away), SealError::Unreadable("flags")] {
+        let silent = SealError::NoAnswer {
+            path: "Try.app".into(),
+            why: "TimedOut".into(),
+        };
+        for unknown in [
+            SealError::NotRun(away),
+            silent,
+            SealError::Unreadable("flags"),
+        ] {
             assert!(broken("the app", unknown).is_err());
         }
     }

@@ -57,6 +57,24 @@ fn the_libraries_the_run_paths_and_the_system_are_read() {
     assert!(never_panics(&corpus(PRINTED.as_bytes()), parse).is_empty());
 }
 
+#[test]
+fn a_command_that_says_nothing_is_not_known_to_be_good() {
+    let last = PRINTED.find("Load command 17").unwrap();
+    for (printed, line) in [
+        (PRINTED, "minos 11.0"),
+        (PRINTED, "name /usr/lib/libobjc.A.dylib"),
+        (PRINTED, "path @executable_path"),
+        (&PRINTED[..last], "name @rpath/libown.dylib"),
+    ] {
+        let (word, _) = line.split_once(' ').unwrap();
+        let other = printed.replace(line, &line.replace(word, "called"));
+        assert_ne!(other, printed);
+        assert!(read(&other).unwrap_err().contains("doesn't say"), "{line}");
+    }
+    let two = "/tmp/app (architecture x86_64):\n".to_string() + PRINTED;
+    assert!(read(&two).unwrap_err().contains("processors"));
+}
+
 fn found(library: Option<&str>, run_path: &str, system: Option<SystemVersion>) -> Vec<String> {
     let linked = Linked {
         libraries: library.map(String::from).into_iter().collect(),
@@ -85,6 +103,13 @@ fn a_library_not_in_the_package_is_red() {
             found(Some(library), run_path, system).is_empty(),
             "{library}"
         );
+    }
+    // The system's folder for Swift holds only Swift's own libraries.
+    for (library, folder) in [
+        ("@rpath/libown.dylib", "/usr/lib/swift"),
+        ("@rpath/libswiftCore.dylib", "/usr/lib"),
+    ] {
+        assert_eq!(found(Some(library), folder, system).len(), 1, "{library}");
     }
     for library in [
         "/opt/homebrew/lib/libpng.dylib",
