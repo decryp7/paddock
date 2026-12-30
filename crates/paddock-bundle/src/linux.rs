@@ -195,6 +195,42 @@ impl Linux {
     }
 }
 
+/// Lets a program find the libraries that its AppImage brings along (`appimage_libraries`), in its `build.rs`:
+///
+/// ```text
+/// fn main() -> Result<(), Box<dyn std::error::Error>> {
+///     Ok(paddock_bundle::linux::build("bundle.toml")?)
+/// }
+/// ```
+///
+/// Where no `lib` lies beside the program, as in a `.deb`, it takes the system's own. For other systems this does nothing.
+///
+/// # Errors
+/// `bundle.toml` is wrong, or cargo didn't start this.
+pub fn build(bundle: &str) -> Result<(), BundleError> {
+    let os = std::env::var("CARGO_CFG_TARGET_OS").map_err(|e| {
+        BundleError::Refused(format!(
+            "CARGO_CFG_TARGET_OS: {e}. Only a build.rs can call this."
+        ))
+    })?;
+    let text = std::fs::read_to_string(bundle).map_err(unread(Path::new(bundle)))?;
+    println!("cargo:rerun-if-changed={bundle}");
+    if let Some(argument) = link_argument(&os, &Manifest::parse(&text)?) {
+        println!("cargo:rustc-link-arg-bins={argument}");
+    }
+    Ok(())
+}
+
+/// What the linker writes into the program: look in `lib` beside you. The older form of a run path, because it also counts for the
+/// libraries that those libraries need.
+fn link_argument(os: &str, manifest: &Manifest) -> Option<&'static str> {
+    let brings = manifest
+        .linux
+        .as_ref()
+        .is_some_and(|linux| !linux.appimage_libraries.is_empty());
+    (os == "linux" && brings).then_some("-Wl,--disable-new-dtags,-rpath,$ORIGIN/lib")
+}
+
 /// A package's name, as Debian's policy has it (5.6.1).
 fn is_package(name: &str) -> bool {
     let letter = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
@@ -613,6 +649,17 @@ conflicts = ["old-sample"]
             let said = changed(from, to).unwrap_err();
             assert!(said.contains(field), "{to}: {said}");
         }
+    }
+
+    #[test]
+    fn only_a_program_for_linux_that_brings_libraries_looks_beside_itself() {
+        let with = source("appimage_libraries = [\"libxkbcommon.so.0\"]\n").manifest;
+        assert!(
+            link_argument("linux", &with)
+                .is_some_and(|argument| argument.ends_with(",-rpath,$ORIGIN/lib"))
+        );
+        assert_eq!(link_argument("macos", &with), None);
+        assert_eq!(link_argument("linux", &source("").manifest), None);
     }
 
     #[test]

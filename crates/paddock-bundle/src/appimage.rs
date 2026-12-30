@@ -341,7 +341,7 @@ pub fn folder(folder: &Path, source: &Source) -> Result<Vec<Finding>, BundleErro
             .filter(|library| !OF_THE_SYSTEM.contains(&library.as_str()));
         let why = |library: &String| {
             let what = format!(
-                "it needs {library}, which not every system has. Name it in `appimage_libraries` in bundle.toml, and link the programs with the run path $ORIGIN/lib"
+                "it needs {library}, which not every system has. Name it in `appimage_libraries` in bundle.toml, and call paddock_bundle::linux::build in the program's build.rs"
             );
             (library.clone(), what)
         };
