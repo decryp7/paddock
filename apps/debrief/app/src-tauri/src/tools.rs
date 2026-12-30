@@ -246,7 +246,7 @@ pub(crate) async fn invoke<R: Runtime>(
     let grants = crate::paths::WindowGrants::of(app, window.label());
     let ctx = ShellTasks::context(app, &host).with_paths(Arc::new(grants));
     let (tool, op) = (tool.to_string(), op.to_string());
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::runtime::spawn_blocking(move || {
         host.invoke(&tool, &op, args, &ctx).map_err(|e| {
             log_failure(&tool, &op, &e);
             missing(e, safe_mode)

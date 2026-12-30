@@ -75,7 +75,7 @@ fn serve<R: Runtime, M: Manager<R>>(manager: &M, label: &str, request: &Request<
 pub(crate) fn handler<R: Runtime>(ctx: UriSchemeContext<'_, R>, request: Request<Vec<u8>>, responder: UriSchemeResponder) {
     let app = ctx.app_handle().clone();
     let label = ctx.webview_label().to_string();
-    tauri::async_runtime::spawn_blocking(move || responder.respond(serve(&app, &label, &request)));
+    crate::runtime::spawn_blocking(move || responder.respond(serve(&app, &label, &request)));
 }
 
 #[cfg(test)]

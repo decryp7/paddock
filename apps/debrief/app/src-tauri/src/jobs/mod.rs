@@ -296,7 +296,7 @@ where
     E: JobFailure + From<Stopped> + Send + 'static,
 {
     let Some(jobs) = app.try_state::<Jobs>().map(|j| j.inner().clone()) else {
-        return tauri::async_runtime::spawn_blocking(move || f(&JobCtx::detached()).map(|d| d.value))
+        return crate::runtime::spawn_blocking(move || f(&JobCtx::detached()).map(|d| d.value))
             .await
             .map_err(|e| E::from(Stopped::Failed(format!("the task stopped unexpectedly ({e})"))))?;
     };
@@ -304,7 +304,7 @@ where
         .submit(spec, controls, f)
         .map_err(|r| E::from(Stopped::Refused(r.to_string())))?;
     announce(handle.id);
-    tauri::async_runtime::spawn_blocking(move || handle.wait())
+    crate::runtime::spawn_blocking(move || handle.wait())
         .await
         .map_err(|e| E::from(Stopped::Failed(format!("the task stopped unexpectedly ({e})"))))?
         .map_err(E::from)?
@@ -741,7 +741,7 @@ pub async fn jobs_wait<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, id: u6
         }
     }
     crate::error::lift(
-        tauri::async_runtime::spawn_blocking(move || jobs.wait_end(JobId(id)))
+        crate::runtime::spawn_blocking(move || jobs.wait_end(JobId(id)))
             .await
             .map_err(crate::err),
     )

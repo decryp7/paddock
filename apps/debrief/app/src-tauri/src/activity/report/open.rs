@@ -458,7 +458,7 @@ pub fn forget_window<R: Runtime>(app: &AppHandle<R>, window: &str) {
 pub async fn divert<R: Runtime>(app: &AppHandle<R>, window: &str, paths: Vec<String>) -> Vec<String> {
     let Ok(data) = crate::app_dirs::data(app) else { return paths };
     let given = paths.clone();
-    let done = tauri::async_runtime::spawn_blocking(move || divert_in(&data.join(REPORTS_DIR), paths)).await;
+    let done = crate::runtime::spawn_blocking(move || divert_in(&data.join(REPORTS_DIR), paths)).await;
     let Ok(done) = done else { return given };
     let state = reports(app);
     if let Some(n) = done.notices.last() {
@@ -529,7 +529,7 @@ pub async fn diagnostics_report<R: Runtime>(app: AppHandle<R>, state: CurrentWin
     let current = match current {
         Some(o) if sources.iter().any(|s| Path::new(s).starts_with(&o.logs)) => Some(o),
         _ => {
-            let found = tauri::async_runtime::spawn_blocking(move || recover(&sources)).await.map_err(err)?;
+            let found = crate::runtime::spawn_blocking(move || recover(&sources)).await.map_err(err)?;
             let mut opened = lock(&reports.opened);
             match found {
                 Some(o) => {
@@ -558,7 +558,7 @@ pub async fn diagnostics_report_image<R: Runtime>(app: AppHandle<R>, state: Curr
         .cloned()
         .ok_or("no diagnostics report is open in this window")?;
     crate::error::lift(
-        tauri::async_runtime::spawn_blocking(move || read_image(&opened.zip, &opened.manifest, &id))
+        crate::runtime::spawn_blocking(move || read_image(&opened.zip, &opened.manifest, &id))
             .await
             .map_err(err)?,
     )
@@ -768,20 +768,19 @@ mod tests {
         let zip = report_zip(&d);
         let app = crate::test_support::test_app(None);
         let handle = app.handle().clone();
-        let paths = tauri::async_runtime::block_on(divert(&handle, crate::windows::MAIN, vec![zip.to_string_lossy().into_owned()]));
+        let paths = crate::runtime::block_on(divert(&handle, crate::windows::MAIN, vec![zip.to_string_lossy().into_owned()]));
         assert!(paths[0].ends_with("logs"), "{paths:?}");
         let win = crate::test_support::main_window(&app);
         // The workspace does not show the report's logs yet: no report.
-        let st = tauri::async_runtime::block_on(diagnostics_report(handle.clone(), win)).unwrap();
+        let st = crate::runtime::block_on(diagnostics_report(handle.clone(), win)).unwrap();
         assert!(st.report.is_none());
         let win = crate::test_support::main_window(&app);
         crate::test_support::import(&win, &[PathBuf::from(&paths[0])]);
-        let st = tauri::async_runtime::block_on(diagnostics_report(handle.clone(), crate::test_support::main_window(&app))).unwrap();
+        let st = crate::runtime::block_on(diagnostics_report(handle.clone(), crate::test_support::main_window(&app))).unwrap();
         let report = st.report.unwrap();
         assert!(report.processes.is_empty());
         let id = report.snapshots[0].id.clone();
-        let img =
-            tauri::async_runtime::block_on(diagnostics_report_image(handle.clone(), crate::test_support::main_window(&app), id)).unwrap();
+        let img = crate::runtime::block_on(diagnostics_report_image(handle.clone(), crate::test_support::main_window(&app), id)).unwrap();
         assert!(img.starts_with("data:image/png"));
         // A bad zip leaves a notice, shown once.
         let bad = zip_with(
@@ -789,10 +788,10 @@ mod tests {
             "bad.zip",
             &[("manifest.json", b"{\"kind\":\"debrief-diagnostics\",\"schemaVersion\":5}")],
         );
-        tauri::async_runtime::block_on(divert(&handle, crate::windows::MAIN, vec![bad.to_string_lossy().into_owned()]));
-        let st = tauri::async_runtime::block_on(diagnostics_report(handle.clone(), crate::test_support::main_window(&app))).unwrap();
+        crate::runtime::block_on(divert(&handle, crate::windows::MAIN, vec![bad.to_string_lossy().into_owned()]));
+        let st = crate::runtime::block_on(diagnostics_report(handle.clone(), crate::test_support::main_window(&app))).unwrap();
         assert!(st.notice.unwrap().contains("newer Debrief"));
-        let st = tauri::async_runtime::block_on(diagnostics_report(handle.clone(), crate::test_support::main_window(&app))).unwrap();
+        let st = crate::runtime::block_on(diagnostics_report(handle.clone(), crate::test_support::main_window(&app))).unwrap();
         assert!(st.notice.is_none());
         std::fs::remove_dir_all(d).unwrap();
     }

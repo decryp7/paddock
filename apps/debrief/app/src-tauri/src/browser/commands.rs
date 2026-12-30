@@ -285,7 +285,7 @@ pub async fn browser_open_and_read<R: Runtime>(app: AppHandle<R>, win: CurrentWi
     }
     let (a, w) = (app.clone(), win.arc().clone());
     crate::error::lift(
-        tauri::async_runtime::spawn_blocking(move || {
+        crate::runtime::spawn_blocking(move || {
             let owner = w.label().to_string();
             let page = super::reader_page(&a, &owner)
                 .or_else(|| super::visible_page(&a, &owner))

@@ -209,7 +209,7 @@ pub async fn agent_config_load<R: Runtime>(app: AppHandle<R>, grants: WindowGran
     if let Some(p) = &path {
         let _ = grants.grant(Path::new(p), crate::paths::Access::Write, crate::paths::GrantSource::Dialog);
     }
-    tauri::async_runtime::spawn_blocking(move || load_doc(path.as_deref(), &d))
+    crate::runtime::spawn_blocking(move || load_doc(path.as_deref(), &d))
         .await
         .map_err(err)?
 }
@@ -223,7 +223,7 @@ pub async fn agent_config_validate<R: Runtime>(
 ) -> CmdResult<Vec<Issue>> {
     let d = dirs(&app)?;
     let path = granted(&grants, path, crate::paths::Access::Read)?;
-    tauri::async_runtime::spawn_blocking(move || validate_doc(path.as_deref(), &config, &d))
+    crate::runtime::spawn_blocking(move || validate_doc(path.as_deref(), &config, &d))
         .await
         .map_err(err)?
 }
@@ -240,7 +240,7 @@ pub async fn agent_config_save<R: Runtime>(
     let d = dirs(&app)?;
     let path = granted(&grants, path, crate::paths::Access::Write)?;
     let overwrite = overwrite.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || save_doc(path.as_deref(), &config, overwrite, &d))
+    crate::runtime::spawn_blocking(move || save_doc(path.as_deref(), &config, overwrite, &d))
         .await
         .map_err(err)?
 }
@@ -249,7 +249,7 @@ pub async fn agent_config_save<R: Runtime>(
 pub async fn agent_runs<R: Runtime>(app: AppHandle<R>, grants: WindowGrants, path: Option<String>) -> CmdResult<RunsListing> {
     let d = dirs(&app)?;
     let path = granted(&grants, path, crate::paths::Access::Read)?;
-    tauri::async_runtime::spawn_blocking(move || runs(path.as_deref(), &d))
+    crate::runtime::spawn_blocking(move || runs(path.as_deref(), &d))
         .await
         .map_err(err)?
 }
@@ -263,7 +263,7 @@ pub async fn agent_run_manifest<R: Runtime>(
 ) -> CmdResult<RunManifest> {
     let d = dirs(&app)?;
     let path = granted(&grants, path, crate::paths::Access::Read)?;
-    tauri::async_runtime::spawn_blocking(move || manifest(path.as_deref(), &run_id, &d))
+    crate::runtime::spawn_blocking(move || manifest(path.as_deref(), &run_id, &d))
         .await
         .map_err(err)?
 }

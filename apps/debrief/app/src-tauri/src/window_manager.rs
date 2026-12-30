@@ -585,7 +585,7 @@ mod tests {
         let label = open_new(&h, vec!["/x".into()]).unwrap();
         assert_eq!(label, "w-2");
         assert_eq!(CurrentWindow::of(&h, &label).unwrap().take_pending(), ["/x"]);
-        let info = tauri::async_runtime::block_on(new_window(h.clone())).unwrap();
+        let info = crate::runtime::block_on(new_window(h.clone())).unwrap();
         assert_eq!(info.label, "w-3");
         assert_eq!(info.title, DEFAULT_TITLE);
         let labels: Vec<String> = list_windows(h.clone()).now().into_iter().map(|w| w.label).collect();
@@ -653,14 +653,14 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_str(&asked.lock().unwrap()[0]).unwrap();
         assert_eq!(payload, serde_json::json!({ "count": 2, "names": ["a.log", "b"] }));
         // "This window": the paths are queued here.
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
         assert_eq!(main_window(&app).take_pending(), ["/logs/a.log", "/logs/b"]);
         // Nothing waiting: nothing happens.
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
         assert_eq!(list(&h).len(), 1);
         // "New window": they go to a new window.
         ask_open(&h, MAIN, vec!["/logs/c".into()]);
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
         assert_eq!(CurrentWindow::of(&h, "w-2").unwrap().take_pending(), ["/logs/c"]);
         ask_open(&h, "gone", vec![]);
     }
@@ -671,15 +671,15 @@ mod tests {
         let h = app.handle().clone();
         window(&app, MAIN);
         ask_open(&h, MAIN, vec!["/logs/a.log".into()]);
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Cancel)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Cancel)).unwrap();
         // A later answer (a stale dialog, a second click) opens nothing.
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::NewWindow)).unwrap();
         assert!(main_window(&app).take_pending().is_empty());
         assert_eq!(list(&h).len(), 1, "no new window");
         // A new ask after a cancel works as usual.
         ask_open(&h, MAIN, vec!["/logs/b".into()]);
-        tauri::async_runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
+        crate::runtime::block_on(resolve_open(h.clone(), main_window(&app), OpenChoice::Here)).unwrap();
         assert_eq!(main_window(&app).take_pending(), ["/logs/b"]);
     }
 

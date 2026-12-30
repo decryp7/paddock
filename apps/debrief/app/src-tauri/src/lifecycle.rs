@@ -1360,11 +1360,11 @@ mod tests {
         assert!(e.props["Location"].contains("lifecycle.rs"), "{:?}", e.props);
         assert!(!e.props["Backtrace"].is_empty() && e.props["Backtrace"].len() <= MAX_BACKTRACE + 40);
         // A task on Tauri's async runtime (tokio worker threads).
-        let task = tauri::async_runtime::spawn(async { panic!("boom in an async task (hook test)") });
+        let task = crate::runtime::spawn(async { panic!("boom in an async task (hook test)") });
         assert!(crate::test_support::block(task).is_err());
         assert_eq!(crashes("boom in an async task (hook test)").len(), 1);
         // A blocking-pool task (where commands do their work).
-        let blocking = tauri::async_runtime::spawn_blocking(|| panic!("boom in a blocking task (hook test)"));
+        let blocking = crate::runtime::spawn_blocking(|| panic!("boom in a blocking task (hook test)"));
         assert!(crate::test_support::block(blocking).is_err());
         assert_eq!(crashes("boom in a blocking task (hook test)").len(), 1);
         // A thread without a name is identified by its id.
@@ -2179,11 +2179,11 @@ mod tests {
 
         // Restoring reopens the other window with its session queued, once.
         assert_eq!(
-            tauri::async_runtime::block_on(restore_windows(h.clone(), main_window(&app), life())).unwrap(),
+            crate::runtime::block_on(restore_windows(h.clone(), main_window(&app), life())).unwrap(),
             1
         );
         assert_eq!(
-            tauri::async_runtime::block_on(restore_windows(h.clone(), main_window(&app), life())).unwrap(),
+            crate::runtime::block_on(restore_windows(h.clone(), main_window(&app), life())).unwrap(),
             0
         );
         let restored = crate::windows::CurrentWindow::of(&h, "w-2").unwrap().take_pending();
@@ -2227,7 +2227,7 @@ mod tests {
             .now()
             .unwrap();
         assert_eq!(
-            tauri::async_runtime::block_on(restore_windows(
+            crate::runtime::block_on(restore_windows(
                 app2.handle().clone(),
                 main_window(&app2),
                 app2.state::<Lifecycle>()

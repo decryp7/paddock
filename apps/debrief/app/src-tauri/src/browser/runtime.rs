@@ -275,7 +275,7 @@ pub fn repair_install<R: Runtime>(app: &AppHandle<R>) -> Result<(), crate::healt
             health.ignore_download_job(id.0);
         }
     };
-    tauri::async_runtime::block_on(crate::jobs::run_announced(
+    crate::runtime::block_on(crate::jobs::run_announced(
         app,
         spec,
         Default::default(),

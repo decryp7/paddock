@@ -104,7 +104,7 @@ struct Inner {
     last_checked: Option<jiff::Timestamp>,
     /// Bumped by every download and cancel; results of an older download are ignored.
     generation: u64,
-    task: Option<tauri::async_runtime::JoinHandle<()>>,
+    task: Option<crate::runtime::JoinHandle<()>>,
     last_progress: Option<Instant>,
     on_exit: OnExit,
     /// The job listing the download in flight.
@@ -257,7 +257,7 @@ impl Updates {
         }
         let me = self.clone();
         let progress = self.clone();
-        let task = tauri::async_runtime::spawn(async move {
+        let task = crate::runtime::spawn(async move {
             let on_chunk: OnChunk = Box::new(move |n, total| progress.progress(generation, n, total));
             let result = client.download(on_chunk).await;
             me.downloaded(generation, result);
@@ -457,7 +457,7 @@ fn start_auto_check(updates: Arc<Updates>) {
     let spawned = std::thread::Builder::new().name("debrief-update-check".into()).spawn(move || loop {
         std::thread::sleep(Duration::from_secs(60));
         if updates.auto_check_due() {
-            let _ = tauri::async_runtime::block_on(updates.check());
+            let _ = crate::runtime::block_on(updates.check());
         }
     });
     if let Err(e) = spawned {

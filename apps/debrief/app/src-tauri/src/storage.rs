@@ -136,7 +136,7 @@ impl<R: Runtime> Drop for Job<R> {
 #[tauri::command]
 pub async fn storage_usage<R: Runtime>(app: AppHandle<R>) -> CmdResult<StorageUsage> {
     crate::error::lift(
-        tauri::async_runtime::spawn_blocking(move || {
+        crate::runtime::spawn_blocking(move || {
             let folders = folders(&app);
             usage_of(&plan::categories(&folders), &mut Budget::standard())
         })
@@ -206,7 +206,7 @@ fn cleared_line(freed: u64, skipped: u64) -> String {
 #[tauri::command]
 pub async fn storage_reveal<R: Runtime>(app: AppHandle<R>, id: String) -> CmdResult<String> {
     let id = CategoryId::parse(&id).ok_or_else(|| "unknown storage category".to_string())?;
-    let dir = tauri::async_runtime::spawn_blocking(move || {
+    let dir = crate::runtime::spawn_blocking(move || {
         let folders = folders(&app);
         plan::categories(&folders).into_iter().find(|c| c.id == id).and_then(|c| c.shown)
     })

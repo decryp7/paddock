@@ -77,6 +77,7 @@ mod profiling;
 mod query_cancel;
 mod recent;
 mod redacted_copy;
+mod runtime;
 mod search_everything;
 mod services;
 mod settings;
@@ -564,6 +565,8 @@ pub fn run() {
     let identifier = dev_overrides::instance_identifier(&context.config().identifier, dev_overrides::current().data_dir.as_deref());
     context.config_mut().identifier = identifier;
 
+    // Before anything of Tauri runs: it would make a second runtime.
+    runtime::hand_to_tauri();
     let mut builder = tauri::Builder::default();
     // Must be the first plugin: a second launch hands over and exits before anything else runs.
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
@@ -1113,7 +1116,7 @@ pub(crate) mod test_support {
     }
 
     pub fn block<F: std::future::Future>(f: F) -> F::Output {
-        tauri::async_runtime::block_on(f)
+        crate::runtime::block_on(f)
     }
 
     /// `.now()`: runs a command's future to its end (commands are async; tests call them directly).

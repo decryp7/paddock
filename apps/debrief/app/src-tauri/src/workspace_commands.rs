@@ -297,7 +297,7 @@ pub(crate) fn open_in_job<R: Runtime>(
     paths: Vec<String>,
     at_end: bool,
 ) -> CmdResult<WorkspaceSummary> {
-    let paths = tauri::async_runtime::block_on(crate::activity::report::open::divert(app, state.label(), paths));
+    let paths = crate::runtime::block_on(crate::activity::report::open::divert(app, state.label(), paths));
     if paths.is_empty() {
         return summary_now(state);
     }
@@ -833,7 +833,7 @@ pub(crate) fn open_project_file_in_job<R: Runtime>(
                 Ok(store)
             };
             // A crash of the reopening is a failure to reopen, not of the job: the files are imported again.
-            match tauri::async_runtime::block_on(crate::sync::blocking("reopening the session", reopen)) {
+            match crate::runtime::block_on(crate::sync::blocking("reopening the session", reopen)) {
                 Ok(_) => true,
                 Err(e) => {
                     log::warn!("the session's store could not be reopened ({e}); importing its files again");
@@ -905,7 +905,7 @@ pub(crate) async fn set_live<R: Runtime>(
     options: Option<live::LiveOptions>,
 ) -> CmdResult<usize> {
     let window = state.arc().clone();
-    tauri::async_runtime::spawn_blocking(move || live::set(&app, &window, enabled, options.unwrap_or_default()))
+    crate::runtime::spawn_blocking(move || live::set(&app, &window, enabled, options.unwrap_or_default()))
         .await
         .map_err(err)?
 }
