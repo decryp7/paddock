@@ -5,11 +5,6 @@
 //! picture. The wire contract is `WindowCapture` in `app/src/app/core/api.types.ts`.
 
 pub mod bound;
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
-mod native;
 
 use crate::CmdResult;
 use base64::engine::general_purpose::STANDARD;

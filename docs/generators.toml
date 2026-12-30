@@ -261,19 +261,6 @@ needs = ["node-modules", "cargo-about"]
 # ---- code generated from Rust (ts-rs, tables, specs) -------------------------------------------------------------------
 
 [[generator]]
-id = "ts-debrief-wire"
-what = "Debrief's TypeScript wire types, generated from the Rust DTOs with ts-rs"
-check = ["cargo", "test", "-p", "debrief-app", "--lib", "generated_types"]
-build = ["cargo", "test", "--no-run", "-p", "debrief-app", "--lib"]
-regenerate = "DEBRIEF_WRITE_TYPES=1 cargo nextest run -p debrief-app --lib generated_types   # in apps/debrief"
-cwd = "apps/debrief"
-paths = ["apps/debrief/crates/**/*.rs", "apps/debrief/app/src-tauri/**/*.rs", "apps/debrief/**/Cargo.toml", "apps/debrief/Cargo.lock"]
-outputs = ["apps/debrief/app/src/app/core/generated/*.ts"]
-cost = "heavy"
-needs = ["libduckdb"]
-drift_marker = ["test result: FAILED"]
-
-[[generator]]
 id = "debrief-whats-new"
 what = "Debrief's What's new data, generated from its CHANGELOG.md"
 check = ["node", "scripts/whats-new.mjs", "--check"]

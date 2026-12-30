@@ -7,7 +7,6 @@
 //! Long work (installing the runtime, analysing a video, asking the model) runs as jobs in the Jobs queue.
 
 pub(crate) mod commands;
-pub(crate) mod media;
 pub(crate) mod runtime_commands;
 pub(crate) mod source;
 
