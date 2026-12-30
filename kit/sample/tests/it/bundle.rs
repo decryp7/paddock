@@ -24,14 +24,16 @@ fn the_built_program_goes_into_an_app_without_a_fault() {
     assert_eq!(check::app(&app, &source, check::Purpose::Release).unwrap(), []);
 }
 
-/// The built programs. `paddock-setup` is built for one app and has tests of its own, so the sample stands in its place.
+/// The built programs. `paddock-setup` is the real one, so that the check sees the libraries it needs. It has no app's names and no key in it.
 #[cfg(not(target_os = "macos"))]
 fn built(folder: &Path) -> std::path::PathBuf {
     let programs = folder.join("built");
     std::fs::create_dir(&programs).unwrap();
-    for name in [SPEC.id, "paddock-setup"] {
-        let to = programs.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(env!("CARGO_BIN_EXE_paddock-sample"), to).unwrap();
+    for (name, from) in [
+        (SPEC.id, env!("CARGO_BIN_EXE_paddock-sample")),
+        ("paddock-setup", env!("CARGO_BIN_EXE_paddock-setup")),
+    ] {
+        std::fs::copy(from, programs.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))).unwrap();
     }
     programs
 }

@@ -130,7 +130,16 @@ impl App {
     /// The place of a folder that isn't there yet.
     pub fn new_folder(&self) -> PathBuf {
         let mut free = (0..).map(|n| self.root().join(format!("folder-{n}")));
-        free.find(|path| !path.exists()).unwrap()
+        free.find(|path| !is_there(path)).unwrap()
+    }
+}
+
+/// Whether something has this name, a link that leads nowhere too.
+pub fn is_there(path: &Path) -> bool {
+    match path.symlink_metadata() {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => panic!("{}: {e}", path.display()),
     }
 }
 

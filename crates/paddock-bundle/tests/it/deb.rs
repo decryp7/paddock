@@ -1,14 +1,14 @@
 #![cfg(target_os = "linux")]
 
-use crate::linux_app::{App, places};
+use crate::linux_app::{App, is_there, places};
 use crate::support::{Place, broken_in_every_way, drawing, without_self_test};
 use paddock_bundle::check::{Fault, Finding, Purpose};
 use paddock_bundle::deb;
+use paddock_proc::command;
 use paddock_updater::packaging::Packaging;
 use std::collections::BTreeSet;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const HOME: &str = "usr/lib/TryApp";
 
@@ -132,7 +132,7 @@ fn each_fault_in_a_package_is_named() {
 
 /// What the package says about itself.
 fn field(package: &Path, name: &str) -> String {
-    let out = Command::new("dpkg-deb")
+    let out = command("dpkg-deb")
         .arg("--field")
         .arg(package)
         .arg(name)
@@ -172,7 +172,7 @@ fn every_file_belongs_to_root_and_only_root_may_change_it() {
     let agent = folder.join(HOME).join("try-agent");
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o4777)).unwrap();
     std::fs::remove_file(&package).unwrap();
-    let made = Command::new("dpkg-deb")
+    let made = command("dpkg-deb")
         .arg("--build")
         .arg(&folder)
         .arg(&package)
@@ -257,7 +257,7 @@ fn the_system_takes_a_try_version_for_older_than_the_finished_one() {
         ("1.3.0-rc.2", "1.3.0-rc.10"),
     ] {
         let compared = ["--compare-versions", &version(older), "lt", &version(newer)];
-        let asked = Command::new("dpkg").args(compared).status().unwrap();
+        let asked = command("dpkg").args(compared).status().unwrap();
         assert!(asked.success(), "{older} is not older than {newer}");
     }
 }
@@ -269,7 +269,7 @@ fn at(place: &str) -> PathBuf {
 
 /// Runs `dpkg`, with the app's scripts writing into `log`.
 fn dpkg(log: &Path, arguments: &[&str]) {
-    let out = Command::new("dpkg")
+    let out = command("dpkg")
         .args(arguments)
         .env("TRY_LOG", log)
         .output()
@@ -330,25 +330,25 @@ fn an_installed_app_starts_is_replaced_by_a_newer_one_and_leaves_nothing_but_the
             "{place}: only root may write"
         );
     }
-    assert!(at("usr/lib/systemd/system/paddock-try.service").is_file());
+    assert!(is_there(&at("usr/lib/systemd/system/paddock-try.service")));
     let asks =
         std::fs::read_to_string(at("usr/share/polkit-1/actions/net.example.try.policy")).unwrap();
     assert!(asks.contains(">/usr/lib/TryApp/paddock-setup<"), "{asks}");
     let wanted = at("etc/systemd/system/multi-user.target.wants/paddock-try.service");
-    assert!(!wanted.exists(), "a service is off at first");
-    let started = Command::new("try")
+    assert!(!is_there(&wanted), "a service is off at first");
+    let started = command("try")
         .arg("--self-test")
         .output()
         .expect("it is found by its name");
     assert!(started.status.success());
     assert!(
-        !at("usr/bin/try-agent").exists(),
+        !is_there(&at("usr/bin/try-agent")),
         "nobody named it a command"
     );
 
     dpkg(&log, &["--install", app.deb("1.2.0").to_str().unwrap()]);
     let asked = ["--show", "--showformat=${Version}", "paddock-try"];
-    let version = Command::new("dpkg-query").args(asked).output().unwrap();
+    let version = command("dpkg-query").args(asked).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&version.stdout), "1.2.0");
     let upgrade = "prerm upgrade 1.2.0\npostrm upgrade 1.2.0\npostinst configure 1.2.0~rc.1\n";
     assert!(ran().ends_with(upgrade), "{}", ran());
@@ -361,11 +361,11 @@ fn an_installed_app_starts_is_replaced_by_a_newer_one_and_leaves_nothing_but_the
     }
     dpkg(&log, &["--remove", "paddock-try"]);
     assert!(
-        updates.join("setup.log").exists(),
+        is_there(&updates.join("setup.log")),
         "it goes only with all data"
     );
     dpkg(&log, &["--purge", "paddock-try"]);
-    assert!(!at("var/lib/paddock-try").exists());
+    assert!(!is_there(&at("var/lib/paddock-try")));
     assert!(
         ran().ends_with("prerm remove\npostrm remove\npostrm purge\n"),
         "{}",

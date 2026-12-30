@@ -5,12 +5,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+default-run = "paddock-sample"
 
 [lib]
 doctest = false
 
 [features]
-test-support = ["paddock-desktop/test-support", "paddock-kit/test-support"]
+test-support = ["dep:paddock-setup", "paddock-desktop/test-support", "paddock-kit/test-support"]
 leak-detection = ["test-support", "paddock-desktop/leak-detection", "paddock-kit/leak-detection"]
 
 [dependencies]
@@ -21,6 +22,7 @@ paddock-health.workspace = true
 paddock-jobs.workspace = true
 paddock-kit.workspace = true
 paddock-proc.workspace = true
+paddock-setup = { workspace = true, optional = true }
 paddock-widgets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -32,6 +34,12 @@ paddock-bundle.workspace = true
 paddock-bundle.workspace = true
 paddock-env.workspace = true
 paddock-testkit.workspace = true
+
+# The real program that installs updates, for the tests that pack it. A release takes the one that is built with the app's names and key.
+[[bin]]
+name = "paddock-setup"
+path = "../../crates/paddock-setup/src/main.rs"
+required-features = ["test-support"]
 
 [[test]]
 name = "it"
