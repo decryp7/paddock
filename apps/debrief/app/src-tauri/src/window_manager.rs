@@ -642,6 +642,28 @@ mod tests {
         assert_eq!(after_close(true), [FreeWorkspace, FreeFeatures]);
     }
 
+    /// The rule at the place that deletes: the file of the saved session is there or gone.
+    #[test]
+    fn a_window_that_closes_while_debrief_quits_keeps_its_saved_session() {
+        for quits in [true, false] {
+            let d = crate::test_support::TempDir::new("window-session");
+            let project = debrief_core::project::ProjectFile {
+                version: 1,
+                name: "saved".into(),
+                ..Default::default()
+            };
+            let app = test_app(None);
+            app.manage(crate::lifecycle::Lifecycle::begin(Some(d.0.clone()), false));
+            let saved = crate::lifecycle::SessionStore::new(d.0.clone()).save("w-2", &project).unwrap();
+            window(&app, "w-2");
+            if quits {
+                begin_quit(app.handle());
+            }
+            destroyed(app.handle(), "w-2");
+            assert_eq!(saved.try_exists().unwrap(), quits, "quits: {quits}");
+        }
+    }
+
     #[test]
     fn titles_are_cleaned() {
         assert_eq!(clean_title("  Incident\n — Debrief "), "Incident — Debrief");
