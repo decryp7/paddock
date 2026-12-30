@@ -78,21 +78,18 @@ fn removing_a_plugin_ends_its_running_process() {
     };
     let process = plugins.processes()[0].clone();
     process.warm_up();
-    let pid = process.status().pid.expect("it runs");
+    let process_id = paddock_proc::ProcessId::of(process.status().pid.expect("it runs")).expect("its identity");
     let mut state = crate::AppState::with(None, false, plugins, stores, t.0.join("stores"));
     state.installed = Arc::new(Installed {
         dir: Some(PluginsDir::new(t.0.as_path())),
         loaded: [(id.to_string(), (record(id), Ok(process.clone())))].into(),
         ..Installed::none()
     });
-    let app = crate::test_support::mock_app(tauri::test::mock_builder());
-    app.manage(state);
+    let app = crate::test_support::test_app_with(None, |p| p.state = state);
     let remove = plugin_package_remove(app.state(), crate::activity::OpId(None), id.into());
     assert!(crate::test_support::block(remove).unwrap(), "it was installed");
     assert_eq!(process.status().pid, None, "it still runs from files that are gone");
-    paddock_testkit::wait_until("the plugin's process to end", || {
-        paddock_proc::presence(pid) == paddock_proc::Presence::Gone
-    });
+    paddock_testkit::wait_until("the plugin's process to end", || process_id.has_ended());
 }
 
 #[test]

@@ -9,7 +9,7 @@ use crate::app::App;
 use crate::jobs::{JobKind, JobSpec};
 use crate::paths::WindowGrants;
 use crate::windows::CurrentWindow;
-use crate::{AppState, CmdError, CmdResult, ErrorCode, State};
+use crate::{AppState, CmdError, CmdResult, ErrorCode};
 use debrief_core::batch::SourceId;
 use debrief_core::parser::library::{Library, LibraryError};
 use debrief_core::parser::{Parser, MAX_PARSER_BYTES};
@@ -104,16 +104,15 @@ async fn list(app_state: &AppState, state: &CurrentWindow) -> CmdResult<ParserLi
 /// Hands the library to every window's store (each says which of its sources need reading again).
 fn apply_everywhere(app: &App, app_state: &AppState) {
     let setup = app_state.parsers.setup();
-    if let Some(windows) = app.try_state::<crate::windows::Windows>() {
-        for w in windows.all() {
-            w.engine.set_parsers(setup.clone());
-        }
+    let windows = app.state::<crate::windows::Windows>();
+    for w in windows.all() {
+        w.engine.set_parsers(setup.clone());
     }
 }
 
 /// The library and the sources of the window each parser read.
 pub async fn parsers_list(app_state: &AppState, state: CurrentWindow) -> CmdResult<ParserLibraryDto> {
-    list(&app_state, &state).await
+    list(app_state, &state).await
 }
 
 /// One parser's text (as stored: comments kept).
@@ -167,8 +166,8 @@ pub async fn parser_save(
         .parsers
         .with(|lib| lib.save(&toml, previous_id.as_deref(), overwrite.unwrap_or(false)))?;
     domain_event("parser.saved", None, &[("Parser", &id)]);
-    apply_everywhere(&app, &app_state);
-    list(&app_state, &state).await
+    apply_everywhere(&app, app_state);
+    list(app_state, &state).await
 }
 
 /// Saves a copy of a parser under a new id; returns it.
@@ -182,7 +181,7 @@ pub async fn parser_duplicate(app: App, app_state: &AppState, id: String) -> Cmd
             toml: p.toml.clone(),
         })
     })?;
-    apply_everywhere(&app, &app_state);
+    apply_everywhere(&app, app_state);
     Ok(doc)
 }
 
@@ -190,8 +189,8 @@ pub async fn parser_duplicate(app: App, app_state: &AppState, id: String) -> Cmd
 pub async fn parser_remove(app: App, app_state: &AppState, state: CurrentWindow, id: String) -> CmdResult<ParserLibraryDto> {
     app_state.parsers.with(|lib| lib.remove(&id))?;
     domain_event("parser.removed", None, &[("Parser", &id)]);
-    apply_everywhere(&app, &app_state);
-    list(&app_state, &state).await
+    apply_everywhere(&app, app_state);
+    list(app_state, &state).await
 }
 
 /// Enables or disables a parser for automatic matching ("Parse with…" may still choose it).
@@ -203,8 +202,8 @@ pub async fn parser_set_enabled(
     enabled: bool,
 ) -> CmdResult<ParserLibraryDto> {
     app_state.parsers.with(|lib| lib.set_enabled(&id, enabled))?;
-    apply_everywhere(&app, &app_state);
-    list(&app_state, &state).await
+    apply_everywhere(&app, app_state);
+    list(app_state, &state).await
 }
 
 /// Reads a parser file the user chose and says what importing it would do (nothing is saved: the UI saves

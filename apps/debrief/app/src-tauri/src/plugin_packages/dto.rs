@@ -269,26 +269,3 @@ pub fn cmd_error(e: PackageError) -> CmdError {
     }
     err
 }
-
-/// The TypeScript of these types (`plugins.ts`, see `generated_types`).
-#[cfg(test)]
-pub fn generated(header: &str) -> String {
-    use ts_rs::TS;
-    let decls = [
-        PermissionDto::decl(),
-        PermissionRequestDto::decl(),
-        SignatureKind::decl(),
-        SignatureDto::decl(),
-        UpdateDto::decl(),
-        RefusalDto::decl(),
-        PackageReviewDto::decl(),
-        InstalledState::decl(),
-        InstalledPluginDto::decl(),
-        DamagedPluginDto::decl(),
-        InstalledPluginsDto::decl(),
-    ];
-    format!(
-        "{header}{}",
-        decls.iter().map(|d| format!("export {d}\n")).collect::<Vec<_>>().join("\n")
-    )
-}

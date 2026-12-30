@@ -1,16 +1,14 @@
-//! Signed auto-update (`tauri-plugin-updater`), off by default.
+//! Signed auto-update, off by default.
 //!
 //! - **Opt-in.** Settings ▸ Updates ▸ "Check for updates automatically" is off by default; Help ▸
-//!   Check for updates… works regardless. A check is one HTTPS request to the endpoint configured in
-//!   `tauri.conf.json` (`plugins.updater.endpoints`: `latest.json` of the moving `debrief-latest` release in
-//!   the Paddock repository) and nothing else is contacted.
+//!   Check for updates… works regardless. A check is one HTTPS request to the endpoint of the
+//!   [`client`] (`latest.json` of the moving `debrief-latest` release in the Paddock repository) and nothing else is contacted.
 //! - **Signatures are mandatory.** The minisign public key is embedded at build time: the
-//!   `TAURI_UPDATER_PUBKEY` environment variable (a CI secret) or `plugins.updater.pubkey` in the
-//!   configuration (CI passes it with `tauri build --config`). Without a valid key the phase is
+//!   `TAURI_UPDATER_PUBKEY` environment variable (a CI secret). Without a valid key the phase is
 //!   [`UpdatePhase::Unavailable`] for good: nothing is checked, nothing unsigned is ever installed.
-//!   `requireSignedVersion` is on, so a signature only counts for the version it was made for
-//!   (GHSA-j38x-g3m3-95fr: without it a crafted `latest.json` could pair a newer version number with an
-//!   older, validly signed build). The plugin must be ≥ 2.12 for that; Debrief uses 2.14.
+//!   A signature only counts for the version it was made for: the client has to refuse any other
+//!   (GHSA-j38x-g3m3-95fr: else a crafted `latest.json` could pair a newer version number with an
+//!   older, validly signed build).
 //! - **Flow** ([`state`]): check → available (version, plain-text notes, size) → download with
 //!   progress and cancel → verified → "Restart to update", or install when Debrief quits. Errors are typed
 //!   with a next step ([`error`]). Installing happens in [`on_exit`], after windows and plugins shut
@@ -54,12 +52,6 @@ pub const RELEASES_PAGE: &str = "https://dev.decryptology.net/decryp7/paddock/re
 pub const BUILD_PUBKEY: Option<&str> = option_env!("TAURI_UPDATER_PUBKEY");
 /// Progress is sent to the UI at most this often.
 const PROGRESS_EVERY: Duration = Duration::from_millis(150);
-
-/// The plugin, registered in `run`. Its own IPC commands are not granted to any window (no capability):
-/// the UI goes through the commands below.
-pub fn plugin() -> tauri::plugin::TauriPlugin<R, tauri_plugin_updater::Config> {
-    tauri_plugin_updater::Builder::new().build()
-}
 
 /// The key to verify updates with: the build-time one, else the configured one; `None` when neither is
 /// a valid minisign public key.
@@ -385,56 +377,48 @@ impl Updates {
     }
 }
 
-fn plugin_config(app: &App) -> (Option<String>, Option<String>) {
-    let cfg = app.config().plugins.0.get("updater");
-    let pubkey = cfg.and_then(|c| c.get("pubkey")).and_then(|v| v.as_str()).map(str::to_string);
-    let host = cfg
-        .and_then(|c| c.get("endpoints"))
-        .and_then(|v| v.as_array())
-        .and_then(|a| a.first())
-        .and_then(|v| v.as_str())
-        .and_then(|u| tauri::Url::parse(u).ok())
-        .and_then(|u| u.host_str().map(str::to_string));
-    (pubkey, host)
+/// Where this build gets its updates from. A build without a valid public key has none: nothing is checked, and
+/// nothing unsigned is ever installed.
+pub struct Source {
+    pub client: Arc<dyn UpdateClient>,
+    /// The host a check contacts.
+    pub host: String,
 }
 
-/// Sets up the updater: the settings section, the managed [`Updates`] and the automatic check.
+/// The updates of this build, announcing through the app's windows and notification centre.
+pub(crate) fn made(source: Option<Source>, config: Option<PathBuf>, late: crate::app::LateApp) -> Updates {
+    let (client, host) = source.map(|s| (s.client, s.host)).unzip();
+    Updates::new(
+        client,
+        env!("CARGO_PKG_VERSION").to_string(),
+        host,
+        SharedSettings::default(),
+        config,
+        Box::new(move |s| {
+            let Some(app) = late.app() else { return };
+            let _ = app.emit(STATUS_EVENT, s);
+            if let UpdatePhase::Available { info } = &s.phase {
+                announce(&app, info);
+            }
+        }),
+    )
+}
+
+/// Registers the settings section and starts the automatic check.
 pub fn init(app: &App) {
-    let (config_key, host) = plugin_config(app);
-    let pubkey = resolve_pubkey(BUILD_PUBKEY, config_key.as_deref());
-    let available = pubkey.is_some() && host.is_some();
-    let client: Option<Arc<dyn UpdateClient>> = match (pubkey, available) {
-        (Some(key), true) => Some(Arc::new(client::PluginClient::new(app.clone(), key))),
-        _ => None,
-    };
-    let host = host.filter(|_| available);
-    let settings = SharedSettings::default();
+    let updates = app.state::<Arc<Updates>>();
     let section = UpdatesSection {
-        settings: settings.clone(),
-        endpoint_host: host.clone(),
+        settings: updates.settings.clone(),
+        endpoint_host: updates.endpoint_host.clone(),
     };
     if let Err(e) = crate::settings::register(app, Arc::new(section), crate::settings::SectionGroup::App) {
         log::error!("Could not register the updates settings: {e:#}");
     }
-    let handle = app.clone();
-    let updates = Arc::new(Updates::new(
-        client,
-        app.package_info().version.to_string(),
-        host,
-        settings,
-        crate::app_dirs::config(app).ok(),
-        Box::new(move |s| {
-            let _ = handle.emit(STATUS_EVENT, s);
-            if let UpdatePhase::Available { info } = &s.phase {
-                announce(&handle, info);
-            }
-        }),
-    ));
+    let available = updates.client.is_some();
     log::info!(Available = available; "Updates are {}", if available { "available" } else { "not available in this build" });
     if available {
         start_auto_check(updates.clone());
     }
-    app.manage(updates);
 }
 
 /// An available update is a notification-centre message (once per version) with "Install update".
@@ -465,12 +449,12 @@ fn start_auto_check(updates: Arc<Updates>) {
     }
 }
 
-/// Called from `RunEvent::Exit`, last: installs a pending update and starts Debrief again when asked.
+/// Called last, when the program ends: installs a pending update and starts Debrief again when asked.
 pub fn on_exit(app: &App) {
-    let Some(updates) = app.try_state::<Arc<Updates>>() else { return };
+    let updates = app.state::<Arc<Updates>>();
     if updates.install_at_exit() {
         crate::instance::release(app);
-        match tauri::process::current_binary(&app.env()) {
+        match std::env::current_exe() {
             Ok(exe) => {
                 if let Err(e) = debrief_core::process::quiet_command(exe).spawn() {
                     log::error!("Could not start Debrief again after the update: {e}");
@@ -481,24 +465,19 @@ pub fn on_exit(app: &App) {
     }
 }
 
-fn updates_state<'a>(state: &'a Option<&Arc<Updates>>) -> Result<&'a Arc<Updates>, UpdateError> {
-    state.as_ref().map(|s| s.inner()).ok_or(UpdateError::NotAvailable)
-}
-
 pub async fn updates_status(app: App) -> crate::CmdResult<UpdateStatus> {
-    let state = app.try_state::<Arc<Updates>>();
-    Ok(updates_state(&state)?.status())
+    Ok(app.state::<Arc<Updates>>().status())
 }
 
 pub async fn updates_check(app: App) -> crate::CmdResult<UpdateStatus> {
-    let updates = updates_state(&app.try_state::<Arc<Updates>>())?.clone();
+    let updates = app.state::<Arc<Updates>>().clone();
     Ok(updates.check().await?)
 }
 
 /// Starts downloading the update as a download job (its id is the status's `downloadJob`; `jobs_cancel`
 /// stops it, the update stays available).
 pub async fn updates_download(app: App) -> crate::CmdResult<UpdateStatus> {
-    let updates = updates_state(&app.try_state::<Arc<Updates>>())?.clone();
+    let updates = app.state::<Arc<Updates>>().clone();
     let status = updates.download()?;
     if !matches!(status.phase, UpdatePhase::Downloading { .. }) {
         return Ok(status);
@@ -535,8 +514,7 @@ const DOWNLOAD_WATCH: Duration = Duration::from_millis(250);
 
 /// Drops a downloaded update (it stays available). A download in flight is stopped through its job.
 pub async fn updates_discard(app: App) -> crate::CmdResult<UpdateStatus> {
-    let state = app.try_state::<Arc<Updates>>();
-    let updates = updates_state(&state)?;
+    let updates = app.state::<Arc<Updates>>();
     if updates.downloading() {
         return Err(UpdateError::Busy {
             detail: "the update is still downloading: cancel its job".into(),
@@ -547,12 +525,12 @@ pub async fn updates_discard(app: App) -> crate::CmdResult<UpdateStatus> {
 }
 
 pub async fn updates_install_on_quit(app: App, enabled: bool) -> crate::CmdResult<UpdateStatus> {
-    Ok(updates_state(&app.try_state::<Arc<Updates>>())?.install_on_quit(enabled)?)
+    Ok(app.state::<Arc<Updates>>().install_on_quit(enabled)?)
 }
 
 /// Quits Debrief, installs the verified update and starts the new version.
 pub async fn updates_restart(app: App) -> crate::CmdResult<()> {
-    updates_state(&app.try_state::<Arc<Updates>>())?.prepare_restart()?;
+    app.state::<Arc<Updates>>().prepare_restart()?;
     log::info!("Restarting to update");
     crate::window_manager::quit(&app);
     Ok(())

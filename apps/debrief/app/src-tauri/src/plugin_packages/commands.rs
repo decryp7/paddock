@@ -4,7 +4,7 @@
 use super::dto::*;
 use super::Installed;
 use crate::paths::WindowGrants;
-use crate::{AppState, CmdError, CmdResult, State};
+use crate::{AppState, CmdError, CmdResult};
 use debrief_ipc::supervisor::ChildState;
 use debrief_plugin_api::manifest::Permission;
 use debrief_plugin_host::installed::{InstallRecord, PluginsDir};
@@ -224,7 +224,7 @@ pub async fn plugin_package_remove(state: &AppState, op: crate::activity::OpId, 
     };
     let removed = remove_stopped(stop, || dir(&state.installed)?.remove(&id).map_err(cmd_error))?;
     if removed {
-        update_store_worker(&state);
+        update_store_worker(state);
         log::info!(Plugin = id.as_str(); "Plugin removed");
         crate::activity::domain_event("plugin.removed", op.as_deref(), &[("Plugin", &id)]);
     }
@@ -263,7 +263,7 @@ pub async fn plugin_package_set_permissions(
         p.set_granted(r.granted.clone());
     }
     // The worker's process of the plugin (its importers) restarts in the new sandbox too.
-    update_store_worker(&state);
+    update_store_worker(state);
     log::info!(Plugin = id.as_str(); "Plugin permissions changed");
     crate::activity::domain_event("plugin.permissions", op.as_deref(), &[("Plugin", &id)]);
     Ok(installed_dto(&r, state.installed.loaded.get(&id), state.installed.safe_mode))

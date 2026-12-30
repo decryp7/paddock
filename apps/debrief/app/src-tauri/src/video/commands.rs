@@ -263,7 +263,7 @@ pub async fn video_set_alignment(app: App, win: CurrentWindow, request: AlignReq
         let st = state(&h)?;
         let folder = folder_of(&w)?;
         let tz = timezone();
-        let r = edit_record(&st, &folder, key_of_request(&request.key)?, |r| {
+        let r = edit_record(st, &folder, key_of_request(&request.key)?, |r| {
             r.user_alignment = request.alignment;
             r.realign(&tz);
             Ok(())
@@ -280,7 +280,7 @@ pub async fn video_set_note(app: App, win: CurrentWindow, request: NoteRequest) 
     crate::sync::blocking("saving the note", move || {
         let st = state(&h)?;
         let folder = folder_of(&w)?;
-        let r = edit_record(&st, &folder, key_of_request(&request.key)?, |r| {
+        let r = edit_record(st, &folder, key_of_request(&request.key)?, |r| {
             let i = index(request.index, r)?;
             r.frames[i].note = request.note.as_deref().and_then(clean_text);
             Ok(())
@@ -297,7 +297,7 @@ pub async fn video_remove_frame(app: App, win: CurrentWindow, frame: FrameRef) -
     crate::sync::blocking("removing the frame", move || {
         let st = state(&h)?;
         let folder = folder_of(&w)?;
-        let r = edit_record(&st, &folder, key_of_request(&frame.key)?, |r| {
+        let r = edit_record(st, &folder, key_of_request(&frame.key)?, |r| {
             let i = index(frame.index, r)?;
             if r.frames.len() == 1 {
                 return Err(CmdError::invalid("a video keeps at least one frame: remove the video instead"));
@@ -476,7 +476,7 @@ pub async fn video_describe(app: App, win: CurrentWindow, request: FramesRequest
             let outcome = load_frame(&path).and_then(|img| describe_frame(&a, &img, &r.name, *i + 1, r.frames.len(), ms));
             match outcome {
                 Ok(text) => {
-                    edit_record(&st, &folder, &key, |r| {
+                    edit_record(st, &folder, &key, |r| {
                         if let Some(f) = r.frames.get_mut(*i).filter(|f| f.video_ms == ms) {
                             f.description = Some(text);
                         }
@@ -531,7 +531,7 @@ pub async fn video_read_clock(app: App, win: CurrentWindow, frame: FrameRef) -> 
             return Err(CmdError::invalid("the model found no clock on this frame").hint("Try a frame that shows the time."));
         }
         let tz = timezone();
-        let record = edit_record(&st, &folder, &key, |r| {
+        let record = edit_record(st, &folder, &key, |r| {
             r.clock = reading;
             r.realign(&tz);
             Ok(())

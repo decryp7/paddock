@@ -43,7 +43,7 @@ fn check<'a>(st: &'a VideoState, cancel: &'a AtomicBool) -> impl Fn(&Tools) -> d
 /// The runtime as Settings ▸ Video shows it.
 pub async fn video_runtime(app: App) -> CmdResult<VideoRuntimeView> {
     let h = app.clone();
-    crate::sync::blocking("looking for FFmpeg", move || Ok::<_, CmdError>(view(&*state(&h)?))).await
+    crate::sync::blocking("looking for FFmpeg", move || Ok::<_, CmdError>(view(state(&h)?))).await
 }
 
 /// Downloads, verifies and self-tests the pinned build for this computer and makes it the one in use, as a download
@@ -85,7 +85,7 @@ pub async fn video_runtime_install(app: App) -> CmdResult<u64> {
         let cancel = AtomicBool::new(false);
         let result = std::thread::scope(|scope| {
             let worker = scope.spawn(|| {
-                let test = check(&st, &cancel);
+                let test = check(st, &cancel);
                 st.ffmpeg.install(
                     &st.catalog,
                     &platform,
@@ -113,7 +113,7 @@ pub async fn video_runtime_install(app: App) -> CmdResult<u64> {
             Err(e) => log::warn!("FFmpeg runtime not installed: {e}"),
         }
         result.map_err(cmd)?;
-        Ok(Done::new(view(&st)))
+        Ok(Done::new(view(st)))
     })
 }
 
@@ -123,8 +123,8 @@ pub async fn video_runtime_rollback(app: App) -> CmdResult<VideoRuntimeView> {
     crate::sync::blocking("rolling FFmpeg back", move || {
         let st = state(&h)?;
         let cancel = AtomicBool::new(false);
-        st.ffmpeg.rollback(&check(&st, &cancel)).map_err(cmd)?;
-        Ok::<_, CmdError>(view(&st))
+        st.ffmpeg.rollback(&check(st, &cancel)).map_err(cmd)?;
+        Ok::<_, CmdError>(view(st))
     })
     .await
 }
@@ -138,7 +138,7 @@ pub async fn video_runtime_delete(app: App, tag: String) -> CmdResult<VideoRunti
     crate::sync::blocking("deleting the FFmpeg release", move || {
         let st = state(&h)?;
         st.ffmpeg.delete(&tag).map_err(cmd)?;
-        Ok::<_, CmdError>(view(&st))
+        Ok::<_, CmdError>(view(st))
     })
     .await
 }
@@ -158,8 +158,8 @@ pub async fn video_runtime_set_custom(app: App, path: String) -> CmdResult<u64> 
         move |ctx: &JobCtx| -> CmdResult<Done<VideoRuntimeView>> {
             let st = state(&h)?;
             let flag = ctx.cancel_flag();
-            st.ffmpeg.set_custom(&path, &check(&st, &flag)).map_err(cmd)?;
-            Ok(Done::new(view(&st)))
+            st.ffmpeg.set_custom(&path, &check(st, &flag)).map_err(cmd)?;
+            Ok(Done::new(view(st)))
         },
     )
 }
@@ -170,7 +170,7 @@ pub async fn video_runtime_clear_custom(app: App) -> CmdResult<VideoRuntimeView>
     crate::sync::blocking("clearing the FFmpeg choice", move || {
         let st = state(&h)?;
         st.ffmpeg.clear_custom().map_err(cmd)?;
-        Ok::<_, CmdError>(view(&st))
+        Ok::<_, CmdError>(view(st))
     })
     .await
 }

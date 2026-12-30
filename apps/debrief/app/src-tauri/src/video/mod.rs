@@ -2,7 +2,7 @@
 //! selection, alignment, the records kept in the project); this module holds the app-wide runtime state
 //! ([`VideoState`]), turns engine errors into [`CmdError`]s, builds the views the UI shows and keeps each video's
 //! frames source in the window's workspace up to date ([`source`]). Commands: [`runtime_commands`] (Settings ▸ Video)
-//! and [`commands`] (the Video view); [`media`] serves the player.
+//! and [`commands`] (the Video view).
 //!
 //! Long work (installing the runtime, analysing a video, asking the model) runs as jobs in the Jobs queue.
 
@@ -108,32 +108,26 @@ impl Drop for Scratch {
 }
 
 /// The data folder video support needs, or why it stays unavailable (no fallback folder).
-fn data_folder(data: tauri::Result<std::path::PathBuf>) -> Result<std::path::PathBuf, String> {
+fn data_folder(data: Result<std::path::PathBuf, crate::app_dirs::NoFolder>) -> Result<std::path::PathBuf, String> {
     crate::app_dirs::require_data(data, "Video support")
 }
 
-/// Registers the video state (call from `setup`). Never fails: without a data folder video support stays unavailable
-/// (the commands answer "not ready"), never a fixed folder in the shared temp folder that another local user could plant.
-pub fn init(app: &App) {
-    init_with(app, crate::app_dirs::data(app));
-}
-
-/// [`init`] with the data folder passed in (tests pass a failure): without one the state is not managed, and the
-/// commands answer "not ready yet".
-fn init_with(app: &App, data: tauri::Result<std::path::PathBuf>) {
-    let data = match data_folder(data) {
-        Ok(d) => d,
+/// The video state. Never fails: without a data folder video support stays unavailable (the commands answer "not
+/// ready"), never a fixed folder in the shared temp folder that another local user could plant.
+pub(crate) fn made(data: Result<std::path::PathBuf, crate::app_dirs::NoFolder>) -> Option<VideoState> {
+    match data_folder(data) {
+        Ok(d) => Some(VideoState::new(d.join("video"))),
         Err(message) => {
             log::error!("{message}");
-            return;
+            None
         }
-    };
-    app.manage(VideoState::new(data.join("video")));
+    }
 }
 
 /// The app's video state.
 pub(crate) fn state(app: &App) -> Result<&VideoState, CmdError> {
-    app.try_state::<VideoState>()
+    app.state::<Option<VideoState>>()
+        .as_ref()
         .ok_or_else(|| CmdError::unavailable("video support is not ready yet"))
 }
 

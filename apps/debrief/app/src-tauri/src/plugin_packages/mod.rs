@@ -104,7 +104,7 @@ impl Installed {
 
 /// Registers the "Plugin trust" settings section, which keeps [`Installed::trust`].
 pub fn init(app: &App) {
-    let Some(state) = app.try_state::<crate::AppState>() else { return };
+    let state = app.state::<crate::AppState>();
     let section = TrustSection {
         trust: state.installed.trust.clone(),
     };

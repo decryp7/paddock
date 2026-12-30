@@ -185,27 +185,3 @@ impl From<ParserDraftRequest> for debrief_core::parser::draft::DraftRequest {
         }
     }
 }
-
-/// The TypeScript declarations of these types.
-#[cfg(test)]
-pub fn generated(header: &str) -> String {
-    use ts_rs::TS;
-    let decls = [
-        ParserOrigin::decl(),
-        ParserErrorDto::decl(),
-        ParserSourceDto::decl(),
-        ParserEntryDto::decl(),
-        BrokenParserDto::decl(),
-        ParserLibraryDto::decl(),
-        ParserDocDto::decl(),
-        ParserValidationDto::decl(),
-        ParserRelation::decl(),
-        ParserExistingDto::decl(),
-        ParserImportCheckDto::decl(),
-        ParserDraftRequest::decl(),
-    ];
-    format!(
-        "{header}{}",
-        decls.iter().map(|d| format!("export {d}\n")).collect::<Vec<_>>().join("\n")
-    )
-}
