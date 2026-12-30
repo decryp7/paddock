@@ -262,11 +262,6 @@
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
     },
     {
-      "path": "apps/pitwall/scripts/tauri-before-build.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
       "path": "apps/sighter/scripts/export-diagrams.sh",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
@@ -358,11 +353,6 @@
     },
     {
       "path": "conformance/ci/cache-report.sh",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/ci/check-index.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
@@ -1003,11 +993,6 @@
     },
     {
       "path": "conformance/test/check-ids-unique.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/check-index.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },

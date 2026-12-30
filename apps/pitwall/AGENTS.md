@@ -1006,7 +1006,7 @@ Pitwall runs native engines on untrusted model files and answers requests from o
   cargo test --workspace
   cargo deny --workspace check
   node --test scripts/ci/*.test.mjs docs/diagrams/src/*.test.mjs
-  node --test conformance/test/*.test.mjs   # (repo root) the shared scripts: commit lint, latest.json, publish, check-index
+  node --test conformance/test/*.test.mjs   # (repo root) the shared scripts: commit lint, latest.json, publish
   (cd app && npm audit --omit=dev --audit-level=high && npx ng build && npx ng test --watch=false)
   ```
 
