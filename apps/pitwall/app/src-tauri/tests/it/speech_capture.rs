@@ -70,8 +70,8 @@ fn a_device_failure_while_recording_ends_the_recording_with_its_cause() {
     assert_eq!(rec.status(), Status::Idle);
 }
 
-/// Slice 2: macOS ends an app that opens the microphone without saying why, so the bundle's Info.plist (merged by Tauri from the
-/// file next to tauri.conf.json) carries the reason the permission prompt shows.
+/// Slice 2: macOS ends an app that opens the microphone without saying why, so the bundle's Info.plist (the file
+/// beside this crate's manifest) carries the reason the permission prompt shows.
 #[test]
 fn the_bundle_says_why_it_asks_for_the_microphone() {
     let plist = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Info.plist")).unwrap();

@@ -1,7 +1,7 @@
 //! Pitwall's service around an update (`paddock_updater::ServiceHooks`). Before an install nothing needs stopping: the server
 //! is its own program and restarts itself onto the new one once it is idle (it keeps serving meanwhile). After the first
 //! start of a new version macOS may refuse the service registered by the previous build (its launch constraint is the old
-//! code identity), so the registration is repaired then; the start-up repair loop in `lib.rs` keeps watching for a later
+//! code identity), so the registration is repaired then; the repair loop of [`feed::start`](crate::feed::start) keeps watching for a later
 //! refusal. Windows (the installer's service) and Linux (a user unit) need nothing.
 
 use crate::commands::SharedClient;

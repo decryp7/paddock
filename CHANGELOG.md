@@ -18,6 +18,13 @@ Conventional Commits; one semver tag for the whole repo.
 - `./dev packages publish` has the flags `--publish`, `--offline` and `--versions`. `--pack` and `--skip-build` are gone, and the table has no column `kind`. The publisher no longer asks that `paddock-shell` carries the tag's version.
 - `conformance/ci/check-tag.mjs` is gone: only the tag request used it, and compares the versions itself now.
 
+### Pitwall's window is gone (roadmap 1706)
+
+- The program of the web version is deleted: `main.rs`, the Tauri commands, tray, popup, dialogs, updater plugin, configuration and rights. `pitwall-app` is a library with what the window didn't
+  decide by itself: `start::App` (the live feed and the chat), the tray's and the popup's contents, the long operations with their jobs, the chat, speech input and the quit. The GPUI version starts from it.
+- The server, its service and its installer files are unchanged. The programs that the Windows installer stops are listed in each app's `windows/per-machine.json` (`programs`) now, not in `tauri.conf.json`.
+- pitwall-app's tests run on Windows and macOS in CI too: they were kept off, because building it put an empty file in the place of the server program.
+
 ### Spotter's window is gone (roadmap 1706)
 
 - The program of the web version is deleted: `main.rs`, the Tauri commands, tray, popup, updater plugin and configuration. `spotter-app` is a library with what the window didn't decide by itself:

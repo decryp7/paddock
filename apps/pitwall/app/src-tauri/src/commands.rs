@@ -1,5 +1,4 @@
-//! The Tauri commands: one per management method (names and argument shapes are pinned by `tauri-backend.ts`), plus
-//! the app's own (service, autostart, updates). Commands are thin: they validate every argument, forward to the
+//! What the window may ask the server: one function per management method. They are thin: they validate every argument, forward to the
 //! [`ServerClient`] with a per-method timeout and return the server's JSON. They never touch HTTP or the file system.
 //!
 //! Errors are `pitwall_core::mgmt::CommandError`. When the server is not running every command answers
@@ -15,8 +14,6 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::ipc::Channel;
-use tauri::State;
 
 /// The client the commands share.
 pub type SharedClient = Arc<dyn ServerClient>;
@@ -43,7 +40,7 @@ pub fn timeout_for(method: &str) -> Duration {
     })
 }
 
-/// Checks one argument before it is forwarded. The server validates again; this keeps hostile or buggy webview input
+/// Checks one argument before it is forwarded. The server validates again; this keeps hostile or buggy input
 /// from being relayed at all.
 pub trait Validate {
     /// `Err` names the field.
@@ -179,10 +176,9 @@ pub async fn forward(client: &dyn ServerClient, method: &str, args: Value) -> Re
 macro_rules! rpc {
     ($(#[$doc:meta])* $name:ident => $method:literal $(, $arg:ident : $ty:ty = $wire:literal)* $(,)?) => {
         $(#[$doc])*
-        #[tauri::command]
-        pub async fn $name(client: State<'_, SharedClient> $(, $arg: $ty)*) -> Result<Value, CommandError> {
+        pub async fn $name(client: &dyn ServerClient $(, $arg: $ty)*) -> Result<Value, CommandError> {
             $( Validate::validate(&$arg, $wire)?; )*
-            forward(client.as_ref(), $method, json!({ $( $wire: $arg ),* })).await
+            forward(client, $method, json!({ $( $wire: $arg ),* })).await
         }
     };
 }
@@ -439,27 +435,7 @@ pub async fn start_chat(
     }))
 }
 
-/// Streams a playground chat into `onEvent`; returns the stream id for `chat_cancel`.
-#[tauri::command]
-pub async fn chat(
-    client: State<'_, SharedClient>,
-    streams: State<'_, Arc<Streams>>,
-    request: PlaygroundRequest,
-    on_event: Channel<Value>,
-) -> Result<String, CommandError> {
-    let sink: EventSink = Arc::new(move |v| {
-        let _ = on_event.send(v);
-    });
-    start_chat(client.inner().clone(), streams.inner().clone(), request, sink).await
-}
-
-/// Cancels a playground stream.
-#[tauri::command]
-pub async fn chat_cancel(streams: State<'_, Arc<Streams>>, id: String) -> Result<(), CommandError> {
-    cancel_chat(streams.inner().clone(), id).await
-}
-
-/// [`chat_cancel`] without Tauri state. It is async and takes the stream table on a blocking thread, so a cancel is
+/// Cancels a playground stream. It is async and takes the stream table on a blocking thread, so a cancel is
 /// never queued behind a chat on the main thread or a busy async worker.
 pub async fn cancel_chat(streams: Arc<Streams>, id: String) -> Result<(), CommandError> {
     id.validate("id")?;
@@ -611,6 +587,39 @@ mod tests {
         );
         assert!(timeout_for("search_models") > timeout_for("overview"));
         assert!(timeout_for("anything_else") > Duration::ZERO);
+    }
+
+    /// The argument names are the server's, whatever the function calls them.
+    #[tokio::test]
+    async fn each_function_asks_for_its_method_with_the_servers_names() {
+        let f = FakeServer::new();
+        usage_series(&f, UsageRange::Day, Some("a".into())).await.unwrap();
+        app_detail(&f, "a".into()).await.unwrap();
+        dismiss_update(&f, "u".into(), Some(7)).await.unwrap();
+        set_model_idle(&f, "m".into(), None).await.unwrap();
+        remove_build(&f, "b".into(), "t".into()).await.unwrap();
+        set_model_pin(&f, "m".into(), Some("b".into())).await.unwrap();
+        revoke_key(&f, "a".into(), "k".into()).await.unwrap();
+        set_serving(&f, true).await.unwrap();
+        let expected = [
+            ("usage_series", json!({ "range": "24h", "appId": "a" })),
+            ("app_detail", json!({ "appId": "a" })),
+            ("dismiss_update", json!({ "id": "u", "snoozeDays": 7 })),
+            ("set_model_idle", json!({ "id": "m", "idleSecs": null })),
+            ("remove_build", json!({ "buildId": "b", "tag": "t" })),
+            ("set_model_pin", json!({ "modelId": "m", "buildId": "b" })),
+            ("revoke_key", json!({ "appId": "a", "keyId": "k" })),
+            ("set_serving", json!({ "paused": true })),
+        ];
+        assert_eq!(f.calls(), expected.map(|(m, a)| (m.to_string(), a)));
+    }
+
+    #[tokio::test]
+    async fn a_refused_argument_never_reaches_the_server() {
+        let f = FakeServer::new();
+        assert!(delete_model(&f, "a\u{0}b".into()).await.is_err());
+        assert!(revoke_key(&f, "a".into(), "x".repeat(100_000)).await.is_err());
+        assert!(f.calls().is_empty(), "{:?}", f.calls());
     }
 
     #[tokio::test]

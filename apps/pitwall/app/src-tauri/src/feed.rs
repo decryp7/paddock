@@ -135,7 +135,7 @@ fn watch_registration(client: SharedClient, runtime: Handle) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::server_client::fake::{FakeServer, Reply};
     use crate::tray_model::{TrayModel, TrayState};
@@ -191,9 +191,16 @@ mod tests {
         feed.model.lock().unwrap().view().state
     }
 
-    /// Lets everything that was started run. The clock is Tokio's paused one: it moves only when nothing else can run.
-    async fn settle() {
-        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    /// Waits until `done`, looking once a second for ten minutes of Tokio's paused clock, which moves only when nothing else can run.
+    pub(crate) async fn until(what: &str, done: impl Fn() -> bool) {
+        let mut second = tokio::time::interval(std::time::Duration::from_secs(1));
+        for _ in 0..600 {
+            if done() {
+                return;
+            }
+            second.tick().await;
+        }
+        panic!("not seen: {what}");
     }
 
     fn asked(server: &FakeServer, method: &str) -> bool {
@@ -219,11 +226,10 @@ mod tests {
         assert_eq!(state(&feed), TrayState::Idle);
         assert_eq!(screen.trays(), 1);
         let unread = screen.popup().values.placements;
-        settle().await;
         for method in ["downloads", "events", "update_notices"] {
-            assert!(asked(&server, method), "{method} is not in the feed");
+            until(method, || asked(&server, method)).await;
         }
-        assert_ne!(screen.popup().values.placements, unread, "the popup hears what was read");
+        until("the popup hears what was read", || screen.popup().values.placements != unread).await;
     }
 
     #[tokio::test]
@@ -241,7 +247,10 @@ mod tests {
         server.reply("update_notices", Reply::Ok(json!([])));
         server.reply("update_check_status", Reply::Ok(status(Some(1))));
         feed.seed(&overview());
-        settle().await;
+        until("the first reading", || {
+            asked(&server, "events") && asked(&server, "update_check_status")
+        })
+        .await;
         let calls = server.calls().len();
         let raw = json!({"kind": "event", "event": {"id": 1, "at": 0, "kind": "modelUpdate", "severity": "info", "message": "m",
                          "modelId": null, "appId": null, "reason": null}});
@@ -249,21 +258,19 @@ mod tests {
         server.reply("update_notices", Reply::Ok(json!([notice()])));
         feed.update(&raw, Some(&parsed));
         assert_eq!((screen.live.lock().unwrap().len(), screen.trays()), (1, 2));
-        settle().await;
+        until("the notice in the popup", || {
+            let shown = serde_json::to_string(&screen.popup().values).unwrap();
+            shown.contains("A better quantisation of m is available.")
+        })
+        .await;
         let again: Vec<String> = server.calls().into_iter().skip(calls).map(|(m, _)| m).collect();
         assert_eq!(again, ["update_notices", "update_check_status"], "only the notices are read again");
-        let shown = serde_json::to_string(&screen.popup().values).unwrap();
-        assert!(
-            shown.contains("A better quantisation of m is available."),
-            "the popup shows the notice: {shown}"
-        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_lost_connection_shows_in_the_tray_and_the_popup() {
         let (mut feed, screen, _) = feed();
         feed.seed(&overview());
-        settle().await;
         let before = screen.popup().header.status;
         feed.disconnected();
         assert_eq!(state(&feed), TrayState::Unavailable);
@@ -296,8 +303,7 @@ mod tests {
         let (feed, screen, server) = feed();
         server.reply("overview", stopped());
         start(feed, false);
-        settle().await;
-        assert!(server.calls().len() > 1 && screen.trays() > 1, "the feed asks again");
+        until("the feed asks again", || server.calls().len() > 1 && screen.trays() > 1).await;
         assert!(!asked(&server, "set_serving"));
     }
 
@@ -308,7 +314,6 @@ mod tests {
         let (feed, _, server) = feed();
         server.reply("overview", stopped());
         start(feed, true);
-        settle().await;
-        assert!(asked(&server, "set_serving"));
+        until("serving again", || asked(&server, "set_serving")).await;
     }
 }

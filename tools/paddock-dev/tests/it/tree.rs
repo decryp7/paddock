@@ -191,7 +191,7 @@ fn graph_everything_gives_every_app_both_halves_on_linux_and_the_summary_names_e
 }
 
 #[test]
-fn graph_rust_checks_windows_clippy_and_last_packages_follow_the_apps_contract() {
+fn graph_rust_checks_and_windows_clippy_follow_the_apps_contract() {
     let pw = leg_rows(
         &run(&["apps/pitwall/crates/pitwall-core/src/lib.rs"]),
         MatrixOpts::default(),
@@ -221,17 +221,6 @@ fn graph_rust_checks_windows_clippy_and_last_packages_follow_the_apps_contract()
     };
     assert!(win("pitwall").iter().all(|v| v == "true") && !win("pitwall").is_empty());
     assert!(win("pitcrew").iter().all(|v| v == "true") && !win("pitcrew").is_empty());
-    let last: std::collections::BTreeSet<&str> = pw.iter().map(|l| l["last_packages"].as_str().unwrap()).collect();
-    assert_eq!(last, ["pitwall-app"].into());
-    assert!(
-        leg_rows(
-            &run(&["apps/pitcrew/crates/pitcrew-core/src/lib.rs"]),
-            MatrixOpts::default(),
-            "pitcrew"
-        )
-        .iter()
-        .all(|l| l["last_packages"] == "")
-    );
 }
 
 #[test]
@@ -870,8 +859,6 @@ fn graph_a_generated_ui_file_marks_the_crate_that_checks_it_or_every_crate_when_
 #[test]
 fn graph_a_per_machine_apps_installer_files_run_c91_and_the_shared_crates_sync_test() {
     for f in [
-        "apps/dyno/app/src-tauri/tauri.conf.json",
-        "apps/dyno/app/src-tauri/tauri.windows.conf.json",
         "apps/dyno/app/src-tauri/windows/per-machine.json",
         "apps/dyno/app/src-tauri/windows/installer-hooks.nsh",
         "apps/dyno/app/src-tauri/windows/paddock-per-machine.generated.nsh",
@@ -883,8 +870,6 @@ fn graph_a_per_machine_apps_installer_files_run_c91_and_the_shared_crates_sync_t
     }
     let include = run(&["crates/paddock-setup/nsis/paddock-per-machine.nsh"]);
     assert!(include["conformance"] == true && include["crates"] == true);
-    let non = run(&["apps/debrief/app/src-tauri/tauri.conf.json"]);
-    assert!(non["conformance"] == true, "a per-user app's installer file marks conformance");
 }
 
 #[test]
@@ -955,7 +940,6 @@ fn graph_a_ui_change_marks_the_tauri_shells_that_embed_a_ui_build_both_halves() 
 #[test]
 fn graph_an_apps_cargo_toml_and_capabilities_run_conformance_other_app_files_do_not() {
     for f in [
-        "apps/pitwall/app/src-tauri/capabilities/dialog.json",
         "apps/pitwall/app/src-tauri/Cargo.toml",
         "apps/debrief/app/src-tauri/capabilities/dialog.json",
     ] {

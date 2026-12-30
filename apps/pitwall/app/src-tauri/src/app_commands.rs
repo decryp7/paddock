@@ -3,7 +3,7 @@
 
 use crate::app_state::{self, AppState, FirstRun};
 use crate::commands::{forward, SharedClient};
-use crate::jobs::{self, JobEvent, JobSink, JobSpec, Jobs, Outcome};
+use crate::jobs::{self, JobSink, JobSpec, Jobs, Outcome};
 use crate::service_install::{self, ServiceInstall};
 use paddock_jobs::Phase;
 use paddock_service::RepairOutcome;
@@ -12,14 +12,13 @@ use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::ipc::Channel;
-use tauri::{AppHandle, State};
 
 fn internal(m: impl Into<String>) -> CommandError {
     CommandError::new(ErrorCode::Internal, m)
 }
 
-pub(crate) async fn compose_state(client: &SharedClient) -> ServiceInstall {
+/// The service's state, including whether to ask the user about it now.
+pub async fn compose_state(client: &SharedClient) -> ServiceInstall {
     let os = {
         let client = client.clone();
         // The shared manager asks launchd and the server: blocking calls, off the runtime's threads.
@@ -35,68 +34,40 @@ pub(crate) async fn compose_state(client: &SharedClient) -> ServiceInstall {
 
 fn mark_offered() {
     if let Some(dir) = app_state::data_dir() {
-        let mut s = AppState::load(&dir);
-        s.service_offered = true;
-        if let Err(e) = s.save(&dir) {
-            eprintln!("Pitwall: could not remember the answer: {e}");
-        }
+        mark_offered_in(&dir);
     }
 }
 
-/// The service's state, including whether to ask the user about it now.
-#[tauri::command]
-pub async fn service_state(client: State<'_, SharedClient>) -> Result<ServiceInstall, CommandError> {
-    Ok(compose_state(client.inner()).await)
+fn mark_offered_in(dir: &std::path::Path) {
+    let mut s = AppState::load(dir);
+    s.service_offered = true;
+    if let Err(e) = s.save(dir) {
+        eprintln!("Pitwall: could not remember the answer: {e}");
+    }
 }
 
 /// Opens System Settings > General > Login Items (macOS); the user switches the item, Pitwall never does.
-#[tauri::command]
-pub async fn open_service_login_items(client: State<'_, SharedClient>) -> Result<(), CommandError> {
-    let client = client.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || service_install::open_login_items(&client))
+pub async fn open_service_login_items(client: &SharedClient) -> Result<(), CommandError> {
+    let client = client.clone();
+    tokio::task::spawn_blocking(move || service_install::open_login_items(&client))
         .await
         .map_err(|e| internal(format!("opening Login Items stopped unexpectedly: {e}")))?
 }
 
 /// Runs blocking work (file or OS calls) off the command's thread; a panic or cancellation becomes an error.
 async fn blocking<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'static) -> Result<T, CommandError> {
-    tauri::async_runtime::spawn_blocking(f)
+    tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| internal(format!("{what} stopped unexpectedly: {e}")))
 }
 
 /// The user said no to the service; do not ask again.
-#[tauri::command]
 pub async fn decline_service() -> Result<(), CommandError> {
     blocking("remembering the answer", mark_offered).await
 }
 
-/// Whether Pitwall starts at log-in.
-#[tauri::command]
-pub async fn get_autostart(app: AppHandle) -> Result<bool, CommandError> {
-    blocking("reading start at log-in", move || {
-        crate::start_at_login::is_enabled(&app).map_err(|e| internal(format!("start at log-in could not be read: {e}")))
-    })
-    .await?
-}
-
-/// Turns start at log-in (in the tray, without a window) on or off. Off until the user turns it on.
-#[tauri::command]
-pub async fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, CommandError> {
-    blocking("changing start at log-in", move || {
-        crate::start_at_login::set_enabled(&app, enabled).map_err(|e| internal(format!("start at log-in could not be changed: {e}")))
-    })
-    .await?
-}
-
-// Long operations as jobs (ER-17..19) on the shared executor. Each `start_*` returns the job id at once and reports on
-// the channel; `app_job_cancel` stops one.
-
-fn channel_sink(channel: Channel<JobEvent>) -> JobSink {
-    Arc::new(move |event| {
-        let _ = channel.send(event);
-    })
-}
+// Long operations as jobs (ER-17..19) on the shared executor. Each `start_*` returns the job id at once and reports to
+// its sink; [`Jobs::cancel`] stops one, [`Jobs::stop_waiting`] ends the wait for one whose Cancel took no effect.
 
 fn spec(kind: &'static str, title: &str, phase: &str) -> JobSpec {
     JobSpec {
@@ -220,19 +191,13 @@ fn server_job(
 }
 
 /// Loads a model in the background (`load_model` as a job). Cancel aborts the load and leaves no model behind.
-#[tauri::command]
-pub async fn start_load_model(
-    client: State<'_, SharedClient>,
-    jobs: State<'_, Arc<Jobs>>,
-    id: String,
-    on_event: Channel<JobEvent>,
-) -> Result<u64, CommandError> {
+pub async fn start_load_model(client: &SharedClient, jobs: &Arc<Jobs>, id: String, sink: JobSink) -> Result<u64, CommandError> {
     crate::commands::Validate::validate(&id, "id")?;
     let spec = spec("load-model", "Loading the model", "Starting the engine and loading the weights");
     Ok(server_job(
-        jobs.inner(),
-        client.inner().clone(),
-        channel_sink(on_event),
+        jobs,
+        client.clone(),
+        sink,
         spec,
         run_nonce(),
         "load_model",
@@ -241,19 +206,13 @@ pub async fn start_load_model(
 }
 
 /// Runs a benchmark in the background (`run_benchmark` as a job). Cancel stops it and stores no result.
-#[tauri::command]
-pub async fn start_benchmark(
-    client: State<'_, SharedClient>,
-    jobs: State<'_, Arc<Jobs>>,
-    model_id: String,
-    on_event: Channel<JobEvent>,
-) -> Result<u64, CommandError> {
+pub async fn start_benchmark(client: &SharedClient, jobs: &Arc<Jobs>, model_id: String, sink: JobSink) -> Result<u64, CommandError> {
     crate::commands::Validate::validate(&model_id, "modelId")?;
     let spec = spec("benchmark", "Running the benchmark", "Benchmarking");
     Ok(server_job(
-        jobs.inner(),
-        client.inner().clone(),
-        channel_sink(on_event),
+        jobs,
+        client.clone(),
+        sink,
         spec,
         run_nonce(),
         "run_benchmark",
@@ -270,48 +229,65 @@ fn os_prompt_spec(kind: &'static str, title: &str, phase: &str) -> JobSpec {
 }
 
 /// Registers and starts the service in the background (`install_service` as a job). The result is the service state.
-#[tauri::command]
-pub async fn start_install_service(
-    client: State<'_, SharedClient>,
-    jobs: State<'_, Arc<Jobs>>,
-    on_event: Channel<JobEvent>,
-) -> Result<u64, CommandError> {
-    let client = client.inner().clone();
+pub async fn start_install_service(client: &SharedClient, jobs: &Arc<Jobs>, sink: JobSink) -> Result<u64, CommandError> {
+    let client = client.clone();
     let spec = os_prompt_spec(
         "install-service",
         "Installing the background service",
         "Waiting for the system to register it",
     );
-    Ok(jobs::start(jobs.inner(), spec, channel_sink(on_event), move |_| async move {
-        blocking_install(client.clone(), service_install::install, "installing the service").await?;
-        mark_offered();
-        Ok(Outcome::Done(state_json(&client).await?))
-    }))
+    let c = client.clone();
+    let work = move || service_install::install(&c);
+    Ok(os_job(
+        jobs,
+        sink,
+        spec,
+        "installing the service",
+        work,
+        mark_offered,
+        move || async move { state_json(&client).await },
+    ))
 }
 
 /// Stops and removes the service in the background (`uninstall_service` as a job).
-#[tauri::command]
-pub async fn start_uninstall_service(
-    client: State<'_, SharedClient>,
-    jobs: State<'_, Arc<Jobs>>,
-    on_event: Channel<JobEvent>,
-) -> Result<u64, CommandError> {
-    let client = client.inner().clone();
+pub async fn start_uninstall_service(client: &SharedClient, jobs: &Arc<Jobs>, sink: JobSink) -> Result<u64, CommandError> {
+    let client = client.clone();
     let spec = os_prompt_spec(
         "uninstall-service",
         "Removing the background service",
         "Waiting for the system to remove it",
     );
-    Ok(jobs::start(jobs.inner(), spec, channel_sink(on_event), move |_| async move {
-        blocking_install(client.clone(), service_install::uninstall, "removing the service").await?;
-        Ok(Outcome::Done(state_json(&client).await?))
-    }))
+    let c = client.clone();
+    let work = move || service_install::uninstall(&c);
+    Ok(os_job(
+        jobs,
+        sink,
+        spec,
+        "removing the service",
+        work,
+        || (),
+        move || async move { state_json(&client).await },
+    ))
 }
 
-async fn blocking_install(client: SharedClient, f: fn(&SharedClient) -> Result<(), CommandError>, what: &str) -> Result<(), CommandError> {
-    tauri::async_runtime::spawn_blocking(move || f(&client))
-        .await
-        .map_err(|e| internal(format!("{what} stopped unexpectedly: {e}")))?
+/// The job of a step the OS owns: `work` on a blocking thread, `done` only when it worked, and the job ends with `state`.
+fn os_job<F>(
+    jobs: &Arc<Jobs>,
+    sink: JobSink,
+    spec: JobSpec,
+    what: &'static str,
+    work: impl FnOnce() -> Result<(), CommandError> + Send + 'static,
+    done: impl FnOnce() + Send + 'static,
+    state: impl FnOnce() -> F + Send + 'static,
+) -> u64
+where
+    F: std::future::Future<Output = Result<Value, CommandError>> + Send,
+{
+    jobs::start(jobs, spec, sink, move |_| async move {
+        blocking(what, work).await??;
+        done();
+        Ok(Outcome::Done(state().await?))
+    })
 }
 
 async fn state_json(client: &SharedClient) -> Result<Value, CommandError> {
@@ -321,20 +297,15 @@ async fn state_json(client: &SharedClient) -> Result<Value, CommandError> {
 /// Repairs the background service in the background (`repair_service` as a job, macOS). The phases follow the repair
 /// (removing, waiting for macOS to drop the old registration, registering, waiting for the service); Cancel stops it at the
 /// next step and never leaves the service removed. The result is the service state.
-#[tauri::command]
-pub async fn start_repair_service(
-    client: State<'_, SharedClient>,
-    jobs: State<'_, Arc<Jobs>>,
-    on_event: Channel<JobEvent>,
-) -> Result<u64, CommandError> {
-    let client = client.inner().clone();
+pub async fn start_repair_service(client: &SharedClient, jobs: &Arc<Jobs>, sink: JobSink) -> Result<u64, CommandError> {
+    let client = client.clone();
     let spec = spec(
         "repair-service",
         "Repairing the background service",
         "Re-registering the service with macOS...",
     );
     let c = client.clone();
-    Ok(jobs::start(jobs.inner(), spec, channel_sink(on_event), move |ctx| {
+    Ok(jobs::start(jobs, spec, sink, move |ctx| {
         repair_job(
             ctx,
             move |cancel| service_install::repair_blocking(&c, cancel),
@@ -408,21 +379,16 @@ where
 
 /// Asks Hugging Face about the downloaded models in the background (`check_updates_now` as a job). Up to 40 repositories
 /// are asked one after another; Cancel stops the check and writes nothing.
-#[tauri::command]
-pub async fn start_check_updates(
-    client: State<'_, SharedClient>,
-    jobs: State<'_, Arc<Jobs>>,
-    on_event: Channel<JobEvent>,
-) -> Result<u64, CommandError> {
+pub async fn start_check_updates(client: &SharedClient, jobs: &Arc<Jobs>, sink: JobSink) -> Result<u64, CommandError> {
     let spec = spec(
         "check-updates",
         "Checking for model updates",
         "Asking Hugging Face about your models",
     );
     Ok(server_job(
-        jobs.inner(),
-        client.inner().clone(),
-        channel_sink(on_event),
+        jobs,
+        client.clone(),
+        sink,
         spec,
         run_nonce(),
         "check_updates_now",
@@ -430,23 +396,10 @@ pub async fn start_check_updates(
     ))
 }
 
-/// The user stops waiting for a job whose Cancel did not take effect: the job ends as cancelled and says the server may
-/// still be working. `false` when the job does not offer it (the progress event's `canStopWaiting` is false).
-#[tauri::command]
-pub async fn app_job_stop_waiting(jobs: State<'_, Arc<Jobs>>, id: u64) -> Result<bool, CommandError> {
-    Ok(jobs.stop_waiting(id))
-}
-
-/// Cancels a job. `true` when the request was made; `false` for an unknown or finished job, or one in a step that cannot
-/// be interrupted (its events say `cancellable: false`).
-#[tauri::command]
-pub async fn app_job_cancel(jobs: State<'_, Arc<Jobs>>, id: u64) -> Result<bool, CommandError> {
-    Ok(jobs.cancel(id))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::JobEvent;
     use crate::server_client::{BoxFuture, FrameStream, ServerClient};
     use pitwall_core::mgmt::ErrorCode;
     use std::sync::Mutex;
@@ -1022,6 +975,69 @@ mod tests {
             events.last(),
             Some(JobEvent::Failed { error, .. }) if error.code == ErrorCode::InsufficientMemory
         ));
+    }
+
+    /// The server's own method and argument names, and a wrong id is refused before a job begins.
+    #[tokio::test(start_paused = true)]
+    async fn each_long_operation_asks_the_server_for_its_own_method() {
+        let server = Arc::new(CancelAware::new());
+        *server.finish_with.lock().unwrap() = Some(Value::Null);
+        let client: SharedClient = server.clone();
+        let jobs = jobs();
+        let (sink, _) = collector();
+        assert!(start_load_model(&client, &jobs, "a\u{0}b".into(), sink.clone()).await.is_err());
+        assert!(start_benchmark(&client, &jobs, "a\u{0}b".into(), sink.clone()).await.is_err());
+        assert_eq!((server.calls().len(), jobs.running()), (0, 0));
+        start_load_model(&client, &jobs, "m".into(), sink.clone()).await.unwrap();
+        server.received(1).await;
+        start_benchmark(&client, &jobs, "m".into(), sink.clone()).await.unwrap();
+        server.received(2).await;
+        start_check_updates(&client, &jobs, sink).await.unwrap();
+        server.received(3).await;
+        let calls: Vec<(String, Value)> = server
+            .calls()
+            .into_iter()
+            .map(|(method, mut args)| {
+                args.as_object_mut().unwrap().remove("opId").expect("a cancel can name it");
+                (method, args)
+            })
+            .collect();
+        let expected = [
+            ("load_model", serde_json::json!({ "id": "m" })),
+            ("run_benchmark", serde_json::json!({ "modelId": "m" })),
+            ("check_updates_now", serde_json::json!({})),
+        ];
+        assert_eq!(calls, expected.map(|(m, a)| (m.to_string(), a)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_answer_about_the_service_is_remembered_only_when_the_system_took_it() {
+        for worked in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path().to_path_buf();
+            let (sink, events) = collector();
+            let work = move || {
+                if worked {
+                    Ok(())
+                } else {
+                    Err(internal("the prompt was declined"))
+                }
+            };
+            let done = move || mark_offered_in(&data);
+            let state = || async { Ok(serde_json::json!({ "installed": true })) };
+            os_job(
+                &jobs(),
+                sink,
+                os_prompt_spec("install-service", "t", "p"),
+                "installing",
+                work,
+                done,
+                state,
+            );
+            events.until_terminal().await;
+            assert_eq!(matches!(events.last(), Some(JobEvent::Done { .. })), worked, "{:?}", events.last());
+            assert_eq!(AppState::load(dir.path()).service_offered, worked);
+        }
     }
 
     #[test]

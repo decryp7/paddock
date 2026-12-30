@@ -1,5 +1,5 @@
 {
-  "$comment": "Pitwall's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (the app's own checks, then fmt, clippy, tests, doc tests, deny, then the frontend: audit, lint, build, index.html check, the kept unit tests; browser tests removed 23 December 2026, decision 938) and, for the code that differs there (the server with its Windows service and macOS launch agent code), the Rust gates on Windows and macOS. The Tauri shell (pitwall-app) is tested apart and last on Linux only: tauri-build copies its placeholder sidecar over target/debug/pitwall-server, which stays out of the way of the server's end-to-end tests (they start the pitwall-fake-engine test bin as a child process). It releases nothing until its GPUI version (roadmap 1706).",
+  "$comment": "Pitwall's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (the app's own checks, then fmt, clippy, tests, doc tests, deny, then the frontend: audit, lint, build, index.html check, the kept unit tests; browser tests removed 23 December 2026, decision 938) and, for the code that differs there (the server with its Windows service and macOS launch agent code), the Rust gates on Windows and macOS. It releases nothing until its GPUI version (roadmap 1706).",
   "cargo": ".",
   "os": ["ubuntu-latest", "windows-latest", "macos-latest"],
   "angularDir": "app",
@@ -10,7 +10,6 @@
     "out": ["app/src-tauri/resources"],
     "components": ["app/src-tauri/resources/microsoft-vc-redist.md"]
   },
-  "lastPackages": ["pitwall-app"],
   "windowsClippy": true,
   "processPatterns": ["{build}[/\\\\]debug[/\\\\]pitwall-fake-engine(\\.exe)?( |$)"],
   "checks": [
@@ -67,11 +66,6 @@
       "package": "pitwall-server",
       "test": "service::tests::the_elevated_registration_touches_no_folder_the_user_controls",
       "reads": ["crates/paddock-service/src/backend/windows.rs", "crates/paddock-service/src/system.rs", "crates/paddock-service/src/elevated.rs", "crates/paddock-service/src/repair.rs", "crates/paddock-service/src/os_log.rs", "crates/paddock-service/src/privileged/known_folders.rs", "crates/paddock-env/src/command.rs", "crates/paddock-proc/src/run.rs", "crates/paddock-proc/src/identity.rs"]
-    },
-    {
-      "package": "pitwall-app",
-      "test": "shell::the_tray_popover_opens_the_main_window_when_none_is_open",
-      "reads": ["crates/paddock-shell/permissions/window-classes.toml"]
     }
   ]
 }

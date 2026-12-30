@@ -1,6 +1,6 @@
 //! The tray popup's widgets on the app's side (family ADR 0035): the person's layout, kept in `popup-widgets.json` in the
 //! data folder, and the facts the live feed writes. What the widgets show, and every decision behind it, is
-//! `pitwall_core::widgets`; this module stores, edits and publishes. Pure of Tauri: [`PopupState`] is tested without a window.
+//! `pitwall_core::widgets`; this module stores, edits and publishes. What is drawn is behind [`Screen`](crate::feed::Screen).
 //!
 //! The layout lives here, not in the server's settings, because it is a preference of this app (the server may run without
 //! it) and the popup must draw its widgets while the server is down.
@@ -16,12 +16,9 @@ use pitwall_core::widgets::{
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Runtime};
 
 /// The layout's file in the data folder.
 pub const FILE_NAME: &str = "popup-widgets.json";
-/// The Tauri event both windows listen to (`tauri-backend.ts`): the layout, the values and the header, after any change.
-pub const EVENT: &str = "pitwall://popover";
 /// Largest layout file read.
 const MAX_BYTES: u64 = 64 * 1024;
 /// How many recent events are read after a connect (Recent errors keeps the errors among them).
@@ -218,7 +215,7 @@ impl PopupState {
     }
 }
 
-/// The shared state the Tauri app manages.
+/// The state that the feed, the popup and the settings share.
 pub type SharedPopup = Arc<PopupState>;
 
 /// Reads what the live feed does not carry (downloads, recent events, model update notices). A failed read is logged with its cause
@@ -281,42 +278,3 @@ pub fn seed(popup: &PopupState, overview: &Overview) {
 #[cfg(test)]
 #[path = "popup_tests.rs"]
 pub(crate) mod tests;
-
-// ---- commands -------------------------------------------------------------------------------------------------------
-
-type Out<T> = Result<T, CommandError>;
-
-/// `popover_view`: the tray popup's layout as the chooser draws it.
-#[tauri::command]
-pub async fn popover_view(state: tauri::State<'_, SharedPopup>) -> Out<PopoverView> {
-    Ok(state.view())
-}
-
-/// `popover_values`: what the popup's widgets show now.
-#[tauri::command]
-pub async fn popover_values(state: tauri::State<'_, SharedPopup>) -> Out<PopoverValues> {
-    Ok(state.values(now_ms()))
-}
-
-/// `popover_header`: the status pill and which footer items work now.
-#[tauri::command]
-pub async fn popover_header(state: tauri::State<'_, SharedPopup>) -> Out<PopoverHeader> {
-    Ok(state.header())
-}
-
-/// `popover_shape`: the rows each widget draws, so a loading twin has the height of a ready widget.
-#[tauri::command]
-pub async fn popover_shape(state: tauri::State<'_, SharedPopup>) -> Out<Vec<LoadingRows>> {
-    Ok(state.shape())
-}
-
-/// `edit_popover`: one edit of the popup's layout (the shared crate validates it and keeps one level of undo). Every window
-/// hears the result.
-#[tauri::command]
-pub async fn edit_popover<R: Runtime>(
-    app: AppHandle<R>,
-    state: tauri::State<'_, SharedPopup>,
-    edit: Edit<PopoverWidget>,
-) -> Out<PopoverView> {
-    crate::feed::edit_popup(&state, &crate::AppScreen(app), edit)
-}

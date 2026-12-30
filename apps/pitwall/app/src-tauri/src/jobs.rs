@@ -249,7 +249,7 @@ impl EventSink for Router {
     }
 }
 
-/// The app's long operations: the shared registry plus the router that feeds the channels. Managed Tauri state.
+/// The app's long operations: the shared registry plus the router that feeds each caller.
 pub struct Jobs {
     registry: JobRegistry,
     router: Arc<Router>,
@@ -566,7 +566,7 @@ mod tests {
         }
         assert!(perf::record("zz-exit-test", std::time::Duration::from_millis(9_000_002)));
         assert!(!read("zz-exit-test"), "not saved yet");
-        crate::flush_on_exit();
+        crate::start::flush_on_exit();
         assert!(read("zz-exit-test"), "quitting saved what was left");
     }
 
@@ -832,7 +832,7 @@ mod tests {
                 stopped_waiting: true,
             },
         ];
-        let fixture: Value = serde_json::from_str(include_str!("../../src/app/core/testdata/job-events.json")).unwrap();
+        let fixture: Value = serde_json::from_str(include_str!("testdata/job-events.json")).unwrap();
         assert_eq!(serde_json::to_value(events).unwrap(), fixture);
     }
 }

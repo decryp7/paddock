@@ -12,9 +12,9 @@ Machine setup shared by every Paddock app (tools, build cache, worktrees, test r
 crates/pitwall-core      pure logic: API formats, scheduler, memory policy, selection, keys, settings, packs (no I/O)
 crates/pitwall-loopback  HTTP client that can only reach 127.0.0.1 (used to talk to engine processes)
 crates/pitwall-server    the windowless server: engines, library, serving, auth, HTTP APIs, management API
-app/src-tauri            the Tauri 2 shell: tray, window, commands, updater 
+app/src-tauri            the app without its window: live feed, tray, popup, chat, jobs, quit (the web window is gone, roadmap 1706)
 app/src                  the Angular UI (standalone components, signals, SignalStores)
-scripts/                 sidecar.mjs, tauri-before-build.mjs, ci/ checks (icons, privacy); commit lint, latest.json, publish, bundle verify and check-index are the shared kit
+scripts/                 verify scripts for an installed copy, ci/ checks (icons, privacy); commit lint, latest.json, publish, bundle verify and check-index are the shared kit
 docs/adr/                architecture decisions (index in docs/adr/README.md)
 docs/diagrams/           draw.io sources (.drawio) and exported SVGs; see design.md
 docs/screenshots/        UI screenshots (light and dark), produced by the Playwright capture
@@ -25,8 +25,7 @@ docs/screenshots/        UI screenshots (light and dark), produced by the Playwr
 
 - Rust stable 1.88 or newer (`rustup` with `clippy` and `rustfmt`).
 - Node 24 (`app/.nvmrc`) and npm.
-- Tauri 2 prerequisites: on Windows the MSVC build tools and WebView2; on macOS the Xcode command
-  line tools; on Linux `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev`.
+- On Windows the MSVC build tools; on macOS the Xcode command line tools.
 - Optional: `cargo-deny` (licences and advisories), `cargo-llvm-cov` (coverage), `git-cliff` (changelog), `lefthook`
   (git hooks: `npx lefthook install`), draw.io desktop (diagrams).
 

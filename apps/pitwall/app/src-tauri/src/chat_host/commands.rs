@@ -1,7 +1,6 @@
-//! The chat's own commands (Settings > Connected apps and the Chat tab's model picker) and the composition of the chat in
-//! the app: the assistant over Pitwall's server, the policy, the connected apps and the log line per call. Present only in
-//! a build with the `chat` feature ([`crate::chat_switch`]); without it every command answers that the chat is not part
-//! of this build.
+//! What the chat's own pages ask (Settings > Connected apps, Settings > Chats, the Chat tab's model picker and its attachments) and the
+//! composition of the chat in the app: the assistant over Pitwall's server, the policy, the connected apps and the log line per call.
+//! Started only in a build with the `chat` feature ([`crate::chat_switch`]).
 
 use super::apps::{AppsError, ConnectedApp, ConnectedApps, Opened};
 use super::attach::{take, AttachRules, Attached, Taken};
@@ -16,11 +15,6 @@ use pitwall_core::mgmt::{CommandError, ErrorCode, LocalModel};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, Runtime};
-
-/// Every window hears this after a change of the connected apps (payload: every app's view), so the Chat tab follows a
-/// connect made in the Settings window.
-pub const CONNECTED_APPS_EVENT: &str = "pitwall://connected-apps";
 
 /// What the chat tells the model about itself and its tools.
 pub const SYSTEM: &str = "You are the chat of Pitwall, a local AI server on this computer. You can use the tools of the apps \
@@ -129,16 +123,6 @@ pub fn logged(inner: Arc<dyn EventSink>) -> Arc<dyn EventSink> {
     Arc::new(ChatLog(inner))
 }
 
-/// Puts the chat in the app: the assistant's commands and events, and the connected apps ([`start`]).
-pub fn install<R: Runtime>(app: &AppHandle<R>, chat: ChatState) {
-    paddock_assistant::tauri::manage_with(app, chat.assistant.clone(), Some(Arc::new(logged)));
-    let emitter = app.clone();
-    start(&chat, move |views| {
-        let _ = tauri::Emitter::emit(&emitter, CONNECTED_APPS_EVENT, views);
-    });
-    app.manage(Arc::new(chat));
-}
-
 /// Starts the chat's work behind the windows: how a connected app is opened, who hears about a change of the connected apps, and the
 /// timer that connects the saved ones.
 pub fn start(chat: &ChatState, on_change: impl Fn(&[ConnectedApp]) + Send + Sync + 'static) {
@@ -164,14 +148,6 @@ pub fn start(chat: &ChatState, on_change: impl Fn(&[ConnectedApp]) + Send + Sync
     }
 }
 
-fn unavailable() -> CommandError {
-    CommandError::new(ErrorCode::NotAvailable, "The chat is not part of this build of Pitwall.")
-}
-
-fn chat_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<ChatState>, CommandError> {
-    app.try_state::<Arc<ChatState>>().map(|s| s.inner().clone()).ok_or_else(unavailable)
-}
-
 fn apps_error(e: AppsError) -> CommandError {
     let code = match e {
         AppsError::Unknown(_) | AppsError::BadKey => ErrorCode::BadRequest,
@@ -180,52 +156,46 @@ fn apps_error(e: AppsError) -> CommandError {
     CommandError::new(code, e.to_string())
 }
 
-async fn on_apps<R: Runtime, T: Send + 'static>(
-    app: &AppHandle<R>,
+async fn on_apps<T: Send + 'static>(
+    chat: &Arc<ChatState>,
     work: impl FnOnce(&ConnectedApps) -> Result<T, AppsError> + Send + 'static,
 ) -> Result<T, CommandError> {
-    let chat = chat_of(app)?;
+    let chat = chat.clone();
     // Connecting waits on another app (up to the client's connect limit): off the command threads.
-    tauri::async_runtime::spawn_blocking(move || work(&chat.apps))
+    tokio::task::spawn_blocking(move || work(&chat.apps))
         .await
         .map_err(|e| CommandError::new(ErrorCode::Internal, format!("the connected apps stopped unexpectedly: {e}")))?
         .map_err(apps_error)
 }
 
 /// Settings > Connected apps: every family app the chat can use.
-#[tauri::command]
-pub async fn connected_apps<R: Runtime>(app: AppHandle<R>) -> Result<Vec<ConnectedApp>, CommandError> {
-    on_apps(&app, |a| Ok(a.views())).await
+pub async fn connected_apps(chat: &Arc<ChatState>) -> Result<Vec<ConnectedApp>, CommandError> {
+    on_apps(chat, |a| Ok(a.views())).await
 }
 
 /// Keeps the key the user pasted for `app_id` and connects with it.
-#[tauri::command]
-pub async fn set_app_key<R: Runtime>(app: AppHandle<R>, app_id: String, key: String) -> Result<ConnectedApp, CommandError> {
-    on_apps(&app, move |a| a.set_key(&app_id, &key)).await
+pub async fn set_app_key(chat: &Arc<ChatState>, app_id: String, key: String) -> Result<ConnectedApp, CommandError> {
+    on_apps(chat, move |a| a.set_key(&app_id, &key)).await
 }
 
 /// Connects `app_id` again and lists its tools (Refresh).
-#[tauri::command]
-pub async fn connect_app<R: Runtime>(app: AppHandle<R>, app_id: String) -> Result<ConnectedApp, CommandError> {
-    on_apps(&app, move |a| a.connect(&app_id)).await
+pub async fn connect_app(chat: &Arc<ChatState>, app_id: String) -> Result<ConnectedApp, CommandError> {
+    on_apps(chat, move |a| a.connect(&app_id)).await
 }
 
 /// Opens `app_id` ("Open Dyno"); the chat connects once it listens.
-#[tauri::command]
-pub async fn open_connected_app<R: Runtime>(app: AppHandle<R>, app_id: String) -> Result<Opened, CommandError> {
-    on_apps(&app, move |a| a.open(&app_id)).await
+pub async fn open_connected_app(chat: &Arc<ChatState>, app_id: String) -> Result<Opened, CommandError> {
+    on_apps(chat, move |a| a.open(&app_id)).await
 }
 
 /// Asks again for one tool of `app_id`: its Always allow is forgotten.
-#[tauri::command]
-pub async fn revoke_tool_approval<R: Runtime>(app: AppHandle<R>, app_id: String, tool: String) -> Result<ConnectedApp, CommandError> {
-    on_apps(&app, move |a| a.revoke(&app_id, &tool)).await
+pub async fn revoke_tool_approval(chat: &Arc<ChatState>, app_id: String, tool: String) -> Result<ConnectedApp, CommandError> {
+    on_apps(chat, move |a| a.revoke(&app_id, &tool)).await
 }
 
 /// Forgets `app_id`: its connection, its key and its remembered approvals.
-#[tauri::command]
-pub async fn forget_app<R: Runtime>(app: AppHandle<R>, app_id: String) -> Result<ConnectedApp, CommandError> {
-    on_apps(&app, move |a| a.forget(&app_id)).await
+pub async fn forget_app(chat: &Arc<ChatState>, app_id: String) -> Result<ConnectedApp, CommandError> {
+    on_apps(chat, move |a| a.forget(&app_id)).await
 }
 
 async fn local_models(client: &dyn crate::server_client::ServerClient) -> Result<Vec<LocalModel>, CommandError> {
@@ -250,9 +220,7 @@ pub async fn refresh_window(client: &dyn crate::server_client::ServerClient, pro
 }
 
 /// Reads the chat model's window again before the pane measures or sends (see [`refresh_window`]).
-#[tauri::command]
-pub async fn chat_refresh_window<R: Runtime>(app: AppHandle<R>) -> Result<usize, CommandError> {
-    let chat = chat_of(&app)?;
+pub async fn chat_refresh_window(chat: &Arc<ChatState>) -> Result<usize, CommandError> {
     refresh_window(chat.client.as_ref(), &chat.provider).await
 }
 
@@ -270,17 +238,13 @@ async fn models_for(chat: &ChatState, wanted: Option<String>) -> Result<ChatMode
 }
 
 /// The Chat tab's model picker (the chosen model is the chat's from now on).
-#[tauri::command]
-pub async fn chat_models_list<R: Runtime>(app: AppHandle<R>) -> Result<ChatModels, CommandError> {
-    let chat = chat_of(&app)?;
-    models_for(&chat, None).await
+pub async fn chat_models_list(chat: &Arc<ChatState>) -> Result<ChatModels, CommandError> {
+    models_for(chat, None).await
 }
 
 /// Chooses the chat's model; a model that cannot use tools is refused by keeping the current choice.
-#[tauri::command]
-pub async fn set_chat_model<R: Runtime>(app: AppHandle<R>, model_id: String) -> Result<ChatModels, CommandError> {
-    let chat = chat_of(&app)?;
-    models_for(&chat, Some(model_id)).await
+pub async fn set_chat_model(chat: &Arc<ChatState>, model_id: String) -> Result<ChatModels, CommandError> {
+    models_for(chat, Some(model_id)).await
 }
 
 fn chats_error(e: ChatsError) -> CommandError {
@@ -290,28 +254,26 @@ fn chats_error(e: ChatsError) -> CommandError {
     }
 }
 
-async fn on_chats<R: Runtime, T: Send + 'static>(
-    app: &AppHandle<R>,
+async fn on_chats<T: Send + 'static>(
+    chat: &Arc<ChatState>,
     work: impl FnOnce(&ChatState) -> Result<T, ChatsError> + Send + 'static,
 ) -> Result<T, CommandError> {
-    let chat = chat_of(app)?;
+    let chat = chat.clone();
     // Reading the chats' folder (first use) and moving a chat write files: off the command threads.
-    tauri::async_runtime::spawn_blocking(move || work(&chat))
+    tokio::task::spawn_blocking(move || work(&chat))
         .await
         .map_err(|e| CommandError::new(ErrorCode::Internal, format!("the chats stopped unexpectedly: {e}")))?
         .map_err(chats_error)
 }
 
 /// Settings > Chats: the default for new chats and what the saved ones take.
-#[tauri::command]
-pub async fn chat_storage<R: Runtime>(app: AppHandle<R>) -> Result<ChatStorage, CommandError> {
-    on_chats(&app, |c| Ok(c.chats.storage())).await
+pub async fn chat_storage(chat: &Arc<ChatState>) -> Result<ChatStorage, CommandError> {
+    on_chats(chat, |c| Ok(c.chats.storage())).await
 }
 
 /// "Save new chats" on or off.
-#[tauri::command]
-pub async fn set_chat_save_new<R: Runtime>(app: AppHandle<R>, save: bool) -> Result<ChatStorage, CommandError> {
-    on_chats(&app, move |c| {
+pub async fn set_chat_save_new(chat: &Arc<ChatState>, save: bool) -> Result<ChatStorage, CommandError> {
+    on_chats(chat, move |c| {
         c.chats.set_save_new(save)?;
         Ok(c.chats.storage())
     })
@@ -319,21 +281,18 @@ pub async fn set_chat_save_new<R: Runtime>(app: AppHandle<R>, save: bool) -> Res
 }
 
 /// Whether a chat is saved (the Chat bar's "Don't save this chat").
-#[tauri::command]
-pub async fn chat_saved<R: Runtime>(app: AppHandle<R>, conversation_id: String) -> Result<bool, CommandError> {
-    on_chats(&app, move |c| c.chats.is_saved(&conversation_id).ok_or(ChatsError::NotFound)).await
+pub async fn chat_saved(chat: &Arc<ChatState>, conversation_id: String) -> Result<bool, CommandError> {
+    on_chats(chat, move |c| c.chats.is_saved(&conversation_id).ok_or(ChatsError::NotFound)).await
 }
 
 /// Saves a chat, or keeps it until Pitwall closes and deletes its saved copy (the UI asks first). Returns its new state.
-#[tauri::command]
-pub async fn set_chat_saved<R: Runtime>(app: AppHandle<R>, conversation_id: String, save: bool) -> Result<bool, CommandError> {
-    on_chats(&app, move |c| c.chats.set_saved(&conversation_id, save)).await
+pub async fn set_chat_saved(chat: &Arc<ChatState>, conversation_id: String, save: bool) -> Result<bool, CommandError> {
+    on_chats(chat, move |c| c.chats.set_saved(&conversation_id, save)).await
 }
 
 /// Deletes every chat and attachment (Settings > Chats, after the user confirmed); a chat that is answering is stopped first.
-#[tauri::command]
-pub async fn delete_all_chats<R: Runtime>(app: AppHandle<R>) -> Result<ChatStorage, CommandError> {
-    on_chats(&app, |c| {
+pub async fn delete_all_chats(chat: &Arc<ChatState>) -> Result<ChatStorage, CommandError> {
+    on_chats(chat, |c| {
         for s in c.assistant.conversations() {
             c.assistant.stop(&s.id);
         }
@@ -344,20 +303,17 @@ pub async fn delete_all_chats<R: Runtime>(app: AppHandle<R>) -> Result<ChatStora
 }
 
 /// What the composer may attach (its early check and the picker's filter; [`chat_attach`] decides).
-#[tauri::command]
-pub async fn chat_attach_rules<R: Runtime>(app: AppHandle<R>) -> Result<AttachRules, CommandError> {
-    chat_of(&app)?;
-    Ok(super::attach::rules())
+pub fn chat_attach_rules() -> AttachRules {
+    super::attach::rules()
 }
 
 /// Takes a file the user attached (picker, paste or drop; its bytes as base64, so a picture is not a JSON array of numbers):
 /// text or code in UTF-8 up to 256 KiB, or a picture (PNG, JPEG, WebP, GIF, up to 25 MiB) prepared for the chosen model, which
 /// must read pictures. It is kept in memory until its question is sent (ADR 0023 WP-4b, WP-5). A refusal says why and what to do.
-#[tauri::command]
-pub async fn chat_attach<R: Runtime>(app: AppHandle<R>, name: String, data: String) -> Result<Attached, CommandError> {
-    let chat = chat_of(&app)?;
+pub async fn chat_attach(chat: &Arc<ChatState>, name: String, data: String) -> Result<Attached, CommandError> {
+    let chat = chat.clone();
     let images = chat.provider.images();
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let bytes = decode(&name, &data)?;
         let taken = take(&name, &bytes, &images).map_err(|r| {
             log::info!(target: "pitwall_chat", "attach: refused a file of {} bytes: {}", bytes.len(), refusal_kind(&r.0));
@@ -442,10 +398,9 @@ fn refusal_kind(words: &str) -> &'static str {
 
 /// A kept picture's small copy as a `data:` URL, for the chip of a question already sent (a reopened chat); `None` when the
 /// picture is gone or cannot be shown small.
-#[tauri::command]
-pub async fn chat_thumbnail<R: Runtime>(app: AppHandle<R>, sha256: String) -> Result<Option<String>, CommandError> {
-    let chat = chat_of(&app)?;
-    tauri::async_runtime::spawn_blocking(move || match chat.chats.attachment_up_to(&sha256, MAX_PREPARED_BYTES) {
+pub async fn chat_thumbnail(chat: &Arc<ChatState>, sha256: String) -> Result<Option<String>, CommandError> {
+    let chat = chat.clone();
+    tokio::task::spawn_blocking(move || match chat.chats.attachment_up_to(&sha256, MAX_PREPARED_BYTES) {
         super::attach::KeptFile::Bytes(bytes) => thumbnail(&bytes),
         _ => None,
     })
@@ -454,9 +409,8 @@ pub async fn chat_thumbnail<R: Runtime>(app: AppHandle<R>, sha256: String) -> Re
 }
 
 /// Takes a file off the question before it is sent: Pitwall forgets it (review P2-1).
-#[tauri::command]
-pub async fn chat_detach<R: Runtime>(app: AppHandle<R>, sha256: String) -> Result<(), CommandError> {
-    chat_of(&app)?.chats.unstage(&sha256);
+pub async fn chat_detach(chat: &Arc<ChatState>, sha256: String) -> Result<(), CommandError> {
+    chat.chats.unstage(&sha256);
     Ok(())
 }
 

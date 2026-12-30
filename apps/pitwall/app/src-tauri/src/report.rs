@@ -42,6 +42,31 @@ pub trait Ask: Send + Sync {
     fn service(&self) -> Result<Value, String>;
 }
 
+/// The file in the config folder with the settings of the app's frame; the report takes it in.
+pub const SHELL_SETTINGS_FILE: &str = "shell-settings.json";
+
+/// Report a problem's setup: paddock-diag's built-in sections (system facts, the frame's settings, the crash markers, and the dated logs of
+/// the app, the server and the command line, read from disk so they are there with the server down), then Pitwall's own ([`sections`]),
+/// the Performance section, and `log`: its pending repeats are written before a report, and its Logging section sets the level.
+pub fn setup(client: SharedClient, runtime: Handle, log: Option<paddock_log::LogHandle>) -> Result<paddock_diag::Setup, String> {
+    let dirs = paddock_env::AppId::new(crate::APP_ID, crate::APP_NAME)
+        .and_then(|id| paddock_env::AppDirs::for_app(&id))
+        .map_err(|e| e.to_string())?;
+    let app_logs = dirs.logs().to_path_buf();
+    let commit = option_env!("PADDOCK_BUILD_COMMIT").unwrap_or("");
+    let info = paddock_diag::AppInfo::new(crate::APP_ID, crate::APP_NAME, crate::VERSION, commit);
+    let data = crate::app_state::data_dir().ok_or("Pitwall's data folder cannot be found")?;
+    let mut setup = paddock_diag::Setup::new(info, dirs).settings_file(SHELL_SETTINGS_FILE);
+    for section in sections(client, runtime, data, &app_logs) {
+        setup = setup.section(section);
+    }
+    setup = setup.section(Arc::new(paddock_diag::perf::PerformanceSection::new()));
+    Ok(match log {
+        Some(handle) => setup.log(handle),
+        None => setup,
+    })
+}
+
 /// The sections of the installed app over its data folder; `app_logs` is the app's own log folder (the built-in Logs section
 /// reads it), so a moved data folder's logs are added when they are elsewhere. The server is asked through `client` on `runtime`.
 pub fn sections(client: SharedClient, runtime: Handle, data: PathBuf, app_logs: &Path) -> Vec<Arc<dyn Section>> {

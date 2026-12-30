@@ -25,9 +25,8 @@ gives every app one place to use them. It has four parts:
    engine processes through it.
 4. **`pitwall-cli`**, the `pitwall` command-line tool ([ADR 0015](adr/0015-command-line-tool.md)): a client of the management
    and standard APIs through `pitwall-loopback`, for terminals and scripts.
-5. **The app**: a Tauri 2 shell with a tray icon (`app/src-tauri`)
-   around an Angular 22 UI (`app/src`) that talks to the server's management API through a backend service injected
-   by DI token (a real Tauri backend, or a mock for browser development and tests).
+5. **The app** (`app/src-tauri`): what the tray, its popup, the chat, the long operations and the end of the app do over the
+   server's management API. The web window is gone (roadmap 1706); the GPUI window is not built yet.
 
 llama.cpp, the only engine ([ADR 0020](adr/0020-llama-cpp-is-the-only-engine.md)), is a third-party binary that Pitwall
 downloads by itself when none is installed, checksums and runs as child processes, one process per loaded model. There is no
@@ -114,7 +113,7 @@ the backend service injected by the `BACKEND` token. The pages are `dashboard`, 
 `playground` and `benchmarks`; Settings is the shell's Settings window with Pitwall's page. The UI does not re-implement
 domain rules: fit verdicts, release countdowns and model selection come from the core through the server. (The C4 UI diagrams above show the 1.1 screens and the shell.)
 
-The Tauri shell (`app/src-tauri`, a workspace member) holds no model or request state of its own. It talks to the
+The app (`app/src-tauri`, a workspace member) holds no model or request state of its own. It talks to the
 server only through a `ServerClient` trait (loopback HTTP to the management API and its live feed; a fake in tests):
 
 | Module | Responsibility |
@@ -122,12 +121,11 @@ server only through a `ServerClient` trait (loopback HTTP to the management API 
 | `server_client.rs`, `live.rs` | The management client and the live feed that is forwarded to the UI and the tray |
 | `credentials.rs` | The admin key read from the server's `admin.key` through `paddock_secrets::SecretFile` (owner-only, no link followed), cached until an `Unauthorized` answer; no OS credential store (ADR 0057) |
 | `service_install.rs` | Registering the server with the OS: `SMAppService` and the launch agent inside the bundle on macOS, the NSIS installer's service on Windows, a systemd user unit written by `pitwall-server install` on Linux. Elevation and approval are always the OS's own |
-| `lib.rs`, `tray.rs`, `tray_model.rs` | Pitwall on the Paddock shell (`paddock-shell`, ADR 0029): the shell opens the tray and the main window after every plugin is set up, owns the window lifecycle (closing destroys the window, tray Open and Dock reopen rebuild it, only Quit exits, no tray means closing quits), the exit and its watchdog, and guards Pitwall's commands (`COMMANDS`); `tray.rs` draws Pitwall's tray model on the shell's tray |
-| `update_hooks.rs` | Pitwall on the shell's updater (`paddock-updater`: About, Updates, What's new): the service hooks that repair the macOS registration after a version change. Inert in builds without the signing key |
-| (shell) | [ADR 0012](adr/0012-native-feel.md): the shell's window layer applies the native feel (no browser zoom, extensions or, in release builds, WebView2 browser keys); the UI guard does the rest |
+| `start.rs`, `feed.rs` | What the app keeps while it runs and what starts with it: the live feed redraws the tray and the popup through one port (`Screen`) |
+| `tray.rs`, `tray_model.rs`, `popup.rs`, `quit.rs` | What the tray and its popup show, what each item means, and what a quit does; no window code |
+| `updater.rs`, `update_hooks.rs` | What Pitwall gives the shared updater (`paddock-updater`), and the service hooks that repair the macOS registration after a version change. Inert in builds without the signing key |
 
-Closing or quitting the app never stops the server. The shell has been type-checked and unit-tested; running it on
-real Windows and Linux desktops is not verified yet (see the [roadmap](roadmap.md)).
+Closing or quitting the app never stops the server. What a window has to add is in the plan of roadmap 1706, section 9.4.
 
 ## Decisions at a glance
 
