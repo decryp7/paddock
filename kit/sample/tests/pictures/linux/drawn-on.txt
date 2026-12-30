@@ -1,0 +1,2 @@
+Ubuntu 24.04.4 LTS, Mesa 25.2.8-0ubuntu0.24.04.5, AMD RYZEN AI MAX+ 395 w/ Radeon 8060S
+Stored from CI run 14043 of 30 December 2026: runner d-gtr9, image v4.

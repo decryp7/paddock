@@ -304,7 +304,10 @@ fn the_title_bars_own_button_asks_too(cx: &mut TestAppContext) {
     bar.simulate_window_decorations_change(page.window(), gpui::Decorations::Client { tiling });
     page.click("close");
     app.cx.run_until_parked();
-    assert!(app.cx.read(|cx| dialogs::blocking(page.window().window_id(), cx)).is_some());
+    let dialog = app.cx.read(|cx| dialogs::blocking(page.window().window_id(), cx)).unwrap();
+    Page::new("question", dialog, &app.cx).click("cancel");
+    app.cx.run_until_parked();
+    assert!(app.cx.read(|cx| windows::get("settings", cx)).is_some());
 }
 
 #[gpui::test]
