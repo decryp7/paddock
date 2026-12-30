@@ -1377,6 +1377,26 @@ fn a_command_that_no_rule_could_judge_keeps_its_record() {
     wait_until("the log says that no rule judged it", || unjudged(&r) == 1);
 }
 
+/// A command that only asks goes past the record, never past the rules.
+#[test]
+fn a_question_that_a_rule_forbids_is_refused() {
+    let r = rig();
+    let rule = "# In force. Written from commit abc of x\n[[tool]]\nname='cargo'\ncommands=['cargo']\n[[rule]]\nid='no-metadata'\nkind='arguments'\n\
+                tool='cargo'\nstarts=[['metadata']]\nreason='x'\ninstead='x'\n";
+    in_force(&r, rule);
+    let ask = ["metadata", "--no-deps"];
+    let (code, out, err) = r.run(&ask, &[("CLAUDE_CODE_CHILD_SESSION", "1")]);
+    assert_eq!(code, 77, "{err}");
+    assert!(
+        err.contains("no-metadata") && !out.contains("real-cargo"),
+        "{out}{err}"
+    );
+    // The rule is for agents: the same words reach cargo for a person.
+    let (code, out, err) = r.run(&ask, &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("real-cargo metadata --no-deps"), "{out}");
+}
+
 /// How many lines of the troubleshooting log say that no rule judged a typed command.
 fn unjudged(r: &Rig) -> usize {
     let logs = below(&r.w.root().join("logs"));
