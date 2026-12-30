@@ -47,6 +47,7 @@ pub mod perf;
 mod personal;
 mod redact;
 mod report;
+mod save;
 mod secrets;
 mod section;
 pub mod window;
@@ -62,6 +63,10 @@ pub use report::{
     Collected, DESCRIPTION_NAME, Limits, MAX_DESCRIPTION, MAX_FILE_BYTES, MAX_FILES,
     MAX_NAME_CHARS, MAX_NOTE, MAX_TOTAL_BYTES, Preview, PreviewFile, Report, ReportFile, Saved,
     TRUNCATION_NOTE, cap_description, suggested_name, valid_entry_name, validate_destination,
+};
+pub use save::{
+    DiagCommandError, DiagErrorCode, Diagnostics, JOB_KIND, PendingSave, PreviewReply, SaveOutcome,
+    SavePicker, Setup,
 };
 pub use secrets::{REDACTED, luhn_ok, redact_secrets};
 pub use section::{Content, Context, Section, SectionFile, SectionOutput, builtin};
