@@ -574,7 +574,7 @@ Options:
       --kind <KIND>              What the step is for: setup, compile, test, check, installer or other [default: other]
       --made <MADE>              A file the command makes for others (an installer, a package), as a pattern from the repository's root: its name, size and SHA-256 go into the record once the command has ended well. May be given more than once
       --must-look                Every test of the step must have looked at what it checks: when one could not, or nobody can tell, a success ends with 6 (not measured). Without it a step of the kind test only names them
-      --may-not-look <TEST=WHY>  As --must-look, but this test (its name as nextest prints it inside the package) may say that it could not look, and why the machine can't show what it checks. When it doesn't say so, a note names it, so that it can leave the list. May be given more than once
+      --may-not-look <TEST=WHY>  As --must-look, but this test (its name as nextest prints it inside the package) may say that it could not look, and why the machine can't show what it checks. The step then passes whatever reason the test gives: the page of the run is what shows a new one. When it doesn't say so, a note names it, so that it can leave the list. May be given more than once
       --obey-file-rights         The system refuses the command what the rights of a file forbid, also where the job is root on Linux, which else may read and write every file. The tests of a lost right need it. The files stay root's. For a user, and on another system, it changes nothing
   -h, --help                     Print help
 

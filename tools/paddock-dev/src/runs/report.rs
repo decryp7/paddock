@@ -728,7 +728,7 @@ impl NotMeasured {
         all.filter(|t| match t.before {
             Ok(Before::Also(_)) => false,
             // conformance: dropped-error — the head and "Not measured" show the reason
-            Ok(Before::NotNamed(_)) | Err(_) => true,
+            Ok(Before::NotNamed(_) | Before::Better(_) | Before::OtherReason(_)) | Err(_) => true,
         })
     }
 
@@ -759,15 +759,30 @@ pub struct BlindTest {
     pub what: Shown,
     /// Why it could not.
     pub why: Shown,
+    /// Where the run did it on this system, this place among them.
+    pub places: Places,
     /// Whether it could in an earlier run.
     pub before: Known<Before>,
 }
 
-/// What the page of an earlier run says of a test that could not look.
+/// In how many places of one system a run did a test: a step of a job is a place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Places {
+    /// There it could look.
+    pub looked: usize,
+    /// There it could not.
+    pub blind: usize,
+}
+
+/// What the page of an earlier run says of a test that could not look.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Before {
-    /// It could not look in this run either.
+    /// It could not look in this run either, for the same reason and in no fewer places.
     Also(u64),
+    /// In this run it looked in more places of the system, or could not in fewer.
+    Better((u64, Places)),
+    /// In this run it could not look either, for this other reason.
+    OtherReason((u64, Shown)),
     /// This run does not name it: it could look there, or it did not run there.
     NotNamed(u64),
 }
@@ -1027,6 +1042,7 @@ mod tests {
         let gap = || BlindTest {
             what: "a test".into(),
             why: "no display".into(),
+            places: Places { looked: 0, blind: 1 },
             before: Ok(Before::NotNamed(6)),
         };
         let blind = |n: usize, more: &[&'static str]| Blind {
@@ -1071,7 +1087,13 @@ mod tests {
         };
         let usual = || Ok(Before::Also(6));
         assert_eq!(with(&[usual(), usual(), usual()]), RunOutcome::Passed);
-        for news in [Ok(Before::NotNamed(6)), Err("no earlier run has a page yet".into())] {
+        let more = Places { looked: 1, blind: 1 };
+        for news in [
+            Ok(Before::NotNamed(6)),
+            Ok(Before::Better((6, more))),
+            Ok(Before::OtherReason((6, "no display".into()))),
+            Err("no earlier run has a page yet".into()),
+        ] {
             let ended = with(&[usual(), news, usual()]);
             assert_eq!(ended.words(), "Passed, 1 test could not check what it is for");
             assert_eq!(ended.look(), look::NOT_MEASURED);

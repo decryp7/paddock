@@ -151,13 +151,20 @@ fn everything() -> Report {
     all.not_measured = Ok(NotMeasured {
         blind: vec![Blind {
             job: JobAt(0),
-            tests: [Ok(Before::Also(7)), Ok(Before::NotNamed(7)), Err("no page".into())]
-                .map(|before| BlindTest {
-                    what: "a test".into(),
-                    why: "no display".into(),
-                    before,
-                })
-                .into(),
+            tests: [
+                Ok(Before::Also(7)),
+                Ok(Before::NotNamed(7)),
+                Err("no page".into()),
+                Ok(Before::Better((7, Places { looked: 2, blind: 1 }))),
+                Ok(Before::OtherReason((7, "no display".into()))),
+            ]
+            .map(|before| BlindTest {
+                what: "a test".into(),
+                why: "no display".into(),
+                places: Places { looked: 0, blind: 1 },
+                before,
+            })
+            .into(),
             maybe_more: vec!["cut".into()],
         }],
         left_out: known(counted).map(left_out).into(),
@@ -282,7 +289,7 @@ fn what_could_not_look_is_read_from_a_file_with_other_parts() {
     let whole = ran(&text).unwrap();
     assert_eq!(
         (whole.jobs[0].blind.len(), whole.jobs[0].maybe_more, whole.every_log),
-        (3, true, false)
+        (5, true, false)
     );
     let mut other: Value = serde_json::from_str(&text).unwrap();
     for key in ["run", "load", "chain", "time", "failures", "here", "repeat"] {
@@ -290,6 +297,16 @@ fn what_could_not_look_is_read_from_a_file_with_other_parts() {
     }
     assert!(read(&other.to_string()).is_err(), "control");
     assert_eq!(ran(&other.to_string()), Ok(whole));
+    // A job that was left out or still goes says nothing of its tests.
+    let mut report = everything();
+    let mut jobs = |outcome| {
+        report.jobs[0].outcome = outcome;
+        ran(&write(&report)).unwrap().jobs.len()
+    };
+    let with = jobs(Outcome::Failed);
+    for outcome in [Outcome::DidNotRun(Err("why".into())), Outcome::Open] {
+        assert_eq!(jobs(outcome.clone()), with - 1, "{outcome:?}");
+    }
     for (key, value) in [
         ("notMeasured", serde_json::json!({"notKnown": "why"})),
         ("jobs", Value::Null),

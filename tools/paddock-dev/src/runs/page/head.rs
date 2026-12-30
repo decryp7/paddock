@@ -112,19 +112,25 @@ fn landed(report: &Report) -> Option<Micros> {
 
 /// What is known of the time before about the tests that make a passed run no good one.
 fn news(report: &Report) -> Html {
-    let mut runs: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut runs: BTreeMap<(u64, &str), usize> = BTreeMap::new();
     let mut unknown: BTreeMap<&str, (usize, &Shown)> = BTreeMap::new();
     // A section that is not there has its reason in the sentence
     for test in report.not_measured.iter().flat_map(NotMeasured::news) {
-        match &test.before {
-            Ok(Before::Also(run) | Before::NotNamed(run)) => *runs.entry(*run).or_default() += 1,
-            Err(why) => unknown.entry(why.as_str()).or_insert((0, why)).0 += 1,
-        }
+        let there = match &test.before {
+            // Of one or of several: the words fit both
+            Ok(Before::Also(run) | Before::NotNamed(run)) => (*run, "could, or did not run there"),
+            Ok(Before::Better((run, _))) => (*run, "could look in more places, or could not in fewer"),
+            Ok(Before::OtherReason((run, _))) => (*run, "could not for another reason"),
+            Err(why) => {
+                unknown.entry(why.as_str()).or_insert((0, why)).0 += 1;
+                continue;
+            }
+        };
+        *runs.entry(there).or_default() += 1;
     }
-    let could = |(run, n): (u64, usize)| {
-        let they = if n == 1 { "it" } else { "they" };
+    let could = |((run, what), n): ((u64, &str), usize)| {
         let of = count(n, "of these tests", "of these tests");
-        paragraph(words(format!("In run {run}, {of} could, or {they} did not run there.")))
+        paragraph(words(format!("In run {run}, {of} {what}.")))
     };
     let not = |(n, why): (usize, &Shown)| {
         let what = format!("Whether {} could before is ", count(n, "of these tests", "of these tests"));
