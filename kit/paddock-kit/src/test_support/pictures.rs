@@ -142,6 +142,22 @@ impl Studio {
     }
 }
 
+/// GPUI ends the test when a window still holds a view then. A test that ends early, as one that can't draw does, needs no closing of its own.
+impl Drop for Studio {
+    fn drop(&mut self) {
+        // The first fault is the one to read.
+        if std::thread::panicking() {
+            return;
+        }
+        self.update(|cx| {
+            for window in cx.windows() {
+                // One that is gone already took its views along.
+                crate::if_there(window.update(cx, |_, w, _| w.remove_window()));
+            }
+        });
+    }
+}
+
 /// How many pixels differ; all of them for another size.
 pub fn difference(a: &RgbaImage, b: &RgbaImage) -> usize {
     if a.dimensions() != b.dimensions() {

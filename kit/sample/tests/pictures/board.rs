@@ -31,7 +31,6 @@ pub fn the_board_looks_as_stored() -> Result<(), NotMeasured> {
             .unwrap();
         studio.picture(window)?;
         is_as_stored(&format!("board-narrow{end}"), &studio.picture(window)?)?;
-        studio.update(|cx| paddock_desktop::windows::close_window(window, cx));
     }
     Ok(())
 }

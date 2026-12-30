@@ -33,6 +33,7 @@ fn main() {
         env!("CARGO_PKG_NAME"),
         &[
             ("the_first_page_looks_as_stored", the_first_page_looks_as_stored),
+            ("a_test_that_ends_early_closes_its_dialog", a_test_that_ends_early_closes_its_dialog),
             (
                 "the_main_window_and_its_dialogs_look_as_stored",
                 the_main_window_and_its_dialogs_look_as_stored,
@@ -379,8 +380,6 @@ fn the_question_when_the_disk_does_not_answer_looks_as_stored() -> Result<(), No
         let question = studio.update(|cx| blocking(main.window_id(), cx)).expect("the end asks");
         studio.picture(question)?;
         is_as_stored(&format!("quit-unsaved{end}"), &studio.picture(question)?)?;
-        // The program stays.
-        studio.update(|cx| windows::close_window(question, cx));
     }
     Ok(())
 }
@@ -613,7 +612,6 @@ fn the_past_messages_look_as_stored() -> Result<(), NotMeasured> {
             .update(|cx| window.update(cx, |_, w, _| w.resize(size(px(420.0), px(560.0)))))
             .unwrap();
         is_as_stored(&format!("past-narrow{end}"), &studio.picture(window)?)?;
-        studio.update(|cx| windows::close_window(window, cx));
     }
     Ok(())
 }
@@ -692,6 +690,22 @@ fn main_and_dialogs(end: &str, look: Look) -> Result<(), NotMeasured> {
     studio.update(|cx| windows::close_window(dialog, cx));
     assert!(answer.is_ready(), "the dialog is still open");
     studio.update(|_| drop(answer));
+    Ok(())
+}
+
+/// As one that finds out with a dialog open that nothing can be drawn here.
+fn a_test_that_ends_early_closes_its_dialog() -> Result<(), NotMeasured> {
+    let mut studio = Studio::new(Look::new(Accent::GRAPHITE), gpui::assets::Assets);
+    let main = studio.open(1200.0, 720.0, |window, cx| cx.new(|cx| Main::new(window, cx)));
+    let question = Question {
+        title: "Close the workspace?".into(),
+        message: "Two files have changes that are not saved.".into(),
+        choices: vec![Choice::new("save", "Save files")],
+    };
+    let answer = studio.update(|cx| ask(main, question, cx));
+    assert!(studio.update(|cx| blocking(main.window_id(), cx)).is_some());
+    drop(studio);
+    assert!(answer.is_ready(), "the dialog is still open");
     Ok(())
 }
 
