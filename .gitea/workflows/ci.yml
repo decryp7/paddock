@@ -105,7 +105,7 @@ jobs:
   # one has it. When the plan job failed or was cancelled, there is a page in any case. tests/it/workflow_steps.rs holds the form.
   run-page:
     name: run page
-    needs: [plan, paddock-dev, test-cache-shadow, conformance, tools, crates, crate, kit, app, gitleaks, dev-tool-prebuild, quick]
+    needs: [plan, paddock-dev, kit, test-cache-shadow, conformance, tools, crates, crate, app, gitleaks, dev-tool-prebuild, quick]
     if: ${{ always() && inputs.called != true && ((needs.plan.outputs.rerun_jobs || '["run-page"]') != '[]' || needs.plan.result != 'success') }}
     permissions:
       contents: read
