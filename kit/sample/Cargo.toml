@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+doctest = false
+
 [features]
 test-support = ["paddock-desktop/test-support", "paddock-kit/test-support"]
 leak-detection = ["test-support", "paddock-desktop/leak-detection", "paddock-kit/leak-detection"]
