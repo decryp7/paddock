@@ -23,16 +23,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: ./.gitea/actions/setup-rust
-      - if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.icons == 'true'
+      - if: needs.plan.outputs.tools == 'true' || needs.plan.outputs.c99 == 'true'
         run: npm ci
-      - if: needs.plan.outputs.icons == 'true'
+      - if: needs.plan.outputs.c99 == 'true'
         run: ./dev ci run icons tests
       - if: always()
         run: echo done
   e2e:
     needs: [plan]
     name: reference apps (shard ${{ matrix.shard }}/2)
-    if: ${{ needs.plan.outputs.ui == 'true' && (needs.plan.outputs.webkit == 'true' || contains(fromJSON(needs.plan.outputs.rerun_jobs || '[]'), 'e2e')) && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["e2e"]'), 'e2e') }}
+    if: ${{ needs.plan.outputs.tools == 'true' && (needs.plan.outputs.webkit == 'true' || contains(fromJSON(needs.plan.outputs.rerun_jobs || '[]'), 'e2e')) && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["e2e"]'), 'e2e') }}
     strategy:
       matrix:
         shard: [1, 2]
@@ -98,22 +98,14 @@ fn leg(pairs: &[(&str, &str)]) -> Leg {
 }
 
 #[test]
-fn the_project_output_table_is_the_planners_seven() {
+fn the_project_output_table_is_the_planners_five() {
     let names: Vec<&str> = PROJECT_OUTPUTS.iter().map(|(n, _, _)| *n).collect();
     assert_eq!(
         names,
-        [
-            "crates",
-            "ui",
-            "conformance",
-            "c99",
-            "tools",
-            "icons",
-            "paddock_dev"
-        ]
+        ["crates", "conformance", "c99", "tools", "paddock_dev"]
     );
     assert_eq!(
-        PROJECT_OUTPUTS[6],
+        PROJECT_OUTPUTS[4],
         ("paddock_dev", "paddock-dev", "paddockDev")
     );
 }
@@ -144,8 +136,8 @@ fn a_job_without_a_name_is_named_by_its_id() {
 #[test]
 fn projects_are_the_plan_outputs_the_job_and_its_step_conditions_read() {
     let m = built();
-    assert_eq!(m.job("ui").unwrap().projects, set(&["ui", "icons"]));
-    assert_eq!(m.job("e2e").unwrap().projects, set(&["ui"]));
+    assert_eq!(m.job("ui").unwrap().projects, set(&["tools", "c99"]));
+    assert_eq!(m.job("e2e").unwrap().projects, set(&["tools"]));
     assert_eq!(m.job("crate").unwrap().projects, set(&["crates"]));
     assert_eq!(m.job("app").unwrap().projects, set(&[APPS_PROJECT]));
 }
@@ -235,7 +227,7 @@ fn an_unknown_plan_output_is_a_problem() {
 
 #[test]
 fn a_condition_the_evaluator_cannot_read_is_a_problem_when_it_names_a_plan_output() {
-    let wf = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.ui == 'true' && ?? }}\n    steps:\n      - run: a\n";
+    let wf = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.tools == 'true' && ?? }}\n    steps:\n      - run: a\n";
     let p = problems(wf, &Declared::default());
     assert!(p.iter().any(|p| p.message.contains("cannot read")), "{p:?}");
 }
@@ -257,7 +249,7 @@ fn a_job_asks_rerun_jobs_when_its_condition_runs_it_for_its_own_name_and_not_for
     assert!(!m.job("plan").unwrap().asks_rerun_jobs);
     let wf = WF.replace(
         "    if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '[\"gitleaks\"]'), 'gitleaks') }}\n",
-        "    if: ${{ needs.plan.outputs.ui == 'true' }}\n",
+        "    if: ${{ needs.plan.outputs.tools == 'true' }}\n",
     );
     assert!(
         !model(&wf, &declared())
@@ -310,7 +302,7 @@ fn legs_are_static_axes_planned_outputs_or_none() {
 
 #[test]
 fn two_axes_make_every_combination_and_an_include_list_is_its_own_legs() {
-    let two = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.ui == 'true' }}\n    strategy:\n      matrix:\n        os: [a, b]\n        n: [1, 2]\n    steps:\n      - run: x\n";
+    let two = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.tools == 'true' }}\n    strategy:\n      matrix:\n        os: [a, b]\n        n: [1, 2]\n    steps:\n      - run: x\n";
     let Legs::Static(legs) = model(two, &Declared::default())
         .unwrap()
         .job("j")
@@ -322,7 +314,7 @@ fn two_axes_make_every_combination_and_an_include_list_is_its_own_legs() {
     };
     assert_eq!(legs.len(), 4);
     assert!(legs.contains(&leg(&[("n", "2"), ("os", "a")])));
-    let inc = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.ui == 'true' }}\n    strategy:\n      matrix:\n        include:\n          - os: a\n            x: 1\n          - os: b\n    steps:\n      - run: x\n";
+    let inc = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.tools == 'true' }}\n    strategy:\n      matrix:\n        include:\n          - os: a\n            x: 1\n          - os: b\n    steps:\n      - run: x\n";
     let Legs::Static(legs) = model(inc, &Declared::default())
         .unwrap()
         .job("j")
@@ -340,7 +332,7 @@ fn two_axes_make_every_combination_and_an_include_list_is_its_own_legs() {
 
 #[test]
 fn a_matrix_the_model_cannot_expand_is_a_problem() {
-    let base = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.ui == 'true' }}\n    strategy:\n      matrix:\n";
+    let base = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.tools == 'true' }}\n    strategy:\n      matrix:\n";
     for (matrix, word) in [
         ("        include: ${{ toJSON(x) }}\n", "include"),
         ("        os: ${{ x }}\n", "os"),
@@ -411,14 +403,14 @@ fn a_workflow_the_reader_cannot_follow_is_a_problem_not_silence() {
 
 #[test]
 fn an_include_entry_with_a_value_that_is_not_text_is_a_problem() {
-    let wf = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.ui == 'true' }}\n    strategy:\n      matrix:\n        include:\n          - os: a\n            more: [x]\n    steps:\n      - run: x\n";
+    let wf = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.tools == 'true' }}\n    strategy:\n      matrix:\n        include:\n          - os: a\n            more: [x]\n    steps:\n      - run: x\n";
     let p = problems(wf, &Declared::default());
     assert!(p.iter().any(|p| p.message.contains("not text")), "{p:?}");
 }
 
 #[test]
 fn the_dev_tool_cache_action_always_counts_and_a_comment_is_not_a_dev_call() {
-    let wf = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.ui == 'true' }}\n    steps:\n      - run: |\n          # ./dev is not called here\n          echo hi\n      - uses: ./.gitea/actions/dev-tool-cache\n      - run: ./dev ci run ui tests\n";
+    let wf = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.tools == 'true' }}\n    steps:\n      - run: |\n          # ./dev is not called here\n          echo hi\n      - uses: ./.gitea/actions/dev-tool-cache\n      - run: ./dev ci run ui tests\n";
     assert!(
         model(wf, &Declared::default())
             .unwrap()
@@ -426,7 +418,7 @@ fn the_dev_tool_cache_action_always_counts_and_a_comment_is_not_a_dev_call() {
             .unwrap()
             .tool_cache_before_first_dev
     );
-    let wf = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.ui == 'true' }}\n    steps:\n      - run: cd x && ./dev ci run ui tests\n      - uses: ./.gitea/actions/dev-tool-cache\n";
+    let wf = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.tools == 'true' }}\n    steps:\n      - run: cd x && ./dev ci run ui tests\n      - uses: ./.gitea/actions/dev-tool-cache\n";
     assert!(
         !model(wf, &Declared::default())
             .unwrap()
@@ -442,7 +434,7 @@ fn the_dev_tool_cache_action_always_counts_and_a_comment_is_not_a_dev_call() {
 fn the_dev_tool_restore_is_asked_only_of_jobs_that_can_run_on_linux() {
     let job = |runs_on: &str| {
         let wf = format!(
-            "jobs:\n  j:\n    if: ${{{{ needs.plan.outputs.ui == 'true' }}}}\n    runs-on: {runs_on}\n    steps:\n      - run: ./dev ci build-jobs\n"
+            "jobs:\n  j:\n    if: ${{{{ needs.plan.outputs.tools == 'true' }}}}\n    runs-on: {runs_on}\n    steps:\n      - run: ./dev ci build-jobs\n"
         );
         model(&wf, &Declared::default())
             .unwrap()
@@ -464,14 +456,14 @@ fn the_dev_tool_restore_is_asked_only_of_jobs_that_can_run_on_linux() {
 
 #[test]
 fn a_planned_matrix_must_name_one_plan_output() {
-    let wf = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.ui == 'true' }}\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.plan.outputs.a-b) }}\n    steps:\n      - run: x\n";
+    let wf = "jobs:\n  j:\n    if: ${{ needs.plan.outputs.tools == 'true' }}\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.plan.outputs.a-b) }}\n    steps:\n      - run: x\n";
     let p = problems(wf, &Declared::default());
     assert!(p.iter().any(|p| p.message.contains("include")), "{p:?}");
 }
 
 #[test]
 fn a_job_may_need_several_jobs_and_a_condition_on_a_step_that_is_not_text_reads_nothing() {
-    let wf = "jobs:\n  j:\n    needs: [plan, other]\n    if: ${{ needs.plan.outputs.ui == 'true' }}\n    steps:\n      - if: true\n        run: x\n";
+    let wf = "jobs:\n  j:\n    needs: [plan, other]\n    if: ${{ needs.plan.outputs.tools == 'true' }}\n    steps:\n      - if: true\n        run: x\n";
     let m = model(wf, &Declared::default()).unwrap();
     assert_eq!(m.job("j").unwrap().needs, ["plan", "other"]);
 }

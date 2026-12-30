@@ -85,7 +85,7 @@ function cliCiRow(devScript) {
     }
     const out = spawnSync(
       process.execPath,
-      [join(PADDOCK, 'conformance/ci/request-tag.mjs'), '--tag', 'dyno-v1.2.0', '--sha', SHA, '--api', 'http://127.0.0.1:9/api/v1', '--repo', 'o/r', '--root', '.'],
+      [join(PADDOCK, 'conformance/ci/request-tag.mjs'), '--tag', 'v1.2.0', '--sha', SHA, '--api', 'http://127.0.0.1:9/api/v1', '--repo', 'o/r', '--root', '.'],
       {
         cwd,
         encoding: 'utf8',
@@ -119,7 +119,7 @@ function world(over = {}) {
   return {
     tag: 'dyno-v1.1.0',
     sha: SHA,
-    read: files({ [c]: conf('1.1.0'), 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}', '.gitea/workflows/dyno.yml': CLEAN }),
+    read: files({ [c]: conf('1.1.0'), 'apps/dyno/bundle.toml': '', 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}', '.gitea/workflows/dyno.yml': CLEAN }),
     git: (a) => (a[0] === 'branch' ? '  origin/main\n' : a[0] === 'log' ? 'feat: x\n' : ''),
     verdict: async () => res(0, { verdict: 'green', run: 1 }),
     ...over,
@@ -128,7 +128,7 @@ function world(over = {}) {
 
 test('all checks pass on a good request', async () => {
   const r = await runChecks(world());
-  assert.equal(r.length, 8);
+  assert.equal(r.length, 9);
   assert.ok(r.every((x) => x.ok), JSON.stringify(r.filter((x) => !x.ok)));
   assert.match(summary('dyno-v1.1.0', SHA, r), /All checks passed/);
 });
@@ -146,7 +146,7 @@ test('an app tag asks the verdict for that app (docs/ci-active-apps.toml: the ru
 test('a product tag also needs a full green run of its release workflow on that commit (decision 431), and a missing one refuses it', async () => {
   const c = 'apps/dyno/app/src-tauri/tauri.conf.json';
   const withRelease = (verdict) =>
-    world({ verdict, read: files({ [c]: conf('1.1.0'), 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}', '.gitea/workflows/dyno-release.yml': CLEAN }) });
+    world({ verdict, read: files({ [c]: conf('1.1.0'), 'apps/dyno/bundle.toml': '', 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}', '.gitea/workflows/dyno-release.yml': CLEAN }) });
   const asked = [];
   const ok = await runChecks(withRelease(async (wf, sha, app) => (asked.push([wf, app]), res(0, { verdict: 'green', run: 1 }))));
   assert.ok(ok.every((x) => x.ok), JSON.stringify(ok.filter((x) => !x.ok)));
@@ -172,11 +172,9 @@ test('a release whose job unpacks other jobs\' artifacts beside its token is ref
 
 test('the unpacking check follows the workflow an app names and the ones it calls, and refuses what it cannot read', () => {
   const real = (p) => { try { return readFileSync(join(PADDOCK, p), 'utf8'); } catch { return null; } };
-  // Debrief's release is its own debrief.yml; the others call app-release.yml. Each app is refused until its repair lands: an entry then leaves here.
-  for (const [app, file] of [['debrief', 'debrief.yml, job release'], ...['dyno', 'pitcrew', 'pitwall', 'spotter'].map((a) => [a, `${a}-release.yml > app-release.yml, job release`])]) {
-    const found = unpackingSteps(releaseWorkflow(app, real), real);
-    assert.ok(found.some((f) => f.startsWith(`${file}: `)), `${app}: ${found}`);
-  }
+  // No app has a release job until its GPUI version (roadmap 1706): Debrief's workflow unpacks nothing, the others have none.
+  assert.deepEqual(unpackingSteps(releaseWorkflow('debrief', real), real), [], 'debrief.yml');
+  for (const app of ['dyno', 'pitcrew', 'pitwall', 'spotter']) assert.throws(() => unpackingSteps(releaseWorkflow(app, real), real), /is missing/, app);
   assert.deepEqual(unpackingSteps(releaseWorkflow(null, real), real), [], 'publish.yml receives its files by name');
 
   const uses = (u) => `jobs:\n  a:\n    steps:\n      - uses: ${u}\n`;
@@ -235,11 +233,25 @@ test('P1-3: a commit only on a feature branch is refused; main and release/* are
   for (const b of ['  origin/main\n', '  origin/release/1.2\n  origin/feature/x\n']) assert.ok((await runChecks(on(b))).every((x) => x.ok), b);
 });
 
+test('an app without an installer gets no tag, and the one reason is said', async () => {
+  // As the apps are until their GPUI version: a version source and a release workflow alone build nothing.
+  const { read } = world();
+  const r = await runChecks(world({ read: (p) => (p === 'apps/dyno/bundle.toml' ? null : read(p)), verdict: async () => assert.fail('nothing more is asked') }));
+  const last = r.at(-1);
+  assert.deepEqual([last.name, last.ok, r.length], ['the app has an installer', false, 3]);
+  assert.match(last.detail, /^Dyno has no installer until its GPUI version; see 1706\. .*apps\/dyno\/bundle\.toml/);
+  // A name that is no app, or a commit that can't be read, is not an app without an installer.
+  assert.match((await runChecks(world({ read: () => null }))).at(-1).detail, /^not measured: .*is "dyno" an app/);
+  // The shared packages have none and need none.
+  const packages = await runChecks(world({ tag: 'v0.3.0', read: files({ 'ui/projects/paddock-ui/package.json': conf('0.3.0'), '.gitea/workflows/publish.yml': CLEAN }) }));
+  assert.ok(packages.every((x) => x.ok), JSON.stringify(packages));
+});
+
 test('each failing check is reported by name, all of them, and the summary says no tag was made', async () => {
   const r = await runChecks(
     world({
       git: (a) => (a[0] === 'branch' ? '' : a[0] === 'log' ? 'x [skip ci]' : 'abc\trefs/tags/dyno-v1.1.0'),
-      read: files({}),
+      read: files({ 'apps/dyno/bundle.toml': '' }),
       verdict: async () => res(6, { verdict: 'not_measured', detail: 'not measured. HTTP 403' }),
     }),
   );

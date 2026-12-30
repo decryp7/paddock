@@ -203,20 +203,12 @@ fn each_window_class_gets_exactly_the_shells_set_for_it() {
     );
 }
 
-/// The update feed is the moving release that dyno-release.yml publishes latest.json on (installed copies read it).
+/// The update feed is the moving release `dyno-latest`: installed copies read its latest.json.
 #[test]
-fn the_update_feed_is_the_release_the_workflow_publishes_latest_json_on() {
-    let workflow =
-        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../.gitea/workflows/dyno-release.yml"))
-            .unwrap();
-    let tag = workflow
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("latest-tag:"))
-        .map(|t| t.trim().to_string())
-        .expect("the workflow names the moving release");
+fn the_update_feed_is_the_moving_release() {
     assert_eq!(
         dyno_app_lib::UPDATE_FEED,
-        format!("https://dev.decryptology.net/decryp7/paddock/releases/download/{tag}/latest.json")
+        "https://dev.decryptology.net/decryp7/paddock/releases/download/dyno-latest/latest.json"
     );
 }
 

@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: ./.gitea/actions/plan
   ui:
-    if: ${{ needs.plan.outputs.ui == 'true' }}
+    if: ${{ needs.plan.outputs.tools == 'true' }}
     steps:
       - uses: ./.gitea/actions/cache
       - run: ./dev ci run ui specs
@@ -297,13 +297,9 @@ fn on_the_real_tree_a_shared_action_that_runs_dev_ci_reaches_every_app() {
     let b = build(&files, &read, &adapters);
     assert!(b.errors.is_empty(), "{:?}", b.errors);
     let r = projects(&b.model, ".gitea/actions/build-folder/action.yml");
-    // An input of an app's gates in full, release where a release job runs it (build-folder is not declared setup-only).
+    // An input of an app's gates in full (build-folder is not declared setup-only).
     assert!(r.get("app:debrief").is_some_and(|k| k.contains(&Reach::Code)), "{r:?}");
-    assert!(
-        r.get("app:dyno")
-            .is_some_and(|k| k.contains(&Reach::Release) && k.contains(&Reach::Code)),
-        "{r:?}"
-    );
+    assert!(r.get("app:dyno").is_some_and(|k| k.contains(&Reach::Code)), "{r:?}");
 }
 
 /// Review of 59e5f7ec3, P1-4: the shell forms a step runs a script by, the data a script reads, and unresolved paths.

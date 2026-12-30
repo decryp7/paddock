@@ -598,17 +598,11 @@ mod legal_tests {
         assert!(LEGAL[1].2.contains("MIT") && LEGAL[2].2.contains("Apache License"));
     }
 
-    /// The updater reads the feed the release workflow publishes (`pitwall-latest`), the same one `tauri.conf.json` names
-    /// for the plugin.
+    /// The updater reads the moving release `pitwall-latest`, the same one `tauri.conf.json` names for the plugin.
     #[test]
-    fn the_update_feed_is_the_moving_release_the_workflow_publishes() {
+    fn the_update_feed_is_the_moving_release_that_the_configuration_names() {
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(conf["plugins"]["updater"]["endpoints"][0], super::UPDATE_FEED);
-        let workflow = include_str!("../../../../../.gitea/workflows/pitwall-release.yml");
-        assert!(
-            workflow.contains("latest-tag: pitwall-latest"),
-            "the workflow publishes pitwall-latest"
-        );
         assert!(super::UPDATE_FEED.contains("/pitwall-latest/latest.json"));
     }
 }

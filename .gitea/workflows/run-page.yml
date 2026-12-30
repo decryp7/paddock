@@ -27,7 +27,7 @@ on:
         type: string
         default: ""
       rehearsal:
-        description: "Called by a rehearsal of a tag (tag-rehearsal.yml, run-test.yml): ./dev is built from source, as on the tag"
+        description: "Called by a rehearsal of a tag (run-test.yml): ./dev is built from source, as on the tag"
         type: boolean
         default: false
     secrets:

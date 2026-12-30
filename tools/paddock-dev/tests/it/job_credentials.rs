@@ -40,16 +40,10 @@ const TAG_RULE: &str = "${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
 const TOKENS: [&str; 3] = ["PADDOCK_DEV_TOKEN", DOWNLOAD, CACHE_TOKEN];
 
 /// The jobs known to run package code; each must be judged, or the check no longer sees them (ER-33).
-const EXPECTED: [&str; 11] = [
-    "app-release.yml bundle",
+const EXPECTED: [&str; 5] = [
     "ci.yml app",
     "ci.yml conformance",
-    "ci.yml ui",
-    "debrief.yml bundle",
-    "debrief.yml frontend",
     "debrief.yml licences",
-    "debrief.yml tauri-smoke",
-    "nightly.yml dialog-window-probe",
     "nightly.yml generators",
     "publish.yml gates",
 ];
@@ -591,11 +585,6 @@ fn a_job_without_the_key_is_found() {
     let with = "T: '${{ secrets.BUILD_INPUTS_TOKEN }}'";
     assert_eq!(found(&job("", with)), ["a"]);
     assert!(found(&job(with, "")).is_empty());
-    // The action `keychain` starts `./dev` for the whole repository only.
-    let keychain = |scope: &str| format!("jobs:\n  a:\n    steps:\n      - uses: ./.gitea/actions/keychain\n        with: {{ {scope} }}\n");
-    assert_eq!(found(&keychain("paddock: .")), ["a"]);
-    assert_eq!(found(&keychain("scope: ''")), ["a"]);
-    assert!(found(&keychain("scope: apps/x")).is_empty());
 }
 
 /// The findings of the list's text, without what closes them.
@@ -950,7 +939,8 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
     let flows: BTreeMap<String, String> = crate::workflow_steps::workflows().into_iter().collect();
     let clean = "          ACTIONS_RUNTIME_TOKEN: ''\n        run: ./dev ci step --name \"Install\" --kind setup -- npm ci\n";
     let token = "          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}\n";
-    let ui_step = "      - name: Contrast and CVD checks\n        if: needs.plan.outputs.ui == 'true'\n        env:\n";
+    let tests = "      - name: Tests\n        env:\n          ACTIONS_RUNTIME_TOKEN: ''\n        run: ./dev ci run conformance tests";
+    let app = "PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}\n      # The read credential of that download is set on";
     let shared = Shared::of_the_tree();
     for (file, from, to, want) in [
         (
@@ -967,16 +957,15 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
         ),
         (
             "ci.yml",
-            ui_step.to_string(),
-            format!("{ui_step}{token}"),
-            "step \"Contrast and CVD checks\" runs package code and gets BUILD_INPUTS_TOKEN",
+            tests.to_string(),
+            tests.replace("        env:\n", &format!("        env:\n{token}")),
+            "step \"Tests\" runs package code and gets BUILD_INPUTS_TOKEN",
         ),
         (
-            "app-release.yml",
-            "!startsWith(github.ref, 'refs/tags/') && inputs.rehearsal != true && matrix.os == 'ubuntu-latest' && secrets.BUILD_INPUTS_TOKEN || ''"
-                .to_string(),
-            "secrets.BUILD_INPUTS_TOKEN".to_string(),
-            "bundle: step \"./.gitea/actions/build-jobs\" gets the download credential on a leg that may not download",
+            "ci.yml",
+            app.to_string(),
+            app.replace("startsWith(github.ref, 'refs/tags/')", "matrix.os != 'ubuntu-latest'"),
+            "app: step \"./.gitea/actions/build-jobs\" gets the download credential on a leg that may not download",
         ),
         (
             "ci.yml",
@@ -991,7 +980,7 @@ fn a_protection_taken_from_a_real_workflow_or_action_is_found() {
         assert!(found.iter().any(|p| p.contains(want)), "{file}: want {want:?}, found {found:?}");
     }
     {
-        let (action, from, to, want) = ("tauri-bundle", "ACTIONS_RUNTIME_TOKEN: ''", "X: ''", "tauri-bundle: step");
+        let (action, from, to, want) = ("app-gates", "ACTIONS_RUNTIME_TOKEN: ''", "X: ''", "app-gates: step");
         let text = std::fs::read_to_string(root().join(format!(".gitea/actions/{action}/action.yml"))).unwrap();
         assert!(text.contains(from), "{action} no longer has {from:?}");
         let mut changed = Shared::of_the_tree();

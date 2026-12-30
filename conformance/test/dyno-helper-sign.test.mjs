@@ -12,7 +12,6 @@ import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parsePublicKey, verifySignature } from '../release/updater-key-check.mjs';
-import { job, loadAction, loadWorkflow, stepsOf } from './lib/workflow.mjs';
 import { makeTempDir } from './helpers.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -179,14 +178,7 @@ test('the hook never signs: with the key in its environment it still does not ca
   assert.equal(readFileSync(join(t.binaries, 'dyno-helper.minisig'), 'utf8'), '', 'signing belongs to sign-helper.mjs');
 });
 
-test('wiring: dyno-release.yml hands the script to app-release.yml, which hands it to tauri-bundle; tauri-bundle gives the key to the sign part only', () => {
-  const wf = loadWorkflow('dyno-release.yml');
-  for (const id of ['installers', 'release']) assert.equal(job(wf, id).with['pre-sign'], 'apps/dyno/app/src-tauri/scripts/sign-helper.mjs', id);
-  assert.ok(existsSync(join(REPO, 'apps/dyno/app/src-tauri/scripts/sign-helper.mjs')));
-  const rel = loadWorkflow('app-release.yml');
-  const step = stepsOf(job(rel, 'bundle')).find((s) => s.uses === './.gitea/actions/tauri-bundle');
-  assert.equal(String(step.with['pre-sign']).replace(/\s+/g, ''), '${{inputs.pre-sign}}');
-  assert.ok('pre-sign' in loadAction('tauri-bundle').inputs);
+test('wiring: tauri-bundle.sh gives the key to the sign part only', () => {
   const sh = readFileSync(join(REPO, 'conformance', 'ci', 'tauri-bundle.sh'), 'utf8').split('\n').filter((l) => !l.trim().startsWith('#'));
   const at = (re) => sh.findIndex((l) => re.test(l));
   assert.ok(at(/^\s*node "\$pre_sign" build$/) > at(/updater_key_take$/) && at(/^\s*node "\$pre_sign" build$/) > at(/npm ci/), 'the build part runs after npm ci and takes no key');

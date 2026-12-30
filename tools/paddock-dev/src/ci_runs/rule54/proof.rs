@@ -17,6 +17,12 @@
 //!
 //! A red that the register accepts (an act-gate test failing) fails its stage's caller job by design, so for it only the legs are
 //! required, never the `jobs`. Missing proof is `not measured` (ER-33), never green and never accepted.
+//!
+//! An app that has a workflow for its tests and releases nothing says so, with the reason, and rule 54 then asks nothing of it:
+//!
+//! ```json
+//! "releaseProof": { "none": "no installer until its GPUI version (roadmap 1706)" }
+//! ```
 
 use serde_json::Value;
 
@@ -29,6 +35,15 @@ pub struct Proof {
     pub gates_legs: Vec<String>,
     /// Name prefixes of the bundle jobs: one passed job each.
     pub bundle_legs: Vec<String>,
+}
+
+/// What `releaseProof` of an app's contract says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Declared {
+    /// The app has a release workflow, and a pass of it shows this.
+    Shows(Proof),
+    /// The app releases nothing, and why.
+    Nothing(String),
 }
 
 fn names(v: &Value, key: &str, what: &str) -> Result<Vec<String>, String> {
@@ -53,14 +68,22 @@ fn only_keys(v: &Value, allowed: &[&str], what: &str) -> Result<(), String> {
     }
 }
 
-impl Proof {
-    /// Reads `releaseProof` of an app's contract. A contract that has none, an unknown key or an empty stage is an error: a release
-    /// workflow with no declared proof is never judged (ER-33).
-    pub fn parse(contract: &Value, app: &str) -> Result<Proof, String> {
+impl Declared {
+    /// Reads `releaseProof` of an app's contract. A contract that has none, an unknown key, an empty stage or a `none` without a reason is
+    /// an error: a release workflow with no declared proof is never judged (ER-33).
+    pub fn parse(contract: &Value, app: &str) -> Result<Declared, String> {
         let what = format!("apps/{app}/paddock.ci.json: releaseProof");
         let decl = contract.get("releaseProof").ok_or_else(|| {
-            format!("apps/{app}/paddock.ci.json declares a release workflow but no `releaseProof` (what a pass must show)")
+            format!(
+                "apps/{app}/paddock.ci.json declares a release workflow but no `releaseProof`: say in it what a pass must show (`gates` and `bundles`), or `{{\"none\": \"<why>\"}}` when the app releases nothing"
+            )
         })?;
+        if let Some(why) = decl.get("none") {
+            only_keys(decl, &["none"], &what)?;
+            let why = why.as_str().map(str::trim).filter(|w| !w.is_empty());
+            let why = why.ok_or_else(|| format!("{what}.none gives no reason: say why the app releases nothing"))?;
+            return Ok(Declared::Nothing(why.to_string()));
+        }
         only_keys(decl, &["gates", "bundles"], &what)?;
         let gates = decl.get("gates").ok_or_else(|| format!("{what} has no `gates`"))?;
         let bundles = decl.get("bundles").ok_or_else(|| format!("{what} has no `bundles`"))?;
@@ -77,9 +100,11 @@ impl Proof {
         if proof.bundle_legs.is_empty() {
             return Err(format!("{what}.bundles names no leg"));
         }
-        Ok(proof)
+        Ok(Declared::Shows(proof))
     }
+}
 
+impl Proof {
     /// What the run's `passed` jobs do not show, one sentence each; empty when the proof is complete. `gates`: the gates were requested
     /// (or always run); `accepted`: the run failed only on a red the register accepts, so the stage jobs are not required.
     pub fn missing(&self, passed: &[String], gates: bool, accepted: bool) -> Vec<String> {

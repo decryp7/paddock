@@ -23,49 +23,123 @@ const DEMO_FILES: [&str; 5] = [
     REGISTER,
 ];
 
-/// Where a test reads `path`: the recorded demo file, or the repository's.
-pub(crate) fn source_path(path: &str) -> PathBuf {
-    if DEMO_FILES.contains(&path) {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rule54-demos").join(path)
-    } else {
-        repo_root().join(path)
+/// What rule 54 reads of a product: its contract's `workflow` (else `<app>-release.yml`), the input its release workflow takes, and the
+/// jobs and legs of its `releaseProof`. Recorded on 30 December 2026, before the web part went and the release workflows with it (roadmap
+/// 1706): the recorded runs these tests replay are theirs.
+const PRODUCTS: [Product; 5] = [
+    Product {
+        app: "debrief",
+        workflow: Some("debrief.yml"),
+        input: "bundles",
+        jobs: &["rust format + clippy", "rust tests", "frontend build, lint + unit tests"],
+        legs: &[],
+    },
+    in_ci_yml("dyno", &["app dyno ("]),
+    in_ci_yml("pitcrew", &["app pitcrew ("]),
+    in_ci_yml("pitwall", &["app pitwall ("]),
+    in_ci_yml("spotter", &["app spotter ("]),
+];
+
+struct Product {
+    app: &'static str,
+    workflow: Option<&'static str>,
+    input: &'static str,
+    jobs: &'static [&'static str],
+    legs: &'static [&'static str],
+}
+
+/// A product whose tests are legs of ci.yml, released by its `<app>-release.yml`.
+const fn in_ci_yml(app: &'static str, legs: &'static [&'static str]) -> Product {
+    Product {
+        app,
+        workflow: None,
+        input: "gates",
+        jobs: &["gates"],
+        legs,
     }
 }
 
-/// The repository's working tree with [`DEMO_FILES`] laid over it, as a [`Source`] (the command itself reads a commit, [`AtRev`]).
-pub(super) struct WithDemos;
+/// The contract or the release workflow of a product, as far as rule 54 reads it; `None` for any other path.
+fn recorded_product(path: &str) -> Option<String> {
+    PRODUCTS.iter().find_map(|p| {
+        let Product {
+            app,
+            workflow,
+            input,
+            jobs,
+            legs,
+        } = p;
+        if path == format!("apps/{app}/paddock.ci.json") {
+            let mut contract = json!({"releaseProof": {"gates": {"jobs": jobs, "legs": legs}, "bundles": {"legs": ["bundle ("]}}});
+            if let Some(workflow) = workflow {
+                contract["workflow"] = json!(workflow);
+            }
+            return Some(contract.to_string());
+        }
+        let own = workflow.map_or(format!("{app}-release.yml"), str::to_string);
+        (path == format!(".gitea/workflows/{own}"))
+            .then(|| format!("on:\n  workflow_dispatch:\n    inputs:\n      {input}:\n        type: boolean\njobs: {{}}\n"))
+    })
+}
 
-impl Source for WithDemos {
+/// The repository's working tree with the recorded files of the demos and the products laid over it: the source of these tests (the command
+/// itself reads a commit, [`AtRev`]).
+pub(super) struct WithRecorded;
+
+impl Source for WithRecorded {
     fn read(&self, path: &str) -> Result<Option<String>, String> {
         if DEMO_FILES.contains(&path) {
-            std::fs::read_to_string(source_path(path))
-                .map(Some)
-                .map_err(|e| format!("{path}: {e}"))
-        } else {
-            Checkout(repo_root()).read(path)
+            let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rule54-demos").join(path);
+            return std::fs::read_to_string(file).map(Some).map_err(|e| format!("{path}: {e}"));
+        }
+        match recorded_product(path) {
+            Some(text) => Ok(Some(text)),
+            None => Checkout(repo_root()).read(path),
         }
     }
 
+    /// The folders of the checkout and the recorded apps, whether their folders are still there or not.
     fn apps(&self) -> Result<Vec<String>, String> {
-        Checkout(repo_root()).apps()
+        let mut apps: BTreeSet<String> = Checkout(repo_root()).apps()?.into_iter().collect();
+        apps.extend(PRODUCTS.iter().map(|p| p.app.to_string()));
+        apps.extend(
+            DEMO_FILES
+                .iter()
+                .filter_map(|f| f.strip_prefix("apps/")?.split('/').next())
+                .map(str::to_string),
+        );
+        Ok(apps.into_iter().collect())
     }
 
     fn describe(&self) -> String {
-        "the checkout with the recorded demo files".into()
+        "the checkout with the recorded files of the demos and the products".into()
     }
 }
 
-pub(super) fn checkout() -> WithDemos {
-    WithDemos
+pub(super) fn checkout() -> WithRecorded {
+    WithRecorded
+}
+
+/// The text of `path` in [`checkout`].
+pub(super) fn source_text(path: &str) -> String {
+    checkout().read(path).unwrap().unwrap_or_else(|| panic!("{path} is not there"))
+}
+
+/// What the contracts say when `workflows` are the only release workflows.
+pub(super) fn with_workflows(workflows: impl IntoIterator<Item = (String, Target)>) -> Releases {
+    Releases {
+        workflows: workflows.into_iter().collect(),
+        nothing: BTreeMap::new(),
+    }
 }
 
 pub(super) fn register() -> Register {
     Register::read(&checkout()).expect("the repository's own register")
 }
 
-/// The real target of `app`: its workflow and declared proof, read from the repository's own contract.
+/// The recorded target of `app`: its workflow and declared proof.
 pub(super) fn real_target(app: &str) -> Target {
-    release_workflows(&checkout()).expect("the repository's release workflows")[app].clone()
+    releases(&checkout()).expect("the recorded release workflows").workflows[app].clone()
 }
 
 /// Reads a recorded shape (`tests/rule54/<shape>`) as the command would: returns the read and the URLs the reader asked for.
@@ -513,7 +587,7 @@ fn the_reached_apps_are_dispatched_in_order_with_pitcrew_last_and_an_app_without
 
 #[test]
 fn the_planner_names_the_apps_and_a_whole_tree_plan_names_every_release_app() {
-    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true)).collect();
+    let release = with_workflows(["dyno", "pitcrew"].iter().map(|a| target(a, true)));
     let apps = json!({"all": false, "apps": ["dyno", "shell-demo"]});
     assert_eq!(
         reached_apps(&apps, &release),
@@ -528,8 +602,8 @@ fn the_planner_names_the_apps_and_a_whole_tree_plan_names_every_release_app() {
 }
 
 #[test]
-fn the_release_workflows_come_from_each_apps_declared_contract_and_the_five_are_found() {
-    let release = release_workflows(&Checkout(repo_root())).unwrap();
+fn the_release_workflows_come_from_each_apps_declared_contract() {
+    let release = releases(&checkout()).unwrap().workflows;
     for app in ["dyno", "pitcrew", "pitwall", "spotter"] {
         assert!(release[app].takes_gates, "{app} takes gates");
         assert_eq!(release[app].workflow, format!("{app}-release.yml"));
@@ -544,12 +618,101 @@ fn the_release_workflows_come_from_each_apps_declared_contract_and_the_five_are_
     );
     assert_eq!(
         release.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]
+        ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
     );
     assert!(!release.contains_key("app"), "app-release.yml is the shared workflow, not an app");
     assert!(
         !release.contains_key("pacenotes") && !release.contains_key("sighter"),
         "no contract names a release workflow for them"
+    );
+}
+
+/// `landing-held` stops when one contract can't be read, so the repository's own are read here as they are. No app releases until its GPUI version
+/// (roadmap 1706). Debrief still has a workflow of its own, so its contract says that this one releases nothing.
+#[test]
+fn the_repositorys_own_contracts_say_that_they_release_nothing() {
+    let read = releases(&Checkout(repo_root())).unwrap();
+    assert_eq!(read.workflows.keys().collect::<Vec<_>>(), Vec::<&String>::new());
+    assert_eq!(read.nothing.keys().map(String::as_str).collect::<Vec<_>>(), ["debrief"]);
+}
+
+/// One app `a` with this contract, and `workflow` as the text of a.yml and a-release.yml.
+struct OneApp(serde_json::Value, Option<&'static str>);
+
+impl Source for OneApp {
+    fn read(&self, path: &str) -> Result<Option<String>, String> {
+        Ok(match path {
+            "apps/a/paddock.ci.json" => Some(self.0.to_string()),
+            ".gitea/workflows/a.yml" | ".gitea/workflows/a-release.yml" => self.1.map(str::to_string),
+            _ => None,
+        })
+    }
+    fn apps(&self) -> Result<Vec<String>, String> {
+        Ok(vec!["a".into()])
+    }
+    fn describe(&self) -> String {
+        "a written example".into()
+    }
+}
+
+/// An app that has no release and one that lost its proof by mistake are not the same.
+#[test]
+fn an_app_can_say_that_it_releases_nothing_and_a_lost_proof_stays_an_error() {
+    let wf = Some("on:\n  workflow_dispatch:\njobs: {}\n");
+    let proof = json!({"gates": {"jobs": ["gates"]}, "bundles": {"legs": ["bundle ("]}});
+    let none = json!({"none": "no installer until its GPUI version"});
+    let read = |contract, wf| releases(&OneApp(contract, wf));
+
+    // A release workflow and its proof.
+    assert!(read(json!({"releaseProof": proof}), wf).unwrap().workflows.contains_key("a"));
+    // Neither a workflow nor a proof: no release workflow, and nothing to say about it.
+    let r = read(json!({}), None).unwrap();
+    assert!(r.workflows.is_empty() && r.nothing.is_empty());
+    // A workflow for its tests, and the word that it releases nothing.
+    let r = read(json!({"workflow": "a.yml", "releaseProof": none}), wf).unwrap();
+    assert!(r.workflows.is_empty(), "{r:?}");
+    assert_eq!(r.nothing["a"], "no installer until its GPUI version");
+    // A workflow, and the proof is gone: an error that names both ways out.
+    for contract in [json!({"workflow": "a.yml"}), json!({})] {
+        let e = read(contract, wf).unwrap_err();
+        assert!(
+            e.contains("no `releaseProof`") && e.contains("what a pass must show") && e.contains("`{\"none\": \"<why>\"}`"),
+            "{e}"
+        );
+    }
+    // `none` without a reason, or beside a proof.
+    for (bad, why) in [
+        (json!({"none": ""}), "gives no reason"),
+        (json!({"none": true}), "gives no reason"),
+        (json!({"none": "x", "gates": {"jobs": ["gates"]}}), "unknown key"),
+        (json!({"none": "x", "bundles": {"legs": ["b"]}}), "unknown key"),
+    ] {
+        let e = read(json!({"workflow": "a.yml", "releaseProof": bad}), wf).unwrap_err();
+        assert!(e.contains(why), "{e}");
+    }
+}
+
+/// `ci rule54` and `landing-held` ask nothing of such an app, whatever the plan reaches, and name its reason.
+#[test]
+fn an_app_that_releases_nothing_is_left_out_of_rule_54_with_its_reason() {
+    let mut all = with_workflows(["dyno"].iter().map(|a| target(a, true)));
+    all.nothing.insert("debrief".into(), "no installer until its GPUI version".into());
+    for plan in [json!({"all": true}), json!({"apps": ["debrief", "dyno"]})] {
+        let (asked, left) = all.split(reached_apps(&plan, &all));
+        assert_eq!(asked, required(&["dyno"]), "{plan}");
+        assert_eq!(
+            left,
+            [(
+                "debrief".to_string(),
+                "releases nothing: no installer until its GPUI version".to_string()
+            )],
+            "{plan}"
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        landing_state_with(dir.path(), TIP, &all, Ok(json!({"apps": ["debrief"]})), &no_history()),
+        record::Rule54State::NotApplicable
     );
 }
 
@@ -1345,18 +1508,18 @@ pub(super) fn repo_with(apps: &[&str], active: &[&str]) -> tempfile::TempDir {
     let mut files = vec![REGISTER.to_string()];
     for app in apps {
         let contract = format!("apps/{app}/paddock.ci.json");
-        let own: Value = serde_json::from_str(&std::fs::read_to_string(source_path(&contract)).unwrap()).unwrap();
+        let own: Value = serde_json::from_str(&source_text(&contract)).unwrap();
         let workflow = own["workflow"].as_str().map_or(format!("{app}-release.yml"), str::to_string);
         files.push(contract);
         // Pacenotes has none.
         let workflow = format!(".gitea/workflows/{workflow}");
-        if source_path(&workflow).try_exists().unwrap() {
+        if checkout().read(&workflow).unwrap().is_some() {
             files.push(workflow);
         }
     }
     for file in files {
         std::fs::create_dir_all(work.join(&file).parent().unwrap()).unwrap();
-        std::fs::copy(source_path(&file), work.join(&file)).unwrap();
+        std::fs::write(work.join(&file), source_text(&file)).unwrap();
     }
     let active: Vec<String> = active.iter().map(|a| a.to_string()).collect();
     std::fs::write(
@@ -1390,6 +1553,26 @@ fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_
     );
     assert!(out.contains("gates=true"), "{out}");
     assert!(out.contains("dry run: nothing was pushed or dispatched"), "{out}");
+}
+
+/// `--all` and `--apps` name an app whose contract says it releases nothing, with the contract's reason; it is never planned.
+#[test]
+fn the_command_names_an_app_that_releases_nothing_with_its_reason() {
+    let repo = repo_with(&["dyno", "debrief"], &[]);
+    let file = repo.path().join("apps/debrief/paddock.ci.json");
+    let mut contract: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    contract["releaseProof"] = json!({"none": "no installer until its GPUI version"});
+    std::fs::write(&file, contract.to_string()).unwrap();
+    git_in(repo.path(), &["commit", "-q", "-a", "-m", "debrief releases nothing"]);
+    for args in [&["--all"][..], &["--apps", "debrief"]] {
+        let (code, out, err) = cli_in(repo.path(), &[&["--train", "HEAD", "--dry-run"], args].concat());
+        assert_eq!(code, 0, "{args:?}: {err}{out}");
+        assert!(
+            out.contains("debrief: skipped: releases nothing: no installer until its GPUI version"),
+            "{args:?}: {out}"
+        );
+        assert!(!out.contains("1. debrief"), "{args:?}: {out}");
+    }
 }
 
 /// At a real commit whose active-apps file names dyno: the active product is planned with its gates on (no counting run exists for
@@ -1489,7 +1672,7 @@ fn a_running_record_whose_owner_is_gone_is_read_from_the_dispatched_runs_and_a_l
     use paddock_proc::{Presence, ProcessId, StartTime};
     use record::Rule54State as S;
     let dir = tempfile::tempdir().unwrap();
-    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| (a.to_string(), real_target(a))).collect();
+    let release = with_workflows(["dyno", "pitcrew"].iter().map(|a| (a.to_string(), real_target(a))));
     let plan = || Ok(json!({"all": false, "apps": ["dyno", "pitcrew"]}));
     let owner = ProcessId::new(4242, StartTime::from_micros(7));
     record::start_owned(dir.path(), TIP, &["dyno".to_string(), "pitcrew".to_string()], owner).unwrap();
@@ -1628,7 +1811,7 @@ fn the_record_says_not_held_until_the_run_finished_and_holds_each_verdict_by_the
 fn a_landing_asks_rule_54_only_when_the_train_reaches_an_app_with_a_release_workflow() {
     use record::Rule54State as S;
     let dir = tempfile::tempdir().unwrap();
-    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true)).collect();
+    let release = with_workflows(["dyno", "pitcrew"].iter().map(|a| target(a, true)));
     let plan = |apps: &[&str]| Ok(json!({"all": false, "apps": apps}));
     assert_eq!(
         landing_state_with(dir.path(), TIP, &release, plan(&[]), &no_history()),
@@ -1679,7 +1862,7 @@ fn a_gates_off_pass_holds_for_an_app_the_counting_run_tested_and_for_no_other() 
     // User decision 382: the train's counting ci.yml run tests the apps the train reaches, so an installer-only run (gates off) of such an
     // app is held; an app whose tests did not run in it keeps needing its own gates-on run (ER-33).
     let dir = tempfile::tempdir().unwrap();
-    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true)).collect();
+    let release = with_workflows(["dyno", "pitcrew"].iter().map(|a| target(a, true)));
     let plan = Ok(json!({"all": false, "apps": ["dyno", "pitcrew"]}));
     let off = |app: &str| {
         let mut r = row(app, Verdict::Green);
@@ -1804,7 +1987,7 @@ fn a_landing_needs_both_the_green_counting_run_and_the_green_bundles_only_record
     use crate::pre_push::train_split::{Ci, Landing, landing_with};
     use record::Rule54State as S;
     let reg = register();
-    let release = reg.release_in_phase(["dyno", "shell-demo"].iter().map(|a| target(a, true)).collect());
+    let release = with_workflows(reg.release_in_phase(["dyno", "shell-demo"].iter().map(|a| target(a, true)).collect()));
     let plan = || Ok(json!({"all": false, "apps": ["shell-demo"]}));
     let off = |v: Verdict| {
         let mut r = row("shell-demo", v);
@@ -1976,7 +2159,7 @@ fn the_repositorys_register_is_in_the_foundation_phase_and_asks_no_app() {
 #[test]
 fn the_phase_keys_are_all_or_nothing_and_a_bad_one_is_an_error_never_the_full_rule() {
     let bad = |extra: &str| {
-        let base = std::fs::read_to_string(source_path(REGISTER)).unwrap();
+        let base = source_text(REGISTER);
         let cut = base.find("phase = ").unwrap();
         Register::parse(&format!("{}{extra}", &base[..cut])).unwrap_err()
     };
@@ -1987,7 +2170,7 @@ fn the_phase_keys_are_all_or_nothing_and_a_bad_one_is_an_error_never_the_full_ru
     assert!(bad("phase = \"foundation\"\nphase_apps = [\"a\"]\nphase_decided = \"2026-12-16\"\n").contains("phase_decision"));
     assert!(bad("phase_apps = [\"a\"]\n").contains("without `phase`"));
     // No phase at all asks the full rule 54.
-    let base = std::fs::read_to_string(source_path(REGISTER)).unwrap();
+    let base = source_text(REGISTER);
     let cut = base.find("# The foundation phase").unwrap();
     let end = base.find("\n[[accepted]]\n").unwrap();
     let full = Register::parse(&format!("{}{}", &base[..cut], &base[end..])).unwrap();
@@ -2003,7 +2186,7 @@ fn the_phase_keys_are_all_or_nothing_and_a_bad_one_is_an_error_never_the_full_ru
 #[test]
 fn a_trains_rule_54_plans_only_the_demos_while_the_phase_is_set_and_says_what_it_left_out() {
     let reg = register();
-    let release = release_workflows(&checkout()).unwrap();
+    let release = releases(&checkout()).unwrap();
     // A train that reaches the shared crates reaches every release app: the plan names the two demos only.
     let reached = reached_apps(&json!({"all": true}), &release);
     assert!(
@@ -2019,7 +2202,7 @@ fn a_trains_rule_54_plans_only_the_demos_while_the_phase_is_set_and_says_what_it
         left.iter()
             .any(|(a, why)| a == "debrief" && why.contains("decision 431") && why.contains("nightly"))
     );
-    let (targets, _) = select(&kept, &release, &reg);
+    let (targets, _) = select(&kept, &release.workflows, &reg);
     assert_eq!(
         targets.iter().map(|t| t.app.as_str()).collect::<Vec<_>>(),
         ["shell-demo", "workbench-demo"]
@@ -2031,7 +2214,7 @@ fn a_landing_needs_a_record_for_the_demos_only_and_a_demo_only_record_holds() {
     use record::Rule54State as S;
     let reg = register();
     let dir = tempfile::tempdir().unwrap();
-    let release = reg.release_in_phase(["dyno", "debrief", "shell-demo"].iter().map(|a| target(a, true)).collect());
+    let release = with_workflows(reg.release_in_phase(["dyno", "debrief", "shell-demo"].iter().map(|a| target(a, true)).collect()));
     let plan = |apps: &[&str]| Ok(json!({"all": false, "apps": apps}));
     assert_eq!(
         landing_state_with(dir.path(), TIP, &release, plan(&["dyno", "debrief"]), &no_history()),
@@ -2052,7 +2235,7 @@ fn a_landing_needs_a_record_for_the_demos_only_and_a_demo_only_record_holds() {
         "the demo-only record holds"
     );
     // Control: without the phase the same train and record are not held (dyno is asked and missing).
-    let full: BTreeMap<String, Target> = ["dyno", "debrief", "shell-demo"].iter().map(|a| target(a, true)).collect();
+    let full = with_workflows(["dyno", "debrief", "shell-demo"].iter().map(|a| target(a, true)));
     assert!(matches!(
         landing_state_with(dir.path(), TIP, &full, plan(&["dyno", "shell-demo"]), &no_history()),
         S::NotHeld(w) if w.contains("dyno")

@@ -459,12 +459,9 @@ mod tests {
             map.keys().any(|n| n.starts_with("quick checks (")),
             "quick runs for conformance: {map:?}"
         );
-        // `ui` and the test-cache shadow have no project gate of their own (their steps are gated), so a full run lists them; the jobs
+        // The test-cache shadow has no project gate of its own (its steps are gated), so a full run lists it; the jobs
         // gated by a project output the plan did not set are not listed.
-        assert!(
-            map.keys().any(|n| n.starts_with("ui (")) && map.keys().any(|n| n.starts_with("test cache")),
-            "{map:?}"
-        );
+        assert!(map.keys().any(|n| n.starts_with("test cache")), "{map:?}");
         assert!(
             !map.keys()
                 .any(|n| n.starts_with("crate") || n.starts_with("reference apps") || n.starts_with("app ")),
@@ -479,10 +476,10 @@ mod tests {
             "{}{}",
             // The page's job needs every other one.
             include_str!("../../../../.gitea/workflows/ci.yml").replacen("needs: [plan,", "needs: [sharded, plan,", 1),
-            "\n  sharded:\n    needs: [plan]\n    if: ${{ needs.plan.outputs.ui == 'true' }}\n    name: sharded (shard ${{ matrix.shard }}/2)\n    strategy:\n      matrix:\n        shard: [1, 2]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n"
+            "\n  sharded:\n    needs: [plan]\n    if: ${{ needs.plan.outputs.tools == 'true' }}\n    name: sharded (shard ${{ matrix.shard }}/2)\n    strategy:\n      matrix:\n        shard: [1, 2]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n"
         );
         let model = load_model_from(&yaml, include_str!("../../../../docs/repo-graph.toml")).unwrap();
-        let map = expected_of(&model, &test_outputs(&ran(&["sharded", "ui"])), &PlannedLegs::default()).unwrap();
+        let map = expected_of(&model, &test_outputs(&ran(&["sharded", "tools"])), &PlannedLegs::default()).unwrap();
         assert!(
             map.contains_key("sharded (shard 1/2)") && map.contains_key("sharded (shard 2/2)"),
             "{map:?}"

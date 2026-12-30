@@ -7,7 +7,6 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { test } from 'node:test';
 import { PADDOCK } from './helpers.mjs';
-import { conjuncts, expr, job as workflowJob, loadWorkflow, parseYaml, stepsUsing } from './lib/workflow.mjs';
 
 // ---- the scope declaration ----------------------------------------------------------------------------------------------------
 // `./dev ci verdict` trusts the line `plan scope: {json}` (run_scope::SCOPE_LINE): what the run did (`ran`) against what a push to main
@@ -50,9 +49,6 @@ function appWorkflows(root) {
 
 const ACTION = 'actions/plan/action.yml';
 const actionText = () => readFileSync(join(PADDOCK, '.gitea', ACTION), 'utf8');
-/** Release workflows whose plan job is the shared plan action (it declares the scope; the workflow passes `full` and its own file). */
-const ACTION_WORKFLOWS = { 'dyno-release.yml': 'dyno', 'pitcrew-release.yml': 'pitcrew', 'pitwall-release.yml': 'pitwall', 'spotter-release.yml': 'spotter' };
-
 const text = (w) => readFileSync(join(PADDOCK, '.gitea', 'workflows', w), 'utf8');
 
 const RUN_OUTPUT = 'echo "run=$run" >> "$GITHUB_OUTPUT"';
@@ -107,56 +103,17 @@ test('every app workflow of the tag gate declares its scope through `./dev ci sc
   const apps = appWorkflows(PADDOCK);
   assert.ok(apps['debrief.yml'] === 'debrief', Object.keys(apps).join(', '));
   for (const [file, app] of Object.entries(apps)) {
-    if (file in ACTION_WORKFLOWS) continue; // through the shared plan action, below
     const sinceRun = planCode(text(file)).some((l) => l.includes('PLAN_SINCE_RUN'));
     assert.equal(scopeProblem(planCode(text(file)), { file, app, sinceRun, }), null, file);
   }
 });
 
-/**
- * Why a release workflow's `full:` (what it tells the plan action) is not exactly the condition its `gates` job runs under, or null.
- * The scope the run declares is `full`; the gates job is what actually runs when it is true (its `if:` less the plan's `run` term), so
- * a `full:` that is wider or narrower than that `if:` declares a scope the run did not have (.gitea/actions/README.md, `plan` action).
- */
-export function fullProblem(w, wf) {
-  const full = expr(stepsUsing(workflowJob(wf, 'plan'), './.gitea/actions/plan')[0]?.with?.full);
-  const [runTerm, scope, ...rest] = conjuncts(workflowJob(wf, 'gates').if);
-  if (runTerm !== "needs.plan.outputs.run == 'true'") return `${w}: the gates job runs only when the plan says so`;
-  if (!(full && scope && rest.length === 0)) return `${w}: could not read the full: expression or the gates job's if: (${full} / ${scope})`;
-  if (full !== scope.replace(/^\((.*)\)$/, '$1')) return `${w}: full: must equal the gates job's condition (${full} against ${scope})`;
-  return null;
-}
-
-test('the shared plan action declares the scope, and its release callers pass their own file and the full mode', () => {
+test('the shared plan action declares the scope, with the file and the full mode of its caller', () => {
   const action = codeLines(actionText());
   assert.equal(scopeProblem(action, { file: 'x', app: '"$APP"', workflowArg: '"$WORKFLOW"', full: '"$PLAN_MODE_FULL"', runOutput: 'echo "run=$run" >> "$GITHUB_OUTPUT"' }), null);
   assert.ok(action.includes('PLAN_MODE_FULL: ${{ inputs.full }}'), 'the action takes the full mode from its `full` input');
   assert.ok(action.includes('WORKFLOW: ${{ inputs.workflow }}'), 'the action takes the workflow file from its `workflow` input');
   assert.ok(!action.some((l) => l.includes('PLAN_SINCE_RUN')), 'the action has no since-run input (the workflows that rerun do not use it)');
-  for (const [w, app] of Object.entries(ACTION_WORKFLOWS)) {
-    const plan = jobText(text(w), 'plan') ?? '';
-    assert.match(plan, /uses: \.\/\.gitea\/actions\/plan/, `${w}: its plan job uses the plan action`);
-    assert.match(plan, new RegExp(`^\\s+workflow: ${w.replace('.', '\\.')}$`, 'm'), `${w}: it passes its own file as \`workflow:\``);
-    assert.match(plan, new RegExp(`^\\s+app: ${app}$`, 'm'), `${w}: it passes its app`);
-    assert.match(plan, /^\s+full: \S/m, `${w}: it passes \`full:\` (the scope of the run)`);
-    assert.doesNotMatch(plan, OLD_LINE, `${w}: no hand-written verdict line in the workflow (the plan action prints none)`);
-    assert.equal(loadWorkflow(w).jobs.plan.steps.find((s) => s.uses === './.gitea/actions/plan')?.with?.workflow, w, `${w}: the declared file is the workflow's own`);
-    // The scope is exactly the condition under which the workflow's gates job runs (its `if:` less the plan's `run` term).
-    assert.equal(fullProblem(w, loadWorkflow(w)), null);
-  }
-});
-
-test('the full: check sees a `full:` that differs from the gates job condition, and a gates job that ignores the plan (positive control)', () => {
-  for (const w of Object.keys(ACTION_WORKFLOWS)) {
-    const t = text(w);
-    assert.equal(fullProblem(w, parseYaml(t)), null, w);
-    // A wider `full:` (it claims the scope on a run whose gates job does not run).
-    const wider = t.replace(/^(\s+full: )(.*)$/m, "$1${{ true }}");
-    assert.match(fullProblem(w, parseYaml(wider)), /full: must equal the gates job's condition/, w);
-    // A gates job that no longer waits for the plan's `run`.
-    const free = t.replace("needs.plan.outputs.run == 'true' && ", '');
-    assert.match(fullProblem(w, parseYaml(free)) ?? '', /runs only when the plan says so|could not read/, w);
-  }
 });
 
 test('the producer checks see a missing call, an early call, another workflow or app, a lost flag and an old verdict line (positive control)', () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds paddock-setup.exe for an app and stages it where the app's installer include embeds it (family ADR 0053 S7):
-// `apps/<app>/app/src-tauri/windows/paddock-setup.exe`, beside the hooks that `File` it. Run by the release workflows before the
-// Windows bundle (app-release.yml `windows-pre-bundle`). The program carries the app's identifier, product, main binary, version and
+// `apps/<app>/app/src-tauri/windows/paddock-setup.exe`, beside the hooks that `File` it. A release runs it before the
+// Windows bundle. The program carries the app's identifier, product, main binary, version and
 // update key (`PADDOCK_SETUP_*`, read by `option_env!` in crates/paddock-setup); the key is the updater's public key
 // (TAURI_UPDATER_PUBKEY, which conformance C91 later compares with plugins.updater.pubkey). Without a key the program still
 // builds and refuses `apply-update` ("Updates are not available in this build").
@@ -28,7 +28,7 @@ import { isTagRun } from '../conformance/src/util/is-tag-run.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** The key without any whitespace (a secret pasted with a newline), as .gitea/actions/tauri-bundle/action.yml strips it. */
+/** The key without any whitespace (a secret pasted with a newline). */
 export function cleanKey(key) {
   return String(key ?? '').replace(/\s+/g, '');
 }
