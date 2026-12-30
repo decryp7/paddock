@@ -48,8 +48,10 @@ pub struct Tip {
 pub enum What {
     /// Had this work been done before the run began, in words that go on from "was": `building ...`.
     Before(Shown),
-    /// Had this machine taken one more job at a time.
+    /// Had this machine, which had room, taken one more job at a time.
     Place(Shown),
+    /// The same of a machine of which nobody knows whether it had room.
+    PlaceNotKnown(Shown),
 }
 
 /// How much, at least and at most.
@@ -143,15 +145,11 @@ pub(super) fn faster(jobs: &[schedule::Job], run: u64, spent: &[Spent], places: 
         *one_more.entry(machine.to_string()).or_default() += 1;
         let most = end(&one_more, &Change::default(), Waits::Replayed).map_or(0, |with| (replayed - with).max(0));
         // One more job at a time makes the others slower, and by how much nobody can say.
-        let found = tip(
-            What::Place(show(machine)),
-            of().map(|p| JobAt(p.job)).collect(),
-            Saving { least: 0, most },
-        );
+        let unread = of().find_map(|p| p.busy.as_ref().err());
+        let what = if unread.is_some() { What::PlaceNotKnown } else { What::Place }(show(machine));
+        let found = tip(what, of().map(|p| JobAt(p.job)).collect(), Saving { least: 0, most });
         tips.extend(found.map(|(most, tip)| {
-            let unread = of().find_map(|p| p.busy.as_ref().err());
-            let why = |why: &Shown| Err(["how busy the machine was then is not known: ".into(), why.clone()].into());
-            let saves = unread.map_or(tip.saves.clone(), why);
+            let saves = unread.map_or(tip.saves.clone(), |why| Err(why.clone()));
             (most, Tip { saves, ..tip })
         }));
     }

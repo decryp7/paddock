@@ -43,7 +43,7 @@ pub fn section(report: &Report) -> Html {
 }
 
 fn tips_of(report: &Report, advice: &Advice, tips: &[Tip]) -> Html {
-    let looked = format!("Looked at were {}.", of(advice.logs, "log", "logs"));
+    let looked = looked("Logs looked at", advice.logs);
     if tips.is_empty() {
         let nothing = "No build that could have been there before the run and no place on a machine would have saved a minute or more.";
         // says-none: the next sentence says how many logs were read for it
@@ -58,7 +58,7 @@ fn tips_of(report: &Report, advice: &Advice, tips: &[Tip]) -> Html {
         };
         let mut line: Html = match &t.what {
             What::Before(work) => [
-                words("Before the run begins: "),
+                words("This could have been done before the run began: "),
                 said(work),
                 words(". "),
                 who,
@@ -73,8 +73,17 @@ fn tips_of(report: &Report, advice: &Advice, tips: &[Tip]) -> Html {
                 words(" waited for a place there while the machine had room. "),
             ]
             .into(),
+            What::PlaceNotKnown(machine) => [
+                who,
+                words(" waited for a place on "),
+                said(machine),
+                words(". Whether it had room for one more job is "),
+            ]
+            .into(),
         };
         line.push(match &t.saves {
+            // Whether it is a tip at all is not known, and this is why
+            Err(why) if matches!(t.what, What::PlaceNotKnown(_)) => [not_known(why), words(".")].into(),
             Ok(s) => words(format!("The run would have ended {}.", s.words())),
             Err(why) => [words("How much it saves is "), not_known(why), words(".")].into(),
         });
@@ -94,10 +103,10 @@ fn again(advice: &Advice) -> Html {
         };
         return paragraph([words("Whether something was done more than once is "), not_known(&why)]);
     }
-    let looked = format!("Compared were {}.", of(advice.records, "record", "records"));
+    let looked = looked("Records compared", advice.records);
     if advice.again.is_empty() {
         // says-none: the next sentence says how many records were read for it
-        return paragraph(words(format!("Nothing. {looked}")));
+        return paragraph(words(format!("Nothing was found. {looked}")));
     }
     let mut out = list(advice.again.iter().take(MOST).map(|a| -> Html {
         let mut line: Html = [said(&a.what), words(", in ")].into();
@@ -110,6 +119,7 @@ fn again(advice: &Advice) -> Html {
             Ok(cost) => words(length(*cost)),
             Err(why) => not_known(why),
         });
+        line.push(words("."));
         line
     }));
     out.push(more(advice.again.len()));
@@ -124,11 +134,8 @@ fn more(all: usize) -> Html {
     }
 }
 
-fn of(share: Share, one: &str, many: &str) -> String {
-    match (share.read, share.of) {
-        (read, of) if read == of => format!("all {}", count(of, one, many)),
-        (read, of) => format!("{} of {}", number(read), count(of, one, many)),
-    }
+fn looked(at: &str, all: Share) -> String {
+    format!("{at}: {} of {}.", number(all.read), number(all.of))
 }
 
 #[cfg(test)]
@@ -179,24 +186,31 @@ mod tests {
     fn each_advice_says_what_who_and_how_much() {
         let expected = "To be faster next time\n\
             Each for itself, worked out from the times of this run.\n\
-            Before the run begins: building a 08324d2e91. 2 jobs did it or waited for it. The run would have ended 2.0 min to 4.0 min earlier.\n\
+            This could have been done before the run began: building a 08324d2e91. 2 jobs did it or waited for it. The run would have ended 2.0 min to 4.0 min earlier.\n\
             One more job at a time on mac: two waited for a place there while the machine had room. How much it saves is not known: no record.\n\
-            Looked at were 2 of 3 logs.\n\
+            Logs looked at: 2 of 3.\n\
             Done more than once\n\
             The same step or result, from the same input.\n\
-            Install, in one, two 2 times. Without the first time it took 34 s\n\
-            Compared were all 2 records.";
+            Install, in one, two 2 times. Without the first time it took 34 s.\n\
+            Records compared: 2 of 2.";
         assert_eq!(page(|_| ()), expected);
+    }
+
+    #[test]
+    fn a_machine_of_which_nobody_knows_whether_it_had_room_is_no_tip() {
+        let text = page(|a| a.faster.as_mut().unwrap().as_mut().unwrap()[1].what = What::PlaceNotKnown("mac".into()));
+        let expected = "two waited for a place on mac. Whether it had room for one more job is not known: no record.\n";
+        assert!(text.contains(expected) && !text.contains("One more job at a time"), "{text}");
     }
 
     #[test]
     fn nothing_found_says_what_was_looked_at_and_nothing_read_is_not_nothing_found() {
         let none = page(|a| (a.faster, a.again) = (Some(Ok(Vec::new())), Vec::new()));
         assert!(
-            none.contains("would have saved a minute or more. Looked at were 2 of 3 logs."),
+            none.contains("would have saved a minute or more. Logs looked at: 2 of 3."),
             "{none}"
         );
-        assert!(none.contains("Nothing. Compared were all 2 records."), "{none}");
+        assert!(none.contains("Nothing was found. Records compared: 2 of 2."), "{none}");
         for (of, why) in [
             (3, "none of the jobs' records could be read"),
             (0, "no job of this run kept a record"),

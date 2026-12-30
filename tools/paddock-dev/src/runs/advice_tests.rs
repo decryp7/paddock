@@ -117,10 +117,7 @@ fn one_more_place_is_advice_only_on_a_machine_that_had_room() {
     assert_eq!(asked(&jobs, &[], &place(Ok(ROOM))), [(big(), vec![3], Ok((0, 5)))]);
     assert_eq!(asked(&jobs, &[], &place(Ok(ROOM + 1))), []);
     let all = asked(&jobs, &[], &place(Err("no record".into())));
-    assert_eq!(
-        all,
-        [(big(), vec![3], Err("how busy the machine was then is not known: no record".into()))]
-    );
+    assert_eq!(all, [(What::PlaceNotKnown("big".into()), vec![3], Err("no record".into()))]);
     // Another run has the place then: one more place lets both in.
     let mut with_other = jobs.clone();
     with_other[2].run = 2;

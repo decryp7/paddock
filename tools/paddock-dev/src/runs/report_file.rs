@@ -334,7 +334,7 @@ object!(Tip {
     jobs = "jobs",
     saves = "savesMicros",
 });
-choice!(What {} { Before(Shown) = "before", Place(Shown) = "place" });
+choice!(What {} { Before(Shown) = "before", Place(Shown) = "place", PlaceNotKnown(Shown) = "placeNotKnown" });
 object!(Saving {
     least = "least",
     most = "most",

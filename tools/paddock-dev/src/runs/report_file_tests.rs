@@ -137,6 +137,7 @@ fn everything() -> Report {
         faster: Some(Ok(vec![
             tip(What::Before("building a".into()), Ok(Saving { least: 0, most: 5 })),
             tip(What::Place("box".into()), Err("no record".into())),
+            tip(What::PlaceNotKnown("box".into()), Err("no record".into())),
         ])),
         logs: Share { read: 1, of: 2 },
         again: vec![twice(Ok(3)), twice(Err("not told".into()))],
