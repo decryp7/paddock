@@ -334,3 +334,62 @@ fn the_parts_of_this_program_tell_their_news_themselves(cx: &mut TestAppContext)
     seen.page.click("health-repair-store");
     assert!(seen.page.shows("The repair did not begin: nothing repairs the log store from here"));
 }
+
+#[gpui::test]
+fn a_part_that_is_no_more_leaves_no_message(cx: &mut TestAppContext) {
+    let mut seen = Seen::new(cx);
+    seen.answers(Ok(store(1, ServiceState::Down)));
+    assert_eq!(seen.messages(), 1);
+    seen.hears(answer_of(2, vec![part("agent", "the agent", ServiceState::Ok)]));
+    assert!(!seen.page.shows("health-row-store"));
+    assert_eq!(seen.messages(), 0, "a message with Repair for a part that is not there");
+}
+
+#[gpui::test]
+fn repair_in_a_message_while_nothing_is_known_says_so(cx: &mut TestAppContext) {
+    let mut seen = Seen::new(cx);
+    seen.answers(Ok(store(1, ServiceState::Down)));
+    seen.main
+        .update(&mut seen.cx, |main, cx| main.health.update(cx, Health::begin_anew))
+        .unwrap();
+    seen.answers(Err("The agent does not answer."));
+    seen.page.click("Repair");
+    let begun = seen.agent.repairs.borrow().len();
+    assert!(
+        begun == 1 || seen.page.shows("This message is too old. Look at the program's health instead."),
+        "Repair does nothing and says nothing"
+    );
+}
+
+#[gpui::test]
+fn escape_after_a_repair_by_keyboard(cx: &mut TestAppContext) {
+    let mut seen = Seen::new(cx);
+    seen.answers(Ok(store(1, ServiceState::Down)));
+    let page = seen.page.clone();
+    page.click("health-status").press("tab enter");
+    let (_, tell) = seen.agent.repairs.borrow_mut().remove(0);
+    tell.send(Ok(store(2, ServiceState::Repairing))).unwrap();
+    seen.cx.run_until_parked();
+    assert!(page.shows("health-status-panel"), "precondition");
+    page.press("escape");
+    assert!(!page.shows("health-status-panel"), "Esc does nothing");
+    seen.hears(store(3, ServiceState::Ok));
+}
+
+#[gpui::test]
+fn a_late_answer_of_the_old_agent_counts_for_nothing(cx: &mut TestAppContext) {
+    let mut seen = Seen::new(cx);
+    seen.answers(Ok(store(8, ServiceState::Down)));
+    seen.page.click("health-repair-store");
+    seen.main
+        .update(&mut seen.cx, |main, cx| main.health.update(cx, Health::begin_anew))
+        .unwrap();
+    let (_, tell) = seen.agent.repairs.borrow_mut().remove(0);
+    tell.send(Ok(store(9, ServiceState::Repairing))).unwrap();
+    seen.cx.run_until_parked();
+    seen.answers(Ok(store(1, ServiceState::Ok)));
+    assert!(
+        seen.page.shows("Everything works. As of 28 Dec 2026, 08:00"),
+        "the new agent is not heard"
+    );
+}

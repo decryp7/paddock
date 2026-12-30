@@ -16,9 +16,10 @@ use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::text::t;
 use gpui::{App, Context, EntityId, SharedString, Task, WindowId};
-use known::{Cancel, Known};
+use jiff::Timestamp;
+use known::{Cancel, Key, Known, Lost};
 use paddock_jobs::{CancelReason, JobState};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -111,10 +112,14 @@ enum Answer {
 pub struct Jobs {
     owner: Rc<dyn Owner>,
     kinds: Vec<Kind>,
-    known: BTreeMap<JobId, Known>,
+    known: BTreeMap<Key, Known>,
+    /// The run of the owner that its news belong to.
+    run: i64,
+    /// The largest number heard of in this run. `None` until the owner gave its list.
+    newest: Option<JobId>,
     answer: Answer,
     /// What shows a job, or all of them (`None`), and in which window.
-    shown: HashMap<EntityId, (WindowId, Option<JobId>)>,
+    shown: HashMap<EntityId, (WindowId, Option<Key>)>,
     asking: Option<Task<()>>,
     ticking: Option<Task<()>>,
     hearing: Option<Task<()>>,
@@ -127,6 +132,8 @@ impl Jobs {
             owner: Rc::new(owner),
             kinds: kinds.into_iter().collect(),
             known: BTreeMap::new(),
+            run: Timestamp::now().as_microsecond(),
+            newest: None,
             answer: Answer::Waits,
             shown: HashMap::new(),
             asking: None,
@@ -155,6 +162,9 @@ impl Jobs {
         if !matches!(self.answer, Answer::There) {
             self.answer = Answer::Waits;
         }
+        // What is heard of a job from now on may be newer than the answer.
+        let at_work = self.known.iter().filter(|(key, k)| key.run == self.run && k.is_active());
+        let at_work: Vec<_> = at_work.map(|(key, k)| (*key, k.job.seq)).collect();
         let answer = self.owner.clone().jobs(cx);
         self.asking = Some(cx.spawn(async move |jobs, cx| {
             let answer = answer.await;
@@ -162,7 +172,16 @@ impl Jobs {
             let _ = jobs.update(cx, |jobs, cx| {
                 jobs.answer = match answer {
                     Ok(all) => {
+                        let there: HashSet<JobId> = all.iter().map(|job| job.id).collect();
                         jobs.take(all, false, cx);
+                        // Those that began before the program asked for the first time are no news.
+                        jobs.newest = jobs.newest.or(Some(JobId(0)));
+                        for (key, seq) in at_work.into_iter().filter(|(key, _)| !there.contains(&key.id)) {
+                            if jobs.known.get(&key).is_some_and(|k| k.is_active() && k.job.seq == seq) {
+                                jobs.lose(key, Lost::Forgotten, cx);
+                            }
+                        }
+                        jobs.tick(cx);
                         Answer::There
                     }
                     Err(why) => Answer::Missing(why),
@@ -173,9 +192,17 @@ impl Jobs {
         cx.notify();
     }
 
-    /// The owner began anew, such as an agent that was started again: its old jobs are gone, and its numbers begin at the start.
+    /// The owner began anew, such as an agent that was started again: its numbers begin at the start. What it was at work on
+    /// stopped with it, and nobody can say how far it came.
     pub fn begin_anew(&mut self, cx: &mut Context<Self>) {
-        self.known.clear();
+        let at_work: Vec<Key> = self.known.iter().filter(|(_, k)| k.is_active()).map(|(key, _)| *key).collect();
+        for key in at_work {
+            self.lose(key, Lost::BeganAnew, cx);
+        }
+        self.run = Timestamp::now().as_microsecond().max(self.run + 1);
+        // Everything that it did in this run is news, once it was known before.
+        self.newest = self.newest.map(|_| JobId(0));
+        self.tick(cx);
         self.answer = Answer::Waits;
         self.ask(cx);
     }
@@ -191,36 +218,54 @@ impl Jobs {
 
     fn take(&mut self, news: impl IntoIterator<Item = JobSnapshot>, live: bool, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
+        let before = self.newest;
         for job in news {
-            let id = job.id;
-            let is_new = match self.known.get_mut(&id) {
+            let key = Key { run: self.run, id: job.id };
+            // A list also holds what ended before the program asked for the first time, and what it has forgotten itself.
+            let is_news = live || self.known.contains_key(&key) || before.is_some_and(|before| job.id > before);
+            self.newest = self.newest.max(Some(job.id));
+            let is_new = match self.known.get_mut(&key) {
                 Some(known) => known.hear(job, now),
-                None => self.known.insert(id, Known::new(job, now)).is_none(),
+                None => self.known.insert(key, Known::new(job, now)).is_none(),
             };
-            if live && is_new && !self.is_seen(id, cx) {
-                self.tell_end(id, cx);
+            if is_news && is_new {
+                self.tell_end(key, cx);
             }
         }
-        let ended: Vec<JobId> = self.known.iter().filter(|(_, k)| !k.is_active()).map(|(id, _)| *id).collect();
-        for id in ended.iter().rev().skip(ENDED) {
-            self.known.remove(id);
+        let ended: Vec<Key> = self.known.iter().filter(|(_, k)| !k.is_active()).map(|(key, _)| *key).collect();
+        for key in ended.iter().rev().skip(ENDED) {
+            self.known.remove(key);
         }
         self.tick(cx);
         cx.notify();
     }
 
     /// Whether the person has this job before their eyes.
-    fn is_seen(&self, id: JobId, cx: &App) -> bool {
+    fn is_seen(&self, key: Key, cx: &App) -> bool {
         let Some(active) = cx.active_window() else { return false };
         let mut shown = self.shown.values();
-        shown.any(|(window, of)| *window == active.window_id() && of.is_none_or(|of| of == id))
+        shown.any(|(window, of)| *window == active.window_id() && of.is_none_or(|of| of == key))
     }
 
-    /// A message about a job that ended while nobody looked at it.
-    fn tell_end(&self, id: JobId, cx: &mut App) {
-        let Some(known) = self.known.get(&id) else { return };
+    /// Nobody will say any more how this job ended.
+    fn lose(&mut self, key: Key, lost: Lost, cx: &mut Context<Self>) {
+        if let Some(known) = self.known.get_mut(&key) {
+            known.lost = Some(lost);
+            self.tell_end(key, cx);
+        }
+    }
+
+    /// A message about a job that ended, unless the person has it before their eyes.
+    fn tell_end(&self, key: Key, cx: &mut App) {
+        let Some(known) = self.known.get(&key).filter(|_| !self.is_seen(key, cx)) else {
+            return;
+        };
         let title = &known.job.title;
         let (severity, text, more) = match &known.job.state {
+            _ if known.lost.is_some() => {
+                let why = known.lost.map(|lost| words::why(lost).into());
+                (NoticeSeverity::Warning, t("job-told-lost"), why)
+            }
             JobState::Done => (NoticeSeverity::Success, t("job-told-done"), known.job.subject.clone()),
             JobState::Failed { message, .. } => (NoticeSeverity::Error, t("job-told-failed"), Some(message.clone())),
             JobState::Cancelled {
@@ -234,7 +279,7 @@ impl Jobs {
             | JobState::Running { .. } => return,
         };
         let title = text.replace("{title}", title);
-        let new = NewNotice::new(format!("job:{}", id.0), "jobs", severity, title, NoticeScope::App);
+        let new = NewNotice::new(format!("job:{}:{}", key.run, key.id.0), "jobs", severity, title, NoticeScope::App);
         notices::post(new.body(more.unwrap_or_default()), cx);
     }
 
@@ -256,7 +301,8 @@ impl Jobs {
 
     /// Tells a job to stop. It says itself when it did.
     pub fn cancel(&mut self, id: JobId, cx: &mut Context<Self>) {
-        let Some(known) = self.known.get_mut(&id).filter(|k| k.is_active() && k.cancel != Cancel::Asked) else {
+        let key = Key { run: self.run, id };
+        let Some(known) = self.known.get_mut(&key).filter(|k| k.is_active() && k.cancel != Cancel::Asked) else {
             return;
         };
         known.cancel = Cancel::Asked;
@@ -266,7 +312,7 @@ impl Jobs {
             if let Err(why) = told.await {
                 // The program ends, or somebody dropped the jobs.
                 let _ = jobs.update(cx, |jobs, cx| {
-                    if let Some(known) = jobs.known.get_mut(&id) {
+                    if let Some(known) = jobs.known.get_mut(&key) {
                         known.cancel = Cancel::Refused(why);
                         cx.notify();
                     }
@@ -281,8 +327,8 @@ impl Jobs {
     }
 
     /// The jobs that run, the oldest first, then those that ended, the newest first.
-    fn in_order(&self) -> Vec<&Known> {
-        let (mut all, ended): (Vec<&Known>, Vec<&Known>) = self.known.values().partition(|k| k.is_active());
+    fn in_order(&self) -> Vec<(&Key, &Known)> {
+        let (mut all, ended): (Vec<_>, Vec<_>) = self.known.iter().partition(|(_, k)| k.is_active());
         all.extend(ended.into_iter().rev());
         all
     }

@@ -52,7 +52,9 @@ fn row<V: 'static>(
     if let Some(action) = all.repairs(service) {
         let (health, id) = (health.clone(), id.clone());
         let button = Button::new(name("repair"), Kind::Ordinary, words::repair(action, &service.label));
-        buttons.push(button.on_click(move |_, _, cx| health.update(cx, |health, cx| health.repair(&id, cx))));
+        buttons.push(button.on_click(move |_, _, cx| {
+            health.update(cx, |health, cx| health.repair(&id, cx));
+        }));
     }
     if let (Some(cap), Some(raise)) = (cause.and_then(|c| c.raise_cap.clone()), all.program.raise.clone()) {
         let button = Button::new(name("raise"), Kind::Ordinary, t("health-raise"));

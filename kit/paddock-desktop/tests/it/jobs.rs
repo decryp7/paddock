@@ -412,7 +412,9 @@ fn an_agent_that_began_anew_has_other_jobs(cx: &mut TestAppContext) {
     );
     // Its numbers begin at the start, so this is older news of the same job without that.
     seen.jobs(Jobs::begin_anew);
-    assert!(!seen.page.shows("job-row-1"));
+    assert!(!seen.page.shows("job-row-1") && !seen.page.shows("job-cancel-1"));
+    let why = "The part of the program that did this work was started again meanwhile.";
+    assert!(seen.page.shows(&format!("{why} It was last seen at: Copying, 0 of 4.")));
     let news = told("Copy reports", |_| {}).remove(0);
     assert!(matches!(news.state, JobState::Queued));
     agent.lists(Ok(vec![news]), &seen);
@@ -453,4 +455,127 @@ fn a_job_that_ended_before_the_list_came_is_no_news(cx: &mut TestAppContext) {
     // The same news once more, and late.
     seen.jobs(|jobs, cx| jobs.hear([end], cx));
     assert!(!seen.page.shows("Copy recordings: done"));
+}
+
+#[gpui::test]
+fn two_jobs_with_one_number_are_two_messages(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let owner = agent.clone();
+    let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx));
+    agent.lists(Ok(vec![]), &seen);
+    let news = told("Copy recordings", |job| drop(job.run(|_| Ok(()))));
+    seen.jobs(|jobs, cx| jobs.hear(news, cx));
+    assert!(seen.page.shows("Copy recordings: done"), "precondition");
+    seen.jobs(Jobs::begin_anew);
+    agent.lists(Ok(vec![]), &seen);
+    let news = told("Copy reports", |job| drop(job.run(|_| Ok(()))));
+    seen.jobs(|jobs, cx| jobs.hear(news, cx));
+    assert!(seen.page.shows("Copy reports: done"), "precondition 2");
+    assert!(seen.page.shows("Copy recordings: done"), "the first message is gone");
+}
+
+#[gpui::test]
+fn escape_after_the_button_in_the_panel_is_gone(cx: &mut TestAppContext) {
+    let app = Here::new(cx);
+    let page = &app.seen.page;
+    let job = app.begin("Copy recordings");
+    app.told();
+    page.click("jobs-status").press("tab enter");
+    assert!(job.check().is_err(), "precondition, Cancel by the keyboard");
+    drop(job.run(|job| job.check()));
+    app.told();
+    assert!(!page.shows("job-cancel-1") && page.shows("jobs-status-panel"), "precondition");
+    page.press("escape");
+    assert!(!page.shows("jobs-status-panel"), "Esc does nothing");
+}
+
+#[gpui::test]
+fn the_panel_closes_when_the_keyboard_leaves_it(cx: &mut TestAppContext) {
+    let app = Here::new(cx);
+    let page = &app.seen.page;
+    page.click("jobs-status").press("tab tab tab tab escape");
+    assert!(!page.shows("jobs-status-panel"), "Tab left the open panel, Esc does nothing");
+}
+
+#[gpui::test]
+fn a_job_that_its_owner_no_longer_knows_has_an_end_that_is_not_known(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let owner = agent.clone();
+    let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx));
+    let mut at_work = told("Copy recordings", |_| {});
+    at_work.truncate(2);
+    agent.lists(Ok(at_work), &seen);
+    let page = seen.page.clone();
+    // The agent went away for a while. Meanwhile the job ended, and the agent forgot it.
+    seen.jobs(Jobs::ask);
+    agent.lists(Err("The agent does not answer."), &seen);
+    page.click("jobs-status");
+    assert!(page.shows("job-cancel-1"), "no answer ends nothing");
+    page.press("escape");
+    seen.jobs(Jobs::ask);
+    agent.lists(Ok(vec![]), &seen);
+    assert!(page.shows("Copy recordings: it is not known how it ended"));
+    page.click("jobs-status");
+    let why = "The part of the program that did this work answers, and doesn't know the job any more.";
+    assert!(page.shows("Not known how it ended") && page.shows(why) && !page.shows("job-cancel-1"));
+    // It is heard of after all.
+    let end = told("Copy recordings", |job| drop(job.run(|_| Ok(())))).pop().unwrap();
+    seen.jobs(|jobs, cx| jobs.hear([end], cx));
+    assert!(page.shows("job-row-1") && !page.shows("Not known how it ended"));
+}
+
+#[gpui::test]
+fn a_list_ends_no_job_that_was_heard_of_after_it_was_asked_for(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let owner = agent.clone();
+    let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx)).with_list();
+    let news = told("Copy recordings", |_| {});
+    let (begins, goes_on) = (news[0].clone(), news[1].clone());
+    let other = JobSnapshot {
+        id: JobId(2),
+        ..begins.clone()
+    };
+    seen.jobs(|jobs, cx| jobs.hear([begins], cx));
+    agent.lists(Err("The agent does not answer."), &seen);
+    seen.jobs(Jobs::ask);
+    seen.jobs(|jobs, cx| jobs.hear([goes_on, other], cx));
+    agent.lists.borrow_mut().drain(1..);
+    agent.lists(Ok(vec![]), &seen);
+    assert!(seen.page.shows("job-cancel-1") && seen.page.shows("job-cancel-2"));
+}
+
+#[gpui::test]
+fn an_end_while_the_owner_was_away_is_told(cx: &mut TestAppContext) {
+    let agent = Agent::default();
+    let owner = agent.clone();
+    let mut seen = Seen::new(cx, move |cx| Jobs::new(owner, [], cx));
+    let mut all = told("Copy recordings", |job| {
+        drop(job.run(|_| Err::<(), _>(JobError::Failed("The disk is full.".into()))))
+    });
+    let end = all.pop().unwrap();
+    agent.lists(Ok(all), &seen);
+    seen.jobs(Jobs::ask);
+    agent.lists(Err("The agent does not answer."), &seen);
+    // One that nobody had heard of began and ended meanwhile too.
+    let mut other = told("Copy reports", |job| drop(job.run(|_| Ok(())))).pop().unwrap();
+    other.id = JobId(2);
+    seen.jobs(Jobs::ask);
+    agent.lists(Ok(vec![end.clone(), other.clone()]), &seen);
+    assert!(seen.page.shows("Copy recordings failed") && seen.page.shows("Copy reports: done"));
+    // Once: the next list holds them still.
+    seen.jobs(Jobs::ask);
+    agent.lists(Ok(vec![end, other]), &seen);
+    assert!(
+        seen.page.shows("Copy recordings failed") && seen.page.shows("Copy reports: done"),
+        "not (×2)"
+    );
+    // The agent began anew in the middle of a job. What it does then is news from its first list on.
+    let mut runs = told("Copy notes", |_| {}).pop().unwrap();
+    runs.id = JobId(3);
+    seen.jobs(|jobs, cx| jobs.hear([runs], cx));
+    seen.jobs(Jobs::begin_anew);
+    assert!(seen.page.shows("Copy notes: it is not known how it ended"));
+    let done = told("Copy music", |job| drop(job.run(|_| Ok(())))).pop().unwrap();
+    agent.lists(Ok(vec![done]), &seen);
+    assert!(seen.page.shows("Copy music: done"));
 }

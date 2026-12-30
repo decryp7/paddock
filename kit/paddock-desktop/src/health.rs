@@ -17,7 +17,7 @@ use gpui::text::t;
 use gpui::{App, Context, Entity, SharedString, Task};
 use jiff::Timestamp;
 use paddock_health::notify::health::{HealthNotice, for_change};
-use paddock_health::{Change, Clock, RaiseCap, SystemClock};
+use paddock_health::{Change, Clock, RaiseCap, SystemClock, cause_key};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -87,6 +87,10 @@ pub struct Health {
     program: Program,
     /// The newest answer, and when it came.
     known: Option<(Snapshot, Option<Timestamp>)>,
+    /// The parts of the newest answer, also after the owner began anew.
+    parts: Vec<String>,
+    /// How often the owner began anew: what was asked for before says nothing any more.
+    begun: u32,
     /// Why the last question had no answer.
     missing: Option<SharedString>,
     /// The repairs that didn't begin, and why.
@@ -102,6 +106,8 @@ impl Health {
             owner: Rc::new(owner),
             program,
             known: None,
+            parts: Vec::new(),
+            begun: 0,
             missing: None,
             refused: HashMap::new(),
             asking: None,
@@ -145,6 +151,7 @@ impl Health {
     /// The owner began anew, such as an agent that was started again: it counts its news from the start.
     pub fn begin_anew(&mut self, cx: &mut Context<Self>) {
         self.known = None;
+        self.begun += 1;
         self.ask(cx);
     }
 
@@ -171,14 +178,19 @@ impl Health {
                 }
             }
         }
+        let parts: Vec<String> = snapshot.services.iter().map(|s| s.service.clone()).collect();
+        for gone in self.parts.iter().filter(|part| !parts.contains(part)) {
+            notices::resolve(&cause_key(gone), cx);
+        }
+        self.parts = parts;
         self.known = Some((snapshot, Timestamp::try_from(self.program.clock.wall()).ok()));
         cx.notify();
     }
 
-    /// Does what brings a part back.
-    pub fn repair(&mut self, service: &str, cx: &mut Context<Self>) {
+    /// Does what brings a part back. False when nothing was begun, because nobody knows the part now or the program has no such settings.
+    pub fn repair(&mut self, service: &str, cx: &mut Context<Self>) -> bool {
         let Some(part) = self.known.as_ref().and_then(|(known, _)| known.service(service)) else {
-            return;
+            return false;
         };
         if part.repair == Some(RepairAction::OpenSettings) {
             let section = part
@@ -187,18 +199,21 @@ impl Health {
                 .and_then(|c| c.settings.as_deref())
                 .unwrap_or_default()
                 .to_owned();
-            if let Some(show) = self.program.settings.clone() {
+            let show = self.program.settings.clone();
+            if let Some(show) = &show {
                 show(&section, cx);
             }
-            return;
+            return show.is_some();
         }
         self.refused.remove(service);
+        let run = self.begun;
         let (begun, service) = (self.owner.clone().repair(service, cx), service.to_owned());
         cx.spawn(async move |health, cx| {
             let begun = begun.await;
             // The program ends, or somebody dropped it.
             let _ = health.update(cx, |health, cx| {
                 match begun {
+                    _ if health.begun != run => {}
                     Ok(snapshot) => health.hear(snapshot, cx),
                     Err(why) => drop(health.refused.insert(service, why)),
                 }
@@ -207,6 +222,7 @@ impl Health {
         })
         .detach();
         cx.notify();
+        true
     }
 
     /// Whether the button of a part does something here.
@@ -236,7 +252,7 @@ pub fn actions(health: &Entity<Health>) -> [Action; 2] {
             let service = text(action, "service").ok_or_else(|| t("health-old-message"))?;
             // Whoever dropped it repairs nothing any more.
             let begun = repairs.update(cx, |health, cx| health.repair(&service, cx));
-            begun.map_err(|_| t("health-old-message"))
+            begun.is_ok_and(|begun| begun).then_some(()).ok_or_else(|| t("health-old-message"))
         }),
         Action::new(NoticeAction::OPEN_SETTINGS, t("health-settings"), move |action, cx| {
             let section = text(action, "section").unwrap_or_default();

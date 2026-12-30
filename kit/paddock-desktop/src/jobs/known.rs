@@ -1,8 +1,16 @@
 //! What the window knows of one job. Progress never goes backwards, whatever comes in.
 
 use gpui::SharedString;
-use paddock_jobs::{JobSnapshot, JobState, PhaseProgress};
+use paddock_jobs::{JobId, JobSnapshot, JobState, PhaseProgress};
 use std::time::{Duration, Instant};
+
+/// One job. The numbers of an owner begin at the start in each of its runs, so a number alone names no job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) struct Key {
+    /// When this program began to hear of the run, in microseconds: later ones are larger, over a restart of this program too.
+    pub run: i64,
+    pub id: JobId,
+}
 
 /// Whether the person wants the job to stop.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +31,17 @@ pub(super) struct Known {
     /// The part of the phase that is done, once it was known.
     pub part: Option<f32>,
     pub cancel: Cancel,
+    /// Why nobody can say how it ended.
+    pub lost: Option<Lost>,
+}
+
+/// Why the end of a job is not known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lost {
+    /// Its owner answers and doesn't know it any more.
+    Forgotten,
+    /// Its owner began anew.
+    BeganAnew,
 }
 
 fn phase(job: &JobSnapshot) -> Option<&PhaseProgress> {
@@ -40,6 +59,7 @@ impl Known {
             part: last.as_ref().and_then(part),
             last,
             cancel: Cancel::No,
+            lost: None,
             job,
         }
     }
@@ -63,16 +83,17 @@ impl Known {
         }
         self.job = job;
         self.heard = now;
+        self.lost = None;
         true
     }
 
     pub fn is_running(&self) -> bool {
-        matches!(self.job.state, JobState::Running { .. })
+        self.lost.is_none() && matches!(self.job.state, JobState::Running { .. })
     }
 
     /// Running, or waiting for its turn.
     pub fn is_active(&self) -> bool {
-        !self.job.state.is_terminal()
+        self.lost.is_none() && !self.job.state.is_terminal()
     }
 
     /// How long it has been at work.

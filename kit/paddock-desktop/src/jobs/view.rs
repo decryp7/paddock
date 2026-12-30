@@ -1,6 +1,6 @@
 //! What is drawn of the jobs.
 
-use super::known::{Cancel, Known};
+use super::known::{Cancel, Key, Known};
 use super::words::{self, Tone};
 use super::{Answer, Jobs};
 use crate::above::{self, Above};
@@ -24,15 +24,16 @@ fn face(tone: Tone, theme: &Theme) -> (IconName, Hsla) {
         Tone::Quiet => (IconName::TriangleAlert, c.warning),
         Tone::Done => (IconName::CircleCheck, c.success),
         Tone::Failed => (IconName::CircleX, c.danger),
+        Tone::Unknown => (IconName::Info, c.warning),
         Tone::Stopped => (IconName::Ban, c.text_muted),
     }
 }
 
 /// One job, for a list or a page.
-fn row(jobs: &Entity<Jobs>, known: &Known, cx: &App) -> AnyElement {
+fn row(jobs: &Entity<Jobs>, key: Key, known: &Known, cx: &App) -> AnyElement {
     let theme = *Theme::get(cx);
     let (c, space, text) = (theme.colors, theme.space, theme.text);
-    let (id, job) = (known.job.id, &known.job);
+    let job = &known.job;
     let kind = jobs.read(cx).kind(job);
     let said = words::say(
         known,
@@ -40,7 +41,13 @@ fn row(jobs: &Entity<Jobs>, known: &Known, cx: &App) -> AnyElement {
         cx.background_executor().now(),
         Region::get(cx),
     );
-    let name = |part: &str| SharedString::from(format!("job-{part}-{}", id.0));
+    let earlier = key.run != jobs.read(cx).run;
+    let name = |part: &str| {
+        SharedString::from(match earlier {
+            false => format!("job-{part}-{}", key.id.0),
+            true => format!("job-{part}-{}-{}", key.run, key.id.0),
+        })
+    };
     let (icon, color) = face(said.tone, &theme);
     let again = kind
         .and_then(|k| k.again.clone())
@@ -50,7 +57,7 @@ fn row(jobs: &Entity<Jobs>, known: &Known, cx: &App) -> AnyElement {
         let asked = known.cancel == Cancel::Asked;
         // It is no button for the main action, but nobody should have to look for it.
         let cancel = Button::new(name("cancel"), Kind::Ordinary, t("job-cancel")).off(asked);
-        Some(cancel.on_click(move |_, _, cx| jobs.update(cx, |jobs, cx| jobs.cancel(id, cx))))
+        Some(cancel.on_click(move |_, _, cx| jobs.update(cx, |jobs, cx| jobs.cancel(key.id, cx))))
     } else {
         again.map(|again| {
             let job = job.clone();
@@ -89,7 +96,7 @@ fn row(jobs: &Entity<Jobs>, known: &Known, cx: &App) -> AnyElement {
                 .debug_selector(move || selector)
                 .text_size(text.label.size)
                 .text_color(match said.tone {
-                    Tone::Quiet | Tone::Failed => color,
+                    Tone::Quiet | Tone::Failed | Tone::Unknown => color,
                     _ => c.text_muted,
                 })
                 .child(more)
@@ -159,9 +166,9 @@ fn instead(jobs: &Entity<Jobs>, cx: &App) -> Option<AnyElement> {
 fn all(jobs: &Entity<Jobs>, cx: &App) -> Div {
     let theme = Theme::get(cx);
     let known = jobs.read(cx).in_order();
-    let rows = known.into_iter().enumerate().map(|(place, known)| {
+    let rows = known.into_iter().enumerate().map(|(place, (key, known))| {
         let line = div().when(place > 0, |d| d.border_t_1().border_color(theme.colors.hairline));
-        line.child(row(jobs, known, cx))
+        line.child(row(jobs, *key, known, cx))
     });
     let list = div().id("jobs");
     div()
@@ -184,7 +191,7 @@ fn follow<V: 'static>(jobs: &Entity<Jobs>, cx: &mut Context<V>) {
 }
 
 /// Notes what this view shows: nobody needs a message about a job that they look at.
-fn note<V: 'static>(jobs: &Entity<Jobs>, of: Option<JobId>, window: &Window, cx: &mut Context<V>) {
+fn note<V: 'static>(jobs: &Entity<Jobs>, of: Option<Key>, window: &Window, cx: &mut Context<V>) {
     let (view, window) = (cx.entity_id(), window.window_handle().window_id());
     jobs.update(cx, |jobs, _| jobs.shown.insert(view, (window, of)));
 }
@@ -216,21 +223,26 @@ impl Render for List {
 /// One job, in the page that began it. Drop it when the person leaves the page: the job goes on, and a message says when it ended.
 pub struct One {
     jobs: Entity<Jobs>,
-    id: JobId,
+    key: Key,
 }
 
 impl One {
     /// The job with this number. While nothing is known of it, this shows nothing.
     pub fn new(jobs: &Entity<Jobs>, id: JobId, cx: &mut Context<Self>) -> Self {
         follow(jobs, cx);
-        Self { jobs: jobs.clone(), id }
+        let run = jobs.read(cx).run;
+        Self {
+            jobs: jobs.clone(),
+            key: Key { run, id },
+        }
     }
 }
 
 impl Render for One {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        note(&self.jobs, Some(self.id), window, cx);
-        div().children(self.jobs.read(cx).known.get(&self.id).map(|known| row(&self.jobs, known, cx)))
+        note(&self.jobs, Some(self.key), window, cx);
+        let known = self.jobs.read(cx).known.get(&self.key);
+        div().children(known.map(|known| row(&self.jobs, self.key, known, cx)))
     }
 }
 

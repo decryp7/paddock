@@ -1,6 +1,6 @@
 //! What is said of a job.
 
-use super::known::{Cancel, Known};
+use super::known::{Cancel, Known, Lost};
 use gpui::SharedString;
 use gpui::number::{Region, Thousand};
 use gpui::text::t;
@@ -20,6 +20,8 @@ pub(super) enum Tone {
     Done,
     Failed,
     Stopped,
+    /// Nobody can say how it ended.
+    Unknown,
 }
 
 /// Everything that is said of a job.
@@ -71,6 +73,14 @@ fn place(phase: &PhaseProgress, region: &Region) -> String {
     }
 }
 
+/// Why nobody can say how a job ended.
+pub(super) fn why(lost: Lost) -> SharedString {
+    match lost {
+        Lost::Forgotten => t("job-lost-forgotten"),
+        Lost::BeganAnew => t("job-lost-anew"),
+    }
+}
+
 /// What the person is told of a job at `now`. `left` says what stays of one of its kind that was stopped.
 pub(super) fn say(known: &Known, left: Option<&SharedString>, now: Instant, region: &Region) -> Said {
     let mut said = Said {
@@ -81,7 +91,15 @@ pub(super) fn say(known: &Known, left: Option<&SharedString>, now: Instant, regi
         more: None,
     };
     let last = known.last.as_ref();
-    let came = last.map(|p| t("job-stopped-at").replace("{place}", &place(p, region)));
+    let came = |text: SharedString| last.map(|p| text.replace("{place}", &place(p, region)));
+    if let Some(lost) = known.lost {
+        said.tone = Tone::Unknown;
+        said.phase = t("job-lost");
+        let more = [Some(why(lost).to_string()), came(t("job-last-seen-at"))];
+        said.more = Some(more.into_iter().flatten().collect::<Vec<_>>().join(" ").into());
+        return said;
+    }
+    let came = came(t("job-stopped-at"));
     match &known.job.state {
         JobState::Queued => {
             said.tone = Tone::Waits;
@@ -271,6 +289,27 @@ mod tests {
             limit: None,
         };
         assert_eq!(end(failed), (Tone::Failed, "Failed".into(), format!("The disk is full. {stopped}")));
+    }
+
+    #[test]
+    fn an_end_that_nobody_knows_says_why() {
+        let now = Instant::now();
+        let mut known = Known::new(job(1, at(Phase::items("copy", "Copying", 40), 12)), now);
+        known.cancel = Cancel::Asked;
+        known.lost = Some(Lost::Forgotten);
+        let of = |known: &Known| say(known, None, now, &Region::new("en-GB").unwrap());
+        let s = of(&known);
+        assert_eq!(
+            (s.tone, s.phase.as_ref(), s.far.as_str(), s.part),
+            (Tone::Unknown, "Not known how it ended", "", None)
+        );
+        assert_eq!(
+            s.more.unwrap(),
+            "The part of the program that did this work answers, and doesn't know the job any more. It was last seen at: Copying, 12 of 40."
+        );
+        // It is heard of after all.
+        assert!(known.hear(job(2, JobState::Done), now));
+        assert_eq!(of(&known).tone, Tone::Done);
     }
 
     #[test]
