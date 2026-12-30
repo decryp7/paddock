@@ -39,9 +39,11 @@ fn plan() -> serde_json::Value {
 
 fn facts() -> Facts {
     Facts {
-        conformance: Some(Ok(["conformance/bin/paddock-conformance.mjs", "--app", "paddock", "--only", "C06"]
-            .map(String::from)
-            .to_vec())),
+        conformance: Some(Ok(Some(
+            ["conformance/bin/paddock-conformance.mjs", "--app", "paddock", "--only", "C06"]
+                .map(String::from)
+                .to_vec(),
+        ))),
         conformance_env: None,
         windows_clippy: BTreeSet::from(["apps/dyno".to_string(), "apps/pitwall".to_string()]),
         landing: false,

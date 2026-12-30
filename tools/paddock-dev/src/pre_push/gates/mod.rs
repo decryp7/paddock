@@ -171,8 +171,9 @@ pub enum Planned {
 /// What the plan alone cannot say; read from the repository once by the caller.
 #[derive(Debug, Clone)]
 pub struct Facts {
-    /// The conformance command's arguments after `node`, read from conformance/paddock.ci.json, or why that failed.
-    pub conformance: Option<Result<Vec<String>, String>>,
+    /// The conformance command's arguments after `node`, read from conformance/paddock.ci.json (`None`: every check runs in the Rust host), or
+    /// why that failed.
+    pub conformance: Option<Result<Option<Vec<String>>, String>>,
     /// Why conformance's npm dependencies are not installed (the environment is not ready), or None when they are.
     pub conformance_env: Option<String>,
     /// Workspace folders whose CI lints Windows too (`apps/<app>`, from `windowsClippy`); `crates` always does.

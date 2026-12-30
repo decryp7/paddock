@@ -81,9 +81,9 @@ fn everything_green_exits_zero_and_cheap_gates_start_first() {
 fn the_conformance_gate_runs_the_contracts_list_and_a_broken_contract_is_broken_never_a_pass() {
     // The real tree: the arguments the gate runs are the contract's (the one copy CI's `./dev ci run conformance paddock` runs).
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let args = crate::ci_run::contract::conformance_args_at(&root).unwrap();
+    let args = crate::ci_run::contract::conformance_args_at(&root).unwrap().unwrap_or_default();
     let f = Facts {
-        conformance: Some(Ok(args.clone())),
+        conformance: Some(Ok(Some(args.clone()))),
         ..facts()
     };
     let planned = plan_gates(&plan(), &change(&["crates/a.rs"]), &f);

@@ -733,8 +733,9 @@ fn command_in(
     let mut facts = read_facts(&work, &plan, &env, given.unwrap_or(&real));
     facts.inactive = inactive_apps(&work, &graph.apps, args.all_apps);
     notes.extend(inactive_note(&facts.inactive, args.all_apps, &graph.configs));
-    // A dry run lists and runs nothing, so it needs no install; a real run in a throw-away tree on Windows has no node_modules.
-    facts.conformance_env = if args.dry_run {
+    // A dry run lists and runs nothing, so it needs no install, and neither does a tree whose checks all run in the Rust host; a real run in
+    // a throw-away tree on Windows has no node_modules.
+    facts.conformance_env = if args.dry_run || matches!(facts.conformance, Some(Ok(None))) {
         None
     } else {
         node_env_problem(stacks::this_os() == stacks::Os::Windows && work != root, &|p| {
@@ -2077,7 +2078,8 @@ fn app_contract(root: &Path, app: &str) -> Result<Option<Value>, String> {
 
 /// What the repository says that the plan does not: the conformance contract's check list, the apps that lint Windows, the CI image.
 fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn exec::Exec) -> Facts {
-    let ci = crate::ci_run::contract::conformance_args_at(root);
+    // Read for the Rust host too, so that a broken list of either stops the row.
+    let ci = crate::ci_run::contract::conformance_rust_args_at(root).and_then(|_| crate::ci_run::contract::conformance_args_at(root));
     let mut windows = std::collections::BTreeSet::new();
     let mut nextest_config = std::collections::BTreeMap::new();
     for ws in gates::workspaces(plan) {

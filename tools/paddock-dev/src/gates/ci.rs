@@ -1170,13 +1170,14 @@ impl Walker<'_> {
                     if project == "conformance"
                         && let Some(c) = contract
                     {
-                        let js = crate::ci_run::contract::conformance_args(c).map(|a| a[1..].join(" "));
-                        let rust = crate::ci_run::contract::conformance_rust_args(c).map(|a| a.join(" "));
+                        let js = crate::ci_run::contract::conformance_args(c).map(|a| a.map(|a| a[1..].join(" ")));
+                        let rust = crate::ci_run::contract::conformance_rust_args(c).map(|a| Some(a.join(" ")));
                         for (name, args) in [(PADDOCK_CONFORMANCE_ARGS.name, js), (PADDOCK_CONFORMANCE_RUST_ARGS.name, rust)] {
                             match args {
-                                Ok(args) => {
+                                Ok(Some(args)) => {
                                     env.insert(name.into(), args);
                                 }
+                                Ok(None) => {}
                                 Err(why) => self.problems.push((origin.clone(), format!("{name} is not known: {why}"))),
                             }
                         }

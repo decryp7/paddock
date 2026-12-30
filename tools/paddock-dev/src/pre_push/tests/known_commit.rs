@@ -779,6 +779,39 @@ fn the_node_install_is_stale_when_a_version_differs_missing_or_unreadable_and_re
     );
 }
 
+/// Whether npm's packages are installed is asked only while a check runs in the JavaScript host. Nothing is installed in this repository.
+#[test]
+fn the_conformance_row_asks_for_the_npm_install_only_while_a_check_needs_node() {
+    let (_d, r, _, _) = repo();
+    let l = fake(None, Err("no run"));
+    let a = PrePushArgs {
+        root: Some(r.clone()),
+        only: vec!["conformance".into()],
+        ..args()
+    };
+    std::fs::create_dir(r.join("conformance")).unwrap();
+    for (only, verdict) in [("", "passed"), (r#""C23""#, "not measured")] {
+        let text = format!(r#"{{"conformance": {{"app": "p", "root": ".", "only": [{only}], "strict": [], "rust": ["C39"]}}}}"#);
+        std::fs::write(r.join("conformance/paddock.ci.json"), text).unwrap();
+        git_text(&r, &["add", "conformance"]).unwrap();
+        git_text(&r, &["commit", "-q", "-m", "contract"]).unwrap();
+        let head = git_text(&r, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let rep = command_in(
+            &a,
+            &r,
+            &push_line(&head),
+            &l,
+            crate::local_sccache::Lazy::off(),
+            Some(&standin_dev()),
+        )
+        .unwrap();
+        let rows = rep.data["gates"].as_array().expect("the rows of the run");
+        let row = rows.iter().find(|g| g["id"] == "conformance").expect("the row");
+        assert_eq!(row["verdict"], verdict, "only=[{only}]: {}", rep.text);
+        assert_eq!(rep.text.contains("nothing is installed here"), !only.is_empty(), "{}", rep.text);
+    }
+}
+
 /// `./dev land`'s slim push check (`--set land`) leaves a pass record scoped to its row set. The developer-push hook of the same
 /// commit reuses it (the rows are the same: both leave exactly the slow rows to CI), but it is no full-set pass for anything else
 /// (ER-33), and a full-set record still stands for the developer push.
