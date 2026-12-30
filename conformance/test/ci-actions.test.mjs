@@ -934,19 +934,15 @@ test('a manual ci.yml run can ask for WebKit (workflow_dispatch input), compared
   const dispatch = /^  workflow_dispatch:\n((?:    .*\n|\n)+)/m.exec(ci)?.[1] ?? '';
   assert.match(dispatch, /^      webkit:\n(?:        .*\n)*?        type: boolean\n        default: false/m, 'workflow_dispatch has a webkit input');
   assert.match(ci, /PLAN_WEBKIT: \$\{\{ \(inputs\.webkit == true \|\| inputs\.webkit == 'true'\) && '1' \|\| '' \}\}/, 'the plan job turns the input into the WebKit leg');
-  assert.match(ci, /name: app-\$\{\{ matrix\.app \}\}\$\{\{ matrix\.e2e_leg != '' && format\('-\{0\}', matrix\.e2e_leg\) \|\| '' \}\}/, 'parallel legs of one app never share an Angular cache');
   // That a release workflow's gates job asks for no WebKit on a manual dispatch (decision 382) is `contracts.rs`'s test, which reads the YAML through its parser.
 });
 
-test('the node-caches action keys npm by OS, Node and the lockfile and Angular by the lockfile and the sources, each cache pinned and summarised', () => {
+test('the node-caches action keys npm by OS, Node and the lockfile, the cache pinned and summarised', () => {
   const action = read(join(ACTIONS, 'node-caches', 'action.yml'));
   assert.match(action, /key: npm-v1-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-node-\$\{\{ steps\.node\.outputs\.version \}\}-\$\{\{ hashFiles\('package-lock\.json'\) \}\}\n\s+restore-keys:/, 'npm may fall back to an older cache');
-  const ng = (/id: angular-cache[\s\S]*?(?=\n    - name:)/.exec(action)?.[0] ?? '').replace(/^\s*#.*$/gm, '');
-  assert.match(ng, /hashFiles\('package-lock\.json'\)[\s\S]*hashFiles\(format\('\{0\}\/projects\/\*\*'/, 'the Angular key holds the lockfile and the sources');
-  assert.match(ng, /restore-keys: \|\n\s+ng-v1-[^\n]*hashFiles\('package-lock\.json'\) \}\}-(?:\n|$)/, 'the Angular cache is content-addressed: an entry of the same lockfile may be restored partly, one of another lockfile never');
   assert.doesNotMatch(action.replace(/^(\s*#.*|description:.*)$/gm, ''), /\/sccache/, 'no use of the shared mount');
   // The one reader writes the summary's line, for a cache that was asked and for one that was not (ER-33).
-  assert.match(action, /Cache summary[\s\S]*cache-report\.sh[\s\S]*"\$r" line npm[\s\S]*"\$r" line Angular/, 'key and hit or miss in the job summary');
+  assert.match(action, /Cache summary[\s\S]*cache-report\.sh[\s\S]*"\$r" line npm/, 'key and hit or miss in the job summary');
   const report = read(join(PADDOCK, 'conformance', 'ci', 'cache-report.sh'));
   assert.equal(report.match(/tee -a "\$\{GITHUB_STEP_SUMMARY:-\/dev\/null\}"/g)?.length, 3, 'skipped, line and save each write the summary');
 });
@@ -2184,7 +2180,7 @@ test('the breaker: the probe comes first, and every actions/cache step of dev-to
   assert.equal(dtc[0].id, 'probe', 'the probe is the first step, before any cache call');
   assert.match(dtc[0].run, /dev-tool-cache\.sh" probe/);
   const cacheSteps = [...dtc, ...stepsOf(loadAction('node-caches'))].filter((st) => /^actions\/cache(?:\/(?:save|restore))?@/.test(st.uses ?? ''));
-  assert.equal(cacheSteps.length, 5, 'restore, save and confirm of the tool, npm and Angular: the finder sees them all');
+  assert.equal(cacheSteps.length, 4, 'restore, save and confirm of the tool, and npm: the finder sees them all');
   for (const st of cacheSteps) assert.match(st.if ?? '', down, `${st.id}: skipped when the cache service is down`);
   // Positive control: a cache step without the guard is seen.
   assert.doesNotMatch("runner.os == 'Linux'", down);

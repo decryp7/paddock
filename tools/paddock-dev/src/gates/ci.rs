@@ -399,7 +399,6 @@ pub const LEG_KEYS: &[&str] = &[
     "rust_checks",
     "host_rust_checks",
     "ui_checks",
-    "angular_dir",
     "last_packages",
     "windows_clippy",
     "notices",
@@ -499,14 +498,6 @@ fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<Str
             ("host_packages", host_scope.packages.join(" ")),
             ("host_filter", host_scope.filter.clone()),
             ("ui_checks", if linux { join_lines(contract, "ui") } else { String::new() }),
-            (
-                "angular_dir",
-                if linux && !s("angularDir").is_empty() {
-                    format!("{dir}/{}", s("angularDir"))
-                } else {
-                    String::new()
-                },
-            ),
             (
                 "last_packages",
                 contract

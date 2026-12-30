@@ -33,14 +33,6 @@ since = 2026-11-08
 approved = "coordinator"
 
 [[not_gated]]
-id = "C34"
-apps = ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]
-reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
-owner = "ADR 0060 WP-6"
-since = 2026-11-08
-approved = "coordinator"
-
-[[not_gated]]
 id = "action:conformance"
 reason = "no workflow reaches this action (its only callers are the unreachable reusable workflows or nobody)"
 owner = "ADR 0060 WP-7"
@@ -339,6 +331,16 @@ approved = "user"
 # Retired check ids (ADR 0060 section 5): an id that existed, the commit that removed it and where its job went. Docs may still name
 # them, and `./dev check new-id` never hands them out again. Dropped on 2026-11-24 (user): report-only checks whose standing warnings
 # nobody fixed, and C29, configured nowhere; the evidence is the conformance log of ci.yml run 8869 (cdd4c3d10).
+
+[[retired]]
+id = "C16"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing, there are no pages: it read page specs and mock backends only; rule 6 stays"
+
+[[retired]]
+id = "C34"
+commit = "the commit that wrote this entry (roadmap 1706)"
+moved_to = "nothing yet: it read the sidecars of tauri.conf.json, and no app has that file; the bundler of the GPUI apps starts each sidecar with --self-test (roadmap 1597). Rule 23 and paddock_proc::self_test stay"
 
 [[retired]]
 id = "C35"

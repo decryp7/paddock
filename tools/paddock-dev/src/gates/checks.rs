@@ -61,7 +61,7 @@ pub enum Needs {
     All,
     /// Apps with a Cargo workspace (`cargo` in `paddock.ci.json`).
     Rust,
-    /// Apps with a UI (`ui` commands or `angularDir`).
+    /// Apps with a UI (`ui` commands).
     Ui,
 }
 

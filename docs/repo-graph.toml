@@ -17,7 +17,7 @@
 #            `app:<name>` for `apps/<name>`, found by its contract file
 # [paths]    the folders and file names the adapters read: workflows, actions, apps, contract, script_folders, node_tests, e2e,
 #            checkout, root_spellings
-# [hash]     runner_configs (the nextest, Vitest and Playwright files that select and run a node), contracts (the files whose command
+# [hash]     runner_configs (the nextest and Playwright files that select and run a node), contracts (the files whose command
 #            lines run a node's phases), image_files (what pins the CI image), workspace_files (the lockfile and root manifest of a
 #            Cargo package's workspace folder) and cargo_config_folders (the `.cargo` folders from that folder up): added to a node's
 #            input hash (§5, WP-7; ADR 0116 §2)
@@ -426,7 +426,7 @@ test-cache-shadow = ["crates"]   # the shadow report reads the crates workspace'
 dev-tool-prebuild = ["paddock-dev"] # the Windows ./dev built early: an optional job with no plan output (ADR 0126)
 
 [hash]
-runner_configs = ["**/.config/nextest.toml", "**/vitest.config.*", "**/playwright.config.*", "**/angular.json"]
+runner_configs = ["**/.config/nextest.toml", "**/playwright.config.*"]
 contracts = ["paddock.ci.json"]
 image_files = ["ci-image/VERSION", "ci-image/Dockerfile"]
 workspace_files = ["Cargo.lock", "Cargo.toml"]

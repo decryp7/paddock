@@ -1674,8 +1674,8 @@ log-extract logic stays in Pitcrew; only the finding and starting moves).
 ## `paddock_proc::self_test` (plan X34)
 
 `paddock_proc::self_test::handle(name, version, &checks)` is
-the first call in a sidecar's `main`: with `--self-test` it runs the checks, prints one line each and exits 0 or 1 (rule 23; C34 checks
-that every sidecar has it; the bundler will start them from the built bundle, roadmap 1597).
+the first call in a sidecar's `main`: with `--self-test` it runs the checks, prints one line each and exits 0 or 1 (rule 23; the
+bundler will start them from the built bundle, roadmap 1597).
 
 ## `paddock-testplan` (ADR 0005, plan X52)
 

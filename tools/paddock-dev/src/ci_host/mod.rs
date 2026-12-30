@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! dev ci stable-workspace --name <name>          move the checkout to the job slot's kept folder, leave a link
-//! dev ci node-caches [--angular-dir <dir>] --name <name>
+//! dev ci node-caches
 //! dev ci host-tools                              the pinned cargo-nextest
 //! dev ci sccache-stats
 //! dev ci build-folder <workspace> <name>         the job's build folder as cargo configuration
@@ -53,8 +53,8 @@ pub enum HostStep {
     /// Moves the checkout to a fixed folder of the job's slot in the CI home and leaves a link at the old path (a clone where it
     /// cannot move), sets PADDOCK_WORKSPACE (the port of the stable-workspace action). Never fails the job.
     StableWorkspace(stable_workspace::Args),
-    /// Keeps npm's download cache and the Angular build cache between runs (the port of the node-caches action).
-    NodeCaches(node_caches::Args),
+    /// Keeps npm's download cache between runs (the port of the node-caches action).
+    NodeCaches,
     /// The pinned cargo-nextest on every OS: kept in the CI home on a host, checked everywhere (the port of the host-tools action).
     HostTools,
     /// Brings the job slot's kept git clone to the job's commit and sets PADDOCK_WORKSPACE.
@@ -84,7 +84,7 @@ pub fn run(step: &HostStep, ask: crate::child_env::Ask<'_>, out: &mut dyn Write,
     let windows = cfg!(windows) || env.get(PADDOCK_CI_ASSUME_WINDOWS.name).is_some_and(|v| v == "1");
     match step {
         HostStep::StableWorkspace(a) => stable_workspace::run(&env, windows, a, out),
-        HostStep::NodeCaches(a) => node_caches::run(&env, windows, a, out),
+        HostStep::NodeCaches => node_caches::run(&env, windows, out),
         HostStep::GuardianAsUser(_) => guardian_as_user::run(&env, ask, out),
         HostStep::HostTools => host_tools::run(&env, windows, out),
         HostStep::KeptClone(a) => kept_clone::run(&env, windows, a, out, err),
