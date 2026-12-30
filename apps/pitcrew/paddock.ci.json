@@ -8,11 +8,13 @@
   ],
   "rustChecks": [
     "cd apps/pitcrew",
-    "cargo check --locked --lib --bins -p pitcrew-app -p pitcrew-service"
+    "cargo check --locked --lib --bins -p pitcrew-app",
+    "cargo check --locked --lib --bins -p pitcrew-service"
   ],
   "hostRustChecks": [
     "cd apps/pitcrew",
-    "cargo check --locked --lib --bins -p pitcrew-app -p pitcrew-service"
+    "cargo check --locked --lib --bins -p pitcrew-app",
+    "cargo check --locked --lib --bins -p pitcrew-service"
   ],
   "processPatterns": [
     "{tmp}[/\\\\]pitcrew-it-[^/\\\\]+[/\\\\]runner[/\\\\]bin[/\\\\]gitea-runner",

@@ -123,7 +123,7 @@ fn live_no_contract_holds_a_key_twice_and_dynos_two_lists_are_one() {
     for f in contracts {
         paddock_dev::ci_run::contract::parse(&f, &read(&f)).unwrap_or_else(|why| panic!("{why}"));
     }
-    // Both lists of the old file, in its order.
+    // Both lists of the old file.
     let old = read(KEY_TWICE);
     let lists: Vec<Value> = old
         .split("\"rustChecks\": ")
@@ -138,7 +138,23 @@ fn live_no_contract_holds_a_key_twice_and_dynos_two_lists_are_one() {
         .collect();
     let both: Vec<Value> = lists.iter().flat_map(|l| l.as_array().unwrap().clone()).collect();
     assert_eq!((lists.len(), both.len()), (2, 4));
-    assert_eq!(json("apps/dyno/paddock.ci.json")["rustChecks"], Value::Array(both));
+    // Nothing of them is lost: its check of four packages is one line for each package now.
+    let now = json("apps/dyno/paddock.ci.json");
+    for line in both.iter().map(|l| l.as_str().unwrap()) {
+        let mut parts = line.split(" -p ");
+        let command = parts.next().unwrap();
+        let packages: Vec<&str> = parts.collect();
+        let wanted = match packages.len() {
+            0 | 1 => vec![line.to_string()],
+            _ => packages.iter().map(|p| format!("{command} -p {p}")).collect(),
+        };
+        for line in wanted {
+            assert!(
+                now["rustChecks"].as_array().unwrap().contains(&Value::String(line.clone())),
+                "{line}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1017,5 +1033,106 @@ fn a_lock_file_with_a_crate_of_the_web_shell_is_seen_and_a_broken_one_is_no_answ
     }
     for broken in ["version = 4\n", "<<<<<<< ours\n", "[[package]]\nversion = \"1.0.0\"\n"] {
         assert!(web_crates(broken).is_err(), "{broken}");
+    }
+}
+
+/// Programs that nobody installs with an app, each with the reason why no check builds it alone.
+const NOT_SHIPPED: [(&str, &str); 14] = [
+    ("dyno-plugin-host", "its program is a plugin for its tests"),
+    ("dyno-plugin-example", "the example for people who write a plugin"),
+    ("debrief-ipc", "its program is a child for its tests"),
+    ("debrief-plugin-host", "its program is a plugin for its tests"),
+    ("debrief-plugin-test", "its program is a fixture for its tests"),
+    ("debrief-video", "its program stands in for ffmpeg in its tests"),
+    ("debrief-plugin-e2e", "its programs are for its tests"),
+    ("debrief-example-annotator", "an example for people who write a plugin"),
+    ("debrief-example-collector", "an example for people who write a plugin"),
+    ("debrief-example-importer", "an example for people who write a plugin"),
+    ("debrief-example-tool", "an example for people who write a plugin"),
+    ("debrief-example-transform", "an example for people who write a plugin"),
+    (
+        "cargo-debrief-plugin",
+        "the job for the plugin SDK installs it, which builds it alone",
+    ),
+    ("xtask", "the tool of the people who build Debrief"),
+];
+
+/// The packages that `lines` check alone. A command with several packages counts for none of them: cargo adds up the features of all, so
+/// one can hide what another lacks (roadmap 1706).
+fn checked_alone<'a>(lines: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'a str> {
+    let one = Regex::new(r"(?:^|-- )cargo check --locked (?:--lib )?--bins -p ([\w-]+)$").unwrap();
+    let found = lines.into_iter().filter_map(|l| one.captures(l.trim()));
+    found.map(|c| c.get(1).unwrap().as_str()).collect()
+}
+
+/// Every program is built once without the tests' dependencies, which switch features on that it may forget to ask for. The list of
+/// these checks is written by hand, and it missed three of Dyno's programs.
+#[test]
+fn graph_every_program_of_an_app_has_a_check_of_its_own_on_every_system() {
+    use paddock_repo_graph::CargoMetadata as _;
+    paddock_dev::test_cost::charge(paddock_dev::test_cost::Class::Graph, "contracts::programs").unwrap();
+    let root = root();
+    let workflow = read(".gitea/workflows/debrief.yml");
+    let debrief = &yaml_rust2::YamlLoader::load_from_str(&workflow).unwrap()[0]["jobs"];
+    let apps = ["dyno", "pitwall", "pitcrew", "spotter", "debrief"];
+    let answers = paddock_repo_graph::CargoCli::new(&root).metadata(&apps.map(|a| format!("apps/{a}/Cargo.toml")));
+    assert_eq!(answers.len(), apps.len());
+    let (mut programs, mut missing) = (BTreeSet::new(), Vec::new());
+    for (app, answer) in apps.iter().zip(answers) {
+        let targets = paddock_repo_graph::parse_targets(&answer.unwrap(), &root.display().to_string()).unwrap();
+        let of_app: BTreeSet<String> = targets
+            .into_iter()
+            .filter(|t| t.kinds.iter().any(|k| k == "bin"))
+            .map(|t| t.package)
+            .collect();
+        let contract = json(&format!("apps/{app}/paddock.ci.json"));
+        // Debrief's checks are steps of its own workflow. It has no job on Windows yet.
+        let lists = if *app == "debrief" {
+            ["rust-lint", "rust-test-macos"]
+        } else {
+            ["rustChecks", "hostRustChecks"]
+        };
+        for list in lists {
+            let lines: Vec<&str> = if *app == "debrief" {
+                let steps = debrief[list]["steps"].as_vec().unwrap();
+                steps.iter().filter_map(|s| s["run"].as_str()).flat_map(str::lines).collect()
+            } else {
+                contract[list].as_array().unwrap().iter().filter_map(Value::as_str).collect()
+            };
+            let alone = checked_alone(lines);
+            let left_out = |p: &str| NOT_SHIPPED.iter().any(|(name, _)| *name == p);
+            let forgotten = of_app.iter().filter(|p| !alone.contains(p.as_str()) && !left_out(p));
+            missing.extend(forgotten.map(|p| format!("{app}, {list}: {p}")));
+        }
+        programs.extend(of_app);
+    }
+    assert!(
+        missing.is_empty(),
+        "no check builds these programs alone. Add `cargo check --locked --lib --bins -p <package>`, one line for each, to the list named \
+         (without `--lib` when the package has none):\n{}",
+        missing.join("\n")
+    );
+    for (name, why) in NOT_SHIPPED {
+        assert!(
+            programs.contains(name),
+            "{name} ({why}) has no program any more: take it out of NOT_SHIPPED"
+        );
+    }
+}
+
+#[test]
+fn a_check_of_several_packages_counts_for_none_of_them() {
+    let of = |line: &'static str| checked_alone([line]).into_iter().collect::<Vec<_>>();
+    assert_eq!(of("cargo check --locked --lib --bins -p dyno-cli"), ["dyno-cli"]);
+    assert_eq!(
+        of("../../dev ci step --name x --kind check -- cargo check --locked --bins -p debrief-plugins"),
+        ["debrief-plugins"]
+    );
+    for other in [
+        "cargo check --locked --lib --bins -p a -p b",
+        "cargo check --locked --lib -p a",
+        "cargo test -p a",
+    ] {
+        assert!(of(other).is_empty(), "{other}");
     }
 }

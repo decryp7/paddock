@@ -19,7 +19,9 @@
   ],
   "rustChecks": [
     "cd apps/pitwall",
-    "cargo check --locked --lib --bins -p pitwall-app -p pitwall-server -p pitwall-cli",
+    "cargo check --locked --lib --bins -p pitwall-app",
+    "cargo check --locked --lib --bins -p pitwall-server",
+    "cargo check --locked --lib --bins -p pitwall-cli",
     "cargo llvm-cov clean --workspace",
     "cargo llvm-cov nextest -p pitwall-core --profile ci --no-report",
     "../../dev coverage-profiles target/llvm-cov-target",
@@ -28,7 +30,9 @@
   ],
   "hostRustChecks": [
     "cd apps/pitwall",
-    "cargo check --locked --lib --bins -p pitwall-app -p pitwall-server -p pitwall-cli"
+    "cargo check --locked --lib --bins -p pitwall-app",
+    "cargo check --locked --lib --bins -p pitwall-server",
+    "cargo check --locked --lib --bins -p pitwall-cli"
   ],
   "graph": {
     "tests": {

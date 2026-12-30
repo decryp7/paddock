@@ -29,12 +29,24 @@
   "rustChecks": [
     "echo \"Open files for the tests (ulimit -n, ER-27; CI run 7763): soft $(ulimit -Sn), hard $(ulimit -Hn)\" | tee -a \"${GITHUB_STEP_SUMMARY:-/dev/null}\"",
     "cd apps/dyno",
-    "cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper",
+    "cargo check --locked --lib --bins -p dyno-platform",
+    "cargo check --locked --lib --bins -p dyno-app",
+    "cargo check --locked --lib --bins -p dyno-agent",
+    "cargo check --locked --lib --bins -p dyno-helper",
+    "cargo check --locked --lib --bins -p dyno-cli",
+    "cargo check --locked --lib --bins -p dyno-bench",
+    "cargo check --locked --lib --bins -p dyno-bench-gpu",
     "cargo nextest run --locked --profile ci -p dyno-platform --test no_ungated_doubles"
   ],
   "hostRustChecks": [
     "cd apps/dyno",
-    "cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper"
+    "cargo check --locked --lib --bins -p dyno-platform",
+    "cargo check --locked --lib --bins -p dyno-app",
+    "cargo check --locked --lib --bins -p dyno-agent",
+    "cargo check --locked --lib --bins -p dyno-helper",
+    "cargo check --locked --lib --bins -p dyno-cli",
+    "cargo check --locked --lib --bins -p dyno-bench",
+    "cargo check --locked --lib --bins -p dyno-bench-gpu"
   ],
   "notices": {
     "name": "Dyno",

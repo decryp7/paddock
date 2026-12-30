@@ -254,8 +254,16 @@ jobs:
         run: ../../dev ci step --name "Clippy (workspace)" --kind check -- cargo clippy --workspace --all-targets -- -D warnings
 
       # The tests' dependencies switch features on for everything, so Clippy and nextest never build what ships.
+      # One command for each program: cargo adds up the features of all packages in one command.
       - name: Programs without the tests' dependencies
-        run: ../../dev ci step --name "Programs without the tests' dependencies" --kind check -- cargo check --locked --lib --bins -p debrief-app -p debrief-cli -p debrief-agent -p debrief-collect -p debrief-monitor -p debrief-plugins -p debrief-store-worker
+        run: |
+          ../../dev ci step --name "debrief-app alone" --kind check -- cargo check --locked --lib --bins -p debrief-app
+          ../../dev ci step --name "debrief-cli alone" --kind check -- cargo check --locked --lib --bins -p debrief-cli
+          ../../dev ci step --name "debrief-agent alone" --kind check -- cargo check --locked --lib --bins -p debrief-agent
+          ../../dev ci step --name "debrief-collect alone" --kind check -- cargo check --locked --lib --bins -p debrief-collect
+          ../../dev ci step --name "debrief-monitor alone" --kind check -- cargo check --locked --lib --bins -p debrief-monitor
+          ../../dev ci step --name "debrief-plugins alone" --kind check -- cargo check --locked --bins -p debrief-plugins
+          ../../dev ci step --name "debrief-store-worker alone" --kind check -- cargo check --locked --lib --bins -p debrief-store-worker
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
@@ -504,7 +512,14 @@ jobs:
       - name: Programs without the tests' dependencies
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
-        run: ../../dev ci step --name "Programs without the tests' dependencies" --kind check -- cargo check --locked --lib --bins -p debrief-app -p debrief-cli -p debrief-agent -p debrief-collect -p debrief-monitor -p debrief-plugins -p debrief-store-worker
+        run: |
+          ../../dev ci step --name "debrief-app alone" --kind check -- cargo check --locked --lib --bins -p debrief-app
+          ../../dev ci step --name "debrief-cli alone" --kind check -- cargo check --locked --lib --bins -p debrief-cli
+          ../../dev ci step --name "debrief-agent alone" --kind check -- cargo check --locked --lib --bins -p debrief-agent
+          ../../dev ci step --name "debrief-collect alone" --kind check -- cargo check --locked --lib --bins -p debrief-collect
+          ../../dev ci step --name "debrief-monitor alone" --kind check -- cargo check --locked --lib --bins -p debrief-monitor
+          ../../dev ci step --name "debrief-plugins alone" --kind check -- cargo check --locked --bins -p debrief-plugins
+          ../../dev ci step --name "debrief-store-worker alone" --kind check -- cargo check --locked --lib --bins -p debrief-store-worker
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
