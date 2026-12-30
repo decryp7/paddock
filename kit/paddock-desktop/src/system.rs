@@ -1,6 +1,6 @@
 //! What the system says about its look: light or dark, and whether the person asks for more contrast.
 
-use gpui::theme::{Contrast, Scheme};
+use gpui::theme::{Accent, Contrast, Look, Scheme};
 use gpui::{App, Global, WindowAppearance};
 
 /// How the system looks.
@@ -21,6 +21,18 @@ pub struct System {
 }
 
 impl Global for System {}
+
+impl System {
+    /// How a window looks before the program knows the person's settings.
+    pub(crate) fn look(&self, accent: Accent, cx: &App) -> Look {
+        let Seen { scheme, contrast } = (self.seen)(cx);
+        Look {
+            scheme,
+            contrast,
+            ..Look::new(accent)
+        }
+    }
+}
 
 /// The real system.
 pub fn real() -> System {

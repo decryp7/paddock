@@ -3,6 +3,7 @@
 //! [`run`] is the only start: the folders, the log with its report of a crash, one running program ([`crate::instance`]) and the mark that
 //! says whether the last run ended well (`paddock-startup`).
 
+use crate::crash;
 use crate::frame::{Frame, window_options};
 use crate::instance::{Asked, Claim, First, claim};
 use crate::system::{self, System};
@@ -20,17 +21,20 @@ use gpui::{
 use paddock_env::{AppDirs, AppId};
 use paddock_log::{LogConfig, LogHandle, Logging};
 use paddock_startup::lifecycle::{InstanceScope, Lifecycle, Start};
-use paddock_startup::safe_mode::Mode;
 use paddock_window::launch::{LaunchArgs, existing, parse_args, parse_link, wants_single_instance};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 pub use paddock_startup::lifecycle;
+pub use paddock_startup::safe_mode::Mode;
 pub use paddock_window::launch::OpenRequest;
 
 /// How long a start waits for a program that is just starting or ending.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// What the log and the record of a crash call this process.
+const PROCESS: &str = "app";
 
 /// What the kit has to know about a program.
 #[derive(Debug, Clone, Copy)]
@@ -128,13 +132,8 @@ impl Program {
         } else {
             None
         };
-        let life = Lifecycle::begin(Start {
-            data_dir: dirs.data(),
-            process: "app",
-            mode: if args.safe_mode { Mode::Safe } else { Mode::Normal },
-            scope: InstanceScope::of(alone),
-            app_version: spec.version,
-        });
+        let mode = if args.safe_mode { Mode::Safe } else { Mode::Normal };
+        let life = begin_life(spec, &dirs, mode, alone);
         Ok(Some(Self {
             dirs,
             open: Open::of(args),
@@ -144,13 +143,35 @@ impl Program {
         }))
     }
 
+    /// Whether the last run stopped because of a fault that is on record, and nobody has said yet how to go on. The value says whether safe mode
+    /// may help. A start at login asks nobody: the program goes on as usual.
+    pub(crate) fn asks_after_crash(&self) -> Option<bool> {
+        let unclean = self.life.report(true).unclean.filter(|_| !self.open.hidden)?;
+        unclean.crash.map(|_| unclean.offers.safe_mode)
+    }
+
+    pub(crate) fn go_on_as_usual(self) -> Self {
+        // The kit restores the windows by itself, and a program that keeps a session of its own reads it from `life`.
+        drop(self.life.restore("main"));
+        self
+    }
+
+    /// As with `--safe-mode`: with folders of its own for what this run leaves, and beside a normal start.
+    pub(crate) fn go_on_safely(mut self, spec: &Spec) -> Self {
+        self.life.chose_safe_mode();
+        self.life.end();
+        self.life = begin_life(spec, &self.dirs, Mode::Safe, false);
+        self.first = None;
+        self
+    }
+
     /// Whether the program starts without a window: at login, and only when the person can see its icon.
     pub fn starts_hidden(cx: &App) -> bool {
         Self::get(cx).is_some_and(|p| p.open.hidden) && tray::is_shown(cx)
     }
 
-    /// Makes this the running program, which looks as `system` says ([`system::real`]): `start` shows its first window, and `open` hears what later starts were asked for. When `start` fails,
-    /// its error comes back, and a later start shows the reason again.
+    /// Makes this the running program, which looks as `system` says ([`system::real`]): `start` shows its first window, and `open` hears what
+    /// later starts were asked for. When `start` fails, its error comes back, and a later start shows the reason again.
     pub fn go_on(
         mut self,
         spec: Spec,
@@ -171,6 +192,9 @@ impl Program {
         })
         .detach();
         let started = start(cx);
+        if let Ok(showing) = &started {
+            crash::close_after(showing.clone(), cx);
+        }
         let failure = started.as_ref().err().map(|e| SharedString::from(format!("{e:#}")));
         if let Some(mut told) = told {
             cx.spawn(async move |cx| {
@@ -215,16 +239,28 @@ pub fn run(
         let _ = tell.unbounded_send(urls);
     });
     app.run(move |cx| {
-        let started = begun.and_then(|program| program.go_on(spec, system::real(), start, open.clone(), cx));
-        let showing = match started {
-            Ok(showing) => showing,
-            Err(e) => {
-                log::error!("{} did not start: {e:#}", spec.name);
-                failed(&spec, format!("{e:#}").into(), cx);
-                return;
-            }
-        };
+        let system = system::real();
         cx.spawn(async move |cx| {
+            let begun = match begun {
+                Ok(program) => crash::settle(program, &spec, system, cx).await,
+                Err(e) => Err(e),
+            };
+            let started = match begun {
+                Ok(Some(program)) => cx.update(|cx| program.go_on(spec, system, start, open.clone(), cx)),
+                Ok(None) => {
+                    cx.update(windows::quit);
+                    return;
+                }
+                Err(e) => Err(e),
+            };
+            let showing = match started {
+                Ok(showing) => showing,
+                Err(e) => {
+                    log::error!("{} did not start: {e:#}", spec.name);
+                    cx.update(|cx| failed(&spec, format!("{e:#}").into(), cx));
+                    return;
+                }
+            };
             if let Some(showing) = showing
                 && let Err(e) = showing.await
             {
@@ -246,10 +282,25 @@ pub fn run(
     ExitCode::SUCCESS
 }
 
+fn begin_life(spec: &Spec, dirs: &AppDirs, mode: Mode, alone: bool) -> Lifecycle {
+    Lifecycle::begin(Start {
+        data_dir: dirs.data(),
+        process: PROCESS,
+        mode,
+        scope: InstanceScope::of(alone),
+        app_version: spec.version,
+    })
+}
+
+/// From now on this process writes its log into these folders, and a fault that stops it leaves a record there. Only one log can run.
+pub fn start_log(spec: &Spec, app: &AppId, dirs: &AppDirs) -> Result<LogHandle> {
+    Ok(Logging::new(LogConfig::new(app, PROCESS, spec.version).with_dirs(dirs)).install()?)
+}
+
 fn begin(spec: &Spec) -> Result<Option<Program>> {
     let app = AppId::new(spec.id, spec.name)?;
     let dirs = AppDirs::for_app(&app)?;
-    let log = Logging::new(LogConfig::new(&app, "app", spec.version).with_dirs(&dirs)).install()?;
+    let log = start_log(spec, &app, &dirs)?;
     let program = Program::begin(spec, dirs, &Asked::here(), PATIENCE)?;
     Ok(program.map(|p| Program { log: Some(log), ..p }))
 }
@@ -273,6 +324,7 @@ pub fn failed(spec: &Spec, why: SharedString, cx: &mut App) {
         if showing.await.is_err() {
             cx.update(windows::quit);
         }
+        cx.update(|cx| crash::close_after(None, cx));
     })
     .detach();
 }
