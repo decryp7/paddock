@@ -71,7 +71,7 @@ struct Registered {
 
 static THREADS: std::sync::Mutex<Vec<Registered>> = std::sync::Mutex::new(Vec::new());
 /// MEASUREMENT 1922: the held commit has begun.
-pub(crate) static HELD: AtomicBool = AtomicBool::new(false);
+pub(crate) static COMMIT_BEGAN: AtomicBool = AtomicBool::new(false);
 /// MEASUREMENT 1922.
 pub(crate) fn since_start() -> Duration {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -240,7 +240,7 @@ fn stop_at_thread_end(patience: Patience) {
             );
             // MEASUREMENT 1922: as when the test's own rest takes long enough for the indexer to begin.
             for _ in 0..30_000 {
-                if HELD.load(Ordering::SeqCst) {
+                if COMMIT_BEGAN.load(Ordering::SeqCst) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(1));
