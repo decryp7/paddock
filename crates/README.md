@@ -2231,6 +2231,8 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
 - `check::app` looks at: files that are missing, changed or that nobody named; each picture of the icon; the seal and who made it; libraries and run paths that
   only the building machine has; the oldest system; and whether every program, the main one too, ends its `--self-test` well when it starts from the app.
 - `Hashes` go from one job to the next, so that a file changed on the way is found.
+- For Windows `windows::items` says which files the app's folder has, and `installer::make` packs it with NSIS 3.13. `paddock-setup` comes into the installer
+  and the .deb by itself, because an update needs an administrator there; `side_programs` never names it.
 - For Linux `deb` and `appimage` each have `items`, `pack` and `check`, both from `[linux]`. The C library that the .deb asks for is read from the
   programs, and `glibc` in `bundle.toml` is the newest one that they may need. An AppImage brings no library of the building system; when the user's system
   lacks one, the start names it.

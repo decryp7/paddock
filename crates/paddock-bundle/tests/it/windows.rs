@@ -203,12 +203,18 @@ fn bundle_toml_without_windows_gives_no_package() {
 }
 
 #[test]
-fn a_program_cannot_have_the_name_of_one_of_the_installer() {
-    for name in ["paddock-setup", "Uninstall"] {
-        let text = format!("{MANIFEST}{PART}").replace("try-agent", name);
+fn a_program_cannot_have_the_name_of_one_that_the_bundler_brings() {
+    for (part, name) in [
+        (PART, "Paddock-Setup"),
+        ("", "paddock-setup"),
+        (PART, "Uninstall"),
+    ] {
+        let text = format!("{MANIFEST}{part}").replace("try-agent", name);
         let why = Manifest::parse(&text).unwrap_err().to_string();
         assert!(why.contains("program"), "{why}");
     }
+    // Only Windows has an uninstaller.
+    assert!(Manifest::parse(&MANIFEST.replace("try-agent", "uninstall")).is_ok());
     let text = format!("{MANIFEST}{PART}").replace("icon.ico", "../icon.ico");
     assert!(Manifest::parse(&text).is_err());
 }

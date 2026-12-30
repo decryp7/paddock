@@ -7,7 +7,7 @@
 //! publisher = "decryptology.net"
 //! summary = "Shows every part of the kit"
 //! category = "developer-tools"
-//! side_programs = ["sample-agent"]              # they lie beside it and answer `--self-test`
+//! side_programs = ["sample-agent"]              # they lie beside it and answer `--self-test`; `paddock-setup` isn't named, it comes by itself
 //! links = ["paddock-sample"]                    # `paddock-sample://...` opens the app
 //!
 //! [[files]]                                     # `from` is seen from the folder of bundle.toml, `to` from the app's resources
@@ -27,6 +27,8 @@
 //!
 //! [windows]                                     # without it there is no package for Windows
 //! icon = "icons/icon.ico"
+//!
+//! [linux]                                       # without it there is no package for Linux. Its fields stand in linux.rs
 //! ```
 
 use crate::windows::Windows;
@@ -38,6 +40,10 @@ const MAX_BYTES: usize = 64 * 1024;
 const MAX_NAME: usize = 64;
 /// The longest path and the longest summary.
 const MAX_TEXT: usize = 256;
+
+/// Our own program that does what needs an administrator, such as an update (ADR 0053). The bundler puts it into the packages that need
+/// it, for Windows and Debian, so no `bundle.toml` names it.
+pub const SETUP: &str = "paddock-setup";
 
 /// What is wrong with a `bundle.toml`.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -210,6 +216,11 @@ impl Manifest {
         for name in self.programs() {
             if !is_plain(name) {
                 let how = "use letters, digits, - and _, and leave .exe out";
+                return Err(wrong("program", name, how));
+            }
+            // Windows takes `A` and `a` for one letter.
+            if name.eq_ignore_ascii_case(SETUP) {
+                let how = "the bundler puts it into the packages that need it. Leave it out";
                 return Err(wrong("program", name, how));
             }
         }

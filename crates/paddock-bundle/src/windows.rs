@@ -3,7 +3,7 @@
 use crate::check::{Fault, Finding, start_all, tree};
 use crate::exe;
 use crate::icon::{IcoPicture, Picture, ico, problems};
-use crate::manifest::{inside, wrong};
+use crate::manifest::{SETUP, inside, wrong};
 use crate::stage::{BundleError, Content, Item, Source, files, unread, unwritten};
 use paddock_setup::versioncheck::{VersionCheck, compare};
 use paddock_setup::versionres::{VersionInfo, resource, version_res};
@@ -11,9 +11,6 @@ use paddock_updater::packaging::{NOTE, Packaging};
 use serde::Deserialize;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-
-/// Our own program that does what an installer can't do safely (ADR 0053).
-pub const SETUP: &str = "paddock-setup";
 
 /// What only Windows needs.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -27,14 +24,10 @@ impl Windows {
     pub(crate) fn checked(&self, programs: &[&str]) -> Result<(), String> {
         inside("windows.icon", &self.icon)?;
         // They lie in one folder, and Windows takes `A` and `a` for one letter.
-        for taken in [SETUP, "uninstall"] {
-            if programs.iter().any(|name| name.eq_ignore_ascii_case(taken)) {
-                return Err(wrong(
-                    "program",
-                    taken,
-                    "the installer has a program of this name",
-                ));
-            }
+        let taken = "uninstall";
+        if programs.iter().any(|name| name.eq_ignore_ascii_case(taken)) {
+            let how = "the installer has a program of this name";
+            return Err(wrong("program", taken, how));
         }
         Ok(())
     }

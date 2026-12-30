@@ -3,8 +3,9 @@
 
 use crate::check::{Fault, Finding};
 use crate::exe;
+use crate::manifest::SETUP;
 use crate::stage::{BundleError, Source, files, unread, unwritten, write};
-use crate::windows::{self, SETUP, program};
+use crate::windows::{self, program};
 use paddock_proc::{Limits, Outcome, command, run_bounded};
 use paddock_setup::INSTALLER_INCLUDE;
 use paddock_setup::appfiles::{self, AppFiles};

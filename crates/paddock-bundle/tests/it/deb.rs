@@ -76,11 +76,12 @@ fn each_fault_in_a_package_is_named() {
     assert!(has(&found, Fault::Changed, "control"), "{found:?}");
     assert!(has(&found, Fault::Changed, ".desktop"), "{found:?}");
 
-    let without = App::new().with("postrm = \"postrm\"\n", "");
+    // Every package has a postrm, because the bundler adds lines to it.
+    let without = App::new().with("prerm = \"prerm\"\n", "");
     let found = faults(&without.deb("1.2.0"), &app);
-    assert!(has(&found, Fault::Missing, "postrm"), "{found:?}");
+    assert!(has(&found, Fault::Missing, "prerm"), "{found:?}");
     let found = faults(&app.deb("1.2.0"), &without);
-    assert!(has(&found, Fault::Extra, "postrm"), "{found:?}");
+    assert!(has(&found, Fault::Extra, "prerm"), "{found:?}");
 
     let command = App::new().with("section =", "commands = [\"try-agent\"]\nsection =");
     assert_eq!(own_faults(&command), []);
@@ -201,7 +202,7 @@ fn a_library_that_no_dependency_brings_is_named_with_its_package() {
             .any(|f| f.fault == Fault::Linked && f.place == format!("{HOME}/{place}") && of_gcc(f))
     };
     let found = own_faults(&app);
-    for program in ["try", "try-agent"] {
+    for program in ["try", "try-agent", "paddock-setup"] {
         assert!(named(program, &found), "{program}: {found:?}");
     }
     assert!(!named("notices.md", &found));
@@ -213,7 +214,7 @@ fn a_library_that_no_dependency_brings_is_named_with_its_package() {
 
 #[test]
 fn a_program_that_does_not_make_its_self_test_is_named() {
-    for name in ["try", "try-agent"] {
+    for name in ["try", "try-agent", "paddock-setup"] {
         let app = App::new();
         without_self_test(&app.built(name));
         let found = own_faults(&app);
@@ -289,7 +290,7 @@ fn an_installed_app_starts_is_replaced_by_a_newer_one_and_leaves_nothing_but_the
             "a .deb can only be installed as root in a container of our CI image; run it with `./dev ci run-test --os linux`"
         );
     }
-    let app = App::new().with_program("paddock-setup");
+    let app = App::new();
     let log = app.root().join("scripts.log");
     let ran = || std::fs::read_to_string(&log).unwrap();
     // The system's own list of packages is left out.
@@ -314,7 +315,14 @@ fn an_installed_app_starts_is_replaced_by_a_newer_one_and_leaves_nothing_but_the
     );
     assert_eq!(ran(), "postinst configure \n");
     let home = at(HOME);
-    for place in ["", "try", "try-agent", "packaged-as", "notices.md"] {
+    for place in [
+        "",
+        "try",
+        "try-agent",
+        "paddock-setup",
+        "packaged-as",
+        "notices.md",
+    ] {
         let about = std::fs::metadata(home.join(place)).unwrap();
         assert_eq!(
             (about.uid(), about.gid(), about.mode() & 0o022),

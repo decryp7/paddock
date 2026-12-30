@@ -29,5 +29,5 @@ pub mod stage;
 pub mod windows;
 
 pub use hashes::Hashes;
-pub use manifest::{Manifest, ManifestError};
+pub use manifest::{Manifest, ManifestError, SETUP};
 pub use stage::{BundleError, Content, Item, Source};

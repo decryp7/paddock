@@ -413,22 +413,21 @@ fn elsewhere(needs: &BTreeMap<String, Needs>, oldest: Glibc) -> Vec<Finding> {
     found
 }
 
-/// What is wrong with the programs and libraries in the unpacked `folder`, which ask for `needs`. `outside` gets the libraries that only the
+/// What is wrong with the programs among `items` and with the libraries, in the unpacked `folder`; they ask for `needs`. `outside` gets the libraries that only the
 /// system can bring, and says which of them it may not count on, and why.
 pub(crate) fn programs(
     found: &mut Vec<Finding>,
-    source: &Source,
+    linux: &Linux,
+    items: &[Item],
     folder: &Path,
     needs: &BTreeMap<String, Needs>,
     outside: impl Fn(&BTreeSet<String>) -> Result<BTreeMap<String, String>, BundleError>,
 ) -> Result<(), BundleError> {
-    let linux = of(&source.manifest)?;
-    let home = home(linux);
     found.extend(elsewhere(needs, linux.glibc));
-    let programs: Vec<String> = source
-        .manifest
-        .programs()
-        .map(|name| format!("{home}/{name}"))
+    let programs: Vec<String> = items
+        .iter()
+        .filter(|item| matches!(item.content, Content::Program(_)))
+        .map(|item| item.to.clone())
         .collect();
     let from_system = elf::from_outside(&programs, needs);
     let refused = outside(

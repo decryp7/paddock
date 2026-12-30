@@ -3,6 +3,7 @@
 use crate::check::{Fault, Finding, Purpose, purpose_fits, tree};
 use crate::elf::{self, Glibc, Needs};
 use crate::linux::{self, LIBC, Linux, home, make_links, of, open_folders, take_links};
+use crate::manifest::SETUP;
 use crate::stage::{BundleError, Content, Item, Source, files, set_rights, unread, unwritten};
 use paddock_proc::{Limits, Outcome, command, run_bounded};
 use paddock_updater::packaging::{Packaging, policy};
@@ -13,8 +14,6 @@ use std::path::{Path, PathBuf};
 const CONTROL: &str = "DEBIAN";
 /// How every script begins.
 const FIRST_LINE: &str = "#!/bin/sh\n";
-/// The program that installs updates, when the app has it.
-const SETUP: &str = "paddock-setup";
 
 /// Every file that the package puts on the system, but not the links in `/usr/bin`.
 ///
@@ -24,13 +23,16 @@ pub fn items(source: &Source) -> Result<Vec<Item>, BundleError> {
     let manifest = &source.manifest;
     let linux = of(manifest)?;
     let mut items = linux::items(source, Packaging::Deb)?;
-    if updates_itself(source) {
-        let program = format!("/{}/{SETUP}", home(linux));
-        items.push(Item {
-            to: format!("usr/share/polkit-1/actions/{}.policy", manifest.id),
-            content: Content::Bytes(policy(&manifest.id, &manifest.name, &program).into()),
-        });
-    }
+    // The program that installs an update, and the question for the password that it needs.
+    let setup = format!("{}/{SETUP}", home(linux));
+    items.push(Item {
+        to: format!("usr/share/polkit-1/actions/{}.policy", manifest.id),
+        content: Content::Bytes(policy(&manifest.id, &manifest.name, &format!("/{setup}")).into()),
+    });
+    items.push(Item {
+        to: setup,
+        content: Content::Program(SETUP.into()),
+    });
     for file in &linux.system_files {
         items.push(Item {
             to: file.to.clone(),
@@ -118,7 +120,7 @@ pub fn check(
     found.extend(tree(into, &items)?);
     found.extend(linux::icon_faults(&items));
     found.extend(service_faults(&items));
-    programs(&mut found, source, linux, into, &needs)?;
+    programs(&mut found, linux, &items, into, &needs)?;
     Ok(found)
 }
 
@@ -235,8 +237,8 @@ fn known_to_the_system(
 /// What is wrong with the programs and libraries: one needs a library that nobody brings, or a program doesn't start.
 fn programs(
     found: &mut Vec<Finding>,
-    source: &Source,
     linux: &Linux,
+    items: &[Item],
     into: &Path,
     needs: &BTreeMap<String, Needs>,
 ) -> Result<(), BundleError> {
@@ -247,7 +249,7 @@ fn programs(
         .filter_map(|one| one.split(' ').next())
         .chain(linux::glibc(needs).map(|_| LIBC))
         .collect();
-    linux::programs(found, source, into, needs, |from_system| {
+    linux::programs(found, linux, items, into, needs, |from_system| {
         let owners = elf::owners(from_system.iter().map(String::as_str))?;
         let wrong = |library: &String| match owners.get(library) {
             None => Some(format!(
@@ -302,15 +304,6 @@ fn installed_size(folder: &Path) -> Result<u64, BundleError> {
     })
 }
 
-/// Whether the app brings the program that installs its updates.
-fn updates_itself(source: &Source) -> bool {
-    source
-        .manifest
-        .side_programs
-        .iter()
-        .any(|name| name == SETUP)
-}
-
 /// The app's scripts, each looked at, and what the bundler adds to them.
 fn scripts(source: &Source, linux: &Linux) -> Result<Vec<(&'static str, Vec<u8>)>, BundleError> {
     let mut scripts = Vec::new();
@@ -325,19 +318,17 @@ fn scripts(source: &Source, linux: &Linux) -> Result<Vec<(&'static str, Vec<u8>)
         }
         scripts.push((name, text));
     }
-    if updates_itself(source) {
-        let at = scripts
-            .iter()
-            .position(|(name, _)| *name == "postrm")
-            .unwrap_or_else(|| {
-                scripts.push(("postrm", FIRST_LINE.into()));
-                scripts.len() - 1
-            });
-        // In front of the app's own lines, which may end the script.
-        let own = scripts[at].1.split_off(FIRST_LINE.len());
-        scripts[at].1.extend(without_updates(linux).into_bytes());
-        scripts[at].1.extend(own);
-    }
+    let at = scripts
+        .iter()
+        .position(|(name, _)| *name == "postrm")
+        .unwrap_or_else(|| {
+            scripts.push(("postrm", FIRST_LINE.into()));
+            scripts.len() - 1
+        });
+    // In front of the app's own lines, which may end the script.
+    let own = scripts[at].1.split_off(FIRST_LINE.len());
+    scripts[at].1.extend(without_updates(linux).into_bytes());
+    scripts[at].1.extend(own);
     Ok(scripts)
 }
 
@@ -472,32 +463,20 @@ mod tests {
     }
 
     #[test]
-    fn only_an_app_that_updates_itself_gets_lines_for_its_working_folder() {
+    fn the_working_folder_of_the_updates_goes_with_all_data() {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join("after"), "#!/bin/sh\nexit 0\n").unwrap();
-        let postrm = |side_program: &str, more: &str| {
+        let postrm = |more: &str| {
             let mut source = crate::linux::tests::source(more);
             source.folder = folder.path().into();
-            source.manifest.side_programs = vec![side_program.into()];
             let mut made = scripts(&source, source.manifest.linux.as_ref().unwrap()).unwrap();
             made.pop()
                 .map(|(name, text)| (name, String::from_utf8(text).unwrap()))
         };
         let ours = "if [ \"$1\" = purge ] && [ -d /var/lib/paddock-sample ]; then\n    rm -rf /var/lib/paddock-sample/updates || exit 1\n    \
                     rmdir --ignore-fail-on-non-empty /var/lib/paddock-sample || exit 1\nfi\n";
-        assert_eq!(postrm("helper", ""), None);
-        assert_eq!(
-            postrm("helper", "postrm = \"after\"\n"),
-            Some(("postrm", "#!/bin/sh\nexit 0\n".into()))
-        );
-        assert_eq!(
-            postrm("paddock-setup", ""),
-            Some(("postrm", format!("#!/bin/sh\n{ours}")))
-        );
+        assert_eq!(postrm(""), Some(("postrm", format!("#!/bin/sh\n{ours}"))));
         let both = format!("#!/bin/sh\n{ours}exit 0\n");
-        assert_eq!(
-            postrm("paddock-setup", "postrm = \"after\"\n"),
-            Some(("postrm", both))
-        );
+        assert_eq!(postrm("postrm = \"after\"\n"), Some(("postrm", both)));
     }
 }

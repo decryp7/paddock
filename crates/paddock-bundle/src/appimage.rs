@@ -357,7 +357,8 @@ pub fn folder(folder: &Path, source: &Source) -> Result<Vec<Finding>, BundleErro
     found.extend(linux::icon_faults(&items));
     linux::programs(
         &mut found,
-        source,
+        of(&source.manifest)?,
+        &items,
         folder,
         &linux::needs(folder)?,
         |from_system| {

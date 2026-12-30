@@ -56,6 +56,7 @@ impl App {
         let tried = Try::new();
         tried.put("bundle.toml", MANIFEST);
         tried.put("icon.png", drawing(0..32));
+        tried.program("paddock-setup");
         tried.put(
             "try.service",
             "[Service]\nExecStart=/usr/lib/TryApp/try-agent\n",
@@ -85,12 +86,6 @@ impl App {
     pub fn put(self, name: &str, holds: impl AsRef<[u8]>) -> App {
         self.tried.put(name, holds);
         self
-    }
-
-    /// The same app with one more side program.
-    pub fn with_program(self, name: &str) -> App {
-        self.tried.program(name);
-        self.with("[\"try-agent\"]", &format!("[\"try-agent\", \"{name}\"]"))
     }
 
     /// Where the built program `name` is.
