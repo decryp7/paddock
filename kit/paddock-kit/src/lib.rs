@@ -19,8 +19,12 @@ pub mod test_support;
 pub mod text;
 pub mod theme;
 
-/// Prepares GPUI Kit, the fonts, the user's region and the look. Call it once, before the first window.
+/// Prepares GPUI Kit, the fonts, the user's region and the look. Call it before the first window; again, it only changes the look.
 pub fn init(look: theme::Look, cx: &mut App) -> Result<()> {
+    if cx.has_global::<theme::Theme>() {
+        theme::apply(look, cx);
+        return Ok(());
+    }
     gpui_kit::init(cx);
     font::load(cx)?;
     cx.set_global(number::Region::of_system());
