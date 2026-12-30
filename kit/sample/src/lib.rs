@@ -5,6 +5,7 @@ extern crate paddock_kit as gpui;
 
 mod card;
 mod commands;
+mod opened;
 mod page;
 pub mod settings;
 mod shell;
@@ -15,7 +16,9 @@ pub use page::Page;
 pub use shell::Main;
 pub use tables::{EVENTS, Tables};
 
+use gpui::theme::Accent;
 use gpui::{App, AppContext, Result};
+use paddock_desktop::app::{Open, Program, Spec};
 use paddock_desktop::frame::window_options;
 use paddock_desktop::tray::{Events, Icon};
 use paddock_desktop::windows::{self, Showing};
@@ -24,13 +27,34 @@ use std::rc::Rc;
 /// The name in the title of the window.
 pub const NAME: &str = "Paddock Sample";
 
-/// Shows the icon that `icon` gives, and the main window.
-pub fn start(cx: &mut App, icon: impl FnOnce(Events) -> Rc<dyn Icon>) -> Result<Showing> {
-    gpui::init(gpui::theme::Look::new(gpui::theme::Accent::GRAPHITE), cx)?;
+/// What the kit has to know about this program.
+pub const SPEC: Spec = Spec {
+    id: "paddock-sample",
+    name: NAME,
+    version: env!("CARGO_PKG_VERSION"),
+    accent: Accent::GRAPHITE,
+    schemes: &["paddock-sample"],
+};
+
+/// Shows the icon that `icon` gives, and the main window unless the program starts without one.
+pub fn start(cx: &mut App, icon: impl FnOnce(Events) -> Rc<dyn Icon>) -> Result<Option<Showing>> {
+    gpui::init(gpui::theme::Look::new(SPEC.accent), cx)?;
     settings::start(cx)?;
     commands::start(cx)?;
     tray::start(cx, icon);
-    Ok(show(cx))
+    if let Some(first) = Program::get(cx).map(|p| p.open.clone()) {
+        opened::remember(&first, cx);
+    }
+    if Program::starts_hidden(cx) {
+        return Ok(None);
+    }
+    Ok(Some(show(cx)))
+}
+
+/// Shows what a later start or the system asks for.
+pub fn open(asked: &Open, cx: &mut App) {
+    opened::remember(asked, cx);
+    drop(show(cx));
 }
 
 /// Shows the main window, also when it was closed.

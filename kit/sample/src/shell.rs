@@ -1,6 +1,7 @@
 //! The main window: its frame, its two places and the dialogs that it asks with.
 
 use crate::card::{card, column, row, text};
+use crate::opened::Opened;
 use crate::{NAME, Page, Tables};
 use gpui::button::{Button, Kind};
 use gpui::component::IconName;
@@ -30,11 +31,16 @@ pub struct Main {
 impl Main {
     /// The main window as it starts, with the first page.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_global::<Opened>(|main, cx| {
+            main.said = Opened::text(cx);
+            cx.notify();
+        })
+        .detach();
         Self {
             page: cx.new(|cx| Page::new(window, cx)),
             tables: cx.new(Tables::new),
             place: Place::Parts,
-            said: "Ready".into(),
+            said: Opened::text(cx),
         }
     }
 

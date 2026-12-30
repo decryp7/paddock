@@ -1,12 +1,286 @@
-//! The start of a program.
+//! The start of a program, and its end.
+//!
+//! [`run`] is the only start: the folders, the log with its report of a crash, one running program ([`crate::instance`]) and the mark that
+//! says whether the last run ended well (`paddock-startup`).
 
+use crate::frame::{Frame, window_options};
+use crate::instance::{Asked, Claim, First, claim};
 use crate::tray;
-use gpui::{App, AssetSource};
+use crate::windows::{self, Showing};
+use futures::StreamExt;
+use futures::channel::mpsc::unbounded;
+use gpui::button::{Button, Kind};
+use gpui::text::t;
+use gpui::theme::{Accent, Look, Theme};
+use gpui::{
+    App, AppContext, AssetSource, Context, Global, InteractiveElement, IntoElement, ParentElement, Render, Result, SharedString, Styled,
+    Window, div,
+};
+use paddock_env::{AppDirs, AppId};
+use paddock_log::{LogConfig, LogHandle, Logging};
+use paddock_startup::lifecycle::{InstanceScope, Lifecycle, Start};
+use paddock_startup::safe_mode::Mode;
+use paddock_window::launch::{LaunchArgs, existing, parse_args, parse_link, wants_single_instance};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
 
-/// Runs the program until it ends. `start` shows its first window.
+pub use paddock_startup::lifecycle;
+pub use paddock_window::launch::OpenRequest;
+
+/// How long a start waits for a program that is just starting or ending.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// What the kit has to know about a program.
+#[derive(Debug, Clone, Copy)]
+pub struct Spec {
+    /// Its short name in small letters, for its files.
+    pub id: &'static str,
+    /// Its name.
+    pub name: &'static str,
+    /// Its version.
+    pub version: &'static str,
+    /// Its colour.
+    pub accent: Accent,
+    /// What its links begin with, without `://`.
+    pub schemes: &'static [&'static str],
+}
+
+/// Files and links to open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Open {
+    /// What to open. Every path is there and complete.
+    pub what: OpenRequest,
+    /// In a window of its own.
+    pub new_window: bool,
+    /// Without a window, only with the icon: the start at login.
+    pub hidden: bool,
+}
+
+impl Open {
+    fn of(args: LaunchArgs) -> Self {
+        Self {
+            what: OpenRequest {
+                paths: existing(&args.paths),
+                links: args.links,
+            },
+            new_window: args.new_window,
+            hidden: args.hidden,
+        }
+    }
+
+    /// What macOS gives a running program: links of its own, and files as `file:` links.
+    fn of_urls(urls: &[String], schemes: &[&str]) -> Self {
+        let file = |url: &String| url::Url::parse(url).ok().filter(|u| u.scheme() == "file")?.to_file_path().ok();
+        let paths: Vec<PathBuf> = urls.iter().filter_map(file).collect();
+        Self {
+            what: OpenRequest {
+                paths: existing(&paths),
+                links: urls.iter().filter_map(|u| parse_link(u, schemes)).collect(),
+            },
+            ..Self::default()
+        }
+    }
+
+    /// A second start at login asks for nothing: the program runs.
+    fn is_nothing(&self) -> bool {
+        self.hidden && self.what.is_empty()
+    }
+}
+
+/// The running program.
+pub struct Program {
+    /// Its folders.
+    pub dirs: AppDirs,
+    /// What it was started with.
+    pub open: Open,
+    /// How the last run ended, and the mark of this one.
+    pub life: Lifecycle,
+    /// Its log. Only a program started with [`run`] has one.
+    pub log: Option<LogHandle>,
+    first: Option<First>,
+}
+
+impl Global for Program {}
+
+impl Program {
+    /// Of a program that runs with [`run`].
+    pub fn get(cx: &App) -> Option<&Self> {
+        cx.try_global()
+    }
+
+    /// Begins a run with these folders. `None`: another one runs already and has taken over what this start was asked for.
+    pub fn begin(spec: &Spec, dirs: AppDirs, asked: &Asked, patience: Duration) -> Result<Option<Self>> {
+        dirs.ensure()?;
+        let args = parse_args(asked.args.clone(), asked.folder.as_ref().map(Path::new), spec.schemes);
+        let alone = wants_single_instance(&args, false);
+        let first = if alone {
+            match claim(dirs.data(), dirs.runtime(), spec.version, asked, patience)? {
+                Claim::First(first) => Some(first),
+                Claim::Handed => return Ok(None),
+            }
+        } else {
+            None
+        };
+        let life = Lifecycle::begin(Start {
+            data_dir: dirs.data(),
+            process: "app",
+            mode: if args.safe_mode { Mode::Safe } else { Mode::Normal },
+            scope: InstanceScope::of(alone),
+            app_version: spec.version,
+        });
+        Ok(Some(Self {
+            dirs,
+            open: Open::of(args),
+            life,
+            log: None,
+            first,
+        }))
+    }
+
+    /// Whether the program starts without a window: at login, and only when the person can see its icon.
+    pub fn starts_hidden(cx: &App) -> bool {
+        Self::get(cx).is_some_and(|p| p.open.hidden) && tray::is_shown(cx)
+    }
+
+    /// Makes this the running program. `open` hears what later starts were asked for.
+    pub fn go_on(mut self, spec: Spec, open: impl Fn(Open, &mut App) + 'static, cx: &mut App) {
+        let first = self.first.take();
+        cx.set_global(self);
+        let mut held = first.map(|First { mut told, held }| {
+            cx.spawn(async move |cx| {
+                while let Some(asked) = told.next().await {
+                    let args = parse_args(asked.args, asked.folder.as_ref().map(Path::new), spec.schemes);
+                    let asked = Open::of(args);
+                    // Counts only: what the person opens stays out of the log.
+                    log::info!("a second start: {} files, {} links", asked.what.paths.len(), asked.what.links.len());
+                    if !asked.is_nothing() {
+                        cx.update(|cx| open(asked, cx));
+                    }
+                }
+            })
+            .detach();
+            held
+        });
+        cx.on_app_quit(move |cx| {
+            // The mark goes first: whoever starts once the place is free would take it for a crash.
+            cx.global::<Self>().life.end();
+            drop(held.take());
+            async {}
+        })
+        .detach();
+    }
+}
+
+/// Runs the program until it ends. `start` shows its first window, or none when [`Program::starts_hidden`]; [`Program::get`] knows what it
+/// was started with. `open` shows what a later start or the system asks for: with nothing in it, the main window.
 #[expect(clippy::disallowed_methods, reason = "this is the one place that starts a program")]
-pub fn run(assets: impl AssetSource, start: impl FnOnce(&mut App) + 'static) {
+pub fn run(
+    spec: Spec,
+    assets: impl AssetSource,
+    start: impl FnOnce(&mut App) -> Result<Option<Showing>> + 'static,
+    open: impl Fn(Open, &mut App) + Clone + 'static,
+) -> ExitCode {
+    let begun = begin(&spec);
+    if let Ok(None) = begun {
+        return ExitCode::SUCCESS;
+    }
     let app = gpui::application().with_assets(assets);
     app.on_reopen(tray::reopen);
-    app.run(start);
+    let (tell, mut told) = unbounded();
+    app.on_open_urls(move |urls| {
+        // Nobody listens only when the program ends.
+        let _ = tell.unbounded_send(urls);
+    });
+    app.run(move |cx| {
+        let started = begun.and_then(|program| {
+            if let Some(program) = program {
+                program.go_on(spec, open.clone(), cx);
+            }
+            start(cx)
+        });
+        let showing = match started {
+            Ok(showing) => showing,
+            Err(e) => {
+                log::error!("{} did not start: {e:#}", spec.name);
+                failed(&spec, format!("{e:#}").into(), cx);
+                return;
+            }
+        };
+        cx.spawn(async move |cx| {
+            if let Some(showing) = showing
+                && let Err(e) = showing.await
+            {
+                // The log has it. Another window would fail like this one.
+                eprintln!("{}: {e}", spec.name);
+                cx.update(windows::quit);
+                return;
+            }
+            while let Some(urls) = told.next().await {
+                cx.update(|cx| open(Open::of_urls(&urls, spec.schemes), cx));
+            }
+        })
+        .detach();
+    });
+    ExitCode::SUCCESS
+}
+
+fn begin(spec: &Spec) -> Result<Option<Program>> {
+    let app = AppId::new(spec.id, spec.name)?;
+    let dirs = AppDirs::for_app(&app)?;
+    let log = Logging::new(LogConfig::new(&app, "app", spec.version).with_dirs(&dirs)).install()?;
+    let program = Program::begin(spec, dirs, &Asked::here(), PATIENCE)?;
+    Ok(program.map(|p| Program { log: Some(log), ..p }))
+}
+
+/// Says in a window why the program did not start. Whoever clicked its icon sees no terminal. The program ends with the window.
+pub fn failed(spec: &Spec, why: SharedString, cx: &mut App) {
+    eprintln!("{}: {why}", spec.name);
+    let title = t("start-failed").replace("{name}", spec.name);
+    if cx.try_global::<Theme>().is_none()
+        && let Err(e) = gpui::init(Look::new(spec.accent), cx)
+    {
+        log::error!("no window can say so: {e:#}");
+        windows::quit(cx);
+        return;
+    }
+    let showing = windows::show("start-failed", window_options(), cx, move |window, cx| {
+        window.set_window_title(&title);
+        cx.new(|_| Failed { title: title.into(), why })
+    });
+    cx.spawn(async move |cx| {
+        if showing.await.is_err() {
+            cx.update(windows::quit);
+        }
+    })
+    .detach();
+}
+
+struct Failed {
+    title: SharedString,
+    why: SharedString,
+}
+
+impl Render for Failed {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *Theme::get(cx);
+        let close = Button::new("end", Kind::Main, gpui::text::t("start-close")).on_click(|_, _, cx| windows::quit(cx));
+        Frame::new(self.title.clone()).child(
+            div()
+                .p(t.space.s6)
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(t.space.s4)
+                .child(
+                    div()
+                        .debug_selector({
+                            let why = self.why.clone();
+                            move || why.to_string()
+                        })
+                        .child(self.why.clone()),
+                )
+                .child(close),
+        )
+    }
 }

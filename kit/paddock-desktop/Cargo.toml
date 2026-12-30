@@ -19,11 +19,17 @@ futures.workspace = true
 image.workspace = true
 log.workspace = true
 paddock-dialogs.workspace = true
+paddock-env.workspace = true
+paddock-ipc.workspace = true
 paddock-kit.workspace = true
+paddock-log.workspace = true
 paddock-menu.workspace = true
 paddock-settings.workspace = true
+paddock-startup.workspace = true
 paddock-window.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+url.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda.workspace = true

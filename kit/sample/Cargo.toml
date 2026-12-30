@@ -11,11 +11,11 @@ test-support = ["paddock-desktop/test-support", "paddock-kit/test-support"]
 leak-detection = ["test-support", "paddock-desktop/leak-detection", "paddock-kit/leak-detection"]
 
 [dependencies]
-anyhow.workspace = true
 jiff.workspace = true
 log.workspace = true
 paddock-desktop.workspace = true
 paddock-kit.workspace = true
+paddock-proc.workspace = true
 
 [dev-dependencies]
 paddock-testkit.workspace = true

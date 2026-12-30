@@ -8,6 +8,7 @@ use gpui::number::Region;
 use gpui::test_support::Page as Window;
 use gpui::theme::{Density, Scheme, Theme};
 use gpui::{App, IntoElement, ParentElement, RenderOnce, TestAppContext, div};
+use paddock_desktop::app::{Open, OpenRequest};
 use paddock_desktop::tray::{Event, Memory, Place, Rect};
 use paddock_desktop::{dialogs, windows};
 use std::rc::Rc;
@@ -134,4 +135,22 @@ fn a_derived_view_is_an_element(cx: &mut TestAppContext) {
     let _: gpui::AnyElement = Derived.into_any_element();
     // The system's region was taken, whatever it is.
     assert!(!cx.read(|cx| Region::get(cx).name().is_empty()));
+}
+
+#[gpui::test]
+fn what_a_second_start_asks_for_shows_in_the_main_window(cx: &mut TestAppContext) {
+    let main = started(cx);
+    let asked = Open {
+        what: OpenRequest {
+            paths: vec!["notes.md".into()],
+            links: Vec::new(),
+        },
+        ..Open::default()
+    };
+    cx.update(|cx| paddock_sample::open(&asked, cx));
+    cx.run_until_parked();
+    assert!(main.shows("Asked to open 1 files and 0 links"));
+    cx.update(|cx| paddock_sample::open(&Open::default(), cx));
+    cx.run_until_parked();
+    assert!(main.shows("Asked to open 1 files and 0 links"), "nothing to open changes nothing");
 }

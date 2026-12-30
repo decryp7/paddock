@@ -3,28 +3,18 @@
 
 extern crate paddock_kit as gpui;
 
-use gpui::App;
+use paddock_desktop::app;
 use paddock_desktop::tray::Native;
+use paddock_sample::SPEC;
+use std::process::ExitCode;
 use std::rc::Rc;
 
-fn start(cx: &mut App) {
-    match paddock_sample::start(cx, |events| Rc::new(Native::new(paddock_sample::tray::PICTURES, events))) {
-        Ok(showing) => cx
-            .spawn(async move |cx| {
-                if let Err(e) = showing.await {
-                    cx.update(|cx| end(&e.into(), cx));
-                }
-            })
-            .detach(),
-        Err(e) => end(&e, cx),
-    }
-}
-
-fn end(why: &anyhow::Error, cx: &mut App) {
-    eprintln!("{}: {why:#}", paddock_sample::NAME);
-    cx.quit();
-}
-
-fn main() {
-    paddock_desktop::app::run(gpui::assets::Assets, start);
+fn main() -> ExitCode {
+    paddock_proc::guardian::run_if_requested();
+    app::run(
+        SPEC,
+        gpui::assets::Assets,
+        |cx| paddock_sample::start(cx, |events| Rc::new(Native::new(paddock_sample::tray::PICTURES, events))),
+        |asked, cx| paddock_sample::open(&asked, cx),
+    )
 }
