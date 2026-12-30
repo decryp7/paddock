@@ -61,6 +61,7 @@ mod native_feel;
 mod notes;
 mod notification_centre;
 mod notify;
+pub mod old_app_folders;
 mod opener;
 mod ordering;
 mod panel_windows;

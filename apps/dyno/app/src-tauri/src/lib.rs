@@ -19,6 +19,7 @@ pub mod logging;
 pub mod login;
 pub mod mcp;
 pub mod mcp_readings;
+pub mod old_app_folders;
 pub mod per_machine;
 pub mod popover;
 pub mod power_menu;
