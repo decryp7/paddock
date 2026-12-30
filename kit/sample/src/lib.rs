@@ -50,7 +50,7 @@ pub const SPEC: Spec = Spec {
     accent: Accent::GRAPHITE,
     schemes: &["paddock-sample"],
     // Nobody publishes the sample.
-    update_key: None,
+    updates: None,
 };
 
 /// Shows the icon that `icon` gives, the notifications of the system with `toaster`, whether it starts at login with

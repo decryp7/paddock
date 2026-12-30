@@ -13,7 +13,5 @@ pub fn start(cx: &mut App) -> Result<()> {
     let records = Arc::new(RecordStore::new(folder.as_deref()));
     let facts = About::new(SPEC.name, SPEC.version, records.clone()).changelog(include_str!("../CHANGELOG.md"));
     let fetched = folder.unwrap_or_default().join("updates");
-    let mut config = updates::config(&SPEC, Vec::new(), fetched)?;
-    let installs = updates::installs(&mut config, SPEC.id);
-    updates::start(config, installs, updates::downloader()?, records, facts, cx)
+    updates::start(updates::config(&SPEC, fetched)?, updates::downloader()?, records, facts, cx)
 }

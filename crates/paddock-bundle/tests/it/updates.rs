@@ -5,11 +5,12 @@ use paddock_bundle::check::{Fault, Finding, Purpose, purpose_fits, start_all};
 use paddock_bundle::updates::{of_app, of_setup};
 use paddock_bundle::{Manifest, SETUP, macos};
 use paddock_setup::Baked;
-use paddock_setup::selftest::{key_line, report};
+use paddock_setup::selftest::{self, Published, report};
 
 /// Two public keys. Nobody has the other halves.
 const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IFgKUldRQkFnTUVCUVlIQ0FjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gK";
 const OTHER: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IFgKUldRQkFnTUVCUVlIR0FjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gK";
+const FROM: &str = "https://try.test/latest.json";
 const MAIN: &str = if cfg!(windows) { "try.exe" } else { "try" };
 
 fn manifest(updates: bool) -> Manifest {
@@ -17,9 +18,13 @@ fn manifest(updates: bool) -> Manifest {
     Manifest::parse(&format!("{line}{MANIFEST}")).unwrap()
 }
 
-fn app(key: Option<&str>) -> String {
-    let key = key_line(key).unwrap();
-    format!("try 1.2.3 self-test\nok executable\n{key}\n")
+/// What an app prints, by its own writer.
+fn app(key: Option<&'static str>) -> String {
+    let updates = Published::new("net.example.try", key, FROM);
+    format!(
+        "try 1.2.3 self-test\nok executable\n{}",
+        selftest::of_app(updates).unwrap()
+    )
 }
 
 /// What `paddock-setup` prints, by its own writer.
@@ -35,14 +40,29 @@ fn setup(change: impl FnOnce(&mut Baked)) -> String {
 }
 
 #[test]
-fn the_app_has_a_key_or_bundle_toml_says_that_it_has_none() {
+fn the_app_can_update_itself_or_bundle_toml_says_that_it_can_not() {
+    let good = app(Some(KEY));
+    let with = |from: &str, to: &str| {
+        assert!(good.contains(from));
+        good.replace(from, to)
+    };
     for (updates, says, wrong) in [
-        (true, app(Some(KEY)), None),
+        (true, good.clone(), None),
         (true, app(None), Some("without the update key")),
-        (true, "ok executable\n".into(), Some("doesn't say")),
+        (true, with(FROM, "none"), Some("updates at \"none\"")),
+        (true, with(FROM, ""), Some("updates at \"\"")),
+        (true, with("https:", "http:"), Some("updates at \"http:")),
+        (
+            true,
+            with("example.try", "try"),
+            Some("calls itself net.try"),
+        ),
+        (true, with("identifier=", "id="), Some("doesn't say all")),
+        (true, with("key_fingerprint=", ""), Some("doesn't say all")),
+        (true, with("update_address=", ""), Some("doesn't say all")),
         (false, app(None), None),
-        (false, app(Some(KEY)), Some("updates = false")),
-        (false, "ok executable\n".into(), Some("doesn't say")),
+        (false, good.clone(), Some("updates = false")),
+        (false, "ok executable\n".into(), Some("doesn't say all")),
     ] {
         let found = of_app(&manifest(updates), &says);
         assert_eq!(found.is_some(), wrong.is_some(), "{updates} {says}");

@@ -20,7 +20,7 @@ Conventional Commits; one semver tag for the whole repo.
 - `paddock-bundle` is new: it puts an app's folder for macOS together and compares it with `bundle.toml`. `paddock-codesign` is new: it seals the app and reads seals.
 - For Windows it makes an installer with NSIS and compares the finished one with `bundle.toml`. No installer has run on Windows yet.
 - `paddock-setup` comes into the Windows installer and the `.deb` by itself. A `bundle.toml` that names it is refused.
-- A package whose installed copy could not update itself is refused: no update key in the app or in `paddock-setup`, two different keys, another app's
+- A package whose installed copy could not update itself is refused: no update key in the app or in `paddock-setup`, no address in the app, two different keys, another app's
   `paddock-setup`, or one built with the test seams. `updates = false` in `bundle.toml` is for a package to try; its file name says "(no updates)".
 - For Linux it makes a `.deb` and an AppImage and compares each finished one with `bundle.toml`: files, owners and rights, scripts, services, libraries and the C library that the programs need.
 - `paddock-updater`: `packaging` is new. A small file in each package says how it was packaged, and the updater reads it there.

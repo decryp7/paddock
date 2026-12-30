@@ -1,18 +1,34 @@
 //! Whether an installed copy can update itself. The finished programs say it: each prints the id of the update key that it was built with,
-//! `paddock-setup` in its `self-test` and the app in its `--self-test`. Without this check a package without a key would look good, and
+//! `paddock-setup` in its `self-test` and the app in its `--self-test`, and the app also where it looks. Without this check a package without them would look good, and
 //! everybody who installed it would keep that version for ever.
 
 use crate::manifest::Manifest;
-use paddock_setup::selftest::{KEY, NO_KEY};
+use paddock_setup::selftest::{ADDRESS, IDENTIFIER, KEY, NONE};
 
-/// What is wrong with the key of the main program, which printed `says`.
+/// What is wrong with what the main program says about its updates.
 pub fn of_app(manifest: &Manifest, says: &str) -> Option<String> {
-    match (manifest.updates, value(says, KEY)) {
-        (_, None) => Some("doesn't say which update key it was built with. It has to print the line of paddock_setup::selftest::key_line".into()),
-        (true, Some(NO_KEY)) => Some("was built without the update key, so an installed copy could never update itself. Build it with the key. For a package to try, write updates = false in bundle.toml".into()),
-        (false, Some(key)) if key != NO_KEY => Some(format!("was built with the update key {key}, and bundle.toml says updates = false. Build it without the key, or take that line out")),
-        _ => None,
+    let [Some(id), Some(key), Some(address)] =
+        [IDENTIFIER, KEY, ADDRESS].map(|name| value(says, name))
+    else {
+        return Some("doesn't say all about its updates. It has to print the lines of paddock_setup::selftest::of_app, as the kit does".into());
+    };
+    if !manifest.updates {
+        return (key != NONE).then(|| format!("was built with the update key {key}, and bundle.toml says updates = false. Build it without the key, or take that line out"));
     }
+    if key == NONE {
+        return Some("was built without the update key, so an installed copy could never update itself. Build it with the key. For a package to try, write updates = false in bundle.toml".into());
+    }
+    if !address.starts_with("https://") {
+        return Some(format!(
+            "looks for updates at {address:?}, so an installed copy could never update itself. Give it an address with https://"
+        ));
+    }
+    (id != manifest.id).then(|| {
+        format!(
+            "calls itself {id}, and bundle.toml {}. It would not see that its installer runs",
+            manifest.id
+        )
+    })
 }
 
 /// What is wrong with `paddock-setup`, which printed `says`. `app` is what the main program printed; without it the two keys can't be compared.
@@ -20,14 +36,14 @@ pub fn of_setup(manifest: &Manifest, app: Option<&str>, says: &str) -> Vec<Strin
     let mut wrong = Vec::new();
     let program = format!("{}{}", manifest.program, std::env::consts::EXE_SUFFIX);
     for (name, expected) in [
-        ("identifier=", &manifest.id),
+        (IDENTIFIER, &manifest.id),
         ("product=", &manifest.name),
         ("main=", &program),
     ] {
         match value(says, name) {
             Some(is) if is == expected => {}
             // It is only asked for an update, and there is none.
-            Some("none") if !manifest.updates => {}
+            Some(NONE) if !manifest.updates => {}
             is => wrong.push(format!(
                 "was built with {name}{}, and this app needs {name}{expected}",
                 is.unwrap_or("nothing")

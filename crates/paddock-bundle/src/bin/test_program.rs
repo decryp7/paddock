@@ -6,7 +6,7 @@ use paddock_bundle::SETUP;
 use paddock_proc::self_test::{Check, handle};
 use paddock_setup::Baked;
 use paddock_setup::appfiles::{self, Listed};
-use paddock_setup::selftest::{key_line, report};
+use paddock_setup::selftest::{Published, of_app, report};
 use std::io::Write as _;
 use std::path::Path;
 
@@ -44,10 +44,9 @@ fn main() -> std::io::Result<()> {
     });
     let version = env!("CARGO_PKG_VERSION");
     if let Some(code) = handle("paddock-bundle-test-program", version, &[engine]) {
-        println!(
-            "{}",
-            key_line(Some(UPDATE_KEY)).map_err(std::io::Error::other)?
-        );
+        let from = "https://try.test/latest.json";
+        let updates = Published::new("net.example.try", Some(UPDATE_KEY), from);
+        print!("{}", of_app(updates).map_err(std::io::Error::other)?);
         std::process::exit(code);
     }
     Ok(())

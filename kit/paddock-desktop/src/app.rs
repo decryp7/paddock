@@ -9,6 +9,7 @@ use crate::instance::{Asked, Claim, First, claim};
 use crate::login;
 use crate::system::{self, System};
 use crate::tray;
+use crate::updates::Published;
 use crate::windows::{self, Showing};
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
@@ -21,6 +22,7 @@ use gpui::{
 };
 use paddock_env::{AppDirs, AppId};
 use paddock_log::{LogConfig, LogHandle, Logging};
+use paddock_setup::selftest;
 use paddock_startup::lifecycle::{InstanceScope, Lifecycle, Start};
 use paddock_window::launch::{LaunchArgs, existing, parse_args, parse_link, wants_single_instance};
 use std::path::{Path, PathBuf};
@@ -50,8 +52,8 @@ pub struct Spec {
     pub accent: Accent,
     /// What its links begin with, without `://`.
     pub schemes: &'static [&'static str],
-    /// The public key that its updates are signed for, as it was built in. Without one it never updates itself, and only a package to try may be so.
-    pub update_key: Option<&'static str>,
+    /// Where its updates come from. Without that it never updates itself, and only a package to try may be so.
+    pub updates: Option<Published>,
 }
 
 /// Files and links to open.
@@ -324,14 +326,14 @@ pub async fn go_on(
     }
 }
 
-/// Says that the program starts and which update key it was built with. The bundler reads both from the finished program. A key that can't be
-/// read fails it.
+/// Says that the program starts and where its updates come from. The bundler reads this from the finished program. A key that can't be read
+/// fails it.
 fn self_test(spec: &Spec, out: &mut dyn std::io::Write) -> i32 {
-    let key = paddock_setup::selftest::key_line(spec.update_key);
-    let said = key.clone().map(drop);
+    let updates = selftest::of_app(spec.updates);
+    let said = updates.clone().map(drop);
     let check = paddock_proc::self_test::Check::new("update key", move || said.clone());
     let code = paddock_proc::self_test::run(spec.id, spec.version, &[check], out);
-    match key.map(|line| writeln!(out, "{line}")) {
+    match updates.map(|lines| write!(out, "{lines}")) {
         Ok(Ok(())) => code,
         _ => 1,
     }
@@ -484,33 +486,63 @@ impl Render for Failed {
 mod tests {
     use super::*;
 
+    /// A public key. Nobody has the other half.
+    const KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA4MDcwNjA1MDQwMzAyMDEKUldRQkFnTUVCUVlIQ0FjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0gK";
+
     #[test]
-    fn the_self_test_says_the_update_key_or_why_it_can_not_be_read() {
-        let says = |update_key| {
+    fn the_self_test_says_where_updates_come_from_or_why_it_can_not() {
+        let says = |key| {
+            let updates = Published::new("net.example.test", key, "https://test.test/latest.json");
             let spec = Spec {
                 id: "test",
                 name: "Test",
                 version: "1.0.0",
                 accent: Accent::GRAPHITE,
                 schemes: &[],
-                update_key,
+                updates,
             };
             let mut out = Vec::new();
             let code = self_test(&spec, &mut out);
-            (code, String::from_utf8(out).unwrap())
+            (code, String::from_utf8(out).unwrap(), updates)
         };
-        let (code, none) = says(None);
-        assert_eq!(code, 0);
-        assert!(
-            none.contains("ok executable\n") && none.ends_with("\nkey_fingerprint=none\n"),
-            "{none}"
-        );
-        let (code, damaged) = says(Some("garbage"));
+        for key in [None, Some(KEY)] {
+            let (code, said, updates) = says(key);
+            assert_eq!(code, 0);
+            assert!(said.contains("ok executable\n"), "{said}");
+            assert!(said.ends_with(&selftest::of_app(updates).unwrap()), "{said}");
+        }
+        let (code, damaged, _) = says(Some("garbage"));
         assert_eq!(code, 1);
         assert!(
             damaged.contains("FAIL update key: ") && !damaged.contains("key_fingerprint"),
             "{damaged}"
         );
+    }
+
+    /// The updater works with what the self-test says.
+    #[test]
+    fn the_updater_gets_everything_from_the_spec() {
+        let from = "https://test.test/latest.json";
+        let spec = |key| Spec {
+            id: "test",
+            name: "Test",
+            version: "1.0.0",
+            accent: Accent::GRAPHITE,
+            schemes: &[],
+            updates: Published::new("net.example.test", key, from),
+        };
+        let config = |key| crate::updates::config(&spec(key), "fetched".into());
+        let (facts, _) = config(Some(KEY)).unwrap().parts();
+        assert!(facts.key.is_some());
+        let address: Vec<_> = facts.channels.iter().map(|c| c.endpoint.as_str()).collect();
+        assert_eq!(address, [from]);
+        assert_eq!(
+            (facts.current_version.as_str(), facts.download_dir.to_str()),
+            ("1.0.0", Some("fetched"))
+        );
+        let (facts, _) = config(None).unwrap().parts();
+        assert!(facts.key.is_none() && facts.channels.is_empty());
+        assert!(config(Some("garbage")).is_err());
     }
 
     /// Over ssh, for example. The next start at the screen must still ask how to go on after a fault.
@@ -523,7 +555,7 @@ mod tests {
             version: "1.0.0",
             accent: Accent::GRAPHITE,
             schemes: &[],
-            update_key: None,
+            updates: None,
         };
         let app = AppId::new(spec.id, spec.name).unwrap();
         let vars = paddock_env::MapVars::new().with("TEST_HOME", home.path());

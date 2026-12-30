@@ -2230,8 +2230,8 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
   seals it, `check::app` compares it again. A finding names the file and what is wrong with it.
 - `check::app` looks at: files that are missing, changed or that nobody named; each picture of the icon; the seal and who made it; libraries and run paths that
   only the building machine has; the oldest system; and whether every program, the main one too, ends its `--self-test` well when it starts from the app.
-- Every check asks the finished programs for their update key: the main program in its `--self-test` (the kit prints it from `Spec::update_key`),
-  `paddock-setup` in its `self-test`. A package without a key is refused, and so is a `paddock-setup` that has another key than the app, that was
+- Every check asks the finished programs for their updates: the main program in its `--self-test` for its key, its address and its id (the kit prints
+  them from `Spec::updates`), `paddock-setup` in its `self-test` for its key. A package without a key or an address is refused, and so is a `paddock-setup` that has another key than the app, that was
   built for another app or that has the feature `test-seams`.
 - A package to try without a key: `updates = false` in `bundle.toml`. Its file is then called `Paddock Sample (no updates)_...`, and it is refused as
   a release.

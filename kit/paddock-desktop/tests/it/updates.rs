@@ -219,7 +219,7 @@ impl App {
             };
             notices::start(program, system, cx);
             let about = About::new("Demo", "1.0.0", records.clone());
-            updates::start(config, how, downloader, records, about, cx).unwrap();
+            updates::start(updates::Config::of_test(config, how), downloader, records, about, cx).unwrap();
             drop(windows::show("main", paddock_desktop::frame::window_options(), cx, |_, cx| {
                 cx.new(|_| Main)
             }));
