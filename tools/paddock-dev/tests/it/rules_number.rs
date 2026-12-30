@@ -331,7 +331,7 @@ fn each_version_of_the_rules_is_read_once_and_one_that_is_gone_is_not_known() {
     let version = |of: &str| {
         let id = paddock_dev::git_env::git()
             .current_dir(origin.path())
-            .args(["rev-parse", &of])
+            .args(["rev-parse", of])
             .output()
             .unwrap();
         String::from_utf8(id.stdout).unwrap().trim().to_string()
