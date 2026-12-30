@@ -318,6 +318,28 @@ fn an_entry_is_done_when_all_its_branches_landed_after_it_began() {
     );
 }
 
+/// Work that somebody set aside, or that has not begun, stays where a person put it, also when a branch of its name lands.
+#[test]
+fn a_landing_closes_only_work_that_is_going_on() {
+    let began = i64::try_from(MONDAY).unwrap();
+    for (from, closes) in [
+        (State::Inbox, false),
+        (State::Next, false),
+        (State::Parked, false),
+        (State::Dropped, false),
+        (State::Building, true),
+        (State::Review, true),
+        (State::Landing, true),
+    ] {
+        let mut m = map(vec![with_branch(1, from)]);
+        let said = m.landed(&[landing("work/1", began)], &now());
+        assert_eq!(!said.is_empty(), closes, "{from:?}: {said:?}");
+        let to = if closes { State::Done } else { from };
+        assert_eq!(state(&m, 1), to, "{from:?}");
+        assert_eq!(m.get(1).unwrap().evidence.is_some(), closes, "{from:?}");
+    }
+}
+
 fn two_branches() -> devkit_roadmap::Entry {
     let mut two = with_branch(1, State::Review);
     two.branch.push("work/1b".into());

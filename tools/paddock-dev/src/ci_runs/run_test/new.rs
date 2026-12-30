@@ -1630,7 +1630,7 @@ pub(super) mod tests {
         assert!(some.contains("the landing's and the nightly's own jobs"), "{some}");
         let none = of(Os::Macos, &["disk::d"], &[]).unwrap();
         assert!(
-            none.starts_with("macOS: started no test, all 1 that the filter takes were left out"),
+            none.starts_with("macOS: not measured: started no test, all 1 that the filter takes were left out"),
             "{none}"
         );
         assert_eq!(of(Os::Macos, &["t::x"], &["t::x"]), None);

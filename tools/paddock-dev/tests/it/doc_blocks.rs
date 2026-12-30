@@ -48,7 +48,11 @@ fn checkout() -> tempfile::TempDir {
         "## Style\n\n{{AppName}} is `{{app}}`; {{other}} stays.\n",
     );
     put(d.path(), "docs/blocks/lessons.md", "# Lessons\n\nOne.\n");
-    put(d.path(), "apps/a-demo/README.md", "a demo\n");
+    put(d.path(), "apps/a-demo/paddock.ci.json", "{}\n");
+    // What a build leaves behind of an app that is gone.
+    put(d.path(), "apps/gone/src-tauri/gen/schema.json", "{}\n");
+    put(d.path(), "apps/.DS_Store", "");
+    put(d.path(), "apps/an-app/paddock.ci.json", "{}\n");
     put(d.path(), "apps/an-app/AGENTS.md", "# An app\n\nIts own words.\n");
     put(d.path(), "apps/an-app/docs/lessons.md", "");
     let made = plan(d.path(), &[]).unwrap();
@@ -76,7 +80,7 @@ fn states(p: &Plan) -> Vec<(&str, State)> {
 fn a_document_in_order_holds_the_app_names_and_the_words_of_its_own() {
     let d = checkout();
     let p = plan(d.path(), &[]).unwrap();
-    assert_eq!(p.apps, 1, "the demo has no shared block");
+    assert_eq!(p.apps, 1, "the demo has no shared block, and what is left of a deleted app is none");
     assert_eq!(states(&p), [("rules", State::Ok), ("style", State::Ok), ("lessons", State::Ok)]);
     assert!(p.texts.is_empty());
     let agents = text(d.path(), "apps/an-app/AGENTS.md");
