@@ -11,7 +11,8 @@ use paddock_desktop::dialogs::{Choice, Question, ask, blocking};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
 use paddock_desktop::tray::{self, Event, Memory, Place, Rect};
 use paddock_desktop::windows;
-use paddock_sample::{Main, Page};
+use paddock_sample::{Main, Page, Tables};
+use std::cell::OnceCell;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -25,6 +26,7 @@ fn main() {
                 the_main_window_and_its_dialogs_look_as_stored,
             ),
             ("the_menu_bar_in_a_window_looks_as_stored", the_menu_bar_in_a_window_looks_as_stored),
+            ("the_tables_look_as_stored", the_tables_look_as_stored),
             ("the_popover_looks_as_stored", the_popover_looks_as_stored),
             ("a_planted_colour_turns_the_picture_red", a_planted_colour_turns_the_picture_red),
         ],
@@ -107,6 +109,32 @@ fn the_menu_bar_in_a_window_looks_as_stored() -> Result<(), NotMeasured> {
     studio.picture(window)?;
     studio.click(window, 20.0, 18.0);
     is_as_stored("menu", &studio.picture(window)?)
+}
+
+fn the_tables_look_as_stored() -> Result<(), NotMeasured> {
+    let dark = Look::new(Accent::GRAPHITE);
+    let light = Look {
+        scheme: Scheme::Light,
+        ..dark
+    };
+    for (end, look) in [("", dark), ("-light", light)] {
+        let mut studio = Studio::new(look, gpui::assets::Assets);
+        let events = Rc::new(OnceCell::new());
+        let shown = events.clone();
+        let window = studio.open(1000.0, 720.0, move |_, cx| {
+            let tables = cx.new(Tables::new);
+            let _ = shown.set(tables.read(cx).events().downgrade());
+            tables
+        });
+        studio.picture(window)?;
+        // Row 25,000,006 of the log.
+        studio.update(|cx| {
+            let events = events.get().unwrap().upgrade().unwrap();
+            events.update(cx, |t, cx| t.select(Some(25_000_005), cx));
+        });
+        is_as_stored(&format!("tables{end}"), &studio.picture(window)?)?;
+    }
+    Ok(())
 }
 
 /// Around the card nothing is seen: the window is higher than its content.

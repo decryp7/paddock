@@ -81,6 +81,18 @@ fn the_sample_asks_and_says_what_came_of_it(cx: &mut TestAppContext) {
     assert!(main.shows("Deleted notes.md"));
 }
 
+#[gpui::test]
+fn the_page_with_the_tables_works(cx: &mut TestAppContext) {
+    let main = started(cx);
+    main.resize(1000.0, 800.0);
+    // Two open folders with their files, and one that is closed.
+    main.click("tables").click("fold-3");
+    assert!(main.shows("fold-5"));
+    // The log is sorted by its number already, so a click turns it.
+    main.click("title-number");
+    assert!(main.shows("more-0"));
+}
+
 #[gpui::test(iterations = 20)]
 fn the_popover_brings_the_main_window_back(cx: &mut TestAppContext) {
     let (main, icon) = started_with(cx);

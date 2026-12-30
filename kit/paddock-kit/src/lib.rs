@@ -12,6 +12,7 @@ pub mod button;
 pub mod font;
 pub mod number;
 pub mod path;
+pub mod table;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub mod text;

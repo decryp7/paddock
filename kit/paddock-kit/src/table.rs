@@ -1,0 +1,929 @@
+//! A table of any length: 50 million rows scroll like 50. Only the rows in view are made. The rows stay the program's: it says how many there
+//! are, what stands in them and in which order; the table scrolls, selects, copies, folds and lets the person choose the columns.
+
+mod columns;
+mod scroll;
+
+pub use columns::{Column, Order, PAD, Width, fit};
+pub use scroll::{Scroll, THUMB};
+
+use crate::button::{Button, Kind, focus_ring};
+use crate::number::Region;
+use crate::text::t;
+use crate::theme::{TextSize, Theme};
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    Pixels, Point, Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, anchored, canvas, deferred,
+    div, point, px, size,
+};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, IconName, input};
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
+use std::rc::Rc;
+
+/// The most rows that are copied at once: about what another program still takes in one piece.
+pub const COPY_MOST: u64 = 10_000;
+/// The height of the titles.
+const HEAD: f32 = 28.0;
+/// The width of the scroll bar.
+const BAR: f32 = 12.0;
+/// The room for the button that opens a row's menu, and for the one that chooses the columns.
+const MORE: f32 = 28.0;
+
+/// Where a row stands in a tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Branch {
+    /// How deep: 0 for the top.
+    pub level: usize,
+    /// Whether its children show; `None` when it has none.
+    pub open: Option<bool>,
+    /// It is a heading: its first cell takes the whole row, and it has no menu.
+    pub heading: bool,
+}
+
+/// What a table sorts by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sort {
+    /// The column.
+    pub column: &'static str,
+    /// The order.
+    pub order: Order,
+}
+
+/// The rows of a table, in the order in which they show. A row is asked for whenever it comes into view, so an answer has to be quick.
+pub trait Rows: Sized + 'static {
+    /// What a row is known by, wherever it moves to.
+    type Key: Clone + PartialEq + 'static;
+    /// Whether a row can have a menu.
+    const MENU: bool = false;
+
+    /// How many there are.
+    fn count(&self) -> u64;
+    /// The row at a place.
+    fn key(&self, place: u64) -> Option<Self::Key>;
+    /// Where a row is now.
+    fn place(&self, key: &Self::Key) -> Option<u64>;
+    /// What stands in a cell; this is also what is copied.
+    fn text(&self, place: u64, column: &'static str, cx: &App) -> SharedString;
+    /// A cell that is more than its text.
+    fn cell(&self, _place: u64, _column: &'static str, _window: &mut Window, _cx: &mut App) -> Option<AnyElement> {
+        None
+    }
+    /// The person chose an order.
+    fn sort(&mut self, _by: Sort, _cx: &mut App) {}
+    /// The row's place in a tree, when the rows are one.
+    fn branch(&self, _place: u64) -> Option<Branch> {
+        None
+    }
+    /// The person opens or folds a row.
+    fn toggle(&mut self, _place: u64, _cx: &mut App) {}
+    /// Adds what can be done with a row. A menu without entries doesn't open.
+    fn menu(&self, _place: u64, menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>) -> PopupMenu {
+        menu
+    }
+}
+
+/// What the program may want to know.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event<K> {
+    /// Another row has the selection.
+    Selected(K),
+    /// A row was double-clicked, or Enter was pressed on it.
+    Opened(K),
+    /// Another order was chosen; the rows know it already.
+    Sorted(Sort),
+    /// Columns were hidden or shown: [`Table::hidden`] says which, to be kept.
+    Columns,
+    /// "Try again" was clicked.
+    Retry,
+}
+
+/// What a table shows.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum State {
+    /// Its rows.
+    #[default]
+    Ready,
+    /// That the rows are on their way.
+    Loading,
+    /// Why there are none, and "Try again".
+    Failed(SharedString),
+}
+
+/// The table.
+pub struct Table<R: Rows> {
+    rows: R,
+    columns: Vec<Column>,
+    /// What the person chose, once they did.
+    hidden: Option<BTreeSet<&'static str>>,
+    sort: Option<Sort>,
+    state: State,
+    empty: SharedString,
+    row: Option<Pixels>,
+    ranges: bool,
+    follows: bool,
+    following: bool,
+    scroll: Scroll,
+    /// Where the selection began, and the row with the focus.
+    selected: Option<(R::Key, R::Key)>,
+    /// Shown below the rows until the next thing the person does.
+    said: Option<SharedString>,
+    /// The pointer's distance from the top of the thumb while it is held.
+    thumb: Option<f64>,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
+    focus: FocusHandle,
+}
+
+impl<R: Rows> EventEmitter<Event<R::Key>> for Table<R> {}
+
+impl<R: Rows> Focusable for Table<R> {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl<R: Rows> Table<R> {
+    /// A table of these rows. It fills the room that it gets.
+    pub fn new(rows: R, columns: Vec<Column>, cx: &mut Context<Self>) -> Self {
+        Self {
+            rows,
+            columns,
+            hidden: None,
+            sort: None,
+            state: State::Ready,
+            empty: t("table-empty"),
+            row: None,
+            ranges: false,
+            follows: false,
+            following: false,
+            scroll: Scroll::new(1.0),
+            selected: None,
+            said: None,
+            thumb: None,
+            bounds: Rc::default(),
+            menu: None,
+            focus: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    /// Several rows can be selected and copied. For rows that keep their order: others move in and out of what is selected.
+    pub fn ranges(mut self) -> Self {
+        self.ranges = true;
+        self
+    }
+
+    /// The view stays at the last row while new ones come, until the person scrolls away from it.
+    pub fn follow(mut self) -> Self {
+        (self.follows, self.following) = (true, true);
+        self
+    }
+
+    /// Rows of this height, whatever the density is.
+    pub fn row_height(mut self, height: Pixels) -> Self {
+        self.row = Some(height);
+        self
+    }
+
+    /// What it says without rows.
+    pub fn empty(mut self, text: impl Into<SharedString>) -> Self {
+        self.empty = text.into();
+        self
+    }
+
+    /// The order in which the rows are; the title of the column shows it.
+    pub fn sorted(mut self, by: Sort) -> Self {
+        self.sort = Some(by);
+        self
+    }
+
+    /// The columns that the person hid at another time.
+    pub fn with_hidden(mut self, ids: &[String]) -> Self {
+        self.hidden = Some(self.columns.iter().map(|c| c.id).filter(|id| ids.iter().any(|i| i == id)).collect());
+        self
+    }
+
+    /// The columns that the person hid, once they chose any.
+    pub fn hidden(&self) -> Option<Vec<&'static str>> {
+        self.hidden.as_ref().map(|h| h.iter().copied().collect())
+    }
+
+    /// The rows.
+    pub fn rows(&self) -> &R {
+        &self.rows
+    }
+
+    /// Changes the rows. A view that follows goes to the last one, any other stays where it is.
+    pub fn change<T>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut R) -> T) -> T {
+        let result = f(&mut self.rows);
+        self.settle();
+        cx.notify();
+        result
+    }
+
+    /// Shows the rows, that they are on their way, or why there are none.
+    pub fn set_state(&mut self, state: State, cx: &mut Context<Self>) {
+        self.state = state;
+        cx.notify();
+    }
+
+    /// The row with the selection; the last one that was chosen, if there are several.
+    pub fn selected(&self) -> Option<&R::Key> {
+        self.selected.as_ref().map(|s| &s.1)
+    }
+
+    /// The places of the selected rows, when both ends are among the rows now.
+    pub fn range(&self) -> Option<RangeInclusive<u64>> {
+        let (from, to) = self.selected.as_ref()?;
+        let (from, to) = (self.rows.place(from)?, self.rows.place(to)?);
+        Some(from.min(to)..=from.max(to))
+    }
+
+    /// Selects a row and shows it in the middle, or nothing.
+    pub fn select(&mut self, key: Option<R::Key>, cx: &mut Context<Self>) {
+        if let Some(place) = key.as_ref().and_then(|k| self.rows.place(k)) {
+            self.settle();
+            self.scroll.centre(place);
+            self.moved(cx);
+        }
+        self.selected = key.map(|k| (k.clone(), k));
+        cx.notify();
+    }
+
+    /// Goes to the last row; a table that follows does so again.
+    pub fn to_end(&mut self, cx: &mut Context<Self>) {
+        self.scroll.to(self.scroll.most());
+        self.moved(cx);
+    }
+
+    /// Whether the view stays at the last row.
+    pub fn is_following(&self) -> bool {
+        self.following
+    }
+
+    /// The height that shows all rows, for a table on a page that scrolls itself.
+    pub fn whole_height(&self, cx: &App) -> Pixels {
+        px(HEAD) + self.row_pixels(cx) * self.rows.count().max(1) as f32
+    }
+
+    fn row_pixels(&self, cx: &App) -> Pixels {
+        self.row.unwrap_or(Theme::get(cx).density.row_height)
+    }
+
+    /// After the rows or the view changed.
+    fn settle(&mut self) {
+        self.scroll.count = self.rows.count();
+        self.scroll.to(if self.following { self.scroll.most() } else { self.scroll.top });
+    }
+
+    /// After the person moved the view.
+    fn moved(&mut self, cx: &mut Context<Self>) {
+        self.following = self.follows && self.scroll.at_end();
+        cx.notify();
+    }
+
+    /// Selects the row at a place, or with `extend` all from where the selection began to it.
+    fn choose(&mut self, place: u64, extend: bool, cx: &mut Context<Self>) {
+        let Some(key) = self.rows.key(place) else { return };
+        let from = self.selected.take().filter(|_| extend && self.ranges).map_or(key.clone(), |s| s.0);
+        self.selected = Some((from, key.clone()));
+        self.said = None;
+        cx.emit(Event::Selected(key));
+        cx.notify();
+    }
+
+    fn wheel(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.scroll.top;
+        self.scroll.by(-f64::from(f32::from(e.delta.pixel_delta(window.line_height()).y)));
+        // At its end the wheel moves the page around it.
+        if self.scroll.top != before {
+            self.moved(cx);
+            cx.stop_propagation();
+        }
+    }
+
+    fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) || self.state != State::Ready || self.rows.count() == 0 {
+            return;
+        }
+        let last = self.rows.count() - 1;
+        let page = ((self.scroll.view / self.scroll.row) as u64).saturating_sub(1).max(1);
+        let now = self.selected().and_then(|k| self.rows.place(k));
+        let branch = now.and_then(|p| self.rows.branch(p));
+        let (key, held) = (e.keystroke.key.as_str(), e.keystroke.modifiers);
+        let command = held.secondary(cx);
+        let to = match (key, now) {
+            ("c", _) if command => return self.copy(cx),
+            ("a", _) if command && self.ranges => {
+                self.selected = self.rows.key(0).zip(self.rows.key(last));
+                return cx.notify();
+            }
+            _ if command || held.alt => return,
+            ("down", now) => now.map_or(self.scroll.visible().start, |p| p + 1),
+            ("up", now) => now.map_or(self.scroll.visible().start, |p| p.saturating_sub(1)),
+            ("pagedown", now) => now.unwrap_or(0) + page,
+            ("pageup", now) => now.unwrap_or(0).saturating_sub(page),
+            ("home", _) => 0,
+            ("end", _) => last,
+            ("enter", Some(place)) => {
+                if let Some(key) = self.rows.key(place) {
+                    cx.emit(Event::Opened(key));
+                }
+                return cx.stop_propagation();
+            }
+            ("f10", Some(place)) if held.shift => {
+                self.scroll.reveal(place);
+                let y = HEAD + self.scroll.y(place + 1);
+                return self.open_row_menu(place, self.bounds.get().origin + point(px(PAD), px(y)), window, cx);
+            }
+            ("right", Some(place)) => match branch.and_then(|b| b.open) {
+                Some(false) => return self.fold(place, cx),
+                Some(true) => place + 1,
+                None => return,
+            },
+            ("left", Some(place)) => match branch {
+                Some(Branch { open: Some(true), .. }) => return self.fold(place, cx),
+                Some(b) if b.level > 0 => match (0..place).rev().find(|p| self.rows.branch(*p).is_some_and(|a| a.level < b.level)) {
+                    Some(parent) => parent,
+                    None => return,
+                },
+                _ => return,
+            },
+            _ => return,
+        }
+        .min(last);
+        self.choose(to, held.shift, cx);
+        self.scroll.reveal(to);
+        self.moved(cx);
+        cx.stop_propagation();
+    }
+
+    fn fold(&mut self, place: u64, cx: &mut Context<Self>) {
+        self.rows.toggle(place, cx);
+        self.settle();
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    /// Copies the selected rows with the columns that are shown, a tab between two cells.
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        let Some(range) = self.range() else { return };
+        let count = range.end() - range.start() + 1;
+        if count > COPY_MOST {
+            let number = |n: u64| Region::get(cx).number(n as f64, 0);
+            let text = t("table-too-many")
+                .replace("{most}", &number(COPY_MOST))
+                .replace("{count}", &number(count));
+            self.said = Some(text.into());
+        } else {
+            let shown = self.fitted();
+            let line = |place| {
+                let cells: Vec<_> = shown.iter().map(|(i, _)| self.text(place, self.columns[*i].id, cx)).collect();
+                cells.join("\t")
+            };
+            cx.write_to_clipboard(ClipboardItem::new_string(range.map(line).collect::<Vec<_>>().join("\n")));
+        }
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    /// The text of a cell on one line: a line break or a tab in it would tear the row, on the screen and in what is copied.
+    fn text(&self, place: u64, column: &'static str, cx: &App) -> SharedString {
+        let text = self.rows.text(place, column, cx);
+        if text.contains(char::is_control) {
+            text.replace(char::is_control, " ").into()
+        } else {
+            text
+        }
+    }
+
+    /// Whether this column is wanted.
+    fn wanted(&self, column: &Column) -> bool {
+        self.hidden.as_ref().map_or(!column.off, |h| !h.contains(column.id))
+    }
+
+    /// The columns that are shown, with their widths.
+    fn fitted(&self) -> Vec<(usize, f32)> {
+        let room = f32::from(self.bounds.get().size.width) - self.more() - BAR - PAD;
+        fit(&self.columns, |c| self.wanted(c), room.max(1.0))
+    }
+
+    /// The room at the end of a row for the buttons that open a menu.
+    fn more(&self) -> f32 {
+        if R::MENU || self.columns.iter().any(|c| c.optional) {
+            MORE
+        } else {
+            0.0
+        }
+    }
+
+    fn open_menu(&mut self, menu: Entity<PopupMenu>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if menu.read(cx).is_empty() {
+            return;
+        }
+        menu.focus_handle(cx).focus(window, cx);
+        let closed = cx.subscribe_in(&menu, window, |table, _, _: &DismissEvent, window, cx| {
+            table.menu = None;
+            table.focus.focus(window, cx);
+            cx.notify();
+        });
+        self.menu = Some((menu, at, closed));
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    fn open_row_menu(&mut self, place: u64, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if !R::MENU || self.rows.branch(place).is_some_and(|b| b.heading) {
+            return;
+        }
+        if !self.range().is_some_and(|r| r.contains(&place)) {
+            self.choose(place, false, cx);
+        }
+        let menu = PopupMenu::build(window, cx, |menu, window, cx| self.rows.menu(place, menu, window, cx));
+        self.open_menu(menu, at, window, cx);
+    }
+
+    fn open_column_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let table = cx.weak_entity();
+        let menu = PopupMenu::build(window, cx, |menu, _, _| {
+            self.columns.iter().filter(|c| c.optional).fold(menu, |menu, c| {
+                let (table, id) = (table.clone(), c.id);
+                let item = PopupMenuItem::new(c.title.clone())
+                    .checked(self.wanted(c))
+                    // A table that is gone has no columns to choose.
+                    .on_click(move |_, _, cx| drop(table.update(cx, |t, cx| t.turn_column(id, cx))));
+                menu.item(item)
+            })
+        });
+        self.open_menu(menu, at, window, cx);
+    }
+
+    fn turn_column(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        let mut hidden: BTreeSet<_> = self.columns.iter().filter(|c| !self.wanted(c)).map(|c| c.id).collect();
+        if !hidden.remove(id) {
+            hidden.insert(id);
+        }
+        self.hidden = Some(hidden);
+        cx.emit(Event::Columns);
+        cx.notify();
+    }
+
+    fn sort_by(&mut self, column: &'static str, first: Order, cx: &mut Context<Self>) {
+        let order = self.sort.filter(|s| s.column == column).map_or(first, |s| s.order.turned());
+        let by = Sort { column, order };
+        self.sort = Some(by);
+        self.change(cx, |_| {});
+        self.rows.sort(by, cx);
+        cx.emit(Event::Sorted(by));
+    }
+
+    fn drag_thumb(&mut self, y: Pixels, cx: &mut Context<Self>) {
+        if let Some(held) = self.thumb {
+            let y = f32::from(y - self.bounds.get().top()) - HEAD;
+            self.scroll.thumb_to(f64::from(y) - held);
+            self.moved(cx);
+        }
+    }
+}
+
+/// How the table is drawn.
+impl<R: Rows> Table<R> {
+    /// All of the table in this room.
+    fn draw(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.bounds.set(bounds);
+        let row = f64::from(f32::from(self.row_pixels(cx)));
+        // Another density keeps the same row at the top.
+        self.scroll.top *= row / self.scroll.row;
+        self.scroll.row = row;
+        self.scroll.view = f64::from((f32::from(bounds.size.height) - HEAD).max(0.0));
+        self.settle();
+        let shown = self.fitted();
+        let body = match &self.state {
+            State::Ready if self.scroll.count == 0 => self.in_the_middle(self.empty.clone(), None, cx),
+            State::Ready => self.draw_rows(&shown, window, cx),
+            State::Loading => self.draw_loading(&shown, cx),
+            State::Failed(why) => {
+                let again =
+                    Button::new("table-retry", Kind::Ordinary, t("table-retry")).on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Retry)));
+                self.in_the_middle(why.clone(), Some(again), cx)
+            }
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.draw_head(&shown, cx))
+            .child(div().relative().flex_1().min_h(px(0.0)).w_full().overflow_hidden().child(body))
+            .into_any_element()
+    }
+
+    fn draw_head(&self, shown: &[(usize, f32)], cx: &Context<Self>) -> impl IntoElement + use<R> {
+        let theme = Theme::get(cx);
+        let c = theme.colors;
+        let titles = shown.iter().map(|(i, width)| {
+            let column = &self.columns[*i];
+            let (id, first) = (column.id, column.sorts);
+            let order = self.sort.filter(|s| s.column == id).map(|s| s.order);
+            let arrow = first.map(|first| {
+                let icon = if order.unwrap_or(first) == Order::Up {
+                    IconName::ArrowUp
+                } else {
+                    IconName::ArrowDown
+                };
+                // Room for the arrow stays free, so that a title doesn't move when it is chosen.
+                div()
+                    .flex_none()
+                    .invisible()
+                    .when(order.is_some(), |d| d.visible().debug_selector(move || format!("sorted-{id}")))
+                    .child(Icon::new(icon).size(px(12.0)))
+            });
+            cell(*width, column.number)
+                .id(id)
+                .debug_selector(move || format!("title-{id}"))
+                .h_full()
+                .gap(px(2.0))
+                .when(order.is_some(), |d| d.text_color(c.text))
+                .child(div().min_w(px(0.0)).truncate().child(column.title.clone()))
+                .children(arrow)
+                .when_some(first, |d, first| {
+                    d.cursor_pointer()
+                        .hover(|s| s.text_color(c.text))
+                        .on_click(cx.listener(move |table, _, _, cx| table.sort_by(id, first, cx)))
+                })
+                .when_some(column.about.clone(), |d, about| {
+                    d.tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
+                })
+        });
+        let choose = self.columns.iter().any(|c| c.optional).then(|| {
+            more("table-columns", theme)
+                .tooltip(|window, cx| Tooltip::new(t("table-columns")).build(window, cx))
+                .on_click(cx.listener(|table, e: &gpui::ClickEvent, window, cx| table.open_column_menu(e.position(), window, cx)))
+        });
+        text(theme.text.label)
+            .id("table-head")
+            .debug_selector(|| "table-head".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(HEAD))
+            .w_full()
+            .pl(px(PAD))
+            .pr(px(BAR))
+            .bg(c.surface_2)
+            .border_b_1()
+            .border_color(c.hairline)
+            .text_color(c.text_muted)
+            .font_weight(FontWeight::MEDIUM)
+            .children(titles)
+            .child(div().flex_1())
+            .children(choose)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|table, e: &MouseDownEvent, window, cx| table.open_column_menu(e.position, window, cx)),
+            )
+    }
+
+    fn draw_rows(&self, shown: &[(usize, f32)], window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *Theme::get(cx);
+        let range = self.range();
+        let head = self.selected().and_then(|k| self.rows.place(k));
+        let rows: Vec<_> = self
+            .scroll
+            .visible()
+            .map(|place| {
+                let on = range.as_ref().is_some_and(|r| r.contains(&place));
+                self.draw_row(place, on, head == Some(place), shown, window, cx)
+            })
+            .collect();
+        let said = self.said.clone().map(|said| {
+            text(theme.text.label)
+                .debug_selector(|| "table-said".into())
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .px(px(2.0 * PAD))
+                .py(theme.space.s1)
+                .bg(theme.colors.surface_3)
+                .text_color(theme.colors.text)
+                .child(said)
+        });
+        div()
+            .id("table-rows")
+            .debug_selector(|| "table-rows".into())
+            .size_full()
+            .on_scroll(cx.listener(Self::wheel))
+            .children(rows)
+            .children(said)
+            .children(self.draw_bar(&theme, cx))
+            .into_any_element()
+    }
+
+    fn draw_row(
+        &self,
+        place: u64,
+        on: bool,
+        head: bool,
+        shown: &[(usize, f32)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = *Theme::get(cx);
+        let c = theme.colors;
+        let branch = self.rows.branch(place);
+        let heading = branch.is_some_and(|b| b.heading);
+        let row = self.row_pixels(cx);
+        let mut cells = Vec::with_capacity(shown.len());
+        for (at, (i, width)) in shown.iter().enumerate() {
+            let column = &self.columns[*i];
+            let weight = if at == 0 { FontWeight::MEDIUM } else { FontWeight::NORMAL };
+            let lead = branch.filter(|_| at == 0);
+            let before = lead.map_or(0.0, |b| f32::from(theme.layout.tree_indent) * (b.level + 1) as f32);
+            let content = self.rows.cell(place, column.id, window, cx).unwrap_or_else(|| {
+                let text = self.text(place, column.id, cx);
+                let room = if heading { f32::INFINITY } else { width - 2.0 * PAD - before };
+                words(("cell", *i), text, weight, room, &theme, window)
+            });
+            let sign = lead.map(|b| {
+                div()
+                    .id("fold")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_end()
+                    .h_full()
+                    .w(px(before))
+                    .pr(px(2.0))
+                    .text_color(c.text_muted)
+                    .when_some(b.open, |d, open| {
+                        d.debug_selector(move || format!("fold-{place}"))
+                            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(14.0)))
+                            // The row must not take it as its own click.
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |table, _, _, cx| table.fold(place, cx)))
+                    })
+            });
+            cells.push(
+                cell(*width, column.number)
+                    .when(heading, |d| d.w_auto().flex_1().min_w(px(0.0)))
+                    .font_weight(weight)
+                    .children(sign)
+                    .child(content),
+            );
+            if heading {
+                break;
+            }
+        }
+        let more = (R::MENU && !heading).then(|| {
+            more(("more", place as usize), &theme)
+                .debug_selector(move || format!("more-{place}"))
+                .on_click(cx.listener(move |table, e: &gpui::ClickEvent, window, cx| table.open_row_menu(place, e.position(), window, cx)))
+        });
+        div()
+            .id(("row", place as usize))
+            .debug_selector(move || format!("row-{place}"))
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(self.scroll.y(place)))
+            .h(row)
+            .flex()
+            .items_center()
+            .pl(px(PAD))
+            .pr(px(BAR))
+            .border_b_1()
+            .border_color(c.hairline)
+            .map(|d| if on { d.bg(theme.accent.tint) } else { d.hover(|s| s.bg(c.hover)) })
+            .children(cells)
+            .when(!heading, |d| d.child(div().flex_1()))
+            .children(more)
+            .when(on, |d| {
+                d.child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(theme.accent.text))
+            })
+            .children(head.then(|| focus_ring(&self.focus, px(0.0), window, cx)).flatten())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |table, e: &MouseDownEvent, window, cx| {
+                    table.focus.focus(window, cx);
+                    table.choose(place, e.modifiers.shift, cx);
+                    if let Some(key) = table.rows.key(place).filter(|_| e.click_count == 2) {
+                        cx.emit(Event::Opened(key));
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |table, e: &MouseDownEvent, window, cx| table.open_row_menu(place, e.position, window, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// Grey bars where the rows will be.
+    fn draw_loading(&self, shown: &[(usize, f32)], cx: &App) -> AnyElement {
+        let theme = Theme::get(cx);
+        let row = self.row_pixels(cx);
+        let count = (self.scroll.view / self.scroll.row).ceil() as u64;
+        let bars = (0..count).map(|place| {
+            let cells = shown.iter().map(|(i, width)| {
+                // Not all of one length, so that it doesn't look like a grid.
+                let part = [0.8, 0.55, 0.7][(place as usize + i) % 3];
+                let bar = div().h(px(8.0)).w(px((width - 2.0 * PAD) * part)).rounded(theme.radius.tag);
+                cell(*width, self.columns[*i].number).child(bar.bg(theme.colors.surface_2))
+            });
+            div().flex().items_center().h(row).pl(px(PAD)).children(cells)
+        });
+        div()
+            .debug_selector(|| "table-loading".into())
+            .size_full()
+            .children(bars)
+            .into_any_element()
+    }
+
+    fn in_the_middle(&self, words: SharedString, button: Option<Button>, cx: &App) -> AnyElement {
+        let theme = Theme::get(cx);
+        text(theme.text.body)
+            .debug_selector(|| "table-message".into())
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(theme.space.s3)
+            .p(theme.space.s4)
+            .text_color(theme.colors.text_muted)
+            .child(words)
+            .children(button)
+            .into_any_element()
+    }
+
+    fn draw_bar(&self, theme: &Theme, cx: &Context<Self>) -> Option<impl IntoElement + use<R>> {
+        let (top, high) = self.scroll.thumb()?;
+        let held = self.thumb.is_some();
+        let table = cx.entity();
+        // While the thumb is held, the pointer may leave the bar and the window.
+        let hold = held.then(|| {
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    let up = table.clone();
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                        if phase.capture() {
+                            table.update(cx, |table, cx| match e.pressed_button {
+                                Some(_) => table.drag_thumb(e.position.y, cx),
+                                None => table.thumb = None,
+                            });
+                        }
+                    });
+                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                        if phase.capture() {
+                            up.update(cx, |table, cx| {
+                                table.thumb = None;
+                                cx.notify();
+                            });
+                        }
+                    });
+                },
+            )
+            .absolute()
+        });
+        let color = if held {
+            theme.colors.text_subtle
+        } else {
+            theme.colors.text_subtle.opacity(0.45)
+        };
+        Some(
+            div()
+                .id("table-bar")
+                .debug_selector(|| "table-bar".into())
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(px(BAR))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|table, e: &MouseDownEvent, _, cx| {
+                        let y = f64::from(f32::from(e.position.y - table.bounds.get().top()) - HEAD);
+                        let (top, high) = table.scroll.thumb().unwrap_or_default();
+                        // On the thumb it is held where it was taken; beside it the thumb comes under the pointer.
+                        table.thumb = Some(if (top..top + high).contains(&y) { y - top } else { high / 2.0 });
+                        table.drag_thumb(e.position.y, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "table-thumb".into())
+                        .absolute()
+                        .left(px(3.0))
+                        .right(px(3.0))
+                        .top(px(top as f32))
+                        .h(px(high as f32))
+                        .rounded(px(3.0))
+                        .bg(color),
+                )
+                .children(hold),
+        )
+    }
+}
+
+fn text(size: TextSize) -> Div {
+    div().text_size(size.size).line_height(size.line)
+}
+
+/// A cell of this width.
+fn cell(width: f32, number: bool) -> Div {
+    div()
+        .w(px(width))
+        .flex()
+        .flex_none()
+        .items_center()
+        .px(px(PAD))
+        .overflow_hidden()
+        .when(number, |d| d.justify_end())
+}
+
+/// The button with three points that opens a menu.
+fn more(id: impl Into<gpui::ElementId>, theme: &Theme) -> gpui::Stateful<Div> {
+    let c = theme.colors;
+    let id = id.into();
+    let name = id.to_string();
+    div()
+        .id(id)
+        .debug_selector(move || name)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(MORE - 4.0))
+        .rounded(theme.radius.control)
+        .text_color(c.text_subtle)
+        .hover(|s| s.bg(c.surface_3).text_color(c.text))
+        .child(Icon::new(IconName::Ellipsis).size(px(14.0)))
+}
+
+/// The words of a cell. When they are cut, the tooltip has all of them.
+fn words(id: impl Into<gpui::ElementId>, text: SharedString, weight: FontWeight, room: f32, theme: &Theme, window: &Window) -> AnyElement {
+    let mut style = window.text_style();
+    style.font_weight = weight;
+    let line = window
+        .text_system()
+        .shape_line(text.clone(), theme.text.body.size, &[style.to_run(text.len())], None);
+    let cut = f32::from(line.width()) > room;
+    div()
+        .id(id)
+        .min_w(px(0.0))
+        .truncate()
+        .child(text.clone())
+        .when(cut, |d| {
+            d.tooltip(move |window, cx| {
+                let whole = text.clone();
+                Tooltip::element(move |_, _| div().debug_selector(|| "whole-text".into()).child(whole.clone())).build(window, cx)
+            })
+        })
+        .into_any_element()
+}
+
+impl<R: Rows> Render for Table<R> {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *Theme::get(cx);
+        let table = cx.entity();
+        let menu = self.menu.as_ref().map(|(menu, at, _)| {
+            let menu = anchored()
+                .position(*at)
+                .snap_to_window_with_margin(theme.space.s2)
+                .child(menu.clone());
+            deferred(menu).with_priority(1)
+        });
+        text(theme.text.body)
+            .id("table")
+            .debug_selector(|| "table".into())
+            .size_full()
+            .text_color(theme.colors.text)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .on_action(cx.listener(|table, _: &input::Copy, _, cx| table.copy(cx)))
+            .child(
+                // The table is made here, where its size is known: which rows are in view depends on it.
+                canvas(
+                    move |bounds, window, cx| {
+                        let mut all = table.update(cx, |table, cx| table.draw(bounds, window, cx));
+                        let room = size(
+                            AvailableSpace::Definite(bounds.size.width),
+                            AvailableSpace::Definite(bounds.size.height),
+                        );
+                        all.prepaint_as_root(bounds.origin, room, window, cx);
+                        all
+                    },
+                    |_, mut all, window, cx| all.paint(window, cx),
+                )
+                .size_full(),
+            )
+            .children(menu)
+    }
+}

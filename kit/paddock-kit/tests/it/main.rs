@@ -11,4 +11,5 @@ mod folder;
 mod glob;
 mod page;
 mod parts;
+mod table;
 mod theme;

@@ -7,10 +7,12 @@ mod card;
 mod commands;
 mod page;
 mod shell;
+mod tables;
 pub mod tray;
 
 pub use page::Page;
 pub use shell::Main;
+pub use tables::{EVENTS, Tables};
 
 use gpui::{App, AppContext, Result};
 use paddock_desktop::frame::window_options;

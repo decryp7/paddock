@@ -1,7 +1,7 @@
 //! The main window: its frame, its two places and the dialogs that it asks with.
 
 use crate::card::{card, column, row, text};
-use crate::{NAME, Page};
+use crate::{NAME, Page, Tables};
 use gpui::button::{Button, Kind};
 use gpui::component::IconName;
 use gpui::component::input::{Input, InputState};
@@ -14,12 +14,14 @@ use paddock_desktop::frame::{Activity, Frame};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
     Parts,
+    Tables,
     Dialogs,
 }
 
 /// The main window.
 pub struct Main {
     page: Entity<Page>,
+    tables: Entity<Tables>,
     place: Place,
     /// What the last dialog came to.
     said: SharedString,
@@ -30,6 +32,7 @@ impl Main {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             page: cx.new(|cx| Page::new(window, cx)),
+            tables: cx.new(Tables::new),
             place: Place::Parts,
             said: "Ready".into(),
         }
@@ -38,6 +41,7 @@ impl Main {
     fn place(&self, place: Place, cx: &Context<Self>) -> Activity {
         let (id, icon, name) = match place {
             Place::Parts => ("parts", IconName::Palette, "Parts"),
+            Place::Tables => ("tables", IconName::LayoutDashboard, "Tables"),
             Place::Dialogs => ("dialogs", IconName::Inbox, "Dialogs"),
         };
         let go = cx.listener(move |main, _, _, cx| {
@@ -110,13 +114,14 @@ impl Render for Main {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.place {
             Place::Parts => self.page.clone().into_any_element(),
+            Place::Tables => self.tables.clone().into_any_element(),
             Place::Dialogs => self.dialogs(cx).into_any_element(),
         };
         // A test finds it by its words.
         let said = self.said.clone();
         Frame::new(NAME)
             .with_menu()
-            .activities([Place::Parts, Place::Dialogs].map(|p| self.place(p, cx)))
+            .activities([Place::Parts, Place::Tables, Place::Dialogs].map(|p| self.place(p, cx)))
             .status(
                 div().debug_selector(move || said.to_string()).child(self.said.clone()),
                 format!("Region {}", Region::get(cx).name()),

@@ -1,0 +1,499 @@
+use gpui::component::menu::{PopupMenu, PopupMenuItem};
+use gpui::table::{Branch, COPY_MOST, Column, Event, Order, PAD, Rows, Scroll, Sort, State, THUMB, Table, Width, fit};
+use gpui::test_support::{Page, start};
+use gpui::theme::{Accent, Density, Look, Theme, apply};
+use gpui::{
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, Modifiers, SharedString, Styled, TestAppContext, Window,
+    WindowHandle, WindowOptions, div, px,
+};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+const MANY: u64 = 50_000_000;
+
+fn fifty_million() -> Scroll {
+    Scroll {
+        count: MANY,
+        view: 600.0,
+        ..Scroll::new(24.0)
+    }
+}
+
+#[test]
+fn one_pixel_is_one_pixel_everywhere() {
+    let mut s = fifty_million();
+    // In 32 bits steps of one pixel begin to get lost at row 699,051.
+    for place in [0, 699_051, 25_000_000, 49_999_900] {
+        s.to(place as f64 * s.row);
+        for step in 1..=48 {
+            let before = s.y(place);
+            s.by(1.0);
+            assert_eq!(before - s.y(place), 1.0, "row {place}, step {step}");
+        }
+    }
+}
+
+#[test]
+fn the_thumb_reaches_both_ends_and_every_part() {
+    let mut s = fifty_million();
+    assert_eq!(s.thumb(), Some((0.0, THUMB)));
+    s.thumb_to(1e9);
+    assert!(s.at_end());
+    assert_eq!(s.visible().end, MANY);
+    s.thumb_to(-5.0);
+    assert_eq!(s.top, 0.0);
+    s.thumb_to((s.view - THUMB) / 2.0);
+    assert_eq!(s.visible().start, 24_999_987);
+    s.to(f64::NAN);
+    assert_eq!(s.visible().start, 24_999_987);
+    s.count = 3;
+    assert_eq!(s.thumb(), None);
+}
+
+#[test]
+fn a_row_is_revealed_with_the_least_movement() {
+    let mut s = fifty_million();
+    for (place, top) in [(10, 0.0), (25, 24.0), (1, 24.0), (0, 0.0)] {
+        s.reveal(place);
+        assert_eq!(s.top, top, "row {place}");
+    }
+    s.centre(1000);
+    assert_eq!(s.y(1000), 288.0);
+}
+
+#[test]
+fn columns_fit_the_room() {
+    let share = |share, least| Width::Share { share, least };
+    let columns = [
+        Column::new("name", "Name").always().width(share(2.0, 100.0)),
+        Column::new("user", "User").width(share(1.0, 80.0)),
+        Column::new("size", "Size").width(Width::Fixed(60.0)),
+        Column::new("path", "Path").from_width(700.0).width(Width::Fixed(100.0)),
+        Column::new("rare", "Rare").off(),
+    ];
+    let wanted = |c: &Column| c.id != "rare";
+    let shown = |room| {
+        fit(&columns, wanted, room)
+            .into_iter()
+            .map(|(i, width)| (columns[i].id, width.round()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(900.0), [("name", 477.0), ("user", 239.0), ("size", 72.0), ("path", 112.0)]);
+    assert_eq!(shown(500.0), [("name", 285.0), ("user", 143.0), ("size", 72.0)]);
+    // A share that would be too small keeps its least width.
+    assert_eq!(shown(310.0), [("name", 146.0), ("user", 92.0), ("size", 72.0)]);
+    // What doesn't fit goes from the right; what is always shown stays, and gets smaller only when it is alone.
+    assert_eq!(shown(290.0), [("name", 193.0), ("user", 97.0)]);
+    assert_eq!(shown(150.0), [("name", 150.0)]);
+    assert_eq!(shown(50.0), [("name", 50.0)]);
+    for room in 1..1200 {
+        let sum: f32 = fit(&columns, wanted, room as f32).iter().map(|c| c.1).sum();
+        assert!((sum - room as f32).abs() < 0.01, "{sum} in {room}");
+    }
+    assert_eq!(PAD, 6.0);
+}
+
+/// Made-up rows: a row is its number, and nothing is stored.
+struct Numbers {
+    count: u64,
+    down: bool,
+    asked: RefCell<Vec<u64>>,
+}
+
+impl Rows for Numbers {
+    type Key = u64;
+    const MENU: bool = true;
+
+    fn count(&self) -> u64 {
+        self.count
+    }
+    fn key(&self, place: u64) -> Option<u64> {
+        (place < self.count).then(|| if self.down { self.count - 1 - place } else { place })
+    }
+    fn place(&self, key: &u64) -> Option<u64> {
+        self.key(*key)
+    }
+    fn text(&self, place: u64, column: &'static str, _: &App) -> SharedString {
+        self.asked.borrow_mut().push(place);
+        let key = self.key(place).unwrap();
+        // A text from outside may hold anything.
+        if key == 8 && column == "name" {
+            return "a long text ".repeat(50).into();
+        }
+        if key == 7 {
+            "a\r\nb\tc".into()
+        } else {
+            format!("{column} {key}").into()
+        }
+    }
+    fn sort(&mut self, by: Sort, _: &mut App) {
+        self.down = by.order == Order::Down;
+    }
+    fn menu(&self, place: u64, menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>) -> PopupMenu {
+        menu.item(PopupMenuItem::element(move |_, _| {
+            div().debug_selector(move || format!("menu-of-{place}"))
+        }))
+    }
+}
+
+type Said = Rc<RefCell<Vec<Event<u64>>>>;
+
+struct Shown {
+    page: Page,
+    table: Entity<Table<Numbers>>,
+    said: Said,
+    cx: TestAppContext,
+}
+
+impl Shown {
+    fn read<T>(&self, f: impl FnOnce(&Table<Numbers>) -> T) -> T {
+        self.cx.read(|cx| f(self.table.read(cx)))
+    }
+    fn selected(&self) -> Option<u64> {
+        self.read(|t| t.selected().copied())
+    }
+    fn update(&self, f: impl FnOnce(&mut Table<Numbers>, &mut Context<Table<Numbers>>)) {
+        let mut cx = self.cx.clone();
+        self.table.update(&mut cx, f);
+        cx.run_until_parked();
+    }
+}
+
+fn columns() -> Vec<Column> {
+    vec![
+        Column::new("name", "Name").always().sorts(Order::Up),
+        Column::new("size", "Size").number().sorts(Order::Down),
+        Column::new("rare", "Rare").off(),
+    ]
+}
+
+#[expect(clippy::disallowed_methods, reason = "a window in memory, below the crate that opens windows")]
+fn open<R: Rows>(cx: &TestAppContext, table: impl FnOnce(&mut Context<Table<R>>) -> Table<R> + 'static) -> WindowHandle<Table<R>> {
+    cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(table)).detach());
+    cx.run_until_parked();
+    cx.windows()[0].downcast().unwrap()
+}
+
+fn show(cx: &mut TestAppContext, count: u64, with: impl FnOnce(Table<Numbers>) -> Table<Numbers> + 'static) -> Shown {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let rows = Numbers {
+        count,
+        down: false,
+        asked: RefCell::default(),
+    };
+    let window = open(&cx, |cx| with(Table::new(rows, columns(), cx)));
+    let table = cx.update(|cx| window.entity(cx)).unwrap();
+    let said = Said::default();
+    let heard = said.clone();
+    cx.update(|cx| {
+        cx.subscribe(&table, move |_, e: &Event<u64>, _| heard.borrow_mut().push(e.clone()))
+            .detach()
+    });
+    let page = Page::new("table", window.into(), &cx);
+    page.resize(600.0, 28.0 + 320.0);
+    cx.run_until_parked();
+    Shown { page, table, said, cx }
+}
+
+#[gpui::test]
+fn the_last_of_50_million_rows_is_reached(cx: &mut TestAppContext) {
+    let s = show(cx, MANY, |t| t);
+    // Ten rows of 32 pixels are in view.
+    assert!(s.page.shows("row-9") && !s.page.shows("row-10"));
+    s.page.click("row-0").press("end");
+    assert_eq!(s.selected(), Some(MANY - 1));
+    let (row, table) = (
+        s.page.bounds(&format!("row-{}", MANY - 1)).unwrap(),
+        s.page.bounds("table").unwrap(),
+    );
+    assert_eq!(row.bottom(), table.bottom());
+    s.read(|t| t.rows().asked.borrow_mut().clear());
+    s.page.scroll("table-rows", 0.0, 1.0);
+    let moved = s.page.bounds(&format!("row-{}", MANY - 1)).unwrap();
+    assert_eq!(moved.top() - row.top(), px(1.0));
+    // Only the rows in view are ever asked for.
+    let asked = s.read(|t| t.rows().asked.borrow().clone());
+    assert!(!asked.is_empty() && asked.iter().all(|p| *p >= MANY - 11), "{asked:?}");
+
+    // The thumb goes to both ends, also when the pointer leaves the bar.
+    s.page.drag("table-thumb", 200.0, -1000.0);
+    assert!(s.page.shows("row-0"));
+    s.page.drag("table-thumb", 0.0, 1000.0);
+    assert!(s.page.shows(&format!("row-{}", MANY - 1)));
+}
+
+#[gpui::test]
+fn the_keyboard_moves_the_selection_and_the_view_follows(cx: &mut TestAppContext) {
+    let s = show(cx, 100, |t| t);
+    s.page.click("row-3");
+    let places = [
+        ("down", 4),
+        ("up", 3),
+        ("pagedown", 12),
+        ("pageup", 3),
+        ("end", 99),
+        ("down", 99),
+        ("home", 0),
+        ("up", 0),
+    ];
+    for (key, place) in places {
+        s.page.press(key);
+        assert_eq!(s.selected(), Some(place), "{key}");
+        assert!(s.page.shows(&format!("row-{place}")), "{key}");
+    }
+    s.page.press("enter");
+    assert_eq!(s.said.borrow().last(), Some(&Event::Opened(0)));
+    // Without ranges Shift selects one row too.
+    s.page.press("shift-down").press("shift-down");
+    assert_eq!(s.read(Table::range), Some(2..=2));
+}
+
+#[gpui::test]
+fn selected_rows_are_copied_as_they_show_and_not_too_many(cx: &mut TestAppContext) {
+    let s = show(cx, MANY, Table::ranges);
+    s.page.click("row-1").click_with("row-2", Modifiers::shift()).press("secondary-c");
+    let copied = || s.cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied().as_deref(), Some("name 1\tsize 1\nname 2\tsize 2"));
+    assert!(!s.page.shows("table-said"));
+    s.page.click("row-7").press("secondary-c");
+    assert_eq!(copied().as_deref(), Some("a  b c\ta  b c"));
+    s.page.press("secondary-a").press("secondary-c");
+    assert_eq!(s.read(Table::range), Some(0..=MANY - 1));
+    assert!(s.page.shows("table-said"), "it has to say that nothing was copied");
+    assert_eq!(copied().as_deref(), Some("a  b c\ta  b c"));
+    // The most that go.
+    s.update(|t, cx| t.change(cx, |r| r.count = COPY_MOST));
+    s.page.click("row-0").press("secondary-a").press("secondary-c");
+    assert_eq!(copied().unwrap().lines().count() as u64, COPY_MOST);
+    assert!(!s.page.shows("table-said"));
+}
+
+#[gpui::test]
+fn a_title_sorts_and_the_selection_stays_with_its_row(cx: &mut TestAppContext) {
+    let s = show(cx, 100, |t| t);
+    s.page.click("row-2").click("title-size");
+    let by = |column, order| Event::Sorted(Sort { column, order });
+    assert_eq!(s.said.borrow().last(), Some(&by("size", Order::Down)));
+    assert_eq!((s.selected(), s.read(Table::range)), (Some(2), Some(97..=97)));
+    assert!(s.page.shows("sorted-size") && !s.page.shows("sorted-name"));
+    s.page.click("title-size");
+    assert_eq!(s.said.borrow().last(), Some(&by("size", Order::Up)));
+    s.page.click("title-name");
+    assert_eq!(s.said.borrow().last(), Some(&by("name", Order::Up)));
+}
+
+#[gpui::test]
+fn a_view_at_the_end_follows_new_rows_until_the_person_leaves_it(cx: &mut TestAppContext) {
+    let s = show(cx, 100, Table::follow);
+    assert!(s.page.shows("row-99"));
+    s.update(|t, cx| t.change(cx, |r| r.count = 200));
+    assert!(s.page.shows("row-199"));
+    s.page.scroll("table-rows", 0.0, 64.0);
+    assert!(!s.read(Table::is_following));
+    let before = s.page.bounds("row-190").unwrap();
+    s.update(|t, cx| t.change(cx, |r| r.count = 300));
+    assert_eq!(s.page.bounds("row-190"), Some(before));
+    s.update(Table::to_end);
+    assert!(s.read(Table::is_following) && s.page.shows("row-299"));
+    // Fewer rows than before: the view stays inside.
+    s.update(|t, cx| t.change(cx, |r| r.count = 5));
+    assert!(s.page.shows("row-0") && s.page.shows("row-4"));
+}
+
+#[gpui::test]
+fn a_menu_belongs_to_its_row_and_gives_the_keyboard_back(cx: &mut TestAppContext) {
+    let s = show(cx, 100, |t| t);
+    s.page.click("more-4");
+    assert!(s.page.shows("menu-of-4"));
+    assert_eq!(s.selected(), Some(4));
+    s.page.press("escape");
+    assert!(!s.page.shows("menu-of-4"));
+    s.page.press("down").press("shift-f10");
+    assert!(s.page.shows("menu-of-5"));
+    s.page.press("escape").press("down");
+    assert_eq!(s.selected(), Some(6));
+}
+
+#[gpui::test]
+fn the_person_chooses_the_columns(cx: &mut TestAppContext) {
+    let s = show(cx, 100, |t| t);
+    assert!(s.page.shows("title-size") && !s.page.shows("title-rare"));
+    assert_eq!(s.read(Table::hidden), None);
+    // The first entry is "Size": "Name" is always shown and is not in the menu.
+    s.page.click("table-columns").press("down").press("enter");
+    assert!(!s.page.shows("title-size"));
+    assert_eq!(s.said.borrow().last(), Some(&Event::Columns));
+    assert_eq!(s.read(Table::hidden), Some(vec!["rare", "size"]));
+}
+
+#[gpui::test]
+fn kept_columns_are_used_again(cx: &mut TestAppContext) {
+    let s = show(cx, 100, |t| t.with_hidden(&["size".into(), "gone in this version".into()]));
+    assert!(s.page.shows("title-rare") && !s.page.shows("title-size"));
+    assert_eq!(s.read(Table::hidden), Some(vec!["size"]));
+}
+
+#[gpui::test]
+fn without_rows_it_says_why(cx: &mut TestAppContext) {
+    let s = show(cx, 0, |t| t);
+    assert!(s.page.shows("table-message") && !s.page.shows("table-retry"));
+    s.update(|t, cx| t.set_state(State::Loading, cx));
+    assert!(s.page.shows("table-loading") && !s.page.shows("table-message"));
+    s.update(|t, cx| t.set_state(State::Failed("The service doesn't answer.".into()), cx));
+    s.page.click("table-retry");
+    assert_eq!(s.said.borrow().last(), Some(&Event::Retry));
+}
+
+#[gpui::test]
+fn another_density_keeps_the_first_row(cx: &mut TestAppContext) {
+    let s = show(cx, MANY, |t| t);
+    s.update(|t, cx| t.select(Some(30_000_000), cx));
+    let top = |s: &Shown| (29_999_980..30_000_010).find(|p| s.page.shows(&format!("row-{p}")));
+    let before = top(&s);
+    let cx = s.cx.clone();
+    cx.update(|cx| {
+        let look = Theme::get(cx).look;
+        apply(
+            Look {
+                density: Density::Compact,
+                ..look
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(before.is_some());
+    assert_eq!(top(&s), before);
+    assert_eq!(s.page.bounds("row-30000000").unwrap().size.height, px(24.0));
+}
+
+/// Two programs with two connections each.
+struct Tree {
+    open: [bool; 2],
+}
+
+impl Tree {
+    fn all(&self) -> Vec<(usize, Option<usize>)> {
+        let kids = |i: usize| (0..2).filter(move |_| self.open[i]).map(move |k| (i, Some(k)));
+        (0..2).flat_map(|i| std::iter::once((i, None)).chain(kids(i))).collect()
+    }
+}
+
+impl Rows for Tree {
+    type Key = (usize, Option<usize>);
+    fn count(&self) -> u64 {
+        self.all().len() as u64
+    }
+    fn key(&self, place: u64) -> Option<Self::Key> {
+        self.all().get(place as usize).copied()
+    }
+    fn place(&self, key: &Self::Key) -> Option<u64> {
+        self.all().iter().position(|k| k == key).map(|p| p as u64)
+    }
+    fn text(&self, place: u64, _: &'static str, _: &App) -> SharedString {
+        format!("{:?}", self.key(place)).into()
+    }
+    fn branch(&self, place: u64) -> Option<Branch> {
+        self.key(place).map(|(i, kid)| Branch {
+            level: usize::from(kid.is_some()),
+            open: kid.is_none().then(|| self.open[i]),
+            heading: false,
+        })
+    }
+    fn toggle(&mut self, place: u64, _: &mut App) {
+        if let Some((i, _)) = self.key(place) {
+            self.open[i] = !self.open[i];
+        }
+    }
+}
+
+#[gpui::test]
+fn a_tree_folds_with_the_keyboard_and_the_pointer(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let window = open(&cx, |cx| {
+        Table::new(Tree { open: [true, false] }, vec![Column::new("name", "Name").always()], cx)
+    });
+    let page = Page::new("tree", window.into(), &cx);
+    let selected = || window.read_with(&cx, |t, _| t.selected().copied()).unwrap();
+    let count = || window.read_with(&cx, |t, _| t.rows().count()).unwrap();
+    page.click("row-2");
+    let steps = [
+        ("left", (0, None), 4),
+        ("left", (0, None), 2),
+        ("right", (0, None), 4),
+        ("right", (0, Some(0)), 4),
+        ("right", (0, Some(0)), 4),
+        ("end", (1, None), 4),
+        ("left", (1, None), 4),
+        ("right", (1, None), 6),
+    ];
+    for (i, (key, row, rows)) in steps.into_iter().enumerate() {
+        page.press(key);
+        assert_eq!((selected(), count()), (Some(row), rows), "step {i}: {key}");
+    }
+    // The sign folds and doesn't select.
+    page.click("fold-0");
+    assert_eq!((selected(), count()), (Some((1, None)), 4));
+    assert!(!page.shows("fold-2"));
+}
+
+#[gpui::test]
+fn a_heading_takes_the_whole_row_and_has_no_menu(cx: &mut TestAppContext) {
+    let cx = start(cx, Look::new(Accent::GRAPHITE), |_| {});
+    let window = open(&cx, |cx| Table::new(Heading, columns(), cx));
+    let page = Page::new("heading", window.into(), &cx);
+    assert!(page.shows("name-1") && page.shows("size-1") && page.shows("more-1"));
+    assert!(page.shows("name-0") && !page.shows("size-0") && !page.shows("more-0"));
+    assert!(page.bounds("name-0").unwrap().size.width > page.bounds("name-1").unwrap().size.width);
+}
+
+/// A heading and a row below it.
+struct Heading;
+
+impl Rows for Heading {
+    type Key = u64;
+    const MENU: bool = true;
+    fn count(&self) -> u64 {
+        2
+    }
+    fn key(&self, place: u64) -> Option<u64> {
+        Some(place)
+    }
+    fn place(&self, key: &u64) -> Option<u64> {
+        Some(*key)
+    }
+    fn text(&self, _: u64, _: &'static str, _: &App) -> SharedString {
+        SharedString::default()
+    }
+    fn cell(&self, place: u64, column: &'static str, _: &mut Window, _: &mut App) -> Option<AnyElement> {
+        let cell = div().w_full().h(px(10.0)).debug_selector(move || format!("{column}-{place}"));
+        Some(cell.into_any_element())
+    }
+    fn branch(&self, place: u64) -> Option<Branch> {
+        Some(Branch {
+            level: place as usize,
+            open: (place == 0).then_some(true),
+            heading: place == 0,
+        })
+    }
+}
+
+#[gpui::test]
+fn a_text_that_is_cut_shows_itself_whole(cx: &mut TestAppContext) {
+    if cfg!(windows) {
+        paddock_testkit::not_measured!(
+            "GPUI measures no text in memory on Windows",
+            "the runs on macOS and Linux measure it"
+        );
+    }
+    let s = show(cx, 100, |t| t);
+    let whole = |s: &Shown, row: &str| {
+        s.page.point_at(row, -200.0, 0.0);
+        s.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        s.cx.run_until_parked();
+        s.page.shows("whole-text")
+    };
+    assert!(!whole(&s, "row-3"));
+    // Row 8 holds a long text.
+    assert!(whole(&s, "row-8"));
+}
