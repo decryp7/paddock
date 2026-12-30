@@ -123,8 +123,8 @@ mod tests {
     #[test]
     fn the_update_feed_is_the_moving_release() {
         assert_eq!(
-            UPDATE_FEED,
-            "https://dev.decryptology.net/decryp7/paddock/releases/download/dyno-latest/latest.json"
+            UPDATE_FEED.strip_prefix(HOMEPAGE),
+            Some("/releases/download/dyno-latest/latest.json")
         );
     }
 }
