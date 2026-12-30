@@ -3,7 +3,9 @@
 //! Findings are numbered as the review numbered them; decision 307 (what a pass must show) and 306 (a member's trial with the apps on)
 //! are named where they apply.
 
-use super::tests::{MAX, TIP, cli_in, git_in, no_history, read_shape, real_target, register, repo_with, required, row, template};
+use super::tests::{
+    MAX, TIP, cli_in, git_in, no_history, read_shape, real_target, register, repo_with, required, row, template, with_workflows,
+};
 use super::*;
 use crate::ci_runs::held_dispatch::Sent;
 use crate::ci_runs::testutil::Fake;
@@ -275,7 +277,9 @@ fn a_recorded_green_run_with_the_declared_jobs_is_green_and_one_that_skipped_its
 #[test]
 fn the_declaration_is_parsed_strictly() {
     let ok = json!({"releaseProof": {"gates": {"jobs": ["gates"], "legs": ["app a ("]}, "bundles": {"legs": ["bundle ("]}}});
-    let p = Proof::parse(&ok, "a").unwrap();
+    let Declared::Shows(p) = Declared::parse(&ok, "a").unwrap() else {
+        panic!("a proof")
+    };
     assert_eq!((p.gates_jobs.len(), p.gates_legs.len(), p.bundle_legs.len()), (1, 1, 1));
     for (bad, why) in [
         (json!({}), "no `releaseProof`"),
@@ -295,7 +299,7 @@ fn the_declaration_is_parsed_strictly() {
             "not a job name",
         ),
     ] {
-        let e = Proof::parse(&bad, "a").unwrap_err();
+        let e = Declared::parse(&bad, "a").unwrap_err();
         assert!(e.contains(why), "{bad}: {e}");
     }
 }
@@ -337,13 +341,13 @@ fn the_workflows_the_register_and_the_active_set_are_read_at_the_tip_not_from_th
     std::fs::remove_file(p.join("apps/zed/paddock.ci.json")).unwrap();
     let git = crate::git::Git::new(p);
     let at = AtRev { git: &git, rev: tip };
-    let release = release_workflows(&at).unwrap();
+    let release = releases(&at).unwrap().workflows;
     assert!(release["zed"].takes_gates, "the tip's workflow declared the gates input");
     assert_eq!(Register::read(&at).unwrap().last, ["zed"]);
     assert_eq!(active_apps(&at).unwrap(), required(&["zed"]));
     // Positive control: the working checkout, read the old way, sees none of it.
     assert!(Register::read(&Checkout(p.to_path_buf())).is_err());
-    assert!(release_workflows(&Checkout(p.to_path_buf())).unwrap().is_empty());
+    assert!(releases(&Checkout(p.to_path_buf())).unwrap().workflows.is_empty());
 }
 
 // ---- 6. the record, the lock and the throwaway ----
@@ -560,7 +564,7 @@ fn an_earlier_tips_pass_is_kept_for_an_app_the_change_since_does_not_reach_and_f
     use record::Rule54State as S;
     let dir = tempfile::tempdir().unwrap();
     let (early, tip) = ("e".repeat(40), TIP.to_string());
-    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| (a.to_string(), real_target(a))).collect();
+    let release = with_workflows(["dyno", "pitcrew"].iter().map(|a| (a.to_string(), real_target(a))));
     let plan = Ok(json!({"all": false, "apps": ["dyno", "pitcrew"]}));
     // The earlier tip proved both apps; the tip's own run covered only Pitcrew.
     record::finish(dir.path(), &early, &[row("dyno", Verdict::Green), row("pitcrew", Verdict::Green)]).unwrap();

@@ -207,13 +207,57 @@ fn a_legs_nextest_config_names_only_packages_of_its_cargo_workspace_and_its_rele
     }
 }
 
+/// What in a workflow builds or publishes an installer: a tag that starts it, a job named `bundle` (the name every `releaseProof` counts
+/// on), and a job that can write or publish.
+fn release_signs(workflow: &str) -> Vec<String> {
+    let doc = &yaml_rust2::YamlLoader::load_from_str(workflow).unwrap()[0];
+    let mut signs = Vec::new();
+    if !doc["on"]["push"]["tags"].is_badvalue() {
+        signs.push("a tag starts it".to_string());
+    }
+    let jobs = doc["jobs"].as_hash().expect("a workflow has jobs");
+    for (id, job) in jobs {
+        let id = id.as_str().unwrap();
+        if id.starts_with("bundle") || job["name"].as_str().is_some_and(|n| n.starts_with("bundle")) {
+            signs.push(format!("the job {id} builds an installer"));
+        }
+        if crate::write_jobs::can_publish(doc, job) {
+            signs.push(format!("the job {id} can publish"));
+        }
+    }
+    signs
+}
+
+#[test]
+fn an_app_that_releases_nothing_has_no_workflow_that_builds_or_publishes_an_installer() {
+    let tests = "on:\n  push:\n    branches: [main]\njobs:\n  rust-test:\n    name: rust tests\n    steps:\n      - run: cargo test\n";
+    assert_eq!(release_signs(tests), [String::new(); 0]);
+    for (more, sign) in [
+        (tests.replace("    branches: [main]\n", "    tags: [\"a-v*\"]\n"), "a tag starts it"),
+        (format!("{tests}  bundle:\n    steps: []\n"), "the job bundle builds an installer"),
+        (
+            format!("{tests}  mac:\n    name: bundle (macos)\n    steps: []\n"),
+            "the job mac builds an installer",
+        ),
+        (
+            format!("{tests}  release:\n    permissions:\n      contents: write\n    steps: []\n"),
+            "the job release can publish",
+        ),
+    ] {
+        assert_eq!(release_signs(&more), [sign], "{more}");
+    }
+    // Today's own release workflow shows all three.
+    let real = release_signs(&read(".gitea/workflows/debrief.yml"));
+    assert!(real.len() >= 3, "{real:?}");
+}
+
 /// User decision 307 (2026-12-07): the workflow of an app that has a release workflow declares what a pass of it must show
-/// (`releaseProof`: the gates' jobs and legs, the bundle jobs, optionally the minutes a run takes), and `./dev ci rule54` and
+/// (`releaseProof`: the gates' jobs and legs, the bundle jobs, or `none` with the reason when it releases nothing), and `./dev ci rule54` and
 /// `landing-held` judge a run by it (ER-22: the one declaration). An app with no release workflow declares none; a declaration the reader
 /// refuses (an unknown key, an empty stage) fails here, and so does a declared job that no workflow of the run has.
 #[test]
 fn every_app_with_a_release_workflow_declares_what_a_pass_must_show_and_the_others_declare_none() {
-    use paddock_dev::ci_runs::rule54::Proof;
+    use paddock_dev::ci_runs::rule54::Declared;
     let tracked = tracked();
     let mut with = BTreeSet::new();
     for (name, app) in configs() {
@@ -227,8 +271,18 @@ fn every_app_with_a_release_workflow_declares_what_a_pass_must_show_and_the_othe
             );
             continue;
         }
-        let proof = Proof::parse(&app, &name).unwrap_or_else(|e| panic!("{e}"));
         let workflow = declared.map_or(own, |w| format!(".gitea/workflows/{w}"));
+        let proof = match Declared::parse(&app, &name).unwrap_or_else(|e| panic!("{e}")) {
+            Declared::Shows(proof) => proof,
+            Declared::Nothing(why) => {
+                let found = release_signs(&read(&workflow));
+                assert!(
+                    found.is_empty(),
+                    "{name} says that it releases nothing ({why}), but {workflow}: {found:?}. Say in releaseProof what a pass must show."
+                );
+                continue;
+            }
+        };
         let jobs = |wf: &str| -> Vec<String> {
             paddock_ci_config::jobs::runner_jobs(&read(wf))
                 .unwrap_or_else(|p| panic!("{wf}: {p:?}"))

@@ -160,7 +160,7 @@ fn publishing(text: &str) -> BTreeSet<String> {
 }
 
 /// Whether a job can write or publish: it names a write permission or such a secret, in its own text or in the workflow's `env`.
-fn can_publish(doc: &Yaml, job: &Yaml) -> bool {
+pub(crate) fn can_publish(doc: &Yaml, job: &Yaml) -> bool {
     let granted = if job["permissions"].is_badvalue() {
         &doc["permissions"]
     } else {
