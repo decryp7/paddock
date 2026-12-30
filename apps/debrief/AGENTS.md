@@ -95,7 +95,8 @@ The app reads untrusted, possibly huge files and renders their content:
 
 ## Contracts
 
-- The types a window gets are the Rust DTOs (`crates/debrief-core/src/api.rs` and beside the services in `app/src-tauri`).
+- The types a window gets are the Rust DTOs (`crates/debrief-core/src/api.rs` and beside the services in `app/src-tauri`). Any change there
+  must be mirrored on the other side, and vice versa, in the same change.
 - The profile schema is `crates/debrief-core/src/default_profile.toml`, which also serves as its
   documentation. Keep new keys optional (merged over defaults) and documented there.
 
