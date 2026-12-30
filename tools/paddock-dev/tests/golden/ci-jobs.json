@@ -8,10 +8,6 @@
  "paddock-dev": [
   "paddock-dev"
  ],
- "ui": [
-  "ui",
-  "icons"
- ],
  "conformance": [
   "conformance"
  ],

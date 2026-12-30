@@ -445,7 +445,7 @@ pub fn clean_reverts(root: &std::path::Path, from: &str, to: &str) -> Result<Opt
             return Ok(None);
         }
         let message = git.text(&["log", "-1", "--format=%B", c])?;
-        let mut named = crate::merge_check::reverted_base::trailer_targets(&message);
+        let mut named = crate::trailers::trailer_targets(&message);
         named.extend(merge_named(&message));
         let undone = format!("{c}^");
         let mut clean = None;

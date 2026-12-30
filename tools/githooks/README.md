@@ -1,10 +1,11 @@
 # tools/githooks
 
-Git's pre-push hook. `./dev hooks install` puts it in place.
+Git's pre-push hook, which `./dev hooks install` puts in place, and the check of a commit message, which lefthook starts.
 
 | File | What it is |
 |---|---|
 | `pre-push` | The hook as `./dev hooks install` copies it to `<git-common-dir>/hooks/pre-push`, one for every worktree. It runs `./dev check --pre-push --refs-from-stdin --remote "$1"` from the top of the checkout with git's lines, and refuses the push when `./dev` is missing. A push that sends nothing starts no tool. A red proof (`measure/*`) is checked by main's tool, never by the checkout's own. It is not a lefthook command: lefthook skips pre-push when its own file list is empty. |
+| `commit-msg` | The check of a commit message ([lefthook.yml](../../lefthook.yml), `commit-msg`). The tool that `./dev hooks install` left looks first, so that code which doesn't compile yet can be committed; when it gives no answer, `./dev` of the checkout looks. A message that neither has read is refused. |
 | `README.md` | This file. |
 
 What a coding agent's command may not do is not decided here: [.agent-commands.toml](../../.agent-commands.toml) holds the rules, and

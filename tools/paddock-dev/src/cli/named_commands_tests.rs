@@ -208,6 +208,7 @@ fn own_parser(path: &str, words: &[&str], option: &str) -> Option<bool> {
     let known = |said: Result<(), String>| !matches!(said, Err(why) if why.starts_with("unknown option"));
     match path.trim() {
         "plan" => Some(option == crate::plan_cmd::HASH || known(crate::plan_ci::parse_args(&line).map(|_| ()))),
+        "conformance" if words.first() == Some(&"commit-lint") => Some(crate::check::commit_lint::knows_option(option)),
         "conformance" => Some(known(crate::check::conformance::parse_args(&line).map(|_| ()))),
         "packages publish" => Some(known(crate::packages::rules::parse_args(&line).map(|_| ()))),
         "run" | "throttle" => {
@@ -337,6 +338,7 @@ fn a_wrong_command_is_found_where_a_command_stands() {
         "`X=1 ./dev frobnicate`",
         "`eval \"$(./dev sccache envv)\"`",
         "`./dev conformance --onyl C1`",
+        "`./dev conformance commit-lint --rnage a..b`",
         "`./dev packages publish --dry`",
         "`./dev run --fast -- cargo build`",
         "`./dev run front install <folder> --rule .`",
@@ -358,6 +360,7 @@ fn a_wrong_command_is_found_where_a_command_stands() {
         "`./dev gates check`",
         "`./dev check --pre-push --set all`",
         "`./dev plan --hash <node>`",
+        "`./dev conformance commit-lint --first-parent --range a..b`",
         "`./dev run --name N --stall 30m -- cargo build --nope`",
         "`./dev run front install <folder> --rules .`",
         "`./dev ci slot acquire|release|status`",

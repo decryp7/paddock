@@ -3,11 +3,12 @@
 //! Ported from Debrief's `window_manager.rs` and `windows.rs` without Debrief's workspaces.
 
 use super::{popover, tray};
-use crate::bounds::{self, Restored, SavedBounds};
+use crate::bounds::{self, Restored};
 use crate::close::{self, Background, CloseDecision, OnClose};
 use crate::exit::{EXIT_STALL_LIMIT, ExitState, TEARDOWN_STEP_LIMIT};
 use crate::feel::WebviewFeel;
 use crate::launch::{LaunchArgs, OpenFilesIn, OpenRequest, existing};
+use crate::places::{Places, Sizes, bounds_now, place_for};
 use crate::wire::{CLOSE_REQUESTED_EVENT, WINDOWS_EVENT, WindowError, WindowErrorCode, WindowInfo};
 use ::tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Runtime, State, WebviewUrl,
@@ -17,7 +18,7 @@ use paddock_commands::Label;
 use paddock_commands::labels::{MAIN_LABEL, WINDOW_PREFIX, resolve};
 use paddock_dialogs::placement::{Monitor, Rect, screen_position};
 use paddock_env::{known, warned};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -269,13 +270,8 @@ impl<R: Runtime> WindowsBuilder<R> {
         self
     }
 
-    /// The state; reads the bounds file (missing, damaged or newer: no memory, logged).
+    /// The state; reads the bounds file as [`Places::open`] says.
     pub fn build(self) -> Windows<R> {
-        let saved = self
-            .bounds_file
-            .as_deref()
-            .map(load_bounds)
-            .unwrap_or_default();
         Windows {
             config: self.config,
             prefs: self.prefs,
@@ -290,22 +286,7 @@ impl<R: Runtime> WindowsBuilder<R> {
                 next: 2,
                 ..Inner::default()
             }),
-            bounds: Mutex::new(saved),
-            bounds_file: self.bounds_file,
-        }
-    }
-}
-
-fn load_bounds(path: &std::path::Path) -> BTreeMap<String, SavedBounds> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => bounds::parse(&text).unwrap_or_else(|problem| {
-            log::warn!(Problem = format!("{problem:?}").as_str(); "The window bounds file is not usable; windows open at their default place");
-            BTreeMap::new()
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-        Err(e) => {
-            log::warn!(Error = e.to_string().as_str(); "Could not read the window bounds file");
-            BTreeMap::new()
+            places: Places::open(self.bounds_file),
         }
     }
 }
@@ -333,8 +314,7 @@ pub struct Windows<R: Runtime> {
     pub(crate) end: EndHook,
     pub(crate) exit: ExitState,
     inner: Mutex<Inner>,
-    bounds: Mutex<BTreeMap<String, SavedBounds>>,
-    bounds_file: Option<PathBuf>,
+    places: Places,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -478,28 +458,9 @@ impl<R: Runtime> Windows<R> {
         self.pristine.as_ref().is_none_or(|f| f(app, label))
     }
 
-    /// What `key` remembers.
-    pub fn saved(&self, key: &str) -> Option<SavedBounds> {
-        lock(&self.bounds).get(key).copied()
-    }
-
-    /// Remembers `bounds` under `key` (in memory; [`persist_bounds`](Self::persist_bounds) writes the file).
-    pub fn remember(&self, key: &str, bounds: SavedBounds) {
-        if bounds::valid_key(key)
-            && let Some(b) = bounds.sanitized()
-        {
-            lock(&self.bounds).insert(key.to_string(), b);
-        }
-    }
-
-    /// Writes the remembered bounds to the bounds file (atomically: a temporary file, then a rename).
-    pub fn persist_bounds(&self) -> Result<(), String> {
-        let Some(path) = &self.bounds_file else {
-            return Ok(());
-        };
-        let text = bounds::to_text(&lock(&self.bounds));
-        paddock_env::write_atomic(path, text.as_bytes(), false)
-            .map_err(|e| format!("could not save the window bounds: {e}"))
+    /// The remembered places ([`Places`]).
+    pub fn places(&self) -> &Places {
+        &self.places
     }
 }
 
@@ -615,23 +576,6 @@ pub(crate) fn apply_place<R: Runtime>(w: &WebviewWindow<R>, place: &Restored) {
     }
 }
 
-/// Where a window for `label` goes among `monitors`: a new `w-<n>` cascades from `parent` (its outer rectangle) with
-/// its remembered size; `main` (and a window without a parent) opens at its remembered place. `None`: the builder's
-/// default place.
-pub(crate) fn place_for(
-    label: &str,
-    saved: Option<SavedBounds>,
-    parent: Option<Rect>,
-    monitors: &[Monitor],
-    config: &WindowConfig,
-) -> Option<Restored> {
-    let size = saved.map_or(config.size, |s| (s.width, s.height));
-    let cascaded = parent
-        .filter(|_| label != MAIN_LABEL)
-        .and_then(|p| bounds::cascade(Some(p), size, monitors));
-    cascaded.or_else(|| saved.map(|s| bounds::restore(&s, monitors, config.min_size)))
-}
-
 /// Builds a window: the remembered bounds (or a cascade from the window in front), native feel, the app's builder
 /// hook; after building, the place is checked against the monitors the window can see and moved inside one when it
 /// is off-screen.
@@ -644,12 +588,16 @@ pub(crate) fn build<R: Runtime>(
     let windows = state(app)?;
     let feel = WebviewFeel::current();
     let config = &windows.config;
-    let saved = bounds::key_of(label).and_then(|k| windows.saved(k));
+    let saved = bounds::key_of(label).and_then(|k| windows.places.saved(k));
     let parent = target(app).and_then(|l| app.get_webview_window(&l));
     let (parent_rect, parent_monitors) = parent
         .map(|p| (outer_rect(&p), monitors_of(&p)))
         .unwrap_or_default();
-    let first = place_for(label, saved, parent_rect, &parent_monitors, config);
+    let sizes = Sizes {
+        default: config.size,
+        min: config.min_size,
+    };
+    let first = place_for(label, saved, parent_rect, &parent_monitors, sizes);
     let mut b = builder
         .min_inner_size(config.min_size.0, config.min_size.1)
         .zoom_hotkeys_enabled(feel.zoom_hotkeys)
@@ -669,7 +617,7 @@ pub(crate) fn build<R: Runtime>(
     apply_feel(&window, feel);
     let seen = Some(monitors_of(&window)).filter(|m| !m.is_empty());
     let monitors = seen.unwrap_or(parent_monitors);
-    if let Some(place) = place_for(label, saved, parent_rect, &monitors, config).or(first) {
+    if let Some(place) = place_for(label, saved, parent_rect, &monitors, sizes).or(first) {
         apply_place(&window, &place);
     }
     Ok(window)
@@ -959,39 +907,6 @@ pub fn close_requested<R: Runtime>(app: &AppHandle<R>, window: &WebviewWindow<R>
     }
 }
 
-/// What a window's place is now, as memory: its current place, or (maximized or full screen) the last normal place
-/// with the flag. [`Windows::remember`] drops nonsense (a zero size).
-pub(crate) fn bounds_now(
-    position: (f64, f64),
-    inner_logical: (f64, f64),
-    scale: f64,
-    maximized: bool,
-    fullscreen: bool,
-    previous: Option<SavedBounds>,
-) -> SavedBounds {
-    let current = SavedBounds {
-        x: position.0,
-        y: position.1,
-        width: inner_logical.0,
-        height: inner_logical.1,
-        scale,
-        maximized: false,
-        fullscreen: false,
-    };
-    match previous {
-        Some(p) if maximized || fullscreen => SavedBounds {
-            maximized,
-            fullscreen,
-            ..p
-        },
-        _ => SavedBounds {
-            maximized,
-            fullscreen,
-            ..current
-        },
-    }
-}
-
 /// Remembers where a top-level window is (on move, resize and close). What cannot be read whole changes nothing that is remembered.
 fn record_bounds<R: Runtime>(windows: &Windows<R>, w: &WebviewWindow<R>) {
     if let Some(key) = bounds::key_of(w.label())
@@ -1015,9 +930,9 @@ fn record_bounds<R: Runtime>(windows: &Windows<R>, w: &WebviewWindow<R>) {
             scale,
             maximized,
             fullscreen,
-            windows.saved(key),
+            windows.places.saved(key),
         );
-        windows.remember(key, now);
+        windows.places.remember(key, now);
     }
 }
 
@@ -1117,7 +1032,7 @@ pub(crate) fn resolve_close<R: Runtime>(
 /// The bounds are saved as a teardown step (`lifecycle::exit`).
 pub(crate) fn persist_now<R: Runtime>(app: &AppHandle<R>) {
     if let Some(w) = set_up(app)
-        && let Err(e) = w.persist_bounds()
+        && let Err(e) = w.places.save()
     {
         log::warn!("{e}");
     }

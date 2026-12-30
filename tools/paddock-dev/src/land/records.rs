@@ -267,6 +267,7 @@ mod tests {
         let ended = Ended::Landed {
             branch: "fix/x".into(),
             sha: "abc".into(),
+            onto: "old".into(),
             run: 42,
             merged: true,
             notes: vec![],
@@ -332,6 +333,7 @@ mod tests {
         let ended = Ended::Landed {
             branch: "fix/x".into(),
             sha: "abc".into(),
+            onto: "old".into(),
             run: 42,
             merged: false,
             notes: vec![],

@@ -7,9 +7,9 @@
 # is the hang guard (its slow-timeouts stop a test that hangs), as in ci.yml's test jobs, with the same setup actions. The inputs are the tool's
 # `run_test::INPUTS` (tests/it/run_test_workflow.rs holds the two equal); every input reaches a shell only through `env:`, checked first.
 #
-# With `rehearsal` (`./dev ci run-test --rehearsal`) the same steps take the path of a release tag, as app-release.yml's bundle job does in the
-# tag rehearsal: ./dev is built from source, no shared cache is read, the kept clone is made anew. It is how a change of the shared actions is
-# tried on a branch, on each system, before a tag needs it; tag-rehearsal.yml (main only) rehearses a whole release with its installers. The
+# With `rehearsal` (`./dev ci run-test --rehearsal`) the same steps take the path of a release tag:
+# ./dev is built from source, no shared cache is read, the kept clone is made anew. It is how a change of the shared actions is
+# tried on a branch, on each system, before a tag needs it. The
 # job names no signing or publishing secret and publishes nothing. The step `The release path was taken` fails a run that took another path.
 name: run-test
 # A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).

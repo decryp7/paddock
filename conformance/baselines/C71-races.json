@@ -22,11 +22,6 @@
    "hash": "4fc770834d83d988"
   },
   {
-   "file": "apps/dyno/app/src/app/features/disk-map/disk-map-page.spec.ts",
-   "line": 252,
-   "hash": "0daf8f30ff619853"
-  },
-  {
    "file": "apps/dyno/crates/dyno-agent/tests/helper_seam.rs",
    "line": 906,
    "hash": "a38302f709b598e3"

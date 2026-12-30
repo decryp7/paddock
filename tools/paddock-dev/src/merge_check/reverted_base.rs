@@ -11,19 +11,8 @@
 //! branch holds such a commit, so history can't tell whether its loss is meant.
 
 use crate::git::{Git, short};
-use crate::trailers::{TRAILERS_FORMAT, merge_member};
+use crate::trailers::{TRAILERS_FORMAT, merge_member, trailer_targets};
 use std::collections::{HashMap, HashSet};
-
-/// The commit names a message reverts, from git's own line `This reverts commit <hex>` (7 to 64 hex digits, as written).
-pub(crate) fn trailer_targets(message: &str) -> Vec<String> {
-    const KEY: &str = "This reverts commit ";
-    message
-        .lines()
-        .filter_map(|l| l.trim_start().strip_prefix(KEY))
-        .map(|rest| rest.chars().take_while(char::is_ascii_hexdigit).collect::<String>())
-        .filter(|h| (7..=64).contains(&h.len()))
-        .collect()
-}
 
 /// The subject a hand-made pull-out names: `Revert "<s>"` on the first line, for a message that has no trailer.
 fn subject_target(message: &str) -> Option<String> {
@@ -317,20 +306,6 @@ mod tests {
             pull_subject_branch("revert: pull chore/x from t\n\nThis reverts commit abcdef1234567."),
             None,
             "git's own line wins"
-        );
-    }
-
-    #[test]
-    fn the_trailer_is_read_not_the_subject_and_short_shas_and_indents_count() {
-        assert_eq!(trailer_targets(&revert_of(A)), vec![A.to_string()]);
-        assert_eq!(
-            trailer_targets("Revert \"x\"\n\n  This reverts commit abc1234, reversing\n"),
-            vec!["abc1234".to_string()]
-        );
-        assert!(trailer_targets("Revert \"x\"\n\nbecause").is_empty());
-        assert!(
-            trailer_targets("This reverts commit abc12").is_empty(),
-            "too short to name a commit"
         );
     }
 

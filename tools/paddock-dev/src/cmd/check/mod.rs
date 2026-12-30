@@ -15,6 +15,7 @@ pub(crate) struct Args {
 mod dropped_errors;
 mod ipc_endpoints;
 mod lists;
+mod main_reads;
 mod new_id;
 mod pre_push;
 mod registrations;

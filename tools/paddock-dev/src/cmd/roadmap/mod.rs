@@ -3,7 +3,8 @@ use crate::land::{self, Ended};
 use crate::roadmap::{self as own, Machine};
 use crate::worktree::git::Repo;
 use devkit_roadmap::{
-    BOARD_MARK, Fields, Filter, Found, Landing, Now, Refusal, Roadmap, Settings, Sight, Snapshot, Store, Written, board, find, overview,
+    BOARD_MARK, Beside, Fields, Filter, Found, Landing, Mask, Merge, Now, Refusal, Roadmap, Settings, Sight, Snapshot, Store, Written,
+    board, find, overview,
 };
 use paddock_cli::{CliError, Report};
 use paddock_env::{There, there};
@@ -95,10 +96,19 @@ fn page(args: &Args) -> Result<Report, CliError> {
             &here.sight,
             &here.now,
             &filter,
-            &head,
-            broken.as_deref(),
+            &Beside {
+                long_notes: here.store.long_notes(),
+                texts: Ok(own::notes(&here.sight.repo, &here.store, &seen.settings)),
+                merges: here.store.merges(),
+                ..Beside::new(
+                    Mask::OnThisMachine,
+                    &head,
+                    broken.as_deref(),
+                    "`./dev roadmap --board` does not read it yet",
+                )
+            },
         );
-        write_page(&file, BOARD_MARK, &own::typed(&html))?;
+        write_page(&file, BOARD_MARK, &own::typed(html.only_for_this_machine()))?;
         return Ok(Report::new(
             serde_json::json!({"board": file}),
             format!("the board is in {}", file.display()),
@@ -132,7 +142,7 @@ pub(super) fn may_write(file: &std::path::Path, mark: &str) -> Result<(), CliErr
 }
 
 /// Writes the page `html`, whose first line is `mark`, over an older one of its kind, never over another file.
-pub(super) fn write_page(file: &std::path::Path, mark: &str, html: &str) -> Result<(), CliError> {
+pub(crate) fn write_page(file: &std::path::Path, mark: &str, html: &str) -> Result<(), CliError> {
     may_write(file, mark)?;
     paddock_env::write_atomic(file, html.as_bytes(), false)
         .map_err(|e| CliError::failure(format!("The page cannot be written to {}: {e}.", file.display())).with_hint("Name another file."))
@@ -383,9 +393,10 @@ impl Here {
         let mut landings = self.landings()?;
         landings.extend(on_main_before(ended, &now));
         let stopped = not_landed(ended);
+        let merges = merges(&crate::git::Git::new(&self.sight.repo.primary), ended);
         let w = self
             .store
-            .write("the end of a landing", &now, &mut own::tell, |map, _| {
+            .write_landing("the end of a landing", &now, &mut own::tell, &merges, |map, _| {
                 let mut said = map.landed(&landings, &now);
                 said.extend(stopped.iter().filter_map(|(branch, why)| map.not_landed(branch, why)));
                 Ok(said)
@@ -408,6 +419,20 @@ fn on_main_before<'a>(ended: &'a [Ended], now: &'a Now) -> impl Iterator<Item = 
         }),
         _ => None,
     })
+}
+
+/// What landed, each with the files in which main had changed the same lines.
+fn merges(git: &crate::git::Git, ended: &[Ended]) -> Vec<Merge> {
+    let landed = ended.iter().filter_map(|e| match e {
+        Ended::Landed { branch, sha, onto, .. } => Some(Merge {
+            branch: branch.clone(),
+            commit: sha.chars().take(10).collect(),
+            // per-item: each landed branch has its own commits.
+            conflicts: land::conflicts::of_landing(git, onto, sha),
+        }),
+        _ => None,
+    });
+    landed.collect()
 }
 
 /// The branches of a run that did not land, with the reason.
@@ -530,6 +555,15 @@ mod tests {
                 branch: "fix/a".into(),
                 sha: "0123456789abcdef".into(),
             },
+            Ended::Landed {
+                branch: "fix/c".into(),
+                sha: "abcdef0123456789".into(),
+                onto: "0123456789abcdef".into(),
+                run: 7,
+                merged: false,
+                notes: vec![],
+                leftovers: vec![],
+            },
             Ended::Stopped {
                 branch: "fix/b".into(),
                 step: land::Step::Verdict,
@@ -540,6 +574,13 @@ mod tests {
         ];
         let lines = here.after_land(&ended).unwrap();
         assert!(lines[0].contains("1 is done: fix/a landed as 0123456789"), "{lines:?}");
+        // This project has none of the two commits, so what conflicted is not known, and the landing is written down with that.
+        let merges = here.store.merges().unwrap();
+        assert_eq!(
+            (merges.len(), merges[0].branch.as_str(), merges[0].commit.as_str()),
+            (1, "fix/c", "abcdef0123")
+        );
+        assert!(merges[0].conflicts.is_err(), "{merges:?}");
         let map = here.store.read().unwrap().roadmap;
         let day = |id| map.get(id).unwrap().moved.unwrap().date.unwrap().to_string();
         assert_eq!(day(2), "2026-03-02", "the control: this one did not move");

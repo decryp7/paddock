@@ -118,7 +118,7 @@ pub struct Input<'a> {
     pub sources: &'a Sources,
     /// `paddock-conformance list --json`, or why it could not be read.
     pub conformance_list: Result<String, String>,
-    /// `paddock-conformance commands --json` (a JSON array of subcommand names), if readable.
+    /// `./dev conformance commands --json` (a JSON array of subcommand names), if readable.
     pub conformance_commands: Result<String, String>,
     /// The `./dev` command paths.
     pub dev_commands: BTreeSet<String>,
@@ -441,7 +441,7 @@ pub fn evaluate(input: &Input) -> Outcome {
             Ok(c) => all.extend(c),
             Err(e) => finding(
                 &mut out,
-                Some("conformance/src/checks/index.mjs"),
+                None,
                 None,
                 "conformance",
                 format!("check broken: {e}"),
@@ -454,7 +454,7 @@ pub fn evaluate(input: &Input) -> Outcome {
             None,
             "conformance",
             format!("check broken: the conformance checks could not be listed: {e}"),
-            "Run `node conformance/bin/paddock-conformance.mjs list --json` and fix what it reports.",
+            "Fix what it names, then run `./dev gates check` again.",
         ),
     }
     all.extend(checks::dev_checks());
@@ -938,13 +938,13 @@ pub fn evaluate(input: &Input) -> Outcome {
         Err(why) => {
             finding(
                 &mut out,
-                Some("conformance/src/cli.mjs"),
+                Some("tools/paddock-dev/src/check/conformance.rs"),
                 None,
                 "docs",
                 format!(
                     "not measured: `paddock-conformance commands --json` could not be read, so the commands docs name are unchecked: {why}"
                 ),
-                "Run `node conformance/bin/paddock-conformance.mjs commands --json` and fix what it reports (node must be on PATH).",
+                "Run `./dev conformance commands --json` and fix what it reports.",
             );
             None
         }

@@ -1256,6 +1256,23 @@ fn a_typed_command_is_recorded_with_a_masked_line_and_no_output() {
     }
 }
 
+/// A question runs as it was typed and leaves no record; the same words without what makes them a question leave one.
+#[test]
+fn a_command_that_only_asks_leaves_no_record() {
+    let r = rig();
+    let env = [("DEVKIT_RECORD", "1"), ("STAND_EXIT", "3")];
+    let (code, out, _) = r.run(&["metadata", "--no-deps"], &env);
+    assert_eq!(code, 3);
+    assert!(out.contains("real-cargo"), "{out}");
+    // The later one's record is there, so one of the question would be too.
+    r.run(&["metadata", "--offline"], &env);
+    assert_eq!(ends(&r, 1), [3]);
+    wait_until("no helper writes any more", || {
+        leaked_in(r.w.dir.path()).is_empty()
+    });
+    assert_eq!(typed(&r), ["cargo metadata --offline"]);
+}
+
 /// Of git only the subcommand is kept.
 #[test]
 fn of_git_only_the_subcommand_is_recorded() {
@@ -1358,6 +1375,26 @@ fn a_command_that_no_rule_could_judge_keeps_its_record() {
     assert!(out.contains("real-cargo test"), "{out}");
     assert_eq!(ends(&r, 1), [0]);
     wait_until("the log says that no rule judged it", || unjudged(&r) == 1);
+}
+
+/// A command that only asks goes past the record, never past the rules.
+#[test]
+fn a_question_that_a_rule_forbids_is_refused() {
+    let r = rig();
+    let rule = "# In force. Written from commit abc of x\n[[tool]]\nname='cargo'\ncommands=['cargo']\n[[rule]]\nid='no-metadata'\nkind='arguments'\n\
+                tool='cargo'\nstarts=[['metadata']]\nreason='x'\ninstead='x'\n";
+    in_force(&r, rule);
+    let ask = ["metadata", "--no-deps"];
+    let (code, out, err) = r.run(&ask, &[("CLAUDE_CODE_CHILD_SESSION", "1")]);
+    assert_eq!(code, 77, "{err}");
+    assert!(
+        err.contains("no-metadata") && !out.contains("real-cargo"),
+        "{out}{err}"
+    );
+    // The rule is for agents: the same words reach cargo for a person.
+    let (code, out, err) = r.run(&ask, &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("real-cargo metadata --no-deps"), "{out}");
 }
 
 /// How many lines of the troubleshooting log say that no rule judged a typed command.

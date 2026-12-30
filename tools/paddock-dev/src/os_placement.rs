@@ -11,6 +11,7 @@ use crate::check::lex::blank_ranges;
 use crate::check::lex::rust::{comment_ranges, mask, without_test_items};
 use crate::host_tests::Derived;
 use paddock_repo_graph::model::extract::{BulkRead, build};
+use paddock_repo_graph::model::mounts::PathMods;
 use paddock_repo_graph::model::nodes::Model;
 use paddock_repo_graph::model::os::{OsExtractor, RustLex, Signal, WINDOWS_MARK, marks, non_member, select_os};
 use regex::Regex;
@@ -32,6 +33,10 @@ impl RustLex for RustcLex {
 
     fn production(&self, masked: &str) -> String {
         without_test_items(masked)
+    }
+
+    fn path_mods(&self, text: &str) -> Result<PathMods, String> {
+        crate::check::lex::path_mods::path_mods(text)
     }
 }
 

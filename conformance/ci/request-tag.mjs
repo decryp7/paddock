@@ -57,6 +57,18 @@ export function checkVersion(app, tag, read) {
   throw new Error(`no version source for "${app}" (neither ${conf} nor ${cargo}); is "${app}" an app of this repository?`);
 }
 
+/**
+ * Throws when an app has no installer to release: `apps/<app>/bundle.toml`, which describes it, is missing at the commit. A contract that is
+ * missing too says something else: the name is no app, or the commit can't be read.
+ */
+export function checkInstaller(app, read) {
+  if (!app) return 'the shared packages need none';
+  const file = `apps/${app}/bundle.toml`;
+  if (read(file) != null) return file;
+  if (read(`apps/${app}/paddock.ci.json`) == null) throw new Error(`not measured: neither ${file} nor apps/${app}/paddock.ci.json can be read at this commit; is "${app}" an app of this repository, and is the commit on origin?`);
+  throw new Error(`${app[0].toUpperCase()}${app.slice(1)} has no installer until its GPUI version; see 1706. (${file}, which describes the installer, is not in this commit.) Tag it when its GPUI version has landed`);
+}
+
 /** The workflow that gates an app: `workflow` of its paddock.ci.json, else ci.yml (a leg of ci.yml; also the shared packages). */
 export function gateWorkflow(app, read) {
   // Lenient, not parseContract: `read` answers from another commit, the one to tag, and an older one holds a key twice.
@@ -156,7 +168,7 @@ export function checkVerdict(res) {
   throw new Error(`not measured: ./dev ci verdict did not answer (exit ${res.status ?? 'none'}${why ? `: ${why}` : ''}); check ./dev builds on main and GITEA_TOKEN can read the Actions runs`);
 }
 
-/** Runs every check; returns `[{ name, ok, detail }]`, stopping nowhere: all failures are reported. */
+/** Runs every check; returns `[{ name, ok, detail }]`. It stops at a wrong request and at an app without an installer; then all failures are reported. */
 export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }) {
   const results = [];
   const step = async (name, fn) => {
@@ -175,6 +187,9 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
     if (!SHA_RE.test(sha)) throw new Error(`"${sha}" is not a full 40-hex commit id; pass the whole sha`);
   });
   if (!parsed || !SHA_RE.test(sha)) return results;
+  // First, and alone: the checks below would name a missing version source or workflow, which is not the reason.
+  await step('the app has an installer', () => checkInstaller(parsed.app, read));
+  if (!results.at(-1).ok) return results;
   await step('commit is on origin main or release/*', () => {
     const on = git(['branch', '-r', '--contains', sha]).split('\n').map((l) => l.trim()).filter((b) => b === 'origin/main' || /^origin\/release\/\S+$/.test(b));
     if (!on.length) throw new Error(`commit ${sha.slice(0, 10)} is on neither origin/main nor an origin/release/* branch; land it there and let CI build it first`);
@@ -184,7 +199,7 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
     checkNotSkipCi(git(['log', '-1', '--format=%B', sha]), sha);
   });
   await step('tag does not exist', () => {
-    // The one named difference of the tag rehearsal (tag-rehearsal.yml): it asks for the tag of the version already released, which exists.
+    // The one named difference of the tag rehearsal: it asks for the tag of the version already released, which exists.
     if (dryRun) return 'skipped (dry run: the rehearsal names the current version\'s tag, which may exist; a real request checks this)';
     const have = git(['ls-remote', '--tags', 'origin', `refs/tags/${tag}`]).trim();
     if (have) throw new Error(`${tag} already exists on origin; a tag is never moved: bump the version and request a new tag`);

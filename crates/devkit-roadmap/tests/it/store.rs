@@ -2,7 +2,8 @@
 
 use crate::common::{MONDAY, Place, at, git, now, quiet_git, titled};
 use devkit_roadmap::{
-    Clearance, DONE_FILE, Error, Limits, OPEN_FILE, Push, StartAs, State, Store, Written,
+    Clearance, DONE_FILE, Error, Limits, MERGES_FILE, Merge, OPEN_FILE, Push, StartAs, State,
+    Store, Written,
 };
 use paddock_env::held_lock::{HeldLock, Mode};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -834,4 +835,106 @@ fn what_nobody_can_look_at_is_not_called_missing() {
     symlink(place.file(OPEN_FILE), place.file(OPEN_FILE)).unwrap();
     let why = store.read().unwrap_err().to_string();
     assert!(why.contains("cannot be looked at"), "{why}");
+}
+
+/// The long notes of all entries at once. One that can't be read is named with its reason and hides no other.
+#[test]
+fn the_long_notes_are_read_together_and_a_bad_one_hides_no_other() {
+    let (place, store) = Place::with_roadmap();
+    assert_eq!(
+        store.long_notes(),
+        Ok(Default::default()),
+        "no folder is no note"
+    );
+    let folder = place.file(devkit_roadmap::NOTES_FOLDER);
+    std::fs::create_dir(&folder).unwrap();
+    for (name, text) in [
+        ("7.md", &b"seven"[..]),
+        ("12.md", b"\xff\xfe"),
+        ("007.md", b"another file"),
+        ("plan.md", b"no entry's"),
+        ("8.txt", b"no note"),
+    ] {
+        std::fs::write(folder.join(name), text).unwrap();
+    }
+    std::fs::create_dir(folder.join("9.md")).unwrap();
+    // Empty on the disk, and too large to read.
+    let large = std::fs::File::create(folder.join("13.md")).unwrap();
+    large.set_len((8 << 20) + 1).unwrap();
+    let notes = store.long_notes().unwrap();
+    assert_eq!(notes.keys().copied().collect::<Vec<_>>(), [7, 9, 12, 13]);
+    assert_eq!(notes[&13], Err("it has over 8 MB".into()));
+    assert_eq!(notes[&7], Ok("seven".into()));
+    assert_eq!(notes[&12], Err("it is not UTF-8 text".into()));
+    assert!(notes[&9].is_err(), "a folder is no text");
+    // The folder itself can't be read: which entries have a note is not known then.
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::write(&folder, "a file in its place").unwrap();
+    let why = store.long_notes().unwrap_err();
+    assert!(why.contains("notes cannot be read"), "{why}");
+}
+
+/// The merges of a landing go into the commit of its entries, and into one of their own when no entry changes.
+#[test]
+fn a_landing_writes_its_merges_down() {
+    let (place, store) = Place::with_roadmap();
+    assert_eq!(store.merges(), Ok(vec![]), "no file is none");
+    let merge = |branch: &str, commit: &str, files: &[&str]| Merge {
+        branch: branch.into(),
+        commit: commit.into(),
+        conflicts: Ok(files.iter().map(|f| f.to_string()).collect()),
+    };
+    let first = merge("work/7", "98ecb7f4f8", &["a.rs", "b.rs"]);
+    let second = merge("work/8", "98ecb7f4f9", &[]);
+    let before = place.commits();
+    let land = |merges: &[Merge], title: Option<&str>| {
+        store
+            .write_landing(
+                "the end of a landing",
+                &now(),
+                &mut |_| {},
+                merges,
+                |m, _| {
+                    if let Some(title) = title {
+                        m.add(titled(title), State::Next, &now())?;
+                    }
+                    Ok(vec![])
+                },
+            )
+            .unwrap()
+    };
+    assert!(land(std::slice::from_ref(&first), Some("one")).changed);
+    assert_eq!(place.commits(), before + 1, "one commit for both");
+    assert!(land(std::slice::from_ref(&second), None).changed);
+    assert_eq!(place.commits(), before + 2);
+    // The same landing again changes nothing.
+    assert!(!land(&[first.clone(), second.clone()], None).changed);
+    assert!(place.commits() == before + 2 && place.is_clean());
+    assert_eq!(store.merges(), Ok(vec![first, second.clone()]));
+
+    // One without its commit is refused, with the reason.
+    let landed = land(&[merge("work/9", "main", &[])], None);
+    assert!(
+        landed.said[0].contains("`main` is no commit"),
+        "{:?}",
+        landed.said
+    );
+    assert!(!landed.changed && store.merges().unwrap().len() == 2);
+
+    // A broken file: the entries are written, the file stays as it is, and both that and its line are said.
+    let broken = "format = 1\n\n[[merge]]\nbranch = 7\n";
+    std::fs::write(place.file(MERGES_FILE), broken).unwrap();
+    let why = store.merges().unwrap_err();
+    assert!(why.starts_with("roadmap-landings.toml:4: "), "{why}");
+    let landed = land(&[second], Some("two"));
+    assert!(
+        landed.said[0].starts_with(
+            "how the merges of this landing went is not written down: roadmap-landings.toml:4: "
+        ),
+        "{:?}",
+        landed.said
+    );
+    assert_eq!(place.text(MERGES_FILE), broken);
+    assert!(place.is_clean(), "a change by hand is committed as it is");
+    assert_eq!(store.read().unwrap().roadmap.open().len(), 2);
 }

@@ -7,7 +7,7 @@ Gitea API call of the tag preflight. Not published yet.
 node conformance/bin/paddock-conformance.mjs --app pitcrew [--root <app checkout>] [--only C06,C15] [--json] \
     [--out conformance.json] [--summary summary.md] [--artifacts <dir>] [--paddock <paddock checkout>]
 node conformance/bin/paddock-conformance.mjs --app pitcrew --preflight v1.2.3 --api https://host/api/v1 --repo owner/name
-node conformance/bin/paddock-conformance.mjs commit-lint --range origin/main..HEAD   # C23, part 1
+./dev conformance commit-lint --range origin/main..HEAD   # C23, part 1
 node conformance/bin/paddock-conformance.mjs list
 ```
 
@@ -181,6 +181,8 @@ Notes per check (written by hand; the index above is the complete list):
 ```sh
 paddock-conformance sync --app pitcrew [--root <app>] [--paddock <paddock checkout>] [--write]
 ```
+
+Inside Paddock, `./dev conformance sync --blocks-only [--write]` does the doc blocks of every app at once, without Node.
 
 Shows what differs from Paddock's `templates/repo` (the retired check C28's baseline) and `docs/blocks` (C23); `--write` repairs it. A doc block sits
 between `<!-- paddock:block NAME rev=XXXXXXXX -->` and `<!-- /paddock:block NAME -->`; the section an app had under the

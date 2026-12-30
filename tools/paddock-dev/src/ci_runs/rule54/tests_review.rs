@@ -4,7 +4,7 @@
 //! are named where they apply.
 
 use super::tests::{
-    MAX, TIP, checkout, cli_in, git_in, no_history, read_shape, real_target, register, repo_with, required, row, source_path, template,
+    MAX, TIP, cli_in, git_in, no_history, read_shape, real_target, register, repo_with, required, row, template, with_workflows,
 };
 use super::*;
 use crate::ci_runs::held_dispatch::Sent;
@@ -277,7 +277,9 @@ fn a_recorded_green_run_with_the_declared_jobs_is_green_and_one_that_skipped_its
 #[test]
 fn the_declaration_is_parsed_strictly() {
     let ok = json!({"releaseProof": {"gates": {"jobs": ["gates"], "legs": ["app a ("]}, "bundles": {"legs": ["bundle ("]}}});
-    let p = Proof::parse(&ok, "a").unwrap();
+    let Declared::Shows(p) = Declared::parse(&ok, "a").unwrap() else {
+        panic!("a proof")
+    };
     assert_eq!((p.gates_jobs.len(), p.gates_legs.len(), p.bundle_legs.len()), (1, 1, 1));
     for (bad, why) in [
         (json!({}), "no `releaseProof`"),
@@ -297,38 +299,8 @@ fn the_declaration_is_parsed_strictly() {
             "not a job name",
         ),
     ] {
-        let e = Proof::parse(&bad, "a").unwrap_err();
+        let e = Declared::parse(&bad, "a").unwrap_err();
         assert!(e.contains(why), "{bad}: {e}");
-    }
-}
-
-/// Every release app declares its proof, and each job it names exists in the workflows that make the run (ER-22: one declaration, the judge
-/// reads it; a renamed job must change it, here).
-#[test]
-fn every_release_apps_declared_jobs_exist_in_its_workflows() {
-    let release = release_workflows(&checkout()).unwrap();
-    assert!(!release.is_empty());
-    let read = |p: &str| std::fs::read_to_string(source_path(&format!(".gitea/workflows/{p}"))).unwrap();
-    for (app, t) in &release {
-        let mut names: Vec<String> = Vec::new();
-        for wf in [t.workflow.as_str(), "ci.yml", "app-release.yml"] {
-            for j in paddock_ci_config::jobs::runner_jobs(&read(wf)).unwrap() {
-                names.push(j.name.replace("${{ matrix.app }}", app));
-            }
-        }
-        for job in &t.proof.gates_jobs {
-            assert!(
-                names.iter().any(|n| n == job),
-                "{app}: no job named {job:?} in {}: {names:?}",
-                t.workflow
-            );
-        }
-        for leg in t.proof.gates_legs.iter().chain(&t.proof.bundle_legs) {
-            assert!(
-                names.iter().any(|n| n.starts_with(leg.as_str())),
-                "{app}: no job starting {leg:?}: {names:?}"
-            );
-        }
     }
 }
 
@@ -369,13 +341,13 @@ fn the_workflows_the_register_and_the_active_set_are_read_at_the_tip_not_from_th
     std::fs::remove_file(p.join("apps/zed/paddock.ci.json")).unwrap();
     let git = crate::git::Git::new(p);
     let at = AtRev { git: &git, rev: tip };
-    let release = release_workflows(&at).unwrap();
+    let release = releases(&at).unwrap().workflows;
     assert!(release["zed"].takes_gates, "the tip's workflow declared the gates input");
     assert_eq!(Register::read(&at).unwrap().last, ["zed"]);
     assert_eq!(active_apps(&at).unwrap(), required(&["zed"]));
     // Positive control: the working checkout, read the old way, sees none of it.
     assert!(Register::read(&Checkout(p.to_path_buf())).is_err());
-    assert!(release_workflows(&Checkout(p.to_path_buf())).unwrap().is_empty());
+    assert!(releases(&Checkout(p.to_path_buf())).unwrap().workflows.is_empty());
 }
 
 // ---- 6. the record, the lock and the throwaway ----
@@ -592,7 +564,7 @@ fn an_earlier_tips_pass_is_kept_for_an_app_the_change_since_does_not_reach_and_f
     use record::Rule54State as S;
     let dir = tempfile::tempdir().unwrap();
     let (early, tip) = ("e".repeat(40), TIP.to_string());
-    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| (a.to_string(), real_target(a))).collect();
+    let release = with_workflows(["dyno", "pitcrew"].iter().map(|a| (a.to_string(), real_target(a))));
     let plan = Ok(json!({"all": false, "apps": ["dyno", "pitcrew"]}));
     // The earlier tip proved both apps; the tip's own run covered only Pitcrew.
     record::finish(dir.path(), &early, &[row("dyno", Verdict::Green), row("pitcrew", Verdict::Green)]).unwrap();

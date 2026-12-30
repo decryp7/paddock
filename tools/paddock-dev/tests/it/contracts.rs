@@ -180,7 +180,6 @@ fn a_legs_nextest_config_names_only_packages_of_its_cargo_workspace_and_its_rele
     let tracked = tracked();
     let package = Regex::new(r"package\(([^)]+)\)").unwrap();
     let member = Regex::new(r#"(?m)^name = "([^"]+)"$"#).unwrap();
-    let used = Regex::new(r"--config-file (\S+nextest[^\s]*\.toml)").unwrap();
     for (name, app) in configs() {
         let (Some(config), Some(cargo)) = (app["nextestConfig"].as_str(), app["cargo"].as_str()) else {
             continue;
@@ -197,25 +196,64 @@ fn a_legs_nextest_config_names_only_packages_of_its_cargo_workspace_and_its_rele
                 &c[1]
             );
         }
-        let release = format!(".gitea/workflows/{name}-release.yml");
-        if root().join(&release).try_exists().unwrap() {
-            for c in used.captures_iter(&read(&release)) {
-                let file = c[1].trim_start_matches("../");
-                assert_eq!(file, config, "{name}-release.yml runs a different nextest config than its CI leg");
-            }
-        }
     }
 }
 
+/// What in a workflow builds or publishes an installer: a tag that starts it, a job named `bundle` (the name every `releaseProof` counts
+/// on), and a job that can write or publish.
+fn release_signs(workflow: &str) -> Vec<String> {
+    let doc = &yaml_rust2::YamlLoader::load_from_str(workflow).unwrap()[0];
+    let mut signs = Vec::new();
+    if !doc["on"]["push"]["tags"].is_badvalue() {
+        signs.push("a tag starts it".to_string());
+    }
+    let jobs = doc["jobs"].as_hash().expect("a workflow has jobs");
+    for (id, job) in jobs {
+        let id = id.as_str().unwrap();
+        if id.starts_with("bundle") || job["name"].as_str().is_some_and(|n| n.starts_with("bundle")) {
+            signs.push(format!("the job {id} builds an installer"));
+        }
+        if crate::write_jobs::can_publish(doc, job) {
+            signs.push(format!("the job {id} can publish"));
+        }
+    }
+    signs
+}
+
+#[test]
+fn an_app_that_releases_nothing_has_no_workflow_that_builds_or_publishes_an_installer() {
+    let tests = "on:\n  push:\n    branches: [main]\njobs:\n  rust-test:\n    name: rust tests\n    steps:\n      - run: cargo test\n";
+    assert_eq!(release_signs(tests), Vec::<String>::new());
+    for (more, sign) in [
+        (tests.replace("    branches: [main]\n", "    tags: [\"a-v*\"]\n"), "a tag starts it"),
+        (format!("{tests}  bundle:\n    steps: []\n"), "the job bundle builds an installer"),
+        (
+            format!("{tests}  mac:\n    name: bundle (macos)\n    steps: []\n"),
+            "the job mac builds an installer",
+        ),
+        (
+            format!("{tests}  release:\n    permissions:\n      contents: write\n    steps: []\n"),
+            "the job release can publish",
+        ),
+    ] {
+        assert_eq!(release_signs(&more), [sign], "{more}");
+    }
+    // The real workflow that publishes shows two of them; no app's workflow does (the test below).
+    assert_eq!(
+        release_signs(&read(".gitea/workflows/publish.yml")),
+        ["a tag starts it", "the job publish can publish"]
+    );
+}
+
 /// User decision 307 (2026-12-07): the workflow of an app that has a release workflow declares what a pass of it must show
-/// (`releaseProof`: the gates' jobs and legs, the bundle jobs, optionally the minutes a run takes), and `./dev ci rule54` and
+/// (`releaseProof`: the gates' jobs and legs, the bundle jobs, or `none` with the reason when it releases nothing), and `./dev ci rule54` and
 /// `landing-held` judge a run by it (ER-22: the one declaration). An app with no release workflow declares none; a declaration the reader
 /// refuses (an unknown key, an empty stage) fails here, and so does a declared job that no workflow of the run has.
 #[test]
 fn every_app_with_a_release_workflow_declares_what_a_pass_must_show_and_the_others_declare_none() {
-    use paddock_dev::ci_runs::rule54::Proof;
+    use paddock_dev::ci_runs::rule54::Declared;
     let tracked = tracked();
-    let mut with = BTreeSet::new();
+    let (mut with, mut releases_nothing) = (Vec::new(), Vec::new());
     for (name, app) in configs() {
         let declared = app["workflow"].as_str().filter(|w| !w.is_empty());
         let own = format!(".gitea/workflows/{name}-release.yml");
@@ -227,8 +265,19 @@ fn every_app_with_a_release_workflow_declares_what_a_pass_must_show_and_the_othe
             );
             continue;
         }
-        let proof = Proof::parse(&app, &name).unwrap_or_else(|e| panic!("{e}"));
         let workflow = declared.map_or(own, |w| format!(".gitea/workflows/{w}"));
+        let proof = match Declared::parse(&app, &name).unwrap_or_else(|e| panic!("{e}")) {
+            Declared::Shows(proof) => proof,
+            Declared::Nothing(why) => {
+                let found = release_signs(&read(&workflow));
+                assert!(
+                    found.is_empty(),
+                    "{name} says that it releases nothing ({why}), but {workflow}: {found:?}. Say in releaseProof what a pass must show."
+                );
+                releases_nothing.push(name);
+                continue;
+            }
+        };
         let jobs = |wf: &str| -> Vec<String> {
             paddock_ci_config::jobs::runner_jobs(&read(wf))
                 .unwrap_or_else(|p| panic!("{wf}: {p:?}"))
@@ -238,7 +287,6 @@ fn every_app_with_a_release_workflow_declares_what_a_pass_must_show_and_the_othe
         };
         let mut names = jobs(&workflow);
         names.extend(jobs(".gitea/workflows/ci.yml"));
-        names.extend(jobs(".gitea/workflows/app-release.yml"));
         for job in &proof.gates_jobs {
             assert!(
                 names.contains(job),
@@ -251,12 +299,10 @@ fn every_app_with_a_release_workflow_declares_what_a_pass_must_show_and_the_othe
                 "{name}: releaseProof names a leg {leg:?} that no job of its workflows starts with"
             );
         }
-        with.insert(name);
+        with.push(name);
     }
-    assert_eq!(
-        with.iter().map(String::as_str).collect::<Vec<_>>(),
-        ["debrief", "dyno", "pitcrew", "pitwall", "spotter"]
-    );
+    // No app releases before its GPUI version (roadmap 1706); the first one that does moves from the second list to the first.
+    assert_eq!((with, releases_nothing), (Vec::new(), vec!["debrief".to_string()]));
 }
 
 /// `dev ci isolation pattern <pattern>`, the command the host-cleanup step runs for each pattern. Run 7724's log showed a `[^/\\]` class
@@ -768,42 +814,6 @@ fn no_workflow_runs_on_a_pull_request() {
         found.is_empty(),
         "these workflows run on pull requests, while branches run by dispatch: {found:?}"
     );
-}
-
-/// A release workflow's `gates` job asks ci.yml for WebKit on no manual dispatch (user decision 382): a rule 54 run builds the installers
-/// and leaves the testing to the train's `ci.yml` run, and WebKit runs only in the nightly, on a tag and on a manual `ci.yml` run with
-/// `webkit` (rule 54 (a4)). A tag still gets it: the planner reads the ref (`plan_ci::wants_webkit`), not this input.
-#[test]
-fn a_release_workflows_gates_never_ask_for_webkit_on_a_manual_dispatch() {
-    use paddock_ci_config::expr::{Val, eval};
-    let dispatch = |name: &str| match name {
-        "github.event_name" => Val::Str("workflow_dispatch".into()),
-        _ => Val::Unknown,
-    };
-    // Positive control (ER-33): the evaluator sees a dispatch condition, so an absent or false answer below is not blindness.
-    assert_eq!(eval("github.event_name == 'workflow_dispatch'", &dispatch).0, Val::Bool(true));
-    let mut gated = 0;
-    for f in tracked()
-        .into_iter()
-        .filter(|f| f.starts_with(".gitea/workflows/") && f.ends_with("-release.yml"))
-    {
-        let doc = paddock_ci_config::yaml::parse(&read(&f).replace("\r\n", "\n")).unwrap_or_else(|e| panic!("{f}: {e:?}"));
-        let Some(gates) = doc.get("jobs").and_then(|j| j.get("gates")) else {
-            continue;
-        };
-        gated += 1;
-        let Some(webkit) = gates.get("with").and_then(|w| w.get_text("webkit")) else {
-            continue;
-        };
-        let inner = webkit.trim();
-        let inner = inner.strip_prefix("${{").and_then(|v| v.strip_suffix("}}")).unwrap_or(inner);
-        let answer = eval(inner, &dispatch).0;
-        assert!(
-            matches!(&answer, Val::Bool(false)) || matches!(&answer, Val::Str(s) if s.is_empty() || s == "false"),
-            "{f}: the gates job asks ci.yml for WebKit on a manual dispatch ({inner} = {answer:?}); a rule 54 run builds installers only (decision 382)"
-        );
-    }
-    assert!(gated >= 4, "the release workflows with a gates job were not found ({gated})");
 }
 
 /// The active apps (docs/ci-active-apps.toml, tools/paddock-dev/src/active_apps.rs) read through the one accessor and name only apps

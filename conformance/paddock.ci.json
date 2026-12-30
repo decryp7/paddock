@@ -10,7 +10,7 @@
       "C50": "see docs/gates.toml [[not_gated]] C50",
       "C85": "see docs/gates.toml [[not_gated]] C85",
       "C91": "see docs/gates.toml [[not_gated]] C91",
-      "C99": "runs as its own job (ci.yml c99, the keychain action) and on every release path (ADR 0057)"
+      "C99": "runs as a step of its own: the action keychain in ci.yml's job quick, on every release path, and the push check's row keychain (ADR 0057)"
     },
     "only": [
       "C23",

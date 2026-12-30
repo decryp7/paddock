@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// The release job's own work, without the publishing: what a tag's `release` job (app-release.yml) does with the installers
-// (.gitea/actions/publish-release), run for the tag rehearsal (.gitea/workflows/tag-rehearsal.yml). Release notes and latest.json are
+// The release job's own work, without the publishing: what a tag's `release` job does with the installers,
+// for a rehearsal of a tag. No workflow runs it until the next release path (roadmap 1706). Release notes and latest.json are
 // made from the built installers and their signatures exactly as a release makes them, then READ BACK and checked: every entry has a signature
 // and a URL (the signatures themselves are verified against the build's public key by tauri-bundle.sh, updater-key-check.mjs). Nothing is published:
 // this file imports no publisher and uses no network or token, and it refuses to run unless PADDOCK_TAG_REHEARSAL=1 on a run that is not a real tag.

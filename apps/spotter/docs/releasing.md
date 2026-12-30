@@ -1,5 +1,8 @@
 # Releasing Spotter (and signed updates)
 
+> Releases nothing until its GPUI version (roadmap 1706). The workflows and actions named below that built and published the installers are gone; this page
+> tells how it was done.
+
 A `spotter-v*` tag on `main` runs `.gitea/workflows/spotter-release.yml` (repo root): Spotter's legs of `ci.yml` gate the tag
 (Rust on Linux, Windows and macOS, the frontend with the Chromium and WebKit e2e), then the shared `app-release.yml` builds the
 installers (Windows NSIS, the macOS `.dmg` sealed ad hoc and verified, Linux `.deb` and AppImage) and publishes a Gitea release

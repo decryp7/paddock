@@ -33,6 +33,8 @@ stands! {
     Question,
     /// All its work is finished or landed, and a person has to say so.
     Judge,
+    /// All that served it is closed, and some of that was dropped: its work isn't done, and nobody goes on with it.
+    WorkDropped,
     /// Someone works on its branch.
     Building,
     /// Someone works on it without a branch.
@@ -97,6 +99,11 @@ impl Stand {
                 &[DONE],
                 Some("all its work is finished:"),
             ),
+            Stand::WorkDropped => row(
+                "someone goes on with it, drops it or says that it is done",
+                &["start {id}", "edit {id} --state dropped", DONE],
+                Some("go on, drop it, or is it done?"),
+            ),
             Stand::Building => row(
                 "its worktree is dropped after a push",
                 &["hand-back {id}", TO_NEXT],
@@ -127,6 +134,12 @@ impl Stand {
         }
     }
 
+    /// The commands for the entry `id`, the likeliest first, to copy.
+    pub(crate) fn commands(self, id: u32) -> Vec<String> {
+        let words = self.way().commands.iter();
+        words.map(|words| command(words, id)).collect()
+    }
+
     /// The first command for the entry `id`, to copy.
     pub(crate) fn command(self, id: u32) -> String {
         let first = self.way().commands.first().copied().unwrap_or(TO_NEXT);
@@ -152,9 +165,11 @@ pub(crate) fn to_clear(id: u32) -> String {
 impl Roadmap {
     /// Where `entry` stands.
     pub fn stand(&self, entry: &Entry) -> Stand {
-        let mut work = self.serving(entry.id).peekable();
-        let served = work.peek().is_some();
-        let finished = served && work.all(|w| w.state.finished());
+        let work: Vec<State> = self.serving(entry.id).map(|w| w.state).collect();
+        let served = !work.is_empty();
+        let closed = served && work.iter().all(|s| s.finished());
+        // Work that was dropped was not done.
+        let finished = closed && !work.contains(&State::Dropped);
         // An entry with a branch of its own is still being worked on, whatever serves it.
         let idle = !entry.state.active() || entry.branch.is_empty();
         match entry.state {
@@ -165,6 +180,7 @@ impl Roadmap {
             State::Landing if entry.branch.is_empty() => Stand::Judge,
             _ if is_open_question(entry) => Stand::Question,
             _ if finished && idle => Stand::Judge,
+            _ if closed && !entry.state.active() => Stand::WorkDropped,
             State::Inbox => Stand::Inbox,
             State::Next if served => Stand::Heading,
             State::Next => Stand::Next,
@@ -181,11 +197,24 @@ impl Roadmap {
         settings.me.is_some() && entry.owner == settings.me && self.waits_for(entry).is_empty()
     }
 
+    /// The entries that served `id` and were dropped.
+    pub(crate) fn dropped_for(&self, id: u32) -> Vec<&Entry> {
+        let dropped = |e: &&Entry| e.state == State::Dropped;
+        self.serving(id).filter(dropped).collect()
+    }
+
+    /// The entries that nobody goes on with because work that served them was dropped.
+    pub fn work_given_up(&self) -> Vec<&Entry> {
+        self.standing(Stand::WorkDropped)
+    }
+
     /// The entries whose whole work is finished while they are not: they only have to be closed.
     pub fn to_judge(&self) -> Vec<&Entry> {
-        self.open()
-            .iter()
-            .filter(|e| self.stand(e) == Stand::Judge)
-            .collect()
+        self.standing(Stand::Judge)
+    }
+
+    fn standing(&self, stand: Stand) -> Vec<&Entry> {
+        let here = |e: &&Entry| self.stand(e) == stand;
+        self.open().iter().filter(here).collect()
     }
 }

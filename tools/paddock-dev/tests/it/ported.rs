@@ -30,27 +30,56 @@ pub(crate) fn shared_part(v: &Value) -> Value {
     json!({"app": v["app"], "checks": v["checks"], "findings": js_findings(&v["findings"]), "waived": v["waived"], "errors": v["errors"], "warnings": v["warnings"]})
 }
 
+/// What a run is told besides its tree: whether it reads the dependency graph (`--no-graph`, C99) and its `--scope`.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Told<'a> {
+    pub no_graph: bool,
+    pub scope: Option<&'a str>,
+}
+
+impl Told<'_> {
+    fn to_rust(self, mut o: RunOptions) -> RunOptions {
+        if self.no_graph {
+            o.config = o.config.without_graph();
+        }
+        o.scope = self.scope.map(str::to_string);
+        o
+    }
+
+    fn to_js(self) -> Value {
+        let mut o = json!({"baseRef": "origin/main"});
+        if self.no_graph {
+            o["graph"] = json!("skipped");
+        }
+        if let Some(scope) = self.scope {
+            o["scope"] = json!(scope);
+        }
+        o
+    }
+}
+
 /// The Rust check's answer over `root`.
-pub(crate) fn rust_answer(id: &str, root: &Path, app: &str) -> Value {
-    shared_part(&run_checks(&options(id, root, app), &registry()).unwrap().json())
+pub(crate) fn rust_answer(id: &str, root: &Path, app: &str, told: Told) -> Value {
+    shared_part(&run_checks(&told.to_rust(options(id, root, app)), &registry()).unwrap().json())
 }
 
 const JS_RUN: &str = r#"
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 const { runChecks } = await import(pathToFileURL(join(process.cwd(), 'conformance/src/runner.mjs')).href);
-const r = await runChecks({ root: process.env.PORT_ROOT, app: process.env.PORT_APP, only: [process.env.PORT_ID], options: { baseRef: 'origin/main' } });
+const r = await runChecks({ root: process.env.PORT_ROOT, app: process.env.PORT_APP, only: [process.env.PORT_ID], options: JSON.parse(process.env.PORT_OPTIONS) });
 process.stdout.write(JSON.stringify(r));
 "#;
 
 /// The JavaScript check's answer over `root`, run live.
-pub(crate) fn js_answer(id: &str, root: &Path, app: &str) -> Value {
+pub(crate) fn js_answer(id: &str, root: &Path, app: &str, told: Told) -> Value {
     let out = node(
         JS_RUN,
         &[
             ("PORT_ROOT", root.display().to_string()),
             ("PORT_APP", app.to_string()),
             ("PORT_ID", id.to_string()),
+            ("PORT_OPTIONS", told.to_js().to_string()),
         ],
     );
     shared_part(&serde_json::from_str(&out).unwrap())
@@ -69,9 +98,14 @@ pub(crate) fn js_module_present(id: &str) -> bool {
 /// Holds the Rust check `id` over the fixture tree `root` to the JavaScript answer recorded for `case`. While the JavaScript module
 /// exists, its live answer must be the same first: that is the parity a port is measured by, and what a bless then records.
 pub(crate) fn hold(case: &str, id: &str, root: &Path) {
-    let got = crate::recorded::scrub(rust_answer(id, root, "fixture"));
+    hold_told(case, id, root, Told::default());
+}
+
+/// [`hold`] for a run that is told more than its tree.
+pub(crate) fn hold_told(case: &str, id: &str, root: &Path, told: Told) {
+    let got = crate::recorded::scrub(rust_answer(id, root, "fixture", told));
     if js_module_present(id) {
-        let js = crate::recorded::scrub(js_answer(id, root, "fixture"));
+        let js = crate::recorded::scrub(js_answer(id, root, "fixture", told));
         assert_eq!(
             got["findings"], js["findings"],
             "{id} on {case}: the Rust and JavaScript checks differ"
@@ -132,6 +166,11 @@ pub(crate) use unreadable_or_skip;
 
 /// The run of check `id` over this working tree is sound: it ran, looked, passed its control and found no error.
 pub(crate) fn live_tree_sound(id: &str) {
+    live_tree_sound_told(id, Told::default());
+}
+
+/// [`live_tree_sound`] for a run that is told more than its tree.
+pub(crate) fn live_tree_sound_told(id: &str, told: Told<'static>) {
     let root = repo_root();
     let id_owned = id.to_string();
     let r = paddock_testkit::guarded("a ported check over the live tree", LIVE_STALL, {
@@ -140,7 +179,7 @@ pub(crate) fn live_tree_sound(id: &str) {
             let tree = Tree::open(&root).with_progress(move || progress.tick());
             let opts = RunOptions {
                 base_ref: Some(live_base(&root)),
-                ..options(&id_owned, &root, "paddock")
+                ..told.to_rust(options(&id_owned, &root, "paddock"))
             };
             run_checks_in(&tree, &opts, &registry()).unwrap()
         }
@@ -149,7 +188,7 @@ pub(crate) fn live_tree_sound(id: &str) {
     if js_module_present(id) {
         assert_eq!(
             shared_part(&r.json()),
-            js_answer(id, &root, "paddock"),
+            js_answer(id, &root, "paddock", told),
             "{id} over this tree: the Rust and JavaScript checks differ"
         );
     }

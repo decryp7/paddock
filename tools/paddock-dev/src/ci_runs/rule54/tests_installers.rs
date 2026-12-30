@@ -115,14 +115,6 @@ fn every_reader_of_release_preparation_goes_through_the_one_function() {
         !own.contains("pub release_preparation"),
         "the field stays private to the register's module"
     );
-    // The workflows that build installers outside a tag ask the one command.
-    for wf in ["nightly.yml", "debrief.yml"] {
-        let text = std::fs::read_to_string(root.join(".gitea/workflows").join(wf)).unwrap();
-        assert!(
-            text.contains("./dev ci installers-plan --ref \"$GITHUB_REF\""),
-            "{wf} asks ./dev ci installers-plan"
-        );
-    }
 }
 
 // ---- the installers the counting ci.yml run owes (user decision 784 (e)) ----

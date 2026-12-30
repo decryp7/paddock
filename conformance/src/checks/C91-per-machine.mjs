@@ -82,7 +82,7 @@ export default {
     }
     const wf = ctx.workflows().find((w) => w.file.endsWith(`${ctx.app}-release.yml`));
     if (!wf || !wf.text.includes('stage-paddock-setup')) {
-      bad(wf?.file ?? `${ctx.config.workflowsDir}/${ctx.app}-release.yml`, `the ${ctx.app} release workflow does not stage paddock-setup.exe before the bundle (stage-paddock-setup)`, 'Pass windows-pre-bundle: node scripts/stage-paddock-setup.mjs --app <app> to app-release.yml.');
+      bad(wf?.file ?? `${ctx.config.workflowsDir}/${ctx.app}-release.yml`, `the ${ctx.app} release workflow does not stage paddock-setup.exe before the bundle (stage-paddock-setup)`, 'Run `node scripts/stage-paddock-setup.mjs --app <app>` before the Windows bundle.');
     }
     return f;
   },

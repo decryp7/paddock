@@ -61,15 +61,14 @@ pub(crate) fn project_of_dir(dir: &str) -> Option<String> {
 pub struct Placements {
     root: PathBuf,
     files: Vec<String>,
-    /// By workspace folder: its contract's path, and the answer once it was asked for.
-    of: BTreeMap<String, (String, OnceLock<Result<crate::host_tests::Derived, String>>)>,
+    /// By workspace folder: the answer once it was asked for.
+    of: BTreeMap<String, OnceLock<Result<crate::host_tests::Derived, String>>>,
 }
 
 impl Placements {
     /// The placement of `workspace` is `derived` (a graph built by hand).
     pub fn insert(&mut self, workspace: String, derived: crate::host_tests::Derived) {
-        let contract = format!("{workspace}/paddock.ci.json");
-        self.of.insert(workspace, (contract, OnceLock::from(Ok(derived))));
+        self.of.insert(workspace, OnceLock::from(Ok(derived)));
     }
 
     /// The workspaces that declare `hostTests`.
@@ -79,11 +78,11 @@ impl Placements {
 
     /// How many placements were derived so far (a budget test reads it).
     pub fn derivations(&self) -> usize {
-        self.of.values().filter(|(_, cell)| cell.get().is_some()).count()
+        self.of.values().filter(|cell| cell.get().is_some()).count()
     }
 
     fn of(&self, workspace: &str) -> Result<crate::host_tests::Derived, GraphError> {
-        let Some((contract, cell)) = self.of.get(workspace) else {
+        let Some(cell) = self.of.get(workspace) else {
             return Ok(crate::host_tests::Derived::default());
         };
         cell.get_or_init(|| {
@@ -91,10 +90,7 @@ impl Placements {
             crate::os_placement::derive(workspace, &self.files, &bulk).map(|p| p.derived)
         })
         .clone()
-        .map_err(|reason| GraphError::Read {
-            path: contract.clone(),
-            reason,
-        })
+        .map_err(GraphError::Model)
     }
 }
 
@@ -187,16 +183,22 @@ fn graph_root(resolved: &Path, os: paddock_env::Os) -> Result<(PathBuf, String),
     Ok((PathBuf::from(&text), text))
 }
 
-/// The `cargo metadata` port with the cost-class charge in front of every run (ADR 0121).
+/// The `cargo metadata` port with the cost-class charge in front of the runs, one for each (ADR 0121).
 struct Charged<'a>(&'a dyn paddock_repo_graph::CargoMetadata);
 
 impl paddock_repo_graph::CargoMetadata for Charged<'_> {
-    fn metadata(&self, manifest: &str) -> Result<String, GraphError> {
-        crate::test_cost::charge(crate::test_cost::Class::Graph, "plan::read_graph").map_err(|reason| GraphError::Metadata {
-            manifest: manifest.to_string(),
-            reason,
-        })?;
-        self.0.metadata(manifest)
+    fn metadata(&self, manifests: &[String]) -> Vec<Result<String, GraphError>> {
+        let charge = |_: &String| crate::test_cost::charge(crate::test_cost::Class::Graph, "plan::read_graph");
+        match manifests.iter().try_for_each(charge) {
+            Ok(()) => self.0.metadata(manifests),
+            Err(reason) => {
+                let refused = |manifest: &String| GraphError::Metadata {
+                    manifest: manifest.clone(),
+                    reason: reason.clone(),
+                };
+                manifests.iter().map(|m| Err(refused(m))).collect()
+            }
+        }
     }
 }
 
@@ -252,7 +254,7 @@ pub fn read_graph(root: &Path, history: &dyn History) -> Result<RepoGraph, Graph
             }
         };
         if declared {
-            host.of.insert(ws, (contract, OnceLock::new()));
+            host.of.insert(ws, OnceLock::new());
         }
     }
     let npm = npm_graph(&files, &disk)?;
@@ -309,10 +311,7 @@ pub fn planned_on_graph(root: &Path, history: &dyn History, req: &Request, graph
             return Err(GraphError::CommittedPath { path: path.clone() });
         }
     }
-    let unreadable = |e: String| GraphError::Read {
-        path: "the repository model".into(),
-        reason: e,
-    };
+    let unreadable = GraphError::Model;
     let planner = crate::repo_inputs::load_planner(root).map_err(unreadable)?;
     // The changed files first, so that a base git cannot read keeps its own error (`GraphError::History`).
     let changed = if req.all {
@@ -332,10 +331,7 @@ pub fn planned_on_graph(root: &Path, history: &dyn History, req: &Request, graph
 /// The graph planner's plan for each file of `files` changed alone, on a graph already read: the world is built once and the reach is
 /// read per file over one reader (the gate register's marks, which ask per file and give no content: a workflow names every job).
 pub fn planned_each(root: &Path, history: &dyn History, graph: &RepoGraph, files: &[String]) -> Result<Vec<Value>, GraphError> {
-    let unreadable = |e: String| GraphError::Read {
-        path: "the repository model".into(),
-        reason: e,
-    };
+    let unreadable = GraphError::Model;
     let planner = crate::repo_inputs::load_planner(root).map_err(unreadable)?;
     let world = crate::repo_model::build_world_in_part(root, history, graph, None).map_err(unreadable)?;
     Ok(crate::repo_model::reach_each(&world, root, graph, files)
@@ -689,6 +685,33 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(err, GraphError::Read { .. }) && err.to_string().contains("ui/package.json"));
+    }
+
+    /// The contract was read: the line that nobody can follow stands in the code, and the last word is not about the contract.
+    #[test]
+    fn a_placement_that_cannot_be_derived_names_the_code_and_not_the_contract() {
+        let d = tempfile::tempdir().unwrap();
+        let files = [
+            ("w/Cargo.toml", "[workspace]\n[package]\nname = \"w\"\n"),
+            ("w/src/lib.rs", "macro_rules! m { () => { #[path = \"b.rs\"] mod a; } }\nm!();\n"),
+            ("w/src/b.rs", "#[cfg(windows)]\nfn b() {}\n"),
+        ];
+        for (at, text) in files {
+            let at = d.path().join(at);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        let host = Placements {
+            root: d.path().to_path_buf(),
+            files: files.iter().map(|(at, _)| at.to_string()).collect(),
+            of: BTreeMap::from([("w".into(), OnceLock::new())]),
+        };
+        let said = host.of("w").unwrap_err().to_string();
+        assert!(
+            said.contains("w/src/lib.rs") && said.contains("by a `mod` line of its own"),
+            "{said}"
+        );
+        assert!(!said.contains("paddock.ci.json") && !said.contains("tracked"), "{said}");
     }
 
     #[test]

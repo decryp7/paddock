@@ -1,7 +1,7 @@
 //! The overview: what runs, what waits and what is wrong, on one page.
 
 use crate::entry::{Entry, State};
-use crate::roadmap::{Roadmap, counts};
+use crate::roadmap::{Roadmap, counts, numbers};
 use crate::settings::Settings;
 use crate::sight::Sight;
 use crate::still::idle;
@@ -167,6 +167,7 @@ pub fn overview(
         runs(&mut page, map, settings, &open, now);
         waits(&mut page, map, settings, &open, &all.proposed);
         to_close(&mut page, map, &open);
+        given_up(&mut page, map, &open);
         next(&mut page, map, &open);
         dates(&mut page, settings, &open, now);
         numbers_of_today(&mut page, map, filter, now);
@@ -198,6 +199,7 @@ pub fn overview(
             .map(|e| e.json())
             .collect::<Vec<_>>(),
         "finished": map.finished().iter().filter(|e| filter.takes(e)).count(),
+        "work_dropped": map.work_given_up().iter().map(|e| e.id).collect::<Vec<_>>(),
         "judge": map.to_judge().iter().map(|e| e.id).collect::<Vec<_>>(),
         "warnings": found.iter().map(|w| json!({"rule": w.rule, "text": w.text})).collect::<Vec<_>>(),
         "not_measured": unread,
@@ -332,7 +334,7 @@ fn waits(
                     format!("question {}{whom}: {}  {says} {command}", e.id, e.title),
                 ));
             }
-            Stand::Parked | Stand::Judge => {}
+            Stand::Parked | Stand::Judge | Stand::WorkDropped => {}
             _ if own(e) => waiting.push((true, format!("{} {}", e.id, e.title))),
             _ => {}
         }
@@ -369,6 +371,30 @@ fn to_close(page: &mut Page, map: &Roadmap, open: &[&Entry]) {
     if !lines.is_empty() {
         page.block(&format!("TO CLOSE ({})", lines.len()), &some_of(lines));
     }
+}
+
+/// The entries that nobody goes on with because work that served them was dropped, each with that work.
+fn given_up(page: &mut Page, map: &Roadmap, open: &[&Entry]) {
+    let lines: Vec<String> = open
+        .iter()
+        .filter(|e| map.stand(e) == Stand::WorkDropped)
+        .map(|e| {
+            let commands = Stand::WorkDropped.commands(e.id);
+            let says = why_given_up(map, e);
+            format!("{} {}: {says}  {}", e.id, e.title, commands.join(", "))
+        })
+        .collect();
+    if !lines.is_empty() {
+        page.block(&format!("GO ON? ({})", lines.len()), &some_of(lines));
+    }
+}
+
+/// Which work of `e` was dropped, and the question that is left.
+pub(crate) fn why_given_up(map: &Roadmap, e: &Entry) -> String {
+    let dropped = map.dropped_for(e.id);
+    let was = if dropped.len() == 1 { "was" } else { "were" };
+    let asks = Stand::WorkDropped.way().page.unwrap_or_default();
+    format!("{} served it and {was} dropped: {asks}", numbers(&dropped))
 }
 
 fn next(page: &mut Page, map: &Roadmap, open: &[&Entry]) {
@@ -482,6 +508,16 @@ fn records(page: &mut Page, map: &Roadmap, settings: &Settings, filter: &Filter)
     page.block(&format!("RECORDS ({})", lines.len()), &lines);
 }
 
+/// How much of `work` is done, and how much was dropped: that is not done.
+pub(crate) fn how_much(work: &[&Entry]) -> String {
+    let of = |state| work.iter().filter(|e| e.state == state).count();
+    let dropped = match of(State::Dropped) {
+        0 => String::new(),
+        n => format!(", {n} dropped"),
+    };
+    format!("{} of {} done{dropped}", of(State::Done), work.len())
+}
+
 /// Everything about one entry. `long` is the text of its file in the notes folder.
 pub fn show(
     map: &Roadmap,
@@ -519,8 +555,7 @@ pub fn show(
     let line = |e: &Entry| format!("    {} {:<9} {}", e.id, settings.name(e.state), e.title);
     let work: Vec<&Entry> = map.serving(entry.id).collect();
     if !work.is_empty() {
-        let finished = work.iter().filter(|e| e.state.finished()).count();
-        lines.push(format!("  {finished} of {} finished:", work.len()));
+        lines.push(format!("  {}:", how_much(&work)));
         lines.extend(work.iter().map(|e| line(e)));
     }
     let linked: Vec<&Entry> = entry

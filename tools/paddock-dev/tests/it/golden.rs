@@ -1442,7 +1442,7 @@ fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
         legs.is_empty(),
         "the active app y is no leg of ci.yml, so the nightly has no app leg: {legs:?}"
     );
-    for foundation in ["crates=true", "ui=true", "conformance=true"] {
+    for foundation in ["crates=true", "tools=true", "conformance=true"] {
         assert!(out.lines().any(|l| l == foundation), "the foundation stays, {foundation}: {out}");
     }
     let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();

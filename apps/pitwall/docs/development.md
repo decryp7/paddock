@@ -89,13 +89,13 @@ Extra checks that CI runs:
   from inside the crate, plus that handlers cannot reach the network and that engines get a scrubbed environment.
 - `conformance/ci/check-index.mjs` (shared): the built `index.html` has no inline elements (the Tauri CSP nonce rule in
   [suite-lessons.md](suite-lessons.md)).
-- `conformance/release/macos-verify-bundle.sh` (shared, the `macos-verify` action): the `.app` and the DMG are ad-hoc sealed, resolve
+- `conformance/release/macos-verify-bundle.sh` (shared, run by hand on a built bundle): the `.app` and the DMG are ad-hoc sealed, resolve
   their bundled libraries and `pitwall-server --version` starts from the built app.
 - Coverage: `cargo llvm-cov -p pitwall-core --summary-only` (target 99 % lines).
 - Cross-target type checks: `cargo clippy -p pitwall-core -p pitwall-server --target x86_64-pc-windows-msvc` and
   `--target x86_64-apple-darwin`.
 
-Commit messages are Conventional Commits, checked by the shared `paddock-conformance commit-lint` (the push gate, and C23 in `ci.yml`'s conformance job). Never add
+Commit messages are Conventional Commits, checked by the shared `./dev conformance commit-lint` (the push gate, and C23 in `ci.yml`'s conformance job). Never add
 Co-Authored-By or AI attribution lines.
 
 ## Tests

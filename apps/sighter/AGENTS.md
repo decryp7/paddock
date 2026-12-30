@@ -4,7 +4,7 @@ Sighter finds UI elements by sight: a recorder, a labelling and training studio,
 query. The stack follows the Paddock family: a Rust core, a Tauri 2 shell and an Angular UI. **No product code exists
 yet**; the design is `docs/proposal.md` (open questions pending). Read it and `docs/suite-lessons.md` before building.
 
-<!-- paddock:block rules rev=6ce1af4a -->
+<!-- paddock:block rules rev=6168c4de -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -252,7 +252,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     (e) Branch runs use the affected plan (rule 3); the full gates run once on main or at release.
     (f) is free: the push check (ADR 0049 WP-1) was dropped on 2026-11-22 (user; amendment `0049-push-check-dropped-and-drift-2026-11-22.md`).
     (g) Before landing a branch (a merge into main), the integrator lints its commits locally:
-    `node conformance/bin/paddock-conformance.mjs commit-lint --range origin/main..<branch>`. A push to main lints only what main
+    `./dev conformance commit-lint --range origin/main..<branch>`. A push to main lints only what main
     itself gets (`--first-parent`), so this is where a branch's own subjects and trailers are checked; C23 is the backstop.
     (h) Local checks and CI overlap (ER-53). Before dispatch, run the fast static gates locally,
     in parallel, all at once (no number of rows is limited; the operating system shares the machine, user decision 652): `./dev check --pre-push` (the pre-push hook runs it): `cargo fmt --check`,
@@ -435,7 +435,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     or a registered copy. A reached delete-by tag is a warning, everything else an error. **What no check sees, the reviewer looks for:** a change
     that touches one copy and not the others (the check of ADR 0034 WP-1 for this was never built), a new copy without a marker or an
     entry (no mechanism declares a marker today, so that is every new copy), and a delete-by date that moved without the user's approval. The two copies of the `reland-rule` mechanism,
-    `merge_check::reland` and `conformance/src/commit-lint.mjs`, are tested against one case file.
+    `trailers.rs` of paddock-dev and `conformance/src/commit-lint.mjs`, are tested against one case file.
     *Why:* launchd's job report existed four times. The shared one already skipped nested blocks; Dyno's copy did not
     and replaced its healthy agent at every login (Dyno 1.0 blocker B4). The Windows network-sandbox fix of the browser
     driver sat in the one copy no app used, and the EBADF fix had to be made in two IPC endpoints.
@@ -857,7 +857,8 @@ limit whose program had already exited reports that exit, not a timeout: the ver
 hand-off names the real run on each system it applies to; where no trial can reach the path (the bundle job), it names the log lines of the landing run that will
 show it. Generic means here: repository values come from the repository's configuration, CI-host specifics go through one adapter in `ci_host`, and the tests include a
 sample repository that is not this one. **Reader first, data second:** a change that needs a new tool on main to read new data lands in two steps, so that no check runs
-nowhere in between. Check: no check yet; review reads the named run. Main does not meet it yet: the adapter is planned (WP-7), and many commands read the CI host's
+nowhere in between. Check: the row `main-reads` warns at a push when main's tool can't read what the branch brings; for the rest no check yet, review reads the named
+run. Main does not meet it yet: the adapter is planned (WP-7), and many commands read the CI host's
 variables themselves. Status: in force (user decision 873, 2026-12-22; decisions 845 and 849 of 2026-12-21, 870 of 2026-12-22).
 
 136. **A result cache keys what the checked process really gets, and it is switched on only after it has been seen to work.** Besides what ER-8
@@ -940,12 +941,12 @@ the time limits of about 100 program calls and answers a class that came back ag
 - Validation that matters is done in Rust; the UI may validate early for convenience, but the engine re-validates.
 <!-- /paddock:block where-logic-lives -->
 
-<!-- paddock:block working-in-parallel rev=1df6cba9 -->
+<!-- paddock:block working-in-parallel rev=be153a0e -->
 ## Working in parallel (agents)
 
 - Don't run `cargo fmt --all` / `cargo clippy --fix` across the workspace while others are editing; format your own
   files (`rustfmt <files>`). Use a private build folder, passed as `--config build.target-dir=...` (never `CARGO_TARGET_DIR`).
-- Before committing, check the subject: `node conformance/bin/paddock-conformance.mjs commit-lint --subject "<subject>"` (at
+- Before committing, check the subject: `./dev conformance commit-lint --subject "<subject>"` (at
   most 100 characters; detail goes in the body). A rejected commit commits nothing and leaves your staged files as they are:
   shorten the subject and commit again, never amend an earlier commit.
 - Commit only complete, owned work. Never commit a workspace `Cargo.toml` listing crates whose sources aren't

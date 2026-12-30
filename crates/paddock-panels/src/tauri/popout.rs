@@ -1,7 +1,7 @@
 //! Opening, listing, focusing, docking back and rebuilding pop-out windows.
 
 use super::{Builder, Panels, TARGET, WindowHooks, host_of, is_popout, native};
-use crate::panel::{Panel, popout_url};
+use crate::panel::{Panel, popout_url, window_title};
 use crate::place::{self, MIN_SIZE, Placed};
 use crate::registry::PopOut;
 use crate::wire::{
@@ -104,15 +104,6 @@ fn focus_window<R: Runtime>(app: &AppHandle<R>, label: &str) {
     if let Some(w) = crate::tauri::window(app, label) {
         warned("A pop-out stays minimised", w.unminimize());
         warned("A pop-out did not get the focus", w.set_focus());
-    }
-}
-
-/// The window title: "<title> - <host title>".
-pub(super) fn window_title(title: &str, host_title: &str) -> String {
-    if host_title.is_empty() {
-        title.to_string()
-    } else {
-        clean_title(&format!("{title} - {host_title}"), title)
     }
 }
 

@@ -13,7 +13,7 @@
 #   - a private key reached a run whose GITHUB_REF is not a tag (the workflow must pass the secret only on tags), or
 #   - a tag run has the public key but no private key (a release would ship without signatures, or a throw-away key).
 # A local run keeps a key a person set by hand.
-# The tag rehearsal (PADDOCK_TAG_REHEARSAL=1, .gitea/workflows/tag-rehearsal.yml; is-tag-run.mjs answers "tag"): the release path with
+# The tag rehearsal (PADDOCK_TAG_REHEARSAL=1; is-tag-run.mjs answers "tag"): the release path with
 # a throw-away key. updater_key_take then fails when ANY private key is present (the real key must not be reachable), skips the
 # "tag run without a private key" check, and updater_key_throwaway always makes a key pair, replacing any public key it was given.
 # updater_key_throwaway: on a CI run that is not a tag, with the public key given and no private key, makes a key pair in a temp
@@ -51,12 +51,12 @@ updater_key_take() {
   updater_key_tag_run || return 1
   updater_key_signing=false
   if [ "$updater_key_rehearsal" = true ] && [ -n "$updater_key" ]; then
-    echo "::error::A private updater key reached the tag rehearsal (GITHUB_REF=${GITHUB_REF:-unset}): the rehearsal signs with a throw-away key only and its workflow passes no secrets. Next step: remove the secrets from the rehearsal job (tag-rehearsal.yml)."
+    echo "::error::A private updater key reached the tag rehearsal (GITHUB_REF=${GITHUB_REF:-unset}): the rehearsal signs with a throw-away key only and its workflow passes no secrets. Next step: remove the secrets from the rehearsal job."
     return 1
   fi
   if [ "${GITHUB_ACTIONS:-}" = true ]; then
     if [ -n "$updater_key" ] && ! updater_key_on_tag; then
-      echo "::error::The updater signing key reached a run that is not a tag (GITHUB_REF=${GITHUB_REF:-unset}): ADR 0085 D7 gives it to release tag runs only. Next step: pass the secret only when the ref is the app's release tag (see app-release.yml's tauri-bundle step)."
+      echo "::error::The updater signing key reached a run that is not a tag (GITHUB_REF=${GITHUB_REF:-unset}): ADR 0085 D7 gives it to release tag runs only. Next step: pass the secret only when the ref is the app's release tag."
       return 1
     fi
     if [ -z "$updater_key" ] && [ -n "$updater_pubkey" ] && updater_key_on_tag && [ "$updater_key_rehearsal" != true ]; then
