@@ -62,9 +62,124 @@ fn emitter<R: Runtime>(app: &AppHandle<R>) -> Emit {
     })
 }
 
-/// Registers the operation the webview named `job_id` and returns what to run it with.
-fn begin_job<R: Runtime>(app: &AppHandle<R>, state: &Shared, job_id: &str, kind: JobKind) -> Out<(Job, JobGuard)> {
-    state.jobs.begin(emitter(app), job_id, kind)
+/// The operations that decide something, without a window: `emit` receives the job's events.
+pub mod work {
+    use super::*;
+
+    /// Registers the operation the caller named `job_id` and returns what to run it with.
+    fn begin_job(state: &Shared, emit: Emit, job_id: &str, kind: JobKind) -> Out<(Job, JobGuard)> {
+        state.jobs.begin(emit, job_id, kind)
+    }
+
+    /// Checks a draft without saving it.
+    pub async fn test_source(state: &Shared, emit: Emit, draft: WatchDraftDto, secrets: &Secrets, job_id: &str) -> Out<SourcePreviewDto> {
+        secrets_ok(secrets)?;
+        let spec = spec_of(state, draft)?;
+        let (job, guard) = begin_job(state, emit, job_id, JobKind::TestSource)?;
+        let preview = state.engine.test_source_job(&spec, secrets, &job).await;
+        guard.end_with(&job, preview.error.is_none());
+        Ok((&preview).into())
+    }
+
+    /// Saves a watch. The credential store is touched by the engine, so this runs off the async threads.
+    pub async fn save_watch(state: &Shared, draft: WatchDraftDto, secrets: Secrets) -> Out<WatchSummaryDto> {
+        secrets_ok(&secrets)?;
+        let spec = spec_of(state, draft)?;
+        let engine = state.engine.clone();
+        if spec.id.is_empty() && engine.list_watches().len() >= MAX_WATCHES {
+            return Err(CommandError::from(spotter_engine::EngineError::Invalid(vec![format!(
+                "Spotter keeps at most {MAX_WATCHES} watches."
+            )])));
+        }
+        let saved = blocking(state, move || engine.save_watch(spec, &secrets).map_err(CommandError::from)).await?;
+        Ok((&saved).into())
+    }
+
+    /// One watch now (the answer comes when it is done, however long that takes: nobody times it out), or every watch in the background
+    /// (progress "n of m" arrives as job events and the watches report through the pushed state).
+    pub async fn check_now(state: &Shared, emit: Emit, id: Option<String>, job_id: &str) -> Out<()> {
+        match id {
+            Some(id) => {
+                text_ok("watch id", &id)?;
+                let (job, guard) = begin_job(state, emit, job_id, JobKind::Check)?;
+                let result = state.engine.check_now_job(Some(&id), &job).await;
+                guard.end_with(&job, result.is_ok());
+                result?;
+            }
+            None => {
+                let (job, guard) = begin_job(state, emit, job_id, JobKind::CheckAll)?;
+                let engine = state.engine.clone();
+                state.runtime.spawn(async move {
+                    let result = engine.check_now_job(None, &job).await;
+                    guard.end_with(&job, result.is_ok());
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Which release a caller means: the watch, its version and, where there are several, the product and the file.
+    #[derive(Debug, Clone, Default)]
+    pub struct Wanted {
+        /// The watch.
+        pub id: String,
+        /// The release's version.
+        pub version: String,
+        /// The product, for a watch with several.
+        pub product: Option<String>,
+        /// The file, when it is not the primary one.
+        pub artifact: Option<String>,
+    }
+
+    /// The release a caller acts on: the watch's own record of it (never a path from the caller), with the primary file replaced by the
+    /// named artifact when one is asked for.
+    pub fn chosen_release(state: &Shared, wanted: &Wanted) -> Out<spotter_core::release::Release> {
+        text_ok("watch id", &wanted.id)?;
+        text_ok("version", &wanted.version)?;
+        text_ok("product", wanted.product.as_deref().unwrap_or(""))?;
+        text_ok("artifact", wanted.artifact.as_deref().unwrap_or(""))?;
+        let release = state
+            .engine
+            .release_of_product(&wanted.id, wanted.product.as_deref(), &wanted.version)?;
+        match wanted.artifact.as_deref().filter(|a| !a.is_empty()) {
+            None => Ok(release),
+            Some(name) => release
+                .with_artifact_named(name)
+                .ok_or_else(|| CommandError::bad(format!("The release has no file called \"{name}\"."))),
+        }
+    }
+
+    /// Downloads or copies the release into the downloads folder, verifying its checksum; returns where it is.
+    pub async fn download_release(state: &Shared, emit: Emit, wanted: &Wanted, job_id: &str) -> Out<String> {
+        let release = chosen_release(state, wanted)?;
+        let folder = downloads_dir(state);
+        let (job, guard) = begin_job(state, emit, job_id, JobKind::Download)?;
+        let result = spotter_sources::download::download_job(&state.http, &release, &folder, true, &job).await;
+        guard.end_with(&job, result.is_ok());
+        if job.is_cancelled() && result.is_err() {
+            // The user stopped it: not a failed download to put in the history; the part stays to resume.
+            return Err(CommandError::cancelled());
+        }
+        let outcome = result
+            .as_ref()
+            .map(|d| (d.path.display().to_string(), d.size, d.verified))
+            .map_err(Clone::clone);
+        let _ = state.engine.record_download(&wanted.id, &wanted.version, outcome);
+        result.map(|d| d.path.display().to_string()).map_err(CommandError::unavailable)
+    }
+
+    /// Downloads the pinned, checksum-verified Chromium. Only ever runs because the user asked.
+    pub async fn install_renderer(state: &Shared, emit: Emit, job_id: &str) -> Out<RendererStatusDto> {
+        let (job, guard) = begin_job(state, emit, job_id, JobKind::InstallRenderer)?;
+        let installed = spotter_render::install::install(&state.data_dir, &job).await;
+        guard.end_with(&job, installed.is_ok());
+        installed.map_err(|e| match e {
+            spotter_render::Error::Cancelled => CommandError::cancelled(),
+            e => CommandError::unavailable(e.to_string()),
+        })?;
+        let dir = state.data_dir.clone();
+        blocking(state, move || Ok(spotter_render::renderer_status(&dir))).await
+    }
 }
 
 // ---- app ----
@@ -122,27 +237,13 @@ pub async fn test_source<R: Runtime>(
     secrets: Secrets,
     job_id: String,
 ) -> Out<SourcePreviewDto> {
-    secrets_ok(&secrets)?;
-    let spec = spec_of(&state, draft)?;
-    let (job, guard) = begin_job(&app, &state, &job_id, JobKind::TestSource)?;
-    let preview = state.engine.test_source_job(&spec, &secrets, &job).await;
-    guard.end_with(&job, preview.error.is_none());
-    Ok((&preview).into())
+    work::test_source(&state, emitter(&app), draft, &secrets, &job_id).await
 }
 
 /// `save_watch`. The credential store is touched by the engine, so this runs off the async threads.
 #[tauri::command]
 pub async fn save_watch(state: State<'_, Shared>, draft: WatchDraftDto, secrets: Secrets) -> Out<WatchSummaryDto> {
-    secrets_ok(&secrets)?;
-    let spec = spec_of(&state, draft)?;
-    let engine = state.engine.clone();
-    if spec.id.is_empty() && engine.list_watches().len() >= MAX_WATCHES {
-        return Err(CommandError::from(spotter_engine::EngineError::Invalid(vec![format!(
-            "Spotter keeps at most {MAX_WATCHES} watches."
-        )])));
-    }
-    let saved = blocking(move || engine.save_watch(spec, &secrets).map_err(CommandError::from)).await?;
-    Ok((&saved).into())
+    work::save_watch(&state, draft, secrets).await
 }
 
 /// `delete_watch`.
@@ -150,7 +251,7 @@ pub async fn save_watch(state: State<'_, Shared>, draft: WatchDraftDto, secrets:
 pub async fn delete_watch(state: State<'_, Shared>, id: String) -> Out<()> {
     text_ok("watch id", &id)?;
     let engine = state.engine.clone();
-    blocking(move || engine.delete_watch(&id).map_err(CommandError::from)).await
+    blocking(&state, move || engine.delete_watch(&id).map_err(CommandError::from)).await
 }
 
 /// `set_paused`.
@@ -173,24 +274,7 @@ pub async fn cancel_job(state: State<'_, Shared>, job_id: String) -> Out<()> {
 /// the pushed state).
 #[tauri::command]
 pub async fn check_now<R: Runtime>(app: AppHandle<R>, state: State<'_, Shared>, id: Option<String>, job_id: String) -> Out<()> {
-    match id {
-        Some(id) => {
-            text_ok("watch id", &id)?;
-            let (job, guard) = begin_job(&app, &state, &job_id, JobKind::Check)?;
-            let result = state.engine.check_now_job(Some(&id), &job).await;
-            guard.end_with(&job, result.is_ok());
-            result?;
-        }
-        None => {
-            let (job, guard) = begin_job(&app, &state, &job_id, JobKind::CheckAll)?;
-            let engine = state.engine.clone();
-            tauri::async_runtime::spawn(async move {
-                let result = engine.check_now_job(None, &job).await;
-                guard.end_with(&job, result.is_ok());
-            });
-        }
-    }
-    Ok(())
+    work::check_now(&state, emitter(&app), id, &job_id).await
 }
 
 /// `acknowledge`.
@@ -281,9 +365,15 @@ pub async fn open_release<R: Runtime>(
     product: Option<String>,
     artifact: Option<String>,
 ) -> Out<()> {
-    text_ok("watch id", &id)?;
-    text_ok("version", &version)?;
-    let release = chosen_release(&state, &id, &version, product.as_deref(), artifact.as_deref())?;
+    let release = work::chosen_release(
+        &state,
+        &work::Wanted {
+            id,
+            version,
+            product,
+            artifact,
+        },
+    )?;
     lifecycle::opener(&app).open(&release.location).map_err(CommandError::unavailable)
 }
 
@@ -298,43 +388,13 @@ pub async fn download_release<R: Runtime>(
     artifact: Option<String>,
     job_id: String,
 ) -> Out<String> {
-    text_ok("watch id", &id)?;
-    text_ok("version", &version)?;
-    let release = chosen_release(&state, &id, &version, product.as_deref(), artifact.as_deref())?;
-    let folder = downloads_dir(&state);
-    let (job, guard) = begin_job(&app, &state, &job_id, JobKind::Download)?;
-    let result = spotter_sources::download::download_job(&state.http, &release, &folder, true, &job).await;
-    guard.end_with(&job, result.is_ok());
-    if job.is_cancelled() && result.is_err() {
-        // The user stopped it: not a failed download to put in the history; the part stays to resume.
-        return Err(CommandError::cancelled());
-    }
-    let outcome = result
-        .as_ref()
-        .map(|d| (d.path.display().to_string(), d.size, d.verified))
-        .map_err(Clone::clone);
-    let _ = state.engine.record_download(&id, &version, outcome);
-    result.map(|d| d.path.display().to_string()).map_err(CommandError::unavailable)
-}
-
-/// The release a command acts on: the watch's own record of it (never a path from the webview), with the primary
-/// file replaced by the named artifact when one is asked for.
-fn chosen_release(
-    state: &Shared,
-    id: &str,
-    version: &str,
-    product: Option<&str>,
-    artifact: Option<&str>,
-) -> Result<spotter_core::release::Release, CommandError> {
-    text_ok("product", product.unwrap_or(""))?;
-    text_ok("artifact", artifact.unwrap_or(""))?;
-    let release = state.engine.release_of_product(id, product, version)?;
-    match artifact.filter(|a| !a.is_empty()) {
-        None => Ok(release),
-        Some(name) => release
-            .with_artifact_named(name)
-            .ok_or_else(|| CommandError::bad(format!("The release has no file called \"{name}\"."))),
-    }
+    let wanted = work::Wanted {
+        id,
+        version,
+        product,
+        artifact,
+    };
+    work::download_release(&state, emitter(&app), &wanted, &job_id).await
 }
 
 // ---- dashboard ----
@@ -418,15 +478,15 @@ pub async fn open<R: Runtime>(app: AppHandle<R>, state: State<'_, Shared>, targe
 
 /// `choose_folder`: the native folder picker (`null` when cancelled).
 #[tauri::command]
-pub async fn choose_folder<R: Runtime>(app: AppHandle<R>) -> Out<Option<String>> {
-    let picked = blocking(move || Ok(app.dialog().file().blocking_pick_folder())).await?;
+pub async fn choose_folder<R: Runtime>(app: AppHandle<R>, state: State<'_, Shared>) -> Out<Option<String>> {
+    let picked = blocking(&state, move || Ok(app.dialog().file().blocking_pick_folder())).await?;
     Ok(picked.and_then(|p| p.into_path().ok()).map(|p| p.display().to_string()))
 }
 
 /// `choose_program`: the native file picker for a program to run (`null` when cancelled).
 #[tauri::command]
-pub async fn choose_program<R: Runtime>(app: AppHandle<R>) -> Out<Option<String>> {
-    let picked = blocking(move || Ok(app.dialog().file().blocking_pick_file())).await?;
+pub async fn choose_program<R: Runtime>(app: AppHandle<R>, state: State<'_, Shared>) -> Out<Option<String>> {
+    let picked = blocking(&state, move || Ok(app.dialog().file().blocking_pick_file())).await?;
     Ok(picked.and_then(|p| p.into_path().ok()).map(|p| p.display().to_string()))
 }
 
@@ -459,7 +519,7 @@ pub async fn kind_avatar(state: State<'_, Shared>, kind: String) -> Out<Option<A
 #[tauri::command]
 pub async fn mail_status(state: State<'_, Shared>) -> Out<MailStatusDto> {
     let engine = state.engine.clone();
-    blocking(move || Ok(engine.mail_status().into())).await
+    blocking(&state, move || Ok(engine.mail_status().into())).await
 }
 
 /// `set_mail_password`: stores the mail account's password in the credential store (`null` or empty removes it).
@@ -469,7 +529,7 @@ pub async fn set_mail_password(state: State<'_, Shared>, password: Option<String
         return Err(CommandError::bad("The password is too long."));
     }
     let engine = state.engine.clone();
-    blocking(move || {
+    blocking(&state, move || {
         engine.set_mail_password(password.as_deref())?;
         Ok(engine.mail_status().into())
     })
@@ -502,21 +562,13 @@ pub async fn discover_feeds(state: State<'_, Shared>, url: String) -> Out<Vec<Di
 #[tauri::command]
 pub async fn renderer_status(state: State<'_, Shared>) -> Out<RendererStatusDto> {
     let dir = state.data_dir.clone();
-    blocking(move || Ok(spotter_render::renderer_status(&dir))).await
+    blocking(&state, move || Ok(spotter_render::renderer_status(&dir))).await
 }
 
 /// `install_renderer`: downloads the pinned, checksum-verified Chromium. Only ever runs because the user asked.
 #[tauri::command]
 pub async fn install_renderer<R: Runtime>(app: AppHandle<R>, state: State<'_, Shared>, job_id: String) -> Out<RendererStatusDto> {
-    let (job, guard) = begin_job(&app, &state, &job_id, JobKind::InstallRenderer)?;
-    let installed = spotter_render::install::install(&state.data_dir, &job).await;
-    guard.end_with(&job, installed.is_ok());
-    installed.map_err(|e| match e {
-        spotter_render::Error::Cancelled => CommandError::cancelled(),
-        e => CommandError::unavailable(e.to_string()),
-    })?;
-    let dir = state.data_dir.clone();
-    blocking(move || Ok(spotter_render::renderer_status(&dir))).await
+    work::install_renderer(&state, emitter(&app), &job_id).await
 }
 
 /// `import_list`.
@@ -586,8 +638,10 @@ pub async fn fit_tray<R: Runtime>(app: AppHandle<R>, height: f64) -> Out<()> {
 }
 
 /// Runs blocking work off the async threads.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Out<T> + Send + 'static) -> Out<T> {
-    tauri::async_runtime::spawn_blocking(work)
+async fn blocking<T: Send + 'static>(state: &Shared, work: impl FnOnce() -> Out<T> + Send + 'static) -> Out<T> {
+    state
+        .runtime
+        .spawn_blocking(work)
         .await
         .map_err(|e| CommandError::internal(format!("The work stopped unexpectedly: {e}")))?
 }
@@ -615,10 +669,130 @@ mod tests {
         assert!(secrets_ok(&many).is_err());
     }
 
+    use crate::jobs::{JobEventDto, JobState};
+    use spotter_engine::secrets::MemorySecrets;
+    use spotter_engine::{Engine, EngineConfig, Services};
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    /// The app's state over an engine in `dir`; nothing runs in the background.
+    fn state_in(dir: &Path) -> Shared {
+        let engine = Engine::open(EngineConfig::new(dir, "test"), Services::new(Arc::new(MemorySecrets::new()))).unwrap();
+        Arc::new(crate::state::AppState {
+            engine,
+            data_dir: dir.into(),
+            default_downloads: dir.join("downloads"),
+            http: spotter_sources::http::Http::new("test").unwrap(),
+            jobs: Arc::default(),
+            stop: tokio::sync::watch::channel(false).0,
+            runtime: tokio::runtime::Handle::current(),
+        })
+    }
+
+    fn recorder() -> (Emit, Arc<Mutex<Vec<JobEventDto>>>) {
+        let seen: Arc<Mutex<Vec<JobEventDto>>> = Arc::default();
+        let sink = seen.clone();
+        (Arc::new(move |e| sink.lock().unwrap().push(e)), seen)
+    }
+
+    /// A draft that watches `folder`.
+    fn draft_of(state: &Shared, folder: &Path) -> WatchDraftDto {
+        let mut spec = state.engine.presets()[0].spec.clone();
+        spec.name = "App".into();
+        spec.source = spotter_core::source::SourceConfig::new("folder", &[("path", folder.to_str().unwrap())]);
+        (&spec).into()
+    }
+
+    #[tokio::test]
+    async fn a_setting_the_form_does_not_show_survives_an_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_in(dir.path());
+        let mut spec = spec_of(&state, draft_of(&state, dir.path())).unwrap();
+        assert!(!spec.allow_local, "a new watch may not reach the local network");
+        spec.allow_local = true;
+        let id = state.engine.save_watch(spec, &Default::default()).unwrap().id;
+        let mut edited = draft_of(&state, dir.path());
+        edited.id = Some(id);
+        assert!(spec_of(&state, edited).unwrap().allow_local);
+    }
+
+    #[tokio::test]
+    async fn a_new_watch_over_the_limit_is_refused_and_an_edit_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = state_in(dir.path());
+        work::save_watch(&first, draft_of(&first, dir.path()), Secrets::new())
+            .await
+            .unwrap();
+        let one = first.engine.list_watches()[0].id.clone();
+        for _ in 1..MAX_WATCHES {
+            let spec = spec_of(&first, draft_of(&first, dir.path())).unwrap();
+            first.engine.save_watch(spec, &Default::default()).unwrap();
+        }
+        let e = work::save_watch(&first, draft_of(&first, dir.path()), Secrets::new())
+            .await
+            .unwrap_err();
+        assert!(e.problems.iter().any(|p| p.contains("at most 500 watches")), "{e:?}");
+        let mut edit = draft_of(&first, dir.path());
+        edit.id = Some(one);
+        work::save_watch(&first, edit, Secrets::new()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_download_is_kept_in_the_history_and_only_the_watchs_own_release_can_be_chosen() {
+        let (dir, share) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(share.path().join("app-1.2.0.zip"), b"payload").unwrap();
+        let state = state_in(dir.path());
+        let (emit, seen) = recorder();
+        let id = work::save_watch(&state, draft_of(&state, share.path()), Secrets::new())
+            .await
+            .unwrap()
+            .id;
+        work::check_now(&state, emit.clone(), Some(id.clone()), "c1").await.unwrap();
+        assert_eq!(seen.lock().unwrap().last().unwrap().state, JobState::Finished);
+        let version = state.engine.get_watch(&id).unwrap().summary.latest.unwrap().version;
+        let wanted = work::Wanted {
+            id,
+            version,
+            ..Default::default()
+        };
+        let at = work::download_release(&state, emit.clone(), &wanted, "d1").await.unwrap();
+        assert_eq!(std::fs::read(&at).unwrap(), b"payload");
+        assert!(Path::new(&at).starts_with(&state.default_downloads));
+        assert!(state.engine.events(20, None).unwrap().iter().any(|e| e.kind == "download-finished"));
+        let other = work::Wanted {
+            artifact: Some("other.zip".into()),
+            ..wanted.clone()
+        };
+        let e = work::download_release(&state, emit.clone(), &other, "d2").await.unwrap_err();
+        assert!(e.message.contains("no file called"), "{e:?}");
+        let unknown = work::Wanted {
+            version: "9.9.9".into(),
+            ..wanted
+        };
+        assert!(work::chosen_release(&state, &unknown).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failed_operation_ends_its_job_as_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_in(dir.path());
+        let (emit, seen) = recorder();
+        assert!(work::check_now(&state, emit.clone(), Some("nobody".into()), "c1").await.is_err());
+        assert_eq!(seen.lock().unwrap().last().unwrap().state, JobState::Failed);
+        let preview = work::test_source(&state, emit, draft_of(&state, &dir.path().join("gone")), &Secrets::new(), "t1")
+            .await
+            .unwrap();
+        assert!(preview.error.is_some());
+        assert_eq!(seen.lock().unwrap().last().unwrap().state, JobState::Failed);
+        assert_eq!(state.jobs.count(), 0);
+    }
+
     #[tokio::test]
     async fn blocking_work_returns_its_result_or_its_error() {
-        assert_eq!(blocking(|| Ok(7)).await.unwrap(), 7);
-        let e = blocking::<()>(|| Err(CommandError::bad("no"))).await.unwrap_err();
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_in(dir.path());
+        assert_eq!(blocking(&state, || Ok(7)).await.unwrap(), 7);
+        let e = blocking::<()>(&state, || Err(CommandError::bad("no"))).await.unwrap_err();
         assert_eq!(e.code, CommandErrorCode::BadRequest);
     }
 

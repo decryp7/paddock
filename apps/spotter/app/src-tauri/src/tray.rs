@@ -152,6 +152,44 @@ pub fn watch_of_item(id: &str) -> Option<&str> {
     id.strip_prefix(WATCH_PREFIX)
 }
 
+/// How long "Pause notifications for 1 hour" pauses.
+const PAUSE_MINUTES: u32 = 60;
+
+/// What a click on an item of [`menu_model`] asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuAction {
+    /// Show the main window.
+    Open,
+    /// End Spotter.
+    Quit,
+    /// Check every watch in the background.
+    CheckAll,
+    /// Pause notifications for so many minutes, or resume them.
+    PauseNotifications {
+        /// `None` resumes.
+        minutes: Option<u32>,
+    },
+    /// Show the main window at this route (checked with [`valid_route`]).
+    Show(String),
+}
+
+/// What the menu item `id` asks for; `None` for a line of text and for an id that is no page of Spotter.
+pub fn menu_action(id: &str) -> Option<MenuAction> {
+    match id {
+        OPEN => Some(MenuAction::Open),
+        QUIT => Some(MenuAction::Quit),
+        CHECK_ALL => Some(MenuAction::CheckAll),
+        PAUSE => Some(MenuAction::PauseNotifications {
+            minutes: Some(PAUSE_MINUTES),
+        }),
+        RESUME => Some(MenuAction::PauseNotifications { minutes: None }),
+        other => {
+            let route = format!("/watches/{}", watch_of_item(other)?);
+            valid_route(&route).then_some(MenuAction::Show(route))
+        }
+    }
+}
+
 /// A route the webview or the tray may ask the main window to show: `/` and then letters, digits, `-`, `_`, `/`.
 pub fn valid_route(route: &str) -> bool {
     route.len() <= 200
@@ -204,6 +242,12 @@ pub fn fitted_top(top: i32, old_h: i32, new_h: i32, anchored_bottom: bool) -> i3
     }
 }
 
+/// Whether a popup at `top` with height `h` sits on a taskbar (its middle is in the lower half of the work area) and not below a
+/// menu bar.
+pub fn sits_on_a_taskbar(top: i32, h: i32, work: Rect) -> bool {
+    top + h / 2 > work.y + work.h / 2
+}
+
 /// Marks an app whose tray icon could not be created (Linux without an appindicator): there is no way back to a
 /// closed window, so closing it must exit.
 pub struct NoTray;
@@ -235,6 +279,28 @@ impl PopupGuard {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .is_some_and(|t| t.elapsed() < REOPEN_GUARD)
+    }
+}
+
+/// What a click on the tray icon does to the popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconClick {
+    /// Close the open popup.
+    Close,
+    /// Nothing: this click closed the popup by taking its focus.
+    Ignore,
+    /// Open the popup.
+    Open,
+}
+
+/// What a click on the tray icon does.
+pub fn icon_click(popup_open: bool, guard: &PopupGuard) -> IconClick {
+    if popup_open {
+        IconClick::Close
+    } else if guard.just_closed() {
+        IconClick::Ignore
+    } else {
+        IconClick::Open
     }
 }
 
@@ -291,12 +357,16 @@ pub fn update<R: Runtime>(app: &AppHandle<R>, watches: &[WatchSummary], paused: 
 
 /// Opens the popup next to the tray icon, or closes it when it is open.
 pub fn toggle_popup<R: Runtime>(app: &AppHandle<R>, icon: tauri::Rect) {
-    if let Some(w) = app.get_webview_window(POPUP) {
-        let _ = w.destroy();
-        return;
-    }
-    if app.state::<PopupGuard>().just_closed() {
-        return;
+    let open = app.get_webview_window(POPUP);
+    match icon_click(open.is_some(), &app.state::<PopupGuard>()) {
+        IconClick::Close => {
+            if let Some(w) = open {
+                let _ = w.destroy();
+            }
+            return;
+        }
+        IconClick::Ignore => return,
+        IconClick::Open => {}
     }
     let scale = app.monitor_from_point(0.0, 0.0).ok().flatten().map_or(1.0, |m| m.scale_factor());
     let pos: PhysicalPosition<i32> = icon.position.to_physical(scale);
@@ -397,10 +467,15 @@ pub fn fit_popup<R: Runtime>(app: &AppHandle<R>, content: f64) {
     if new_h == size.height as i32 {
         return;
     }
-    // Above the middle of the monitor means the popup hangs from a menu bar; below it, it sits on a taskbar.
     let anchored_bottom = w.current_monitor().ok().flatten().is_some_and(|m| {
         let a = m.work_area();
-        pos.y + size.height as i32 / 2 > a.position.y + a.size.height as i32 / 2
+        let work = Rect {
+            x: a.position.x,
+            y: a.position.y,
+            w: a.size.width as i32,
+            h: a.size.height as i32,
+        };
+        sits_on_a_taskbar(pos.y, size.height as i32, work)
     });
     let _ = w.set_size(tauri::LogicalSize::new(POPUP_SIZE.0, height));
     let _ = w.set_position(PhysicalPosition::new(
@@ -573,6 +648,52 @@ mod tests {
             MENU_WATCHES
         );
         assert!(m.contains(&MenuEntry::Header("and 4 more".into())));
+    }
+
+    #[test]
+    fn every_item_of_the_menu_has_an_action_and_nothing_else_has() {
+        let ws = [watch("a", true, false, WatchStatus::Ok)];
+        for paused in [false, true] {
+            for entry in menu_model(&ws, paused) {
+                if let MenuEntry::Item(id, label) = entry {
+                    assert!(menu_action(&id).is_some(), "{label} does nothing");
+                }
+            }
+        }
+        assert_eq!(menu_action("open"), Some(MenuAction::Open));
+        assert_eq!(menu_action("quit"), Some(MenuAction::Quit));
+        assert_eq!(menu_action("check-all"), Some(MenuAction::CheckAll));
+        assert_eq!(menu_action("pause"), Some(MenuAction::PauseNotifications { minutes: Some(60) }));
+        assert_eq!(menu_action("resume"), Some(MenuAction::PauseNotifications { minutes: None }));
+        assert_eq!(menu_action("watch:a"), Some(MenuAction::Show("/watches/a".into())));
+        assert_eq!(menu_action("watch:../a"), None, "an id that is no route is never shown");
+        assert_eq!(menu_action("header-0"), None);
+    }
+
+    #[test]
+    fn a_click_on_the_icon_closes_opens_or_is_the_click_that_closed_it() {
+        let guard = PopupGuard::default();
+        assert_eq!(icon_click(false, &guard), IconClick::Open);
+        assert_eq!(icon_click(true, &guard), IconClick::Close);
+        guard.closed();
+        assert_eq!(icon_click(false, &guard), IconClick::Ignore);
+        assert_eq!(icon_click(true, &guard), IconClick::Close);
+    }
+
+    #[test]
+    fn a_popup_in_the_lower_half_sits_on_a_taskbar() {
+        let work = Rect {
+            x: 0,
+            y: 24,
+            w: 1440,
+            h: 876,
+        };
+        assert!(!sits_on_a_taskbar(30, 440, work));
+        assert!(sits_on_a_taskbar(450, 440, work));
+        assert!(
+            !sits_on_a_taskbar(242, 440, work),
+            "exactly in the middle counts as below a menu bar"
+        );
     }
 
     #[test]

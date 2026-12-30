@@ -60,13 +60,20 @@ pub fn interpret(action_id: &str, watch: Option<&str>) -> Option<ToastAction> {
     }
 }
 
+/// The buttons of each action type: (type, [(button id, its text)]). They are registered once, before the first toast.
+pub const BUTTONS: [(&str, &[(&str, &str)]); 2] = [
+    (RELEASE_ACTIONS, &[(OPEN, "Open"), (SEEN, "Mark as seen")]),
+    (WATCH_ACTIONS, &[(OPEN, "Open")]),
+];
+
 fn action_types() -> Vec<ActionType> {
-    let open = Action::builder(OPEN, "Open").build();
-    let seen = Action::builder(SEEN, "Mark as seen").build();
-    vec![
-        ActionType::builder(RELEASE_ACTIONS).actions(vec![open.clone(), seen]).build(),
-        ActionType::builder(WATCH_ACTIONS).actions(vec![open]).build(),
-    ]
+    BUTTONS
+        .iter()
+        .map(|(id, buttons)| {
+            let actions = buttons.iter().map(|(id, text)| Action::builder(*id, *text).build()).collect();
+            ActionType::builder(*id).actions(actions).build()
+        })
+        .collect()
 }
 
 /// Registers the buttons and the handler for clicks. Called once at start-up, before the first toast: the plugin only
@@ -135,6 +142,17 @@ mod tests {
         );
         assert_eq!(interpret("seen", Some("a b")), None);
         assert_eq!(interpret("open", Some(&"a".repeat(101))), None);
+    }
+
+    #[test]
+    fn every_kind_of_toast_has_buttons_and_every_button_does_something() {
+        for kind in [NotificationKind::NewRelease, NotificationKind::Digest, NotificationKind::NeedsYou] {
+            let wanted = action_type_for(kind, Some("w1")).unwrap();
+            let (_, buttons) = BUTTONS.iter().find(|(id, _)| *id == wanted).unwrap();
+            for (id, text) in *buttons {
+                assert!(interpret(id, Some("w1")).is_some(), "{text} does nothing");
+            }
+        }
     }
 
     #[test]
