@@ -937,7 +937,9 @@ fn a_switch_turned_back_while_the_first_change_hangs_is_done_next() {
 /// Turned on: the link is asked to look again, and hands its own agent over to the service that now runs one.
 #[test]
 fn a_switch_turned_on_hands_the_agent_over_to_the_service() {
-    let (s, rig) = (stage(), crate::testrig::connected());
+    // Without a marker there is no first run, which would ask for a look of its own.
+    let s = stage_with(|login| FakeLogin { marker: None, ..login });
+    let rig = crate::testrig::connected();
     rig.link.set_service_probe(crate::login::LoginSystem::probe(&s.login));
     // The look that belongs to the connection is over (the newest look wins), so only the switch can bring the next one.
     rig.link.refresh_service();
