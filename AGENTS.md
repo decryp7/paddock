@@ -162,8 +162,7 @@ package.json     the one npm workspace and package-lock.json (conformance)
 - **npm.** One workspace and one `package-lock.json` at the root: `./dev deps install` (a clone of the shared, content-keyed cache, or `npm ci` once, [docs/dev-setup.md](docs/dev-setup.md#shared-npm-cache-dev-deps)) or `npm ci` there, never in a package folder; add a
   dependency with `npm install <pkg> -w <workspace>`. The one workspace left is `conformance`; npm goes with its last JavaScript check (roadmap 1705).
 - **Affected tests (rule 3).** `./dev plan origin/main --explain` lists the projects a change reaches (the
-  Cargo and npm graphs, Tauri `frontendDist`, `tsconfig`/`angular.json`/ESLint config paths, declared doc inputs). Run
-  those, plus the touched specs. CI runs the same plan; nightly.yml runs everything of the foundation and the active apps, and weekly-apps.yml every app once a week (user decision 892, 2026-12-22: `docs/ci-active-apps.toml`, docs/ci-schedules.md "Active apps").
+  Cargo and npm graphs, declared doc inputs). Run those. CI runs the same plan; nightly.yml runs everything of the foundation and the active apps, and weekly-apps.yml every app once a week (user decision 892, 2026-12-22: `docs/ci-active-apps.toml`, docs/ci-schedules.md "Active apps").
   Only `rust-toolchain` still marks everything (`all`); the root `package.json`, `package-lock.json`, `.npmrc`, `.nvmrc` and `.gitattributes` reach the projects (and, for the two npm files and `ci-image/**`, the installers of every app that declares them: decision 784 (e)) through their
   `[[input]]` entries, as the plan's `installers` list shows; the `[[input]]` entries of `docs/repo-graph.toml` (read through `tools/paddock-dev/src/repo_inputs.rs`) say what every other former global reaches:
   `tools/paddock-dev/src/plan*.rs` mark paddock-dev (the planner's tests are its own; the recorded answers in
@@ -304,8 +303,7 @@ package.json     the one npm workspace and package-lock.json (conformance)
   Deleting a `measure/*` branch needs no tool of main. What nobody can recognise: a red proof in a worktree without a branch, pushed under another name. So give every red proof a `measure/` name, and run its tests on a CI machine (`./dev ci run-test`).
 - **Ownership.** [CODEOWNERS](CODEOWNERS) (Go regular expressions, Gitea's syntax) says who owns which paths; a brief
   names the paths its task owns, and nobody edits outside them. Shared integration points (every `lib.rs`, every workspace
-  `Cargo.toml`, the wire types and DTOs, `public-api.ts`,
-  `_tokens.scss`, the root `package.json`, `.gitea/`, `renovate.json`, `CODEOWNERS`) are changed by the integrating agent
+  `Cargo.toml`, the wire types and DTOs, the root `package.json`, `.gitea/`, `renovate.json`, `CODEOWNERS`) are changed by the integrating agent
   only, or by adding a single declared line.
 - **Shared code (rules 39, 42, 43).** A shared change and its adoption by the apps land in one change; there is no
   publish-and-consume step. A breaking change to a shared crate or package updates every app in the same change.
@@ -383,8 +381,8 @@ package.json     the one npm workspace and package-lock.json (conformance)
 - **A reader change adds or updates a replay shape (user decision 96, 2026-11-26).** A change to the CI verdict, reuse, green, fix-items or
   trial readers (`tools/paddock-dev/src/ci_runs/`, `run_scope`) records the real run that shows its shape with
   `./dev ci record-fixture <run>... --name <shape>` and adds or updates its row in `ci_runs/replay.rs`: [docs/testing/ci-replay.md](docs/testing/ci-replay.md).
-- Every change ships with tests; every bug fix starts with a failing test. Don't change a colour in `_tokens.scss`: its tests are gone
-  with the web part (roadmap 1706), and the GPUI kit, which has a copy with tests of its own, isn't on main yet.
+- Every change ships with tests; every bug fix starts with a failing test. Don't change a colour in
+  `docs/design-guide.md`: nothing measures its contrast until the GPUI kit is on main.
 - **No VM or container on this Mac (user, 2026-11-26; docs/rules.md rule 101).** `./dev check --pre-push`
   starts no Docker, OrbStack or Fusion: there is no `clippy-linux`, `tests-linux` or `--warm-linux`. Linux Clippy (`-D warnings`),
   the Linux tests and the orphan guardian's acting tests as uid 65534 are CI's Linux jobs on the Linux runner (ci.yml: the crates job's

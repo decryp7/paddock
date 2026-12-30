@@ -7,7 +7,7 @@ the part of the app that is not its window (`app/src-tauri`: start, tray, notifi
 until the GPUI version there is no program to start, and `app/src` is deleted with the other web folders. It is part of the Paddock suite and is local only: no
 cloud, no telemetry. See README.md, `docs/adr/` and `docs/suite-lessons.md` (follow every lesson in it).
 
-<!-- paddock:block rules rev=49d5735d -->
+<!-- paddock:block rules rev=027351af -->
 ## Paddock rules (binding)
 
 The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decryptology.net/decryp7/paddock/src/branch/main/docs/rules.md) (the source; update there first). Where an older rule in this file disagrees, these win.
@@ -158,7 +158,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
 
 ### Sharing (user, 2026-10-24)
 42. **Share first.** Before building anything in an app, check Paddock's shared crates and packages (crates/README.md,
-    ui/README.md, docs/plans/) for it. If it exists, use it; if it is missing, generic, or another app has or will need the
+    docs/plans/) for it. If it exists, use it; if it is missing, generic, or another app has or will need the
     same thing (rule 39), build it in Paddock and consume the published version instead of writing an app copy. Every
     work brief includes this check; every app move and every few releases a survey looks for copies that drifted apart
     and turns them into shared work packages. App-specific domain logic stays in the app.
