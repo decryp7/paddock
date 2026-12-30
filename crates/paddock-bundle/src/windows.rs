@@ -1,9 +1,10 @@
 //! The folder that the installer for Windows puts into Program Files.
 
-use crate::check::{Fault, Finding, starts, tree};
+use crate::check::{Fault, Finding, start_all, tree};
 use crate::exe;
 use crate::manifest::{inside, wrong};
 use crate::stage::{BundleError, Content, Item, Source, files, unread};
+use paddock_setup::versioncheck::{VersionCheck, compare};
 use paddock_updater::packaging::{NOTE, Packaging};
 use serde::Deserialize;
 use std::path::Path;
@@ -76,13 +77,13 @@ pub fn program(name: &str) -> String {
     format!("{name}.exe")
 }
 
-/// Compares the finished `folder` with what `bundle.toml` says, on any system. Nothing is started.
+/// Compares the finished folder `package` with what `bundle.toml` says, on any system. Nothing is started.
 ///
 /// # Errors
 /// There is no such folder, or a file in it can't be read. Then it is not known whether the package is good.
-pub fn folder(folder: &Path, source: &Source) -> Result<Vec<Finding>, BundleError> {
-    let mut found = tree(folder, &items(source)?)?;
-    let there = files(folder)?;
+pub fn folder(package: &Path, source: &Source) -> Result<Vec<Finding>, BundleError> {
+    let mut found = tree(package, &items(source)?)?;
+    let there = files(package)?;
     let names = there.keys().map(String::as_str);
     for (place, path) in &there {
         let bytes = std::fs::read(path).map_err(unread(path))?;
@@ -107,26 +108,43 @@ pub fn folder(folder: &Path, source: &Source) -> Result<Vec<Finding>, BundleErro
     Ok(found)
 }
 
-/// Starts the app's programs in `folder` with `--self-test`, on Windows. A missing one is found by [`folder`], and `paddock-setup` has a
-/// self-test of its own.
+/// Compares the finished `folder` ([`folder`]) and then starts the app's programs in it with `--self-test`, on Windows. `paddock-setup` has
+/// a self-test of its own.
 ///
 /// # Errors
-/// There is no such folder, or a program in it can't be read.
-pub fn start(folder: &Path, source: &Source) -> Result<Vec<Finding>, BundleError> {
-    let there = files(folder)?;
-    let programs = source.manifest.programs().map(program);
-    // per-item: each program answers for itself.
-    let found = programs.filter_map(|place| starts(there.get(&place)?, &place).transpose());
-    found.collect()
+/// There is no such folder, or a file in it can't be read.
+pub fn start(package: &Path, source: &Source) -> Result<Vec<Finding>, BundleError> {
+    let mut found = folder(package, source)?;
+    let there = files(package)?;
+    let places = source.manifest.programs().map(program);
+    // A missing one is found above.
+    let programs: Vec<_> = places
+        .filter_map(|place| Some((there.get(&place)?.as_path(), place)))
+        .collect();
+    start_all(&mut found, &programs)?;
+    Ok(found)
 }
 
-/// Whether a program says the app's version.
-fn version(exe: &exe::Exe, place: &str, source: &Source) -> Option<Finding> {
-    let expected = source.version.to_string();
-    let what = match exe.version.get("ProductVersion") {
-        Some(says) if *says == expected => return None,
-        Some(says) => format!("says it is version {says}, and this package is {expected}"),
-        None => format!("doesn't say its version, and this package is {expected}"),
-    };
-    Some(Finding::new(Fault::Version, place, what))
+/// What is wrong with the version that a program says: in its text, which people see, and in its numbers, which `paddock-setup` reads.
+pub(crate) fn version(exe: &exe::Exe, place: &str, source: &Source) -> Vec<Finding> {
+    let expected = &source.version;
+    let mut wrong = Vec::new();
+    match exe.version.get("ProductVersion") {
+        Some(says) if *says == expected.to_string() => {}
+        Some(says) => wrong.push(format!("says it is version {says}, not {expected}")),
+        None => wrong.push(format!("doesn't say its version, which is {expected}")),
+    }
+    match compare(exe.numbers.as_ref(), expected) {
+        VersionCheck::Match => {}
+        VersionCheck::Mismatch { found, .. } => {
+            wrong.push(format!(
+                "has the numbers of version {found}, not {expected}"
+            ));
+        }
+        VersionCheck::Unreadable => {
+            wrong.push("has no numbers for its version, so an update can't compare it".into());
+        }
+    }
+    let finding = |what| Finding::new(Fault::Version, place, what);
+    wrong.into_iter().map(finding).collect()
 }

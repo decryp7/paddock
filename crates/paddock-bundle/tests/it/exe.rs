@@ -42,7 +42,21 @@ fn block(name: &str, text: Option<&str>, value: &[u8], inner: &[Vec<u8>]) -> Vec
 }
 
 /// A program that asks for `now` at its start and for `later` afterwards, and says `texts` in its version resource.
+/// Its numbers are those of [`NUMBERS`].
 pub fn program(now: &[&str], later: &[&str], texts: &[(&str, &str)]) -> Vec<u8> {
+    numbered(now, later, texts, NUMBERS)
+}
+
+/// The version 1.2.3 in Microsoft's two numbers.
+pub const NUMBERS: [u32; 2] = [0x0001_0002, 0x0003_0000];
+
+/// [`program`] with other numbers beside the texts.
+pub fn numbered(
+    now: &[&str],
+    later: &[&str],
+    texts: &[(&str, &str)],
+    [ms, ls]: [u32; 2],
+) -> Vec<u8> {
     let mut section = Vec::new();
     let mut parts = [0; 16];
     let mut names = 0x800;
@@ -73,7 +87,11 @@ pub fn program(now: &[&str], later: &[&str], texts: &[(&str, &str)]) -> Vec<u8> 
             &[],
             &[block("Translation", None, &[9, 4, 176, 4], &[])],
         );
-        let whole = block("VS_VERSION_INFO", None, &[7; 52], &[strings, other]);
+        let mut fixed = [7; 52];
+        for (n, number) in [0xFEEF_04BD, 0x0001_0000, ms, ls].iter().enumerate() {
+            fixed[n * 4..][..4].copy_from_slice(&u32::to_le_bytes(*number));
+        }
+        let whole = block("VS_VERSION_INFO", None, &fixed, &[strings, other]);
         // Kind, name and language, each a folder with one entry; the kind stands behind another one.
         let start = 0x1000;
         for (at, entries) in [
@@ -128,6 +146,7 @@ fn a_program_says_its_libraries_and_its_version() {
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     assert_eq!(texts, VERSION);
+    assert_eq!(said.numbers, Some(semver::Version::new(1, 2, 3)));
     assert_eq!(read(&program(&[], &[], &[])), Ok(Exe::default()));
 }
 
@@ -152,6 +171,24 @@ fn a_library_that_windows_does_not_bring_is_red() {
         assert!(wrong(bad, &[])[0].contains("C runtime"), "{bad}");
     }
     assert!(wrong("own.dll", &["lib/own.dll"])[0].contains("own.dll"));
+}
+
+/// One that isn't would be missing on the user's PC, and no check would say so. The C runtime of a developer's machine lies in the same
+/// folder; it calls itself a part of Visual Studio.
+#[cfg(windows)]
+#[test]
+fn every_library_of_the_list_is_a_part_of_windows() {
+    let folder = std::path::Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32");
+    let product = |name: &str| {
+        let bytes = std::fs::read(folder.join(format!("{name}.dll"))).unwrap();
+        read(&bytes).unwrap().version.remove("ProductName").unwrap()
+    };
+    let others = paddock_bundle::exe::SYSTEM
+        .map(|name| (name, product(name)))
+        .into_iter()
+        .filter(|(_, product)| !product.contains("Windows"))
+        .collect::<Vec<_>>();
+    assert_eq!(others, []);
 }
 
 #[test]

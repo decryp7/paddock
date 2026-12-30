@@ -105,6 +105,7 @@ pub fn app(app: &Path, source: &Source, purpose: Purpose) -> Result<Vec<Finding>
     found.extend(unread_programs(&items));
     let names: BTreeSet<&str> = there.keys().map(String::as_str).collect();
     let manifest = &source.manifest;
+    let mut programs = Vec::new();
     // A missing one is found above.
     for name in manifest
         .programs()
@@ -129,13 +130,36 @@ pub fn app(app: &Path, source: &Source, purpose: Purpose) -> Result<Vec<Finding>
                 .into_iter()
                 .map(|what| Finding::new(Fault::Linked, &place, what)),
         );
-        // One whose seal or library is known to be wrong is not started: macOS would end it and write the report of a crash.
-        let would_crash = |f: &Finding| matches!(f.fault, Fault::Seal | Fault::Linked);
-        if !found.iter().any(would_crash) {
-            found.extend(starts(path, &place)?);
-        }
+        programs.push((path.as_path(), place));
     }
+    start_all(&mut found, &programs)?;
     Ok(found)
+}
+
+/// Starts the `programs` of a package, each with its place in it ([`starts`]), and adds what is wrong to `found`.
+///
+/// When `found` holds a wrong seal or library, none is started: macOS would end it and write the report of a crash, and Windows would open
+/// a window and wait. The finding then says so, because nobody knows whether the programs start.
+///
+/// # Errors
+/// A program can't be read.
+pub fn start_all(
+    found: &mut Vec<Finding>,
+    programs: &[(&Path, String)],
+) -> Result<(), BundleError> {
+    if found
+        .iter()
+        .any(|f| matches!(f.fault, Fault::Seal | Fault::Linked))
+    {
+        let what = "none was started, because of the wrong seal or library: it is not known whether they start. Repair that first";
+        found.push(Finding::new(Fault::Start, "the programs", what));
+        return Ok(());
+    }
+    // per-item: each program answers for itself.
+    for (path, place) in programs {
+        found.extend(starts(path, place)?);
+    }
+    Ok(())
 }
 
 /// A release never carries the name of a try build.

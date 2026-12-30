@@ -1,6 +1,6 @@
 //! The folder that goes into Program Files. Nothing here needs Windows: the programs are only read.
 
-use crate::exe::program;
+use crate::exe::{NUMBERS, numbered, program};
 use crate::support::{MANIFEST, Try};
 #[cfg(windows)]
 use crate::support::{Place, broken_in_every_way, without_self_test};
@@ -57,12 +57,18 @@ fn one_manifest_gives_the_folder_in_program_files() {
 
 #[test]
 fn a_package_of_another_version_is_red() {
-    let expected = [(Fault::Version, "try.exe".to_string())];
     let old: &[_] = &[("ProductVersion", "1.2.2")];
-    for version in [old, &[]] {
-        let made = program(&[], &[], version);
+    for (texts, numbers, count) in [
+        (old, NUMBERS, 1),
+        // The text is right, and `paddock-setup` would read 0.0.0.
+        (&SAYS, [0, 0], 1),
+        (&SAYS, [0x0001_0002, 0x0002_0000], 1),
+        (&[], NUMBERS, 2),
+    ] {
+        let made = numbered(&[], &[], texts, numbers);
         let found = faults(|app| std::fs::write(app.built("try"), made).unwrap());
-        assert_eq!(found, expected);
+        let expected = vec![(Fault::Version, "try.exe".to_string()); count];
+        assert_eq!(found, expected, "{texts:?} {numbers:?}");
     }
 }
 
@@ -131,9 +137,8 @@ fn started(change: impl FnOnce(&Try)) -> (Try, PathBuf) {
 
 #[cfg(windows)]
 fn check((app, to): &(Try, PathBuf)) -> Vec<Finding> {
-    let mut found = folder(to, &app.source()).unwrap();
+    let mut found = start(to, &app.source()).unwrap();
     found.retain(|f| f.fault != Fault::Version);
-    found.extend(start(to, &app.source()).unwrap());
     found
 }
 
@@ -155,4 +160,20 @@ fn a_program_without_a_self_test_is_red() {
     let found = check(&started(|app| without_self_test(&app.built("try"))));
     let found: Vec<_> = found.iter().map(|f| (f.fault, f.place.as_str())).collect();
     assert_eq!(found, [(Fault::Start, "try.exe")]);
+}
+
+/// Windows would open a window for it and wait.
+#[cfg(windows)]
+#[test]
+fn nothing_is_started_when_a_library_is_missing() {
+    let made = program(&["other.dll"], &[], &SAYS);
+    let found = check(&started(|app| {
+        std::fs::write(app.built("try-agent"), made).unwrap()
+    }));
+    let found: Vec<_> = found.iter().map(|f| (f.fault, f.place.as_str())).collect();
+    let expected = [
+        (Fault::Linked, "try-agent.exe"),
+        (Fault::Start, "the programs"),
+    ];
+    assert_eq!(found, expected);
 }

@@ -1,4 +1,4 @@
-//! A whole app on a Mac: put together, sealed without an identity, compared, its side program started. It stays in a folder of the test,
+//! A whole app on a Mac: put together, sealed without an identity, compared, its programs started with `--self-test`. It stays in a folder of the test,
 //! no keychain is opened and nothing is installed.
 
 use crate::support::{MANIFEST, Place, Try, broken_in_every_way, drawing, icns, without_self_test};
@@ -19,8 +19,15 @@ fn seal(made: Try) -> Try {
     made
 }
 
+/// What is wrong with the app. That no program was started because of it is held here, and not said again in each test.
 fn check(made: &Try) -> Vec<Finding> {
-    app(&made.out(), &made.source(), Purpose::Release).unwrap()
+    let mut found = app(&made.out(), &made.source(), Purpose::Release).unwrap();
+    let crashes = |f: &Finding| matches!(f.fault, Fault::Seal | Fault::Linked);
+    if found.iter().any(crashes) {
+        let last = found.pop().unwrap();
+        assert!(last.what.contains("none was started"), "{last}");
+    }
+    found
 }
 
 fn faults(found: &[Finding]) -> Vec<Fault> {
@@ -199,8 +206,13 @@ fn a_program_that_cannot_be_read_is_not_known_to_be_good() {
 #[test]
 fn a_library_named_only_as_a_file_is_red() {
     let library = std::fs::read(env!("CARGO_BIN_EXE_paddock-bundle-test-program")).unwrap();
-    let made = seal(staged(|app| app.put("NOTICES.md", library)));
-    let found = check(&made);
-    assert_eq!(faults(&found), [Fault::Linked], "{found:?}");
-    assert!(found[0].what.contains("not known"), "{found:?}");
+    // The other forms are known by their first four bytes: 32 bit, and several processors in one file, small and large.
+    let start = |bytes: u32| bytes.to_be_bytes().to_vec();
+    let others = [0xcefa_edfe, 0xcafe_babe, 0xcafe_babf].map(start);
+    for library in others.into_iter().chain([library]) {
+        let made = seal(staged(|app| app.put("NOTICES.md", library)));
+        let found = check(&made);
+        assert_eq!(faults(&found), [Fault::Linked], "{found:?}");
+        assert!(found[0].what.contains("not known"), "{found:?}");
+    }
 }

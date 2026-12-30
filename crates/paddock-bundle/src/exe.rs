@@ -2,6 +2,8 @@
 //!
 //! The layout is Microsoft's "PE Format". Every number in the file is a claim: it is followed only inside the file, and only so often.
 
+use paddock_setup::versioncheck::fixed_version;
+use semver::Version;
 use std::collections::BTreeMap;
 
 /// The most libraries, sections, resources and texts that are read of each kind.
@@ -18,6 +20,8 @@ pub struct Exe {
     pub libraries: Vec<String>,
     /// The texts of its version resource, such as `ProductVersion`. None when it has no such resource.
     pub version: BTreeMap<String, String>,
+    /// The numbers beside them. `paddock-setup` takes these for the version, not the texts.
+    pub numbers: Option<Version>,
 }
 
 /// Reads an `.exe` or `.dll`.
@@ -34,12 +38,23 @@ pub fn read(bytes: &[u8]) -> Result<Exe, String> {
         .libraries(13, 32, 4)
         .ok_or("its list of libraries for later is damaged")?;
     libraries.extend(later);
-    let version = file.version().ok_or("its version resource is damaged")?;
-    Ok(Exe { libraries, version })
+    let (version, numbers) = file.version().ok_or("its version resource is damaged")?;
+    Ok(Exe {
+        libraries,
+        version,
+        numbers,
+    })
 }
 
-/// Libraries that every Windows has. One that isn't here is a finding; when it is a part of Windows, it is added.
-const SYSTEM: [&str; 53] = [
+/// Libraries that every Windows has. One that isn't here is a finding; when it is a part of Windows, it is added. A test on Windows holds
+/// each to being one.
+///
+/// The programs of GPUI need these, and Microsoft's pages say since when they are a part of Windows:
+/// - `icuuc`: Windows 10, version 1703: <https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu->
+/// - `uiautomationcore`: Windows XP:
+///   <https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiahostproviderfromhwnd>
+/// - `gdiplus`: Windows XP: <https://learn.microsoft.com/en-us/windows/win32/api/gdiplusinit/nf-gdiplusinit-gdiplusstartup>
+pub const SYSTEM: [&str; 56] = [
     "advapi32",
     "avrt",
     "bcrypt",
@@ -60,6 +75,8 @@ const SYSTEM: [&str; 53] = [
     "dwrite",
     "dxgi",
     "gdi32",
+    "gdiplus",
+    "icuuc",
     "imm32",
     "iphlpapi",
     "kernel32",
@@ -84,6 +101,7 @@ const SYSTEM: [&str; 53] = [
     "shell32",
     "shlwapi",
     "ucrtbase",
+    "uiautomationcore",
     "user32",
     "userenv",
     "uxtheme",
@@ -219,11 +237,11 @@ impl<'a> File<'a> {
         None
     }
 
-    /// The texts of the version resource.
-    fn version(&self) -> Option<BTreeMap<String, String>> {
+    /// The texts of the version resource and its numbers.
+    fn version(&self) -> Option<(BTreeMap<String, String>, Option<Version>)> {
         let mut texts = BTreeMap::new();
         let Some(place) = self.part(2)? else {
-            return Some(texts);
+            return Some((texts, None));
         };
         let all = self.at(place)?;
         // Three levels: the kind, the name, the language. The first of each is ours.
@@ -238,14 +256,16 @@ impl<'a> File<'a> {
         const FOLDER: usize = 0x8000_0000;
         let kinds = entries(0)?;
         let Some((_, names)) = kinds.iter().find(|(kind, _)| *kind == VERSION as usize) else {
-            return Some(texts);
+            return Some((texts, None));
         };
         let (_, languages) = *entries(names & !FOLDER)?.first()?;
         let (_, data) = *entries(languages & !FOLDER)?.first()?;
         let size = u32_at(all, data + 4)?;
         let block = self.at(u32_at(all, data)?)?.get(..size)?;
         blocks(block, 0, &mut texts)?;
-        Some(texts)
+        let value = wide(block, 6)?.1.next_multiple_of(4);
+        let numbers = block.get(value..value + u16_at(block, 2)?)?;
+        Some((texts, fixed_version(numbers)))
     }
 }
 
