@@ -27,6 +27,15 @@ export function buildHelper(ctx) {
   ctx.exec('codesign', ['--force', '-s', '-', ctx.helper], { stdio: 'inherit' });
 }
 
+/** The version of the app and its helper: `[workspace.package]` of Dyno's Cargo.toml, the one place that states it. */
+export function workspaceVersion(root) {
+  const file = join(root, 'Cargo.toml');
+  const section = /^\[workspace\.package\]$([\s\S]*?)(?=^\[|$(?![\s\S]))/m.exec(readFileSync(file, 'utf8'));
+  const version = section && /^version\s*=\s*"([^"]+)"/m.exec(section[1]);
+  if (!version) throw new Error(`${file} states no version in [workspace.package]; the helper is signed under its version`);
+  return version[1];
+}
+
 /** Signs the sealed helper under `dyno-helper-<version>-<triple>` and writes the signature and hash files. Returns the exit code. */
 export function signHelper(ctx, secrets) {
   if (!ctx.apple) return 0;
@@ -41,7 +50,7 @@ export function signHelper(ctx, secrets) {
   }
   // The signature's trusted comment carries the signed file's name, so the helper is signed under `dyno-helper-<version>-<triple>`:
   // the elevated install requires exactly its own version and architecture, and no older family-signed helper passes.
-  const version = JSON.parse(readFileSync(join(ctx.root, 'app', 'src-tauri', 'tauri.conf.json'), 'utf8')).version;
+  const version = workspaceVersion(ctx.root);
   const dir = mkdtempSync(join(tmpdir(), 'dyno-helper-sign-'));
   try {
     const named = join(dir, `dyno-helper-${version}-${ctx.triple}`);
