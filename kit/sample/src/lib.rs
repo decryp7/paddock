@@ -5,6 +5,7 @@ extern crate paddock_kit as gpui;
 
 mod card;
 mod commands;
+pub mod notices;
 mod opened;
 mod page;
 pub mod settings;
@@ -20,9 +21,11 @@ use gpui::theme::Accent;
 use gpui::{App, AppContext, Result};
 use paddock_desktop::app::{Open, Program, Spec};
 use paddock_desktop::frame::window_options;
+use paddock_desktop::notices::Toaster;
 use paddock_desktop::tray::{Events, Icon};
 use paddock_desktop::windows::{self, Showing};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The name in the title of the window.
 pub const NAME: &str = "Paddock Sample";
@@ -36,12 +39,18 @@ pub const SPEC: Spec = Spec {
     schemes: &["paddock-sample"],
 };
 
-/// Shows the icon that `icon` gives, and the main window unless the program starts without one.
-pub fn start(cx: &mut App, icon: impl FnOnce(Events) -> Rc<dyn Icon>) -> Result<Option<Showing>> {
+/// Shows the icon that `icon` gives, the notifications of the system with `toaster`, and the main window unless the program starts without one.
+pub fn start(
+    cx: &mut App,
+    icon: impl FnOnce(Events) -> Rc<dyn Icon>,
+    toaster: impl FnOnce(&mut App) -> Arc<dyn Toaster>,
+) -> Result<Option<Showing>> {
     gpui::init(gpui::theme::Look::new(SPEC.accent), cx)?;
     settings::start(cx)?;
     commands::start(cx)?;
     tray::start(cx, icon);
+    let toaster = toaster(cx);
+    notices::start(toaster, cx);
     if let Some(first) = Program::get(cx).map(|p| p.open.clone()) {
         opened::remember(&first, cx);
     }

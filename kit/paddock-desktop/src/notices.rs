@@ -1,0 +1,549 @@
+//! Messages to the person: short ones in the lower right corner of each window, and the system's notifications for somebody who doesn't look.
+//!
+//! `paddock-health` holds the messages and decides which of them the system shows (level, quiet hours, one for each cause). Here they are
+//! drawn. A message has a cause, and there is one for each: posted again it counts, moves to the front and starts its time over. It goes by
+//! itself after a few seconds, an error stays until somebody closes it or its cause is over.
+
+mod native;
+mod showing;
+
+pub use native::Native;
+pub use paddock_health::notify::centre::{NewNotice, Notice, NoticeAction, NoticeId, NoticeScope, NoticeSeverity};
+pub use paddock_health::notify::os::{FakeToaster, OsSettings, SharedOsSettings, Toaster};
+
+use crate::dialogs;
+use futures::StreamExt;
+use futures::channel::mpsc::unbounded;
+use gpui::base::Button as Plain;
+use gpui::button::{Button, Kind, focus_ring, own_focus};
+use gpui::component::{Icon, IconName};
+use gpui::text::t;
+use gpui::theme::{Colors, Theme};
+use gpui::{
+    AnyElement, App, FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window, WindowId, accesskit::Role, div, prelude::FluentBuilder, px,
+};
+use paddock_health::notify::NotificationCentre;
+use paddock_health::notify::os::{ActionLabels, Click, DIGEST_CAUSE, OsLevel, OsNotifier, Outcome, Skip, Slot, Target};
+use showing::{Holds, Showing, Shown};
+use std::collections::HashSet;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// How often the program looks whether the quiet hours are over, while it holds something back.
+const QUIET: Duration = Duration::from_secs(60);
+/// A service that failed stands in the status bar, which says more than a message.
+const HEALTH: &str = "health:";
+/// The lines of a title and of a text that show before the person asks for all.
+const TITLE_LINES: usize = 2;
+const BODY_LINES: usize = 3;
+/// A window narrower than this has room for one line of each message.
+const NARROW: Pixels = px(480.0);
+
+type Run = Rc<dyn Fn(&NoticeAction, &mut App) -> Result<(), SharedString>>;
+
+/// What a button of a message does.
+pub struct Action {
+    kind: &'static str,
+    label: SharedString,
+    run: Run,
+}
+
+impl Action {
+    /// The button for actions of `kind`: a verb and what it acts on. `run` says why when it could do nothing; the message stays then and shows
+    /// that. A message whose action nobody declares has no button for it.
+    pub fn new(
+        kind: &'static str,
+        label: impl Into<SharedString>,
+        run: impl Fn(&NoticeAction, &mut App) -> Result<(), SharedString> + 'static,
+    ) -> Self {
+        Self {
+            kind,
+            label: label.into(),
+            run: Rc::new(run),
+        }
+    }
+}
+
+/// What the program gives.
+pub struct Program {
+    /// Shows the main window.
+    pub show: Box<dyn Fn(&mut App)>,
+    /// What the buttons of its messages do.
+    pub actions: Vec<Action>,
+    /// Which messages the system shows, and when.
+    pub settings: SharedOsSettings,
+}
+
+impl Program {
+    fn action(&self, kind: &str) -> Option<&Action> {
+        self.actions.iter().find(|a| a.kind == kind)
+    }
+}
+
+struct Notices {
+    centre: NotificationCentre,
+    os: Rc<OsNotifier>,
+    program: Rc<Program>,
+    showing: Showing,
+    /// The windows that show messages.
+    windows: HashSet<WindowId>,
+    /// Until the next message goes.
+    timer: Option<Task<()>>,
+    /// Until the quiet hours are over, while something is held back.
+    quiet: Option<Task<()>>,
+    _clicks: Task<()>,
+}
+
+impl Global for Notices {}
+
+/// Begins to show messages. `toaster` shows the system's notifications: [`Native`], or one in memory for a test.
+pub fn start(program: Program, toaster: Arc<dyn Toaster>, cx: &mut App) {
+    let labels = program
+        .actions
+        .iter()
+        .fold(ActionLabels::empty(), |all, a| all.label(a.kind, a.label.clone()));
+    let os = OsNotifier::new(program.settings.clone(), toaster).with_labels(labels);
+    let (tell, mut told) = unbounded();
+    os.toaster().subscribe(Arc::new(move |click| {
+        // Nobody listens only when the program ends.
+        let _ = tell.unbounded_send(click);
+    }));
+    let clicks = cx.spawn(async move |cx| {
+        while let Some(click) = told.next().await {
+            cx.update(|cx| clicked(click, cx));
+        }
+    });
+    cx.set_global(Notices {
+        centre: NotificationCentre::new(None, Arc::new(paddock_health::SystemClock)),
+        os: Rc::new(os),
+        program: Rc::new(program),
+        showing: Showing::default(),
+        windows: HashSet::new(),
+        timer: None,
+        quiet: None,
+        _clicks: clicks,
+    });
+}
+
+/// Shows a message, or counts it when one of its cause is there. A quiet one is only kept.
+pub fn post(new: NewNotice, cx: &mut App) {
+    if !cx.has_global::<Notices>() {
+        return log::error!("a message was posted before `notices::start`: {}", new.title);
+    }
+    let (seen, quiet) = (is_seen(cx), new.quiet);
+    let notices = cx.global_mut::<Notices>();
+    let posted = notices.centre.post(None, new);
+    if posted.unchanged || quiet {
+        return;
+    }
+    let notice = posted.notice;
+    if !notice.cause.starts_with(HEALTH) {
+        notices.showing.show(notice.id, notice.severity < NoticeSeverity::Error);
+    }
+    if notices.os.offer(&notice, seen) == Outcome::Skipped(Skip::QuietHours) && notices.quiet.is_none() {
+        cx.global_mut::<Notices>().quiet = Some(after_quiet_hours(cx));
+    }
+    settle(cx);
+}
+
+/// The cause is over: its message goes.
+pub fn resolve(cause: &str, cx: &mut App) {
+    if cx.try_global::<Notices>().is_some_and(|n| n.centre.resolve(cause)) {
+        settle(cx);
+    }
+}
+
+/// Whether the person has a window before them that shows messages, or a dialog of one.
+fn is_seen(cx: &mut App) -> bool {
+    let Some(window) = cx.active_window() else { return false };
+    let shows = cx.global::<Notices>().windows.contains(&window.window_id()) || dialogs::asks(window, cx);
+    // One that closed just now shows nothing.
+    shows && window.update(cx, |_, w, _| w.is_visible()).unwrap_or(false)
+}
+
+/// Takes away what is over, draws the windows and waits for the next time that a message goes.
+fn settle(cx: &mut App) {
+    let now = cx.background_executor().now();
+    let open: HashSet<WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();
+    let notices = cx.global_mut::<Notices>();
+    notices.windows.retain(|w| open.contains(w));
+    let Notices { showing, centre, .. } = notices;
+    showing.keep(|w| open.contains(&w), |id| centre.find(id).is_some());
+    let next = showing.settle(now);
+    let timer = next.map(|at| {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(at.saturating_duration_since(now)).await;
+            cx.update(settle);
+        })
+    });
+    cx.global_mut::<Notices>().timer = timer;
+    cx.refresh_windows();
+}
+
+/// Waits until the quiet hours are over, and says then how many messages were held back.
+fn after_quiet_hours(cx: &mut App) -> Task<()> {
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(QUIET).await;
+            if cx.update(tell_held) {
+                break;
+            }
+        }
+        cx.update(|cx| cx.global_mut::<Notices>().quiet = None);
+    })
+}
+
+/// Says how many messages were held back, once the quiet hours are over. False while it has to wait.
+fn tell_held(cx: &mut App) -> bool {
+    let seen = is_seen(cx);
+    let notices = cx.global::<Notices>();
+    let Some(count) = notices.os.pending_digest() else {
+        // Off: nobody wants to hear of them any more.
+        return notices.program.settings.get().level == OsLevel::Off;
+    };
+    let title = match count {
+        1 => t("notice-held-one"),
+        _ => t("notice-held-some").replace("{count}", &count.to_string()).into(),
+    };
+    let new = NewNotice::new(DIGEST_CAUSE, "app", NoticeSeverity::Info, title, NoticeScope::App).quiet();
+    let notice = notices.centre.post(None, new).notice;
+    // A failure stands in the log, and a second try would count the message again.
+    notices.os.send_digest(&notice, seen);
+    true
+}
+
+/// Shows the program after a click on a notification that says nothing more.
+fn show_program(cx: &mut App) {
+    if let Some(program) = cx.try_global::<Notices>().map(|n| n.program.clone()) {
+        (program.show)(cx);
+    }
+}
+
+/// A click on a notification of the system. The message is read again: what the system gives back only names it.
+fn clicked(click: Click, cx: &mut App) {
+    let notices = cx.global_mut::<Notices>();
+    let there = notices.centre.find(click.notice);
+    let acts = match (click.target, &there) {
+        (Target::Button(slot), Some(_)) => act(click.notice, slot, cx),
+        (Target::Toast, Some(notice)) => {
+            notices.centre.mark_read("", notice.id);
+            // Whoever asked for it reads it as long as they like.
+            notices.showing.show(notice.id, false);
+            false
+        }
+        (_, None) => false,
+    };
+    if !acts {
+        show_program(cx);
+    }
+    settle(cx);
+}
+
+/// Does what a button of a message says. False when that did nothing; the message shows why.
+fn act(id: NoticeId, slot: Slot, cx: &mut App) -> bool {
+    let notices = cx.global::<Notices>();
+    let notice = notices.centre.find(id);
+    let Some(action) = notice.as_ref().and_then(|n| slot.action(n)).cloned() else {
+        return false;
+    };
+    let Some(run) = notices.program.action(&action.kind).map(|a| a.run.clone()) else {
+        return false;
+    };
+    let done = run(&action, cx);
+    let notices = cx.global_mut::<Notices>();
+    match &done {
+        Ok(()) => {
+            notices.centre.mark_read("", id);
+            notices.showing.close(id);
+        }
+        Err(why) => notices.showing.fail(id, why.clone()),
+    }
+    settle(cx);
+    done.is_ok()
+}
+
+fn change(id: NoticeId, cx: &mut App, change: impl FnOnce(&mut Shown)) {
+    if let Some(shown) = cx.global_mut::<Notices>().showing.get(id) {
+        change(shown);
+    }
+    cx.refresh_windows();
+}
+
+/// The messages of a window, in its lower right corner. They leave the status bar and the buttons at a page's end free.
+pub(crate) fn area(status_bar: bool, window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
+    let here = window.window_handle().window_id();
+    if !cx.try_global::<Notices>()?.windows.contains(&here) {
+        cx.global_mut::<Notices>().windows.insert(here);
+    }
+    let notices = cx.global::<Notices>();
+    let covered = notices.showing.covered();
+    let program = notices.program.clone();
+    // The newest is on top: there the area begins when it has to be scrolled, and the others stay where they are.
+    let seen = notices.showing.seen().iter().rev();
+    let cards: Vec<Card> = seen
+        .filter_map(|shown| Card::of(notices.centre.find(shown.id)?, shown, &program))
+        .collect();
+    if cards.is_empty() {
+        return None;
+    }
+    let theme = *Theme::get(cx);
+    let (space, view) = (theme.space, window.viewport_size());
+    let narrow = view.width < NARROW;
+    let aside = if narrow { space.s2 } else { space.s4 };
+    let width = theme.layout.notice_width.min(view.width - aside * 2.0);
+    let bar = if status_bar { theme.layout.statusbar_height } else { px(0.0) };
+    let bottom = bar + theme.layout.page_footer_safe + space.s2;
+    let cards: Vec<_> = cards.into_iter().map(|card| card.render(width, narrow, window, cx)).collect();
+    let more = match covered {
+        0 => None,
+        1 => Some(t("notice-more-one")),
+        _ => Some(t("notice-more-some").replace("{count}", &covered.to_string()).into()),
+    };
+    let more = more.map(|text: SharedString| {
+        surface(&theme)
+            .debug_selector(|| "notices-more".into())
+            .self_end()
+            .px(space.s2)
+            .text_size(theme.text.caption.size)
+            .text_color(theme.colors.text_muted)
+            .child(text)
+    });
+    Some(
+        div()
+            .id("notices")
+            .debug_selector(|| "notices".into())
+            .absolute()
+            .right(aside)
+            .bottom(bottom)
+            .w(width)
+            .max_h((view.height - bottom - theme.layout.title_bar_height - space.s2).max(px(0.0)))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(space.s2)
+            .children(cards)
+            .children(more),
+    )
+}
+
+fn surface(theme: &Theme) -> gpui::Div {
+    let c = &theme.colors;
+    div()
+        .flex_none()
+        .occlude()
+        .bg(c.surface_3)
+        .border_1()
+        .border_color(c.border_strong)
+        .rounded(theme.radius.popover)
+}
+
+/// What a severity looks like. The shape and the word tell it too.
+fn face(severity: NoticeSeverity, c: &Colors) -> (IconName, Hsla, SharedString) {
+    match severity {
+        NoticeSeverity::Info => (IconName::Info, c.info, t("notice-info")),
+        NoticeSeverity::Success => (IconName::CircleCheck, c.success, t("notice-success")),
+        NoticeSeverity::Warning => (IconName::TriangleAlert, c.warning, t("notice-warning")),
+        NoticeSeverity::Error | NoticeSeverity::Critical => (IconName::CircleX, c.danger, t("notice-error")),
+    }
+}
+
+struct Card {
+    notice: Notice,
+    whole: bool,
+    failed: Option<SharedString>,
+    buttons: Vec<(Slot, SharedString)>,
+}
+
+impl Card {
+    fn of(notice: Notice, shown: &Shown, program: &Program) -> Option<Self> {
+        let label = |slot: Slot| {
+            let action = program.action(&slot.action(&notice)?.kind)?;
+            Some((slot, action.label.clone()))
+        };
+        let buttons = [Slot::Primary, Slot::Secondary, Slot::Tertiary]
+            .into_iter()
+            .filter_map(label)
+            .collect();
+        Some(Self {
+            whole: shown.whole,
+            failed: shown.failed.clone(),
+            buttons,
+            notice,
+        })
+    }
+
+    fn render(self, width: Pixels, narrow: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+        let theme = *Theme::get(cx);
+        let (c, space, text) = (&theme.colors, theme.space, theme.text);
+        let id = self.notice.id;
+        let name = |part: &str| SharedString::from(format!("notice-{part}-{}", id.0));
+        let (icon, color, word) = face(self.notice.severity, c);
+        let title: SharedString = match self.notice.count {
+            0 | 1 => self.notice.title.clone().into(),
+            n => format!("{} (×{n})", self.notice.title).into(),
+        };
+        let body: SharedString = self.notice.body.clone().into();
+        // In a narrow window a message is one line until the person asks for all of it.
+        let line = narrow && !self.whole;
+        // Beside the text stand its edge and distances, the icon and the button that closes it.
+        let beside = px(2.0) + space.s3 + theme.layout.widget_grip_clear + space.s2 + space.s1 * 2.0 + theme.layout.hit_min;
+        let room = (width - beside).max(px(1.0));
+        let cut = |text: &SharedString, weight, lines| is_cut(text, weight, theme.text.body.size, room, lines, window);
+        let is_long = if line {
+            !body.is_empty() || cut(&title, FontWeight::SEMIBOLD, 1)
+        } else {
+            cut(&title, FontWeight::SEMIBOLD, TITLE_LINES) || cut(&body, FontWeight::NORMAL, BODY_LINES)
+        };
+
+        let mut focuses: Vec<FocusHandle> = Vec::new();
+        let mut button = |part: &str, kind, label: SharedString, run: Box<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App| {
+            let id = name(part);
+            let focus = own_focus(&id.clone().into(), window, cx);
+            focuses.push(focus.clone());
+            Button::new(id, kind, label).track_focus(&focus).on_click(move |_, _, cx| run(cx))
+        };
+        // In one line the words come first: what has no room stands behind "Show all", the buttons too.
+        let shown = self.buttons.iter().take(match (line, is_long) {
+            (true, true) => 0,
+            (true, false) => 1,
+            (false, _) => usize::MAX,
+        });
+        let mut buttons: Vec<Button> = Vec::new();
+        for (n, (slot, label)) in shown.enumerate() {
+            let kind = if n == 0 { Kind::Ordinary } else { Kind::Quiet };
+            let slot = *slot;
+            let run = Box::new(move |cx: &mut App| {
+                act(id, slot, cx);
+            });
+            buttons.push(button(slot.id(), kind, label.clone(), run, window, cx));
+        }
+        if is_long || self.whole {
+            let label = if self.whole { t("notice-less") } else { t("notice-whole") };
+            let run = Box::new(move |cx: &mut App| change(id, cx, |shown| shown.whole = !shown.whole));
+            buttons.push(button("whole", Kind::Quiet, label, run, window, cx));
+        }
+        let close = own_focus(&name("dismiss").into(), window, cx);
+        focuses.push(close.clone());
+        hold(
+            id,
+            Holds::Focus(window.window_handle().window_id()),
+            focuses.iter().any(|f| f.is_focused(window)),
+            window,
+            cx,
+        );
+
+        let ring = focus_ring(&close, px(0.0), window, cx);
+        let close = Plain::new(name("dismiss"))
+            .accessibility_label(t("notice-dismiss"))
+            .track_focus(&close)
+            .relative()
+            .flex_none()
+            .when(!line, |b| b.mt(space.s1 + (text.body.line - theme.layout.hit_min) / 2.0))
+            .size(theme.layout.hit_min)
+            .rounded(theme.radius.control)
+            .text_color(c.text_muted)
+            .hover(|s| s.bg(c.hover).text_color(c.text))
+            .active(|s| s.bg(c.pressed))
+            .on_click(move |_, _, cx| {
+                cx.global_mut::<Notices>().showing.close(id);
+                settle(cx);
+            })
+            .child(Icon::new(IconName::Close).size(px(14.0)))
+            .children(ring);
+        let said: Vec<&str> = [title.as_ref(), body.as_ref()].into_iter().filter(|s| !s.is_empty()).collect();
+        let role = if self.notice.severity < NoticeSeverity::Error {
+            Role::Status
+        } else {
+            Role::Alert
+        };
+        let title = div()
+            .debug_selector(|| title.to_string())
+            .font_weight(FontWeight::SEMIBOLD)
+            .map(|d| match (line, self.whole) {
+                (true, _) => d.truncate(),
+                (_, false) => d.line_clamp(TITLE_LINES).text_ellipsis(),
+                (_, true) => d,
+            })
+            .child(title.clone());
+        let body = (!line && !body.is_empty()).then(|| {
+            div()
+                .debug_selector(|| name("body").to_string())
+                .text_color(c.text_muted)
+                .when(!self.whole, |d| d.line_clamp(BODY_LINES).text_ellipsis())
+                .child(body.clone())
+        });
+        let failed = self
+            .failed
+            .map(|why| div().debug_selector(|| why.to_string()).text_color(c.danger).child(why.clone()));
+        let row = div().flex().flex_none().flex_wrap().gap(space.s1);
+        let row = (!buttons.is_empty()).then(|| row.when(!line, |d| d.pt(space.s1)).children(buttons));
+        let words = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .child(title)
+            .children(body)
+            .children(failed);
+        let here = window.window_handle().window_id();
+        surface(&theme)
+            .id(name("card"))
+            .debug_selector(|| name("card").to_string())
+            .role(role)
+            .aria_label(format!("{word}: {}", said.join(". ")))
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(space.s2)
+            .pl(space.s3)
+            .pr(space.s1)
+            .py(space.s1)
+            .text_size(text.body.size)
+            .line_height(text.body.line)
+            .when(line, |d| d.items_center())
+            .on_hover(move |on, window, cx| hold(id, Holds::Pointer(here), *on, window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(text.body.line)
+                    .when(!line, |d| d.mt(space.s1))
+                    .child(Icon::new(icon).size(theme.layout.widget_grip_clear).text_color(color)),
+            )
+            .map(|d| match line {
+                true => d.child(words).children(row),
+                false => d.child(words.py(space.s1).children(row)),
+            })
+            .child(close)
+            .into_any_element()
+    }
+}
+
+/// Notes that somebody begins or ends to read a message, when that is new.
+fn hold(id: NoticeId, who: Holds, on: bool, window: &Window, cx: &mut App) {
+    let on = on && (matches!(who, Holds::Pointer(_)) || window.is_window_active());
+    if cx.global::<Notices>().showing.is_held(id, who) != on {
+        // This may be in the middle of drawing.
+        cx.defer(move |cx| {
+            cx.global_mut::<Notices>().showing.hold(id, who, on);
+            settle(cx);
+        });
+    }
+}
+
+/// Whether `text` needs more than `lines` lines of this width.
+fn is_cut(text: &SharedString, weight: FontWeight, size: Pixels, width: Pixels, lines: usize, window: &Window) -> bool {
+    let mut run = window.text_style().to_run(text.len());
+    run.font.weight = weight;
+    match window.text_system().shape_text(text.clone(), size, &[run], Some(width), None) {
+        Ok(shaped) => shaped.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>() > lines,
+        Err(e) => {
+            // Nobody knows whether a part is hidden, so there is a way to see all.
+            log::warn!("the length of a message is not known: {e:#}");
+            true
+        }
+    }
+}

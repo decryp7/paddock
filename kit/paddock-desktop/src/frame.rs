@@ -2,7 +2,7 @@
 //!
 //! The frame also lays the shield over a window that waits for a dialog, so no window can forget it.
 
-use crate::{dialogs, menus, windows};
+use crate::{dialogs, menus, notices, windows};
 use gpui::base::ElementExt;
 use gpui::button::{focus_ring, own_focus};
 use gpui::component::tooltip::Tooltip;
@@ -156,6 +156,8 @@ impl RenderOnce for Frame {
         let right = if self.controls { CONTROLS } else { px(0.0) };
         let menu = self.menu.then(|| menu(right, window, cx)).flatten();
         let shield = dialogs::shield(window, cx);
+        // A dialog has room for its question only.
+        let notices = self.controls.then(|| notices::area(self.status.is_some(), window, cx)).flatten();
         let activities: Vec<_> = self.activities.into_iter().map(|a| a.render(window, cx)).collect();
         let t = Theme::get(cx);
         let c = &t.colors;
@@ -237,6 +239,7 @@ impl RenderOnce for Frame {
             .child(title_bar)
             .child(div().flex().flex_1().min_h(px(0.0)).children(activity_bar).child(content))
             .children(status_bar)
+            .children(notices)
             .children(shield)
     }
 }

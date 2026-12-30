@@ -5509,6 +5509,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "paddock-dialogs",
  "paddock-env",
+ "paddock-health",
  "paddock-ipc",
  "paddock-kit",
  "paddock-log",
@@ -5546,6 +5547,20 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "paddock-health"
+version = "0.2.0"
+dependencies = [
+ "jiff 0.2.46",
+ "log",
+ "paddock-env",
+ "paddock-jobs",
+ "paddock-limits",
+ "paddock-workspace-hack",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

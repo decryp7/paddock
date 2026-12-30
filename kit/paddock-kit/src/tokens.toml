@@ -127,6 +127,7 @@ toolbar-height = 44
 tree-indent = 20
 statusbar-height = 24
 page-footer-safe = 56
+notice-width = 360
 tray-width = 360
 tray-max-height = 520
 content-max = 1440

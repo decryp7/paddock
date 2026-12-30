@@ -9,9 +9,11 @@ use gpui::test_support::Page as Window;
 use gpui::theme::{Density, Scheme, Theme};
 use gpui::{App, IntoElement, ParentElement, RenderOnce, TestAppContext, div};
 use paddock_desktop::app::{Open, OpenRequest};
+use paddock_desktop::notices::FakeToaster;
 use paddock_desktop::tray::{Event, Memory, Place, Rect};
 use paddock_desktop::{dialogs, windows};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A view made by GPUI's macro.
 #[derive(IntoElement)]
@@ -29,7 +31,7 @@ fn started(cx: &mut TestAppContext) -> Window {
 
 fn started_with(cx: &mut TestAppContext) -> (Window, Rc<Memory>) {
     let icon = Rc::<Memory>::default();
-    cx.update(|cx| drop(paddock_sample::start(cx, icon.give()).unwrap()));
+    cx.update(|cx| drop(paddock_sample::start(cx, icon.give(), |_| Arc::<FakeToaster>::default()).unwrap()));
     (named("main", cx), icon)
 }
 
@@ -153,4 +155,15 @@ fn what_a_second_start_asks_for_shows_in_the_main_window(cx: &mut TestAppContext
     cx.update(|cx| paddock_sample::open(&Open::default(), cx));
     cx.run_until_parked();
     assert!(main.shows("Asked to open 1 files and 0 links"), "nothing to open changes nothing");
+}
+
+#[gpui::test(iterations = 20)]
+fn the_place_with_the_messages_shows_each_kind(cx: &mut TestAppContext) {
+    let main = started(cx);
+    main.click("notices").click("post-update").click("post-save");
+    assert!(main.shows("Version 1.4 is ready") && main.shows("summary.json was not saved"));
+    main.click("notice-primary-2");
+    assert!(main.shows("The disk is still not connected."));
+    main.click("notice-secondary-2");
+    assert!(!main.shows("summary.json was not saved"));
 }

@@ -44,3 +44,6 @@ fn current_platform() {
 
 #[expect(clippy::disallowed_types, reason = "shows that the ban holds")]
 fn kit_button(_: gpui::component::button::Button) {}
+
+#[expect(clippy::disallowed_types, reason = "shows that the ban holds")]
+fn kit_notification(_: gpui::component::notification::Notification) {}

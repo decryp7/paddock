@@ -23,6 +23,7 @@ paddock-proc = { path = "../crates/paddock-proc" }
 paddock-settings = { path = "../crates/paddock-settings" }
 paddock-menu = { path = "../crates/paddock-menu" }
 paddock-dialogs = { path = "../crates/paddock-dialogs" }
+paddock-health = { path = "../crates/paddock-health" }
 paddock-window = { path = "../crates/paddock-window" }
 # GPUI and GPUI Kit: only `paddock-kit` may name them, everybody else gets them from it. All three move together, in a commit of their own.
 gpui = { version = "=0.3.0", default-features = false, features = ["font-kit"] }

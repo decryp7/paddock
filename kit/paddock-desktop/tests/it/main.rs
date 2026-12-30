@@ -7,6 +7,7 @@ mod app;
 mod dialogs;
 mod frame;
 mod menus;
+mod notices;
 mod screens;
 mod settings;
 mod tray;
