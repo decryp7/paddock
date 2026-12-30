@@ -194,7 +194,7 @@ fn waiting(now: &SettingsOverview, cx: &App) -> Vec<SharedString> {
 }
 
 /// Gives the windows the look of the settings. A program without the section "Appearance" keeps its own.
-fn follow_appearance(cx: &mut App) {
+pub(crate) fn follow_appearance(cx: &mut App) {
     let Some(values) = get(cx).and_then(|s| s.values(APPEARANCE)) else {
         return;
     };

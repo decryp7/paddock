@@ -47,6 +47,7 @@ raw-window-handle.workspace = true
 tray-icon.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ashpd.workspace = true
 ksni.workspace = true
 
 [target.'cfg(windows)'.dependencies]

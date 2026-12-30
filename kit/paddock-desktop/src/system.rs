@@ -22,7 +22,7 @@ impl Global for System {}
 pub(crate) fn start(cx: &mut App) {
     cx.set_global(System(|cx| Seen {
         scheme: native::scheme().unwrap_or_else(|| by_gpui(cx)),
-        contrast: match native::more_contrast() {
+        contrast: match native::more_contrast(cx) {
             Ok(true) => Contrast::More,
             Ok(false) => Contrast::Standard,
             Err(why) => {
@@ -31,6 +31,8 @@ pub(crate) fn start(cx: &mut App) {
             }
         },
     }));
+    #[cfg(target_os = "linux")]
+    native::follow(cx);
 }
 
 pub(crate) fn seen(cx: &App) -> Seen {
@@ -59,6 +61,7 @@ pub fn pretend(seen: Seen, cx: &mut App) {
 
 #[cfg(target_os = "macos")]
 mod native {
+    use gpui::App;
     use gpui::theme::Scheme;
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSWorkspace};
@@ -75,13 +78,14 @@ mod native {
         Some(if *nearest == *dark { Scheme::Dark } else { Scheme::Light })
     }
 
-    pub(super) fn more_contrast() -> Result<bool, String> {
+    pub(super) fn more_contrast(_: &App) -> Result<bool, String> {
         Ok(NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast())
     }
 }
 
 #[cfg(windows)]
 mod native {
+    use gpui::App;
     use gpui::theme::Scheme;
     use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
     use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
@@ -91,7 +95,7 @@ mod native {
     }
 
     #[expect(unsafe_code, reason = "Windows fills a value of ours, whose size it is told")]
-    pub(super) fn more_contrast() -> Result<bool, String> {
+    pub(super) fn more_contrast(_: &App) -> Result<bool, String> {
         let size = size_of::<HIGHCONTRASTW>() as u32;
         let mut found = HIGHCONTRASTW {
             cbSize: size,
@@ -107,14 +111,47 @@ mod native {
 
 #[cfg(target_os = "linux")]
 mod native {
+    use ashpd::desktop::settings::{Contrast, Settings};
+    use futures::StreamExt;
     use gpui::theme::Scheme;
+    use gpui::{App, AsyncApp, Global};
+
+    /// What the desktop's portal said last.
+    struct Told(Contrast);
+
+    impl Global for Told {}
 
     pub(super) fn scheme() -> Option<Scheme> {
         None
     }
 
-    /// The desktop portal knows it, and nothing in the kit asks that yet. The setting "High contrast" works.
-    pub(super) fn more_contrast() -> Result<bool, String> {
-        Ok(false)
+    /// Until the portal has answered, and without one, nobody asks for more.
+    pub(super) fn more_contrast(cx: &App) -> Result<bool, String> {
+        Ok(cx.try_global::<Told>().is_some_and(|told| told.0 == Contrast::High))
+    }
+
+    /// Hears the desktop's portal. No window waits for it: they change when it answers.
+    pub(super) fn follow(cx: &App) {
+        cx.spawn(async move |cx| {
+            if let Err(why) = hear(cx).await {
+                log::info!("the desktop doesn't say whether the person wants more contrast; the program's own setting decides: {why}");
+            }
+        })
+        .detach();
+    }
+
+    async fn hear(cx: &mut AsyncApp) -> ashpd::Result<()> {
+        let portal = Settings::new().await?;
+        // Listening comes first, so that no change is lost in between.
+        let mut changes = std::pin::pin!(portal.receive_contrast_changed().await?);
+        let mut now = Some(portal.contrast().await?);
+        while let Some(contrast) = now {
+            cx.update(|cx| {
+                cx.set_global(Told(contrast));
+                crate::settings::follow_appearance(cx);
+            });
+            now = changes.next().await;
+        }
+        Ok(())
     }
 }
