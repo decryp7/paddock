@@ -180,14 +180,16 @@ fn a_library_that_windows_does_not_bring_is_red() {
 #[test]
 fn every_library_of_the_list_is_a_part_of_windows() {
     let folder = std::path::Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32");
+    // Every library that can't be read is named, not only the first.
     let product = |name: &str| {
-        let bytes = std::fs::read(folder.join(format!("{name}.dll"))).unwrap();
-        read(&bytes).unwrap().version.remove("ProductName").unwrap()
+        let bytes = std::fs::read(folder.join(format!("{name}.dll"))).map_err(|e| e.to_string())?;
+        let mut version = read(&bytes)?.version;
+        Ok::<_, String>(version.remove("ProductName").unwrap_or_default())
     };
     let others = paddock_bundle::exe::SYSTEM
         .map(|name| (name, product(name)))
         .into_iter()
-        .filter(|(_, product)| !product.contains("Windows"))
+        .filter(|(_, product)| !product.as_ref().is_ok_and(|p| p.contains("Windows")))
         .collect::<Vec<_>>();
     assert_eq!(others, []);
 }
