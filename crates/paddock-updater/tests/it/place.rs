@@ -161,6 +161,7 @@ fn locked<T>(folder: &Path, ask: impl FnOnce() -> T) -> Option<T> {
 #[cfg(unix)]
 mod appimage {
     use super::*;
+    use paddock_updater::Installer;
     use paddock_updater::place::appimage::InAppImage;
     use std::os::unix::fs::PermissionsExt;
 
@@ -216,6 +217,18 @@ mod appimage {
         there.is("new");
         let rights = std::fs::metadata(&there.file).unwrap().permissions();
         assert_eq!(rights.mode() & 0o777, 0o750);
+    }
+
+    /// As the updater does it at the exit.
+    #[test]
+    fn the_updater_reaches_all_of_it_through_the_installer() {
+        let there = There::new();
+        let new = there.made.sign(b"new", NAME, "1.1.0");
+        there.installer().install(&new.package(), true).unwrap();
+        there.is("new");
+        let again = there.made.sign(b"newest", NAME, "1.0.0");
+        assert!(there.installer().install(&again.package(), true).is_err());
+        there.is("new");
     }
 
     #[test]
