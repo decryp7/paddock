@@ -244,13 +244,7 @@ impl Panel for DockPanel {
                 let (dock, id) = (panel.dock.clone(), panel.id.clone());
                 Entry::new(super::label(to), move |window, cx| super::go(&dock, &id, to, window, cx)).off(to == Place::PoppedOut && full)
             };
-            let entries = [
-                to(Place::PoppedOut),
-                to(Place::Floating),
-                to(Place::Hidden),
-                Entry::line(),
-                to(Place::Closed),
-            ];
+            let entries = [to(Place::PoppedOut), to(Place::Hidden), Entry::line(), to(Place::Closed)];
             let at = At::Under(panel.button.get());
             menu::open(entries, at, None, |panel: &mut Self| &mut panel.menu, panel, window, cx);
         };

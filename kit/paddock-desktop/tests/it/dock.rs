@@ -213,14 +213,7 @@ fn the_first_arrangement_is_the_one_of_the_program(cx: &mut TestAppContext) {
 fn what_is_in_a_panel_goes_along(cx: &mut TestAppContext) {
     let bench = bench(cx);
     bench.page.click("clicks-0");
-    for to in [
-        Place::Floating,
-        Place::Hidden,
-        Place::Docked,
-        Place::Hidden,
-        Place::Floating,
-        Place::Docked,
-    ] {
+    for to in [Place::Hidden, Place::Docked, Place::Hidden, Place::Docked] {
         bench.put(COUNTER, to);
         assert_eq!(bench.place(COUNTER), to);
         if to == Place::Hidden {
@@ -280,14 +273,13 @@ fn the_windows_of_the_panels_close_with_the_dock_and_the_arrangement_keeps_them(
 fn a_saved_arrangement_comes_back(cx: &mut TestAppContext) {
     let first = bench(cx);
     first.page.click("clicks-0");
-    first.put(COUNTER, Place::Floating);
-    first.page.drag("title-sample.counter", 60.0, 45.0);
-    let (floating, saved) = (first.page.bounds("floating-sample.counter"), first.save());
+    first.put("sample.files", Place::Hidden);
+    let saved = first.save();
     // As it is after it was a file.
     let saved: Value = serde_json::from_str(&saved.to_string()).unwrap();
     first.close();
     let again = open(&first.cx, Some(saved.clone()));
-    assert_eq!(again.page.bounds("floating-sample.counter"), floating);
+    assert_eq!(again.place("sample.files"), Place::Hidden);
     assert!(again.page.shows("clicks-1"));
     assert_eq!(again.place("sample.hints"), Place::Hidden);
     assert_eq!(again.save(), saved);
@@ -296,9 +288,9 @@ fn a_saved_arrangement_comes_back(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_layout_with_a_missing_panel_opens(cx: &mut TestAppContext) {
     let first = bench(cx);
-    first.put("sample.log", Place::Floating);
+    first.put("sample.log", Place::Hidden);
     let text = first.save().to_string();
-    let text = text.replace("sample.files", "old.docked").replace("sample.log", "old.floating");
+    let text = text.replace("sample.files", "old.docked").replace("sample.log", "old.hidden");
     let text = text.replace(
         "\"id\":\"old.docked\",\"state\":null",
         "\"id\":\"old.docked\",\"state\":{\"open\":[1,2]}",
@@ -307,15 +299,33 @@ fn a_layout_with_a_missing_panel_opens(cx: &mut TestAppContext) {
     let saved: Value = serde_json::from_str(&text).unwrap();
     let again = open(&first.cx, Some(saved.clone()));
     assert_eq!(
-        [again.place("old.docked"), again.place("old.floating")],
-        [Place::Docked, Place::Floating]
+        [again.place("old.docked"), again.place("old.hidden")],
+        [Place::Docked, Place::Hidden]
     );
     assert!(again.page.shows("missing-panel") && again.page.shows("clicks-0"));
     // An older or newer version of the program finds what it saved.
     assert_eq!(again.save(), saved);
-    again.put("old.docked", Place::Closed).put("old.floating", Place::Closed);
+    again.put("old.docked", Place::Closed).put("old.hidden", Place::Closed);
     assert_eq!(again.place("old.docked"), Place::Closed);
     assert!(!again.page.shows("missing-panel"));
+}
+
+/// Panels floated over the dock once.
+#[gpui::test]
+fn a_panel_at_a_place_that_is_no_more_goes_into_the_dock(cx: &mut TestAppContext) {
+    let first = bench(cx);
+    first.page.click("clicks-0");
+    first.put(COUNTER, Place::Hidden);
+    let mut saved = first.save();
+    for away in saved["away"].as_array_mut().unwrap() {
+        if away["panel"]["id"] == COUNTER {
+            away["place"] = json!({ "kind": "floating", "spot": { "x": 1.0, "y": 2.0, "w": 300.0, "h": 200.0 } });
+        }
+    }
+    first.close();
+    let again = open(&first.cx, Some(saved));
+    assert_eq!(again.place(COUNTER), Place::Docked);
+    assert!(again.page.shows("clicks-1"));
 }
 
 #[gpui::test]
@@ -340,7 +350,7 @@ fn an_arrangement_that_cant_be_read_gives_the_first_one(cx: &mut TestAppContext)
 #[gpui::test]
 fn an_id_that_was_saved_twice_opens_once(cx: &mut TestAppContext) {
     let first = bench(cx);
-    first.put("sample.log", Place::Floating);
+    first.put("sample.log", Place::Hidden);
     let twice = first
         .save()
         .to_string()
@@ -360,44 +370,19 @@ fn a_panel_goes_back_to_where_it_was(cx: &mut TestAppContext) {
     let order = |b: &Bench| ["", "#two", "#three"].map(|key| b.page.bounds(&format!("tab-{COUNTER}{key}")).unwrap().left());
     let before = order(&bench);
     assert!(before.is_sorted());
-    for to in [Place::Floating, Place::Hidden, Place::PoppedOut] {
+    for to in [Place::Hidden, Place::PoppedOut] {
         bench.put("sample.counter#two", to).put("sample.counter#two", Place::Docked);
         assert_eq!(order(&bench), before, "{to:?}");
     }
     // Alone in its area: the area is as wide as before.
     let width = bench.width("panel-sample.files");
-    bench.put("sample.files", Place::Floating);
+    bench.put("sample.files", Place::Hidden);
     assert!(
         bench.width("panel-sample.counter#three") > 1000.0,
         "the empty part gives its room away"
     );
     bench.put("sample.files", Place::Docked);
     assert_eq!(bench.width("panel-sample.files"), width);
-}
-
-#[gpui::test]
-fn a_floating_panel_stays_in_reach(cx: &mut TestAppContext) {
-    let bench = bench(cx);
-    bench.put(COUNTER, Place::Floating);
-    let inside = || {
-        let (panel, dock) = (bench.page.bounds("floating-sample.counter").unwrap(), bench.page.frame().size);
-        assert!(panel.left() >= px(0.0) && panel.top() >= px(0.0), "{panel:?}");
-        assert!(
-            panel.left() <= dock.width - px(80.0) && panel.top() <= dock.height - px(30.0),
-            "{panel:?} in {dock:?}"
-        );
-        panel
-    };
-    bench.page.drag("title-sample.counter", -3000.0, -3000.0);
-    assert_eq!(inside().origin, gpui::point(px(0.0), px(0.0)));
-    bench.page.drag("resize-sample.counter", -3000.0, -3000.0);
-    assert_eq!(inside().size, gpui::size(px(200.0), px(120.0)));
-    bench.page.drag("resize-sample.counter", 100.0, 80.0);
-    assert_eq!(inside().size, gpui::size(px(300.0), px(200.0)));
-    bench.page.drag("title-sample.counter", 700.0, 400.0);
-    inside();
-    bench.page.resize(500.0, 300.0);
-    inside();
 }
 
 #[gpui::test]
@@ -422,17 +407,13 @@ fn a_hidden_panel_shows_until_a_click_elsewhere_or_escape(cx: &mut TestAppContex
 fn the_person_moves_panels_with_the_menu_and_the_buttons(cx: &mut TestAppContext) {
     let bench = bench(cx);
     bench.page.click("menu-sample.files").press("down down enter");
-    assert_eq!(bench.place("sample.files"), Place::Floating);
-    bench.page.click("hide-sample.files");
     assert_eq!(bench.place("sample.files"), Place::Hidden);
-    bench.page.click("hidden-sample.files").click("float-sample.files");
-    assert_eq!(bench.place("sample.files"), Place::Floating);
-    bench.page.click("pop-out-sample.files");
+    bench.page.click("hidden-sample.files").click("pop-out-sample.files");
     assert_eq!(bench.place("sample.files"), Place::PoppedOut);
-    bench.put("sample.files", Place::Floating);
-    bench.page.click("dock-sample.files");
+    bench.put("sample.files", Place::Hidden);
+    bench.page.click("hidden-sample.files").click("dock-sample.files");
     assert_eq!(bench.place("sample.files"), Place::Docked);
-    assert!(bench.changes.get() >= 6);
+    assert!(bench.changes.get() >= 4);
 }
 
 #[gpui::test]
@@ -494,7 +475,7 @@ fn a_panel_goes_back_beside_its_neighbour_with_the_sizes(cx: &mut TestAppContext
     let both = || [COUNTER, TWO].map(|id| b.page.bounds(&format!("panel-{id}")).unwrap());
     for id in [TWO, COUNTER] {
         let before = both();
-        for to in [Place::Floating, Place::Hidden, Place::PoppedOut] {
+        for to in [Place::Hidden, Place::PoppedOut] {
             b.put(id, to).put(id, Place::Docked);
             for (now, was) in both().iter().zip(&before) {
                 let off = (now.left() - was.left()).abs().max((now.size.width - was.size.width).abs());
@@ -561,31 +542,6 @@ fn a_window_that_nobody_wants_any_more_closes(cx: &mut TestAppContext) {
     assert!(b.page.shows("clicks-0"));
 }
 
-/// The system can keep the end of a drag for itself, for example when another program comes to the front.
-#[gpui::test]
-fn a_drag_ends_when_nobody_heard_the_button(cx: &mut TestAppContext) {
-    let b = bench(cx);
-    b.put(COUNTER, Place::Floating);
-    b.page.hold("title-sample.counter", 40.0, 40.0);
-    let held = b.page.bounds("floating-sample.counter");
-    b.page.point_at("title-sample.counter", 90.0, 90.0);
-    b.page.point_at("title-sample.counter", 120.0, 120.0);
-    assert_eq!(b.page.bounds("floating-sample.counter"), held);
-}
-
-#[gpui::test]
-fn a_click_brings_a_floating_panel_to_the_front(cx: &mut TestAppContext) {
-    let b = bench(cx);
-    b.act(|dock, window, cx| dock.show(TWO, window, cx));
-    b.put(COUNTER, Place::Floating).put(TWO, Place::Floating);
-    b.page.drag(&format!("title-{TWO}"), 60.0, 60.0);
-    let both = b.page.bounds(&format!("panel-{TWO}")).unwrap().origin + gpui::point(px(40.0), px(40.0));
-    b.page.click_at(both);
-    assert!(b.page.shows("clickstwo-1") && b.page.shows("clicks-0"));
-    b.page.click("title-sample.counter").click_at(both);
-    assert!(b.page.shows("clicks-1") && b.page.shows("clickstwo-1"));
-}
-
 /// In the window, and in the system's list of windows.
 #[gpui::test]
 fn a_panels_window_takes_the_new_title_of_its_panel(cx: &mut TestAppContext) {
@@ -607,7 +563,7 @@ fn nothing_is_left_after_20_rounds(cx: &mut TestAppContext) {
     gpui::test_support::leaks::assert_nothing_stays(&cx, 20, || {
         let bench = open(&cx, None);
         bench.popped_out(COUNTER);
-        for to in [Place::Docked, Place::Floating, Place::Hidden, Place::PoppedOut] {
+        for to in [Place::Docked, Place::Hidden, Place::PoppedOut] {
             bench.put(COUNTER, to);
         }
         bench.close();

@@ -223,7 +223,7 @@ fn the_workbench_looks_as_stored() -> Result<(), NotMeasured> {
             });
             studio.update(|_| {});
         };
-        act(&|dock, window, cx| dock.put("sample.log", dock::Place::Floating, window, cx));
+        act(&|dock, window, cx| dock.put("sample.log", dock::Place::Hidden, window, cx));
         act(&|dock, window, cx| dock.show("sample.hints", window, cx));
         is_as_stored(&format!("workbench-moved{end}"), &studio.picture(window)?)?;
         let out = studio.update(|cx| {
