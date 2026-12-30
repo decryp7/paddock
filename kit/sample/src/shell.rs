@@ -13,6 +13,7 @@ use gpui::{AppContext, Context, Entity, InteractiveElement, IntoElement, ParentE
 use paddock_desktop::dialogs::{Choice, Question, ask, form};
 use paddock_desktop::frame::{Activity, Frame};
 use paddock_desktop::notices::List;
+use paddock_desktop::save::save;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -124,6 +125,17 @@ impl Main {
         });
     }
 
+    fn export(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let content = || Ok("A report of the sample. Everything in it is invented.\n".into());
+        let saved = save(window.window_handle(), "Report of the sample.txt", content, cx);
+        self.wait(cx, async move |_| {
+            Ok(match saved.await {
+                Some(place) => format!("Saved {}", place.display()).into(),
+                None => "Nothing was saved".into(),
+            })
+        });
+    }
+
     /// Shows in the status bar what a dialog came to.
     fn wait(
         &self,
@@ -146,6 +158,7 @@ impl Main {
         let hint = "Each question is a window of its own. This window waits for it, and others don't.";
         let buttons = row(t.space.s2)
             .child(Button::new("rename", Kind::Ordinary, "Rename file...").on_click(cx.listener(|m, _, w, cx| m.rename(w, cx))))
+            .child(Button::new("export-file", Kind::Ordinary, "Export report...").on_click(cx.listener(|m, _, w, cx| m.export(w, cx))))
             .child(Button::new("delete-file", Kind::Danger, "Delete file...").on_click(cx.listener(|m, _, w, cx| m.delete(w, cx))));
         column(t.density.card_gap)
             .p(t.space.s6)

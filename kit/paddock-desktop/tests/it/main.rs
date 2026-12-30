@@ -12,6 +12,7 @@ mod layout;
 mod menus;
 mod notices;
 mod past;
+mod save;
 mod screens;
 mod settings;
 mod sidebar;
