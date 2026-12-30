@@ -555,7 +555,8 @@ mod tests {
             std::fs::create_dir_all(root.path().join(name).join("logs")).unwrap();
             crate::app_dirs::set_folder_mtime(&root.path().join(name), old).unwrap();
         }
-        let sources = vec![root.path().join("named").join("logs"), PathBuf::from("/not/a/bundle/file.log")].into();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let sources = vec![root.path().join("named").join("logs"), elsewhere.path().join("file.log")].into();
         assert_eq!(touch_session_sources(root.path(), &sources, now).unwrap(), 1);
         let handle = start_bundle_sweep(root.path(), &sources, true).unwrap();
         assert_eq!(handle.join().unwrap(), 1);

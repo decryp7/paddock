@@ -1485,7 +1485,7 @@ mod tests {
     /// "Restart in Safe Mode" hands the session of the main instance to a second process: the main one still names that store.
     #[test]
     fn a_separate_instance_keeps_the_store_it_reopened_when_the_window_closes() {
-        let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Separate, 4_294_967_294);
+        let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Separate, std::process::id());
         app.state::<Windows>().remove("w-2").unwrap();
         assert!(store.try_exists().unwrap(), "a session of the main instance names it");
     }
@@ -1493,7 +1493,7 @@ mod tests {
     /// The same when another project takes its place in the window.
     #[test]
     fn a_separate_instance_keeps_the_store_it_reopened_when_another_project_opens() {
-        let (app, store, dir) = reopened_by(crate::lifecycle::InstanceScope::Separate, 4_294_967_294);
+        let (app, store, dir) = reopened_by(crate::lifecycle::InstanceScope::Separate, std::process::id());
         let w = crate::windows::CurrentWindow::of(app.handle(), "w-2").unwrap();
         let other = dir.0.join("other.debriefz");
         w.engine
@@ -1507,15 +1507,12 @@ mod tests {
         assert!(store.try_exists().unwrap(), "a session of the main instance names it");
     }
 
-    /// What this process made itself, and in the main instance every reopened store, goes with its window.
+    /// In the main instance a reopened store goes with its window. (One that a window made itself: `engine::tests`.)
     #[test]
-    fn a_reopened_store_that_is_the_instances_own_goes_with_its_window() {
-        use crate::lifecycle::InstanceScope;
-        for (scope, pid) in [(InstanceScope::Separate, std::process::id()), (InstanceScope::Main, 4_294_967_294)] {
-            let (app, store, _dir) = reopened_by(scope, pid);
-            app.state::<Windows>().remove("w-2").unwrap();
-            assert!(!store.try_exists().unwrap(), "{scope:?}");
-        }
+    fn the_main_instance_lets_a_reopened_store_go_with_its_window() {
+        let (app, store, _dir) = reopened_by(crate::lifecycle::InstanceScope::Main, 4_294_967_294);
+        app.state::<Windows>().remove("w-2").unwrap();
+        assert!(!store.try_exists().unwrap());
     }
 
     #[test]

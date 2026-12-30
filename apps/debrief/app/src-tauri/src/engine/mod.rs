@@ -336,9 +336,16 @@ impl Engine {
         crate::sync::read(&self.current).as_ref().map(|c| c.kind.clone())
     }
 
+    /// A new folder's path. One that is there already is an earlier process's with the same number, and a session may name it.
     fn scratch_dir(&self) -> PathBuf {
-        let n = NEXT_SCRATCH.fetch_add(1, Ordering::SeqCst);
-        self.root.join(format!("{}-{}-{n}", self.label, std::process::id()))
+        loop {
+            let n = NEXT_SCRATCH.fetch_add(1, Ordering::SeqCst);
+            let dir = self.root.join(format!("{}-{}-{n}", self.label, std::process::id()));
+            // Where nobody can look, nothing can be made either: that says so to the user.
+            if !matches!(there(dir.symlink_metadata()), There::Yes(_)) {
+                return dir;
+            }
+        }
     }
 
     /// Where an opened `.debriefz` project is extracted (a new folder under the stores folder).
@@ -350,12 +357,17 @@ impl Engine {
     pub(crate) fn replace(&self, store: SharedStore, kind: StoreKind) {
         self.hand_parsers(store.as_ref());
         self.new_ordering_episode();
+        let dir = store.store_dir();
         let previous = crate::sync::write(&self.current).replace(Current {
             id: StoreId::next(),
             store,
             kind,
         });
-        if let Some(p) = previous {
+        if let Some(mut p) = previous {
+            if p.store.store_dir() == dir {
+                // The same store opened again (a session of this run): its folder belongs to the new one.
+                p.kind = StoreKind::Project;
+            }
             retire(p);
         }
     }
@@ -673,6 +685,33 @@ mod tests {
         let release = worker_binary_with(false, evil);
         assert_ne!(release, PathBuf::from("/evil/store-worker"));
         assert!(release.file_name().unwrap().to_string_lossy().starts_with("debrief-store-worker"));
+    }
+
+    /// A page that was loaded again restores the session of this run, whose store its window still has open.
+    #[test]
+    fn a_store_that_is_reopened_in_its_own_window_stays() {
+        let t = crate::test_support::TempDir::new("engine-reopen-own");
+        let engine = Engine::new(local::host(), t.0.join("stores"), "main", Profile::default_profile());
+        let dir = engine.store().unwrap().store_dir();
+        engine.reopen(&dir, StoreKind::Scratch(OwnStore::made_here(&dir).unwrap())).unwrap();
+        assert!(dir.try_exists().unwrap(), "the window has it open");
+        engine.shutdown(false);
+        assert!(!dir.try_exists().unwrap(), "it goes with the window");
+    }
+
+    /// The number of a process comes back: a store of an earlier process with the same number may still be needed.
+    #[test]
+    fn a_new_store_never_takes_the_folder_of_an_old_one() {
+        let t = crate::test_support::TempDir::new("engine-old-name");
+        let engine = Engine::new(local::host(), t.0.join("stores"), "main", Profile::default_profile());
+        let old: Vec<PathBuf> = (0..50)
+            .map(|n| t.0.join("stores").join(format!("main-{}-{n}", std::process::id())))
+            .collect();
+        for dir in &old {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let new = engine.store().unwrap().store_dir();
+        assert!(!old.contains(&new), "{new:?}");
     }
 
     #[test]

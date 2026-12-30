@@ -45,7 +45,8 @@ const SESSION_FILE: &str = "last-session.debriefproj";
 const SESSIONS_DIR: &str = "sessions";
 const RECOVERED_DIR: &str = "recovered";
 /// How the folders of sessions begin that a separate instance handed over at a restart (`restarted-<pid>-<n>`; no window has such a
-/// label).
+/// label). One that nobody opened again stays, and its store with it: Debrief deletes no text that the user pasted without their knowing.
+/// "Session backups" in Settings ▸ Storage clears it.
 const TAKEN_OVER: &str = "restarted-";
 const MAX_TAKEN_OVER: u32 = 20;
 const MANIFEST: &str = "manifest.json";
@@ -438,10 +439,10 @@ impl Lifecycle {
     }
 
     /// The store in `dir`, reopened from a session, if it goes with its window. A separate instance gets sessions of the main one
-    /// ("Restart in Safe Mode"), which still name their store: there only a store that this process made is its own. One that stays is
-    /// removed by a start of the main instance, once no session names it.
+    /// ("Restart in Safe Mode"), which still name their store, so there none does; the process id in its name proves nothing, because ids
+    /// come back. A start of the main instance removes it, once no session names it.
     fn own_reopened(&self, dir: &Path) -> Option<OwnStore> {
-        (self.scope == InstanceScope::Main || crate::engine::scratch_pid(dir) == Some(self.own.pid)).then(|| OwnStore(dir.to_path_buf()))
+        (self.scope == InstanceScope::Main).then(|| OwnStore(dir.to_path_buf()))
     }
 
     /// A window was closed by the user: it is not restored after a crash.
@@ -490,13 +491,13 @@ impl From<Vec<PathBuf>> for NeededSources {
     }
 }
 
-/// A store folder that goes when its window lets go of it: this process made it ([`OwnStore::made_here`]), or it is the main
+/// A store folder that goes when its window lets go of it: the window made it just now ([`OwnStore::made_here`]), or it is the main
 /// instance's to remove ([`own_reopened_store`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnStore(PathBuf);
 
 impl OwnStore {
-    /// `dir`, if its name says that this process made it.
+    /// `dir`, which the caller made just now, if its name says so too.
     pub fn made_here(dir: &Path) -> Option<OwnStore> {
         (crate::engine::scratch_pid(dir) == Some(std::process::id())).then(|| OwnStore(dir.to_path_buf()))
     }
@@ -1718,7 +1719,11 @@ mod tests {
         let next = Lifecycle::begin_with(Some(d.clone()), false, InstanceScope::Main, 10, &table(&procs));
         let opened = ProjectFile::load(Path::new(args.last().unwrap())).expect("the next process opens it");
         assert_eq!(opened.store.as_deref().map(Path::new), Some(store.as_path()));
-        assert_eq!(*next.session_stores().unwrap(), [store.clone()], "its start keeps the store");
+        assert_eq!(
+            &*next.session_stores().unwrap(),
+            std::slice::from_ref(&store),
+            "its start keeps the store"
+        );
 
         // Another window's save leaves it, and so does a separate instance, whose own session the main one does not see.
         let other = Lifecycle::begin_with(Some(d.clone()), true, InstanceScope::Separate, 20, &table(&procs));
@@ -1984,12 +1989,15 @@ mod tests {
     fn without_a_lifecycle_what_the_sessions_need_is_not_known() {
         assert_eq!(needed_stores(None), Err(SessionUnread::NotSetUp));
         assert_eq!(needed_sources(None), Err(SessionUnread::NotSetUp));
+        let made_here = format!("main-{}-1", std::process::id());
+        assert_eq!(own_reopened_store(None, Path::new(&made_here)), None);
         let d = temp("session-needed");
         let life = Lifecycle::begin(Some(d.clone()), false);
         let sessions = life.sessions.as_ref().unwrap();
-        sessions.save(MAIN, &project_naming(&["/bundles/a/x.log"])).unwrap();
+        let source = d.join("x.log");
+        sessions.save(MAIN, &project_naming(&[source.to_str().unwrap()])).unwrap();
         assert_eq!(needed_stores(Some(&life)), Ok(Vec::new().into()));
-        assert_eq!(needed_sources(Some(&life)), Ok(vec![PathBuf::from("/bundles/a/x.log")].into()));
+        assert_eq!(needed_sources(Some(&life)), Ok(vec![source].into()));
         std::fs::remove_dir_all(d).unwrap();
     }
 
