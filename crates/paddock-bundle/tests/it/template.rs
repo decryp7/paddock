@@ -1,6 +1,143 @@
 //! Reads the text of our installer and of the steps that it shares, on every system: what the installer does not say itself, nobody hears.
 //! A failure that was told as a success came three times.
 
+use crate::exe::program;
+use crate::support::{MANIFEST, Try, drawing, ico};
+use paddock_bundle::installer::{Harness, make, prepare};
+use paddock_updater::packaging::Packaging;
+
+const PART: &str = "[windows]\nicon = \"icon.ico\"\n";
+
+/// An app for Windows whose name needs care in an NSIS text, with a file in two folders.
+fn app() -> Try {
+    let app = Try::new();
+    let more = "[[files]]\nfrom = \"NOTICES.md\"\nto = \"data/more/a.txt\"\n";
+    app.put("bundle.toml", format!("{MANIFEST}{more}{PART}"));
+    app.put("icon.ico", ico(&[&drawing(0..32)]));
+    for name in ["try", "try-agent"] {
+        std::fs::write(app.built(name), program(&[], &[], &[])).unwrap();
+    }
+    std::fs::write(app.built("paddock-setup"), setup()).unwrap();
+    app
+}
+
+/// It has a version of its own.
+fn setup() -> Vec<u8> {
+    program(&[], &[], &[("ProductVersion", "1.2.3")])
+}
+
+/// What makensis reads about the app.
+#[test]
+fn what_the_installer_knows_about_the_app() {
+    let app = app();
+    let work = app.out().with_file_name("work");
+    prepare(&app.source(), &app.programs(), &work, None).unwrap();
+    let text = std::fs::read_to_string(work.join("app.nsh")).unwrap();
+    // Without the mark NSIS would read it in the letters of the machine.
+    let text = text.strip_prefix('\u{feff}').unwrap();
+    let mut size = 2 * program(&[], &[], &[]).len() + setup().len();
+    size += 2 * "All licences\n".len() + Packaging::Setup.note().len();
+    let expected = r#"!define PADDOCK_BUNDLER "1"
+!define PRODUCTNAME "Try App"
+!define MAINBINARYNAME "try"
+!define BUNDLEID "net.example.try"
+!define PUBLISHER "example.net"
+!define SUMMARY "Tries the bundler"
+!define VERSION "1.2.3"
+!define VERSION_NUMBERS "1.2.3.0"
+!define SIZE_KIB "SIZE"
+!define PACKAGE_FILE "Try App_1.2.3_x64-setup.exe"
+!define PADDOCK_STOP_IMAGES "try.exe,try-agent.exe"
+!define PADDOCK_SETUP_VERSION "1.2.3"
+!define APP_LIST "installed-files.txt"
+!macro APP_FILES
+  !insertmacro PUT "$INSTDIR\data\more" "a.txt" "files/data/more/a.txt"
+  !insertmacro PUT "$INSTDIR\legal" "NOTICES.md" "files/legal/NOTICES.md"
+  !insertmacro PUT "$INSTDIR" "packaged-as" "files/packaged-as"
+  !insertmacro PUT "$INSTDIR" "try-agent.exe" "files/try-agent.exe"
+  !insertmacro PUT "$INSTDIR" "try.exe" "files/try.exe"
+!macroend
+!macro APP_FILES_GONE
+  !insertmacro TAKE "$INSTDIR\data\more\a.txt"
+  !insertmacro TAKE "$INSTDIR\legal\NOTICES.md"
+  !insertmacro TAKE "$INSTDIR\packaged-as"
+  !insertmacro TAKE "$INSTDIR\try-agent.exe"
+  !insertmacro TAKE "$INSTDIR\try.exe"
+  RMDir "$INSTDIR\legal"
+  RMDir "$INSTDIR\data\more"
+  RMDir "$INSTDIR\data"
+!macroend
+!macro APP_ENTRIES
+  !insertmacro FILE_TYPE try "Try report"
+  !insertmacro LINK try-app
+!macroend
+!macro APP_ENTRIES_GONE
+  !insertmacro FILE_TYPE_GONE try
+  !insertmacro LINK_GONE try-app
+!macroend
+"#;
+    let expected = expected.replace("SIZE\"", &format!("{}\"", size.div_ceil(1024)));
+    assert_eq!(text, expected);
+    let list = std::fs::read_to_string(work.join("installed-files.txt")).unwrap();
+    assert_eq!(
+        list,
+        "data/more/a.txt\nlegal/NOTICES.md\npackaged-as\ntry-agent.exe\ntry.exe\n"
+    );
+    for file in [
+        "installer.nsi",
+        "paddock-per-machine.nsh",
+        "app.ico",
+        "paddock-setup.exe",
+    ] {
+        assert!(work.join(file).metadata().unwrap().len() > 0, "{file}");
+    }
+}
+
+/// Only an installer for a test says so, and that is what refuses it as a finished one.
+#[test]
+fn only_a_test_gets_a_harness() {
+    let app = app();
+    let harness = Harness {
+        key: "Software\\Paddock test $1 \"x\"".into(),
+        setup_version: "9.8.7".into(),
+    };
+    let work = app.out().with_file_name("work");
+    prepare(&app.source(), &app.programs(), &work, Some(&harness)).unwrap();
+    let text = std::fs::read_to_string(work.join("app.nsh")).unwrap();
+    for line in [
+        "!define PADDOCK_TEST_HARNESS \"1\"",
+        "!define PADDOCK_SETUP_VERSION \"9.8.7\"",
+        // Nothing of a name is a variable or ends the text.
+        r#"!define PADDOCK_TEST_KEY "Software\Paddock test $$1 $\"x$\"""#,
+    ] {
+        assert!(text.lines().any(|there| there == line), "{line}");
+    }
+}
+
+#[test]
+fn an_installer_that_was_not_made_is_told() {
+    let app = app();
+    app.program("try-silent");
+    // It ends well and writes nothing.
+    let work = app.out().with_file_name("work");
+    let why = make(
+        &app.source(),
+        &app.programs(),
+        &app.built("try-silent"),
+        &work,
+    );
+    let why = why.unwrap_err().to_string();
+    assert!(why.contains("Try App_1.2.3_x64-setup.exe"), "{why}");
+    let none = app.programs().join("none");
+    let again = app.out().with_file_name("again");
+    assert!(make(&app.source(), &app.programs(), &none, &again).is_err());
+    // A tool without numbers would be compared with version 0.0.0 later.
+    std::fs::write(app.built("paddock-setup"), program(&[], &[], &[])).unwrap();
+    let third = app.out().with_file_name("third");
+    let why = prepare(&app.source(), &app.programs(), &third, None).unwrap_err();
+    assert!(why.to_string().contains("no numbers"), "{why}");
+}
+
 /// The lines without comments, each with the macro, function or section that it stands in.
 fn lines(text: &str) -> Vec<(String, String)> {
     let mut place = String::new();
@@ -95,9 +232,6 @@ fn every_call_and_every_delete_says_how_it_ended() {
         let calls = text.matches("!insertmacro _PADDOCK_RUN ").count();
         assert!(calls >= runs, "{calls} calls were looked at");
     }
-    // What the bundler writes into app.nsh deletes files only in the same way.
-    let bundler = include_str!("../../src/installer.rs");
-    assert!(bundler.contains("!insertmacro TAKE ") && !bundler.contains("Delete "));
 }
 
 #[test]
