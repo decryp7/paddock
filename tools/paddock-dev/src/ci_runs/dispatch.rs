@@ -1955,8 +1955,8 @@ mod tests {
         );
         // debrief-bench.yml is all ubuntu-latest and its steps mention macOS and Windows.
         assert!(c("bench.yml").is_empty());
-        // debrief.yml has a matrix with all three OS and a macos-latest job.
-        assert_eq!(c("debrief.yml"), BTreeSet::from([RunnerClass::Macos, RunnerClass::Windows]));
+        // debrief.yml has a macos-latest job and none on Windows.
+        assert_eq!(c("debrief.yml"), BTreeSet::from([RunnerClass::Macos]));
     }
 
     #[test]
@@ -2121,14 +2121,7 @@ mod tests {
     #[test]
     fn every_workflow_dispatched_through_ci_dispatch_declares_the_token_and_shows_it_in_its_run_name() {
         let read = |name: &str| std::fs::read_to_string(repo_root().join(".gitea/workflows").join(name)).ok();
-        for wf in [
-            "ci.yml",
-            "debrief.yml",
-            "dyno-release.yml",
-            "pitcrew-release.yml",
-            "pitwall-release.yml",
-            "spotter-release.yml",
-        ] {
+        for wf in ["ci.yml", "debrief.yml"] {
             assert!(declares_dispatch_id(wf, &read), "{wf} declares no {DISPATCH_ID} input");
             let doc = paddock_ci_config::yaml::parse(&read(wf).unwrap()).unwrap();
             let run_name = doc.get_text("run-name").unwrap_or_default().to_string();

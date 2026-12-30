@@ -1,16 +1,16 @@
 ---
 title: Releasing
 verified: 2026-10-31
-sources: [apps/dyno/docs/releasing.md, .gitea/workflows/app-release.yml, rule 54, rule 9, rule 25, rule 55, handoff/merge-steward.md]
+sources: [apps/dyno/docs/releasing.md, rule 54, rule 9, rule 25, rule 55, handoff/merge-steward.md]
 ---
 How an app release goes from a green batch to a tag today, the VM checks that sit before the tag, the order of the apps, and
 what the Dyno 1.0 tag still waits for. Rules 9, 25, 54 and 55 are authoritative and linked, not restated. Steward-log
 citations are `merge-steward.md:<line>`.
 
 ## Current state
-- An app is released by an `<app>-vX.Y.Z` tag in CI: the app's `<app>-release.yml` runs the app's legs of ci.yml as gates, then
-  the shared `app-release.yml` builds installers on three systems, strips whitespace from the updater keys (rule 25), and publishes the Gitea release.
-  Shared packages release from a `v*` tag through `publish.yml`. Source: [app-release.yml header](../../.gitea/workflows/app-release.yml); [AGENTS.md](../../AGENTS.md) (Workflows are named after their app); [rule 25](../rules.md#platform-and-release).
+- No app releases until its GPUI version (roadmap 1706): the workflows that built the web apps' installers are gone, and a tag request for an app is
+  refused with that reason. What follows about app releases tells how it was.
+  Shared packages release from a `v*` tag through `publish.yml`. Source: [AGENTS.md](../../AGENTS.md) (Workflows are named after their app); [rule 25](../rules.md#platform-and-release).
 - Where releases come from: [Way of working](../rules.md#way-of-working) (rule 9).
 - Before tagging, on one commit: merge every 1.0 branch, bump the version, run one manual `dyno-release` with gates on, read the
   verdict job's `installers: built`, run the scripted VM check on those installers, run the install and update plan, then tag

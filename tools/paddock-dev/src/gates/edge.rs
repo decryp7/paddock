@@ -371,11 +371,11 @@ pub fn register_history(root: &Path, base: &str) -> Result<Vec<Version>, String>
 /// What the planner said per file, or why it could not.
 type Answers = Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>, String>;
 
-/// The names of ci.yml's plan job outputs a plan turns on (what C100 compares with a check's planned lines): `crates`, `ui`,
-/// `conformance`, `tools`, `icons`, `paddock_dev`, `c99` and `any_app`.
+/// The names of ci.yml's plan job outputs a plan turns on (what C100 compares with a check's planned lines): `crates`,
+/// `conformance`, `tools`, `paddock_dev`, `c99` and `any_app`.
 pub fn outputs_of(plan: &serde_json::Value) -> std::collections::BTreeSet<String> {
     let on = |k: &str| plan[k].as_bool().unwrap_or(false);
-    let mut out: std::collections::BTreeSet<String> = ["crates", "ui", "conformance", "tools", "icons"]
+    let mut out: std::collections::BTreeSet<String> = ["crates", "conformance", "tools"]
         .into_iter()
         .filter(|k| on(k))
         .map(String::from)

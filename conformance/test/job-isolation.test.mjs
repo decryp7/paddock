@@ -476,7 +476,7 @@ test('the declared port blocks never overlap each other, for every slot up to th
 // ---- The contract over every workflow: a host job takes a slot before any kept folder and gives it back last. ----
 
 const WORKFLOWS = join(PADDOCK, '.gitea', 'workflows');
-const KEPT = /actions\/(stable-workspace|kept-clone|build-folder|node-caches|setup-rust|host-tools|host-cleanup|prune-build-folder)\b|dev ci isolation path/;
+const KEPT = /actions\/(stable-workspace|kept-clone|build-folder|node-caches|setup-rust|host-tools|host-cleanup)\b|dev ci isolation path/;
 const files = spawnSync('git', ['ls-files', '.gitea/workflows/*.y*ml'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
 
 test('every job that may run on a host and uses a kept folder takes a slot first (after Git bash on Windows) and releases it as its last step (the result record apart), always', () => {
@@ -499,7 +499,7 @@ test('every job that may run on a host and uses a kept folder takes a slot first
       assert.match(last, /uses: \.\/(\.paddock\/)?\.gitea\/actions\/job-isolation\n\s+if: always\(\)\n\s+with:\n\s+mode: release/, `${f} ${job.id}: the last step releases the slot, always`);
     }
   }
-  assert.ok(checked >= 9, `found the host jobs (${checked})`);
+  assert.ok(checked >= 7, `found the host jobs (${checked})`);
 });
 
 /** Every file that runs on a host runner: the workflows, the shared actions, the CI scripts of the kit, tools and apps. */

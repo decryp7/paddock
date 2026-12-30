@@ -601,7 +601,7 @@ pub fn summary(plan: &Value, reason: &str, legs: &[Value], contracts: &std::coll
         "| Project | Runs |".into(),
         "|---|---|".into(),
     ];
-    for p in ["crates", "ui", "conformance", "c99", "tools", "paddockDev"] {
+    for p in ["crates", "conformance", "c99", "tools", "paddockDev"] {
         lines.push(format!("| {p} | {} |", yes(plan[p].as_bool().unwrap_or(false))));
     }
     for l in legs {
@@ -1419,8 +1419,7 @@ mod tests {
 
     #[test]
     fn the_job_outputs_and_summary_name_every_leg() {
-        let plan =
-            json!({"crates": true, "ui": false, "conformance": true, "tools": false, "icons": false, "paddockDev": true, "docs": false});
+        let plan = json!({"crates": true, "conformance": true, "tools": false, "paddockDev": true, "docs": false});
         let legs = vec![
             json!({"app": "x", "os": LINUX, "rust": true, "ui": true, "filter": "package(=a)", "e2e_leg": "", "e2e_shard": ""}),
             json!({"app": "x", "os": "macos-latest", "rust": true, "ui": false, "filter": "", "e2e_leg": "", "e2e_shard": ""}),
@@ -1433,7 +1432,7 @@ mod tests {
         assert_eq!(
             (
                 get("crates").as_str(),
-                get("ui").as_str(),
+                get("tools").as_str(),
                 get("paddock_dev").as_str(),
                 get("any_app").as_str(),
             ),
@@ -1443,7 +1442,7 @@ mod tests {
         assert_eq!(ci_outputs(&json!({}), &[]).iter().find(|(n, _)| n == "any_app").unwrap().1, "false");
         let md = summary(&plan, "the reason", &legs, &Default::default());
         assert!(
-            md.starts_with("### Affected\n\nBase: the reason\n\n| Project | Runs |\n|---|---|\n| crates | yes |\n| ui | no |"),
+            md.starts_with("### Affected\n\nBase: the reason\n\n| Project | Runs |\n|---|---|\n| crates | yes |\n| conformance | yes |"),
             "{md}"
         );
         for needle in [

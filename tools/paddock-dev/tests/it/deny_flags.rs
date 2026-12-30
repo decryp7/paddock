@@ -388,7 +388,7 @@ fn every_workflow_a_tag_starts_reaches_a_strict_deny() {
         );
     }
     assert!(
-        tag_workflows >= 7,
+        tag_workflows >= 2,
         "the scan found {tag_workflows} tag workflows; it no longer sees them (ER-33)"
     );
 }

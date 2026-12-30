@@ -401,28 +401,6 @@ test('tauri-tools: a host without pins only says so; bad options are refused', a
   await assert.rejects(main(['install'], { HOME: dir }, { log: quiet() }), /--bundles is required/);
 });
 
-test('the tauri-bundle action keeps the verified tools in actions/cache on branch runs only (ADR 0085 D9: no cache on a tag)', () => {
-  const action = readFileSync(join(PADDOCK, '.gitea', 'actions', 'tauri-bundle', 'action.yml'), 'utf8');
-  const at = action.indexOf('id: tools');
-  const cacheAt = action.indexOf('uses: actions/cache@');
-  assert.ok(at > 0 && at < cacheAt && cacheAt < action.indexOf('tauri-bundle.sh'), 'key, cache, then the build');
-  assert.match(action, /id: tools\n\s+if: "runner\.os == 'Linux' && !startsWith\(github\.ref, 'refs\/tags\/'\) && env\.PADDOCK_TAG_REHEARSAL != '1'"\n/);
-  assert.match(action, /if: steps\.tools\.outputs\.key != ''\n/);
-  assert.match(action, /path: \$\{\{ steps\.tools\.outputs\.dir \}\}\n\s+key: \$\{\{ steps\.tools\.outputs\.key \}\}/);
-  const block = action.slice(action.indexOf('run: |\n', at) + 'run: |\n'.length, action.indexOf('    - uses: actions/cache@'));
-  const script = block.split('\n').map((l) => l.slice(8)).join('\n').replaceAll('${{ github.action_path }}', join(PADDOCK, '.gitea', 'actions', 'tauri-bundle')).replaceAll('${{ inputs.bundles }}', '$BUNDLES');
-  const here = process.platform === 'linux' && process.arch === 'x64';
-  for (const [bundles, key] of [['deb,appimage', here ? cacheKey(['appimage']) : ''], ['app,dmg', '']]) {
-    const dir = scratch();
-    const out = join(dir, 'out');
-    const env = join(dir, 'env');
-    const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: dir, GITHUB_OUTPUT: out, GITHUB_ENV: env, BUNDLES: bundles } });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.equal(readFileSync(out, 'utf8'), `dir=${dir}/.cache/paddock-tauri-tools\nkey=${key}\n`, bundles);
-    assert.equal(readFileSync(env, 'utf8'), `PADDOCK_TAURI_TOOLS_CACHE=${dir}/.cache/paddock-tauri-tools\n`);
-  }
-});
-
 // ---- tauri-bundle.sh wiring ------------------------------------------------------------------------------------------------
 /** A repo whose stub `cargo metadata` names $STUB_TARGET and whose stub `npx` runs `npx` (the stub tauri build). */
 function toolsRepo(npx) {

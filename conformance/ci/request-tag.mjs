@@ -199,7 +199,7 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
     checkNotSkipCi(git(['log', '-1', '--format=%B', sha]), sha);
   });
   await step('tag does not exist', () => {
-    // The one named difference of the tag rehearsal (tag-rehearsal.yml): it asks for the tag of the version already released, which exists.
+    // The one named difference of the tag rehearsal: it asks for the tag of the version already released, which exists.
     if (dryRun) return 'skipped (dry run: the rehearsal names the current version\'s tag, which may exist; a real request checks this)';
     const have = git(['ls-remote', '--tags', 'origin', `refs/tags/${tag}`]).trim();
     if (have) throw new Error(`${tag} already exists on origin; a tag is never moved: bump the version and request a new tag`);

@@ -4,6 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The web apps' release workflows are gone (roadmap 1706)
+
+- No app builds installers or releases until its GPUI version. The release workflows of Dyno, Pitcrew, Pitwall and Spotter, the shared `app-release.yml`, the installer, smoke and release jobs of
+  `debrief.yml`, the tag rehearsal and the actions that only they used are deleted, and so is the `ui` job of ci.yml. A tag request for such an app is refused with that reason, and `./dev ci rule54` names
+  the app and why it builds nothing.
+- The scripts that sign and check an installer stay until the next release path decides what it needs of them.
+- `./dev ci dyno-linux-units` is gone: only Dyno's release workflow ran it. Dyno's unit check on a Linux machine by hand stays as `apps/dyno/docs/releasing.md` tells it.
+
 ### A conformance run names the new files that it left out (roadmap 1892)
 
 - `./dev conformance`, `./dev check run` and `paddock-conformance` read what git tracks. When there are new files that git doesn't track yet, one line at the end names them (20 at most) and says

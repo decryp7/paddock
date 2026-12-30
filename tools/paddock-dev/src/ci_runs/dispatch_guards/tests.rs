@@ -265,7 +265,7 @@ fn only_a_workflow_that_takes_since_run_has_the_failed_first_guard() {
     };
     assert!(takes_since_run("ci.yml", &read));
     assert!(takes_since_run("debrief.yml", &read));
-    assert!(!takes_since_run("dyno-release.yml", &read));
+    assert!(!takes_since_run("weekly-apps.yml", &read));
 }
 
 /// A full run may go without a failed-only round when the round would add nothing (user, 2026-11-25): the commits since the red full

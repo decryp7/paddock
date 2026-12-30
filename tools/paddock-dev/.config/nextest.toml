@@ -102,7 +102,7 @@ default-filter = '''
 (binary(it) & (
     (test(/^(dev_bin|cargo_target_lint|dev_tool_workflow|parity_corpus|tree|golden|check_allow_list|check_test_filters|role_single_reader|safe_remove_lint|download_lint|fixture_inputs_lint|folder_time_lint|removed_names|golden_machine_values|dev_kit_steps|build_cost)::/))
     | test(/^(ci_step_switch|contracts|dev_prebuild_job|gate_rows_in_ci|job_credentials|job_permissions|launched_commands|run_test_workflow|test_markers|test_results_producers|workflow_steps|write_jobs)::/)
-    | test(/^(browser_tests_in_ci|check_lex|command_rules|deny_flags|doctests_off|dyno_release_units|installer_upload_if|job_model|landing_base_single_reader|lean_checkout|member_audits|merge_attributes|node_caches_guard|one_wait_for_a_lock|os_watch_class|report_only_ends|says_none)::/)
+    | test(/^(browser_tests_in_ci|check_lex|command_rules|deny_flags|doctests_off|job_model|landing_base_single_reader|lean_checkout|member_audits|merge_attributes|node_caches_guard|one_wait_for_a_lock|os_watch_class|report_only_ends|says_none)::/)
     | test(/^build_jobs::no_job_thread_or_worker_number_/)
     | test(/^check_c[0-9]+::c[0-9]+_is_registered_/)
     | test(/^check_c20[34]::/)

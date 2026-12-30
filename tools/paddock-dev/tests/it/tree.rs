@@ -622,11 +622,11 @@ fn whole_test_steps_name_commands_of_their_own_phase_after_the_tests() {
 }
 
 /// A rerun of a debrief.yml run's failures (its `since_run` input): the planner can split the file into jobs and read their
-/// names and needs, every job but the plan and the tag-only and schedule-only ones asks `rerun_jobs` for itself, the plan job
+/// names and needs, every job but the plan and the schedule-only one asks `rerun_jobs` for itself, the plan job
 /// declares every output the planner writes, and the steps the planner narrows are the file's.
 #[test]
 fn debrief_yml_takes_a_rerun_of_its_failures() {
-    use paddock_dev::plan_since::{APP_WORKFLOWS, TEST_STEPS, VITEST_STEPS, job_needs, name_templates};
+    use paddock_dev::plan_since::{APP_WORKFLOWS, TEST_STEPS, job_needs, name_templates};
     let text = std::fs::read_to_string(root().join(".gitea/workflows/debrief.yml"))
         .unwrap()
         .replace("\r\n", "\n");
@@ -652,14 +652,14 @@ fn debrief_yml_takes_a_rerun_of_its_failures() {
         );
     }
     // Not `full_changes`: it names the browser job of older runs (plan_since::APP_WORKFLOWS).
-    for k in app.full_only.iter().chain(app.never_manual) {
+    for k in app.never_manual {
         assert!(
             wf.jobs.iter().any(|(j, _)| j == k),
             "APP_WORKFLOWS names {k}, which debrief.yml does not have"
         );
     }
     let plan = &wf.jobs.iter().find(|(k, _)| k == "plan").unwrap().1;
-    for out in ["rerun_jobs", "rust_test_filter", "rust_test_macos_filter", "frontend_include"] {
+    for out in ["rerun_jobs", "rust_test_filter", "rust_test_macos_filter"] {
         assert!(
             plan.contains(&format!("      {out}: ${{{{ steps.plan.outputs.{out} }}}}")),
             "plan output {out}"
@@ -686,16 +686,6 @@ fn debrief_yml_takes_a_rerun_of_its_failures() {
             body.contains(&format!("RERUN_FILTER: ${{{{ {output} }}}}")),
             "{job} passes its filter"
         );
-    }
-    for (_, job, steps) in VITEST_STEPS.iter().filter(|t| t.0 == "debrief.yml") {
-        let body = &wf.jobs.iter().find(|(k, _)| k == job).unwrap().1;
-        for s in *steps {
-            assert!(body.contains(&format!("- name: {s}\n")), "{job} has the step {s}");
-        }
-        assert!(body.contains(&format!(
-            "RERUN_INCLUDE: ${{{{ needs.plan.outputs.{}_include }}}}",
-            job.replace('-', "_")
-        )));
     }
 }
 
@@ -1072,15 +1062,16 @@ fn graph_debrief_pacenotes_and_sighter_keep_their_own_shape() {
         let d = run(&[&format!("apps/{a}/docs/x.md")]);
         assert_eq!((d["apps"].clone(), d["docs"].clone()), (json!([]), json!(true)));
     }
-    let pitcrew = run(&[".gitea/workflows/pitcrew-release.yml"]);
+    // An app's own workflow file marks its app and nothing else.
+    let debrief = run(&[".gitea/workflows/debrief-bench.yml"]);
     assert_eq!(
         (
-            pitcrew["apps"].clone(),
-            pitcrew["crates"].clone(),
-            pitcrew["ui"].clone(),
-            pitcrew["all"].clone()
+            debrief["apps"].clone(),
+            debrief["crates"].clone(),
+            debrief["ui"].clone(),
+            debrief["all"].clone()
         ),
-        (json!(["pitcrew"]), json!(false), json!(false), json!(false))
+        (json!(["debrief"]), json!(false), json!(false), json!(false))
     );
 }
 

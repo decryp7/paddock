@@ -7,8 +7,6 @@
 # properties are not measured (ER-33).
 #
 #   nightly.yml        every night, as a job of the nightly (it is part of the green night)
-#   dyno-release.yml,  a release tag of a per-machine app (the apps that stage paddock-setup.exe): the tag's installers wait for it
-#   pitwall-release.yml
 #   manual             Actions > setup-windows-tests > Run workflow (a branch's trial: ./dev ci dispatch setup-windows-tests.yml --ref <branch>)
 #
 # Confined (ER-51): the tests name everything `PaddockSetupTest...` and remove it; the script sweeps the same names before the run and in a
@@ -30,14 +28,10 @@ on:
         description: "Always true here, and not set by any caller: the run that calls this workflow has a page of its own, so no second one is made"
         type: boolean
         default: true
-      rehearsal:
-        description: "Called by a rehearsal of a tag (tag-rehearsal.yml): its steps are not recorded, as on the tag"
-        type: boolean
-        default: false
     secrets:
       BUILD_INPUTS_TOKEN:
         required: false
-      # The compile cache's key (the nightly passes it; a release workflow holds no such secret, so a tag run compiles on the local disk).
+      # The compile cache's key (the nightly passes it).
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID:
         required: false
       PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY:
@@ -131,21 +125,6 @@ jobs:
           --may-not-look "windows::apply_update_refuses_a_hard_link_a_symlink_a_junction_and_a_file_larger_than_announced=G4: a file symlink needs the symlink privilege or Developer Mode"
           --may-not-look "windows::guard_blocks_on_the_installer_accounts_uninstall_key_only=G8: it needs a second account"
           -- cargo nextest run --profile ci -p paddock-setup --features test-seams --test vm --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail
-
-      # The compiled positive control of the release gate: the program under test is the seam build, and conformance/release/check-per-machine-installer.mjs must refuse its `self-test`.
-      - uses: ./.gitea/actions/setup-node
-        with:
-          app-dir: .
-      - name: The release gate refuses the seam build
-        run: |
-          node --input-type=module -e "
-            import { checkSelfTest } from './conformance/release/check-per-machine-installer.mjs';
-            import { execFileSync } from 'node:child_process';
-            const out = execFileSync(process.env.PADDOCK_SETUP_EXE, ['self-test'], { encoding: 'utf8' });
-            const found = checkSelfTest({ stdout: out, status: 0, identifier: 'net.decryptology.paddock-setup-test', name: 'the seam build' });
-            if (!found.some((m) => m.includes('seams=absent'))) { console.error('::error::the release gate accepted a program with the test seams: ' + JSON.stringify(found)); process.exit(1); }
-            console.log('the release gate refuses the seam build (' + found.length + ' finding)');
-          "
 
       # Last, whatever happened above (a failed or cancelled step too): the folders, values and programs the tests make.
       - name: Clean up what the tests make

@@ -48,11 +48,11 @@ fn the_models_projects_equal_the_planners_job_table_for_every_job() {
 #[test]
 fn a_job_table_that_differs_from_the_model_is_seen() {
     let m = real_model();
-    let ui = m.job("ui").unwrap();
+    let quick = m.job("quick").unwrap();
     assert_ne!(
-        ui.projects,
-        ["ui".to_string()].into_iter().collect::<BTreeSet<_>>(),
-        "ui also runs for eslint and icons"
+        quick.projects,
+        ["conformance".to_string()].into_iter().collect::<BTreeSet<_>>(),
+        "quick also runs for c99"
     );
 }
 

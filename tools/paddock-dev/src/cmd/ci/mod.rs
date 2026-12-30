@@ -21,7 +21,6 @@ mod conformance_args;
 mod deny_flags;
 mod dev_tool_store;
 mod dispatch;
-mod dyno_linux_units;
 mod fix_items;
 mod flatten_host;
 mod installers_plan;

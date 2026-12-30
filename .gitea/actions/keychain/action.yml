@@ -1,18 +1,14 @@
 name: keychain
-description: "Conformance C99 (ADR 0057 §3, rule 72): no shipped process uses the macOS Keychain. The one place of the command, used by ci.yml's job quick and by every release path (app-release.yml, debrief.yml, the two demo release workflows)."
+description: "Conformance C99 (ADR 0057 §3, rule 72): no shipped process uses the macOS Keychain. The one place of the command, used by ci.yml's job quick."
 inputs:
-  scope:
-    description: "The app a release judges, as apps/<app> or any path below it (reduced to apps/<app>): its workspaces, crates/ and its UI projects only (ER-31), so another app's finding cannot block it. Empty: the whole repository (ci.yml)."
-    default: ""
   paddock:
     description: "Folder of the Paddock checkout that holds conformance/ (. in the monorepo, .paddock when the job checked it out there)."
     default: "."
 runs:
   using: composite
   steps:
-    # The whole repository (ci.yml): one literal command, so the CI model (C100) sees an unconditional gate.
-    - if: ${{ inputs.scope == '' }}
-      shell: bash
+    # One literal command, so the CI model (C100) sees an unconditional gate.
+    - shell: bash
       env:
         PADDOCK: ${{ inputs.paddock }}
         RUSTC_WRAPPER: ""
@@ -20,21 +16,3 @@ runs:
         set -euo pipefail
         echo "C99: the whole repository"
         "$PADDOCK/dev" conformance --app paddock --root . --only C99 || { echo '::error::C99 found a way to the macOS Keychain, or could not look (see the findings above). Fix the finding, or read "check broken" / "not measured" as a failed check, not a pass (ADR 0057 section 3).'; exit 1; }
-
-    # One app (a release path, ER-31): the scope is the app folder, so another app's finding cannot block it.
-    - if: ${{ inputs.scope != '' }}
-      shell: bash
-      env:
-        SCOPE: ${{ inputs.scope }}
-        PADDOCK: ${{ inputs.paddock }}
-        RUSTC_WRAPPER: ""
-      run: |
-        set -euo pipefail
-        if [ "${SCOPE#apps/}" = "$SCOPE" ]; then
-          echo "::error::C99 scope '$SCOPE' is not an app folder: use apps/<app> (or a path below it), or leave it empty for the whole repository."
-          exit 1
-        fi
-        # A workspace in a subfolder of the app (apps/<app>/app/src-tauri) is still the app's: the scope is the app folder.
-        SCOPE=$(printf '%s' "$SCOPE" | sed -E 's#^(apps/[^/]+).*#\1#')
-        echo "C99: scope $SCOPE"
-        node "$PADDOCK/conformance/bin/paddock-conformance.mjs" --app paddock --root . --only C99 --scope "$SCOPE" || { echo '::error::C99 found a way to the macOS Keychain, or could not look (see the findings above). Fix the finding, or read "check broken" / "not measured" as a failed check, not a pass (ADR 0057 section 3).'; exit 1; }
