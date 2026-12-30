@@ -42,6 +42,7 @@ pub use rest::REMOVING;
 
 // The root-and-link guard of the CI host steps (`remove_under`): any path under an explicit root, no owner record needed.
 pub(crate) use guard::delete_whole_folder;
+pub(crate) use guard::remove_moved;
 pub use guard::{
     GOING, RemoveError, Rules, before_going, check_root, check_root_for, children, going, is_going, remove_in_mount, remove_rests,
     remove_under, rests, strictly_under,

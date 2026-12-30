@@ -269,7 +269,7 @@ pub fn remove_rests(root: &Path, target: &Path, home: Option<&Path>) -> Result<(
 }
 
 /// [`remove_under`] that deletes a folder where it is: for a folder that has been moved away already.
-pub(super) fn remove_moved(root: &Path, target: &Path, home: Option<&Path>) -> Result<bool, RemoveError> {
+pub(crate) fn remove_moved(root: &Path, target: &Path, home: Option<&Path>) -> Result<bool, RemoveError> {
     check_root(root, home).map_err(RemoveError::Refused)?;
     remove_below(root, target, Way::InPlace)
 }

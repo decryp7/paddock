@@ -13,7 +13,7 @@
 //! this is not the jobs' CI home, 2 usage. A rest of an earlier run counts too.
 
 use super::{Ctx, R, Sinks, Stop};
-use crate::safe_remove::{RemoveError, home_dir, leftover::looked_through, only_a_tests_own, remove_under};
+use crate::safe_remove::{RemoveError, home_dir, leftover::looked_through, only_a_tests_own, remove_moved};
 use held::Held;
 use paddock_env::{There, there, winpath};
 use paddock_slots::SlotId;
@@ -58,15 +58,17 @@ struct Listed {
 
 impl Listed {
     fn of(name: &str) -> Result<Listed, String> {
-        let listed = LIST.iter().find(|l| **l == name);
-        let slot = name.rsplit_once('-').map(|(_, slot)| slot.parse());
-        match (listed, slot) {
-            (Some(name), Some(Ok(slot))) => Ok(Listed { name, slot }),
-            _ => Err(format!(
+        let Some(name) = LIST.iter().find(|l| **l == name) else {
+            return Err(format!(
                 "'{name}' is not on the list, so nothing was done. The list: {}",
                 LIST.join(", ")
-            )),
-        }
+            ));
+        };
+        let end = name.rsplit_once('-').map_or("", |(_, end)| end);
+        let slot = end
+            .parse()
+            .map_err(|e| format!("'{name}' of the list ends in no slot, so nothing was done: {e}"))?;
+        Ok(Listed { name, slot })
     }
 
     /// The name it has while it is deleted.
@@ -89,6 +91,12 @@ enum Outcome {
 
 /// Deletes the second path, which lies below the first.
 type Delete<'a> = dyn Fn(&Path, &Path) -> Result<bool, RemoveError> + 'a;
+
+/// The real one. [`remove`] has given the folder its name for the delete: another rename would leave a rest under a name that the next run
+/// doesn't look for.
+fn delete_here(below: &Path, target: &Path) -> Result<bool, RemoveError> {
+    remove_moved(below, target, home_dir().as_deref())
+}
 
 /// What a removal does to the machine and asks of it; a test gives its own.
 struct Way<'a> {
@@ -232,9 +240,8 @@ pub fn command(ctx: &Ctx, args: &[String], io: &mut Sinks<'_>) -> R<()> {
     let asked = parse(args)?;
     let home = super::home::ci_home(ctx)?;
     let home = winpath::real(Path::new(&home)).map_err(|e| Stop::die(format!("the CI home cannot be resolved: {e}")))?;
-    let delete = |below: &Path, target: &Path| remove_under(below, target, home_dir().as_deref());
     let way = Way {
-        delete: if asked.apply { Some(&delete) } else { None },
+        delete: if asked.apply { Some(&delete_here) } else { None },
         made: &|at| at.symlink_metadata()?.created(),
         // clock: matter — how long the job goes on starting folders, so that it keeps no place of the runner all day
         until: Instant::now() + Duration::from_secs(asked.minutes * 60),
@@ -276,8 +283,8 @@ fn run(home: &Path, folders: &[Listed], way: &Way<'_>, io: &mut Sinks<'_>) -> R<
         io.value(plain(format!("{} | {said} | {} s", f.name, began.elapsed().as_secs())));
     }
     // What a stopped run left of a folder that this one was not asked for.
-    let others = LIST.iter().filter_map(|l| Listed::of(l).ok());
-    for f in others.filter(|f| folders.iter().all(|a| a.name != f.name)) {
+    for name in LIST.iter().filter(|name| folders.iter().all(|a| a.name != **name)) {
+        let f = Listed::of(name).map_err(Stop::die)?;
         let (its_code, said) = match place(home, &f.away()) {
             Ok(None) => continue,
             Ok(Some(_)) => (5, format!("left by an earlier run; name {} to finish it", f.name)),
@@ -338,7 +345,7 @@ mod tests {
         }
 
         fn delete(&self, names: &[&str]) -> (i32, String) {
-            self.with_delete(names, &real)
+            self.with_delete(names, &delete_here)
         }
 
         fn run(&self, names: &[&str], way: &Way<'_>) -> (i32, String) {
@@ -377,13 +384,16 @@ mod tests {
         }
     }
 
-    fn real(below: &Path, target: &Path) -> Result<bool, RemoveError> {
-        remove_under(below, target, None)
-    }
-
     #[test]
     fn the_named_folder_goes_and_every_other_one_stays() {
-        let others = [S1, "target-run-test-s4", "target-dyno-app-s3", "sccache-s3"];
+        // The last one is the name that a removal with a rename of its own would take: ours deletes the folder where it is.
+        let others = [
+            S1,
+            "target-run-test-s4",
+            "target-dyno-app-s3",
+            "sccache-s3",
+            "target-removing-run-test-s3.going",
+        ];
         let made = Made::with(&[&[S3], &others[..]].concat());
         let (code, out) = made.delete(&[S3]);
         assert_eq!(code, 0, "{out}");
@@ -433,7 +443,7 @@ mod tests {
             made.run(
                 &[S3],
                 &Way {
-                    delete: Some(&real),
+                    delete: Some(&delete_here),
                     made: &not_known,
                     until
                 }
@@ -445,7 +455,7 @@ mod tests {
             made.run(
                 &[S3],
                 &Way {
-                    delete: Some(&real),
+                    delete: Some(&delete_here),
                     made: &|_| Ok(yes),
                     until
                 }
@@ -459,7 +469,7 @@ mod tests {
             made.run(
                 &[S3],
                 &Way {
-                    delete: Some(&real),
+                    delete: Some(&delete_here),
                     made: &|_| Ok(before),
                     until
                 }
@@ -538,7 +548,7 @@ mod tests {
             let job = FsLocks::new(&made.home).try_lock(SlotId::new(3).unwrap()).unwrap();
             assert!(job.is_none(), "a job could take the slot");
             asked.set(true);
-            real(below, target)
+            delete_here(below, target)
         });
         assert!(code == 0 && asked.get());
     }
@@ -548,7 +558,7 @@ mod tests {
         let made = Made::with(&[S3]);
         let f = Listed::of(S3).unwrap();
         let way = Way {
-            delete: Some(&real),
+            delete: Some(&delete_here),
             made: &|_| Ok(SystemTime::UNIX_EPOCH),
             until: Instant::now() + Duration::from_secs(600),
         };
@@ -639,7 +649,7 @@ mod tests {
     fn no_folder_starts_after_the_time_is_up() {
         let made = Made::with(&[S3]);
         let way = Way {
-            delete: Some(&real),
+            delete: Some(&delete_here),
             made: &|_| Ok(SystemTime::UNIX_EPOCH),
             until: Instant::now(),
         };
@@ -669,7 +679,7 @@ mod tests {
         let (seen, told) = (out.clone(), RefCell::new(Vec::new()));
         let delete = |below: &Path, target: &Path| {
             told.borrow_mut().push(String::from_utf8(seen.0.borrow().clone()).unwrap());
-            real(below, target)
+            delete_here(below, target)
         };
         let way = Way {
             delete: Some(&delete),
@@ -719,7 +729,7 @@ mod tests {
         for (closed, named) in [(S3, S3), (S3_AWAY, S1), (".", S3)] {
             let made = Made::with(&[S3, S3_AWAY]);
             if closed == S3 {
-                real(&made.home, &made.home.join(S3_AWAY)).unwrap();
+                delete_here(&made.home, &made.home.join(S3_AWAY)).unwrap();
             }
             // Without the `.`: a closed folder can't be opened again through a path that leads into it.
             let at: PathBuf = made.home.join(closed).components().collect();
