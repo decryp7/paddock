@@ -889,10 +889,12 @@ Dyno only watches ([ADR 0021](docs/adr/0021-monitoring-only.md)), with these exc
 
 Dyno reads untrusted data (process names, command lines, file names, plugin output) and renders it:
 
-- Never trust what comes from a window: every request is parsed into `dyno_core::protocol::Request` and validated (the
+- Never trust the webview: every request is parsed into `dyno_core::protocol::Request` and validated in Rust (the
   agent re-validates). Never trust another process: frames are bounded (`MAX_FRAME`) and authenticated with a
   per-launch token.
-- Process names, file names and plugin output are shown as text, never as markup, and never run.
+- Tauri capabilities stay least-privilege: only the plugins and permissions the UI uses, no `fs`/`shell` wildcards,
+  no remote content. Keep the CSP free of `unsafe-eval` and remote origins. Never bind process or file names with
+  `[innerHTML]`.
 - Parsers never panic on any input and enforce limits (settings size, detail list
   caps, scan item caps, frame size).
 - No `unwrap()`/`expect()` on user data or I/O outside tests (clippy warns on both). Library errors are typed; the

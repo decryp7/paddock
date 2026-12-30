@@ -873,7 +873,7 @@ the time limits of about 100 program calls and answers a class that came back ag
 
 Pitcrew runs privileged (a Windows service as LocalSystem), downloads executables and runs them:
 
-- Never trust the app from the service: validate every IPC field in Rust, in the
+- Never trust the webview, and never trust the app from the service: validate every IPC field in Rust, in the
   service, even if the app validated it already. The protocol is local only (named pipe / Unix socket), bounded
   (`MAX_FRAME`) and versioned.
 - Never handle passwords. Elevation is the OS's own prompt (UAC, macOS authorization / `SMAppService` approval).
@@ -883,6 +883,8 @@ Pitcrew runs privileged (a Windows service as LocalSystem), downloads executable
 - Never install a binary that is not verified: HTTPS only, SHA-256 from the publisher (two hosts when the publisher
   offers no signature), signatures where they exist (ADR 0002).
 - Never kill a running job for an update or a stall. Updates wait for idle runners and postpone otherwise.
+- Tauri capabilities stay least-privilege: only the plugins and permissions the UI uses, no `fs`/`shell` wildcards, no
+  remote content. Keep the CSP free of `unsafe-eval` and remote origins. Never bind log text with `[innerHTML]`.
 - Parsers never panic on any input and enforce limits (`MAX_LINE_LEN`, `MAX_CONFIG_BYTES`, `MAX_CHECKSUM_FILE`,
   `MAX_RELEASE_BODY`, label and runner counts). Log search is plain text, never a user pattern.
 - No `unwrap()`/`expect()` on user data or I/O outside tests (clippy warns on both). Library errors are typed; the

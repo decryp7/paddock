@@ -894,7 +894,7 @@ This is the user's explicit requirement and overrides every other consideration 
 
 Pitwall runs native engines on untrusted model files and answers requests from other programs:
 
-- Never trust a request, the window, or an engine: validate every field in Rust at the edge. The API binds
+- Never trust a request, the webview, or an engine: validate every field in Rust at the edge. The API binds
   127.0.0.1 only unless the user turns on LAN exposure (TLS, keys required; ADR 0007). `Host` and `Origin` headers are
   checked (DNS rebinding, cross-site requests).
 - Per-app API keys: stored hashed (SHA-256 of a 256-bit secret), shown once, compared in constant time; the admin key
@@ -905,6 +905,8 @@ Pitwall runs native engines on untrusted model files and answers requests from o
 - Engines run as child processes with an empty environment plus an allow-list, a random API key in the environment,
   `--offline`, no window, below-normal priority, tied to the server's lifetime, with timeouts, health checks and
   restart backoff.
+- Tauri capabilities stay least-privilege: only the plugins and permissions the UI uses, no `fs`/`shell` wildcards, no
+  remote content. Keep the CSP free of `unsafe-eval` and remote origins. Never bind model output with `[innerHTML]`.
 - Parsers never panic on any input and enforce limits (`MAX_EVENT_BYTES`, request body size, message/image/tool
   counts, GGUF header limits, archive entry and size caps, `MAX_SETTINGS_BYTES`).
 - No `unwrap()`/`expect()` on user data or I/O outside tests (clippy warns on both). Library errors are typed; the

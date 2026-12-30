@@ -884,7 +884,8 @@ the time limits of about 100 program calls and answers a class that came back ag
   Tokens and cookies never leave the credential store/profile and are never logged.
 - User regexes only through `user_regex::compile` (length and compiled-size caps). Parsers never panic and enforce
   limits. No `unwrap()`/`expect()` on user data or I/O outside tests. Library errors are typed.
-- External tools and child processes run with timeouts and no console window on Windows. Logs contain no fetched content or secrets.
+- Tauri capabilities stay least-privilege; CSP free of `unsafe-eval` and remote origins. External tools and child
+  processes run with timeouts and no console window on Windows. Logs contain no fetched content or secrets.
 - Persistent state (config, SQLite) is versioned, written atomically and tolerates missing/corrupt files by falling
   back to defaults. Every robustness behaviour has a test that triggers the failure.
 
@@ -926,7 +927,7 @@ All shipped code is Rust. `unsafe` is denied workspace-wide. No Python/C#/C++ in
 
 ## Contracts
 
-The types that a window gets are in `app/src-tauri/src/dto.rs`. Config and state are versioned (`SCHEMA`), with migration and a test.
+The types that a window gets are in `app/src-tauri/src/dto.rs`; change both sides in one commit. Config and state are versioned (`SCHEMA`), with migration and a test.
 
 ## Testing and quality gates
 

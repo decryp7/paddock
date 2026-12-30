@@ -16,8 +16,11 @@ when `./dev plan --ci --app debrief` says the change reaches Debrief.
 
 The app reads untrusted, possibly huge files and renders their content:
 
-- Never trust the window. Validate every argument where it enters; open only paths the user
+- Never trust the webview. Validate every IPC argument in Rust; open only paths the user
   chose (dialog, drag-and-drop, command line); canonicalize them.
+- Tauri capabilities stay least-privilege: only the plugins and permissions the UI uses,
+  no `fs`/`shell` wildcards, no remote content. Keep the CSP free of `unsafe-eval` and
+  remote origins. Never bind log text with `[innerHTML]`.
 - Parsers never panic on any input and enforce limits (`MAX_LINE_LEN`, user regexes via
   `user_regex::compile`, which caps pattern length and compiled size).
 - No `unwrap()`/`expect()` on user data or I/O outside tests. Library errors are typed; the
