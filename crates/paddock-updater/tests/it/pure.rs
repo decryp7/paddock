@@ -222,6 +222,40 @@ fn release_information_parses_and_is_sanitized() {
 }
 
 #[test]
+fn a_file_that_the_old_script_wrote_is_read_and_its_signature_fits() {
+    let m = manifest::parse(&recorded_manifest()).unwrap();
+    assert_eq!(m.version, semver::Version::new(9, 9, 9));
+    assert_eq!(m.notes, "## Demo 9.9.9\n\n- Faster.");
+    assert_eq!(m.pub_date.as_deref(), Some("2026-12-30T10:10:22Z"));
+    let deb = Target {
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        installer: Some("deb".into()),
+    };
+    let (platform, package_info) = m.select(&deb).unwrap();
+    assert_eq!(platform, "linux-x86_64-deb");
+    assert_eq!(
+        package_info.url,
+        "https://updates.test/r/Demo_9.9.9_amd64.deb"
+    );
+    assert_eq!(package_info.size, Some(package().len() as u64));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("p");
+    std::fs::write(&file, package()).unwrap();
+    assert_eq!(
+        signature::verify_file(
+            &key(),
+            &file,
+            &package_info.signature,
+            &product(),
+            &m.version,
+            None
+        ),
+        Ok(())
+    );
+}
+
+#[test]
 fn the_package_for_this_system_is_chosen_most_specific_first() {
     let m = manifest::parse(&manifest_json().to_string()).unwrap();
     let win = |installer: Option<&str>| Target {

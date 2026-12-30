@@ -98,7 +98,7 @@ pub const DECLARED: &[Decl] = &[
     d("PADDOCK_AUDIT_ENFORCE", Switch, Handoff, None, "The member audits fail instead of warn."),
     d("PADDOCK_BASE_REF", Text, Handoff, None, "The base a CI run compares with; part of the scope a verdict is reused under."),
     d("PADDOCK_BROWSER_NO_SANDBOX", Switch, TestOnly, None, "Passed to the orphan guardian test's child: a browser without its sandbox."),
-    d("PADDOCK_BUILD_COMMIT", Text, Handoff, None, "The commit a build was made from (shown by About; nothing sets it until the GPUI apps' bundler, roadmap 1706)."),
+    d("PADDOCK_BUILD_COMMIT", Text, Handoff, None, "The commit a build was made from (shown by About; nothing sets it until the GPUI apps' bundler, roadmap 1597)."),
     d("PADDOCK_BUILD_DATE", Text, Handoff, None, "The UTC date of a build (as PADDOCK_BUILD_COMMIT)."),
     d("PADDOCK_BUILD_FOLDER", Path, Handoff, None, "The job's build folder; a base folder of the compile cache."),
     d("PADDOCK_BUILD_FOLDER_KEPT", Exact("1"), Handoff, None, "Set by build-folder when the build folder outlives the job (a host runner's): setup-rust then turns cargo's incremental builds on (not in a release or rule 54 run)."),

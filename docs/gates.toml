@@ -413,7 +413,7 @@ moved_to = "nothing: no app carries a copy of the publishing scripts any more; t
 
 [[retired]]
 id = "C56"
-commit = "3909849cf0"
+commit = "037885511d"
 moved_to = "the bundler of the GPUI apps, which sets the commit and the date of a build itself and checks that a built app shows them (roadmap 1597)"
 
 [[retired]]
