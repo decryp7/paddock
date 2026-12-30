@@ -476,8 +476,8 @@ fn sweep_scratch_by(root: &Path, keep: &NeededStores, look: &dyn Fn(u32) -> Pres
                 continue;
             }
         };
-        // A link is no store folder, whatever it points to.
-        if !is_dir || keep.contains(&real) {
+        // A link is no store folder, whatever it points to. An opened `.debriefz` is a store one folder deeper.
+        if !is_dir || keep.iter().any(|store| store.starts_with(&real)) {
             continue;
         }
         if let Some(pid) = scratch_pid(&path) {
@@ -825,6 +825,20 @@ mod tests {
         std::os::unix::fs::symlink(&looped, &looped).unwrap();
         sweep_scratch_by(&t.0.join("stores"), &vec![looped].into(), &|_| Presence::Gone);
         assert!(store.try_exists().unwrap());
+    }
+
+    /// An opened `.debriefz` is unpacked one folder deeper (`<window>-<pid>-<n>/x.debrief`), and that is the store its session names.
+    #[test]
+    fn a_folder_that_holds_a_needed_store_is_not_swept() {
+        let t = crate::test_support::TempDir::new("engine-sweep-unpacked");
+        let root = t.0.join("stores");
+        let unpacked = root.join("w-7-4294967290-1").join("x.debrief");
+        let neighbour = root.join("w-7-4294967290-10");
+        std::fs::create_dir_all(&unpacked).unwrap();
+        std::fs::create_dir_all(&neighbour).unwrap();
+        sweep_scratch_by(&root, &vec![unpacked.clone()].into(), &|_| Presence::Gone);
+        assert!(unpacked.try_exists().unwrap(), "a session names it");
+        assert!(!neighbour.try_exists().unwrap(), "nobody names it");
     }
 
     /// Rule 105 (3), rule 53: a scratch folder whose owner cannot be looked at (`Unknown`) stays; only a proven `Gone` removes it.

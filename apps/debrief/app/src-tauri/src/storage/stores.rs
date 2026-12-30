@@ -114,18 +114,19 @@ pub struct Needs<'a> {
 fn state_of(needs: &Needs, dir: &Path) -> Result<StoreState, String> {
     let real = |p: &Path| resolved(p).map_err(|e| format!("whether something still needs it is not known ({})", walk::reason(&e)));
     let dir = real(dir)?;
-    let same = |list: &[PathBuf]| -> Result<bool, String> {
+    // An opened `.debriefz` is a store one folder deeper.
+    let holds_one_of = |list: &[PathBuf]| -> Result<bool, String> {
         for p in list {
-            if real(p)? == dir {
+            if real(p)?.starts_with(&dir) {
                 return Ok(true);
             }
         }
         Ok(false)
     };
-    if same(needs.open)? {
+    if holds_one_of(needs.open)? {
         return Ok(StoreState::Open);
     }
-    let by_session = needs.kept.map_err(ToString::to_string).and_then(|kept| same(kept));
+    let by_session = needs.kept.map_err(ToString::to_string).and_then(|kept| holds_one_of(kept));
     if by_session == Ok(true) {
         return Ok(StoreState::Session);
     }
@@ -480,6 +481,23 @@ mod tests {
         }
         #[cfg(not(unix))]
         let _ = (locked, free);
+    }
+
+    /// An opened `.debriefz` is unpacked one folder deeper, and that is the store its session and its window name.
+    #[test]
+    fn a_folder_that_holds_a_needed_store_stays() {
+        let d = TempDir::new("stores-unpacked");
+        let unpacked = make(&d.0, "w-3-1", 10).join("x.debrief");
+        std::fs::create_dir(&unpacked).unwrap();
+        let needed = vec![unpacked.clone()];
+        for (n, state) in [
+            (needs(&d.0, &needed, &Vec::new().into(), &no_one), StoreState::Open),
+            (needs(&d.0, &[], &needed.clone().into(), &no_one), StoreState::Session),
+        ] {
+            let r = clear(&n, &["w-3-1".into()], &AtomicBool::new(false));
+            assert!(r.removed.is_empty() && unpacked.try_exists().unwrap(), "{r:?}");
+            assert_eq!(list(&n, &mut Budget::standard()).unwrap().folders[0].state, state);
+        }
     }
 
     #[test]
