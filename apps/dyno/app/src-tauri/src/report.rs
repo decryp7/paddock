@@ -652,6 +652,15 @@ mod tests {
             .map(|f| String::from_utf8_lossy(&f.data).into_owned())
     }
 
+    /// Only the command that asks for a report ends the start; one without a file name says so and ends with 1.
+    #[test]
+    fn a_start_without_the_export_command_goes_on() {
+        let app = AppInfo::new("dyno-test", "Dyno", "1.0.0", "");
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(export_cli(&args(&["--hidden"]), &app), None);
+        assert_eq!(export_cli(&args(&["--export-diagnostics="]), &app), Some(1));
+    }
+
     #[test]
     fn a_broken_helper_is_explained_by_the_report_alone() {
         let root = paddock_testkit::private_tempdir().unwrap();

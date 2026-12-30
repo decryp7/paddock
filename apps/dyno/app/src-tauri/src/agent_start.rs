@@ -144,8 +144,11 @@ pub fn app_launcher(dirs: &Dirs) -> Box<dyn Launcher> {
     }
 }
 
-/// Starts Dyno's own part and returns at once: the shell, the link (which finds the agent or starts one), and beside them the words of
-/// Quit, the repeated status and one look at the service's registration.
+/// Starts Dyno's own part and returns at once: the shell, the first tray icons, the link (which finds the agent or starts one), and
+/// beside them the words of Quit, the repeated status and one look at the service's registration.
+///
+/// On Linux the window layer calls [`crate::tray_host::start`] after this, because it looks whether the desktop shows the icons that are
+/// made here. Without that call a hidden start on a desktop without a tray stays invisible.
 ///
 /// # Errors
 /// The data folder is refused ([`StartGate::open`]; then nothing was read, written or started), or the link's thread could not start.
@@ -185,6 +188,8 @@ pub fn start(parts: Parts) -> std::io::Result<Started> {
         before_the_first_agent(&first_ops, &first_link, first_login.as_ref())
     }));
     link.set_service_probe(parts.login.probe());
+    // Before the link runs, so that no picture comes for an icon that is not there.
+    shell.make_first_icons();
     link.spawn()?;
     beside_the_link(&shell, &link, &ops, &parts.login, parts.paces);
     Ok(Started {
@@ -292,15 +297,24 @@ mod tests {
         }
     }
 
-    /// A tray that remembers what Quit said.
+    /// A tray that remembers what Quit said, and in which order icons were made and drawn.
     #[derive(Default)]
-    struct Words(std::sync::Mutex<Vec<bool>>);
+    struct Words(std::sync::Mutex<Vec<bool>>, crate::testrig::Log);
 
     impl TrayPixels for Words {
-        fn sync_items(&self, _: &[crate::tray_model::ItemSpec], _: &[(String, crate::tray_model::Frame)]) -> Result<(), String> {
+        fn sync_items(&self, specs: &[crate::tray_model::ItemSpec], initial: &[(String, crate::tray_model::Frame)]) -> Result<(), String> {
+            let ids: Vec<_> = specs.iter().map(|s| s.id.as_str()).collect();
+            assert_eq!(
+                ids,
+                initial.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+                "a first picture for each"
+            );
+            crate::testrig::note(&self.1, format!("make {}", ids.join(" ")));
             Ok(())
         }
-        fn paint(&self, _: &str, _: &crate::tray_model::Frame) {}
+        fn paint(&self, item: &str, _: &crate::tray_model::Frame) {
+            crate::testrig::note(&self.1, format!("paint {item}"));
+        }
         fn show_disconnected(&self, _: &[(String, crate::tray_model::Frame)]) {}
         fn set_power_menu(&self, _: Option<&crate::power_menu::Menu>) {}
         fn set_wol_menu(&self, _: Option<&crate::wol_menu::Menu>) {}
@@ -375,12 +389,37 @@ mod tests {
         assert!(rig.agent.runs());
     }
 
+    /// The saved items are what the settings hold already, so no change makes their icons: the start does, before any picture comes.
+    #[test]
+    fn the_start_makes_the_icons_of_the_saved_items_once_before_the_first_picture() {
+        let rig = started_with(|_| (), |l| l);
+        let saved: Vec<String> = shell::saved_items(&rig.started.link.dirs.settings())
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert!(!saved.is_empty());
+        wait_until("the first picture", || noted(&rig.pixels.1).iter().any(|l| l.starts_with("paint ")));
+        let log = noted(&rig.pixels.1);
+        assert_eq!(log[0], format!("make {}", saved.join(" ")), "{log:?}");
+        assert_eq!(log.iter().filter(|l| l.starts_with("make ")).count(), 1, "{log:?}");
+    }
+
+    /// Quit works on the link, the operations and the login of this start.
+    #[test]
+    fn quit_gets_the_parts_of_this_start() {
+        let rig = started_with(|_| (), |l| l);
+        let steps = rig.started.stop_steps();
+        assert!(Arc::ptr_eq(&steps.link, &rig.started.link) && Arc::ptr_eq(&steps.ops, &rig.started.ops));
+        assert!(Arc::ptr_eq(&steps.login, &rig.started.login));
+    }
+
     /// The probe is there from the start: an agent that a service runs is waited for, and no second one is started.
     #[test]
     fn no_agent_is_started_beside_one_that_a_service_runs() {
         let rig = started_with(|_| (), |l| l.with_state(true, true));
         let looks = |link: &AgentLink| link.transitions().current().looks;
         wait_until("the link has looked a few times", || looks(&rig.started.link) > 5);
+        // conformance: ordered — the link's one thread starts an agent, if at all, before it looks again
         assert!(!rig.agent.runs(), "{:?}", noted(&rig.login.log));
     }
 
@@ -452,6 +491,7 @@ mod tests {
         if cfg!(windows) {
             wait_until("the link is connected", || rig.started.link.connected());
         } else {
+            // conformance: ordered — join_repair is a wait of its own, with its own end
             wait_until("the registration was looked at", || count("service repair") == 1);
             assert!(
                 rig.started.ops.join_repair(Duration::from_secs(30)),
@@ -481,16 +521,22 @@ mod tests {
         assert!(noted(&login.log).is_empty());
     }
 
-    /// Retry on the status bar reaches this start's link.
+    /// Retry on the status bar reaches this start's link. On Windows the bar also says that `paddock-setup.exe` is missing.
     #[test]
     fn the_status_bar_is_given_the_link() {
         let tmp = paddock_testkit::private_tempdir().unwrap();
         let login = FakeLogin::new(tmp.path());
         let (parts, _agent) = parts(tmp.path(), &login, &Arc::default(), &Arc::default());
+        #[cfg(windows)]
+        let parts = Parts {
+            setup_dir: Some(tmp.path().to_path_buf()),
+            ..parts
+        };
         let hub = parts.hub.clone();
         let health = paddock_health::Health::new(hub.services(), Box::new(|_, _| ())).unwrap();
         hub.attach_health(health.clone());
         let started = start(parts).unwrap();
+        assert_eq!(health.is_in_outage(crate::health::SETUP), cfg!(windows));
         wait_until("the link is connected", || started.link.connected());
         health.down(
             crate::health::AGENT,

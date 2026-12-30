@@ -337,8 +337,50 @@ fn opening_the_popup_asks_for_the_slow_widgets_and_sends_the_answer() {
     s.shell.live(update(5.0));
     let _ = s.shell.popover_opened();
     wait_until("the agent was asked", || !agent.asked().is_empty());
+    // conformance: ordered — the shell takes the wish back before it sends the answer
     wait_until("the answer was sent", || !values(&s.front).is_empty());
     assert!(!s.shell.popover_refresh_wanted());
+}
+
+/// While the agent is away the popup says so and shows nothing as live; when it is back, everything is asked again.
+#[test]
+fn the_popup_says_that_the_agent_is_away_until_it_is_back() {
+    let s = stage();
+    s.shell.live(update(5.0));
+    let _ = s.shell.popover_opened();
+    let is = |state| AgentStatus::new(state, None);
+    s.shell.agent(is(AgentState::Restarting));
+    assert!(s.shell.popover_snapshot().notice.is_some());
+    s.shell.agent(is(AgentState::Running));
+    assert!(s.shell.popover_snapshot().notice.is_none());
+    assert!(s.shell.popover_refresh_wanted());
+}
+
+/// A slow agent gets one question at a time; the wish of the second stays.
+#[test]
+fn the_slow_widgets_are_asked_for_one_question_at_a_time() {
+    let s = stage();
+    let (go, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let begun = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = begun.clone();
+    s.asks(move |_| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // Ends when the test lets it go, or with the test.
+        let _ = held.lock().unwrap().recv();
+        Some(Reply::PopoverValues(JsonOnLink(vec![])))
+    });
+    let begun = || begun.load(std::sync::atomic::Ordering::SeqCst);
+    s.shell.live(update(5.0));
+    let _ = s.shell.popover_opened();
+    wait_until("the agent was asked", || begun() == 1);
+    s.shell.popover_changed();
+    let _ = s.shell.popover_opened();
+    // conformance: ordered — opening the popup decides this before it returns
+    assert!(s.shell.popover_refresh_wanted(), "the wish stays");
+    go.send(()).unwrap();
+    wait_until("the answer was sent", || !values(&s.front).is_empty());
+    assert_eq!(begun(), 1);
 }
 
 /// With nobody to ask, or without an answer, the wish stays and the next tick asks again.
@@ -407,6 +449,11 @@ fn an_ai_client_never_gets_an_old_reading_as_the_current_one() {
     assert!(AgentCalls::live(s.shell.as_ref()).unwrap_err().contains("not shown as current"));
     s.shell.call(Request::WhySlow).unwrap();
     assert_eq!(agent.asked(), [Request::WhySlow]);
+    let mut away = Scripted::new(|_| Some(Reply::Ok));
+    Arc::get_mut(&mut away).unwrap().connected = false;
+    s.shell.use_agent(away.clone());
+    assert!(s.shell.call(Request::WhySlow).unwrap_err().contains("not connected"));
+    assert!(away.asked().is_empty(), "nobody waits for an agent that is away");
 }
 
 // ------------------------------------------------------------------------------------------------------- what the agent pushes
@@ -465,6 +512,56 @@ fn a_countdown_is_announced_once_and_stands_in_the_menu() {
     assert_eq!(s.drew(), ["power menu: none"]);
 }
 
+fn job() -> paddock_jobs::wire::WireSnapshot {
+    paddock_jobs::wire::WireSnapshot {
+        id: 3,
+        kind: "scan".into(),
+        title: "Scan".into(),
+        subject: None,
+        state: paddock_jobs::wire::WireState::Done,
+        seq: 1,
+        elapsed_ms: 0,
+        eta_ms: None,
+        cancellable: true,
+        not_cancellable_reason: None,
+    }
+}
+
+fn row(id: &str) -> dyno_core::activity::ActivityEntry {
+    dyno_core::activity::ActivityEntry {
+        id: id.into(),
+        at: Timestamp(1),
+        kind: dyno_core::activity::ActivityKind::System,
+        title: String::new(),
+        detail: String::new(),
+    }
+}
+
+fn scan() -> dyno_core::disk::scan::DiskScanStatus {
+    use dyno_core::disk::scan::{DiskScanStatus, DiskTarget, ScanPhase, ScanState};
+    DiskScanStatus {
+        scan: 4,
+        seq: 1,
+        name: "C:".into(),
+        target: DiskTarget::Volume { id: "C:".into() },
+        volume: None,
+        state: ScanState::Running,
+        phase: ScanPhase::ReadingFolders,
+        progress: Default::default(),
+        truncated: false,
+        unreadable_first: vec![],
+        needs_full_disk_access: false,
+        items_per_second: None,
+        eta_seconds: None,
+        hidden_bytes: None,
+        scanned_at: None,
+        origin: Default::default(),
+        changed_bytes: None,
+        replaces: None,
+        not_saved: None,
+    }
+}
+
 #[test]
 fn the_other_pushes_reach_the_windows_and_the_menu() {
     let s = stage();
@@ -480,24 +577,23 @@ fn the_other_pushes_reach_the_windows_and_the_menu() {
     });
     s.shell.disk_volumes(vec![]);
     s.shell.alert(alert("a"));
+    s.shell.activity(row("b"));
+    s.shell.job(job());
+    s.shell.disk_scan(scan());
     let told = s.front.take();
     assert!(
-        matches!(told[..], [Push::Wol(_), Push::Wakes(_), Push::DiskVolumes(_), Push::Alert(_)]),
+        matches!(&told[..], [Push::Wol(_), Push::Wakes(_), Push::DiskVolumes(_), Push::Alert(_), Push::Activity(b), Push::Job(j), Push::DiskScan(d)]
+            if b.id == "b" && j.id == paddock_jobs::JobId(3) && d.scan == 4),
         "{told:?}"
     );
+    s.shell.set_keeps_measuring(true);
+    assert_eq!(s.drew().last().unwrap(), "keeps measuring: true");
 }
 
 /// The agent gave up events that this app was too slow to take: the lists that lost something are read again, oldest first.
 #[test]
 fn lost_events_are_read_again() {
     let s = stage();
-    let row = |id: &str| dyno_core::activity::ActivityEntry {
-        id: id.into(),
-        at: Timestamp(1),
-        kind: dyno_core::activity::ActivityKind::System,
-        title: String::new(),
-        detail: String::new(),
-    };
     let agent = s.asks(move |r| match r {
         Request::Activity { .. } => Some(Reply::Activities(vec![row("new"), row("old")])),
         _ => None,
@@ -531,6 +627,7 @@ fn lost_alerts_are_read_again() {
         alerts: 2,
         alarms: 9,
     });
+    // conformance: ordered — the two that came are what is looked at
     wait_until("both alerts came", || s.front.told.lock().unwrap().len() == 2);
     assert!(matches!(&s.front.take()[..], [Push::Alert(a), Push::Alert(b)] if a.id == "old" && b.id == "new"));
     assert_eq!(agent.asked(), [Request::Alerts { limit: 100 }]);
@@ -550,18 +647,6 @@ fn alert(id: &str) -> dyno_core::alerts::Alert {
 /// An alarm, a job and a disk that came or went may change what the slow widgets show: they are asked for again.
 #[test]
 fn what_the_slow_widgets_show_is_asked_for_again_after_a_push() {
-    let wire = || paddock_jobs::wire::WireSnapshot {
-        id: 3,
-        kind: "scan".into(),
-        title: "Scan".into(),
-        subject: None,
-        state: paddock_jobs::wire::WireState::Done,
-        seq: 1,
-        elapsed_ms: 0,
-        eta_ms: None,
-        cancellable: true,
-        not_cancellable_reason: None,
-    };
     type Told = fn(&Shell, paddock_jobs::wire::WireSnapshot);
     let pushes: [(&str, Told); 3] = [
         ("an alarm", |s, _| s.alarm(alarm(false, AlarmState::Active))),
@@ -573,11 +658,12 @@ fn what_the_slow_widgets_show_is_asked_for_again_after_a_push() {
         s.asks(|_| Some(Reply::PopoverValues(JsonOnLink(vec![]))));
         s.shell.live(update(5.0));
         let _ = s.shell.popover_opened();
+        // conformance: ordered — the shell takes the wish back before it sends the answer
         wait_until("the first answer is there", || {
             s.front.told.lock().unwrap().iter().any(|p| matches!(p, Push::PopoverValues(_)))
         });
         assert!(!s.shell.popover_refresh_wanted());
-        push(&s.shell, wire());
+        push(&s.shell, job());
         assert!(s.shell.popover_refresh_wanted(), "after {what}");
     }
 }
@@ -663,9 +749,16 @@ fn an_edited_layout_of_the_menu_bar_is_read_and_drawn() {
         id: paddock_widgets::PlacementId::new("number-2").unwrap(),
     };
     let view = edit_layout(&mut settings, SurfaceEdit::MenuBar(remove), None).unwrap();
+    // Saved settings that hold another layout.
+    let s = stage();
+    let link = crate::testrig::idle_link(s.tmp.path());
+    s.shell.settings_changed(&settings, &link).unwrap();
+    assert!(s.drew().contains(&"sync 3".to_string()));
+    // An edit.
     let s = stage();
     let agent = s.asks(move |_| Some(Reply::WidgetLayout(Box::new(view.clone()))));
     s.shell.widget_layout_changed(DynoSurface::MenuBar);
+    // conformance: ordered — the windows are told before the layout is read
     wait_until("the icons follow", || noted(&s.drawn).contains(&"sync 3".to_string()));
     assert!(matches!(s.front.take()[..], [Push::WidgetLayout(DynoSurface::MenuBar)]));
     s.shell.widget_layout_changed(DynoSurface::Dashboard);

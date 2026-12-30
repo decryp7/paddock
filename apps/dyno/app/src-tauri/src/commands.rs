@@ -720,7 +720,11 @@ mod tests {
 
     #[test]
     fn retry_on_a_widget_reads_the_popups_values_again() {
-        let d = desktop(FakeDesk::default(), |_| None);
+        let d = desktop(FakeDesk::default(), |_| {
+            Some(Reply::PopoverValues(dyno_core::widgets::JsonOnLink(vec![])))
+        });
+        let _ = d.stage.shell.popover_opened();
+        assert!(!d.stage.shell.popover_refresh_wanted(), "everything was asked for");
         d.commands
             .run_widget_action(&WidgetActionId::Retry(paddock_widgets::PlacementId::new("cpu-memory").unwrap()))
             .unwrap();

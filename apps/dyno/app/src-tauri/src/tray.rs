@@ -173,9 +173,20 @@ pub fn verify_delay(pass: u32) -> Option<std::time::Duration> {
 }
 
 /// What [`apply`] asks of the system's icons.
+///
+/// **Make, change and drop an icon on the main thread only**, and keep its handle in a type that isn't `Send`. AppKit's status items and
+/// the libraries around them count their users without atomics: a handle that is only cloned or dropped on another thread races the main
+/// thread, and when the last one goes there, AppKit removes the item on that thread and ends the app with SIGTRAP. Dyno crashed so twice
+/// in a macOS VM. So other threads send a [`TrayCommand`], never a handle.
+///
+/// An icon keeps its place only when the system meets it under the same name again (ADR 0028). Whoever makes the icons does this, or
+/// uses a tray that does it by the item's id:
+/// - Windows: the icon gets the GUID of [`crate::tray_identity::guid_for_tray_id`] when it is made, never later.
+/// - macOS: `tray_position::restore` puts the saved place back **before** the icon is made, and the icon gets the name of
+///   [`crate::tray_identity::autosave_name_for_tray_id`] before it shows. When Dyno quits, `save_positions` runs before the icons go.
 pub trait IconOps {
     /// Makes the icon of `spec`, starting with `initial`; `tooltip` is the text the OS registers with the icon (never a generic
-    /// app name, or the OS records it as the icon's initial tooltip).
+    /// app name, or the OS records it as the icon's initial tooltip). Log [`describe_made`] when it worked.
     fn make(&mut self, spec: &ItemSpec, initial: Option<&Frame>, tooltip: &str) -> Result<(), String>;
     /// Gives the icon of item `id` this menu.
     fn set_menu(&mut self, id: &str, menu: &[Entry]) -> Result<(), String>;
@@ -189,7 +200,7 @@ pub trait IconOps {
     fn shown(&mut self, id: &str) -> Shown;
     /// Whether a check may remove and make again an icon that is not shown. Windows and Linux: yes (the shell or host dropped the
     /// add). macOS: never. The check reads the local window, which can be wrong while the menu bar or ControlCenter is not ready, and
-    /// a re-make was followed by one crash of the app in a test run.
+    /// a re-make was followed by one crash of the app in a test run. [`remakes_unshown_here`] is the answer.
     fn remakes_unshown(&self) -> bool;
     /// Platform facts about item `id` for the log (macOS: the window server's view of the item; Windows: whether the shell holds it
     /// and the `TaskbarCreated` re-adds).
@@ -197,7 +208,8 @@ pub trait IconOps {
     /// Platform facts for the log that do not belong to one item (macOS: ControlCenter's pid and start time, whether Dyno is
     /// active; Windows: Explorer's pid and start time).
     fn context(&mut self) -> String;
-    /// What it usually means when none of the icons is shown a few seconds after they were made, if the platform has such a cause.
+    /// What it usually means when none of the icons is shown a few seconds after they were made, if the platform has such a cause:
+    /// [`off_screen_hint_here`].
     fn off_screen_hint(&self) -> Option<&'static str>;
 }
 
@@ -559,7 +571,8 @@ fn paint_one<O: IconOps>(ops: &mut O, state: &TrayState, item: &str, frame: &Fra
 }
 
 /// Brings a command to [`handle`] on the thread that owns the icons. For a [`TrayCommand::Sync`] it waits and gives back the answer; for
-/// anything else it returns at once.
+/// anything else it returns at once. Called on that very thread it does the work at once, because waiting there would never end:
+/// [`crate::agent_start::start`] sends the first [`TrayCommand::Sync`] on the thread that called it.
 pub type ToIcons = Box<dyn Fn(TrayCommand) -> Result<(), String> + Send + Sync>;
 
 /// The tray as the shell sees it: every change becomes a [`TrayCommand`].
@@ -739,8 +752,9 @@ mod tests {
             self.pictures += usize::from(picture);
             Ok(())
         }
-        fn save_position(&mut self, _: &str) {
+        fn save_position(&mut self, id: &str) {
             self.here();
+            assert!(self.live.contains(id), "{id}: the place is read while the icon is there");
             self.saved += 1;
         }
         fn shown(&mut self, id: &str) -> Shown {
@@ -814,7 +828,17 @@ mod tests {
         let state = TrayState::default();
         let mut ops = FakeOps::new();
         sync(&mut ops, &state, 2).unwrap();
-        let (made, removed, pictures) = (ops.made, ops.removed, ops.pictures);
+        let first = frames(&items(2)).remove(0).1;
+        apply(
+            &mut ops,
+            &state,
+            TrayCommand::Paint {
+                item: "cpu-0".into(),
+                frame: first,
+            },
+        )
+        .unwrap();
+        let (made, removed, pictures, tips) = (ops.made, ops.removed, ops.pictures, ops.tips.len());
         // The first item becomes a graph: same id, another style.
         let mut specs = items(2);
         specs[0].glyph = crate::tray_model::Glyph::Graph;
@@ -830,8 +854,40 @@ mod tests {
         .unwrap();
         assert_eq!((ops.made, ops.removed), (made, removed), "no icon removed or made");
         assert_eq!(ops.pictures, pictures + 1, "the changed item is repainted at once");
+        assert_eq!(ops.tips.len(), tips + 1, "and its tooltip is sent again, the same words too");
         assert_eq!(lock(&state.items).get("cpu-0"), Some(&specs[0]), "its new spec is recorded");
         assert_eq!(ops.live.len(), 2);
+    }
+
+    /// AppKit may forget the place of a status item that is removed.
+    #[test]
+    fn the_place_of_an_icon_is_kept_before_it_is_removed() {
+        let (state, mut ops) = (TrayState::default(), FakeOps::new());
+        sync(&mut ops, &state, 2).unwrap();
+        let saved = ops.saved;
+        sync(&mut ops, &state, 1).unwrap();
+        assert_eq!((ops.removed, ops.saved), (1, saved + 1));
+    }
+
+    /// The agent may have been away for days: each time it goes, every icon gets its tooltip again.
+    #[test]
+    fn a_disconnect_sends_every_tooltip_again() {
+        let (state, mut ops) = (TrayState::default(), FakeOps::new());
+        sync(&mut ops, &state, 2).unwrap();
+        let away = || TrayCommand::Disconnected { frames: frames(&items(2)) };
+        apply(&mut ops, &state, away()).unwrap();
+        let tips = ops.tips.len();
+        apply(&mut ops, &state, away()).unwrap();
+        assert_eq!(ops.tips.len(), tips + 2);
+    }
+
+    /// On macOS a check that made icons again was followed by a crash.
+    #[test]
+    fn what_this_system_answers_about_its_icons() {
+        assert_eq!(remakes_unshown_here(), !cfg!(target_os = "macos"));
+        assert_eq!(off_screen_hint_here().is_some(), cfg!(any(target_os = "macos", windows)));
+        let line = describe_made(&items(1)[0], "GUID 1-2");
+        assert!(line.contains("dyno-cpu-0 created") && line.contains("GUID 1-2"), "{line}");
     }
 
     #[test]

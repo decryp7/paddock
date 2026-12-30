@@ -61,14 +61,13 @@ pub fn guid_text(guid: u128) -> String {
     format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
-/// The provider the patched `tray-icon` asks with the tray id (`dyno-<item>`): a GUID for Dyno's own icons, nothing for
-/// any other id.
+/// The GUID of the icon with this tray id (`dyno-<item>`), given to Windows when the icon is made; nothing for an id that isn't Dyno's.
 pub fn guid_for_tray_id(tray_id: &str) -> Option<u128> {
     tray_id.strip_prefix("dyno-").filter(|i| !i.is_empty()).map(guid_for)
 }
 
-/// The provider the patched `tray-icon` asks on macOS with the tray id (`dyno-<item>`): the autosave name for Dyno's own icons,
-/// given to the status item before it connects to the menu bar.
+/// The autosave name of the icon with this tray id (`dyno-<item>`), given to the status item before it connects to the menu bar; nothing
+/// for an id that isn't Dyno's.
 pub fn autosave_name_for_tray_id(tray_id: &str) -> Option<String> {
     tray_id.strip_prefix("dyno-").filter(|i| !i.is_empty()).map(autosave_name)
 }

@@ -276,6 +276,20 @@ impl Shell {
         *lock(&self.votes) = Some(votes);
     }
 
+    /// Makes the icons of the saved items, with the pictures for "nothing is known yet"; the first live update replaces them. The start
+    /// calls this once: later the icons follow only a change ([`Shell::set_items`]), and at a normal start nothing has changed.
+    pub fn make_first_icons(&self) {
+        let specs = lock(&self.tray).specs().to_vec();
+        self.sync_icons(&specs);
+    }
+
+    fn sync_icons(&self, specs: &[crate::tray_model::ItemSpec]) {
+        let initial = lock(&self.tray).unavailable_frames(crate::tray::dark_taskbar());
+        if let Err(e) = self.pixels.sync_items(specs, &initial) {
+            logging::warn(&format!("could not update the tray items: {e}"));
+        }
+    }
+
     /// The tray items changed (settings, or the development override): the icons follow.
     pub fn set_items(&self, specs: Vec<crate::tray_model::ItemSpec>) {
         // With no window open the link asks for the tray level (no process table at the user's pace); an item that shows
@@ -288,14 +302,7 @@ impl Shell {
         }
         let changed = self.tray.lock().unwrap_or_else(|e| e.into_inner()).set_specs(specs.clone());
         if changed {
-            let initial = self
-                .tray
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .unavailable_frames(crate::tray::dark_taskbar());
-            if let Err(e) = self.pixels.sync_items(&specs, &initial) {
-                logging::warn(&format!("could not update the tray items: {e}"));
-            }
+            self.sync_icons(&specs);
         }
     }
 
@@ -542,7 +549,7 @@ impl Shell {
     }
 
     /// The Settings preview's values: the slow widgets are asked of the agent now and the answer is kept, but the popup is
-    /// never marked visible and nothing is broadcast. Blocking (it waits for the agent): call it off the async runtime.
+    /// never marked visible and nothing is broadcast. Blocking (it waits for the agent): never call it on the thread that draws the windows.
     pub fn popover_preview(&self) -> PopoverSurfaceValues {
         let ask = lock(&self.popover).preview_ask();
         let link = lock(&self.agent).clone();
