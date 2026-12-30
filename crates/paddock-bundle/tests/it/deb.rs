@@ -91,10 +91,11 @@ fn each_fault_in_a_package_is_named() {
         "{found:?}"
     );
 
+    // Its `paddock-setup` was built for the app with the old name.
     let found = own_faults(&App::new().with("\"Try App\"", "\"Try App Preview\""));
     assert_eq!(
         found.iter().map(|f| f.fault).collect::<Vec<_>>(),
-        [Fault::Preview],
+        [Fault::Preview, Fault::Updates],
         "{found:?}"
     );
     let found = own_faults(&App::new().put("try.service", "ExecStart=/usr/bin/try-agent\n"));
