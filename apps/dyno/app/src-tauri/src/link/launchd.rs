@@ -63,7 +63,7 @@ pub fn agent_env(dirs: &Dirs, var: impl Fn(&str) -> Option<String>) -> Vec<(Stri
     }
 }
 
-/// The job's label: the edition's, and with a short hash of the folder when it isn't the usual one, so an instance on another folder (a
+/// The job's label, with a short hash of the folder when it isn't the usual one, so an instance on another folder (a
 /// tool, a test) never sees, waits for or ends the job of the user's own Dyno. It is never the login service's: the two must not be taken
 /// for each other. The hash is FNV-1a over the folder's bytes: stable across runs and builds.
 pub fn label_for(dirs: &Dirs) -> String {

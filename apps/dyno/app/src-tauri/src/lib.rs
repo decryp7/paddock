@@ -64,8 +64,8 @@ pub const IDENTIFIER: &str = dyno_core::names::ID;
 pub const HOMEPAGE: &str = "https://dev.decryptology.net/decryp7/paddock";
 /// Where the releases are.
 pub const RELEASES_PAGE: &str = "https://dev.decryptology.net/decryp7/paddock/releases?q=dyno-v";
-/// The feed the updater reads.
-pub const UPDATE_FEED: &str = "https://dev.decryptology.net/decryp7/paddock/releases/download/dyno-latest/latest.json";
+/// The feed the updater reads. It is not the older Dyno's, which would offer this Dyno as its own update.
+pub const UPDATE_FEED: &str = "https://dev.decryptology.net/decryp7/paddock/releases/download/paddock-dyno-latest/latest.json";
 /// The key that an update must be signed with. A build without it can't update itself, and says so.
 pub const UPDATE_KEY: Option<&str> = option_env!("PADDOCK_UPDATE_PUBKEY");
 /// What changed in each version.
@@ -122,10 +122,11 @@ mod tests {
 
     /// Installed copies read this file, so whoever changes the address cuts them off.
     #[test]
-    fn the_update_feed_is_the_moving_release() {
+    fn the_update_feed_is_the_moving_release_and_not_the_older_dynos() {
         assert_eq!(
             UPDATE_FEED.strip_prefix(HOMEPAGE),
-            Some("/releases/download/dyno-latest/latest.json")
+            Some("/releases/download/paddock-dyno-latest/latest.json")
         );
+        assert!(!UPDATE_FEED.contains("/dyno-latest/"), "the installed Dyno reads that one");
     }
 }

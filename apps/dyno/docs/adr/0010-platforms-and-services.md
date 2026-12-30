@@ -167,8 +167,11 @@ today:
 | Agent's program | `dyno-agent` | `paddock-dyno-agent` |
 | Variable for the agent's folder | `DYNO_DATA_DIR` | `PADDOCK_DYNO_DATA_DIR` |
 | Helper | `dyno-helper` | `paddock-dyno-helper` |
+| Update address | `dyno-latest` | `paddock-dyno-latest` |
 | Command | `dyno` | `dyno` |
 
 The agent writes in a folder `agent` below the app's own, so that it and the window never write one file. Until somebody takes the old Dyno
 off the computer both may run at the same time, each with its helper: neither cancels a wake, a start entry or a service of the other, and
 "keep awake" of the old one keeps the new one's idle rules from putting the computer to sleep. Older records name today's Dyno.
+The command is the one name that both have (decided by the user, 31 December 2026). On Debian and Ubuntu both packages hold `/usr/bin/dyno`,
+so the earlier Dyno has to be removed there first (`sudo apt remove dyno`); measurements and settings stay.

@@ -452,7 +452,7 @@ impl Shell {
                 if let Err(e) = login::remove_stale_app_item(wanted, self.login.autostart().as_mut()) {
                     log::warn!(target: "dyno", Error = e.as_str(); "Start at login is off but the app's own login item could not be removed. Turn Start at login on and off in Settings.")
                 }
-                // Start at login is on by default: the first run registers it once. The start already tried it before the
+                // The first run registers a start at login that the settings ask for once. The start already tried it before the
                 // agent started; this is the same function, once per process, so a failed try is not repeated here.
                 login::run_first_run(self.login.as_ref(), &self.ops, link, true);
                 Ok(())

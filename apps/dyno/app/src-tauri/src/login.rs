@@ -105,7 +105,8 @@ pub const APP_ITEM: paddock_service::login::AppItem<'static> = paddock_service::
 /// The marker's file name inside the user's own app data folder.
 pub const FIRST_RUN_MARKER: &str = "login-default-applied";
 
-/// Start at login is on by default, so a fresh install registers itself once without Settings being opened
+/// Registers start at login once when the settings already ask for it before any agent has run: a fresh install doesn't, because it is
+/// off until the person turns it on
 /// ([`paddock_service::login::apply_first_run_with`] with Dyno's words and its agent service).
 pub fn apply_first_run(
     marker: &paddock_service::login::FirstRunMarker,
@@ -119,7 +120,7 @@ pub fn apply_first_run(
 }
 
 /// Whether the first run registers start at login, read from the settings file the app already has before any agent runs: a
-/// missing file is a fresh install (the default, on); a file that says `false` is the user's choice.
+/// missing file is a fresh install (off); a file that says `true` is the person's choice.
 pub fn first_run_wanted(settings_file: &std::path::Path) -> bool {
     let (settings, warning) = dyno_agent::files::load(settings_file, dyno_core::settings::parse);
     if let Some(w) = warning {
@@ -307,7 +308,7 @@ pub fn remove_stale_app_item(start_at_login: bool, autostart: &mut dyn Autostart
 }
 
 /// The user's switch as the service manager needs it (ADR 0056): the settings file's `launchAtLogin`; a missing file is a fresh
-/// install (the default, on); a file that cannot be read is `None`, so nothing is registered unattended until it can.
+/// install (off); a file that cannot be read is `None`, so nothing is registered unattended until it can.
 pub fn wanted_setting(settings_file: &std::path::Path) -> Option<bool> {
     let (settings, warning) = dyno_agent::files::load(settings_file, dyno_core::settings::parse);
     if warning.is_some() {
@@ -367,7 +368,7 @@ pub fn apply_first_run_once(
 /// an agent of the app may already run, so the link is told to look at the service again.
 pub fn run_first_run(system: &dyn LoginSystem, ops: &crate::service_ops::ServiceOps, link: &crate::link::AgentLink, handover: bool) {
     let Some(marker_file) = system.first_run_marker() else {
-        crate::logging::info("first run: start at login is not applied (this Dyno has none, or there is no folder for its marker)");
+        crate::logging::info("first run: start at login is not applied (there is no folder for its marker)");
         return;
     };
     let Some(cancel) = ops.begin() else {
@@ -395,11 +396,11 @@ pub fn run_first_run(system: &dyn LoginSystem, ops: &crate::service_ops::Service
             if handover {
                 link.refresh_service();
             }
-            log::info!(Ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX), HandOver = handover; "First run: start at login (the default) was registered");
+            log::info!(Ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX), HandOver = handover; "First run: start at login was registered");
         }
         Ok(FirstRun::Skipped) => {}
         Err(e) => {
-            log::warn!(target: "dyno", Error = e.as_str(), Ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX); "First run: start at login (the default) could not be registered; it is tried again at the next start, or turn it off and on in Settings.")
+            log::warn!(target: "dyno", Error = e.as_str(), Ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX); "First run: start at login could not be registered; it is tried again at the next start, or turn it off and on in Settings.")
         }
     }
 }

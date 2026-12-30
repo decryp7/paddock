@@ -31,11 +31,11 @@ offered to users: updaters read `latest.json` of the *latest* release. The `rele
   the build when an ad-hoc Mach-O has the hardened runtime on, when bundled Mach-Os disagree on their TeamIdentifier,
   or when a sidecar does not start from the built app (`--version`), on the `.app` and on the copy inside the DMG.
 - **Linux:** `Dyno_<version>_amd64.deb` and an AppImage.
-- Every bundle carries the `dyno-agent` and `dyno` (command line, docs/cli.md) sidecars (`externalBin`, built by `app/src-tauri/scripts/sidecar.mjs` with the `dist`
-  profile). On macOS the bundle also carries `Contents/Library/LaunchAgents/net.decryptology.dyno.agent.plist`.
+- Every bundle carries the `paddock-dyno-agent` and `dyno` (command line, docs/cli.md) sidecars (`externalBin`, built by `app/src-tauri/scripts/sidecar.mjs` with the `dist`
+  profile). On macOS the bundle also carries `Contents/Library/LaunchAgents/net.decryptology.paddock.dyno.agent.plist`.
 
 `scripts/check-bundle.sh` runs after the Linux and macOS bundles (`bundle-check` in `dyno-release.yml`): every executable's run paths must be relative or system
-folders (never a build directory), the macOS seal must verify, and `dyno-agent` must be present. **Installed-app check on macOS 27.x (Dyno ADR 0026), before the tag:** install the built `.dmg`, let the LaunchAgent start the agent, open the Network page and confirm it lists a socket owned by a program other than Dyno (and no "only its own sockets" message). `check-bundle.sh` proves the sidecars' code-signing identifiers (`net.decryptology.dyno.*`); only this proves the installed agent is shown the whole kernel list, which depends on how it was launched, and a shell run does not count.
+folders (never a build directory), the macOS seal must verify, and `paddock-dyno-agent` must be present. **Installed-app check on macOS 27.x (Dyno ADR 0026), before the tag:** install the built `.dmg`, let the LaunchAgent start the agent, open the Network page and confirm it lists a socket owned by a program other than Dyno (and no "only its own sockets" message). `check-bundle.sh` proves the sidecars' code-signing identifiers (`net.decryptology.paddock.dyno.*`); only this proves the installed agent is shown the whole kernel list, which depends on how it was launched, and a shell run does not count.
 
 Dyno 1.0 ships without its privileged helper: the `dyno-helper` crate stays in the workspace for 1.1 but is not built into or bundled with any installer, and no installer is expected to contain it.
 
@@ -43,7 +43,7 @@ Dyno 1.0 ships without its privileged helper: the `dyno-helper` crate stays in t
 
 - **Opt-in.** Dyno checks for updates only when the user turns the check on; a manual check always works.
 - **One endpoint.** A check is one HTTPS GET of
-  `https://dev.decryptology.net/decryp7/paddock/releases/download/dyno-latest/latest.json` (the moving `dyno-latest` release of the Paddock monorepo) (`plugins.updater.endpoints` in
+  `https://dev.decryptology.net/decryp7/paddock/releases/download/paddock-dyno-latest/latest.json` (the moving `paddock-dyno-latest` release of the Paddock monorepo) (`plugins.updater.endpoints` in
   `tauri.conf.json`). It carries no identifier or usage data.
 - **Signatures are mandatory.** Every update is verified with the minisign public key built into the app before it is
   installed. A build without the public key says "Updates are not available in this build" and never checks.
@@ -89,7 +89,7 @@ In this order, on one commit:
    Then confirm the run's verdict job says `installers: built` (all three `bundle (...)` jobs passed): a green run that says
    `installers: not built` proves nothing about the release path (rule 54).
 2c. The benchmark unit check on Linux, by hand on a Linux machine with a user session (CI skips it: no CI container has a systemd user manager; user decisions 159, 2026-11-29, and 293, 2026-12-07, in chat). Before a Dyno tag, on a Linux machine where you are logged in (`systemctl --user is-system-running` prints `running` or `degraded`; on a headless machine run `sudo loginctl enable-linger $USER` first and set `XDG_RUNTIME_DIR=/run/user/$(id -u)`), in `apps/dyno` of the tagged commit: `cargo test -p dyno-agent --test bench_units -- --ignored --test-threads=1` (ADR 0030 D5). All three tests must pass. A failure blocks the tag: set `LINUX_UNITS_VERIFIED` to false in `crates/dyno-agent/src/bench.rs` or fix it.
-2c. The agent-launch check, by hand in your own login session (it is NOT MEASURED in CI: the CI Mac is a LaunchDaemon with no login session, ADR 0120, ER-60): on the built `.app`, `apps/dyno/scripts/check-bundle.sh --launch-view <the .app>/Contents/MacOS/dyno-agent` must print `bundled agent socket view (as a launchd job): identifier=net.decryptology.dyno.agent ...` and exit 0. A CI run that printed the NOT MEASURED warning is not this check. A failure blocks the tag.
+2c. The agent-launch check, by hand in your own login session (it is NOT MEASURED in CI: the CI Mac is a LaunchDaemon with no login session, ADR 0120, ER-60): on the built `.app`, `apps/dyno/scripts/check-bundle.sh --launch-view <the .app>/Contents/MacOS/paddock-dyno-agent` must print `bundled agent socket view (as a launchd job): identifier=net.decryptology.paddock.dyno.agent ...` and exit 0. A CI run that printed the NOT MEASURED warning is not this check. A failure blocks the tag.
 2d. Release items that need hardware this repository's agents do not have, for the benchmark tool (ADR 0030): run each benchmark (processor, memory, disk, graphics) in each installed build: every one ends with one result, done or unavailable with a reason, its numbers are above zero, and the disk test leaves nothing in its folder; verify direct I/O on a **Windows** and on a **Linux** runner (the disk test must report "Direct I/O: yes" on the system drive, or say why not, and leave no scratch file); and do the signing dry runs of `dyno-bench-gpu` on all three systems (macOS signing id and notarization, Windows signing, Linux package contents via `check-bundle.sh`). A failure blocks the tag.
 3. Run the install and update plan, rows 24a to 24i of [testing-manual.md](testing-manual.md#install-and-update-in-a-throwaway-vm),
    on those installers (the VM plan says how the test builds are made).
@@ -125,7 +125,7 @@ In this order, on one commit:
    is for trying and is never published. **Never tag a commit whose message has `[skip ci]`** (ER-16): the tag would
    have no CI run to build from.
 3. Watch the `dyno-release` run: the gates, then the three bundles, then the release job. It publishes the Gitea release
-   (installers, `.sig` files, release notes) and writes `latest.json` to the release and to the moving `dyno-latest`
+   (installers, `.sig` files, release notes) and writes `latest.json` to the release and to the moving `paddock-dyno-latest`
    release that installed copies read.
 
 **Release notes.** `app-release.yml` normally asks git-cliff for the commits since the previous `dyno-v*` tag under

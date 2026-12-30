@@ -21,9 +21,16 @@ fn start(dirs: Dirs) -> Result<Running, StartError> {
 /// exit code.
 #[cfg(unix)]
 fn run_bounded(root: &std::path::Path) -> std::process::Output {
+    run_bounded_with(root, &[])
+}
+
+/// [`run_bounded`] with more variables.
+#[cfg(unix)]
+fn run_bounded_with(root: &std::path::Path, vars: &[(&str, &std::path::Path)]) -> std::process::Output {
     let child = TestCommand::new(env!("CARGO_BIN_EXE_paddock-dyno-agent"))
         .arg("run")
         .env(dyno_core::names::DATA_VARIABLE, root)
+        .envs(vars.iter().copied())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -84,6 +91,21 @@ mod unix {
             0o777,
             "never tightened"
         );
+    }
+
+    /// The window writes its log in the app's own folders. The variable for them names one that others can write, the agent's names a
+    /// private one: nothing starts, and nothing is made in either.
+    #[test]
+    fn an_app_folder_that_others_can_write_stops_an_agent_with_a_private_folder() {
+        let tmp = paddock_testkit::private_tempdir().unwrap();
+        let app = open_root(tmp.path());
+        let before = names(&app);
+        let mine = tmp.path().join("mine");
+        let home = dyno_agent::paths::app_id().home_var();
+        let out = run_bounded_with(&mine, &[(&home, &app)]);
+        assert_eq!(out.status.code(), Some(dyno_agent::cli::EXIT_DATA_FOLDER_REFUSED), "{out:?}");
+        assert_eq!(names(&app), before);
+        assert!(!mine.try_exists().unwrap(), "the agent's folder was made");
     }
 
     /// The real start path (the binary, `run`) with links planted where the log, the lock and the markers go: none is followed.
