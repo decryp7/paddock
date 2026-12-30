@@ -522,7 +522,7 @@ test('the sccache-stats action prints the statistics and tolerates a missing scc
     }
     return found;
   };
-  const rustJobs = ['paddock-dev', 'conformance', 'tools', 'crates', 'crate', 'app', 'quick']; // quick: ./dev audit compare; conformance: ./dev gates check (C100, ADR 0060)
+  const rustJobs = ['paddock-dev', 'kit', 'conformance', 'tools', 'crates', 'crate', 'app', 'quick']; // quick: ./dev audit compare; conformance: ./dev gates check (C100, ADR 0060)
   assert.deepEqual(jobsUsing('setup-rust'), rustJobs, 'setup-rust in every job that builds Rust');
   assert.deepEqual(jobsUsing('sccache-stats'), rustJobs, 'stats after each');
   assert.doesNotMatch(ci, /setup-rust\n\s+if: runner\.os/, 'no OS leg is left out');
@@ -760,7 +760,7 @@ test('every Node script decides it is the main module with isMain, which resolve
 test('CI moves the checkout to a stable path on the host runners only, after Git bash is on PATH on Windows', () => {
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   const jobs = parseJobs(ci).filter((j) => j.text.includes('uses: ./.gitea/actions/kept-clone'));
-  assert.deepEqual(jobs.map((j) => j.id), ['paddock-dev', 'crate', 'app'], 'the developer tool (first: the longest job, 2026-11-25), the crate job and the apps\' host legs');
+  assert.deepEqual(jobs.map((j) => j.id), ['paddock-dev', 'kit', 'crate', 'app'], 'the developer tool (first: the longest job, 2026-11-25), the kit\'s job, the crate job and the apps\' host legs');
   for (const job of jobs) {
     const at = job.text.indexOf('uses: ./.gitea/actions/kept-clone');
     assert.match(job.text.slice(at, at + 160), /\n\s+if: runner\.os != 'Linux'/, `${job.id}: host runners only; on Windows \`shell: bash\` before Git bash is on PATH resolves to WSL`);
@@ -1823,7 +1823,7 @@ test('only a tag run builds ./dev from source: never `inputs.release` (decision 
     assert.match(job.text, TAG_ONLY, `ci.yml:${job.id}: only a run for a tag builds the tool from source`);
     tagJobs += 1;
   }
-  assert.equal(tagJobs, 4, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: two that take a host slot, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); tools (`./dev ci run`) and conformance set it on their ./dev steps only (WP-3 review), the app legs on the steps that make ./dev');
+  assert.equal(tagJobs, 5, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: three that take a host slot, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); tools (`./dev ci run`) and conformance set it on their ./dev steps only (WP-3 review), the app legs on the steps that make ./dev');
   const root = join(PADDOCK, '.gitea');
   const texts = [...workflowTexts()].map(([f, t]) => [f, t]);
   for (const d of names) {

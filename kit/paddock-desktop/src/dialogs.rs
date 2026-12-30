@@ -173,7 +173,7 @@ fn open<V: Render>(
         }
     })
     .detach();
-    // Nobody tells when the program ends: then nobody chose anything.
+    // conformance: dropped-error — nobody tells only when the program ends, and then nobody chose anything
     cx.spawn(async move |_| told.await.unwrap_or(Ok(None)))
 }
 

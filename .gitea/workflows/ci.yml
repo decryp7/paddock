@@ -722,7 +722,7 @@ jobs:
         env:
           PADDOCK_DEV_TOKEN: ''
           ACTIONS_RUNTIME_TOKEN: ''
-        run: ../dev ci step --name "Tests of the bundler" --kind test --must-look -- cargo nextest run --manifest-path ../crates/Cargo.toml --profile ci --locked -p paddock-bundle --all-features --no-fail-fast --no-tests=fail -E 'binary(it) & test(/^(appimage|installer)::/)'
+        run: ../dev ci step --name "Tests of the bundler" --kind test --must-look -- cargo nextest run --manifest-path ../crates/Cargo.toml --profile ci --locked -p paddock-bundle --all-features --no-fail-fast --no-tests=fail -E 'binary(it) & test(/^(appimage|installer|packages)::/)'
 
       - name: Packages of the sample
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.tools.conclusion != 'skipped' }}

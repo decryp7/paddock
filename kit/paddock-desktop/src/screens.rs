@@ -71,7 +71,14 @@ pub enum Saved {
 
 /// Looks for the display that [`uuid`] named. `None` when the system names no display at all.
 pub fn saved(uuid: &str, cx: &App) -> Option<Saved> {
-    let same = cx.displays().into_iter().find(|d| d.uuid().is_ok_and(|d| d.to_string() == uuid));
+    let is_it = |display: &std::rc::Rc<dyn gpui::PlatformDisplay>| match display.uuid() {
+        Ok(id) => id.to_string() == uuid,
+        Err(why) => {
+            log::warn!("a display doesn't say which one it is, so the saved place can't be looked up on it: {why:#}");
+            false
+        }
+    };
+    let same = cx.displays().into_iter().find(is_it);
     match same {
         Some(display) => Some(Saved::Same(Screen::new(&display))),
         None => cx.primary_display().map(|d| Saved::Main(Screen::new(&d))),

@@ -250,7 +250,7 @@ pub fn actions(health: &Entity<Health>) -> [Action; 2] {
     [
         Action::new(NoticeAction::REPAIR_SERVICE, t("health-repair"), move |action, cx| {
             let service = text(action, "service").ok_or_else(|| t("health-old-message"))?;
-            // Whoever dropped it repairs nothing any more.
+            // conformance: dropped-error — whoever dropped it repairs nothing any more; the person reads that the message is old
             let begun = repairs.update(cx, |health, cx| health.repair(&service, cx));
             begun.is_ok_and(|begun| begun).then_some(()).ok_or_else(|| t("health-old-message"))
         }),
