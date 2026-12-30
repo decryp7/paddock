@@ -1,9 +1,10 @@
 //! `./dev conformance`: the command line of `paddock-conformance` (`conformance/src/cli.mjs`) on the Rust host, option for option,
 //! with the same output and exit codes, so a CI step can switch hosts without changing a line of its annotations: 0 clean, 1
 //! findings, 2 usage, 6 a check did not look, 7 a check is broken (ADR 0089). It runs the checks registered in [`super::registry`];
-//! the rest still run in the JavaScript host (`node conformance/bin/paddock-conformance.mjs`), which keeps `window-weight`, `sync`
-//! and `commit-lint` as well. The parity tests (`tests/it/check_engine.rs`) hold both hosts to the same findings.
+//! the rest still run in the JavaScript host (`node conformance/bin/paddock-conformance.mjs`), which keeps `window-weight` and `sync`
+//! as well. The parity tests (`tests/it/check_engine.rs`) hold both hosts to the same findings.
 
+use super::commit_lint;
 use super::config::Config;
 use super::outcome::{self, exit_status};
 use super::util::full_checkout;
@@ -18,13 +19,14 @@ const USAGE: &str = "usage: paddock-conformance --app <name> [--root <dir>] [--o
                            [--strict C30,C36] [--no-graph] [--scope apps/<app>] [--bundle <dir>] [--artifacts <dir>] [--paddock <dir>] [--version vX.Y.Z] [--rules-md <file>]
                            [--preflight vX.Y.Z]
        paddock-conformance list [--json]       # --json: id, scope, mode, needs, file of every check (ADR 0060)
-       paddock-conformance commands --json      # the subcommands, for docs that name them (ADR 0060)";
+       paddock-conformance commands --json      # the subcommands, for docs that name them (ADR 0060)
+       paddock-conformance commit-lint --subject <text> | --file <path> | [--first-parent] --range <rev-range>";
 
 /// The subcommands the JavaScript host has, in one place (`COMMANDS` in `cli.mjs`).
 pub const COMMANDS: [&str; 5] = ["list", "commands", "window-weight", "sync", "commit-lint"];
 
 /// The subcommands only the JavaScript host has so far.
-const JS_ONLY: [&str; 3] = ["window-weight", "sync", "commit-lint"];
+const JS_ONLY: [&str; 2] = ["window-weight", "sync"];
 
 const VALUE: [&str; 17] = [
     "stats",
@@ -146,6 +148,15 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
                 "`{cmd}` is not in the Rust host yet. Fix: run `node conformance/bin/paddock-conformance.mjs {cmd} ...` (the JavaScript host keeps it)."
             ),
         );
+    }
+    if cmd == "commit-lint" {
+        let how = commit_lint::Env {
+            cwd: &abs(None),
+            reland_rule: commit_lint::RELAND_RULE_COMMIT,
+            // CI must measure the re-land rule: there a clone without the rule's commit fails, elsewhere it warns.
+            strict_unmeasured: env("CI").is_some_and(|v| !v.is_empty()),
+        };
+        return commit_lint::main(&argv[1..], &how, err);
     }
     if cmd == "list" || cmd == "commands" {
         // `dev gates check` reads both from the current folder: a sparse checkout is named here, not by a later ENOENT.

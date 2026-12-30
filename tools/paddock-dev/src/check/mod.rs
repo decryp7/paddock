@@ -19,6 +19,7 @@ pub mod base_register;
 pub mod baseline;
 pub mod c53_liveness;
 pub mod c53_parents;
+pub mod commit_lint;
 pub mod config;
 pub mod conformance;
 pub mod finding;

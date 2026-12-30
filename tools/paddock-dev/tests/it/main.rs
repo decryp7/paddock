@@ -72,6 +72,7 @@ mod ci_step_switch;
 mod cli;
 mod cmd_registry;
 mod command_rules;
+mod commit_lint;
 mod conformance_js_cases;
 mod contracts;
 mod coverage_gate;

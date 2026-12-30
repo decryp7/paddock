@@ -1385,7 +1385,7 @@ status = "built"
 id = "reland-rule"
 title = "What a re-land subject is and which `This reverts commit <sha>` line names what it reverts"
 canonical = "tools/paddock-dev"
-paths = ["tools/paddock-dev/src/merge_check/reland.rs", "tools/paddock-dev/src/merge_check/reverted_base.rs"]
+paths = ["tools/paddock-dev/src/trailers.rs"]
 symbols = ["item:is_reland_subject", "item:trailer_targets"]
 status = "built"
 
@@ -1394,7 +1394,22 @@ status = "built"
   symbols = ["item:isRelandSubject", "item:revertsTargets"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The commit-msg hook, `commit-lint --range` and C23 run in Node before any binary is built. One case table, conformance/reland-cases.json, is read by both test suites (the Rust test the_shared_case_table_gives_the_same_answers_as_the_javascript_rule and the c23-commit-lint test 're-land rule'), so a case one side fails is a drift. Goes when commit-lint moves into `./dev` (docs/plans/ci-in-rust.md, WP-9)."
+  note = "Part of the copy `commit-lint` below and goes with it. One case table, conformance/reland-cases.json, is read by both test suites (the Rust test the_shared_case_table_gives_the_same_answers_as_the_javascript_rule and the c23-commit-lint test 're-land rule'), so a case one side fails is a drift."
+
+[[mechanism]]
+id = "commit-lint"
+title = "The rules on a commit message: Conventional Commits, no co-author or AI attribution, a re-land names what it reverts"
+canonical = "tools/paddock-dev"
+paths = ["tools/paddock-dev/src/check/commit_lint.rs"]
+symbols = ["item:lint", "item:messages_in_range", "item:main"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["conformance/src/commit-lint.mjs"]
+  symbols = ["item:lint", "item:messagesInRange", "item:commitLintMain"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "C23 (conformance/src/checks/C23-process.mjs) and `paddock-conformance commit-lint` still read it. The Rust test both_programs_say_the_same_of_every_kind_of_message holds both to the same words. Goes with roadmap 1705."
 
 [[mechanism]]
 id = "contract-key-twice"
