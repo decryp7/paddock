@@ -124,7 +124,7 @@ The app reads untrusted, possibly huge files and renders their content:
   cargo nextest run --workspace && cargo test --workspace --doc
   cargo deny --workspace check
   (cd ../.. && npm ci)   # once: the monorepo's one npm workspace
-  (cd app && npm audit --omit=dev --audit-level=high && npx ng build && npx ng test --watch=false)
+  (cd app && npm audit --omit=dev --audit-level=high && npx ng build)
   ```
 
 ## Dependencies and releases

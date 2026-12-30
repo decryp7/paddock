@@ -4,8 +4,6 @@ import { ThemeDef } from '../theme.types';
  * High contrast: pure black or white surfaces, text at WCAG AAA (at least 7:1 on every surface it is drawn on), borders,
  * focus rings and marks at 4.5:1 or more, strong outlines instead of soft shadows, and a categorical palette that stays
  * apart under colour-vision deficiency. Slightly larger type and looser rows. Tokens only: no component knows this theme.
- *
- * Every value is checked by `theme-checks.spec.ts` (AAA text contrast, 4.5:1 marks, borders and focus ring, palettes).
  */
 export const CONTRAST: ThemeDef = {
   id: 'contrast',

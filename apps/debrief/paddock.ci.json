@@ -16,15 +16,5 @@
       "app/src-tauri/resources"
     ]
   },
-  "graph": {
-    "tests": {
-      "vitest": [
-        "app/src/**/*.spec.ts"
-      ],
-      "helpers": [
-        "app/src/testing/**"
-      ]
-    }
-  },
   "hostTests": {}
 }

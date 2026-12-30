@@ -4,8 +4,6 @@ import { ThemeDef } from '../theme.types';
  * Observability console: soft cards on a tinted canvas, a violet accent and richer
  * severity colour. Gradients and tints appear only where they encode something: lane volume in the source colour and
  * the band around a crash.
- *
- * Every value is checked by `theme-checks.spec.ts` (text contrast, categorical palettes under colour-vision deficiency).
  */
 export const CONSOLE: ThemeDef = {
   id: 'console',

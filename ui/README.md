@@ -162,7 +162,7 @@ so a manager app never bundles the workbench:
 | `/workbench/testing` | `provideWorkbenchTesting`, `RecordingWorkbenchPorts` | X50 W7 |
 
 They are scaffolds until their work packages in [docs/plans/workbench.md](../docs/plans/workbench.md) land. Each lives in
-`projects/paddock-ui/<entry>/` with an `ng-package.json` and a `public-api.ts`; the kept specs run with `npm test`.
+`projects/paddock-ui/<entry>/` with an `ng-package.json` and a `public-api.ts`.
 A new entry point needs only those two files (the publish dry run fails if the built package does not export one).
 `projects/shell-demo` is the shell's reference app (mock backend). Its browser tests and the kit `@decryp7/paddock-e2e` are
 removed (decision 938, [docs/plans/web-tests-removed.md](../docs/plans/web-tests-removed.md)). Lazy chunks stay lazy: a
@@ -529,32 +529,16 @@ chart palette `--pd-chart-1..8`, the diverging scale, the sequential ramp `--pd-
 (6/10/14), type scale with tabular numerals, elevation, motion (100/180/260 ms; `--pd-motion-scale`), layout, the three
 densities, high contrast (`data-contrast`) and reduced motion (`data-motion`).
 
-## Tests and gates
+## Build
 
 ```sh
 npm ci                   # at the repo root: one npm workspace and lock for ui/, icons/ and the apps
 cd ui
-npm run test:tokens      # WCAG contrast of every pair (standard and high contrast) + colour-vision separation (289 tests)
-npm test                 # the kept specs (Vitest via ng test)
 npm run build            # ng-packagr build to dist/paddock-ui (every entry point)
 npm run shell-demo       # the shell's reference app on http://localhost:4301
-npm run test:scripts     # node tests of ../scripts (publish plan, CI coverage of every crate)
 ```
 
-### What the token test checks
-
-- Text (AAA 7:1) on bg, surface-1, surface-2 and surface-3 in both themes; muted text AA (and 6.5:1 on surface-1/2); subtle text AA.
-- Status text AA on every surface and on its own tint; neutral too.
-- Every pair above again in high contrast; there hairlines are 3:1 boundaries, translucency is gone and subtle text is
-  muted text; the OS preference applies it unless the app turned it off.
-- Accent text AA on every surface for all seven accents in both themes and both contrast modes; white on every accent fill
-  AA; the accent as focus ring 3:1 (WCAG 2.4.11); the accent fill 3:1 against surface-1; the seven fills dE >= 15 apart.
-- Reduced motion: every duration at most 100 ms and `--pd-motion-scale: 0`, by the OS setting unless the app chose full motion.
-- Input and control boundaries (`--pd-border-control`) 3:1 (WCAG 1.4.11); chart marks 3:1 on surface-1 and surface-2.
-- Chart palette under protanopia, deuteranopia and tritanopia (Machado 2009, severity 1.0, CIE76 Lab distance): adjacent
-  series dE >= 20; the first five (recommended) series pairwise >= 14; normal-vision pairs >= 20; the diverging ends
-  >= 30 under every deficiency; success vs danger >= 10 (icon and word carry the meaning).
-- No accent hue within 20 degrees of the warning hue.
+The tests of this package are gone (roadmap 1706): the web part goes, and no value or component changes until then.
 
 ### Changes to the design guide's starting values
 

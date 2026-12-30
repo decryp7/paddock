@@ -16,7 +16,7 @@ export function defineDialog<const Id extends string, C, R>(spec: DialogSpec<Id,
 /**
  * The commands every dialog window of Debrief calls whatever it shows, besides the kit's own (taking its input,
  * answering, sizing): the UI state sync with the host, theme and display settings, logging and the activity log.
- * A dialog never lists these. `check-dialog-commands.mjs` derives them from the shell and the base providers.
+ * A dialog never lists these.
  */
 export const DIALOG_BASE_COMMANDS: readonly string[] = ['capture_window_image', 'diagnostics_settings', 'recent_list', 'save_error_snapshot', 'window_ready'];
 

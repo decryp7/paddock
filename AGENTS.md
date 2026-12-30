@@ -387,8 +387,8 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
 - **A reader change adds or updates a replay shape (user decision 96, 2026-11-26).** A change to the CI verdict, reuse, green, fix-items or
   trial readers (`tools/paddock-dev/src/ci_runs/`, `run_scope`) records the real run that shows its shape with
   `./dev ci record-fixture <run>... --name <shape>` and adds or updates its row in `ci_runs/replay.rs`: [docs/testing/ci-replay.md](docs/testing/ci-replay.md).
-- Every change ships with tests; every bug fix starts with a failing test. A colour change keeps `npm run test:tokens`
-  green (contrast pairs, colour separation); change the tokens, not the test.
+- Every change ships with tests; every bug fix starts with a failing test. Don't change a colour in `_tokens.scss`: its tests are gone
+  with the web part (roadmap 1706), and the GPUI kit tests its own copy.
 - **No VM or container on this Mac (user, 2026-11-26; docs/rules.md rule 101).** `./dev check --pre-push`
   starts no Docker, OrbStack or Fusion: there is no `clippy-linux`, `tests-linux` or `--warm-linux`. Linux Clippy (`-D warnings`),
   the Linux tests and the orphan guardian's acting tests as uid 65534 are CI's Linux jobs on the Linux runner (ci.yml: the crates job's
@@ -439,7 +439,7 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
   ```sh
   npm ci
   ./dev plan origin/main
-  (cd ui && npm run test:tokens && npm test && npm run build)
+  (cd ui && npm run build)
   (cd crates && cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features -- -D warnings)
   ```
 

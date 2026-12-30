@@ -1,8 +1,8 @@
 @use 'sass:list';
 @use 'sass:map';
 // paddock-ui design tokens. The only place that names a raw colour, size or duration.
-// Guide: the Paddock design guide (sections 2-9). Every text/background pair and the chart palette are measured by
-// test/tokens (WCAG contrast, colour-vision-deficiency separation); change a value here, run `npm run test:tokens`.
+// Guide: the Paddock design guide (sections 2-9). No value changes here any more: the tests of
+// contrast and colour distance went with the web part (roadmap 1706), and the GPUI kit has its own copy with tests.
 //
 // Selecting things on <html>:
 //   data-theme="dark|light"          (absent: follow prefers-color-scheme, dark when unknown)
