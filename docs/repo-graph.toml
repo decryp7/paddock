@@ -386,11 +386,10 @@ adds = true
 # app itself, and the planner builds the installers of an app so reached too (rule 54 (a0), (a6)): this list names what reaches the INSTALLERS
 # without reaching the app's suite. A change the planner cannot place is everything, which makes every installer due.
 name = "app-installers"
-files = ["apps/*/src-tauri/tauri.conf.json", "apps/*/src-tauri/tauri.*.conf.json", "apps/*/src-tauri/Cargo.toml", "apps/*/src-tauri/Cargo.lock", "apps/*/src-tauri/build.rs", "apps/*/src-tauri/icons/**", "apps/*/src-tauri/binaries/**", "apps/*/src-tauri/agent/**", "apps/*/src-tauri/macos/**", "apps/*/src-tauri/windows/**", "apps/*/app/src-tauri/tauri.conf.json", "apps/*/app/src-tauri/tauri.*.conf.json", "apps/*/app/src-tauri/Cargo.toml", "apps/*/app/src-tauri/Cargo.lock", "apps/*/app/src-tauri/build.rs", "apps/*/app/src-tauri/icons/**", "apps/*/app/src-tauri/binaries/**", "apps/*/app/src-tauri/windows/**"]
+files = ["apps/*/app/src-tauri/tauri.conf.json", "apps/*/app/src-tauri/tauri.*.conf.json", "apps/*/app/src-tauri/Cargo.toml", "apps/*/app/src-tauri/Cargo.lock", "apps/*/app/src-tauri/build.rs", "apps/*/app/src-tauri/icons/**", "apps/*/app/src-tauri/binaries/**", "apps/*/app/src-tauri/windows/**"]
 reaches = ["app:{1}"]
 reach = "release"
 adds = true
-except = ["apps/*/src-tauri/agent/tests/**", "apps/*/src-tauri/agent/target/**"]
 
 [[input]]
 # The npm manifest and lockfile at the root (rule 54, decision 784 (e)): they bring @tauri-apps/cli, the program that makes the bundles, and
