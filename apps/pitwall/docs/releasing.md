@@ -13,7 +13,7 @@ git tag pitwall-v1.1.0 && git push origin pitwall-v1.1.0
 ```
 
 The version in the tag must match `app/src-tauri/tauri.conf.json`, `app/package.json` and the workspace `Cargo.toml`
-(`check-tag.mjs` fails the run before the bundles are built). Updaters read the `latest.json` of the `pitwall-latest`
+(the tag request refuses another version). Updaters read the `latest.json` of the `pitwall-latest`
 release; pre-releases are not offered.
 
 **Release notes and changelog.** The notes of a release are the git-cliff changelog (`apps/pitwall/cliff.toml`, tags

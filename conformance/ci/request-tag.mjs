@@ -207,7 +207,7 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
   await step('the release unpacks no artifact', () => {
     const bad = unpackingSteps(releaseWorkflow(parsed.app, read), read);
     if (!bad.length) return 'no action does; what a `run:` line unpacks is not read';
-    const missing = parsed.app && !parsed.app.endsWith('-demo') ? 'the signing job of its own (decision 819 of 2026-12-20), which brings the repair for this app' : 'the repair of these downloads (fix/release-downloads)';
+    const missing = parsed.app ? 'the signing job of its own (decision 819 of 2026-12-20), which brings the repair for this app' : 'the repair of these downloads (fix/release-downloads)';
     throw new Error(`the release unpacks files it did not make with an action, so one of them could replace a script that gets the release token: ${bad.join('; ')} (what a \`run:\` line unpacks is not read). Missing at this commit: ${missing}. Until it has landed this check is red for every tag of this app, in the tag rehearsal too, and that is expected. Next step: land it (each download through conformance/ci/receive-artifacts.mjs), then tag a commit that has it`);
   });
   await step('CI is green on exactly this commit', async () => {
@@ -215,7 +215,7 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
     // An app's tag names the app: the deciding run must have planned it (docs/ci-active-apps.toml; `./dev ci verdict --app`).
     return `${wf} full run ${checkVerdict(await verdict(wf, sha, parsed.app))}`;
   });
-  // A product app's tag needs its full rule 54 on exactly this commit (user decision 431): while the foundation phase builds only the demos
+  // A product app's tag needs its full rule 54 on exactly this commit (user decision 431): while the foundation phase builds no app
   // in a landing, nothing else has built the app's installers on the commit, so its own release workflow must have a full green run on it.
   // An app whose gate workflow is its release workflow (Debrief's debrief.yml) is checked above already.
   const release = parsed.app && `${parsed.app}-release.yml`;

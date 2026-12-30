@@ -181,7 +181,7 @@ test('the unpacking check follows the workflow an app names and the ones it call
     const found = unpackingSteps(releaseWorkflow(app, real), real);
     assert.ok(found.some((f) => f.startsWith(`${file}: `)), `${app}: ${found}`);
   }
-  assert.deepEqual(unpackingSteps(releaseWorkflow(null, real), real), [], 'publish.yml receives its files by name');
+  assert.deepEqual(unpackingSteps(releaseWorkflow(null, real), real), [], 'publish.yml unpacks no file that another job made');
 
   const uses = (u) => `jobs:\n  a:\n    steps:\n      - uses: ${u}\n`;
   const get = 'someone/Get-ARTIFACT@v1';

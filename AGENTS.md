@@ -275,8 +275,6 @@ package.json     the one npm workspace and package-lock.json (ui, icons, apps/*/
 - **Failed-only first, on any branch (user decision 759).** After a red full run, the failed-first guard of `./dev ci dispatch` (it blocks, decision 932) asks for a green failed-only round before the next full run on that branch;
   `--full-anyway "<reason>"` is the logged override. A builder's `ci dispatch --trial` after a red trial dispatches that run's
   failed-only round (`since_run`) instead, and the whole trial once a round is green.
-- **The demos are out of CI (23 December 2026, the move to GPUI).** Their `bundle` job in `ci.yml`, their release workflows and the `bundle-app` action are
-  gone; their source stays under `apps/`, and their text audits still run in the push check. Product apps build installers as before.
 - **Rule 54 is `./dev ci rule54` (user decision 271, 2026-12-05), once per landing; a branch before that runs one `ci.yml` trial with the apps it reaches switched on instead (user decision 306, 2026-12-07; below).** `./dev ci rule54 --train <branch> --max <duration>` (add `--dry-run` to
   see the plan first) does what the integrator did by hand: it asks the planner which apps the branch reaches (`--apps a,b` or `--all` instead), makes the throwaway ref
   `throwaway/rule54-<branch>-<short sha>-<apps>` (the branch's tip plus one commit that makes those apps active; the same tip and apps make the same commit, a ref that exists at another commit is never moved, a run of other apps gets another name; pushed from the tool's own clone, never by hand) and dispatches each app's release workflow (its `workflow` in `apps/<app>/paddock.ci.json`, else `<app>-release.yml`: Debrief's is `debrief.yml`) on it all at once

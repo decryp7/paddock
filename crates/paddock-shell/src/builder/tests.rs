@@ -584,8 +584,13 @@ fn problems_holds_the_apps_parts_against_the_shell_and_the_manifest() {
         "messages":{},"dialogs":{},"healthServices":["demo.index"],"settingsPages":[],"settingsForms":[]}"#;
     let p = shell()
         .health(vec![ServiceSpec::new("demo.engine", "the engine")])
+        .section(std::sync::Arc::new(paddock_settings::SettingsSection::new(
+            "demo.general",
+            "General",
+            paddock_settings::SectionOwner::App,
+        )))
         .problems(Some(manifest));
-    for id in ["demo.index", "demo.engine"] {
+    for id in ["demo.index", "demo.engine", "demo.general"] {
         assert!(p.iter().any(|x| x.contains(id)), "{id}: {p:?}");
     }
 }

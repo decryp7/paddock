@@ -1,5 +1,5 @@
 //! The network half of `./dev packages publish`: the port the publisher asks the registries and Gitea through (so a test drives it with
-//! a fake), its curl adapter, asks the registry and Gitea, the package links and the release. Secrets travel in the curl config on
+//! a fake), its curl adapter, the questions to the registry and Gitea, the package links and the release. Secrets travel in the curl config on
 //! standard input, never in an argument, and every message passes through [`mask`].
 
 use super::rules::{
