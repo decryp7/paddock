@@ -107,9 +107,9 @@ mod tests {
             (Os::Linux, "/home/u/.local/share/pitwall"),
         ] {
             assert_eq!(data(os, &vars), PathBuf::from(folder));
-            assert_eq!(data(os, &vars.clone().with("PITWALL_HOME", "/moved")), PathBuf::from("/moved"));
+            assert_eq!(data(os, &vars.clone().with("PITWALL_HOME", "/moved")), *"/moved");
         }
-        assert_eq!(data(Os::Linux, &vars.with("XDG_DATA_HOME", "/x")), PathBuf::from("/x/pitwall"));
+        assert_eq!(data(Os::Linux, &vars.with("XDG_DATA_HOME", "/x")), *"/x/pitwall");
     }
 
     #[test]

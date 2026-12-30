@@ -103,7 +103,7 @@ mod tests {
             .with("XDG_DATA_HOME", "/x");
         let data = |vars: &MapVars| old_app_folders(vars).plain.data.unwrap();
         assert_eq!(data(&vars) == *"/x/dyno", cfg!(all(unix, not(target_os = "macos"))));
-        assert_eq!(data(&vars.with("DYNO_DATA_DIR", "/moved")), PathBuf::from("/moved"));
+        assert_eq!(data(&vars.with("DYNO_DATA_DIR", "/moved")), *"/moved");
     }
 
     #[test]

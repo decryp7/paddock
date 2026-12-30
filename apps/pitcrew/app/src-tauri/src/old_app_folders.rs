@@ -114,7 +114,7 @@ mod tests {
         // XDG variables count on Linux only.
         let xdg = if cfg!(windows) { r"C:\s" } else { "/s" };
         let vars = vars.with("XDG_DATA_HOME", "/x").with("XDG_STATE_HOME", xdg);
-        assert_eq!(service(Os::Linux, &vars), PathBuf::from("/x/Pitcrew"));
+        assert_eq!(service(Os::Linux, &vars), *"/x/Pitcrew");
         assert_eq!(log(&vars), PathBuf::from(moved));
     }
 
