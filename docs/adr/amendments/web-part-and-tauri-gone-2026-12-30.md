@@ -10,7 +10,7 @@ This list says which parts of older records have lost their subject. It changes 
 
 ## How to read an older record
 
-"The kit" is the GPUI kit (roadmap 1928). It is not on main yet, so what stands under "What stays" for it is a requirement to it, not something that holds today. An app's own records
+"The kit" is the GPUI kit (roadmap 1928). It is not on main yet, so what stands under "What stays" for it is what the record asks of it, not something that holds today. An app's own records
 (`apps/<app>/docs/adr`) are not in this table; each app's move to GPUI goes through its own.
 
 | Record | Has lost its subject | What stays, or comes back |
