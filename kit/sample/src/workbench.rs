@@ -62,7 +62,7 @@ pub struct Workbench {
 }
 
 impl Workbench {
-    /// The page with its panels where a first start has them.
+    /// The page with its panels where they were the last time.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let part = |area, size, panel, hidden| Start {
             area,
@@ -77,7 +77,7 @@ impl Workbench {
             part(Area::Right, 280.0, HINTS, true),
         ];
         Self {
-            dock: cx.new(|cx| Dock::new(start, None, window, cx)),
+            dock: cx.new(|cx| Dock::kept("main", start, window, cx)),
         }
     }
 

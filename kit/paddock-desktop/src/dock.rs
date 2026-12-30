@@ -10,7 +10,7 @@ mod window;
 pub use panel::{Content, Kind, start};
 pub use tree::Area;
 
-use crate::windows;
+use crate::{layout, windows};
 use gpui::button::IconButton;
 use gpui::component::IconName;
 use gpui::component::dock::{
@@ -28,6 +28,7 @@ use paddock_window::bounds::SavedBounds;
 use panel::DockPanel;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::rc::Rc;
 use tree::Anchor;
 
 /// The version of [`Saved`]. An arrangement of another one isn't used.
@@ -159,6 +160,24 @@ struct Drag {
 
 /// The arrangement changed.
 pub struct Changed;
+
+impl Dock {
+    /// The panels as they were at the last end of the program, or as `start` says. They are remembered under `name` ([`crate::layout`]).
+    pub fn kept(name: &'static str, start: Vec<Start>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let key = format!("panels:{name}");
+        let dock = Self::new(start, layout::get(&key, cx).as_ref(), window, cx);
+        let weak = cx.weak_entity();
+        let read = weak.clone();
+        layout::keep(&key, Rc::new(move |cx| Some(read.upgrade()?.read(cx).save(cx))), cx);
+        cx.subscribe_self(|_, _: &Changed, cx| layout::changed(cx)).detach();
+        cx.on_release(move |dock, cx| {
+            let now = dock.save(cx);
+            layout::store(&key, now, cx);
+        })
+        .detach();
+        dock
+    }
+}
 
 /// The panels of one window.
 pub struct Dock {

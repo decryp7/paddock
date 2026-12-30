@@ -33,6 +33,7 @@ paddock-settings.workspace = true
 paddock-startup.workspace = true
 paddock-updater.workspace = true
 paddock-window.workspace = true
+paddock-workbench.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true

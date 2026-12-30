@@ -9,6 +9,7 @@ pub mod dialogs;
 pub mod dock;
 pub mod frame;
 pub mod instance;
+pub mod layout;
 pub mod menus;
 pub mod screens;
 pub mod settings;

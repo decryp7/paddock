@@ -5541,6 +5541,7 @@ dependencies = [
  "paddock-testkit",
  "paddock-updater",
  "paddock-window",
+ "paddock-workbench",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -5807,6 +5808,19 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "paddock-workbench"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "paddock-commands",
+ "paddock-dialogs",
+ "paddock-env",
+ "paddock-workspace-hack",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

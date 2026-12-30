@@ -8,6 +8,7 @@ mod app;
 mod dialogs;
 mod dock;
 mod frame;
+mod layout;
 mod menus;
 mod screens;
 mod settings;

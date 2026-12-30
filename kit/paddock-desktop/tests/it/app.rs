@@ -5,6 +5,7 @@ use paddock_desktop::app::lifecycle::PreviousRun;
 use paddock_desktop::app::{self, Open, Program, Spec};
 use paddock_desktop::frame::window_options;
 use paddock_desktop::instance::{Asked, InstanceError};
+use paddock_desktop::layout::{self, Sizes};
 use paddock_desktop::tray::{self, Memory, QUIT_ID, TrayView, item};
 use paddock_desktop::windows::{self, Showing};
 use paddock_env::{AppDirs, AppId, MapVars, Os};
@@ -118,6 +119,29 @@ fn a_second_start_at_login_changes_nothing(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(heard.borrow().is_empty());
     assert!(cx.windows().is_empty());
+}
+
+/// What the file holds may be the reason for the trouble.
+#[gpui::test]
+fn a_program_in_safe_mode_leaves_the_layout_alone(cx: &mut TestAppContext) {
+    for (args, keeps) in [(&[][..], true), (&["--safe-mode"][..], false)] {
+        let home = paddock_testkit::tempdir();
+        let program = begin(args, home.path()).unwrap().unwrap();
+        let config = program.dirs.config().to_owned();
+        let sizes = Sizes {
+            default: (600.0, 400.0),
+            min: (300.0, 200.0),
+        };
+        let (cx, _) = run_with(cx, program, move |cx| {
+            layout::start(cx);
+            Ok(Some(layout::show_window("main", sizes, cx, |_, cx| cx.new(|_| Content))))
+        });
+        let main = cx.read(|cx| windows::get("main", cx)).unwrap();
+        Page::new("main", main, &cx).resize(700.0, 500.0);
+        cx.update(windows::quit);
+        cx.run_until_parked();
+        assert_eq!(config.join("workbench-layout.json").exists(), keeps, "{args:?}");
+    }
 }
 
 #[test]
