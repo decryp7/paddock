@@ -5,6 +5,7 @@ use std::fmt;
 
 /// What a message says to the person: its title or its text. It may hold the name of a file, so the log can't take it: there is no `Display`,
 /// and `Debug` gives only its length. A log line about a message names its cause and its kind.
+/// [`super::window`] makes the cause from the title: no line may name that one.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Words(String);

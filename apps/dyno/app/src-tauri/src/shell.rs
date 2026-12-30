@@ -89,7 +89,7 @@ pub fn alarm_notice(alarm: &dyno_core::alarms::Alarm) -> paddock_health::notify:
         alarm.title.clone(),
         NoticeScope::App,
     );
-    notice.body = alarm.detail.clone();
+    notice.body = alarm.detail.clone().into();
     notice
 }
 
