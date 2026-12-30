@@ -96,8 +96,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Sen
 }
 
 /// Supported formats and the default ignore patterns.
-#[tauri::command]
-pub(crate) async fn config_diff_formats(state: CurrentWindow) -> CmdResult<DiffFormats> {
+pub async fn config_diff_formats(state: CurrentWindow) -> CmdResult<DiffFormats> {
     let parsers = parsers(&state).await?;
     Ok(DiffFormats {
         formats: parsers.formats(),
@@ -106,8 +105,7 @@ pub(crate) async fn config_diff_formats(state: CurrentWindow) -> CmdResult<DiffF
 }
 
 /// One page of the tree diff of two files.
-#[tauri::command]
-pub(crate) async fn diff_configs(
+pub async fn diff_configs(
     state: CurrentWindow,
     grants: WindowGrants,
     left_path: String,
@@ -135,8 +133,7 @@ pub(crate) async fn diff_configs(
 }
 
 /// Compares the configuration files of two folders (two snapshots of one machine).
-#[tauri::command]
-pub(crate) async fn diff_snapshots(
+pub async fn diff_snapshots(
     state: CurrentWindow,
     grants: WindowGrants,
     left_dir: String,
@@ -156,15 +153,14 @@ pub(crate) async fn diff_snapshots(
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DiffExported {
+pub struct DiffExported {
     path: String,
     rows: usize,
 }
 
 /// Writes the diff (filtered by the view's kinds and search) as CSV or HTML.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)] // the command's arguments are its wire contract
-pub(crate) async fn export_config_diff(
+pub async fn export_config_diff(
     state: CurrentWindow,
     grants: WindowGrants,
     op: crate::activity::OpId,
@@ -208,16 +204,17 @@ pub(crate) async fn export_config_diff(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::App;
     use crate::paths::{Access, GrantSource};
     use crate::test_support::{block, main_window, test_app, TempDir};
     use debrief_core::config::{ChangeKind, DiffView};
 
-    fn granted(app: &tauri::App<tauri::test::MockRuntime>) -> WindowGrants {
+    fn granted(app: &App) -> WindowGrants {
         WindowGrants::of(app.handle(), "main")
     }
 
     /// What the user chose in a dialog of the main window.
-    fn chose(app: &tauri::App<tauri::test::MockRuntime>, path: &Path, access: Access) {
+    fn chose(app: &App, path: &Path, access: Access) {
         crate::paths::grant(app.handle(), "main", path, access, GrantSource::Dialog).unwrap();
     }
 

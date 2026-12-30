@@ -67,7 +67,6 @@ fn a_plugin_is_stopped_before_it_is_removed() {
 /// Through the command, with a bundled plugin's process in the place of an installed one's.
 #[test]
 fn removing_a_plugin_ends_its_running_process() {
-    use tauri::Manager;
     let t = crate::test_support::TempDir::new("plugin-packages-remove");
     let id = "com.example.kv";
     std::fs::create_dir_all(t.0.join(id)).unwrap();
@@ -86,8 +85,7 @@ fn removing_a_plugin_ends_its_running_process() {
         loaded: [(id.to_string(), (record(id), Ok(process.clone())))].into(),
         ..Installed::none()
     });
-    let app = crate::test_support::mock_app(tauri::test::mock_builder());
-    app.manage(state);
+    let app = crate::test_support::test_app_with(None, |p| p.state = state);
     let remove = plugin_package_remove(app.state(), crate::activity::OpId(None), id.into());
     assert!(crate::test_support::block(remove).unwrap(), "it was installed");
     assert_eq!(process.status().pid, None, "it still runs from files that are gone");

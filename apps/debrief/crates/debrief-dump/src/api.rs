@@ -1,16 +1,10 @@
-//! The query DTOs the app returns to the UI (camelCase JSON). With the `ts` feature they derive ts-rs, and the
-//! app's `generated_types` test writes them to `app/src/app/core/generated/dumps.ts` (ADR 0016), so the wire
-//! contract has one definition.
+//! The query DTOs the app returns to the UI (camelCase JSON).
 //!
 //! Addresses are hex strings (`0x7ffa12340000`): JSON numbers lose 64-bit precision.
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(feature = "ts")]
-use ts_rs::TS;
-
 /// What an opened document is.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DocKind {
@@ -20,7 +14,6 @@ pub enum DocKind {
 }
 
 /// What a file is, from its first bytes (drag-and-drop routing).
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DumpSniffKind {
@@ -29,7 +22,6 @@ pub enum DumpSniffKind {
     Umdh,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DumpSniffResult {
@@ -38,7 +30,6 @@ pub struct DumpSniffResult {
 }
 
 /// An open document, as the documents list shows it.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DumpDocSummary {
@@ -49,7 +40,6 @@ pub struct DumpDocSummary {
     pub path: Option<String>,
     pub kind: DocKind,
     /// When the dump was written or the snapshot taken (Unix ms).
-    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub time_ms: Option<i64>,
     /// What the documents list shows in one line; the UI words it and formats the sizes.
     pub headline: DumpHeadline,
@@ -61,7 +51,6 @@ pub struct DumpDocSummary {
 
 /// A document's one-line headline as typed values: the UI turns it into words and formats sizes with the shared
 /// units rules, so no size or count travels as text.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum DumpHeadline {
@@ -70,20 +59,11 @@ pub enum DumpHeadline {
     /// A dump without an exception, with its thread count.
     NoException { threads: u32 },
     /// A UMDH snapshot: its allocation stacks and the bytes they hold.
-    UmdhSnapshot {
-        stacks: u32,
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
-        bytes: u64,
-    },
+    UmdhSnapshot { stacks: u32, bytes: u64 },
     /// A UMDH comparison: the growth (negative: shrink) across its allocation stacks.
-    UmdhDiff {
-        stacks: u32,
-        #[cfg_attr(feature = "ts", ts(type = "number"))]
-        delta_bytes: i64,
-    },
+    UmdhDiff { stacks: u32, delta_bytes: i64 },
 }
 
-#[cfg_attr(feature = "ts", derive(TS), ts(rename = "DumpSeverity"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Severity {
@@ -93,7 +73,6 @@ pub enum Severity {
 }
 
 /// The exception card of a crash dump.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExceptionCard {
@@ -114,7 +93,6 @@ pub struct ExceptionCard {
     pub fast_fail: Option<String>,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DumpOverview {
@@ -130,9 +108,7 @@ pub struct DumpOverview {
     pub process_name: Option<String>,
     pub process_path: Option<String>,
     pub pid: Option<u32>,
-    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub started_ms: Option<i64>,
-    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub uptime_s: Option<u64>,
     pub exception: Option<ExceptionCard>,
     pub threads: u32,
@@ -152,48 +128,34 @@ pub struct DumpOverview {
     pub notes: Vec<String>,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HandlesDto {
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub total: u64,
     pub by_type: Vec<HandleTypeDto>,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HandleTypeDto {
     pub name: String,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub count: u64,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryDto {
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub regions: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub committed: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub reserved: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub free: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub image: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub mapped: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub private: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub largest_free: u64,
 }
 
 /// What a thread is doing, from its top frames.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ThreadState {
@@ -207,7 +169,6 @@ pub enum ThreadState {
     Running,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadRow {
@@ -221,7 +182,6 @@ pub struct ThreadRow {
     pub user_frame: Option<String>,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadsRequest {
@@ -232,7 +192,6 @@ pub struct ThreadsRequest {
     pub filter: Option<String>,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadsPage {
@@ -241,7 +200,6 @@ pub struct ThreadsPage {
 }
 
 /// How a frame was found.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FrameTrust {
@@ -252,7 +210,6 @@ pub enum FrameTrust {
     Recorded,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FrameRow {
@@ -271,7 +228,6 @@ pub struct FrameRow {
     pub culprit: bool,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StackRequest {
@@ -279,7 +235,6 @@ pub struct StackRequest {
     pub thread_id: u32,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StackDto {
@@ -288,14 +243,12 @@ pub struct StackDto {
     pub truncated: bool,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModuleRow {
     pub name: String,
     pub path: String,
     pub base: String,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub size: u64,
     pub version: Option<String>,
     pub debug_file: Option<String>,
@@ -306,7 +259,6 @@ pub struct ModuleRow {
 
 /// What symbols a module has (ADR 0036): the UI shows each with its next step (enable symbol servers, add a
 /// folder, check the network).
-#[cfg_attr(feature = "ts", derive(TS), ts(rename = "DumpSymbolStatus"))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SymbolStatusDto {
@@ -351,7 +303,6 @@ impl From<&crate::model::SymbolStatus> for SymbolStatusDto {
 }
 
 /// How many modules a frame needed a name from have no symbols, by reason (the overview's hints).
-#[cfg_attr(feature = "ts", derive(TS), ts(rename = "DumpSymbolProblems"))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SymbolProblems {
@@ -366,7 +317,6 @@ pub struct SymbolProblems {
     pub no_identity: u32,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModulesRequest {
@@ -376,7 +326,6 @@ pub struct ModulesRequest {
     pub filter: Option<String>,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModulesPage {
@@ -385,7 +334,6 @@ pub struct ModulesPage {
 }
 
 /// What a finding is about.
-#[cfg_attr(feature = "ts", derive(TS), ts(rename = "DumpFindingKind"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FindingKind {
@@ -407,7 +355,6 @@ pub enum FindingKind {
 }
 
 /// Where the evidence of a finding is: a document, and in it a thread and frame or an allocation stack.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FindingEvidence {
@@ -421,7 +368,6 @@ pub struct FindingEvidence {
     pub threads: Vec<u32>,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DumpFinding {
@@ -433,7 +379,6 @@ pub struct DumpFinding {
 }
 
 /// Findings of one dump, or of a series of UMDH logs of one process (oldest first).
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DumpFindingsRequest {
@@ -441,7 +386,6 @@ pub struct DumpFindingsRequest {
 }
 
 /// How UMDH growth is grouped.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UmdhGroup {
@@ -451,7 +395,6 @@ pub enum UmdhGroup {
 }
 
 /// The growth from `base` (an older snapshot; none for a UMDH diff log or "everything alive") to `target`.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UmdhDiffRequest {
@@ -463,7 +406,6 @@ pub struct UmdhDiffRequest {
     pub filter: Option<String>,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UmdhRow {
@@ -472,33 +414,24 @@ pub struct UmdhRow {
     /// What the row is: the stack's culprit frame, the module or the function.
     pub label: String,
     pub module: Option<String>,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub delta_bytes: i64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub delta_count: i64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub bytes: u64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub count: u64,
     /// Stacks in the row (1 for stacks).
     pub stacks: u32,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UmdhDiffPage {
     pub rows: Vec<UmdhRow>,
     pub total: u32,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub delta_bytes: i64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub delta_count: i64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub bytes: u64,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UmdhStackRequest {
@@ -507,23 +440,18 @@ pub struct UmdhStackRequest {
     pub key: String,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UmdhStackDto {
     pub key: String,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub delta_bytes: i64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub delta_count: i64,
     /// Back trace ids (UMDH's), in the newer log.
-    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
     pub ids: Vec<u64>,
     pub frames: Vec<FrameRow>,
 }
 
 /// The children of `path` (frame keys from the outermost caller) in the top-down tree of growing stacks.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UmdhTreeRequest {
@@ -533,29 +461,24 @@ pub struct UmdhTreeRequest {
     pub limit: u32,
 }
 
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UmdhTreeNode {
     pub key: String,
     pub label: String,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub delta_bytes: i64,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub delta_count: i64,
     pub has_children: bool,
     pub framework: bool,
 }
 
 /// A document on the log timeline: a marker at the dump's (or snapshot's) time.
-#[cfg_attr(feature = "ts", derive(TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DumpMarker {
     pub id: u32,
     pub name: String,
     pub kind: DocKind,
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub time_ms: i64,
     pub headline: DumpHeadline,
     pub severity: Severity,

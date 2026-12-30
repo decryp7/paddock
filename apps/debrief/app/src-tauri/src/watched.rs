@@ -4,6 +4,7 @@
 //! `debrief_core::watch::WatchState`'s, unchanged; this module owns the folder list, the polling thread and the
 //! commands. The list is kept in the window and saved with the project by the UI.
 
+use crate::app::App;
 use crate::background::{BackgroundTasks, TaskKind, TaskSpec};
 use crate::engine::with_store;
 use crate::jobs::{JobKind, JobSpec};
@@ -19,7 +20,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Runtime};
 
 /// Event telling a window that watched folders imported something (the UI refreshes its summary).
 pub(crate) const IMPORTED_EVENT: &str = "debrief://watched-imported";
@@ -31,7 +31,7 @@ const POLL: Duration = Duration::from_secs(5);
 /// A watched folder as the UI sees it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct WatchedFolderInfo {
+pub struct WatchedFolderInfo {
     pub path: String,
     pub enabled: bool,
     /// Files imported since the folder was added.
@@ -131,14 +131,13 @@ fn task_id(label: &str) -> String {
 }
 
 /// Starts the poller when a folder is enabled and none runs; stops it when none is.
-fn sync_poller<R: Runtime>(app: &AppHandle<R>, win: &CurrentWindow) {
+fn sync_poller(app: &App, win: &CurrentWindow) {
     let slot = &win.watched;
     let label = win.label().to_string();
     if !slot.any_enabled() {
         slot.stop();
-        if let Some(tasks) = tauri::Manager::try_state::<BackgroundTasks>(app) {
-            tasks.remove(&task_id(&label));
-        }
+        let tasks = app.state::<BackgroundTasks>();
+        tasks.remove(&task_id(&label));
         return;
     }
     let mut running = crate::sync::lock(&slot.running);
@@ -148,22 +147,21 @@ fn sync_poller<R: Runtime>(app: &AppHandle<R>, win: &CurrentWindow) {
     let stop = Arc::new(AtomicBool::new(false));
     *running = Some(stop.clone());
     drop(running);
-    if let Some(tasks) = tauri::Manager::try_state::<BackgroundTasks>(app) {
-        let flag = stop.clone();
-        let _ = tasks.register(
-            TaskSpec {
-                id: task_id(&label),
-                label: "Watching folders for new files".into(),
-                kind: TaskKind::Other,
-                window: Some(label.clone()),
-            },
-            Some(Arc::new(move || {
-                flag.store(true, Ordering::Relaxed);
-                Ok(())
-            })),
-        );
-    }
-    request_notification_permission(app);
+    let tasks = app.state::<BackgroundTasks>();
+    let flag = stop.clone();
+    let _ = tasks.register(
+        TaskSpec {
+            id: task_id(&label),
+            label: "Watching folders for new files".into(),
+            kind: TaskKind::Other,
+            window: Some(label.clone()),
+        },
+        Some(Arc::new(move || {
+            flag.store(true, Ordering::Relaxed);
+            Ok(())
+        })),
+    );
+    app.desk().ask_to_notify();
     let app = app.clone();
     let spawned = std::thread::Builder::new()
         .name("debrief-watch-folders".into())
@@ -173,27 +171,8 @@ fn sync_poller<R: Runtime>(app: &AppHandle<R>, win: &CurrentWindow) {
     }
 }
 
-/// Asks the OS once for permission to show notifications, so a known issue found while the window is in the
-/// background can reach the user (a refusal only means the notification centre is used).
-#[cfg(not(test))]
-fn request_notification_permission<R: Runtime>(app: &AppHandle<R>) {
-    use tauri_plugin_notification::{NotificationExt, PermissionState};
-    let n = app.notification();
-    if matches!(
-        n.permission_state(),
-        Ok(PermissionState::Prompt) | Ok(PermissionState::PromptWithRationale)
-    ) {
-        if let Err(e) = n.request_permission() {
-            log::warn!("notification permission was not requested: {e}");
-        }
-    }
-}
-
-#[cfg(test)]
-fn request_notification_permission<R: Runtime>(_app: &AppHandle<R>) {}
-
 /// The poller: every [`POLL`], scan each enabled folder, import what settled, announce new known issues.
-fn poll<R: Runtime>(app: AppHandle<R>, label: String, stop: Arc<AtomicBool>) {
+fn poll(app: App, label: String, stop: Arc<AtomicBool>) {
     let started = Instant::now();
     let mut states: HashMap<PathBuf, WatchState> = HashMap::new();
     while !stop.load(Ordering::Relaxed) {
@@ -212,13 +191,12 @@ fn poll<R: Runtime>(app: AppHandle<R>, label: String, stop: Arc<AtomicBool>) {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    if let Some(tasks) = tauri::Manager::try_state::<BackgroundTasks>(&app) {
-        tasks.remove(&task_id(&label));
-    }
+    let tasks = app.state::<BackgroundTasks>();
+    tasks.remove(&task_id(&label));
 }
 
 /// One scan of one folder.
-fn step<R: Runtime>(app: &AppHandle<R>, win: &CurrentWindow, dir: &Path, state: &mut WatchState, now: u64) {
+fn step(app: &App, win: &CurrentWindow, dir: &Path, state: &mut WatchState, now: u64) {
     let compiled = win.host.compiled();
     let (scan, _cut) = scan_folder(dir, &|rel: &Path| compiled.include.is_match(rel) && !compiled.exclude.is_match(rel));
     let ready = state.observe(&scan, now);
@@ -295,13 +273,7 @@ static BATCHES: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
 /// Imports `files` of the watched folder `dir` as ONE import job of the window (opening them, or refreshing them
 /// when they changed). The job shows the files' progress and has Cancel like any import. Returns the files that were
 /// not recognised with the reason (the rest were imported).
-fn import_batch<R: Runtime>(
-    app: &AppHandle<R>,
-    win: &CurrentWindow,
-    dir: &Path,
-    files: &[PathBuf],
-    refresh: bool,
-) -> CmdResult<Vec<(PathBuf, String)>> {
+fn import_batch(app: &App, win: &CurrentWindow, dir: &Path, files: &[PathBuf], refresh: bool) -> CmdResult<Vec<(PathBuf, String)>> {
     #[cfg(test)]
     BATCHES
         .lock()
@@ -333,7 +305,7 @@ pub(crate) fn batch_title(dir: &Path, files: &[PathBuf]) -> String {
 }
 
 /// Tells the user about known issues in the data that were not announced before (or grew).
-fn announce_known_issues<R: Runtime>(app: &AppHandle<R>, win: &CurrentWindow, dir: &Path, state: &mut WatchState) {
+fn announce_known_issues(app: &App, win: &CurrentWindow, dir: &Path, state: &mut WatchState) {
     let texts = crate::investigate::knowledge_texts(app, win.arc());
     if texts.is_empty() {
         return;
@@ -357,18 +329,12 @@ fn announce_known_issues<R: Runtime>(app: &AppHandle<R>, win: &CurrentWindow, di
 }
 
 /// The calling window's watched folders.
-#[tauri::command]
-pub(crate) async fn watched_folders(state: CurrentWindow) -> CmdResult<Vec<WatchedFolderInfo>> {
+pub async fn watched_folders(state: CurrentWindow) -> CmdResult<Vec<WatchedFolderInfo>> {
     Ok(state.watched.infos())
 }
 
 /// Starts watching a folder the user chose.
-#[tauri::command]
-pub(crate) async fn add_watched_folder<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    path: String,
-) -> CmdResult<Vec<WatchedFolderInfo>> {
+pub async fn add_watched_folder(app: App, state: CurrentWindow, path: String) -> CmdResult<Vec<WatchedFolderInfo>> {
     let granted = crate::workspace_commands::open_request(&app, state.label(), vec![path])?;
     let Some(dir) = granted.into_iter().next() else {
         return Err(CmdError::invalid("no folder given"));
@@ -382,25 +348,14 @@ pub(crate) async fn add_watched_folder<R: Runtime>(
 }
 
 /// Stops watching a folder (what it imported stays).
-#[tauri::command]
-pub(crate) async fn remove_watched_folder<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    path: String,
-) -> CmdResult<Vec<WatchedFolderInfo>> {
+pub async fn remove_watched_folder(app: App, state: CurrentWindow, path: String) -> CmdResult<Vec<WatchedFolderInfo>> {
     state.watched.remove(Path::new(&path));
     sync_poller(&app, &state);
     Ok(state.watched.infos())
 }
 
 /// Pauses or resumes watching a folder.
-#[tauri::command]
-pub(crate) async fn set_watched_folder_enabled<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    path: String,
-    enabled: bool,
-) -> CmdResult<Vec<WatchedFolderInfo>> {
+pub async fn set_watched_folder_enabled(app: App, state: CurrentWindow, path: String, enabled: bool) -> CmdResult<Vec<WatchedFolderInfo>> {
     state.watched.set_enabled(Path::new(&path), enabled);
     sync_poller(&app, &state);
     Ok(state.watched.infos())

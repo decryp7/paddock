@@ -3,8 +3,8 @@
 //! was generated from it and is read here. Neither changes until the web part goes (roadmap 1706).
 //!
 //! This module has no Debrief dependency and is written to move to the shared `paddock-dialogs` crate unchanged: it
-//! parses a contract file, validates it once (parse, don't validate) and answers "may dialog X call command Y?". The
-//! guard in `commands.rs` asks it for every call from a dialog window.
+//! parses a contract file, validates it once (parse, don't validate) and answers "may dialog X call command Y?". Nobody
+//! asks that now: the GPUI version calls functions, not commands.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;

@@ -3,31 +3,21 @@
 //! Stop actions, capture a diagnostic screenshot, quit. The tooltip shows how
 //! many background tasks run.
 //!
-//! The menu is a pure model ([`menu_model`]) turned into a Tauri menu, and is
-//! rebuilt only when that model changes. Without a tray (e.g. Linux without an
+//! The menu is a pure model ([`menu_model`]); whoever shows it rebuilds it only
+//! when that model changes. Without a tray (e.g. Linux without an
 //! app indicator) Debrief degrades: closing the last window quits.
 //!
 //! Recent projects come from [`crate::recent`]. Event: `debrief://capture` (to the target window).
 
+use crate::app::App;
 use crate::background::{BackgroundTasks, TaskInfo};
 use crate::window_manager::{list, open_new, quit, reveal, target, WindowInfo};
 use crate::windows::emit_to_window;
 use crate::CmdResult;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
-use tauri::{AppHandle, Manager, Runtime};
 
-const TRAY_ID: &str = "debrief";
 /// Event asking a window to capture a diagnostic screenshot.
 pub const CAPTURE_EVENT: &str = "debrief://capture";
 const MAX_TEXT: usize = 80;
-
-/// Managed state: whether the tray exists, and the last menu shown.
-#[derive(Default)]
-pub struct TrayState {
-    available: AtomicBool,
-    shown: Mutex<Option<(Vec<MenuEntry>, String)>>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuEntry {
@@ -149,139 +139,16 @@ pub fn tooltip(running: usize) -> String {
     }
 }
 
-/// Whether a tray icon exists (closing the last window may keep Debrief running in it).
-pub fn available<R: Runtime>(app: &AppHandle<R>) -> bool {
-    app.try_state::<TrayState>().is_some_and(|t| t.available.load(Ordering::SeqCst))
-}
-
-#[cfg(test)]
-pub fn set_available<R: Runtime>(app: &AppHandle<R>, on: bool) {
-    if let Some(t) = app.try_state::<TrayState>() {
-        t.available.store(on, Ordering::SeqCst);
-    }
-}
-
-/// Creates the tray icon. A failure (no tray on this desktop) is logged and Debrief runs without one.
-pub fn create<R: Runtime>(app: &AppHandle<R>) {
-    // Without a taskbar (a service session, a CI runner) the tray calls would have nowhere to go.
-    if !host_available() {
-        log::info!("No taskbar to hold a tray icon; Debrief runs without one");
-        return;
-    }
-    if let Err(e) = build(app) {
-        log::warn!("no system tray icon: {e}");
-        return;
-    }
-    if let Some(t) = app.try_state::<TrayState>() {
-        t.available.store(true, Ordering::SeqCst);
-    }
-    refresh(app);
-}
-
-/// Whether the desktop has somewhere to show a tray icon: on Windows the taskbar's window exists (it does
-/// not in session 0 or without Explorer); on Linux GTK is initialised (the tray menu is a GTK menu, and GTK
-/// panics instead of returning an error when it is not: a display alone is not enough, the event loop
-/// initialises GTK, which the test harness's mock runtime never does). Elsewhere, and in Windows tests (the
-/// mock runtime has its own tray), the platform reports failures itself.
-fn host_available() -> bool {
-    #[cfg(all(windows, not(test)))]
-    {
-        use windows::core::w;
-        use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
-        // SAFETY: a plain lookup with constant, NUL-terminated class names; nothing is retained.
-        unsafe { FindWindowW(w!("Shell_TrayWnd"), windows::core::PCWSTR::null()) }.is_ok_and(|h| !h.is_invalid())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        gtk::is_initialized()
-    }
-    #[cfg(not(any(all(windows, not(test)), target_os = "linux")))]
-    {
-        true
-    }
-}
-
-fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    use tauri::tray::TrayIconBuilder;
-    let builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip(tooltip(0))
-        .menu(&to_menu(app, &menu_model(&[], &[], &[]))?)
-        .show_menu_on_left_click(true)
-        .on_menu_event(|app, event| {
-            if let Some(action) = parse_action(event.id().as_ref()) {
-                handle(app, action);
-            }
-        });
-    // A template image follows the macOS menu bar's light/dark appearance.
-    #[cfg(target_os = "macos")]
-    let builder = builder
-        .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))?)
-        .icon_as_template(true);
-    #[cfg(not(target_os = "macos"))]
-    let builder = match app.default_window_icon() {
-        Some(icon) => builder.icon(icon.clone()),
-        None => builder,
-    };
-    builder.build(app)?;
-    Ok(())
-}
-
-fn to_menu<R: Runtime>(app: &AppHandle<R>, model: &[MenuEntry]) -> tauri::Result<tauri::menu::Menu<R>> {
-    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-    let menu = Menu::new(app)?;
-    for entry in model {
-        match entry {
-            MenuEntry::Item { id, text, enabled } => menu.append(&MenuItem::with_id(app, id, text, *enabled, None::<&str>)?)?,
-            MenuEntry::Separator => menu.append(&PredefinedMenuItem::separator(app)?)?,
-            MenuEntry::Submenu { text, items } => {
-                let sub = Submenu::new(app, text, true)?;
-                for i in items {
-                    if let MenuEntry::Item { id, text, enabled } = i {
-                        sub.append(&MenuItem::with_id(app, id, text, *enabled, None::<&str>)?)?;
-                    }
-                }
-                menu.append(&sub)?;
-            }
-        }
-    }
-    Ok(menu)
-}
-
-/// Rebuilds the menu and tooltip when what they show changed, on the main thread soon (coalesced, never
-/// waited for: see [`crate::ui_dispatch`]). Never fails; callable from any thread.
-pub fn refresh<R: Runtime>(app: &AppHandle<R>) {
-    crate::ui_dispatch::post(app, crate::ui_dispatch::Slot::Tray, refresh_now);
-}
-
-/// [`refresh`] on the calling thread (the main thread: tray and window getters wait for it).
-fn refresh_now<R: Runtime>(app: &AppHandle<R>) {
-    let Some(state) = app.try_state::<TrayState>() else { return };
-    if !state.available.load(Ordering::SeqCst) {
-        return;
-    }
-    let tasks = app.try_state::<BackgroundTasks>().map(|t| t.list()).unwrap_or_default();
+/// What the tray shows now: its menu and its tooltip. Renew it on [`crate::window_manager::WINDOWS_EVENT`],
+/// [`crate::background::TASKS_EVENT`] and [`crate::recent::RECENT_EVENT`].
+pub fn shows(app: &App) -> (Vec<MenuEntry>, String) {
+    let tasks = app.state::<BackgroundTasks>().list();
     let recents = crate::recent::recents(app).list().projects;
-    let model = menu_model(&list(app), &recents, &tasks);
-    let tip = tooltip(tasks.len());
-    {
-        let mut shown = crate::sync::lock(&state.shown);
-        if shown.as_ref().is_some_and(|(m, t)| *m == model && *t == tip) {
-            return;
-        }
-        *shown = Some((model.clone(), tip.clone()));
-    }
-    let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
-    let _ = tray.set_tooltip(Some(&tip));
-    match to_menu(app, &model) {
-        Ok(menu) => {
-            let _ = tray.set_menu(Some(menu));
-        }
-        Err(e) => log::warn!("could not update the tray menu: {e}"),
-    }
+    (menu_model(&list(app), &recents, &tasks), tooltip(tasks.len()))
 }
 
 /// Runs a tray action.
-pub fn handle<R: Runtime>(app: &AppHandle<R>, action: TrayAction) {
+pub fn handle(app: &App, action: TrayAction) {
     let result: CmdResult<()> = match action {
         TrayAction::ShowWindow(label) => reveal(app, &label),
         TrayAction::NewWindow => open_new(app, Vec::new())
@@ -301,10 +168,9 @@ pub fn handle<R: Runtime>(app: &AppHandle<R>, action: TrayAction) {
             let handle = app.clone();
             // Stopping may block briefly (joins a worker, runs logman): off the UI thread.
             crate::runtime::spawn_blocking(move || {
-                if let Some(tasks) = handle.try_state::<BackgroundTasks>() {
-                    if let Err(e) = tasks.stop(&id) {
-                        log::warn!("could not stop background work: {e:#}");
-                    }
+                let tasks = handle.state::<BackgroundTasks>();
+                if let Err(e) = tasks.stop(&id) {
+                    log::warn!("could not stop background work: {e:#}");
                 }
             });
             Ok(())
@@ -333,7 +199,6 @@ mod tests {
     use crate::background::TaskKind;
     use crate::recent::RecentProject;
     use crate::test_support::{test_app, window};
-    use tauri::Listener;
 
     fn win(label: &str, title: &str) -> WindowInfo {
         WindowInfo {
@@ -427,18 +292,6 @@ mod tests {
         assert_eq!(tooltip(3), "Debrief \u{2014} 3 background tasks running");
     }
 
-    /// Linux: without GTK initialised (the mock runtime never does, whatever the display) there is no tray, and
-    /// creating one degrades instead of panicking in GTK.
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn without_gtk_there_is_no_tray_and_asking_for_one_does_not_panic() {
-        let app = test_app(None);
-        assert!(!gtk::is_initialized(), "the test harness never initialises GTK");
-        create(app.handle());
-        assert!(!available(app.handle()));
-        refresh_now(app.handle());
-    }
-
     #[test]
     fn recents_are_listed_and_actions_run() {
         let app = test_app(None);
@@ -459,18 +312,16 @@ mod tests {
         handle(&h, TrayAction::Capture);
         assert_eq!(*captured.lock().unwrap(), 1);
         handle(&h, TrayAction::NewWindow);
-        assert!(app.get_webview_window("w-2").is_some());
+        assert_eq!(list(&h).len(), 2);
         handle(&h, TrayAction::ShowWindow("w-2".into()));
         handle(&h, TrayAction::Recent(99));
         // A listed project that does not exist opens nothing.
         handle(&h, TrayAction::Recent(0));
         handle(&h, TrayAction::Stop("nothing".into()));
-        // Without a tray, refresh is a no-op; with one (mock), the model is remembered.
-        assert!(!available(&h));
-        refresh(&h);
-        set_available(&h, true);
-        refresh(&h);
-        assert!(app.state::<TrayState>().shown.lock().unwrap().is_some());
-        refresh(&h);
+        // What it shows is made from the app as it is now.
+        let (menu, tip) = shows(&h);
+        assert_eq!(ids(&menu)[..3], ["window:main", "window:w-2", "-"]);
+        assert!(ids(&menu).contains(&"recent:2".to_string()), "{menu:?}");
+        assert_eq!(tip, "Debrief");
     }
 }

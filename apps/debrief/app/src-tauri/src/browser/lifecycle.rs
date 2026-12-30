@@ -10,7 +10,7 @@
 //!
 //! Whatever ends a browser (Debrief, or the user closing its window or quitting it) moves it to `gone`: its process is
 //! ended, its throwaway profile removed and its "kept open" mark dropped, so the next research starts a fresh browser.
-//! Nothing here depends on Tauri; the phase is reported to the window (`lifecycle` events) and can be read for health.
+//! Nothing here depends on the app; the phase is reported to the window (`lifecycle` events) and can be read for health.
 
 use serde::Serialize;
 

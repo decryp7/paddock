@@ -3,16 +3,15 @@
 use super::knowledge_texts;
 use crate::ai::commands::core;
 use crate::ai::error::AiResult;
+use crate::app::App;
 use crate::engine::with_store;
 use crate::windows::CurrentWindow;
 use crate::CmdResult;
 use debrief_ai::StoreAccess;
 use debrief_core::known_issues::{match_known_issues, IssueMatch, IssueReport, KnowledgeText};
-use tauri::{AppHandle, Runtime};
 
 /// Matches the known issues declared in the enabled knowledge files against the open data (no AI).
-#[tauri::command]
-pub async fn known_issues_match<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> CmdResult<IssueReport> {
+pub async fn known_issues_match(app: App, win: CurrentWindow) -> CmdResult<IssueReport> {
     let texts = knowledge_texts(&app, win.arc());
     with_store(&win, move |s| {
         let files: Vec<KnowledgeText<'_>> = texts.iter().map(|(name, text)| KnowledgeText { name, text }).collect();
@@ -46,8 +45,7 @@ fn problems_digest(store: &dyn debrief_core::ports::Store) -> String {
 
 /// The AI's suggestions of which knowledge notes describe the problems in the data. Each is verified by the engine
 /// (the fix is quoted from a note, the query is valid and selects events); without a model this says so.
-#[tauri::command]
-pub async fn known_issues_suggest<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> AiResult<Vec<IssueMatch>> {
+pub async fn known_issues_suggest(app: App, win: CurrentWindow) -> AiResult<Vec<IssueMatch>> {
     let ai = core(&app)?;
     ai.availability()?;
     let texts = knowledge_texts(&app, win.arc());

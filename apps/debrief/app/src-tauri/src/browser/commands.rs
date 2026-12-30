@@ -4,27 +4,23 @@
 use super::approvals::{Approvals, DecisionDto};
 use super::hub::BrowserHub;
 use super::{emit, BrowserEvent, BrowserState, ChatStatusDto, SourceInfo};
+use crate::app::App;
 use crate::windows::CurrentWindow;
 use crate::{err, CmdResult};
 use debrief_ai::browser::draft::without_flagged;
 use debrief_ai::browser::{check_store_query, query::search_for_event, PageReader, QuerySource, SearchEngine, WebUrl};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, Runtime};
 
 const MAX_INPUT_CHARS: usize = 2048;
 const MAX_ID_CHARS: usize = 64;
 
-fn hub<R: Runtime>(app: &AppHandle<R>) -> CmdResult<Arc<BrowserHub>> {
-    app.try_state::<BrowserState>()
-        .map(|s| s.0.clone())
-        .ok_or_else(|| "the browser is not available in this build of Debrief".into())
+fn hub(app: &App) -> CmdResult<Arc<BrowserHub>> {
+    Ok(app.state::<BrowserState>().0.clone())
 }
 
-fn approvals<R: Runtime>(app: &AppHandle<R>) -> CmdResult<Arc<Approvals>> {
-    app.try_state::<Arc<Approvals>>()
-        .map(|s| s.inner().clone())
-        .ok_or_else(|| "the browser is not available in this build of Debrief".into())
+fn approvals(app: &App) -> CmdResult<Arc<Approvals>> {
+    Ok(app.state::<Arc<Approvals>>().clone())
 }
 
 /// A chat of the calling window (its id as the UI sent it, checked).
@@ -60,8 +56,7 @@ pub enum OpenTarget {
 }
 
 /// Opens the address or the search in the user's default browser (ADR 0043): links never load inside Debrief.
-#[tauri::command]
-pub async fn browser_open<R: Runtime>(app: AppHandle<R>, _win: CurrentWindow, target: OpenTarget) -> CmdResult<String> {
+pub async fn browser_open(app: App, _win: CurrentWindow, target: OpenTarget) -> CmdResult<String> {
     let hub = hub(&app)?;
     let search = hub.settings().search;
     let url = match target {
@@ -89,8 +84,7 @@ pub struct EventQueryDto {
 /// What the model is asked when it drafts the search for "Search the web for this error".
 const SEARCH_QUESTION: &str = "Find web pages that explain this error and how to fix it.";
 
-#[tauri::command]
-pub async fn browser_event_query<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, record_id: u32) -> CmdResult<EventQueryDto> {
+pub async fn browser_event_query(app: App, win: CurrentWindow, record_id: u32) -> CmdResult<EventQueryDto> {
     let w = win.arc().clone();
     blocking(move || {
         let engine = || {
@@ -122,7 +116,7 @@ pub async fn browser_event_query<R: Runtime>(app: AppHandle<R>, win: CurrentWind
     .await
 }
 
-fn sources_event<R: Runtime>(app: &AppHandle<R>, owner: &str, chat: &str, hub: &BrowserHub) -> Vec<SourceInfo> {
+fn sources_event(app: &App, owner: &str, chat: &str, hub: &BrowserHub) -> Vec<SourceInfo> {
     let sources: Vec<SourceInfo> = hub.attachments(owner, chat).iter().map(SourceInfo::from).collect();
     emit(
         app,
@@ -136,8 +130,7 @@ fn sources_event<R: Runtime>(app: &AppHandle<R>, owner: &str, chat: &str, hub: &
 }
 
 /// "Add page to AI context": captures the visible page (redacted, capped) for the chat's next question.
-#[tauri::command]
-pub async fn browser_capture<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, session_id: String) -> CmdResult<Vec<SourceInfo>> {
+pub async fn browser_capture(app: App, win: CurrentWindow, session_id: String) -> CmdResult<Vec<SourceInfo>> {
     let chat = chat_of(&win, &session_id)?;
     let hub = hub(&app)?;
     let owner = win.label().to_string();
@@ -151,14 +144,12 @@ pub async fn browser_capture<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, 
     Ok(sources_event(&app, &owner, &chat, &hub))
 }
 
-#[tauri::command]
-pub async fn browser_sources<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, session_id: String) -> CmdResult<Vec<SourceInfo>> {
+pub async fn browser_sources(app: App, win: CurrentWindow, session_id: String) -> CmdResult<Vec<SourceInfo>> {
     let chat = chat_of(&win, &session_id)?;
     Ok(hub(&app)?.attachments(win.label(), &chat).iter().map(SourceInfo::from).collect())
 }
 
-#[tauri::command]
-pub async fn browser_discard_sources<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, session_id: String) -> CmdResult<Vec<SourceInfo>> {
+pub async fn browser_discard_sources(app: App, win: CurrentWindow, session_id: String) -> CmdResult<Vec<SourceInfo>> {
     let chat = chat_of(&win, &session_id)?;
     let hub = hub(&app)?;
     hub.discard_attachments(win.label(), &chat);
@@ -173,27 +164,20 @@ pub fn chat_status(owner: &str, chat: &str, hub: &BrowserHub) -> ChatStatusDto {
     }
 }
 
-fn status_changed<R: Runtime>(app: &AppHandle<R>, owner: &str, chat: &str, hub: &BrowserHub) -> ChatStatusDto {
+fn status_changed(app: &App, owner: &str, chat: &str, hub: &BrowserHub) -> ChatStatusDto {
     let s = chat_status(owner, chat, hub);
     emit(app, owner, BrowserEvent::ChatStatus(s.clone()));
     s
 }
 
-#[tauri::command]
-pub async fn browser_chat_status<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, session_id: String) -> CmdResult<ChatStatusDto> {
+pub async fn browser_chat_status(app: App, win: CurrentWindow, session_id: String) -> CmdResult<ChatStatusDto> {
     let chat = chat_of(&win, &session_id)?;
     let hub = hub(&app)?;
     Ok(chat_status(win.label(), &chat, &hub))
 }
 
 /// "Let AI read the browser" for one chat (off by default; ends with the chat).
-#[tauri::command]
-pub async fn browser_set_read_along<R: Runtime>(
-    app: AppHandle<R>,
-    win: CurrentWindow,
-    session_id: String,
-    on: bool,
-) -> CmdResult<ChatStatusDto> {
+pub async fn browser_set_read_along(app: App, win: CurrentWindow, session_id: String, on: bool) -> CmdResult<ChatStatusDto> {
     let chat = chat_of(&win, &session_id)?;
     let hub = hub(&app)?;
     hub.chat(win.label(), &chat).set_read_along(on);
@@ -206,13 +190,7 @@ pub async fn browser_set_read_along<R: Runtime>(
 }
 
 /// Agent mode for one chat (off by default; ends with the chat). Turning it on starts a new task.
-#[tauri::command]
-pub async fn browser_set_agent<R: Runtime>(
-    app: AppHandle<R>,
-    win: CurrentWindow,
-    session_id: String,
-    on: bool,
-) -> CmdResult<ChatStatusDto> {
+pub async fn browser_set_agent(app: App, win: CurrentWindow, session_id: String, on: bool) -> CmdResult<ChatStatusDto> {
     let chat = chat_of(&win, &session_id)?;
     let hub = hub(&app)?;
     let c = hub.chat(win.label(), &chat);
@@ -233,8 +211,7 @@ pub async fn browser_set_agent<R: Runtime>(
 
 /// Stop: agent mode ends at once, a waiting approval is denied and a page load is stopped. The user has
 /// the browser to themselves again.
-#[tauri::command]
-pub async fn browser_agent_stop<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, session_id: String) -> CmdResult<ChatStatusDto> {
+pub async fn browser_agent_stop(app: App, win: CurrentWindow, session_id: String) -> CmdResult<ChatStatusDto> {
     let chat = chat_of(&win, &session_id)?;
     let hub = hub(&app)?;
     hub.chat(win.label(), &chat).stop();
@@ -248,8 +225,7 @@ pub async fn browser_agent_stop<R: Runtime>(app: AppHandle<R>, win: CurrentWindo
 }
 
 /// "Continue" after the step cap: another batch of steps for the same task.
-#[tauri::command]
-pub async fn browser_agent_continue<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, session_id: String) -> CmdResult<ChatStatusDto> {
+pub async fn browser_agent_continue(app: App, win: CurrentWindow, session_id: String) -> CmdResult<ChatStatusDto> {
     let chat = chat_of(&win, &session_id)?;
     let hub = hub(&app)?;
     let c = hub.chat(win.label(), &chat);
@@ -261,9 +237,8 @@ pub async fn browser_agent_continue<R: Runtime>(app: AppHandle<R>, win: CurrentW
 }
 
 /// The user's answer on an approval card.
-#[tauri::command]
-pub async fn browser_agent_respond<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn browser_agent_respond(
+    app: App,
     win: CurrentWindow,
     session_id: String,
     request_id: u64,
@@ -275,8 +250,7 @@ pub async fn browser_agent_respond<R: Runtime>(
 
 /// "Open and let AI read it" on a suggested link: opens it, waits for the page, adds it to the chat as an
 /// untrusted source and lets the chat go on with it at once (a new turn). Returns that turn's job.
-#[tauri::command]
-pub async fn browser_open_and_read<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, session_id: String, url: String) -> CmdResult<u64> {
+pub async fn browser_open_and_read(app: App, win: CurrentWindow, session_id: String, url: String) -> CmdResult<u64> {
     let chat = chat_of(&win, &session_id)?;
     let u = WebUrl::parse(&url).map_err(err)?;
     let h = hub(&app)?;
@@ -310,8 +284,7 @@ pub async fn browser_open_and_read<R: Runtime>(app: AppHandle<R>, win: CurrentWi
 }
 
 /// Opens a link a chat suggested in the user's default browser. Only links that chat suggested are opened.
-#[tauri::command]
-pub async fn browser_open_suggested<R: Runtime>(app: AppHandle<R>, win: CurrentWindow, session_id: String, url: String) -> CmdResult<()> {
+pub async fn browser_open_suggested(app: App, win: CurrentWindow, session_id: String, url: String) -> CmdResult<()> {
     let chat = chat_of(&win, &session_id)?;
     let u = WebUrl::parse(&url).map_err(err)?;
     if !hub(&app)?.was_suggested(win.label(), &chat, u.as_str()) {
@@ -324,8 +297,7 @@ pub async fn browser_open_suggested<R: Runtime>(app: AppHandle<R>, win: CurrentW
 
 /// Stop (the status chip): every AI hold on the window's browser ends, waiting approvals are denied and the browser
 /// process is ended at once. Returns whether a browser was running.
-#[tauri::command]
-pub async fn browser_stop<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> CmdResult<bool> {
+pub async fn browser_stop(app: App, win: CurrentWindow) -> CmdResult<bool> {
     let hub = hub(&app)?;
     hub.stop_all(win.label());
     for chat in win.ai.chats.list() {
@@ -339,8 +311,7 @@ pub async fn browser_stop<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> 
 
 /// Closes the window's research browser (the user's Close after research left it open): gracefully, then by force, and
 /// its throwaway profile is removed. Returns whether a browser was open.
-#[tauri::command]
-pub async fn research_browser_close<R: Runtime>(app: AppHandle<R>, win: CurrentWindow) -> CmdResult<bool> {
+pub async fn research_browser_close(app: App, win: CurrentWindow) -> CmdResult<bool> {
     let owner = win.label().to_string();
     let renderers = super::renderers(&app);
     let closed = blocking(move || Ok(renderers.is_some_and(|r| r.close(&owner)))).await?;
@@ -350,31 +321,21 @@ pub async fn research_browser_close<R: Runtime>(app: AppHandle<R>, win: CurrentW
 
 /// The kept research profile (Settings ▸ Web browser): on or off, its size and limit, whether a browser uses it, and
 /// why it was not used last time. Counting its size runs off the IPC thread.
-#[tauri::command]
-pub async fn browser_research_profile_status<R: Runtime>(
-    app: AppHandle<R>,
-    _win: CurrentWindow,
-) -> CmdResult<super::sessions::ProfileStatus> {
+pub async fn browser_research_profile_status(app: App, _win: CurrentWindow) -> CmdResult<super::sessions::ProfileStatus> {
     let renderers = super::renderers(&app).ok_or("the browser is not available")?;
     blocking(move || Ok(renderers.kept_profile_status())).await
 }
 
 /// Clears the kept research profile (cookies, consent, the research pages' history). Refused while a research runs or
 /// a browser uses the profile, with the reason and what to do.
-#[tauri::command]
-pub async fn browser_research_profile_clear<R: Runtime>(
-    app: AppHandle<R>,
-    _win: CurrentWindow,
-) -> CmdResult<super::sessions::ProfileStatus> {
+pub async fn browser_research_profile_clear(app: App, _win: CurrentWindow) -> CmdResult<super::sessions::ProfileStatus> {
     clear_research_profile(&app).await
 }
 
-pub(super) async fn clear_research_profile<R: Runtime>(app: &AppHandle<R>) -> CmdResult<super::sessions::ProfileStatus> {
+pub(super) async fn clear_research_profile(app: &App) -> CmdResult<super::sessions::ProfileStatus> {
     use crate::jobs::{JobKind, Jobs};
-    let running = app
-        .try_state::<Jobs>()
-        .is_some_and(|j| !j.find_active(|job| job.kind == JobKind::Research).is_empty());
-    if running {
+    let running = app.state::<Jobs>().find_active(|job| job.kind == JobKind::Research);
+    if !running.is_empty() {
         return Err("A research is running or waiting. Clear the research profile once it has finished.".into());
     }
     let renderers = super::renderers(app).ok_or("the browser is not available")?;

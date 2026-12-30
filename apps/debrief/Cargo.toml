@@ -67,7 +67,7 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", 
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # Dependencies are optimised even in debug builds: parsing, regex and compression run at a usable speed in
-# `tauri dev` and in the tests, and they are compiled once. Workspace crates stay at opt-level 0 for fast rebuilds.
+# a development build and in the tests, and they are compiled once. Workspace crates stay at opt-level 0 for fast rebuilds.
 # The family lint preset (lint/workspace-lints.toml, C13). A member opts in with `[lints] workspace = true`; the members that have
 # not yet are listed in docs/gates.toml ([[ratchet]] C13 debrief, DBR-LINT in docs/plans/debrief-1-2.md) and the list only shrinks.
 [workspace.lints.rust]
@@ -87,7 +87,7 @@ opt-level = 2
 [profile.dev]
 debug = "line-tables-only"
 
-# Shipped builds (tag builds and installers: `cargo build --profile dist`, `tauri build -- --profile dist`):
+# Shipped builds (tag builds and installers: `cargo build --profile dist`):
 # release plus cross-crate inlining, one codegen unit and no symbols. Slower to build, so day-to-day
 # `--release` builds keep the defaults.
 [profile.dist]

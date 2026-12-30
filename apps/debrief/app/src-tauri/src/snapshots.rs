@@ -9,6 +9,7 @@
 //! `app/src/app/diagnostics/snapshot.types.ts`.
 
 use crate::activity::Breadcrumb;
+use crate::app::App;
 use crate::{err, CmdResult};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -602,7 +603,7 @@ pub enum EngineErrorKind {
 
 /// Tells the window whose workspace contained a failure (and its pop-out panels), so it can take an error
 /// snapshot. Never fails.
-pub fn emit_engine_error<R: tauri::Runtime>(app: &tauri::AppHandle<R>, window: &str, error: &EngineError) {
+pub fn emit_engine_error(app: &App, window: &str, error: &EngineError) {
     // Logged here too (with the window's breadcrumbs, attached by the activity logger to errors), so a
     // contained failure is in the log even when no UI is listening.
     let kind = format!("{:?}", error.kind);
@@ -619,11 +620,11 @@ pub fn emit_engine_error<R: tauri::Runtime>(app: &tauri::AppHandle<R>, window: &
     }
 }
 
-pub(crate) fn config_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
+pub(crate) fn config_dir(app: &App) -> Option<PathBuf> {
     crate::app_dirs::config(app).ok()
 }
 
-pub(crate) fn store<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> CmdResult<SnapshotStore> {
+pub(crate) fn store(app: &App) -> CmdResult<SnapshotStore> {
     let dir = crate::app_dirs::log(app).map_err(err)?;
     let limits = Limits::from(&crate::diagnostics::load(config_dir(app).as_deref()).snapshots);
     Ok(SnapshotStore::new(
@@ -634,7 +635,7 @@ pub(crate) fn store<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> CmdResult<S
 }
 
 /// Applies the retention limits at start-up (call from `setup`). Never fails.
-pub fn prune_on_startup<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+pub fn prune_on_startup(app: &App) {
     if let Ok(store) = store(app) {
         store.prune();
     }
@@ -659,25 +660,18 @@ pub struct SaveResult {
     pub first_time: bool,
 }
 
-#[tauri::command]
-pub async fn save_error_snapshot<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
-    webview: tauri::Webview<R>,
+pub async fn save_error_snapshot(
+    app: App,
+    window: crate::windows::CurrentWindow,
     image: String,
     mime: String,
     context: SnapshotContext,
 ) -> CmdResult<SaveResult> {
-    save_snapshot(&app, webview.label(), image, mime, context)
+    save_snapshot(&app, window.label(), image, mime, context)
 }
 
 /// `save_error_snapshot` for the window `label`: the snapshot records that window's latest activity.
-pub(crate) fn save_snapshot<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    label: &str,
-    image: String,
-    mime: String,
-    mut context: SnapshotContext,
-) -> CmdResult<SaveResult> {
+pub(crate) fn save_snapshot(app: &App, label: &str, image: String, mime: String, mut context: SnapshotContext) -> CmdResult<SaveResult> {
     let app = app.clone();
     context.breadcrumbs = crate::activity::breadcrumbs(Some(label), crate::activity::BREADCRUMBS_PER_ERROR);
     allowed(&crate::diagnostics::load(config_dir(&app).as_deref()).snapshots, &context).map_err(|e| e.to_string())?;
@@ -697,39 +691,33 @@ pub(crate) fn save_snapshot<R: tauri::Runtime>(
 }
 
 /// Tells every window's plugins that a snapshot was saved (`debrief_core::events::SnapshotTaken`).
-fn publish_snapshot_taken<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: &str) {
-    use tauri::Manager;
-    if let Some(windows) = app.try_state::<crate::windows::Windows>() {
-        for w in windows.all() {
-            w.publish(debrief_core::events::SnapshotTaken { id: id.to_string() });
-        }
+fn publish_snapshot_taken(app: &App, id: &str) {
+    let windows = app.state::<crate::windows::Windows>();
+    for w in windows.all() {
+        w.publish(debrief_core::events::SnapshotTaken { id: id.to_string() });
     }
 }
 
-#[tauri::command]
-pub async fn list_error_snapshots<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> CmdResult<Vec<SnapshotInfo>> {
+pub async fn list_error_snapshots(app: App) -> CmdResult<Vec<SnapshotInfo>> {
     let mut all = store(&app)?.list();
     all.reverse(); // newest first
     Ok(all)
 }
 
 /// The image as a `data:` URL (the CSP allows data images, not files or blobs).
-#[tauri::command]
-pub async fn read_error_snapshot<R: tauri::Runtime>(app: tauri::AppHandle<R>, id: String) -> CmdResult<String> {
+pub async fn read_error_snapshot(app: App, id: String) -> CmdResult<String> {
     let (format, bytes) = store(&app)?.read_image(&id).map_err(|e| e.to_string())?;
     Ok(format!("data:{};base64,{}", format.mime(), STANDARD.encode(bytes)))
 }
 
-#[tauri::command]
-pub async fn delete_error_snapshot<R: tauri::Runtime>(app: tauri::AppHandle<R>, id: String) -> CmdResult<()> {
+pub async fn delete_error_snapshot(app: App, id: String) -> CmdResult<()> {
     store(&app)?.delete(&id).map_err(|e| e.to_string())?;
     log::info!(SnapshotId = id.as_str(); "Error snapshot deleted");
     Ok(())
 }
 
 /// Shows the snapshots folder in the OS file manager; returns its path.
-#[tauri::command]
-pub async fn open_snapshots_folder<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> CmdResult<String> {
+pub async fn open_snapshots_folder(app: App) -> CmdResult<String> {
     let store = store(&app)?;
     std::fs::create_dir_all(store.dir()).map_err(err)?;
     let open = crate::opener::open_folder(crate::opener::Os::CURRENT, store.dir());
@@ -739,9 +727,8 @@ pub async fn open_snapshots_folder<R: tauri::Runtime>(app: tauri::AppHandle<R>) 
 
 /// Zips the chosen snapshots and the recent Debrief log to `path` (chosen in the save dialog) as a background
 /// export job; returns the job at once ("Show in folder" when the zip is there).
-#[tauri::command]
-pub async fn export_diagnostics<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+pub async fn export_diagnostics(
+    app: App,
     grants: crate::paths::WindowGrants,
     path: String,
     ids: Vec<String>,
@@ -1250,8 +1237,6 @@ mod tests {
             .unwrap();
         publish_snapshot_taken(app.handle(), "snap-42");
         assert_eq!(paddock_testkit::recv("the snapshot event", &rx), "snap-42");
-        // Without window state (e.g. very early at startup) nothing happens.
-        publish_snapshot_taken(crate::test_support::mock_app(tauri::test::mock_builder()).handle(), "x");
     }
 
     #[test]

@@ -12,13 +12,6 @@ rust-version.workspace = true
 [lib]
 doctest = false # doctests are off (crates/README.md, "Doctests")
 name = "debrief_app_lib"
-# rlib only: the desktop binary links the rlib. Tauri's template also builds a staticlib (iOS) and a cdylib (Android) on
-# every build, which cost 25-38% of an incremental debug rebuild (docs/research/2026-10-29-link-time.md). Add them back
-# only for a mobile target.
-crate-type = ["rlib"]
-
-[build-dependencies]
-tauri-build = { version = "2.7.3", features = [] }
 
 [dependencies]
 tempfile.workspace = true
@@ -56,7 +49,7 @@ paddock-jobs = { path = "../../../../crates/paddock-jobs" }
 debrief-ipc = { path = "../../crates/debrief-ipc" }
 # The store worker's client (ADR 0014): every window's store over the worker; links no database.
 debrief-store-client = { path = "../../crates/debrief-store-client" }
-# Debrief's folders for `--export-diagnostics` without starting Tauri (the same crate Tauri resolves them with).
+# Debrief's folders for `--export-diagnostics` without starting the app.
 dirs = "7"
 open = "5"
 serde.workspace = true
@@ -64,30 +57,19 @@ serde_json.workspace = true
 anyhow.workspace = true
 log = { workspace = true, features = ["kv"] }
 jiff.workspace = true
-# "macos-private-api": a transparent webview for the drag ghost on macOS (`drag_ghost`; with `app.macOSPrivateApi`).
-tauri = { version = "2.12.4", features = ["tray-icon", "image-png", "unstable", "macos-private-api"] }
-tauri-plugin-dialog = "2"
-tauri-plugin-notification = "2"
-tauri-plugin-window-state = "2"
-tauri-plugin-log = "2"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "registry"] }
 tracing-appender = "0.2.5"
 tracing-log = { version = "0.2", default-features = false, features = ["std"] }
-# >= 2.12 fixes GHSA-j38x-g3m3-95fr (downgrade through the unsigned manifest version), 2.13.3 rejects non-canonical signatures: see `updater.rs`.
-# No "zip": Debrief publishes v2 updater artifacts (the installers themselves), and zip 4 has open advisories.
-# "rustls-tls" is reqwest 0.13's `rustls-no-provider`, whose default verifier is rustls-platform-verifier: update checks
-# trust the OS certificate store like the AI downloads (`debrief_ai::net`), so they work behind TLS-inspecting proxies.
-tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"] }
 semver.workspace = true
+url = "2"
 notify-debouncer-mini = "0.8"
 base64.workspace = true
 sysinfo = { workspace = true, features = ["system"] }
 zip.workspace = true
-# Error snapshots (ADR 0034): bound and re-encode the native webview capture off the UI thread. Already in the
-# tree through tauri (same version and codecs); no new crates.
+# Error snapshots (ADR 0034): bound and re-encode the picture of a window (`window_capture::bound`).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
-# Awaits the webview's capture callback with a timeout (`window_capture`), and runs the background work (`runtime`).
+# Runs the background work (`runtime`).
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
@@ -107,47 +89,22 @@ debrief-store-duck = { path = "../../crates/debrief-store-duck" }
 debrief-plugin-profiling = { path = "../../crates/debrief-plugin-profiling", default-features = false }
 # The dump readers as a library, for the dumps store's tests (in Debrief they run in the dumps plugin's process).
 debrief-plugin-dumps = { path = "../../crates/debrief-plugin-dumps", default-features = false }
-# The dump DTOs' TypeScript bindings (`generated_types`).
-debrief-dump = { path = "../../crates/debrief-dump", features = ["test-support", "ts"] }
-debrief-notes = { path = "../../crates/debrief-notes", features = ["ts"] }
-# The video DTOs' TypeScript bindings (`generated_types`, ADR 0033).
-debrief-video = { path = "../../crates/debrief-video", features = ["ts"] }
-# The Store pane's DTOs' TypeScript bindings (`generated_types`, ADR 0030).
-debrief-core = { path = "../../crates/debrief-core", features = ["ts", "test-support"] }
-# TypeScript bindings of the wire types (`generated_types` test; ADR 0016).
-ts-rs = "11.1"
-# The base64 that tauri-plugin-updater's `Error::Base64` wraps, to build that error in the updater tests.
-updater-base64 = { package = "base64", version = "0.22" }
-tauri = { version = "2.12.4", features = ["test", "tray-icon", "image-png", "unstable", "macos-private-api"] }
-
-[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
-tauri-plugin-single-instance = "2"
+debrief-dump = { path = "../../crates/debrief-dump", features = ["test-support"] }
+debrief-core = { path = "../../crates/debrief-core", features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "bitflags", "NSEvent", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSResponder", "NSView", "NSWindow"] }
-# Native window capture (`window_capture::native`, ADR 0034): the versions wry uses.
-objc2 = "0.6"
-block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSString"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# Native window capture (`window_capture::native`, ADR 0034): the versions wry pins.
-webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
-# Whether GTK is initialised before building the tray's GTK menu (`tray::host_available`): the version tao uses.
-gtk = "0.18"
-cairo-rs = "0.18"
+# Which mouse button is down (`pointer`).
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "bitflags", "NSEvent"] }
 
 [target.'cfg(windows)'.dependencies]
-webview2-com = "0.39"
 windows = { workspace = true, features = ["Win32_System_Com", "Win32_System_Console", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [package.metadata.paddock]
 # What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
 # repository root; `[]` says the blind reads touch no repository file.
 # `src/health/commands/tests.rs` runs the store worker binary, built from the worker crate and its dependencies (`cargo build -p
-# debrief-store-worker`; the workspace test build makes it) when it is missing. The other sites: `build.rs` reads this folder's own
-# `windows-app-manifest.xml`; `src/lib.rs` and `src/activity/report/cli.rs` read the process's working folder.
+# debrief-store-worker`; the workspace test build makes it) when it is missing. The other sites: `src/lib.rs` and
+# `src/activity/report/cli.rs` read the process's working folder.
 # Root rules (ADR 0116 §6), read site by site: also `current_exe` (the test binary started again, or files beside it: build output);
 # paths taken from the environment (`HOME`, `XDG_*`, `OUT_DIR`, `CARGO_*`, tool and runtime folders, folders a test passes);
 # `home_dir` (the user's folder). None is a repository file outside the globs.

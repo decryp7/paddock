@@ -5,6 +5,7 @@
 //! validated here before anything is written.
 
 use crate::activity::{domain_event, privacy, OpId};
+use crate::app::App;
 use crate::lifecycle::NeededSources;
 use crate::paths::{plain, WindowGrants};
 use crate::windows::CurrentWindow;
@@ -21,7 +22,6 @@ use paddock_env::{there, There};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Runtime};
 
 /// Largest image a visual export writes (decoded PNG or SVG text).
 const MAX_VISUAL_BYTES: usize = 32 << 20;
@@ -41,7 +41,7 @@ static BUNDLES_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// The folder of extracted bundles below the local (not roaming) data folder, or the message that opening bundles is
 /// unavailable.
-pub(crate) fn bundles_under(local: tauri::Result<PathBuf>) -> Result<PathBuf, String> {
+pub(crate) fn bundles_under(local: Result<PathBuf, crate::app_dirs::NoFolder>) -> Result<PathBuf, String> {
     crate::app_dirs::require_data(local, "Opening bundles").map(|d| d.join("bundles"))
 }
 
@@ -49,7 +49,7 @@ pub(crate) fn bundles_under(local: tauri::Result<PathBuf>) -> Result<PathBuf, St
 const STALE_BUNDLE_AGE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 /// Resolves the folder of extracted bundles; `None` without a local folder.
-fn resolve_bundles_root(local: tauri::Result<PathBuf>) -> Option<PathBuf> {
+fn resolve_bundles_root(local: Result<PathBuf, crate::app_dirs::NoFolder>) -> Option<PathBuf> {
     match bundles_under(local) {
         Ok(root) => Some(root),
         Err(message) => {
@@ -132,8 +132,8 @@ fn touch_folder_under(root: &Path, path: &Path, now: std::time::SystemTime) -> s
 
 /// The start-up work on the folder of extracted bundles: asks what the saved sessions need and starts the sweep of the rest
 /// ([`start_bundle_sweep`]). When that is not known, nothing is swept at this start. Returns the sweep thread, when one was started.
-fn prepare_bundles(root: &Path, life: Option<&crate::lifecycle::Lifecycle>, main_instance: bool) -> Option<std::thread::JoinHandle<usize>> {
-    match crate::lifecycle::needed_sources(life) {
+fn prepare_bundles(root: &Path, life: &crate::lifecycle::Lifecycle, main_instance: bool) -> Option<std::thread::JoinHandle<usize>> {
+    match life.session_sources() {
         Ok(needed) => start_bundle_sweep(root, &needed, main_instance),
         Err(unread) => {
             unread.log_kept_at_start("old bundle folder");
@@ -144,13 +144,11 @@ fn prepare_bundles(root: &Path, life: Option<&crate::lifecycle::Lifecycle>, main
 
 /// Fixes the folder of extracted bundles under the app's local data folder (call from `setup`, in its own step) and
 /// prepares it ([`prepare_bundles`]).
-pub(crate) fn init_bundles_root<R: Runtime>(app: &AppHandle<R>) {
-    #[cfg(not(test))]
-    use tauri::Manager as _;
+pub(crate) fn init_bundles_root(app: &App) {
     #[cfg(not(test))]
     if let Some(root) = resolve_bundles_root(crate::app_dirs::webview_data(app)) {
-        let main_instance = app.try_state::<crate::instance::SingleInstance>().is_some_and(|s| s.0);
-        prepare_bundles(&root, app.try_state::<crate::lifecycle::Lifecycle>().as_deref(), main_instance);
+        let main_instance = app.state::<crate::instance::SingleInstance>().0;
+        prepare_bundles(&root, app.state(), main_instance);
         let _ = BUNDLES_ROOT.set(root);
     }
     #[cfg(test)]
@@ -201,8 +199,7 @@ fn parse_report(value: Value) -> CmdResult<Report> {
 /// Switches the window's redacted view on or off; returns the new summary. While it is on, every reply that shows
 /// event text (pages, facets, source context, query tables, dashboard tiles) is redacted with the profile's rules
 /// (in the engine, [`debrief_core::redact::view`]); a profile without rules refuses it with what to add.
-#[tauri::command]
-pub(crate) async fn set_redacted_view(state: CurrentWindow, op: OpId, enabled: bool) -> CmdResult<debrief_core::api::WorkspaceSummary> {
+pub async fn set_redacted_view(state: CurrentWindow, op: OpId, enabled: bool) -> CmdResult<debrief_core::api::WorkspaceSummary> {
     state.host.set_redacted_view(enabled).map_err(|e| {
         CmdError::invalid(e.to_string()).hint("Edit the profile: add detectors or [[redact.rule]] entries to its [redact] section.")
     })?;
@@ -216,8 +213,7 @@ pub(crate) async fn set_redacted_view(state: CurrentWindow, op: OpId, enabled: b
 }
 
 /// A sample redacted with the active profile's `[redact]` rules, or an unsaved profile's.
-#[tauri::command]
-pub(crate) async fn preview_redaction(state: CurrentWindow, request: RedactionPreviewRequest) -> CmdResult<RedactionPreview> {
+pub async fn preview_redaction(state: CurrentWindow, request: RedactionPreviewRequest) -> CmdResult<RedactionPreview> {
     let cfg = match &request.toml {
         None => state.host.compiled().profile.redact.clone(),
         Some(t) => match debrief_core::Profile::from_toml(t) {
@@ -237,14 +233,12 @@ pub(crate) async fn preview_redaction(state: CurrentWindow, request: RedactionPr
 
 /// What redaction would change in the events of a query (shown before exporting): hits per rule over at most
 /// 200,000 of them, with a few before/after samples (in the store, with the profile's rules).
-#[tauri::command]
-pub(crate) async fn redaction_summary(state: CurrentWindow, request: RedactionSummaryRequest) -> CmdResult<RedactionSummary> {
+pub async fn redaction_summary(state: CurrentWindow, request: RedactionSummaryRequest) -> CmdResult<RedactionSummary> {
     crate::engine::with_store(&state, move |s| s.redaction_summary(&request)).await
 }
 
 /// One dashboard tile evaluated over the window's query (in the store; annotation tiles from the plugins).
-#[tauri::command]
-pub(crate) async fn dashboard_tile(state: CurrentWindow, request: TileRequest) -> CmdResult<TileData> {
+pub async fn dashboard_tile(state: CurrentWindow, request: TileRequest) -> CmdResult<TileData> {
     let registry = state.host.registry.clone();
     let view = state.host.redacted_view();
     crate::engine::with_store(&state, move |s| {
@@ -259,7 +253,7 @@ pub(crate) async fn dashboard_tile(state: CurrentWindow, request: TileRequest) -
 
 #[derive(Debug, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ReportExportRequest {
+pub struct ReportExportRequest {
     pub report: Value,
     /// `html` or `pdf`.
     pub format: String,
@@ -292,13 +286,7 @@ fn written(op: Option<&str>, kind: &str, target: &Path, extra: &[(&str, &str)]) 
 }
 
 /// Writes a report as self-contained HTML or PDF, redacted when asked.
-#[tauri::command]
-pub(crate) async fn export_report<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    op: OpId,
-    request: ReportExportRequest,
-) -> CmdResult<u64> {
+pub async fn export_report(app: App, state: CurrentWindow, op: OpId, request: ReportExportRequest) -> CmdResult<u64> {
     let renderer = renderer(&request.format)?;
     let target = WindowGrants::of(&app, state.label())
         .write(&request.path, &[renderer.extension()])?
@@ -348,7 +336,7 @@ fn report_line(redaction: &[debrief_core::redact::RuleHits], redacted: bool) -> 
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct VisualRequest {
+pub struct VisualRequest {
     pub path: String,
     /// `png` (a `data:image/png;base64,` URL) or `svg` (markup).
     pub kind: String,
@@ -359,7 +347,7 @@ pub(crate) struct VisualRequest {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct VisualSaved {
+pub struct VisualSaved {
     pub path: String,
     pub bytes: usize,
 }
@@ -400,8 +388,7 @@ fn visual_bytes(kind: &str, data: &str) -> anyhow::Result<Vec<u8>> {
 }
 
 /// Saves a chart or timeline image (PNG or sanitised SVG) where the user chose.
-#[tauri::command]
-pub(crate) async fn save_visual(grants: WindowGrants, op: OpId, request: VisualRequest) -> CmdResult<VisualSaved> {
+pub async fn save_visual(grants: WindowGrants, op: OpId, request: VisualRequest) -> CmdResult<VisualSaved> {
     crate::runtime::spawn_blocking(move || {
         let target = grants.write(&request.path, &[request.kind.as_str()])?.path().to_path_buf();
         check_overwrite(Path::new(&request.path), request.overwrite)?;
@@ -431,16 +418,14 @@ fn bundles_replaced() -> CmdError {
 }
 
 /// What a bundle with `options` would contain (sizes before compression).
-#[tauri::command]
-pub(crate) async fn estimate_bundle(state: CurrentWindow, options: BundleOptions) -> CmdResult<BundleEstimate> {
+pub async fn estimate_bundle(state: CurrentWindow, options: BundleOptions) -> CmdResult<BundleEstimate> {
     let _ = (state, options);
     Err(bundles_replaced())
 }
 
 /// Writes a shareable `.debriefz` bundle of the window's workspace (replaced by projects).
-#[tauri::command]
-pub(crate) async fn create_bundle<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn create_bundle(
+    app: App,
     state: CurrentWindow,
     op: OpId,
     options: BundleOptions,
@@ -455,14 +440,7 @@ pub(crate) async fn create_bundle<R: Runtime>(
 /// limits, no path may leave it), checks it against its manifest and opens
 /// its project read-only. A bundle without a project (rare) opens its files.
 /// One import job does it all and the command returns its id at once; the job's value is the `OpenedProject`.
-#[tauri::command]
-pub(crate) async fn open_bundle<R: Runtime>(
-    app: AppHandle<R>,
-    state: CurrentWindow,
-    grants: WindowGrants,
-    op: OpId,
-    path: String,
-) -> CmdResult<u64> {
+pub async fn open_bundle(app: App, state: CurrentWindow, grants: WindowGrants, op: OpId, path: String) -> CmdResult<u64> {
     let source = grants.read_file(&path, &["debriefz"])?.path().to_path_buf();
     // Unpacking is part of the import: the job unpacks, then opens what the bundle holds.
     let spec = crate::jobs::JobSpec::new(crate::jobs::JobKind::Import, "Open the bundle")
@@ -616,7 +594,7 @@ mod tests {
             crate::app_dirs::set_folder_mtime(&root.path().join(name), old).unwrap();
         }
         let life = life_with_a_session_naming(data.path(), &root.path().join("named").join("logs"));
-        let handle = prepare_bundles(root.path(), Some(&life), true).expect("main instance sweeps");
+        let handle = prepare_bundles(root.path(), &life, true).expect("main instance sweeps");
         assert_eq!(handle.join().unwrap(), 1);
         assert!(root.path().join("named").exists(), "named by a saved session: kept");
         assert!(!root.path().join("unnamed").exists(), "named by nobody: removed");
@@ -631,13 +609,7 @@ mod tests {
         let saved = SessionStore::new(data.path().to_path_buf()).save("main", &project).unwrap();
         std::fs::write(saved, "{ not json").unwrap();
         let life = Lifecycle::begin(Some(data.path().to_path_buf()), false);
-        assert!(prepare_bundles(root.path(), Some(&life), true).is_none());
-    }
-
-    #[test]
-    fn nothing_is_swept_without_a_lifecycle() {
-        let root = tempfile::tempdir().unwrap();
-        assert!(prepare_bundles(root.path(), None, true).is_none());
+        assert!(prepare_bundles(root.path(), &life, true).is_none());
     }
 
     #[cfg(unix)]
@@ -652,7 +624,7 @@ mod tests {
         }
         let data = tempfile::tempdir().unwrap();
         let life = life_with_a_session_naming(data.path(), &named.join("a.log"));
-        assert!(prepare_bundles(root.path(), Some(&life), true).is_none());
+        assert!(prepare_bundles(root.path(), &life, true).is_none());
     }
 
     /// An entry of an archive in the bundle: no file has that name.
@@ -680,11 +652,11 @@ mod tests {
     #[test]
     fn without_a_data_folder_bundles_cannot_be_opened() {
         assert_eq!(
-            resolve_bundles_root(Err(tauri::Error::WindowNotFound)),
+            resolve_bundles_root(Err(crate::app_dirs::NoFolder)),
             None,
             "start-up: no folder, no bundles"
         );
-        let m = bundles_under(Err(tauri::Error::WindowNotFound)).unwrap_err();
+        let m = bundles_under(Err(crate::app_dirs::NoFolder)).unwrap_err();
         assert!(m.starts_with("Opening bundles is unavailable"), "{m}");
         assert!(m.contains("user profile folder could not be found"), "{m}");
         assert_eq!(
@@ -699,7 +671,6 @@ mod tests {
     use crate::test_support::Now as _;
     use crate::test_support::{block, job_done, main_window, samples, test_app, TempDir};
     use serde_json::json;
-    use tauri::Manager;
 
     fn tiny_png() -> String {
         let bytes = b"\x89PNG\r\n\x1a\nrest-of-image";
@@ -792,7 +763,7 @@ mod tests {
         assert!(bad("png", &tiny_png(), &svg).contains(".png"));
     }
 
-    fn opened(tag: &str) -> (tauri::App<tauri::test::MockRuntime>, TempDir) {
+    fn opened(tag: &str) -> (App, TempDir) {
         let d = TempDir::new(tag);
         let app = test_app(Some(d.0.join("profiles")));
         crate::paths::allow_under(app.handle(), "main", &d.0);

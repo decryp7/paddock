@@ -7,6 +7,7 @@
 //! note images and video frames (pictures cannot be redacted), and the profile's own redaction rules.
 
 use crate::activity::{domain_event, privacy, OpId};
+use crate::app::App;
 use crate::windows::CurrentWindow;
 use crate::{CmdError, CmdResult};
 use debrief_core::package::ProjectManifest;
@@ -15,12 +16,11 @@ use debrief_core::redact::copy::{excluded_reason, ExcludedSource, RedactedExport
 use debrief_core::redact::{Counts, Detector, Mode, RedactCfg, RedactionSummary, RedactionSummaryRequest, Redactor, Salt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Runtime};
 
 /// What the user picked; every part is optional and falls back to the profile's `[redact]` section.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub(crate) struct CopyOptions {
+pub struct CopyOptions {
     /// Built-in detectors to run.
     pub detectors: Option<Vec<Detector>>,
     pub mode: Option<Mode>,
@@ -53,7 +53,7 @@ pub(crate) fn config_for(base: &RedactCfg, options: &CopyOptions) -> Result<Reda
 /// What a copy would do: counts per rule over the events, and the sources it leaves out.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CopyPreview {
+pub struct CopyPreview {
     pub summary: RedactionSummary,
     pub excluded: Vec<ExcludedSource>,
     /// Sources the copy contains.
@@ -63,7 +63,7 @@ pub(crate) struct CopyPreview {
 /// The redaction rules a profile offers, for the picker: the built-in detectors and the profile's custom rules.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CopyChoices {
+pub struct CopyChoices {
     pub detectors: Vec<String>,
     pub rules: Vec<String>,
     /// What the profile selects now.
@@ -71,8 +71,7 @@ pub(crate) struct CopyChoices {
 }
 
 /// The detectors, rules and defaults the picker shows.
-#[tauri::command]
-pub(crate) async fn redacted_copy_choices(state: CurrentWindow) -> CmdResult<CopyChoices> {
+pub async fn redacted_copy_choices(state: CurrentWindow) -> CmdResult<CopyChoices> {
     let selected = state.host.compiled().profile.redact.clone();
     Ok(CopyChoices {
         detectors: Detector::ALL
@@ -86,8 +85,7 @@ pub(crate) async fn redacted_copy_choices(state: CurrentWindow) -> CmdResult<Cop
 
 /// Counts per rule over the events (at most `redact::view::MAX_SCANNED` of them) with before/after samples, and the
 /// sources the copy would leave out.
-#[tauri::command]
-pub(crate) async fn redacted_copy_preview(state: CurrentWindow, options: CopyOptions) -> CmdResult<CopyPreview> {
+pub async fn redacted_copy_preview(state: CurrentWindow, options: CopyOptions) -> CmdResult<CopyPreview> {
     let base = state.host.compiled().profile.redact.clone();
     let cfg = config_for(&base, &options).map_err(|m| CmdError::invalid(m).field("options"))?;
     crate::engine::with_store(&state, move |s| {
@@ -149,10 +147,9 @@ fn copy_key(
 
 /// Writes the window's project as `<name>.debriefz` with everything redacted (see the module docs). A file job does the
 /// work (the command returns its id at once): its value (`jobs_wait`) is what the copy holds and what it left out.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)] // the command's arguments are its wire contract
-pub(crate) async fn export_redacted_copy<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn export_redacted_copy(
+    app: App,
     state: CurrentWindow,
     grants: crate::paths::WindowGrants,
     op: OpId,
@@ -221,7 +218,6 @@ pub(crate) async fn export_redacted_copy<R: Runtime>(
 mod tests {
     use super::*;
     use debrief_core::redact::RedactRuleCfg;
-    use tauri::Manager as _;
 
     fn base() -> RedactCfg {
         RedactCfg {

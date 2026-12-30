@@ -3,12 +3,12 @@
  "sites": [
   {
    "file": "apps/debrief/app/src-tauri/src/after_first_paint.rs",
-   "line": 117,
+   "line": 116,
    "hash": "b7e1269d3179b163"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/after_first_paint.rs",
-   "line": 146,
+   "line": 136,
    "hash": "8c652b5267e94a90"
   },
   {
@@ -18,17 +18,17 @@
   },
   {
    "file": "apps/debrief/app/src-tauri/src/jobs/tests.rs",
-   "line": 44,
+   "line": 43,
    "hash": "4e176cc84d34e8bd"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lib.rs",
-   "line": 1308,
+   "line": 555,
    "hash": "5e357144c042ec53"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/live.rs",
-   "line": 826,
+   "line": 806,
    "hash": "7013f0dc80f4f11f"
   },
   {

@@ -1,8 +1,7 @@
 {
-  "$comment": "Pitwall's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (the app's own checks, then fmt, clippy, tests, doc tests, deny, then the frontend: audit, lint, build, index.html check, the kept unit tests; browser tests removed 23 December 2026, decision 938) and, for the code that differs there (the server with its Windows service and macOS launch agent code), the Rust gates on Windows and macOS. It releases nothing until its GPUI version (roadmap 1706).",
+  "$comment": "Pitwall's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (the app's own checks, then fmt, clippy, tests, doc tests, deny; the page under app/src is frozen and not built any more) and, for the code that differs there (the server with its Windows service and macOS launch agent code), the Rust gates on Windows and macOS. It releases nothing until its GPUI version (roadmap 1706).",
   "cargo": ".",
   "os": ["ubuntu-latest", "windows-latest", "macos-latest"],
-  "angularDir": "app",
   "notices": {
     "name": "Pitwall",
     "manifests": ["app/src-tauri/Cargo.toml", "crates/pitwall-server/Cargo.toml"],
@@ -14,7 +13,7 @@
   "processPatterns": ["{build}[/\\\\]debug[/\\\\]pitwall-fake-engine(\\.exe)?( |$)"],
   "checks": [
     "git fetch --no-tags --depth=1 origin '+refs/tags/pitwall-v*:refs/tags/pitwall-v*'",
-    "node conformance/bin/paddock-conformance.mjs --app pitwall --root apps/pitwall --only C13,C85 --paddock .",
+    "node conformance/bin/paddock-conformance.mjs --app pitwall --root apps/pitwall --only C13 --paddock .",
     "cd apps/pitwall",
     "node --test scripts/ci/*.test.mjs docs/diagrams/src/*.test.mjs",
     "node scripts/ci/check-icons.mjs",
@@ -28,24 +27,10 @@
     "cargo llvm-cov report -p pitwall-core --failure-mode all --summary-only --fail-under-lines 99",
     "TZ=Pacific/Auckland cargo nextest run -p pitwall-core -p pitwall-server --profile ci"
   ],
-  "ui": [
-    "npm run build -w ui",
-    "cd apps/pitwall/app",
-    "../../../dev audit npm",
-    "npx ng build",
-    "npm run check:index",
-    "npx ng test --watch=false"
-  ],
   "graph": {
     "tests": {
-      "vitest": [
-        "app/src/**/*.spec.ts"
-      ],
       "node-test": [
         "scripts/**/*.test.mjs"
-      ],
-      "helpers": [
-        "app/src/testing/**"
       ]
     },
     "smoke": {

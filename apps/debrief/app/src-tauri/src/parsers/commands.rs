@@ -5,17 +5,17 @@
 
 use super::dto::*;
 use crate::activity::{domain_event, privacy, OpId};
+use crate::app::App;
 use crate::jobs::{JobKind, JobSpec};
 use crate::paths::WindowGrants;
 use crate::windows::CurrentWindow;
-use crate::{AppState, CmdError, CmdResult, ErrorCode, State};
+use crate::{AppState, CmdError, CmdResult, ErrorCode};
 use debrief_core::batch::SourceId;
 use debrief_core::parser::library::{Library, LibraryError};
 use debrief_core::parser::{Parser, MAX_PARSER_BYTES};
 use debrief_core::ports::ParserUse;
 use std::collections::HashMap;
 use std::path::Path;
-use tauri::{AppHandle, Manager, Runtime};
 
 impl From<LibraryError> for CmdError {
     fn from(e: LibraryError) -> CmdError {
@@ -102,24 +102,21 @@ async fn list(app_state: &AppState, state: &CurrentWindow) -> CmdResult<ParserLi
 }
 
 /// Hands the library to every window's store (each says which of its sources need reading again).
-fn apply_everywhere<R: Runtime>(app: &AppHandle<R>, app_state: &AppState) {
+fn apply_everywhere(app: &App, app_state: &AppState) {
     let setup = app_state.parsers.setup();
-    if let Some(windows) = app.try_state::<crate::windows::Windows>() {
-        for w in windows.all() {
-            w.engine.set_parsers(setup.clone());
-        }
+    let windows = app.state::<crate::windows::Windows>();
+    for w in windows.all() {
+        w.engine.set_parsers(setup.clone());
     }
 }
 
 /// The library and the sources of the window each parser read.
-#[tauri::command]
-pub(crate) async fn parsers_list(app_state: State<'_, AppState>, state: CurrentWindow) -> CmdResult<ParserLibraryDto> {
-    list(&app_state, &state).await
+pub async fn parsers_list(app_state: &AppState, state: CurrentWindow) -> CmdResult<ParserLibraryDto> {
+    list(app_state, &state).await
 }
 
 /// One parser's text (as stored: comments kept).
-#[tauri::command]
-pub(crate) async fn parser_get(app_state: State<'_, AppState>, id: String) -> CmdResult<ParserDocDto> {
+pub async fn parser_get(app_state: &AppState, id: String) -> CmdResult<ParserDocDto> {
     app_state.parsers.with(|lib| {
         lib.get(&id)
             .map(|p| ParserDocDto {
@@ -132,8 +129,7 @@ pub(crate) async fn parser_get(app_state: State<'_, AppState>, id: String) -> Cm
 }
 
 /// Checks a parser text (syntax, schema, limits, regexes) with the line and column of the first error.
-#[tauri::command]
-pub(crate) async fn parser_validate(toml: String) -> CmdResult<ParserValidationDto> {
+pub async fn parser_validate(toml: String) -> CmdResult<ParserValidationDto> {
     crate::sync::blocking("checking the parser", move || Ok(validate(&toml))).await
 }
 
@@ -158,10 +154,9 @@ pub(crate) fn validate(toml: &str) -> ParserValidationDto {
 
 /// Saves a user parser (a built-in's id makes an override); `previous_id` is the parser it was edited from.
 /// An existing user parser with the same id is replaced only when it is `previous_id` or with `overwrite`.
-#[tauri::command]
-pub(crate) async fn parser_save<R: Runtime>(
-    app: AppHandle<R>,
-    app_state: State<'_, AppState>,
+pub async fn parser_save(
+    app: App,
+    app_state: &AppState,
     state: CurrentWindow,
     toml: String,
     previous_id: Option<String>,
@@ -171,13 +166,12 @@ pub(crate) async fn parser_save<R: Runtime>(
         .parsers
         .with(|lib| lib.save(&toml, previous_id.as_deref(), overwrite.unwrap_or(false)))?;
     domain_event("parser.saved", None, &[("Parser", &id)]);
-    apply_everywhere(&app, &app_state);
-    list(&app_state, &state).await
+    apply_everywhere(&app, app_state);
+    list(app_state, &state).await
 }
 
 /// Saves a copy of a parser under a new id; returns it.
-#[tauri::command]
-pub(crate) async fn parser_duplicate<R: Runtime>(app: AppHandle<R>, app_state: State<'_, AppState>, id: String) -> CmdResult<ParserDocDto> {
+pub async fn parser_duplicate(app: App, app_state: &AppState, id: String) -> CmdResult<ParserDocDto> {
     let doc = app_state.parsers.with(|lib| -> CmdResult<ParserDocDto> {
         let new_id = lib.duplicate(&id)?;
         let p = lib.get(&new_id).ok_or_else(|| CmdError::not_found(new_id.clone()))?;
@@ -187,46 +181,34 @@ pub(crate) async fn parser_duplicate<R: Runtime>(app: AppHandle<R>, app_state: S
             toml: p.toml.clone(),
         })
     })?;
-    apply_everywhere(&app, &app_state);
+    apply_everywhere(&app, app_state);
     Ok(doc)
 }
 
 /// Removes a user parser or an override (the built-in comes back).
-#[tauri::command]
-pub(crate) async fn parser_remove<R: Runtime>(
-    app: AppHandle<R>,
-    app_state: State<'_, AppState>,
-    state: CurrentWindow,
-    id: String,
-) -> CmdResult<ParserLibraryDto> {
+pub async fn parser_remove(app: App, app_state: &AppState, state: CurrentWindow, id: String) -> CmdResult<ParserLibraryDto> {
     app_state.parsers.with(|lib| lib.remove(&id))?;
     domain_event("parser.removed", None, &[("Parser", &id)]);
-    apply_everywhere(&app, &app_state);
-    list(&app_state, &state).await
+    apply_everywhere(&app, app_state);
+    list(app_state, &state).await
 }
 
 /// Enables or disables a parser for automatic matching ("Parse with…" may still choose it).
-#[tauri::command]
-pub(crate) async fn parser_set_enabled<R: Runtime>(
-    app: AppHandle<R>,
-    app_state: State<'_, AppState>,
+pub async fn parser_set_enabled(
+    app: App,
+    app_state: &AppState,
     state: CurrentWindow,
     id: String,
     enabled: bool,
 ) -> CmdResult<ParserLibraryDto> {
     app_state.parsers.with(|lib| lib.set_enabled(&id, enabled))?;
-    apply_everywhere(&app, &app_state);
-    list(&app_state, &state).await
+    apply_everywhere(&app, app_state);
+    list(app_state, &state).await
 }
 
 /// Reads a parser file the user chose and says what importing it would do (nothing is saved: the UI saves
 /// the returned text with `parser_save`, `overwrite` after the user confirmed an update).
-#[tauri::command]
-pub(crate) async fn parser_import_check(
-    app_state: State<'_, AppState>,
-    grants: WindowGrants,
-    path: String,
-) -> CmdResult<ParserImportCheckDto> {
+pub async fn parser_import_check(app_state: &AppState, grants: WindowGrants, path: String) -> CmdResult<ParserImportCheckDto> {
     let file = grants.read_file(&path, &["toml"])?;
     let len = std::fs::metadata(file.path())
         .map_err(|e| CmdError::new(ErrorCode::Io, e.to_string()))?
@@ -263,9 +245,8 @@ pub(crate) async fn parser_import_check(
 
 /// Writes a parser file (as stored, self-contained) to a path the user chose; an existing file only with
 /// `overwrite`.
-#[tauri::command]
-pub(crate) async fn parser_export(
-    app_state: State<'_, AppState>,
+pub async fn parser_export(
+    app_state: &AppState,
     grants: WindowGrants,
     op: OpId,
     id: String,
@@ -290,8 +271,7 @@ pub(crate) async fn parser_export(
 
 /// Composes a parser for the format wizard (not saved): a new one from a regex or an output template, or a
 /// copy of the library's parser `base` with a timestamp format, regex or template added first.
-#[tauri::command]
-pub(crate) async fn parser_draft(app_state: State<'_, AppState>, request: ParserDraftRequest) -> CmdResult<ParserDocDto> {
+pub async fn parser_draft(app_state: &AppState, request: ParserDraftRequest) -> CmdResult<ParserDocDto> {
     let base = match request.base.as_deref() {
         Some(id) => Some(
             app_state
@@ -319,8 +299,7 @@ pub(crate) async fn parser_draft(app_state: State<'_, AppState>, request: Parser
 }
 
 /// Reads again the window's sources whose parser changed and retries the files no parser read: an import job.
-#[tauri::command]
-pub(crate) async fn parsers_reread<R: Runtime>(app: AppHandle<R>, state: CurrentWindow) -> CmdResult<u64> {
+pub async fn parsers_reread(app: App, state: CurrentWindow) -> CmdResult<u64> {
     let spec = JobSpec::new(JobKind::Import, "Read the files again with the changed parsers");
     let win = state.arc().clone();
     crate::engine::import::start(&app, &state, spec, Box::new(|store| store.reread_parsers()), move |_| {
@@ -330,10 +309,9 @@ pub(crate) async fn parsers_reread<R: Runtime>(app: AppHandle<R>, state: Current
 }
 
 /// "Parse with…": reads one source with the library's parser `parser_id` (`None`: the automatic choice).
-#[tauri::command]
-pub(crate) async fn parser_assign<R: Runtime>(
-    app: AppHandle<R>,
-    app_state: State<'_, AppState>,
+pub async fn parser_assign(
+    app: App,
+    app_state: &AppState,
     state: CurrentWindow,
     source_id: u32,
     parser_id: Option<String>,

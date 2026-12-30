@@ -2,9 +2,10 @@
 //! and save `debrief-agent.toml` (validation is the agent library's), the
 //! editor's schema, the runs in the configured output folder, one run's
 //! manifest, and opening a run's folder in a new window. The logic is in
-//! plain functions over explicit folders so it is testable without Tauri;
+//! plain functions over explicit folders so it is testable without an app;
 //! the commands only resolve the app's default folders.
 
+use crate::app::App;
 use crate::paths::WindowGrants;
 use crate::{err, CmdResult};
 use debrief_agent::config::{describe, MAX_CONFIG_BYTES};
@@ -14,7 +15,6 @@ use debrief_agent::{AgentConfig, AgentConfigFile, Issue};
 use debrief_core::overwrite::check_overwrite;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Runtime};
 
 /// File name of the config in the app's config folder (the default).
 pub const CONFIG_NAME: &str = "debrief-agent.toml";
@@ -48,7 +48,7 @@ pub struct Dirs {
     pub output: PathBuf,
 }
 
-fn dirs<R: Runtime>(app: &AppHandle<R>) -> CmdResult<Dirs> {
+fn dirs(app: &App) -> CmdResult<Dirs> {
     let config = crate::app_dirs::config(app).map_err(err)?;
     let output = crate::app_dirs::data(app).map_err(err)?.join("agent").join("runs");
     Ok(Dirs { config, output })
@@ -196,14 +196,12 @@ fn granted(grants: &WindowGrants, path: Option<String>, access: crate::paths::Ac
     Ok(Some(g.path().to_string_lossy().into_owned()))
 }
 
-#[tauri::command]
 pub async fn agent_schema() -> AgentSchema {
     schema()
 }
 
 /// Loads the config the user opened; the editor may save it back to the same file.
-#[tauri::command]
-pub async fn agent_config_load<R: Runtime>(app: AppHandle<R>, grants: WindowGrants, path: Option<String>) -> CmdResult<AgentConfigDoc> {
+pub async fn agent_config_load(app: App, grants: WindowGrants, path: Option<String>) -> CmdResult<AgentConfigDoc> {
     let d = dirs(&app)?;
     let path = granted(&grants, path, crate::paths::Access::Read)?;
     if let Some(p) = &path {
@@ -214,13 +212,7 @@ pub async fn agent_config_load<R: Runtime>(app: AppHandle<R>, grants: WindowGran
         .map_err(err)?
 }
 
-#[tauri::command]
-pub async fn agent_config_validate<R: Runtime>(
-    app: AppHandle<R>,
-    grants: WindowGrants,
-    path: Option<String>,
-    config: AgentConfigFile,
-) -> CmdResult<Vec<Issue>> {
+pub async fn agent_config_validate(app: App, grants: WindowGrants, path: Option<String>, config: AgentConfigFile) -> CmdResult<Vec<Issue>> {
     let d = dirs(&app)?;
     let path = granted(&grants, path, crate::paths::Access::Read)?;
     crate::runtime::spawn_blocking(move || validate_doc(path.as_deref(), &config, &d))
@@ -229,9 +221,8 @@ pub async fn agent_config_validate<R: Runtime>(
 }
 
 /// Saves the config; an existing file only with `overwrite` (the editor's own file, or confirmed).
-#[tauri::command]
-pub async fn agent_config_save<R: Runtime>(
-    app: AppHandle<R>,
+pub async fn agent_config_save(
+    app: App,
     grants: WindowGrants,
     path: Option<String>,
     config: AgentConfigFile,
@@ -245,8 +236,7 @@ pub async fn agent_config_save<R: Runtime>(
         .map_err(err)?
 }
 
-#[tauri::command]
-pub async fn agent_runs<R: Runtime>(app: AppHandle<R>, grants: WindowGrants, path: Option<String>) -> CmdResult<RunsListing> {
+pub async fn agent_runs(app: App, grants: WindowGrants, path: Option<String>) -> CmdResult<RunsListing> {
     let d = dirs(&app)?;
     let path = granted(&grants, path, crate::paths::Access::Read)?;
     crate::runtime::spawn_blocking(move || runs(path.as_deref(), &d))
@@ -254,13 +244,7 @@ pub async fn agent_runs<R: Runtime>(app: AppHandle<R>, grants: WindowGrants, pat
         .map_err(err)?
 }
 
-#[tauri::command]
-pub async fn agent_run_manifest<R: Runtime>(
-    app: AppHandle<R>,
-    grants: WindowGrants,
-    path: Option<String>,
-    run_id: String,
-) -> CmdResult<RunManifest> {
+pub async fn agent_run_manifest(app: App, grants: WindowGrants, path: Option<String>, run_id: String) -> CmdResult<RunManifest> {
     let d = dirs(&app)?;
     let path = granted(&grants, path, crate::paths::Access::Read)?;
     crate::runtime::spawn_blocking(move || manifest(path.as_deref(), &run_id, &d))
@@ -269,13 +253,7 @@ pub async fn agent_run_manifest<R: Runtime>(
 }
 
 /// Opens a run's folder in a new Debrief window (the window manager's usual path).
-#[tauri::command]
-pub async fn agent_open_run<R: Runtime>(
-    app: AppHandle<R>,
-    grants: WindowGrants,
-    path: Option<String>,
-    run_id: String,
-) -> CmdResult<String> {
+pub async fn agent_open_run(app: App, grants: WindowGrants, path: Option<String>, run_id: String) -> CmdResult<String> {
     let path = granted(&grants, path, crate::paths::Access::Read)?;
     let dir = run_dir(path.as_deref(), &run_id, &dirs(&app)?)?;
     crate::error::lift(crate::window_manager::open_new(&app, vec![dir.to_string_lossy().into_owned()]).map_err(err))

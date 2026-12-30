@@ -3,7 +3,7 @@
  "sites": [
   {
    "file": "apps/debrief/app/src-tauri/src/activity/report.rs",
-   "line": 1376,
+   "line": 1375,
    "hash": "5b49960b70255439"
   },
   {
@@ -12,53 +12,38 @@
    "hash": "d6b395f9d534be1a"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/dialog_windows.rs",
-   "line": 1114,
-   "hash": "9bd1c9f701701e50"
-  },
-  {
-   "file": "apps/debrief/app/src-tauri/src/dialog_windows.rs",
-   "line": 1126,
-   "hash": "9bd1c9f701701e50"
-  },
-  {
    "file": "apps/debrief/app/src-tauri/src/jobs/tests.rs",
-   "line": 368,
+   "line": 367,
    "hash": "d9c419ca60ddbc31"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/jobs/tests.rs",
-   "line": 392,
+   "line": 391,
    "hash": "cbc4d73b333a2312"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 1232,
+   "line": 1170,
    "hash": "9f38707b0db4ca99"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 1314,
-   "hash": "71828e6915248dfa"
-  },
-  {
-   "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 1321,
+   "line": 1258,
    "hash": "343b993c41d17c4d"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 1328,
+   "line": 1266,
    "hash": "8f2dc70f955d8e23"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/live.rs",
-   "line": 713,
+   "line": 693,
    "hash": "1fa9f6f51d67343b"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/live.rs",
-   "line": 879,
+   "line": 859,
    "hash": "45ddea1acd767c2a"
   },
   {
@@ -68,27 +53,27 @@
   },
   {
    "file": "apps/debrief/app/src-tauri/src/profiling.rs",
-   "line": 759,
+   "line": 713,
    "hash": "8a7b239b74fa9163"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/query_cancel.rs",
-   "line": 327,
+   "line": 322,
    "hash": "1884950a19cc8266"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/snapshots.rs",
-   "line": 959,
+   "line": 946,
    "hash": "df443114a9da3e79"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/snapshots.rs",
-   "line": 980,
+   "line": 967,
    "hash": "df443114a9da3e79"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/updater/tests.rs",
-   "line": 788,
+   "line": 748,
    "hash": "d6b395f9d534be1a"
   },
   {
