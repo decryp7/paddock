@@ -8,6 +8,7 @@ extern crate paddock_kit as gpui;
 mod bans;
 mod chart;
 mod contrast;
+mod focus;
 mod folder;
 mod glob;
 mod menu;

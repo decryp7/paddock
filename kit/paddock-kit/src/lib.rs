@@ -11,6 +11,7 @@ pub use crate as gpui;
 pub mod button;
 pub mod chart;
 pub mod field;
+pub mod focus;
 pub mod font;
 pub mod keys;
 pub mod menu;

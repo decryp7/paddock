@@ -4,6 +4,8 @@
 
 extern crate paddock_kit as gpui;
 
+mod keyboard;
+
 use gpui::number::Region;
 use gpui::test_support::Page as Window;
 use gpui::theme::{Density, Scheme, Theme};

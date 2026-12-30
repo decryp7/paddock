@@ -86,6 +86,7 @@ pub fn open<V: Render>(
         without_animation(window);
         let view = build(window, cx);
         crate::settings::follow_system(&view, window, cx);
+        gpui::focus::watch(&view, window, cx);
         view
     });
     cx.spawn(async move |_| match opening.await {

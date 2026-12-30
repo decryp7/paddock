@@ -3,12 +3,13 @@
 use gpui::base::Button as Plain;
 use gpui::base::ElementExt;
 use gpui::button::focus_ring;
+use gpui::focus;
 use gpui::prelude::FluentBuilder;
 use gpui::theme::{Contrast, Theme};
 use gpui::tip::tip;
 use gpui::{
     Anchor, AnyElement, App, Bounds, Context, Div, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, point, px,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -29,6 +30,8 @@ pub(crate) struct Above {
     open: bool,
     button: FocusHandle,
     panel: FocusHandle,
+    /// Closes the panel when the keyboard leaves it.
+    left: Option<Subscription>,
     /// Where the button stands.
     at: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -40,6 +43,7 @@ impl Above {
             open: false,
             button: cx.focus_handle(),
             panel: cx.focus_handle(),
+            left: None,
             at: Rc::default(),
         }
     }
@@ -48,8 +52,30 @@ impl Above {
         self.open
     }
 
+    /// Closes it because there is nothing to show any more.
     pub fn close(&mut self) {
         self.open = false;
+        self.left = None;
+    }
+
+    fn turn<V: 'static>(&mut self, mine: fn(&mut V) -> &mut Self, window: &mut Window, cx: &mut Context<V>) {
+        if self.open {
+            self.close();
+            focus::leave(&self.panel, window, cx);
+        } else {
+            self.open = true;
+            focus::enter(&self.panel, &self.panel, window, cx);
+            self.left = Some(cx.on_focus_out(&self.panel, window, move |view, _, window, cx| {
+                let above = mine(view);
+                // It is still in the panel when only the window went to the back, or when a button in it is gone. The button closes it itself.
+                let here = |focus: &FocusHandle| focus.contains_focused(window, cx);
+                if above.open && !here(&above.panel) && !here(&above.button) {
+                    above.close();
+                    cx.notify();
+                }
+            }));
+        }
+        cx.notify();
     }
 
     /// The button with `face`, and the panel with `inside` when it is open. `says` is all of it in words. `mine` finds this in the view.
@@ -78,11 +104,7 @@ impl Above {
             .hover(|s| s.bg(c.hover))
             .track_focus(&self.button)
             .on_click(cx.listener(move |view, _, window, cx| {
-                let above = mine(view);
-                above.open = !above.open;
-                let focus = if above.open { &above.panel } else { &above.button };
-                focus.focus(window, cx);
-                cx.notify();
+                mine(view).turn(mine, window, cx);
             }))
             .child(face)
             .children(ring)
@@ -112,20 +134,10 @@ impl Above {
                 .text_color(c.text)
                 .text_size(theme.text.body.size)
                 .line_height(theme.text.body.line)
-                .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        let above = mine(view);
-                        above.open = false;
-                        above.button.focus(window, cx);
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }))
-                .on_mouse_down_out(cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                .on_mouse_down_out(cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
                     // The button closes it itself.
                     if !button.get().contains(&event.position) {
-                        mine(view).open = false;
-                        cx.notify();
+                        mine(view).turn(mine, window, cx);
                     }
                 }))
                 .child(inside);
@@ -136,6 +148,16 @@ impl Above {
                 .child(panel);
             deferred(above).with_priority(1)
         });
-        div().on_prepaint(move |bounds, _, _| at.set(bounds)).child(button).children(panel)
+        div()
+            .on_prepaint(move |bounds, _, _| at.set(bounds))
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                let above = mine(view);
+                if above.open && event.keystroke.key == "escape" {
+                    above.turn(mine, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(button)
+            .children(panel)
     }
 }

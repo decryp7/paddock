@@ -4,8 +4,8 @@
 //! Whoever opens it holds it ([`Open`]) and draws it with its own children.
 
 use crate::font::SANS;
-use crate::keys;
 use crate::theme::Theme;
+use crate::{focus, keys};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
@@ -274,7 +274,6 @@ pub enum Event {
 pub struct Menu {
     levels: Vec<Level>,
     focus: FocusHandle,
-    before: Option<FocusHandle>,
     closed: bool,
     _heard: [Subscription; 3],
 }
@@ -297,16 +296,16 @@ pub fn open<V: 'static>(
     if entries.is_empty() {
         return;
     }
-    let before = match held(view) {
+    if let Some((menu, _)) = held(view) {
         // The keyboard goes back to where it was before the first one.
-        Some((menu, _)) => menu.read(cx).before.clone(),
-        None => window.focused(cx),
-    };
+        let first = menu.read(cx).focus.clone();
+        focus::leave(&first, window, cx);
+    }
     let now = now.filter(|i| entries.get(*i).is_some_and(Entry::on));
     let room = window.viewport_size();
     let menu = cx.new(|cx| {
         let focus = cx.focus_handle();
-        focus.focus(window, cx);
+        focus::enter(&focus, &focus, window, cx);
         Menu {
             levels: vec![Level::new(entries, at, now, window, cx)],
             _heard: [
@@ -321,7 +320,6 @@ pub fn open<V: 'static>(
                 }),
             ],
             focus,
-            before,
             closed: false,
         }
     });
@@ -353,10 +351,7 @@ impl Menu {
         if std::mem::replace(&mut self.closed, true) {
             return;
         }
-        // Whoever has the keyboard now keeps it.
-        if let Some(before) = self.before.take().filter(|_| self.focus.is_focused(window)) {
-            before.focus(window, cx);
-        }
+        focus::leave(&self.focus, window, cx);
         cx.emit(Event::Closed);
     }
 

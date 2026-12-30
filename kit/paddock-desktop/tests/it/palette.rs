@@ -3,8 +3,8 @@ use gpui::component::IconName;
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Look};
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, div,
-    px,
+    AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, OwnedMenuItem, ParentElement, Render, Styled,
+    TestAppContext, Window, div, px,
 };
 use paddock_desktop::frame::{Frame, window_options};
 use paddock_desktop::menus::{self, Command, Entry, Menu};
@@ -236,4 +236,71 @@ fn while_a_dialog_asks_nothing_runs(cx: &mut TestAppContext) {
     assert!(!dialog.shows("palette") && !app.page.shows("palette"));
     assert!((&mut asked).now_or_never().is_none());
     dialog.press("escape");
+}
+
+fn from_the_system_menu(app: &App, label: &str) {
+    let menus = app.cx.read(|cx| cx.get_menus()).unwrap();
+    let action = menus.into_iter().flat_map(|m| m.items).find_map(|item| match item {
+        OwnedMenuItem::Action { name, action, .. } if name == label => Some(action),
+        _ => None,
+    });
+    app.cx.update(|cx| cx.dispatch_action(&*action.expect("the menu has it")));
+    app.cx.run_until_parked();
+}
+
+fn focused(app: &App) -> Option<FocusHandle> {
+    app.cx.update(|cx| app.page.window().update(cx, |_, w, cx| w.focused(cx)).unwrap())
+}
+
+#[gpui::test]
+fn escape_after_a_click_on_what_is_off(cx: &mut TestAppContext) {
+    let app = App::new(cx, false, None);
+    let before = focused(&app);
+    app.page.press("secondary-shift-p").click("palette-import").type_text("dark");
+    assert!(
+        app.page.shows("palette-dark") && !app.page.shows("palette-import"),
+        "the field hears what is typed"
+    );
+    app.page.press("escape");
+    assert!(!app.page.shows("palette"));
+    assert_eq!(focused(&app), before);
+}
+
+struct WithBar(FocusHandle);
+
+impl Render for WithBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bar = div().h(px(30.0)).children(menus::bar(window, cx));
+        Frame::new("Bar").child(bar).child(div().size_full().track_focus(&self.0))
+    }
+}
+
+#[gpui::test]
+fn the_palette_over_an_open_menu_gives_the_keyboard_back(cx: &mut TestAppContext) {
+    let app = App::new(cx, false, None);
+    app.cx.update(|cx| {
+        drop(windows::show("bar", window_options(), cx, |window, cx| {
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            cx.new(|_| WithBar(focus))
+        }));
+    });
+    app.cx.run_until_parked();
+    let page = Page::new("bar", app.cx.read(|cx| windows::get("bar", cx)).unwrap(), &app.cx);
+    app.cx.update(|cx| page.window().update(cx, |_, w, _| w.activate_window())).unwrap();
+    let app = App { page, ..app };
+    let before = focused(&app);
+    let keys = || {
+        app.page.press("secondary-shift-p");
+    };
+    let open: [&dyn Fn(); 2] = [&keys, &|| from_the_system_menu(&app, "All commands...")];
+    for open in open {
+        app.page.click("File");
+        assert!(app.page.shows("menu-0"));
+        open();
+        assert!(app.page.shows("palette") && !app.page.shows("menu-0"));
+        app.page.press("escape");
+        assert!(!app.page.shows("palette"));
+        assert_eq!(focused(&app), before);
+    }
 }
