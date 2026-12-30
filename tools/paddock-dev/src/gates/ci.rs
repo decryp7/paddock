@@ -394,7 +394,6 @@ pub const LEG_KEYS: &[&str] = &[
     "os",
     "dir",
     "cargo",
-    "nextest_config",
     "prepare",
     "checks",
     "rust_checks",
@@ -483,7 +482,6 @@ fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<Str
             ("os", os.clone()),
             ("dir", dir.clone()),
             ("cargo", cargo.clone()),
-            ("nextest_config", s("nextestConfig")),
             ("prepare", if linux { join_lines(contract, "prepare") } else { String::new() }),
             ("checks", if linux { join_lines(contract, "checks") } else { String::new() }),
             (

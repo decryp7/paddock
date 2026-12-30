@@ -190,10 +190,9 @@ pub fn of_workspace(root: &Path, workspace: &str) -> Result<Option<(String, Valu
 }
 
 /// The cargo arguments every nextest run of the tests of the Cargo workspace `workspace` passes besides its selection and profile: the
-/// `nextestArgs` of the contract that names it (none when no contract does), and with `with_config` its `nextestConfig` as
-/// `--config-file <path>`, relative to the workspace folder (the folder nextest runs in). The one reader of both fields for a test run
+/// `nextestArgs` of the contract that names it (none when no contract does). The one reader of the field for a test run
 /// (ER-22); `ci nextest-args` prints it for the workflows. Each flag is one word that starts with `-` (the line is split on spaces).
-pub fn nextest_args(root: &Path, workspace: &str, with_config: bool) -> Result<Vec<String>, String> {
+pub fn nextest_args(root: &Path, workspace: &str) -> Result<Vec<String>, String> {
     let Some((dir, contract)) = of_workspace(root, workspace)? else {
         return Ok(Vec::new());
     };
@@ -215,18 +214,6 @@ pub fn nextest_args(root: &Path, workspace: &str, with_config: bool) -> Result<V
             out.push(flag.to_string());
         }
     }
-    if with_config && let Some(cfg) = contract.get("nextestConfig").and_then(Value::as_str).filter(|c| !c.is_empty()) {
-        if !cfg
-            .split('/')
-            .all(|p| !p.is_empty() && p != ".." && !p.chars().any(char::is_whitespace))
-        {
-            return Err(format!(
-                "{dir}/{FILE}: `nextestConfig` `{cfg}` is not a repository path of plain names"
-            ));
-        }
-        let up = "../".repeat(workspace.trim_end_matches('/').split('/').count());
-        out.extend(["--config-file".to_string(), format!("{up}{cfg}")]);
-    }
     Ok(out)
 }
 
@@ -235,12 +222,12 @@ pub fn nextest_args(root: &Path, workspace: &str, with_config: bool) -> Result<V
 pub const NEXTEST_ARGS_SPLICE: &str = "${nextest_args[@]+\"${nextest_args[@]}\"}";
 
 /// `line` of a workflow script that runs in the Cargo workspace `workspace`, with [`NEXTEST_ARGS_SPLICE`] replaced by that workspace's
-/// [`nextest_args`] (without the config file): what the command runs with on the runner. A line without the splice is returned as it is.
+/// [`nextest_args`]: what the command runs with on the runner. A line without the splice is returned as it is.
 pub fn expand_nextest_args(root: &Path, workspace: &str, line: &str) -> Result<String, String> {
     if !line.contains(NEXTEST_ARGS_SPLICE) {
         return Ok(line.to_string());
     }
-    let flags = nextest_args(root, workspace, false)?;
+    let flags = nextest_args(root, workspace)?;
     Ok(line
         .replace(NEXTEST_ARGS_SPLICE, &flags.join(" "))
         .split_whitespace()

@@ -457,17 +457,7 @@ fn graph_ci_yml_passes_every_field_of_a_matrix_leg_to_app_gates() {
         let re = regex::Regex::new(&format!(r"\$\{{\{{ matrix\.{key}( \|\| '[^']*')? \}}\}}")).unwrap();
         assert!(re.is_match(job), "ci.yml passes matrix.{key}");
     }
-    for input in [
-        "app",
-        "cargo",
-        "nextest-config",
-        "prepare",
-        "checks",
-        "ui-checks",
-        "rust",
-        "ui",
-        "filter",
-    ] {
+    for input in ["app", "cargo", "prepare", "checks", "ui-checks", "rust", "ui", "filter"] {
         assert!(gates.contains(&format!("\n  {input}:\n")), "{input}");
     }
     assert!(job.contains("include: ${{ fromJSON(needs.plan.outputs.apps) }}"));

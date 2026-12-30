@@ -13,10 +13,6 @@ pub(crate) struct Args {
     /// The Cargo workspace folder, relative to the repository root (crates, tools/paddock-dev, apps/<app>).
     #[arg(long)]
     workspace: String,
-    /// Also print the contract's `nextestConfig` as `--config-file <path>`, relative to the workspace folder (for a caller the plan
-    /// does not give it to: `run-test.yml`).
-    #[arg(long)]
-    with_config: bool,
     /// The repository root (default: the folder containing .git, found from the current folder).
     #[arg(long)]
     root: Option<PathBuf>,
@@ -27,7 +23,7 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
         Ok(r) => r,
         Err(e) => return Flow::Report(Err(e)),
     };
-    match crate::ci_run::contract::nextest_args(&root, &args.workspace, args.with_config) {
+    match crate::ci_run::contract::nextest_args(&root, &args.workspace) {
         Ok(flags) => {
             let shown = if flags.is_empty() {
                 "no build flags".to_string()
@@ -53,7 +49,7 @@ pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
             paddock_cli::note(
                 io.err,
                 &format!(
-                    "::error::ci nextest-args: {why}. Next step: fix the workspace's paddock.ci.json (`nextestArgs`, `nextestConfig`) or the --workspace value."
+                    "::error::ci nextest-args: {why}. Next step: fix the workspace's paddock.ci.json (`nextestArgs`) or the --workspace value."
                 ),
             );
             Flow::Exit(1)
@@ -84,7 +80,6 @@ mod tests {
             let mut err = Vec::new();
             let args = Args {
                 workspace: "crates".into(),
-                with_config: false,
                 root: Some(root),
             };
             let flow = run(

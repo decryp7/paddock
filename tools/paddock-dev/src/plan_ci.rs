@@ -311,7 +311,6 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
             leg.insert("os".into(), json!(os));
             leg.insert("dir".into(), json!(dir));
             leg.insert("cargo".into(), json!(cargo_dir));
-            leg.insert("nextest_config".into(), json!(text(app, "nextestConfig")));
             leg.insert("prepare".into(), json!(if linux { join("prepare", "\n") } else { String::new() }));
             leg.insert("checks".into(), json!(if linux { join("checks", "\n") } else { String::new() }));
             leg.insert(
@@ -892,7 +891,7 @@ mod tests {
         let g = graph_with(
             vec![(
                 "x",
-                json!({"cargo": "src-tauri", "nextestConfig": "n.toml", "prepare": ["p1", "p2"], "checks": ["c1"], "lastPackages": ["l1", "l2"], "windowsClippy": true, "notices": {}}),
+                json!({"cargo": "src-tauri", "prepare": ["p1", "p2"], "checks": ["c1"], "lastPackages": ["l1", "l2"], "windowsClippy": true, "notices": {}}),
             )],
             cargo,
         );
@@ -905,7 +904,6 @@ mod tests {
                 &[
                     "app",
                     "cargo",
-                    "nextest_config",
                     "prepare",
                     "checks",
                     "last_packages",
@@ -919,7 +917,6 @@ mod tests {
             vec![
                 json!("x"),
                 json!("apps/x/src-tauri"),
-                json!("n.toml"),
                 json!("p1\np2"),
                 json!("c1"),
                 json!("l1 l2"),

@@ -372,19 +372,12 @@ fn step_script(text: &str, job: Option<&str>, step: &str) -> Option<String> {
 }
 
 /// What is wrong with one leg's script; empty when it takes its build flags from the contract and names none of its own.
-fn leg_problems(script: &str, workspace: &str, with_config: bool) -> Vec<String> {
+fn leg_problems(script: &str, workspace: &str) -> Vec<String> {
     let mut p = Vec::new();
     let call = format!("ci nextest-args --workspace {workspace}");
     let calls: Vec<&str> = script.lines().filter(|l| l.contains("ci nextest-args")).collect();
     match calls.as_slice() {
-        [line] if line.contains(&call) => {
-            if line.contains("--with-config") != with_config {
-                p.push(format!(
-                    "its call {} --with-config: {line}",
-                    if with_config { "lacks" } else { "has" }
-                ));
-            }
-        }
+        [line] if line.contains(&call) => {}
         [line] => p.push(format!("its `ci nextest-args` names another workspace than {workspace}: {line}")),
         other => p.push(format!(
             "{} `ci nextest-args` calls; one gives the leg its build flags",
@@ -423,7 +416,7 @@ fn all_leg_problems(read: impl Fn(&str) -> String) -> Vec<String> {
             continue;
         };
         let run_test = file.ends_with(WORKFLOW);
-        for p in leg_problems(&script, ws, run_test) {
+        for p in leg_problems(&script, ws) {
             out.push(format!("{file} {step:?}: {p}"));
         }
         if run_test {
@@ -562,7 +555,7 @@ fn run_test_and_every_ci_test_leg_take_the_build_flags_from_the_workspace_contra
 #[test]
 fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
     // Positive controls (ER-33): each break of the real files is seen.
-    let cases: [(&str, &str, &str, &str); 5] = [
+    let cases: [(&str, &str, &str, &str); 4] = [
         // The defect of run 10955: run-test builds without the contract's flags.
         (
             ".gitea/workflows/run-test.yml",
@@ -584,8 +577,6 @@ fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
             "--workspace crates",
             "another workspace",
         ),
-        // run-test without the config file an app's leg gets from the plan.
-        (".gitea/workflows/run-test.yml", " --with-config", "", "lacks --with-config"),
         // run-test's tests see the download credential.
         (
             ".gitea/workflows/run-test.yml",
@@ -607,20 +598,9 @@ fn a_leg_with_a_flag_of_its_own_or_without_the_contract_s_flags_is_found() {
 fn the_contract_gives_each_workspace_its_build_flags() {
     use paddock_dev::ci_run::contract::nextest_args;
     let root = repo_root();
-    assert_eq!(nextest_args(&root, "crates", false).unwrap(), ["--all-features"]);
-    assert_eq!(nextest_args(&root, "tools/paddock-dev", false).unwrap(), Vec::<String>::new());
-    // Tests run under the nextest configuration that the app's contract names, relative to its workspace folder. No app of the tree names
-    // one today, so the kept copy of the demos' contracts is read.
-    let root = root.join("tools/paddock-dev/tests/rule54-demos");
-    assert_eq!(
-        nextest_args(&root, "apps/shell-demo/src-tauri", true).unwrap(),
-        ["--config-file", "../../../crates/.config/nextest-demos.toml"]
-    );
-    assert_eq!(
-        nextest_args(&root, "apps/shell-demo/src-tauri", false).unwrap(),
-        Vec::<String>::new()
-    );
-    assert!(nextest_args(&root, "../outside", false).is_err());
+    assert_eq!(nextest_args(&root, "crates").unwrap(), ["--all-features"]);
+    assert_eq!(nextest_args(&root, "tools/paddock-dev").unwrap(), Vec::<String>::new());
+    assert!(nextest_args(&root, "../outside").is_err());
 }
 
 /// The crate-coverage query (C37's member-tested half) reads the workflow text: a leg that splices the contract's flags reads with them in

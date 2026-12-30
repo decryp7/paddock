@@ -7,9 +7,6 @@ inputs:
   cargo:
     description: The app's Cargo workspace folder from the repo root (apps/pitwall); empty for an app without Rust.
     default: ""
-  nextest-config:
-    description: A nextest config file from the repo root (crates/.config/nextest.toml); empty uses the workspace's own.
-    default: ""
   prepare:
     description: Commands from the repo root before either half, one per line (build the UI the app embeds).
     default: ""
@@ -121,7 +118,6 @@ runs:
       env:
         # The app's tests and build scripts get no token of the runner's cache, as in `./dev ci run` (ci_run::JOB_ENV_DROPPED).
         ACTIONS_RUNTIME_TOKEN: ''
-        NEXTEST_CONFIG: ${{ inputs.nextest-config }}
         CARGO_DIR: ${{ inputs.cargo }}
         FILTER: ${{ inputs.filter }}
         TESTS_ONLY: ${{ inputs.tests-only }}
@@ -153,7 +149,6 @@ runs:
           echo "::endgroup::"
         }
         config=()
-        if [ -n "$NEXTEST_CONFIG" ]; then config=(--config-file "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/$NEXTEST_CONFIG"); fi
         # The build flags of the workspace's tests from the app's contract (`nextestArgs`), as run-test.yml reads them (ER-62): every
         # nextest command below takes them through `config`.
         args=$("${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci nextest-args --workspace "$CARGO_DIR") || exit 1

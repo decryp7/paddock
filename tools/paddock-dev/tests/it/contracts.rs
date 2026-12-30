@@ -166,35 +166,8 @@ fn every_folder_under_apps_has_a_ci_contract_whose_cargo_workspace_and_commands_
                 "{name}: cargo folder {c} has no Cargo.toml"
             );
         }
-        if let Some(n) = app["nextestConfig"].as_str() {
-            assert!(root().join(n).try_exists().unwrap(), "{name}: {n} is missing");
-        }
         for k in ["prepare", "checks", "ui"] {
             assert!(app.get(k).is_none_or(Value::is_array), "{name}: {k} is a list of commands");
-        }
-    }
-}
-
-#[test]
-fn a_legs_nextest_config_names_only_packages_of_its_cargo_workspace_and_its_release_workflow_runs_the_same_one() {
-    let tracked = tracked();
-    let package = Regex::new(r"package\(([^)]+)\)").unwrap();
-    let member = Regex::new(r#"(?m)^name = "([^"]+)"$"#).unwrap();
-    for (name, app) in configs() {
-        let (Some(config), Some(cargo)) = (app["nextestConfig"].as_str(), app["cargo"].as_str()) else {
-            continue;
-        };
-        if cargo.is_empty() || !tracked.iter().any(|f| f.starts_with(&format!("apps/{name}/"))) {
-            continue;
-        }
-        let lock = read(&format!("apps/{name}/{cargo}/Cargo.lock"));
-        let members: BTreeSet<String> = member.captures_iter(&lock).map(|c| c[1].to_string()).collect();
-        for c in package.captures_iter(&read(config)) {
-            assert!(
-                members.contains(&c[1]),
-                "{name}: {config} names package {}, which its Cargo workspace does not have",
-                &c[1]
-            );
         }
     }
 }

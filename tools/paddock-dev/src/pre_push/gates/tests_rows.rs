@@ -6,7 +6,7 @@ use super::{
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-/// A workspace's test row: this program's `ci test-cache run` (ADR 0116, ER-49), which runs CI's `ci` profile nextest command ([`crate::test_cache::cmd`], `--no-tests=fail` unless reuse left nothing to run, every feature in `crates`, an app's own nextest configuration) with each package
+/// A workspace's test row: this program's `ci test-cache run` (ADR 0116, ER-49), which runs CI's `ci` profile nextest command ([`crate::test_cache::cmd`], `--no-tests=fail` unless reuse left nothing to run, every feature in `crates`) with each package
 /// whose inputs did not change since a green run left out and its pass stored when it passes whole. Reuse is on only when
 /// `docs/test-cache.toml` has recorded two clean shadow runs; until then every package runs and the passes are recorded (shadow). The build
 /// folder goes in as cargo configuration (`--build-dir`), never as `CARGO_TARGET_DIR` (sccache hashes it).
@@ -14,10 +14,6 @@ pub(super) fn test_cache_args(ws: &str, facts: &Facts, filter: &str) -> Vec<Stri
     let mut args = strs(&["ci", "test-cache", "run", "--workspace", ws]);
     if let Some(dir) = named_build_dir(facts, ws) {
         args.extend(["--build-dir".to_string(), dir]);
-    }
-    if let Some(cfg) = facts.nextest_config.get(ws) {
-        let up = "../".repeat(ws.split('/').filter(|p| !p.is_empty()).count());
-        args.extend(["--nextest-config".to_string(), format!("{up}{cfg}")]);
     }
     if !filter.trim().is_empty() {
         args.extend(["--filter".to_string(), filter.to_string()]);

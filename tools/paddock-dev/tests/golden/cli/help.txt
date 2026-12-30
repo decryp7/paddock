@@ -474,7 +474,6 @@ Usage: dev ci nextest-args [OPTIONS] --workspace <WORKSPACE>
 Options:
       --json                   Write exactly one JSON object to standard output (errors included)
       --workspace <WORKSPACE>  The Cargo workspace folder, relative to the repository root (crates, tools/paddock-dev, apps/<app>)
-      --with-config            Also print the contract's `nextestConfig` as `--config-file <path>`, relative to the workspace folder (for a caller the plan does not give it to: `run-test.yml`)
       --root <ROOT>            The repository root (default: the folder containing .git, found from the current folder)
   -h, --help                   Print help
 
@@ -985,38 +984,21 @@ Arguments:
   <ACTION>  `run`, `lookup` or `audit`
 
 Options:
-      --json
-          Write exactly one JSON object to standard output (errors included)
-      --workspace <WORKSPACE>
-          The Cargo workspace folder (`crates` or `tools/paddock-dev`) [default: crates]
-      --reuse
-          Skip reused targets even in shadow mode (the switch of docs/test-cache.toml is not on yet). For measuring
-      --only <ONLY>
-          Only these packages, comma separated (a smaller run, for measuring; the default is every package of the workspace)
-      --class <CLASS>
-          The runner class to key for, `Linux-X64`, `macOS-ARM64` or `Windows-X64` (default: this machine's). A plan job on Linux asks for the classes of the other runners this way
-      --run <RUN>
-          `shadow-run`: the CI run (id) whose record steps' shadow lines are read
-      --write
-          `shadow-run`: add a clean run's id to `[switch] green_runs` of docs/test-cache.toml (the file is only changed by this flag)
-      --out <OUT>
-          `plan`: where to write the reuse plan (`PLAN_TEST_CACHE_FILE` of `./dev plan --ci`)
-      --log <LOG>
-          `record`: the file holding a nextest run's output (stdout and stderr), read as the run's result
-      --filter <FILTER>
-          The nextest filterset the run is narrowed to (a host leg's `test_filter`, a member run's reached packages). It is part of the key (`run`, `lookup`, `record`, `forget`): a pass counts only under the same filter. `run` ANDs it with the packages left to run
-      --nextest-config <NEXTEST_CONFIG>
-          `run`: the nextest configuration file, relative to the workspace (an app's own)
-      --build-dir <BUILD_DIR>
-          The cargo build folder (default: the workspace's own `target`)
-      --root <ROOT>
-          The repository root (default: the folder containing .git)
-      --store <STORE>
-          The store folder (default: `<git common dir>/paddock-pre-push/test-cache`)
-      --shared
-          Use the shared store, the RustFS bucket `test-results-paddock` ([`super::s3::BUCKET`]), instead of the local folder. Without its credentials the run says so and uses the local store
-  -h, --help
-          Print help
+      --json                   Write exactly one JSON object to standard output (errors included)
+      --workspace <WORKSPACE>  The Cargo workspace folder (`crates` or `tools/paddock-dev`) [default: crates]
+      --reuse                  Skip reused targets even in shadow mode (the switch of docs/test-cache.toml is not on yet). For measuring
+      --only <ONLY>            Only these packages, comma separated (a smaller run, for measuring; the default is every package of the workspace)
+      --class <CLASS>          The runner class to key for, `Linux-X64`, `macOS-ARM64` or `Windows-X64` (default: this machine's). A plan job on Linux asks for the classes of the other runners this way
+      --run <RUN>              `shadow-run`: the CI run (id) whose record steps' shadow lines are read
+      --write                  `shadow-run`: add a clean run's id to `[switch] green_runs` of docs/test-cache.toml (the file is only changed by this flag)
+      --out <OUT>              `plan`: where to write the reuse plan (`PLAN_TEST_CACHE_FILE` of `./dev plan --ci`)
+      --log <LOG>              `record`: the file holding a nextest run's output (stdout and stderr), read as the run's result
+      --filter <FILTER>        The nextest filterset the run is narrowed to (a host leg's `test_filter`, a member run's reached packages). It is part of the key (`run`, `lookup`, `record`, `forget`): a pass counts only under the same filter. `run` ANDs it with the packages left to run
+      --build-dir <BUILD_DIR>  The cargo build folder (default: the workspace's own `target`)
+      --root <ROOT>            The repository root (default: the folder containing .git)
+      --store <STORE>          The store folder (default: `<git common dir>/paddock-pre-push/test-cache`)
+      --shared                 Use the shared store, the RustFS bucket `test-results-paddock` ([`super::s3::BUCKET`]), instead of the local folder. Without its credentials the run says so and uses the local store
+  -h, --help                   Print help
 
 === ci role
 The role of the CI run this process is in (landing, trial, main, scheduled, rule54 or other): the one reader of a run's role (`ci_runs::role`), for the workflow steps that depend on it. It prints the role, and with `GITHUB_OUTPUT` set it writes `role=<name>`
