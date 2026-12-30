@@ -19,6 +19,9 @@ paddock-dialogs = { path = "../crates/paddock-dialogs" }
 gpui = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
 # runtime_shaders: macOS compiles the shaders at start, so that no Metal tools have to be installed.
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+# Cargo.lock also holds zbus 6.10.0, zocket 0.3.0 and zoter 0.3.1 (Linux only; allowed by the user on 30 December 2026). GPUI's
+# gpui_platform_linux needs them through oo7 and notify-rust, for a keychain and notifications that the kit doesn't use, and has no feature
+# to leave them out. They go out when gpui_platform_linux no longer needs those two; look at each GPUI update.
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 anyhow = "1"
 futures = "0.3"
