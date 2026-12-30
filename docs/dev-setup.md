@@ -37,7 +37,7 @@ scripts/setup-dev.sh --install  # macOS: installs the missing tools, then report
 | Rust stable + `rustfmt`, `clippy` | every app | [rustup](https://rustup.rs) | rustup | rustup |
 | `x86_64-pc-windows-msvc` target | type-check Windows code from a Mac or Linux | `rustup target add x86_64-pc-windows-msvc` | same | n/a |
 | Node.js (each app's `app/.nvmrc`) + npm | the JavaScript conformance checks, scripts | nvm | nvm | nvm-windows |
-| Tauri 2 platform dependencies | desktop shell | Xcode Command Line Tools | `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf` | MSVC Build Tools, WebView2 |
+| the system's C toolchain | Rust links with it | Xcode Command Line Tools | `build-essential pkg-config` | MSVC Build Tools |
 | `sccache` | one Rust build cache shared by every checkout and worktree | `brew install sccache` | `cargo install sccache --locked` | same |
 | `cargo-nextest` | faster, isolated Rust test runs; flaky-test report | `brew install cargo-nextest` | `cargo install cargo-nextest --locked` | same |
 | `cargo-deny`, `cargo-llvm-cov` | licence and advisory gate, coverage | `cargo install --locked cargo-deny cargo-llvm-cov` | same | same |

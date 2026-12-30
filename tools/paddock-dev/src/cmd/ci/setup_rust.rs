@@ -4,7 +4,7 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 30;
 
-/// The compile cache (sccache: installed, configured, a fresh server) and the Tauri Linux libraries of a CI job: the port of
+/// The compile cache (sccache: installed, configured, a fresh server) of a CI job: the port of
 /// the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs
 /// rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure.
 #[derive(clap::Args)]

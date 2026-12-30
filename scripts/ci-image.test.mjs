@@ -119,7 +119,6 @@ describe('the workflow and ci.yml', () => {
       assert.ok(/runs-on: macos-latest/.test(job) && !/container:/.test(job), 'only a host-runner job installs a browser');
     }
     assert.ok(!/apt-get/.test(ci), 'apt-get is back');
-    assert.ok(!ci.includes('tauri-linux-deps'), 'the Tauri apt step is back');
   });
 
   test('the build workflow is a manual dispatch that pushes the VERSION tag from the repo, with no local credentials', () => {

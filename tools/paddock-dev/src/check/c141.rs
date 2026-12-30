@@ -677,7 +677,7 @@ mod tests {
     use super::*;
 
     const STEP_WITHOUT_WITH: &str = "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: ./.gitea/actions/setup-rust\n      - name: Build\n        run: cargo build\n";
-    const STEP_WITH_WITH: &str = "jobs:\n  a:\n    steps:\n      - name: Rust\n        uses: ./.gitea/actions/setup-rust\n        with:\n          tauri-linux-deps: \"true\"\n      - run: echo hi\n";
+    const STEP_WITH_WITH: &str = "jobs:\n  a:\n    steps:\n      - name: Rust\n        uses: ./.gitea/actions/setup-rust\n        with:\n          targets: wasm32-unknown-unknown\n      - run: echo hi\n";
     const PAIR: &str = "sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}";
 
     #[test]
@@ -732,7 +732,7 @@ mod tests {
 
     #[test]
     fn a_step_on_the_local_disk_cache_passes_no_key_and_one_there_is_a_stray_line() {
-        let local = STEP_WITH_WITH.replace("tauri-linux-deps: \"true\"", "sccache-backend: local");
+        let local = STEP_WITH_WITH.replace("targets: wasm32-unknown-unknown", "sccache-backend: local");
         assert!(plan("x.yml", &local).unwrap().0.is_empty(), "nothing to paste");
         // The four lines beside `local` are an exposure for nothing: each secret line is a stray one.
         let keys: String = KEYS.iter().map(|(i, s)| format!("          {i}: {}\n", secret_value(s))).collect();
@@ -750,9 +750,9 @@ mod tests {
     #[test]
     fn a_wired_step_has_no_finding_and_its_lines_are_its_own() {
         let wired = STEP_WITH_WITH.replace(
-            "tauri-linux-deps: \"true\"\n",
+            "targets: wasm32-unknown-unknown\n",
             &format!(
-                "tauri-linux-deps: \"true\"\n          {PAIR}\n          sccache-s3-secret-access-key: ${{{{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}}}\n          sccache-s3-endpoint: ${{{{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}}}\n          sccache-s3-bucket: ${{{{ vars.PADDOCK_SCCACHE_S3_BUCKET }}}}\n"
+                "targets: wasm32-unknown-unknown\n          {PAIR}\n          sccache-s3-secret-access-key: ${{{{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}}}\n          sccache-s3-endpoint: ${{{{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}}}\n          sccache-s3-bucket: ${{{{ vars.PADDOCK_SCCACHE_S3_BUCKET }}}}\n"
             ),
         );
         let (edits, owned) = plan("ci.yml", &wired).unwrap();

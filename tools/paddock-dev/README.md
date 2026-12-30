@@ -62,10 +62,10 @@ cleanup removes a locked one. Run it from any checkout of the repository (or pas
 
 ## CI steps in Rust (docs/plans/ci-in-rust.md)
 
-- `ci setup-rust [--sccache-backend local|auto|redis] [--sccache-redis-db <n>] [--tauri-linux-deps true|false]` is the setup-rust
+- `ci setup-rust [--sccache-backend local|auto|redis] [--sccache-redis-db <n>]` is the setup-rust
   action after its toolchain: installs the pinned sccache (checksum-verified) when the runner lacks it, configures it for the job
   (slot port and folder on a host, the `/sccache` mount in a container, or Redis from `PADDOCK_SCCACHE_REDIS_ENDPOINT`), starts a
-  fresh server and writes `RUSTC_WRAPPER=sccache` and its settings to `$GITHUB_ENV`; with the flag, the Tauri Linux libraries.
+  fresh server and writes `RUSTC_WRAPPER=sccache` and its settings to `$GITHUB_ENV`.
   A release, rule 54 or tag run still takes the action's shell steps until the release-path lane. `tests/it/setup_rust.rs` runs
   the action's shell and this command on the same inputs and compares what reaches the job.
 - Third-party programs run through `src/ci_tool.rs` (`ToolCall`): the exact argument vector, secrets set for that program only

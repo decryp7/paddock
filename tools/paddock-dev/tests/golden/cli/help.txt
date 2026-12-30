@@ -87,7 +87,7 @@ Usage: dev ci [OPTIONS] <COMMAND>
 Commands:
   slot                 Job-isolation slots held by kernel file locks
   isolation            The CI kit's job isolation on a host runner: slots, kept folders, ports, process patterns, temp folders. Values go to standard output, messages to standard error
-  setup-rust           The compile cache (sccache: installed, configured, a fresh server) and the Tauri Linux libraries of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
+  setup-rust           The compile cache (sccache: installed, configured, a fresh server) of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
   s3-guard             The localhost proxy in front of CI's S3 compile cache that cuts a request the store does not answer (user decision 2026-11-20): `ci setup-rust` starts it, `ci sccache-stats` stops it
   rust-pin             The compiler a release job builds with is the exact version `rust-toolchain.toml` pins (`rustc --version` against its `channel`, read with the TOML parser): one `::error::` line naming both versions when they differ or the channel floats
   job-model            ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective over the legs the planner emits. The plan job of ci.yml runs it
@@ -239,7 +239,7 @@ Options:
   -h, --help             Print help
 
 === ci setup-rust
-The compile cache (sccache: installed, configured, a fresh server) and the Tauri Linux libraries of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
+The compile cache (sccache: installed, configured, a fresh server) of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
 
 Usage: dev ci setup-rust [OPTIONS]
 
@@ -250,8 +250,6 @@ Options:
           s3 (the default: the local disk first and the shared S3 store behind it, falling back to the local disk alone, with a notice naming the cause, when S3 cannot be used or the run is a release or tag run), local (sccache's disk cache), auto (Redis when PADDOCK_SCCACHE_REDIS_ENDPOINT is set, else local) or redis [default: s3]
       --sccache-redis-db <SCCACHE_REDIS_DB>
           The Redis database number for sccache (empty: 5, the shared server's database for sccache) [default: ""]
-      --tauri-linux-deps <TAURI_LINUX_DEPS>
-          "true": install the Linux libraries Tauri needs (ignored on other systems) [default: false]
   -h, --help
           Print help
 
