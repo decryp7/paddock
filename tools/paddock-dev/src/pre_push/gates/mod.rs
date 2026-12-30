@@ -13,6 +13,7 @@ mod conformance;
 mod dropped_errors;
 mod goldens;
 mod locks_guard;
+mod main_reads;
 mod merge_check;
 mod moved_paths;
 mod not_run;
@@ -35,6 +36,7 @@ use conformance::{approval_stage_env, conformance, conformance_tests};
 use dropped_errors::dropped_errors;
 use goldens::goldens;
 use locks_guard::locks_guard;
+use main_reads::main_reads;
 use merge_check::merge_check;
 use moved_paths::moved_paths;
 pub use not_run::NOT_RUN;
@@ -185,6 +187,8 @@ pub struct Facts {
     pub tree_exe: Option<String>,
     /// The run is the push check of `./dev land` (`--set land`) or a push to main: what lacks the user's approval stops it.
     pub landing: bool,
+    /// This program is the build that `origin/main` holds. `false` also when that is not known: the `main-reads` row then runs and says why.
+    pub is_mains_tool: bool,
     /// Where each workspace builds when the caller sets no `CARGO_TARGET_DIR`.
     pub builds: BuildsIn,
     /// The caller's `CARGO_TARGET_DIR`: the Windows lint gets `<it>/xwin` (ADR 0021 §3).
@@ -456,6 +460,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     out.push(keychain(plan, facts));
     out.extend(port_claims(change, facts));
     out.extend(unresolved_imports(change, facts));
+    out.push(main_reads(change, facts));
     out.push(member_audits(change, facts));
     out.push(goldens(facts));
     out.extend(member_tests(plan, change, facts));

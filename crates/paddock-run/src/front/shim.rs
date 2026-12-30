@@ -12,6 +12,7 @@ use crate::front::judge;
 use crate::front::lines::Until;
 use crate::front::lines::{self, Lines};
 use crate::front::project;
+use crate::front::questions;
 use crate::front::record::{Beside, Ended, Gap, Typed};
 use crate::front::resolve::{Own, PASSED_VAR, find_real};
 use crate::front::settings;
@@ -199,7 +200,7 @@ pub fn run(tool: &'static str, argv0: &OsStr, args: &[OsString]) -> i32 {
     let plan = plan(
         switched_off(&cwd, &env_get, &|p| p.metadata().map(drop)).is_some(),
         part_of(&env_get).is_some(),
-        &|| records(tool) && recorded_here(),
+        &|| records(tool) && !questions::only_asks(tool, args) && recorded_here(),
     );
     if let Some(why) = unknown.take() {
         let about = format!("this `{tool}` is not recorded");

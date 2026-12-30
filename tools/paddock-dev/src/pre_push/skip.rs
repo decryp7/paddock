@@ -90,6 +90,10 @@ pub enum NotHere {
     DeveloperPush,
     /// A push to main leaves out the rows CI runs on the landing commit.
     CiRunsIt,
+    /// `./dev land` and a push to main are judged by main's tool anyway (the `main-reads` row).
+    MainJudges,
+    /// This program is main's own tool, so every other row is its answer already (the `main-reads` row).
+    MainsToolRuns,
     /// `--only` names a known row kind this change plans no row for.
     NoRowPlanned(String),
     /// `--warm-linux` has no Cargo workspace to warm.
@@ -156,6 +160,8 @@ impl SkipReason {
                 NotHere::CiRunsIt => "a push to main runs only the rows CI does not run for their reach (`text-audits`, `goldens`, `member-audits` when paddock-dev is not planned); this row ran at the branch's push, and CI runs it on the landing commit (user decision 550)".into(),
                 NotHere::LandingRecord(id) => format!("`./dev land`'s push check passed this row on this exact commit (pass record {id}, scope land, measured from main's old tip or older): a check runs once per input (ER-8)"),
                 NotHere::DeveloperPush => format!("a developer's push runs only the fast rows; CI runs the host tests (`tests <ws>`) on the landing commit and landing reads only that run (user decision 550; ER-33). The branch's new and changed tests: `{}`; all of them here: `./dev check --pre-push --set slow`", super::push_shape::NEW_TESTS),
+                NotHere::MainJudges => "at a landing main's own tool judges the branch, so there is nothing to warn of".into(),
+                NotHere::MainsToolRuns => "this push is checked by the same build as main's tool, which would give the same answers".into(),
                 NotHere::NoRowPlanned(w) => format!("this change plans no `{w}` row: nothing it touches reaches one"),
                 NotHere::NothingToWarm => "no Cargo workspace to warm".into(),
                 NotHere::NoWindowsLint(ws) => gates::windows_skip_reason(ws),

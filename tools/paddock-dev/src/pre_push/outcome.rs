@@ -12,6 +12,8 @@ use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, UnixSeconds, Unmea
 fn row_outcome(id: &str, row: &Row, subject: &Subject) -> (Outcome, Option<String>) {
     let with_next = |r: String| Reason::new(format!("{r}. Next: {}", row.next));
     let outcome = match &row.outcome {
+        // Nobody waits for it, so for the shared verdict it is an excused item, and it is no pass.
+        _ if row.kind() == Kind::Warned => Outcome::NotMeasured(with_next(row.reason())),
         Outcome::Findings(_) => measure(
             CheckId::new(format!("pre-push:{id}")),
             subject.clone(),
@@ -27,10 +29,10 @@ fn row_outcome(id: &str, row: &Row, subject: &Subject) -> (Outcome, Option<Strin
         Outcome::CheckBroken(_) => Outcome::CheckBroken(with_next(row.reason())),
         other => other.clone(),
     };
-    let by = if row.kind() == Kind::Accepted {
-        row.excused_by.clone()
-    } else {
-        None
+    let by = match row.kind() {
+        Kind::Accepted => row.excused_by.clone(),
+        Kind::Warned => Some("nobody: the row only warns".into()),
+        _ => None,
     };
     (outcome, by)
 }

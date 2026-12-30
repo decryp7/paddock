@@ -23,7 +23,7 @@ const SEEN: &str =
     "Plain `cargo test` has no limit for a test that hangs, and one process for all tests.";
 
 /// cargo's options that take the next word as their value when written apart (`-C dir`, `--config k=v`, `-Z flag`, `--color auto`).
-const VALUED: &[&str] = &[
+pub(crate) const VALUED: &[&str] = &[
     "-C",
     "--config",
     "-Z",

@@ -50,6 +50,7 @@ pub mod kept;
 pub mod known;
 pub mod landing_held;
 pub mod main_guard;
+pub mod main_reads;
 pub mod open_records;
 pub mod outcome;
 pub mod proof_guard;
@@ -72,7 +73,7 @@ use gates::{Change, Facts};
 use paddock_ci_config::settings::{
     PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_BASE_REF, PADDOCK_GATE_WATCHDOG, PADDOCK_PLAN_SELECTION, PADDOCK_PREPUSH_WORKTREES,
 };
-use paddock_cli::{CliError, Exit, Report};
+use paddock_cli::{CliError, Exit, Outcome, Report};
 use paddock_env::{There, there, winpath};
 use paddock_repo_graph::GitHistory;
 use serde_json::{Value, json};
@@ -695,9 +696,12 @@ fn command_in(
         logs: {
             // One log folder per push run: another run's logs (or an earlier one's) are never this run's (ADR 0102 amendment 2026-11-18).
             let all = state.join("logs");
-            exec::prune_run_logs(&all, KEEP_RUN_LOGS);
             let mine = all.join(exec::run_token());
-            exec::claim_run_logs(&mine);
+            // A dry run has no log: a folder of its own would push the log of a real push out of the ones that are kept.
+            if !args.dry_run {
+                exec::prune_run_logs(&all, KEEP_RUN_LOGS);
+                exec::claim_run_logs(&mine);
+            }
             mine
         },
         stop: Arc::clone(&stop),
@@ -738,6 +742,8 @@ fn command_in(
         })
     };
     facts.landing = judges_the_landing;
+    // When it isn't known which tool this is, the row runs and says it itself.
+    facts.is_mains_tool = !judges_the_landing && !red_proof && known::Lookups::mains_tool(look).is_ok();
     facts.tree_exe = args.tree_tool.as_ref().map(|p| p.display().to_string());
     if let Some(t) = &facts.tree_exe {
         notes.push(format!(
@@ -1691,6 +1697,9 @@ fn dry_run(planned: &[gates::Planned]) -> Report {
 /// A row with more warnings than this shows only how many there are: in 404 pushes the row `conformance` had the same old ones each time.
 const WARNINGS_OF_A_ROW: usize = 5;
 
+/// The most characters of one warning that the table shows; the whole one is in the row's log.
+const WARNING_MOST: usize = 600;
+
 /// The table, one line per row, then what CI runs that this gate does not, and the exit code (see the module doc). A failure's line
 /// carries its cause and next step.
 pub fn render(head: &str, rows: &[(String, Row)]) -> Report {
@@ -1711,6 +1720,7 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
     let mut ended: Vec<String> = Vec::new();
     let mut warned = std::collections::BTreeSet::new();
     let (mut unmeasured_ids, mut failed_ids): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
+    let mut warned_ids: Vec<&str> = Vec::new();
     for (id, v) in rows {
         let reason = v.reason();
         let (line, kind) = match v.kind() {
@@ -1733,6 +1743,16 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
                 unmeasured += 1;
                 unmeasured_ids.push(id);
                 (format!("NOT MEASURED  {id:<34} {reason}. Next: {}", v.next), "not measured")
+            }
+            Kind::Warned => {
+                warned_ids.push(id);
+                // When it ended by itself, its own warnings stand below; else this line says why there is no answer.
+                let why = if matches!(v.outcome, Outcome::Findings(_)) && !v.warnings.is_empty() {
+                    both(id, v.secs)
+                } else {
+                    format!("{reason}. Next: {}", v.next)
+                };
+                (format!("WARNING       {id:<34} it stops no push; {why}"), "warning")
             }
             Kind::Accepted => {
                 accepted += 1;
@@ -1778,7 +1798,7 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
             // It can quote text of the branch.
             let plain = |c: char| if c.is_control() { ' ' } else { c };
             let fresh = v.warnings.iter().filter(|w| warned.insert(w.as_str()));
-            fresh.map(|w| w.chars().take(400).map(plain).collect()).collect()
+            fresh.map(|w| w.chars().take(WARNING_MOST).map(plain).collect()).collect()
         };
         for w in &warnings {
             text.push_str(&format!("  {w}\n"));
@@ -1872,6 +1892,13 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
     if unmeasured > 0 {
         text.push_str(&format!("\nNOT MEASURED ({unmeasured}): {}", unmeasured_ids.join("; ")));
     }
+    if !warned_ids.is_empty() {
+        text.push_str(&format!(
+            "\nWARNING ({}, stops nothing, see above): {}",
+            warned_ids.len(),
+            warned_ids.join("; ")
+        ));
+    }
     // 7 beats 5 and 6, and 5 beats 6: the worst finding decides.
     let exit = if broken > 0 {
         Exit::CheckBroken
@@ -1884,7 +1911,7 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
     };
     let not_run: Vec<&str> = gates::NOT_RUN.iter().map(|(w, _)| *w).collect();
     Report::new(
-        json!({ "gates": data, "passed": ok, "failed": fail, "not_measured": unmeasured, "accepted": accepted, "broken": broken, "skipped": skip, "inactive": inactive, "ci_only": not_run }),
+        json!({ "gates": data, "passed": ok, "failed": fail, "not_measured": unmeasured, "accepted": accepted, "warned": warned_ids.len(), "broken": broken, "skipped": skip, "inactive": inactive, "ci_only": not_run }),
         text,
     )
     .with_exit(exit)
@@ -2088,6 +2115,7 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         conformance_env: None,
         windows_clippy: windows,
         landing: false,
+        is_mains_tool: false,
         builds: BuildsIn::Checkout,
         pitwall_tests: tests,
         dev_exe: ex.dev_program(),

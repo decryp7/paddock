@@ -14,7 +14,7 @@ doctest = false # doctests are off (crates/README.md, "Doctests")
 # Adapters that run programs (ADR 0022 §6). Off by default: Pacenotes opens hostile repositories and must never run
 # cargo there (it reads .cargo/config.toml, which can name the compiler and wrapper programs). A conformance check that fails
 # when a manifest under apps/pacenotes/ enables `cargo-metadata` is planned (ADR 0022 §3.7), not written yet.
-cargo-metadata = ["dep:paddock-proc"]
+cargo-metadata = ["dep:paddock-env", "dep:paddock-proc"]
 git-history = ["dep:paddock-proc"]
 # Content detection, an aid only (ADR 0117 D14): text or binary from a file's first kilobyte, as bat and ripgrep do.
 content = ["dep:content_inspector"]
@@ -23,6 +23,7 @@ content = ["dep:content_inspector"]
 serde_json = "1"
 content_inspector = { version = "0.2", optional = true }
 regex = "1"
+paddock-env = { workspace = true, optional = true }
 paddock-proc = { workspace = true, optional = true }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
