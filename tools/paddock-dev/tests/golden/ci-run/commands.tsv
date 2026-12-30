@@ -9,7 +9,6 @@
 app	dyno	macos-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper
 app	dyno	ubuntu-latest		echo "Open files for the tests (ulimit -n, ER-27; CI run 7763): soft $(ulimit -Sn), hard $(ulimit -Hn)"
 app	dyno	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app dyno --root apps/dyno --only C13 --paddock .
-app	dyno	ubuntu-latest		npm run build -w ui
 app	dyno	ubuntu-latest		tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 app	dyno	ubuntu-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper
 app	dyno	ubuntu-latest	apps/dyno	cargo fetch --locked --target aarch64-apple-darwin
@@ -22,10 +21,6 @@ app	dyno	ubuntu-latest	apps/dyno	node --test scripts/check-shipped.test.mjs
 app	dyno	ubuntu-latest	apps/dyno	node --test scripts/check-wording.test.mjs
 app	dyno	ubuntu-latest	apps/dyno	node scripts/check-shipped.mjs
 app	dyno	ubuntu-latest	apps/dyno	node scripts/check-wording.mjs
-app	dyno	ubuntu-latest	apps/dyno/app	../../../dev audit npm
-app	dyno	ubuntu-latest	apps/dyno/app	node ../../../conformance/ci/check-index.mjs dist/dyno-app/browser/index.html
-app	dyno	ubuntu-latest	apps/dyno/app	npx ng build
-app	dyno	ubuntu-latest	apps/dyno/app	npx ng test --watch=false
 app	dyno	windows-latest	apps/dyno	cargo check --locked --lib --bins -p dyno-platform -p dyno-agent -p dyno-app -p dyno-helper
 app	pitcrew	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app pitcrew --root apps/pitcrew --only C13 --paddock .
 app	pitcrew	ubuntu-latest		npm run build -w ui

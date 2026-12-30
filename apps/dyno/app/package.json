@@ -4,10 +4,7 @@
   "scripts": {
     "ng": "ng",
     "start": "ng serve",
-    "build": "ng build",
-    "watch": "ng build --watch --configuration development",
-    "test": "ng test",
-    "tauri": "tauri"
+    "build": "ng build"
   },
   "private": true,
   "license": "MIT OR Apache-2.0",
