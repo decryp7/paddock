@@ -225,6 +225,7 @@ where an OS cannot do something (e.g. Dyno's Windows-only performance counters s
 
 ## Angular and SignalStore (research 2026-10)
 Source: [docs/research/2026-10-angular-and-signalstore.md](research/2026-10-angular-and-signalstore.md) (rules proposed there, awaiting approval).
+The rules that came of it and were only about Angular (27, 29, 31 to 33, 36 to 38) are retired by the decision of 30 December 2026 (roadmap 1959).
 - Angular 22 defaults components to OnPush and is zoneless by default; keep zone.js out and make state reactive (signals), because fields assigned in `subscribe` callbacks stop updating the view.
 - `effect` is for side effects outside the signal graph; state derived from state belongs in `computed`/`linkedSignal`/`resource`. Debrief has 165 effects (156 `untracked`) that mostly re-implement derivations, which makes ordering bugs likely.
 - `loading: boolean` + `error: string | null` can disagree; use one status union from a shared store feature (Debrief repeats the flags in 8 stores).
@@ -652,7 +653,8 @@ left to the runner's test timeout, which names the test (rule 5).
 ## Material first, because it is tested (2026-10-28)
 Hand-rolled components (for example `pd-table`'s sticky header over virtual scroll) cost us bugs that the Angular
 Material and CDK equivalents already solve and test. **Rule:** use a Material component wherever one fits and CDK for
-the behaviour Material lacks; hand-roll only what neither provides, with the reason in the doc comment (rule 47).
+the behaviour Material lacks; hand-roll only what neither provides, with the reason in the doc comment (rule 47, retired
+by the decision of 30 December 2026, roadmap 1959).
 
 ## aws-lc's jitter entropy aborts on Windows VMs; build with AWS_LC_SYS_NO_JITTER_ENTROPY=1 (2026-10-28, Spotter)
 

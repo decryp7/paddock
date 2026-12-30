@@ -202,5 +202,6 @@ Pitwall's `update-banner.spec.ts` and `updates.store.spec.ts` stay: asking befor
 One entry. What is left of the removed tools and still has a subject or is more than a deletion: the conformance checks
 about TypeScript (C45, C48, C71, C98, C138, C154); the planner's and the workflows' browser leg, shard and `webkit`
 handling (`e2e`, `e2eShards`); the browser parts of the CI image (`ci-image/Dockerfile`, `verify.sh`; the image is not
-rebuilt now); and rule 120, which has no subject. The pictures of the manuals stay; nothing can take them again until
+rebuilt now); and rule 120, which has no subject
+(retired by the decision of 30 December 2026, roadmap 1959). The pictures of the manuals stay; nothing can take them again until
 the GPUI kit can.
