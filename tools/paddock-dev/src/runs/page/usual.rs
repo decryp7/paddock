@@ -221,14 +221,13 @@ mod tests {
         let c = Comparison {
             runs: vec![3, 2, 1],
             run: Ok(held(12, 12)),
-            jobs: vec![pair("a", None, held(12, 30))],
+            jobs: vec![pair("a", None, held(12, 30)), pair("b", None, held(12, 1))],
             not: Vec::new(),
         };
         let page = shown(Ok(c));
-        assert!(
-            page.contains("It waited 30.0 min for a machine, 18.0 min longer") && !page.contains("as long as usual"),
-            "{page}"
-        );
+        // The one that waited less is with the others.
+        assert!(page.contains("1 job as long as usual"), "{page}");
+        assert!(page.contains("It waited 30.0 min for a machine, 18.0 min longer"), "{page}");
     }
 
     #[test]

@@ -72,10 +72,11 @@ impl Held {
         self.unsure.is_none().then(|| self.took.said())
     }
 
-    /// Whether it took or waited clearly longer or shorter than usual.
+    /// Whether it took clearly longer or shorter than usual, or waited clearly longer. A shorter wait is no news: a second is one beside nine
+    /// minutes.
     pub fn is_odd(&self) -> bool {
         // conformance: dropped-error — a wait that is not known is told where it stands
-        let waited = self.waited.as_ref().is_ok_and(|w| w.said() != Said::AsUsual);
+        let waited = self.waited.as_ref().is_ok_and(|w| w.said() == Said::Slower);
         waited || self.said().is_some_and(|said| said != Said::AsUsual)
     }
 }
