@@ -1,6 +1,6 @@
 //! The window with the settings.
 
-use super::{Started, change, get, values, waiting};
+use super::{AddedPart, Finish, Parts, Started, change, get, values, waiting};
 use crate::dialogs::{Choice as Answer, Question, ask};
 use crate::frame::Frame;
 use crate::windows;
@@ -15,13 +15,14 @@ use gpui::prelude::FluentBuilder;
 use gpui::text::t;
 use gpui::theme::{Contrast, Theme};
 use gpui::{
-    AppContext, Context, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    AnyView, AppContext, Context, Div, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     PathPromptOptions, Render, SharedString, Styled, Subscription, Task, Window, div, px,
 };
 use paddock_settings::{FieldKind, SectionView, SettingField, SettingsError, SettingsOverview};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// A setting: its section and its key.
 type Name = (String, String);
@@ -62,9 +63,23 @@ impl Row {
     }
 }
 
+/// A part of the program's own.
+struct OwnPart {
+    from: Rc<AddedPart>,
+    /// Since the person first saw it.
+    open: Option<(AnyView, Finish)>,
+}
+
+impl OwnPart {
+    fn is_found(&self, s: &SectionView, asked: &str) -> bool {
+        s.section.id == self.from.section && values::finds(&format!("{} {}", s.section.title, self.from.words), asked)
+    }
+}
+
 pub(super) struct View {
     shown: SettingsOverview,
     rows: HashMap<Name, Row>,
+    parts: Vec<OwnPart>,
     /// The id of the section in view.
     section: String,
     advanced: bool,
@@ -92,6 +107,15 @@ impl View {
         let mut view = Self {
             section: String::new(),
             rows: HashMap::new(),
+            parts: cx
+                .default_global::<Parts>()
+                .0
+                .iter()
+                .map(|p| OwnPart {
+                    from: p.clone(),
+                    open: None,
+                })
+                .collect(),
             advanced: false,
             search,
             focus: shown.sections.iter().map(|s| (s.section.id.clone(), cx.focus_handle())).collect(),
@@ -112,7 +136,7 @@ impl View {
         let this = cx.weak_entity();
         windows::before_close(window, cx, move |window, cx| {
             // Without the view there is nothing to lose.
-            this.update(cx, |view, cx| view.finish(window, cx)).unwrap_or(None)
+            this.update(cx, |view, cx| view.finish_all(window, cx)).unwrap_or(None)
         });
         view
     }
@@ -329,9 +353,39 @@ impl View {
         }))
     }
 
+    /// The same with the parts of the program's own. All of them store what they can, also when one keeps the window open.
+    fn finish_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Task<bool>> {
+        let own = self.finish(window, cx);
+        let parts = self.parts.iter().filter_map(|p| p.open.as_ref());
+        let parts = parts.filter_map(|(_, finish)| finish(window, cx));
+        let all: Vec<_> = own.into_iter().chain(parts).collect();
+        (!all.is_empty()).then(|| cx.spawn(async move |_, _| futures::future::join_all(all).await.into_iter().all(|may| may)))
+    }
+
+    /// The parts of the program's own that are in view with this section.
+    fn parts_of(&self, s: &SectionView, asked: &str) -> Vec<usize> {
+        let shown = |p: &OwnPart| match asked {
+            "" => p.from.section == s.section.id && s.section.id == self.section,
+            _ => p.is_found(s, asked),
+        };
+        let parts = self.parts.iter().enumerate();
+        parts.filter(|(_, p)| shown(p)).map(|(i, _)| i).collect()
+    }
+
+    /// Makes the parts that come into view for the first time.
+    fn open_parts(&mut self, asked: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let seen: Vec<_> = self.shown.sections.iter().flat_map(|s| self.parts_of(s, asked)).collect();
+        for (_, part) in self.parts.iter_mut().enumerate().filter(|(i, _)| seen.contains(i)) {
+            if part.open.is_none() {
+                part.open = Some((part.from.open)(window, cx));
+            }
+        }
+    }
+
     /// The sections with something to show.
     fn places(&self) -> Vec<&SectionView> {
-        let shown = |s: &&SectionView| s.section.fields.iter().any(|f| self.advanced || !f.advanced);
+        let own = |s: &SectionView| self.parts.iter().any(|p| p.from.section == s.section.id);
+        let shown = |s: &&SectionView| own(s) || s.section.fields.iter().any(|f| self.advanced || !f.advanced);
         self.shown.sections.iter().filter(shown).collect()
     }
 
@@ -443,7 +497,7 @@ impl View {
     }
 
     /// The settings in view, by section: those of the chosen one, or what the search finds, the advanced ones too.
-    fn found(&self, asked: &str) -> Vec<(&SectionView, Vec<&SettingField>)> {
+    fn found(&self, asked: &str) -> Vec<(&SectionView, Vec<&SettingField>, Vec<usize>)> {
         let sections = self.shown.sections.iter();
         let found = sections.map(|s| {
             let shown = |f: &&SettingField| {
@@ -453,16 +507,20 @@ impl View {
                     values::finds(&values::text_of(&s.section.title, f), asked)
                 }
             };
-            (s, s.section.fields.iter().filter(shown).collect::<Vec<_>>())
+            (
+                s,
+                s.section.fields.iter().filter(shown).collect::<Vec<_>>(),
+                self.parts_of(s, asked),
+            )
         });
-        found.filter(|(_, fields)| !fields.is_empty()).collect()
+        found.filter(|(_, fields, parts)| !fields.is_empty() || !parts.is_empty()).collect()
     }
 
     fn page(&self, asked: &str, cx: &Context<Self>) -> Div {
         let t = Theme::get(cx);
         let found = self.found(asked);
         let nothing = found.is_empty() && !asked.is_empty();
-        let sections = found.into_iter().map(|(s, fields)| {
+        let sections = found.into_iter().map(|(s, fields, parts)| {
             let title = div()
                 .text_size(t.text.title.size)
                 .line_height(t.text.title.line)
@@ -479,6 +537,7 @@ impl View {
                         .children(about.map(|a| div().text_color(t.colors.text_muted).child(a))),
                 )
                 .children(fields.into_iter().map(|f| self.setting(s, f, cx)))
+                .children(parts.into_iter().filter_map(|i| Some(self.parts.get(i)?.open.as_ref()?.0.clone())))
         });
         div()
             .max_w(t.layout.form_max)
@@ -689,8 +748,9 @@ fn names(names: impl IntoIterator<Item = SharedString>) -> String {
 }
 
 impl Render for View {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let asked = self.search.read(cx).value().trim().to_owned();
+        self.open_parts(&asked, window, cx);
         let page = self.page(&asked, cx);
         let said = self.said.clone();
         let section = SharedString::from(format!("page-{}", self.section));

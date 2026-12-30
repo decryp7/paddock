@@ -1,6 +1,8 @@
+use gpui::button::{Button, Kind};
 use gpui::test_support::{Page, start};
 use gpui::theme::{Accent, Contrast, Density, Look, Scheme, Theme};
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{AppContext, Task, TestAppContext, VisualTestContext};
+use paddock_desktop::settings::Part;
 use paddock_desktop::settings::store::{ApplyError, EnumOption, FieldKind, SectionOwner, SettingField, Settings, SettingsSection, section};
 use paddock_desktop::system::{self, Seen};
 use paddock_desktop::{dialogs, settings, windows};
@@ -559,4 +561,89 @@ fn no_settings_window_is_left_after_20(cx: &mut TestAppContext) {
         page.click("scan.order").press("escape");
         page.vanish();
     });
+}
+
+/// A list that the program edits itself, in the window with the settings.
+struct Items {
+    clicks: usize,
+    /// Whether the window may close.
+    may: Rc<Cell<bool>>,
+}
+
+impl gpui::Render for Items {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        let label = format!("Items {}", self.clicks);
+        Button::new("add-item", Kind::Ordinary, label).on_click(cx.listener(|items, _, _, cx| {
+            items.clicks += 1;
+            cx.notify();
+        }))
+    }
+}
+
+impl Part for Items {
+    fn finish(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> Option<Task<bool>> {
+        (self.clicks > 0).then(|| Task::ready(self.may.get()))
+    }
+}
+
+/// The settings with a section that has only a part of the program's own, and one that has a part below its fields.
+fn with_parts(cx: &TestAppContext) -> (App, Rc<Cell<usize>>, Rc<Cell<bool>>) {
+    let app = App::in_memory(cx);
+    let (opened, may) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(true)));
+    let own = SettingsSection::new("bar", "Menu bar", SectionOwner::App);
+    app.settings.register(Arc::new(own)).unwrap();
+    for section in ["bar", "scan"] {
+        let (opened, may) = (opened.clone(), may.clone());
+        app.cx.update(|cx| {
+            settings::add_part(section, "Items: order, unit", cx, move |_, cx| {
+                opened.set(opened.get() + 1);
+                let may = may.clone();
+                cx.new(|_| Items { clicks: 0, may })
+            });
+        });
+    }
+    (app, opened, may)
+}
+
+#[gpui::test]
+fn a_part_of_the_program_stands_in_its_section(cx: &mut TestAppContext) {
+    let (app, opened, _) = with_parts(cx);
+    let page = app.shown();
+    assert!(!page.shows("add-item"));
+    assert_eq!(opened.get(), 0, "nobody has seen it yet");
+    page.click("bar").click("add-item").click("add-item");
+    assert!(page.shows("Items 2"));
+    // Below the settings of a section that has both.
+    page.click("scan");
+    assert!(page.shows("Items 0"));
+    assert!(page.bounds("add-item").unwrap().top() > page.bounds("scan.links").unwrap().bottom());
+    // It stays as it was.
+    page.click("bar");
+    assert!(page.shows("Items 2"));
+    assert_eq!(opened.get(), 2);
+}
+
+#[gpui::test]
+fn the_search_finds_a_part_by_its_words(cx: &mut TestAppContext) {
+    let (app, _, _) = with_parts(cx);
+    let page = app.shown();
+    page.click("search").type_text("menu bar unit");
+    assert!(page.shows("Items 0") && !page.shows("scan.links") && !page.shows("no-match"));
+    page.press("secondary-a backspace").type_text("nothing alike");
+    assert!(!page.shows("Items 0") && page.shows("no-match"));
+}
+
+#[gpui::test]
+fn a_part_can_keep_the_window_open(cx: &mut TestAppContext) {
+    let (app, _, may) = with_parts(cx);
+    let page = app.shown();
+    page.click("bar").click("add-item");
+    may.set(false);
+    page.click_close();
+    app.cx.run_until_parked();
+    assert!(app.cx.read(|cx| windows::get("settings", cx)).is_some());
+    may.set(true);
+    page.click_close();
+    app.cx.run_until_parked();
+    assert!(app.cx.read(|cx| windows::get("settings", cx)).is_none());
 }
