@@ -17,6 +17,8 @@ pub mod keys;
 pub mod menu;
 pub mod number;
 pub mod path;
+#[cfg(target_os = "linux")]
+pub mod seat;
 pub mod select;
 pub mod table;
 #[cfg(feature = "test-support")]

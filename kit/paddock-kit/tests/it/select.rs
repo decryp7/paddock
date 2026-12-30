@@ -124,10 +124,11 @@ fn copy_takes_the_text_and_not_the_rows_beside_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_other_button_offers_copy(cx: &mut TestAppContext) {
     let (page, _, cx) = shown(cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("From elsewhere".into()));
     page.click_other(PATH);
-    // Nothing is selected yet: the entry is there and does nothing.
+    // Nothing is selected yet: the entry is there and takes nothing away.
     page.click("Copy");
-    assert_eq!(copied(&cx), None);
+    assert_eq!(copied(&cx).as_deref(), Some("From elsewhere"));
     page.press("escape");
     page.drag(PATH, 400.0, 0.0);
     page.click_other(PATH);
